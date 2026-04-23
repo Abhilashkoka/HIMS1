@@ -6,6 +6,7 @@ import { db } from "@workspace/db";
 import { sql } from "drizzle-orm";
 import { z } from "zod";
 import { resolveRequestBranchScope, branchScopeRawClause, isBranchAllowed } from "../lib/branch-scope";
+import { paramId } from "../lib/query";
 
 const router = Router();
 router.use("/pharmacy/high-alert", requireAuth, requirePharmacyAccess("high_alert"));
@@ -79,7 +80,7 @@ router.get("/pharmacy/high-alert/drugs", requireAuth, requireRbac("pharmacy",nul
 });
 
 router.get("/pharmacy/high-alert/drugs/:id", requireAuth, requireRbac("pharmacy",null,null,"view"), async (req, res) => {
-  const id = parseInt(req.params.id);
+  const id = (paramId(req.params.id) ?? NaN);
   if (isNaN(id)) { res.status(400).json({ error: "Invalid ID" }); return; }
   try {
     const row = await db.execute(sql`
@@ -116,7 +117,7 @@ router.post("/pharmacy/high-alert/drugs", requireAuth, requireRbac("pharmacy",nu
 });
 
 router.put("/pharmacy/high-alert/drugs/:id", requireAuth, requireRbac("pharmacy",null,null,"edit"), async (req, res) => {
-  const id = parseInt(req.params.id);
+  const id = (paramId(req.params.id) ?? NaN);
   if (isNaN(id)) { res.status(400).json({ error: "Invalid ID" }); return; }
   const parsed = highAlertSchema.partial().safeParse(req.body);
   if (!parsed.success) { res.status(400).json({ error: parsed.error.errors[0].message }); return; }
@@ -144,7 +145,7 @@ router.put("/pharmacy/high-alert/drugs/:id", requireAuth, requireRbac("pharmacy"
 });
 
 router.patch("/pharmacy/high-alert/drugs/:id/deactivate", requireAuth, requireRbac("pharmacy",null,null,"edit"), async (req, res) => {
-  const id = parseInt(req.params.id);
+  const id = (paramId(req.params.id) ?? NaN);
   if (isNaN(id)) { res.status(400).json({ error: "Invalid ID" }); return; }
   try {
     const result = await db.execute(sql`
@@ -156,7 +157,7 @@ router.patch("/pharmacy/high-alert/drugs/:id/deactivate", requireAuth, requireRb
 });
 
 router.patch("/pharmacy/high-alert/drugs/:id/activate", requireAuth, requireRbac("pharmacy",null,null,"edit"), async (req, res) => {
-  const id = parseInt(req.params.id);
+  const id = (paramId(req.params.id) ?? NaN);
   if (isNaN(id)) { res.status(400).json({ error: "Invalid ID" }); return; }
   try {
     const result = await db.execute(sql`
@@ -168,7 +169,7 @@ router.patch("/pharmacy/high-alert/drugs/:id/activate", requireAuth, requireRbac
 });
 
 router.get("/pharmacy/high-alert/check/:drugMasterId", requireAuth, requireRbac("pharmacy",null,null,"view"), async (req, res) => {
-  const drugId = parseInt(req.params.drugMasterId);
+  const drugId = (paramId(req.params.drugMasterId) ?? NaN);
   if (isNaN(drugId)) { res.status(400).json({ error: "Invalid drug ID" }); return; }
   try {
     const row = await db.execute(sql`

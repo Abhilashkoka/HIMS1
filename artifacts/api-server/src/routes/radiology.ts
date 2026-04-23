@@ -9,6 +9,7 @@ import {
   isBranchAllowed,
 } from "../lib/branch-scope";
 import { emitRadiologyResultFinalised } from "../services/public-api/domain-events";
+import { paramId } from "../lib/query";
 
 const router = Router();
 
@@ -285,7 +286,7 @@ router.post("/radiology/investigations", requireAuth, requireRbac("radiology",nu
 
 router.put("/radiology/investigations/:id", requireAuth, requireRbac("radiology",null,null,"edit"), async (req: Request, res: Response): Promise<void> => {
   try {
-    const id = parseInt(req.params.id);
+    const id = (paramId(req.params.id) ?? NaN);
     if (isNaN(id)) { res.status(400).json({ error: "Invalid ID" }); return; }
 
     const {
@@ -380,7 +381,7 @@ router.post("/radiology/modalities", requireAuth, requireRbac("radiology",null,n
 
 router.put("/radiology/modalities/:id", requireAuth, requireRbac("radiology",null,null,"edit"), async (req: Request, res: Response): Promise<void> => {
   try {
-    const id = parseInt(req.params.id);
+    const id = (paramId(req.params.id) ?? NaN);
     if (isNaN(id)) { res.status(400).json({ error: "Invalid ID" }); return; }
 
     const {
@@ -459,7 +460,7 @@ router.post("/radiology/report-templates", requireAuth, requireRbac("radiology",
 
 router.put("/radiology/report-templates/:id", requireAuth, requireRbac("radiology",null,null,"edit"), async (req: Request, res: Response): Promise<void> => {
   try {
-    const id = parseInt(req.params.id);
+    const id = (paramId(req.params.id) ?? NaN);
     if (isNaN(id)) { res.status(400).json({ error: "Invalid ID" }); return; }
     const { template_name, modality, sections, critical_findings_list, walkin_template, is_default, is_active } = req.body;
 
@@ -537,7 +538,7 @@ router.post("/radiology/contrast-agents", requireAuth, requireRbac("radiology",n
 
 router.put("/radiology/contrast-agents/:id", requireAuth, requireRbac("radiology",null,null,"edit"), async (req: Request, res: Response): Promise<void> => {
   try {
-    const id = parseInt(req.params.id);
+    const id = (paramId(req.params.id) ?? NaN);
     if (isNaN(id)) { res.status(400).json({ error: "Invalid ID" }); return; }
     const { agent_name, manufacturer, agent_type, concentration, osmolality, standard_adult_dose_ml, standard_paediatric_dose_ml_per_kg, is_active } = req.body;
 
@@ -620,7 +621,7 @@ router.post("/radiology/referral-sources", requireAuth, requireRbac("radiology",
 
 router.put("/radiology/referral-sources/:id", requireAuth, requireRbac("radiology",null,null,"edit"), async (req: Request, res: Response): Promise<void> => {
   try {
-    const id = parseInt(req.params.id);
+    const id = (paramId(req.params.id) ?? NaN);
     if (isNaN(id)) { res.status(400).json({ error: "Invalid ID" }); return; }
     const { doctor_name, qualification, registration_number, clinic_hospital_name, address, city, state, pincode, phone, email, is_active } = req.body;
 
@@ -673,7 +674,7 @@ router.post("/radiology/corporate-accounts", requireAuth, requireRbac("radiology
 
 router.put("/radiology/corporate-accounts/:id", requireAuth, requireRbac("radiology",null,null,"edit"), async (req: Request, res: Response): Promise<void> => {
   try {
-    const id = parseInt(req.params.id);
+    const id = (paramId(req.params.id) ?? NaN);
     if (isNaN(id)) { res.status(400).json({ error: "Invalid ID" }); return; }
     const { company_name, industry, hr_contact_name, hr_phone, hr_email, credit_limit, payment_cycle_days, is_active } = req.body;
 
@@ -760,7 +761,7 @@ router.post("/radiology/critical-findings", requireAuth, requireRbac("radiology"
 
 router.put("/radiology/critical-findings/:id", requireAuth, requireRbac("radiology",null,null,"edit"), async (req: Request, res: Response): Promise<void> => {
   try {
-    const id = parseInt(req.params.id);
+    const id = (paramId(req.params.id) ?? NaN);
     if (isNaN(id)) { res.status(400).json({ error: "Invalid ID" }); return; }
     const { finding_name, modality, severity, notification_required, notification_timeout_mins, walkin_escalation_protocol, is_active } = req.body;
 
@@ -832,7 +833,7 @@ router.get("/radiology/walkin/patient-search", requireAuth, requireRbac("radiolo
 // Get walkin patient history
 router.get("/radiology/walkin/patient-history/:patientId", requireAuth, requireRbac("radiology",null,null,"view"), async (req: Request, res: Response): Promise<void> => {
   try {
-    const patientId = parseInt(req.params.patientId);
+    const patientId = (paramId(req.params.patientId) ?? NaN);
     if (isNaN(patientId)) { res.status(400).json({ error: "Invalid ID" }); return; }
     if (!(await patientInScope(req, res, patientId))) return;
     const regs = await db.execute(sql`
@@ -933,7 +934,7 @@ router.get("/radiology/walkin/registrations", requireAuth, requireRbac("radiolog
 // Get single walk-in registration
 router.get("/radiology/walkin/registrations/:id", requireAuth, requireRbac("radiology",null,null,"view"), async (req: Request, res: Response): Promise<void> => {
   try {
-    const id = parseInt(req.params.id);
+    const id = (paramId(req.params.id) ?? NaN);
     if (isNaN(id)) { res.status(400).json({ error: "Invalid ID" }); return; }
     if (!(await walkinRegInScope(req, res, id))) return;
     const result = await db.execute(sql`
@@ -1040,7 +1041,7 @@ router.post("/radiology/walkin/registrations", requireAuth, requireRbac("radiolo
 // Radiologist approval for self-referral
 router.post("/radiology/walkin/registrations/:id/approve", requireAuth, requireRbac("radiology",null,null,"create"), async (req: Request, res: Response): Promise<void> => {
   try {
-    const id = parseInt(req.params.id);
+    const id = (paramId(req.params.id) ?? NaN);
     if (isNaN(id)) { res.status(400).json({ error: "Invalid ID" }); return; }
     if (!(await walkinRegInScope(req, res, id))) return;
     const { approved, approval_notes } = req.body;
@@ -1119,13 +1120,13 @@ router.get("/radiology/walkin/pending-approvals", requireAuth, requireRbac("radi
 async function generateOrderNumber(): Promise<string> {
   const year = new Date().getFullYear();
   const result = await db.execute(sql`SELECT COUNT(*) as cnt FROM radiology_orders WHERE EXTRACT(YEAR FROM created_at) = ${year}`);
-  const count = parseInt(result.rows[0]?.cnt || "0") + 1;
+  const count = parseInt(String(result.rows[0])?.cnt || "0") + 1;
   return `RAD/${year}/HQ/${String(count).padStart(6, "0")}`;
 }
 async function generateAccessionNumber(): Promise<string> {
   const year = new Date().getFullYear();
   const result = await db.execute(sql`SELECT COUNT(*) as cnt FROM radiology_orders WHERE accession_number IS NOT NULL AND EXTRACT(YEAR FROM created_at) = ${year}`);
-  const count = parseInt(result.rows[0]?.cnt || "0") + 1;
+  const count = parseInt(String(result.rows[0])?.cnt || "0") + 1;
   return `ACC/${year}/HQ/${String(count).padStart(6, "0")}`;
 }
 
@@ -1157,7 +1158,7 @@ router.get("/radiology/orders", requireAuth, requireRbac("radiology",null,null,"
       LIMIT ${limitNum} OFFSET ${offset}
     `);
     const countResult = await db.execute(sql`SELECT COUNT(*) as total FROM radiology_orders o WHERE ${where}`);
-    res.json({ orders: result.rows, total: parseInt(countResult.rows[0]?.total || "0") });
+    res.json({ orders: result.rows, total: parseInt(String(countResult.rows[0])?.total || "0") });
   } catch (err: any) {
     res.status(500).json({ error: err.message });
   }
@@ -1198,7 +1199,7 @@ router.get("/radiology/orders/stats/summary", requireAuth, requireRbac("radiolog
 router.get("/radiology/orders/:id", requireAuth, requireRbac("radiology",null,null,"view"), async (req: Request, res: Response): Promise<void> => {
   try {
     const { id } = req.params;
-    if (!(await radOrderInScope(req, res, parseInt(id)))) return;
+    if (!(await radOrderInScope(req, res, parseInt(String(id))))) return;
     const result = await db.execute(sql`
       SELECT o.*, p.first_name, p.last_name, p.mrn, p.phone, p.gender, p.date_of_birth,
              im.investigation_name as inv_name, im.modality as inv_modality, im.base_price,
@@ -1209,7 +1210,7 @@ router.get("/radiology/orders/:id", requireAuth, requireRbac("radiology",null,nu
       LEFT JOIN investigation_master im ON im.id = o.investigation_id
       LEFT JOIN radiology_modalities m ON m.id = o.assigned_modality_id
       LEFT JOIN contrast_agents ca ON ca.id = o.contrast_agent_id
-      WHERE o.id = ${parseInt(id)}
+      WHERE o.id = ${parseInt(String(id))}
     `);
     if (result.rows.length === 0) { res.status(404).json({ error: "Order not found" }); return; }
     res.json(result.rows[0]);
@@ -1315,7 +1316,7 @@ router.post("/radiology/orders", requireAuth, requireRbac("radiology",null,null,
 router.patch("/radiology/orders/:id/status", requireAuth, requireRbac("radiology",null,null,"edit"), async (req: Request, res: Response): Promise<void> => {
   try {
     const { id } = req.params;
-    const orderId = parseInt(id);
+    const orderId = parseInt(String(id));
     if (!(await radOrderInScope(req, res, orderId))) return;
     const { status, cancelled_reason } = req.body;
     const user = (req as any).user;
@@ -1335,7 +1336,7 @@ router.patch("/radiology/orders/:id/status", requireAuth, requireRbac("radiology
 router.post("/radiology/orders/:id/collect-payment", requireAuth, requireRbac("radiology",null,null,"create"), async (req: Request, res: Response): Promise<void> => {
   try {
     const { id } = req.params;
-    if (!(await radOrderInScope(req, res, parseInt(id)))) return;
+    if (!(await radOrderInScope(req, res, parseInt(String(id))))) return;
     const { amount, payment_mode, payment_reference } = req.body;
     const user = (req as any).user;
     const receiptNum = `RCP/${new Date().getFullYear()}/${Date.now().toString().slice(-6)}`;
@@ -1346,7 +1347,7 @@ router.post("/radiology/orders/:id/collect-payment", requireAuth, requireRbac("r
         gate_cleared_at = NOW(),
         status = CASE WHEN status = 'payment_pending' THEN 'slot_booking' ELSE status END,
         updated_at = NOW()
-      WHERE id = ${parseInt(id)} RETURNING *
+      WHERE id = ${parseInt(String(id))} RETURNING *
     `);
     if (result.rows.length === 0) { res.status(404).json({ error: "Order not found" }); return; }
     res.json({ ...result.rows[0], receipt_number: receiptNum });
@@ -1359,7 +1360,7 @@ router.post("/radiology/orders/:id/collect-payment", requireAuth, requireRbac("r
 router.post("/radiology/orders/:id/approve", requireAuth, requireRbac("radiology",null,null,"create"), async (req: Request, res: Response): Promise<void> => {
   try {
     const { id } = req.params;
-    if (!(await radOrderInScope(req, res, parseInt(id)))) return;
+    if (!(await radOrderInScope(req, res, parseInt(String(id))))) return;
     const { action, notes } = req.body;
     const user = (req as any).user;
     if (action === "approve") {
@@ -1370,7 +1371,7 @@ router.post("/radiology/orders/:id/approve", requireAuth, requireRbac("radiology
           radiologist_approval_notes = ${notes || null},
           status = 'payment_pending',
           updated_at = NOW()
-        WHERE id = ${parseInt(id)} AND status = 'awaiting_radiologist_approval' RETURNING *
+        WHERE id = ${parseInt(String(id))} AND status = 'awaiting_radiologist_approval' RETURNING *
       `);
       if (result.rows.length === 0) { res.status(404).json({ error: "Order not found or not awaiting approval" }); return; }
       res.json(result.rows[0]);
@@ -1384,7 +1385,7 @@ router.post("/radiology/orders/:id/approve", requireAuth, requireRbac("radiology
           cancelled_reason = ${notes || "Radiologist declined"},
           cancelled_by = ${user?.id || null},
           updated_at = NOW()
-        WHERE id = ${parseInt(id)} AND status = 'awaiting_radiologist_approval' RETURNING *
+        WHERE id = ${parseInt(String(id))} AND status = 'awaiting_radiologist_approval' RETURNING *
       `);
       if (result.rows.length === 0) { res.status(404).json({ error: "Order not found" }); return; }
       res.json(result.rows[0]);
@@ -1408,7 +1409,7 @@ router.post("/radiology/slots/generate", requireAuth, requireRbac("radiology",nu
     const existing = await db.execute(sql`
       SELECT COUNT(*) as cnt FROM radiology_slots WHERE modality_id = ${modality_id} AND slot_date = ${date}
     `);
-    if (parseInt(existing.rows[0]?.cnt || "0") > 0) {
+    if (parseInt(String(existing.rows[0])?.cnt || "0") > 0) {
       res.status(400).json({ error: "Slots already generated for this modality and date" }); return;
     }
 
@@ -1514,7 +1515,7 @@ router.post("/radiology/slots/:id/book", requireAuth, requireRbac("radiology",nu
     const user = (req as any).user;
 
     // Check slot is available
-    const check = await db.execute(sql`SELECT * FROM radiology_slots WHERE id = ${parseInt(id)} AND status = 'available'`);
+    const check = await db.execute(sql`SELECT * FROM radiology_slots WHERE id = ${parseInt(String(id))} AND status = 'available'`);
     if (check.rows.length === 0) { res.status(400).json({ error: "Slot not available" }); return; }
 
     const slot = check.rows[0] as any;
@@ -1522,7 +1523,7 @@ router.post("/radiology/slots/:id/book", requireAuth, requireRbac("radiology",nu
       UPDATE radiology_slots SET
         status = 'booked', order_id = ${order_id}, patient_id = ${patient_id},
         booked_by = ${user?.id || null}, booked_at = NOW()
-      WHERE id = ${parseInt(id)} AND status = 'available' RETURNING *
+      WHERE id = ${parseInt(String(id))} AND status = 'available' RETURNING *
     `);
     if (result.rows.length === 0) { res.status(400).json({ error: "Slot no longer available" }); return; }
 
@@ -1534,7 +1535,7 @@ router.post("/radiology/slots/:id/book", requireAuth, requireRbac("radiology",nu
         appointment_number, appointment_date, appointment_time,
         estimated_duration_mins, status
       ) VALUES (
-        ${order_id}, ${patient_id}, ${slot.modality_id}, ${parseInt(id)},
+        ${order_id}, ${patient_id}, ${slot.modality_id}, ${parseInt(String(id))},
         ${apptNum}, ${slot.slot_date}, ${slot.slot_start_time},
         ${slot.duration_mins || 15}, 'scheduled'
       ) RETURNING *
@@ -1563,7 +1564,7 @@ router.patch("/radiology/slots/:id/block", requireAuth, requireRbac("radiology",
     const newStatus = block ? "blocked" : "available";
     const result = await db.execute(sql`
       UPDATE radiology_slots SET status = ${newStatus}, block_reason = ${reason || null}
-      WHERE id = ${parseInt(id)} RETURNING *
+      WHERE id = ${parseInt(String(id))} RETURNING *
     `);
     if (result.rows.length === 0) { res.status(404).json({ error: "Slot not found" }); return; }
     res.json(result.rows[0]);
@@ -1610,7 +1611,7 @@ router.get("/radiology/appointments", requireAuth, requireRbac("radiology",null,
 router.get("/radiology/appointments/:id", requireAuth, requireRbac("radiology",null,null,"view"), async (req: Request, res: Response): Promise<void> => {
   try {
     const { id } = req.params;
-    if (!(await radAppointmentInScope(req, res, parseInt(id)))) return;
+    if (!(await radAppointmentInScope(req, res, parseInt(String(id))))) return;
     const result = await db.execute(sql`
       SELECT a.*, p.first_name, p.last_name, p.mrn, p.phone,
              m.modality_name as modality_name,
@@ -1620,7 +1621,7 @@ router.get("/radiology/appointments/:id", requireAuth, requireRbac("radiology",n
       LEFT JOIN patients p ON p.id = a.patient_id
       LEFT JOIN radiology_modalities m ON m.id = a.modality_id
       LEFT JOIN radiology_orders o ON o.id = a.order_id
-      WHERE a.id = ${parseInt(id)}
+      WHERE a.id = ${parseInt(String(id))}
     `);
     if (result.rows.length === 0) { res.status(404).json({ error: "Appointment not found" }); return; }
     res.json(result.rows[0]);
@@ -1633,10 +1634,10 @@ router.get("/radiology/appointments/:id", requireAuth, requireRbac("radiology",n
 router.post("/radiology/appointments/:id/cancel", requireAuth, requireRbac("radiology",null,null,"create"), async (req: Request, res: Response): Promise<void> => {
   try {
     const { id } = req.params;
-    if (!(await radAppointmentInScope(req, res, parseInt(id)))) return;
+    if (!(await radAppointmentInScope(req, res, parseInt(String(id))))) return;
     const { reason } = req.body;
 
-    const appt = await db.execute(sql`SELECT * FROM radiology_appointments WHERE id = ${parseInt(id)}`);
+    const appt = await db.execute(sql`SELECT * FROM radiology_appointments WHERE id = ${parseInt(String(id))}`);
     if (appt.rows.length === 0) { res.status(404).json({ error: "Appointment not found" }); return; }
     const a = appt.rows[0] as any;
 
@@ -1645,7 +1646,7 @@ router.post("/radiology/appointments/:id/cancel", requireAuth, requireRbac("radi
       await db.execute(sql`UPDATE radiology_slots SET status = 'available', order_id = NULL, patient_id = NULL, booked_by = NULL, booked_at = NULL WHERE id = ${a.slot_id}`);
     }
     // Update appointment
-    await db.execute(sql`UPDATE radiology_appointments SET status = 'cancelled', cancellation_reason = ${reason || null}, updated_at = NOW() WHERE id = ${parseInt(id)}`);
+    await db.execute(sql`UPDATE radiology_appointments SET status = 'cancelled', cancellation_reason = ${reason || null}, updated_at = NOW() WHERE id = ${parseInt(String(id))}`);
     // Revert order status
     if (a.order_id) {
       await db.execute(sql`UPDATE radiology_orders SET status = 'slot_booking', scheduled_datetime = NULL, assigned_modality_id = NULL, updated_at = NOW() WHERE id = ${a.order_id}`);
@@ -1660,10 +1661,10 @@ router.post("/radiology/appointments/:id/cancel", requireAuth, requireRbac("radi
 router.post("/radiology/appointments/:id/reschedule", requireAuth, requireRbac("radiology",null,null,"create"), async (req: Request, res: Response): Promise<void> => {
   try {
     const { id } = req.params;
-    if (!(await radAppointmentInScope(req, res, parseInt(id)))) return;
+    if (!(await radAppointmentInScope(req, res, parseInt(String(id))))) return;
     const { new_slot_id } = req.body;
 
-    const appt = await db.execute(sql`SELECT * FROM radiology_appointments WHERE id = ${parseInt(id)}`);
+    const appt = await db.execute(sql`SELECT * FROM radiology_appointments WHERE id = ${parseInt(String(id))}`);
     if (appt.rows.length === 0) { res.status(404).json({ error: "Appointment not found" }); return; }
     const a = appt.rows[0] as any;
 
@@ -1681,7 +1682,7 @@ router.post("/radiology/appointments/:id/reschedule", requireAuth, requireRbac("
     await db.execute(sql`UPDATE radiology_slots SET status = 'booked', order_id = ${a.order_id}, patient_id = ${a.patient_id}, booked_by = ${user?.id || null}, booked_at = NOW() WHERE id = ${new_slot_id}`);
 
     // Mark old appointment as rescheduled
-    await db.execute(sql`UPDATE radiology_appointments SET status = 'rescheduled', updated_at = NOW() WHERE id = ${parseInt(id)}`);
+    await db.execute(sql`UPDATE radiology_appointments SET status = 'rescheduled', updated_at = NOW() WHERE id = ${parseInt(String(id))}`);
 
     // Create new appointment
     const apptNum = `APT/${new Date().getFullYear()}/${Date.now().toString().slice(-6)}`;
@@ -1693,14 +1694,14 @@ router.post("/radiology/appointments/:id/reschedule", requireAuth, requireRbac("
       ) VALUES (
         ${a.order_id}, ${a.patient_id}, ${ns.modality_id}, ${new_slot_id},
         ${apptNum}, ${ns.slot_date}, ${ns.slot_start_time},
-        ${ns.duration_mins || 15}, ${parseInt(id)}, 'scheduled'
+        ${ns.duration_mins || 15}, ${parseInt(String(id))}, 'scheduled'
       ) RETURNING *
     `);
 
     // Update order
     await db.execute(sql`UPDATE radiology_orders SET assigned_modality_id = ${ns.modality_id}, scheduled_datetime = ${ns.slot_date + " " + ns.slot_start_time}, updated_at = NOW() WHERE id = ${a.order_id}`);
 
-    res.json({ old_appointment_id: parseInt(id), new_appointment: newAppt.rows[0] });
+    res.json({ old_appointment_id: parseInt(String(id)), new_appointment: newAppt.rows[0] });
   } catch (err: any) {
     res.status(500).json({ error: err.message });
   }
@@ -1710,10 +1711,10 @@ router.post("/radiology/appointments/:id/reschedule", requireAuth, requireRbac("
 router.post("/radiology/appointments/:id/checkin", requireAuth, requireRbac("radiology",null,null,"create"), async (req: Request, res: Response): Promise<void> => {
   try {
     const { id } = req.params;
-    if (!(await radAppointmentInScope(req, res, parseInt(id)))) return;
+    if (!(await radAppointmentInScope(req, res, parseInt(String(id))))) return;
     const result = await db.execute(sql`
       UPDATE radiology_appointments SET status = 'checked_in', check_in_time = NOW(), updated_at = NOW()
-      WHERE id = ${parseInt(id)} AND status = 'scheduled' RETURNING *
+      WHERE id = ${parseInt(String(id))} AND status = 'scheduled' RETURNING *
     `);
     if (result.rows.length === 0) { res.status(404).json({ error: "Appointment not found or not in scheduled status" }); return; }
     // Update order too
@@ -1866,7 +1867,7 @@ router.post("/radiology/checkin/initialize", requireAuth, requireRbac("radiology
 router.get("/radiology/checkin/:id", requireAuth, requireRbac("radiology",null,null,"view"), async (req: Request, res: Response): Promise<void> => {
   try {
     const { id } = req.params;
-    if (!(await radCheckinInScope(req, res, parseInt(id)))) return;
+    if (!(await radCheckinInScope(req, res, parseInt(String(id))))) return;
     const result = await db.execute(sql`
       SELECT c.*,
              o.order_number, o.accession_number, o.investigation_name, o.modality,
@@ -1879,7 +1880,7 @@ router.get("/radiology/checkin/:id", requireAuth, requireRbac("radiology",null,n
       JOIN radiology_orders o ON o.id = c.order_id
       JOIN patients p ON p.id = c.patient_id
       LEFT JOIN walkin_registrations wr ON wr.id = c.walkin_registration_id
-      WHERE c.id = ${parseInt(id)}
+      WHERE c.id = ${parseInt(String(id))}
     `);
     if (result.rows.length === 0) { res.status(404).json({ error: "Check-in not found" }); return; }
     res.json(result.rows[0]);
@@ -1892,7 +1893,7 @@ router.get("/radiology/checkin/:id", requireAuth, requireRbac("radiology",null,n
 router.patch("/radiology/checkin/:id", requireAuth, requireRbac("radiology",null,null,"edit"), async (req: Request, res: Response): Promise<void> => {
   try {
     const { id } = req.params;
-    if (!(await radCheckinInScope(req, res, parseInt(id)))) return;
+    if (!(await radCheckinInScope(req, res, parseInt(String(id))))) return;
     const updates = req.body;
     const user = (req as any).user;
 
@@ -1924,7 +1925,7 @@ router.patch("/radiology/checkin/:id", requireAuth, requireRbac("radiology",null
     }
 
     const result = await db.execute(sql.raw(`
-      UPDATE radiology_checkins SET ${setClauses.join(", ")} WHERE id = ${parseInt(id)} RETURNING *
+      UPDATE radiology_checkins SET ${setClauses.join(", ")} WHERE id = ${parseInt(String(id))} RETURNING *
     `));
     if (result.rows.length === 0) { res.status(404).json({ error: "Check-in not found" }); return; }
     res.json(result.rows[0]);
@@ -1937,11 +1938,11 @@ router.patch("/radiology/checkin/:id", requireAuth, requireRbac("radiology",null
 router.post("/radiology/checkin/:id/complete", requireAuth, requireRbac("radiology",null,null,"create"), async (req: Request, res: Response): Promise<void> => {
   try {
     const { id } = req.params;
-    if (!(await radCheckinInScope(req, res, parseInt(id)))) return;
+    if (!(await radCheckinInScope(req, res, parseInt(String(id))))) return;
     const user = (req as any).user;
 
     // Get current checkin state
-    const checkin = await db.execute(sql`SELECT * FROM radiology_checkins WHERE id = ${parseInt(id)}`);
+    const checkin = await db.execute(sql`SELECT * FROM radiology_checkins WHERE id = ${parseInt(String(id))}`);
     if (checkin.rows.length === 0) { res.status(404).json({ error: "Check-in not found" }); return; }
     const c = checkin.rows[0] as any;
 
@@ -1964,7 +1965,7 @@ router.post("/radiology/checkin/:id/complete", requireAuth, requireRbac("radiolo
         checklist_complete = true, checkin_status = 'completed',
         checkin_completed_at = NOW(), checkin_completed_by = ${user?.id || null},
         updated_at = NOW()
-      WHERE id = ${parseInt(id)} RETURNING *
+      WHERE id = ${parseInt(String(id))} RETURNING *
     `);
 
     // Update order status to checked_in
@@ -2052,7 +2053,7 @@ router.get("/radiology/acquisition/:id", requireAuth, requireRbac("radiology",nu
       JOIN radiology_orders o ON o.id = a.order_id
       JOIN patients p ON p.id = a.patient_id
       LEFT JOIN walkin_registrations wr ON wr.id = o.walkin_registration_id
-      WHERE a.id = ${parseInt(id)}
+      WHERE a.id = ${parseInt(String(id))}
     `);
     if (!result.rows[0]) return res.status(404).json({ error: "Acquisition not found" });
     res.json(result.rows[0]);
@@ -2080,7 +2081,7 @@ router.patch("/radiology/acquisition/:id", requireAuth, requireRbac("radiology",
         updateSql = sql`${updateSql}, ${sql.raw(f)} = ${fields[f]}`;
       }
     }
-    updateSql = sql`${updateSql} WHERE id = ${parseInt(id)} RETURNING *`;
+    updateSql = sql`${updateSql} WHERE id = ${parseInt(String(id))} RETURNING *`;
     const result = await db.execute(updateSql);
     res.json(result.rows[0]);
   } catch (err: any) {
@@ -2091,7 +2092,7 @@ router.patch("/radiology/acquisition/:id", requireAuth, requireRbac("radiology",
 router.post("/radiology/acquisition/:id/complete", requireAuth, requireRbac("radiology",null,null,"create"), async (req: Request, res: Response) => {
   try {
     const { id } = req.params;
-    const acqRes = await db.execute(sql`SELECT * FROM radiology_acquisitions WHERE id = ${parseInt(id)}`);
+    const acqRes = await db.execute(sql`SELECT * FROM radiology_acquisitions WHERE id = ${parseInt(String(id))}`);
     if (!acqRes.rows[0]) return res.status(404).json({ error: "Acquisition not found" });
     const acq: any = acqRes.rows[0];
 
@@ -2099,7 +2100,7 @@ router.post("/radiology/acquisition/:id/complete", requireAuth, requireRbac("rad
 
     const result = await db.execute(sql`
       UPDATE radiology_acquisitions SET status = 'completed', completed_at = NOW(), updated_at = NOW()
-      WHERE id = ${parseInt(id)} RETURNING *
+      WHERE id = ${parseInt(String(id))} RETURNING *
     `);
 
     await db.execute(sql`UPDATE radiology_orders SET status = 'images_acquired', updated_at = NOW() WHERE id = ${acq.order_id}`);
@@ -2341,7 +2342,7 @@ router.get("/radiology/dashboard/walkin-kpis", requireAuth, requireRbac("radiolo
 router.get("/radiology/reports/:id", requireAuth, requireRbac("radiology",null,null,"view"), async (req: Request, res: Response) => {
   try {
     const { id } = req.params;
-    if (!(await radReportInScope(req, res, parseInt(id)))) return;
+    if (!(await radReportInScope(req, res, parseInt(String(id))))) return;
     const result = await db.execute(sql`
       SELECT r.*,
              o.order_number, o.accession_number, o.investigation_name, o.modality as order_modality,
@@ -2356,12 +2357,12 @@ router.get("/radiology/reports/:id", requireAuth, requireRbac("radiology",null,n
       JOIN patients p ON p.id = r.patient_id
       LEFT JOIN radiology_acquisitions a ON a.id = r.acquisition_id
       LEFT JOIN walkin_registrations wr ON wr.id = o.walkin_registration_id
-      WHERE r.id = ${parseInt(id)}
+      WHERE r.id = ${parseInt(String(id))}
     `);
     if (!result.rows[0]) return res.status(404).json({ error: "Report not found" });
 
-    const amendments = await db.execute(sql`SELECT * FROM radiology_report_amendments WHERE report_id = ${parseInt(id)} ORDER BY amendment_number`);
-    const notifications = await db.execute(sql`SELECT * FROM radiology_critical_notifications WHERE report_id = ${parseInt(id)} ORDER BY attempted_at`);
+    const amendments = await db.execute(sql`SELECT * FROM radiology_report_amendments WHERE report_id = ${parseInt(String(id))} ORDER BY amendment_number`);
+    const notifications = await db.execute(sql`SELECT * FROM radiology_critical_notifications WHERE report_id = ${parseInt(String(id))} ORDER BY attempted_at`);
 
     res.json({ ...result.rows[0], amendments: amendments.rows, critical_notifications: notifications.rows });
   } catch (err: any) {
@@ -2372,10 +2373,10 @@ router.get("/radiology/reports/:id", requireAuth, requireRbac("radiology",null,n
 router.patch("/radiology/reports/:id", requireAuth, requireRbac("radiology",null,null,"edit"), async (req: Request, res: Response) => {
   try {
     const { id } = req.params;
-    if (!(await radReportInScope(req, res, parseInt(id)))) return;
+    if (!(await radReportInScope(req, res, parseInt(String(id))))) return;
     const fields = req.body;
 
-    const reportRes = await db.execute(sql`SELECT status FROM radiology_reports WHERE id = ${parseInt(id)}`);
+    const reportRes = await db.execute(sql`SELECT status FROM radiology_reports WHERE id = ${parseInt(String(id))}`);
     if (!reportRes.rows[0]) return res.status(404).json({ error: "Report not found" });
     const report: any = reportRes.rows[0];
     if (report.status === 'final') return res.status(400).json({ error: "Finalized reports cannot be edited. Use amendment workflow." });
@@ -2389,7 +2390,7 @@ router.patch("/radiology/reports/:id", requireAuth, requireRbac("radiology",null
         updateSql = sql`${updateSql}, ${sql.raw(f)} = ${fields[f]}`;
       }
     }
-    updateSql = sql`${updateSql} WHERE id = ${parseInt(id)} RETURNING *`;
+    updateSql = sql`${updateSql} WHERE id = ${parseInt(String(id))} RETURNING *`;
     const result = await db.execute(updateSql);
     res.json(result.rows[0]);
   } catch (err: any) {
@@ -2400,13 +2401,13 @@ router.patch("/radiology/reports/:id", requireAuth, requireRbac("radiology",null
 router.post("/radiology/reports/:id/finalize", requireAuth, requireRbac("radiology",null,null,"create"), async (req: Request, res: Response) => {
   try {
     const { id } = req.params;
-    if (!(await radReportInScope(req, res, parseInt(id)))) return;
+    if (!(await radReportInScope(req, res, parseInt(String(id))))) return;
     const user = (req as any).user;
 
     const reportRes = await db.execute(sql`
       SELECT r.*, o.source FROM radiology_reports r
       JOIN radiology_orders o ON o.id = r.order_id
-      WHERE r.id = ${parseInt(id)}
+      WHERE r.id = ${parseInt(String(id))}
     `);
     if (!reportRes.rows[0]) return res.status(404).json({ error: "Report not found" });
     const report: any = reportRes.rows[0];
@@ -2425,7 +2426,7 @@ router.post("/radiology/reports/:id/finalize", requireAuth, requireRbac("radiolo
       UPDATE radiology_reports SET
         status = 'final', finalized_at = NOW(), finalized_by = ${user?.id || null},
         tat_minutes = ${tat}, updated_at = NOW()
-      WHERE id = ${parseInt(id)} RETURNING *
+      WHERE id = ${parseInt(String(id))} RETURNING *
     `);
 
     await db.execute(sql`UPDATE radiology_orders SET status = 'reported', updated_at = NOW() WHERE id = ${report.order_id}`);
@@ -2463,13 +2464,13 @@ router.post("/radiology/reports/:id/finalize", requireAuth, requireRbac("radiolo
 router.post("/radiology/reports/:id/amend", requireAuth, requireRbac("radiology",null,null,"create"), async (req: Request, res: Response) => {
   try {
     const { id } = req.params;
-    if (!(await radReportInScope(req, res, parseInt(id)))) return;
+    if (!(await radReportInScope(req, res, parseInt(String(id))))) return;
     const { reason, new_findings, new_impression, new_recommendations } = req.body;
     const user = (req as any).user;
 
     if (!reason) return res.status(400).json({ error: "Amendment reason is required" });
 
-    const reportRes = await db.execute(sql`SELECT * FROM radiology_reports WHERE id = ${parseInt(id)}`);
+    const reportRes = await db.execute(sql`SELECT * FROM radiology_reports WHERE id = ${parseInt(String(id))}`);
     if (!reportRes.rows[0]) return res.status(404).json({ error: "Report not found" });
     const report: any = reportRes.rows[0];
 
@@ -2477,14 +2478,14 @@ router.post("/radiology/reports/:id/amend", requireAuth, requireRbac("radiology"
       return res.status(400).json({ error: "Only finalized reports can be amended" });
     }
 
-    const countRes = await db.execute(sql`SELECT COUNT(*)::int as count FROM radiology_report_amendments WHERE report_id = ${parseInt(id)}`);
+    const countRes = await db.execute(sql`SELECT COUNT(*)::int as count FROM radiology_report_amendments WHERE report_id = ${parseInt(String(id))}`);
     const amendNum = (countRes.rows[0] as any).count + 1;
 
     await db.execute(sql`
       INSERT INTO radiology_report_amendments (report_id, order_id, amendment_number, amended_by, amended_by_name,
         reason, previous_findings, previous_impression, previous_recommendations,
         new_findings, new_impression, new_recommendations, finalized_at)
-      VALUES (${parseInt(id)}, ${report.order_id}, ${amendNum}, ${user?.id || null}, ${user?.full_name || 'Unknown'},
+      VALUES (${parseInt(String(id))}, ${report.order_id}, ${amendNum}, ${user?.id || null}, ${user?.full_name || 'Unknown'},
         ${reason}, ${report.findings}, ${report.impression}, ${report.recommendations},
         ${new_findings || report.findings}, ${new_impression || report.impression},
         ${new_recommendations || report.recommendations}, NOW())
@@ -2497,7 +2498,7 @@ router.post("/radiology/reports/:id/amend", requireAuth, requireRbac("radiology"
         impression = ${new_impression || report.impression},
         recommendations = ${new_recommendations || report.recommendations},
         updated_at = NOW()
-      WHERE id = ${parseInt(id)} RETURNING *
+      WHERE id = ${parseInt(String(id))} RETURNING *
     `);
 
     res.json(result.rows[0]);
@@ -2538,8 +2539,8 @@ router.post("/radiology/critical-notifications", requireAuth, requireRbac("radio
 router.get("/radiology/critical-notifications/:orderId", requireAuth, requireRbac("radiology",null,null,"view"), async (req: Request, res: Response) => {
   try {
     const { orderId } = req.params;
-    if (!(await radOrderInScope(req, res, parseInt(orderId)))) return;
-    const result = await db.execute(sql`SELECT * FROM radiology_critical_notifications WHERE order_id = ${parseInt(orderId)} ORDER BY attempted_at`);
+    if (!(await radOrderInScope(req, res, parseInt(String(orderId))))) return;
+    const result = await db.execute(sql`SELECT * FROM radiology_critical_notifications WHERE order_id = ${parseInt(String(orderId))} ORDER BY attempted_at`);
     res.json(result.rows);
   } catch (err: any) {
     res.status(500).json({ error: err.message });
@@ -2616,7 +2617,7 @@ router.post("/radiology/deliveries/initialize", requireAuth, requireRbac("radiol
 router.get("/radiology/deliveries/:id", requireAuth, requireRbac("radiology",null,null,"view"), async (req: Request, res: Response) => {
   try {
     const { id } = req.params;
-    if (!(await radDeliveryInScope(req, res, parseInt(id)))) return;
+    if (!(await radDeliveryInScope(req, res, parseInt(String(id))))) return;
     const result = await db.execute(sql`
       SELECT d.*,
              r.status as report_status, r.is_critical, r.finalized_at, r.findings, r.impression, r.recommendations,
@@ -2628,11 +2629,11 @@ router.get("/radiology/deliveries/:id", requireAuth, requireRbac("radiology",nul
       JOIN radiology_orders o ON o.id = d.order_id
       JOIN patients p ON p.id = d.patient_id
       LEFT JOIN walkin_registrations wr ON wr.id = d.walkin_registration_id
-      WHERE d.id = ${parseInt(id)}
+      WHERE d.id = ${parseInt(String(id))}
     `);
     if (!result.rows[0]) return res.status(404).json({ error: "Delivery not found" });
 
-    const accessLogs = await db.execute(sql`SELECT * FROM radiology_report_access_log WHERE delivery_id = ${parseInt(id)} ORDER BY accessed_at DESC`);
+    const accessLogs = await db.execute(sql`SELECT * FROM radiology_report_access_log WHERE delivery_id = ${parseInt(String(id))} ORDER BY accessed_at DESC`);
     res.json({ ...result.rows[0], access_logs: accessLogs.rows });
   } catch (err: any) {
     res.status(500).json({ error: err.message });
@@ -2642,7 +2643,7 @@ router.get("/radiology/deliveries/:id", requireAuth, requireRbac("radiology",nul
 router.patch("/radiology/deliveries/:id", requireAuth, requireRbac("radiology",null,null,"edit"), async (req: Request, res: Response) => {
   try {
     const { id } = req.params;
-    if (!(await radDeliveryInScope(req, res, parseInt(id)))) return;
+    if (!(await radDeliveryInScope(req, res, parseInt(String(id))))) return;
     const fields = req.body;
     const allowedFields = [
       'patient_whatsapp_sent','patient_whatsapp_sent_at','patient_sms_sent','patient_sms_sent_at',
@@ -2660,7 +2661,7 @@ router.patch("/radiology/deliveries/:id", requireAuth, requireRbac("radiology",n
     if (fields.report_printed) {
       updateSql = sql`${updateSql}, print_count = print_count + 1`;
     }
-    updateSql = sql`${updateSql} WHERE id = ${parseInt(id)} RETURNING *`;
+    updateSql = sql`${updateSql} WHERE id = ${parseInt(String(id))} RETURNING *`;
     const result = await db.execute(updateSql);
     res.json(result.rows[0]);
   } catch (err: any) {
@@ -2671,7 +2672,7 @@ router.patch("/radiology/deliveries/:id", requireAuth, requireRbac("radiology",n
 router.post("/radiology/deliveries/:id/counter-collect", requireAuth, requireRbac("radiology",null,null,"create"), async (req: Request, res: Response) => {
   try {
     const { id } = req.params;
-    if (!(await radDeliveryInScope(req, res, parseInt(id)))) return;
+    if (!(await radDeliveryInScope(req, res, parseInt(String(id))))) return;
     const { collected_by_name, collected_by_relation, collector_id_verified } = req.body;
 
     const result = await db.execute(sql`
@@ -2681,14 +2682,14 @@ router.post("/radiology/deliveries/:id/counter-collect", requireAuth, requireRba
         collected_by_relation = ${collected_by_relation || null},
         collector_id_verified = ${collector_id_verified || false},
         updated_at = NOW()
-      WHERE id = ${parseInt(id)} RETURNING *
+      WHERE id = ${parseInt(String(id))} RETURNING *
     `);
 
     const del: any = result.rows[0];
     if (del) {
       await db.execute(sql`
         INSERT INTO radiology_report_access_log (patient_id, report_id, delivery_id, access_type, notes)
-        VALUES (${del.patient_id}, ${del.report_id}, ${parseInt(id)}, 'counter',
+        VALUES (${del.patient_id}, ${del.report_id}, ${parseInt(String(id))}, 'counter',
           ${collected_by_name ? `Collected by ${collected_by_name} (${collected_by_relation || 'self'})` : 'Self collection'})
       `);
     }
@@ -2701,7 +2702,7 @@ router.post("/radiology/deliveries/:id/counter-collect", requireAuth, requireRba
 router.post("/radiology/deliveries/:id/send", requireAuth, requireRbac("radiology",null,null,"create"), async (req: Request, res: Response) => {
   try {
     const { id } = req.params;
-    if (!(await radDeliveryInScope(req, res, parseInt(id)))) return;
+    if (!(await radDeliveryInScope(req, res, parseInt(String(id))))) return;
     const { channel } = req.body;
 
     const delRes = await db.execute(sql`
@@ -2712,7 +2713,7 @@ router.post("/radiology/deliveries/:id/send", requireAuth, requireRbac("radiolog
       JOIN patients p ON p.id = d.patient_id
       JOIN radiology_orders o ON o.id = d.order_id
       LEFT JOIN walkin_registrations wr ON wr.id = d.walkin_registration_id
-      WHERE d.id = ${parseInt(id)}
+      WHERE d.id = ${parseInt(String(id))}
     `);
     if (!delRes.rows[0]) return res.status(404).json({ error: "Delivery not found" });
     const del: any = delRes.rows[0];
@@ -2749,15 +2750,15 @@ router.post("/radiology/deliveries/:id/send", requireAuth, requireRbac("radiolog
         return res.status(400).json({ error: "Invalid channel" });
     }
 
-    await db.execute(sql.raw(`UPDATE radiology_report_deliveries SET ${updateField}, updated_at = NOW() WHERE id = ${parseInt(id)}`));
+    await db.execute(sql.raw(`UPDATE radiology_report_deliveries SET ${updateField}, updated_at = NOW() WHERE id = ${parseInt(String(id))}`));
 
     await db.execute(sql`
       INSERT INTO radiology_report_access_log (patient_id, report_id, delivery_id, access_type, notes)
-      VALUES (${del.patient_id}, ${del.report_id}, ${parseInt(id)}, ${accessType},
+      VALUES (${del.patient_id}, ${del.report_id}, ${parseInt(String(id))}, ${accessType},
         ${`${channel} sent to ${del.first_name} ${del.last_name}`})
     `);
 
-    const updated = await db.execute(sql`SELECT * FROM radiology_report_deliveries WHERE id = ${parseInt(id)}`);
+    const updated = await db.execute(sql`SELECT * FROM radiology_report_deliveries WHERE id = ${parseInt(String(id))}`);
     res.json({ ...updated.rows[0], message: `${channel} delivery logged successfully` });
   } catch (err: any) {
     res.status(500).json({ error: err.message });
@@ -2767,19 +2768,19 @@ router.post("/radiology/deliveries/:id/send", requireAuth, requireRbac("radiolog
 router.post("/radiology/deliveries/:id/print", requireAuth, requireRbac("radiology",null,null,"create"), async (req: Request, res: Response) => {
   try {
     const { id } = req.params;
-    if (!(await radDeliveryInScope(req, res, parseInt(id)))) return;
+    if (!(await radDeliveryInScope(req, res, parseInt(String(id))))) return;
     const { is_duplicate } = req.body;
 
     const result = await db.execute(sql`
       UPDATE radiology_report_deliveries SET
         report_printed = true, printed_at = NOW(), print_count = print_count + 1, updated_at = NOW()
-      WHERE id = ${parseInt(id)} RETURNING *
+      WHERE id = ${parseInt(String(id))} RETURNING *
     `);
     const del: any = result.rows[0];
     if (del) {
       await db.execute(sql`
         INSERT INTO radiology_report_access_log (patient_id, report_id, delivery_id, access_type, notes)
-        VALUES (${del.patient_id}, ${del.report_id}, ${parseInt(id)}, 'print',
+        VALUES (${del.patient_id}, ${del.report_id}, ${parseInt(String(id))}, 'print',
           ${is_duplicate ? 'DUPLICATE print' : 'Original print'})
       `);
     }
@@ -2792,16 +2793,16 @@ router.post("/radiology/deliveries/:id/print", requireAuth, requireRbac("radiolo
 router.post("/radiology/deliveries/:id/burn-cd", requireAuth, requireRbac("radiology",null,null,"create"), async (req: Request, res: Response) => {
   try {
     const { id } = req.params;
-    if (!(await radDeliveryInScope(req, res, parseInt(id)))) return;
+    if (!(await radDeliveryInScope(req, res, parseInt(String(id))))) return;
     const result = await db.execute(sql`
       UPDATE radiology_report_deliveries SET cd_burned = true, cd_burned_at = NOW(), updated_at = NOW()
-      WHERE id = ${parseInt(id)} RETURNING *
+      WHERE id = ${parseInt(String(id))} RETURNING *
     `);
     const del: any = result.rows[0];
     if (del) {
       await db.execute(sql`
         INSERT INTO radiology_report_access_log (patient_id, report_id, delivery_id, access_type, notes)
-        VALUES (${del.patient_id}, ${del.report_id}, ${parseInt(id)}, 'cd', 'CD/DVD burned')
+        VALUES (${del.patient_id}, ${del.report_id}, ${parseInt(String(id))}, 'cd', 'CD/DVD burned')
       `);
     }
     res.json(result.rows[0]);
@@ -2876,7 +2877,7 @@ router.patch("/radiology/portable/requests/:id", requireAuth, requireRbac("radio
     const { status, assigned_technologist_name, portable_equipment, transport_notes, completion_notes } = req.body;
     const user = (req as any).user;
 
-    const reqRes = await db.execute(sql`SELECT * FROM radiology_portable_requests WHERE id = ${parseInt(id)}`);
+    const reqRes = await db.execute(sql`SELECT * FROM radiology_portable_requests WHERE id = ${parseInt(String(id))}`);
     if (!reqRes.rows[0]) return res.status(404).json({ error: "Request not found" });
     if (!(await radOrderInScope(req, res, (reqRes.rows[0] as any).order_id))) return;
 
@@ -2892,7 +2893,7 @@ router.patch("/radiology/portable/requests/:id", requireAuth, requireRbac("radio
     if (portable_equipment) updateSql = sql`${updateSql}, portable_equipment = ${portable_equipment}`;
     if (transport_notes) updateSql = sql`${updateSql}, transport_notes = ${transport_notes}`;
     if (completion_notes) updateSql = sql`${updateSql}, completion_notes = ${completion_notes}`;
-    updateSql = sql`${updateSql} WHERE id = ${parseInt(id)} RETURNING *`;
+    updateSql = sql`${updateSql} WHERE id = ${parseInt(String(id))} RETURNING *`;
 
     const result = await db.execute(updateSql);
     res.json(result.rows[0]);
@@ -2965,14 +2966,14 @@ router.patch("/radiology/icu/standing-orders/:id", requireAuth, requireRbac("rad
     const { id } = req.params;
     const { is_active, end_date } = req.body;
 
-    const soR = await db.execute(sql`SELECT patient_id FROM radiology_icu_standing_orders WHERE id = ${parseInt(id)}`);
+    const soR = await db.execute(sql`SELECT patient_id FROM radiology_icu_standing_orders WHERE id = ${parseInt(String(id))}`);
     if (!soR.rows[0]) return res.status(404).json({ error: "Standing order not found" });
     if (!(await patientInScope(req, res, (soR.rows[0] as any).patient_id))) return;
 
     let updateSql = sql`UPDATE radiology_icu_standing_orders SET updated_at = NOW()`;
     if (is_active !== undefined) updateSql = sql`${updateSql}, is_active = ${is_active}`;
     if (end_date) updateSql = sql`${updateSql}, end_date = ${end_date}`;
-    updateSql = sql`${updateSql} WHERE id = ${parseInt(id)} RETURNING *`;
+    updateSql = sql`${updateSql} WHERE id = ${parseInt(String(id))} RETURNING *`;
 
     const result = await db.execute(updateSql);
     res.json(result.rows[0]);
@@ -2984,7 +2985,7 @@ router.patch("/radiology/icu/standing-orders/:id", requireAuth, requireRbac("rad
 router.post("/radiology/icu/standing-orders/:id/execute", requireAuth, requireRbac("radiology",null,null,"create"), async (req: Request, res: Response) => {
   try {
     const { id } = req.params;
-    const soRes = await db.execute(sql`SELECT * FROM radiology_icu_standing_orders WHERE id = ${parseInt(id)}`);
+    const soRes = await db.execute(sql`SELECT * FROM radiology_icu_standing_orders WHERE id = ${parseInt(String(id))}`);
     if (!soRes.rows[0]) return res.status(404).json({ error: "Standing order not found" });
     const so: any = soRes.rows[0];
     if (!(await patientInScope(req, res, so.patient_id))) return;
@@ -3002,7 +3003,7 @@ router.post("/radiology/icu/standing-orders/:id/execute", requireAuth, requireRb
       UPDATE radiology_icu_standing_orders SET
         total_executed = total_executed + 1, last_executed_at = NOW(),
         next_due_at = ${nextDue.toISOString()}, updated_at = NOW()
-      WHERE id = ${parseInt(id)} RETURNING *
+      WHERE id = ${parseInt(String(id))} RETURNING *
     `);
 
     res.json(result.rows[0]);
@@ -3016,11 +3017,11 @@ router.post("/radiology/icu/standing-orders/:id/execute", requireAuth, requireRb
 router.get("/radiology/billing/gate/check/:orderId", requireAuth, requireRbac("radiology",null,null,"view"), async (req: Request, res: Response) => {
   try {
     const { orderId } = req.params;
-    if (!(await radOrderInScope(req, res, parseInt(orderId)))) return;
+    if (!(await radOrderInScope(req, res, parseInt(String(orderId))))) return;
     const orderRes = await db.execute(sql`
       SELECT o.*, p.first_name, p.last_name FROM radiology_orders o
       LEFT JOIN patients p ON p.id = o.patient_id
-      WHERE o.id = ${parseInt(orderId)}
+      WHERE o.id = ${parseInt(String(orderId))}
     `);
     if (!orderRes.rows[0]) return res.status(404).json({ error: "Order not found" });
     const order: any = orderRes.rows[0];
@@ -3033,7 +3034,7 @@ router.get("/radiology/billing/gate/check/:orderId", requireAuth, requireRbac("r
     }
 
     const billRes = await db.execute(sql`
-      SELECT * FROM radiology_order_bills WHERE radiology_order_id = ${parseInt(orderId)} AND (payment_status = 'paid' OR payment_status = 'confirmed') LIMIT 1
+      SELECT * FROM radiology_order_bills WHERE radiology_order_id = ${parseInt(String(orderId))} AND (payment_status = 'paid' OR payment_status = 'confirmed') LIMIT 1
     `);
     if (billRes.rows[0]) {
       return res.json({ access_granted: true, reason: "Payment confirmed", source: order.source, bill: billRes.rows[0] });

@@ -206,7 +206,7 @@ router.get("/preauth/requests", requireRbac("billing","billing_tpa",null,"view")
 router.get("/preauth/requests/:id", requireRbac("billing","billing_tpa",null,"view"), async (req: Request, res: Response) => {
   try {
     if (req.user?.role !== "doctor") {
-      if (!(await assertEntityBranchAllowed(req, res, "preauth_requests", req.params.id))) return;
+      if (!(await assertEntityBranchAllowed(req, res, "preauth_requests", String(req.params.id)))) return;
     }
     const result = await db.execute(sql`
       SELECT pr.*, p.first_name || ' ' || p.last_name as patient_name,
@@ -372,7 +372,7 @@ router.post("/preauth/requests/:id/status", requireRbac("billing","billing_tpa",
 
 router.get("/preauth/approvals/:preauthId", requireRbac("billing","billing_tpa",null,"view"), async (req: Request, res: Response) => {
   try {
-    if (!(await assertEntityBranchAllowed(req, res, "preauth_requests", req.params.preauthId))) return;
+    if (!(await assertEntityBranchAllowed(req, res, "preauth_requests", String(req.params.preauthId)))) return;
     const result = await db.execute(sql`SELECT * FROM preauth_approvals WHERE preauth_id = ${Number(req.params.preauthId)} ORDER BY created_at DESC`);
     res.json(result.rows);
   } catch (e: any) { handleError(res, e); }
@@ -437,7 +437,7 @@ router.get("/preauth/all-open-queries", requireRbac("billing","billing_tpa",null
 
 router.get("/preauth/queries/:preauthId", requireRbac("billing","billing_tpa",null,"view"), async (req: Request, res: Response) => {
   try {
-    if (!(await assertEntityBranchAllowed(req, res, "preauth_requests", req.params.preauthId))) return;
+    if (!(await assertEntityBranchAllowed(req, res, "preauth_requests", String(req.params.preauthId)))) return;
     const result = await db.execute(sql`SELECT * FROM preauth_queries WHERE preauth_id = ${Number(req.params.preauthId)} ORDER BY query_date DESC`);
     res.json(result.rows);
   } catch (e: any) { handleError(res, e); }
@@ -467,7 +467,7 @@ router.patch("/preauth/queries/:id/respond", requireRbac("billing","billing_tpa"
     const { id } = req.params;
     const { response_text, responded_by, attachments } = req.body;
     if (!response_text) return res.status(400).json({ error: "response_text required" });
-    if (!(await assertEntityBranchAllowed(req, res, "preauth_queries", id))) return;
+    if (!(await assertEntityBranchAllowed(req, res, "preauth_queries", String(id)))) return;
     const result = await db.execute(sql`
       UPDATE preauth_queries SET
         response_text = ${response_text},
@@ -494,7 +494,7 @@ router.patch("/preauth/queries/:id/respond", requireRbac("billing","billing_tpa"
 
 router.get("/preauth/documents/:preauthId", requireRbac("billing","billing_tpa",null,"view"), async (req: Request, res: Response) => {
   try {
-    if (!(await assertEntityBranchAllowed(req, res, "preauth_requests", req.params.preauthId))) return;
+    if (!(await assertEntityBranchAllowed(req, res, "preauth_requests", String(req.params.preauthId)))) return;
     const result = await db.execute(sql`SELECT * FROM preauth_documents WHERE preauth_id = ${Number(req.params.preauthId)} ORDER BY created_at DESC`);
     res.json(result.rows);
   } catch (e: any) { handleError(res, e); }
@@ -530,7 +530,7 @@ router.post("/preauth/documents", requireRbac("billing","billing_tpa",null,"crea
 
 router.patch("/preauth/documents/:id/mark-submitted", requireRbac("billing","billing_tpa",null,"edit"), async (req: Request, res: Response) => {
   try {
-    if (!(await assertEntityBranchAllowed(req, res, "preauth_documents", req.params.id))) return;
+    if (!(await assertEntityBranchAllowed(req, res, "preauth_documents", String(req.params.id)))) return;
     const result = await db.execute(sql`
       UPDATE preauth_documents SET is_submitted_to_tpa = true, submitted_at = NOW()
       WHERE id = ${Number(req.params.id)} RETURNING *
@@ -546,7 +546,7 @@ router.patch("/preauth/documents/:id/mark-submitted", requireRbac("billing","bil
 router.post("/preauth/requests/:id/submit-email", requireRbac("billing","billing_tpa",null,"create"), async (req: Request, res: Response) => {
   try {
     const { id } = req.params;
-    if (!(await assertEntityBranchAllowed(req, res, "preauth_requests", id))) return;
+    if (!(await assertEntityBranchAllowed(req, res, "preauth_requests", String(id)))) return;
     const preauth = await db.execute(sql`
       SELECT pr.*, t.preauth_email, t.tpa_name
       FROM preauth_requests pr
@@ -578,7 +578,7 @@ router.post("/preauth/requests/:id/submit-email", requireRbac("billing","billing
 router.post("/preauth/requests/:id/submit-portal", requireRbac("billing","billing_tpa",null,"create"), async (req: Request, res: Response) => {
   try {
     const { id } = req.params;
-    if (!(await assertEntityBranchAllowed(req, res, "preauth_requests", id))) return;
+    if (!(await assertEntityBranchAllowed(req, res, "preauth_requests", String(id)))) return;
     const preauth = await db.execute(sql`
       SELECT pr.*, t.preauth_portal_url, t.tpa_name
       FROM preauth_requests pr

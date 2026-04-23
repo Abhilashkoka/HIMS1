@@ -1,3 +1,4 @@
+import { paramId } from "../lib/query";
 import { requireAuth } from "../middleware/auth";
 import { requireRbac } from "../middleware/require-permission";
 import { requirePharmacyAccess } from "../middleware/pharmacy-rbac";
@@ -56,7 +57,7 @@ router.post("/pharmacy/billing/tpa", requireAuth, requireRbac("pharmacy",null,nu
 });
 
 router.put("/pharmacy/billing/tpa/:id", requireAuth, requireRbac("pharmacy",null,null,"edit"), async (req, res) => {
-  const id = validId(req.params.id);
+  const id = paramId(req.params.id);
   if (!id) { res.status(400).json({ error: "Invalid id" }); return; }
   const body = z.object({
     tpa_name: z.string().min(1),
@@ -115,7 +116,7 @@ router.post("/pharmacy/billing/credit-accounts", requireAuth, requireRbac("pharm
 });
 
 router.put("/pharmacy/billing/credit-accounts/:id", requireAuth, requireRbac("pharmacy",null,null,"edit"), async (req, res) => {
-  const id = validId(req.params.id);
+  const id = paramId(req.params.id);
   if (!id) { res.status(400).json({ error: "Invalid id" }); return; }
   const body = z.object({
     account_name: z.string().min(1),
@@ -165,7 +166,7 @@ router.get("/pharmacy/billing/bills", requireAuth, requireRbac("pharmacy",null,n
 });
 
 router.get("/pharmacy/billing/bills/:id", requireAuth, requireRbac("pharmacy",null,null,"view"), async (req, res) => {
-  const id = validId(req.params.id);
+  const id = paramId(req.params.id);
   if (!id) { res.status(400).json({ error: "Invalid id" }); return; }
   try {
     const row = await db.execute(sql`
@@ -258,7 +259,7 @@ router.post("/pharmacy/billing/bills", requireAuth, requireRbac("pharmacy",null,
 });
 
 router.patch("/pharmacy/billing/bills/:id/payment", requireAuth, requireRbac("pharmacy",null,null,"edit"), async (req, res) => {
-  const id = validId(req.params.id);
+  const id = paramId(req.params.id);
   if (!id) { res.status(400).json({ error: "Invalid id" }); return; }
   const body = z.object({
     payment_status: z.enum(["paid", "credit", "insurance_pending", "partially_paid"]),
@@ -342,7 +343,7 @@ router.get("/pharmacy/billing/claims", requireAuth, requireRbac("pharmacy",null,
 });
 
 router.patch("/pharmacy/billing/claims/:id", requireAuth, requireRbac("pharmacy",null,null,"edit"), async (req, res) => {
-  const id = validId(req.params.id);
+  const id = paramId(req.params.id);
   if (!id) { res.status(400).json({ error: "Invalid id" }); return; }
   const body = z.object({
     status: z.enum(["submitted", "under_review", "approved", "partially_approved", "rejected", "paid"]),

@@ -1,3 +1,4 @@
+import { paramId } from "../lib/query";
 import { requireAuth } from "../middleware/auth";
 import { requireRbac } from "../middleware/require-permission";
 import { requirePharmacyAccess } from "../middleware/pharmacy-rbac";
@@ -38,7 +39,7 @@ router.get("/pharmacy/returns", requireAuth, requireRbac("pharmacy",null,null,"v
 });
 
 router.get("/pharmacy/returns/:id", requireAuth, requireRbac("pharmacy",null,null,"view"), async (req, res) => {
-  const id = validId(req.params.id);
+  const id = paramId(req.params.id);
   if (!id) { res.status(400).json({ error: "Invalid id" }); return; }
   try {
     const row = await db.execute(sql`
@@ -79,7 +80,7 @@ router.get("/pharmacy/returns/lookup-bill/:billNumber", requireAuth, requireRbac
 });
 
 router.get("/pharmacy/returns/ipd-items/:admissionId", requireAuth, requireRbac("pharmacy",null,null,"view"), async (req, res) => {
-  const admissionId = validId(req.params.admissionId);
+  const admissionId = paramId(req.params.admissionId);
   if (!admissionId) { res.status(400).json({ error: "Invalid admission id" }); return; }
   try {
     const bills = await db.execute(sql`
@@ -175,7 +176,7 @@ router.post("/pharmacy/returns", requireAuth, requireRbac("pharmacy",null,null,"
 });
 
 router.patch("/pharmacy/returns/:id/status", requireAuth, requireRbac("pharmacy",null,null,"edit"), async (req, res) => {
-  const id = validId(req.params.id);
+  const id = paramId(req.params.id);
   if (!id) { res.status(400).json({ error: "Invalid id" }); return; }
   const body = z.object({
     status: z.enum(["pending", "approved", "completed", "rejected"]),

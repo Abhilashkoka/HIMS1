@@ -9,6 +9,7 @@ import {
   emitAdmissionCreated,
   emitAdmissionDischarged,
 } from "../services/public-api/domain-events";
+import { paramId } from "../lib/query";
 
 async function checkTpaClearanceForDischarge(admissionId: number): Promise<{ cleared: boolean; message: string }> {
   try {
@@ -571,7 +572,7 @@ router.post("/ipd/wards", requireAuth, requireRbac("ipd",null,null,"create"), as
 });
 
 router.patch("/ipd/wards/:id", requireAuth, requireRbac("ipd",null,null,"edit"), async (req, res): Promise<void> => {
-  const id = parseInt(req.params.id, 10);
+  const id = (paramId(req.params.id) ?? NaN);
   if (isNaN(id)) { res.status(400).json({ error: "Invalid id" }); return; }
   const parsed = wardUpdateSchema.safeParse(req.body);
   if (!parsed.success) { res.status(400).json({ error: parsed.error.message }); return; }
@@ -585,7 +586,7 @@ router.patch("/ipd/wards/:id", requireAuth, requireRbac("ipd",null,null,"edit"),
 });
 
 router.delete("/ipd/wards/:id", requireAuth, requireRbac("ipd",null,null,"delete"), async (req, res): Promise<void> => {
-  const id = parseInt(req.params.id, 10);
+  const id = (paramId(req.params.id) ?? NaN);
   if (isNaN(id)) { res.status(400).json({ error: "Invalid id" }); return; }
 
   const [existing] = await db.select({ branchId: wardsTable.branchId }).from(wardsTable).where(eq(wardsTable.id, id));

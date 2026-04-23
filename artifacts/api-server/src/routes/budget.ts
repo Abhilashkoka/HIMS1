@@ -12,6 +12,7 @@ import {
   authBranchesTable,
   BUDGET_HEADS,
 } from "@workspace/db";
+import { paramId } from "../lib/query";
 import { resolveRequestBranchScope, branchScopeWhere, branchScopeRawClause, isBranchAllowed } from "../lib/branch-scope";
 
 function effectiveBranchClause(req: any): string {
@@ -139,7 +140,7 @@ router.post("/budget/allocations/bulk", requireAuth, requireRbac("finance",null,
 });
 
 router.patch("/budget/allocations/:id", requireAuth, requireRbac("finance",null,null,"edit"), async (req, res) => {
-  const id = validId(req.params.id);
+  const id = paramId(req.params.id);
   if (!id) { res.status(400).json({ error: "Invalid ID" }); return; }
   const body = z.object({
     allocatedAmount: z.string().optional(),
@@ -282,7 +283,7 @@ router.post("/budget/revision-requests", requireAuth, requireRbac("finance",null
 });
 
 router.patch("/budget/revision-requests/:id/approve", requireAuth, requireRbac("finance",null,null,"edit"), async (req, res) => {
-  const id = validId(req.params.id);
+  const id = paramId(req.params.id);
   if (!id) { res.status(400).json({ error: "Invalid ID" }); return; }
   const body = z.object({
     approvedBy: z.string(),
@@ -311,7 +312,7 @@ router.patch("/budget/revision-requests/:id/approve", requireAuth, requireRbac("
 });
 
 router.patch("/budget/revision-requests/:id/reject", requireAuth, requireRbac("finance",null,null,"edit"), async (req, res) => {
-  const id = validId(req.params.id);
+  const id = paramId(req.params.id);
   if (!id) { res.status(400).json({ error: "Invalid ID" }); return; }
   const body = z.object({
     approvedBy: z.string(),

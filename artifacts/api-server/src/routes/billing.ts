@@ -4,6 +4,7 @@ import { Router, type IRouter } from "express";
 import { eq, desc, sql, and } from "drizzle-orm";
 import { db, billsTable, patientsTable } from "@workspace/db";
 import { resolveRequestBranchScope, branchScopeWhereNullable, isBranchAllowed } from "../lib/branch-scope";
+import { paramId } from "../lib/query";
 
 const router: IRouter = Router();
 
@@ -87,7 +88,7 @@ router.post("/bills", requireAuth, requireRbac("billing",null,null,"create"), as
 });
 
 router.get("/bills/:id", requireAuth, requireRbac("billing",null,null,"view"), async (req, res): Promise<void> => {
-  const id = parseInt(req.params.id);
+  const id = (paramId(req.params.id) ?? NaN);
 
   const [bill] = await db
     .select({

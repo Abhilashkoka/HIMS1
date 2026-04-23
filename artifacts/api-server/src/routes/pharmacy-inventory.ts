@@ -6,6 +6,7 @@ import { z } from "zod";
 import { db } from "@workspace/db";
 import { sql } from "drizzle-orm";
 import { resolveRequestBranchScope, branchScopeRawClause } from "../lib/branch-scope";
+import { paramId } from "../lib/query";
 
 const router = Router();
 router.use("/pharmacy/inventory", requireAuth, requirePharmacyAccess("stock"));
@@ -171,7 +172,7 @@ router.post("/pharmacy/inventory/indents", requireAuth, requireRbac("pharmacy",n
 });
 
 router.patch("/pharmacy/inventory/indents/:id/status", requireAuth, requireRbac("pharmacy",null,null,"edit"), async (req, res) => {
-  const id = validId(req.params.id);
+  const id = paramId(req.params.id);
   if (!id) { res.status(400).json({ error: "Invalid id" }); return; }
   const body = z.object({
     status: z.enum(["draft", "submitted", "approved", "converted_to_po", "rejected"]),

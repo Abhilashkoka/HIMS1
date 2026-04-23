@@ -1,3 +1,4 @@
+import { paramId } from "../lib/query";
 import { requireAuth } from "../middleware/auth";
 import { requireRbac } from "../middleware/require-permission";
 import { requirePharmacyAccess } from "../middleware/pharmacy-rbac";
@@ -77,7 +78,7 @@ router.post("/pharmacy/categories", requireAuth, requireRbac("pharmacy",null,nul
 });
 
 router.patch("/pharmacy/categories/:id", requireAuth, requireRbac("pharmacy",null,null,"edit"), async (req, res) => {
-  const id = validId(req.params.id);
+  const id = paramId(req.params.id);
   if (!id) { res.status(400).json({ error: "Invalid ID" }); return; }
   const body = z.object({
     name: z.string().min(1).optional(),
@@ -127,7 +128,7 @@ router.get("/pharmacy/drugs", requireAuth, requireRbac("pharmacy",null,null,"vie
 });
 
 router.get("/pharmacy/drugs/:id", requireAuth, requireRbac("pharmacy",null,null,"view"), async (req, res) => {
-  const id = validId(req.params.id);
+  const id = paramId(req.params.id);
   if (!id) { res.status(400).json({ error: "Invalid ID" }); return; }
   try {
     const result = await db.execute(sql`
@@ -204,7 +205,7 @@ router.post("/pharmacy/drugs", requireAuth, requireRbac("pharmacy",null,null,"cr
 });
 
 router.patch("/pharmacy/drugs/:id", requireAuth, requireRbac("pharmacy",null,null,"edit"), async (req, res) => {
-  const id = validId(req.params.id);
+  const id = paramId(req.params.id);
   if (!id) { res.status(400).json({ error: "Invalid ID" }); return; }
   const body = z.object({
     brandName: z.string().optional(),
@@ -251,7 +252,7 @@ router.patch("/pharmacy/drugs/:id", requireAuth, requireRbac("pharmacy",null,nul
 });
 
 router.put("/pharmacy/drugs/:id/formulary", requireAuth, requireRbac("pharmacy",null,null,"edit"), async (req, res) => {
-  const id = validId(req.params.id);
+  const id = paramId(req.params.id);
   if (!id) { res.status(400).json({ error: "Invalid ID" }); return; }
   const body = z.object({
     isFormulary: z.boolean(),
@@ -345,7 +346,7 @@ router.post("/pharmacy/interactions", requireAuth, requireRbac("pharmacy",null,n
 });
 
 router.delete("/pharmacy/interactions/:id", requireAuth, requireRbac("pharmacy",null,null,"void"), async (req, res) => {
-  const id = validId(req.params.id);
+  const id = paramId(req.params.id);
   if (!id) { res.status(400).json({ error: "Invalid ID" }); return; }
   try {
     await db.execute(sql`DELETE FROM drug_interactions WHERE id = ${id}`);
@@ -470,7 +471,7 @@ router.post("/pharmacy/racks", requireAuth, requireRbac("pharmacy",null,null,"cr
 });
 
 router.patch("/pharmacy/racks/:id", requireAuth, requireRbac("pharmacy",null,null,"edit"), async (req, res) => {
-  const id = validId(req.params.id);
+  const id = paramId(req.params.id);
   if (!id) { res.status(400).json({ error: "Invalid ID" }); return; }
   const body = z.object({
     rackCode: z.string().optional(),
@@ -556,7 +557,7 @@ router.post("/pharmacy/drug-rack-mapping", requireAuth, requireRbac("pharmacy",n
 });
 
 router.delete("/pharmacy/drug-rack-mapping/:id", requireAuth, requireRbac("pharmacy",null,null,"void"), async (req, res) => {
-  const id = validId(req.params.id);
+  const id = paramId(req.params.id);
   if (!id) { res.status(400).json({ error: "Invalid ID" }); return; }
   try {
     await db.execute(sql`DELETE FROM drug_rack_mapping WHERE id = ${id}`);
@@ -633,7 +634,7 @@ router.get("/pharmacy/patients", requireAuth, requireRbac("pharmacy",null,null,"
 });
 
 router.get("/pharmacy/patients/:id", requireAuth, requireRbac("pharmacy",null,null,"view"), async (req, res) => {
-  const id = validId(req.params.id);
+  const id = paramId(req.params.id);
   if (!id) { res.status(400).json({ error: "Invalid id" }); return; }
   try {
     const row = await db.execute(sql`
@@ -682,7 +683,7 @@ router.post("/pharmacy/patients", requireAuth, requireRbac("pharmacy",null,null,
 });
 
 router.patch("/pharmacy/patients/:id", requireAuth, requireRbac("pharmacy",null,null,"edit"), async (req, res) => {
-  const id = validId(req.params.id);
+  const id = paramId(req.params.id);
   if (!id) { res.status(400).json({ error: "Invalid id" }); return; }
   try {
     const b = req.body;
@@ -784,7 +785,7 @@ router.get("/pharmacy/prescriptions/pending-hmis", requireAuth, requireRbac("pha
 });
 
 router.get("/pharmacy/prescriptions/:id", requireAuth, requireRbac("pharmacy",null,null,"view"), async (req, res) => {
-  const id = validId(req.params.id);
+  const id = paramId(req.params.id);
   if (!id) { res.status(400).json({ error: "Invalid id" }); return; }
   try {
     const rx = await db.execute(sql`
@@ -856,7 +857,7 @@ router.post("/pharmacy/prescriptions", requireAuth, requireRbac("pharmacy",null,
 
 // Import HMIS prescription into pharmacy queue
 router.post("/pharmacy/prescriptions/import-hmis/:hmisId", requireAuth, requireRbac("pharmacy",null,null,"create"), async (req, res) => {
-  const hmisId = validId(req.params.hmisId);
+  const hmisId = paramId(req.params.hmisId);
   if (!hmisId) { res.status(400).json({ error: "Invalid id" }); return; }
   try {
     const existing = await db.execute(sql`SELECT id FROM pharm_prescriptions WHERE hmis_prescription_id = ${hmisId}`);
@@ -904,7 +905,7 @@ router.post("/pharmacy/prescriptions/import-hmis/:hmisId", requireAuth, requireR
 
 // Status updates
 router.patch("/pharmacy/prescriptions/:id/status", requireAuth, requireRbac("pharmacy",null,null,"edit"), async (req, res) => {
-  const id = validId(req.params.id);
+  const id = paramId(req.params.id);
   if (!id) { res.status(400).json({ error: "Invalid id" }); return; }
   const body = z.object({
     status: z.enum(["received", "under_verification", "verified", "partially_dispensed", "fully_dispensed", "on_hold", "cancelled"]),
@@ -930,7 +931,7 @@ router.patch("/pharmacy/prescriptions/:id/status", requireAuth, requireRbac("pha
 
 // Dispense items
 router.post("/pharmacy/prescriptions/:id/dispense", requireAuth, requireRbac("pharmacy",null,null,"create"), async (req, res) => {
-  const rxId = validId(req.params.id);
+  const rxId = paramId(req.params.id);
   if (!rxId) { res.status(400).json({ error: "Invalid id" }); return; }
   const body = z.object({
     items: z.array(z.object({
@@ -977,7 +978,7 @@ router.post("/pharmacy/prescriptions/:id/dispense", requireAuth, requireRbac("ph
 
 // Validate prescription (interaction + allergy + formulary + duplicate checks)
 router.post("/pharmacy/prescriptions/:id/validate", requireAuth, requireRbac("pharmacy",null,null,"create"), async (req, res) => {
-  const rxId = validId(req.params.id);
+  const rxId = paramId(req.params.id);
   if (!rxId) { res.status(400).json({ error: "Invalid id" }); return; }
   try {
     const rx = await db.execute(sql`
@@ -1069,7 +1070,7 @@ router.post("/pharmacy/prescriptions/:id/validate", requireAuth, requireRbac("ph
 
 // Generic substitution suggestions
 router.get("/pharmacy/substitutions/:drugMasterId", requireAuth, requireRbac("pharmacy",null,null,"view"), async (req, res) => {
-  const id = validId(req.params.drugMasterId);
+  const id = paramId(req.params.drugMasterId);
   if (!id) { res.status(400).json({ error: "Invalid id" }); return; }
   try {
     const drug = await db.execute(sql`SELECT generic_name FROM drug_master WHERE id = ${id}`);
@@ -1087,7 +1088,7 @@ router.get("/pharmacy/substitutions/:drugMasterId", requireAuth, requireRbac("ph
 
 // Medication history for a patient
 router.get("/pharmacy/patients/:id/medication-history", requireAuth, requireRbac("pharmacy",null,null,"view"), async (req, res) => {
-  const id = validId(req.params.id);
+  const id = paramId(req.params.id);
   if (!id) { res.status(400).json({ error: "Invalid id" }); return; }
   try {
     const rows = await db.execute(sql`
@@ -1154,7 +1155,7 @@ router.post("/pharmacy/counters", requireAuth, requireRbac("pharmacy",null,null,
 
 // Toggle counter active
 router.patch("/pharmacy/counters/:id", requireAuth, requireRbac("pharmacy",null,null,"edit"), async (req, res) => {
-  const id = validId(req.params.id);
+  const id = paramId(req.params.id);
   if (!id) { res.status(400).json({ error: "Invalid id" }); return; }
   const body = z.object({
     is_active: z.boolean().optional(),
@@ -1218,7 +1219,7 @@ router.get("/pharmacy/dispensing/orders", requireAuth, requireRbac("pharmacy",nu
 
 // Get single dispense order with items
 router.get("/pharmacy/dispensing/orders/:id", requireAuth, requireRbac("pharmacy",null,null,"view"), async (req, res) => {
-  const id = validId(req.params.id);
+  const id = paramId(req.params.id);
   if (!id) { res.status(400).json({ error: "Invalid id" }); return; }
   try {
     const order = await db.execute(sql`
@@ -1323,7 +1324,7 @@ router.post("/pharmacy/dispensing/orders", requireAuth, requireRbac("pharmacy",n
 
 // Update dispense order status / workflow
 router.patch("/pharmacy/dispensing/orders/:id", requireAuth, requireRbac("pharmacy",null,null,"edit"), async (req, res) => {
-  const id = validId(req.params.id);
+  const id = paramId(req.params.id);
   if (!id) { res.status(400).json({ error: "Invalid id" }); return; }
   const body = z.object({
     status: z.enum(["queued","in_progress","ready_for_pickup","dispensed","partially_dispensed","cancelled"]).optional(),
@@ -1446,7 +1447,7 @@ router.patch("/pharmacy/dispensing/orders/:id", requireAuth, requireRbac("pharma
 
 // Update dispense item (qty, batch, barcode verify)
 router.patch("/pharmacy/dispensing/items/:id", requireAuth, requireRbac("pharmacy",null,null,"edit"), async (req, res) => {
-  const id = validId(req.params.id);
+  const id = paramId(req.params.id);
   if (!id) { res.status(400).json({ error: "Invalid id" }); return; }
   const body = z.object({
     qty_dispensed: z.number().optional(),
@@ -1476,7 +1477,7 @@ router.patch("/pharmacy/dispensing/items/:id", requireAuth, requireRbac("pharmac
 
 // Generate label data for a dispense item
 router.post("/pharmacy/dispensing/items/:id/label", requireAuth, requireRbac("pharmacy",null,null,"create"), async (req, res) => {
-  const id = validId(req.params.id);
+  const id = paramId(req.params.id);
   if (!id) { res.status(400).json({ error: "Invalid id" }); return; }
   try {
     const item = await db.execute(sql`
@@ -1655,7 +1656,7 @@ router.post("/pharmacy/pos/sessions", requireAuth, requireRbac("pharmacy",null,n
 });
 
 router.patch("/pharmacy/pos/sessions/:id/close", requireAuth, requireRbac("pharmacy",null,null,"edit"), async (req, res) => {
-  const id = validId(req.params.id);
+  const id = paramId(req.params.id);
   if (!id) { res.status(400).json({ error: "Invalid id" }); return; }
   const body = z.object({ closing_cash: z.number() }).safeParse(req.body);
   if (!body.success) { res.status(400).json({ error: body.error.message }); return; }
@@ -1681,7 +1682,7 @@ router.patch("/pharmacy/pos/sessions/:id/close", requireAuth, requireRbac("pharm
 
 // POS session summary
 router.get("/pharmacy/pos/sessions/:id/summary", requireAuth, requireRbac("pharmacy",null,null,"view"), async (req, res) => {
-  const id = validId(req.params.id);
+  const id = paramId(req.params.id);
   if (!id) { res.status(400).json({ error: "Invalid id" }); return; }
   try {
     const session = await db.execute(sql`
@@ -1845,7 +1846,7 @@ router.get("/pharmacy/pos/transactions", requireAuth, requireRbac("pharmacy",nul
 
 // Get single transaction
 router.get("/pharmacy/pos/transactions/:id", requireAuth, requireRbac("pharmacy",null,null,"view"), async (req, res) => {
-  const id = validId(req.params.id);
+  const id = paramId(req.params.id);
   if (!id) { res.status(400).json({ error: "Invalid id" }); return; }
   try {
     const row = await db.execute(sql`
@@ -1862,7 +1863,7 @@ router.get("/pharmacy/pos/transactions/:id", requireAuth, requireRbac("pharmacy"
 
 // Void transaction
 router.patch("/pharmacy/pos/transactions/:id/void", requireAuth, requireRbac("pharmacy",null,null,"edit"), async (req, res) => {
-  const id = validId(req.params.id);
+  const id = paramId(req.params.id);
   if (!id) { res.status(400).json({ error: "Invalid id" }); return; }
   const body = z.object({ voided_by: z.string().min(1), void_reason: z.string().min(1) }).safeParse(req.body);
   if (!body.success) { res.status(400).json({ error: body.error.message }); return; }

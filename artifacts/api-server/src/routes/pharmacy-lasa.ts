@@ -6,6 +6,7 @@ import { z } from "zod";
 import { db } from "@workspace/db";
 import { sql } from "drizzle-orm";
 import { resolveRequestBranchScope, branchScopeRawClause, isBranchAllowed } from "../lib/branch-scope";
+import { paramId } from "../lib/query";
 
 const router = Router();
 router.use("/pharmacy/lasa", requireAuth, requirePharmacyAccess("lasa"));
@@ -140,7 +141,7 @@ router.get("/pharmacy/lasa/pairs", requireAuth, requireRbac("pharmacy",null,null
 });
 
 router.get("/pharmacy/lasa/pairs/:id", requireAuth, requireRbac("pharmacy",null,null,"view"), async (req, res) => {
-  const id = validId(req.params.id);
+  const id = paramId(req.params.id);
   if (!id) { res.status(400).json({ error: "Invalid ID" }); return; }
   try {
     const result = await db.execute(sql`
@@ -186,7 +187,7 @@ router.post("/pharmacy/lasa/pairs", requireAuth, requireRbac("pharmacy",null,nul
 });
 
 router.patch("/pharmacy/lasa/pairs/:id", requireAuth, requireRbac("pharmacy",null,null,"edit"), async (req, res) => {
-  const id = validId(req.params.id);
+  const id = paramId(req.params.id);
   if (!id) { res.status(400).json({ error: "Invalid ID" }); return; }
   const body = z.object({
     drugAId: z.number().nullable().optional(),
@@ -221,7 +222,7 @@ router.patch("/pharmacy/lasa/pairs/:id", requireAuth, requireRbac("pharmacy",nul
 });
 
 router.patch("/pharmacy/lasa/pairs/:id/toggle", requireAuth, requireRbac("pharmacy",null,null,"edit"), async (req, res) => {
-  const id = validId(req.params.id);
+  const id = paramId(req.params.id);
   if (!id) { res.status(400).json({ error: "Invalid ID" }); return; }
   try {
     const result = await db.execute(sql`
@@ -391,7 +392,7 @@ router.post("/pharmacy/lasa/incidents", requireAuth, requireRbac("pharmacy",null
 });
 
 router.patch("/pharmacy/lasa/incidents/:id", requireAuth, requireRbac("pharmacy",null,null,"edit"), async (req, res) => {
-  const id = validId(req.params.id);
+  const id = paramId(req.params.id);
   if (!id) { res.status(400).json({ error: "Invalid ID" }); return; }
   const body = z.object({
     status: z.enum(["reported", "investigating", "resolved", "closed"]).optional(),

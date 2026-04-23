@@ -1,3 +1,4 @@
+import { paramId } from "../lib/query";
 // SCOPE: org-wide — counselling templates and session logs have no branch_id
 // column. Patient-keyed sessions inherit scope through their patient_id FK.
 import { requireAuth } from "../middleware/auth";
@@ -40,7 +41,7 @@ router.get("/pharmacy/counselling/sessions", requireAuth, requireRbac("pharmacy"
 });
 
 router.get("/pharmacy/counselling/sessions/:id", requireAuth, requireRbac("pharmacy",null,null,"view"), async (req, res) => {
-  const id = validId(req.params.id);
+  const id = paramId(req.params.id);
   if (!id) { res.status(400).json({ error: "Invalid id" }); return; }
   try {
     const result = await db.execute(sql`
@@ -170,7 +171,7 @@ router.post("/pharmacy/counselling/reminders", requireAuth, requireRbac("pharmac
 });
 
 router.patch("/pharmacy/counselling/reminders/:id", requireAuth, requireRbac("pharmacy",null,null,"edit"), async (req, res) => {
-  const id = validId(req.params.id);
+  const id = paramId(req.params.id);
   if (!id) { res.status(400).json({ error: "Invalid id" }); return; }
   const body = z.object({
     is_active: z.boolean().optional(),

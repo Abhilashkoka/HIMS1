@@ -1,3 +1,4 @@
+import { paramId } from "../lib/query";
 // SCOPE: org-wide — PvGI (PharmacoVigilance) ADR reports are submitted to the
 // national programme; tables have no branch_id. Patient-linked rows inherit
 // scope via patient_id FK where applicable.
@@ -33,7 +34,7 @@ router.get("/pharmacy/pvgi/complaints", requireAuth, requireRbac("pharmacy",null
 });
 
 router.get("/pharmacy/pvgi/complaints/:id", requireAuth, requireRbac("pharmacy",null,null,"view"), async (req, res) => {
-  const id = validId(req.params.id);
+  const id = paramId(req.params.id);
   if (!id) return res.status(400).json({ error: "Invalid ID" });
   try {
     const r = await db.execute(sql`SELECT * FROM drug_quality_complaints WHERE id = ${id}`);
@@ -73,7 +74,7 @@ router.post("/pharmacy/pvgi/complaints", requireAuth, requireRbac("pharmacy",nul
 });
 
 router.patch("/pharmacy/pvgi/complaints/:id", requireAuth, requireRbac("pharmacy",null,null,"edit"), async (req, res) => {
-  const id = validId(req.params.id);
+  const id = paramId(req.params.id);
   if (!id) return res.status(400).json({ error: "Invalid ID" });
   const {
     action_taken, reported_to_manufacturer, manufacturer_reference,
@@ -162,7 +163,7 @@ router.get("/pharmacy/pvgi/adr-reports", requireAuth, requireRbac("pharmacy",nul
 });
 
 router.get("/pharmacy/pvgi/adr-reports/:id", requireAuth, requireRbac("pharmacy",null,null,"view"), async (req, res) => {
-  const id = validId(req.params.id);
+  const id = paramId(req.params.id);
   if (!id) return res.status(400).json({ error: "Invalid ID" });
   try {
     const r = await db.execute(sql`SELECT * FROM pvpi_adr_reports WHERE id = ${id}`);
@@ -220,7 +221,7 @@ router.post("/pharmacy/pvgi/adr-reports", requireAuth, requireRbac("pharmacy",nu
 });
 
 router.patch("/pharmacy/pvgi/adr-reports/:id", requireAuth, requireRbac("pharmacy",null,null,"edit"), async (req, res) => {
-  const id = validId(req.params.id);
+  const id = paramId(req.params.id);
   if (!id) return res.status(400).json({ error: "Invalid ID" });
 
   const {
@@ -264,7 +265,7 @@ router.patch("/pharmacy/pvgi/adr-reports/:id", requireAuth, requireRbac("pharmac
 });
 
 router.post("/pharmacy/pvgi/adr-reports/:id/submit-pvpi", requireAuth, requireRbac("pharmacy",null,null,"create"), async (req, res) => {
-  const id = validId(req.params.id);
+  const id = paramId(req.params.id);
   if (!id) return res.status(400).json({ error: "Invalid ID" });
   try {
     const check = await db.execute(sql`SELECT * FROM pvpi_adr_reports WHERE id = ${id}`);

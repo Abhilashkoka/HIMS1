@@ -5,6 +5,7 @@ import { requireAuth, requirePermission } from "../middleware/auth";
 import { requireRbac } from "../middleware/require-permission";
 import { resolveRequestBranchScope, branchScopeRawClause } from "../lib/branch-scope";
 import { requireUserOrgId } from "../lib/tenant-scope";
+import { paramId } from "../lib/query";
 
 const router: IRouter = Router();
 
@@ -388,7 +389,7 @@ router.get("/financial-reports/active-deposit-status", requireRbac("finance",nul
 
 router.get("/financial-reports/advance-deposit-ledger/:admissionId", requireRbac("finance",null,null,"view"), async (req, res): Promise<void> => {
   try {
-    const admissionId = parseInt(req.params.admissionId);
+    const admissionId = (paramId(req.params.admissionId) ?? NaN);
 
     const branchScope = resolveRequestBranchScope(req);
     if (branchScope !== null) {
@@ -1062,7 +1063,7 @@ router.post("/financial-reports/schedules", requireRbac("finance",null,null,"cre
 
 router.put("/financial-reports/schedules/:id", requireRbac("finance",null,null,"edit"), async (req, res): Promise<void> => {
   try {
-    const id = parseInt(req.params.id);
+    const id = (paramId(req.params.id) ?? NaN);
     const { frequency, recipientEmails, isActive, filters } = req.body;
     const orgId = requireUserOrgId(req, res);
     if (orgId === null) return;
@@ -1082,7 +1083,7 @@ router.put("/financial-reports/schedules/:id", requireRbac("finance",null,null,"
 
 router.delete("/financial-reports/schedules/:id", requireRbac("finance",null,null,"void"), async (req, res): Promise<void> => {
   try {
-    const id = parseInt(req.params.id);
+    const id = (paramId(req.params.id) ?? NaN);
     const orgId = requireUserOrgId(req, res);
     if (orgId === null) return;
     await db.execute(sql`DELETE FROM report_schedules WHERE id = ${id} AND org_id = ${orgId}`);

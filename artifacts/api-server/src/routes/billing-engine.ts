@@ -6,6 +6,7 @@ import { branchScopeRawClause } from "../lib/branch-scope";
 import { requireUserOrgId } from "../lib/tenant-scope";
 import { db, pool, patientBillsTable, paymentReceiptsTable, patientsTable, appointmentsTable, appointmentBillsTable, opdPaymentWaiversTable, billingCountersTable, cashShiftsTable, concessionRequestsTable, refundRequestsTable, paymentExceptionsTable } from "@workspace/db";
 import { emitBillingPosted, emitBillingPaid } from "../services/public-api/domain-events";
+import { paramId } from "../lib/query";
 
 const router: IRouter = Router();
 
@@ -329,7 +330,7 @@ router.get("/billing/engine/bills", requireRbac("billing",null,null,"view"), asy
 
 router.get("/billing/engine/bills/:id", requireRbac("billing",null,null,"view"), async (req, res): Promise<void> => {
   try {
-    const id = parseInt(req.params.id);
+    const id = (paramId(req.params.id) ?? NaN);
     const result = await db.execute(sql`
       SELECT pb.*,
         concat(p.first_name, ' ', p.last_name) as patient_name,
@@ -584,7 +585,7 @@ router.post("/billing/engine/bills", requireRbac("billing",null,null,"create"), 
 
 router.put("/billing/engine/bills/:id", requireRbac("billing",null,null,"edit"), async (req, res): Promise<void> => {
   try {
-    const id = parseInt(req.params.id);
+    const id = (paramId(req.params.id) ?? NaN);
     const { items, patientCategory, isDraft, concessionAmount, concessionReason } = req.body;
 
     const [existing] = await db.select().from(patientBillsTable).where(eq(patientBillsTable.id, id));
@@ -649,7 +650,7 @@ router.put("/billing/engine/bills/:id", requireRbac("billing",null,null,"edit"),
 
 router.post("/billing/engine/bills/:id/cancel", requireRbac("billing",null,null,"create"), async (req, res): Promise<void> => {
   try {
-    const id = parseInt(req.params.id);
+    const id = (paramId(req.params.id) ?? NaN);
     const { reason } = req.body;
     if (!reason) { res.status(400).json({ error: "Cancellation reason required" }); return; }
 
@@ -681,7 +682,7 @@ router.post("/billing/engine/bills/:id/cancel", requireRbac("billing",null,null,
 
 router.post("/billing/engine/bills/:id/concession", requireRbac("billing",null,null,"create"), async (req, res): Promise<void> => {
   try {
-    const id = parseInt(req.params.id);
+    const id = (paramId(req.params.id) ?? NaN);
     const { amount, reason } = req.body;
     if (!amount || Number(amount) <= 0 || !reason) { res.status(400).json({ error: "Positive amount and reason required" }); return; }
 
@@ -733,7 +734,7 @@ router.post("/billing/engine/bills/:id/concession", requireRbac("billing",null,n
 
 router.post("/billing/engine/bills/:id/approve-concession", requireRbac("billing",null,null,"create"), async (req, res): Promise<void> => {
   try {
-    const id = parseInt(req.params.id);
+    const id = (paramId(req.params.id) ?? NaN);
     const allowedRoles = ["org_admin", "super_admin", "billing_manager"];
     if (!req.user || !allowedRoles.includes(req.user.role)) {
       res.status(403).json({ error: "Only billing managers can approve concessions" });
@@ -768,7 +769,7 @@ router.post("/billing/engine/bills/:id/approve-concession", requireRbac("billing
 
 router.post("/billing/engine/bills/:id/waive", requireRbac("billing",null,null,"create"), async (req, res): Promise<void> => {
   try {
-    const id = parseInt(req.params.id);
+    const id = (paramId(req.params.id) ?? NaN);
     const { reason } = req.body;
     const allowedRoles = ["org_admin", "super_admin", "billing_manager"];
     if (!req.user || !allowedRoles.includes(req.user.role)) {
@@ -1028,7 +1029,7 @@ router.get("/billing/engine/receipts", requireRbac("billing",null,null,"view"), 
 
 router.get("/billing/engine/receipts/:id", requireRbac("billing",null,null,"view"), async (req, res): Promise<void> => {
   try {
-    const id = parseInt(req.params.id);
+    const id = (paramId(req.params.id) ?? NaN);
     const result = await db.execute(sql`
       SELECT pr.*,
         pb.bill_number, pb.items, pb.subtotal, pb.discount_amount,
@@ -1060,7 +1061,7 @@ router.get("/billing/engine/receipts/:id", requireRbac("billing",null,null,"view
 
 router.post("/billing/engine/receipts/:id/cancel", requireRbac("billing",null,null,"create"), async (req, res): Promise<void> => {
   try {
-    const id = parseInt(req.params.id);
+    const id = (paramId(req.params.id) ?? NaN);
     const { reason } = req.body;
 
     const allowedRoles = ["org_admin", "super_admin", "billing_manager"];
@@ -1128,7 +1129,7 @@ router.get("/billing/engine/gate/check/:serviceType/:serviceId", requireRbac("bi
       FROM patient_bills pb
       WHERE pb.bill_type = ${serviceType}
         AND pb.is_cancelled = false
-        AND (pb.visit_id = ${parseInt(serviceId)} OR pb.admission_id = ${parseInt(serviceId)} OR pb.id = ${parseInt(serviceId)})
+        AND (pb.visit_id = ${parseInt(String(serviceId))} OR pb.admission_id = ${parseInt(String(serviceId))} OR pb.id = ${parseInt(String(serviceId))})
       ORDER BY pb.created_at DESC
       LIMIT 1
     `);
@@ -1163,7 +1164,7 @@ router.get("/billing/engine/gate/check/:serviceType/:serviceId", requireRbac("bi
 
     const overrideResult = await db.execute(sql`
       SELECT id FROM payment_gate_overrides
-      WHERE service_type = ${serviceType} AND service_id = ${parseInt(serviceId)}
+      WHERE service_type = ${serviceType} AND service_id = ${parseInt(String(serviceId))}
       ORDER BY created_at DESC LIMIT 1
     `);
     const overrideGranted = (overrideResult.rows?.length || 0) > 0;
@@ -1740,7 +1741,7 @@ router.get("/billing/appointment/overdue", requireRbac("billing",null,null,"view
 
 router.get("/billing/appointment/gate/:appointmentId", requireRbac("billing",null,null,"view"), async (req, res): Promise<void> => {
   try {
-    const appointmentId = parseInt(req.params.appointmentId);
+    const appointmentId = (paramId(req.params.appointmentId) ?? NaN);
 
     const result = await db.execute(sql`
       SELECT a.payment_status as appt_payment_status,
@@ -2789,7 +2790,7 @@ router.post("/billing/engine/counters", requireRbac("billing",null,null,"create"
 
 router.post("/billing/engine/concession-requests/:id/approve", requireRbac("billing",null,null,"create"), async (req, res): Promise<void> => {
   try {
-    const id = parseInt(req.params.id);
+    const id = (paramId(req.params.id) ?? NaN);
     const { comment } = req.body;
     const allowedRoles = ["org_admin", "super_admin", "billing_manager"];
     if (!req.user || !allowedRoles.includes(req.user.role)) {
@@ -2835,7 +2836,7 @@ router.post("/billing/engine/concession-requests/:id/approve", requireRbac("bill
 
 router.post("/billing/engine/concession-requests/:id/reject", requireRbac("billing",null,null,"create"), async (req, res): Promise<void> => {
   try {
-    const id = parseInt(req.params.id);
+    const id = (paramId(req.params.id) ?? NaN);
     const { reason } = req.body;
     if (!reason) { res.status(400).json({ error: "Rejection reason required" }); return; }
 
@@ -2898,7 +2899,7 @@ router.put("/billing/engine/counters/:id", requireRbac("billing",null,null,"edit
       res.status(403).json({ error: "Insufficient permissions" });
       return;
     }
-    const id = parseInt(req.params.id);
+    const id = (paramId(req.params.id) ?? NaN);
     const { counterName, counterType, location } = req.body;
     const result = await db.execute(sql`
       UPDATE billing_counters SET
@@ -2956,7 +2957,7 @@ router.get("/billing/engine/refund-requests", requireRbac("billing",null,null,"v
 
 router.post("/billing/engine/refund-requests/:id/approve", requireRbac("billing",null,null,"create"), async (req, res): Promise<void> => {
   try {
-    const id = parseInt(req.params.id);
+    const id = (paramId(req.params.id) ?? NaN);
     const allowedRoles = ["org_admin", "super_admin", "billing_manager"];
     if (!req.user || !allowedRoles.includes(req.user.role)) {
       res.status(403).json({ error: "Only billing managers can approve refunds" });
@@ -2983,7 +2984,7 @@ router.post("/billing/engine/refund-requests/:id/approve", requireRbac("billing"
 
 router.post("/billing/engine/refund-requests/:id/reject", requireRbac("billing",null,null,"create"), async (req, res): Promise<void> => {
   try {
-    const id = parseInt(req.params.id);
+    const id = (paramId(req.params.id) ?? NaN);
     const { reason } = req.body;
     if (!reason) { res.status(400).json({ error: "Rejection reason required" }); return; }
 
@@ -3013,7 +3014,7 @@ router.post("/billing/engine/refund-requests/:id/reject", requireRbac("billing",
 
 router.post("/billing/engine/refund-requests/:id/process", requireRbac("billing",null,null,"create"), async (req, res): Promise<void> => {
   try {
-    const id = parseInt(req.params.id);
+    const id = (paramId(req.params.id) ?? NaN);
     const { refundMode, bankAccountName, bankAccountNumber, bankIfsc, utrNumber, chequeNumber } = req.body;
     if (!refundMode) { res.status(400).json({ error: "refundMode required" }); return; }
 
@@ -3060,7 +3061,7 @@ router.post("/billing/engine/refund-requests/:id/process", requireRbac("billing"
 
 router.post("/billing/engine/refund-requests/:id/collect", requireRbac("billing",null,null,"create"), async (req, res): Promise<void> => {
   try {
-    const id = parseInt(req.params.id);
+    const id = (paramId(req.params.id) ?? NaN);
     const { patientAcknowledgement } = req.body;
 
     const allowedRoles = ["org_admin", "super_admin", "billing_manager", "billing_cashier"];
@@ -3090,7 +3091,7 @@ router.post("/billing/engine/refund-requests/:id/collect", requireRbac("billing"
 
 router.post("/billing/engine/refund-requests/:id/cancel", requireRbac("billing",null,null,"create"), async (req, res): Promise<void> => {
   try {
-    const id = parseInt(req.params.id);
+    const id = (paramId(req.params.id) ?? NaN);
     const { reason } = req.body;
 
     const allowedRoles = ["org_admin", "super_admin", "billing_manager"];
@@ -3125,7 +3126,7 @@ router.post("/billing/engine/counters/:id/toggle", requireRbac("billing",null,nu
       res.status(403).json({ error: "Insufficient permissions" });
       return;
     }
-    const id = parseInt(req.params.id);
+    const id = (paramId(req.params.id) ?? NaN);
     const result = await db.execute(sql`
       UPDATE billing_counters SET is_active = NOT is_active, updated_at = NOW()
       WHERE id = ${id}
@@ -3195,7 +3196,7 @@ router.get("/billing/engine/shifts/current", requireRbac("billing",null,null,"vi
 
 router.get("/billing/engine/shifts/:id", requireRbac("billing",null,null,"view"), async (req, res): Promise<void> => {
   try {
-    const id = parseInt(req.params.id);
+    const id = (paramId(req.params.id) ?? NaN);
     const result = await db.execute(sql`
       SELECT cs.*, bc.counter_name, bc.counter_type,
         u.full_name as cashier_name,
@@ -3276,7 +3277,7 @@ router.get("/billing/engine/refund-requests/unclaimed", requireRbac("billing",nu
 
 router.post("/billing/engine/shifts/:id/close", requireRbac("billing",null,null,"create"), async (req, res): Promise<void> => {
   try {
-    const id = parseInt(req.params.id);
+    const id = (paramId(req.params.id) ?? NaN);
     const { closingDenominations, closingNotes } = req.body;
 
     const shiftResult = await db.execute(sql`SELECT * FROM cash_shifts WHERE id = ${id}`);
@@ -3329,7 +3330,7 @@ router.post("/billing/engine/shifts/:id/close", requireRbac("billing",null,null,
 
 router.post("/billing/engine/shifts/:id/reconcile", requireRbac("billing",null,null,"create"), async (req, res): Promise<void> => {
   try {
-    const id = parseInt(req.params.id);
+    const id = (paramId(req.params.id) ?? NaN);
     const { supervisorNotes } = req.body;
 
     const allowedRoles = ["org_admin", "super_admin", "billing_manager", "branch_admin"];
@@ -3363,7 +3364,7 @@ router.post("/billing/engine/shifts/:id/reconcile", requireRbac("billing",null,n
 
 router.post("/billing/engine/refund-requests/:id/write-off", requireRbac("billing",null,null,"create"), async (req, res): Promise<void> => {
   try {
-    const id = parseInt(req.params.id);
+    const id = (paramId(req.params.id) ?? NaN);
     const allowedRoles = ["org_admin", "super_admin", "billing_manager"];
     if (!req.user || !allowedRoles.includes(req.user.role)) {
       res.status(403).json({ error: "Only billing managers can write off refunds" });
@@ -3510,7 +3511,7 @@ router.get("/billing/engine/payment-exceptions", requireRbac("billing",null,null
 
 router.post("/billing/engine/payment-exceptions/:id/receive", requireRbac("billing",null,null,"create"), async (req, res): Promise<void> => {
   try {
-    const id = parseInt(req.params.id);
+    const id = (paramId(req.params.id) ?? NaN);
     const { paymentReceiptId } = req.body;
 
     const allowedRoles = ["org_admin", "super_admin", "billing_manager", "billing_cashier"];
@@ -3539,7 +3540,7 @@ router.post("/billing/engine/payment-exceptions/:id/receive", requireRbac("billi
 
 router.post("/billing/engine/payment-exceptions/:id/extend", requireRbac("billing",null,null,"create"), async (req, res): Promise<void> => {
   try {
-    const id = parseInt(req.params.id);
+    const id = (paramId(req.params.id) ?? NaN);
     const { newDeadline, reason } = req.body;
     if (!newDeadline) { res.status(400).json({ error: "newDeadline required" }); return; }
 
@@ -3572,7 +3573,7 @@ router.post("/billing/engine/payment-exceptions/:id/extend", requireRbac("billin
 
 router.post("/billing/engine/payment-exceptions/:id/expire", requireRbac("billing",null,null,"create"), async (req, res): Promise<void> => {
   try {
-    const id = parseInt(req.params.id);
+    const id = (paramId(req.params.id) ?? NaN);
 
     const allowedRoles = ["org_admin", "super_admin", "billing_manager"];
     if (!req.user || !allowedRoles.includes(req.user.role)) {
@@ -3597,7 +3598,7 @@ router.post("/billing/engine/payment-exceptions/:id/expire", requireRbac("billin
 
 router.post("/billing/engine/payment-exceptions/:id/write-off", requireRbac("billing",null,null,"create"), async (req, res): Promise<void> => {
   try {
-    const id = parseInt(req.params.id);
+    const id = (paramId(req.params.id) ?? NaN);
     const { reason } = req.body;
 
     const allowedRoles = ["org_admin", "super_admin", "billing_manager"];
@@ -3628,7 +3629,7 @@ router.post("/billing/engine/payment-exceptions/:id/write-off", requireRbac("bil
 
 router.post("/billing/engine/payment-exceptions/:id/escalate", requireRbac("billing",null,null,"create"), async (req, res): Promise<void> => {
   try {
-    const id = parseInt(req.params.id);
+    const id = (paramId(req.params.id) ?? NaN);
 
     const allowedRoles = ["org_admin", "super_admin", "billing_manager"];
     if (!req.user || !allowedRoles.includes(req.user.role)) {

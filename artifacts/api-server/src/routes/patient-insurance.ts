@@ -24,7 +24,7 @@ async function admissionPatientId(admissionId: number): Promise<number | null> {
 router.get("/patient-insurance/profiles/:patientId", requireRbac("billing","billing_tpa",null,"view"), async (req: Request, res: Response) => {
   try {
     const { patientId } = req.params;
-    if (!(await patientInScope(req, res, patientId))) return;
+    if (!(await patientInScope(req, res, String(patientId)))) return;
     const result = await db.execute(sql`
       SELECT pip.*,
         t.tpa_name, ic.company_name as insurer_name,

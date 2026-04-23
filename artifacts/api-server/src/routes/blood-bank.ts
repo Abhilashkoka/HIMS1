@@ -5,6 +5,7 @@ import { db } from "@workspace/db";
 import { sql, type SQL } from "drizzle-orm";
 import { requireAuth } from "../middleware/auth";
 import { requireRbac } from "../middleware/require-permission";
+import { paramId } from "../lib/query";
 
 const router = Router();
 
@@ -111,7 +112,7 @@ router.post("/blood-bank/components", requireAuth, requireRbac("ipd",null,null,"
 
 router.put("/blood-bank/components/:id", requireAuth, requireRbac("ipd",null,null,"edit"), async (req: Request, res: Response): Promise<void> => {
   try {
-    const id = parseInt(req.params.id);
+    const id = (paramId(req.params.id) ?? NaN);
     const { component_name, storage_temp_min_celsius, storage_temp_max_celsius, storage_equipment_type, shelf_life_days, volume_ml_min, volume_ml_max, requires_agitation, component_code_suffix, is_active } = req.body;
     await db.execute(sql`
       UPDATE blood_components SET
@@ -147,7 +148,7 @@ router.get("/blood-bank/blood-groups", requireAuth, requireRbac("ipd",null,null,
 
 router.put("/blood-bank/blood-groups/:id", requireAuth, requireRbac("ipd",null,null,"edit"), async (req: Request, res: Response): Promise<void> => {
   try {
-    const id = parseInt(req.params.id);
+    const id = (paramId(req.params.id) ?? NaN);
     const { minimum_stock_alert, critical_stock_alert } = req.body;
     await db.execute(sql`
       UPDATE blood_groups SET
@@ -192,7 +193,7 @@ router.post("/blood-bank/tti-tests", requireAuth, requireRbac("ipd",null,null,"c
 
 router.put("/blood-bank/tti-tests/:id", requireAuth, requireRbac("ipd",null,null,"edit"), async (req: Request, res: Response): Promise<void> => {
   try {
-    const id = parseInt(req.params.id);
+    const id = (paramId(req.params.id) ?? NaN);
     const { test_name, kit_name, manufacturer, lot_number, interpretation_reactive, interpretation_non_reactive, is_active } = req.body;
     await db.execute(sql`
       UPDATE tti_tests SET
@@ -265,7 +266,7 @@ router.post("/blood-bank/storage-equipment", requireAuth, requireRbac("ipd",null
 
 router.put("/blood-bank/storage-equipment/:id", requireAuth, requireRbac("ipd",null,null,"edit"), async (req: Request, res: Response): Promise<void> => {
   try {
-    const id = parseInt(req.params.id);
+    const id = (paramId(req.params.id) ?? NaN);
     const { equipment_name, location_description, temp_min_celsius, temp_max_celsius, capacity_units, last_calibration_date, calibration_due_date, amc_vendor, amc_valid_upto, is_active } = req.body;
     await db.execute(sql`
       UPDATE bb_storage_equipment SET
@@ -339,7 +340,7 @@ router.post("/blood-bank/deferrals", requireAuth, requireRbac("ipd",null,null,"c
 
 router.put("/blood-bank/deferrals/:id", requireAuth, requireRbac("ipd",null,null,"edit"), async (req: Request, res: Response): Promise<void> => {
   try {
-    const id = parseInt(req.params.id);
+    const id = (paramId(req.params.id) ?? NaN);
     const { deferral_reason, category, deferral_period_days, applicable_gender, description, regulatory_reference, is_active } = req.body;
     await db.execute(sql`
       UPDATE deferral_master SET
@@ -541,7 +542,7 @@ router.get("/blood-bank/donors/stats", requireAuth, requireRbac("ipd",null,null,
 
 router.get("/blood-bank/donors/:id", requireAuth, requireRbac("ipd",null,null,"view"), async (req: Request, res: Response): Promise<void> => {
   try {
-    const id = parseInt(req.params.id);
+    const id = (paramId(req.params.id) ?? NaN);
     if (isNaN(id)) { res.status(400).json({ error: "Invalid donor ID" }); return; }
 
     const result = await db.execute(sql`
@@ -649,7 +650,7 @@ router.post("/blood-bank/donors", requireAuth, requireRbac("ipd",null,null,"crea
 
 router.put("/blood-bank/donors/:id", requireAuth, requireRbac("ipd",null,null,"edit"), async (req: Request, res: Response): Promise<void> => {
   try {
-    const id = parseInt(req.params.id);
+    const id = (paramId(req.params.id) ?? NaN);
     if (isNaN(id)) { res.status(400).json({ error: "Invalid donor ID" }); return; }
 
     const {
@@ -698,7 +699,7 @@ router.put("/blood-bank/donors/:id", requireAuth, requireRbac("ipd",null,null,"e
 
 router.post("/blood-bank/donors/:id/screening", requireAuth, requireRbac("ipd",null,null,"create"), async (req: Request, res: Response): Promise<void> => {
   try {
-    const donorId = parseInt(req.params.id);
+    const donorId = (paramId(req.params.id) ?? NaN);
     if (isNaN(donorId)) { res.status(400).json({ error: "Invalid donor ID" }); return; }
 
     const donor = await db.execute(sql`SELECT id, is_active FROM bb_donors WHERE id = ${donorId}`);
@@ -796,7 +797,7 @@ router.post("/blood-bank/donors/:id/screening", requireAuth, requireRbac("ipd",n
 
 router.get("/blood-bank/donors/:id/screenings", requireAuth, requireRbac("ipd",null,null,"view"), async (req: Request, res: Response): Promise<void> => {
   try {
-    const donorId = parseInt(req.params.id);
+    const donorId = (paramId(req.params.id) ?? NaN);
     if (isNaN(donorId)) { res.status(400).json({ error: "Invalid donor ID" }); return; }
 
     const result = await db.execute(sql`
@@ -833,7 +834,7 @@ router.get("/blood-bank/donor-deferrals/active", requireAuth, requireRbac("ipd",
 
 router.post("/blood-bank/donor-deferrals/:id/reinstate", requireAuth, requireRbac("ipd",null,null,"create"), async (req: Request, res: Response): Promise<void> => {
   try {
-    const id = parseInt(req.params.id);
+    const id = (paramId(req.params.id) ?? NaN);
     if (isNaN(id)) { res.status(400).json({ error: "Invalid deferral ID" }); return; }
 
     const result = await db.execute(sql`
@@ -919,7 +920,7 @@ router.post("/blood-bank/camps", requireAuth, requireRbac("ipd",null,null,"creat
 
 router.put("/blood-bank/camps/:id", requireAuth, requireRbac("ipd",null,null,"edit"), async (req: Request, res: Response): Promise<void> => {
   try {
-    const id = parseInt(req.params.id);
+    const id = (paramId(req.params.id) ?? NaN);
     if (isNaN(id)) { res.status(400).json({ error: "Invalid camp ID" }); return; }
 
     const {
@@ -1015,7 +1016,7 @@ router.post("/blood-bank/appointments", requireAuth, requireRbac("ipd",null,null
 
 router.put("/blood-bank/appointments/:id/status", requireAuth, requireRbac("ipd",null,null,"edit"), async (req: Request, res: Response): Promise<void> => {
   try {
-    const id = parseInt(req.params.id);
+    const id = (paramId(req.params.id) ?? NaN);
     if (isNaN(id)) { res.status(400).json({ error: "Invalid appointment ID" }); return; }
 
     const { status } = req.body;
@@ -1041,7 +1042,7 @@ router.put("/blood-bank/appointments/:id/status", requireAuth, requireRbac("ipd"
 
 router.get("/blood-bank/donors/:id/eligibility", requireAuth, requireRbac("ipd",null,null,"view"), async (req: Request, res: Response): Promise<void> => {
   try {
-    const donorId = parseInt(req.params.id);
+    const donorId = (paramId(req.params.id) ?? NaN);
     if (isNaN(donorId)) { res.status(400).json({ error: "Invalid donor ID" }); return; }
 
     const donor = await db.execute(sql`SELECT * FROM bb_donors WHERE id = ${donorId}`);
@@ -1171,7 +1172,7 @@ router.get("/blood-bank/donations/stats", requireAuth, requireRbac("ipd",null,nu
 
 router.get("/blood-bank/donations/:id", requireAuth, requireRbac("ipd",null,null,"view"), async (req: Request, res: Response): Promise<void> => {
   try {
-    const id = parseInt(req.params.id);
+    const id = (paramId(req.params.id) ?? NaN);
     if (isNaN(id)) { res.status(400).json({ error: "Invalid donation ID" }); return; }
 
     const result = await db.execute(sql`
@@ -1296,7 +1297,7 @@ router.post("/blood-bank/donations", requireAuth, requireRbac("ipd",null,null,"c
 
 router.put("/blood-bank/donations/:id/complete", requireAuth, requireRbac("ipd",null,null,"edit"), async (req: Request, res: Response): Promise<void> => {
   try {
-    const id = parseInt(req.params.id);
+    const id = (paramId(req.params.id) ?? NaN);
     if (isNaN(id)) { res.status(400).json({ error: "Invalid donation ID" }); return; }
 
     const {
@@ -1372,7 +1373,7 @@ router.put("/blood-bank/donations/:id/complete", requireAuth, requireRbac("ipd",
 
 router.put("/blood-bank/donations/:id/abort", requireAuth, requireRbac("ipd",null,null,"edit"), async (req: Request, res: Response): Promise<void> => {
   try {
-    const id = parseInt(req.params.id);
+    const id = (paramId(req.params.id) ?? NaN);
     if (isNaN(id)) { res.status(400).json({ error: "Invalid donation ID" }); return; }
 
     const { discard_reason, volume_collected_ml } = req.body;
@@ -1457,7 +1458,7 @@ router.get("/blood-bank/bags", requireAuth, requireRbac("ipd",null,null,"view"),
 
 router.put("/blood-bank/bags/:id/status", requireAuth, requireRbac("ipd",null,null,"edit"), async (req: Request, res: Response): Promise<void> => {
   try {
-    const id = parseInt(req.params.id);
+    const id = (paramId(req.params.id) ?? NaN);
     if (isNaN(id)) { res.status(400).json({ error: "Invalid bag ID" }); return; }
 
     const { processing_status, discard_reason } = req.body;
@@ -1494,7 +1495,7 @@ router.put("/blood-bank/bags/:id/status", requireAuth, requireRbac("ipd",null,nu
 
 router.post("/blood-bank/donations/:id/post-tracking", requireAuth, requireRbac("ipd",null,null,"create"), async (req: Request, res: Response): Promise<void> => {
   try {
-    const donationId = parseInt(req.params.id);
+    const donationId = (paramId(req.params.id) ?? NaN);
     if (isNaN(donationId)) { res.status(400).json({ error: "Invalid donation ID" }); return; }
 
     const donation = await db.execute(sql`SELECT id, donor_id FROM bb_donations WHERE id = ${donationId}`);
@@ -1640,7 +1641,7 @@ router.post("/blood-bank/component-separation", requireAuth, requireRbac("ipd",n
 
 router.put("/blood-bank/component-separation/:id/complete", requireAuth, requireRbac("ipd",null,null,"edit"), async (req: Request, res: Response): Promise<void> => {
   try {
-    const id = parseInt(req.params.id);
+    const id = (paramId(req.params.id) ?? NaN);
     if (isNaN(id)) { res.status(400).json({ error: "Invalid ID" }); return; }
 
     const { produced_bags } = req.body;
@@ -1742,7 +1743,7 @@ router.post("/blood-bank/component-processing", requireAuth, requireRbac("ipd",n
 
 router.put("/blood-bank/component-processing/:id/complete", requireAuth, requireRbac("ipd",null,null,"edit"), async (req: Request, res: Response): Promise<void> => {
   try {
-    const id = parseInt(req.params.id);
+    const id = (paramId(req.params.id) ?? NaN);
     if (isNaN(id)) { res.status(400).json({ error: "Invalid ID" }); return; }
 
     const { result_notes } = req.body;
@@ -1820,7 +1821,7 @@ router.post("/blood-bank/quality-control", requireAuth, requireRbac("ipd",null,n
 
 router.get("/blood-bank/quality-control/:bagId", requireAuth, requireRbac("ipd",null,null,"view"), async (req: Request, res: Response): Promise<void> => {
   try {
-    const bagId = parseInt(req.params.bagId);
+    const bagId = (paramId(req.params.bagId) ?? NaN);
     if (isNaN(bagId)) { res.status(400).json({ error: "Invalid bag ID" }); return; }
 
     const result = await db.execute(sql`
@@ -1918,7 +1919,7 @@ router.post("/blood-bank/tti-results", requireAuth, requireRbac("ipd",null,null,
 
 router.get("/blood-bank/tti-results/:bagId", requireAuth, requireRbac("ipd",null,null,"view"), async (req: Request, res: Response): Promise<void> => {
   try {
-    const bagId = parseInt(req.params.bagId);
+    const bagId = (paramId(req.params.bagId) ?? NaN);
     if (isNaN(bagId)) { res.status(400).json({ error: "Invalid bag ID" }); return; }
 
     const result = await db.execute(sql`
@@ -2023,7 +2024,7 @@ router.post("/blood-bank/blood-grouping", requireAuth, requireRbac("ipd",null,nu
 
 router.get("/blood-bank/blood-grouping/:bagId", requireAuth, requireRbac("ipd",null,null,"view"), async (req: Request, res: Response): Promise<void> => {
   try {
-    const bagId = parseInt(req.params.bagId);
+    const bagId = (paramId(req.params.bagId) ?? NaN);
     if (isNaN(bagId)) { res.status(400).json({ error: "Invalid bag ID" }); return; }
 
     const result = await db.execute(sql`
@@ -2105,7 +2106,7 @@ router.get("/blood-bank/crossmatch", requireAuth, requireRbac("ipd",null,null,"v
 
 router.put("/blood-bank/bags/:id/release", requireAuth, requireRbac("ipd",null,null,"edit"), async (req: Request, res: Response): Promise<void> => {
   try {
-    const id = parseInt(req.params.id);
+    const id = (paramId(req.params.id) ?? NaN);
     if (isNaN(id)) { res.status(400).json({ error: "Invalid bag ID" }); return; }
 
     const bag = await db.execute(sql`SELECT * FROM bb_blood_bags WHERE id = ${id}`);
@@ -2402,7 +2403,7 @@ router.post("/blood-bank/temperature-log", requireAuth, requireRbac("ipd",null,n
 
 router.get("/blood-bank/temperature-log/:equipmentId", requireAuth, requireRbac("ipd",null,null,"view"), async (req: Request, res: Response): Promise<void> => {
   try {
-    const equipmentId = parseInt(req.params.equipmentId);
+    const equipmentId = (paramId(req.params.equipmentId) ?? NaN);
     if (isNaN(equipmentId)) { res.status(400).json({ error: "Invalid equipment ID" }); return; }
 
     const result = await db.execute(sql`
@@ -2478,7 +2479,7 @@ router.get("/blood-bank/requisitions", requireAuth, requireRbac("ipd",null,null,
 
 router.put("/blood-bank/requisitions/:id/approve", requireAuth, requireRbac("ipd",null,null,"edit"), async (req: Request, res: Response): Promise<void> => {
   try {
-    const id = parseInt(req.params.id);
+    const id = (paramId(req.params.id) ?? NaN);
     if (isNaN(id)) { res.status(400).json({ error: "Invalid ID" }); return; }
 
     const result = await db.execute(sql`
@@ -2499,7 +2500,7 @@ router.put("/blood-bank/requisitions/:id/approve", requireAuth, requireRbac("ipd
 
 router.put("/blood-bank/requisitions/:id/reject", requireAuth, requireRbac("ipd",null,null,"edit"), async (req: Request, res: Response): Promise<void> => {
   try {
-    const id = parseInt(req.params.id);
+    const id = (paramId(req.params.id) ?? NaN);
     if (isNaN(id)) { res.status(400).json({ error: "Invalid ID" }); return; }
     const { rejection_reason } = req.body;
 
@@ -2622,7 +2623,7 @@ router.get("/blood-bank/issues", requireAuth, requireRbac("ipd",null,null,"view"
 
 router.put("/blood-bank/issues/:id/return", requireAuth, requireRbac("ipd",null,null,"edit"), async (req: Request, res: Response): Promise<void> => {
   try {
-    const id = parseInt(req.params.id);
+    const id = (paramId(req.params.id) ?? NaN);
     if (isNaN(id)) { res.status(400).json({ error: "Invalid ID" }); return; }
     const { return_status, return_reason } = req.body;
 
@@ -3081,7 +3082,7 @@ router.get("/blood-bank/transfusion-reactions", requireAuth, requireRbac("ipd",n
 
 router.put("/blood-bank/transfusion-reactions/:id/investigate", requireAuth, requireRbac("ipd",null,null,"edit"), async (req: Request, res: Response): Promise<void> => {
   try {
-    const id = parseInt(req.params.id);
+    const id = (paramId(req.params.id) ?? NaN);
     if (isNaN(id)) { res.status(400).json({ error: "Invalid ID" }); return; }
 
     const {
@@ -3195,7 +3196,7 @@ router.get("/blood-bank/lookback-traceback", requireAuth, requireRbac("ipd",null
 
 router.put("/blood-bank/lookback-traceback/:id", requireAuth, requireRbac("ipd",null,null,"edit"), async (req: Request, res: Response): Promise<void> => {
   try {
-    const id = parseInt(req.params.id);
+    const id = (paramId(req.params.id) ?? NaN);
     if (isNaN(id)) { res.status(400).json({ error: "Invalid ID" }); return; }
 
     const {
@@ -3278,7 +3279,7 @@ router.get("/blood-bank/regulatory-compliance", requireAuth, requireRbac("ipd",n
 
 router.put("/blood-bank/regulatory-compliance/:id", requireAuth, requireRbac("ipd",null,null,"edit"), async (req: Request, res: Response): Promise<void> => {
   try {
-    const id = parseInt(req.params.id);
+    const id = (paramId(req.params.id) ?? NaN);
     if (isNaN(id)) { res.status(400).json({ error: "Invalid ID" }); return; }
 
     const { compliance_status, completed_date, remarks } = req.body;

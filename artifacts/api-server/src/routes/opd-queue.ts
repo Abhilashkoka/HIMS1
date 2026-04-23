@@ -13,6 +13,7 @@ import {
   RemoveFromOpdQueueParams,
   GetQueueStatsResponse,
 } from "@workspace/api-zod";
+import { paramId } from "../lib/query";
 import { branchScopeWhere, resolveRequestBranchScope } from "../lib/branch-scope";
 import { pool } from "@workspace/db";
 
@@ -283,7 +284,7 @@ router.get("/opd/queue/stats", requireAuth, requireRbac("opd",null,null,"view"),
 });
 
 router.post("/opd/queue/:id/transfer-to-ipd", requireAuth, requireRbac("opd",null,null,"create"), async (req, res): Promise<void> => {
-  const queueId = parseInt(req.params.id);
+  const queueId = (paramId(req.params.id) ?? NaN);
   if (isNaN(queueId)) {
     res.status(400).json({ error: "Invalid queue ID" });
     return;
@@ -406,7 +407,7 @@ const AI_SERVICE_URL_TRIAGE = process.env.AI_SERVICE_URL || "http://localhost:80
 
 router.post("/opd/queue/:id/triage-ai-opinion", requireAuth, requireRbac("opd",null,null,"view"), async (req, res): Promise<void> => {
   try {
-    const queueId = parseInt(req.params.id);
+    const queueId = (paramId(req.params.id) ?? NaN);
     if (isNaN(queueId)) { res.status(400).json({ error: "Invalid queue ID" }); return; }
     const [entry] = await db.select({ branchId: opdQueueTable.branchId, chiefComplaint: opdQueueTable.chiefComplaint })
       .from(opdQueueTable).where(eq(opdQueueTable.id, queueId));
@@ -432,7 +433,7 @@ router.post("/opd/queue/:id/triage-ai-opinion", requireAuth, requireRbac("opd",n
 
 router.post("/opd/queue/:id/triage-suggestion", requireAuth, requireRbac("opd",null,null,"view"), async (req, res): Promise<void> => {
   try {
-    const queueId = parseInt(req.params.id);
+    const queueId = (paramId(req.params.id) ?? NaN);
     if (isNaN(queueId)) { res.status(400).json({ error: "Invalid queue ID" }); return; }
     const [entry] = await db.select({ branchId: opdQueueTable.branchId, chiefComplaint: opdQueueTable.chiefComplaint })
       .from(opdQueueTable).where(eq(opdQueueTable.id, queueId));
@@ -447,7 +448,7 @@ router.post("/opd/queue/:id/triage-suggestion", requireAuth, requireRbac("opd",n
 
 router.get("/opd/queue/:id/nurse-assessment", requireAuth, requireRbac("opd",null,null,"view"), async (req, res): Promise<void> => {
   try {
-    const queueId = parseInt(req.params.id);
+    const queueId = (paramId(req.params.id) ?? NaN);
     if (isNaN(queueId)) { res.status(400).json({ error: "Invalid queue ID" }); return; }
     const [entry] = await db.select({ branchId: opdQueueTable.branchId }).from(opdQueueTable).where(eq(opdQueueTable.id, queueId));
     if (!entry) { res.status(404).json({ error: "Queue entry not found" }); return; }
@@ -464,7 +465,7 @@ router.get("/opd/queue/:id/nurse-assessment", requireAuth, requireRbac("opd",nul
 
 router.post("/opd/queue/:id/nurse-assessment", requireAuth, requireRbac("opd",null,null,"create"), async (req, res): Promise<void> => {
   try {
-    const queueId = parseInt(req.params.id);
+    const queueId = (paramId(req.params.id) ?? NaN);
     if (isNaN(queueId)) { res.status(400).json({ error: "Invalid queue ID" }); return; }
     const userId = (req as any).user?.id;
     const [entry] = await db.select({ branchId: opdQueueTable.branchId }).from(opdQueueTable).where(eq(opdQueueTable.id, queueId));

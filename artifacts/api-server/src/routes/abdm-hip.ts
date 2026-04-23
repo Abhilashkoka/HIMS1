@@ -578,7 +578,7 @@ router.get(
           0,
         ),
       },
-      ledgerVerification: await verifyLedger(consentId),
+      ledgerVerification: await verifyLedger(String(consentId)),
     });
   }
 );

@@ -30,6 +30,7 @@ import {
   invQrScanLogsTable,
   invVendorDispatchNotesTable,
 } from "@workspace/db";
+import { paramId } from "../lib/query";
 
 const router = Router();
 const validId = (v: string) => { const n = parseInt(v); return isNaN(n) ? null : n; };
@@ -984,7 +985,7 @@ router.post("/inventory/indents/auto-generate", async (req, res) => {
 });
 
 router.patch("/inventory/indents/:id", requireAuth, attachBranchScope(), async (req, res) => {
-  const id = validId(req.params.id);
+  const id = paramId(req.params.id);
   if (!id) { res.status(400).json({ error: "Invalid ID" }); return; }
   const body = z.object({
     status: z.enum(["draft", "submitted", "approved", "rejected", "converted_to_po"]).optional(),
@@ -1744,7 +1745,7 @@ router.post("/inventory/grn", async (req, res) => {
 });
 
 router.patch("/inventory/grn/:id/approve", requireAuth, async (req, res) => {
-  const id = validId(req.params.id);
+  const id = paramId(req.params.id);
   if (!id) { res.status(400).json({ error: "Invalid ID" }); return; }
   const body = z.object({
     approvedBy: z.string(),
@@ -2075,7 +2076,7 @@ router.get("/inventory/stock/summary", requireAuth, attachBranchScope(), async (
 });
 
 router.get("/inventory/stock/item/:itemId", requireAuth, attachBranchScope(), async (req, res) => {
-  const itemId = validId(req.params.itemId);
+  const itemId = paramId(req.params.itemId);
   if (!itemId) { res.status(400).json({ error: "Invalid item ID" }); return; }
   const scope = resolveRequestBranchScope(req);
   try {
@@ -8001,7 +8002,7 @@ router.post("/inventory/narcotic-register", requireAuth, requireRbac("inventory"
 
 router.post("/inventory/narcotic-register/:id/correction", requireAuth, requireRbac("inventory",null,null,"create"), async (req, res) => {
   try {
-    const refId = parseInt(req.params.id);
+    const refId = (paramId(req.params.id) ?? NaN);
     if (isNaN(refId)) { res.status(400).json({ error: "Invalid ID" }); return; }
     const body = z.object({
       correctionReason: z.string().min(1),
@@ -8186,7 +8187,7 @@ router.get("/inventory/narcotic-variance-alerts", requireAuth, requireRbac("inve
 
 router.put("/inventory/narcotic-variance-alerts/:id/acknowledge", requireAuth, requireRbac("inventory",null,null,"edit"), async (req, res) => {
   try {
-    const id = parseInt(req.params.id);
+    const id = (paramId(req.params.id) ?? NaN);
     if (isNaN(id)) { res.status(400).json({ error: "Invalid ID" }); return; }
     const { resolution } = req.body;
     const acknowledgedBy = req.user!.username;
@@ -8439,7 +8440,7 @@ router.get("/inventory/qr-templates", requireAuth, requireRbac("inventory",null,
 
 router.get("/inventory/qr-templates/:id", requireAuth, requireRbac("inventory",null,null,"view"), async (req, res) => {
   try {
-    const id = validId(req.params.id);
+    const id = paramId(req.params.id);
     if (!id) { res.status(400).json({ error: "Invalid ID" }); return; }
     const orgId = 1;
     const [row] = await db.select().from(invQrTemplatesTable).where(and(eq(invQrTemplatesTable.id, id), eq(invQrTemplatesTable.orgId, orgId))).limit(1);
@@ -8487,7 +8488,7 @@ router.post("/inventory/qr-templates", requireAuth, requireRbac("inventory",null
 });
 
 router.patch("/inventory/qr-templates/:id", requireAuth, requireRbac("inventory",null,null,"edit"), async (req, res) => {
-  const id = validId(req.params.id);
+  const id = paramId(req.params.id);
   if (!id) { res.status(400).json({ error: "Invalid ID" }); return; }
   const orgId = 1;
 
@@ -8520,7 +8521,7 @@ router.patch("/inventory/qr-templates/:id", requireAuth, requireRbac("inventory"
 });
 
 router.put("/inventory/qr-templates/:id/set-default", requireAuth, requireRbac("inventory",null,null,"edit"), async (req, res) => {
-  const id = validId(req.params.id);
+  const id = paramId(req.params.id);
   if (!id) { res.status(400).json({ error: "Invalid ID" }); return; }
   const orgId = 1;
 
@@ -8603,7 +8604,7 @@ router.get("/inventory/vendor-portal-users", requireAuth, requireRbac("inventory
 });
 
 router.get("/inventory/vendors/:vendorId/portal-users", requireAuth, async (req, res) => {
-  const vendorId = validId(req.params.vendorId);
+  const vendorId = paramId(req.params.vendorId);
   if (!vendorId) { res.status(400).json({ error: "Invalid vendor ID" }); return; }
   try {
     const rows = await db.select().from(invVendorPortalUsersTable).where(eq(invVendorPortalUsersTable.vendorId, vendorId)).orderBy(desc(invVendorPortalUsersTable.createdAt));
@@ -8612,7 +8613,7 @@ router.get("/inventory/vendors/:vendorId/portal-users", requireAuth, async (req,
 });
 
 router.patch("/inventory/vendor-portal-users/:id/deactivate", requireAuth, requireRbac("inventory",null,null,"edit"), async (req, res) => {
-  const id = validId(req.params.id);
+  const id = paramId(req.params.id);
   if (!id) { res.status(400).json({ error: "Invalid ID" }); return; }
   try {
     const [row] = await db.update(invVendorPortalUsersTable)
@@ -8625,8 +8626,8 @@ router.patch("/inventory/vendor-portal-users/:id/deactivate", requireAuth, requi
 });
 
 router.patch("/inventory/vendors/:vendorId/portal-users/:userId/deactivate", requireAuth, async (req, res) => {
-  const vendorId = validId(req.params.vendorId);
-  const userId = validId(req.params.userId);
+  const vendorId = paramId(req.params.vendorId);
+  const userId = paramId(req.params.userId);
   if (!vendorId || !userId) { res.status(400).json({ error: "Invalid ID" }); return; }
   try {
     const [row] = await db.update(invVendorPortalUsersTable).set({ isActive: false })
@@ -8637,8 +8638,8 @@ router.patch("/inventory/vendors/:vendorId/portal-users/:userId/deactivate", req
 });
 
 router.patch("/inventory/vendors/:vendorId/portal-users/:userId/reactivate", requireAuth, async (req, res) => {
-  const vendorId = validId(req.params.vendorId);
-  const userId = validId(req.params.userId);
+  const vendorId = paramId(req.params.vendorId);
+  const userId = paramId(req.params.userId);
   if (!vendorId || !userId) { res.status(400).json({ error: "Invalid ID" }); return; }
   try {
     const [row] = await db.update(invVendorPortalUsersTable).set({ isActive: true })
@@ -8873,7 +8874,7 @@ router.post("/inventory/grn/qr-scan", requireAuth, requireRbac("inventory",null,
 
 // ─── QR Scan Logs (simple CRUD) ───
 router.get("/inventory/grn/:grnId/scan-logs", requireAuth, async (req, res) => {
-  const grnId = validId(req.params.grnId);
+  const grnId = paramId(req.params.grnId);
   if (!grnId) { res.status(400).json({ error: "Invalid GRN ID" }); return; }
   try {
     const rows = await db.select().from(invQrScanLogsTable).where(eq(invQrScanLogsTable.grnId, grnId)).orderBy(desc(invQrScanLogsTable.scannedAt));
@@ -8882,7 +8883,7 @@ router.get("/inventory/grn/:grnId/scan-logs", requireAuth, async (req, res) => {
 });
 
 router.post("/inventory/grn/:grnId/scan-logs", requireAuth, async (req, res) => {
-  const grnId = validId(req.params.grnId);
+  const grnId = paramId(req.params.grnId);
   if (!grnId) { res.status(400).json({ error: "Invalid GRN ID" }); return; }
   const body = z.object({
     qrUid: z.string(),

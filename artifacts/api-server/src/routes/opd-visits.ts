@@ -4,6 +4,7 @@ import { requireRbac } from "../middleware/require-permission";
 import { pool } from "@workspace/db";
 import { branchFilterRaw as branchFilter, resolveRequestBranchScope } from "../lib/branch-scope";
 import { emitVisitCreated, emitVisitCancelled } from "../services/public-api/domain-events";
+import { paramId } from "../lib/query";
 
 const router = Router();
 
@@ -246,7 +247,7 @@ router.get("/opd/visits/checkin-ready", requireAuth, requireRbac("opd",null,null
 
 router.get("/opd/visits/:id", requireAuth, requireRbac("opd",null,null,"view"), async (req: Request, res: Response) => {
   try {
-    const id = parseInt(req.params.id);
+    const id = (paramId(req.params.id) ?? NaN);
     const bf = branchFilter(req, "v", 2);
     const r = await pool.query(
       `SELECT v.*,
@@ -280,7 +281,7 @@ router.get("/opd/visits/:id", requireAuth, requireRbac("opd",null,null,"view"), 
 
 router.patch("/opd/visits/:id/status", requireAuth, requireRbac("opd",null,null,"edit"), async (req: Request, res: Response) => {
   try {
-    const id = parseInt(req.params.id);
+    const id = (paramId(req.params.id) ?? NaN);
     const { status } = req.body;
     if (!status) { res.status(400).json({ error: "status is required" }); return; }
 
@@ -349,7 +350,7 @@ router.patch("/opd/visits/:id/status", requireAuth, requireRbac("opd",null,null,
 
 router.post("/opd/visits/:id/billing-items", requireAuth, requireRbac("opd",null,null,"create"), async (req: Request, res: Response) => {
   try {
-    const visitId = parseInt(req.params.id);
+    const visitId = (paramId(req.params.id) ?? NaN);
     const { item_type, item_name, item_code, quantity, unit_price, discount_pct, discount_amt, tax_pct } = req.body;
     const userId = (req as any).user?.id;
 
@@ -403,7 +404,7 @@ router.post("/opd/visits/:id/billing-items", requireAuth, requireRbac("opd",null
 
 router.get("/opd/visits/:id/billing-items", requireAuth, requireRbac("opd",null,null,"view"), async (req: Request, res: Response) => {
   try {
-    const visitId = parseInt(req.params.id);
+    const visitId = (paramId(req.params.id) ?? NaN);
     const bf = branchFilter(req, "", 2);
     const visit = await pool.query(`SELECT id FROM opd_visits WHERE id = $1 AND ${bf.clause}`, [visitId, ...bf.params]);
     if (!visit.rows[0]) { res.status(404).json({ error: "Visit not found" }); return; }
@@ -416,8 +417,8 @@ router.get("/opd/visits/:id/billing-items", requireAuth, requireRbac("opd",null,
 
 router.delete("/opd/visits/:id/billing-items/:itemId", requireAuth, requireRbac("opd",null,null,"void"), async (req: Request, res: Response) => {
   try {
-    const visitId = parseInt(req.params.id);
-    const itemId = parseInt(req.params.itemId);
+    const visitId = (paramId(req.params.id) ?? NaN);
+    const itemId = (paramId(req.params.itemId) ?? NaN);
 
     const bf = branchFilter(req, "", 2);
     const visit = await pool.query(`SELECT id, visit_status FROM opd_visits WHERE id = $1 AND ${bf.clause}`, [visitId, ...bf.params]);
@@ -445,7 +446,7 @@ router.delete("/opd/visits/:id/billing-items/:itemId", requireAuth, requireRbac(
 
 router.post("/opd/visits/:id/payments", requireAuth, requireRbac("opd",null,null,"create"), async (req: Request, res: Response) => {
   try {
-    const visitId = parseInt(req.params.id);
+    const visitId = (paramId(req.params.id) ?? NaN);
     const { payment_mode, amount, reference_number, notes } = req.body;
     const userId = (req as any).user?.id;
 
@@ -501,7 +502,7 @@ router.post("/opd/visits/:id/payments", requireAuth, requireRbac("opd",null,null
 
 router.get("/opd/visits/:id/billing-summary", requireAuth, requireRbac("opd",null,null,"view"), async (req: Request, res: Response) => {
   try {
-    const visitId = parseInt(req.params.id);
+    const visitId = (paramId(req.params.id) ?? NaN);
     const bf = branchFilter(req, "", 2);
     const visit = await pool.query(
       `SELECT total_billed, total_paid, billing_status, consultation_fees FROM opd_visits WHERE id = $1 AND ${bf.clause}`, [visitId, ...bf.params]
@@ -528,7 +529,7 @@ router.get("/opd/visits/:id/billing-summary", requireAuth, requireRbac("opd",nul
 
 router.post("/opd/visits/:id/nurse-assessment", requireAuth, requireRbac("opd",null,null,"create"), async (req: Request, res: Response) => {
   try {
-    const visitId = parseInt(req.params.id);
+    const visitId = (paramId(req.params.id) ?? NaN);
     const userId = (req as any).user?.id;
     const bf = branchFilter(req, "", 2);
     const visit = await pool.query(
@@ -596,7 +597,7 @@ router.post("/opd/visits/:id/nurse-assessment", requireAuth, requireRbac("opd",n
 
 router.get("/opd/visits/:id/nurse-assessment", requireAuth, requireRbac("opd",null,null,"view"), async (req: Request, res: Response) => {
   try {
-    const visitId = parseInt(req.params.id);
+    const visitId = (paramId(req.params.id) ?? NaN);
     const bf = branchFilter(req, "", 2);
     const visit = await pool.query(`SELECT id FROM opd_visits WHERE id = $1 AND ${bf.clause}`, [visitId, ...bf.params]);
     if (!visit.rows[0]) { res.status(404).json({ error: "Visit not found" }); return; }
@@ -608,7 +609,7 @@ router.get("/opd/visits/:id/nurse-assessment", requireAuth, requireRbac("opd",nu
 
 router.post("/opd/visits/:id/consultation", requireAuth, requireRbac("opd",null,null,"create"), async (req: Request, res: Response) => {
   try {
-    const visitId = parseInt(req.params.id);
+    const visitId = (paramId(req.params.id) ?? NaN);
     const userId = (req as any).user?.id;
     const bf = branchFilter(req, "", 2);
     const visit = await pool.query(
@@ -672,7 +673,7 @@ router.post("/opd/visits/:id/consultation", requireAuth, requireRbac("opd",null,
 
 router.get("/opd/visits/:id/consultation", requireAuth, requireRbac("opd",null,null,"view"), async (req: Request, res: Response) => {
   try {
-    const visitId = parseInt(req.params.id);
+    const visitId = (paramId(req.params.id) ?? NaN);
     const bf = branchFilter(req, "", 2);
     const visit = await pool.query(`SELECT id FROM opd_visits WHERE id = $1 AND ${bf.clause}`, [visitId, ...bf.params]);
     if (!visit.rows[0]) { res.status(404).json({ error: "Visit not found" }); return; }
@@ -684,7 +685,7 @@ router.get("/opd/visits/:id/consultation", requireAuth, requireRbac("opd",null,n
 
 router.patch("/opd/visits/:id/consultation/complete", requireAuth, requireRbac("opd",null,null,"edit"), async (req: Request, res: Response) => {
   try {
-    const visitId = parseInt(req.params.id);
+    const visitId = (paramId(req.params.id) ?? NaN);
     const bf = branchFilter(req, "", 2);
     const visit = await pool.query(
       `SELECT id, visit_status FROM opd_visits WHERE id = $1 AND ${bf.clause}`, [visitId, ...bf.params]
@@ -730,7 +731,7 @@ router.post("/opd/medasr/summarize", requireAuth, requireRbac("opd",null,null,"c
 
 router.get("/opd/visits/:id/investigations", requireAuth, requireRbac("opd",null,null,"view"), async (req: Request, res: Response) => {
   try {
-    const visitId = parseInt(req.params.id);
+    const visitId = (paramId(req.params.id) ?? NaN);
     const bf = branchFilter(req, "v", 2);
     const visit = await pool.query(`SELECT id FROM opd_visits v WHERE v.id = $1 AND ${bf.clause}`, [visitId, ...bf.params]);
     if (!visit.rows.length) { res.status(404).json({ error: "Visit not found" }); return; }
@@ -741,7 +742,7 @@ router.get("/opd/visits/:id/investigations", requireAuth, requireRbac("opd",null
 
 router.post("/opd/visits/:id/investigations", requireAuth, requireRbac("opd",null,null,"create"), async (req: Request, res: Response) => {
   try {
-    const visitId = parseInt(req.params.id);
+    const visitId = (paramId(req.params.id) ?? NaN);
     const bf = branchFilter(req, "v", 2);
     const visit = await pool.query(`SELECT id, visit_status, branch_id FROM opd_visits v WHERE v.id = $1 AND ${bf.clause}`, [visitId, ...bf.params]);
     if (!visit.rows.length) { res.status(404).json({ error: "Visit not found" }); return; }
@@ -782,8 +783,8 @@ router.post("/opd/visits/:id/investigations", requireAuth, requireRbac("opd",nul
 
 router.patch("/opd/visits/:id/investigations/:invId", requireAuth, requireRbac("opd",null,null,"edit"), async (req: Request, res: Response) => {
   try {
-    const visitId = parseInt(req.params.id);
-    const invId = parseInt(req.params.invId);
+    const visitId = (paramId(req.params.id) ?? NaN);
+    const invId = (paramId(req.params.invId) ?? NaN);
     const bf = branchFilter(req, "v", 2);
     const visit = await pool.query(`SELECT id FROM opd_visits v WHERE v.id = $1 AND ${bf.clause}`, [visitId, ...bf.params]);
     if (!visit.rows.length) { res.status(404).json({ error: "Visit not found" }); return; }
@@ -827,7 +828,7 @@ router.patch("/opd/visits/:id/investigations/:invId", requireAuth, requireRbac("
 
 router.get("/opd/visits/:id/prescriptions", requireAuth, requireRbac("opd",null,null,"view"), async (req: Request, res: Response) => {
   try {
-    const visitId = parseInt(req.params.id);
+    const visitId = (paramId(req.params.id) ?? NaN);
     const bf = branchFilter(req, "v", 2);
     const visit = await pool.query(`SELECT id FROM opd_visits v WHERE v.id = $1 AND ${bf.clause}`, [visitId, ...bf.params]);
     if (!visit.rows.length) { res.status(404).json({ error: "Visit not found" }); return; }
@@ -838,7 +839,7 @@ router.get("/opd/visits/:id/prescriptions", requireAuth, requireRbac("opd",null,
 
 router.post("/opd/visits/:id/prescriptions/sync", requireAuth, requireRbac("opd",null,null,"create"), async (req: Request, res: Response) => {
   try {
-    const visitId = parseInt(req.params.id);
+    const visitId = (paramId(req.params.id) ?? NaN);
     const bf = branchFilter(req, "v", 2);
     const visit = await pool.query(`SELECT id, branch_id FROM opd_visits v WHERE v.id = $1 AND ${bf.clause}`, [visitId, ...bf.params]);
     if (!visit.rows.length) { res.status(404).json({ error: "Visit not found" }); return; }
@@ -866,8 +867,8 @@ router.post("/opd/visits/:id/prescriptions/sync", requireAuth, requireRbac("opd"
 
 router.patch("/opd/visits/:id/prescriptions/:rxId/dispense", requireAuth, requireRbac("opd",null,null,"edit"), async (req: Request, res: Response) => {
   try {
-    const visitId = parseInt(req.params.id);
-    const rxId = parseInt(req.params.rxId);
+    const visitId = (paramId(req.params.id) ?? NaN);
+    const rxId = (paramId(req.params.rxId) ?? NaN);
     const bf = branchFilter(req, "v", 2);
     const visit = await pool.query(`SELECT id, visit_status FROM opd_visits v WHERE v.id = $1 AND ${bf.clause}`, [visitId, ...bf.params]);
     if (!visit.rows.length) { res.status(404).json({ error: "Visit not found" }); return; }
@@ -898,7 +899,7 @@ router.patch("/opd/visits/:id/prescriptions/:rxId/dispense", requireAuth, requir
 
 router.post("/opd/visits/:id/prescriptions/dispense-all", requireAuth, requireRbac("opd",null,null,"create"), async (req: Request, res: Response) => {
   try {
-    const visitId = parseInt(req.params.id);
+    const visitId = (paramId(req.params.id) ?? NaN);
     const bf = branchFilter(req, "v", 2);
     const visit = await pool.query(`SELECT id, visit_status FROM opd_visits v WHERE v.id = $1 AND ${bf.clause}`, [visitId, ...bf.params]);
     if (!visit.rows.length) { res.status(404).json({ error: "Visit not found" }); return; }
@@ -923,7 +924,7 @@ router.post("/opd/visits/:id/prescriptions/dispense-all", requireAuth, requireRb
 
 router.get("/opd/visits/:id/discharge-summary", requireAuth, requireRbac("opd",null,null,"view"), async (req: Request, res: Response) => {
   try {
-    const visitId = parseInt(req.params.id);
+    const visitId = (paramId(req.params.id) ?? NaN);
     const bf = branchFilter(req, "v", 2);
     const visit = await pool.query(`SELECT id FROM opd_visits v WHERE v.id = $1 AND ${bf.clause}`, [visitId, ...bf.params]);
     if (!visit.rows.length) { res.status(404).json({ error: "Visit not found" }); return; }
@@ -938,7 +939,7 @@ router.get("/opd/visits/:id/discharge-summary", requireAuth, requireRbac("opd",n
 // whether to save the draft.
 router.post("/opd/visits/:id/discharge-summary/ai-generate", requireAuth, requireRbac("opd",null,null,"create"), async (req: Request, res: Response) => {
   try {
-    const visitId = parseInt(req.params.id);
+    const visitId = (paramId(req.params.id) ?? NaN);
     if (!Number.isFinite(visitId)) { res.status(400).json({ error: "Invalid visit id" }); return; }
     const bf = branchFilter(req, "v", 2);
 
@@ -1067,7 +1068,7 @@ router.post("/opd/visits/:id/discharge-summary/ai-generate", requireAuth, requir
 
 router.post("/opd/visits/:id/discharge-summary", requireAuth, requireRbac("opd",null,null,"create"), async (req: Request, res: Response) => {
   try {
-    const visitId = parseInt(req.params.id);
+    const visitId = (paramId(req.params.id) ?? NaN);
     const bf = branchFilter(req, "v", 2);
     const visit = await pool.query(`SELECT id, visit_status FROM opd_visits v WHERE v.id = $1 AND ${bf.clause}`, [visitId, ...bf.params]);
     if (!visit.rows.length) { res.status(404).json({ error: "Visit not found" }); return; }
@@ -1094,7 +1095,7 @@ router.post("/opd/visits/:id/discharge-summary", requireAuth, requireRbac("opd",
 
 router.post("/opd/visits/:id/complete", requireAuth, requireRbac("opd",null,null,"create"), async (req: Request, res: Response) => {
   try {
-    const visitId = parseInt(req.params.id);
+    const visitId = (paramId(req.params.id) ?? NaN);
     const bf = branchFilter(req, "v", 2);
     const visit = await pool.query(`SELECT id, visit_status FROM opd_visits v WHERE v.id = $1 AND ${bf.clause}`, [visitId, ...bf.params]);
     if (!visit.rows.length) { res.status(404).json({ error: "Visit not found" }); return; }

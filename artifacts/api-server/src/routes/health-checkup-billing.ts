@@ -15,6 +15,7 @@ import {
   pathOrderTestsTable,
   activityLogTable,
 } from "@workspace/db";
+import { paramId } from "../lib/query";
 import { resolveRequestBranchScope, branchScopeRawClause, isBranchAllowed, patientInScope } from "../lib/branch-scope";
 import { emitBillingPosted } from "../services/public-api/domain-events";
 
@@ -85,7 +86,7 @@ router.get("/billing/health-checkup", requireRbac("billing",null,null,"view"), a
 
 router.get("/billing/health-checkup/:id", requireRbac("billing",null,null,"view"), async (req, res): Promise<void> => {
   try {
-    const id = parseInt(req.params.id);
+    const id = (paramId(req.params.id) ?? NaN);
     const scope = resolveRequestBranchScope(req);
     if (scope !== null) {
       const c = await db.execute(sql`SELECT branch_id FROM health_checkup_bills WHERE id = ${id}`);
@@ -253,7 +254,7 @@ router.post("/billing/health-checkup", requireRbac("billing",null,null,"create")
 
 router.post("/billing/health-checkup/unlock-all/:id", requireRbac("billing",null,null,"create"), async (req, res): Promise<void> => {
   try {
-    const id = parseInt(req.params.id);
+    const id = (paramId(req.params.id) ?? NaN);
 
     const [checkup] = await db.select().from(healthCheckupBillsTable)
       .where(eq(healthCheckupBillsTable.id, id));
@@ -343,7 +344,7 @@ router.post("/billing/health-checkup/unlock-all/:id", requireRbac("billing",null
 
 router.patch("/billing/health-checkup/:id/service-status", requireRbac("billing",null,null,"edit"), async (req, res): Promise<void> => {
   try {
-    const id = parseInt(req.params.id);
+    const id = (paramId(req.params.id) ?? NaN);
     const { serviceIndex, status } = req.body;
 
     if (serviceIndex === undefined || !status) {
@@ -406,7 +407,7 @@ router.patch("/billing/health-checkup/:id/service-status", requireRbac("billing"
 
 router.post("/billing/health-checkup/:id/complete-by-order", requireRbac("billing",null,null,"create"), async (req, res): Promise<void> => {
   try {
-    const id = parseInt(req.params.id);
+    const id = (paramId(req.params.id) ?? NaN);
     const { linkedOrderId, department } = req.body;
 
     if (!linkedOrderId) {
@@ -502,7 +503,7 @@ router.get("/billing/health-checkup/reports/pending", requireRbac("billing",null
 
 router.post("/billing/health-checkup/:id/generate-report", requireRbac("billing",null,null,"create"), async (req, res): Promise<void> => {
   try {
-    const id = parseInt(req.params.id);
+    const id = (paramId(req.params.id) ?? NaN);
 
     const [checkup] = await db.select().from(healthCheckupBillsTable)
       .where(eq(healthCheckupBillsTable.id, id));

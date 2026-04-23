@@ -249,7 +249,7 @@ router.get(
   requireRbac("opd", null, null, "view"),
   async (req, res) => {
     try {
-      const parsed = parseCompositeEncounterId(req.params.id);
+      const parsed = parseCompositeEncounterId(String(req.params.id));
       if (!parsed) {
         return sendOperationOutcome(res, 400, "error", "invalid", "Encounter id must be 'opd-<n>' or 'ipd-<n>'");
       }

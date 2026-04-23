@@ -6,6 +6,7 @@ import { db } from "@workspace/db";
 import { sql } from "drizzle-orm";
 import { z } from "zod";
 import { resolveRequestBranchScope, branchScopeRawClause, patientInScope, admissionInScope } from "../lib/branch-scope";
+import { paramId } from "../lib/query";
 
 const router = Router();
 router.use("/opd/prescriptions", requireAuth, requirePharmacyAccess("dispensing"));
@@ -157,7 +158,7 @@ router.post("/pharmacy/prescription/acknowledge", requireAuth, requireRbac("phar
 });
 
 router.get("/ipd/admissions/:id/active_medications", requireAuth, requireRbac("pharmacy",null,null,"view"), async (req, res) => {
-  const admId = parseInt(req.params.id);
+  const admId = (paramId(req.params.id) ?? NaN);
   if (isNaN(admId)) { res.status(400).json({ error: "Invalid admission ID" }); return; }
   if (!(await admissionInScope(req, res, admId))) return;
   try {
@@ -323,7 +324,7 @@ router.post("/billing/charges/add", requireAuth, requireRbac("pharmacy",null,nul
 });
 
 router.get("/billing/patient/:id/pharmacy_credit", requireAuth, requireRbac("pharmacy",null,null,"view"), async (req, res) => {
-  const patientId = parseInt(req.params.id);
+  const patientId = (paramId(req.params.id) ?? NaN);
   if (isNaN(patientId)) { res.status(400).json({ error: "Invalid patient ID" }); return; }
   if (!(await patientInScope(req, res, patientId))) return;
   try {
@@ -440,7 +441,7 @@ router.post("/inventory/stock/reinstate", requireAuth, requireRbac("pharmacy",nu
 });
 
 router.get("/inventory/stock/drug/:id", requireAuth, requireRbac("pharmacy",null,null,"view"), async (req, res) => {
-  const drugId = parseInt(req.params.id);
+  const drugId = (paramId(req.params.id) ?? NaN);
   if (isNaN(drugId)) { res.status(400).json({ error: "Invalid drug ID" }); return; }
   try {
     const drug = await db.execute(sql`
@@ -540,7 +541,7 @@ router.post("/hr/attendance/log", requireAuth, requireRbac("pharmacy",null,null,
 });
 
 router.get("/patients/:id/allergies", requireAuth, requireRbac("pharmacy",null,null,"view"), async (req, res) => {
-  const patientId = parseInt(req.params.id);
+  const patientId = (paramId(req.params.id) ?? NaN);
   if (isNaN(patientId)) { res.status(400).json({ error: "Invalid patient ID" }); return; }
   if (!(await patientInScope(req, res, patientId))) return;
   try {
@@ -572,7 +573,7 @@ router.get("/patients/:id/allergies", requireAuth, requireRbac("pharmacy",null,n
 });
 
 router.get("/patients/:id/current_medications", requireAuth, requireRbac("pharmacy",null,null,"view"), async (req, res) => {
-  const patientId = parseInt(req.params.id);
+  const patientId = (paramId(req.params.id) ?? NaN);
   if (isNaN(patientId)) { res.status(400).json({ error: "Invalid patient ID" }); return; }
   if (!(await patientInScope(req, res, patientId))) return;
   try {
@@ -625,7 +626,7 @@ router.get("/patients/:id/current_medications", requireAuth, requireRbac("pharma
 
 // SCOPE: org-wide (doctor profile master)
 router.get("/doctors/:id/profile", requireAuth, requireRbac("pharmacy",null,null,"view"), async (req, res) => {
-  const doctorId = parseInt(req.params.id);
+  const doctorId = (paramId(req.params.id) ?? NaN);
   if (isNaN(doctorId)) { res.status(400).json({ error: "Invalid doctor ID" }); return; }
   try {
     const doc = await db.execute(sql`

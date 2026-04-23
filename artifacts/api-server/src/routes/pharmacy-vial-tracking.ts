@@ -8,6 +8,7 @@ import { Router } from "express";
 import { z } from "zod";
 import { db } from "@workspace/db";
 import { sql } from "drizzle-orm";
+import { paramId } from "../lib/query";
 
 const router = Router();
 router.use("/pharmacy/vial-tracking", requireAuth, requirePharmacyAccess("vial_tracking"));
@@ -82,7 +83,7 @@ router.get("/pharmacy/vial-tracking/vials", requireAuth, requireRbac("pharmacy",
 });
 
 router.get("/pharmacy/vial-tracking/vials/:id", requireAuth, requireRbac("pharmacy",null,null,"view"), async (req, res) => {
-  const id = validId(req.params.id);
+  const id = paramId(req.params.id);
   if (!id) return res.status(400).json({ error: "Invalid ID" });
   try {
     const vial = await db.execute(sql`
@@ -145,7 +146,7 @@ router.post("/pharmacy/vial-tracking/vials", requireAuth, requireRbac("pharmacy"
 });
 
 router.post("/pharmacy/vial-tracking/vials/:id/withdraw", requireAuth, requireRbac("pharmacy",null,null,"create"), async (req, res) => {
-  const vialId = validId(req.params.id);
+  const vialId = paramId(req.params.id);
   if (!vialId) return res.status(400).json({ error: "Invalid ID" });
   const body = z.object({
     withdrawnQtyMl: z.number().positive(),
@@ -190,7 +191,7 @@ router.post("/pharmacy/vial-tracking/vials/:id/withdraw", requireAuth, requireRb
 });
 
 router.post("/pharmacy/vial-tracking/vials/:id/discard", requireAuth, requireRbac("pharmacy",null,null,"create"), async (req, res) => {
-  const vialId = validId(req.params.id);
+  const vialId = paramId(req.params.id);
   if (!vialId) return res.status(400).json({ error: "Invalid ID" });
   const body = z.object({
     discardedByName: z.string().min(1),
@@ -287,7 +288,7 @@ router.post("/pharmacy/vial-tracking/packages", requireAuth, requireRbac("pharma
 });
 
 router.post("/pharmacy/vial-tracking/packages/:id/discard", requireAuth, requireRbac("pharmacy",null,null,"create"), async (req, res) => {
-  const id = validId(req.params.id);
+  const id = paramId(req.params.id);
   if (!id) return res.status(400).json({ error: "Invalid ID" });
   const body = z.object({
     discardedByName: z.string().min(1),

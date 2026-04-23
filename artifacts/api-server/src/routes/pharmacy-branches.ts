@@ -1,3 +1,4 @@
+import { paramId } from "../lib/query";
 import { requireAuth } from "../middleware/auth";
 import { requireRbac, assertBranchAllowed } from "../middleware/require-permission";
 import { requirePharmacyAccess } from "../middleware/pharmacy-rbac";
@@ -39,7 +40,7 @@ router.get("/pharmacy/branches", requireAuth, requireRbac("pharmacy",null,null,"
 });
 
 router.get("/pharmacy/branches/:id", requireAuth, requireRbac("pharmacy",null,null,"view"), async (req, res) => {
-  const id = parseInt(req.params.id);
+  const id = (paramId(req.params.id) ?? NaN);
   if (isNaN(id)) { res.status(400).json({ error: "Invalid ID" }); return; }
   try {
     const rows = await db.execute(sql`
@@ -96,7 +97,7 @@ router.post("/pharmacy/branches", requireAuth, requireRbac("pharmacy",null,null,
 });
 
 router.put("/pharmacy/branches/:id", requireAuth, requireRbac("pharmacy",null,null,"edit"), async (req, res) => {
-  const id = parseInt(req.params.id);
+  const id = (paramId(req.params.id) ?? NaN);
   if (isNaN(id)) { res.status(400).json({ error: "Invalid ID" }); return; }
   const body = z.object({
     pharmacy_name: z.string().min(1).optional(),
@@ -316,7 +317,7 @@ async function assertTransferInScope(req: any, res: any, transferId: number): Pr
 }
 
 router.put("/pharmacy/transfers/:id/approve", requireAuth, requireRbac("pharmacy",null,null,"edit"), async (req, res) => {
-  const id = parseInt(req.params.id);
+  const id = (paramId(req.params.id) ?? NaN);
   if (isNaN(id)) { res.status(400).json({ error: "Invalid ID" }); return; }
   if (!(await assertTransferInScope(req, res, id))) return;
   const user = (req as any).user?.username || 'system';
@@ -331,7 +332,7 @@ router.put("/pharmacy/transfers/:id/approve", requireAuth, requireRbac("pharmacy
 });
 
 router.put("/pharmacy/transfers/:id/reject", requireAuth, requireRbac("pharmacy",null,null,"edit"), async (req, res) => {
-  const id = parseInt(req.params.id);
+  const id = (paramId(req.params.id) ?? NaN);
   if (isNaN(id)) { res.status(400).json({ error: "Invalid ID" }); return; }
   if (!(await assertTransferInScope(req, res, id))) return;
   const user = (req as any).user?.username || 'system';
@@ -348,7 +349,7 @@ router.put("/pharmacy/transfers/:id/reject", requireAuth, requireRbac("pharmacy"
 });
 
 router.put("/pharmacy/transfers/:id/dispatch", requireAuth, requireRbac("pharmacy",null,null,"edit"), async (req, res) => {
-  const id = parseInt(req.params.id);
+  const id = (paramId(req.params.id) ?? NaN);
   if (isNaN(id)) { res.status(400).json({ error: "Invalid ID" }); return; }
   if (!(await assertTransferInScope(req, res, id))) return;
   const user = (req as any).user?.username || 'system';
@@ -389,7 +390,7 @@ router.put("/pharmacy/transfers/:id/dispatch", requireAuth, requireRbac("pharmac
 });
 
 router.put("/pharmacy/transfers/:id/receive", requireAuth, requireRbac("pharmacy",null,null,"edit"), async (req, res) => {
-  const id = parseInt(req.params.id);
+  const id = (paramId(req.params.id) ?? NaN);
   if (isNaN(id)) { res.status(400).json({ error: "Invalid ID" }); return; }
   if (!(await assertTransferInScope(req, res, id))) return;
   const user = (req as any).user?.username || 'system';

@@ -6,6 +6,7 @@ import { db } from "@workspace/db";
 import { sql } from "drizzle-orm";
 import { z } from "zod";
 import { resolveRequestBranchScope, branchScopeRawClause, isBranchAllowed, patientInScope } from "../lib/branch-scope";
+import { paramId } from "../lib/query";
 
 const router = Router();
 router.use("/pharmacy/med-reconciliation", requireAuth, requirePharmacyAccess("med_recon"));
@@ -212,7 +213,7 @@ router.get("/pharmacy/med-reconciliation/quality-metrics", requireAuth, requireR
 });
 
 router.get("/pharmacy/med-reconciliation/admission-status/:admissionId", requireAuth, requireRbac("pharmacy",null,null,"view"), async (req, res) => {
-  const admissionId = validId(req.params.admissionId);
+  const admissionId = paramId(req.params.admissionId);
   if (!admissionId) return res.status(400).json({ error: "Invalid ID" });
   try {
     const result = await db.execute(sql`
@@ -338,7 +339,7 @@ router.get("/pharmacy/med-reconciliation", requireAuth, requireRbac("pharmacy",n
 
 router.get("/pharmacy/med-reconciliation/:id", requireAuth, requireRbac("pharmacy",null,null,"view"), async (req, res) => {
   try {
-    const id = validId(req.params.id);
+    const id = paramId(req.params.id);
     if (!id) return res.status(400).json({ error: "Invalid ID" });
     const result = await db.execute(sql`
       SELECT mr.*, p.first_name || ' ' || p.last_name AS patient_name, p.mrn,
@@ -399,7 +400,7 @@ router.post("/pharmacy/med-reconciliation", requireAuth, requireRbac("pharmacy",
 });
 
 router.patch("/pharmacy/med-reconciliation/:id", requireAuth, requireRbac("pharmacy",null,null,"edit"), async (req, res) => {
-  const id = validId(req.params.id);
+  const id = paramId(req.params.id);
   if (!id) return res.status(400).json({ error: "Invalid ID" });
   const body = z.object({
     status: z.enum(["pending", "in_progress", "pharmacist_reviewed", "doctor_signed_off", "completed"]).optional(),
@@ -450,7 +451,7 @@ router.patch("/pharmacy/med-reconciliation/:id", requireAuth, requireRbac("pharm
 });
 
 router.post("/pharmacy/med-reconciliation/:id/home-medications", requireAuth, requireRbac("pharmacy",null,null,"create"), async (req, res) => {
-  const reconId = validId(req.params.id);
+  const reconId = paramId(req.params.id);
   if (!reconId) return res.status(400).json({ error: "Invalid ID" });
   const body = z.object({
     patientId: z.number(),
@@ -491,7 +492,7 @@ router.post("/pharmacy/med-reconciliation/:id/home-medications", requireAuth, re
 });
 
 router.delete("/pharmacy/med-reconciliation/home-medications/:id", requireAuth, requireRbac("pharmacy",null,null,"void"), async (req, res) => {
-  const id = validId(req.params.id);
+  const id = paramId(req.params.id);
   if (!id) return res.status(400).json({ error: "Invalid ID" });
   try {
     await db.execute(sql`DELETE FROM reconciliation_discrepancies WHERE home_medication_id = ${id}`);
@@ -501,7 +502,7 @@ router.delete("/pharmacy/med-reconciliation/home-medications/:id", requireAuth, 
 });
 
 router.post("/pharmacy/med-reconciliation/:id/detect-discrepancies", requireAuth, requireRbac("pharmacy",null,null,"create"), async (req, res) => {
-  const reconId = validId(req.params.id);
+  const reconId = paramId(req.params.id);
   if (!reconId) return res.status(400).json({ error: "Invalid ID" });
   try {
     const recon = await db.execute(sql`SELECT * FROM medication_reconciliations WHERE id = ${reconId}`);
@@ -702,7 +703,7 @@ router.post("/pharmacy/med-reconciliation/:id/detect-discrepancies", requireAuth
 });
 
 router.patch("/pharmacy/med-reconciliation/discrepancies/:id", requireAuth, requireRbac("pharmacy",null,null,"edit"), async (req, res) => {
-  const id = validId(req.params.id);
+  const id = paramId(req.params.id);
   if (!id) return res.status(400).json({ error: "Invalid ID" });
   const body = z.object({
     status: z.enum(["flagged", "pharmacist_reviewed", "resolved", "accepted"]).optional(),
@@ -735,7 +736,7 @@ router.patch("/pharmacy/med-reconciliation/discrepancies/:id", requireAuth, requ
 });
 
 router.post("/pharmacy/med-reconciliation/:id/generate-discharge-list", requireAuth, requireRbac("pharmacy",null,null,"create"), async (req, res) => {
-  const reconId = validId(req.params.id);
+  const reconId = paramId(req.params.id);
   if (!reconId) return res.status(400).json({ error: "Invalid ID" });
   try {
     const recon = await db.execute(sql`SELECT * FROM medication_reconciliations WHERE id = ${reconId}`);
@@ -827,7 +828,7 @@ router.post("/pharmacy/med-reconciliation/:id/generate-discharge-list", requireA
 });
 
 router.get("/pharmacy/med-reconciliation/:id/discharge-card", requireAuth, requireRbac("pharmacy",null,null,"view"), async (req, res) => {
-  const reconId = validId(req.params.id);
+  const reconId = paramId(req.params.id);
   if (!reconId) return res.status(400).json({ error: "Invalid ID" });
   const lang = (req.query.lang as string) || "en";
   try {
@@ -896,7 +897,7 @@ router.get("/pharmacy/med-reconciliation/:id/discharge-card", requireAuth, requi
 });
 
 router.post("/pharmacy/med-reconciliation/:id/push-to-discharge-summary", requireAuth, requireRbac("pharmacy",null,null,"create"), async (req, res) => {
-  const reconId = validId(req.params.id);
+  const reconId = paramId(req.params.id);
   if (!reconId) return res.status(400).json({ error: "Invalid ID" });
   try {
     const recon = await db.execute(sql`SELECT * FROM medication_reconciliations WHERE id = ${reconId}`);

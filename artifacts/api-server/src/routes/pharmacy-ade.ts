@@ -6,6 +6,7 @@ import { z } from "zod";
 import { db } from "@workspace/db";
 import { sql } from "drizzle-orm";
 import { resolveRequestBranchScope, branchScopeRawClause, isBranchAllowed } from "../lib/branch-scope";
+import { paramId } from "../lib/query";
 
 const router = Router();
 router.use("/pharmacy/ade", requireAuth, requirePharmacyAccess("ade"));
@@ -122,7 +123,7 @@ router.get("/pharmacy/ade/errors", requireAuth, requireRbac("pharmacy",null,null
 });
 
 router.get("/pharmacy/ade/errors/:id", requireAuth, requireRbac("pharmacy",null,null,"view"), async (req, res) => {
-  const id = validId(req.params.id);
+  const id = paramId(req.params.id);
   if (!id) return res.status(400).json({ error: "Invalid ID" });
   try {
     const r = await db.execute(sql`
@@ -176,7 +177,7 @@ router.post("/pharmacy/ade/errors", requireAuth, requireRbac("pharmacy",null,nul
 });
 
 router.patch("/pharmacy/ade/errors/:id", requireAuth, requireRbac("pharmacy",null,null,"edit"), async (req, res) => {
-  const id = validId(req.params.id);
+  const id = paramId(req.params.id);
   if (!id) return res.status(400).json({ error: "Invalid ID" });
   const allowed = ['status', 'description', 'immediate_action_taken', 'patient_outcome', 'error_type', 'error_stage', 'discovery_stage', 'severity'];
   const parts: any[] = [];
@@ -196,7 +197,7 @@ router.patch("/pharmacy/ade/errors/:id", requireAuth, requireRbac("pharmacy",nul
 });
 
 router.post("/pharmacy/ade/errors/:id/submit", requireAuth, requireRbac("pharmacy",null,null,"create"), async (req, res) => {
-  const id = validId(req.params.id);
+  const id = paramId(req.params.id);
   if (!id) return res.status(400).json({ error: "Invalid ID" });
   try {
     const r = await db.execute(sql`
@@ -227,7 +228,7 @@ router.get("/pharmacy/ade/reports", requireAuth, requireRbac("pharmacy",null,nul
 });
 
 router.get("/pharmacy/ade/reports/:id", requireAuth, requireRbac("pharmacy",null,null,"view"), async (req, res) => {
-  const id = validId(req.params.id);
+  const id = paramId(req.params.id);
   if (!id) return res.status(400).json({ error: "Invalid ID" });
   try {
     const r = await db.execute(sql`
@@ -283,7 +284,7 @@ router.post("/pharmacy/ade/reports", requireAuth, requireRbac("pharmacy",null,nu
 });
 
 router.patch("/pharmacy/ade/reports/:id", requireAuth, requireRbac("pharmacy",null,null,"edit"), async (req, res) => {
-  const id = validId(req.params.id);
+  const id = paramId(req.params.id);
   if (!id) return res.status(400).json({ error: "Invalid ID" });
   const allowed = ['status', 'reported_to_pvpi', 'pvpi_reference_number', 'treatment_given', 'outcome'];
   const parts: any[] = [];
@@ -301,7 +302,7 @@ router.patch("/pharmacy/ade/reports/:id", requireAuth, requireRbac("pharmacy",nu
 });
 
 router.post("/pharmacy/ade/reports/:id/pvpi", requireAuth, requireRbac("pharmacy",null,null,"create"), async (req, res) => {
-  const id = validId(req.params.id);
+  const id = paramId(req.params.id);
   if (!id) return res.status(400).json({ error: "Invalid ID" });
   try {
     const existing = await db.execute(sql`SELECT * FROM ade_reports WHERE id = ${id}`);
@@ -350,7 +351,7 @@ router.get("/pharmacy/ade/rca", requireAuth, requireRbac("pharmacy",null,null,"v
 });
 
 router.get("/pharmacy/ade/rca/:id", requireAuth, requireRbac("pharmacy",null,null,"view"), async (req, res) => {
-  const id = validId(req.params.id);
+  const id = paramId(req.params.id);
   if (!id) return res.status(400).json({ error: "Invalid ID" });
   try {
     const r = await db.execute(sql`
@@ -388,7 +389,7 @@ router.post("/pharmacy/ade/rca", requireAuth, requireRbac("pharmacy",null,null,"
 });
 
 router.patch("/pharmacy/ade/rca/:id", requireAuth, requireRbac("pharmacy",null,null,"edit"), async (req, res) => {
-  const id = validId(req.params.id);
+  const id = paramId(req.params.id);
   if (!id) return res.status(400).json({ error: "Invalid ID" });
   const allowed = ['root_causes', 'contributing_factors', 'corrective_actions', 'preventive_actions', 'status', 'assigned_to'];
   const parts: any[] = [];

@@ -1,3 +1,4 @@
+import { paramId } from "../lib/query";
 // SCOPE: org-wide — compounding worksheets/recipes are pharmacy-master data
 // without a branch_id column. Access is gated by pharmacy RBAC.
 import { requireAuth } from "../middleware/auth";
@@ -74,7 +75,7 @@ router.get("/pharmacy/compounding/templates", requireAuth, requireRbac("pharmacy
 });
 
 router.get("/pharmacy/compounding/templates/:id", requireAuth, requireRbac("pharmacy",null,null,"view"), async (req, res) => {
-  const id = validId(req.params.id);
+  const id = paramId(req.params.id);
   if (!id) return res.status(400).json({ error: "Invalid ID" });
   try {
     const r = await db.execute(sql`SELECT * FROM compounding_templates WHERE id = ${id}`);
@@ -102,7 +103,7 @@ router.get("/pharmacy/compounding/clean-rooms", requireAuth, requireRbac("pharma
 });
 
 router.patch("/pharmacy/compounding/clean-rooms/:id", requireAuth, requireRbac("pharmacy",null,null,"edit"), async (req, res) => {
-  const id = validId(req.params.id);
+  const id = paramId(req.params.id);
   if (!id) return res.status(400).json({ error: "Invalid ID" });
   const allowed = ['temperature_celsius', 'humidity_percent', 'last_cleaned_at', 'status'];
   const parts: any[] = [];
@@ -150,7 +151,7 @@ router.get("/pharmacy/compounding/orders", requireAuth, requireRbac("pharmacy",n
 });
 
 router.get("/pharmacy/compounding/orders/:id", requireAuth, requireRbac("pharmacy",null,null,"view"), async (req, res) => {
-  const id = validId(req.params.id);
+  const id = paramId(req.params.id);
   if (!id) return res.status(400).json({ error: "Invalid ID" });
   try {
     const r = await db.execute(sql`SELECT * FROM compounding_orders WHERE id = ${id}`);
@@ -229,7 +230,7 @@ router.post("/pharmacy/compounding/orders", requireAuth, requireRbac("pharmacy",
 });
 
 router.patch("/pharmacy/compounding/orders/:id/status", requireAuth, requireRbac("pharmacy",null,null,"edit"), async (req, res) => {
-  const id = validId(req.params.id);
+  const id = paramId(req.params.id);
   if (!id) return res.status(400).json({ error: "Invalid ID" });
   const { status } = req.body;
   const validStatuses = ['ordered','in_preparation','quality_check','ready','dispensed','discarded'];
@@ -255,7 +256,7 @@ router.patch("/pharmacy/compounding/orders/:id/status", requireAuth, requireRbac
 // ───── Formulations (ingredients) ─────
 
 router.get("/pharmacy/compounding/orders/:id/formulations", requireAuth, requireRbac("pharmacy",null,null,"view"), async (req, res) => {
-  const id = validId(req.params.id);
+  const id = paramId(req.params.id);
   if (!id) return res.status(400).json({ error: "Invalid ID" });
   try {
     const r = await db.execute(sql`
@@ -266,7 +267,7 @@ router.get("/pharmacy/compounding/orders/:id/formulations", requireAuth, require
 });
 
 router.post("/pharmacy/compounding/orders/:id/formulations/verify", requireAuth, requireRbac("pharmacy",null,null,"create"), async (req, res) => {
-  const orderId = validId(req.params.id);
+  const orderId = paramId(req.params.id);
   if (!orderId) return res.status(400).json({ error: "Invalid ID" });
   const { ingredient_ids, verified_by } = req.body;
   if (!verified_by) return res.status(400).json({ error: "verified_by required" });
@@ -291,7 +292,7 @@ router.post("/pharmacy/compounding/orders/:id/formulations/verify", requireAuth,
 // ───── Preparation Records ─────
 
 router.get("/pharmacy/compounding/orders/:id/records", requireAuth, requireRbac("pharmacy",null,null,"view"), async (req, res) => {
-  const id = validId(req.params.id);
+  const id = paramId(req.params.id);
   if (!id) return res.status(400).json({ error: "Invalid ID" });
   try {
     const r = await db.execute(sql`
@@ -306,7 +307,7 @@ router.get("/pharmacy/compounding/orders/:id/records", requireAuth, requireRbac(
 });
 
 router.post("/pharmacy/compounding/orders/:id/records", requireAuth, requireRbac("pharmacy",null,null,"create"), async (req, res) => {
-  const orderId = validId(req.params.id);
+  const orderId = paramId(req.params.id);
   if (!orderId) return res.status(400).json({ error: "Invalid ID" });
   const { prepared_by, clean_room_id, temperature_at_prep, humidity_at_prep } = req.body;
   if (!prepared_by) return res.status(400).json({ error: "prepared_by required" });
@@ -365,7 +366,7 @@ router.post("/pharmacy/compounding/orders/:id/records", requireAuth, requireRbac
 });
 
 router.patch("/pharmacy/compounding/records/:id/complete", requireAuth, requireRbac("pharmacy",null,null,"edit"), async (req, res) => {
-  const id = validId(req.params.id);
+  const id = paramId(req.params.id);
   if (!id) return res.status(400).json({ error: "Invalid ID" });
   const { final_check_by, ingredients_verified_by, waste_qty } = req.body;
   if (!final_check_by) return res.status(400).json({ error: "final_check_by required" });
@@ -387,7 +388,7 @@ router.patch("/pharmacy/compounding/records/:id/complete", requireAuth, requireR
 });
 
 router.patch("/pharmacy/compounding/records/:id/label", requireAuth, requireRbac("pharmacy",null,null,"edit"), async (req, res) => {
-  const id = validId(req.params.id);
+  const id = paramId(req.params.id);
   if (!id) return res.status(400).json({ error: "Invalid ID" });
   try {
     const rec = await db.execute(sql`
@@ -486,7 +487,7 @@ router.patch("/pharmacy/compounding/records/:id/label", requireAuth, requireRbac
 // ───── Quality Checks ─────
 
 router.get("/pharmacy/compounding/records/:id/quality-checks", requireAuth, requireRbac("pharmacy",null,null,"view"), async (req, res) => {
-  const id = validId(req.params.id);
+  const id = paramId(req.params.id);
   if (!id) return res.status(400).json({ error: "Invalid ID" });
   try {
     const r = await db.execute(sql`
@@ -497,7 +498,7 @@ router.get("/pharmacy/compounding/records/:id/quality-checks", requireAuth, requ
 });
 
 router.post("/pharmacy/compounding/records/:id/quality-checks", requireAuth, requireRbac("pharmacy",null,null,"create"), async (req, res) => {
-  const recordId = validId(req.params.id);
+  const recordId = paramId(req.params.id);
   if (!recordId) return res.status(400).json({ error: "Invalid ID" });
   const { check_type, result, checked_by, remarks } = req.body;
   if (!CHECK_TYPES.includes(check_type)) return res.status(400).json({ error: "Invalid check_type" });
@@ -534,7 +535,7 @@ router.post("/pharmacy/compounding/records/:id/quality-checks", requireAuth, req
 // ───── Chemotherapy dual sign-off ─────
 
 router.post("/pharmacy/compounding/orders/:id/signoff", requireAuth, requireRbac("pharmacy",null,null,"create"), async (req, res) => {
-  const id = validId(req.params.id);
+  const id = paramId(req.params.id);
   if (!id) return res.status(400).json({ error: "Invalid ID" });
   const { role, signer } = req.body;
   if (!signer) return res.status(400).json({ error: "signer required" });
@@ -598,7 +599,7 @@ router.get("/pharmacy/compounding/activity-log", requireAuth, requireRbac("pharm
 // ───── Clean Room Environment Logs ─────
 
 router.get("/pharmacy/compounding/clean-rooms/:id/env-logs", requireAuth, requireRbac("pharmacy",null,null,"view"), async (req, res) => {
-  const id = validId(req.params.id);
+  const id = paramId(req.params.id);
   if (!id) return res.status(400).json({ error: "Invalid ID" });
   try {
     const r = await db.execute(sql`
@@ -609,7 +610,7 @@ router.get("/pharmacy/compounding/clean-rooms/:id/env-logs", requireAuth, requir
 });
 
 router.post("/pharmacy/compounding/clean-rooms/:id/env-logs", requireAuth, requireRbac("pharmacy",null,null,"create"), async (req, res) => {
-  const roomId = validId(req.params.id);
+  const roomId = paramId(req.params.id);
   if (!roomId) return res.status(400).json({ error: "Invalid ID" });
   const { logged_by, temperature_celsius, humidity_percent, pressure_differential, particle_count, remarks } = req.body;
   if (!logged_by || temperature_celsius === undefined || humidity_percent === undefined) {
@@ -642,7 +643,7 @@ router.post("/pharmacy/compounding/clean-rooms/:id/env-logs", requireAuth, requi
 // ───── Clean Room Cleaning Logs ─────
 
 router.get("/pharmacy/compounding/clean-rooms/:id/cleaning-logs", requireAuth, requireRbac("pharmacy",null,null,"view"), async (req, res) => {
-  const id = validId(req.params.id);
+  const id = paramId(req.params.id);
   if (!id) return res.status(400).json({ error: "Invalid ID" });
   try {
     const r = await db.execute(sql`
@@ -653,7 +654,7 @@ router.get("/pharmacy/compounding/clean-rooms/:id/cleaning-logs", requireAuth, r
 });
 
 router.post("/pharmacy/compounding/clean-rooms/:id/cleaning-logs", requireAuth, requireRbac("pharmacy",null,null,"create"), async (req, res) => {
-  const roomId = validId(req.params.id);
+  const roomId = paramId(req.params.id);
   if (!roomId) return res.status(400).json({ error: "Invalid ID" });
   const { cleaned_by, cleaning_method, cleaning_agents, areas_cleaned, verified_by } = req.body;
   if (!cleaned_by || !cleaning_method) return res.status(400).json({ error: "cleaned_by and cleaning_method required" });
@@ -671,7 +672,7 @@ router.post("/pharmacy/compounding/clean-rooms/:id/cleaning-logs", requireAuth, 
 // ───── Clean Room Certification Renewal ─────
 
 router.patch("/pharmacy/compounding/clean-rooms/:id/certify", requireAuth, requireRbac("pharmacy",null,null,"edit"), async (req, res) => {
-  const id = validId(req.params.id);
+  const id = paramId(req.params.id);
   if (!id) return res.status(400).json({ error: "Invalid ID" });
   const { certification_date, valid_upto } = req.body;
   if (!certification_date || !valid_upto) return res.status(400).json({ error: "certification_date and valid_upto required" });
@@ -689,7 +690,7 @@ router.patch("/pharmacy/compounding/clean-rooms/:id/certify", requireAuth, requi
 // ───── Chemotherapy PPE Checklist ─────
 
 router.get("/pharmacy/compounding/records/:id/ppe-checklist", requireAuth, requireRbac("pharmacy",null,null,"view"), async (req, res) => {
-  const id = validId(req.params.id);
+  const id = paramId(req.params.id);
   if (!id) return res.status(400).json({ error: "Invalid ID" });
   try {
     const r = await db.execute(sql`SELECT * FROM chemo_ppe_checklists WHERE compounding_record_id = ${id} ORDER BY completed_at DESC`);
@@ -698,7 +699,7 @@ router.get("/pharmacy/compounding/records/:id/ppe-checklist", requireAuth, requi
 });
 
 router.post("/pharmacy/compounding/records/:id/ppe-checklist", requireAuth, requireRbac("pharmacy",null,null,"create"), async (req, res) => {
-  const recordId = validId(req.params.id);
+  const recordId = paramId(req.params.id);
   if (!recordId) return res.status(400).json({ error: "Invalid ID" });
   const {
     completed_by, double_gloves, chemo_gown, face_shield, n95_respirator,
@@ -730,7 +731,7 @@ router.post("/pharmacy/compounding/records/:id/ppe-checklist", requireAuth, requ
 // ───── Chemotherapy Waste Records ─────
 
 router.get("/pharmacy/compounding/records/:id/waste", requireAuth, requireRbac("pharmacy",null,null,"view"), async (req, res) => {
-  const id = validId(req.params.id);
+  const id = paramId(req.params.id);
   if (!id) return res.status(400).json({ error: "Invalid ID" });
   try {
     const r = await db.execute(sql`SELECT * FROM chemo_waste_records WHERE compounding_record_id = ${id} ORDER BY disposed_at DESC`);
@@ -739,7 +740,7 @@ router.get("/pharmacy/compounding/records/:id/waste", requireAuth, requireRbac("
 });
 
 router.post("/pharmacy/compounding/records/:id/waste", requireAuth, requireRbac("pharmacy",null,null,"create"), async (req, res) => {
-  const recordId = validId(req.params.id);
+  const recordId = paramId(req.params.id);
   if (!recordId) return res.status(400).json({ error: "Invalid ID" });
   const { waste_type, container_id, quantity, disposed_by, witnessed_by, disposal_method, remarks } = req.body;
   const validTypes = ['sharps','vials','tubing','gloves','gowns','spill_cleanup','unused_drug','other'];
@@ -799,7 +800,7 @@ router.post("/pharmacy/compounding/spill-logs", requireAuth, requireRbac("pharma
 });
 
 router.patch("/pharmacy/compounding/spill-logs/:id/resolve", requireAuth, requireRbac("pharmacy",null,null,"edit"), async (req, res) => {
-  const id = validId(req.params.id);
+  const id = paramId(req.params.id);
   if (!id) return res.status(400).json({ error: "Invalid ID" });
   const { cleanup_by, cleanup_method, decontamination_verified, incident_report_filed } = req.body;
   if (!cleanup_by || !cleanup_method) return res.status(400).json({ error: "cleanup_by and cleanup_method required" });

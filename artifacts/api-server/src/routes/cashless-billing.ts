@@ -509,7 +509,7 @@ router.post("/cashless-billing/charge-post", requireRbac("billing","billing_tpa"
 
 router.get("/cashless-billing/packages/:billId", requireRbac("billing","billing_tpa",null,"view"), async (req: Request, res: Response) => {
   try {
-    if (!(await assertEntityBranchAllowed(req, res, "insurance_bills", req.params.billId, { allowNull: false }))) return;
+    if (!(await assertEntityBranchAllowed(req, res, "insurance_bills", String(req.params.billId), { allowNull: false }))) return;
     const result = await db.execute(sql`
       SELECT pbg.*, 
         (SELECT json_agg(row_to_json(i)) FROM insurance_bill_items i WHERE i.package_group_id = pbg.id) as items
@@ -602,7 +602,7 @@ router.post("/cashless-billing/non-payables", requireRbac("billing","billing_tpa
 
 router.patch("/cashless-billing/non-payables/:id/dispute", requireRbac("billing","billing_tpa",null,"edit"), async (req: Request, res: Response) => {
   try {
-    if (!(await assertEntityBranchAllowed(req, res, "bill_non_payables", req.params.id))) return;
+    if (!(await assertEntityBranchAllowed(req, res, "bill_non_payables", String(req.params.id)))) return;
     const { is_disputed, dispute_notes } = req.body;
     const npCheck = await db.execute(sql`SELECT bill_id FROM bill_non_payables WHERE id = ${Number(req.params.id)}`);
     if (npCheck.rows[0]) await assertBillNotFinalized((npCheck.rows[0] as any).bill_id);

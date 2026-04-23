@@ -5,6 +5,7 @@ import { requireAuth } from "../middleware/auth";
 import { requireRbac, assertBranchAllowed } from "../middleware/require-permission";
 import { resolveRequestBranchScope, branchFilterRaw, branchScopeRawClause, isBranchAllowed } from "../lib/branch-scope";
 import { requireUserOrgId } from "../lib/tenant-scope";
+import { paramId } from "../lib/query";
 
 const router = Router();
 
@@ -105,7 +106,7 @@ router.post("/roster/shifts", requireAuth, requireRbac("hr","hr_duty_roster",nul
 
 router.put("/roster/shifts/:id", requireAuth, requireRbac("hr","hr_duty_roster",null,"edit"), async (req: Request, res: Response) => {
   try {
-    if (!(await loadBranchAndAssert(req, res, "shift_master", req.params.id))) return;
+    if (!(await loadBranchAndAssert(req, res, "shift_master", String(req.params.id)))) return;
     const b = req.body;
     await db.execute(sql`UPDATE shift_master SET shift_code=COALESCE(${b.shift_code ?? null}, shift_code), shift_name=COALESCE(${b.shift_name ?? null}, shift_name), shift_type=COALESCE(${b.shift_type ?? null}, shift_type), start_time=COALESCE(${b.start_time ?? null}, start_time), end_time=COALESCE(${b.end_time ?? null}, end_time), duration_hours=COALESCE(${b.duration_hours ?? null}, duration_hours), crosses_midnight=COALESCE(${b.crosses_midnight ?? null}, crosses_midnight), is_night_shift=COALESCE(${b.is_night_shift ?? null}, is_night_shift), is_working_shift=COALESCE(${b.is_working_shift ?? null}, is_working_shift), is_leave_type=COALESCE(${b.is_leave_type ?? null}, is_leave_type), is_oncall=COALESCE(${b.is_oncall ?? null}, is_oncall), night_allowance_amount=COALESCE(${b.night_allowance_amount ?? null}, night_allowance_amount), weekend_allowance_amount=COALESCE(${b.weekend_allowance_amount ?? null}, weekend_allowance_amount), holiday_allowance_amount=COALESCE(${b.holiday_allowance_amount ?? null}, holiday_allowance_amount), oncall_standing_allowance=COALESCE(${b.oncall_standing_allowance ?? null}, oncall_standing_allowance), extra_duty_rate_per_hour=COALESCE(${b.extra_duty_rate_per_hour ?? null}, extra_duty_rate_per_hour), overtime_multiplier=COALESCE(${b.overtime_multiplier ?? null}, overtime_multiplier), color_code=COALESCE(${b.color_code ?? null}, color_code), display_order=COALESCE(${b.display_order ?? null}, display_order), is_active=COALESCE(${b.is_active ?? null}, is_active) WHERE id=${req.params.id}`);
     const result = await db.execute(sql`SELECT * FROM shift_master WHERE id=${req.params.id}`);
@@ -152,7 +153,7 @@ router.post("/roster/dept-config", requireAuth, requireRbac("hr","hr_duty_roster
 
 router.put("/roster/dept-config/:id", requireAuth, requireRbac("hr","hr_duty_roster",null,"edit"), async (req: Request, res: Response) => {
   try {
-    if (!(await loadBranchAndAssert(req, res, "department_shift_config", req.params.id))) return;
+    if (!(await loadBranchAndAssert(req, res, "department_shift_config", String(req.params.id)))) return;
     const b = req.body;
     await db.execute(sql`UPDATE department_shift_config SET department_id=COALESCE(${b.department_id ?? null}, department_id), shift_id=COALESCE(${b.shift_id ?? null}, shift_id), minimum_staff=COALESCE(${b.minimum_staff ?? null}, minimum_staff), optimal_staff=COALESCE(${b.optimal_staff ?? null}, optimal_staff), maximum_staff=COALESCE(${b.maximum_staff ?? null}, maximum_staff), skill_mix_requirements=COALESCE(${b.skill_mix_requirements ? JSON.stringify(b.skill_mix_requirements) : null}, skill_mix_requirements), applies_to_days=COALESCE(${b.applies_to_days ? JSON.stringify(b.applies_to_days) : null}, applies_to_days), applies_to_weekends=COALESCE(${b.applies_to_weekends ?? null}, applies_to_weekends), applies_to_holidays=COALESCE(${b.applies_to_holidays ?? null}, applies_to_holidays), never_leave_unstaffed=COALESCE(${b.never_leave_unstaffed ?? null}, never_leave_unstaffed), require_senior_per_shift=COALESCE(${b.require_senior_per_shift ?? null}, require_senior_per_shift), senior_grade_minimum=COALESCE(${b.senior_grade_minimum ?? null}, senior_grade_minimum), is_active=COALESCE(${b.is_active ?? null}, is_active) WHERE id=${req.params.id}`);
     const result = await db.execute(sql`SELECT * FROM department_shift_config WHERE id=${req.params.id}`);
@@ -286,7 +287,7 @@ router.post("/roster/holidays", requireAuth, requireRbac("hr","hr_duty_roster",n
 
 router.put("/roster/holidays/:id", requireAuth, requireRbac("hr","hr_duty_roster",null,"edit"), async (req: Request, res: Response) => {
   try {
-    if (!(await loadBranchAndAssert(req, res, "holiday_calendar", req.params.id))) return;
+    if (!(await loadBranchAndAssert(req, res, "holiday_calendar", String(req.params.id)))) return;
     const b = req.body;
     await db.execute(sql`UPDATE holiday_calendar SET holiday_date=COALESCE(${b.holiday_date ?? null}, holiday_date), holiday_name=COALESCE(${b.holiday_name ?? null}, holiday_name), holiday_type=COALESCE(${b.holiday_type ?? null}, holiday_type), is_mandatory_off=COALESCE(${b.is_mandatory_off ?? null}, is_mandatory_off), applicable_departments=COALESCE(${b.applicable_departments ? JSON.stringify(b.applicable_departments) : null}, applicable_departments) WHERE id=${req.params.id}`);
     const result = await db.execute(sql`SELECT * FROM holiday_calendar WHERE id=${req.params.id}`);
@@ -296,7 +297,7 @@ router.put("/roster/holidays/:id", requireAuth, requireRbac("hr","hr_duty_roster
 
 router.delete("/roster/holidays/:id", requireAuth, requireRbac("hr","hr_duty_roster",null,"void"), async (req: Request, res: Response) => {
   try {
-    if (!(await loadBranchAndAssert(req, res, "holiday_calendar", req.params.id))) return;
+    if (!(await loadBranchAndAssert(req, res, "holiday_calendar", String(req.params.id)))) return;
     await db.execute(sql`DELETE FROM holiday_calendar WHERE id=${req.params.id}`);
     res.json({ message: "Holiday deleted" });
   } catch (err: any) { res.status(500).json({ error: err.message }); }
@@ -354,7 +355,7 @@ router.post("/roster/staff-profiles", requireAuth, requireRbac("hr","hr_duty_ros
 
 router.put("/roster/staff-profiles/:id", requireAuth, requireRbac("hr","hr_duty_roster",null,"edit"), async (req: Request, res: Response) => {
   try {
-    if (!(await loadBranchAndAssert(req, res, "staff_roster_profile", req.params.id))) return;
+    if (!(await loadBranchAndAssert(req, res, "staff_roster_profile", String(req.params.id)))) return;
     const b = req.body;
     await db.execute(sql`UPDATE staff_roster_profile SET department_id=COALESCE(${b.department_id ?? null}, department_id), designation=COALESCE(${b.designation ?? null}, designation), grade=COALESCE(${b.grade ?? null}, grade), role_type=COALESCE(${b.role_type ?? null}, role_type), employment_type=COALESCE(${b.employment_type ?? null}, employment_type), eligible_shift_types=COALESCE(${b.eligible_shift_types ? JSON.stringify(b.eligible_shift_types) : null}, eligible_shift_types), max_shifts_per_week=COALESCE(${b.max_shifts_per_week ?? null}, max_shifts_per_week), max_hours_per_week=COALESCE(${b.max_hours_per_week ?? null}, max_hours_per_week), max_night_shifts_per_month=COALESCE(${b.max_night_shifts_per_month ?? null}, max_night_shifts_per_month), max_ot_hours_per_month=COALESCE(${b.max_ot_hours_per_month ?? null}, max_ot_hours_per_month), is_pregnant=COALESCE(${b.is_pregnant ?? null}, is_pregnant), expected_delivery_date=COALESCE(${b.expected_delivery_date ?? null}, expected_delivery_date), pregnancy_declared_at=COALESCE(${b.pregnancy_declared_at ?? null}, pregnancy_declared_at), light_duty_from=COALESCE(${b.light_duty_from ?? null}, light_duty_from), night_shift_restricted=COALESCE(${b.night_shift_restricted ?? null}, night_shift_restricted), night_shift_restriction_reason=COALESCE(${b.night_shift_restriction_reason ?? null}, night_shift_restriction_reason), can_be_cross_assigned=COALESCE(${b.can_be_cross_assigned ?? null}, can_be_cross_assigned), preferred_shift_type=COALESCE(${b.preferred_shift_type ?? null}, preferred_shift_type), preferred_off_days=COALESCE(${b.preferred_off_days ? JSON.stringify(b.preferred_off_days) : null}, preferred_off_days), is_active=COALESCE(${b.is_active ?? null}, is_active) WHERE id=${req.params.id}`);
     const result = await db.execute(sql`SELECT * FROM staff_roster_profile WHERE id=${req.params.id}`);
@@ -506,7 +507,7 @@ router.post("/roster/assignments", requireAuth, requireRbac("hr","hr_duty_roster
 
 router.put("/roster/assignments/:id", requireAuth, requireRbac("hr","hr_duty_roster",null,"edit"), async (req: Request, res: Response) => {
   try {
-    if (!(await loadBranchAndAssert(req, res, "roster_assignments", req.params.id))) return;
+    if (!(await loadBranchAndAssert(req, res, "roster_assignments", String(req.params.id)))) return;
     const b = req.body;
     await db.execute(sql`UPDATE roster_assignments SET shift_id=COALESCE(${b.shift_id ?? null}, shift_id), assignment_type=COALESCE(${b.assignment_type ?? null}, assignment_type), is_on_call=COALESCE(${b.is_on_call ?? null}, is_on_call), oncall_priority=COALESCE(${b.oncall_priority ?? null}, oncall_priority), conflict_override=COALESCE(${b.conflict_override ?? null}, conflict_override), conflict_override_reason=COALESCE(${b.conflict_override_reason ?? null}, conflict_override_reason), updated_at=NOW() WHERE id=${req.params.id}`);
     const result = await db.execute(sql`SELECT ra.*, sm.shift_code, sm.shift_name, sm.color_code FROM roster_assignments ra LEFT JOIN shift_master sm ON sm.id = ra.shift_id WHERE ra.id=${req.params.id}`);
@@ -516,7 +517,7 @@ router.put("/roster/assignments/:id", requireAuth, requireRbac("hr","hr_duty_ros
 
 router.delete("/roster/assignments/:id", requireAuth, requireRbac("hr","hr_duty_roster",null,"void"), async (req: Request, res: Response) => {
   try {
-    if (!(await loadBranchAndAssert(req, res, "roster_assignments", req.params.id))) return;
+    if (!(await loadBranchAndAssert(req, res, "roster_assignments", String(req.params.id)))) return;
     await db.execute(sql`DELETE FROM roster_assignments WHERE id=${req.params.id}`);
     res.json({ message: "Assignment deleted" });
   } catch (err: any) { res.status(500).json({ error: err.message }); }
@@ -596,7 +597,7 @@ router.post("/roster/preferences", requireAuth, requireRbac("hr","hr_duty_roster
 router.post("/roster/generate/:periodId", requireAuth, requireRbac("hr","hr_duty_roster",null,"create"), async (req: Request, res: Response) => {
   try {
     const startTime = Date.now();
-    const periodId = parseInt(req.params.periodId);
+    const periodId = (paramId(req.params.periodId) ?? NaN);
     const period = await db.execute(sql`SELECT * FROM roster_periods WHERE id=${periodId}`);
     if (!period.rows.length) { res.status(404).json({ error: "Period not found" }); return; }
     const p = period.rows[0] as any;
@@ -773,7 +774,7 @@ router.post("/roster/oncall", requireAuth, requireRbac("hr","hr_duty_roster",nul
 
 router.put("/roster/oncall/:id", requireAuth, requireRbac("hr","hr_duty_roster",null,"edit"), async (req: Request, res: Response) => {
   try {
-    if (!(await loadBranchAndAssert(req, res, "oncall_rosters", req.params.id))) return;
+    if (!(await loadBranchAndAssert(req, res, "oncall_rosters", String(req.params.id)))) return;
     const b = req.body;
     await db.execute(sql`UPDATE oncall_rosters SET first_oncall_staff_id=COALESCE(${b.first_oncall_staff_id ?? null}, first_oncall_staff_id), second_oncall_staff_id=COALESCE(${b.second_oncall_staff_id ?? null}, second_oncall_staff_id), third_oncall_staff_id=COALESCE(${b.third_oncall_staff_id ?? null}, third_oncall_staff_id), oncall_start_time=COALESCE(${b.oncall_start_time ?? null}, oncall_start_time), oncall_end_time=COALESCE(${b.oncall_end_time ?? null}, oncall_end_time), role_required=COALESCE(${b.role_required ?? null}, role_required), first_oncall_allowance=COALESCE(${b.first_oncall_allowance ?? null}, first_oncall_allowance), callout_allowance=COALESCE(${b.callout_allowance ?? null}, callout_allowance) WHERE id=${req.params.id}`);
     const result = await db.execute(sql`SELECT * FROM oncall_rosters WHERE id=${req.params.id}`);
@@ -783,7 +784,7 @@ router.put("/roster/oncall/:id", requireAuth, requireRbac("hr","hr_duty_roster",
 
 router.delete("/roster/oncall/:id", requireAuth, requireRbac("hr","hr_duty_roster",null,"void"), async (req: Request, res: Response) => {
   try {
-    if (!(await loadBranchAndAssert(req, res, "oncall_rosters", req.params.id))) return;
+    if (!(await loadBranchAndAssert(req, res, "oncall_rosters", String(req.params.id)))) return;
     await db.execute(sql`DELETE FROM oncall_rosters WHERE id=${req.params.id}`);
     res.json({ message: "On-call roster deleted" });
   } catch (err: any) { res.status(500).json({ error: err.message }); }
@@ -912,7 +913,7 @@ router.put("/roster/callouts/:id/complete", requireAuth, requireRbac("hr","hr_du
 router.put("/roster/callouts/:id/escalate", requireAuth, requireRbac("hr","hr_duty_roster",null,"edit"), async (req: Request, res: Response) => {
   try {
     const { level } = req.body;
-    if (!(await loadBranchAndAssert(req, res, "oncall_callouts", req.params.id))) return;
+    if (!(await loadBranchAndAssert(req, res, "oncall_callouts", String(req.params.id)))) return;
     if (level === 2) {
       await db.execute(sql`UPDATE oncall_callouts SET escalated_to_second=true, second_oncall_notified_at=NOW() WHERE id=${req.params.id}`);
     } else if (level === 3) {

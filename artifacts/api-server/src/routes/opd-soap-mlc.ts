@@ -99,7 +99,7 @@ router.post("/opd/soap-notes/generate/:visitId", requireAuth, requireRbac("opd",
           },
           patient_id: v.patient_id,
           entity_type: "visit",
-          entity_id: parseInt(visitId),
+          entity_id: parseInt(String(visitId)),
           user_id: userId
         })
       });

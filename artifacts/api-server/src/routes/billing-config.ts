@@ -14,6 +14,7 @@ import {
   taxConfigurationTable,
   billsTable,
 } from "@workspace/db";
+import { paramId } from "../lib/query";
 
 const router: IRouter = Router();
 
@@ -24,7 +25,7 @@ router.use("/billing/gate", requireAuth);
 router.get("/billing/gate/check/:serviceType/:serviceId", requireRbac("billing",null,null,"view"), async (req, res): Promise<void> => {
   try {
     const { serviceType, serviceId } = req.params;
-    const sid = parseInt(serviceId);
+    const sid = parseInt(String(serviceId));
 
     const result = await db.execute(sql`
       SELECT id, bill_number, total_amount, paid_amount, payment_status
@@ -152,7 +153,7 @@ router.post("/billing/config/categories", requireRbac("billing",null,null,"creat
 
 router.put("/billing/config/categories/:id", requireRbac("billing",null,null,"edit"), async (req, res): Promise<void> => {
   try {
-    const id = parseInt(req.params.id);
+    const id = (paramId(req.params.id) ?? NaN);
     const { name, department, isActive } = req.body;
     const updates: any = {};
     if (name !== undefined) updates.name = name;
@@ -242,7 +243,7 @@ router.post("/billing/config/rates", requireRbac("billing",null,null,"create"), 
 
 router.put("/billing/config/rates/:id", requireRbac("billing",null,null,"edit"), async (req, res): Promise<void> => {
   try {
-    const id = parseInt(req.params.id);
+    const id = (paramId(req.params.id) ?? NaN);
     const { serviceName, serviceCategoryId, department, serviceType, baseRate,
             isGstApplicable, gstRate, gstHsnCode, effectiveFrom, effectiveTo, isActive } = req.body;
 
@@ -279,7 +280,7 @@ router.put("/billing/config/rates/:id", requireRbac("billing",null,null,"edit"),
 
 router.get("/billing/config/rates/:id/history", requireRbac("billing",null,null,"view"), async (req, res): Promise<void> => {
   try {
-    const id = parseInt(req.params.id);
+    const id = (paramId(req.params.id) ?? NaN);
     const result = await db.execute(sql`
       SELECT h.*, u.full_name as changed_by_name
       FROM service_rate_history h
@@ -328,7 +329,7 @@ router.post("/billing/config/patient-category-rates", requireRbac("billing",null
 
 router.put("/billing/config/patient-category-rates/:id", requireRbac("billing",null,null,"edit"), async (req, res): Promise<void> => {
   try {
-    const id = parseInt(req.params.id);
+    const id = (paramId(req.params.id) ?? NaN);
     const { rate, discountPercent } = req.body;
     const updates: any = {};
     if (rate !== undefined) updates.rate = String(rate);
@@ -412,7 +413,7 @@ router.post("/billing/config/doctor-rates", requireRbac("billing",null,null,"cre
 
 router.put("/billing/config/doctor-rates/:id", requireRbac("billing",null,null,"edit"), async (req, res): Promise<void> => {
   try {
-    const id = parseInt(req.params.id);
+    const id = (paramId(req.params.id) ?? NaN);
     const { visitType, patientCategory, rate, validFrom, validTo, isActive } = req.body;
     const updates: any = {};
     if (visitType !== undefined) updates.visitType = visitType;
@@ -433,7 +434,7 @@ router.put("/billing/config/doctor-rates/:id", requireRbac("billing",null,null,"
 
 router.delete("/billing/config/doctor-rates/:id", requireRbac("billing",null,null,"void"), async (req, res): Promise<void> => {
   try {
-    const id = parseInt(req.params.id);
+    const id = (paramId(req.params.id) ?? NaN);
     await db.delete(doctorConsultationRatesTable).where(eq(doctorConsultationRatesTable.id, id));
     res.json({ success: true });
   } catch (err: any) {
@@ -471,7 +472,7 @@ router.post("/billing/config/advance-rules", requireRbac("billing",null,null,"cr
 
 router.put("/billing/config/advance-rules/:id", requireRbac("billing",null,null,"edit"), async (req, res): Promise<void> => {
   try {
-    const id = parseInt(req.params.id);
+    const id = (paramId(req.params.id) ?? NaN);
     const { admissionType, depositType, fixedAmount, percentage, minimumDeposit, topUpTriggerPercent, isActive } = req.body;
     const updates: any = {};
     if (admissionType !== undefined) updates.admissionType = admissionType;
@@ -521,7 +522,7 @@ router.post("/billing/config/surgery-rules", requireRbac("billing",null,null,"cr
 
 router.put("/billing/config/surgery-rules/:id", requireRbac("billing",null,null,"edit"), async (req, res): Promise<void> => {
   try {
-    const id = parseInt(req.params.id);
+    const id = (paramId(req.params.id) ?? NaN);
     const { procedureName, icd10Code, cptCode, advancePercent, minimumAdvance, cancellationPolicy, isActive } = req.body;
     const updates: any = {};
     if (procedureName !== undefined) updates.procedureName = procedureName;
@@ -577,7 +578,7 @@ router.post("/billing/config/packages", requireRbac("billing",null,null,"create"
 
 router.put("/billing/config/packages/:id", requireRbac("billing",null,null,"edit"), async (req, res): Promise<void> => {
   try {
-    const id = parseInt(req.params.id);
+    const id = (paramId(req.params.id) ?? NaN);
     const { packageName, description, includedServices, packageRate, validForDays, isActive } = req.body;
     const updates: any = {};
     if (packageName !== undefined) updates.packageName = packageName;
@@ -625,7 +626,7 @@ router.post("/billing/config/tax", requireRbac("billing",null,null,"create"), as
 
 router.put("/billing/config/tax/:id", requireRbac("billing",null,null,"edit"), async (req, res): Promise<void> => {
   try {
-    const id = parseInt(req.params.id);
+    const id = (paramId(req.params.id) ?? NaN);
     const { serviceCategory, isExempt, gstRate, hsnSacCode, effectiveFrom } = req.body;
     const updates: any = {};
     if (serviceCategory !== undefined) updates.serviceCategory = serviceCategory;

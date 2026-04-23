@@ -247,7 +247,7 @@ router.get("/opd/doctors/:doctorId/availability", requireAuth, requireRbac("opd"
     );
 
     if (schedules.rows.length === 0) {
-      res.json({ doctor_id: parseInt(doctorId), date, slots: [], message: "No schedule for this day" });
+      res.json({ doctor_id: parseInt(String(doctorId)), date, slots: [], message: "No schedule for this day" });
       return;
     }
 
@@ -261,7 +261,7 @@ router.get("/opd/doctors/:doctorId/availability", requireAuth, requireRbac("opd"
     if (isFullDayLeave) {
       const leaveInfo = leaves.rows.find(l => l.is_full_day);
       res.json({
-        doctor_id: parseInt(doctorId), date, slots: [],
+        doctor_id: parseInt(String(doctorId)), date, slots: [],
         message: `Doctor on ${leaveInfo?.block_type || 'leave'}: ${leaveInfo?.reason || 'Unavailable'}`
       });
       return;
@@ -325,7 +325,7 @@ router.get("/opd/doctors/:doctorId/availability", requireAuth, requireRbac("opd"
     }
 
     res.json({
-      doctor_id: parseInt(doctorId),
+      doctor_id: parseInt(String(doctorId)),
       date,
       doctor_name: schedules.rows[0] ? `${schedules.rows[0].doctor_first_name} ${schedules.rows[0].doctor_last_name}` : "",
       specialization: schedules.rows[0]?.specialization || "",

@@ -14,6 +14,7 @@ import {
   ipdUtilizationAlertsTable,
   paymentReceiptsTable,
 } from "@workspace/db";
+import { paramId } from "../lib/query";
 import { resolveRequestBranchScope, branchScopeRawClause, patientInScope, admissionInScope } from "../lib/branch-scope";
 
 const router: IRouter = Router();
@@ -265,7 +266,7 @@ router.post("/ipd/bed-blocking", requireAuth, requireRbac("ipd",null,null,"creat
 
 router.post("/ipd/bed-blocking/:id/pay", requireAuth, requireRbac("ipd",null,null,"create"), async (req, res): Promise<void> => {
   try {
-    const id = parseInt(req.params.id);
+    const id = (paramId(req.params.id) ?? NaN);
     const { amount, paymentMode, paymentReference } = req.body as {
       amount: number; paymentMode?: string; paymentReference?: string;
     };
@@ -339,7 +340,7 @@ router.post("/ipd/bed-blocking/:id/pay", requireAuth, requireRbac("ipd",null,nul
 
 router.post("/ipd/bed-blocking/:id/cancel", requireAuth, requireRbac("ipd",null,null,"create"), async (req, res): Promise<void> => {
   try {
-    const id = parseInt(req.params.id);
+    const id = (paramId(req.params.id) ?? NaN);
     const { reason } = req.body as { reason?: string };
 
     const [request] = await db.select().from(bedBlockingRequestsTable).where(eq(bedBlockingRequestsTable.id, id));
@@ -401,7 +402,7 @@ router.get("/ipd/bed-blocking", requireAuth, requireRbac("ipd",null,null,"view")
 
 router.get("/ipd/bed-blocking/:id", requireAuth, requireRbac("ipd",null,null,"view"), async (req, res): Promise<void> => {
   try {
-    const id = parseInt(req.params.id);
+    const id = (paramId(req.params.id) ?? NaN);
     const [bbr] = await db.select().from(bedBlockingRequestsTable).where(eq(bedBlockingRequestsTable.id, id));
     if (!bbr) { res.status(404).json({ error: "Not found" }); return; }
     if (!(await patientInScope(req, res, bbr.patientId))) return;
@@ -640,7 +641,7 @@ router.post("/ipd/running-bills", requireAuth, requireRbac("ipd",null,null,"crea
 
 router.patch("/ipd/running-bills/:id", requireAuth, requireRbac("ipd",null,null,"edit"), async (req, res): Promise<void> => {
   try {
-    const id = parseInt(req.params.id);
+    const id = (paramId(req.params.id) ?? NaN);
     const { chargeCategory, description, quantity, unitRate, departmentName } = req.body as {
       chargeCategory?: string; description?: string; quantity?: number; unitRate?: number; departmentName?: string;
     };
@@ -676,7 +677,7 @@ router.patch("/ipd/running-bills/:id", requireAuth, requireRbac("ipd",null,null,
 
 router.delete("/ipd/running-bills/:id", requireAuth, requireRbac("ipd",null,null,"void"), async (req, res): Promise<void> => {
   try {
-    const id = parseInt(req.params.id);
+    const id = (paramId(req.params.id) ?? NaN);
     const [existing] = await db.select().from(ipdRunningBillsTable).where(eq(ipdRunningBillsTable.id, id));
     if (!existing) { res.status(404).json({ error: "Running bill item not found" }); return; }
     if (!(await admissionInScope(req, res, existing.admissionId))) return;
@@ -791,7 +792,7 @@ router.get("/ipd/utilization-alerts", requireAuth, requireRbac("ipd",null,null,"
 
 router.patch("/ipd/utilization-alerts/:id/acknowledge", requireAuth, requireRbac("ipd",null,null,"edit"), async (req, res): Promise<void> => {
   try {
-    const id = parseInt(req.params.id);
+    const id = (paramId(req.params.id) ?? NaN);
     const [a] = await db.select().from(ipdUtilizationAlertsTable).where(eq(ipdUtilizationAlertsTable.id, id));
     if (!a) { res.status(404).json({ error: "Alert not found" }); return; }
     if (!(await patientInScope(req, res, a.patientId))) return;
@@ -984,7 +985,7 @@ router.post("/ipd/refunds", requireAuth, requireRbac("ipd",null,null,"create"), 
 
 router.patch("/ipd/refunds/:id", requireAuth, requireRbac("ipd",null,null,"edit"), async (req, res): Promise<void> => {
   try {
-    const id = parseInt(req.params.id);
+    const id = (paramId(req.params.id) ?? NaN);
     const { action, refundMode, refundReference } = req.body as {
       action: string; refundMode?: string; refundReference?: string;
     };

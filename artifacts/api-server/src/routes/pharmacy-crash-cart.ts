@@ -6,6 +6,7 @@ import { z } from "zod";
 import { db } from "@workspace/db";
 import { sql } from "drizzle-orm";
 import { resolveRequestBranchScope, branchScopeRawClause, isBranchAllowed } from "../lib/branch-scope";
+import { paramId } from "../lib/query";
 
 const router = Router();
 router.use("/pharmacy/crash-cart", requireAuth, requirePharmacyAccess("crash_cart"));
@@ -140,7 +141,7 @@ router.get("/pharmacy/crash-cart/carts", requireAuth, requireRbac("pharmacy",nul
 });
 
 router.get("/pharmacy/crash-cart/carts/:id", requireAuth, requireRbac("pharmacy",null,null,"view"), async (req, res) => {
-  const id = validId(req.params.id);
+  const id = paramId(req.params.id);
   if (!id) return res.status(400).json({ error: "Invalid ID" });
   try {
     const r = await db.execute(sql`SELECT * FROM crash_cart_masters WHERE id = ${id}`);
@@ -170,7 +171,7 @@ router.post("/pharmacy/crash-cart/carts", requireAuth, requireRbac("pharmacy",nu
 });
 
 router.patch("/pharmacy/crash-cart/carts/:id", requireAuth, requireRbac("pharmacy",null,null,"edit"), async (req, res) => {
-  const id = validId(req.params.id);
+  const id = paramId(req.params.id);
   if (!id) return res.status(400).json({ error: "Invalid ID" });
   const allowed = ['cart_name', 'location_type', 'check_frequency_hours', 'responsible_pharmacist_id', 'responsible_nurse_id', 'is_active'];
   const parts: any[] = [];
@@ -190,7 +191,7 @@ router.patch("/pharmacy/crash-cart/carts/:id", requireAuth, requireRbac("pharmac
 // ───── Drug List Management ─────
 
 router.get("/pharmacy/crash-cart/carts/:id/drugs", requireAuth, requireRbac("pharmacy",null,null,"view"), async (req, res) => {
-  const id = validId(req.params.id);
+  const id = paramId(req.params.id);
   if (!id) return res.status(400).json({ error: "Invalid ID" });
   try {
     const r = await db.execute(sql`
@@ -205,7 +206,7 @@ router.get("/pharmacy/crash-cart/carts/:id/drugs", requireAuth, requireRbac("pha
 });
 
 router.post("/pharmacy/crash-cart/carts/:id/drugs", requireAuth, requireRbac("pharmacy",null,null,"create"), async (req, res) => {
-  const cartId = validId(req.params.id);
+  const cartId = paramId(req.params.id);
   if (!cartId) return res.status(400).json({ error: "Invalid cart ID" });
   const p = drugItemSchema.safeParse(req.body);
   if (!p.success) return res.status(400).json({ error: p.error.errors[0].message });
@@ -221,7 +222,7 @@ router.post("/pharmacy/crash-cart/carts/:id/drugs", requireAuth, requireRbac("ph
 });
 
 router.delete("/pharmacy/crash-cart/drugs/:id", requireAuth, requireRbac("pharmacy",null,null,"void"), async (req, res) => {
-  const id = validId(req.params.id);
+  const id = paramId(req.params.id);
   if (!id) return res.status(400).json({ error: "Invalid ID" });
   try {
     await db.execute(sql`DELETE FROM crash_cart_drug_list WHERE id = ${id}`);
@@ -230,7 +231,7 @@ router.delete("/pharmacy/crash-cart/drugs/:id", requireAuth, requireRbac("pharma
 });
 
 router.post("/pharmacy/crash-cart/carts/:id/load-defaults", requireAuth, requireRbac("pharmacy",null,null,"create"), async (req, res) => {
-  const cartId = validId(req.params.id);
+  const cartId = paramId(req.params.id);
   if (!cartId) return res.status(400).json({ error: "Invalid cart ID" });
   try {
     const cart = await db.execute(sql`SELECT * FROM crash_cart_masters WHERE id = ${cartId}`);
@@ -260,7 +261,7 @@ router.post("/pharmacy/crash-cart/carts/:id/load-defaults", requireAuth, require
 // ───── Check Workflow ─────
 
 router.get("/pharmacy/crash-cart/carts/:id/checks", requireAuth, requireRbac("pharmacy",null,null,"view"), async (req, res) => {
-  const id = validId(req.params.id);
+  const id = paramId(req.params.id);
   if (!id) return res.status(400).json({ error: "Invalid ID" });
   try {
     const r = await db.execute(sql`
@@ -274,7 +275,7 @@ router.get("/pharmacy/crash-cart/carts/:id/checks", requireAuth, requireRbac("ph
 });
 
 router.post("/pharmacy/crash-cart/carts/:id/checks", requireAuth, requireRbac("pharmacy",null,null,"create"), async (req, res) => {
-  const cartId = validId(req.params.id);
+  const cartId = paramId(req.params.id);
   if (!cartId) return res.status(400).json({ error: "Invalid cart ID" });
   const p = checkSchema.safeParse(req.body);
   if (!p.success) return res.status(400).json({ error: p.error.errors[0].message });
@@ -343,7 +344,7 @@ router.post("/pharmacy/crash-cart/carts/:id/checks", requireAuth, requireRbac("p
 // ───── Seal Management ─────
 
 router.get("/pharmacy/crash-cart/carts/:id/seals", requireAuth, requireRbac("pharmacy",null,null,"view"), async (req, res) => {
-  const id = validId(req.params.id);
+  const id = paramId(req.params.id);
   if (!id) return res.status(400).json({ error: "Invalid ID" });
   try {
     const r = await db.execute(sql`
@@ -354,7 +355,7 @@ router.get("/pharmacy/crash-cart/carts/:id/seals", requireAuth, requireRbac("pha
 });
 
 router.post("/pharmacy/crash-cart/carts/:id/seals", requireAuth, requireRbac("pharmacy",null,null,"create"), async (req, res) => {
-  const cartId = validId(req.params.id);
+  const cartId = paramId(req.params.id);
   if (!cartId) return res.status(400).json({ error: "Invalid cart ID" });
   const p = sealSchema.safeParse(req.body);
   if (!p.success) return res.status(400).json({ error: p.error.errors[0].message });
@@ -370,7 +371,7 @@ router.post("/pharmacy/crash-cart/carts/:id/seals", requireAuth, requireRbac("ph
 });
 
 router.post("/pharmacy/crash-cart/seals/:id/break", requireAuth, requireRbac("pharmacy",null,null,"create"), async (req, res) => {
-  const id = validId(req.params.id);
+  const id = paramId(req.params.id);
   if (!id) return res.status(400).json({ error: "Invalid ID" });
   const { broken_by, break_reason } = req.body;
   if (!broken_by || !break_reason) return res.status(400).json({ error: "broken_by and break_reason required" });
@@ -387,7 +388,7 @@ router.post("/pharmacy/crash-cart/seals/:id/break", requireAuth, requireRbac("ph
 // ───── Replenishment ─────
 
 router.get("/pharmacy/crash-cart/carts/:id/replenishments", requireAuth, requireRbac("pharmacy",null,null,"view"), async (req, res) => {
-  const id = validId(req.params.id);
+  const id = paramId(req.params.id);
   if (!id) return res.status(400).json({ error: "Invalid ID" });
   try {
     const r = await db.execute(sql`
@@ -398,7 +399,7 @@ router.get("/pharmacy/crash-cart/carts/:id/replenishments", requireAuth, require
 });
 
 router.post("/pharmacy/crash-cart/carts/:id/replenishments", requireAuth, requireRbac("pharmacy",null,null,"create"), async (req, res) => {
-  const cartId = validId(req.params.id);
+  const cartId = paramId(req.params.id);
   if (!cartId) return res.status(400).json({ error: "Invalid cart ID" });
   const p = replenishSchema.safeParse(req.body);
   if (!p.success) return res.status(400).json({ error: p.error.errors[0].message });
@@ -414,7 +415,7 @@ router.post("/pharmacy/crash-cart/carts/:id/replenishments", requireAuth, requir
 });
 
 router.post("/pharmacy/crash-cart/replenishments/:id/complete", requireAuth, requireRbac("pharmacy",null,null,"create"), async (req, res) => {
-  const id = validId(req.params.id);
+  const id = paramId(req.params.id);
   if (!id) return res.status(400).json({ error: "Invalid ID" });
   const { verified_by } = req.body;
   if (!verified_by) return res.status(400).json({ error: "verified_by required" });

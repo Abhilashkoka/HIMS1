@@ -676,7 +676,7 @@ router.get("/referral/partners", requireAuth, requireRbac("referral",null,null,"
 router.get("/referral/partners/:id", requireAuth, requireRbac("referral",null,null,"view"), async (req: Request, res: Response) => {
   try {
     const u = getUser(req);
-    const partner = await loadPartnerInScope(req, res, req.params.id);
+    const partner = await loadPartnerInScope(req, res, String(req.params.id));
     if (!partner) return;
     const { rows } = await pool.query(`
       SELECT rp.*,
@@ -732,7 +732,7 @@ router.post("/referral/partners", requireAuth, requireRbac("referral",null,null,
 
 router.put("/referral/partners/:id", requireAuth, requireRbac("referral",null,null,"edit"), async (req: Request, res: Response) => {
   try {
-    if (!await loadPartnerInScope(req, res, req.params.id)) return;
+    if (!await loadPartnerInScope(req, res, String(req.params.id))) return;
     const b = req.body;
     const fields = ['partner_name','partner_type','contact_person','designation','phone','alternate_phone','email','whatsapp','address','city','district','state','pincode','registration_number','gst_number','pan_number','bank_account_number','bank_ifsc','bank_name','bank_branch','is_rmp','nmc_registration_number','specialisation','agreement_signed','agreement_date','agreement_valid_from','agreement_valid_to','is_active'];
     const sets: string[] = [];
@@ -751,7 +751,7 @@ router.put("/referral/partners/:id", requireAuth, requireRbac("referral",null,nu
 router.post("/referral/partners/:id/kyc-verify", requireAuth, requireRbac("referral",null,null,"create"), async (req: Request, res: Response) => {
   try {
     const u = getUser(req);
-    const partnerRow = await loadPartnerInScope(req, res, req.params.id);
+    const partnerRow = await loadPartnerInScope(req, res, String(req.params.id));
     if (!partnerRow) return;
     const partner = [partnerRow];
     if (!partner[0]) return res.status(404).json({ error: "Partner not found" });
@@ -772,7 +772,7 @@ router.post("/referral/partners/:id/kyc-verify", requireAuth, requireRbac("refer
 router.post("/referral/partners/:id/assign-plan", requireAuth, requireRbac("referral",null,null,"create"), async (req: Request, res: Response) => {
   try {
     const u = getUser(req);
-    const partnerRow = await loadPartnerInScope(req, res, req.params.id);
+    const partnerRow = await loadPartnerInScope(req, res, String(req.params.id));
     if (!partnerRow) return;
     const partner = [partnerRow];
     if (!partner[0]) return res.status(404).json({ error: "Partner not found" });
@@ -794,7 +794,7 @@ router.post("/referral/partners/:id/assign-plan", requireAuth, requireRbac("refe
 
 router.get("/referral/partners/:id/ledger", requireAuth, requireRbac("referral",null,null,"view"), async (req: Request, res: Response) => {
   try {
-    if (!await loadPartnerInScope(req, res, req.params.id)) return;
+    if (!await loadPartnerInScope(req, res, String(req.params.id))) return;
     const { from_date, to_date } = req.query as any;
     let where = "partner_id = $1";
     const params: any[] = [req.params.id];
@@ -810,7 +810,7 @@ router.get("/referral/partners/:id/ledger", requireAuth, requireRbac("referral",
 
 router.get("/referral/partners/:id/dashboard", requireAuth, requireRbac("referral",null,null,"view"), async (req: Request, res: Response) => {
   try {
-    if (!await loadPartnerInScope(req, res, req.params.id)) return;
+    if (!await loadPartnerInScope(req, res, String(req.params.id))) return;
     const pid = req.params.id;
     const [partnerQ, trendQ, healthQ, recentQ, anomalyQ, balanceQ] = await Promise.all([
       pool.query("SELECT * FROM referral_partners WHERE id = $1", [pid]),
@@ -982,7 +982,7 @@ router.get("/referral/transactions", requireAuth, requireRbac("referral",null,nu
 
 router.get("/referral/transactions/:id", requireAuth, requireRbac("referral",null,null,"view"), async (req: Request, res: Response) => {
   try {
-    if (!await loadTransactionInScope(req, res, req.params.id)) return;
+    if (!await loadTransactionInScope(req, res, String(req.params.id))) return;
     const { rows } = await pool.query(`
       SELECT rt.*, 
         bp.partner_name as referred_by_name, bp.partner_code as referred_by_code, bp.is_rmp as referred_by_is_rmp,
@@ -1003,7 +1003,7 @@ router.get("/referral/transactions/:id", requireAuth, requireRbac("referral",nul
 
 router.put("/referral/transactions/:id/patient-arrived", requireAuth, requireRbac("referral",null,null,"edit"), async (req: Request, res: Response) => {
   try {
-    if (!await loadTransactionInScope(req, res, req.params.id)) return;
+    if (!await loadTransactionInScope(req, res, String(req.params.id))) return;
     const { rows } = await pool.query(`
       UPDATE referral_transactions SET patient_arrived = TRUE, patient_arrived_at = NOW(), updated_at = NOW() WHERE id = $1 RETURNING *
     `, [req.params.id]);
@@ -1014,7 +1014,7 @@ router.put("/referral/transactions/:id/patient-arrived", requireAuth, requireRba
 
 router.post("/referral/transactions/:id/request-feedback", requireAuth, requireRbac("referral",null,null,"create"), async (req: Request, res: Response) => {
   try {
-    if (!await loadTransactionInScope(req, res, req.params.id)) return;
+    if (!await loadTransactionInScope(req, res, String(req.params.id))) return;
     const { rows } = await pool.query(`
       UPDATE referral_transactions SET feedback_requested = TRUE, feedback_requested_at = NOW(), feedback_reminder_count = feedback_reminder_count + 1, updated_at = NOW() WHERE id = $1 RETURNING *
     `, [req.params.id]);
@@ -1024,7 +1024,7 @@ router.post("/referral/transactions/:id/request-feedback", requireAuth, requireR
 
 router.post("/referral/transactions/:id/receive-feedback", requireAuth, requireRbac("referral",null,null,"create"), async (req: Request, res: Response) => {
   try {
-    if (!await loadTransactionInScope(req, res, req.params.id)) return;
+    if (!await loadTransactionInScope(req, res, String(req.params.id))) return;
     const { rows } = await pool.query(`
       UPDATE referral_transactions SET feedback_received = TRUE, feedback_received_at = NOW(), feedback_notes = $2, updated_at = NOW() WHERE id = $1 RETURNING *
     `, [req.params.id, req.body.feedback_notes]);
@@ -1258,7 +1258,7 @@ router.get("/referral/incentive/pending", requireAuth, requireRbac("referral",nu
 router.post("/referral/incentive/approve/:transactionId", requireAuth, requireRbac("referral",null,null,"create"), async (req: Request, res: Response) => {
   try {
     const u = getUser(req);
-    if (!await loadTransactionInScope(req, res, req.params.transactionId)) return;
+    if (!await loadTransactionInScope(req, res, String(req.params.transactionId))) return;
     const { rows: tx } = await pool.query("SELECT rt.*, rp.is_rmp FROM referral_transactions rt LEFT JOIN referral_partners rp ON rt.referred_by_partner_id = rp.id WHERE rt.id = $1", [req.params.transactionId]);
     if (!tx[0]) return res.status(404).json({ error: "Transaction not found" });
 
@@ -1313,7 +1313,7 @@ router.post("/referral/incentive/approve-bulk", requireAuth, requireRbac("referr
 
 router.put("/referral/incentive/hold/:transactionId", requireAuth, requireRbac("referral",null,null,"edit"), async (req: Request, res: Response) => {
   try {
-    if (!await loadTransactionInScope(req, res, req.params.transactionId)) return;
+    if (!await loadTransactionInScope(req, res, String(req.params.transactionId))) return;
     const { rows } = await pool.query(`UPDATE referral_transactions SET incentive_status = 'on_hold', notes = COALESCE(notes, '') || ' | HOLD: ' || $2, updated_at = NOW() WHERE id = $1 RETURNING *`, [req.params.transactionId, req.body.reason || 'No reason specified']);
     res.json(rows[0]);
   } catch (e: any) { res.status(500).json({ error: e.message }); }
@@ -1321,7 +1321,7 @@ router.put("/referral/incentive/hold/:transactionId", requireAuth, requireRbac("
 
 router.put("/referral/incentive/dispute/:transactionId", requireAuth, requireRbac("referral",null,null,"edit"), async (req: Request, res: Response) => {
   try {
-    if (!await loadTransactionInScope(req, res, req.params.transactionId)) return;
+    if (!await loadTransactionInScope(req, res, String(req.params.transactionId))) return;
     const { rows } = await pool.query(`UPDATE referral_transactions SET incentive_status = 'disputed', notes = COALESCE(notes, '') || ' | DISPUTE: ' || $2, compliance_flag = 'disputed', updated_at = NOW() WHERE id = $1 RETURNING *`, [req.params.transactionId, req.body.dispute_reason || 'No reason specified']);
     res.json(rows[0]);
   } catch (e: any) { res.status(500).json({ error: e.message }); }
@@ -1422,7 +1422,7 @@ router.post("/referral/payments/create-batches", requireAuth, requireRbac("refer
 router.post("/referral/payments/batches/:id/approve", requireAuth, requireRbac("referral",null,null,"create"), async (req: Request, res: Response) => {
   try {
     const u = getUser(req);
-    if (!await loadPaymentBatchInScope(req, res, req.params.id)) return;
+    if (!await loadPaymentBatchInScope(req, res, String(req.params.id))) return;
     const { rows } = await pool.query(`UPDATE referral_payment_batches SET status = 'approved', approved_by = $2, approved_at = NOW() WHERE id = $1 RETURNING *`, [req.params.id, u.id]);
     res.json(rows[0]);
   } catch (e: any) { res.status(500).json({ error: e.message }); }
@@ -1432,7 +1432,7 @@ router.post("/referral/payments/batches/:id/mark-paid", requireAuth, requireRbac
   try {
     const u = getUser(req);
     const { payment_reference, payment_date } = req.body;
-    const batchRow = await loadPaymentBatchInScope(req, res, req.params.id);
+    const batchRow = await loadPaymentBatchInScope(req, res, String(req.params.id));
     if (!batchRow) return;
     const batch = [batchRow];
 
@@ -1599,7 +1599,7 @@ async function loadPatientInScope(req: Request, res: Response, patientId: number
 router.get("/referral/loyalty/:patientId", requireAuth, requireRbac("referral",null,null,"view"), async (req: Request, res: Response) => {
   try {
     const u = getUser(req);
-    if (!await loadPatientInScope(req, res, req.params.patientId)) return;
+    if (!await loadPatientInScope(req, res, String(req.params.patientId))) return;
     const { rows } = await pool.query("SELECT * FROM patient_loyalty WHERE patient_id = $1 AND org_id = $2", [req.params.patientId, u.orgId]);
     if (!rows[0]) return res.json({ patient_id: req.params.patientId, total_points: 0, available_points: 0, points_log: [] });
     res.json(rows[0]);

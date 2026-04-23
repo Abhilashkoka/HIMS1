@@ -8,6 +8,7 @@ import { Router } from "express";
 import { db } from "@workspace/db";
 import { sql } from "drizzle-orm";
 import { admissionInScope } from "../lib/branch-scope";
+import { paramId } from "../lib/query";
 
 const router = Router();
 router.use("/pharmacy/udd", requireAuth, requirePharmacyAccess("udd"));
@@ -150,7 +151,7 @@ router.get("/pharmacy/udd/orders", requireAuth, requireRbac("pharmacy",null,null
 
 router.get("/pharmacy/udd/orders/:id", requireAuth, requireRbac("pharmacy",null,null,"view"), async (req, res) => {
   try {
-    const id = validId(req.params.id);
+    const id = paramId(req.params.id);
     if (!id) return res.status(400).json({ error: "Invalid ID" });
     const result = await db.execute(sql`
       SELECT o.*, p.first_name || ' ' || p.last_name AS patient_name, p.mrn
@@ -165,7 +166,7 @@ router.get("/pharmacy/udd/orders/:id", requireAuth, requireRbac("pharmacy",null,
 
 router.patch("/pharmacy/udd/orders/:id/status", requireAuth, requireRbac("pharmacy",null,null,"edit"), async (req, res) => {
   try {
-    const id = validId(req.params.id);
+    const id = paramId(req.params.id);
     if (!id) return res.status(400).json({ error: "Invalid ID" });
     const { status, holdReason, discontinueReason, activatedByName } = req.body;
     if (!status) return res.status(400).json({ error: "status is required" });
@@ -206,7 +207,7 @@ router.patch("/pharmacy/udd/orders/:id/status", requireAuth, requireRbac("pharma
 
 router.patch("/pharmacy/udd/orders/:id", requireAuth, requireRbac("pharmacy",null,null,"edit"), async (req, res) => {
   try {
-    const id = validId(req.params.id);
+    const id = paramId(req.params.id);
     if (!id) return res.status(400).json({ error: "Invalid ID" });
     const { dose, route, frequency, instructions, endDate, durationDays, modifiedByName } = req.body;
 
@@ -386,7 +387,7 @@ router.get("/pharmacy/udd/cart-fills", requireAuth, requireRbac("pharmacy",null,
 
 router.get("/pharmacy/udd/cart-fills/:id", requireAuth, requireRbac("pharmacy",null,null,"view"), async (req, res) => {
   try {
-    const id = validId(req.params.id);
+    const id = paramId(req.params.id);
     if (!id) return res.status(400).json({ error: "Invalid ID" });
 
     const cartResult = await db.execute(sql`
@@ -412,7 +413,7 @@ router.get("/pharmacy/udd/cart-fills/:id", requireAuth, requireRbac("pharmacy",n
 
 router.patch("/pharmacy/udd/cart-fill-items/:id", requireAuth, requireRbac("pharmacy",null,null,"edit"), async (req, res) => {
   try {
-    const id = validId(req.params.id);
+    const id = paramId(req.params.id);
     if (!id) return res.status(400).json({ error: "Invalid ID" });
     const { status, packedByName, batchNumber, expiryDate, labelPrinted } = req.body;
 
@@ -437,7 +438,7 @@ router.patch("/pharmacy/udd/cart-fill-items/:id", requireAuth, requireRbac("phar
 
 router.patch("/pharmacy/udd/cart-fills/:id/verify", requireAuth, requireRbac("pharmacy",null,null,"edit"), async (req, res) => {
   try {
-    const id = validId(req.params.id);
+    const id = paramId(req.params.id);
     if (!id) return res.status(400).json({ error: "Invalid ID" });
     const { verifiedByName, isSecondVerification } = req.body;
     if (!verifiedByName) return res.status(400).json({ error: "verifiedByName is required" });
@@ -476,7 +477,7 @@ router.patch("/pharmacy/udd/cart-fills/:id/verify", requireAuth, requireRbac("ph
 
 router.patch("/pharmacy/udd/cart-fills/:id/dispatch", requireAuth, requireRbac("pharmacy",null,null,"edit"), async (req, res) => {
   try {
-    const id = validId(req.params.id);
+    const id = paramId(req.params.id);
     if (!id) return res.status(400).json({ error: "Invalid ID" });
 
     const cart = await db.execute(sql`SELECT * FROM udd_cart_fills WHERE id = ${id}`);
@@ -789,7 +790,7 @@ router.get("/pharmacy/udd/prn-requests", requireAuth, requireRbac("pharmacy",nul
 
 router.patch("/pharmacy/udd/prn-requests/:id/review", requireAuth, requireRbac("pharmacy",null,null,"edit"), async (req, res) => {
   try {
-    const id = validId(req.params.id);
+    const id = paramId(req.params.id);
     if (!id) return res.status(400).json({ error: "Invalid ID" });
     const { status, reviewedByName, reviewNotes } = req.body;
     if (!status || !["approved", "rejected"].includes(status)) return res.status(400).json({ error: "status must be 'approved' or 'rejected'" });
@@ -806,7 +807,7 @@ router.patch("/pharmacy/udd/prn-requests/:id/review", requireAuth, requireRbac("
 
 router.patch("/pharmacy/udd/prn-requests/:id/dispense", requireAuth, requireRbac("pharmacy",null,null,"edit"), async (req, res) => {
   try {
-    const id = validId(req.params.id);
+    const id = paramId(req.params.id);
     if (!id) return res.status(400).json({ error: "Invalid ID" });
     const { dispensedByName } = req.body;
 
@@ -822,7 +823,7 @@ router.patch("/pharmacy/udd/prn-requests/:id/dispense", requireAuth, requireRbac
 
 router.get("/pharmacy/udd/prn-requests/:orderId/usage", requireAuth, requireRbac("pharmacy",null,null,"view"), async (req, res) => {
   try {
-    const orderId = validId(req.params.orderId);
+    const orderId = paramId(req.params.orderId);
     if (!orderId) return res.status(400).json({ error: "Invalid order ID" });
 
     const usage = await db.execute(sql`

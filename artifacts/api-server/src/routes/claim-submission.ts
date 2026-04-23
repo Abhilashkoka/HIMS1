@@ -139,7 +139,7 @@ router.get("/claims/lookup-options", requireRbac("billing","billing_tpa",null,"v
 router.get("/claims/:id", requireRbac("billing","billing_tpa",null,"view"), async (req: Request, res: Response) => {
   try {
     const { id } = req.params;
-    if (!(await assertEntityBranchAllowed(req, res, "claim_submissions", id))) return;
+    if (!(await assertEntityBranchAllowed(req, res, "claim_submissions", String(id)))) return;
     const result = await db.execute(sql`
       SELECT cs.*, p.first_name, p.last_name, p.mrn, p.phone,
         t.tpa_name, t.claims_email,
@@ -188,7 +188,7 @@ router.post("/claims", requireRbac("billing","billing_tpa",null,"create"), async
 router.put("/claims/:id/status", requireRbac("billing","billing_tpa",null,"edit"), async (req: Request, res: Response) => {
   try {
     const { id } = req.params;
-    if (!(await assertEntityBranchAllowed(req, res, "claim_submissions", id))) return;
+    if (!(await assertEntityBranchAllowed(req, res, "claim_submissions", String(id)))) return;
     const { status, tpaClaimReference, submissionDate, submissionMode } = req.body;
     const oldClaim = await db.execute(sql`SELECT status FROM claim_submissions WHERE id = ${Number(id)}`);
     const oldStatus = oldClaim.rows[0] ? (oldClaim.rows[0] as any).status : null;
@@ -210,7 +210,7 @@ router.put("/claims/:id/status", requireRbac("billing","billing_tpa",null,"edit"
 router.get("/claims/:claimId/checklist", requireRbac("billing","billing_tpa",null,"view"), async (req: Request, res: Response) => {
   try {
     const { claimId } = req.params;
-    if (!(await assertEntityBranchAllowed(req, res, "claim_submissions", claimId))) return;
+    if (!(await assertEntityBranchAllowed(req, res, "claim_submissions", String(claimId)))) return;
     const result = await db.execute(sql`
       SELECT * FROM claim_document_checklist
       WHERE claim_id = ${Number(claimId)}
@@ -223,7 +223,7 @@ router.get("/claims/:claimId/checklist", requireRbac("billing","billing_tpa",nul
 router.post("/claims/:claimId/checklist/generate", requireRbac("billing","billing_tpa",null,"create"), async (req: Request, res: Response) => {
   try {
     const { claimId } = req.params;
-    if (!(await assertEntityBranchAllowed(req, res, "claim_submissions", claimId))) return;
+    if (!(await assertEntityBranchAllowed(req, res, "claim_submissions", String(claimId)))) return;
     const docTypes = [
       'discharge_summary', 'final_bill', 'preauth_letter',
       'investigation_reports', 'pharmacy_bills', 'OT_notes',
@@ -249,7 +249,7 @@ router.post("/claims/:claimId/checklist/generate", requireRbac("billing","billin
 router.put("/claims/checklist/:id", requireRbac("billing","billing_tpa",null,"edit"), async (req: Request, res: Response) => {
   try {
     const { id } = req.params;
-    if (!(await assertEntityBranchAllowed(req, res, "claim_document_checklist", id))) return;
+    if (!(await assertEntityBranchAllowed(req, res, "claim_document_checklist", String(id)))) return;
     const b = req.body;
     const parts: any[] = [];
     if (b.isUploaded !== undefined) {
@@ -277,7 +277,7 @@ router.put("/claims/checklist/:id", requireRbac("billing","billing_tpa",null,"ed
 router.get("/claims/:claimId/queries", requireRbac("billing","billing_tpa",null,"view"), async (req: Request, res: Response) => {
   try {
     const { claimId } = req.params;
-    if (!(await assertEntityBranchAllowed(req, res, "claim_submissions", claimId))) return;
+    if (!(await assertEntityBranchAllowed(req, res, "claim_submissions", String(claimId)))) return;
     const result = await db.execute(sql`
       SELECT * FROM claim_queries WHERE claim_id = ${Number(claimId)}
       ORDER BY query_received_at DESC
@@ -289,7 +289,7 @@ router.get("/claims/:claimId/queries", requireRbac("billing","billing_tpa",null,
 router.post("/claims/:claimId/queries", requireRbac("billing","billing_tpa",null,"create"), async (req: Request, res: Response) => {
   try {
     const { claimId } = req.params;
-    if (!(await assertEntityBranchAllowed(req, res, "claim_submissions", claimId))) return;
+    if (!(await assertEntityBranchAllowed(req, res, "claim_submissions", String(claimId)))) return;
     const b = req.body;
     const oldClaim = await db.execute(sql`SELECT status FROM claim_submissions WHERE id = ${Number(claimId)}`);
     const result = await db.execute(sql`
@@ -313,7 +313,7 @@ router.post("/claims/:claimId/queries", requireRbac("billing","billing_tpa",null
 router.put("/claims/queries/:id/respond", requireRbac("billing","billing_tpa",null,"edit"), async (req: Request, res: Response) => {
   try {
     const { id } = req.params;
-    if (!(await assertEntityBranchAllowed(req, res, "claim_queries", id))) return;
+    if (!(await assertEntityBranchAllowed(req, res, "claim_queries", String(id)))) return;
     const { responseText, responseDocuments } = req.body;
     const oldQuery = await db.execute(sql`SELECT status, claim_id FROM claim_queries WHERE id = ${Number(id)}`);
     const result = await db.execute(sql`
@@ -334,7 +334,7 @@ router.put("/claims/queries/:id/respond", requireRbac("billing","billing_tpa",nu
 router.get("/claims/:claimId/settlements", requireRbac("billing","billing_tpa",null,"view"), async (req: Request, res: Response) => {
   try {
     const { claimId } = req.params;
-    if (!(await assertEntityBranchAllowed(req, res, "claim_submissions", claimId))) return;
+    if (!(await assertEntityBranchAllowed(req, res, "claim_submissions", String(claimId)))) return;
     const result = await db.execute(sql`
       SELECT * FROM claim_settlements WHERE claim_id = ${Number(claimId)}
       ORDER BY recorded_at DESC
@@ -346,7 +346,7 @@ router.get("/claims/:claimId/settlements", requireRbac("billing","billing_tpa",n
 router.post("/claims/:claimId/settlements", requireRbac("billing","billing_tpa",null,"create"), async (req: Request, res: Response) => {
   try {
     const { claimId } = req.params;
-    if (!(await assertEntityBranchAllowed(req, res, "claim_submissions", claimId))) return;
+    if (!(await assertEntityBranchAllowed(req, res, "claim_submissions", String(claimId)))) return;
     const b = req.body;
     const netAmount = Number(b.grossSettlementAmount) - Number(b.totalDeductions || 0);
     const oldClaim = await db.execute(sql`SELECT status FROM claim_submissions WHERE id = ${Number(claimId)}`);
@@ -385,7 +385,7 @@ router.post("/claims/:claimId/settlements", requireRbac("billing","billing_tpa",
 router.get("/claims/:claimId/disputes", requireRbac("billing","billing_tpa",null,"view"), async (req: Request, res: Response) => {
   try {
     const { claimId } = req.params;
-    if (!(await assertEntityBranchAllowed(req, res, "claim_submissions", claimId))) return;
+    if (!(await assertEntityBranchAllowed(req, res, "claim_submissions", String(claimId)))) return;
     const result = await db.execute(sql`
       SELECT * FROM claim_disputes WHERE claim_id = ${Number(claimId)}
       ORDER BY dispute_raised_at DESC
@@ -397,7 +397,7 @@ router.get("/claims/:claimId/disputes", requireRbac("billing","billing_tpa",null
 router.post("/claims/:claimId/disputes", requireRbac("billing","billing_tpa",null,"create"), async (req: Request, res: Response) => {
   try {
     const { claimId } = req.params;
-    if (!(await assertEntityBranchAllowed(req, res, "claim_submissions", claimId))) return;
+    if (!(await assertEntityBranchAllowed(req, res, "claim_submissions", String(claimId)))) return;
     const b = req.body;
     const oldClaim = await db.execute(sql`SELECT status FROM claim_submissions WHERE id = ${Number(claimId)}`);
     const result = await db.execute(sql`
@@ -422,7 +422,7 @@ router.post("/claims/:claimId/disputes", requireRbac("billing","billing_tpa",nul
 router.put("/claims/disputes/:id", requireRbac("billing","billing_tpa",null,"edit"), async (req: Request, res: Response) => {
   try {
     const { id } = req.params;
-    if (!(await assertEntityBranchAllowed(req, res, "claim_disputes", id))) return;
+    if (!(await assertEntityBranchAllowed(req, res, "claim_disputes", String(id)))) return;
     const b = req.body;
     const oldDispute = await db.execute(sql`SELECT status, claim_id FROM claim_disputes WHERE id = ${Number(id)}`);
     const parts: any[] = [];

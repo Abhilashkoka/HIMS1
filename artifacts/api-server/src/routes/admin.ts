@@ -9,6 +9,7 @@ import {
   ROLES, ROLE_PERMISSIONS,
   geoContinentsTable, geoCountriesTable, geoStatesTable, geoCitiesTable,
 } from "@workspace/db";
+import { paramId } from "../lib/query";
 import { departmentsTable } from "@workspace/db";
 import { requireAuth, requireRole } from "../middleware/auth";
 import { requireRbac } from "../middleware/require-permission";
@@ -129,7 +130,7 @@ router.post("/admin/branches", requireAuth, requireRbac("admin",null,null,"creat
 });
 
 router.patch("/admin/branches/:id", requireAuth, requireRbac("admin",null,null,"edit"), async (req, res) => {
-  const id = validId(req.params.id);
+  const id = paramId(req.params.id);
   if (!id) { res.status(400).json({ error: "Invalid ID" }); return; }
   const parsed = branchUpdateSchema.safeParse(req.body);
   if (!parsed.success) { res.status(400).json({ error: parsed.error.message }); return; }
@@ -191,7 +192,7 @@ async function loadScopedEntity(req: any, id: number) {
 }
 
 router.get("/admin/entities/:id", ...auth, async (req, res) => {
-  const id = validId(req.params.id);
+  const id = paramId(req.params.id);
   if (!id) { res.status(400).json({ error: "Invalid ID" }); return; }
   try {
     const r = await loadScopedEntity(req, id);
@@ -236,7 +237,7 @@ router.post("/admin/entities", requireAuth, requireRbac("admin",null,null,"creat
 });
 
 router.patch("/admin/entities/:id", requireAuth, requireRbac("admin",null,null,"edit"), async (req, res) => {
-  const id = validId(req.params.id);
+  const id = paramId(req.params.id);
   if (!id) { res.status(400).json({ error: "Invalid ID" }); return; }
   const parsed = entityUpdateSchema.safeParse(req.body);
   if (!parsed.success) { res.status(400).json({ error: parsed.error.message }); return; }
@@ -266,7 +267,7 @@ const linkBranchSchema = z.object({
 });
 
 router.post("/admin/entities/:id/branches", requireAuth, requireRbac("admin",null,null,"edit"), async (req, res) => {
-  const id = validId(req.params.id);
+  const id = paramId(req.params.id);
   if (!id) { res.status(400).json({ error: "Invalid ID" }); return; }
   const parsed = linkBranchSchema.safeParse(req.body);
   if (!parsed.success) { res.status(400).json({ error: parsed.error.message }); return; }
@@ -295,8 +296,8 @@ router.post("/admin/entities/:id/branches", requireAuth, requireRbac("admin",nul
 });
 
 router.delete("/admin/entities/:id/branches/:linkId", requireAuth, requireRbac("admin",null,null,"edit"), async (req, res) => {
-  const id = validId(req.params.id);
-  const linkId = validId(req.params.linkId);
+  const id = paramId(req.params.id);
+  const linkId = paramId(req.params.linkId);
   if (!id || !linkId) { res.status(400).json({ error: "Invalid ID" }); return; }
   try {
     const r = await loadScopedEntity(req, id);
@@ -375,7 +376,7 @@ router.post("/admin/users", requireAuth, requireRbac("admin",null,null,"create")
 });
 
 router.patch("/admin/users/:id", requireAuth, requireRbac("admin",null,null,"edit"), async (req, res) => {
-  const id = validId(req.params.id);
+  const id = paramId(req.params.id);
   if (!id) { res.status(400).json({ error: "Invalid ID" }); return; }
   const parsed = userUpdateSchema.safeParse(req.body);
   if (!parsed.success) { res.status(400).json({ error: parsed.error.message }); return; }
@@ -395,7 +396,7 @@ router.patch("/admin/users/:id", requireAuth, requireRbac("admin",null,null,"edi
 });
 
 router.post("/admin/users/:id/reset-password", requireAuth, requireRbac("admin",null,null,"create"), passwordChangeLimiter, async (req, res) => {
-  const id = validId(req.params.id);
+  const id = paramId(req.params.id);
   if (!id) { res.status(400).json({ error: "Invalid ID" }); return; }
   const body = z.object({ newPassword: z.string().min(1) }).safeParse(req.body);
   if (!body.success) { res.status(400).json({ error: "New password is required" }); return; }
@@ -443,7 +444,7 @@ router.post("/admin/departments", requireAuth, requireRbac("admin",null,null,"cr
 });
 
 router.patch("/admin/departments/:id", requireAuth, requireRbac("admin",null,null,"edit"), async (req, res) => {
-  const id = validId(req.params.id);
+  const id = paramId(req.params.id);
   if (!id) { res.status(400).json({ error: "Invalid ID" }); return; }
   const parsed = deptUpdateSchema.safeParse(req.body);
   if (!parsed.success) { res.status(400).json({ error: parsed.error.message }); return; }
@@ -476,7 +477,7 @@ router.post("/admin/geo/continents", requireAuth, requireRbac("admin",null,null,
 });
 
 router.patch("/admin/geo/continents/:id", requireAuth, requireRbac("admin",null,null,"edit"), async (req, res) => {
-  const id = validId(req.params.id);
+  const id = paramId(req.params.id);
   if (!id) { res.status(400).json({ error: "Invalid ID" }); return; }
   const parsed = z.object({ name: z.string().min(1).max(100).optional(), code: z.string().min(1).max(10).optional(), isActive: z.boolean().optional() }).safeParse(req.body);
   if (!parsed.success) { res.status(400).json({ error: parsed.error.message }); return; }
@@ -536,7 +537,7 @@ router.post("/admin/geo/countries", requireAuth, requireRbac("admin",null,null,"
 });
 
 router.patch("/admin/geo/countries/:id", requireAuth, requireRbac("admin",null,null,"edit"), async (req, res) => {
-  const id = validId(req.params.id);
+  const id = paramId(req.params.id);
   if (!id) { res.status(400).json({ error: "Invalid ID" }); return; }
   const parsed = z.object({
     name: z.string().min(1).max(200).optional(),
@@ -593,7 +594,7 @@ router.post("/admin/geo/states", requireAuth, requireRbac("admin",null,null,"cre
 });
 
 router.patch("/admin/geo/states/:id", requireAuth, requireRbac("admin",null,null,"edit"), async (req, res) => {
-  const id = validId(req.params.id);
+  const id = paramId(req.params.id);
   if (!id) { res.status(400).json({ error: "Invalid ID" }); return; }
   const parsed = z.object({
     name: z.string().min(1).max(200).optional(),
@@ -646,7 +647,7 @@ router.post("/admin/geo/cities", requireAuth, requireRbac("admin",null,null,"cre
 });
 
 router.patch("/admin/geo/cities/:id", requireAuth, requireRbac("admin",null,null,"edit"), async (req, res) => {
-  const id = validId(req.params.id);
+  const id = paramId(req.params.id);
   if (!id) { res.status(400).json({ error: "Invalid ID" }); return; }
   const parsed = z.object({
     name: z.string().min(1).max(200).optional(),

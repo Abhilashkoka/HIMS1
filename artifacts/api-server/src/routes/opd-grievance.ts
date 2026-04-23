@@ -112,7 +112,7 @@ router.get("/opd/grievances", requireAuth, requireRbac("opd",null,null,"view"), 
 
 router.patch("/opd/grievance/:id/resolve", requireAuth, requireRbac("opd",null,null,"edit"), async (req: Request, res: Response) => {
   try {
-    const gb = await loadGrievanceBranch(req.params.id);
+    const gb = await loadGrievanceBranch(String(req.params.id));
     if (gb === undefined) { res.status(404).json({ error: "Grievance not found" }); return; }
     if (gb != null && !assertBranchAllowed(req, res, gb)) return;
     const { resolution_notes, patient_satisfied } = req.body;
@@ -130,7 +130,7 @@ router.patch("/opd/grievance/:id/resolve", requireAuth, requireRbac("opd",null,n
 
 router.patch("/opd/grievance/:id/acknowledge", requireAuth, requireRbac("opd",null,null,"edit"), async (req: Request, res: Response) => {
   try {
-    const gb = await loadGrievanceBranch(req.params.id);
+    const gb = await loadGrievanceBranch(String(req.params.id));
     if (gb === undefined) { res.status(404).json({ error: "Grievance not found" }); return; }
     if (gb != null && !assertBranchAllowed(req, res, gb)) return;
     const { rows } = await pool.query(
@@ -145,7 +145,7 @@ router.patch("/opd/grievance/:id/acknowledge", requireAuth, requireRbac("opd",nu
 
 router.patch("/opd/grievance/:id/escalate", requireAuth, requireRbac("opd",null,null,"edit"), async (req: Request, res: Response) => {
   try {
-    const gb = await loadGrievanceBranch(req.params.id);
+    const gb = await loadGrievanceBranch(String(req.params.id));
     if (gb === undefined) { res.status(404).json({ error: "Grievance not found" }); return; }
     if (gb != null && !assertBranchAllowed(req, res, gb)) return;
     const { assigned_to } = req.body;
