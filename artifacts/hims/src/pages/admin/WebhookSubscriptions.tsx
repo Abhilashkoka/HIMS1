@@ -10,7 +10,11 @@ import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
-import { Webhook, Plus, Trash2, GitBranch, Globe, Send, RotateCw, ChevronRight, Copy, Tags, Database, Info, AlertTriangle } from "lucide-react";
+import { Webhook, Plus, Trash2, GitBranch, Globe, Send, RotateCw, ChevronRight, Copy, Tags, Database, Info, AlertTriangle, LineChart as LineChartIcon } from "lucide-react";
+import {
+  ComposedChart, Bar, Line, XAxis, YAxis, Tooltip, ResponsiveContainer,
+  CartesianGrid, ReferenceLine, Cell, Legend,
+} from "recharts";
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
 import { Link } from "wouter";
 
@@ -468,6 +472,49 @@ export default function WebhookSubscriptions() {
     return null;
   }, [retentionQuery.data, retentionQuery.dataUpdatedAt, lastPurgeRelative]);
 
+  // Recent purger ticks for the trend chart. Org/super admins only —
+  // matches the server-side role gate on /webhooks/purge-history.
+  const purgeHistoryQuery = useQuery<{
+    runs: Array<{ ranAt: string; cleared: number; durationMs: number }>;
+    cap: number;
+    batchCap: number;
+  }>({
+    queryKey: ["public-api-webhook-purge-history"],
+    queryFn: () => jsonFetch("/public-api/webhooks/purge-history?limit=60"),
+    enabled: isOrgAdmin,
+    refetchInterval: 60_000,
+  });
+
+  // Chart data: oldest-first so the time axis flows left→right. We
+  // flag each tick that cleared at or near the configured batch cap
+  // (>=90%) so admins can spot a backlog the purger can't keep up
+  // with — a strong hint to raise WEBHOOK_DELIVERY_BODY_PURGE_BATCH.
+  const purgeChartData = useMemo(() => {
+    const runs = purgeHistoryQuery.data?.runs ?? [];
+    const batchCap = purgeHistoryQuery.data?.batchCap ?? 0;
+    const nearCapThreshold = batchCap > 0 ? Math.floor(batchCap * 0.9) : Infinity;
+    return runs
+      .slice()
+      .reverse()
+      .map((r) => ({
+        ranAt: r.ranAt,
+        label: new Date(r.ranAt).toLocaleString(undefined, {
+          month: "short",
+          day: "numeric",
+          hour: "numeric",
+          minute: "2-digit",
+        }),
+        cleared: r.cleared,
+        durationMs: r.durationMs,
+        nearCap: r.cleared >= nearCapThreshold,
+      }));
+  }, [purgeHistoryQuery.data]);
+
+  const purgeAtCapCount = useMemo(
+    () => purgeChartData.filter((d) => d.nearCap).length,
+    [purgeChartData],
+  );
+
   return (
     <div className="p-8 max-w-6xl space-y-6">
       <div className="flex items-start justify-between gap-4">
@@ -575,6 +622,122 @@ export default function WebhookSubscriptions() {
           ) : null}
         </CardContent>
       </Card>
+
+      {isOrgAdmin ? (
+        <Card data-testid="card-webhook-purge-history">
+          <CardHeader>
+            <CardTitle className="flex items-center gap-2">
+              <LineChartIcon className="h-5 w-5" /> Purger trend
+            </CardTitle>
+            <CardDescription>
+              Recent purger ticks — bars show how many delivery rows
+              each tick cleared, the line overlays how long the tick
+              took. Bars highlighted in amber cleared at or near the
+              configured per-tick batch cap
+              {purgeHistoryQuery.data?.batchCap
+                ? <> (<code>{purgeHistoryQuery.data.batchCap.toLocaleString()}</code> rows)</>
+                : null}
+              {" "}— a sustained run of those means the purger can't
+              keep up and you should raise{" "}
+              <code>WEBHOOK_DELIVERY_BODY_PURGE_BATCH</code>.
+            </CardDescription>
+          </CardHeader>
+          <CardContent>
+            {purgeHistoryQuery.isLoading ? (
+              <p className="text-sm text-muted-foreground">Loading purge history...</p>
+            ) : purgeHistoryQuery.isError ? (
+              <p className="text-sm text-destructive" data-testid="text-purge-history-error">
+                Failed to load purge history.
+              </p>
+            ) : purgeChartData.length === 0 ? (
+              <p className="text-sm text-muted-foreground" data-testid="text-purge-history-empty">
+                No purger ticks have run yet — the chart will populate once the background purger runs at least once.
+              </p>
+            ) : (
+              <div className="space-y-3">
+                {purgeAtCapCount > 0 ? (
+                  <div
+                    className="text-xs rounded-md border border-amber-300 bg-amber-50 text-amber-900 px-3 py-2 flex items-start gap-2"
+                    data-testid="alert-purge-near-cap"
+                  >
+                    <Info className="h-3.5 w-3.5 mt-0.5 shrink-0" />
+                    <span>
+                      <strong>{purgeAtCapCount}</strong> of the last{" "}
+                      {purgeChartData.length} ticks cleared at or near
+                      the batch cap. If this is sustained, raise{" "}
+                      <code>WEBHOOK_DELIVERY_BODY_PURGE_BATCH</code>{" "}
+                      so the purger can drain the backlog faster.
+                    </span>
+                  </div>
+                ) : null}
+                <div className="h-64 w-full" data-testid="chart-purge-history">
+                  <ResponsiveContainer width="100%" height="100%">
+                    <ComposedChart
+                      data={purgeChartData}
+                      margin={{ top: 10, right: 16, left: 0, bottom: 0 }}
+                    >
+                      <CartesianGrid strokeDasharray="3 3" className="stroke-muted" />
+                      <XAxis
+                        dataKey="label"
+                        tick={{ fontSize: 10 }}
+                        interval="preserveStartEnd"
+                        minTickGap={32}
+                      />
+                      <YAxis
+                        yAxisId="left"
+                        tick={{ fontSize: 10 }}
+                        allowDecimals={false}
+                        label={{ value: "Cleared", angle: -90, position: "insideLeft", style: { fontSize: 10 } }}
+                      />
+                      <YAxis
+                        yAxisId="right"
+                        orientation="right"
+                        tick={{ fontSize: 10 }}
+                        label={{ value: "ms", angle: 90, position: "insideRight", style: { fontSize: 10 } }}
+                      />
+                      <Tooltip
+                        formatter={(value: number, name: string) => {
+                          if (name === "Duration (ms)") return [`${value.toLocaleString()} ms`, name];
+                          return [value.toLocaleString(), name];
+                        }}
+                      />
+                      <Legend wrapperStyle={{ fontSize: 11 }} />
+                      {purgeHistoryQuery.data?.batchCap ? (
+                        <ReferenceLine
+                          yAxisId="left"
+                          y={purgeHistoryQuery.data.batchCap}
+                          stroke="#f59e0b"
+                          strokeDasharray="4 4"
+                          label={{
+                            value: `batch cap (${purgeHistoryQuery.data.batchCap.toLocaleString()})`,
+                            fill: "#b45309",
+                            fontSize: 10,
+                            position: "insideTopRight",
+                          }}
+                        />
+                      ) : null}
+                      <Bar yAxisId="left" dataKey="cleared" name="Rows cleared" fill="#3b82f6">
+                        {purgeChartData.map((entry, idx) => (
+                          <Cell key={idx} fill={entry.nearCap ? "#f59e0b" : "#3b82f6"} />
+                        ))}
+                      </Bar>
+                      <Line
+                        yAxisId="right"
+                        type="monotone"
+                        dataKey="durationMs"
+                        name="Duration (ms)"
+                        stroke="#10b981"
+                        strokeWidth={2}
+                        dot={false}
+                      />
+                    </ComposedChart>
+                  </ResponsiveContainer>
+                </div>
+              </div>
+            )}
+          </CardContent>
+        </Card>
+      ) : null}
 
       <Card>
         <CardHeader>

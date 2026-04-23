@@ -1346,6 +1346,7 @@ export async function getDeliveryBodyPurgeHistory(
     error: string | null;
   }>;
   cap: number;
+  batchCap: number;
 }> {
   await bootstrapWebhooks();
   const lim = Math.min(
@@ -1369,6 +1370,7 @@ export async function getDeliveryBodyPurgeHistory(
   }).rows;
   return {
     cap: PURGE_RUNS_HISTORY_CAP,
+    batchCap: readPurgeBatch(),
     runs: rows.map((row) => ({
       ranAt: row.ran_at instanceof Date
         ? row.ran_at.toISOString()
