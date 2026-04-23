@@ -11,7 +11,7 @@ import {
   emitBillingPaymentReceived,
   emitBillingRefunded,
   emitBillingCancelled,
-  categoriseCancellationReason,
+  resolveCancellationCategory,
 } from "../services/public-api/domain-events";
 import { paramId } from "../lib/query";
 
@@ -684,7 +684,14 @@ router.post("/billing/engine/bills/:id/cancel", requireRbac("billing",null,null,
     if (!assertBranchAllowed(req, res, target.branch_id ?? null, { allowNull: true })) return;
 
     const wasAlreadyCancelled = target.is_cancelled === true;
-    const cancellationCategory = categoriseCancellationReason(reason);
+    // Consult the per-org admin-defined phrase mapping table first; fall
+    // back to the built-in keyword categoriser when nothing matches. This
+    // keeps the persisted `cancellation_category` column in sync with what
+    // we put on the wire in the `billing.cancelled` webhook payload.
+    const cancellationCategory = await resolveCancellationCategory(
+      Number(req.user?.orgId ?? target.org_id ?? 0),
+      reason,
+    );
 
     await db.execute(sql`
       UPDATE patient_bills SET
@@ -731,6 +738,10 @@ router.post("/billing/engine/bills/:id/cancel", requireRbac("billing",null,null,
       cancelledBy: req.user.userId,
       cancelledByName,
       cancelledByRole,
+      // Pass the already-resolved category so the wire payload is
+      // guaranteed to match the value we just persisted, even if a mapping
+      // is mutated between the DB write and the (fire-and-forget) emit.
+      cancellationCategory,
       wasAlreadyCancelled,
     });
 
