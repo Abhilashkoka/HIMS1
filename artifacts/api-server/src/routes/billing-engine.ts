@@ -338,14 +338,21 @@ router.get("/billing/engine/bills", requireRbac("billing",null,null,"view"), asy
 router.get("/billing/engine/bills/:id", requireRbac("billing",null,null,"view"), async (req, res): Promise<void> => {
   try {
     const id = (paramId(req.params.id) ?? NaN);
+    // Resolve the canceller's display name and role alongside the bill so
+    // partners reconciling against this read endpoint see the same shape
+    // they get on the `billing.cancelled` webhook (cancelledByName /
+    // cancelledByRole). Both are NULL on bills that haven't been cancelled.
     const result = await db.execute(sql`
       SELECT pb.*,
         concat(p.first_name, ' ', p.last_name) as patient_name,
         p.mrn as patient_mrn, p.phone as patient_phone,
-        u.full_name as created_by_name
+        u.full_name as created_by_name,
+        cu.full_name as "cancelledByName",
+        cu.role      as "cancelledByRole"
       FROM patient_bills pb
       LEFT JOIN patients p ON pb.patient_id = p.id
-      LEFT JOIN auth_users u ON pb.created_by = u.id
+      LEFT JOIN auth_users u  ON pb.created_by   = u.id
+      LEFT JOIN auth_users cu ON pb.cancelled_by = cu.id
       WHERE pb.id = ${id}
     `);
     if (!result.rows.length) { res.status(404).json({ error: "Bill not found" }); return; }

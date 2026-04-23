@@ -231,6 +231,12 @@ so partner dashboards don't have to translate the user id themselves.
 Both fall back to `null` when the user record is missing or no logged-in
 actor performed the cancel.
 
+The same `cancelledByName` and `cancelledByRole` fields are also returned
+by the bill read endpoint (`GET /billing/engine/bills/:id`) so partners
+reconciling a webhook delivery against the read API see the same shape
+on both surfaces. On bills that have never been cancelled, both fields
+are `null`.
+
 `cancellationCategory` is a short controlled vocabulary derived from
 the free-text reason (or set explicitly by the originating flow):
 
