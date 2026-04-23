@@ -1,16 +1,21 @@
 import { useMemo, useState } from "react";
 import { useParams, Link } from "wouter";
-import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
+import { useQuery, useMutation, useQueryClient, keepPreviousData } from "@tanstack/react-query";
 import { authFetch } from "@/lib/authFetch";
 import { useAuth } from "@/contexts/AuthContext";
 import { useToast } from "@/hooks/use-toast";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
+import { Input } from "@/components/ui/input";
+import { Label } from "@/components/ui/label";
+import {
+  Select, SelectContent, SelectItem, SelectTrigger, SelectValue,
+} from "@/components/ui/select";
 import {
   Sheet, SheetContent, SheetDescription, SheetHeader, SheetTitle,
 } from "@/components/ui/sheet";
-import { Webhook, ArrowLeft, RefreshCw, GitBranch, Globe, RotateCw, FileJson } from "lucide-react";
+import { Webhook, ArrowLeft, RefreshCw, GitBranch, Globe, RotateCw, X, FileJson } from "lucide-react";
 
 const API = import.meta.env.VITE_API_URL || "/api";
 
@@ -50,6 +55,9 @@ function formatJson(value: unknown): string {
 
 interface Branch { id: number; name: string }
 
+const STATUS_OPTIONS = ["pending", "retry", "failed", "delivered"] as const;
+const PAGE_SIZE = 50;
+
 function jsonFetch<T>(url: string, init?: RequestInit): Promise<T> {
   return authFetch(`${API}${url}`, init).then(async (r) => {
     if (!r.ok) {
@@ -72,6 +80,14 @@ function fmtTs(ts: string | null | undefined): string {
   try { return new Date(ts).toLocaleString(); } catch { return String(ts); }
 }
 
+// Convert a `<input type="datetime-local">` value (local time, no
+// timezone) to an ISO string the server can parse. Returns "" if blank.
+function localToIso(local: string): string {
+  if (!local) return "";
+  const d = new Date(local);
+  return Number.isFinite(d.getTime()) ? d.toISOString() : "";
+}
+
 export default function WebhookSubscriptionDetail() {
   const { id } = useParams<{ id: string }>();
   const subId = Number(id);
@@ -81,12 +97,41 @@ export default function WebhookSubscriptionDetail() {
   const qc = useQueryClient();
   const [payloadFor, setPayloadFor] = useState<Delivery | null>(null);
 
-  const detail = useQuery<{ subscription: Subscription; rows: Delivery[] }>({
-    queryKey: ["public-api-webhook-detail", subId],
-    queryFn: () => jsonFetch(`/public-api/webhooks/${subId}/deliveries?limit=100`),
+  // Active filter state (what's actually applied to the query)
+  const [status, setStatus] = useState<string>("");
+  const [eventType, setEventType] = useState<string>("");
+  const [since, setSince] = useState<string>("");
+  const [until, setUntil] = useState<string>("");
+
+  // Cursor stack — push the current page's nextCursor when paging forward,
+  // pop when going back. Bottom of the stack (cursor=undefined) is page 1.
+  const [cursors, setCursors] = useState<(number | undefined)[]>([undefined]);
+  const cursor = cursors[cursors.length - 1];
+
+  const queryParams = useMemo(() => {
+    const p = new URLSearchParams();
+    p.set("limit", String(PAGE_SIZE));
+    if (status) p.set("status", status);
+    if (eventType.trim()) p.set("eventType", eventType.trim());
+    const sinceIso = localToIso(since);
+    const untilIso = localToIso(until);
+    if (sinceIso) p.set("since", sinceIso);
+    if (untilIso) p.set("until", untilIso);
+    if (cursor != null) p.set("cursor", String(cursor));
+    return p.toString();
+  }, [status, eventType, since, until, cursor]);
+
+  const detail = useQuery<{
+    subscription: Subscription; rows: Delivery[]; nextCursor: number | null;
+  }>({
+    queryKey: ["public-api-webhook-detail", subId, queryParams],
+    queryFn: () => jsonFetch(`/public-api/webhooks/${subId}/deliveries?${queryParams}`),
     enabled: Number.isInteger(subId) && subId > 0,
-    // Live feel: poll every 5s while the page is open
-    refetchInterval: 5_000,
+    // Live feel: poll every 5s on the first page only — older pages
+    // are static enough that polling them just wastes round trips and
+    // would also reset the page if rows shifted.
+    refetchInterval: cursor == null ? 5_000 : false,
+    placeholderData: keepPreviousData,
   });
 
   const branchesQuery = useQuery<Branch[]>({
@@ -112,10 +157,26 @@ export default function WebhookSubscriptionDetail() {
     onError: (e: Error) => toast({ title: "Failed to re-queue", description: e.message, variant: "destructive" }),
   });
 
-  if (detail.isLoading) {
+  // Reset to page 1 whenever a filter changes.
+  function resetPaging() {
+    setCursors([undefined]);
+  }
+
+  function clearAllFilters() {
+    setStatus("");
+    setEventType("");
+    setSince("");
+    setUntil("");
+    resetPaging();
+  }
+
+  const hasActiveFilters = !!(status || eventType.trim() || since || until);
+  const pageNumber = cursors.length;
+
+  if (detail.isLoading && !detail.data) {
     return <div className="p-8 text-sm text-muted-foreground">Loading subscription…</div>;
   }
-  if (detail.isError) {
+  if (detail.isError && !detail.data) {
     return (
       <div className="p-8 max-w-3xl space-y-4">
         <Link href="/admin/webhooks" className="text-sm text-muted-foreground inline-flex items-center gap-1" data-testid="link-back-webhooks">
@@ -130,6 +191,7 @@ export default function WebhookSubscriptionDetail() {
 
   const sub = detail.data!.subscription;
   const deliveries = detail.data!.rows;
+  const nextCursor = detail.data!.nextCursor;
   const branchName = sub.branch_id == null
     ? null
     : (branches.find((b) => b.id === sub.branch_id)?.name ?? `Branch #${sub.branch_id}`);
@@ -199,93 +261,207 @@ export default function WebhookSubscriptionDetail() {
 
       <Card>
         <CardHeader>
-          <CardTitle>Recent deliveries</CardTitle>
+          <CardTitle>Deliveries</CardTitle>
           <CardDescription>
-            Live view of the last {deliveries.length} attempt{deliveries.length === 1 ? "" : "s"} for this subscription.
-            Failed deliveries can be re-queued for another attempt.
+            Filter by status, event type, or date range. Failed deliveries can be re-queued for another attempt.
           </CardDescription>
         </CardHeader>
-        <CardContent className="p-0">
+        <CardContent className="space-y-4">
+          {/* Filter controls */}
+          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-3">
+            <div className="space-y-1">
+              <Label htmlFor="filter-status" className="text-xs">Status</Label>
+              <Select
+                value={status || "__all__"}
+                onValueChange={(v) => { setStatus(v === "__all__" ? "" : v); resetPaging(); }}
+              >
+                <SelectTrigger id="filter-status" data-testid="select-filter-status">
+                  <SelectValue placeholder="All statuses" />
+                </SelectTrigger>
+                <SelectContent>
+                  <SelectItem value="__all__">All statuses</SelectItem>
+                  {STATUS_OPTIONS.map((s) => (
+                    <SelectItem key={s} value={s} data-testid={`option-status-${s}`}>{s}</SelectItem>
+                  ))}
+                </SelectContent>
+              </Select>
+            </div>
+            <div className="space-y-1">
+              <Label htmlFor="filter-event-type" className="text-xs">Event type contains</Label>
+              <Input
+                id="filter-event-type"
+                value={eventType}
+                onChange={(e) => { setEventType(e.target.value); resetPaging(); }}
+                placeholder="e.g. patient."
+                data-testid="input-filter-event-type"
+              />
+            </div>
+            <div className="space-y-1">
+              <Label htmlFor="filter-since" className="text-xs">From</Label>
+              <Input
+                id="filter-since"
+                type="datetime-local"
+                value={since}
+                onChange={(e) => { setSince(e.target.value); resetPaging(); }}
+                data-testid="input-filter-since"
+              />
+            </div>
+            <div className="space-y-1">
+              <Label htmlFor="filter-until" className="text-xs">To</Label>
+              <Input
+                id="filter-until"
+                type="datetime-local"
+                value={until}
+                onChange={(e) => { setUntil(e.target.value); resetPaging(); }}
+                data-testid="input-filter-until"
+              />
+            </div>
+            <div className="flex items-end">
+              <Button
+                variant="ghost"
+                size="sm"
+                onClick={clearAllFilters}
+                disabled={!hasActiveFilters}
+                data-testid="button-clear-filters"
+              >
+                <X className="h-4 w-4 mr-1" />
+                Clear
+              </Button>
+            </div>
+          </div>
+
           {deliveries.length === 0 ? (
-            <p className="text-sm text-muted-foreground text-center py-8" data-testid="text-no-deliveries">
-              No deliveries recorded for this subscription yet.
-            </p>
+            <>
+              <p className="text-sm text-muted-foreground text-center py-8" data-testid="text-no-deliveries">
+                {hasActiveFilters
+                  ? "No deliveries match these filters."
+                  : pageNumber > 1
+                    ? "No more deliveries on this page."
+                    : "No deliveries recorded for this subscription yet."}
+              </p>
+              {/* Always offer a way back to newer pages, even when the
+                  current cursor lands on an empty page (can happen if
+                  rows older than the cursor were filtered out). */}
+              {pageNumber > 1 ? (
+                <div className="flex justify-end">
+                  <Button
+                    variant="outline"
+                    size="sm"
+                    onClick={() => setCursors((c) => (c.length > 1 ? c.slice(0, -1) : c))}
+                    disabled={detail.isFetching}
+                    data-testid="button-prev-page"
+                  >
+                    Newer
+                  </Button>
+                </div>
+              ) : null}
+            </>
           ) : (
-            <div className="overflow-x-auto">
-              <table className="w-full text-sm">
-                <thead className="bg-muted/50 text-xs uppercase text-muted-foreground">
-                  <tr>
-                    <th className="text-left font-medium px-4 py-2">When</th>
-                    <th className="text-left font-medium px-4 py-2">Event type</th>
-                    <th className="text-left font-medium px-4 py-2">Event id</th>
-                    <th className="text-left font-medium px-4 py-2">Status</th>
-                    <th className="text-right font-medium px-4 py-2">Attempts</th>
-                    <th className="text-right font-medium px-4 py-2">HTTP</th>
-                    <th className="text-left font-medium px-4 py-2">Next attempt</th>
-                    <th className="text-left font-medium px-4 py-2">Last error</th>
-                    <th className="text-right font-medium px-4 py-2"></th>
-                  </tr>
-                </thead>
-                <tbody>
-                  {deliveries.map((d) => {
-                    // Only terminal-failed rows can be re-queued. The
-                    // backend enforces this too — re-queueing a 'retry'
-                    // would race the periodic flusher, and re-queueing a
-                    // 'delivered' would double-fire the partner.
-                    const canRedeliver = sub.active && d.status === "failed";
-                    return (
-                      <tr key={d.id} className="border-t align-top" data-testid={`row-delivery-${d.id}`}>
-                        <td className="px-4 py-2 text-xs text-muted-foreground whitespace-nowrap">
-                          {fmtTs(d.created_at)}
-                        </td>
-                        <td className="px-4 py-2 font-mono text-xs">{d.event_type}</td>
-                        <td className="px-4 py-2 font-mono text-xs break-all">{d.event_id}</td>
-                        <td className="px-4 py-2">
-                          <Badge variant={statusVariant(d.status)} className="text-xs" data-testid={`badge-status-${d.id}`}>
-                            {d.status}
-                          </Badge>
-                        </td>
-                        <td className="px-4 py-2 text-right" data-testid={`cell-attempts-${d.id}`}>{d.attempts}</td>
-                        <td className="px-4 py-2 text-right text-xs" data-testid={`cell-response-${d.id}`}>
-                          {d.response_code ?? "—"}
-                        </td>
-                        <td className="px-4 py-2 text-xs text-muted-foreground whitespace-nowrap">
-                          {fmtTs(d.next_attempt_at)}
-                        </td>
-                        <td className="px-4 py-2 text-xs text-destructive max-w-[24rem] break-words" data-testid={`cell-error-${d.id}`}>
-                          {d.last_error ?? "—"}
-                        </td>
-                        <td className="px-4 py-2 text-right">
-                          <div className="flex items-center justify-end gap-2">
-                            <Button
-                              size="sm"
-                              variant="ghost"
-                              onClick={() => setPayloadFor(d)}
-                              data-testid={`button-view-payload-${d.id}`}
-                            >
-                              <FileJson className="h-3.5 w-3.5 mr-1" />
-                              View payload
-                            </Button>
-                            {canRedeliver ? (
+            <>
+              <div className="overflow-x-auto -mx-6">
+                <table className="w-full text-sm">
+                  <thead className="bg-muted/50 text-xs uppercase text-muted-foreground">
+                    <tr>
+                      <th className="text-left font-medium px-4 py-2">When</th>
+                      <th className="text-left font-medium px-4 py-2">Event type</th>
+                      <th className="text-left font-medium px-4 py-2">Event id</th>
+                      <th className="text-left font-medium px-4 py-2">Status</th>
+                      <th className="text-right font-medium px-4 py-2">Attempts</th>
+                      <th className="text-right font-medium px-4 py-2">HTTP</th>
+                      <th className="text-left font-medium px-4 py-2">Next attempt</th>
+                      <th className="text-left font-medium px-4 py-2">Last error</th>
+                      <th className="text-right font-medium px-4 py-2"></th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {deliveries.map((d) => {
+                      // Only terminal-failed rows can be re-queued. The
+                      // backend enforces this too — re-queueing a 'retry'
+                      // would race the periodic flusher, and re-queueing a
+                      // 'delivered' would double-fire the partner.
+                      const canRedeliver = sub.active && d.status === "failed";
+                      return (
+                        <tr key={d.id} className="border-t align-top" data-testid={`row-delivery-${d.id}`}>
+                          <td className="px-4 py-2 text-xs text-muted-foreground whitespace-nowrap">
+                            {fmtTs(d.created_at)}
+                          </td>
+                          <td className="px-4 py-2 font-mono text-xs">{d.event_type}</td>
+                          <td className="px-4 py-2 font-mono text-xs break-all">{d.event_id}</td>
+                          <td className="px-4 py-2">
+                            <Badge variant={statusVariant(d.status)} className="text-xs" data-testid={`badge-status-${d.id}`}>
+                              {d.status}
+                            </Badge>
+                          </td>
+                          <td className="px-4 py-2 text-right" data-testid={`cell-attempts-${d.id}`}>{d.attempts}</td>
+                          <td className="px-4 py-2 text-right text-xs" data-testid={`cell-response-${d.id}`}>
+                            {d.response_code ?? "—"}
+                          </td>
+                          <td className="px-4 py-2 text-xs text-muted-foreground whitespace-nowrap">
+                            {fmtTs(d.next_attempt_at)}
+                          </td>
+                          <td className="px-4 py-2 text-xs text-destructive max-w-[24rem] break-words" data-testid={`cell-error-${d.id}`}>
+                            {d.last_error ?? "—"}
+                          </td>
+                          <td className="px-4 py-2 text-right">
+                            <div className="flex items-center justify-end gap-2">
                               <Button
                                 size="sm"
-                                variant="outline"
-                                onClick={() => redeliver.mutate(d.id)}
-                                disabled={redeliver.isPending}
-                                data-testid={`button-redeliver-${d.id}`}
+                                variant="ghost"
+                                onClick={() => setPayloadFor(d)}
+                                data-testid={`button-view-payload-${d.id}`}
                               >
-                                <RotateCw className="h-3.5 w-3.5 mr-1" />
-                                Redeliver
+                                <FileJson className="h-3.5 w-3.5 mr-1" />
+                                View payload
                               </Button>
-                            ) : null}
-                          </div>
-                        </td>
-                      </tr>
-                    );
-                  })}
-                </tbody>
-              </table>
-            </div>
+                              {canRedeliver ? (
+                                <Button
+                                  size="sm"
+                                  variant="outline"
+                                  onClick={() => redeliver.mutate(d.id)}
+                                  disabled={redeliver.isPending}
+                                  data-testid={`button-redeliver-${d.id}`}
+                                >
+                                  <RotateCw className="h-3.5 w-3.5 mr-1" />
+                                  Redeliver
+                                </Button>
+                              ) : null}
+                            </div>
+                          </td>
+                        </tr>
+                      );
+                    })}
+                  </tbody>
+                </table>
+              </div>
+
+              <div className="flex items-center justify-between pt-2">
+                <p className="text-xs text-muted-foreground" data-testid="text-page-info">
+                  Page {pageNumber} · Showing {deliveries.length} {deliveries.length === 1 ? "delivery" : "deliveries"}
+                </p>
+                <div className="flex items-center gap-2">
+                  <Button
+                    variant="outline"
+                    size="sm"
+                    onClick={() => setCursors((c) => (c.length > 1 ? c.slice(0, -1) : c))}
+                    disabled={pageNumber === 1 || detail.isFetching}
+                    data-testid="button-prev-page"
+                  >
+                    Newer
+                  </Button>
+                  <Button
+                    variant="outline"
+                    size="sm"
+                    onClick={() => {
+                      if (nextCursor != null) setCursors((c) => [...c, nextCursor]);
+                    }}
+                    disabled={nextCursor == null || detail.isFetching}
+                    data-testid="button-next-page"
+                  >
+                    Older
+                  </Button>
+                </div>
+              </div>
+            </>
           )}
         </CardContent>
       </Card>

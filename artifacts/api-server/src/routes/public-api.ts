@@ -191,9 +191,17 @@ router.get(
     // subscription the caller can't see.
     const sub = await getSubscription(orgIdOf(req), subId, scope);
     if (!sub) { res.status(404).json({ error: "not_found" }); return; }
-    const limit = Math.min(Number(req.query.limit) || 100, 500);
-    const rows = await listDeliveriesForSubscription(orgIdOf(req), subId, limit);
-    res.json({ subscription: sub, rows });
+    const limit = Math.min(Math.max(Number(req.query.limit) || 100, 1), 500);
+    const status = typeof req.query.status === "string" ? req.query.status : undefined;
+    const eventType = typeof req.query.eventType === "string" ? req.query.eventType : undefined;
+    const since = typeof req.query.since === "string" ? req.query.since : undefined;
+    const until = typeof req.query.until === "string" ? req.query.until : undefined;
+    const cursor = typeof req.query.cursor === "string" ? Number(req.query.cursor) : undefined;
+    const { rows, nextCursor } = await listDeliveriesForSubscription(
+      orgIdOf(req), subId,
+      { limit, status, eventType, since, until, cursor },
+    );
+    res.json({ subscription: sub, rows, nextCursor, limit });
   }
 );
 

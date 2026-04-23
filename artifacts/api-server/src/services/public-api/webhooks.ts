@@ -170,16 +170,76 @@ export async function getSubscription(
 }
 
 /**
- * List the most recent deliveries for a single subscription. The caller
- * MUST first verify the subscription is in scope via `getSubscription`
- * (this function does not re-check branch scope).
+ * List deliveries for a single subscription with optional filters and
+ * cursor-based pagination. The caller MUST first verify the subscription
+ * is in scope via `getSubscription` (this function does not re-check
+ * branch scope).
+ *
+ * Filters (all optional):
+ *   - status:    one of pending|retry|failed|delivered|sending|cancelled
+ *   - eventType: case-insensitive substring match on event_type
+ *   - since:     ISO timestamp; only rows with created_at >= since
+ *   - until:     ISO timestamp; only rows with created_at <= until
+ *   - cursor:    delivery id; only rows with id < cursor (for paging
+ *                older rows). Works with the default ORDER BY id DESC.
+ *
+ * Returns `{ rows, nextCursor }`. `nextCursor` is the id of the last
+ * row when the page is full (so the caller can request the next page),
+ * or `null` when there are no more rows.
+ *
+ * For backwards compatibility with older callers, a numeric third arg
+ * is treated as `{ limit }`.
  */
+export interface ListDeliveriesOptions {
+  limit?: number;
+  status?: string;
+  eventType?: string;
+  since?: string;
+  until?: string;
+  cursor?: number;
+}
+
+const ALLOWED_DELIVERY_STATUSES = new Set([
+  "pending", "retry", "failed", "delivered", "sending", "cancelled",
+]);
+
+function parseIsoOrNull(v: string | undefined): Date | null {
+  if (!v) return null;
+  const d = new Date(v);
+  return Number.isFinite(d.getTime()) ? d : null;
+}
+
 export async function listDeliveriesForSubscription(
-  orgId: number, subscriptionId: number, limit = 100,
-) {
+  orgId: number,
+  subscriptionId: number,
+  optsOrLimit: ListDeliveriesOptions | number = {},
+): Promise<{ rows: unknown[]; nextCursor: number | null }> {
   await bootstrapWebhooks();
-  const lim = Math.min(Math.max(Number(limit) || 100, 1), 500);
-  const rows = await db.execute(sql`
+  const opts: ListDeliveriesOptions =
+    typeof optsOrLimit === "number" ? { limit: optsOrLimit } : (optsOrLimit ?? {});
+  const lim = Math.min(Math.max(Number(opts.limit) || 100, 1), 500);
+
+  const statusRaw = typeof opts.status === "string" ? opts.status.trim().toLowerCase() : "";
+  const statusClause = ALLOWED_DELIVERY_STATUSES.has(statusRaw)
+    ? sql`AND status = ${statusRaw}`
+    : sql``;
+
+  const eventQ = typeof opts.eventType === "string" ? opts.eventType.trim() : "";
+  const eventClause = eventQ
+    ? sql`AND event_type ILIKE ${"%" + eventQ + "%"}`
+    : sql``;
+
+  const since = parseIsoOrNull(opts.since);
+  const until = parseIsoOrNull(opts.until);
+  const sinceClause = since ? sql`AND created_at >= ${since.toISOString()}::timestamptz` : sql``;
+  const untilClause = until ? sql`AND created_at <= ${until.toISOString()}::timestamptz` : sql``;
+
+  const cursorN = Number(opts.cursor);
+  const cursorClause = Number.isInteger(cursorN) && cursorN > 0
+    ? sql`AND id < ${cursorN}`
+    : sql``;
+
+  const rowsRes = await db.execute(sql`
     SELECT id, subscription_id, event_id, event_type, status,
            attempts, response_code, last_error, payload,
            request_body, response_body,
@@ -187,10 +247,21 @@ export async function listDeliveriesForSubscription(
     FROM webhook_deliveries
     WHERE subscription_id = ${subscriptionId}
       AND subscription_id IN (SELECT id FROM webhook_subscriptions WHERE org_id = ${orgId})
+      ${statusClause}
+      ${eventClause}
+      ${sinceClause}
+      ${untilClause}
+      ${cursorClause}
     ORDER BY id DESC
-    LIMIT ${lim}
+    LIMIT ${lim + 1}
   `);
-  return (rows as unknown as { rows: unknown[] }).rows;
+  const rows = (rowsRes as unknown as { rows: { id: number }[] }).rows;
+  let nextCursor: number | null = null;
+  if (rows.length > lim) {
+    rows.pop();
+    nextCursor = rows[rows.length - 1]?.id ?? null;
+  }
+  return { rows, nextCursor };
 }
 
 /**

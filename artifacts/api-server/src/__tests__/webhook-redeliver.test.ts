@@ -84,14 +84,36 @@ vi.mock("@workspace/db", () => ({
 
       // ─── listDeliveriesForSubscription ─────────────────────────────────
       if (text.startsWith("select id, subscription_id, event_id") && text.includes("from webhook_deliveries")) {
-        const subId = Number(params[0]);
-        const orgId = Number(params[1]);
+        // Param order matches the SQL builder: subId, orgId, then any
+        // active filter values in the order they appear in the query
+        // text (status, eventType, since, until, cursor), and finally the
+        // LIMIT value.
+        let i = 0;
+        const subId = Number(params[i++]);
+        const orgId = Number(params[i++]);
         const valid = subs.some(s => s.id === subId && s.org_id === orgId);
         if (!valid) return { rows: [] };
-        const rows = deliveries
+        let statusFilter: string | null = null;
+        let eventLike: string | null = null;
+        let since: Date | null = null;
+        let until: Date | null = null;
+        let cursor: number | null = null;
+        if (text.includes("and status =")) statusFilter = String(params[i++]);
+        if (text.includes("and event_type ilike")) eventLike = String(params[i++]).toLowerCase();
+        if (text.includes("and created_at >=")) since = new Date(String(params[i++]));
+        if (text.includes("and created_at <=")) until = new Date(String(params[i++]));
+        if (text.includes("and id <")) cursor = Number(params[i++]);
+        const limitVal = Number(params[i]);
+        const filtered = deliveries
           .filter(d => d.subscription_id === subId)
-          .sort((a, b) => b.id - a.id);
-        return { rows };
+          .filter(d => statusFilter === null || d.status === statusFilter)
+          .filter(d => eventLike === null || d.event_type.toLowerCase().includes(eventLike.replace(/%/g, "")))
+          .filter(d => since === null || new Date(d.created_at) >= since)
+          .filter(d => until === null || new Date(d.created_at) <= until)
+          .filter(d => cursor === null || d.id < cursor)
+          .sort((a, b) => b.id - a.id)
+          .slice(0, Number.isFinite(limitVal) && limitVal > 0 ? limitVal : undefined);
+        return { rows: filtered };
       }
 
       // ─── redeliverDelivery ─────────────────────────────────────────────
@@ -202,15 +224,73 @@ describe("listDeliveriesForSubscription", () => {
     const s = seedSub(10, 1);
     seedDelivery(s.id, "failed");
     seedDelivery(s.id, "delivered");
-    const rows = await listDeliveriesForSubscription(10, s.id);
+    const { rows } = await listDeliveriesForSubscription(10, s.id);
     expect(rows).toHaveLength(2);
   });
 
   it("does not return deliveries when subscription is in another org", async () => {
     const s = seedSub(10, 1);
     seedDelivery(s.id, "failed");
-    const rows = await listDeliveriesForSubscription(99, s.id);
+    const { rows } = await listDeliveriesForSubscription(99, s.id);
     expect(rows).toHaveLength(0);
+  });
+
+  it("filters by status", async () => {
+    const s = seedSub(10, 1);
+    seedDelivery(s.id, "failed");
+    seedDelivery(s.id, "delivered");
+    seedDelivery(s.id, "delivered");
+    const { rows } = await listDeliveriesForSubscription(10, s.id, { status: "delivered" });
+    expect(rows).toHaveLength(2);
+  });
+
+  it("ignores unknown status values (returns all rows)", async () => {
+    const s = seedSub(10, 1);
+    seedDelivery(s.id, "failed");
+    seedDelivery(s.id, "delivered");
+    const { rows } = await listDeliveriesForSubscription(10, s.id, { status: "; DROP TABLE--" });
+    expect(rows).toHaveLength(2);
+  });
+
+  it("filters by event-type substring", async () => {
+    const s = seedSub(10, 1);
+    const a = seedDelivery(s.id, "delivered"); a.event_type = "patient.created";
+    const b = seedDelivery(s.id, "delivered"); b.event_type = "appointment.created";
+    const c = seedDelivery(s.id, "delivered"); c.event_type = "appointment.cancelled";
+    const { rows } = await listDeliveriesForSubscription(10, s.id, { eventType: "appointment" });
+    expect(rows).toHaveLength(2);
+  });
+
+  it("filters by date range (since / until)", async () => {
+    const s = seedSub(10, 1);
+    const oldRow = seedDelivery(s.id, "delivered");
+    oldRow.created_at = "2026-01-01T00:00:00.000Z";
+    const midRow = seedDelivery(s.id, "delivered");
+    midRow.created_at = "2026-02-01T00:00:00.000Z";
+    const newRow = seedDelivery(s.id, "delivered");
+    newRow.created_at = "2026-03-01T00:00:00.000Z";
+    const { rows } = await listDeliveriesForSubscription(10, s.id, {
+      since: "2026-01-15T00:00:00.000Z",
+      until: "2026-02-15T00:00:00.000Z",
+    });
+    expect(rows).toHaveLength(1);
+    expect((rows[0] as { id: number }).id).toBe(midRow.id);
+  });
+
+  it("paginates with cursor and returns nextCursor", async () => {
+    const s = seedSub(10, 1);
+    for (let n = 0; n < 5; n++) seedDelivery(s.id, "delivered");
+    const page1 = await listDeliveriesForSubscription(10, s.id, { limit: 2 });
+    expect(page1.rows).toHaveLength(2);
+    expect(page1.nextCursor).not.toBeNull();
+    const page2 = await listDeliveriesForSubscription(10, s.id, { limit: 2, cursor: page1.nextCursor! });
+    expect(page2.rows).toHaveLength(2);
+    const ids1 = page1.rows.map((r: any) => r.id);
+    const ids2 = page2.rows.map((r: any) => r.id);
+    expect(ids1.some(id => ids2.includes(id))).toBe(false);
+    const page3 = await listDeliveriesForSubscription(10, s.id, { limit: 2, cursor: page2.nextCursor! });
+    expect(page3.rows).toHaveLength(1);
+    expect(page3.nextCursor).toBeNull();
   });
 });
 
