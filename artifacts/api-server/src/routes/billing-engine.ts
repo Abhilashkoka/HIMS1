@@ -5,7 +5,7 @@ import { requireRbac, assertBranchAllowed } from "../middleware/require-permissi
 import { branchScopeRawClause } from "../lib/branch-scope";
 import { requireUserOrgId } from "../lib/tenant-scope";
 import { db, pool, patientBillsTable, paymentReceiptsTable, patientsTable, appointmentsTable, appointmentBillsTable, opdPaymentWaiversTable, billingCountersTable, cashShiftsTable, concessionRequestsTable, refundRequestsTable, paymentExceptionsTable } from "@workspace/db";
-import { emitBillingPosted } from "../services/public-api/domain-events";
+import { emitBillingPosted, emitBillingPaid } from "../services/public-api/domain-events";
 
 const router: IRouter = Router();
 
@@ -964,6 +964,24 @@ router.post("/billing/engine/payments", requireRbac("billing",null,null,"create"
       } catch (syncErr: any) {
         console.error("[Billing->OPD sync] Error syncing payment to OPD visit:", syncErr.message);
       }
+    }
+
+    if (newStatus === "paid") {
+      emitBillingPaid({
+        orgId: Number(req.user?.orgId ?? bill.org_id ?? 0),
+        bill: {
+          id: Number(bill.id),
+          bill_number: bill.bill_number,
+          patient_id: bill.patient_id,
+          bill_type: bill.bill_type,
+          branch_id: bill.branch_id,
+          net_amount: bill.net_amount,
+          amount_paid: String(Math.round(newPaid * 100) / 100),
+          balance_due: String(newBalance),
+          payment_status: newStatus,
+        },
+        paymentMode: payments.length === 1 ? (payments[0].paymentMode || "cash") : "mixed",
+      });
     }
 
     res.status(201).json({

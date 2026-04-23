@@ -11,6 +11,12 @@ import {
   emitPatientCreated,
   emitVisitCreated,
   emitBillingPosted,
+  emitBillingPaid,
+  emitVisitCancelled,
+  emitLabResultFinalised,
+  emitRadiologyResultFinalised,
+  emitAdmissionCreated,
+  emitAdmissionDischarged,
 } from "../services/public-api/domain-events";
 
 describe("domain-event emits", () => {
@@ -157,6 +163,204 @@ describe("domain-event emits", () => {
     });
     await Promise.resolve();
     expect(emitMock).not.toHaveBeenCalled();
+  });
+
+  it("emits billing.paid with stable eventId, branch, payment mode, and no PII", async () => {
+    emitBillingPaid({
+      orgId: 7,
+      bill: {
+        id: 555,
+        bill_number: "BILL/26/0001",
+        patient_id: 42,
+        bill_type: "OPD_consultation",
+        branch_id: 3,
+        net_amount: "500.00",
+        amount_paid: "500.00",
+        balance_due: "0",
+        payment_status: "paid",
+      },
+      paymentMode: "upi",
+    });
+    await Promise.resolve();
+    expect(emitMock).toHaveBeenCalledTimes(1);
+    const arg = emitMock.mock.calls[0]![0]!;
+    expect(arg.eventType).toBe("billing.paid");
+    expect(arg.eventId).toBe("billing.paid:555");
+    expect(arg.sourceBranchId).toBe(3);
+    expect(arg.payload).toMatchObject({
+      id: 555,
+      billNumber: "BILL/26/0001",
+      patientId: 42,
+      branchId: 3,
+      netAmount: "500.00",
+      amountPaid: "500.00",
+      balanceDue: "0",
+      paymentStatus: "paid",
+      paymentMode: "upi",
+    });
+    expect(typeof arg.payload.paidAt).toBe("string");
+    // PII must not leak
+    expect(JSON.stringify(arg.payload)).not.toMatch(/aadhaar|phone|address|email/i);
+  });
+
+  it("emits visit.cancelled with stable eventId and source branch", async () => {
+    emitVisitCancelled({
+      orgId: 7,
+      visit: {
+        id: 99,
+        visit_number: "OPD/2026/MAIN/0000099",
+        patient_id: 42,
+        doctor_id: 5,
+        department_id: 2,
+        branch_id: 3,
+        visit_type: "new",
+        visit_date: new Date("2026-04-23T10:00:00Z"),
+      },
+    });
+    await Promise.resolve();
+    const arg = emitMock.mock.calls[0]![0]!;
+    expect(arg.eventType).toBe("visit.cancelled");
+    expect(arg.eventId).toBe("visit.cancelled:99");
+    expect(arg.sourceBranchId).toBe(3);
+    expect(arg.payload).toMatchObject({
+      id: 99,
+      visitNumber: "OPD/2026/MAIN/0000099",
+      patientId: 42,
+      doctorId: 5,
+      branchId: 3,
+      reason: null,
+    });
+    expect(typeof arg.payload.cancelledAt).toBe("string");
+  });
+
+  it("emits lab.result.finalised excluding result values (PII safe)", async () => {
+    emitLabResultFinalised({
+      orgId: 7,
+      report: {
+        id: 8821,
+        patient_id: 42,
+        doctor_id: 17,
+        test_name: "CBC",
+        test_category: "haematology",
+        branch_id: 3,
+        completed_at: new Date("2026-04-23T12:40:00Z"),
+      },
+    });
+    await Promise.resolve();
+    const arg = emitMock.mock.calls[0]![0]!;
+    expect(arg.eventType).toBe("lab.result.finalised");
+    expect(arg.eventId).toBe("lab.result.finalised:8821");
+    expect(arg.sourceBranchId).toBe(3);
+    expect(arg.payload).toMatchObject({
+      id: 8821,
+      patientId: 42,
+      doctorId: 17,
+      testName: "CBC",
+      testCategory: "haematology",
+      branchId: 3,
+      finalisedAt: "2026-04-23T12:40:00.000Z",
+    });
+    // Result values must not leak in payload
+    expect(JSON.stringify(arg.payload)).not.toMatch(/results?["']?\s*:/i);
+  });
+
+  it("emits radiology.result.finalised with criticality flag and modality", async () => {
+    emitRadiologyResultFinalised({
+      orgId: 7,
+      report: {
+        id: 442,
+        order_id: 9001,
+        patient_id: 42,
+        modality: "CT",
+        branch_id: 3,
+        is_critical: true,
+        finalized_at: new Date("2026-04-23T13:15:00Z"),
+      },
+    });
+    await Promise.resolve();
+    const arg = emitMock.mock.calls[0]![0]!;
+    expect(arg.eventType).toBe("radiology.result.finalised");
+    expect(arg.eventId).toBe("radiology.result.finalised:442");
+    expect(arg.sourceBranchId).toBe(3);
+    expect(arg.payload).toMatchObject({
+      id: 442,
+      orderId: 9001,
+      patientId: 42,
+      modality: "CT",
+      branchId: 3,
+      isCritical: true,
+      finalisedAt: "2026-04-23T13:15:00.000Z",
+    });
+    // Findings/impression must not leak
+    expect(JSON.stringify(arg.payload)).not.toMatch(/findings|impression/i);
+  });
+
+  it("emits admission.created with stable eventId and branch", async () => {
+    emitAdmissionCreated({
+      orgId: 7,
+      admission: {
+        id: 312,
+        patient_id: 42,
+        doctor_id: 17,
+        case_id: 7720,
+        bed_id: 88,
+        branch_id: 3,
+        admission_date: new Date("2026-04-23T09:00:00Z"),
+      },
+    });
+    await Promise.resolve();
+    const arg = emitMock.mock.calls[0]![0]!;
+    expect(arg.eventType).toBe("admission.created");
+    expect(arg.eventId).toBe("admission.created:312");
+    expect(arg.sourceBranchId).toBe(3);
+    expect(arg.payload).toMatchObject({
+      id: 312,
+      patientId: 42,
+      doctorId: 17,
+      caseId: 7720,
+      bedId: 88,
+      branchId: 3,
+      admittedAt: "2026-04-23T09:00:00.000Z",
+    });
+  });
+
+  it("emits admission.discharged with admit and discharge timestamps", async () => {
+    emitAdmissionDischarged({
+      orgId: 7,
+      admission: {
+        id: 312,
+        patient_id: 42,
+        doctor_id: 17,
+        case_id: 7720,
+        bed_id: 88,
+        branch_id: 3,
+        admission_date: new Date("2026-04-23T09:00:00Z"),
+        discharge_date: new Date("2026-04-26T11:30:00Z"),
+      },
+    });
+    await Promise.resolve();
+    const arg = emitMock.mock.calls[0]![0]!;
+    expect(arg.eventType).toBe("admission.discharged");
+    expect(arg.eventId).toBe("admission.discharged:312");
+    expect(arg.sourceBranchId).toBe(3);
+    expect(arg.payload).toMatchObject({
+      id: 312,
+      patientId: 42,
+      branchId: 3,
+      admittedAt: "2026-04-23T09:00:00.000Z",
+      dischargedAt: "2026-04-26T11:30:00.000Z",
+    });
+  });
+
+  it("admission emits with null branch when bed-less (org-wide only)", async () => {
+    emitAdmissionCreated({
+      orgId: 7,
+      admission: { id: 313, patient_id: 42, branch_id: null } as any,
+    });
+    await Promise.resolve();
+    const arg = emitMock.mock.calls[0]![0]!;
+    expect(arg.sourceBranchId).toBeNull();
+    expect(arg.payload.branchId).toBeNull();
   });
 
   it("does not block / does not throw if emitEvent rejects", async () => {

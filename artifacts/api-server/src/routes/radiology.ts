@@ -8,6 +8,7 @@ import {
   resolveRequestBranchScope,
   isBranchAllowed,
 } from "../lib/branch-scope";
+import { emitRadiologyResultFinalised } from "../services/public-api/domain-events";
 
 const router = Router();
 
@@ -2428,6 +2429,31 @@ router.post("/radiology/reports/:id/finalize", requireAuth, requireRbac("radiolo
     `);
 
     await db.execute(sql`UPDATE radiology_orders SET status = 'reported', updated_at = NOW() WHERE id = ${report.order_id}`);
+
+    const finalised = result.rows[0] as
+      | { id: number; finalized_at: string | Date | null }
+      | undefined;
+    if (finalised) {
+      const orderRes = await db.execute(sql`
+        SELECT branch_id, patient_id, modality FROM radiology_orders WHERE id = ${report.order_id}
+      `);
+      const ord = (orderRes.rows[0] as
+        | { branch_id: number | null; patient_id: number | null; modality: string | null }
+        | undefined) ?? { branch_id: null, patient_id: null, modality: null };
+      emitRadiologyResultFinalised({
+        orgId: Number((req as any).user?.orgId ?? 0),
+        report: {
+          id: Number(finalised.id),
+          order_id: report.order_id,
+          patient_id: ord.patient_id,
+          modality: ord.modality,
+          branch_id: ord.branch_id,
+          is_critical: report.is_critical,
+          finalized_at: finalised.finalized_at,
+        },
+      });
+    }
+
     res.json(result.rows[0]);
   } catch (err: any) {
     res.status(500).json({ error: err.message });

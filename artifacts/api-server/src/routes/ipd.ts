@@ -5,6 +5,10 @@ import { eq, desc, sql, and } from "drizzle-orm";
 import { db, ipdAdmissionsTable, bedsTable, wardsTable, patientsTable, doctorsTable, activityLogTable, casesTable } from "@workspace/db";
 import { branchScopeWhere } from "../lib/branch-scope";
 import { checkBillingClearanceForDischarge } from "./ipd-advance-deposits";
+import {
+  emitAdmissionCreated,
+  emitAdmissionDischarged,
+} from "../services/public-api/domain-events";
 
 async function checkTpaClearanceForDischarge(admissionId: number): Promise<{ cleared: boolean; message: string }> {
   try {
@@ -130,6 +134,7 @@ router.post("/ipd/admissions", requireAuth, requireRbac("ipd",null,null,"create"
   }
 
   // Branch scope check: if a bed is supplied, the user must be allowed to admit at that bed's branch.
+  let admissionBranchId: number | null = null;
   if (parsed.data.bedId != null) {
     const [target] = await db
       .select({ branchId: wardsTable.branchId })
@@ -141,6 +146,7 @@ router.post("/ipd/admissions", requireAuth, requireRbac("ipd",null,null,"create"
       return;
     }
     if (!assertBranchAllowed(req, res, target.branchId)) return;
+    admissionBranchId = target.branchId ?? null;
   } else {
     // Branch-scoped users (non-admins) cannot create bed-less admissions:
     // without a bed there is no branch attribution and they would lose
@@ -178,6 +184,19 @@ router.post("/ipd/admissions", requireAuth, requireRbac("ipd",null,null,"create"
     type: "admission",
     description: `Patient ${patient?.firstName} ${patient?.lastName} admitted to IPD`,
     patientName: patient ? `${patient.firstName} ${patient.lastName}` : null,
+  });
+
+  emitAdmissionCreated({
+    orgId: Number(req.user?.orgId ?? 0),
+    admission: {
+      id: admission.id,
+      patient_id: admission.patientId,
+      doctor_id: admission.doctorId,
+      case_id: admission.caseId,
+      bed_id: admission.bedId,
+      branch_id: admissionBranchId,
+      admission_date: admission.admissionDate,
+    },
   });
 
   res.status(201).json(admission);
@@ -312,6 +331,22 @@ router.patch("/ipd/admissions/:id", requireAuth, requireRbac("ipd",null,null,"ed
   if (!admission) {
     res.status(404).json({ error: "Admission not found" });
     return;
+  }
+
+  if (parsed.data.status === "discharged") {
+    emitAdmissionDischarged({
+      orgId: Number(req.user?.orgId ?? 0),
+      admission: {
+        id: admission.id,
+        patient_id: admission.patientId,
+        doctor_id: admission.doctorId,
+        case_id: admission.caseId,
+        bed_id: admission.bedId,
+        branch_id: existingAdm.branchId ?? null,
+        admission_date: admission.admissionDate,
+        discharge_date: admission.dischargeDate,
+      },
+    });
   }
 
   res.json(UpdateIpdAdmissionResponse.parse(admission));

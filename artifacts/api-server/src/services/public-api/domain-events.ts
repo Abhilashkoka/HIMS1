@@ -87,6 +87,222 @@ export function emitVisitCreated(opts: {
   });
 }
 
+export function emitBillingPaid(opts: {
+  orgId: number;
+  bill: {
+    id: number;
+    bill_number?: string | null;
+    patient_id?: number | null;
+    bill_type?: string | null;
+    branch_id?: number | null;
+    net_amount?: string | number | null;
+    amount_paid?: string | number | null;
+    balance_due?: string | number | null;
+    payment_status?: string | null;
+  };
+  paidAt?: string | Date | null;
+  paymentMode?: string | null;
+}): void {
+  const b = opts.bill;
+  const branch = b.branch_id == null ? null : Number(b.branch_id);
+  fire({
+    orgId: opts.orgId,
+    eventType: "billing.paid",
+    eventId: `billing.paid:${b.id}`,
+    sourceBranchId: branch,
+    payload: {
+      id: b.id,
+      billNumber: b.bill_number ?? null,
+      patientId: b.patient_id ?? null,
+      billType: b.bill_type ?? null,
+      branchId: branch,
+      netAmount: b.net_amount == null ? null : String(b.net_amount),
+      amountPaid: b.amount_paid == null ? null : String(b.amount_paid),
+      balanceDue: b.balance_due == null ? null : String(b.balance_due),
+      paymentStatus: b.payment_status ?? "paid",
+      paymentMode: opts.paymentMode ?? null,
+      paidAt: opts.paidAt
+        ? new Date(opts.paidAt).toISOString()
+        : new Date().toISOString(),
+    },
+  });
+}
+
+export function emitVisitCancelled(opts: {
+  orgId: number;
+  visit: {
+    id: number;
+    visit_number?: string | null;
+    patient_id?: number | null;
+    doctor_id?: number | null;
+    department_id?: number | null;
+    branch_id?: number | null;
+    visit_type?: string | null;
+    visit_date?: string | Date | null;
+  };
+  cancelledAt?: string | Date | null;
+  reason?: string | null;
+}): void {
+  const v = opts.visit;
+  const branch = v.branch_id == null ? null : Number(v.branch_id);
+  fire({
+    orgId: opts.orgId,
+    eventType: "visit.cancelled",
+    eventId: `visit.cancelled:${v.id}`,
+    sourceBranchId: branch,
+    payload: {
+      id: v.id,
+      visitNumber: v.visit_number ?? null,
+      patientId: v.patient_id ?? null,
+      doctorId: v.doctor_id ?? null,
+      departmentId: v.department_id ?? null,
+      branchId: branch,
+      visitType: v.visit_type ?? null,
+      visitDate: v.visit_date ? new Date(v.visit_date).toISOString() : null,
+      cancelledAt: opts.cancelledAt
+        ? new Date(opts.cancelledAt).toISOString()
+        : new Date().toISOString(),
+      reason: opts.reason ?? null,
+    },
+  });
+}
+
+export function emitLabResultFinalised(opts: {
+  orgId: number;
+  report: {
+    id: number;
+    patient_id?: number | null;
+    doctor_id?: number | null;
+    test_name?: string | null;
+    test_category?: string | null;
+    branch_id?: number | null;
+    completed_at?: string | Date | null;
+  };
+}): void {
+  const r = opts.report;
+  const branch = r.branch_id == null ? null : Number(r.branch_id);
+  fire({
+    orgId: opts.orgId,
+    eventType: "lab.result.finalised",
+    eventId: `lab.result.finalised:${r.id}`,
+    sourceBranchId: branch,
+    payload: {
+      id: r.id,
+      patientId: r.patient_id ?? null,
+      doctorId: r.doctor_id ?? null,
+      testName: r.test_name ?? null,
+      testCategory: r.test_category ?? null,
+      branchId: branch,
+      finalisedAt: r.completed_at
+        ? new Date(r.completed_at).toISOString()
+        : new Date().toISOString(),
+    },
+  });
+}
+
+export function emitRadiologyResultFinalised(opts: {
+  orgId: number;
+  report: {
+    id: number;
+    order_id?: number | null;
+    patient_id?: number | null;
+    modality?: string | null;
+    branch_id?: number | null;
+    is_critical?: boolean | null;
+    finalized_at?: string | Date | null;
+  };
+}): void {
+  const r = opts.report;
+  const branch = r.branch_id == null ? null : Number(r.branch_id);
+  fire({
+    orgId: opts.orgId,
+    eventType: "radiology.result.finalised",
+    eventId: `radiology.result.finalised:${r.id}`,
+    sourceBranchId: branch,
+    payload: {
+      id: r.id,
+      orderId: r.order_id ?? null,
+      patientId: r.patient_id ?? null,
+      modality: r.modality ?? null,
+      branchId: branch,
+      isCritical: r.is_critical ?? false,
+      finalisedAt: r.finalized_at
+        ? new Date(r.finalized_at).toISOString()
+        : new Date().toISOString(),
+    },
+  });
+}
+
+export function emitAdmissionCreated(opts: {
+  orgId: number;
+  admission: {
+    id: number;
+    patient_id?: number | null;
+    doctor_id?: number | null;
+    case_id?: number | null;
+    bed_id?: number | null;
+    branch_id?: number | null;
+    admission_date?: string | Date | null;
+  };
+}): void {
+  const a = opts.admission;
+  const branch = a.branch_id == null ? null : Number(a.branch_id);
+  fire({
+    orgId: opts.orgId,
+    eventType: "admission.created",
+    eventId: `admission.created:${a.id}`,
+    sourceBranchId: branch,
+    payload: {
+      id: a.id,
+      patientId: a.patient_id ?? null,
+      doctorId: a.doctor_id ?? null,
+      caseId: a.case_id ?? null,
+      bedId: a.bed_id ?? null,
+      branchId: branch,
+      admittedAt: a.admission_date
+        ? new Date(a.admission_date).toISOString()
+        : new Date().toISOString(),
+    },
+  });
+}
+
+export function emitAdmissionDischarged(opts: {
+  orgId: number;
+  admission: {
+    id: number;
+    patient_id?: number | null;
+    doctor_id?: number | null;
+    case_id?: number | null;
+    bed_id?: number | null;
+    branch_id?: number | null;
+    admission_date?: string | Date | null;
+    discharge_date?: string | Date | null;
+  };
+}): void {
+  const a = opts.admission;
+  const branch = a.branch_id == null ? null : Number(a.branch_id);
+  fire({
+    orgId: opts.orgId,
+    eventType: "admission.discharged",
+    eventId: `admission.discharged:${a.id}`,
+    sourceBranchId: branch,
+    payload: {
+      id: a.id,
+      patientId: a.patient_id ?? null,
+      doctorId: a.doctor_id ?? null,
+      caseId: a.case_id ?? null,
+      bedId: a.bed_id ?? null,
+      branchId: branch,
+      admittedAt: a.admission_date
+        ? new Date(a.admission_date).toISOString()
+        : null,
+      dischargedAt: a.discharge_date
+        ? new Date(a.discharge_date).toISOString()
+        : new Date().toISOString(),
+    },
+  });
+}
+
 export function emitBillingPosted(opts: {
   orgId: number;
   bill: {

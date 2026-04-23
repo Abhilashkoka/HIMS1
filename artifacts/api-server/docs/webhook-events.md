@@ -160,6 +160,116 @@ event — wait for the final settlement.
 }
 ```
 
+### `billing.paid`  *(branch)*
+
+Fires when a bill transitions to fully paid via the billing engine
+payment flow (across cash, card, UPI, cashless, mixed tender).
+Partial payments do **not** fire this event — wait for the final
+settlement that drops `balance_due` to `0`.
+
+```json
+{
+  "id": 73210,
+  "billNumber": "INV-2026-0073210",
+  "patientId": 4821,
+  "billType": "OPD_consultation",
+  "branchId": 3,
+  "netAmount": "1942.50",
+  "amountPaid": "1942.50",
+  "balanceDue": "0",
+  "paymentStatus": "paid",
+  "paymentMode": "upi",
+  "paidAt": "2026-04-23T11:05:42.000Z"
+}
+```
+
+`paymentMode` is the single tender used (e.g. `cash`, `card`, `upi`,
+`cashless`) or `mixed` when the settlement combined multiple tenders.
+
+### `visit.cancelled`  *(branch)*
+
+Fires when an OPD visit transitions to status `cancelled`. Same
+payload shape as `visit.created` plus `cancelledAt` and an optional
+`reason` (currently always `null`; reserved for future cancellation
+notes).
+
+### `lab.result.finalised`  *(branch)*
+
+Fires when a lab report is marked `completed` (results entered and
+locked). Does **not** fire on intermediate status changes such as
+`sample_collected` or `in_progress`. Result values are not included
+in the payload — fetch them via the v1 read endpoints.
+
+```json
+{
+  "id": 8821,
+  "patientId": 4821,
+  "doctorId": 17,
+  "testName": "CBC",
+  "testCategory": "haematology",
+  "branchId": 3,
+  "finalisedAt": "2026-04-23T12:40:00.000Z"
+}
+```
+
+### `radiology.result.finalised`  *(branch)*
+
+Fires when a radiology report transitions from `draft` to `final`
+(after the radiologist signs off). Amendments are not (yet) emitted
+as separate events.
+
+```json
+{
+  "id": 442,
+  "orderId": 9001,
+  "patientId": 4821,
+  "modality": "CT",
+  "branchId": 3,
+  "isCritical": false,
+  "finalisedAt": "2026-04-23T13:15:00.000Z"
+}
+```
+
+`isCritical` flags reports that triggered the critical-finding
+workflow before sign-off.
+
+### `admission.created`  *(branch)*
+
+Fires when a new IPD admission row is created. Bed-less admissions
+created by org/super admins fire with `branchId: null` and only
+reach org-wide subscribers.
+
+```json
+{
+  "id": 312,
+  "patientId": 4821,
+  "doctorId": 17,
+  "caseId": 7720,
+  "bedId": 88,
+  "branchId": 3,
+  "admittedAt": "2026-04-23T09:00:00.000Z"
+}
+```
+
+### `admission.discharged`  *(branch)*
+
+Fires when an admission transitions to status `discharged`. Only
+fires after TPA and billing clearance gates have passed — failed
+discharge attempts (e.g. blocked by unpaid balance) do not emit.
+
+```json
+{
+  "id": 312,
+  "patientId": 4821,
+  "doctorId": 17,
+  "caseId": 7720,
+  "bedId": 88,
+  "branchId": 3,
+  "admittedAt": "2026-04-23T09:00:00.000Z",
+  "dischargedAt": "2026-04-26T11:30:00.000Z"
+}
+```
+
 ### `ping.test`  *(branch or org — caller's choice)*
 
 Synthetic event emitted by the `POST /api/public-api/webhooks/test`

@@ -6,6 +6,7 @@ import { db, labReportsTable, patientsTable, doctorsTable, activityLogTable } fr
 import { updateCheckupServiceByOrder } from "./health-checkup-billing";
 import { resolveRequestBranchScope } from "../lib/branch-scope";
 import { assertBranchAllowed } from "../middleware/require-permission";
+import { emitLabResultFinalised } from "../services/public-api/domain-events";
 import {
   ListLabReportsQueryParams,
   ListLabReportsResponse,
@@ -155,7 +156,12 @@ router.patch("/lab-reports/:id", requireAuth, requireRbac("lab",null,null,"edit"
   }
 
   const [existing] = await db
-    .select({ patientId: labReportsTable.patientId, branchId: patientsTable.registrationBranchId })
+    .select({
+      patientId: labReportsTable.patientId,
+      branchId: patientsTable.registrationBranchId,
+      reportBranchId: labReportsTable.branchId,
+      reportOrgId: labReportsTable.orgId,
+    })
     .from(labReportsTable)
     .leftJoin(patientsTable, eq(labReportsTable.patientId, patientsTable.id))
     .where(eq(labReportsTable.id, params.data.id));
@@ -175,6 +181,19 @@ router.patch("/lab-reports/:id", requireAuth, requireRbac("lab",null,null,"edit"
 
   if (parsed.data.status === "completed") {
     updateCheckupServiceByOrder(params.data.id, report.testCategory || "lab").catch(() => {});
+    const u = (req as any).user || {};
+    emitLabResultFinalised({
+      orgId: Number(u.orgId ?? existing.reportOrgId ?? 0),
+      report: {
+        id: report.id,
+        patient_id: report.patientId,
+        doctor_id: report.doctorId,
+        test_name: report.testName,
+        test_category: report.testCategory,
+        branch_id: existing.reportBranchId ?? existing.branchId ?? null,
+        completed_at: report.completedAt,
+      },
+    });
   }
 
   res.json(UpdateLabReportResponse.parse(report));

@@ -3,7 +3,7 @@ import { requireAuth, requirePermission } from "../middleware/auth";
 import { requireRbac } from "../middleware/require-permission";
 import { pool } from "@workspace/db";
 import { branchFilterRaw as branchFilter, resolveRequestBranchScope } from "../lib/branch-scope";
-import { emitVisitCreated } from "../services/public-api/domain-events";
+import { emitVisitCreated, emitVisitCancelled } from "../services/public-api/domain-events";
 
 const router = Router();
 
@@ -335,6 +335,14 @@ router.patch("/opd/visits/:id/status", requireAuth, requireRbac("opd",null,null,
     );
 
     const updated = await pool.query("SELECT * FROM opd_visits WHERE id = $1", [id]);
+
+    if (status === "cancelled" && updated.rows[0]) {
+      emitVisitCancelled({
+        orgId: Number((req as any).user?.orgId ?? 0),
+        visit: updated.rows[0],
+      });
+    }
+
     res.json(updated.rows[0]);
   } catch (err: any) { res.status(500).json({ error: sanitizeError(err) }); }
 });
