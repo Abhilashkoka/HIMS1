@@ -38,6 +38,8 @@ export async function bootstrapWebhooks(): Promise<void> {
       delivered_at    TIMESTAMPTZ,
       created_at      TIMESTAMPTZ NOT NULL DEFAULT NOW()
     );
+    ALTER TABLE webhook_deliveries ADD COLUMN IF NOT EXISTS response_body TEXT;
+    ALTER TABLE webhook_deliveries ADD COLUMN IF NOT EXISTS request_body  TEXT;
     CREATE INDEX IF NOT EXISTS webhook_deliv_status_idx ON webhook_deliveries (status, next_attempt_at);
     CREATE INDEX IF NOT EXISTS webhook_deliv_event_idx  ON webhook_deliveries (event_id);
     CREATE UNIQUE INDEX IF NOT EXISTS webhook_deliv_subevent_uq
@@ -164,7 +166,8 @@ export async function listDeliveriesForSubscription(
   const lim = Math.min(Math.max(Number(limit) || 100, 1), 500);
   const rows = await db.execute(sql`
     SELECT id, subscription_id, event_id, event_type, status,
-           attempts, response_code, last_error,
+           attempts, response_code, last_error, payload,
+           request_body, response_body,
            next_attempt_at, delivered_at, created_at
     FROM webhook_deliveries
     WHERE subscription_id = ${subscriptionId}
@@ -400,6 +403,10 @@ export async function flushPending(): Promise<{ delivered: number; failed: numbe
       const sig = signPayload(r.secret, body, ts);
       const checksum = createHash("sha256").update(body).digest("hex");
       let ok = false; let respCode: number | null = null; let errStr: string | null = null;
+      // Capture up to ~4 KB of the response body (truncated) so admins
+      // can debug 4xx/5xx responses from the partner without us having
+      // to query the DB. Stored on every attempt, success or failure.
+      let respBody: string | null = null;
       try {
         const ctrl = new AbortController();
         const t = setTimeout(() => ctrl.abort(), 10_000);
@@ -418,22 +425,30 @@ export async function flushPending(): Promise<{ delivered: number; failed: numbe
         clearTimeout(t);
         respCode = resp.status;
         ok = resp.status >= 200 && resp.status < 300;
-        if (!ok) errStr = `HTTP ${resp.status}: ${(await resp.text()).slice(0, 200)}`;
+        const bodyText = await resp.text().catch(() => "");
+        respBody = bodyText.slice(0, 4096);
+        if (!ok) errStr = `HTTP ${resp.status}: ${bodyText.slice(0, 200)}`;
       } catch (e) {
         errStr = (e as Error).message.slice(0, 200);
       }
       const newAttempts = r.attempts + 1;
+      // Snapshot of the exact JSON body sent over the wire (envelope
+      // included). Truncated to 4 KB so a partner shipping huge events
+      // can't blow up our row size.
+      const reqBody = body.slice(0, 4096);
       if (ok) {
         await db.execute(sql`
           UPDATE webhook_deliveries SET status='delivered', attempts=${newAttempts},
-                 response_code=${respCode}, delivered_at=NOW(), last_error=NULL
+                 response_code=${respCode}, request_body=${reqBody}, response_body=${respBody},
+                 delivered_at=NOW(), last_error=NULL
           WHERE id=${r.id}
         `);
         delivered++;
       } else if (newAttempts >= MAX_ATTEMPTS) {
         await db.execute(sql`
           UPDATE webhook_deliveries SET status='failed', attempts=${newAttempts},
-                 response_code=${respCode}, last_error=${errStr}
+                 response_code=${respCode}, request_body=${reqBody}, response_body=${respBody},
+                 last_error=${errStr}
           WHERE id=${r.id}
         `);
         failed++;
@@ -441,7 +456,8 @@ export async function flushPending(): Promise<{ delivered: number; failed: numbe
         const backoff = BACKOFF_SECONDS[Math.min(newAttempts - 1, BACKOFF_SECONDS.length - 1)];
         await db.execute(sql`
           UPDATE webhook_deliveries SET status='retry', attempts=${newAttempts},
-                 response_code=${respCode}, last_error=${errStr},
+                 response_code=${respCode}, request_body=${reqBody}, response_body=${respBody},
+                 last_error=${errStr},
                  next_attempt_at=NOW() + (${backoff} || ' seconds')::interval
           WHERE id=${r.id}
         `);

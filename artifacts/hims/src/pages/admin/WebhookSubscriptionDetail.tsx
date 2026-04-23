@@ -1,4 +1,4 @@
-import { useMemo } from "react";
+import { useMemo, useState } from "react";
 import { useParams, Link } from "wouter";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import { authFetch } from "@/lib/authFetch";
@@ -7,7 +7,10 @@ import { useToast } from "@/hooks/use-toast";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
-import { Webhook, ArrowLeft, RefreshCw, GitBranch, Globe, RotateCw } from "lucide-react";
+import {
+  Sheet, SheetContent, SheetDescription, SheetHeader, SheetTitle,
+} from "@/components/ui/sheet";
+import { Webhook, ArrowLeft, RefreshCw, GitBranch, Globe, RotateCw, FileJson } from "lucide-react";
 
 const API = import.meta.env.VITE_API_URL || "/api";
 
@@ -29,9 +32,20 @@ interface Delivery {
   attempts: number;
   response_code: number | null;
   last_error: string | null;
+  payload: unknown;
+  request_body: string | null;
+  response_body: string | null;
   next_attempt_at: string | null;
   delivered_at: string | null;
   created_at: string;
+}
+
+function formatJson(value: unknown): string {
+  if (value == null) return "";
+  if (typeof value === "string") {
+    try { return JSON.stringify(JSON.parse(value), null, 2); } catch { return value; }
+  }
+  try { return JSON.stringify(value, null, 2); } catch { return String(value); }
 }
 
 interface Branch { id: number; name: string }
@@ -65,6 +79,7 @@ export default function WebhookSubscriptionDetail() {
   const isOrgAdmin = hasRole("org_admin", "super_admin");
   const { toast } = useToast();
   const qc = useQueryClient();
+  const [payloadFor, setPayloadFor] = useState<Delivery | null>(null);
 
   const detail = useQuery<{ subscription: Subscription; rows: Delivery[] }>({
     queryKey: ["public-api-webhook-detail", subId],
@@ -241,18 +256,29 @@ export default function WebhookSubscriptionDetail() {
                           {d.last_error ?? "—"}
                         </td>
                         <td className="px-4 py-2 text-right">
-                          {canRedeliver ? (
+                          <div className="flex items-center justify-end gap-2">
                             <Button
                               size="sm"
-                              variant="outline"
-                              onClick={() => redeliver.mutate(d.id)}
-                              disabled={redeliver.isPending}
-                              data-testid={`button-redeliver-${d.id}`}
+                              variant="ghost"
+                              onClick={() => setPayloadFor(d)}
+                              data-testid={`button-view-payload-${d.id}`}
                             >
-                              <RotateCw className="h-3.5 w-3.5 mr-1" />
-                              Redeliver
+                              <FileJson className="h-3.5 w-3.5 mr-1" />
+                              View payload
                             </Button>
-                          ) : null}
+                            {canRedeliver ? (
+                              <Button
+                                size="sm"
+                                variant="outline"
+                                onClick={() => redeliver.mutate(d.id)}
+                                disabled={redeliver.isPending}
+                                data-testid={`button-redeliver-${d.id}`}
+                              >
+                                <RotateCw className="h-3.5 w-3.5 mr-1" />
+                                Redeliver
+                              </Button>
+                            ) : null}
+                          </div>
                         </td>
                       </tr>
                     );
@@ -263,6 +289,84 @@ export default function WebhookSubscriptionDetail() {
           )}
         </CardContent>
       </Card>
+
+      <Sheet open={payloadFor != null} onOpenChange={(open) => { if (!open) setPayloadFor(null); }}>
+        <SheetContent side="right" className="w-full sm:max-w-2xl overflow-y-auto">
+          <SheetHeader>
+            <SheetTitle className="flex items-center gap-2">
+              <FileJson className="h-5 w-5" />
+              Delivery payload
+            </SheetTitle>
+            <SheetDescription>
+              {payloadFor ? (
+                <>
+                  <span className="font-mono text-xs break-all">{payloadFor.event_id}</span>
+                  {" · "}
+                  <span className="font-mono text-xs">{payloadFor.event_type}</span>
+                </>
+              ) : null}
+            </SheetDescription>
+          </SheetHeader>
+          {payloadFor ? (
+            <div className="mt-6 space-y-6">
+              <div>
+                <div className="flex items-center justify-between mb-2">
+                  <div className="text-xs uppercase text-muted-foreground">
+                    Request body (sent to partner)
+                  </div>
+                  {payloadFor.request_body ? (
+                    <div className="text-[10px] text-muted-foreground">truncated to 4 KB</div>
+                  ) : null}
+                </div>
+                <pre
+                  className="text-xs bg-muted/50 rounded-md p-3 overflow-auto max-h-[40vh] font-mono whitespace-pre-wrap break-all"
+                  data-testid={`pre-payload-${payloadFor.id}`}
+                >
+                  {formatJson(payloadFor.request_body ?? payloadFor.payload) || "—"}
+                </pre>
+                {payloadFor.request_body == null ? (
+                  <p className="text-[10px] text-muted-foreground mt-1">
+                    Outbound body wasn't captured for this attempt — showing the queued event data instead.
+                  </p>
+                ) : null}
+              </div>
+              <div>
+                <div className="flex items-center justify-between mb-2">
+                  <div className="text-xs uppercase text-muted-foreground">
+                    Response body
+                    {payloadFor.response_code != null ? (
+                      <span className="ml-2 font-mono normal-case text-foreground">
+                        HTTP {payloadFor.response_code}
+                      </span>
+                    ) : null}
+                  </div>
+                  <div className="text-[10px] text-muted-foreground">truncated to 4 KB</div>
+                </div>
+                {payloadFor.response_body && payloadFor.response_body.length > 0 ? (
+                  <pre
+                    className="text-xs bg-muted/50 rounded-md p-3 overflow-auto max-h-[40vh] font-mono whitespace-pre-wrap break-all"
+                    data-testid={`pre-response-${payloadFor.id}`}
+                  >
+                    {formatJson(payloadFor.response_body) || payloadFor.response_body}
+                  </pre>
+                ) : (
+                  <p className="text-xs text-muted-foreground" data-testid={`text-no-response-${payloadFor.id}`}>
+                    No response body recorded for this attempt.
+                  </p>
+                )}
+                {payloadFor.last_error ? (
+                  <div className="mt-3">
+                    <div className="text-xs uppercase text-muted-foreground mb-1">Last error</div>
+                    <p className="text-xs text-destructive break-words" data-testid={`text-drawer-error-${payloadFor.id}`}>
+                      {payloadFor.last_error}
+                    </p>
+                  </div>
+                ) : null}
+              </div>
+            </div>
+          ) : null}
+        </SheetContent>
+      </Sheet>
     </div>
   );
 }
