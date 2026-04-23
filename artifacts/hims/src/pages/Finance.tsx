@@ -38,6 +38,46 @@ function formatDate(d: string) {
   return new Date(d).toLocaleDateString("en-IN", { day: "2-digit", month: "short", year: "numeric" });
 }
 
+function formatDateTime(d: string) {
+  if (!d) return "";
+  const dt = new Date(d);
+  if (isNaN(dt.getTime())) return "";
+  return dt.toLocaleString("en-IN", { day: "2-digit", month: "short", year: "numeric", hour: "2-digit", minute: "2-digit" });
+}
+
+function escapeHtml(v: any): string {
+  if (v === null || v === undefined) return "";
+  return String(v)
+    .replace(/&/g, "&amp;")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;")
+    .replace(/"/g, "&quot;")
+    .replace(/'/g, "&#39;");
+}
+
+function csvEscape(v: any): string {
+  if (v === null || v === undefined) return "";
+  let s = String(v);
+  // Mitigate CSV formula injection in Excel/Sheets: prefix risky leading chars.
+  if (s.length > 0 && /^[=+\-@\t\r]/.test(s)) s = "'" + s;
+  if (/[",\n\r]/.test(s)) return `"${s.replace(/"/g, '""')}"`;
+  return s;
+}
+
+function downloadCsv(filename: string, headers: string[], rows: any[][]) {
+  const lines = [headers.map(csvEscape).join(",")];
+  for (const r of rows) lines.push(r.map(csvEscape).join(","));
+  const blob = new Blob(["\ufeff" + lines.join("\r\n")], { type: "text/csv;charset=utf-8;" });
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement("a");
+  a.href = url;
+  a.download = filename;
+  document.body.appendChild(a);
+  a.click();
+  document.body.removeChild(a);
+  setTimeout(() => URL.revokeObjectURL(url), 1000);
+}
+
 type Tab = "dashboard" | "ledger" | "coa" | "journals" | "reports" | "suppliers" | "purchase-inv" | "vendor-pay" | "payroll" | "gst" | "tds" | "assets" | "budget" | "bank-recon" | "corporate" | "ai" | "match-tolerances";
 
 export default function Finance() {
@@ -620,6 +660,75 @@ function SupplierStatement({ supplier, onClose }: { supplier: any; onClose: () =
   const { data: ledger, loading, error } = useFetch<any[]>(`/api/finance/suppliers/${supplier.id}/ledger`, [supplier.id]);
   const overrideCount = (ledger || []).filter((r: any) => r.type === "invoice" && r.match_overridden).length;
 
+  const exportCsv = () => {
+    const list = ledger || [];
+    const headers = [
+      "Date", "Type", "Reference", "Debit", "Credit", "Balance", "Status",
+      "Match Status", "Match Overridden", "Override Reason", "Override By", "Override At",
+    ];
+    const rows = list.map((r: any) => [
+      r.date ? new Date(r.date).toISOString().slice(0, 10) : "",
+      r.type || "",
+      r.reference || "",
+      r.debit ?? "",
+      r.credit ?? "",
+      r.balance ?? "",
+      r.status || "",
+      r.match_status || "",
+      r.match_overridden ? "yes" : "no",
+      r.match_overridden ? (r.override_reason || "") : "",
+      r.match_overridden ? (r.override_by_name || "") : "",
+      r.match_overridden && r.override_at ? new Date(r.override_at).toISOString() : "",
+    ]);
+    const safeName = (supplier.supplier_code || supplier.supplier_name || "supplier").toString().replace(/[^a-zA-Z0-9_-]+/g, "_");
+    const stamp = new Date().toISOString().slice(0, 10);
+    downloadCsv(`supplier-statement-${safeName}-${stamp}.csv`, headers, rows);
+  };
+
+  const exportPdf = () => {
+    const list = ledger || [];
+    const rowsHtml = list.map((r: any) => {
+      const overrideHtml = r.match_overridden
+        ? `<div style="color:#92400e;margin-top:2px"><strong>Override:</strong> ${escapeHtml(r.override_by_name || "unknown")}${r.override_at ? " on " + escapeHtml(formatDateTime(r.override_at)) : ""}${r.override_reason ? `<br/><em>"${escapeHtml(r.override_reason)}"</em>` : ""}</div>`
+        : "";
+      return `<tr>
+        <td>${escapeHtml(formatDate(r.date))}</td>
+        <td style="text-transform:capitalize">${escapeHtml(r.type || "")}</td>
+        <td style="font-family:monospace;font-size:11px">${escapeHtml(r.reference || "")}</td>
+        <td style="text-align:right">${r.debit ? escapeHtml(formatINR(Number(r.debit))) : "-"}</td>
+        <td style="text-align:right">${r.credit ? escapeHtml(formatINR(Number(r.credit))) : "-"}</td>
+        <td style="text-align:right">${escapeHtml(formatINR(Number(r.balance || 0)))}</td>
+        <td>${escapeHtml(r.match_status || "")}${overrideHtml}</td>
+      </tr>`;
+    }).join("");
+    const html = `<!doctype html><html><head><meta charset="utf-8"><title>Supplier Statement — ${escapeHtml(supplier.supplier_name)}</title>
+      <style>
+        body { font-family: Arial, sans-serif; padding: 24px; color: #111; }
+        h1 { font-size: 18px; margin: 0 0 4px; }
+        .meta { color: #555; font-size: 12px; margin-bottom: 12px; }
+        .alert { background:#fef3c7; border:1px solid #fcd34d; padding:8px 10px; border-radius:4px; font-size:12px; color:#92400e; margin-bottom:12px; }
+        table { width: 100%; border-collapse: collapse; font-size: 12px; }
+        th, td { border-bottom: 1px solid #e5e7eb; padding: 6px 8px; vertical-align: top; text-align: left; }
+        th { background: #f3f4f6; text-transform: uppercase; font-size: 10px; color: #6b7280; }
+        @media print { .no-print { display: none; } }
+      </style></head><body>
+      <h1>Supplier Statement — ${escapeHtml(supplier.supplier_name)}</h1>
+      <div class="meta">${escapeHtml(supplier.supplier_code || "")} · ${escapeHtml(supplier.supplier_type || "")} · Generated ${escapeHtml(formatDateTime(new Date().toISOString()))}</div>
+      ${overrideCount > 0 ? `<div class="alert">${overrideCount} invoice${overrideCount === 1 ? "" : "s"} approved with a three-way-match override.</div>` : ""}
+      <table>
+        <thead><tr><th>Date</th><th>Type</th><th>Reference</th><th style="text-align:right">Debit</th><th style="text-align:right">Credit</th><th style="text-align:right">Balance</th><th>Match / Override</th></tr></thead>
+        <tbody>${rowsHtml || `<tr><td colspan="7" style="text-align:center;color:#9ca3af;padding:24px">No transactions</td></tr>`}</tbody>
+      </table>
+      <p class="no-print" style="margin-top:16px;font-size:11px;color:#6b7280">Use your browser's Print dialog to save this statement as a PDF.</p>
+      <script>window.onload = function() { setTimeout(function() { window.print(); }, 150); };</script>
+      </body></html>`;
+    const w = window.open("", "_blank");
+    if (!w) return;
+    w.document.open();
+    w.document.write(html);
+    w.document.close();
+  };
+
   return (
     <div className="bg-white border rounded-lg p-4 space-y-3">
       <div className="flex justify-between items-start">
@@ -627,7 +736,21 @@ function SupplierStatement({ supplier, onClose }: { supplier: any; onClose: () =
           <p className="font-semibold text-sm">Supplier Statement — {supplier.supplier_name}</p>
           <p className="text-xs text-gray-500">{supplier.supplier_code} · {supplier.supplier_type}</p>
         </div>
-        <button onClick={onClose} className="text-xs text-gray-500 hover:text-gray-700">Close</button>
+        <div className="flex items-center gap-2">
+          <button
+            onClick={exportCsv}
+            disabled={!ledger || ledger.length === 0}
+            className="text-xs px-3 py-1 border rounded bg-white hover:bg-gray-50 disabled:opacity-40">
+            Download CSV
+          </button>
+          <button
+            onClick={exportPdf}
+            disabled={!ledger || ledger.length === 0}
+            className="text-xs px-3 py-1 border rounded bg-white hover:bg-gray-50 disabled:opacity-40">
+            Download PDF
+          </button>
+          <button onClick={onClose} className="text-xs text-gray-500 hover:text-gray-700">Close</button>
+        </div>
       </div>
 
       {overrideCount > 0 && (
@@ -809,6 +932,36 @@ function PurchaseInvoicesTab() {
           <button onClick={() => { setMatchFilter("all"); setOverrideOnly(false); setFromDate(""); setToDate(""); }}
             className="text-xs text-gray-500 underline pb-1">Reset filters</button>
         )}
+        <button
+          onClick={() => {
+            const list = invoices || [];
+            const headers = [
+              "Reference", "Supplier", "Invoice Number", "Invoice Date",
+              "Total Amount", "Outstanding", "Status",
+              "Match Status", "Match Overridden", "Override Reason",
+              "Override By", "Override At",
+            ];
+            const rows = list.map((i: any) => [
+              i.system_reference || "",
+              i.supplier_name || "",
+              i.invoice_number || "",
+              i.invoice_date ? new Date(i.invoice_date).toISOString().slice(0, 10) : "",
+              i.total_amount ?? "",
+              i.amount_outstanding ?? "",
+              i.status || "",
+              i.match_status || "",
+              i.match_overridden ? "yes" : "no",
+              i.match_overridden ? (i.override_reason || "") : "",
+              i.match_overridden ? (i.override_by_name || i.override_by_username || (i.override_by ? `User #${i.override_by}` : "")) : "",
+              i.match_overridden && i.override_at ? new Date(i.override_at).toISOString() : "",
+            ]);
+            const stamp = new Date().toISOString().slice(0, 10);
+            downloadCsv(`purchase-invoices-${stamp}.csv`, headers, rows);
+          }}
+          disabled={!invoices || invoices.length === 0}
+          className="ml-auto text-xs px-3 py-1.5 border rounded bg-white hover:bg-gray-50 disabled:opacity-40">
+          Download CSV
+        </button>
       </div>
 
       {overrideReport && (
