@@ -1423,14 +1423,36 @@ router.put("/finance/suppliers/:id", requireAuth, requireRbac("finance",null,nul
 
 router.get("/finance/suppliers/:id/ledger", requireAuth, requireRbac("finance",null,null,"view"), async (req, res) => {
   try {
-    const invoices = await pool.query(
-      `SELECT 'invoice' AS type, system_reference AS reference, invoice_date AS date, total_amount AS debit, 0 AS credit, status FROM fin_purchase_invoices WHERE supplier_id = $1 ORDER BY invoice_date`,
-      [req.params.id]
+    const { orgId } = getUser(req);
+    const supplierId = parseInt(String(req.params.id));
+    if (!Number.isFinite(supplierId)) return res.status(400).json({ error: "Invalid supplier id" });
+
+    const supplierCheck = await pool.query(
+      `SELECT id FROM fin_suppliers WHERE id = $1 AND org_id = $2 AND deleted_at IS NULL`,
+      [supplierId, orgId],
     );
-    const payments = await pool.query(
-      `SELECT 'payment' AS type, payment_number AS reference, payment_date AS date, 0 AS debit, net_amount AS credit, status FROM fin_vendor_payments WHERE supplier_id = $1 ORDER BY payment_date`,
-      [req.params.id]
-    );
+    if (supplierCheck.rows.length === 0) return res.status(404).json({ error: "Supplier not found" });
+
+    const invQ0 = `SELECT 'invoice' AS type, pi.id AS invoice_id, pi.system_reference AS reference,
+              pi.invoice_date AS date, pi.total_amount AS debit, 0 AS credit, pi.status,
+              pi.match_status, pi.match_overridden, pi.override_reason, pi.override_at,
+              COALESCE(u.full_name, u.username) AS override_by_name
+       FROM fin_purchase_invoices pi
+       LEFT JOIN auth_users u ON u.id = pi.override_by
+       WHERE pi.supplier_id = $1 AND pi.org_id = $2 AND pi.deleted_at IS NULL`;
+    const invParams: any[] = [supplierId, orgId];
+    const invIdx = { i: 3 };
+    const invQ = appendBranchClause(req, invQ0, invParams, "pi.branch_id", invIdx) + ` ORDER BY pi.invoice_date`;
+    const invoices = await pool.query(invQ, invParams);
+
+    const payQ0 = `SELECT 'payment' AS type, payment_number AS reference, payment_date AS date,
+              0 AS debit, net_amount AS credit, status
+       FROM fin_vendor_payments vp
+       WHERE vp.supplier_id = $1 AND vp.org_id = $2`;
+    const payParams: any[] = [supplierId, orgId];
+    const payIdx = { i: 3 };
+    const payQ = appendBranchClause(req, payQ0, payParams, "vp.branch_id", payIdx) + ` ORDER BY payment_date`;
+    const payments = await pool.query(payQ, payParams);
     const all = [...invoices.rows, ...payments.rows].sort((a: any, b: any) => new Date(a.date).getTime() - new Date(b.date).getTime());
     let balance = 0;
     const ledger = all.map((r: any) => {
@@ -1451,16 +1473,67 @@ router.get("/finance/suppliers/:id/ledger", requireAuth, requireRbac("finance",n
 router.get("/finance/purchase-invoices", requireAuth, requireRbac("finance",null,null,"view"), async (req, res) => {
   try {
     const { orgId } = getUser(req);
-    const { status, supplier_id } = req.query;
-    let q = `SELECT pi.*, s.supplier_name FROM fin_purchase_invoices pi JOIN fin_suppliers s ON s.id = pi.supplier_id WHERE pi.org_id = $1 AND pi.deleted_at IS NULL`;
+    const { status, supplier_id, match_status, match_overridden, from_date, to_date } = req.query;
+    let q = `SELECT pi.*, s.supplier_name,
+                    ob.full_name AS override_by_name, ob.username AS override_by_username
+             FROM fin_purchase_invoices pi
+             JOIN fin_suppliers s ON s.id = pi.supplier_id
+             LEFT JOIN auth_users ob ON ob.id = pi.override_by
+             WHERE pi.org_id = $1 AND pi.deleted_at IS NULL`;
     const params: any[] = [orgId];
     const idxRef = { i: 2 };
     if (status) { q += ` AND pi.status = $${idxRef.i++}`; params.push(status); }
     if (supplier_id) { q += ` AND pi.supplier_id = $${idxRef.i++}`; params.push(supplier_id); }
+    if (match_status) { q += ` AND pi.match_status = $${idxRef.i++}`; params.push(match_status); }
+    if (match_overridden != null && match_overridden !== "") {
+      const flag = String(match_overridden) === "true" || String(match_overridden) === "1";
+      q += ` AND pi.match_overridden = $${idxRef.i++}`;
+      params.push(flag);
+    }
+    if (from_date) { q += ` AND pi.invoice_date >= $${idxRef.i++}`; params.push(from_date); }
+    if (to_date) { q += ` AND pi.invoice_date <= $${idxRef.i++}`; params.push(to_date); }
     q = appendBranchClause(req, q, params, "pi.branch_id", idxRef);
     q += ` ORDER BY pi.invoice_date DESC`;
     const result = await pool.query(q, params);
     res.json(result.rows);
+  } catch (e: any) {
+    res.status(500).json({ error: e.message });
+  }
+});
+
+// Roll-up report: count of three-way-match overrides by user within a period.
+router.get("/finance/reports/match-overrides", requireAuth, requireRbac("finance",null,null,"view"), async (req, res) => {
+  try {
+    const { orgId } = getUser(req);
+    const { from_date, to_date } = req.query;
+    let q = `SELECT pi.override_by AS user_id,
+                    COALESCE(u.full_name, u.username, 'User #' || pi.override_by::text) AS user_name,
+                    COUNT(*)::int AS override_count,
+                    MIN(pi.override_at) AS first_override_at,
+                    MAX(pi.override_at) AS last_override_at,
+                    COALESCE(SUM(pi.total_amount), 0) AS total_amount
+             FROM fin_purchase_invoices pi
+             LEFT JOIN auth_users u ON u.id = pi.override_by
+             WHERE pi.org_id = $1 AND pi.deleted_at IS NULL
+               AND pi.match_overridden = true AND pi.override_by IS NOT NULL`;
+    const params: any[] = [orgId];
+    const idxRef = { i: 2 };
+    if (from_date) { q += ` AND pi.override_at >= $${idxRef.i++}`; params.push(from_date); }
+    if (to_date) {
+      // Make to_date inclusive of the entire day for timestamp comparison.
+      q += ` AND pi.override_at < ($${idxRef.i++}::date + INTERVAL '1 day')`;
+      params.push(to_date);
+    }
+    q = appendBranchClause(req, q, params, "pi.branch_id", idxRef);
+    q += ` GROUP BY pi.override_by, u.full_name, u.username ORDER BY override_count DESC`;
+    const r = await pool.query(q, params);
+    const total = r.rows.reduce((acc: number, row: any) => acc + Number(row.override_count || 0), 0);
+    res.json({
+      from_date: from_date || null,
+      to_date: to_date || null,
+      total_overrides: total,
+      by_user: r.rows,
+    });
   } catch (e: any) {
     res.status(500).json({ error: e.message });
   }

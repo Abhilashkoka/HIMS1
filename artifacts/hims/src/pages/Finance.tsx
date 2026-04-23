@@ -560,6 +560,7 @@ function SuppliersTab() {
   const [showForm, setShowForm] = useState(false);
   const { accessToken } = useAuth();
   const [form, setForm] = useState({ supplier_name: "", supplier_type: "other", gstin: "", pan: "", contact_person: "", email: "", phone: "", address: "", payment_terms_days: "30", tds_applicable: false, tds_section: "", tds_rate: "0" });
+  const [stmtSupplier, setStmtSupplier] = useState<any | null>(null);
 
   const handleSave = async () => {
     const resp = await authFetch(`${API}/api/finance/suppliers`, {
@@ -595,14 +596,94 @@ function SuppliersTab() {
       )}
       <div className="bg-white border rounded-lg overflow-auto">
         <table className="w-full text-sm text-left">
-          <thead className="bg-gray-50"><tr className="text-xs text-gray-500 uppercase"><th className="px-3 py-2">Code</th><th className="px-3 py-2">Name</th><th className="px-3 py-2">Type</th><th className="px-3 py-2">Contact</th><th className="px-3 py-2">Phone</th><th className="px-3 py-2 text-right">Outstanding</th><th className="px-3 py-2">TDS</th></tr></thead>
+          <thead className="bg-gray-50"><tr className="text-xs text-gray-500 uppercase"><th className="px-3 py-2">Code</th><th className="px-3 py-2">Name</th><th className="px-3 py-2">Type</th><th className="px-3 py-2">Contact</th><th className="px-3 py-2">Phone</th><th className="px-3 py-2 text-right">Outstanding</th><th className="px-3 py-2">TDS</th><th className="px-3 py-2"></th></tr></thead>
           <tbody>
             {suppliers?.map((s: any) => (
               <tr key={s.id} className="border-b hover:bg-gray-50">
                 <td className="px-3 py-2 font-mono text-xs">{s.supplier_code}</td><td className="px-3 py-2">{s.supplier_name}</td><td className="px-3 py-2 capitalize">{s.supplier_type}</td><td className="px-3 py-2">{s.contact_person}</td><td className="px-3 py-2">{s.phone}</td><td className="px-3 py-2 text-right">{formatINR(s.current_outstanding)}</td><td className="px-3 py-2">{s.tds_applicable ? s.tds_section || "Yes" : "-"}</td>
+                <td className="px-3 py-2"><button onClick={() => setStmtSupplier(s)} className="text-xs text-primary underline">Statement</button></td>
               </tr>
             ))}
-            {(!suppliers || suppliers.length === 0) && <tr><td colSpan={7} className="px-3 py-6 text-center text-gray-400">No suppliers added yet</td></tr>}
+            {(!suppliers || suppliers.length === 0) && <tr><td colSpan={8} className="px-3 py-6 text-center text-gray-400">No suppliers added yet</td></tr>}
+          </tbody>
+        </table>
+      </div>
+
+      {stmtSupplier && (
+        <SupplierStatement supplier={stmtSupplier} onClose={() => setStmtSupplier(null)} />
+      )}
+    </div>
+  );
+}
+
+function SupplierStatement({ supplier, onClose }: { supplier: any; onClose: () => void }) {
+  const { data: ledger, loading, error } = useFetch<any[]>(`/api/finance/suppliers/${supplier.id}/ledger`, [supplier.id]);
+  const overrideCount = (ledger || []).filter((r: any) => r.type === "invoice" && r.match_overridden).length;
+
+  return (
+    <div className="bg-white border rounded-lg p-4 space-y-3">
+      <div className="flex justify-between items-start">
+        <div>
+          <p className="font-semibold text-sm">Supplier Statement — {supplier.supplier_name}</p>
+          <p className="text-xs text-gray-500">{supplier.supplier_code} · {supplier.supplier_type}</p>
+        </div>
+        <button onClick={onClose} className="text-xs text-gray-500 hover:text-gray-700">Close</button>
+      </div>
+
+      {overrideCount > 0 && (
+        <div className="bg-amber-50 border border-amber-200 rounded px-3 py-2 text-xs text-amber-800">
+          {overrideCount} invoice{overrideCount === 1 ? "" : "s"} approved with a three-way-match override.
+        </div>
+      )}
+
+      {loading && <p className="text-sm text-gray-400">Loading statement...</p>}
+      {error && <p className="text-sm text-red-600">{error}</p>}
+
+      <div className="overflow-auto">
+        <table className="w-full text-sm text-left">
+          <thead className="bg-gray-50">
+            <tr className="text-xs text-gray-500 uppercase">
+              <th className="px-3 py-2">Date</th>
+              <th className="px-3 py-2">Type</th>
+              <th className="px-3 py-2">Reference</th>
+              <th className="px-3 py-2 text-right">Debit</th>
+              <th className="px-3 py-2 text-right">Credit</th>
+              <th className="px-3 py-2 text-right">Balance</th>
+              <th className="px-3 py-2">Status</th>
+              <th className="px-3 py-2">Match / Override</th>
+            </tr>
+          </thead>
+          <tbody>
+            {ledger?.map((r: any, idx: number) => (
+              <tr key={idx} className="border-b align-top">
+                <td className="px-3 py-2">{formatDate(r.date)}</td>
+                <td className="px-3 py-2 capitalize">{r.type}</td>
+                <td className="px-3 py-2 font-mono text-xs">{r.reference}</td>
+                <td className="px-3 py-2 text-right">{r.debit ? formatINR(Number(r.debit)) : "-"}</td>
+                <td className="px-3 py-2 text-right">{r.credit ? formatINR(Number(r.credit)) : "-"}</td>
+                <td className="px-3 py-2 text-right">{formatINR(Number(r.balance))}</td>
+                <td className="px-3 py-2 capitalize text-xs">{r.status}</td>
+                <td className="px-3 py-2 text-xs">
+                  {r.type === "invoice" && r.match_status ? (
+                    <div>
+                      <span className={`px-2 py-0.5 rounded ${r.match_status === "passed" ? "bg-green-100 text-green-700" : r.match_status === "overridden" ? "bg-amber-100 text-amber-700" : r.match_status === "not_applicable" ? "bg-gray-100 text-gray-600" : "bg-red-100 text-red-700"}`}>
+                        {r.match_status}
+                      </span>
+                      {r.match_overridden && (
+                        <div className="mt-1 text-amber-800">
+                          Override by <span className="font-medium">{r.override_by_name || "unknown"}</span>
+                          {r.override_at && <span className="text-gray-500"> on {formatDate(r.override_at)}</span>}
+                          {r.override_reason && <div className="italic text-gray-700">“{r.override_reason}”</div>}
+                        </div>
+                      )}
+                    </div>
+                  ) : <span className="text-gray-300">—</span>}
+                </td>
+              </tr>
+            ))}
+            {(!ledger || ledger.length === 0) && !loading && (
+              <tr><td colSpan={8} className="px-3 py-6 text-center text-gray-400">No transactions yet</td></tr>
+            )}
           </tbody>
         </table>
       </div>
@@ -611,8 +692,35 @@ function SuppliersTab() {
 }
 
 function PurchaseInvoicesTab() {
-  const { data: invoices, reload } = useFetch<any[]>("/api/finance/purchase-invoices");
   const { accessToken } = useAuth();
+  const matchFilterOptions = ["all", "passed", "overridden", "failed", "not_applicable"] as const;
+  type MatchFilter = typeof matchFilterOptions[number];
+  const [matchFilter, setMatchFilter] = useState<MatchFilter>("all");
+  const [overrideOnly, setOverrideOnly] = useState(false);
+  const [fromDate, setFromDate] = useState("");
+  const [toDate, setToDate] = useState("");
+
+  const listQuery = (() => {
+    const params = new URLSearchParams();
+    if (matchFilter !== "all") params.set("match_status", matchFilter);
+    if (overrideOnly) params.set("match_overridden", "true");
+    if (fromDate) params.set("from_date", fromDate);
+    if (toDate) params.set("to_date", toDate);
+    const qs = params.toString();
+    return `/api/finance/purchase-invoices${qs ? `?${qs}` : ""}`;
+  })();
+
+  const { data: invoices, reload } = useFetch<any[]>(listQuery, [listQuery]);
+  // Capture report reload so we can refresh the override roll-up after approvals.
+  const reportQuery = (() => {
+    const p = new URLSearchParams();
+    if (fromDate) p.set("from_date", fromDate);
+    if (toDate) p.set("to_date", toDate);
+    const qs = p.toString();
+    return `/api/finance/reports/match-overrides${qs ? `?${qs}` : ""}`;
+  })();
+  const { data: overrideReport, reload: reloadReport } = useFetch<any>(reportQuery, [reportQuery]);
+
   const [selectedId, setSelectedId] = useState<number | null>(null);
   const [match, setMatch] = useState<any>(null);
   const [matchLoading, setMatchLoading] = useState(false);
@@ -646,6 +754,7 @@ function PurchaseInvoicesTab() {
       setSelectedId(null);
       setMatch(null);
       reload();
+      reloadReport();
     } else if (r.status === 422 && body?.match) {
       setMatch(body.match);
       setError(body.message || body.error || "Three-way match failed");
@@ -665,9 +774,66 @@ function PurchaseInvoicesTab() {
   return (
     <div className="space-y-4">
       <h2 className="font-semibold">Purchase Invoices</h2>
+
+      <div className="bg-white border rounded-lg p-3 flex flex-wrap items-end gap-3 text-sm">
+        <label className="flex flex-col gap-0.5">
+          <span className="text-xs text-gray-500">Match status</span>
+          <select
+            value={matchFilter}
+            onChange={e => {
+              const v = e.target.value;
+              if ((matchFilterOptions as readonly string[]).includes(v)) setMatchFilter(v as MatchFilter);
+            }}
+            className="border rounded px-2 py-1 text-sm">
+
+            <option value="all">All</option>
+            <option value="passed">Passed</option>
+            <option value="overridden">Overridden</option>
+            <option value="failed">Failed</option>
+            <option value="not_applicable">Not applicable</option>
+          </select>
+        </label>
+        <label className="flex items-center gap-2 pb-1">
+          <input type="checkbox" checked={overrideOnly} onChange={e => setOverrideOnly(e.target.checked)} />
+          <span>Overrides only</span>
+        </label>
+        <label className="flex flex-col gap-0.5">
+          <span className="text-xs text-gray-500">From</span>
+          <input type="date" value={fromDate} onChange={e => setFromDate(e.target.value)} className="border rounded px-2 py-1 text-sm" />
+        </label>
+        <label className="flex flex-col gap-0.5">
+          <span className="text-xs text-gray-500">To</span>
+          <input type="date" value={toDate} onChange={e => setToDate(e.target.value)} className="border rounded px-2 py-1 text-sm" />
+        </label>
+        {(matchFilter !== "all" || overrideOnly || fromDate || toDate) && (
+          <button onClick={() => { setMatchFilter("all"); setOverrideOnly(false); setFromDate(""); setToDate(""); }}
+            className="text-xs text-gray-500 underline pb-1">Reset filters</button>
+        )}
+      </div>
+
+      {overrideReport && (
+        <div className="bg-amber-50 border border-amber-200 rounded-lg p-3 text-sm">
+          <p className="font-semibold text-amber-800">
+            Match overrides {fromDate || toDate ? "in selected period" : "to date"}: {overrideReport.total_overrides || 0}
+          </p>
+          {overrideReport.by_user?.length > 0 ? (
+            <div className="mt-2 grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-2">
+              {overrideReport.by_user.map((u: any) => (
+                <div key={u.user_id} className="bg-white rounded border border-amber-100 px-2 py-1 text-xs">
+                  <span className="font-medium">{u.user_name}</span>: {u.override_count} override{u.override_count === 1 ? "" : "s"}
+                  <span className="text-gray-500"> · {formatINR(u.total_amount)}</span>
+                </div>
+              ))}
+            </div>
+          ) : (
+            <p className="text-xs text-amber-700 mt-1">No overrides recorded.</p>
+          )}
+        </div>
+      )}
+
       <div className="bg-white border rounded-lg overflow-auto">
         <table className="w-full text-sm text-left">
-          <thead className="bg-gray-50"><tr className="text-xs text-gray-500 uppercase"><th className="px-3 py-2">Ref</th><th className="px-3 py-2">Supplier</th><th className="px-3 py-2">Inv No.</th><th className="px-3 py-2">Date</th><th className="px-3 py-2 text-right">Total</th><th className="px-3 py-2 text-right">Outstanding</th><th className="px-3 py-2">3-Way</th><th className="px-3 py-2">Status</th><th className="px-3 py-2">Actions</th></tr></thead>
+          <thead className="bg-gray-50"><tr className="text-xs text-gray-500 uppercase"><th className="px-3 py-2">Ref</th><th className="px-3 py-2">Supplier</th><th className="px-3 py-2">Inv No.</th><th className="px-3 py-2">Date</th><th className="px-3 py-2 text-right">Total</th><th className="px-3 py-2 text-right">Outstanding</th><th className="px-3 py-2">3-Way</th><th className="px-3 py-2">Override</th><th className="px-3 py-2">Status</th><th className="px-3 py-2">Actions</th></tr></thead>
           <tbody>
             {invoices?.map((i: any) => (
               <tr key={i.id} className="border-b">
@@ -679,10 +845,19 @@ function PurchaseInvoicesTab() {
                 <td className="px-3 py-2 text-right">{formatINR(i.amount_outstanding)}</td>
                 <td className="px-3 py-2">
                   {i.match_status ? (
-                    <span className={`text-xs px-2 py-0.5 rounded ${i.match_status === "passed" ? "bg-green-100 text-green-700" : i.match_status === "overridden" ? "bg-amber-100 text-amber-700" : "bg-red-100 text-red-700"}`}>
+                    <span className={`text-xs px-2 py-0.5 rounded ${i.match_status === "passed" ? "bg-green-100 text-green-700" : i.match_status === "overridden" ? "bg-amber-100 text-amber-700" : i.match_status === "not_applicable" ? "bg-gray-100 text-gray-600" : "bg-red-100 text-red-700"}`}>
                       {i.match_status}{i.match_overridden ? " (override)" : ""}
                     </span>
                   ) : i.three_way_match ? <span className="text-xs text-gray-500">pending</span> : <span className="text-xs text-gray-400">—</span>}
+                </td>
+                <td className="px-3 py-2 text-xs">
+                  {i.match_overridden ? (
+                    <div>
+                      <div className="text-amber-800 font-medium">{i.override_by_name || i.override_by_username || `User #${i.override_by}`}</div>
+                      {i.override_at && <div className="text-gray-500">{formatDate(i.override_at)}</div>}
+                      {i.override_reason && <div className="text-gray-700 italic mt-0.5 max-w-xs">“{i.override_reason}”</div>}
+                    </div>
+                  ) : <span className="text-gray-300">—</span>}
                 </td>
                 <td className="px-3 py-2 capitalize">{i.status}</td>
                 <td className="px-3 py-2">
@@ -692,7 +867,7 @@ function PurchaseInvoicesTab() {
                 </td>
               </tr>
             ))}
-            {(!invoices || invoices.length === 0) && <tr><td colSpan={9} className="px-3 py-6 text-center text-gray-400">No purchase invoices</td></tr>}
+            {(!invoices || invoices.length === 0) && <tr><td colSpan={10} className="px-3 py-6 text-center text-gray-400">No purchase invoices</td></tr>}
           </tbody>
         </table>
       </div>
