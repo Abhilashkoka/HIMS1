@@ -392,6 +392,16 @@ describe("branchId query-param policy (uniform across list endpoints)", () => {
     await request().get("/api/inventory/purchase-orders?branchId=0").set("Authorization", `Bearer ${tokenA}`).expect(400);
     await request().get("/api/inventory/purchase-orders?branchId=-3").set("Authorization", `Bearer ${tokenA}`).expect(400);
   });
+
+  // Task #150: Other id-style query params should also fail-closed when sent
+  // as a list, with a meaningful "Invalid <name>" response message.
+  it("rejects itemId sent as a list (array) on /api/inventory/stock", async () => {
+    const r = await request()
+      .get(`/api/inventory/stock?itemId=1&itemId=2`)
+      .set("Authorization", `Bearer ${tokenA}`)
+      .expect(400);
+    expect(r.body.error).toMatch(/Invalid itemId/i);
+  });
 });
 
 describe("Additional inventory list endpoints — branch isolation", () => {

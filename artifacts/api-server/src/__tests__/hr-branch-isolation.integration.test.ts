@@ -364,6 +364,30 @@ describe("HR list endpoints — ?branchId query-param policy", () => {
   }
 });
 
+describe("HR list endpoints — other id query params reject array values", () => {
+  // Task #150: qInt() now throws InvalidQueryParamError when a query param is
+  // sent as an array (e.g. ?employeeId=1&employeeId=2), and every call site in
+  // hr.ts passes a meaningful name so the response says "Invalid <name>".
+  it("400 'Invalid employeeId' when /api/hr/leaves?employeeId is sent as a list", async () => {
+    const r = await request()
+      .get(`/api/hr/leaves?employeeId=${empAId}&employeeId=${empBId}`)
+      .set("Authorization", `Bearer ${tokenA}`).expect(400);
+    expect(r.body.error).toMatch(/Invalid employeeId/i);
+  });
+  it("400 'Invalid payrollId' when /api/hr/payslips?payrollId is sent as a list", async () => {
+    const r = await request()
+      .get(`/api/hr/payslips?payrollId=${payrollAId}&payrollId=${payrollBId}`)
+      .set("Authorization", `Bearer ${tokenA}`).expect(400);
+    expect(r.body.error).toMatch(/Invalid payrollId/i);
+  });
+  it("400 'Invalid cycleId' when /api/hr/appraisals?cycleId is sent as a list", async () => {
+    const r = await request()
+      .get(`/api/hr/appraisals?cycleId=1&cycleId=2`)
+      .set("Authorization", `Bearer ${tokenA}`).expect(400);
+    expect(r.body.error).toMatch(/Invalid cycleId/i);
+  });
+});
+
 describe("HR cross-branch read/mutate denial", () => {
   it("GET /api/hr/employees/:id — branch A user cannot read branch B employee (404)", async () => {
     await request().get(`/api/hr/employees/${empBId}`).set("Authorization", `Bearer ${tokenA}`).expect(404);

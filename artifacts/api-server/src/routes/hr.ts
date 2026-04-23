@@ -19,7 +19,7 @@
 import { requireAuth } from "../middleware/auth";
 import { requireRbac } from "../middleware/require-permission";
 import { resolveRequestBranchScope, resolveScopeWithQuery, branchScopeWhere, branchScopeWhereNullable, requireUserBranchId } from "../lib/branch-scope";
-import { qStr, qInt, paramId } from "../lib/query";
+import { qStr, qInt, paramId, InvalidQueryParamError } from "../lib/query";
 import { Router } from "express";
 import { z } from "zod";
 import { db } from "@workspace/db";
@@ -41,7 +41,14 @@ import {
 
 const router = Router();
 const validId = (v: unknown) => paramId(v);
-const dbError = (res: any, err: any) => { console.error(err); res.status(500).json({ error: "Database error" }); };
+const dbError = (res: any, err: any) => {
+  // Surface query-validation errors (e.g. ?cycleId=1&cycleId=2) as a proper
+  // 400 instead of swallowing them as a generic "Database error" 500. Several
+  // handlers below call qInt/qStr inside their try block, so we have to
+  // recognise the typed error here as well as in the global error handler.
+  if (err instanceof InvalidQueryParamError) { res.status(400).json({ error: err.message }); return; }
+  console.error(err); res.status(500).json({ error: "Database error" });
+};
 const emptyToNull = (v: string | undefined | null) => (v === "" || v === undefined) ? null : v;
 const optDate = z.string().optional().transform(v => emptyToNull(v));
 const optStr = z.string().optional().transform(v => emptyToNull(v));
@@ -270,10 +277,10 @@ router.post("/hr/designations", requireAuth, requireRbac("hr",null,null,"create"
 // ─── Employees ───
 router.get("/hr/employees", requireAuth, requireRbac("hr",null,null,"view"), async (req, res) => {
   try {
-    const search = qStr(req.query.search);
-    const status = qStr(req.query.status);
-    const deptId = qInt(req.query.departmentId);
-    const empType = qStr(req.query.employmentType);
+    const search = qStr(req.query.search, "search");
+    const status = qStr(req.query.status, "status");
+    const deptId = qInt(req.query.departmentId, "departmentId");
+    const empType = qStr(req.query.employmentType, "employmentType");
 
     let query = db
       .select({
@@ -385,7 +392,7 @@ router.patch("/hr/employees/:id", requireAuth, requireRbac("hr",null,null,"edit"
 
 // ─── HR Roles ───
 router.get("/hr/roles", requireAuth, requireRbac("hr",null,null,"view"), async (req, res) => {
-  const empId = qInt(req.query.employeeId);
+  const empId = qInt(req.query.employeeId, "employeeId");
   try {
     const sr = resolveScopeWithQuery(req, res); if (!sr.ok) return; const scope = sr.scope;
     const conds: any[] = [];
@@ -432,8 +439,8 @@ router.post("/hr/shifts", requireAuth, requireRbac("hr",null,null,"create"), asy
 
 // ─── Attendance ───
 router.get("/hr/attendance", requireAuth, requireRbac("hr",null,null,"view"), async (req, res) => {
-  const dateStr = qStr(req.query.date);
-  const empId = qInt(req.query.employeeId);
+  const dateStr = qStr(req.query.date, "date");
+  const empId = qInt(req.query.employeeId, "employeeId");
   try {
     const sr = resolveScopeWithQuery(req, res); if (!sr.ok) return; const scope = sr.scope;
     let q = db
@@ -492,8 +499,8 @@ router.get("/hr/leave-types", requireAuth, requireRbac("hr",null,null,"view"), a
 
 // ─── Leaves ───
 router.get("/hr/leaves", requireAuth, requireRbac("hr",null,null,"view"), async (req, res) => {
-  const empId = qInt(req.query.employeeId);
-  const status = qStr(req.query.status);
+  const empId = qInt(req.query.employeeId, "employeeId");
+  const status = qStr(req.query.status, "status");
   try {
     const sr = resolveScopeWithQuery(req, res); if (!sr.ok) return; const scope = sr.scope;
     let q = db
@@ -563,9 +570,9 @@ router.patch("/hr/leaves/:id/reject", requireAuth, requireRbac("hr",null,null,"e
 
 // ─── Duty Roster ───
 router.get("/hr/duty-roster", requireAuth, requireRbac("hr",null,null,"view"), async (req, res) => {
-  const dateFrom = qStr(req.query.from);
-  const dateTo = qStr(req.query.to);
-  const deptId = qInt(req.query.departmentId);
+  const dateFrom = qStr(req.query.from, "from");
+  const dateTo = qStr(req.query.to, "to");
+  const deptId = qInt(req.query.departmentId, "departmentId");
   try {
     let q = db
       .select({
@@ -688,8 +695,8 @@ router.patch("/hr/payroll/:id/process", requireAuth, requireRbac("hr",null,null,
 
 // ─── Payslips ───
 router.get("/hr/payslips", requireAuth, requireRbac("hr",null,null,"view"), async (req, res) => {
-  const empId = qInt(req.query.employeeId);
-  const payrollId = qInt(req.query.payrollId);
+  const empId = qInt(req.query.employeeId, "employeeId");
+  const payrollId = qInt(req.query.payrollId, "payrollId");
   try {
     let q = db
       .select({
@@ -759,7 +766,7 @@ router.patch("/hr/recruitment/:id", requireAuth, requireRbac("hr",null,null,"edi
 
 // ─── Applicants ───
 router.get("/hr/applicants", requireAuth, requireRbac("hr",null,null,"view"), async (req, res) => {
-  const jobId = qInt(req.query.recruitmentId);
+  const jobId = qInt(req.query.recruitmentId, "recruitmentId");
   try {
     const sr = resolveScopeWithQuery(req, res); if (!sr.ok) return; const scope = sr.scope;
     const conds: any[] = [];
@@ -830,8 +837,8 @@ router.post("/hr/training", requireAuth, requireRbac("hr",null,null,"create"), a
 
 // ─── Training Assignments ───
 router.get("/hr/training-assignments", requireAuth, requireRbac("hr",null,null,"view"), async (req, res) => {
-  const progId = qInt(req.query.programId);
-  const empId = qInt(req.query.employeeId);
+  const progId = qInt(req.query.programId, "programId");
+  const empId = qInt(req.query.employeeId, "employeeId");
   try {
     let q = db
       .select({
@@ -868,7 +875,7 @@ router.post("/hr/training-assignments", requireAuth, requireRbac("hr",null,null,
 
 // ─── Certifications ───
 router.get("/hr/certifications", requireAuth, requireRbac("hr",null,null,"view"), async (req, res) => {
-  const empId = qInt(req.query.employeeId);
+  const empId = qInt(req.query.employeeId, "employeeId");
   try {
     const sr = resolveScopeWithQuery(req, res); if (!sr.ok) return; const scope = sr.scope;
     const conds: any[] = [];
@@ -906,8 +913,8 @@ router.post("/hr/certifications", requireAuth, requireRbac("hr",null,null,"creat
 
 // ─── Compliance ───
 router.get("/hr/compliance", requireAuth, requireRbac("hr",null,null,"view"), async (req, res) => {
-  const status = qStr(req.query.status);
-  const type = qStr(req.query.type);
+  const status = qStr(req.query.status, "status");
+  const type = qStr(req.query.type, "type");
   try {
     const sr = resolveScopeWithQuery(req, res); if (!sr.ok) return; const scope = sr.scope;
     let q = db.select().from(hrComplianceRecordsTable).orderBy(desc(hrComplianceRecordsTable.createdAt)).$dynamic();
@@ -967,7 +974,7 @@ const DEFAULT_CLEARANCE_ITEMS = [
 
 router.get("/hr/separations", requireAuth, requireRbac("hr",null,null,"view"), async (req, res) => {
   try {
-    const statusFilter = qStr(req.query.status);
+    const statusFilter = qStr(req.query.status, "status");
     const sr = resolveScopeWithQuery(req, res); if (!sr.ok) return; const scope = sr.scope;
     let q = db.select({
       separation: hrSeparationsTable,
@@ -1193,8 +1200,8 @@ router.patch("/hr/appraisal-cycles/:id", requireAuth, requireRbac("hr",null,null
 // ─── Appraisals ───
 router.get("/hr/appraisals", requireAuth, requireRbac("hr",null,null,"view"), async (req, res) => {
   try {
-    const cycleId = qInt(req.query.cycleId);
-    const status = qStr(req.query.status);
+    const cycleId = qInt(req.query.cycleId, "cycleId");
+    const status = qStr(req.query.status, "status");
 
     let query = db.select({
       appraisal: hrAppraisalsTable,
@@ -1379,8 +1386,8 @@ router.patch("/hr/appraisals/:id/hod-signoff", requireAuth, requireRbac("hr",nul
 // ─── KRAs ───
 router.get("/hr/kras", requireAuth, requireRbac("hr",null,null,"view"), async (req, res) => {
   try {
-    const employeeId = qInt(req.query.employeeId);
-    const cycleId = qInt(req.query.cycleId);
+    const employeeId = qInt(req.query.employeeId, "employeeId");
+    const cycleId = qInt(req.query.cycleId, "cycleId");
     const sr = resolveScopeWithQuery(req, res); if (!sr.ok) return; const scope = sr.scope;
     let query = db.select().from(hrKrasTable).orderBy(hrKrasTable.id).$dynamic();
     const conditions: any[] = [];
@@ -1503,9 +1510,9 @@ router.post("/hr/biometric-devices/:id/sync", requireAuth, requireRbac("hr",null
 
 // ─── Biometric Logs ───
 router.get("/hr/biometric-logs", requireAuth, requireRbac("hr",null,null,"view"), async (req, res) => {
-  const dateStr = qStr(req.query.date);
-  const empId = qInt(req.query.employeeId);
-  const deviceId = qInt(req.query.deviceId);
+  const dateStr = qStr(req.query.date, "date");
+  const empId = qInt(req.query.employeeId, "employeeId");
+  const deviceId = qInt(req.query.deviceId, "deviceId");
   try {
     let q = db
       .select({
@@ -1562,7 +1569,7 @@ router.post("/hr/biometric-logs", requireAuth, requireRbac("hr",null,null,"creat
 
 // ─── Attendance Dashboard (real-time stats) ───
 router.get("/hr/attendance-dashboard", requireAuth, requireRbac("hr",null,null,"view"), async (req, res) => {
-  const dateStr = qStr(req.query.date) || new Date().toISOString().split("T")[0];
+  const dateStr = qStr(req.query.date, "date") || new Date().toISOString().split("T")[0];
   try {
     const sr = resolveScopeWithQuery(req, res); if (!sr.ok) return; const scope = sr.scope;
     const sEmp = branchScopeWhere(hrEmployeesTable.branchId, scope);
@@ -1670,7 +1677,7 @@ router.get("/hr/attendance-dashboard", requireAuth, requireRbac("hr",null,null,"
 
 // ─── Shift-wise attendance summary ───
 router.get("/hr/attendance-by-shift", requireAuth, requireRbac("hr",null,null,"view"), async (req, res) => {
-  const dateStr = qStr(req.query.date) || new Date().toISOString().split("T")[0];
+  const dateStr = qStr(req.query.date, "date") || new Date().toISOString().split("T")[0];
   try {
     const sr = resolveScopeWithQuery(req, res); if (!sr.ok) return; const scope = sr.scope;
     const rows = await db

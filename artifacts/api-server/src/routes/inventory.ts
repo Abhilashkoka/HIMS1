@@ -6,6 +6,7 @@ import { eq, desc, and, sql, gte, lte, ilike, asc, aliasedTable } from "drizzle-
 import { requireAuth, requireRole } from "../middleware/auth";
 import { requireRbac, attachBranchScope, assertBranchAllowed } from "../middleware/require-permission";
 import { resolveRequestBranchScope, branchScopeRawClause, branchScopeWhere, isBranchAllowed, requireUserBranchId, parseBranchIdQuery } from "../lib/branch-scope";
+import { qInt } from "../lib/query";
 import { seedCanteenInventory } from "../seed/canteen-seed";
 import { v4 as uuidv4 } from "uuid";
 import {
@@ -1998,7 +1999,7 @@ router.get("/inventory/stock", requireAuth, attachBranchScope(), async (req, res
   const lowOnly = req.query.lowStock === "true";
   const expiringOnly = req.query.expiring === "true";
   const branchId = req.query.branchId ? parseInt(req.query.branchId as string) : undefined;
-  const itemId = req.query.itemId ? parseInt(req.query.itemId as string) : undefined;
+  const itemId = qInt(req.query.itemId, "itemId");
   const scope = resolveRequestBranchScope(req);
   if (branchId !== undefined && !isBranchAllowed(scope, branchId)) {
     res.status(403).json({ error: "Branch not in your allowed scope" }); return;
