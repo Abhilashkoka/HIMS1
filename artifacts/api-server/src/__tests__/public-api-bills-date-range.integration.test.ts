@@ -38,6 +38,7 @@ async function insertBill(opts: {
   cancelledAt?: string | null;
   cancellationReason?: string | null;
   cancellationCategory?: string | null;
+  createdAt?: string | null;
 }): Promise<number> {
   const billNumber = `${TAG}-${seededBillIds.length}-${Math.random().toString(36).slice(2, 8)}`;
   const isCancelled = opts.cancelledAt != null;
@@ -45,7 +46,8 @@ async function insertBill(opts: {
     INSERT INTO patient_bills (
       org_id, branch_id, bill_number, patient_id, bill_type,
       items, subtotal, net_amount, amount_paid, balance_due, payment_status,
-      bill_date, is_cancelled, cancelled_at, cancellation_reason, cancellation_category
+      bill_date, is_cancelled, cancelled_at, cancellation_reason, cancellation_category,
+      created_at
     )
     VALUES (
       ${ORG_ID}, ${branchId}, ${billNumber}, ${patientId}, 'opd',
@@ -53,7 +55,8 @@ async function insertBill(opts: {
       ${opts.billDate}::timestamptz, ${isCancelled},
       ${opts.cancelledAt ?? null}::timestamptz,
       ${opts.cancellationReason ?? null},
-      ${opts.cancellationCategory ?? null}
+      ${opts.cancellationCategory ?? null},
+      COALESCE(${opts.createdAt ?? null}::timestamptz, NOW())
     ) RETURNING id
   `);
   const id = Number((r.rows[0] as any).id);
@@ -73,6 +76,8 @@ let bill_jan_cancelled = 0;  // bill_date 2026-01-15, cancelled_at 2026-03-15 (d
 let bill_feb_open = 0;       // bill_date 2026-02-20, NOT cancelled
 let bill_apr_cancelled = 0;  // bill_date 2026-04-01, cancelled_at 2026-04-15T12:00:00Z (other)
 let bill_apr30_late = 0;     // cancelled_at 2026-04-30T23:30:00Z (proves date-only `to` end-of-day)
+let bill_created_may = 0;    // bill_date 2026-01-15, created_at 2026-05-10 (proves dateField=created_at)
+let bill_created_jun = 0;    // bill_date 2026-09-01, created_at 2026-06-20 (proves dateField=created_at)
 
 beforeAll(async () => {
   // Boot app AFTER the rbac mock from ./setup is in place.
@@ -147,6 +152,18 @@ beforeAll(async () => {
     cancelledAt: "2026-04-30T23:30:00Z",
     cancellationReason: "Patient requested cancellation",
     cancellationCategory: "patient_request",
+  });
+  // Late-entered bills: their effective date is in Jan/Sep but the row
+  // landed in our system in May/June. Used to prove that
+  // dateField=created_at buckets by system time and excludes rows that
+  // would otherwise match the effective-date filter.
+  bill_created_may = await insertBill({
+    billDate: "2026-01-15T10:00:00Z",
+    createdAt: "2026-05-10T08:00:00Z",
+  });
+  bill_created_jun = await insertBill({
+    billDate: "2026-09-01T10:00:00Z",
+    createdAt: "2026-06-20T08:00:00Z",
   });
 });
 
@@ -260,6 +277,61 @@ describe("Task #218: GET /api/v1/bills date-range filter", () => {
       .set("X-Api-Key", apiKey);
     expect(r.status).toBe(200);
     expect(seededIds(r.body)).toEqual([bill_jan_cancelled]);
+  });
+
+  it("dateField=created_at buckets by system created_at, not bill/cancellation date", async () => {
+    // May window on created_at: only bill_created_may (created_at 2026-05-10)
+    // qualifies. Bills with bill_date in May would NOT match here, and the
+    // late-entered Jan bill (bill_date 2026-01-15) DOES match because its
+    // created_at falls in May.
+    const r = await request()
+      .get("/api/v1/bills")
+      .query({ from: "2026-05-01", to: "2026-05-31", dateField: "created_at" })
+      .set("X-Api-Key", apiKey);
+    expect(r.status).toBe(200);
+    const ids = seededIds(r.body);
+    expect(ids).toContain(bill_created_may);
+    expect(ids).not.toContain(bill_created_jun);
+    expect(ids).not.toContain(bill_jan_open);
+    expect(ids).not.toContain(bill_apr_cancelled);
+  });
+
+  it("dateField=effective is the explicit form of the default behaviour", async () => {
+    // Same window as the very first test, but with the explicit
+    // dateField=effective. Result must be identical.
+    const r = await request()
+      .get("/api/v1/bills")
+      .query({ from: "2026-02-01", to: "2026-02-28", dateField: "effective" })
+      .set("X-Api-Key", apiKey);
+    expect(r.status).toBe(200);
+    expect(seededIds(r.body).sort()).toEqual([bill_feb_open].sort());
+  });
+
+  it("default (no dateField) preserves effective-date semantics", async () => {
+    // March window WITHOUT dateField vs WITH dateField=effective must
+    // return the same set, proving the default is unchanged for existing
+    // integrations.
+    const a = await request()
+      .get("/api/v1/bills")
+      .query({ from: "2026-03-01", to: "2026-03-31" })
+      .set("X-Api-Key", apiKey);
+    const b = await request()
+      .get("/api/v1/bills")
+      .query({ from: "2026-03-01", to: "2026-03-31", dateField: "effective" })
+      .set("X-Api-Key", apiKey);
+    expect(a.status).toBe(200);
+    expect(b.status).toBe(200);
+    expect(seededIds(a.body).sort()).toEqual(seededIds(b.body).sort());
+  });
+
+  it("rejects an unknown dateField with 400 and lists allowed values", async () => {
+    const r = await request()
+      .get("/api/v1/bills")
+      .query({ from: "2026-01-01", to: "2026-12-31", dateField: "bill_date" })
+      .set("X-Api-Key", apiKey);
+    expect(r.status).toBe(400);
+    expect(String(r.body.error)).toMatch(/dateField/);
+    expect(r.body.allowed).toEqual(["effective", "created_at"]);
   });
 
   it("returns the same row for an exact-day full-ISO window", async () => {

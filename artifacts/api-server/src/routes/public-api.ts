@@ -890,6 +890,14 @@ router.get(
  * Invalid dates, or `from > to`, return 400 with a clear error. This
  * lets partner reports like "all duplicate cancellations last month"
  * be a single bounded call instead of paginating from the dawn of time.
+ *
+ * The optional `dateField=` param chooses which timestamp the `from`/`to`
+ * bounds apply to. Allowed values are `effective` (default — preserves
+ * existing behaviour: `COALESCE(cancelled_at, bill_date)`) and
+ * `created_at` (the row's `created_at` system timestamp, useful for
+ * "which bills landed in our system in this window" reports that don't
+ * care about the business/cancellation date). Any other value returns
+ * 400 with the allowed vocabulary.
  */
 router.get(
   "/v1/bills",
@@ -985,12 +993,30 @@ router.get(
       res.status(400).json({ error: "'from' must be on or before 'to'" });
       return;
     }
-    const effectiveDate = sql`COALESCE(b.cancelled_at, b.bill_date)`;
+    // Pick which timestamp the from/to bounds apply to. Default
+    // `effective` preserves prior behaviour (COALESCE(cancelled_at,
+    // bill_date)); `created_at` lets partners ask "which bills landed
+    // in our system in this window" regardless of bill/cancellation date.
+    const dateFieldRaw = typeof req.query.dateField === "string"
+      ? req.query.dateField.trim().toLowerCase()
+      : "";
+    const allowedDateFields = ["effective", "created_at"] as const;
+    const dateField = dateFieldRaw === "" ? "effective" : dateFieldRaw;
+    if (!allowedDateFields.includes(dateField as typeof allowedDateFields[number])) {
+      res.status(400).json({
+        error: "invalid 'dateField'; expected one of: effective, created_at",
+        allowed: allowedDateFields,
+      });
+      return;
+    }
+    const dateColumn = dateField === "created_at"
+      ? sql`b.created_at`
+      : sql`COALESCE(b.cancelled_at, b.bill_date)`;
     const fromFilter = fromDate
-      ? sql`AND ${effectiveDate} >= ${fromDate.toISOString()}`
+      ? sql`AND ${dateColumn} >= ${fromDate.toISOString()}`
       : sql``;
     const toFilter = toDate
-      ? sql`AND ${effectiveDate} <= ${toDate.toISOString()}`
+      ? sql`AND ${dateColumn} <= ${toDate.toISOString()}`
       : sql``;
 
     const rows = await db.execute(sql`
