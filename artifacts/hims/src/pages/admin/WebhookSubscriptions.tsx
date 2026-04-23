@@ -16,7 +16,7 @@ import {
   CartesianGrid, ReferenceLine, Cell, Legend,
 } from "recharts";
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
-import { Link } from "wouter";
+import { Link, useSearch } from "wouter";
 
 const API = import.meta.env.VITE_API_URL || "/api";
 
@@ -287,7 +287,34 @@ export default function WebhookSubscriptions() {
     "url_asc", "url_desc",
     "branch_asc", "branch_desc",
   ];
+
+  // The URL is the source of truth when any of our three params are present
+  // (so a pasted link reproduces the view exactly); localStorage is only
+  // consulted when the URL is bare. `useSearch` keeps us subscribed so
+  // back/forward navigation also re-syncs state below.
+  const search = useSearch();
+  function readUrlParams(qs: string): { subSort: SubSort; minMb: string; minRows: string } | null {
+    const p = new URLSearchParams(qs);
+    if (!p.has("subSort") && !p.has("minMb") && !p.has("minRows")) return null;
+    const rawSort = p.get("subSort");
+    const sort: SubSort = (VALID_SORTS as string[]).includes(rawSort ?? "")
+      ? (rawSort as SubSort)
+      : null;
+    const sanitizeNum = (v: string | null) => {
+      if (v == null || v === "") return "";
+      const n = Number(v);
+      return Number.isFinite(n) && n >= 0 ? v : "";
+    };
+    return {
+      subSort: sort,
+      minMb: sanitizeNum(p.get("minMb")),
+      minRows: sanitizeNum(p.get("minRows")),
+    };
+  }
+
   const [subSort, setSubSort] = useState<SubSort>(() => {
+    const fromUrl = readUrlParams(typeof window === "undefined" ? "" : window.location.search);
+    if (fromUrl) return fromUrl.subSort;
     const raw = readLS(SUB_SORT_KEY);
     return (VALID_SORTS as string[]).includes(raw ?? "") ? (raw as SubSort) : null;
   });
@@ -316,8 +343,16 @@ export default function WebhookSubscriptions() {
   // anything not parseable as a finite non-negative number is dropped
   // on read so garbage in localStorage falls back to "no filter".
   // (readNumericLS is defined at module scope alongside readLS/writeLS.)
-  const [minMb, setMinMb] = useState<string>(() => readNumericLS(SUB_MIN_MB_KEY));
-  const [minRows, setMinRows] = useState<string>(() => readNumericLS(SUB_MIN_ROWS_KEY));
+  const [minMb, setMinMb] = useState<string>(() => {
+    const fromUrl = readUrlParams(typeof window === "undefined" ? "" : window.location.search);
+    if (fromUrl) return fromUrl.minMb;
+    return readNumericLS(SUB_MIN_MB_KEY);
+  });
+  const [minRows, setMinRows] = useState<string>(() => {
+    const fromUrl = readUrlParams(typeof window === "undefined" ? "" : window.location.search);
+    if (fromUrl) return fromUrl.minRows;
+    return readNumericLS(SUB_MIN_ROWS_KEY);
+  });
 
   // Pagination for the Active subscriptions table. Pushed to the
   // server via limit/offset so orgs with hundreds of subscriptions
@@ -341,6 +376,36 @@ export default function WebhookSubscriptions() {
   // — otherwise an admin who was on page 7 and then narrows the filter
   // to two matching rows would see an empty table.
   useEffect(() => { setSubPage(0); }, [subSort, minMb, minRows, subPageSize]);
+
+  // Re-sync state from the URL whenever it changes post-mount (back/forward,
+  // or a sibling component navigating). URL wins when any of our params are
+  // present; bare URL leaves the existing in-memory state alone so we don't
+  // wipe the localStorage-derived defaults.
+  useEffect(() => {
+    const fromUrl = readUrlParams(search);
+    if (!fromUrl) return;
+    setSubSort((prev) => (prev === fromUrl.subSort ? prev : fromUrl.subSort));
+    setMinMb((prev) => (prev === fromUrl.minMb ? prev : fromUrl.minMb));
+    setMinRows((prev) => (prev === fromUrl.minRows ? prev : fromUrl.minRows));
+  }, [search]);
+
+  // Mirror state into the URL via replaceState (not push) so history isn't
+  // flooded as the admin tweaks knobs. Unrelated query params are preserved.
+  useEffect(() => {
+    if (typeof window === "undefined") return;
+    const params = new URLSearchParams(window.location.search);
+    if (subSort) params.set("subSort", subSort); else params.delete("subSort");
+    const mb = minMb.trim();
+    if (mb) params.set("minMb", mb); else params.delete("minMb");
+    const rw = minRows.trim();
+    if (rw) params.set("minRows", rw); else params.delete("minRows");
+    const qs = params.toString();
+    const next = `${window.location.pathname}${qs ? `?${qs}` : ""}${window.location.hash}`;
+    const current = `${window.location.pathname}${window.location.search}${window.location.hash}`;
+    if (next !== current) {
+      window.history.replaceState(window.history.state, "", next);
+    }
+  }, [subSort, minMb, minRows]);
 
   const subsQuery = useQuery<{
     rows: Subscription[];
@@ -627,12 +692,13 @@ export default function WebhookSubscriptions() {
   // page slice the partner returned; `subsTotal` is the pre-filter
   // org-wide count used in the "X of Y match the filter" description.
   // `subsFilteredTotal` is the post-threshold-filter count and drives
-  // the pager. Sort + filter inputs are persisted in localStorage at
-  // the state declarations above so the admin's chosen view survives
-  // reloads. The URL and Branch sorts (#272) are layered on
-  // client-side below since the server doesn't know about those modes
-  // — note they only sort within the current page, since pagination
-  // happens server-side before the rows reach us.
+  // the pager. Sort + filter inputs are persisted in localStorage and
+  // mirrored in the URL at the state declarations above so the admin's
+  // chosen view survives reloads and is shareable via link. The URL and
+  // Branch sorts (#272) are layered on client-side below since the
+  // server doesn't know about those modes — note they only sort within
+  // the current page, since pagination happens server-side before the
+  // rows reach us.
   const rawSubs = subsQuery.data?.rows ?? [];
   const subsTotal = Number(subsQuery.data?.total ?? rawSubs.length);
   const subsFilteredTotal = Number(
