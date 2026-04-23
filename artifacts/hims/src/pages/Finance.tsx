@@ -1171,6 +1171,8 @@ function OverrideHistoryTab() {
   const { accessToken } = useAuth();
   const [exporting, setExporting] = useState(false);
   const [exportError, setExportError] = useState<string | null>(null);
+  const { data: approvers } = useFetch<{ id: number; name: string }[]>("/api/finance/reports/override-history/approvers");
+  const { data: branches } = useFetch<{ id: number; name: string }[]>("/api/finance/reports/override-history/branches");
   const qs = new URLSearchParams();
   if (filters.from_date) qs.set("from_date", filters.from_date);
   if (filters.to_date) qs.set("to_date", filters.to_date);
@@ -1228,12 +1230,18 @@ function OverrideHistoryTab() {
           </select>
         </div>
         <div>
-          <label className="block text-xs text-gray-500">Branch ID</label>
-          <input type="number" value={filters.branch_id} onChange={e => setFilters({ ...filters, branch_id: e.target.value })} placeholder="All" className="border rounded px-2 py-1 text-sm w-24" />
+          <label className="block text-xs text-gray-500">Branch</label>
+          <select value={filters.branch_id} onChange={e => setFilters({ ...filters, branch_id: e.target.value })} className="border rounded px-2 py-1 text-sm min-w-[180px]">
+            <option value="">All branches</option>
+            {branches?.map((b) => <option key={b.id} value={b.id}>{b.name}</option>)}
+          </select>
         </div>
         <div>
-          <label className="block text-xs text-gray-500">Approver ID</label>
-          <input type="number" value={filters.override_by} onChange={e => setFilters({ ...filters, override_by: e.target.value })} placeholder="All" className="border rounded px-2 py-1 text-sm w-24" />
+          <label className="block text-xs text-gray-500">Approver</label>
+          <select value={filters.override_by} onChange={e => setFilters({ ...filters, override_by: e.target.value })} className="border rounded px-2 py-1 text-sm min-w-[180px]">
+            <option value="">All approvers</option>
+            {approvers?.map((a) => <option key={a.id} value={a.id}>{a.name}</option>)}
+          </select>
         </div>
         <button
           onClick={() => setFilters({ from_date: ninetyAgo, to_date: today, supplier_id: "", branch_id: "", override_by: "" })}

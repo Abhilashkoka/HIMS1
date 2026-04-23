@@ -2468,6 +2468,49 @@ router.put("/finance/match-tolerances", requireAuth, requireRbac("finance",null,
 // OVERRIDE HISTORY REPORT
 // ═══════════════════════════════════════════════════════
 
+// Lookup: distinct approvers who have actually overridden a three-way match
+// in the caller's branch scope. Used to populate the Override History
+// report's Approver dropdown so finance staff don't have to know numeric IDs.
+router.get("/finance/reports/override-history/approvers", requireAuth, requireRbac("finance",null,null,"view"), async (req, res) => {
+  try {
+    const { orgId } = getUser(req);
+    const params: any[] = [orgId];
+    let q = `SELECT DISTINCT u.id, COALESCE(u.full_name, u.username) AS name
+             FROM fin_purchase_invoices pi
+             JOIN auth_users u ON u.id = pi.override_by
+             WHERE pi.org_id = $1
+               AND pi.match_overridden = true
+               AND pi.override_by IS NOT NULL
+               AND pi.deleted_at IS NULL`;
+    const idxRef = { i: 2 };
+    q = appendBranchClause(req, q, params, "pi.branch_id", idxRef);
+    q += ` ORDER BY name`;
+    const r = await pool.query(q, params);
+    res.json(r.rows);
+  } catch (e: any) {
+    res.status(500).json({ error: e.message });
+  }
+});
+
+// Lookup: branches in the caller's scope. Used by the Override History
+// report's Branch dropdown.
+router.get("/finance/reports/override-history/branches", requireAuth, requireRbac("finance",null,null,"view"), async (req, res) => {
+  try {
+    const { orgId } = getUser(req);
+    const params: any[] = [orgId];
+    let q = `SELECT b.id, b.name
+             FROM auth_branches b
+             WHERE b.org_id = $1 AND b.is_active = true`;
+    const idxRef = { i: 2 };
+    q = appendBranchClause(req, q, params, "b.id", idxRef);
+    q += ` ORDER BY b.name`;
+    const r = await pool.query(q, params);
+    res.json(r.rows);
+  } catch (e: any) {
+    res.status(500).json({ error: e.message });
+  }
+});
+
 router.get("/finance/reports/override-history", requireAuth, requireRbac("finance",null,null,"view"), async (req, res) => {
   try {
     const { orgId } = getUser(req);
