@@ -106,6 +106,14 @@ export async function bootstrapWebhooks(): Promise<void> {
     );
     CREATE INDEX IF NOT EXISTS webhook_audit_delivery_idx ON webhook_delivery_audit (delivery_id);
     CREATE INDEX IF NOT EXISTS webhook_audit_org_idx ON webhook_delivery_audit (org_id, created_at DESC);
+
+    CREATE TABLE IF NOT EXISTS webhook_purge_state (
+      id                 INTEGER PRIMARY KEY DEFAULT 1,
+      last_purge_at      TIMESTAMPTZ,
+      last_purge_cleared INTEGER NOT NULL DEFAULT 0,
+      updated_at         TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+      CONSTRAINT webhook_purge_state_singleton CHECK (id = 1)
+    );
   `);
   bootstrapped = true;
   console.log("[Webhooks] subscriptions + deliveries tables ready");
@@ -1059,14 +1067,12 @@ function readPurgeBatch(): number {
   return Math.min(Math.floor(n), 50_000);
 }
 
-// In-memory record of the most recent purge tick. Surfaces to the admin
-// UI via getDeliveryBodyRetentionStats so operators can confirm the
-// purger is alive and see how much it cleared on its last sweep. Reset
-// on process restart — the persistent counts (purgedCount /
-// totalDeliveries) are derived from the table itself, so a fresh
-// process still shows meaningful numbers even before the first tick.
-let lastPurgeAt: Date | null = null;
-let lastPurgeCleared = 0;
+// The most recent purge tick (timestamp + rows cleared) is persisted in
+// the singleton `webhook_purge_state` table so the admin UI keeps
+// showing real values across API restarts and reports the same
+// most-recent tick across multi-replica deployments. Previously these
+// lived in module-level memory and reset to "Not yet run since startup"
+// on every boot.
 
 /**
  * Null out `response_body` and `response_headers` for
@@ -1103,8 +1109,17 @@ export async function purgeOldDeliveryBodies(opts: {
     RETURNING d.id
   `);
   const cleared = ((r as unknown as { rows: unknown[] }).rows.length) || 0;
-  lastPurgeAt = new Date();
-  lastPurgeCleared = cleared;
+  // Persist the tick so the admin UI (and any other replica) sees the
+  // same "last ran" timestamp + rows-cleared figure even after a
+  // restart. Singleton row keyed on id=1.
+  await db.execute(sql`
+    INSERT INTO webhook_purge_state (id, last_purge_at, last_purge_cleared, updated_at)
+    VALUES (1, NOW(), ${cleared}, NOW())
+    ON CONFLICT (id) DO UPDATE
+      SET last_purge_at = EXCLUDED.last_purge_at,
+          last_purge_cleared = EXCLUDED.last_purge_cleared,
+          updated_at = EXCLUDED.updated_at
+  `);
   return { cleared, retentionDays };
 }
 
@@ -1143,9 +1158,27 @@ export async function getDeliveryBodyRetentionStats(orgId: number): Promise<{
     WHERE s.org_id = ${orgId}
   `);
   const row = (r as unknown as { rows: { total: string | number; purged: string | number }[] }).rows[0];
+  // Read the most recent purge tick from the singleton state table
+  // rather than process memory so the figure survives restarts and
+  // is consistent across replicas.
+  const stateRes = await db.execute(sql`
+    SELECT last_purge_at, last_purge_cleared
+    FROM webhook_purge_state
+    WHERE id = 1
+  `);
+  const stateRow = (stateRes as unknown as {
+    rows: { last_purge_at: string | Date | null; last_purge_cleared: number | string | null }[];
+  }).rows[0];
+  let lastPurgeAt: string | null = null;
+  if (stateRow?.last_purge_at) {
+    lastPurgeAt = stateRow.last_purge_at instanceof Date
+      ? stateRow.last_purge_at.toISOString()
+      : new Date(stateRow.last_purge_at).toISOString();
+  }
+  const lastPurgeCleared = Number(stateRow?.last_purge_cleared ?? 0);
   return {
     retentionDays,
-    lastPurgeAt: lastPurgeAt ? lastPurgeAt.toISOString() : null,
+    lastPurgeAt,
     lastPurgeCleared,
     purgedCount: Number(row?.purged ?? 0),
     totalDeliveries: Number(row?.total ?? 0),

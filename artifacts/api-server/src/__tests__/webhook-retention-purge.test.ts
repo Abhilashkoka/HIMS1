@@ -9,6 +9,10 @@ type Delivery = {
 
 const deliveries: Delivery[] = [];
 let nextId = 1;
+let purgeState: { last_purge_at: Date | null; last_purge_cleared: number } = {
+  last_purge_at: null,
+  last_purge_cleared: 0,
+};
 
 function flatten(q: any, text: string[], params: any[]): void {
   if (q === null || q === undefined) { text.push("?"); params.push(q); return; }
@@ -75,6 +79,26 @@ vi.mock("@workspace/db", () => ({
         }
         return { rows: victims.map(v => ({ id: v.id })) };
       }
+
+      // Upsert into the singleton webhook_purge_state row.
+      if (text.includes("insert into webhook_purge_state")) {
+        purgeState = {
+          last_purge_at: new Date(),
+          last_purge_cleared: Number(params[0] ?? 0),
+        };
+        return { rows: [] };
+      }
+
+      // Read the singleton purge state row.
+      if (text.includes("from webhook_purge_state")) {
+        return {
+          rows: [{
+            last_purge_at: purgeState.last_purge_at,
+            last_purge_cleared: purgeState.last_purge_cleared,
+          }],
+        };
+      }
+
       return { rows: [] };
     }),
   },
@@ -100,6 +124,7 @@ function seed(daysAgo: number, hasBody = true): Delivery {
 beforeEach(() => {
   deliveries.length = 0;
   nextId = 1;
+  purgeState = { last_purge_at: null, last_purge_cleared: 0 };
 });
 
 describe("purgeOldDeliveryBodies", () => {
@@ -181,9 +206,8 @@ describe("getDeliveryBodyRetentionStats", () => {
   it("records lastPurgeAt and lastPurgeCleared after a purge tick", async () => {
     seed(60); seed(60); seed(60);
     const before = await getDeliveryBodyRetentionStats(1);
-    // lastPurgeAt may be non-null carried from a prior test, so just
-    // assert that running the purger populates a fresh timestamp.
-    void before;
+    expect(before.lastPurgeAt).toBeNull();
+    expect(before.lastPurgeCleared).toBe(0);
     const t0 = Date.now();
     await purgeOldDeliveryBodies({ retentionDays: 30 });
     const after = await getDeliveryBodyRetentionStats(1);
