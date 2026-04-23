@@ -131,6 +131,18 @@ globalThis.__dirname = __bannerPath.dirname(globalThis.__filename);
   });
 
   await copyPdfkitFonts(distDir);
+  await copyPartnerDocs(distDir);
+}
+
+async function copyPartnerDocs(distDir) {
+  const srcDir = path.resolve(artifactDir, "docs");
+  const destDir = path.join(distDir, "docs");
+  await mkdir(destDir, { recursive: true });
+  const files = await readdir(srcDir);
+  for (const f of files) {
+    if (!f.endsWith(".md")) continue;
+    await copyFile(path.join(srcDir, f), path.join(destDir, f));
+  }
 }
 
 buildAll().catch((err) => {

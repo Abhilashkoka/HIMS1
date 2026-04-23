@@ -7,6 +7,9 @@ HIMS. Everything here is part of the public contract.
 
 - [Webhook event catalogue](./webhook-events.md) — every event we
   emit, when it fires, the payload shape, and branch semantics.
+- [Response headers HIMS persists](./webhook-events.md#response-headers)
+  — the allow-list of response headers we store on each delivery
+  (everything else is dropped before persistence).
 
 ## Authentication
 

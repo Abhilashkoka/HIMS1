@@ -20,6 +20,8 @@
  * stay on the staff surface where workflow + audit trail are richer.
  */
 import { Router, type IRouter } from "express";
+import { promises as fs } from "fs";
+import path from "path";
 import { db } from "@workspace/db";
 import { sql } from "drizzle-orm";
 import { requireAuth, requireRole } from "../middleware/auth";
@@ -64,6 +66,32 @@ const userIdOf = (req: Express.Request): number | null => {
   const u = (req as { user?: { id?: number; userId?: number } }).user;
   return Number(u?.id ?? u?.userId ?? null) || null;
 };
+
+// ── Partner-facing docs (markdown) ────────────────────────────────────────
+//
+// Serves the static markdown docs from artifacts/api-server/docs so the
+// admin UI can deep-link into the canonical partner reference (e.g. the
+// "Response headers HIMS persists" allow-list). No auth required —
+// these docs are part of the public partner contract and are already
+// shipped in the repo.
+// At runtime the bundled output lives in artifacts/api-server/dist/ and
+// build.mjs copies docs/*.md into dist/docs/. __dirname is shimmed by
+// the esbuild banner so this resolves to dist/docs.
+const DOCS_DIR = path.resolve(__dirname, "docs");
+const DOCS_ALLOW = new Set(["webhook-events.md", "README.md"]);
+router.get("/public-api/docs/:name", async (req, res) => {
+  const name = String(req.params.name || "");
+  if (!DOCS_ALLOW.has(name)) {
+    res.status(404).type("text/plain").send("not_found");
+    return;
+  }
+  try {
+    const body = await fs.readFile(path.join(DOCS_DIR, name), "utf8");
+    res.type("text/markdown; charset=utf-8").send(body);
+  } catch {
+    res.status(404).type("text/plain").send("not_found");
+  }
+});
 
 // ── Admin: API key management ─────────────────────────────────────────────
 

@@ -470,6 +470,41 @@ Scope is decided per-call by the admin issuing the test:
   test event is emitted as **org-wide** and only NULL-branch
   subscribers receive it.
 
+<a id="response-headers"></a>
+## Response headers HIMS persists
+
+When your endpoint replies to a delivery, HIMS captures the response so
+admins can see it in the delivery drawer. The body is stored verbatim
+(capped at 8 KB) but **response headers are passed through a strict
+allow-list** before they hit our database — anything outside the list
+below is dropped silently and will never appear in the admin UI.
+
+The allow-list is intentionally narrow: it avoids storing cookies,
+auth tokens, or any bearer credential a partner might echo back, and
+keeps the deliveries table small.
+
+| Header               | Why it's kept                                    |
+| -------------------- | ------------------------------------------------ |
+| `content-type`       | Lets admins recognise JSON vs. HTML error pages  |
+| `content-length`     | Quick sanity check vs. the captured body         |
+| `date`               | Partner-side wall-clock for correlating with logs |
+| `server`             | Which gateway/runtime answered (e.g. `nginx`)    |
+| `retry-after`        | Honoured for `429` / `503` retry hints           |
+| `x-request-id`       | Generic correlation id used by most partners    |
+| `x-correlation-id`   | Same role as `x-request-id`, different convention |
+| `x-trace-id`         | Distributed-tracing id (Jaeger/OpenTelemetry)    |
+| `x-amzn-requestid`   | AWS API Gateway / Lambda correlation id          |
+
+Header names are matched case-insensitively. Individual values are
+truncated to 512 characters with a trailing `…`.
+
+If you need to send a custom triage header back to HIMS for debugging,
+**re-use one of the correlation headers above** (`x-request-id` is the
+safest default). A header with any other name — including
+`x-debug-id`, `x-partner-foo`, or vendor-prefixed ones — will be
+discarded by the flusher and admins will not see it in the drawer
+even though your endpoint returned it.
+
 ## Subscribing to everything
 
 The literal event name `"*"` matches every event type, including

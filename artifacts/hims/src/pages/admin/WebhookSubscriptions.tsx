@@ -10,7 +10,8 @@ import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
-import { Webhook, Plus, Trash2, GitBranch, Globe, Send, RotateCw, ChevronRight, Copy, Tags, Database } from "lucide-react";
+import { Webhook, Plus, Trash2, GitBranch, Globe, Send, RotateCw, ChevronRight, Copy, Tags, Database, Info } from "lucide-react";
+import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
 import { Link } from "wouter";
 
 const API = import.meta.env.VITE_API_URL || "/api";
@@ -862,7 +863,54 @@ export default function WebhookSubscriptions() {
               </div>
 
               <div>
-                <Label className="text-xs text-muted-foreground">Response headers</Label>
+                <div className="flex items-center gap-1.5">
+                  <Label className="text-xs text-muted-foreground">Response headers</Label>
+                  <Popover>
+                    <PopoverTrigger asChild>
+                      <button
+                        type="button"
+                        className="inline-flex items-center text-muted-foreground hover:text-foreground"
+                        aria-label="About persisted response headers"
+                        data-testid="button-response-headers-info"
+                      >
+                        <Info className="h-3.5 w-3.5" />
+                      </button>
+                    </PopoverTrigger>
+                    <PopoverContent align="start" className="w-80 text-xs">
+                      <p className="font-medium text-sm mb-1.5">Only an allow-list is stored</p>
+                      <p className="text-muted-foreground mb-2">
+                        HIMS persists just these response headers from your endpoint —
+                        anything else (cookies, auth, custom <code>x-*</code> names,
+                        etc.) is dropped before it reaches this drawer:
+                      </p>
+                      <ul className="font-mono text-[11px] grid grid-cols-2 gap-x-3 gap-y-0.5 mb-2">
+                        <li>content-type</li>
+                        <li>content-length</li>
+                        <li>date</li>
+                        <li>server</li>
+                        <li>retry-after</li>
+                        <li>x-request-id</li>
+                        <li>x-correlation-id</li>
+                        <li>x-trace-id</li>
+                        <li>x-amzn-requestid</li>
+                      </ul>
+                      <p className="text-muted-foreground">
+                        Need a custom debug header to land here? Re-use{" "}
+                        <code>x-request-id</code>. Full reference:{" "}
+                        <a
+                          href={`${API}/public-api/docs/webhook-events.md`}
+                          target="_blank"
+                          rel="noreferrer"
+                          className="underline font-medium text-foreground hover:text-primary"
+                          data-testid="link-response-headers-doc"
+                        >
+                          partner webhook docs ↗
+                        </a>
+                        .
+                      </p>
+                    </PopoverContent>
+                  </Popover>
+                </div>
                 {detailQuery.data.row.response_headers && Object.keys(detailQuery.data.row.response_headers).length > 0 ? (
                   <details className="mt-1" data-testid="details-response-headers">
                     <summary className="cursor-pointer text-xs text-muted-foreground hover:text-foreground">
