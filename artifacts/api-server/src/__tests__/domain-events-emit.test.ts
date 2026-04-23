@@ -12,6 +12,8 @@ import {
   emitVisitCreated,
   emitBillingPosted,
   emitBillingPaid,
+  emitBillingPaymentReceived,
+  emitBillingRefunded,
   emitVisitCancelled,
   emitLabResultFinalised,
   emitRadiologyResultFinalised,
@@ -202,6 +204,201 @@ describe("domain-event emits", () => {
     expect(typeof arg.payload.paidAt).toBe("string");
     // PII must not leak
     expect(JSON.stringify(arg.payload)).not.toMatch(/aadhaar|phone|address|email/i);
+  });
+
+  it("emits billing.payment_received per receipt with running balance and no PII", async () => {
+    emitBillingPaymentReceived({
+      orgId: 7,
+      bill: {
+        id: 555,
+        bill_number: "BILL/26/0001",
+        patient_id: 42,
+        bill_type: "OPD_consultation",
+        branch_id: 3,
+        net_amount: "500.00",
+      },
+      receipt: {
+        id: 9912,
+        receipt_number: "RCP-9912",
+        payment_mode: "card",
+        amount: "200.00",
+        card_last_4: "4242",
+        is_advance_payment: false,
+        created_at: new Date("2026-04-23T11:01:12Z"),
+      },
+      amountPaidAfter: "200.00",
+      balanceDueAfter: "300.00",
+      paymentStatusAfter: "partial",
+    });
+    await Promise.resolve();
+    expect(emitMock).toHaveBeenCalledTimes(1);
+    const arg = emitMock.mock.calls[0]![0]!;
+    expect(arg.eventType).toBe("billing.payment_received");
+    expect(arg.eventId).toBe("billing.payment_received:9912");
+    expect(arg.sourceBranchId).toBe(3);
+    expect(arg.payload).toMatchObject({
+      receiptId: 9912,
+      receiptNumber: "RCP-9912",
+      billId: 555,
+      billNumber: "BILL/26/0001",
+      patientId: 42,
+      branchId: 3,
+      paymentMode: "card",
+      amount: "200",
+      cardLast4: "4242",
+      isAdvancePayment: false,
+      netAmount: "500.00",
+      amountPaid: "200.00",
+      balanceDue: "300.00",
+      paymentStatus: "partial",
+      receivedAt: "2026-04-23T11:01:12.000Z",
+    });
+    // Strict PII guards: no patient name, no full PAN, no contact info
+    expect(JSON.stringify(arg.payload)).not.toMatch(
+      /aadhaar|phone|address|email|first_?name|last_?name|patientName|cardNumber|pan/i,
+    );
+  });
+
+  it("skips billing.payment_received when amount is zero or negative", async () => {
+    emitBillingPaymentReceived({
+      orgId: 7,
+      bill: { id: 555, branch_id: 3 } as any,
+      receipt: { id: 1, amount: "0" } as any,
+      amountPaidAfter: "0",
+      balanceDueAfter: "500.00",
+      paymentStatusAfter: "pending",
+    });
+    emitBillingPaymentReceived({
+      orgId: 7,
+      bill: { id: 555, branch_id: 3 } as any,
+      receipt: { id: 2, amount: -10 } as any,
+      amountPaidAfter: "0",
+      balanceDueAfter: "500.00",
+      paymentStatusAfter: "pending",
+    });
+    emitBillingPaymentReceived({
+      orgId: 7,
+      bill: { id: 555, branch_id: 3 } as any,
+      receipt: { id: 3, amount: null } as any,
+      amountPaidAfter: "0",
+      balanceDueAfter: "500.00",
+      paymentStatusAfter: "pending",
+    });
+    await Promise.resolve();
+    expect(emitMock).not.toHaveBeenCalled();
+  });
+
+  it("uses receipt id as billing.payment_received eventId for idempotency", async () => {
+    const opts = {
+      orgId: 7,
+      bill: { id: 555, branch_id: 3, net_amount: "500.00" } as any,
+      receipt: { id: 9912, amount: "200.00", payment_mode: "cash" } as any,
+      amountPaidAfter: "200.00",
+      balanceDueAfter: "300.00",
+      paymentStatusAfter: "partial",
+    };
+    emitBillingPaymentReceived(opts);
+    emitBillingPaymentReceived(opts);
+    await Promise.resolve();
+    expect(emitMock).toHaveBeenCalledTimes(2);
+    expect(emitMock.mock.calls[0]![0]!.eventId).toBe("billing.payment_received:9912");
+    expect(emitMock.mock.calls[1]![0]!.eventId).toBe("billing.payment_received:9912");
+  });
+
+  it("emits billing.refunded with absolute amount, reason, and post-refund balance", async () => {
+    emitBillingRefunded({
+      orgId: 7,
+      bill: {
+        id: 555,
+        bill_number: "BILL/26/0001",
+        patient_id: 42,
+        bill_type: "OPD_consultation",
+        branch_id: 3,
+        net_amount: "500.00",
+      },
+      originalReceipt: {
+        id: 9912,
+        receipt_number: "RCP-9912",
+        payment_mode: "card",
+        amount: "200.00",
+        card_last_4: "4242",
+      },
+      reversalReceiptNumber: "RCP-9920",
+      reason: "Card chargeback",
+      amountPaidAfter: "0",
+      balanceDueAfter: "500.00",
+      paymentStatusAfter: "pending",
+      refundedAt: new Date("2026-04-23T15:22:00Z"),
+    });
+    await Promise.resolve();
+    expect(emitMock).toHaveBeenCalledTimes(1);
+    const arg = emitMock.mock.calls[0]![0]!;
+    expect(arg.eventType).toBe("billing.refunded");
+    expect(arg.eventId).toBe("billing.refunded:9912");
+    expect(arg.sourceBranchId).toBe(3);
+    expect(arg.payload).toMatchObject({
+      originalReceiptId: 9912,
+      originalReceiptNumber: "RCP-9912",
+      reversalReceiptNumber: "RCP-9920",
+      billId: 555,
+      patientId: 42,
+      branchId: 3,
+      paymentMode: "card",
+      amount: "200",
+      cardLast4: "4242",
+      amountPaid: "0",
+      balanceDue: "500.00",
+      paymentStatus: "pending",
+      reason: "Card chargeback",
+      refundedAt: "2026-04-23T15:22:00.000Z",
+    });
+    expect(JSON.stringify(arg.payload)).not.toMatch(
+      /aadhaar|phone|address|email|patientName|cardNumber|pan/i,
+    );
+  });
+
+  it("normalises negative receipt amounts into positive refund amount", async () => {
+    emitBillingRefunded({
+      orgId: 7,
+      bill: { id: 555, branch_id: 3, net_amount: "500.00" } as any,
+      originalReceipt: { id: 9912, amount: "-200.00", payment_mode: "cash" } as any,
+      amountPaidAfter: "0",
+      balanceDueAfter: "500.00",
+      paymentStatusAfter: "pending",
+    });
+    await Promise.resolve();
+    const arg = emitMock.mock.calls[0]![0]!;
+    expect(arg.payload.amount).toBe("200");
+  });
+
+  it("skips billing.refunded when original receipt amount is zero", async () => {
+    emitBillingRefunded({
+      orgId: 7,
+      bill: { id: 555, branch_id: 3, net_amount: "500.00" } as any,
+      originalReceipt: { id: 9912, amount: "0" } as any,
+      amountPaidAfter: "0",
+      balanceDueAfter: "500.00",
+      paymentStatusAfter: "pending",
+    });
+    await Promise.resolve();
+    expect(emitMock).not.toHaveBeenCalled();
+  });
+
+  it("uses original receipt id as billing.refunded eventId for idempotency", async () => {
+    const opts = {
+      orgId: 7,
+      bill: { id: 555, branch_id: 3, net_amount: "500.00" } as any,
+      originalReceipt: { id: 9912, amount: "200.00", payment_mode: "cash" } as any,
+      amountPaidAfter: "0",
+      balanceDueAfter: "500.00",
+      paymentStatusAfter: "pending",
+    };
+    emitBillingRefunded(opts);
+    emitBillingRefunded(opts);
+    await Promise.resolve();
+    expect(emitMock).toHaveBeenCalledTimes(2);
+    expect(emitMock.mock.calls[0]![0]!.eventId).toBe("billing.refunded:9912");
+    expect(emitMock.mock.calls[1]![0]!.eventId).toBe("billing.refunded:9912");
   });
 
   it("emits visit.cancelled with stable eventId and source branch", async () => {

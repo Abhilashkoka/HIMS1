@@ -56,6 +56,8 @@ export const WebhookEvents = {
    * release.
    */
   BILLING_PAID:                 "billing.paid",
+  BILLING_PAYMENT_RECEIVED:     "billing.payment_received",
+  BILLING_REFUNDED:             "billing.refunded",
   LAB_RESULT_FINALISED:         "lab.result.finalised",
   RADIOLOGY_RESULT_FINALISED:   "radiology.result.finalised",
   ADMISSION_CREATED:            "admission.created",
@@ -98,6 +100,8 @@ export const WEBHOOK_EVENT_SCOPE: Record<WebhookEventName, "branch" | "org" | "e
   // Deprecated aliases — same scope as their canonical counterparts.
   "billing.posted":   "branch",
   "billing.paid":     "branch",
+  "billing.payment_received": "branch",
+  "billing.refunded": "branch",
   "visit.cancelled":  "branch",
   "lab.result.finalised":       "branch",
   "radiology.result.finalised": "branch",

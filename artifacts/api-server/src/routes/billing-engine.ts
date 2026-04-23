@@ -5,7 +5,12 @@ import { requireRbac, assertBranchAllowed } from "../middleware/require-permissi
 import { branchScopeRawClause } from "../lib/branch-scope";
 import { requireUserOrgId } from "../lib/tenant-scope";
 import { db, pool, patientBillsTable, paymentReceiptsTable, patientsTable, appointmentsTable, appointmentBillsTable, opdPaymentWaiversTable, billingCountersTable, cashShiftsTable, concessionRequestsTable, refundRequestsTable, paymentExceptionsTable } from "@workspace/db";
-import { emitBillingPosted, emitBillingPaid } from "../services/public-api/domain-events";
+import {
+  emitBillingPosted,
+  emitBillingPaid,
+  emitBillingPaymentReceived,
+  emitBillingRefunded,
+} from "../services/public-api/domain-events";
 import { paramId } from "../lib/query";
 
 const router: IRouter = Router();
@@ -825,7 +830,8 @@ router.post("/billing/engine/payments", requireRbac("billing",null,null,"create"
     `);
     const activeShift = activeShiftResult.rows[0] as any | undefined;
 
-    const receipts = [];
+    const receipts: any[] = [];
+    const receiptPaymentInputs: any[] = [];
     let shiftCashDelta = 0, shiftUpiDelta = 0, shiftCardDelta = 0, shiftOtherDelta = 0;
 
     for (const p of payments) {
@@ -859,6 +865,7 @@ router.post("/billing/engine/payments", requireRbac("billing",null,null,"create"
       `);
 
       receipts.push(receiptResult.rows[0]);
+      receiptPaymentInputs.push(p);
 
       if (mode === "cash" && p.denominations && Array.isArray(p.denominations)) {
         const receiptId = (receiptResult.rows[0] as any).id;
@@ -967,9 +974,45 @@ router.post("/billing/engine/payments", requireRbac("billing",null,null,"create"
       }
     }
 
+    const orgIdForEvents = Number(req.user?.orgId ?? bill.org_id ?? 0);
+
+    {
+      let runningPaid = previousPaid;
+      for (let i = 0; i < receipts.length; i++) {
+        const r = receipts[i] as any;
+        const rAmount = Number(r.amount) || 0;
+        runningPaid = Math.round((runningPaid + rAmount) * 100) / 100;
+        const runningBalance = Math.max(0, Math.round((netAmount - runningPaid) * 100) / 100);
+        const runningStatus = runningBalance <= 0 ? "paid" : runningPaid > 0 ? "partial" : "pending";
+        emitBillingPaymentReceived({
+          orgId: orgIdForEvents,
+          bill: {
+            id: Number(bill.id),
+            bill_number: bill.bill_number,
+            patient_id: bill.patient_id,
+            bill_type: bill.bill_type,
+            branch_id: bill.branch_id,
+            net_amount: bill.net_amount,
+          },
+          receipt: {
+            id: Number(r.id),
+            receipt_number: r.receipt_number,
+            payment_mode: r.payment_mode,
+            amount: r.amount,
+            card_last_4: r.card_last_4,
+            is_advance_payment: r.is_advance_payment,
+            created_at: r.created_at,
+          },
+          amountPaidAfter: String(runningPaid),
+          balanceDueAfter: String(runningBalance),
+          paymentStatusAfter: runningStatus,
+        });
+      }
+    }
+
     if (newStatus === "paid") {
       emitBillingPaid({
-        orgId: Number(req.user?.orgId ?? bill.org_id ?? 0),
+        orgId: orgIdForEvents,
         bill: {
           id: Number(bill.id),
           bill_number: bill.bill_number,
@@ -1098,19 +1141,53 @@ router.post("/billing/engine/receipts/:id/cancel", requireRbac("billing",null,nu
     `);
 
     const billResult = await db.execute(sql`SELECT * FROM patient_bills WHERE id = ${receipt.bill_id}`);
+    let postRefundBill: any = null;
+    let postRefundPaid = 0;
+    let postRefundBalance = 0;
+    let postRefundStatus = "pending";
     if (billResult.rows.length) {
       const bill = billResult.rows[0] as any;
-      const newPaid = Math.max(0, Number(bill.amount_paid) - Number(receipt.amount));
-      const newBalance = Number(bill.net_amount) - newPaid;
+      postRefundBill = bill;
+      postRefundPaid = Math.max(0, Number(bill.amount_paid) - Number(receipt.amount));
+      const rawBalance = Number(bill.net_amount) - postRefundPaid;
+      postRefundBalance = Math.round(Math.max(0, rawBalance) * 100) / 100;
+      postRefundPaid = Math.round(postRefundPaid * 100) / 100;
+      postRefundStatus = postRefundPaid <= 0 ? "pending" : "partial";
 
       await db.execute(sql`
         UPDATE patient_bills SET
-          amount_paid = ${String(Math.round(newPaid * 100) / 100)},
-          balance_due = ${String(Math.round(Math.max(0, newBalance) * 100) / 100)},
-          payment_status = ${newPaid <= 0 ? 'pending' : 'partial'},
+          amount_paid = ${String(postRefundPaid)},
+          balance_due = ${String(postRefundBalance)},
+          payment_status = ${postRefundStatus},
           last_updated_at = NOW()
         WHERE id = ${receipt.bill_id}
       `);
+    }
+
+    if (postRefundBill) {
+      emitBillingRefunded({
+        orgId: Number(req.user?.orgId ?? postRefundBill.org_id ?? 0),
+        bill: {
+          id: Number(postRefundBill.id),
+          bill_number: postRefundBill.bill_number,
+          patient_id: postRefundBill.patient_id,
+          bill_type: postRefundBill.bill_type,
+          branch_id: postRefundBill.branch_id,
+          net_amount: postRefundBill.net_amount,
+        },
+        originalReceipt: {
+          id: Number(receipt.id),
+          receipt_number: receipt.receipt_number,
+          payment_mode: receipt.payment_mode,
+          amount: receipt.amount,
+          card_last_4: receipt.card_last_4,
+        },
+        reversalReceiptNumber,
+        reason,
+        amountPaidAfter: String(postRefundPaid),
+        balanceDueAfter: String(postRefundBalance),
+        paymentStatusAfter: postRefundStatus,
+      });
     }
 
     res.json({ success: true, reversalReceipt: reversalReceiptNumber });

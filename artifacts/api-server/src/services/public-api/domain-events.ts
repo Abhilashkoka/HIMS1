@@ -128,6 +128,120 @@ export function emitBillingPaid(opts: {
   });
 }
 
+export function emitBillingPaymentReceived(opts: {
+  orgId: number;
+  bill: {
+    id: number;
+    bill_number?: string | null;
+    patient_id?: number | null;
+    bill_type?: string | null;
+    branch_id?: number | null;
+    net_amount?: string | number | null;
+  };
+  receipt: {
+    id: number;
+    receipt_number?: string | null;
+    payment_mode?: string | null;
+    amount?: string | number | null;
+    card_last_4?: string | null;
+    is_advance_payment?: boolean | null;
+    created_at?: string | Date | null;
+  };
+  amountPaidAfter: string | number;
+  balanceDueAfter: string | number;
+  paymentStatusAfter: string;
+}): void {
+  const r = opts.receipt;
+  const amount = r.amount == null ? 0 : Number(r.amount);
+  if (!Number.isFinite(amount) || amount <= 0) return;
+  const b = opts.bill;
+  const branch = b.branch_id == null ? null : Number(b.branch_id);
+  fire({
+    orgId: opts.orgId,
+    eventType: "billing.payment_received",
+    eventId: `billing.payment_received:${r.id}`,
+    sourceBranchId: branch,
+    payload: {
+      receiptId: r.id,
+      receiptNumber: r.receipt_number ?? null,
+      billId: b.id,
+      billNumber: b.bill_number ?? null,
+      patientId: b.patient_id ?? null,
+      billType: b.bill_type ?? null,
+      branchId: branch,
+      paymentMode: r.payment_mode ?? null,
+      amount: String(amount),
+      cardLast4: r.card_last_4 ?? null,
+      isAdvancePayment: r.is_advance_payment ?? false,
+      netAmount: b.net_amount == null ? null : String(b.net_amount),
+      amountPaid: String(opts.amountPaidAfter),
+      balanceDue: String(opts.balanceDueAfter),
+      paymentStatus: opts.paymentStatusAfter,
+      receivedAt: r.created_at
+        ? new Date(r.created_at).toISOString()
+        : new Date().toISOString(),
+    },
+  });
+}
+
+export function emitBillingRefunded(opts: {
+  orgId: number;
+  bill: {
+    id: number;
+    bill_number?: string | null;
+    patient_id?: number | null;
+    bill_type?: string | null;
+    branch_id?: number | null;
+    net_amount?: string | number | null;
+  };
+  originalReceipt: {
+    id: number;
+    receipt_number?: string | null;
+    payment_mode?: string | null;
+    amount?: string | number | null;
+    card_last_4?: string | null;
+  };
+  reversalReceiptNumber?: string | null;
+  reason?: string | null;
+  amountPaidAfter: string | number;
+  balanceDueAfter: string | number;
+  paymentStatusAfter: string;
+  refundedAt?: string | Date | null;
+}): void {
+  const r = opts.originalReceipt;
+  const amount = r.amount == null ? 0 : Math.abs(Number(r.amount));
+  if (!Number.isFinite(amount) || amount <= 0) return;
+  const b = opts.bill;
+  const branch = b.branch_id == null ? null : Number(b.branch_id);
+  fire({
+    orgId: opts.orgId,
+    eventType: "billing.refunded",
+    eventId: `billing.refunded:${r.id}`,
+    sourceBranchId: branch,
+    payload: {
+      originalReceiptId: r.id,
+      originalReceiptNumber: r.receipt_number ?? null,
+      reversalReceiptNumber: opts.reversalReceiptNumber ?? null,
+      billId: b.id,
+      billNumber: b.bill_number ?? null,
+      patientId: b.patient_id ?? null,
+      billType: b.bill_type ?? null,
+      branchId: branch,
+      paymentMode: r.payment_mode ?? null,
+      amount: String(amount),
+      cardLast4: r.card_last_4 ?? null,
+      netAmount: b.net_amount == null ? null : String(b.net_amount),
+      amountPaid: String(opts.amountPaidAfter),
+      balanceDue: String(opts.balanceDueAfter),
+      paymentStatus: opts.paymentStatusAfter,
+      reason: opts.reason ?? null,
+      refundedAt: opts.refundedAt
+        ? new Date(opts.refundedAt).toISOString()
+        : new Date().toISOString(),
+    },
+  });
+}
+
 export function emitVisitCancelled(opts: {
   orgId: number;
   visit: {

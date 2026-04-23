@@ -180,6 +180,78 @@ settlement that drops `balanceDue` to `0`.
 `paymentMode` is the single tender used (e.g. `cash`, `card`, `upi`,
 `cashless`) or `mixed` when the settlement combined multiple tenders.
 
+### `billing.payment_received`  *(branch)*
+
+Fires once for **every** successful receipt recorded by the billing
+engine payment flow (`POST /billing/engine/payments`). Unlike
+`billing.paid` (which only fires on full settlement), this event is
+emitted for *each* receipt in the request — useful for cashless and
+corporate flows that need to reconcile partial settlements in real
+time. Receipts with a non-positive amount are skipped.
+
+```json
+{
+  "receiptId": 9912,
+  "receiptNumber": "RCP-2026-0009912",
+  "billId": 73210,
+  "billNumber": "INV-2026-0073210",
+  "patientId": 4821,
+  "billType": "OPD_consultation",
+  "branchId": 3,
+  "paymentMode": "card",
+  "amount": "500.00",
+  "cardLast4": "4242",
+  "isAdvancePayment": false,
+  "netAmount": "1942.50",
+  "amountPaid": "500.00",
+  "balanceDue": "1442.50",
+  "paymentStatus": "partial",
+  "receivedAt": "2026-04-23T11:01:12.000Z"
+}
+```
+
+`amountPaid`, `balanceDue` and `paymentStatus` reflect the bill state
+**after** this receipt is applied (running totals when multiple
+receipts are submitted in one request). `cardLast4` is the only card
+detail ever included — full PAN is never emitted. The `eventId` is
+`billing.payment_received:<receiptId>`, so retries deliver the same
+id and consumers can dedupe.
+
+### `billing.refunded`  *(branch)*
+
+Fires when a previously recorded receipt is reversed via the
+billing-engine receipt reversal flow (`POST
+/billing/engine/receipts/:id/cancel`). One event per reversed
+receipt. Reversals of zero-amount receipts are skipped.
+
+```json
+{
+  "originalReceiptId": 9912,
+  "originalReceiptNumber": "RCP-2026-0009912",
+  "reversalReceiptNumber": "RCP-2026-0009920",
+  "billId": 73210,
+  "billNumber": "INV-2026-0073210",
+  "patientId": 4821,
+  "billType": "OPD_consultation",
+  "branchId": 3,
+  "paymentMode": "card",
+  "amount": "500.00",
+  "cardLast4": "4242",
+  "netAmount": "1942.50",
+  "amountPaid": "0",
+  "balanceDue": "1942.50",
+  "paymentStatus": "pending",
+  "reason": "Card chargeback",
+  "refundedAt": "2026-04-23T15:22:00.000Z"
+}
+```
+
+`amount` is the absolute value of the refunded amount (always
+positive). `amountPaid`, `balanceDue` and `paymentStatus` reflect
+the bill state **after** the refund is applied. The `eventId` is
+`billing.refunded:<originalReceiptId>`, keyed off the original
+receipt so re-deliveries are idempotent.
+
 ### `visit.cancelled`  *(branch)*
 
 Fires when an OPD visit transitions to status `cancelled`. Same
