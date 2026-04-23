@@ -20,6 +20,41 @@ import { Link } from "wouter";
 
 const API = import.meta.env.VITE_API_URL || "/api";
 
+// localStorage helpers shared by the Active subscriptions table and the
+// Recent deliveries log. Hoisted to module scope so the deliveries-log
+// useState initializers (which run synchronously on first render) can read
+// persisted values too — same lazy-initial-state pattern as the
+// subscriptions table, no flash of unfiltered rows.
+function readLS(key: string): string | null {
+  if (typeof window === "undefined") return null;
+  try { return window.localStorage.getItem(key); } catch { return null; }
+}
+function writeLS(key: string, value: string | null) {
+  if (typeof window === "undefined") return;
+  try {
+    if (value == null || value === "") window.localStorage.removeItem(key);
+    else window.localStorage.setItem(key, value);
+  } catch { /* quota / disabled storage — fall back to in-memory only */ }
+}
+function readNumericLS(key: string): string {
+  const raw = readLS(key);
+  if (raw == null || raw === "") return "";
+  const n = Number(raw);
+  return Number.isFinite(n) && n >= 0 ? raw : "";
+}
+
+// Persistence keys for the Recent deliveries log filters. Same admin
+// quality-of-life win as the subscriptions table (Task #275): keep the
+// Status / Event type / URL / Branch / Page size choices across reloads
+// so admins triaging the same partner repeatedly don't have to re-enter
+// them.
+const DEL_STATUS_KEY = "hims.webhookDeliveries.status";
+const DEL_EVENT_KEY = "hims.webhookDeliveries.event";
+const DEL_URL_KEY = "hims.webhookDeliveries.url";
+const DEL_BRANCH_KEY = "hims.webhookDeliveries.branch";
+const DEL_PAGE_SIZE_KEY = "hims.webhookDeliveries.pageSize";
+const VALID_DEL_STATUSES = ["all", "delivered", "failed", "pending"];
+
 interface Subscription {
   id: number;
   url: string;
@@ -242,17 +277,8 @@ export default function WebhookSubscriptions() {
   const SUB_SORT_KEY = "hims.webhookSubs.sort";
   const SUB_MIN_MB_KEY = "hims.webhookSubs.minMb";
   const SUB_MIN_ROWS_KEY = "hims.webhookSubs.minRows";
-  function readLS(key: string): string | null {
-    if (typeof window === "undefined") return null;
-    try { return window.localStorage.getItem(key); } catch { return null; }
-  }
-  function writeLS(key: string, value: string | null) {
-    if (typeof window === "undefined") return;
-    try {
-      if (value == null || value === "") window.localStorage.removeItem(key);
-      else window.localStorage.setItem(key, value);
-    } catch { /* quota / disabled storage — fall back to in-memory only */ }
-  }
+  // readLS / writeLS / readNumericLS are hoisted to module scope (top of
+  // file) so the deliveries-log filters can share them.
   // Includes the URL and Branch sort modes added in #272 so a persisted
   // url_asc / branch_desc choice is restored on reload too.
   const VALID_SORTS: SubSort[] = [
@@ -289,12 +315,7 @@ export default function WebhookSubscriptions() {
   // input like "" or "0.5" without round-tripping through Number();
   // anything not parseable as a finite non-negative number is dropped
   // on read so garbage in localStorage falls back to "no filter".
-  function readNumericLS(key: string): string {
-    const raw = readLS(key);
-    if (raw == null || raw === "") return "";
-    const n = Number(raw);
-    return Number.isFinite(n) && n >= 0 ? raw : "";
-  }
+  // (readNumericLS is defined at module scope alongside readLS/writeLS.)
   const [minMb, setMinMb] = useState<string>(() => readNumericLS(SUB_MIN_MB_KEY));
   const [minRows, setMinRows] = useState<string>(() => readNumericLS(SUB_MIN_ROWS_KEY));
 
@@ -329,12 +350,41 @@ export default function WebhookSubscriptions() {
     },
   });
 
-  // Filters for the deliveries log
-  const [statusFilter, setStatusFilter] = useState<string>("all");
-  const [eventFilter, setEventFilter] = useState("");
-  const [urlFilter, setUrlFilter] = useState("");
-  const [branchFilter, setBranchFilter] = useState<string>("any");
-  const [pageSize, setPageSize] = useState(50);
+  // Filters for the deliveries log. Lazy-initialized from localStorage so
+  // the admin's last-used filters survive a reload without a flash of
+  // unfiltered rows. See DEL_*_KEY at the top of this file. Branch ids
+  // are validated lazily in the markup (an unknown id just falls back
+  // to "Any branch" semantics on the server) — no need to gate on
+  // branchesQuery here, otherwise we'd lose the persisted value on the
+  // first render before branches load.
+  const [statusFilter, setStatusFilter] = useState<string>(() => {
+    const raw = readLS(DEL_STATUS_KEY);
+    return raw && VALID_DEL_STATUSES.includes(raw) ? raw : "all";
+  });
+  const [eventFilter, setEventFilter] = useState(() => readLS(DEL_EVENT_KEY) ?? "");
+  const [urlFilter, setUrlFilter] = useState(() => readLS(DEL_URL_KEY) ?? "");
+  const [branchFilter, setBranchFilter] = useState<string>(() => {
+    const raw = readLS(DEL_BRANCH_KEY);
+    if (!raw) return "any";
+    if (raw === "any" || raw === "__all__") return raw;
+    // Numeric branch id — accept any positive integer; if the branch no
+    // longer exists the server simply returns no rows for it, which is
+    // the same UX as picking a stale branch from the dropdown.
+    return /^\d+$/.test(raw) ? raw : "any";
+  });
+  const [pageSize, setPageSize] = useState<number>(() => {
+    const raw = readLS(DEL_PAGE_SIZE_KEY);
+    const n = raw == null ? NaN : Number(raw);
+    // Page size grows in increments of 50 via "Load 50 more"; clamp to a
+    // sane range so a tampered/legacy value can't ask for millions of rows.
+    return Number.isFinite(n) && n >= 50 && n <= 10000 ? n : 50;
+  });
+
+  useEffect(() => { writeLS(DEL_STATUS_KEY, statusFilter === "all" ? null : statusFilter); }, [statusFilter]);
+  useEffect(() => { writeLS(DEL_EVENT_KEY, eventFilter); }, [eventFilter]);
+  useEffect(() => { writeLS(DEL_URL_KEY, urlFilter); }, [urlFilter]);
+  useEffect(() => { writeLS(DEL_BRANCH_KEY, branchFilter === "any" ? null : branchFilter); }, [branchFilter]);
+  useEffect(() => { writeLS(DEL_PAGE_SIZE_KEY, pageSize === 50 ? null : String(pageSize)); }, [pageSize]);
 
   const deliveriesQuery = useQuery<{ rows: Delivery[]; total: number; limit: number; offset: number }>({
     queryKey: ["public-api-webhook-deliveries", statusFilter, eventFilter, urlFilter, branchFilter, pageSize],
