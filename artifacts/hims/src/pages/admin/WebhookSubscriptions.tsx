@@ -9,7 +9,8 @@ import { Label } from "@/components/ui/label";
 import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
-import { Webhook, Plus, Trash2, GitBranch, Globe } from "lucide-react";
+import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
+import { Webhook, Plus, Trash2, GitBranch, Globe, Send } from "lucide-react";
 
 const API = import.meta.env.VITE_API_URL || "/api";
 
@@ -142,6 +143,47 @@ export default function WebhookSubscriptions() {
     onError: (e: Error) => toast({ title: "Failed to create subscription", description: e.message, variant: "destructive" }),
   });
 
+  // Test-event dialog (org admins). branchSel: "" = org-wide, otherwise stringified id.
+  const [testTarget, setTestTarget] = useState<Subscription | null>(null);
+  const [testBranch, setTestBranch] = useState<string>("");
+
+  const sendTest = useMutation({
+    mutationFn: (vars: { sub: Subscription; branchId: number | null }) => {
+      const events = vars.sub.event_types ?? vars.sub.eventTypes ?? [];
+      const body: Record<string, unknown> = {};
+      if (events.length > 0) body.eventType = events[0];
+      // Org admins explicitly choose the source branch (null = org-wide).
+      // Branch admins are pinned server-side and must not send branchId.
+      if (isOrgAdmin && vars.branchId != null) body.branchId = vars.branchId;
+      return jsonFetch<{ eventId: number; queued: number }>(
+        "/public-api/webhooks/test",
+        { method: "POST", body: JSON.stringify(body) },
+      );
+    },
+    onSuccess: (out) => {
+      qc.invalidateQueries({ queryKey: ["public-api-webhook-deliveries"] });
+      setTestTarget(null);
+      toast({
+        title: "Test event sent",
+        description: out.queued > 0
+          ? `Queued ${out.queued} delivery${out.queued === 1 ? "" : "s"} — see Recent deliveries.`
+          : "Event recorded but no subscribers matched.",
+      });
+    },
+    onError: (e: Error) => toast({ title: "Failed to send test", description: e.message, variant: "destructive" }),
+  });
+
+  function onClickSendTest(sub: Subscription) {
+    if (isOrgAdmin) {
+      // Prefill the picker from the subscription's own scope.
+      setTestBranch(sub.branch_id == null ? "" : String(sub.branch_id));
+      setTestTarget(sub);
+    } else {
+      // Branch admins: fire immediately, server pins the branch.
+      sendTest.mutate({ sub, branchId: null });
+    }
+  }
+
   const remove = useMutation({
     mutationFn: (id: number) => jsonFetch<{ ok: true }>(`/public-api/webhooks/${id}`, { method: "DELETE" }),
     onSuccess: () => {
@@ -266,7 +308,18 @@ export default function WebhookSubscriptions() {
                             ))}
                           </div>
                         </td>
-                        <td className="px-4 py-2 text-right">
+                        <td className="px-4 py-2 text-right whitespace-nowrap">
+                          <Button
+                            size="sm"
+                            variant="outline"
+                            className="mr-2"
+                            onClick={() => onClickSendTest(s)}
+                            disabled={sendTest.isPending && sendTest.variables?.sub.id === s.id}
+                            data-testid={`button-test-webhook-${s.id}`}
+                          >
+                            <Send className="h-4 w-4 mr-1" />
+                            {sendTest.isPending && sendTest.variables?.sub.id === s.id ? "Sending..." : "Send test"}
+                          </Button>
                           <Button
                             size="sm"
                             variant="ghost"
@@ -423,6 +476,47 @@ export default function WebhookSubscriptions() {
           )}
         </CardContent>
       </Card>
+
+      <Dialog open={testTarget !== null} onOpenChange={(open) => { if (!open) setTestTarget(null); }}>
+        <DialogContent data-testid="dialog-send-test">
+          <DialogHeader>
+            <DialogTitle>Send test event</DialogTitle>
+            <DialogDescription>
+              Fires a synthetic <code>{testTarget?.event_types?.[0] ?? testTarget?.eventTypes?.[0] ?? "ping.test"}</code> event.
+              Pick the source branch for the event — only subscriptions whose
+              scope matches will receive the delivery.
+            </DialogDescription>
+          </DialogHeader>
+          <div className="space-y-2">
+            <Label>Source branch</Label>
+            <Select value={testBranch === "" ? "__all__" : testBranch} onValueChange={(v) => setTestBranch(v === "__all__" ? "" : v)}>
+              <SelectTrigger data-testid="select-test-branch">
+                <SelectValue />
+              </SelectTrigger>
+              <SelectContent>
+                <SelectItem value="__all__">All branches (org-wide)</SelectItem>
+                {(branchesQuery.data ?? []).map((b) => (
+                  <SelectItem key={b.id} value={String(b.id)}>{b.name}</SelectItem>
+                ))}
+              </SelectContent>
+            </Select>
+            <p className="text-xs text-muted-foreground">
+              Defaulted to this subscription's scope. Pick a different branch to verify cross-scope filtering.
+            </p>
+          </div>
+          <DialogFooter>
+            <Button variant="ghost" onClick={() => setTestTarget(null)} disabled={sendTest.isPending}>Cancel</Button>
+            <Button
+              onClick={() => testTarget && sendTest.mutate({ sub: testTarget, branchId: testBranch === "" ? null : Number(testBranch) })}
+              disabled={sendTest.isPending}
+              data-testid="button-confirm-send-test"
+            >
+              <Send className="h-4 w-4 mr-1" />
+              {sendTest.isPending ? "Sending..." : "Send test event"}
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
     </div>
   );
 }
