@@ -463,8 +463,11 @@ router.delete("/admin/departments/:id", requireAuth, requireRbac("admin",null,nu
     if (!row) { res.status(404).json({ error: "Not found" }); return; }
     res.json({ success: true, id });
   } catch (err: any) {
-    if (err?.code === "23503") {
-      res.status(409).json({ error: "Cannot delete: department is referenced by doctors, employees, or other records. Reassign or remove them first, or mark the department inactive." });
+    const pgCode = err?.code ?? err?.cause?.code;
+    const pgTable = err?.table ?? err?.cause?.table;
+    if (pgCode === "23503") {
+      const ref = pgTable ? ` (referenced by ${pgTable})` : "";
+      res.status(409).json({ error: `Cannot delete: department is still in use${ref}. Reassign or remove the linked doctors / employees / records first, or mark the department inactive instead.` });
       return;
     }
     dbError(res, err);
