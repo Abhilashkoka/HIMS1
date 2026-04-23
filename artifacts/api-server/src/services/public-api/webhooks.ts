@@ -254,6 +254,11 @@ export interface ListSubscriptionsOptions {
   // Matches the previous client-side filter behaviour.
   minBytes?: number | null;
   minRows?: number | null;
+  // Case-insensitive substring filter on `url`. Lets admins jump
+  // straight to a known partner endpoint (e.g. "the webhook hitting
+  // acme.com/hooks") without paging through the full list. Falsy /
+  // whitespace-only values are treated as "no filter".
+  urlQuery?: string | null;
   // Limit/offset pagination so orgs with hundreds of subscriptions
   // don't ship the full list (and render one giant table) on every
   // load. `limit` is clamped to [1, 200]; `null`/missing keeps the
@@ -327,6 +332,25 @@ export async function listSubscriptions(
     ? sql`AND delivery_rows > ${Math.floor(minRows)}`
     : sql``;
 
+  // URL substring filter — case-insensitive, applied in the inner
+  // SELECT alongside the org/branch clauses so it can use the existing
+  // index scan and avoids aggregating bytes/rows for rows the admin
+  // is going to hide anyway. The user-supplied substring is escaped
+  // for ILIKE so `%` and `_` typed into the search input behave as
+  // literals (an admin pasting "v1/hooks_in" should not accidentally
+  // match every URL with "in"). Whitespace-only is treated as "no
+  // filter" so an empty search input doesn't change the result set.
+  const urlQueryRaw = typeof opts.urlQuery === "string" ? opts.urlQuery.trim() : "";
+  const hasUrlFilter = urlQueryRaw.length > 0;
+  let urlClause = sql``;
+  if (hasUrlFilter) {
+    const escaped = urlQueryRaw
+      .replace(/\\/g, "\\\\")
+      .replace(/%/g, "\\%")
+      .replace(/_/g, "\\_");
+    urlClause = sql`AND s.url ILIKE ${"%" + escaped + "%"}`;
+  }
+
   // Pagination. `limit == null` keeps the historical "all rows"
   // behaviour for backwards compatibility (older callers, tests).
   // When the caller does pass a limit, clamp to a sane window so a
@@ -360,6 +384,7 @@ export async function listSubscriptions(
       ) b ON b.subscription_id = s.id
       WHERE s.org_id = ${orgId}
         ${branchClause}
+        ${urlClause}
     ) s
     WHERE TRUE
       ${minBytesClause}
@@ -370,7 +395,10 @@ export async function listSubscriptions(
 
   // Pre-filter total so the UI can render "X of Y match the filter"
   // without an extra round trip. Cheap COUNT(*) over the same scope —
-  // no LEFT JOIN needed since thresholds are not applied here.
+  // no LEFT JOIN needed since thresholds are not applied here. The
+  // URL filter is intentionally NOT applied here so `total` continues
+  // to reflect the absolute org/branch scope size; the URL filter is
+  // a search-style narrowing and contributes to filteredTotal only.
   const totalRes = await db.execute(sql`
     SELECT COUNT(*)::bigint AS total
     FROM webhook_subscriptions s
@@ -388,7 +416,8 @@ export async function listSubscriptions(
   let filteredTotal = total;
   const hasThresholdFilter =
     (Number.isFinite(minBytes) && minBytes > 0) ||
-    (Number.isFinite(minRows) && minRows > 0);
+    (Number.isFinite(minRows) && minRows > 0) ||
+    hasUrlFilter;
   if (hasThresholdFilter) {
     const filteredRes = await db.execute(sql`
       SELECT COUNT(*)::bigint AS total
@@ -408,6 +437,7 @@ export async function listSubscriptions(
         ) b ON b.subscription_id = s.id
         WHERE s.org_id = ${orgId}
           ${branchClause}
+          ${urlClause}
       ) s
       WHERE TRUE
         ${minBytesClause}

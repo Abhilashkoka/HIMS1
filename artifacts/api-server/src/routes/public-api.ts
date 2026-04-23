@@ -212,10 +212,15 @@ router.get(
     // partner integrations and scripts keep working.
     const limitRaw = typeof req.query.limit === "string" ? Number(req.query.limit) : NaN;
     const offsetRaw = typeof req.query.offset === "string" ? Number(req.query.offset) : NaN;
+    // Optional case-insensitive substring filter on the subscription
+    // URL — lets admins jump straight to a known partner endpoint
+    // when troubleshooting (e.g. ?url=acme.com/hooks).
+    const urlQueryRaw = typeof req.query.url === "string" ? req.query.url : "";
     const out = await listSubscriptions(orgIdOf(req), scope, {
       sort,
       minBytes: Number.isFinite(minBytesRaw) ? minBytesRaw : null,
       minRows:  Number.isFinite(minRowsRaw)  ? minRowsRaw  : null,
+      urlQuery: urlQueryRaw || null,
       limit:    Number.isFinite(limitRaw)    ? limitRaw    : null,
       offset:   Number.isFinite(offsetRaw)   ? offsetRaw   : null,
     });

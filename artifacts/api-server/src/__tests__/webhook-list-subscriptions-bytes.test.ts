@@ -54,6 +54,8 @@ vi.mock("@workspace/db", () => ({
         text.includes("from webhook_subscriptions s") &&
         !text.includes("left join")
       ) {
+        // The pre-filter `total` deliberately ignores the URL filter
+        // (it reflects org/branch scope size only). Mirror that here.
         const orgId = Number(params[0]);
         const branchScoped = text.includes("= any(");
         const branchIds = branchScoped
@@ -66,6 +68,15 @@ vi.mock("@workspace/db", () => ({
           .length;
         return { rows: [{ total }] };
       }
+
+      // listSubscriptions filteredTotal — wraps the LEFT JOIN
+      // subquery in `SELECT COUNT(*)::bigint`. Detect the outer COUNT
+      // before falling into the row-query branch so the production
+      // code's `fRow.total` read picks up a real number.
+      const isFilteredCount =
+        text.startsWith("select count(*)") &&
+        text.includes("from webhook_subscriptions s") &&
+        text.includes("left join");
 
       // listSubscriptions — recognise by the new LEFT JOIN aggregation
       // selecting bytes_held grouped from webhook_deliveries.
@@ -93,6 +104,22 @@ vi.mock("@workspace/db", () => ({
         const branchIds = branchScoped
           ? String(params[nextParam++] ?? "").replace(/[{}]/g, "").split(",").filter(Boolean).map(Number)
           : null;
+        // URL filter — emitted as `s.url ilike ?` in the SQL inner
+        // WHERE, immediately after the branch clause. Detect by text
+        // and consume the next positional param so it lines up with
+        // the threshold counter that follows.
+        const hasUrl = text.includes("s.url ilike");
+        const urlPattern: string | null = hasUrl
+          ? String(params[nextParam++] ?? "")
+          : null;
+        const matchesUrl = (s: Sub) => {
+          if (urlPattern == null) return true;
+          // Strip the surrounding %s and the LIKE escapes the production
+          // code added — the test data uses no special chars so a plain
+          // case-insensitive substring match is equivalent.
+          const needle = urlPattern.slice(1, -1).toLowerCase();
+          return s.url.toLowerCase().includes(needle);
+        };
         // Threshold filters: clauses are added in this order in the SQL
         // (bytes first, then rows), so consume their parameters in the
         // same order. Strict ">" — boundary rows are excluded.
@@ -104,6 +131,7 @@ vi.mock("@workspace/db", () => ({
           .filter(s => s.org_id === orgId)
           .filter(s => branchIds == null
             || (s.branch_id != null && branchIds.includes(s.branch_id)))
+          .filter(matchesUrl)
           .map(s => ({
             id: s.id,
             branch_id: s.branch_id,
@@ -116,6 +144,13 @@ vi.mock("@workspace/db", () => ({
           }))
           .filter(r => minBytes == null || r.bytes_held > minBytes)
           .filter(r => minRows == null || r.delivery_rows > minRows);
+        // filteredTotal query: SELECT COUNT(*) wrapping the same
+        // subquery. Return the count rather than the row list so the
+        // production code's `fRow.total` read works. The count must
+        // reflect every active filter (branch + url + thresholds).
+        if (isFilteredCount) {
+          return { rows: [{ total: mapped.length }] };
+        }
         // Sort: mirror the production ORDER BY clauses. All non-default
         // sorts use `id DESC` as the tie-breaker.
         if (text.includes("order by bytes_held desc")) {
@@ -347,6 +382,47 @@ describe("listSubscriptions — per-subscription bytes_held", () => {
       const out = await listSubscriptions(7, null, { minBytes: 10_000 });
       expect(out.rows).toEqual([]);
       expect(out.total).toBe(3);
+    });
+  });
+
+  describe("server-side URL substring filter", () => {
+    it("filters subscriptions by case-insensitive URL substring", async () => {
+      subs.push({ id: 1, org_id: 7, branch_id: null, url: "https://acme.com/hooks/v1" });
+      subs.push({ id: 2, org_id: 7, branch_id: null, url: "https://OTHER.example/in" });
+      subs.push({ id: 3, org_id: 7, branch_id: null, url: "https://acme.com/billing" });
+
+      // Case-insensitive substring matching just acme rows.
+      const out = await listSubscriptions(7, null, { urlQuery: "ACME.com" });
+      expect((out.rows as Array<{ id: number }>).map(r => r.id).sort()).toEqual([1, 3]);
+      // total reflects org/branch scope (3), filteredTotal reflects the URL filter (2).
+      expect(out.total).toBe(3);
+      expect(out.filteredTotal).toBe(2);
+
+      // Whitespace-only is treated as no filter.
+      const noop = await listSubscriptions(7, null, { urlQuery: "   " });
+      expect((noop.rows as Array<{ id: number }>).length).toBe(3);
+      expect(noop.filteredTotal).toBe(3);
+
+      // No matches — empty page, filteredTotal=0, total still 3.
+      const none = await listSubscriptions(7, null, { urlQuery: "no-such-host" });
+      expect((none.rows as Array<{ id: number }>).length).toBe(0);
+      expect(none.total).toBe(3);
+      expect(none.filteredTotal).toBe(0);
+    });
+
+    it("combines URL filter with limit/offset pagination", async () => {
+      for (let i = 1; i <= 5; i++) {
+        subs.push({ id: i, org_id: 7, branch_id: null, url: `https://acme.com/hook-${i}` });
+      }
+      subs.push({ id: 99, org_id: 7, branch_id: null, url: "https://other.example/hook" });
+
+      const page1 = await listSubscriptions(7, null, { urlQuery: "acme", limit: 2, offset: 0 });
+      expect((page1.rows as Array<{ id: number }>).map(r => r.id)).toEqual([5, 4]);
+      expect(page1.total).toBe(6);
+      expect(page1.filteredTotal).toBe(5);
+
+      const page2 = await listSubscriptions(7, null, { urlQuery: "acme", limit: 2, offset: 2 });
+      expect((page2.rows as Array<{ id: number }>).map(r => r.id)).toEqual([3, 2]);
     });
   });
 

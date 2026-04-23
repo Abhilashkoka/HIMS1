@@ -277,6 +277,10 @@ export default function WebhookSubscriptions() {
   const SUB_SORT_KEY = "hims.webhookSubs.sort";
   const SUB_MIN_MB_KEY = "hims.webhookSubs.minMb";
   const SUB_MIN_ROWS_KEY = "hims.webhookSubs.minRows";
+  // URL search filter — case-insensitive substring matched server-side
+  // against the subscription URL. Persisted across reloads so admins
+  // troubleshooting the same partner don't have to retype it.
+  const SUB_URL_KEY = "hims.webhookSubs.url";
   // readLS / writeLS / readNumericLS are hoisted to module scope (top of
   // file) so the deliveries-log filters can share them.
   // Includes the URL and Branch sort modes added in #272 so a persisted
@@ -293,9 +297,13 @@ export default function WebhookSubscriptions() {
   // consulted when the URL is bare. `useSearch` keeps us subscribed so
   // back/forward navigation also re-syncs state below.
   const search = useSearch();
-  function readUrlParams(qs: string): { subSort: SubSort; minMb: string; minRows: string } | null {
+  function readUrlParams(
+    qs: string,
+  ): { subSort: SubSort; minMb: string; minRows: string; subUrlQuery: string } | null {
     const p = new URLSearchParams(qs);
-    if (!p.has("subSort") && !p.has("minMb") && !p.has("minRows")) return null;
+    if (
+      !p.has("subSort") && !p.has("minMb") && !p.has("minRows") && !p.has("url")
+    ) return null;
     const rawSort = p.get("subSort");
     const sort: SubSort = (VALID_SORTS as string[]).includes(rawSort ?? "")
       ? (rawSort as SubSort)
@@ -309,6 +317,7 @@ export default function WebhookSubscriptions() {
       subSort: sort,
       minMb: sanitizeNum(p.get("minMb")),
       minRows: sanitizeNum(p.get("minRows")),
+      subUrlQuery: p.get("url") ?? "",
     };
   }
 
@@ -352,6 +361,11 @@ export default function WebhookSubscriptions() {
     const fromUrl = readUrlParams(typeof window === "undefined" ? "" : window.location.search);
     if (fromUrl) return fromUrl.minRows;
     return readNumericLS(SUB_MIN_ROWS_KEY);
+  });
+  const [subUrlQuery, setSubUrlQuery] = useState<string>(() => {
+    const fromUrl = readUrlParams(typeof window === "undefined" ? "" : window.location.search);
+    if (fromUrl) return fromUrl.subUrlQuery;
+    return readLS(SUB_URL_KEY) ?? "";
   });
 
   // Pagination for the Active subscriptions table. Pushed to the
@@ -428,6 +442,7 @@ export default function WebhookSubscriptions() {
   useEffect(() => { writeLS(SUB_SORT_KEY, subSort); }, [subSort]);
   useEffect(() => { writeLS(SUB_MIN_MB_KEY, minMb.trim()); }, [minMb]);
   useEffect(() => { writeLS(SUB_MIN_ROWS_KEY, minRows.trim()); }, [minRows]);
+  useEffect(() => { writeLS(SUB_URL_KEY, subUrlQuery.trim()); }, [subUrlQuery]);
   // Reset to the first page whenever the sort/filter change — otherwise
   // an admin who was on page 7 and then narrows the filter to two
   // matching rows would see an empty table. Page-size resets are
@@ -435,7 +450,7 @@ export default function WebhookSubscriptions() {
   useEffect(() => {
     if (subPage !== 0) updatePagerUrl({ page: 0 });
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [subSort, minMb, minRows]);
+  }, [subSort, minMb, minRows, subUrlQuery]);
 
   // Re-sync state from the URL whenever it changes post-mount (back/forward,
   // or a sibling component navigating). URL wins when any of our params are
@@ -447,6 +462,7 @@ export default function WebhookSubscriptions() {
     setSubSort((prev) => (prev === fromUrl.subSort ? prev : fromUrl.subSort));
     setMinMb((prev) => (prev === fromUrl.minMb ? prev : fromUrl.minMb));
     setMinRows((prev) => (prev === fromUrl.minRows ? prev : fromUrl.minRows));
+    setSubUrlQuery((prev) => (prev === fromUrl.subUrlQuery ? prev : fromUrl.subUrlQuery));
   }, [search]);
 
   // Mirror state into the URL via replaceState (not push) so history isn't
@@ -459,13 +475,15 @@ export default function WebhookSubscriptions() {
     if (mb) params.set("minMb", mb); else params.delete("minMb");
     const rw = minRows.trim();
     if (rw) params.set("minRows", rw); else params.delete("minRows");
+    const uq = subUrlQuery.trim();
+    if (uq) params.set("url", uq); else params.delete("url");
     const qs = params.toString();
     const next = `${window.location.pathname}${qs ? `?${qs}` : ""}${window.location.hash}`;
     const current = `${window.location.pathname}${window.location.search}${window.location.hash}`;
     if (next !== current) {
       window.history.replaceState(window.history.state, "", next);
     }
-  }, [subSort, minMb, minRows]);
+  }, [subSort, minMb, minRows, subUrlQuery]);
 
   const subsQuery = useQuery<{
     rows: Subscription[];
@@ -474,7 +492,7 @@ export default function WebhookSubscriptions() {
     limit?: number | null;
     offset?: number | null;
   }>({
-    queryKey: ["public-api-webhooks", subSort, minMb, minRows, subPageSize, subPage],
+    queryKey: ["public-api-webhooks", subSort, minMb, minRows, subUrlQuery, subPageSize, subPage],
     queryFn: () => {
       const qs = new URLSearchParams();
       // Only the bytes/rows storage sorts are understood by the server;
@@ -493,6 +511,8 @@ export default function WebhookSubscriptions() {
       if (minRows.trim() !== "" && Number.isFinite(mr) && mr > 0) {
         qs.set("minRows", String(Math.floor(mr)));
       }
+      const urlQ = subUrlQuery.trim();
+      if (urlQ !== "") qs.set("url", urlQ);
       qs.set("limit", String(subPageSize));
       qs.set("offset", String(subPage * subPageSize));
       return jsonFetch<{
@@ -1310,11 +1330,25 @@ export default function WebhookSubscriptions() {
           <CardDescription>
             {subsQuery.isLoading
               ? "Loading..."
-              : (minMb.trim() !== "" || minRows.trim() !== "")
+              : (minMb.trim() !== "" || minRows.trim() !== "" || subUrlQuery.trim() !== "")
               ? `${subsFilteredTotal} of ${subsTotal} subscription${subsTotal === 1 ? "" : "s"} match the filter.`
               : `${subsTotal} subscription${subsTotal === 1 ? "" : "s"}.`}
           </CardDescription>
           <div className="flex flex-wrap items-end gap-3 pt-2">
+            <div className="flex flex-col gap-1">
+              <Label htmlFor="filter-sub-url" className="text-xs text-muted-foreground">
+                URL contains
+              </Label>
+              <Input
+                id="filter-sub-url"
+                type="search"
+                placeholder="e.g. acme.com/hooks"
+                value={subUrlQuery}
+                onChange={(e) => setSubUrlQuery(e.target.value)}
+                className="h-8 w-64"
+                data-testid="input-filter-sub-url"
+              />
+            </div>
             <div className="flex flex-col gap-1">
               <Label htmlFor="filter-min-mb" className="text-xs text-muted-foreground">
                 Storage &gt; (MB)
@@ -1349,12 +1383,12 @@ export default function WebhookSubscriptions() {
                 data-testid="input-filter-min-rows"
               />
             </div>
-            {(minMb.trim() !== "" || minRows.trim() !== "") && (
+            {(minMb.trim() !== "" || minRows.trim() !== "" || subUrlQuery.trim() !== "") && (
               <Button
                 type="button"
                 size="sm"
                 variant="ghost"
-                onClick={() => { setMinMb(""); setMinRows(""); }}
+                onClick={() => { setMinMb(""); setMinRows(""); setSubUrlQuery(""); }}
                 data-testid="button-clear-subs-filter"
               >
                 Clear filter
@@ -1402,7 +1436,7 @@ export default function WebhookSubscriptions() {
         <CardContent className="p-0">
           {subs.length === 0 && !subsQuery.isLoading ? (
             <p className="text-sm text-muted-foreground text-center py-8">
-              {subsTotal > 0 && (minMb.trim() !== "" || minRows.trim() !== "")
+              {subsTotal > 0 && (minMb.trim() !== "" || minRows.trim() !== "" || subUrlQuery.trim() !== "")
                 ? "No subscriptions match the current filters."
                 : "No subscriptions yet."}
             </p>
