@@ -1,0 +1,4 @@
+# Playwright run outputs — never check these in.
+test-results/
+playwright-report/
+.last-run.json
