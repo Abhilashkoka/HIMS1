@@ -89,14 +89,21 @@ vi.mock("@workspace/db", () => ({
         }
         // Branch-scoped variant additionally has "= any(" in the text.
         const branchScoped = text.includes("= any(");
+        let nextParam = 1;
         const branchIds = branchScoped
-          ? String(params[1] ?? "").replace(/[{}]/g, "").split(",").filter(Boolean).map(Number)
+          ? String(params[nextParam++] ?? "").replace(/[{}]/g, "").split(",").filter(Boolean).map(Number)
           : null;
-        const filtered = subs
+        // Threshold filters: clauses are added in this order in the SQL
+        // (bytes first, then rows), so consume their parameters in the
+        // same order. Strict ">" — boundary rows are excluded.
+        const hasMinBytes = text.includes("and bytes_held >");
+        const minBytes = hasMinBytes ? Number(params[nextParam++]) : null;
+        const hasMinRows = text.includes("and delivery_rows >");
+        const minRows = hasMinRows ? Number(params[nextParam++]) : null;
+        const mapped = subs
           .filter(s => s.org_id === orgId)
           .filter(s => branchIds == null
             || (s.branch_id != null && branchIds.includes(s.branch_id)))
-          .sort((a, b) => b.id - a.id)
           .map(s => ({
             id: s.id,
             branch_id: s.branch_id,
@@ -106,18 +113,32 @@ vi.mock("@workspace/db", () => ({
             created_at: new Date().toISOString(),
             bytes_held: bytesBySub.get(s.id) ?? 0,
             delivery_rows: rowsBySub.get(s.id) ?? 0,
-          }));
+          }))
+          .filter(r => minBytes == null || r.bytes_held > minBytes)
+          .filter(r => minRows == null || r.delivery_rows > minRows);
+        // Sort: mirror the production ORDER BY clauses. All non-default
+        // sorts use `id DESC` as the tie-breaker.
+        if (text.includes("order by bytes_held desc")) {
+          mapped.sort((a, b) => (b.bytes_held - a.bytes_held) || (b.id - a.id));
+        } else if (text.includes("order by bytes_held asc")) {
+          mapped.sort((a, b) => (a.bytes_held - b.bytes_held) || (b.id - a.id));
+        } else if (text.includes("order by delivery_rows desc")) {
+          mapped.sort((a, b) => (b.delivery_rows - a.delivery_rows) || (b.id - a.id));
+        } else if (text.includes("order by delivery_rows asc")) {
+          mapped.sort((a, b) => (a.delivery_rows - b.delivery_rows) || (b.id - a.id));
+        } else {
+          mapped.sort((a, b) => b.id - a.id);
+        }
         // Honour LIMIT/OFFSET when the production query includes them
         // (parameterised, so they appear in `params` in the order they
-        // were appended to the SQL — after orgId and any branch-scope
-        // array literal).
-        const limMatch = text.match(/limit \? offset \?/);
-        if (limMatch) {
+        // were appended to the SQL — always last, after any threshold
+        // values).
+        if (text.includes("limit ? offset ?")) {
           const lim = Number(params[params.length - 2]);
           const off = Number(params[params.length - 1]);
-          return { rows: filtered.slice(off, off + lim) };
+          return { rows: mapped.slice(off, off + lim) };
         }
-        return { rows: filtered };
+        return { rows: mapped };
       }
 
       return { rows: [] };
@@ -222,6 +243,111 @@ describe("listSubscriptions — per-subscription bytes_held", () => {
     expect(out.limit).toBeNull();
     expect(out.offset).toBe(0);
     expect(out.filteredTotal).toBe(3);
+  });
+
+  describe("server-side sort", () => {
+    // Three subs with deliberately distinct (bytes, rows) shapes so each
+    // sort key produces an unambiguous order.
+    //   sub 1 -> 100 bytes / 1 row
+    //   sub 2 -> 500 bytes / 3 rows
+    //   sub 3 -> 250 bytes / 5 rows
+    function seedVaried(): void {
+      subs.push({ id: 1, org_id: 7, branch_id: null, url: "https://a.example/hook" });
+      subs.push({ id: 2, org_id: 7, branch_id: null, url: "https://b.example/hook" });
+      subs.push({ id: 3, org_id: 7, branch_id: null, url: "https://c.example/hook" });
+      deliveries.push({ id: 1, subscription_id: 1, response_body: "x".repeat(100), response_headers: null });
+      deliveries.push({ id: 2, subscription_id: 2, response_body: "y".repeat(500), response_headers: null });
+      deliveries.push({ id: 3, subscription_id: 2, response_body: "", response_headers: null });
+      deliveries.push({ id: 4, subscription_id: 2, response_body: "", response_headers: null });
+      deliveries.push({ id: 5, subscription_id: 3, response_body: "z".repeat(250), response_headers: null });
+      deliveries.push({ id: 6, subscription_id: 3, response_body: "", response_headers: null });
+      deliveries.push({ id: 7, subscription_id: 3, response_body: "", response_headers: null });
+      deliveries.push({ id: 8, subscription_id: 3, response_body: "", response_headers: null });
+      deliveries.push({ id: 9, subscription_id: 3, response_body: "", response_headers: null });
+    }
+
+    it("bytes_desc orders by bytes_held descending", async () => {
+      seedVaried();
+      const out = await listSubscriptions(7, null, { sort: "bytes_desc" });
+      const rows = out.rows as Array<{ id: number }>;
+      expect(rows.map(r => r.id)).toEqual([2, 3, 1]);
+    });
+
+    it("bytes_asc orders by bytes_held ascending", async () => {
+      seedVaried();
+      const out = await listSubscriptions(7, null, { sort: "bytes_asc" });
+      const rows = out.rows as Array<{ id: number }>;
+      expect(rows.map(r => r.id)).toEqual([1, 3, 2]);
+    });
+
+    it("rows_desc orders by delivery_rows descending", async () => {
+      seedVaried();
+      const out = await listSubscriptions(7, null, { sort: "rows_desc" });
+      const rows = out.rows as Array<{ id: number }>;
+      expect(rows.map(r => r.id)).toEqual([3, 2, 1]);
+    });
+
+    it("rows_asc orders by delivery_rows ascending", async () => {
+      seedVaried();
+      const out = await listSubscriptions(7, null, { sort: "rows_asc" });
+      const rows = out.rows as Array<{ id: number }>;
+      expect(rows.map(r => r.id)).toEqual([1, 2, 3]);
+    });
+  });
+
+  describe("server-side threshold filters", () => {
+    function seedVaried(): void {
+      subs.push({ id: 1, org_id: 7, branch_id: null, url: "https://a.example/hook" });
+      subs.push({ id: 2, org_id: 7, branch_id: null, url: "https://b.example/hook" });
+      subs.push({ id: 3, org_id: 7, branch_id: null, url: "https://c.example/hook" });
+      // sub 1: 100 bytes / 1 row, sub 2: 500 / 3, sub 3: 250 / 5
+      deliveries.push({ id: 1, subscription_id: 1, response_body: "x".repeat(100), response_headers: null });
+      deliveries.push({ id: 2, subscription_id: 2, response_body: "y".repeat(500), response_headers: null });
+      deliveries.push({ id: 3, subscription_id: 2, response_body: "", response_headers: null });
+      deliveries.push({ id: 4, subscription_id: 2, response_body: "", response_headers: null });
+      deliveries.push({ id: 5, subscription_id: 3, response_body: "z".repeat(250), response_headers: null });
+      deliveries.push({ id: 6, subscription_id: 3, response_body: "", response_headers: null });
+      deliveries.push({ id: 7, subscription_id: 3, response_body: "", response_headers: null });
+      deliveries.push({ id: 8, subscription_id: 3, response_body: "", response_headers: null });
+      deliveries.push({ id: 9, subscription_id: 3, response_body: "", response_headers: null });
+    }
+
+    it("minBytes uses strict '>' — boundary row is hidden", async () => {
+      seedVaried();
+      // Threshold equal to sub 3's bytes (250). Strict ">" must drop it,
+      // leaving only sub 2 (500 bytes).
+      const out = await listSubscriptions(7, null, { minBytes: 250 });
+      const rows = out.rows as Array<{ id: number; bytes_held: number }>;
+      expect(rows.map(r => r.id).sort()).toEqual([2]);
+      // total stays the unfiltered count for the org/branch scope.
+      expect(out.total).toBe(3);
+    });
+
+    it("minRows uses strict '>' — boundary row is hidden", async () => {
+      seedVaried();
+      // Threshold equal to sub 2's row count (3). Strict ">" must drop
+      // it, leaving only sub 3 (5 rows).
+      const out = await listSubscriptions(7, null, { minRows: 3 });
+      const rows = out.rows as Array<{ id: number; delivery_rows: number }>;
+      expect(rows.map(r => r.id).sort()).toEqual([3]);
+      expect(out.total).toBe(3);
+    });
+
+    it("minBytes and minRows combine; total stays at the pre-filter count", async () => {
+      seedVaried();
+      // bytes > 100 keeps {2, 3}; rows > 1 keeps {2, 3}; intersection {2, 3}.
+      const out = await listSubscriptions(7, null, { minBytes: 100, minRows: 1 });
+      const rows = out.rows as Array<{ id: number }>;
+      expect(rows.map(r => r.id).sort()).toEqual([2, 3]);
+      expect(out.total).toBe(3);
+    });
+
+    it("total reports unfiltered count even when filters narrow rows to zero", async () => {
+      seedVaried();
+      const out = await listSubscriptions(7, null, { minBytes: 10_000 });
+      expect(out.rows).toEqual([]);
+      expect(out.total).toBe(3);
+    });
   });
 
   it("scopes per-subscription bytes to the caller's branches", async () => {
