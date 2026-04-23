@@ -572,6 +572,131 @@ export async function retryDelivery(
   return { ok: true, row };
 }
 
+/**
+ * Bulk-requeue deliveries for retry. Accepts EITHER an explicit list of
+ * delivery ids OR the same filter set used by the GET deliveries endpoint
+ * (status / eventType / url / branchId). RBAC is enforced exactly as for
+ * the single-row retry: branch-scoped admins may only touch deliveries
+ * whose subscription is pinned to one of their branches; org/super
+ * admins can touch any delivery in their org. Already-delivered or
+ * currently-sending rows are silently skipped (filtered out by the
+ * UPDATE's WHERE clause).
+ *
+ * When `dryRun` is true the function returns the count of rows that
+ * would be requeued without modifying anything — used by the API layer
+ * to drive the >25-row confirmation prompt.
+ */
+export async function retryDeliveriesBulk(opts: {
+  orgId: number;
+  branchScope?: number[] | null;
+  ids?: number[] | null;
+  filters?: {
+    status?: string;
+    eventType?: string;
+    url?: string;
+    branchId?: string;
+  } | null;
+  dryRun?: boolean;
+}): Promise<{ matched: number; requeued: number; ids: number[] }> {
+  await bootstrapWebhooks();
+  const { orgId, branchScope, ids, filters, dryRun } = opts;
+
+  // RBAC branch scope (mirrors retryDelivery / GET deliveries)
+  const branchScopeClause = branchScope === undefined || branchScope === null
+    ? sql``
+    : branchScope.length === 0
+      ? sql`AND FALSE`
+      : sql`AND s.branch_id = ANY(${`{${branchScope
+          .map(Number).filter(n => Number.isInteger(n) && n > 0).join(",")}}`}::int[])`;
+
+  // Path A: explicit id list. Validate, dedupe, cap at 1000 to keep
+  // single requests bounded.
+  let idClause = sql``;
+  let usingIds = false;
+  if (Array.isArray(ids) && ids.length > 0) {
+    const cleaned = Array.from(new Set(
+      ids.map(Number).filter(n => Number.isInteger(n) && n > 0)
+    )).slice(0, 1000);
+    if (cleaned.length === 0) return { matched: 0, requeued: 0, ids: [] };
+    idClause = sql`AND d.id = ANY(${`{${cleaned.join(",")}}`}::bigint[])`;
+    usingIds = true;
+  }
+
+  // Path B: filter set (only when not using ids)
+  let statusClause = sql``;
+  let eventClause = sql``;
+  let urlClause = sql``;
+  let branchFilterClause = sql``;
+  if (!usingIds && filters) {
+    const statusRaw = (filters.status ?? "").trim().toLowerCase();
+    if (["delivered", "failed", "pending"].includes(statusRaw)) {
+      statusClause = sql`AND d.status = ${statusRaw}`;
+    }
+    const eventQ = (filters.eventType ?? "").trim();
+    if (eventQ) eventClause = sql`AND d.event_type ILIKE ${"%" + eventQ + "%"}`;
+    const urlQ = (filters.url ?? "").trim();
+    if (urlQ) urlClause = sql`AND s.url ILIKE ${"%" + urlQ + "%"}`;
+    const branchRaw = (filters.branchId ?? "").trim();
+    if (branchRaw === "__all__") {
+      branchFilterClause = sql`AND s.branch_id IS NULL`;
+    } else if (branchRaw !== "") {
+      const n = Number(branchRaw);
+      if (Number.isInteger(n) && n > 0) {
+        branchFilterClause = sql`AND s.branch_id = ${n}`;
+      }
+    }
+  }
+
+  // Always restrict to retryable statuses so we never disturb
+  // already-delivered or in-flight rows.
+  const retryableClause = sql`AND d.status IN ('failed','pending','retry','cancelled')`;
+
+  if (dryRun) {
+    const c = await db.execute(sql`
+      SELECT COUNT(*)::int AS total
+      FROM webhook_deliveries d
+      JOIN webhook_subscriptions s ON s.id = d.subscription_id
+      WHERE s.org_id = ${orgId}
+      ${branchScopeClause}
+      ${idClause}
+      ${statusClause}
+      ${eventClause}
+      ${urlClause}
+      ${branchFilterClause}
+      ${retryableClause}
+    `);
+    const total = Number(((c as unknown as { rows: { total: number }[] }).rows[0]?.total) ?? 0);
+    return { matched: total, requeued: 0, ids: [] };
+  }
+
+  const updated = await db.execute(sql`
+    WITH targets AS (
+      SELECT d.id
+      FROM webhook_deliveries d
+      JOIN webhook_subscriptions s ON s.id = d.subscription_id
+      WHERE s.org_id = ${orgId}
+      ${branchScopeClause}
+      ${idClause}
+      ${statusClause}
+      ${eventClause}
+      ${urlClause}
+      ${branchFilterClause}
+      ${retryableClause}
+    )
+    UPDATE webhook_deliveries d
+    SET status = 'pending', next_attempt_at = NOW(), last_error = NULL
+    FROM targets
+    WHERE d.id = targets.id
+    RETURNING d.id
+  `);
+  const updatedIds = (updated as unknown as { rows: { id: number }[] }).rows.map(r => Number(r.id));
+
+  if (updatedIds.length > 0) {
+    void flushPending().catch((e) => console.error("[Webhooks] bulk-retry flush error:", e));
+  }
+  return { matched: updatedIds.length, requeued: updatedIds.length, ids: updatedIds };
+}
+
 let flushTimer: NodeJS.Timeout | null = null;
 export function startWebhookFlusher(intervalMs = 15_000): void {
   if (flushTimer) return;

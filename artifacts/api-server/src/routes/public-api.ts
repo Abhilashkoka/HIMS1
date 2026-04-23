@@ -29,7 +29,7 @@ import {
 } from "../services/public-api/api-keys";
 import {
   createSubscription, listSubscriptions, deactivateSubscription,
-  emitEvent, flushPending, bootstrapWebhooks, retryDelivery,
+  emitEvent, flushPending, bootstrapWebhooks, retryDelivery, retryDeliveriesBulk,
   getSubscription, listDeliveriesForSubscription, redeliverDelivery,
 } from "../services/public-api/webhooks";
 import { WebhookEvents } from "../services/public-api/webhook-events";
@@ -360,6 +360,77 @@ router.post(
       return;
     }
     res.json({ ok: true, row: result.row });
+  }
+);
+
+// Bulk re-queue deliveries. Accepts EITHER `ids: number[]` (an explicit
+// row selection from the UI) OR a filter object matching the GET
+// deliveries query (status, eventType, url, branchId). RBAC mirrors the
+// single-row retry endpoint. To prevent accidental fan-out, when the
+// matching set is larger than ~25 rows the caller must pass
+// `confirm: true`; without it the endpoint returns 409 with the row
+// count so the UI can prompt the operator.
+router.post(
+  "/public-api/webhooks/deliveries/retry",
+  requireAuth,
+  requireRole("org_admin", "super_admin", "branch_admin"),
+  async (req, res) => {
+    const orgId = orgIdOf(req);
+    const scope = resolveRequestBranchScope(req);
+    const body = (req.body ?? {}) as {
+      ids?: unknown;
+      filters?: { status?: unknown; eventType?: unknown; url?: unknown; branchId?: unknown };
+      confirm?: unknown;
+    };
+
+    let ids: number[] | null = null;
+    if (Array.isArray(body.ids)) {
+      ids = body.ids
+        .map((v) => Number(v))
+        .filter((n) => Number.isInteger(n) && n > 0);
+      if (ids.length === 0) {
+        res.status(400).json({ error: "ids[] must contain at least one positive integer" });
+        return;
+      }
+      if (ids.length > 1000) {
+        res.status(400).json({ error: "ids[] capped at 1000 per request" });
+        return;
+      }
+    }
+
+    const filters = ids
+      ? null
+      : {
+          status: typeof body.filters?.status === "string" ? body.filters.status : "",
+          eventType: typeof body.filters?.eventType === "string" ? body.filters.eventType : "",
+          url: typeof body.filters?.url === "string" ? body.filters.url : "",
+          branchId: typeof body.filters?.branchId === "string" ? body.filters.branchId : "",
+        };
+
+    const CONFIRM_THRESHOLD = 25;
+    const confirm = body.confirm === true;
+
+    // Always do a dry-run count first so we can gate on the threshold.
+    const preview = await retryDeliveriesBulk({
+      orgId, branchScope: scope, ids, filters, dryRun: true,
+    });
+    if (preview.matched === 0) {
+      res.json({ ok: true, matched: 0, requeued: 0, ids: [] });
+      return;
+    }
+    if (preview.matched > CONFIRM_THRESHOLD && !confirm) {
+      res.status(409).json({
+        error: "confirmation_required",
+        matched: preview.matched,
+        threshold: CONFIRM_THRESHOLD,
+      });
+      return;
+    }
+
+    const result = await retryDeliveriesBulk({
+      orgId, branchScope: scope, ids, filters,
+    });
+    res.json({ ok: true, ...result });
   }
 );
 

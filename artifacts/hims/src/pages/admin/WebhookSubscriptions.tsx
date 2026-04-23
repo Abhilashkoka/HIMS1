@@ -212,6 +212,53 @@ export default function WebhookSubscriptions() {
     onError: (e: Error) => toast({ title: "Failed to retry delivery", description: e.message, variant: "destructive" }),
   });
 
+  // Bulk retry: re-queues every delivery matching the current filters.
+  // Server returns 409 with the match count if it exceeds the safety
+  // threshold (~25); we then prompt the operator to confirm.
+  function currentFilters() {
+    return {
+      status: statusFilter === "all" ? "" : statusFilter,
+      eventType: eventFilter.trim(),
+      url: urlFilter.trim(),
+      branchId: branchFilter === "any" ? "" : branchFilter,
+    };
+  }
+
+  const [bulkConfirm, setBulkConfirm] = useState<{ matched: number } | null>(null);
+
+  const bulkRetry = useMutation({
+    mutationFn: async (vars: { confirm: boolean }) => {
+      const res = await authFetch(`${API}/public-api/webhooks/deliveries/retry`, {
+        method: "POST",
+        body: JSON.stringify({ filters: currentFilters(), confirm: vars.confirm }),
+      });
+      const json = await res.json().catch(() => ({}));
+      if (res.status === 409 && json?.error === "confirmation_required") {
+        return { needsConfirm: true as const, matched: Number(json.matched) || 0 };
+      }
+      if (!res.ok) throw new Error(json?.error || `Request failed (${res.status})`);
+      return { needsConfirm: false as const, ...(json as { ok: true; matched: number; requeued: number; ids: number[] }) };
+    },
+    onSuccess: (data) => {
+      if (data.needsConfirm) {
+        setBulkConfirm({ matched: data.matched });
+        return;
+      }
+      setBulkConfirm(null);
+      qc.invalidateQueries({ queryKey: ["public-api-webhook-deliveries"] });
+      toast({
+        title: data.requeued === 0 ? "Nothing to retry" : `Re-queued ${data.requeued} deliver${data.requeued === 1 ? "y" : "ies"}`,
+        description: data.requeued === 0
+          ? "No retryable deliveries match the current filters."
+          : "They will be re-attempted shortly.",
+      });
+    },
+    onError: (e: Error) => {
+      setBulkConfirm(null);
+      toast({ title: "Bulk retry failed", description: e.message, variant: "destructive" });
+    },
+  });
+
 
   const remove = useMutation({
     mutationFn: (id: number) => jsonFetch<{ ok: true }>(`/public-api/webhooks/${id}`, { method: "DELETE" }),
@@ -380,13 +427,25 @@ export default function WebhookSubscriptions() {
       </Card>
 
       <Card>
-        <CardHeader>
-          <CardTitle>Recent deliveries</CardTitle>
-          <CardDescription>
-            {deliveriesQuery.isLoading
-              ? "Loading deliveries..."
-              : `Showing ${deliveries.length} of ${deliveriesQuery.data?.total ?? deliveries.length} matching deliver${(deliveriesQuery.data?.total ?? deliveries.length) === 1 ? "y" : "ies"}.`}
-          </CardDescription>
+        <CardHeader className="flex flex-row items-start justify-between gap-4">
+          <div>
+            <CardTitle>Recent deliveries</CardTitle>
+            <CardDescription>
+              {deliveriesQuery.isLoading
+                ? "Loading deliveries..."
+                : `Showing ${deliveries.length} of ${deliveriesQuery.data?.total ?? deliveries.length} matching deliver${(deliveriesQuery.data?.total ?? deliveries.length) === 1 ? "y" : "ies"}.`}
+            </CardDescription>
+          </div>
+          <Button
+            size="sm"
+            variant="outline"
+            onClick={() => bulkRetry.mutate({ confirm: false })}
+            disabled={bulkRetry.isPending || deliveries.length === 0}
+            data-testid="button-bulk-retry"
+          >
+            <RotateCw className={`h-4 w-4 mr-1 ${bulkRetry.isPending ? "animate-spin" : ""}`} />
+            {bulkRetry.isPending ? "Retrying..." : "Retry all matching"}
+          </Button>
         </CardHeader>
         <CardContent className="space-y-4">
           <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-3 px-4 pt-2">
@@ -649,6 +708,32 @@ export default function WebhookSubscriptions() {
               </Button>
             ) : null}
             <Button variant="ghost" onClick={() => setDetailId(null)}>Close</Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
+
+      <Dialog open={bulkConfirm !== null} onOpenChange={(open) => { if (!open) setBulkConfirm(null); }}>
+        <DialogContent data-testid="dialog-bulk-retry-confirm">
+          <DialogHeader>
+            <DialogTitle>Retry {bulkConfirm?.matched ?? 0} deliveries?</DialogTitle>
+            <DialogDescription>
+              You're about to re-queue <strong>{bulkConfirm?.matched ?? 0}</strong> deliver
+              {bulkConfirm?.matched === 1 ? "y" : "ies"} matching the current filters.
+              Each will fire an HTTP request to the partner endpoint. This is more
+              than the safe-guard threshold of 25 — confirm to proceed.
+            </DialogDescription>
+          </DialogHeader>
+          <DialogFooter>
+            <Button variant="ghost" onClick={() => setBulkConfirm(null)} data-testid="button-bulk-retry-cancel">
+              Cancel
+            </Button>
+            <Button
+              onClick={() => bulkRetry.mutate({ confirm: true })}
+              disabled={bulkRetry.isPending}
+              data-testid="button-bulk-retry-confirm"
+            >
+              {bulkRetry.isPending ? "Re-queueing..." : `Yes, retry ${bulkConfirm?.matched ?? 0}`}
+            </Button>
           </DialogFooter>
         </DialogContent>
       </Dialog>
