@@ -90,6 +90,7 @@ export const patientBillsTable = pgTable("patient_bills", {
   cancellationReason: text("cancellation_reason"),
   cancellationCategory: varchar("cancellation_category", { length: 30 }),
   cancelledBy: integer("cancelled_by"),
+  cancelledAt: timestamp("cancelled_at", { withTimezone: true }),
   isDraft: boolean("is_draft").notNull().default(false),
   concessionReason: varchar("concession_reason", { length: 100 }),
   concessionApprovedBy: integer("concession_approved_by"),

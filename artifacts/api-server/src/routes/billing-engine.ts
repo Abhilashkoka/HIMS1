@@ -699,6 +699,7 @@ router.post("/billing/engine/bills/:id/cancel", requireRbac("billing",null,null,
         cancellation_reason = ${reason},
         cancellation_category = ${cancellationCategory},
         cancelled_by = ${req.user.userId},
+        cancelled_at = NOW(),
         payment_status = 'refunded',
         last_updated_at = NOW()
       WHERE id = ${id}
@@ -1832,7 +1833,8 @@ router.post("/billing/appointment/cancel-refund", requireRbac("billing",null,nul
         UPDATE patient_bills SET
           is_cancelled = true,
           cancellation_reason = ${cancelReason},
-          cancellation_category = 'appointment_cancelled'
+          cancellation_category = 'appointment_cancelled',
+          cancelled_at = NOW()
         WHERE id = ${ab.pb_id}
       `);
       await db.execute(sql`
@@ -1883,7 +1885,8 @@ router.post("/billing/appointment/cancel-refund", requireRbac("billing",null,nul
           balance_due = '0',
           is_cancelled = true,
           cancellation_reason = ${cancelReason},
-          cancellation_category = 'appointment_cancelled'
+          cancellation_category = 'appointment_cancelled',
+          cancelled_at = NOW()
         WHERE id = ${ab.pb_id}
       `);
 
