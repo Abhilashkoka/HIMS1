@@ -3081,6 +3081,20 @@ export default function WebhookSubscriptions() {
               stalls24h={retentionQuery.data.stalls24h}
             />
           ) : null}
+          <div
+            className="mt-4 pt-4 border-t border-border text-xs text-muted-foreground"
+            data-testid="text-shared-view-events-retention"
+          >
+            Shared-view change notifications (the toasts that appear
+            when another admin edits or deletes a shared saved-view
+            chip) are pruned on a separate cycle: by default, events
+            older than <strong>30 days</strong> are removed by a
+            background job that runs every 24 hours, so older changes
+            intentionally won't replay. Tune via the{" "}
+            <code>WEBHOOK_SHARED_VIEW_EVENTS_RETENTION_DAYS</code>{" "}
+            and <code>WEBHOOK_SHARED_VIEW_EVENTS_PURGE_INTERVAL_MS</code>{" "}
+            env vars.
+          </div>
         </CardContent>
       </Card>
 

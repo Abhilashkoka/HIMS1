@@ -80,6 +80,28 @@ The frontend features a Swiss minimalist design with a pastel color palette and 
     - **DPDP processing-notice + ledger admin**: Admin tools for managing processing notices and verifying the integrity of the consent ledger.
 - **i18n**: Multi-language support (English + Hindi pilot) with user preferences and a `LanguageSwitcher`. Printed documents can be translated into 11 Indian languages via an OpenAI-powered translation service.
 
+# Operational Environment Variables
+
+Operator-tunable knobs for background jobs and retention windows. All
+have sensible defaults — set them only when you need to override the
+default for a specific environment.
+
+## Webhooks
+
+- **`WEBHOOK_SHARED_VIEW_EVENTS_RETENTION_DAYS`** (default: `30`) —
+  How many days of `webhook_shared_view_events` rows to keep. The
+  shared-view event log is append-only: every time an admin edits or
+  deletes an org-shared saved view (the chips on the Webhook
+  Subscriptions page), a row is logged so other admins see an in-app
+  toast on their next visit. Rows older than this window are pruned
+  by a periodic background job. Set to a positive integer; zero,
+  negative, or non-numeric values fall back to the default.
+- **`WEBHOOK_SHARED_VIEW_EVENTS_PURGE_INTERVAL_MS`** (default:
+  `86400000`, i.e. 24 hours) — How often the shared-view event purger
+  runs. Lower it (e.g. for tests) to prune more aggressively; raise
+  it on quiet environments to reduce background work. Non-positive
+  or non-numeric values fall back to the default.
+
 # External Dependencies
 
 - **AI Provider**: OpenAI (via Replit AI Integrations)
