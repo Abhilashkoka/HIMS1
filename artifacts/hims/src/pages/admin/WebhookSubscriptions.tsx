@@ -268,7 +268,8 @@ export default function WebhookSubscriptions() {
     | "bytes_desc" | "bytes_asc"
     | "rows_desc" | "rows_asc"
     | "url_asc" | "url_desc"
-    | "branch_asc" | "branch_desc";
+    | "branch_asc" | "branch_desc"
+    | "events_asc" | "events_desc";
   // Persist the admin's chosen sort + threshold filters in localStorage
   // so an admin who always wants "subs over 50 MB sorted by row count"
   // doesn't have to set it up again after every reload. Lazy initial
@@ -324,6 +325,7 @@ export default function WebhookSubscriptions() {
     "rows_desc", "rows_asc",
     "url_asc", "url_desc",
     "branch_asc", "branch_desc",
+    "events_asc", "events_desc",
   ];
 
   // SavedView: a named bundle of (sort + threshold filters + URL
@@ -1686,6 +1688,7 @@ export default function WebhookSubscriptions() {
   }
   const toggleUrlSort = () => cycleSort("url_asc", "url_desc");
   const toggleBranchSort = () => cycleSort("branch_asc", "branch_desc");
+  const toggleEventsSort = () => cycleSort("events_asc", "events_desc");
   // Threshold filter for the Active subscriptions table. Empty string
   // = no filter. Pushed to the server alongside the sort. Keep raw
   // strings (rather than numbers) so we can faithfully restore partial
@@ -3073,6 +3076,35 @@ export default function WebhookSubscriptions() {
       });
       return sorted;
     }
+    if (subSort === "events_asc" || subSort === "events_desc") {
+      // Sort by event-type fan-out (count). Ties are broken by the
+      // alphabetically-first event name so subscribers listening to
+      // the same number of events are grouped predictably (a single
+      // "appointment.created" subscriber sits next to another single
+      // "appointment.created" subscriber, not next to a single
+      // "patient.deleted" subscriber).
+      const dir = subSort === "events_asc" ? 1 : -1;
+      const sorted = [...rawSubs];
+      const firstEvent = (s: Subscription): string => {
+        const evs = s.event_types ?? s.eventTypes ?? [];
+        if (evs.length === 0) return "";
+        let min = evs[0];
+        for (let i = 1; i < evs.length; i++) {
+          if (evs[i] < min) min = evs[i];
+        }
+        return min.toLowerCase();
+      };
+      sorted.sort((a, b) => {
+        const ac = (a.event_types ?? a.eventTypes ?? []).length;
+        const bc = (b.event_types ?? b.eventTypes ?? []).length;
+        if (ac !== bc) return (ac - bc) * dir;
+        const an = firstEvent(a);
+        const bn = firstEvent(b);
+        if (an === bn) return 0;
+        return an < bn ? -1 : 1;
+      });
+      return sorted;
+    }
     if (subSort === "branch_asc" || subSort === "branch_desc") {
       // Group org-wide (branch_id == null) rows together; for asc we
       // float them to the top (they apply to "all branches" so they
@@ -4138,7 +4170,40 @@ export default function WebhookSubscriptions() {
                         )}
                       </button>
                     </th>
-                    <th className="text-left font-medium px-4 py-2">Events</th>
+                    <th
+                      className="text-left font-medium px-4 py-2"
+                      aria-sort={
+                        subSort === "events_asc"
+                          ? "ascending"
+                          : subSort === "events_desc"
+                          ? "descending"
+                          : "none"
+                      }
+                    >
+                      <button
+                        type="button"
+                        onClick={toggleEventsSort}
+                        className="inline-flex items-center gap-1 uppercase text-xs font-medium text-muted-foreground hover:text-foreground"
+                        title={
+                          subSort === "events_asc"
+                            ? "Sorted by event count (fewest first). Click to sort most first."
+                            : subSort === "events_desc"
+                            ? "Sorted by event count (most first). Click to clear sort."
+                            : "Click to sort by number of subscribed events."
+                        }
+                        data-testid="button-sort-webhook-events"
+                        data-sort={subSort === "events_asc" || subSort === "events_desc" ? subSort : "none"}
+                      >
+                        Events
+                        {subSort === "events_asc" ? (
+                          <ArrowUp className="h-3 w-3" />
+                        ) : subSort === "events_desc" ? (
+                          <ArrowDown className="h-3 w-3" />
+                        ) : (
+                          <ArrowUpDown className="h-3 w-3 opacity-50" />
+                        )}
+                      </button>
+                    </th>
                     <th
                       className="text-right font-medium px-4 py-2"
                       title="Approximate bytes currently held by this subscription's un-purged delivery rows (response body + headers), and how many delivery rows make up that total. A large size with few rows usually means one giant payload from a misbehaving partner; a smaller size with many rows is a chatty partner that may need shorter retention."
@@ -5165,6 +5230,8 @@ export default function WebhookSubscriptions() {
                 case "url_desc": return "URL, Z→A";
                 case "branch_asc": return "Branch, A→Z";
                 case "branch_desc": return "Branch, Z→A";
+                case "events_asc": return "Event count, fewest first";
+                case "events_desc": return "Event count, most first";
                 default: return "Default";
               }
             };
