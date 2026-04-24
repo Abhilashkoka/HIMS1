@@ -50,6 +50,13 @@ import {
   normalizeView,
 } from "../services/public-api/saved-views";
 import {
+  bootstrapDefaultView,
+  getDefaultView,
+  setDefaultView,
+  clearDefaultView,
+  normalizeDefaultView,
+} from "../services/public-api/default-view";
+import {
   bootstrapCancellationCategoryMappings,
   listMappings as listCancellationMappings,
   createMapping as createCancellationMapping,
@@ -69,6 +76,7 @@ void Promise.all([
   bootstrapApiKeys(),
   bootstrapWebhooks(),
   bootstrapSavedViews(),
+  bootstrapDefaultView(),
   bootstrapCancellationCategoryMappings(),
   bootstrapPatientBillsIndexes(),
   bootstrapVisitsPatientsIndexes(),
@@ -335,6 +343,53 @@ router.delete(
     if (!name) { res.status(400).json({ error: "name_required" }); return; }
     const ok = await deleteSavedView(orgIdOf(req), userId, name);
     if (!ok) { res.status(404).json({ error: "not_found" }); return; }
+    res.json({ ok: true });
+  }
+);
+
+// ── Admin: per-user "Default view" baseline ───────────────────────────────
+//
+// Promoted from device-local localStorage to per-user server storage in
+// Task #306 so an admin who sets a Default view on their laptop also
+// sees it on their tablet — same per-user keying as the named saved
+// views above. Single bundle per user (not a list), so the API surface
+// is GET / PUT / DELETE rather than the saved-views list/upsert/replace.
+router.get(
+  "/public-api/webhooks/default-view",
+  requireAuth,
+  requireRole("org_admin", "super_admin", "branch_admin"),
+  async (req, res) => {
+    const userId = userIdOf(req);
+    if (userId == null) { res.status(401).json({ error: "no_user" }); return; }
+    const view = await getDefaultView(orgIdOf(req), userId);
+    res.json({ view });
+  }
+);
+
+router.put(
+  "/public-api/webhooks/default-view",
+  requireAuth,
+  requireRole("org_admin", "super_admin", "branch_admin"),
+  async (req, res) => {
+    const userId = userIdOf(req);
+    if (userId == null) { res.status(401).json({ error: "no_user" }); return; }
+    const v = normalizeDefaultView(req.body);
+    if (!v) { res.status(400).json({ error: "invalid_view" }); return; }
+    const view = await setDefaultView({
+      orgId: orgIdOf(req), userId, view: v,
+    });
+    res.json({ view });
+  }
+);
+
+router.delete(
+  "/public-api/webhooks/default-view",
+  requireAuth,
+  requireRole("org_admin", "super_admin", "branch_admin"),
+  async (req, res) => {
+    const userId = userIdOf(req);
+    if (userId == null) { res.status(401).json({ error: "no_user" }); return; }
+    await clearDefaultView(orgIdOf(req), userId);
     res.json({ ok: true });
   }
 );

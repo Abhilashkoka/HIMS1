@@ -298,11 +298,23 @@ export default function WebhookSubscriptions() {
   // Per-admin "Default view" (Task #300) — a single baseline that the
   // admin can snap back to with one click via the "Default view" chip.
   // Distinct from the named saved views (which are an array) and from
-  // the "Reset filters" button (which wipes to factory defaults). Lives
-  // in localStorage only so it stays per-device for now; promoting to a
-  // server-synced setting (matching what the saved views got in #294)
-  // is filed as a follow-up.
+  // the "Reset filters" button (which wipes to factory defaults).
+  //
+  // Storage strategy (Task #306, mirroring #297 for the named saved
+  // views): per-user on the server is the source of truth so an admin
+  // who sets a default on a laptop also sees it on their tablet.
+  // localStorage is kept as a same-device write-through cache that
+  // hydrates first paint instantly and keeps the page usable when the
+  // API is unreachable; once the server payload arrives it replaces the
+  // LS snapshot and every subsequent set/clear is pushed back to the
+  // server.
   const SUB_DEFAULT_VIEW_KEY = "hims.webhookSubs.defaultView";
+  // Tracks whether we've already migrated the device-local default up
+  // to the server for this admin. Same one-shot migration pattern as
+  // SUB_SAVED_VIEWS_MIGRATED_KEY above; scoped per user_id so a
+  // different admin signing in on the same browser still gets to
+  // migrate their own device-local default once.
+  const SUB_DEFAULT_VIEW_MIGRATED_KEY = "hims.webhookSubs.defaultView.migrated";
   // readLS / writeLS / readNumericLS are hoisted to module scope (top of
   // file) so the deliveries-log filters can share them.
   // Includes the URL and Branch sort modes added in #272 so a persisted
@@ -419,9 +431,9 @@ export default function WebhookSubscriptions() {
   // their personal reset point. `null` = no default set yet (chip is
   // hidden). Page size is included alongside the filter combo because
   // admins frequently treat "show me 50 rows at a time" as part of
-  // their default layout. Stored device-locally for now — promoting
-  // it to per-user server storage (matching what saved views got in
-  // #294) is a follow-up.
+  // their default layout. Persisted per-user on the server (Task #306)
+  // and write-through-cached to localStorage so first paint has no
+  // flicker and the page stays usable when the API is unreachable.
   interface DefaultView {
     subSort: SubSort;
     minMb: string;
@@ -429,26 +441,34 @@ export default function WebhookSubscriptions() {
     subUrlQuery: string;
     pageSize: number;
   }
+  // Shared sanitiser for a DefaultView coming from anywhere — local
+  // storage, the server payload, or a migration response. Keeps the
+  // shape strictly constrained (sort allow-list, numeric strings, page
+  // size in the dropdown's options) so a stale/corrupt payload can't
+  // corrupt the toolbar state.
+  function normalizeDefaultViewClient(v: unknown): DefaultView | null {
+    if (!v || typeof v !== "object") return null;
+    const r = v as Record<string, unknown>;
+    const sort: SubSort = (VALID_SORTS as string[]).includes(r.subSort as string)
+      ? (r.subSort as SubSort)
+      : null;
+    const ps = Number(r.pageSize);
+    const pageSize = (SUB_PAGE_SIZE_OPTIONS as readonly number[]).includes(ps)
+      ? ps
+      : DEFAULT_SUB_PAGE_SIZE;
+    return {
+      subSort: sort,
+      minMb: sanitizeNumStr(r.minMb),
+      minRows: sanitizeNumStr(r.minRows),
+      subUrlQuery: typeof r.subUrlQuery === "string" ? r.subUrlQuery : "",
+      pageSize,
+    };
+  }
   function readDefaultViewLS(): DefaultView | null {
     const raw = readLS(SUB_DEFAULT_VIEW_KEY);
     if (!raw) return null;
     try {
-      const v = JSON.parse(raw);
-      if (!v || typeof v !== "object") return null;
-      const sort: SubSort = (VALID_SORTS as string[]).includes(v.subSort)
-        ? (v.subSort as SubSort)
-        : null;
-      const ps = Number(v.pageSize);
-      const pageSize = (SUB_PAGE_SIZE_OPTIONS as readonly number[]).includes(ps)
-        ? ps
-        : DEFAULT_SUB_PAGE_SIZE;
-      return {
-        subSort: sort,
-        minMb: sanitizeNumStr(v.minMb),
-        minRows: sanitizeNumStr(v.minRows),
-        subUrlQuery: typeof v.subUrlQuery === "string" ? v.subUrlQuery : "",
-        pageSize,
-      };
+      return normalizeDefaultViewClient(JSON.parse(raw));
     } catch { return null; }
   }
   // Saved-views state. Now persisted server-side per-user (Task #294)
@@ -866,17 +886,153 @@ export default function WebhookSubscriptions() {
     writeLS(SUB_PAGE_SIZE_KEY, n === DEFAULT_SUB_PAGE_SIZE ? null : String(n));
   };
 
-  // Default view state (Task #300). Lazy-init from localStorage so the
-  // chip is on screen on first paint without a flicker.
+  // Default view state (Task #300). Now persisted server-side per-user
+  // (Task #306) so an admin who sets a default on a laptop also sees it
+  // on their tablet. Lazy-init from localStorage so the chip is on
+  // screen on first paint without a flicker, then reconciled with the
+  // server's value once `defaultViewQuery` resolves.
   const [defaultView, setDefaultView] = useState<DefaultView | null>(
     () => readDefaultViewLS(),
   );
+  // Write-through cache so the next mount can hydrate instantly even
+  // before the server query resolves, and so the page stays usable
+  // when the API is unreachable.
   useEffect(() => {
     writeLS(
       SUB_DEFAULT_VIEW_KEY,
       defaultView == null ? null : JSON.stringify(defaultView),
     );
   }, [defaultView]);
+  // Server-side default view (Task #306). Same query/staleTime shape as
+  // savedViewsQuery — these are tiny per-user metadata and don't need
+  // to refetch on focus.
+  const defaultViewQuery = useQuery<{ view: DefaultView | null }>({
+    queryKey: ["public-api-webhooks-default-view", userIdForMigration],
+    queryFn: () =>
+      jsonFetch<{ view: DefaultView | null }>(
+        "/public-api/webhooks/default-view",
+      ),
+    staleTime: 60_000,
+  });
+  // Reconcile server value -> local state, and run the one-shot
+  // migration of the device-local default the first time this admin
+  // loads the page after the server-side store rolled out. Mirrors the
+  // savedViews migration effect above.
+  useEffect(() => {
+    const data = defaultViewQuery.data;
+    if (!data) return;
+    // Capture the legacy localStorage default first so the server
+    // write-back below doesn't clobber it before we get a chance to
+    // migrate it.
+    const legacyLocal = readDefaultViewLS();
+    const serverView = data.view ? normalizeDefaultViewClient(data.view) : null;
+    if (serverView) {
+      setDefaultView(serverView);
+      writeLS(SUB_DEFAULT_VIEW_KEY, JSON.stringify(serverView));
+    } else {
+      // Leave the localStorage snapshot in place for the moment — the
+      // migration step below may push it up to the server. If there's
+      // nothing to migrate either, clear local state too so the chip
+      // isn't shown for stale device-local data.
+    }
+    if (userIdForMigration == null) return;
+    const migratedRaw = readLS(SUB_DEFAULT_VIEW_MIGRATED_KEY);
+    let migratedSet: Set<string>;
+    try {
+      const parsed = migratedRaw ? JSON.parse(migratedRaw) : [];
+      migratedSet = new Set(Array.isArray(parsed) ? parsed.map(String) : []);
+    } catch { migratedSet = new Set(); }
+    if (migratedSet.has(String(userIdForMigration))) {
+      // Already migrated for this admin: trust the server. If the server
+      // has no default but localStorage still does, drop the local copy
+      // (the admin may have cleared it from another device).
+      if (!serverView && legacyLocal) {
+        setDefaultView(null);
+        writeLS(SUB_DEFAULT_VIEW_KEY, null);
+      }
+      return;
+    }
+    const finish = () => {
+      migratedSet.add(String(userIdForMigration));
+      writeLS(SUB_DEFAULT_VIEW_MIGRATED_KEY, JSON.stringify([...migratedSet]));
+    };
+    // Server-side value wins — the admin already set a default from
+    // another device, so don't overwrite it with a stale local copy.
+    if (serverView) { finish(); return; }
+    if (!legacyLocal) { finish(); return; }
+    void authFetch(`${API}/public-api/webhooks/default-view`, {
+      method: "PUT",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(legacyLocal),
+    })
+      .then(async (r) => {
+        if (!r.ok) throw new Error(`migrate_failed_${r.status}`);
+        const body = (await r.json()) as { view: DefaultView | null };
+        if (body.view) {
+          const v = normalizeDefaultViewClient(body.view);
+          if (v) {
+            setDefaultView(v);
+            writeLS(SUB_DEFAULT_VIEW_KEY, JSON.stringify(v));
+          }
+        }
+        qc.invalidateQueries({ queryKey: ["public-api-webhooks-default-view"] });
+        finish();
+        toast({
+          title: "Default view synced",
+          description: "Moved your device-local default to your account.",
+        });
+      })
+      .catch(() => {
+        // Best-effort migration: leave the local copy in place so the
+        // next reload tries again. Don't block the UI.
+      });
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [defaultViewQuery.data, userIdForMigration]);
+
+  const setDefaultViewMut = useMutation({
+    mutationFn: (v: DefaultView) =>
+      jsonFetch<{ view: DefaultView }>("/public-api/webhooks/default-view", {
+        method: "PUT",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(v),
+      }),
+    onSuccess: (data) => {
+      const v = normalizeDefaultViewClient(data.view);
+      if (v) {
+        setDefaultView(v);
+        writeLS(SUB_DEFAULT_VIEW_KEY, JSON.stringify(v));
+      }
+      qc.invalidateQueries({ queryKey: ["public-api-webhooks-default-view"] });
+    },
+    onError: (e: Error) => {
+      toast({
+        title: "Couldn't save default view",
+        description: e.message,
+        variant: "destructive",
+      });
+      // Roll back the optimistic local state by refetching authoritative truth.
+      qc.invalidateQueries({ queryKey: ["public-api-webhooks-default-view"] });
+    },
+  });
+  const clearDefaultViewMut = useMutation({
+    mutationFn: () =>
+      jsonFetch<{ ok: true }>("/public-api/webhooks/default-view", {
+        method: "DELETE",
+      }),
+    onSuccess: () => {
+      setDefaultView(null);
+      writeLS(SUB_DEFAULT_VIEW_KEY, null);
+      qc.invalidateQueries({ queryKey: ["public-api-webhooks-default-view"] });
+    },
+    onError: (e: Error) => {
+      toast({
+        title: "Couldn't clear default view",
+        description: e.message,
+        variant: "destructive",
+      });
+      qc.invalidateQueries({ queryKey: ["public-api-webhooks-default-view"] });
+    },
+  });
   function applyDefaultView(v: DefaultView) {
     setSubSort(v.subSort);
     setMinMb(v.minMb);
@@ -892,7 +1048,10 @@ export default function WebhookSubscriptions() {
       subUrlQuery: subUrlQuery.trim(),
       pageSize: subPageSize,
     };
+    // Optimistic local update so the chip flips state immediately;
+    // the mutation reconciles with the server's authoritative copy.
     setDefaultView(next);
+    setDefaultViewMut.mutate(next);
     toast({
       title: "Default view saved",
       description:
@@ -901,6 +1060,7 @@ export default function WebhookSubscriptions() {
   }
   function clearDefaultView() {
     setDefaultView(null);
+    clearDefaultViewMut.mutate();
     toast({
       title: "Default view cleared",
       description: "Your personal default for Active subscriptions has been removed.",
