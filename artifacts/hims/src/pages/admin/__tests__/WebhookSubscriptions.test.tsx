@@ -1,5 +1,5 @@
 import { describe, it, expect, beforeEach, afterEach, vi } from "vitest";
-import { render, screen, cleanup, fireEvent, within } from "@testing-library/react";
+import { render, screen, cleanup, fireEvent, within, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 
@@ -56,13 +56,49 @@ let defaultViewResponse: {
   deviceLabel: string | null;
 } = { view: null, updatedAt: null, deviceLabel: null };
 
+// Task #327: counter that lets a test fail the next N saved-views POST
+// requests so we can pin the inline-indicator + optimistic-chip
+// behaviour added in Task #301. Reset to 0 in afterEach so unrelated
+// tests aren't affected.
+let savedViewsPostFailures = 0;
+
 vi.mock("@/lib/authFetch", () => ({
   authFetch: vi.fn(async (url: string, init?: RequestInit) => {
-    const json = (data: unknown) =>
+    const json = (data: unknown, status = 200) =>
       new Response(JSON.stringify(data), {
-        status: 200,
+        status,
         headers: { "Content-Type": "application/json" },
       });
+    const method = (init?.method ?? "GET").toUpperCase();
+    // Saved-views upserts (Task #301 / #327). Fail the next N POSTs
+    // when a test has armed the counter, otherwise echo the request
+    // body back as a successful response so the optimistic chip is
+    // replaced by an authoritative server row.
+    if (
+      url.includes("/public-api/webhooks/saved-views") &&
+      !url.includes("/events") &&
+      !url.includes("/shared-prefs") &&
+      !url.includes("/default-view") &&
+      method === "POST"
+    ) {
+      if (savedViewsPostFailures > 0) {
+        savedViewsPostFailures -= 1;
+        return json({ error: "internal" }, 500);
+      }
+      try {
+        const body = JSON.parse((init?.body as string) ?? "{}") as {
+          replace?: boolean;
+          views?: unknown[];
+          [k: string]: unknown;
+        };
+        if (body.replace) return json({ rows: body.views ?? [] });
+        return json({
+          rows: [{ ...body, updatedAt: new Date().toISOString() }],
+        });
+      } catch {
+        return json({ rows: [] });
+      }
+    }
     if (url.includes("/retention-stats")) return json(retentionStats);
     if (url.includes("/deliveries")) return json({ rows: [], total: 0, limit: 50, offset: 0 });
     if (url.includes("/default-view")) return json(defaultViewResponse);
@@ -139,8 +175,13 @@ vi.mock("@/contexts/AuthContext", () => ({
   }),
 }));
 
+// Stable toast spy so a test can assert that a failed saved-views sync
+// does NOT fire a destructive toast (Task #327 — the inline indicator
+// from Task #301 replaced the old destructive-toast-plus-rollback
+// pattern). Reset in afterEach so per-test call history starts clean.
+const toastSpy = vi.fn();
 vi.mock("@/hooks/use-toast", () => ({
-  useToast: () => ({ toast: vi.fn(), dismiss: vi.fn(), toasts: [] }),
+  useToast: () => ({ toast: toastSpy, dismiss: vi.fn(), toasts: [] }),
 }));
 
 import WebhookSubscriptions from "../WebhookSubscriptions";
@@ -169,6 +210,10 @@ describe("WebhookSubscriptions retention staleness", () => {
     // Reset the per-test default-view fixture so cases that don't set
     // it explicitly start from "no chip" again.
     defaultViewResponse = { view: null, updatedAt: null, deviceLabel: null };
+    // Task #327: clear any saved-views POST-failure quota and the
+    // toast call history so the next test starts from a clean slate.
+    savedViewsPostFailures = 0;
+    toastSpy.mockClear();
   });
 
   it("shows a relative time alongside the absolute timestamp when the purger is healthy", async () => {
@@ -627,6 +672,91 @@ describe("WebhookSubscriptions retention staleness", () => {
       expect(announcement).toHaveTextContent(
         /Cancelled\. Bravo returned to position 2 of 3/,
       );
+    } finally {
+      window.localStorage.clear();
+      window.history.replaceState(null, "", "/");
+    }
+  });
+
+  it("Task #327: surfaces the inline indicator on a saved-views save failure, keeps the optimistic chip in place, and clears the indicator on the next successful sync", async () => {
+    retentionStats = {
+      ...baseRetentionStats,
+      retentionDays: 30,
+      lastPurgeAt: new Date(NOW - 5 * 60_000).toISOString(),
+      lastPurgeCleared: 0,
+      purgeIntervalMs: 30 * 60_000,
+      purgedCount: 0,
+      totalDeliveries: 0,
+    };
+
+    // The "Save view" button is only enabled when at least one of
+    // sort / minMb / minRows is set, and commitSavedView refuses to
+    // save an empty filter combo. Initialise via the URL so the
+    // button is enabled and the dialog accepts the save without
+    // having to drive the toolbar separately.
+    window.history.replaceState(null, "", "/?subSort=bytes_desc");
+    // Arm the next saved-views POST to fail with a 500 — this is
+    // the transient, retryable failure mode that Task #301 redesigned
+    // around (was: destructive toast + rollback).
+    savedViewsPostFailures = 1;
+
+    try {
+      vi.useRealTimers(); // userEvent needs real timers
+      const user = userEvent.setup();
+      renderPage();
+
+      await screen.findByTestId("text-retention-last-purge-relative");
+
+      // Open the Save-view dialog and commit a new view named
+      // "FailingView". The mutation will hit our armed 500 response.
+      await user.click(await screen.findByTestId("button-save-subs-view"));
+      const nameInput = await screen.findByTestId("input-saved-view-name");
+      await user.type(nameInput, "FailingView");
+      await user.click(await screen.findByTestId("button-saved-view-confirm"));
+
+      // (1) Inline indicator appears next to the Saved-views label.
+      const indicator = await screen.findByTestId(
+        "status-saved-views-sync-failed",
+      );
+      expect(indicator).toHaveTextContent(/Last sync failed, retrying/i);
+      expect(indicator).toHaveAttribute("role", "status");
+
+      // (3) Optimistic chip is still on screen — no rollback to a
+      // pre-failure state. (Task #301: was previously removed by an
+      // invalidate-driven refetch on error.)
+      expect(
+        screen.getByTestId("chip-saved-view-FailingView"),
+      ).toBeInTheDocument();
+
+      // No destructive toast was fired for this transient failure.
+      // The "View saved" success toast that commitSavedView itself
+      // emits is fine — it's the OLD destructive-error toast that
+      // Task #301 removed.
+      const destructiveCalls = toastSpy.mock.calls.filter(
+        ([arg]: [{ variant?: string } | undefined]) =>
+          arg?.variant === "destructive",
+      );
+      expect(destructiveCalls).toEqual([]);
+
+      // (2) The next successful sync clears the indicator. We trigger
+      // it by re-saving the same view — savedViewsPostFailures is
+      // back to 0 so the POST is acked, onSuccess fires, and the
+      // failure state is wiped.
+      await user.click(await screen.findByTestId("button-save-subs-view"));
+      const nameInput2 = await screen.findByTestId("input-saved-view-name");
+      await user.clear(nameInput2);
+      await user.type(nameInput2, "FailingView");
+      await user.click(await screen.findByTestId("button-saved-view-confirm"));
+
+      await waitFor(() => {
+        expect(
+          screen.queryByTestId("status-saved-views-sync-failed"),
+        ).not.toBeInTheDocument();
+      });
+      // Chip is still present after the successful round-trip.
+      expect(
+        screen.getByTestId("chip-saved-view-FailingView"),
+      ).toBeInTheDocument();
     } finally {
       window.localStorage.clear();
       window.history.replaceState(null, "", "/");
