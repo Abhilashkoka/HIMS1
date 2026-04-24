@@ -11,7 +11,7 @@ import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
-import { Webhook, Plus, Trash2, GitBranch, Globe, Send, RotateCw, ChevronRight, Copy, Tags, Database, Info, AlertTriangle, LineChart as LineChartIcon, ArrowDown, ArrowUp, ArrowUpDown, Bookmark, X, GripVertical, Users, Pin, PinOff, EyeOff, Eye } from "lucide-react";
+import { Webhook, Plus, Trash2, GitBranch, Globe, Send, RotateCw, ChevronRight, Copy, Tags, Database, Info, AlertTriangle, LineChart as LineChartIcon, ArrowDown, ArrowUp, ArrowUpDown, Bookmark, X, GripVertical, Users, Pin, PinOff, EyeOff, Eye, Share2 } from "lucide-react";
 import {
   ComposedChart, Bar, Line, XAxis, YAxis, Tooltip, ResponsiveContainer,
   CartesianGrid, ReferenceLine, Cell, Legend,
@@ -2055,6 +2055,126 @@ export default function WebhookSubscriptions() {
     });
   }
 
+  // Task #309: build a shareable URL that reproduces a Default view's
+  // exact filter combo (sort + thresholds + URL filter + page size)
+  // for any teammate who opens it. Uses the same param shape the URL-
+  // sync block below already understands so the recipient's toolbar
+  // re-hydrates from the link automatically. The extra `adoptDefault=1`
+  // flag is the breadcrumb the receiving page uses to surface a one-
+  // click "Set this as my Default view" banner — without it the link
+  // would just look like any other ad-hoc filter combo and the
+  // recipient would have no obvious affordance to promote it to their
+  // own personal default.
+  function buildDefaultViewShareUrl(v: DefaultView): string {
+    if (typeof window === "undefined") return "";
+    const params = new URLSearchParams();
+    if (v.subSort) params.set("subSort", v.subSort);
+    if (v.minMb) params.set("minMb", v.minMb);
+    if (v.minRows) params.set("minRows", v.minRows);
+    if (v.subUrlQuery) params.set("url", v.subUrlQuery);
+    // Page size is part of the Default view bundle (admins routinely
+    // treat "show me 50 at a time" as part of their layout) so it
+    // belongs in the share link too. Only emit it when it's not the
+    // factory default — keeps the link short for the common case.
+    if (v.pageSize !== DEFAULT_SUB_PAGE_SIZE) {
+      params.set("pageSize", String(v.pageSize));
+    }
+    params.set("adoptDefault", "1");
+    return `${window.location.origin}${window.location.pathname}?${params.toString()}`;
+  }
+  async function copyDefaultViewShareLink() {
+    if (!defaultView) return;
+    const url = buildDefaultViewShareUrl(defaultView);
+    try {
+      if (navigator?.clipboard?.writeText) {
+        await navigator.clipboard.writeText(url);
+      } else {
+        const ta = document.createElement("textarea");
+        ta.value = url;
+        ta.setAttribute("readonly", "");
+        ta.style.position = "absolute";
+        ta.style.left = "-9999px";
+        document.body.appendChild(ta);
+        ta.select();
+        document.execCommand("copy");
+        document.body.removeChild(ta);
+      }
+      toast({
+        title: "Shareable link copied",
+        description:
+          "Paste it for a teammate — opening the link reproduces this Default view and offers them one-click adoption.",
+      });
+    } catch {
+      toast({
+        title: "Could not copy link",
+        description: "Copy this URL manually instead: " + url,
+        variant: "destructive",
+      });
+    }
+  }
+
+  // Task #309: when an admin opens a shareable Default-view link
+  // (`?adoptDefault=1`), surface a banner offering to promote the
+  // current toolbar state to their own personal Default view. The
+  // toolbar itself is already hydrated from the link's raw filter
+  // params via the URL-sync effect below, so "adopt" just snapshots
+  // whatever the toolbar currently shows — same code path as the
+  // existing "Set as default" button, just front-loaded behind a
+  // banner so the recipient doesn't have to hunt for it.
+  //
+  // Local state (rather than reading the URL on every render) so the
+  // banner can be dismissed without a navigation: dismissing strips
+  // the param via replaceState and flips the local flag false. The
+  // adoption flow does the same so the banner doesn't linger after
+  // the click.
+  const [adoptBannerVisible, setAdoptBannerVisible] = useState(false);
+  useEffect(() => {
+    if (typeof window === "undefined") return;
+    const p = new URLSearchParams(search);
+    if (p.get("adoptDefault") === "1") {
+      setAdoptBannerVisible(true);
+    } else {
+      setAdoptBannerVisible(false);
+    }
+  }, [search]);
+  function stripAdoptDefaultParam() {
+    if (typeof window === "undefined") return;
+    const params = new URLSearchParams(window.location.search);
+    if (!params.has("adoptDefault")) return;
+    params.delete("adoptDefault");
+    const qs = params.toString();
+    const next = `${window.location.pathname}${qs ? `?${qs}` : ""}${window.location.hash}`;
+    window.history.replaceState(window.history.state, "", next);
+  }
+  function adoptSharedDefaultView() {
+    // Snapshot the toolbar's current state — which mirrors what the
+    // share link asked for, since the URL-sync effect has already
+    // applied the params — and PUT it as this admin's personal
+    // Default view. Reuses the same mutation as the "Set as default"
+    // button so server-side OCC, error toasts, and write-through
+    // cache stay consistent.
+    const next: DefaultView = {
+      subSort,
+      minMb: minMb.trim(),
+      minRows: minRows.trim(),
+      subUrlQuery: subUrlQuery.trim(),
+      pageSize: subPageSize,
+    };
+    setDefaultView(next);
+    setDefaultViewMut.mutate(next);
+    stripAdoptDefaultParam();
+    setAdoptBannerVisible(false);
+    toast({
+      title: "Default view adopted",
+      description:
+        "This shared view is now your personal Default for Active subscriptions.",
+    });
+  }
+  function dismissAdoptBanner() {
+    stripAdoptDefaultParam();
+    setAdoptBannerVisible(false);
+  }
+
   useEffect(() => { writeLS(SUB_SORT_KEY, subSort); }, [subSort]);
   useEffect(() => { writeLS(SUB_MIN_MB_KEY, minMb.trim()); }, [minMb]);
   useEffect(() => { writeLS(SUB_MIN_ROWS_KEY, minRows.trim()); }, [minRows]);
@@ -3639,6 +3759,55 @@ export default function WebhookSubscriptions() {
               ? `${subsFilteredTotal} of ${subsTotal} subscription${subsTotal === 1 ? "" : "s"} match the filter.`
               : `${subsTotal} subscription${subsTotal === 1 ? "" : "s"}.`}
           </CardDescription>
+          {adoptBannerVisible && (
+            // Task #309: surfaced when an admin opens a teammate's
+            // shared Default-view link (`?adoptDefault=1`). The
+            // toolbar above is already hydrated from the link's
+            // params via the URL-sync effect, so "adopt" just snaps
+            // the current state into this admin's personal Default
+            // view via the same mutation as the "Set as default"
+            // button. Dismissing strips the param and hides the
+            // banner without touching anything else.
+            <div
+              className="mt-2 flex flex-wrap items-center justify-between gap-3 rounded-md border border-primary/40 bg-primary/5 px-3 py-2 text-sm"
+              role="region"
+              aria-label="Shared default view banner"
+              data-testid="banner-adopt-default-view"
+            >
+              <div className="flex items-start gap-2">
+                <Share2 className="mt-0.5 h-4 w-4 text-primary" aria-hidden="true" />
+                <div>
+                  <div className="font-medium">A teammate shared their Default view with you.</div>
+                  <div className="text-xs text-muted-foreground">
+                    The toolbar below already shows their sort, thresholds, URL filter, and page size.
+                    {defaultView ? " Adopting will replace your existing personal Default." : " Adopt it to make this your personal Default view."}
+                  </div>
+                </div>
+              </div>
+              <div className="flex items-center gap-2">
+                <Button
+                  type="button"
+                  size="sm"
+                  onClick={adoptSharedDefaultView}
+                  disabled={setDefaultViewMut.isPending}
+                  data-testid="button-adopt-default-view"
+                >
+                  <Bookmark className="h-3.5 w-3.5 mr-1" />
+                  {defaultView ? "Replace my Default" : "Set as my Default"}
+                </Button>
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="ghost"
+                  onClick={dismissAdoptBanner}
+                  data-testid="button-dismiss-adopt-default-view"
+                >
+                  <X className="h-3.5 w-3.5 mr-1" />
+                  Just view it
+                </Button>
+              </div>
+            </div>
+          )}
           {(savedViews.some(
             (v) => !((v.scope ?? "user") === "org" && v.hidden === true),
           ) || defaultView) && (
@@ -3701,6 +3870,16 @@ export default function WebhookSubscriptions() {
                     data-testid="button-apply-default-view"
                   >
                     Default view
+                  </button>
+                  <button
+                    type="button"
+                    onClick={copyDefaultViewShareLink}
+                    className="px-1.5 py-1 text-muted-foreground hover:text-foreground border-l border-inherit"
+                    title="Copy a shareable link to this Default view. Teammates who open the link land on the same baseline and can adopt it as their own Default in one click."
+                    data-testid="button-share-default-view"
+                    aria-label="Copy shareable link to default view"
+                  >
+                    <Share2 className="h-3 w-3" />
                   </button>
                   <button
                     type="button"

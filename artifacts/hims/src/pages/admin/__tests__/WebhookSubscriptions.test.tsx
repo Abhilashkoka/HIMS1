@@ -763,6 +763,276 @@ describe("WebhookSubscriptions retention staleness", () => {
     }
   });
 
+  it("Task #309: Default view chip exposes a Copy shareable link button that emits a URL with the default's params + adoptDefault flag", async () => {
+    retentionStats = {
+      ...baseRetentionStats,
+      retentionDays: 30,
+      lastPurgeAt: new Date(NOW - 5 * 60_000).toISOString(),
+      lastPurgeCleared: 0,
+      purgeIntervalMs: 30 * 60_000,
+      purgedCount: 0,
+      totalDeliveries: 0,
+    };
+    defaultViewResponse = {
+      view: {
+        subSort: "rows_desc",
+        minMb: "10",
+        minRows: "5",
+        subUrlQuery: "acme",
+        pageSize: 50,
+      },
+      updatedAt: new Date(NOW - 30 * 60_000).toISOString(),
+      deviceLabel: "Chrome on Mac",
+    };
+
+    const writeText = vi.fn((_text: string) => Promise.resolve());
+    Object.defineProperty(navigator, "clipboard", {
+      value: { writeText },
+      configurable: true,
+      writable: true,
+    });
+
+    try {
+      vi.useRealTimers();
+      renderPage();
+
+      // Wait for the chip itself to mount so we know `defaultView` is
+      // populated before we click the share affordance — otherwise the
+      // copy handler short-circuits on the null guard and never writes
+      // to the clipboard.
+      await screen.findByTestId("chip-default-view");
+      const shareBtn = await screen.findByTestId("button-share-default-view");
+      fireEvent.click(shareBtn);
+      // The click handler is async — give it a microtask to settle so
+      // the writeText promise actually flushes before we assert on it.
+      await new Promise((r) => setTimeout(r, 0));
+
+      expect(writeText).toHaveBeenCalledTimes(1);
+      const copied = writeText.mock.calls[0]?.[0] ?? "";
+      // URL must reproduce the Default view's params verbatim and tag
+      // itself as a share link so the recipient sees the adopt banner.
+      expect(copied).toContain("subSort=rows_desc");
+      expect(copied).toContain("minMb=10");
+      expect(copied).toContain("minRows=5");
+      expect(copied).toContain("url=acme");
+      expect(copied).toContain("pageSize=50");
+      expect(copied).toContain("adoptDefault=1");
+    } finally {
+      window.localStorage.clear();
+      window.history.replaceState(null, "", "/");
+    }
+  });
+
+  it("Task #309: a non-default page size in the Default view appears in the share link", async () => {
+    retentionStats = {
+      ...baseRetentionStats,
+      retentionDays: 30,
+      lastPurgeAt: new Date(NOW - 5 * 60_000).toISOString(),
+      lastPurgeCleared: 0,
+      purgeIntervalMs: 30 * 60_000,
+      purgedCount: 0,
+      totalDeliveries: 0,
+    };
+    // Page size 25 is the factory default — it should be omitted from
+    // the share URL to keep it short for the common case.
+    defaultViewResponse = {
+      view: {
+        subSort: "bytes_desc",
+        minMb: "",
+        minRows: "",
+        subUrlQuery: "",
+        pageSize: 25,
+      },
+      updatedAt: new Date(NOW - 60_000).toISOString(),
+      deviceLabel: null,
+    };
+
+    const writeText = vi.fn((_text: string) => Promise.resolve());
+    Object.defineProperty(navigator, "clipboard", {
+      value: { writeText },
+      configurable: true,
+      writable: true,
+    });
+
+    try {
+      vi.useRealTimers();
+      renderPage();
+
+      await screen.findByTestId("chip-default-view");
+      const shareBtn = await screen.findByTestId("button-share-default-view");
+      fireEvent.click(shareBtn);
+      await new Promise((r) => setTimeout(r, 0));
+
+      expect(writeText).toHaveBeenCalledTimes(1);
+      const copied = writeText.mock.calls[0]?.[0] ?? "";
+      expect(copied).toContain("subSort=bytes_desc");
+      expect(copied).toContain("adoptDefault=1");
+      expect(copied).not.toContain("pageSize=");
+    } finally {
+      window.localStorage.clear();
+      window.history.replaceState(null, "", "/");
+    }
+  });
+
+  it("Task #309: opening a URL with adoptDefault=1 surfaces an adopt banner; clicking it PUTs the current toolbar state as the personal default", async () => {
+    retentionStats = {
+      ...baseRetentionStats,
+      retentionDays: 30,
+      lastPurgeAt: new Date(NOW - 5 * 60_000).toISOString(),
+      lastPurgeCleared: 0,
+      purgeIntervalMs: 30 * 60_000,
+      purgedCount: 0,
+      totalDeliveries: 0,
+    };
+    // Recipient currently has no personal default — so the banner CTA
+    // should read "Set as my Default", not "Replace my Default".
+    defaultViewResponse = { view: null, updatedAt: null, deviceLabel: null };
+
+    // Simulate the shared link landing the recipient on a URL with
+    // the donor's filter combo + the adopt flag.
+    window.history.replaceState(
+      null,
+      "",
+      "/?subSort=bytes_desc&minMb=10&adoptDefault=1",
+    );
+
+    const { authFetch } = await import("@/lib/authFetch");
+    const authFetchMock = authFetch as unknown as ReturnType<typeof vi.fn>;
+
+    try {
+      vi.useRealTimers();
+      const user = userEvent.setup();
+      renderPage();
+
+      const banner = await screen.findByTestId("banner-adopt-default-view");
+      const adoptBtn = within(banner).getByTestId("button-adopt-default-view");
+      expect(adoptBtn).toHaveTextContent("Set as my Default");
+
+      await user.click(adoptBtn);
+
+      // PUT to the default-view endpoint with the current toolbar
+      // state, which the URL-sync effect has already hydrated from
+      // the link.
+      const putCall = authFetchMock.mock.calls.find(
+        ([url, init]) =>
+          typeof url === "string" &&
+          url.includes("/public-api/webhooks/default-view") &&
+          init?.method === "PUT",
+      );
+      expect(putCall).toBeDefined();
+      const body = JSON.parse(putCall![1].body as string);
+      expect(body.subSort).toBe("bytes_desc");
+      expect(body.minMb).toBe("10");
+
+      // Banner is removed and the adoptDefault param is stripped from
+      // the URL so a refresh doesn't keep nagging the recipient.
+      expect(
+        screen.queryByTestId("banner-adopt-default-view"),
+      ).not.toBeInTheDocument();
+      expect(window.location.search).not.toContain("adoptDefault");
+    } finally {
+      window.localStorage.clear();
+      window.history.replaceState(null, "", "/");
+    }
+  });
+
+  it("Task #309: dismissing the adopt banner just removes the flag without saving anything", async () => {
+    retentionStats = {
+      ...baseRetentionStats,
+      retentionDays: 30,
+      lastPurgeAt: new Date(NOW - 5 * 60_000).toISOString(),
+      lastPurgeCleared: 0,
+      purgeIntervalMs: 30 * 60_000,
+      purgedCount: 0,
+      totalDeliveries: 0,
+    };
+    defaultViewResponse = { view: null, updatedAt: null, deviceLabel: null };
+
+    window.history.replaceState(
+      null,
+      "",
+      "/?subSort=rows_desc&adoptDefault=1",
+    );
+
+    const { authFetch } = await import("@/lib/authFetch");
+    const authFetchMock = authFetch as unknown as ReturnType<typeof vi.fn>;
+
+    try {
+      vi.useRealTimers();
+      const user = userEvent.setup();
+      renderPage();
+
+      const banner = await screen.findByTestId("banner-adopt-default-view");
+      await user.click(
+        within(banner).getByTestId("button-dismiss-adopt-default-view"),
+      );
+
+      // No PUT to default-view — dismiss is a no-op aside from
+      // hiding the banner and stripping the URL flag.
+      const putCall = authFetchMock.mock.calls.find(
+        ([url, init]) =>
+          typeof url === "string" &&
+          url.includes("/public-api/webhooks/default-view") &&
+          init?.method === "PUT",
+      );
+      expect(putCall).toBeUndefined();
+
+      expect(
+        screen.queryByTestId("banner-adopt-default-view"),
+      ).not.toBeInTheDocument();
+      expect(window.location.search).not.toContain("adoptDefault");
+    } finally {
+      window.localStorage.clear();
+      window.history.replaceState(null, "", "/");
+    }
+  });
+
+  it("Task #309: when the recipient already has a personal default, the adopt banner CTA reads Replace my Default", async () => {
+    retentionStats = {
+      ...baseRetentionStats,
+      retentionDays: 30,
+      lastPurgeAt: new Date(NOW - 5 * 60_000).toISOString(),
+      lastPurgeCleared: 0,
+      purgeIntervalMs: 30 * 60_000,
+      purgedCount: 0,
+      totalDeliveries: 0,
+    };
+    defaultViewResponse = {
+      view: {
+        subSort: "bytes_desc",
+        minMb: "",
+        minRows: "",
+        subUrlQuery: "",
+        pageSize: 25,
+      },
+      updatedAt: new Date(NOW - 60_000).toISOString(),
+      deviceLabel: null,
+    };
+
+    window.history.replaceState(
+      null,
+      "",
+      "/?subSort=rows_desc&adoptDefault=1",
+    );
+
+    try {
+      vi.useRealTimers();
+      renderPage();
+
+      // Wait for the server-side default-view query to resolve so the
+      // banner reflects the existence of an existing personal default.
+      // Without this the banner can render before `defaultView` is
+      // populated and read "Set as my Default" momentarily.
+      await screen.findByTestId("chip-default-view");
+      const banner = await screen.findByTestId("banner-adopt-default-view");
+      const adoptBtn = within(banner).getByTestId("button-adopt-default-view");
+      expect(adoptBtn).toHaveTextContent("Replace my Default");
+    } finally {
+      window.localStorage.clear();
+      window.history.replaceState(null, "", "/");
+    }
+  });
+
   it("hides the staleness warning when the tick is well within the interval", async () => {
     retentionStats = {
       ...baseRetentionStats,
