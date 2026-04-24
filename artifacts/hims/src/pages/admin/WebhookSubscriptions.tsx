@@ -2398,6 +2398,15 @@ export default function WebhookSubscriptions() {
   const [manageDraftOrder, setManageDraftOrder] = useState<string[]>([]);
   const [viewDrafts, setViewDrafts] = useState<Record<string, string>>({});
   const [manageViewsError, setManageViewsError] = useState<string | null>(null);
+  // Task #318: when an admin clicks the "N hidden" indicator next to
+  // the chip row, we open the Manage views dialog *and* scroll the
+  // Hidden shared views section into view so they don't have to hunt
+  // for it past the rename/reorder list. Tracked as a one-shot flag
+  // consumed by the effect below; reset on every open and on dialog
+  // close so a subsequent regular "Manage views" click doesn't
+  // accidentally jump-scroll.
+  const hiddenSharedSectionRef = useRef<HTMLDivElement | null>(null);
+  const [scrollToHiddenSharedOnOpen, setScrollToHiddenSharedOnOpen] = useState(false);
   // Drag-to-reorder state for the Manage views dialog. `dragIndex` is the
   // row currently being dragged; `dragOverIndex` is the row the cursor is
   // hovering over so we can show a drop indicator. Both reset on drag end.
@@ -2443,7 +2452,7 @@ export default function WebhookSubscriptions() {
   // shared chip *content* and global ordering remain author-owned and
   // are edited via the chip's own controls — only the caller's pin
   // order is in scope here.
-  function openManageViewsDialog() {
+  function openManageViewsDialog(opts?: { focusHiddenShared?: boolean }) {
     const personalViews = savedViews.filter((v) => (v.scope ?? "user") === "user");
     const drafts: Record<string, string> = {};
     for (const v of personalViews) drafts[v.name] = v.name;
@@ -2464,8 +2473,39 @@ export default function WebhookSubscriptions() {
     setKeyboardDragOriginal(null);
     setKeyboardDragOrigIndex(null);
     setSrAnnouncement("");
+    // Task #318: a regular "Manage views" click opens at the top of
+    // the dialog as before; only the "N hidden" indicator path sets
+    // this flag so the effect below scrolls to the Hidden shared
+    // views section.
+    setScrollToHiddenSharedOnOpen(opts?.focusHiddenShared === true);
     setManageViewsOpen(true);
   }
+  // Task #318: once the dialog has actually mounted (and the Hidden
+  // shared views section's ref is attached), scroll it into view if
+  // the open was triggered by the "N hidden" indicator. Radix mounts
+  // DialogContent on the next render, so we wait for two animation
+  // frames (one for the mount, one for layout) before measuring —
+  // this is more deterministic than a fixed setTimeout on slow
+  // clients. The flag is cleared after the scroll runs and on dialog
+  // close so a subsequent regular open of the dialog stays at the
+  // top.
+  useEffect(() => {
+    if (!manageViewsOpen || !scrollToHiddenSharedOnOpen) return;
+    let raf2 = 0;
+    const raf1 = window.requestAnimationFrame(() => {
+      raf2 = window.requestAnimationFrame(() => {
+        const el = hiddenSharedSectionRef.current;
+        if (el) {
+          el.scrollIntoView({ behavior: "smooth", block: "start" });
+        }
+        setScrollToHiddenSharedOnOpen(false);
+      });
+    });
+    return () => {
+      window.cancelAnimationFrame(raf1);
+      if (raf2) window.cancelAnimationFrame(raf2);
+    };
+  }, [manageViewsOpen, scrollToHiddenSharedOnOpen]);
   function movePinnedSharedDraft(index: number, delta: -1 | 1) {
     setPinnedSharedDraftOrder((prev) => {
       const target = index + delta;
@@ -3808,9 +3848,22 @@ export default function WebhookSubscriptions() {
               </div>
             </div>
           )}
-          {(savedViews.some(
-            (v) => !((v.scope ?? "user") === "org" && v.hidden === true),
-          ) || defaultView) && (
+          {(() => {
+            // Task #318: count of shared chips the caller has soft-
+            // hidden from their row. Computed once per render and
+            // shared by both the wrapping condition (so the row still
+            // shows an entry point even if every other chip is hidden)
+            // and the "N hidden" indicator below.
+            const hiddenSharedCount = savedViews.filter(
+              (v) => (v.scope ?? "user") === "org" && v.hidden === true,
+            ).length;
+            const hasVisibleChips = savedViews.some(
+              (v) => !((v.scope ?? "user") === "org" && v.hidden === true),
+            );
+            if (!hasVisibleChips && !defaultView && hiddenSharedCount === 0) {
+              return null;
+            }
+            return (
             <div
               className="flex flex-wrap items-center gap-2 pt-2"
               data-testid="block-saved-views"
@@ -4096,8 +4149,28 @@ export default function WebhookSubscriptions() {
                   </span>
                 );
               })}
+              {hiddenSharedCount > 0 && (
+                // Task #318: subtle entry point next to the chip row
+                // so admins remember they have shared chips parked
+                // out of sight. Clicking it opens the Manage views
+                // dialog and scrolls to the Hidden shared views
+                // section so they can unhide one without hunting.
+                <button
+                  type="button"
+                  onClick={() => openManageViewsDialog({ focusHiddenShared: true })}
+                  className="inline-flex items-center gap-1 rounded-full px-2 py-1 text-xs text-muted-foreground hover:text-foreground hover:underline"
+                  title={`You've hidden ${hiddenSharedCount} shared view${hiddenSharedCount === 1 ? "" : "s"}. Click to restore from Manage views.`}
+                  data-testid="button-show-hidden-shared-views"
+                  data-count={hiddenSharedCount}
+                  aria-label={`Show ${hiddenSharedCount} hidden shared view${hiddenSharedCount === 1 ? "" : "s"} in Manage views`}
+                >
+                  <EyeOff className="h-3 w-3" aria-hidden="true" />
+                  {hiddenSharedCount} hidden
+                </button>
+              )}
             </div>
-          )}
+            );
+          })()}
           <div className="flex flex-wrap items-end gap-3 pt-2">
             <div className="flex flex-col gap-1">
               <Label htmlFor="filter-sub-url" className="text-xs text-muted-foreground">
@@ -4260,7 +4333,7 @@ export default function WebhookSubscriptions() {
                 type="button"
                 size="sm"
                 variant="outline"
-                onClick={openManageViewsDialog}
+                onClick={() => openManageViewsDialog()}
                 title="Rename or reorder your saved views, or restore hidden shared views."
                 data-testid="button-manage-saved-views"
               >
@@ -5523,7 +5596,7 @@ export default function WebhookSubscriptions() {
         </DialogContent>
       </Dialog>
 
-      <Dialog open={manageViewsOpen} onOpenChange={(open) => { if (!open) { setManageViewsOpen(false); setManageViewsError(null); setKeyboardDragOriginal(null); setKeyboardDragOrigIndex(null); setSrAnnouncement(""); } }}>
+      <Dialog open={manageViewsOpen} onOpenChange={(open) => { if (!open) { setManageViewsOpen(false); setManageViewsError(null); setKeyboardDragOriginal(null); setKeyboardDragOrigIndex(null); setSrAnnouncement(""); setScrollToHiddenSharedOnOpen(false); } }}>
         <DialogContent
           data-testid="dialog-manage-saved-views"
           onEscapeKeyDown={(e) => {
@@ -5876,6 +5949,7 @@ export default function WebhookSubscriptions() {
               if (hiddenShared.length === 0) return null;
               return (
                 <div
+                  ref={hiddenSharedSectionRef}
                   className="pt-3 mt-3 border-t space-y-2"
                   data-testid="block-hidden-shared-views"
                 >
