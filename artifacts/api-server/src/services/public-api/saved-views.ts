@@ -33,6 +33,19 @@ export async function bootstrapSavedViews(): Promise<void> {
     activeTable = "webhook_saved_views_v2";
   }
   await db.execute(sql.raw(`
+    CREATE TABLE IF NOT EXISTS webhook_shared_view_events (
+      id              SERIAL PRIMARY KEY,
+      org_id          INTEGER NOT NULL,
+      actor_user_id   INTEGER NOT NULL,
+      actor_name      TEXT,
+      view_name       TEXT NOT NULL,
+      action          TEXT NOT NULL,
+      created_at      TIMESTAMPTZ NOT NULL DEFAULT NOW()
+    );
+    CREATE INDEX IF NOT EXISTS webhook_shared_view_events_org_idx
+      ON webhook_shared_view_events (org_id, created_at DESC);
+  `));
+  await db.execute(sql.raw(`
     CREATE TABLE IF NOT EXISTS ${activeTable} (
       org_id         INTEGER NOT NULL,
       user_id        INTEGER NOT NULL,
@@ -377,6 +390,111 @@ export class DuplicateSavedViewNameError extends Error {
   constructor(public readonly name: string) {
     super(`duplicate_name:${name}`);
   }
+}
+
+/**
+ * Append a "shared view changed" event so other admins in the same
+ * org are notified the next time their browser polls (or via realtime).
+ * Looks up the actor's display name once at write-time so the read
+ * path doesn't have to re-join auth_users every poll.
+ */
+export type SharedViewEventAction = "updated" | "deleted";
+
+export interface SharedViewEvent {
+  id: number;
+  actorUserId: number;
+  actorName: string | null;
+  viewName: string;
+  action: SharedViewEventAction;
+  createdAt: string;
+}
+
+export async function recordSharedViewEvent(opts: {
+  orgId: number;
+  actorUserId: number;
+  viewName: string;
+  action: SharedViewEventAction;
+}): Promise<void> {
+  await bootstrapSavedViews();
+  const { orgId, actorUserId, viewName, action } = opts;
+  const nameRow = await db.execute(sql`
+    SELECT full_name FROM auth_users WHERE id = ${actorUserId} LIMIT 1
+  `);
+  const actorName =
+    (nameRow as unknown as { rows: Array<{ full_name: string | null }> }).rows[0]?.full_name
+      ?? null;
+  await db.execute(sql`
+    INSERT INTO webhook_shared_view_events
+      (org_id, actor_user_id, actor_name, view_name, action)
+    VALUES
+      (${orgId}, ${actorUserId}, ${actorName}, ${viewName}, ${action})
+  `);
+}
+
+/**
+ * Return shared-view events for the given org, strictly newer than the
+ * given event id, excluding events authored by the calling admin (so
+ * the actor doesn't get a toast about their own change). Capped to a
+ * small limit because the frontend renders one toast per row.
+ *
+ * We key the cursor off the event id (a SERIAL primary key) rather
+ * than `created_at`, because the id watermark we return below is a
+ * snapshot-consistent value the client can safely advance to without
+ * skipping events. With a created_at cursor a row inserted between the
+ * query and the response could fall through the cracks; with an id
+ * cursor we just return `max(id)` from the actual rows we hand back so
+ * the client never advances past a row it hasn't seen.
+ *
+ * `nextCursor` is the watermark to send back on the next poll:
+ *   - When rows are returned: the highest id in the result.
+ *   - When no rows are returned: the cursor the caller sent (so we
+ *     don't move forward at all and any in-flight insert with a
+ *     smaller id can still be picked up on a later poll).
+ */
+export async function listSharedViewEvents(opts: {
+  orgId: number;
+  excludeUserId: number;
+  sinceId?: number;
+  limit?: number;
+}): Promise<{ events: SharedViewEvent[]; nextCursor: number }> {
+  await bootstrapSavedViews();
+  const { orgId, excludeUserId } = opts;
+  const limit = Math.min(Math.max(opts.limit ?? 20, 1), 100);
+  const sinceId = Number.isFinite(opts.sinceId) && (opts.sinceId ?? 0) >= 0
+    ? Number(opts.sinceId)
+    : 0;
+  // Fetch newest-first so when the table grows past `limit` rows the
+  // most relevant (most recent) ones are returned. Sort the response
+  // back to ascending so the frontend toasts in chronological order.
+  const rows = await db.execute(sql`
+    SELECT id, actor_user_id, actor_name, view_name, action, created_at
+    FROM webhook_shared_view_events
+    WHERE org_id = ${orgId}
+      AND actor_user_id <> ${excludeUserId}
+      AND id > ${sinceId}
+    ORDER BY id DESC
+    LIMIT ${limit}
+  `);
+  const list = (rows as unknown as { rows: Array<{
+    id: number; actor_user_id: number; actor_name: string | null;
+    view_name: string; action: string; created_at: string | Date;
+  }> }).rows;
+  const events = list
+    .map((r) => ({
+      id: Number(r.id),
+      actorUserId: Number(r.actor_user_id),
+      actorName: r.actor_name,
+      viewName: r.view_name,
+      action: (r.action === "deleted" ? "deleted" : "updated") as SharedViewEventAction,
+      createdAt: r.created_at instanceof Date
+        ? r.created_at.toISOString()
+        : String(r.created_at),
+    }))
+    .sort((a, b) => a.id - b.id);
+  const nextCursor = events.length > 0
+    ? events[events.length - 1]!.id
+    : sinceId;
+  return { events, nextCursor };
 }
 
 export async function replaceSavedViews(opts: {

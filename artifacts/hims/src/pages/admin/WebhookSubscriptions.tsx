@@ -700,6 +700,153 @@ export default function WebhookSubscriptions() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [savedViewsQuery.data, userIdForMigration, migrationRetryNonce]);
 
+  // ── Shared-view change notifications (Task #311) ──────────────────────
+  // When another admin edits or deletes a shared view, the server logs
+  // an event so the rest of the org sees an in-app toast on their next
+  // poll/visit instead of the change appearing silently next reload.
+  //
+  // Cursor design: we key off the SERIAL event id (monotonic, snapshot-
+  // consistent) rather than wall-clock timestamps. The cursor is stored
+  // per-user in localStorage so a given admin won't re-toast the same
+  // change on every reload. On first load (no cursor stored) we send 0
+  // — the server returns its most-recent capped batch so admins who
+  // were offline when a teammate edited a shared view still see the
+  // change on their next page load (which is exactly the task spec).
+  interface SharedViewEventDTO {
+    id: number;
+    actorUserId: number;
+    actorName: string | null;
+    viewName: string;
+    action: "updated" | "deleted";
+    createdAt: string;
+  }
+  const SUB_SHARED_VIEW_EVENTS_SINCE_KEY = "hims.webhookSubs.sharedViewEvents.sinceId";
+  const readSharedSince = (): number => {
+    if (userIdForMigration == null) return 0;
+    const raw = readLS(SUB_SHARED_VIEW_EVENTS_SINCE_KEY);
+    try {
+      const parsed = raw ? JSON.parse(raw) : {};
+      const n = Number(
+        parsed && typeof parsed === "object"
+          ? (parsed as Record<string, unknown>)[String(userIdForMigration)]
+          : 0,
+      );
+      // 0 = "first poll for this admin"; the server interprets this as
+      // "return the most recent capped batch" so a brand-new visit
+      // doesn't silently swallow events that happened pre-load.
+      return Number.isFinite(n) && n > 0 ? n : 0;
+    } catch { return 0; }
+  };
+  const writeSharedSince = (nextId: number) => {
+    if (userIdForMigration == null) return;
+    const raw = readLS(SUB_SHARED_VIEW_EVENTS_SINCE_KEY);
+    let obj: Record<string, number> = {};
+    try {
+      const parsed = raw ? JSON.parse(raw) : {};
+      if (parsed && typeof parsed === "object") obj = parsed as Record<string, number>;
+    } catch { /* corrupt — start fresh */ }
+    obj[String(userIdForMigration)] = nextId;
+    writeLS(SUB_SHARED_VIEW_EVENTS_SINCE_KEY, JSON.stringify(obj));
+  };
+  // Keep the cursor in a ref so the polling query reads the latest
+  // value without re-creating the queryFn on every render.
+  const sharedViewSinceRef = useRef<number>(0);
+  // De-dupe toast IDs across renders so a re-render with the same
+  // events array doesn't fire the toast twice. Declared up here so
+  // we can reset it whenever the active admin changes (shared
+  // browser / user switch) — otherwise the next admin's legitimate
+  // toasts would be suppressed by the previous admin's seen-id set.
+  const sharedEventToastIds = useRef<Set<number>>(new Set());
+  useEffect(() => {
+    sharedViewSinceRef.current = readSharedSince();
+    sharedEventToastIds.current = new Set();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [userIdForMigration]);
+  const sharedViewEventsQuery = useQuery<{
+    events: SharedViewEventDTO[];
+    nextCursor: number;
+  }>({
+    queryKey: ["public-api-webhooks-shared-view-events", userIdForMigration],
+    queryFn: () =>
+      jsonFetch<{ events: SharedViewEventDTO[]; nextCursor: number }>(
+        `/public-api/webhooks/saved-views/events?sinceId=${encodeURIComponent(
+          String(sharedViewSinceRef.current),
+        )}`,
+      ),
+    enabled: userIdForMigration != null,
+    refetchOnWindowFocus: true,
+    refetchInterval: 60_000,
+    staleTime: 30_000,
+  });
+  useEffect(() => {
+    const data = sharedViewEventsQuery.data;
+    if (!data) return;
+    const events = data.events ?? [];
+    // Always advance the cursor to the server's reported watermark —
+    // it's the highest event id that was actually returned (or our
+    // own cursor if the result was empty), so we never advance past
+    // a row the server hasn't shown us.
+    const advance = Number(data.nextCursor) || 0;
+    if (events.length === 0) {
+      if (advance > sharedViewSinceRef.current) {
+        sharedViewSinceRef.current = advance;
+        writeSharedSince(advance);
+      }
+      return;
+    }
+    for (const ev of events) {
+      if (sharedEventToastIds.current.has(ev.id)) continue;
+      sharedEventToastIds.current.add(ev.id);
+      const who = ev.actorName?.trim() || "Another admin";
+      const description =
+        ev.action === "deleted"
+          ? `${who} removed the shared view "${ev.viewName}".`
+          : `${who} updated the shared view "${ev.viewName}". Click "Apply" to load the latest filters.`;
+      toast({
+        title:
+          ev.action === "deleted"
+            ? `Shared view removed`
+            : `Shared view updated`,
+        description,
+        // Only the "updated" path gets an Apply action — there's
+        // nothing to apply for a deleted view.
+        action:
+          ev.action === "updated" ? (
+            <ToastAction
+              altText={`Apply ${ev.viewName}`}
+              onClick={() => {
+                // Refetch the chip list so the apply lands on the
+                // freshest server truth, then apply by name.
+                qc
+                  .invalidateQueries({ queryKey: ["public-api-webhooks-saved-views"] })
+                  .finally(() => {
+                    const fresh = (
+                      qc.getQueryData<{ rows: SavedView[] }>([
+                        "public-api-webhooks-saved-views",
+                        userIdForMigration,
+                      ])?.rows ?? savedViews
+                    ).find(
+                      (v) => v.name === ev.viewName && (v.scope ?? "user") === "org",
+                    );
+                    if (fresh) applySavedView(fresh);
+                  });
+              }}
+            >
+              Apply
+            </ToastAction>
+          ) : undefined,
+      });
+    }
+    // Refresh the chip list so deletions/edits show up immediately
+    // even before the admin clicks Apply on the toast.
+    qc.invalidateQueries({ queryKey: ["public-api-webhooks-saved-views"] });
+    if (advance > sharedViewSinceRef.current) {
+      sharedViewSinceRef.current = advance;
+      writeSharedSince(advance);
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [sharedViewEventsQuery.data]);
+
   const upsertViewMut = useMutation({
     mutationFn: (view: SavedView) =>
       jsonFetch<{ rows: SavedView[] }>("/public-api/webhooks/saved-views", {

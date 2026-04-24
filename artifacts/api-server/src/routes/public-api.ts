@@ -51,6 +51,8 @@ import {
   DuplicateSavedViewNameError,
   DuplicateSharedViewNameError,
   normalizeView,
+  recordSharedViewEvent,
+  listSharedViewEvents,
 } from "../services/public-api/saved-views";
 import {
   bootstrapDefaultView,
@@ -362,7 +364,24 @@ router.post(
     }
     try {
       for (const v of accepted) {
+        // For shared views, capture the prior author BEFORE the upsert so
+        // we can decide whether this is an "edit by someone else" worth
+        // notifying other admins about. Brand-new shared views (author
+        // is null) don't fire a notification — they show up naturally
+        // in everyone's chip list on next refresh.
+        let priorAuthor: number | null = null;
+        if (v.scope === "org") {
+          priorAuthor = await getSharedViewAuthor(orgIdOf(req), v.name);
+        }
         await upsertSavedView({ orgId: orgIdOf(req), userId, view: v });
+        if (v.scope === "org" && priorAuthor !== null && priorAuthor !== userId) {
+          await recordSharedViewEvent({
+            orgId: orgIdOf(req),
+            actorUserId: userId,
+            viewName: v.name,
+            action: "updated",
+          });
+        }
       }
     } catch (e) {
       if (e instanceof DuplicateSharedViewNameError) {
@@ -400,12 +419,55 @@ router.delete(
       }
       const removed = await deleteSharedSavedView(orgIdOf(req), name);
       if (removed === null) { res.status(404).json({ error: "not_found" }); return; }
+      // Only notify other admins when the deleter is NOT the original
+      // author — an admin removing their own published view doesn't
+      // need to surprise themselves with a toast.
+      if (removed !== userId) {
+        await recordSharedViewEvent({
+          orgId: orgIdOf(req),
+          actorUserId: userId,
+          viewName: name,
+          action: "deleted",
+        });
+      }
       res.json({ ok: true });
       return;
     }
     const ok = await deleteSavedView(orgIdOf(req), userId, name);
     if (!ok) { res.status(404).json({ error: "not_found" }); return; }
     res.json({ ok: true });
+  }
+);
+
+// ── Admin: shared-view change feed ────────────────────────────────────────
+//
+// Surfaces "another admin in your org just edited/deleted this shared
+// view" events so the WebhookSubscriptions page can pop a toast on
+// the next poll instead of letting the change appear silently next
+// reload. Per Task #311 the actor's own events are filtered out so
+// nobody gets a toast for their own click.
+router.get(
+  "/public-api/webhooks/saved-views/events",
+  requireAuth,
+  requireRole("org_admin", "super_admin", "branch_admin"),
+  async (req, res) => {
+    const userId = userIdOf(req);
+    if (userId == null) { res.status(401).json({ error: "no_user" }); return; }
+    // Cursor is the last event id the client has already toasted (a
+    // SERIAL primary key — monotonic and snapshot-consistent, unlike a
+    // wall-clock timestamp which can race with in-flight inserts).
+    // Missing/0 cursor means "first poll for this admin" — we return
+    // the most recent batch (capped) so an admin who was offline when
+    // a teammate edited a shared view still sees it on their next
+    // page load instead of having the change appear silently.
+    const sinceRaw = Number(req.query.sinceId);
+    const sinceId = Number.isFinite(sinceRaw) && sinceRaw > 0 ? sinceRaw : 0;
+    const { events, nextCursor } = await listSharedViewEvents({
+      orgId: orgIdOf(req),
+      excludeUserId: userId,
+      sinceId,
+    });
+    res.json({ events, nextCursor });
   }
 );
 
