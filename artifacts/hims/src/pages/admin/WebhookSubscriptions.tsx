@@ -725,20 +725,58 @@ export default function WebhookSubscriptions() {
     },
   });
 
-  // Filters for the deliveries log. Lazy-initialized from localStorage so
-  // the admin's last-used filters survive a reload without a flash of
-  // unfiltered rows. See DEL_*_KEY at the top of this file. Branch ids
-  // are validated lazily in the markup (an unknown id just falls back
-  // to "Any branch" semantics on the server) — no need to gate on
-  // branchesQuery here, otherwise we'd lose the persisted value on the
-  // first render before branches load.
+  // Filters for the deliveries log. Mirrored to the URL so a reload or a
+  // shared link lands on the exact same filtered view — same single-
+  // source-of-truth benefit the Active subscriptions table got in
+  // Task #275. Param names are prefixed with `del` so they don't collide
+  // with the subscriptions table's `page`/`pageSize`. localStorage is
+  // kept as a back-compat fallback so admins who already had a stored
+  // preference still see it on a fresh visit with no query params, and
+  // so a freshly opened tab without query params still recalls the
+  // admin's last choices. URL wins whenever any deliveries param is
+  // present.
+  function readDeliveriesUrlParams(qs: string): {
+    status: string; event: string; url: string; branch: string; pageSize: number;
+  } | null {
+    const p = new URLSearchParams(qs);
+    if (
+      !p.has("delStatus") && !p.has("delEvent") && !p.has("delUrl") &&
+      !p.has("delBranch") && !p.has("delPageSize")
+    ) return null;
+    const rawStatus = p.get("delStatus");
+    const status = rawStatus && VALID_DEL_STATUSES.includes(rawStatus) ? rawStatus : "all";
+    const event = p.get("delEvent") ?? "";
+    const urlF = p.get("delUrl") ?? "";
+    const rawBranch = p.get("delBranch");
+    let branch = "any";
+    if (rawBranch === "any" || rawBranch === "__all__") branch = rawBranch;
+    else if (rawBranch && /^\d+$/.test(rawBranch)) branch = rawBranch;
+    const rawSize = Number(p.get("delPageSize"));
+    const pageSize = Number.isFinite(rawSize) && rawSize >= 50 && rawSize <= 10000
+      ? Math.floor(rawSize)
+      : 50;
+    return { status, event, url: urlF, branch, pageSize };
+  }
+
   const [statusFilter, setStatusFilter] = useState<string>(() => {
+    const fromUrl = readDeliveriesUrlParams(typeof window === "undefined" ? "" : window.location.search);
+    if (fromUrl) return fromUrl.status;
     const raw = readLS(DEL_STATUS_KEY);
     return raw && VALID_DEL_STATUSES.includes(raw) ? raw : "all";
   });
-  const [eventFilter, setEventFilter] = useState(() => readLS(DEL_EVENT_KEY) ?? "");
-  const [urlFilter, setUrlFilter] = useState(() => readLS(DEL_URL_KEY) ?? "");
+  const [eventFilter, setEventFilter] = useState<string>(() => {
+    const fromUrl = readDeliveriesUrlParams(typeof window === "undefined" ? "" : window.location.search);
+    if (fromUrl) return fromUrl.event;
+    return readLS(DEL_EVENT_KEY) ?? "";
+  });
+  const [urlFilter, setUrlFilter] = useState<string>(() => {
+    const fromUrl = readDeliveriesUrlParams(typeof window === "undefined" ? "" : window.location.search);
+    if (fromUrl) return fromUrl.url;
+    return readLS(DEL_URL_KEY) ?? "";
+  });
   const [branchFilter, setBranchFilter] = useState<string>(() => {
+    const fromUrl = readDeliveriesUrlParams(typeof window === "undefined" ? "" : window.location.search);
+    if (fromUrl) return fromUrl.branch;
     const raw = readLS(DEL_BRANCH_KEY);
     if (!raw) return "any";
     if (raw === "any" || raw === "__all__") return raw;
@@ -748,6 +786,8 @@ export default function WebhookSubscriptions() {
     return /^\d+$/.test(raw) ? raw : "any";
   });
   const [pageSize, setPageSize] = useState<number>(() => {
+    const fromUrl = readDeliveriesUrlParams(typeof window === "undefined" ? "" : window.location.search);
+    if (fromUrl) return fromUrl.pageSize;
     const raw = readLS(DEL_PAGE_SIZE_KEY);
     const n = raw == null ? NaN : Number(raw);
     // Page size grows in increments of 50 via "Load 50 more"; clamp to a
@@ -760,6 +800,41 @@ export default function WebhookSubscriptions() {
   useEffect(() => { writeLS(DEL_URL_KEY, urlFilter); }, [urlFilter]);
   useEffect(() => { writeLS(DEL_BRANCH_KEY, branchFilter === "any" ? null : branchFilter); }, [branchFilter]);
   useEffect(() => { writeLS(DEL_PAGE_SIZE_KEY, pageSize === 50 ? null : String(pageSize)); }, [pageSize]);
+
+  // Re-sync deliveries state from the URL on back/forward or sibling
+  // navigation. Bare URL leaves in-memory state alone so we don't wipe
+  // the localStorage-derived defaults that loaded on first paint.
+  useEffect(() => {
+    const fromUrl = readDeliveriesUrlParams(search);
+    if (!fromUrl) return;
+    setStatusFilter((prev) => (prev === fromUrl.status ? prev : fromUrl.status));
+    setEventFilter((prev) => (prev === fromUrl.event ? prev : fromUrl.event));
+    setUrlFilter((prev) => (prev === fromUrl.url ? prev : fromUrl.url));
+    setBranchFilter((prev) => (prev === fromUrl.branch ? prev : fromUrl.branch));
+    setPageSize((prev) => (prev === fromUrl.pageSize ? prev : fromUrl.pageSize));
+  }, [search]);
+
+  // Mirror deliveries state into the URL via replaceState so history
+  // isn't flooded as the admin tweaks knobs. Unrelated query params
+  // (the subscriptions table's page/pageSize/subSort/minMb/minRows)
+  // are preserved.
+  useEffect(() => {
+    if (typeof window === "undefined") return;
+    const params = new URLSearchParams(window.location.search);
+    if (statusFilter !== "all") params.set("delStatus", statusFilter); else params.delete("delStatus");
+    const ev = eventFilter.trim();
+    if (ev) params.set("delEvent", ev); else params.delete("delEvent");
+    const uf = urlFilter.trim();
+    if (uf) params.set("delUrl", uf); else params.delete("delUrl");
+    if (branchFilter !== "any") params.set("delBranch", branchFilter); else params.delete("delBranch");
+    if (pageSize !== 50) params.set("delPageSize", String(pageSize)); else params.delete("delPageSize");
+    const qs = params.toString();
+    const next = `${window.location.pathname}${qs ? `?${qs}` : ""}${window.location.hash}`;
+    const current = `${window.location.pathname}${window.location.search}${window.location.hash}`;
+    if (next !== current) {
+      window.history.replaceState(window.history.state, "", next);
+    }
+  }, [statusFilter, eventFilter, urlFilter, branchFilter, pageSize]);
 
   const deliveriesQuery = useQuery<{ rows: Delivery[]; total: number; limit: number; offset: number }>({
     queryKey: ["public-api-webhook-deliveries", statusFilter, eventFilter, urlFilter, branchFilter, pageSize],
