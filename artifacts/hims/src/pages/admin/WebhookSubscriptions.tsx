@@ -294,6 +294,14 @@ export default function WebhookSubscriptions() {
   // unreachable; the server payload, once it arrives, replaces the LS
   // snapshot and every subsequent change is pushed back to the server.
   const SUB_SAVED_VIEWS_KEY = "hims.webhookSubs.savedViews";
+  // Per-admin "Default view" (Task #300) — a single baseline that the
+  // admin can snap back to with one click via the "Default view" chip.
+  // Distinct from the named saved views (which are an array) and from
+  // the "Reset filters" button (which wipes to factory defaults). Lives
+  // in localStorage only so it stays per-device for now; promoting to a
+  // server-synced setting (matching what the saved views got in #294)
+  // is filed as a follow-up.
+  const SUB_DEFAULT_VIEW_KEY = "hims.webhookSubs.defaultView";
   // readLS / writeLS / readNumericLS are hoisted to module scope (top of
   // file) so the deliveries-log filters can share them.
   // Includes the URL and Branch sort modes added in #272 so a persisted
@@ -405,6 +413,43 @@ export default function WebhookSubscriptions() {
     };
   }
 
+  // The "Default view" baseline (Task #300). A single bundle of
+  // (sort + thresholds + URL filter + page size) the admin chose as
+  // their personal reset point. `null` = no default set yet (chip is
+  // hidden). Page size is included alongside the filter combo because
+  // admins frequently treat "show me 50 rows at a time" as part of
+  // their default layout. Stored device-locally for now — promoting
+  // it to per-user server storage (matching what saved views got in
+  // #294) is a follow-up.
+  interface DefaultView {
+    subSort: SubSort;
+    minMb: string;
+    minRows: string;
+    subUrlQuery: string;
+    pageSize: number;
+  }
+  function readDefaultViewLS(): DefaultView | null {
+    const raw = readLS(SUB_DEFAULT_VIEW_KEY);
+    if (!raw) return null;
+    try {
+      const v = JSON.parse(raw);
+      if (!v || typeof v !== "object") return null;
+      const sort: SubSort = (VALID_SORTS as string[]).includes(v.subSort)
+        ? (v.subSort as SubSort)
+        : null;
+      const ps = Number(v.pageSize);
+      const pageSize = (SUB_PAGE_SIZE_OPTIONS as readonly number[]).includes(ps)
+        ? ps
+        : DEFAULT_SUB_PAGE_SIZE;
+      return {
+        subSort: sort,
+        minMb: sanitizeNumStr(v.minMb),
+        minRows: sanitizeNumStr(v.minRows),
+        subUrlQuery: typeof v.subUrlQuery === "string" ? v.subUrlQuery : "",
+        pageSize,
+      };
+    } catch { return null; }
+  }
   // Saved-views state. Now persisted server-side per-user (Task #294)
   // so an admin who triages on a laptop one day and a tablet the next
   // sees the same chips on both. The localStorage list is still read
@@ -698,6 +743,47 @@ export default function WebhookSubscriptions() {
     writeLS(SUB_PAGE_SIZE_KEY, n === DEFAULT_SUB_PAGE_SIZE ? null : String(n));
   };
 
+  // Default view state (Task #300). Lazy-init from localStorage so the
+  // chip is on screen on first paint without a flicker.
+  const [defaultView, setDefaultView] = useState<DefaultView | null>(
+    () => readDefaultViewLS(),
+  );
+  useEffect(() => {
+    writeLS(
+      SUB_DEFAULT_VIEW_KEY,
+      defaultView == null ? null : JSON.stringify(defaultView),
+    );
+  }, [defaultView]);
+  function applyDefaultView(v: DefaultView) {
+    setSubSort(v.subSort);
+    setMinMb(v.minMb);
+    setMinRows(v.minRows);
+    setSubUrlQuery(v.subUrlQuery);
+    setSubPageSize(v.pageSize);
+  }
+  function setCurrentAsDefault() {
+    const next: DefaultView = {
+      subSort,
+      minMb: minMb.trim(),
+      minRows: minRows.trim(),
+      subUrlQuery: subUrlQuery.trim(),
+      pageSize: subPageSize,
+    };
+    setDefaultView(next);
+    toast({
+      title: "Default view saved",
+      description:
+        "The Default view chip will snap the Active subscriptions toolbar back to this baseline.",
+    });
+  }
+  function clearDefaultView() {
+    setDefaultView(null);
+    toast({
+      title: "Default view cleared",
+      description: "Your personal default for Active subscriptions has been removed.",
+    });
+  }
+
   useEffect(() => { writeLS(SUB_SORT_KEY, subSort); }, [subSort]);
   useEffect(() => { writeLS(SUB_MIN_MB_KEY, minMb.trim()); }, [minMb]);
   useEffect(() => { writeLS(SUB_MIN_ROWS_KEY, minRows.trim()); }, [minRows]);
@@ -729,6 +815,22 @@ export default function WebhookSubscriptions() {
         v.subUrlQuery.trim() === subUrlQuery.trim(),
     ) ?? null;
   }, [savedViews, subSort, minMb, minRows, subUrlQuery]);
+
+  // Whether the toolbar currently matches the saved Default view
+  // (Task #300). Used to highlight the "Default view" chip and to
+  // disable the "Set as default" button when there's nothing new to
+  // capture. Trims string fields the same way setCurrentAsDefault does
+  // so the comparison stays symmetric with how the default is stored.
+  const isDefaultActive = useMemo(() => {
+    if (!defaultView) return false;
+    return (
+      defaultView.subSort === subSort &&
+      defaultView.minMb === minMb.trim() &&
+      defaultView.minRows === minRows.trim() &&
+      defaultView.subUrlQuery === subUrlQuery.trim() &&
+      defaultView.pageSize === subPageSize
+    );
+  }, [defaultView, subSort, minMb, minRows, subUrlQuery, subPageSize]);
 
   // Re-sync state from the URL whenever it changes post-mount (back/forward,
   // or a sibling component navigating). URL wins when any of our params are
@@ -1865,7 +1967,7 @@ export default function WebhookSubscriptions() {
               ? `${subsFilteredTotal} of ${subsTotal} subscription${subsTotal === 1 ? "" : "s"} match the filter.`
               : `${subsTotal} subscription${subsTotal === 1 ? "" : "s"}.`}
           </CardDescription>
-          {savedViews.length > 0 && (
+          {(savedViews.length > 0 || defaultView) && (
             <div
               className="flex flex-wrap items-center gap-2 pt-2"
               data-testid="block-saved-views"
@@ -1873,6 +1975,37 @@ export default function WebhookSubscriptions() {
               <span className="text-xs uppercase tracking-wide text-muted-foreground mr-1">
                 Saved views
               </span>
+              {defaultView && (
+                <span
+                  className={`inline-flex items-center rounded-full border text-xs ${
+                    isDefaultActive
+                      ? "border-primary bg-primary/10 text-primary"
+                      : "border-input bg-background text-foreground"
+                  }`}
+                  data-testid="chip-default-view"
+                  data-active={isDefaultActive ? "1" : "0"}
+                >
+                  <button
+                    type="button"
+                    onClick={() => applyDefaultView(defaultView)}
+                    className="px-2.5 py-1 hover:underline"
+                    title="Snap the toolbar to your personal default (sort, filters, page size)."
+                    data-testid="button-apply-default-view"
+                  >
+                    Default view
+                  </button>
+                  <button
+                    type="button"
+                    onClick={clearDefaultView}
+                    className="px-1.5 py-1 text-muted-foreground hover:text-destructive border-l border-inherit"
+                    title="Clear your saved Default view."
+                    data-testid="button-clear-default-view"
+                    aria-label="Clear default view"
+                  >
+                    <X className="h-3 w-3" />
+                  </button>
+                </span>
+              )}
               {savedViews.map((v) => {
                 const isActive = activeView?.name === v.name;
                 return (
@@ -2048,6 +2181,24 @@ export default function WebhookSubscriptions() {
             >
               <Bookmark className="h-3.5 w-3.5 mr-1" />
               {activeView ? "Save as…" : "Save view"}
+            </Button>
+            <Button
+              type="button"
+              size="sm"
+              variant="outline"
+              onClick={setCurrentAsDefault}
+              disabled={isDefaultActive}
+              title={
+                isDefaultActive
+                  ? "The toolbar already matches your saved Default view."
+                  : defaultView
+                    ? "Replace your saved Default view with the current sort, filters, and page size."
+                    : "Save the current sort, filters, and page size as your personal Default view."
+              }
+              data-testid="button-set-default-view"
+            >
+              <Bookmark className="h-3.5 w-3.5 mr-1" />
+              {defaultView ? "Update default" : "Set as default"}
             </Button>
             {savedViews.length > 0 && (
               <Button
