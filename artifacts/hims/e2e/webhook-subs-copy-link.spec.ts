@@ -222,3 +222,139 @@ test("copy-link button shares the exact filtered subscriptions view", async ({ p
 
   await otherContext.close();
 });
+
+// Partial-link coverage (Task #292). The happy-path test above only
+// exercises a fully-populated link (subSort + minMb + minRows). The
+// page's URL parser explicitly handles partial params and unknown
+// sort modes — a regression there would silently drop filters when
+// an admin shares a partial link, so each branch gets its own case.
+//
+// Each test runs in its own browser context so localStorage from a
+// prior case can't leak into the next one and accidentally hydrate
+// the inputs from cache instead of from the URL we're testing.
+
+test("URL with only subSort=url_asc restores just the sort, threshold inputs stay empty", async ({ page }) => {
+  // Fail fast on any uncaught render-time exception — the parser is
+  // supposed to sanitise its inputs, not throw.
+  const pageErrors: Error[] = [];
+  page.on("pageerror", (err) => pageErrors.push(err));
+
+  await login(page);
+  await page.goto("/admin/webhooks?subSort=url_asc");
+
+  // The URL sort header advertises url_asc.
+  const urlSortBtn = page.getByTestId("button-sort-webhook-url");
+  await expect(urlSortBtn).toBeVisible({ timeout: 15_000 });
+  await expect(urlSortBtn).toHaveAttribute("data-sort", "url_asc");
+
+  // No threshold params in the URL means the inputs stay blank — the
+  // parser must not invent values and the LS fallback must not kick
+  // in (the URL itself is what wins when any of our params are set).
+  await expect(page.getByTestId("input-filter-min-mb")).toHaveValue("");
+  await expect(page.getByTestId("input-filter-min-rows")).toHaveValue("");
+
+  // The other sort headers stay at the default "none" — only one
+  // column can be the active sort at a time.
+  await expect(page.getByTestId("button-sort-webhook-storage")).toHaveAttribute(
+    "data-sort",
+    "none",
+  );
+  await expect(page.getByTestId("button-sort-webhook-branch")).toHaveAttribute(
+    "data-sort",
+    "none",
+  );
+
+  // The mirror-to-URL effect must round-trip url_asc back into the
+  // address bar without smuggling in the absent threshold params.
+  await expect
+    .poll(() => new URL(page.url()).searchParams.get("subSort"), { timeout: 5_000 })
+    .toBe("url_asc");
+  expect(new URL(page.url()).searchParams.get("minMb")).toBeNull();
+  expect(new URL(page.url()).searchParams.get("minRows")).toBeNull();
+
+  expect(pageErrors).toEqual([]);
+});
+
+test("URL with only minRows=10 populates just the rows input, sort stays at default", async ({ page }) => {
+  const pageErrors: Error[] = [];
+  page.on("pageerror", (err) => pageErrors.push(err));
+
+  await login(page);
+  await page.goto("/admin/webhooks?minRows=10");
+
+  // The Active subscriptions toolbar should be on screen — anchor
+  // the assertions on a stable testid so we don't race the render.
+  // The toolbar (which carries the threshold inputs) is sibling to
+  // the table itself, so it renders regardless of whether the row
+  // filter ends up matching anything.
+  const minRowsInput = page.getByTestId("input-filter-min-rows");
+  await expect(minRowsInput).toBeVisible({ timeout: 15_000 });
+
+  // Only the rows input picks up the URL value; the MB input stays
+  // empty because the URL doesn't carry minMb.
+  await expect(minRowsInput).toHaveValue("10");
+  await expect(page.getByTestId("input-filter-min-mb")).toHaveValue("");
+
+  // Sort-state assertion: we deliberately can't probe the column
+  // headers' data-sort attribute here because the seeded subscription
+  // (zero delivery rows) is filtered out by minRows=10, so the table
+  // — and therefore the column headers — collapse to the empty state.
+  // Instead, prove subSort stayed at the default (null) by asserting
+  // the mirror-to-URL effect did NOT add a subSort param to the
+  // address bar: it only writes subSort= when the underlying state
+  // is non-null. Same proof, just observed through the URL contract.
+  await expect
+    .poll(() => new URL(page.url()).searchParams.get("minRows"), { timeout: 5_000 })
+    .toBe("10");
+  expect(new URL(page.url()).searchParams.get("subSort")).toBeNull();
+  expect(new URL(page.url()).searchParams.get("minMb")).toBeNull();
+
+  expect(pageErrors).toEqual([]);
+});
+
+test("URL with malformed params (subSort=bogus, minMb=-5) falls back to defaults without throwing", async ({ page }) => {
+  const pageErrors: Error[] = [];
+  page.on("pageerror", (err) => pageErrors.push(err));
+
+  await login(page);
+  await page.goto("/admin/webhooks?subSort=bogus&minMb=-5");
+
+  // The page must render — a thrown render-time error would leave
+  // the toolbar absent. Wait on a stable element from the toolbar to
+  // prove we got past the first commit.
+  const minMbInput = page.getByTestId("input-filter-min-mb");
+  await expect(minMbInput).toBeVisible({ timeout: 15_000 });
+
+  // bogus sort -> sanitised to null. -5 -> sanitised to "" (the
+  // parser only keeps finite, non-negative numbers). Both inputs
+  // and every sort header should be at the default state.
+  await expect(minMbInput).toHaveValue("");
+  await expect(page.getByTestId("input-filter-min-rows")).toHaveValue("");
+  await expect(page.getByTestId("button-sort-webhook-url")).toHaveAttribute(
+    "data-sort",
+    "none",
+  );
+  await expect(page.getByTestId("button-sort-webhook-storage")).toHaveAttribute(
+    "data-sort",
+    "none",
+  );
+  await expect(page.getByTestId("button-sort-webhook-branch")).toHaveAttribute(
+    "data-sort",
+    "none",
+  );
+
+  // The mirror-to-URL effect strips params whose underlying state is
+  // empty/null, so the address bar should clear the malformed params
+  // back out — proving the page actively normalised the bad input
+  // rather than just silently rendering on top of it.
+  await expect
+    .poll(() => new URL(page.url()).searchParams.get("subSort"), { timeout: 5_000 })
+    .toBeNull();
+  await expect
+    .poll(() => new URL(page.url()).searchParams.get("minMb"), { timeout: 5_000 })
+    .toBeNull();
+
+  // No render-time exception was raised — the parser handled the
+  // garbage input without crashing the page.
+  expect(pageErrors).toEqual([]);
+});
