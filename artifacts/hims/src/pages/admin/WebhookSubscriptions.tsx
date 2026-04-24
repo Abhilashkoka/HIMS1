@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import { authFetch } from "@/lib/authFetch";
 import { useAuth } from "@/contexts/AuthContext";
@@ -285,10 +285,16 @@ export default function WebhookSubscriptions() {
   // threshold + URL-filter combination so a recurring monitoring view
   // ("Heavy webhooks > 50MB") becomes a one-click chip and a shareable
   // link resolves by name (?view=Heavy%20webhooks%20%3E%2050MB) rather
-  // than by opaque param soup. Persisted in localStorage so they
-  // survive reloads; not synced server-side (per-admin convenience,
-  // not org policy).
+  // than by opaque param soup.
+  //
+  // Storage strategy (Task #297): per-user on the server is the source
+  // of truth so a view saved on a laptop shows up on the admin's tablet
+  // too. localStorage is kept as a same-device fallback that hydrates
+  // first paint instantly and keeps the page usable when the API is
+  // unreachable; the server payload, once it arrives, replaces the LS
+  // snapshot and every subsequent change is pushed back to the server.
   const SUB_SAVED_VIEWS_KEY = "hims.webhookSubs.savedViews";
+  const SAVED_VIEWS_API = `${API}/admin/webhook-saved-views`;
   // readLS / writeLS / readNumericLS are hoisted to module scope (top of
   // file) so the deliveries-log filters can share them.
   // Includes the URL and Branch sort modes added in #272 so a persisted
@@ -404,7 +410,22 @@ export default function WebhookSubscriptions() {
   // setSavedViews and persist via the effect below. The initial URL
   // parse uses this same snapshot so a `view=` link resolves on the
   // very first render.
+  //
+  // The seed comes from localStorage so the chips appear immediately;
+  // an effect below replaces the list with the server's authoritative
+  // copy as soon as the API responds (Task #297). Subsequent edits
+  // flow LS-then-server (best-effort) via the persistence effect so
+  // an admin's saves still feel instant when the API is slow or down.
   const [savedViews, setSavedViews] = useState<SavedView[]>(() => readSavedViewsLS());
+  // True once the initial GET has resolved (success OR failure).
+  // Until then the persistence effect below skips its server PUT so
+  // we don't immediately overwrite the server copy with a stale
+  // localStorage snapshot during the brief async hydration window.
+  const savedViewsServerHydrated = useRef(false);
+  // Last payload we successfully PUT, so we don't re-send the same
+  // list on every unrelated re-render. Keyed by the JSON we sent so
+  // we can compare cheaply.
+  const lastPushedSavedViews = useRef<string | null>(null);
 
   const [subSort, setSubSort] = useState<SubSort>(() => {
     const fromUrl = readUrlParams(
@@ -545,6 +566,68 @@ export default function WebhookSubscriptions() {
       SUB_SAVED_VIEWS_KEY,
       savedViews.length === 0 ? null : JSON.stringify(savedViews),
     );
+  }, [savedViews]);
+
+  // Hydrate from server on mount. If the API responds, treat it as
+  // the source of truth and overwrite whatever localStorage had —
+  // that's the whole point of #297 (an admin who saved a view on
+  // their laptop should see it on their tablet, not the tablet's
+  // older snapshot). If the API is unreachable we keep the LS-derived
+  // initial state so the page stays usable offline; the next edit
+  // will retry the PUT and reconcile then.
+  useEffect(() => {
+    let cancelled = false;
+    (async () => {
+      try {
+        const res = await authFetch(SAVED_VIEWS_API);
+        if (!res.ok) throw new Error(`HTTP ${res.status}`);
+        const body = await res.json();
+        const serverViews = Array.isArray(body?.views) ? body.views as SavedView[] : [];
+        if (cancelled) return;
+        // Mark the cache to avoid an immediate echo PUT for an
+        // unchanged list. The persistence effect compares against
+        // this snapshot before deciding to push.
+        lastPushedSavedViews.current = JSON.stringify(serverViews);
+        setSavedViews(serverViews);
+      } catch {
+        // Offline / API down — fall back to whatever LS gave us at
+        // mount. A future setSavedViews call will trigger a PUT
+        // attempt to reconcile.
+      } finally {
+        if (!cancelled) savedViewsServerHydrated.current = true;
+      }
+    })();
+    return () => { cancelled = true; };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
+  // Push every change to the server so renames, reorders, saves and
+  // deletes all sync. Skipped until the initial GET has resolved
+  // (otherwise we'd race-overwrite the server's copy with the LS
+  // seed) and skipped when the payload matches what we last pushed
+  // (cheap dedupe so unrelated re-renders don't spam the API).
+  useEffect(() => {
+    if (!savedViewsServerHydrated.current) return;
+    const payload = JSON.stringify(savedViews);
+    if (payload === lastPushedSavedViews.current) return;
+    lastPushedSavedViews.current = payload;
+    let cancelled = false;
+    (async () => {
+      try {
+        const res = await authFetch(SAVED_VIEWS_API, {
+          method: "PUT",
+          body: JSON.stringify({ views: savedViews }),
+        });
+        if (!res.ok) throw new Error(`HTTP ${res.status}`);
+      } catch {
+        // Best-effort. localStorage already has the latest, and the
+        // next change will retry. Failing loudly here would surface
+        // a toast on every keystroke for an offline admin.
+        if (!cancelled) lastPushedSavedViews.current = null;
+      }
+    })();
+    return () => { cancelled = true; };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [savedViews]);
   // Reset to the first page whenever the sort/filter change — otherwise
   // an admin who was on page 7 and then narrows the filter to two
