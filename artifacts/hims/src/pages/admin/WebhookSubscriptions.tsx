@@ -490,6 +490,15 @@ export default function WebhookSubscriptions() {
       pageSize,
     };
   }
+  // Server response shape for the default-view endpoints (Task #310).
+  // Kept as a top-level type so the query/mutation callers, the
+  // migration effect, and the chip tooltip all share one source of
+  // truth for the metadata fields.
+  interface DefaultViewResponse {
+    view: DefaultView | null;
+    updatedAt: string | null;
+    deviceLabel: string | null;
+  }
   function readDefaultViewLS(): DefaultView | null {
     const raw = readLS(SUB_DEFAULT_VIEW_KEY);
     if (!raw) return null;
@@ -1121,14 +1130,29 @@ export default function WebhookSubscriptions() {
   // Server-side default view (Task #306). Same query/staleTime shape as
   // savedViewsQuery — these are tiny per-user metadata and don't need
   // to refetch on focus.
-  const defaultViewQuery = useQuery<{ view: DefaultView | null }>({
+  //
+  // Task #310 added two sibling fields next to `view` so the chip's
+  // tooltip can read "Set N hours ago from <device>": `updatedAt`
+  // (ISO-8601, server's NOW() at the last PUT) and `deviceLabel`
+  // (best-effort User-Agent → "Chrome on Mac" string parsed
+  // server-side). Both are null when the admin has no default yet, or
+  // when the row pre-dates the column rollout.
+  const defaultViewQuery = useQuery<DefaultViewResponse>({
     queryKey: ["public-api-webhooks-default-view", userIdForMigration],
     queryFn: () =>
-      jsonFetch<{ view: DefaultView | null }>(
+      jsonFetch<DefaultViewResponse>(
         "/public-api/webhooks/default-view",
       ),
     staleTime: 60_000,
   });
+  // Mirror of the server's last-set metadata. Kept separate from
+  // `defaultView` itself because this trio is purely informational —
+  // applying the default doesn't depend on it, and a stale tooltip is
+  // strictly better than a flickering one if the network blips.
+  const [defaultViewMeta, setDefaultViewMeta] = useState<{
+    updatedAt: string | null;
+    deviceLabel: string | null;
+  }>({ updatedAt: null, deviceLabel: null });
   // Reconcile server value -> local state, and run the one-shot
   // migration of the device-local default the first time this admin
   // loads the page after the server-side store rolled out. Mirrors the
@@ -1141,6 +1165,13 @@ export default function WebhookSubscriptions() {
     // migrate it.
     const legacyLocal = readDefaultViewLS();
     const serverView = data.view ? normalizeDefaultViewClient(data.view) : null;
+    // Reflect the server's latest "when + from where" so the chip
+    // tooltip is accurate regardless of which device this admin is on
+    // right now (Task #310).
+    setDefaultViewMeta({
+      updatedAt: data.updatedAt ?? null,
+      deviceLabel: data.deviceLabel ?? null,
+    });
     if (serverView) {
       setDefaultView(serverView);
       writeLS(SUB_DEFAULT_VIEW_KEY, JSON.stringify(serverView));
@@ -1182,7 +1213,7 @@ export default function WebhookSubscriptions() {
     })
       .then(async (r) => {
         if (!r.ok) throw new Error(`migrate_failed_${r.status}`);
-        const body = (await r.json()) as { view: DefaultView | null };
+        const body = (await r.json()) as DefaultViewResponse;
         if (body.view) {
           const v = normalizeDefaultViewClient(body.view);
           if (v) {
@@ -1190,6 +1221,13 @@ export default function WebhookSubscriptions() {
             writeLS(SUB_DEFAULT_VIEW_KEY, JSON.stringify(v));
           }
         }
+        // Migration also stamped this device + now() server-side, so
+        // reflect that in the local meta state immediately rather than
+        // waiting for the next refetch (Task #310).
+        setDefaultViewMeta({
+          updatedAt: body.updatedAt ?? null,
+          deviceLabel: body.deviceLabel ?? null,
+        });
         qc.invalidateQueries({ queryKey: ["public-api-webhooks-default-view"] });
         finish();
         toast({
@@ -1206,17 +1244,24 @@ export default function WebhookSubscriptions() {
 
   const setDefaultViewMut = useMutation({
     mutationFn: (v: DefaultView) =>
-      jsonFetch<{ view: DefaultView }>("/public-api/webhooks/default-view", {
+      jsonFetch<DefaultViewResponse>("/public-api/webhooks/default-view", {
         method: "PUT",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify(v),
       }),
     onSuccess: (data) => {
-      const v = normalizeDefaultViewClient(data.view);
+      const v = data.view ? normalizeDefaultViewClient(data.view) : null;
       if (v) {
         setDefaultView(v);
         writeLS(SUB_DEFAULT_VIEW_KEY, JSON.stringify(v));
       }
+      // Push the just-stamped updatedAt + deviceLabel into local
+      // state so the chip's tooltip flips to "Set just now from
+      // <this device>" without waiting for a refetch (Task #310).
+      setDefaultViewMeta({
+        updatedAt: data.updatedAt ?? null,
+        deviceLabel: data.deviceLabel ?? null,
+      });
       qc.invalidateQueries({ queryKey: ["public-api-webhooks-default-view"] });
     },
     onError: (e: Error) => {
@@ -1237,6 +1282,9 @@ export default function WebhookSubscriptions() {
     onSuccess: () => {
       setDefaultView(null);
       writeLS(SUB_DEFAULT_VIEW_KEY, null);
+      // Clearing the default also clears the "when + from where"
+      // metadata — there's nothing left to attribute (Task #310).
+      setDefaultViewMeta({ updatedAt: null, deviceLabel: null });
       qc.invalidateQueries({ queryKey: ["public-api-webhooks-default-view"] });
     },
     onError: (e: Error) => {
@@ -1255,6 +1303,45 @@ export default function WebhookSubscriptions() {
     setSubUrlQuery(v.subUrlQuery);
     setSubPageSize(v.pageSize);
   }
+  // Task #310: roll up the server's `updatedAt` + `deviceLabel` into
+  // the human sentence the chip's `title` renders. We mirror the
+  // bucketing of the lastPurgeRelative formatter further down (just
+  // now / N minutes / N hours / N days / N months) so the two hints
+  // on this page read consistently.
+  const defaultViewSetSuffix = useMemo(() => {
+    const iso = defaultViewMeta.updatedAt;
+    if (!iso) return null;
+    const ms = Date.now() - new Date(iso).getTime();
+    if (!Number.isFinite(ms)) return null;
+    let when: string;
+    if (ms < 45_000) when = "just now";
+    else {
+      const min = Math.floor(ms / 60_000);
+      if (min < 60) when = `${min} minute${min === 1 ? "" : "s"} ago`;
+      else {
+        const hr = Math.floor(min / 60);
+        if (hr < 24) when = `${hr} hour${hr === 1 ? "" : "s"} ago`;
+        else {
+          const d = Math.floor(hr / 24);
+          if (d < 30) when = `${d} day${d === 1 ? "" : "s"} ago`;
+          else {
+            const mo = Math.floor(d / 30);
+            when = `${mo} month${mo === 1 ? "" : "s"} ago`;
+          }
+        }
+      }
+    }
+    const device = defaultViewMeta.deviceLabel;
+    return device ? `Set ${when} from ${device}` : `Set ${when}`;
+    // dataUpdatedAt rerun the memo on each refetch so the tooltip
+    // stays fresh without a clock interval — admins hover sporadically
+    // so re-rendering on data refresh is plenty.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [
+    defaultViewMeta.updatedAt,
+    defaultViewMeta.deviceLabel,
+    defaultViewQuery.dataUpdatedAt,
+  ]);
   function setCurrentAsDefault() {
     const next: DefaultView = {
       subSort,
@@ -1275,6 +1362,10 @@ export default function WebhookSubscriptions() {
   }
   function clearDefaultView() {
     setDefaultView(null);
+    // Mirror the mutation's onSuccess optimistically so the chip's
+    // tooltip metadata blanks out at the same instant the chip itself
+    // disappears (Task #310).
+    setDefaultViewMeta({ updatedAt: null, deviceLabel: null });
     clearDefaultViewMut.mutate();
     toast({
       title: "Default view cleared",
@@ -2521,12 +2612,23 @@ export default function WebhookSubscriptions() {
                   }`}
                   data-testid="chip-default-view"
                   data-active={isDefaultActive ? "1" : "0"}
+                  data-set-suffix={defaultViewSetSuffix ?? ""}
                 >
                   <button
                     type="button"
                     onClick={() => applyDefaultView(defaultView)}
                     className="px-2.5 py-1 hover:underline"
-                    title="Snap the toolbar to your personal default (sort, filters, page size)."
+                    title={
+                      // Task #310: when the server has told us when /
+                      // from where the default was last set, surface
+                      // that on the chip's hover tooltip so an admin
+                      // who finds the toolbar in an unexpected
+                      // baseline can immediately see "oh, I set this
+                      // from my iPad two hours ago".
+                      defaultViewSetSuffix
+                        ? `Snap the toolbar to your personal default (sort, filters, page size). ${defaultViewSetSuffix}.`
+                        : "Snap the toolbar to your personal default (sort, filters, page size)."
+                    }
                     data-testid="button-apply-default-view"
                   >
                     Default view

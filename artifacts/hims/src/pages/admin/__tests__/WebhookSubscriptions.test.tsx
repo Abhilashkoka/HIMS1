@@ -39,6 +39,23 @@ const baseRetentionStats: Omit<
 
 let retentionStats: RetentionStats;
 
+// Task #310: tests can populate this to make the mocked GET
+// /public-api/webhooks/default-view return a saved view plus the
+// "when + from where" metadata that the chip's tooltip surfaces.
+// Defaults to null so the existing tests (which expect no chip) keep
+// behaving as before.
+let defaultViewResponse: {
+  view: {
+    subSort: string | null;
+    minMb: string;
+    minRows: string;
+    subUrlQuery: string;
+    pageSize: number;
+  } | null;
+  updatedAt: string | null;
+  deviceLabel: string | null;
+} = { view: null, updatedAt: null, deviceLabel: null };
+
 vi.mock("@/lib/authFetch", () => ({
   authFetch: vi.fn(async (url: string) => {
     const json = (data: unknown) =>
@@ -48,6 +65,7 @@ vi.mock("@/lib/authFetch", () => ({
       });
     if (url.includes("/retention-stats")) return json(retentionStats);
     if (url.includes("/deliveries")) return json({ rows: [], total: 0, limit: 50, offset: 0 });
+    if (url.includes("/default-view")) return json(defaultViewResponse);
     if (/\/public-api\/webhooks$/.test(url)) return json({ rows: [] });
     if (url.includes("/admin/branches")) return json([]);
     return json({});
@@ -100,6 +118,9 @@ describe("WebhookSubscriptions retention staleness", () => {
     cleanup();
     vi.useRealTimers();
     vi.clearAllMocks();
+    // Reset the per-test default-view fixture so cases that don't set
+    // it explicitly start from "no chip" again.
+    defaultViewResponse = { view: null, updatedAt: null, deviceLabel: null };
   });
 
   it("shows a relative time alongside the absolute timestamp when the purger is healthy", async () => {
@@ -270,6 +291,112 @@ describe("WebhookSubscriptions retention staleness", () => {
     } finally {
       window.localStorage.clear();
       window.history.replaceState(null, "", "/");
+    }
+  });
+
+  it("Task #310: Default view chip tooltip shows when + from where it was last set", async () => {
+    retentionStats = {
+      ...baseRetentionStats,
+      retentionDays: 30,
+      lastPurgeAt: new Date(NOW - 5 * 60_000).toISOString(),
+      lastPurgeCleared: 0,
+      purgeIntervalMs: 30 * 60_000,
+      purgedCount: 0,
+      totalDeliveries: 0,
+    };
+    // Server says: a default exists, last set 3 hours ago from
+    // "Safari on iPad". The chip's title should fold both into one
+    // sentence so an admin who finds the toolbar in an unexpected
+    // baseline can immediately reconcile it.
+    defaultViewResponse = {
+      view: {
+        subSort: "bytes_desc",
+        minMb: "10",
+        minRows: "",
+        subUrlQuery: "",
+        pageSize: 25,
+      },
+      updatedAt: new Date(NOW - 3 * 60 * 60_000).toISOString(),
+      deviceLabel: "Safari on iPad",
+    };
+
+    renderPage();
+
+    const chipBtn = await screen.findByTestId("button-apply-default-view");
+    expect(chipBtn).toHaveAttribute(
+      "title",
+      "Snap the toolbar to your personal default (sort, filters, page size). Set 3 hours ago from Safari on iPad.",
+    );
+  });
+
+  it("Task #310: Default view chip tooltip omits the device suffix when the server has no label", async () => {
+    retentionStats = {
+      ...baseRetentionStats,
+      retentionDays: 30,
+      lastPurgeAt: new Date(NOW - 5 * 60_000).toISOString(),
+      lastPurgeCleared: 0,
+      purgeIntervalMs: 30 * 60_000,
+      purgedCount: 0,
+      totalDeliveries: 0,
+    };
+    // Pre-rollout rows have updated_at populated but no device_label;
+    // we should still render the time hint and just skip the suffix.
+    defaultViewResponse = {
+      view: {
+        subSort: "rows_desc",
+        minMb: "",
+        minRows: "5",
+        subUrlQuery: "",
+        pageSize: 50,
+      },
+      updatedAt: new Date(NOW - 30 * 60_000).toISOString(),
+      deviceLabel: null,
+    };
+
+    renderPage();
+
+    const chipBtn = await screen.findByTestId("button-apply-default-view");
+    expect(chipBtn).toHaveAttribute(
+      "title",
+      "Snap the toolbar to your personal default (sort, filters, page size). Set 30 minutes ago.",
+    );
+  });
+
+  it("Task #310: Default view chip tooltip falls back to the plain hint when no metadata is known", async () => {
+    retentionStats = {
+      ...baseRetentionStats,
+      retentionDays: 30,
+      lastPurgeAt: new Date(NOW - 5 * 60_000).toISOString(),
+      lastPurgeCleared: 0,
+      purgeIntervalMs: 30 * 60_000,
+      purgedCount: 0,
+      totalDeliveries: 0,
+    };
+    // No server payload yet — but the local-storage write-through
+    // cache from a previous session is still here, so the chip
+    // renders. The tooltip should drop the "Set N ago" sentence
+    // entirely rather than showing a misleading half-string.
+    window.localStorage.setItem(
+      "hims.webhookSubs.defaultView",
+      JSON.stringify({
+        subSort: "bytes_desc",
+        minMb: "",
+        minRows: "",
+        subUrlQuery: "",
+        pageSize: 25,
+      }),
+    );
+    defaultViewResponse = { view: null, updatedAt: null, deviceLabel: null };
+
+    try {
+      renderPage();
+      const chipBtn = await screen.findByTestId("button-apply-default-view");
+      expect(chipBtn).toHaveAttribute(
+        "title",
+        "Snap the toolbar to your personal default (sort, filters, page size).",
+      );
+    } finally {
+      window.localStorage.clear();
     }
   });
 

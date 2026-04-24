@@ -109,7 +109,13 @@ describe("Task #306: per-user webhook default view", () => {
       .get("/api/public-api/webhooks/default-view")
       .set("Authorization", `Bearer ${userATokenLaptop}`);
     expect(r.status).toBe(200);
-    expect(r.body).toEqual({ view: null });
+    // Task #310 added updatedAt + deviceLabel siblings to `view`.
+    // When the row doesn't exist, all three are null.
+    expect(r.body).toEqual({
+      view: null,
+      updatedAt: null,
+      deviceLabel: null,
+    });
   });
 
   it("PUTs a default on the laptop and re-reads it from the tablet for the same admin", async () => {
@@ -160,7 +166,11 @@ describe("Task #306: per-user webhook default view", () => {
       .get("/api/public-api/webhooks/default-view")
       .set("Authorization", `Bearer ${userBToken}`);
     expect(r.status).toBe(200);
-    expect(r.body).toEqual({ view: null });
+    expect(r.body).toEqual({
+      view: null,
+      updatedAt: null,
+      deviceLabel: null,
+    });
   });
 
   it("sanitises an invalid sort / page size to safe defaults", async () => {
@@ -194,7 +204,11 @@ describe("Task #306: per-user webhook default view", () => {
     const get = await request()
       .get("/api/public-api/webhooks/default-view")
       .set("Authorization", `Bearer ${userATokenLaptop}`);
-    expect(get.body).toEqual({ view: null });
+    expect(get.body).toEqual({
+      view: null,
+      updatedAt: null,
+      deviceLabel: null,
+    });
   });
 
   it("DELETE is idempotent (no 404 on already-empty)", async () => {
@@ -203,6 +217,101 @@ describe("Task #306: per-user webhook default view", () => {
       .set("Authorization", `Bearer ${userATokenLaptop}`);
     expect(del.status).toBe(200);
     expect(del.body).toEqual({ ok: true });
+  });
+
+  it("Task #310: PUT records updatedAt + a friendly device label parsed from the User-Agent", async () => {
+    // Use a fresh user so prior tests don't pollute the assertions.
+    const ua = await exec(sql`
+      INSERT INTO auth_users (username, password_hash, full_name, role, branch_id, is_active)
+      VALUES (${`${TAG}-c`}, 'x', ${`${TAG}-c`}, 'org_admin', NULL, true) RETURNING id
+    `);
+    const userCId = Number((ua.rows[0] as any).id);
+    const sa = await exec(sql`
+      INSERT INTO auth_sessions (user_id, branch_id, last_active_at, expires_at, is_active)
+      VALUES (${userCId}, NULL, now(), now() + interval '1 hour', true) RETURNING id
+    `);
+    const userCToken = makeToken(userCId, Number((sa.rows[0] as any).id), `${TAG}-c`);
+
+    // Mac Chrome UA → "Chrome on Mac"; the route should record both
+    // updated_at (within the test window) and the parsed label.
+    const before = Date.now();
+    const put = await request()
+      .put("/api/public-api/webhooks/default-view")
+      .set("Authorization", `Bearer ${userCToken}`)
+      .set(
+        "User-Agent",
+        "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36",
+      )
+      .send({
+        subSort: "bytes_desc",
+        minMb: "10",
+        minRows: "",
+        subUrlQuery: "",
+        pageSize: 25,
+      });
+    expect(put.status).toBe(200);
+    expect(put.body.deviceLabel).toBe("Chrome on Mac");
+    expect(typeof put.body.updatedAt).toBe("string");
+    const putAt = new Date(put.body.updatedAt).getTime();
+    expect(putAt).toBeGreaterThanOrEqual(before - 1000);
+    expect(putAt).toBeLessThanOrEqual(Date.now() + 1000);
+
+    // GET surfaces the same metadata so a second device can render the
+    // "Set N hours ago from <device>" tooltip on the chip.
+    const get = await request()
+      .get("/api/public-api/webhooks/default-view")
+      .set("Authorization", `Bearer ${userCToken}`);
+    expect(get.body.deviceLabel).toBe("Chrome on Mac");
+    expect(get.body.updatedAt).toBe(put.body.updatedAt);
+
+    // Overwriting from another device updates the label and bumps
+    // updated_at, which is the whole point of the feature.
+    const put2 = await request()
+      .put("/api/public-api/webhooks/default-view")
+      .set("Authorization", `Bearer ${userCToken}`)
+      .set(
+        "User-Agent",
+        "Mozilla/5.0 (iPad; CPU OS 17_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.0 Mobile/15E148 Safari/604.1",
+      )
+      .send({
+        subSort: "rows_desc",
+        minMb: "",
+        minRows: "5",
+        subUrlQuery: "",
+        pageSize: 50,
+      });
+    expect(put2.status).toBe(200);
+    expect(put2.body.deviceLabel).toBe("Safari on iPad");
+    expect(new Date(put2.body.updatedAt).getTime())
+      .toBeGreaterThanOrEqual(putAt);
+  });
+
+  it("Task #310: stores null deviceLabel when the User-Agent is missing or unparseable", async () => {
+    const ua = await exec(sql`
+      INSERT INTO auth_users (username, password_hash, full_name, role, branch_id, is_active)
+      VALUES (${`${TAG}-d`}, 'x', ${`${TAG}-d`}, 'org_admin', NULL, true) RETURNING id
+    `);
+    const userDId = Number((ua.rows[0] as any).id);
+    const sa = await exec(sql`
+      INSERT INTO auth_sessions (user_id, branch_id, last_active_at, expires_at, is_active)
+      VALUES (${userDId}, NULL, now(), now() + interval '1 hour', true) RETURNING id
+    `);
+    const userDToken = makeToken(userDId, Number((sa.rows[0] as any).id), `${TAG}-d`);
+
+    const put = await request()
+      .put("/api/public-api/webhooks/default-view")
+      .set("Authorization", `Bearer ${userDToken}`)
+      .set("User-Agent", "totally-opaque-cli/1.2.3")
+      .send({
+        subSort: "bytes_desc",
+        minMb: "",
+        minRows: "",
+        subUrlQuery: "",
+        pageSize: 25,
+      });
+    expect(put.status).toBe(200);
+    expect(put.body.deviceLabel).toBeNull();
+    expect(typeof put.body.updatedAt).toBe("string");
   });
 
   it("rejects unauthenticated requests", async () => {

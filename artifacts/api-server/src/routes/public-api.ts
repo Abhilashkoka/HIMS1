@@ -61,6 +61,7 @@ import {
   setDefaultView,
   clearDefaultView,
   normalizeDefaultView,
+  parseDeviceLabel,
 } from "../services/public-api/default-view";
 import {
   bootstrapCancellationCategoryMappings,
@@ -522,8 +523,8 @@ router.get(
   async (req, res) => {
     const userId = userIdOf(req);
     if (userId == null) { res.status(401).json({ error: "no_user" }); return; }
-    const view = await getDefaultView(orgIdOf(req), userId);
-    res.json({ view });
+    const data = await getDefaultView(orgIdOf(req), userId);
+    res.json(data);
   }
 );
 
@@ -536,10 +537,19 @@ router.put(
     if (userId == null) { res.status(401).json({ error: "no_user" }); return; }
     const v = normalizeDefaultView(req.body);
     if (!v) { res.status(400).json({ error: "invalid_view" }); return; }
-    const view = await setDefaultView({
-      orgId: orgIdOf(req), userId, view: v,
+    // Task #310: capture which device wrote this default so the chip
+    // tooltip can read "Set N hours ago from <device>" on every other
+    // device the same admin uses. Best-effort — when the UA header
+    // is missing or unparseable, we store NULL and skip the suffix.
+    const uaHeader = req.headers["user-agent"];
+    const ua = typeof uaHeader === "string"
+      ? uaHeader
+      : Array.isArray(uaHeader) ? uaHeader[0] : null;
+    const deviceLabel = parseDeviceLabel(ua);
+    const data = await setDefaultView({
+      orgId: orgIdOf(req), userId, view: v, deviceLabel,
     });
-    res.json({ view });
+    res.json(data);
   }
 );
 

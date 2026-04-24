@@ -9,6 +9,14 @@
  * pageSize is included because admins frequently treat "show me 50 rows
  * at a time" as part of their default layout (matches the client's
  * DefaultView interface in WebhookSubscriptions.tsx).
+ *
+ * Task #310 added `device_label` and surfaces `updated_at` to the API:
+ * admins occasionally find their toolbar in an unexpected baseline
+ * because they (or, in the future, an assistant) updated the default
+ * from another device. Returning a friendly device label and the
+ * server's updated_at lets the chip's tooltip explain "Set 3 hours ago
+ * from Chrome on Mac" so the admin can immediately reconcile what
+ * happened.
  */
 import { db } from "@workspace/db";
 import { sql } from "drizzle-orm";
@@ -30,6 +38,14 @@ export async function bootstrapDefaultView(): Promise<void> {
       PRIMARY KEY (org_id, user_id)
     );
   `);
+  // Task #310: forward-additive column for the device that last
+  // overwrote this user's default. Old rows get NULL until the next
+  // PUT, which is fine — the chip just doesn't show the device suffix
+  // for those.
+  await db.execute(sql`
+    ALTER TABLE webhook_default_views
+    ADD COLUMN IF NOT EXISTS device_label TEXT
+  `);
   bootstrapped = true;
   console.log("[PublicAPI] webhook_default_views table ready");
 }
@@ -40,6 +56,18 @@ export interface DefaultView {
   minRows: string;
   subUrlQuery: string;
   pageSize: number;
+}
+
+/**
+ * GET / PUT response payload (Task #310). `view` is null when the
+ * admin has no saved default; in that case `updatedAt` and
+ * `deviceLabel` are also null. `updatedAt` is an ISO-8601 string so
+ * the client can do its own relative-time formatting.
+ */
+export interface DefaultViewWithMeta {
+  view: DefaultView | null;
+  updatedAt: string | null;
+  deviceLabel: string | null;
 }
 
 const VALID_SORTS = new Set([
@@ -79,12 +107,61 @@ export function normalizeDefaultView(input: unknown): DefaultView | null {
   };
 }
 
+/**
+ * Best-effort User-Agent → "<browser> on <os>" label so the chip
+ * tooltip reads naturally ("Set 3 hours ago from Chrome on Mac")
+ * rather than dumping the raw UA string. Deliberately tiny — full UA
+ * parsing isn't worth a dependency for a tooltip hint, and unknown
+ * combinations gracefully fall through to "browser" / "device".
+ *
+ * Returns null when there's nothing usable so the caller can store
+ * NULL rather than a misleading "browser on device" placeholder.
+ */
+export function parseDeviceLabel(
+  userAgent: string | undefined | null,
+): string | null {
+  if (!userAgent || typeof userAgent !== "string") return null;
+  const ua = userAgent.slice(0, 300);
+  if (!ua.trim()) return null;
+
+  // Order matters: Edge/Opera identify as Chrome too, so check those
+  // first. Safari has Chrome's WebKit string in some embeds, so it
+  // goes last.
+  let browser: string | null = null;
+  if (/Edg\//.test(ua)) browser = "Edge";
+  else if (/OPR\/|Opera/.test(ua)) browser = "Opera";
+  else if (/Firefox\//.test(ua)) browser = "Firefox";
+  else if (/Chrome\//.test(ua)) browser = "Chrome";
+  else if (/Safari\//.test(ua)) browser = "Safari";
+
+  let os: string | null = null;
+  if (/iPad/.test(ua)) os = "iPad";
+  else if (/iPhone/.test(ua)) os = "iPhone";
+  else if (/Android/.test(ua)) os = "Android";
+  else if (/Windows/.test(ua)) os = "Windows";
+  else if (/Mac OS X|Macintosh/.test(ua)) os = "Mac";
+  else if (/Linux/.test(ua)) os = "Linux";
+
+  if (!browser && !os) return null;
+  return `${browser ?? "browser"} on ${os ?? "device"}`;
+}
+
+function toIso(v: unknown): string | null {
+  if (v == null) return null;
+  if (v instanceof Date) return v.toISOString();
+  // pg returns timestamps as Date objects via node-postgres; some
+  // drivers/tests return strings. Fall through to Date() for safety.
+  const d = new Date(v as string);
+  return Number.isFinite(d.getTime()) ? d.toISOString() : null;
+}
+
 export async function getDefaultView(
   orgId: number, userId: number,
-): Promise<DefaultView | null> {
+): Promise<DefaultViewWithMeta> {
   await bootstrapDefaultView();
   const r = await db.execute(sql`
-    SELECT sub_sort, min_mb, min_rows, sub_url_query, page_size
+    SELECT sub_sort, min_mb, min_rows, sub_url_query, page_size,
+           updated_at, device_label
     FROM webhook_default_views
     WHERE org_id = ${orgId} AND user_id = ${userId}
     LIMIT 1
@@ -95,37 +172,56 @@ export async function getDefaultView(
     min_rows: string;
     sub_url_query: string;
     page_size: number;
+    updated_at: unknown;
+    device_label: string | null;
   }> }).rows[0];
-  if (!row) return null;
+  if (!row) return { view: null, updatedAt: null, deviceLabel: null };
   return {
-    subSort: row.sub_sort,
-    minMb: row.min_mb ?? "",
-    minRows: row.min_rows ?? "",
-    subUrlQuery: row.sub_url_query ?? "",
-    pageSize: sanitizePageSize(row.page_size),
+    view: {
+      subSort: row.sub_sort,
+      minMb: row.min_mb ?? "",
+      minRows: row.min_rows ?? "",
+      subUrlQuery: row.sub_url_query ?? "",
+      pageSize: sanitizePageSize(row.page_size),
+    },
+    updatedAt: toIso(row.updated_at),
+    deviceLabel: row.device_label ?? null,
   };
 }
 
 export async function setDefaultView(opts: {
   orgId: number; userId: number; view: DefaultView;
-}): Promise<DefaultView> {
+  deviceLabel?: string | null;
+}): Promise<DefaultViewWithMeta> {
   await bootstrapDefaultView();
-  const { orgId, userId, view } = opts;
-  await db.execute(sql`
+  const { orgId, userId, view, deviceLabel = null } = opts;
+  const r = await db.execute(sql`
     INSERT INTO webhook_default_views
-      (org_id, user_id, sub_sort, min_mb, min_rows, sub_url_query, page_size)
+      (org_id, user_id, sub_sort, min_mb, min_rows, sub_url_query,
+       page_size, device_label)
     VALUES
       (${orgId}, ${userId}, ${view.subSort}, ${view.minMb},
-       ${view.minRows}, ${view.subUrlQuery}, ${view.pageSize})
+       ${view.minRows}, ${view.subUrlQuery}, ${view.pageSize},
+       ${deviceLabel})
     ON CONFLICT (org_id, user_id) DO UPDATE SET
       sub_sort      = EXCLUDED.sub_sort,
       min_mb        = EXCLUDED.min_mb,
       min_rows      = EXCLUDED.min_rows,
       sub_url_query = EXCLUDED.sub_url_query,
       page_size     = EXCLUDED.page_size,
+      device_label  = EXCLUDED.device_label,
       updated_at    = NOW()
+    RETURNING updated_at, device_label
   `);
-  return view;
+  const row = (r as unknown as { rows: Array<{
+    updated_at: unknown;
+    device_label: string | null;
+  }> }).rows[0];
+  return {
+    view,
+    updatedAt: row ? toIso(row.updated_at) : null,
+    deviceLabel: row?.device_label ?? deviceLabel,
+  };
 }
 
 export async function clearDefaultView(
