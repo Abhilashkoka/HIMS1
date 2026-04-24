@@ -9,6 +9,16 @@ import emitter from "../../realtime/realtimeEmitter";
 // the caller's org without leaking activity across tenants.
 export const SHARED_VIEW_EVENTS_CHANNEL = "shared_view_events";
 
+// Realtime channel for "someone is currently editing this shared view"
+// presence pings (Task #324). Sits next to SHARED_VIEW_EVENTS_CHANNEL so
+// the same SSE connection serves both: a chip-level badge / Save dialog
+// indicator that prevents two admins from silently overwriting each
+// other's edits without needing full collaborative editing. Payload
+// carries `orgId` + `viewName` + the current `editors` snapshot for
+// that view; consumers filter by `orgId` so other tenants' activity
+// never leaks across.
+export const SHARED_VIEW_PRESENCE_CHANNEL = "shared_view_presence";
+
 const TABLE = "webhook_saved_views";
 
 let bootstrapped = false;
@@ -1098,4 +1108,191 @@ export async function replaceSavedViews(opts: {
     }
   });
   return listSavedViews(orgId, userId);
+}
+
+// ── Shared-view "presence" (Task #324) ────────────────────────────────────
+//
+// Tracks "this admin currently has the Save dialog open for shared view
+// X" so other admins in the same org get a subtle "Bailey is editing
+// this shared view…" hint and can wait a beat instead of silently
+// overwriting the change. Volatile, in-memory, single-process state —
+// it's purely advisory; if the API process restarts the worst case is
+// that a stale ping is forgotten a few seconds early and admins see the
+// indicator clear once more on the next ping. We deliberately don't
+// persist this to Postgres because the row would churn on every
+// heartbeat and contribute nothing of long-term value.
+
+type PresenceEntry = {
+  userId: number;
+  actorName: string | null;
+  lastSeenAt: number;
+};
+
+// (orgId, viewName) -> userId -> PresenceEntry. We use a string key
+// rather than nested Maps so eviction can iterate without juggling
+// two levels of key state.
+const presenceMap = new Map<string, Map<number, PresenceEntry>>();
+
+// Keep these in sync with the client's heartbeat interval — the client
+// pings every PRESENCE_HEARTBEAT_MS, so the TTL must comfortably exceed
+// one missed heartbeat (network blip, GC pause) to avoid the indicator
+// flicker. Small enough that closing a tab without a clean DELETE still
+// clears the indicator within a handful of seconds, per the task spec.
+const PRESENCE_TTL_MS = 12_000;
+const PRESENCE_SWEEP_INTERVAL_MS = 5_000;
+
+function presenceKey(orgId: number, viewName: string): string {
+  return `${orgId}::${viewName}`;
+}
+
+function snapshotEditors(
+  orgId: number,
+  viewName: string,
+): Array<{ userId: number; actorName: string | null }> {
+  const m = presenceMap.get(presenceKey(orgId, viewName));
+  if (!m) return [];
+  return Array.from(m.values()).map(({ userId, actorName }) => ({
+    userId,
+    actorName,
+  }));
+}
+
+function emitPresenceChange(orgId: number, viewName: string): void {
+  emitter.emitChange(SHARED_VIEW_PRESENCE_CHANNEL, {
+    orgId,
+    viewName,
+    editors: snapshotEditors(orgId, viewName),
+  });
+}
+
+/**
+ * List every shared view in `orgId` that currently has at least one
+ * editor present. Used by the WebhookSubscriptions page on first load
+ * (and on SSE reconnect) to seed the chip-row indicator before any
+ * push events arrive.
+ */
+export function listSharedViewPresenceForOrg(
+  orgId: number,
+): Array<{ viewName: string; editors: Array<{ userId: number; actorName: string | null }> }> {
+  const out: Array<{
+    viewName: string;
+    editors: Array<{ userId: number; actorName: string | null }>;
+  }> = [];
+  const prefix = `${orgId}::`;
+  for (const [k, m] of presenceMap.entries()) {
+    if (!k.startsWith(prefix)) continue;
+    if (m.size === 0) continue;
+    out.push({
+      viewName: k.slice(prefix.length),
+      editors: Array.from(m.values()).map(({ userId, actorName }) => ({
+        userId,
+        actorName,
+      })),
+    });
+  }
+  return out;
+}
+
+/**
+ * Record a "this user is currently editing" ping. Called on Save dialog
+ * open and then once per heartbeat interval while it stays open.
+ *
+ * The actor's display name is resolved on first ping for a given user
+ * (cheap auth_users lookup) and then carried across heartbeats so the
+ * heartbeat path stays a pure in-memory bump. Subsequent heartbeats
+ * after expiry will re-resolve the name in case the admin updated their
+ * profile while we weren't watching.
+ *
+ * We only emit on the realtime channel when the editor SET actually
+ * changed (first-time join, or first heartbeat after a sweep expired
+ * the entry). Pure heartbeats are silent — otherwise every connected
+ * tab would receive a presence event every few seconds for nothing.
+ */
+export async function pingSharedViewPresence(opts: {
+  orgId: number;
+  userId: number;
+  viewName: string;
+}): Promise<void> {
+  const { orgId, userId, viewName } = opts;
+  const key = presenceKey(orgId, viewName);
+  let m = presenceMap.get(key);
+  if (!m) {
+    m = new Map();
+    presenceMap.set(key, m);
+  }
+  const existing = m.get(userId);
+  let actorName: string | null = existing?.actorName ?? null;
+  if (!existing) {
+    const nameRow = await db.execute(sql`
+      SELECT full_name FROM auth_users WHERE id = ${userId} LIMIT 1
+    `);
+    actorName =
+      (nameRow as unknown as { rows: Array<{ full_name: string | null }> }).rows[0]
+        ?.full_name ?? null;
+  }
+  m.set(userId, { userId, actorName, lastSeenAt: Date.now() });
+  if (!existing) emitPresenceChange(orgId, viewName);
+}
+
+/**
+ * Clear this user's presence for a shared view (Save dialog closed).
+ * Best-effort — if the entry is already gone (e.g. the sweep beat the
+ * client to it), this is a silent no-op.
+ */
+export function clearSharedViewPresence(opts: {
+  orgId: number;
+  userId: number;
+  viewName: string;
+}): void {
+  const { orgId, userId, viewName } = opts;
+  const key = presenceKey(orgId, viewName);
+  const m = presenceMap.get(key);
+  if (!m) return;
+  if (!m.delete(userId)) return;
+  if (m.size === 0) presenceMap.delete(key);
+  emitPresenceChange(orgId, viewName);
+}
+
+let presenceSweepTimer: NodeJS.Timeout | null = null;
+
+/**
+ * Start a periodic sweep that evicts presence entries whose last
+ * heartbeat is older than PRESENCE_TTL_MS. Idempotent — calling twice
+ * is a no-op. The timer is `unref`'d so it doesn't block process exit.
+ */
+export function startSharedViewPresenceSweeper(): void {
+  if (presenceSweepTimer) return;
+  presenceSweepTimer = setInterval(() => {
+    const now = Date.now();
+    for (const [key, m] of presenceMap.entries()) {
+      let changed = false;
+      for (const [uid, entry] of m.entries()) {
+        if (now - entry.lastSeenAt > PRESENCE_TTL_MS) {
+          m.delete(uid);
+          changed = true;
+        }
+      }
+      if (m.size === 0) presenceMap.delete(key);
+      if (changed) {
+        const sep = key.indexOf("::");
+        if (sep === -1) continue;
+        const orgId = Number(key.slice(0, sep));
+        const viewName = key.slice(sep + 2);
+        if (Number.isFinite(orgId)) emitPresenceChange(orgId, viewName);
+      }
+    }
+  }, PRESENCE_SWEEP_INTERVAL_MS);
+  if (typeof presenceSweepTimer.unref === "function") presenceSweepTimer.unref();
+}
+
+export function stopSharedViewPresenceSweeper(): void {
+  if (presenceSweepTimer) {
+    clearInterval(presenceSweepTimer);
+    presenceSweepTimer = null;
+  }
+}
+
+/** Test-only: wipe all presence state. */
+export function __resetSharedViewPresenceForTests(): void {
+  presenceMap.clear();
 }

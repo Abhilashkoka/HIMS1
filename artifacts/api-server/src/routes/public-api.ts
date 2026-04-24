@@ -57,6 +57,10 @@ import {
   recordSharedViewEvent,
   listSharedViewEvents,
   SHARED_VIEW_EVENTS_CHANNEL,
+  SHARED_VIEW_PRESENCE_CHANNEL,
+  pingSharedViewPresence,
+  clearSharedViewPresence,
+  listSharedViewPresenceForOrg,
 } from "../services/public-api/saved-views";
 import { authenticateToken } from "../middleware/auth";
 import emitter from "../realtime/realtimeEmitter";
@@ -636,6 +640,20 @@ router.get(
     };
     emitter.on(SHARED_VIEW_EVENTS_CHANNEL, handler);
 
+    // Presence pushes (Task #324). Same SSE connection serves both
+    // edit-events and "Bailey is editing this shared view…" indicators
+    // so every open WebhookSubscriptions tab gets one socket. We forward
+    // all in-org presence updates verbatim — the editor list already
+    // contains everyone present (including the caller themselves), so
+    // the client can render a self-aware indicator without needing the
+    // actor-id filter we apply to edit events.
+    const presenceHandler = (payload: Record<string, unknown>) => {
+      const evtOrgId = Number(payload.orgId ?? 0);
+      if (evtOrgId !== callerOrgId) return;
+      send("shared_view_presence", payload);
+    };
+    emitter.on(SHARED_VIEW_PRESENCE_CHANNEL, presenceHandler);
+
     const heartbeat = setInterval(() => {
       if (res.writableEnded) {
         clearInterval(heartbeat);
@@ -647,8 +665,111 @@ router.get(
     req.on("close", () => {
       clearInterval(heartbeat);
       emitter.off(SHARED_VIEW_EVENTS_CHANNEL, handler);
+      emitter.off(SHARED_VIEW_PRESENCE_CHANNEL, presenceHandler);
       if (!res.writableEnded) res.end();
     });
+  },
+);
+
+// ── Admin: shared-view presence ping/clear/list (Task #324) ──────────────
+//
+// Lightweight "this admin currently has the Save dialog open for view X"
+// state. POST is the heartbeat (Save dialog opens, then once every few
+// seconds while it stays open). DELETE is the explicit release on
+// dialog close — the in-memory TTL also reaps abandoned pings within
+// ~12s if a tab gets closed without the chance to send the DELETE.
+// GET seeds the chip-row indicator on first load / SSE reconnect so a
+// late-arriving admin sees existing editors immediately.
+//
+// Restricted to admin roles, like the rest of the saved-views surface.
+router.post(
+  "/public-api/webhooks/saved-views/presence",
+  requireAuth,
+  requireRole("org_admin", "super_admin", "branch_admin"),
+  async (req, res) => {
+    const userId = userIdOf(req);
+    if (userId == null) { res.status(401).json({ error: "no_user" }); return; }
+    const viewName = String(req.body?.viewName ?? "").trim();
+    if (!viewName) { res.status(400).json({ error: "viewName_required" }); return; }
+    if (viewName.length > 200) {
+      // Defensive bound — shared view names cap at 60 chars in the UI,
+      // but the presence map is keyed by name string and we don't want
+      // a malformed client running unbounded keys through the map.
+      res.status(400).json({ error: "viewName_too_long" });
+      return;
+    }
+    const orgId = orgIdOf(req);
+    // Server-side scope guard (Task #324). The client only pings while
+    // the "Share with my org" toggle is on, but we re-verify on the
+    // server so a tampered or buggy client can't seed the org-wide
+    // presence map with arbitrary names — which would surface a
+    // misleading "X is editing this shared view" indicator on names
+    // that have nothing to do with the org-wide chip row.
+    //
+    // We allow either:
+    //   (a) an existing org-scoped row with this name in the caller's
+    //       org — the normal "edit an existing shared view" path, or
+    //   (b) no row at all in the caller's org for this name — the
+    //       well-known "Save as new shared view" path where the admin
+    //       is typing a brand-new name that hasn't been persisted yet.
+    //
+    // A personal-scope row with the same name from any user in the org
+    // is rejected: the chip row in the UI scopes presence to *shared*
+    // chips, so pinging a personal name would only surface in the
+    // wrong place (or nowhere) and is the spoof shape worth blocking.
+    // We probe explicitly for an org row first so the "shared row
+    // exists alongside a personal row of the same name" case (allowed
+    // by the table's partial unique index) still resolves to allow.
+    const orgRow = await db.execute(sql`
+      SELECT 1 AS hit FROM webhook_saved_views
+       WHERE org_id = ${orgId} AND name = ${viewName} AND scope = 'org'
+       LIMIT 1
+    `);
+    const hasOrgRow = ((orgRow as unknown as { rows: unknown[] }).rows.length) > 0;
+    if (!hasOrgRow) {
+      const userRow = await db.execute(sql`
+        SELECT 1 AS hit FROM webhook_saved_views
+         WHERE org_id = ${orgId} AND name = ${viewName} AND scope = 'user'
+         LIMIT 1
+      `);
+      const hasUserRow = ((userRow as unknown as { rows: unknown[] }).rows.length) > 0;
+      if (hasUserRow) {
+        res.status(403).json({ error: "view_not_shared" });
+        return;
+      }
+    }
+    await pingSharedViewPresence({ orgId, userId, viewName });
+    res.json({ ok: true });
+  },
+);
+
+router.delete(
+  "/public-api/webhooks/saved-views/presence",
+  requireAuth,
+  requireRole("org_admin", "super_admin", "branch_admin"),
+  async (req, res) => {
+    const userId = userIdOf(req);
+    if (userId == null) { res.status(401).json({ error: "no_user" }); return; }
+    // Accept the view name on either the body (browsers happily send
+    // a DELETE body) or the query string (sendBeacon path on tab
+    // close, which can only emit POST/PING-shaped requests).
+    const fromBody = String(req.body?.viewName ?? "").trim();
+    const fromQuery = typeof req.query.viewName === "string"
+      ? req.query.viewName.trim()
+      : "";
+    const viewName = fromBody || fromQuery;
+    if (!viewName) { res.status(400).json({ error: "viewName_required" }); return; }
+    clearSharedViewPresence({ orgId: orgIdOf(req), userId, viewName });
+    res.json({ ok: true });
+  },
+);
+
+router.get(
+  "/public-api/webhooks/saved-views/presence",
+  requireAuth,
+  requireRole("org_admin", "super_admin", "branch_admin"),
+  async (req, res) => {
+    res.json({ rows: listSharedViewPresenceForOrg(orgIdOf(req)) });
   },
 );
 

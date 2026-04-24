@@ -964,6 +964,30 @@ export default function WebhookSubscriptions() {
           ],
         });
       });
+      // Presence pushes (Task #324). The payload is the full editors
+      // snapshot for one shared view; we replace just that view's slot
+      // in the local presence map so chip badges and the Save dialog
+      // indicator update within seconds of the editor opening or
+      // closing their dialog.
+      es.addEventListener("shared_view_presence", (msg: MessageEvent) => {
+        try {
+          const data = JSON.parse(msg.data) as {
+            viewName?: string;
+            editors?: SharedViewPresenceEditor[];
+          };
+          const viewName = String(data?.viewName ?? "");
+          if (!viewName) return;
+          const editors = Array.isArray(data.editors) ? data.editors : [];
+          setSharedViewPresence((prev) => {
+            const next = new Map(prev);
+            if (editors.length === 0) next.delete(viewName);
+            else next.set(viewName, editors);
+            return next;
+          });
+        } catch {
+          /* malformed payload — ignore rather than blow up the SSE loop */
+        }
+      });
       es.onerror = () => {
         es?.close();
         es = null;
@@ -1054,6 +1078,86 @@ export default function WebhookSubscriptions() {
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [sharedViewEventsQuery.data]);
+
+  // ── Shared-view editor presence (Task #324) ───────────────────────────
+  //
+  // Lightweight "Bailey is currently editing this shared view…" hint
+  // that prevents two admins from silently overwriting each other when
+  // they hit Save at almost the same instant. The server keeps the
+  // canonical, in-memory presence map; we mirror its current snapshot
+  // here keyed by view name so the chip badge and Save dialog can read
+  // it synchronously.
+  //
+  // Initial load comes from a one-shot GET; subsequent changes arrive
+  // on the same SSE channel as the edit/delete pushes. The poll-shaped
+  // GET also runs as a low-frequency safety net so a dropped socket
+  // doesn't leave the indicator wedged in a stale state.
+  type SharedViewPresenceEditor = {
+    userId: number;
+    actorName: string | null;
+  };
+  const [sharedViewPresence, setSharedViewPresence] = useState<
+    Map<string, SharedViewPresenceEditor[]>
+  >(() => new Map());
+  // Poll interval mirrors the events query: a tight 60s when SSE isn't
+  // confirmed live, a much looser 10 minutes once the push channel is
+  // proven up so we don't hammer the API for a feature that only
+  // matters during the few seconds a Save dialog is open.
+  const presenceQuery = useQuery<{
+    rows: Array<{ viewName: string; editors: SharedViewPresenceEditor[] }>;
+  }>({
+    queryKey: ["public-api-webhooks-shared-view-presence", userIdForMigration],
+    queryFn: () =>
+      jsonFetch<{
+        rows: Array<{ viewName: string; editors: SharedViewPresenceEditor[] }>;
+      }>("/public-api/webhooks/saved-views/presence"),
+    enabled: userIdForMigration != null,
+    refetchOnWindowFocus: true,
+    refetchInterval: sharedSseConnected ? 600_000 : 60_000,
+    staleTime: 30_000,
+  });
+  useEffect(() => {
+    const data = presenceQuery.data;
+    if (!data) return;
+    // Replace the local snapshot wholesale — the GET returns the
+    // authoritative current presence for the org, so any view name
+    // not in the response no longer has anyone editing.
+    const next = new Map<string, SharedViewPresenceEditor[]>();
+    for (const row of data.rows ?? []) {
+      const name = String(row?.viewName ?? "");
+      if (!name) continue;
+      const editors = Array.isArray(row.editors) ? row.editors : [];
+      if (editors.length > 0) next.set(name, editors);
+    }
+    setSharedViewPresence(next);
+  }, [presenceQuery.data]);
+  // When the SSE connection comes up (initial connect or reconnect),
+  // re-pull the presence snapshot so any editors who joined while we
+  // were disconnected aren't missed.
+  useEffect(() => {
+    if (!sharedSseConnected) return;
+    qc.invalidateQueries({
+      queryKey: [
+        "public-api-webhooks-shared-view-presence",
+        userIdForMigration,
+      ],
+    });
+  }, [sharedSseConnected, userIdForMigration, qc]);
+
+  // Heartbeat (declared further down once the Save dialog state exists
+  // — `presencePingTarget` is computed there because it depends on the
+  // dialog's open + name + scope inputs declared after this block).
+
+  // Helper: list of OTHER editors for a given shared view (excluding
+  // the calling admin themselves so an admin doesn't see their own
+  // dialog reflected back as a presence hint). Returned in the order
+  // the server reports — UI components don't need to re-sort.
+  const otherEditorsFor = (viewName: string): SharedViewPresenceEditor[] => {
+    const editors = sharedViewPresence.get(viewName);
+    if (!editors || editors.length === 0) return [];
+    if (user?.id == null) return editors;
+    return editors.filter((e) => e.userId !== user.id);
+  };
 
   // ── Saved-views sync resilience (Task #301) ───────────────────────────
   // Persisting the saved-views list to the per-user server store is a
@@ -2080,6 +2184,85 @@ export default function WebhookSubscriptions() {
   const [staleViewConflict, setStaleViewConflict] = useState<
     { pending: SavedView; current: SavedView } | null
   >(null);
+
+  // ── Save-dialog presence heartbeat (Task #324) ────────────────────────
+  // While the Save dialog is open and pointed at a non-empty view name,
+  // tell the server every 5s that we're editing it so other admins'
+  // chip badges and Save dialogs show "Bailey is editing this shared
+  // view…". The server keeps the row alive for ~12s after the last
+  // ping; explicit DELETE on close so the indicator clears within
+  // seconds rather than waiting for the TTL sweep.
+  //
+  // Personal-scope opens (saveViewShared===false) are intentionally
+  // skipped — there's no other admin to notify, and we don't want a
+  // private chip's name to appear in the org-wide presence map if a
+  // tampered client somehow flipped the scope mid-flight. The same
+  // scope guard lives on the server route as a belt-and-braces.
+  //
+  // We also gate on document.visibilityState — if the editor's tab is
+  // hidden (background tab, screen locked, etc.) we stop pinging and
+  // explicitly release. Otherwise an editor who Cmd-Tabbed away with
+  // the dialog still open would keep their teammates blocked behind a
+  // false "currently editing" indicator until the page unloaded.
+  // Re-focusing the tab resumes the heartbeat from the visibilitychange
+  // listener that drives the windowVisible flag below.
+  const [windowVisible, setWindowVisible] = useState(() => {
+    if (typeof document === "undefined") return true;
+    return document.visibilityState !== "hidden";
+  });
+  useEffect(() => {
+    if (typeof document === "undefined") return;
+    // Visibility tracks tab visibility (background tab, screen lock).
+    // Window blur is intentionally NOT used — when the admin clicks
+    // *inside* the dialog input, the window itself is still focused;
+    // we only want to pause when the whole tab is hidden.
+    const onVis = () => {
+      setWindowVisible(document.visibilityState !== "hidden");
+    };
+    document.addEventListener("visibilitychange", onVis);
+    return () => {
+      document.removeEventListener("visibilitychange", onVis);
+    };
+  }, []);
+  const presencePingTarget =
+    saveViewOpen && saveViewShared && isOrgAdmin && windowVisible
+      ? saveViewName.trim()
+      : "";
+  useEffect(() => {
+    if (!presencePingTarget) return;
+    if (userIdForMigration == null) return;
+    let cancelled = false;
+    const targetSnapshot = presencePingTarget;
+    const ping = () => {
+      if (cancelled) return;
+      void jsonFetch("/public-api/webhooks/saved-views/presence", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ viewName: targetSnapshot }),
+      }).catch(() => {
+        /* presence is advisory — silent on transient failure */
+      });
+    };
+    ping();
+    const id = window.setInterval(ping, 5_000);
+    return () => {
+      cancelled = true;
+      window.clearInterval(id);
+      // Explicit release so other admins see the indicator clear
+      // promptly — fires both on dialog close AND on tab-hide
+      // (visibility-driven re-render of presencePingTarget). Best
+      // effort: the server's 12s TTL sweep covers the case where this
+      // fetch is aborted by the page unloading.
+      void jsonFetch(
+        `/public-api/webhooks/saved-views/presence?viewName=${encodeURIComponent(
+          targetSnapshot,
+        )}`,
+        { method: "DELETE" },
+      ).catch(() => {
+        /* nothing actionable on the way out */
+      });
+    };
+  }, [presencePingTarget, userIdForMigration]);
 
   // "Manage views" dialog state. Both renames and reorders are staged
   // into a local working list (`manageDraftOrder` — array of the
@@ -3534,6 +3717,14 @@ export default function WebhookSubscriptions() {
                     ? `Shared with org by ${v.authorName}`
                     : "Shared with org"
                   : "";
+                // Task #324: subtle "someone else is editing this shared
+                // view right now" hint on the chip itself, so an admin
+                // can wait a beat before clicking Apply / Save instead
+                // of silently overwriting the in-flight change.
+                const liveEditors = isShared ? otherEditorsFor(v.name) : [];
+                const liveEditorNames = liveEditors
+                  .map((e) => e.actorName?.trim() || "Another admin")
+                  .join(", ");
                 return (
                   <span
                     key={`${v.scope ?? "user"}::${v.name}`}
@@ -3589,12 +3780,19 @@ export default function WebhookSubscriptions() {
                     data-chip-dragging={isChipDragging ? "1" : "0"}
                     data-chip-drop-target={isChipDropTarget ? "1" : "0"}
                     aria-grabbed={isChipDraggable ? (isChipDragging ? "true" : "false") : undefined}
+                    data-editing={liveEditors.length > 0 ? "1" : "0"}
                   >
                     <button
                       type="button"
                       onClick={() => applySavedView(v)}
                       className="inline-flex items-center gap-1 px-2.5 py-1 hover:underline"
-                      title={isShared ? `${sharedTitle}. Apply view "${v.name}".` : `Apply view "${v.name}"`}
+                      title={
+                        liveEditors.length > 0
+                          ? `${liveEditorNames} ${liveEditors.length === 1 ? "is" : "are"} currently editing this shared view. Save again in a moment to avoid overwriting their change.`
+                          : isShared
+                            ? `${sharedTitle}. Apply view "${v.name}".`
+                            : `Apply view "${v.name}"`
+                      }
                       data-testid={`button-apply-saved-view-${v.name}`}
                     >
                       {isShared && (
@@ -3612,6 +3810,17 @@ export default function WebhookSubscriptions() {
                         />
                       )}
                       {v.name}
+                      {liveEditors.length > 0 && (
+                        // Pulsing amber dot — small enough to not clutter
+                        // the chip row, prominent enough to catch the
+                        // eye before the admin clicks Save.
+                        <span
+                          className="ml-1 inline-flex h-2 w-2 rounded-full bg-amber-500 animate-pulse"
+                          aria-label={`${liveEditorNames} ${liveEditors.length === 1 ? "is" : "are"} currently editing this shared view`}
+                          data-testid={`indicator-editing-saved-view-${v.name}`}
+                          data-editor-count={liveEditors.length}
+                        />
+                      )}
                     </button>
                     {isShared && (
                       <button
@@ -4831,6 +5040,40 @@ export default function WebhookSubscriptions() {
                 A view named "{saveViewName.trim()}" already exists. Saving will update it.
               </p>
             )}
+            {(() => {
+              // Task #324: when another admin in the org currently has
+              // this same shared view's Save dialog open, surface that
+              // here so the editor can wait or coordinate before hitting
+              // Save instead of silently overwriting their teammate's
+              // change. Only meaningful when the toggle is on (this is
+              // a shared save) and a name is entered.
+              if (!saveViewShared || !isOrgAdmin) return null;
+              const trimmed = saveViewName.trim();
+              if (!trimmed) return null;
+              const others = otherEditorsFor(trimmed);
+              if (others.length === 0) return null;
+              const names = others
+                .map((e) => e.actorName?.trim() || "Another admin")
+                .join(", ");
+              return (
+                <p
+                  className="flex items-start gap-2 rounded-md border border-amber-300 bg-amber-50 px-2 py-1.5 text-xs text-amber-900 dark:border-amber-700 dark:bg-amber-950 dark:text-amber-200"
+                  role="status"
+                  data-testid="text-saved-view-presence"
+                  data-editor-count={others.length}
+                >
+                  <span
+                    className="mt-1 inline-block h-2 w-2 flex-shrink-0 rounded-full bg-amber-500 animate-pulse"
+                    aria-hidden="true"
+                  />
+                  <span>
+                    {others.length === 1
+                      ? `${names} is currently editing this shared view. Save now and you may overwrite their change.`
+                      : `${names} are currently editing this shared view. Save now and you may overwrite their changes.`}
+                  </span>
+                </p>
+              );
+            })()}
             {isOrgAdmin && (
               <label
                 className="flex items-start gap-2 mt-2 rounded-md border border-input p-2 cursor-pointer"
