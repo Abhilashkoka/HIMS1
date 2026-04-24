@@ -454,12 +454,24 @@ export default function WebhookSubscriptions() {
   // the merge is purely structural.
   const SAVED_VIEW_KEY_OF = (v: SavedView): string =>
     `${v.name}|${v.scope ?? "user"}`;
+  // Short-lived tombstones for saved-view rows whose DELETE is still in
+  // flight (Task #335). Without this, a background polling refetch that
+  // was issued *just before* the admin clicked Delete can complete a
+  // moment after — its payload still carries the now-deleted row, and
+  // the per-row merge below would happily re-add the chip until the
+  // next refetch corrected it. We add the key in `deleteViewMut`'s
+  // `onMutate` (synchronous, fires before the request goes out) and
+  // clear it in `onSettled` once the round-trip resolves; while the
+  // tombstone is live, `mergeSavedViews` treats the row as if the
+  // server had already dropped it.
+  const pendingDeleteKeysRef = useRef<Set<string>>(new Set());
   function stripOptimistic(views: SavedView[]): SavedView[] {
     return views.map((v) =>
       v.__optimistic ? { ...v, __optimistic: false } : v,
     );
   }
   function mergeSavedViews(local: SavedView[], server: SavedView[]): SavedView[] {
+    const tombstones = pendingDeleteKeysRef.current;
     const localByKey = new Map<string, SavedView>();
     for (const v of local) localByKey.set(SAVED_VIEW_KEY_OF(v), v);
     const out: SavedView[] = [];
@@ -467,6 +479,10 @@ export default function WebhookSubscriptions() {
     for (const sv of server) {
       const k = SAVED_VIEW_KEY_OF(sv);
       seen.add(k);
+      // Pending-delete tombstone (Task #335): a stale background
+      // refetch that started before the DELETE was clicked may still
+      // carry this row; honor the in-flight delete and drop it.
+      if (tombstones.has(k)) continue;
       const lv = localByKey.get(k);
       if (lv?.__optimistic) {
         out.push(lv);
@@ -478,6 +494,10 @@ export default function WebhookSubscriptions() {
       const k = SAVED_VIEW_KEY_OF(lv);
       if (seen.has(k)) continue;
       if (!lv.__optimistic) continue;
+      // Same tombstone check on the local-only branch: a row whose
+      // DELETE is in flight shouldn't be re-introduced from a stale
+      // local entry either.
+      if (tombstones.has(k)) continue;
       out.push(lv);
     }
     return out;
@@ -1243,6 +1263,15 @@ export default function WebhookSubscriptions() {
         }`,
         { method: "DELETE" },
       ),
+    // Tombstone the row's key the moment a DELETE is dispatched
+    // (Task #335). `onMutate` runs synchronously before the request
+    // goes out, so any saved-views refetch that *was already in flight*
+    // and lands while we're waiting on the server will be filtered by
+    // `mergeSavedViews` instead of resurrecting the chip we just told
+    // the server to remove.
+    onMutate: (vars) => {
+      pendingDeleteKeysRef.current.add(`${vars.name}|${vars.scope}`);
+    },
     onSuccess: (_data, vars) => {
       // Optimistic local trim; the invalidate below re-syncs the truth.
       setSavedViews((prev) => {
@@ -1267,6 +1296,15 @@ export default function WebhookSubscriptions() {
       // retry actually lands, which is the right UX — the admin can
       // see what's still pending.
       noteSyncFailure({ type: "delete", name: vars.name, scope: vars.scope });
+    },
+    // Clear the tombstone once the round-trip resolves (Task #335),
+    // success or error. On success the row is gone from local state
+    // and the invalidate above will refetch authoritative server
+    // truth; on error the chip is still on screen and the next
+    // refetch should reflect that the row was never deleted, so we
+    // want the merge to start trusting the server again.
+    onSettled: (_data, _err, vars) => {
+      pendingDeleteKeysRef.current.delete(`${vars.name}|${vars.scope}`);
     },
   });
 
