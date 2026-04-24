@@ -3,6 +3,7 @@ import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import { authFetch } from "@/lib/authFetch";
 import { useAuth } from "@/contexts/AuthContext";
 import { useToast } from "@/hooks/use-toast";
+import { ToastAction } from "@/components/ui/toast";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
@@ -465,7 +466,28 @@ export default function WebhookSubscriptions() {
   // server logs and wasteful. Scoped per user_id so a different admin
   // signing in on the same browser still gets to migrate their own.
   const SUB_SAVED_VIEWS_MIGRATED_KEY = "hims.webhookSubs.savedViews.migrated";
+  // Per-user count of failed migration attempts so we can back off
+  // instead of retrying forever on every page load when the POST
+  // keeps failing (network blip, server 5xx, misbehaving view).
+  // Shape: { [userId]: number }. Cleared on success or on a manual
+  // retry from the failure toast.
+  const SUB_SAVED_VIEWS_MIGRATION_ATTEMPTS_KEY =
+    "hims.webhookSubs.savedViews.migrationAttempts";
+  // Set once we've shown the give-up toast for a user so we don't
+  // re-nag them on every subsequent page load. Cleared whenever the
+  // user clicks "Retry" (or a successful migration completes). Shape:
+  // { [userId]: true }.
+  const SUB_SAVED_VIEWS_MIGRATION_NOTIFIED_KEY =
+    "hims.webhookSubs.savedViews.migrationNotified";
+  const SAVED_VIEWS_MIGRATION_MAX_ATTEMPTS = 3;
   const userIdForMigration = user?.id ?? null;
+  // Bumped by the "Retry" action on the failure toast to force the
+  // migration effect below to re-run with a freshly-zeroed attempt
+  // count.
+  const [migrationRetryNonce, setMigrationRetryNonce] = useState(0);
+  // Guard so the give-up toast only appears once per page load even if
+  // the effect re-runs (e.g. after a query refetch).
+  const migrationFailureToastShown = useRef(false);
   const savedViewsQuery = useQuery<{ rows: SavedView[] }>({
     queryKey: ["public-api-webhooks-saved-views", userIdForMigration],
     queryFn: () =>
@@ -506,11 +528,106 @@ export default function WebhookSubscriptions() {
     // already has on the server from another device).
     const serverNames = new Set(data.map((v) => v.name));
     const toMigrate = legacyLocal.filter((v) => !serverNames.has(v.name));
+    // Read/write the per-user attempt counter. Bounded to a small
+    // ceiling so a permanently-failing migration (e.g. a malformed
+    // local view the server rejects) doesn't hammer the API on every
+    // page load forever.
+    const readAttempts = (): number => {
+      const raw = readLS(SUB_SAVED_VIEWS_MIGRATION_ATTEMPTS_KEY);
+      try {
+        const parsed = raw ? JSON.parse(raw) : {};
+        const n = Number(
+          parsed && typeof parsed === "object"
+            ? (parsed as Record<string, unknown>)[String(userIdForMigration)]
+            : 0,
+        );
+        return Number.isFinite(n) && n >= 0 ? n : 0;
+      } catch { return 0; }
+    };
+    const writeAttempts = (n: number) => {
+      const raw = readLS(SUB_SAVED_VIEWS_MIGRATION_ATTEMPTS_KEY);
+      let obj: Record<string, number> = {};
+      try {
+        const parsed = raw ? JSON.parse(raw) : {};
+        if (parsed && typeof parsed === "object") {
+          obj = parsed as Record<string, number>;
+        }
+      } catch { /* corrupt — start fresh */ }
+      if (n <= 0) delete obj[String(userIdForMigration)];
+      else obj[String(userIdForMigration)] = n;
+      writeLS(
+        SUB_SAVED_VIEWS_MIGRATION_ATTEMPTS_KEY,
+        Object.keys(obj).length === 0 ? null : JSON.stringify(obj),
+      );
+    };
+    const readNotified = (): boolean => {
+      const raw = readLS(SUB_SAVED_VIEWS_MIGRATION_NOTIFIED_KEY);
+      try {
+        const parsed = raw ? JSON.parse(raw) : {};
+        return Boolean(
+          parsed && typeof parsed === "object"
+            ? (parsed as Record<string, unknown>)[String(userIdForMigration)]
+            : false,
+        );
+      } catch { return false; }
+    };
+    const writeNotified = (notified: boolean) => {
+      const raw = readLS(SUB_SAVED_VIEWS_MIGRATION_NOTIFIED_KEY);
+      let obj: Record<string, boolean> = {};
+      try {
+        const parsed = raw ? JSON.parse(raw) : {};
+        if (parsed && typeof parsed === "object") {
+          obj = parsed as Record<string, boolean>;
+        }
+      } catch { /* corrupt — start fresh */ }
+      if (!notified) delete obj[String(userIdForMigration)];
+      else obj[String(userIdForMigration)] = true;
+      writeLS(
+        SUB_SAVED_VIEWS_MIGRATION_NOTIFIED_KEY,
+        Object.keys(obj).length === 0 ? null : JSON.stringify(obj),
+      );
+    };
     const finish = () => {
       migratedSet.add(String(userIdForMigration));
       writeLS(SUB_SAVED_VIEWS_MIGRATED_KEY, JSON.stringify([...migratedSet]));
+      writeAttempts(0);
+      writeNotified(false);
+    };
+    const showGiveUpToast = () => {
+      if (migrationFailureToastShown.current) return;
+      migrationFailureToastShown.current = true;
+      writeNotified(true);
+      toast({
+        title: "Couldn't sync your saved views",
+        description:
+          `We tried ${SAVED_VIEWS_MIGRATION_MAX_ATTEMPTS} times to copy your device-local saved views to your account and gave up. Your local views are still safe on this device.`,
+        variant: "destructive",
+        action: (
+          <ToastAction
+            altText="Retry sync"
+            onClick={() => {
+              writeAttempts(0);
+              writeNotified(false);
+              migrationFailureToastShown.current = false;
+              setMigrationRetryNonce((n) => n + 1);
+            }}
+          >
+            Retry
+          </ToastAction>
+        ),
+      });
     };
     if (toMigrate.length === 0) { finish(); return; }
+    const prevAttempts = readAttempts();
+    if (prevAttempts >= SAVED_VIEWS_MIGRATION_MAX_ATTEMPTS) {
+      // Already exhausted our budget on previous loads — back off
+      // instead of hammering the API. Only nag the admin once: if
+      // they've already seen (and dismissed) the give-up toast, stay
+      // quiet until they explicitly clear local saved views or hit
+      // Retry from the toast (which clears the notified flag).
+      if (!readNotified()) showGiveUpToast();
+      return;
+    }
     void authFetch(`${API}/public-api/webhooks/saved-views`, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
@@ -535,11 +652,17 @@ export default function WebhookSubscriptions() {
         });
       })
       .catch(() => {
-        // Best-effort migration: leave the localStorage list in place
-        // so the next reload tries again. Don't block the UI.
+        // Record the failure so we eventually back off. The localStorage
+        // list itself is left in place so a future successful retry can
+        // still pick the views up.
+        const next = prevAttempts + 1;
+        writeAttempts(next);
+        if (next >= SAVED_VIEWS_MIGRATION_MAX_ATTEMPTS) {
+          showGiveUpToast();
+        }
       });
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [savedViewsQuery.data, userIdForMigration]);
+  }, [savedViewsQuery.data, userIdForMigration, migrationRetryNonce]);
 
   const upsertViewMut = useMutation({
     mutationFn: (view: SavedView) =>
