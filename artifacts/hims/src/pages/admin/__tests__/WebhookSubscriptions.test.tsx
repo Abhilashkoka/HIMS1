@@ -57,7 +57,7 @@ let defaultViewResponse: {
 } = { view: null, updatedAt: null, deviceLabel: null };
 
 vi.mock("@/lib/authFetch", () => ({
-  authFetch: vi.fn(async (url: string) => {
+  authFetch: vi.fn(async (url: string, init?: RequestInit) => {
     const json = (data: unknown) =>
       new Response(JSON.stringify(data), {
         status: 200,
@@ -66,6 +66,54 @@ vi.mock("@/lib/authFetch", () => ({
     if (url.includes("/retention-stats")) return json(retentionStats);
     if (url.includes("/deliveries")) return json({ rows: [], total: 0, limit: 50, offset: 0 });
     if (url.includes("/default-view")) return json(defaultViewResponse);
+    // Saved-views CRUD: the page treats this endpoint as the source of
+    // truth for the chip row, so returning `{}` (the previous catch-all
+    // default) crashed `setSavedViews(data.rows)` and prevented the
+    // localStorage write-through that the Manage views Save flow relies
+    // on. Echo the request payload as `{ rows: [...] }` so the full
+    // round-trip — including persistence — can be exercised.
+    if (/\/public-api\/webhooks\/saved-views(\?|$)/.test(url)) {
+      const method = (init?.method ?? "GET").toUpperCase();
+      if (method === "POST") {
+        const bodyRaw = typeof init?.body === "string" ? init.body : "";
+        let parsed: unknown = {};
+        try {
+          parsed = bodyRaw ? JSON.parse(bodyRaw) : {};
+        } catch {
+          parsed = {};
+        }
+        const payload = parsed as {
+          replace?: boolean;
+          views?: unknown;
+          name?: unknown;
+          expectedUpdatedAt?: unknown;
+        };
+        if (payload.replace === true && Array.isArray(payload.views)) {
+          return json({ rows: payload.views });
+        }
+        // Single-view upsert: strip the OCC token and echo the view
+        // back wrapped in `{ rows: [...] }` to match the server shape.
+        const { expectedUpdatedAt: _occ, ...view } = payload;
+        return json({
+          rows: view && typeof view.name === "string" ? [view] : [],
+        });
+      }
+      // GET reflects whatever the localStorage write-through cache
+      // currently holds, so the post-mount hydration effect's per-row
+      // merge converges on the same list and tests that seed views via
+      // localStorage don't see them silently wiped by a refetch.
+      const ls = window.localStorage.getItem("hims.webhookSubs.savedViews");
+      let rows: unknown[] = [];
+      if (ls) {
+        try {
+          const parsed = JSON.parse(ls);
+          if (Array.isArray(parsed)) rows = parsed;
+        } catch {
+          rows = [];
+        }
+      }
+      return json({ rows });
+    }
     if (/\/public-api\/webhooks$/.test(url)) return json({ rows: [] });
     if (url.includes("/admin/branches")) return json([]);
     return json({});
