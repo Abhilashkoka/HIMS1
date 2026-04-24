@@ -1,0 +1,149 @@
+import "./setup";
+import { describe, it, expect, beforeAll } from "vitest";
+import { db } from "@workspace/db";
+import { sql } from "drizzle-orm";
+import jwt from "jsonwebtoken";
+import type { Express } from "express";
+import supertest from "supertest";
+
+// Task #316 — when a peer admin edits/deletes a shared view, the
+// recordSharedViewEvent helper must push the change onto the realtime
+// emitter channel in addition to writing it to the events table. The
+// SSE stream subscribes to that channel so the WebhookSubscriptions
+// page can toast within seconds instead of waiting for the next 60s
+// REST poll.
+
+const TAG = `__svev316__${process.pid}`;
+const ORG_ID = 991_316;
+
+describe("Task #316: shared-view realtime emission", () => {
+  let recordSharedViewEvent: typeof import("../services/public-api/saved-views").recordSharedViewEvent;
+  let SHARED_VIEW_EVENTS_CHANNEL: string;
+  let emitter: typeof import("../realtime/realtimeEmitter").default;
+  let actorId = 0;
+
+  beforeAll(async () => {
+    const sv = await import("../services/public-api/saved-views");
+    await sv.bootstrapSavedViews();
+    recordSharedViewEvent = sv.recordSharedViewEvent;
+    SHARED_VIEW_EVENTS_CHANNEL = sv.SHARED_VIEW_EVENTS_CHANNEL;
+    emitter = (await import("../realtime/realtimeEmitter")).default;
+
+    const u = await db.execute(sql`
+      INSERT INTO auth_users (username, password_hash, full_name, role, branch_id, is_active)
+      VALUES (${`${TAG}-actor`}, 'x', ${"Realtime Editor"}, 'org_admin', NULL, true)
+      RETURNING id
+    `);
+    actorId = Number(
+      (u as unknown as { rows: Array<{ id: number }> }).rows[0]!.id,
+    );
+
+    await db.execute(sql`
+      DELETE FROM webhook_shared_view_events WHERE org_id = ${ORG_ID}
+    `);
+  });
+
+  it("emits on the realtime channel with org/actor/view metadata when an event is recorded", async () => {
+    const received: Array<Record<string, unknown>> = [];
+    const handler = (payload: Record<string, unknown>) => {
+      received.push(payload);
+    };
+    emitter.on(SHARED_VIEW_EVENTS_CHANNEL, handler);
+    try {
+      await recordSharedViewEvent({
+        orgId: ORG_ID,
+        actorUserId: actorId,
+        viewName: "Realtime View",
+        action: "updated",
+      });
+    } finally {
+      emitter.off(SHARED_VIEW_EVENTS_CHANNEL, handler);
+    }
+
+    const ours = received.find(
+      (p) => p.orgId === ORG_ID && p.viewName === "Realtime View",
+    );
+    expect(ours).toBeTruthy();
+    expect(ours!.actorUserId).toBe(actorId);
+    expect(ours!.action).toBe("updated");
+    expect(ours!.actorName).toBe("Realtime Editor");
+    expect(typeof ours!.eventId).toBe("number");
+    expect(Number(ours!.eventId)).toBeGreaterThan(0);
+  });
+
+  it("emits an event for deletes too", async () => {
+    const received: Array<Record<string, unknown>> = [];
+    const handler = (payload: Record<string, unknown>) => {
+      if (payload.orgId === ORG_ID) received.push(payload);
+    };
+    emitter.on(SHARED_VIEW_EVENTS_CHANNEL, handler);
+    try {
+      await recordSharedViewEvent({
+        orgId: ORG_ID,
+        actorUserId: actorId,
+        viewName: "Removed View",
+        action: "deleted",
+      });
+    } finally {
+      emitter.off(SHARED_VIEW_EVENTS_CHANNEL, handler);
+    }
+
+    const found = received.find((p) => p.viewName === "Removed View");
+    expect(found).toBeTruthy();
+    expect(found!.action).toBe("deleted");
+  });
+
+  describe("SSE endpoint auth", () => {
+    let app: Express;
+    let request: () => ReturnType<typeof supertest>;
+    const JWT_SECRET = process.env.SESSION_SECRET || "fallback-dev-secret";
+
+    beforeAll(async () => {
+      const mod = await import("../app");
+      app = mod.default as Express;
+      request = () => supertest(app);
+    });
+
+    it("rejects connections with no token", async () => {
+      const res = await request().get(
+        "/api/public-api/webhooks/saved-views/events/stream",
+      );
+      expect(res.status).toBe(401);
+    });
+
+    it("rejects connections from non-admin roles", async () => {
+      // Create a regular (non-admin) user + session and use their token.
+      const u = await db.execute(sql`
+        INSERT INTO auth_users (username, password_hash, full_name, role, branch_id, is_active)
+        VALUES (${`${TAG}-staff`}, 'x', ${"Staff User"}, 'staff', NULL, true)
+        RETURNING id
+      `);
+      const staffId = Number(
+        (u as unknown as { rows: Array<{ id: number }> }).rows[0]!.id,
+      );
+      const s = await db.execute(sql`
+        INSERT INTO auth_sessions (user_id, branch_id, last_active_at, expires_at, is_active)
+        VALUES (${staffId}, NULL, now(), now() + interval '1 hour', true) RETURNING id
+      `);
+      const sessionId = Number(
+        (s as unknown as { rows: Array<{ id: number }> }).rows[0]!.id,
+      );
+      const token = jwt.sign(
+        {
+          userId: staffId,
+          username: `${TAG}-staff`,
+          role: "staff",
+          branchId: null,
+          sessionId,
+          orgId: ORG_ID,
+        },
+        JWT_SECRET,
+        { expiresIn: "1h" },
+      );
+      const res = await request().get(
+        `/api/public-api/webhooks/saved-views/events/stream?token=${encodeURIComponent(token)}`,
+      );
+      expect(res.status).toBe(403);
+    });
+  });
+});

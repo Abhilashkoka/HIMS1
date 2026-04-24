@@ -244,7 +244,7 @@ function PurgeTickHistory({
 }
 
 export default function WebhookSubscriptions() {
-  const { user, hasRole } = useAuth();
+  const { user, hasRole, accessToken } = useAuth();
   const isOrgAdmin = hasRole("org_admin", "super_admin");
   const { toast } = useToast();
   const qc = useQueryClient();
@@ -781,6 +781,13 @@ export default function WebhookSubscriptions() {
     sharedEventToastIds.current = new Set();
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [userIdForMigration]);
+  // Realtime SSE connection state (Task #316). When the push channel
+  // is live we stretch the REST poll to a much longer interval so the
+  // server doesn't get hit every minute per open tab — the SSE handles
+  // sub-second delivery. The poll stays in place as a safety net for
+  // dropped sockets, proxy misconfig, or long-running tabs whose SSE
+  // got torn down without a clean close event.
+  const [sharedSseConnected, setSharedSseConnected] = useState(false);
   const sharedViewEventsQuery = useQuery<{
     events: SharedViewEventDTO[];
     nextCursor: number;
@@ -794,9 +801,75 @@ export default function WebhookSubscriptions() {
       ),
     enabled: userIdForMigration != null,
     refetchOnWindowFocus: true,
-    refetchInterval: 60_000,
+    // 60s while we're falling back to polling only; 10 minutes once the
+    // realtime push channel is live (it covers the latency requirement,
+    // poll just guards against a silently-dropped socket).
+    refetchInterval: sharedSseConnected ? 600_000 : 60_000,
     staleTime: 30_000,
   });
+  // EventSource subscription: when another admin in the org edits or
+  // deletes a shared view, the server emits on the realtime channel
+  // and pushes a `shared_view_event` to this connection within seconds.
+  // We don't toast off the SSE payload directly — instead we trigger a
+  // refetch of the events query so the existing cursor / dedupe / toast
+  // pipeline (which also handles the offline-load case) runs once and
+  // owns toast presentation. That keeps SSE and poll paths consistent.
+  useEffect(() => {
+    if (userIdForMigration == null) return;
+    if (!accessToken) return;
+    let es: EventSource | null = null;
+    let retryTimer: number | null = null;
+    let retries = 0;
+    let cancelled = false;
+    const SSE_RETRY_BASE_MS = 5_000;
+    const SSE_RETRY_MAX_MS = 60_000;
+
+    const connect = () => {
+      if (cancelled) return;
+      try {
+        const url = `${API}/public-api/webhooks/saved-views/events/stream?token=${encodeURIComponent(
+          accessToken,
+        )}`;
+        es = new EventSource(url);
+      } catch {
+        return;
+      }
+      es.addEventListener("ready", () => {
+        retries = 0;
+        setSharedSseConnected(true);
+      });
+      es.addEventListener("shared_view_event", () => {
+        // Refetch the poll-shaped events feed; its onSuccess handler
+        // owns dedupe + toast presentation + cursor advancement.
+        qc.invalidateQueries({
+          queryKey: [
+            "public-api-webhooks-shared-view-events",
+            userIdForMigration,
+          ],
+        });
+      });
+      es.onerror = () => {
+        es?.close();
+        es = null;
+        setSharedSseConnected(false);
+        if (cancelled) return;
+        retries += 1;
+        const delay = Math.min(
+          SSE_RETRY_BASE_MS * Math.pow(2, retries - 1),
+          SSE_RETRY_MAX_MS,
+        );
+        retryTimer = window.setTimeout(connect, delay);
+      };
+    };
+    connect();
+    return () => {
+      cancelled = true;
+      setSharedSseConnected(false);
+      if (retryTimer !== null) window.clearTimeout(retryTimer);
+      es?.close();
+      es = null;
+    };
+  }, [userIdForMigration, accessToken, qc]);
   useEffect(() => {
     const data = sharedViewEventsQuery.data;
     if (!data) return;

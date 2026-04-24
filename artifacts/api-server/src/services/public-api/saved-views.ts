@@ -1,5 +1,13 @@
 import { db } from "@workspace/db";
 import { sql } from "drizzle-orm";
+import emitter from "../../realtime/realtimeEmitter";
+
+// Realtime channel name used to push shared-view edit/delete notifications
+// to the WebhookSubscriptions page so the toast appears within seconds of
+// the editor clicking Save instead of waiting for the next 60s poll
+// (Task #316). The payload carries `orgId` so SSE handlers can filter to
+// the caller's org without leaking activity across tenants.
+export const SHARED_VIEW_EVENTS_CHANNEL = "shared_view_events";
 
 const TABLE = "webhook_saved_views";
 
@@ -629,12 +637,28 @@ export async function recordSharedViewEvent(opts: {
   const actorName =
     (nameRow as unknown as { rows: Array<{ full_name: string | null }> }).rows[0]?.full_name
       ?? null;
-  await db.execute(sql`
+  const inserted = await db.execute(sql`
     INSERT INTO webhook_shared_view_events
       (org_id, actor_user_id, actor_name, view_name, action)
     VALUES
       (${orgId}, ${actorUserId}, ${actorName}, ${viewName}, ${action})
+    RETURNING id
   `);
+  const eventId = Number(
+    (inserted as unknown as { rows: Array<{ id: number }> }).rows[0]?.id ?? 0,
+  );
+  // Push the change onto the realtime channel so the WebhookSubscriptions
+  // page can toast within seconds (Task #316). The SSE handler filters
+  // by `orgId` and excludes the actor — same rules as the REST poll —
+  // before forwarding to subscribed clients.
+  emitter.emitChange(SHARED_VIEW_EVENTS_CHANNEL, {
+    orgId,
+    actorUserId,
+    actorName,
+    viewName,
+    action,
+    eventId,
+  });
 }
 
 /**

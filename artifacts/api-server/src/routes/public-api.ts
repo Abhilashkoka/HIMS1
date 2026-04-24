@@ -54,7 +54,10 @@ import {
   normalizeView,
   recordSharedViewEvent,
   listSharedViewEvents,
+  SHARED_VIEW_EVENTS_CHANNEL,
 } from "../services/public-api/saved-views";
+import { authenticateToken } from "../middleware/auth";
+import emitter from "../realtime/realtimeEmitter";
 import {
   bootstrapDefaultView,
   getDefaultView,
@@ -475,6 +478,101 @@ router.delete(
     if (!ok) { res.status(404).json({ error: "not_found" }); return; }
     res.json({ ok: true });
   }
+);
+
+// ── Admin: shared-view change feed (realtime SSE) ─────────────────────────
+//
+// Push channel for shared-view edits/deletes (Task #316). The poll
+// endpoint below stays in place as a safety net; this stream lets the
+// WebhookSubscriptions page toast within seconds of the editor clicking
+// Save instead of waiting up to 60s for the next poll.
+//
+// Auth comes via query token because EventSource cannot send headers,
+// mirroring the existing `/notifications/admin-alerts/stream` pattern.
+// We filter the channel by the caller's `orgId` so events from other
+// tenants never reach this connection, and skip events authored by
+// the caller so they don't toast their own click — same rules the
+// REST poll already enforces in `listSharedViewEvents`.
+router.get(
+  "/public-api/webhooks/saved-views/events/stream",
+  async (req, res) => {
+    const token =
+      (req.query.token as string) ||
+      req.headers.authorization?.replace("Bearer ", "");
+    if (!token) {
+      res.status(401).json({ error: "Auth required" });
+      return;
+    }
+    const auth = await authenticateToken(token);
+    if (!auth.ok) {
+      const body: { error: string; code?: string } = { error: auth.error };
+      if (auth.code) body.code = auth.code;
+      res.status(auth.status).json(body);
+      return;
+    }
+    const role = auth.payload.role;
+    if (
+      role !== "org_admin" &&
+      role !== "super_admin" &&
+      role !== "branch_admin"
+    ) {
+      res.status(403).json({ error: "Insufficient permissions" });
+      return;
+    }
+    const callerOrgId = Number(
+      (auth.payload as { orgId?: number; org_id?: number }).orgId ??
+        (auth.payload as { orgId?: number; org_id?: number }).org_id ??
+        0,
+    );
+    const callerUserId = Number(
+      (auth.payload as { userId?: number; id?: number }).userId ??
+        (auth.payload as { userId?: number; id?: number }).id ??
+        0,
+    );
+    if (!callerOrgId || !callerUserId) {
+      res.status(401).json({ error: "Token missing organization assignment" });
+      return;
+    }
+
+    res.setHeader("Content-Type", "text/event-stream");
+    res.setHeader("Cache-Control", "no-cache");
+    res.setHeader("Connection", "keep-alive");
+    res.setHeader("X-Accel-Buffering", "no");
+    res.flushHeaders();
+
+    const send = (eventName: string, data: unknown) => {
+      if (res.writableEnded) return;
+      res.write(`event: ${eventName}\n`);
+      res.write(`data: ${JSON.stringify(data)}\n\n`);
+    };
+    send("ready", { ts: Date.now() });
+
+    const handler = (payload: Record<string, unknown>) => {
+      const evtOrgId = Number(payload.orgId ?? 0);
+      const evtActorId = Number(payload.actorUserId ?? 0);
+      // Filter to this admin's tenant and skip the actor's own events
+      // — matches the REST poll's filtering exactly so the SSE and
+      // poll paths agree on which events a given client should see.
+      if (evtOrgId !== callerOrgId) return;
+      if (evtActorId === callerUserId) return;
+      send("shared_view_event", payload);
+    };
+    emitter.on(SHARED_VIEW_EVENTS_CHANNEL, handler);
+
+    const heartbeat = setInterval(() => {
+      if (res.writableEnded) {
+        clearInterval(heartbeat);
+        return;
+      }
+      res.write(`: heartbeat ${Date.now()}\n\n`);
+    }, 30000);
+
+    req.on("close", () => {
+      clearInterval(heartbeat);
+      emitter.off(SHARED_VIEW_EVENTS_CHANNEL, handler);
+      if (!res.writableEnded) res.end();
+    });
+  },
 );
 
 // ── Admin: shared-view change feed ────────────────────────────────────────
