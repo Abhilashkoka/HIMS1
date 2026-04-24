@@ -866,6 +866,48 @@ export default function WebhookSubscriptions() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [sharedViewEventsQuery.data]);
 
+  // ── Saved-views sync resilience (Task #301) ───────────────────────────
+  // Persisting the saved-views list to the per-user server store is a
+  // chatty, fire-and-forget set of operations: every save / rename /
+  // reorder / delete / shared-pref flip hits the API. Previously each
+  // failure fired a destructive toast AND invalidated the query (which
+  // refetched authoritative server truth and silently rolled back the
+  // optimistic local insert). The end result was that on a network
+  // blip the admin saw a red toast, their chip disappeared, and the
+  // next device they signed in on still didn't see the change.
+  //
+  // Instead, we now keep the optimistic local state in place, surface
+  // a quiet inline indicator next to the "Saved views" label, and
+  // retry the failed operation on a short exponential backoff (capped
+  // at 60s). The admin's *next* successful change clears the indicator
+  // naturally because every sync mutation's onSuccess wipes the
+  // failure state — matching the task spec ("a retry happens
+  // automatically when the next change is made or after a short
+  // backoff; once a sync succeeds the indicator clears").
+  type PendingSyncOp =
+    | { type: "upsert"; view: SavedView }
+    | { type: "replace"; views: SavedView[] }
+    | { type: "delete"; name: string; scope: "user" | "org" }
+    | { type: "sharedPref"; name: string; pinned?: boolean; hidden?: boolean };
+  interface SyncFailure {
+    op: PendingSyncOp;
+    // Number of failures observed for this op chain. Drives the
+    // exponential backoff in the retry effect below; bumped in
+    // onError so a flapping endpoint sleeps longer between attempts
+    // instead of hammering the API.
+    attempts: number;
+  }
+  const [syncFailure, setSyncFailure] = useState<SyncFailure | null>(null);
+  const noteSyncFailure = (op: PendingSyncOp) => {
+    setSyncFailure((prev) => ({
+      op,
+      // (prev?.attempts ?? -1) + 1 → first failure starts at 0
+      // (= 4s delay), each subsequent failure bumps the exponent.
+      attempts: (prev?.attempts ?? -1) + 1,
+    }));
+  };
+  const clearSyncFailure = () => setSyncFailure(null);
+
   const upsertViewMut = useMutation({
     mutationFn: (view: SavedView) =>
       jsonFetch<{ rows: SavedView[] }>("/public-api/webhooks/saved-views", {
@@ -880,14 +922,17 @@ export default function WebhookSubscriptions() {
         data.rows.length === 0 ? null : JSON.stringify(data.rows),
       );
       qc.invalidateQueries({ queryKey: ["public-api-webhooks-saved-views"] });
+      clearSyncFailure();
     },
-    onError: (e: Error) => {
-      toast({ title: "Couldn't save view", description: e.message, variant: "destructive" });
-      // Roll back the optimistic local insert/update by refetching
-      // authoritative server truth — same pattern as the replace and
-      // delete mutations, so a failed save can't leave a chip in the
-      // UI that doesn't actually exist server-side.
-      qc.invalidateQueries({ queryKey: ["public-api-webhooks-saved-views"] });
+    onError: (_e: Error, view) => {
+      // Task #301: keep the optimistic local insert visible so the
+      // admin can keep working, surface a quiet inline indicator next
+      // to the saved-views label, and retry on backoff. We deliberately
+      // don't invalidate the query here — invalidating would refetch
+      // authoritative server truth and silently roll back the local
+      // insert, which is exactly the cross-device sync gap we're
+      // trying to make visible.
+      noteSyncFailure({ type: "upsert", view });
     },
   });
   // Wholesale replace mutation: used by the "Manage views" dialog so a
@@ -908,11 +953,13 @@ export default function WebhookSubscriptions() {
         data.rows.length === 0 ? null : JSON.stringify(data.rows),
       );
       qc.invalidateQueries({ queryKey: ["public-api-webhooks-saved-views"] });
+      clearSyncFailure();
     },
-    onError: (e: Error) => {
-      toast({ title: "Couldn't update views", description: e.message, variant: "destructive" });
-      // Roll back the optimistic local state by refetching authoritative truth.
-      qc.invalidateQueries({ queryKey: ["public-api-webhooks-saved-views"] });
+    onError: (_e: Error, views) => {
+      // Same Task #301 rationale as upsertViewMut.onError above:
+      // keep the optimistic local rename/reorder visible and let the
+      // backoff retry catch the server back up.
+      noteSyncFailure({ type: "replace", views });
     },
   });
   const deleteViewMut = useMutation({
@@ -936,9 +983,14 @@ export default function WebhookSubscriptions() {
         return next;
       });
       qc.invalidateQueries({ queryKey: ["public-api-webhooks-saved-views"] });
+      clearSyncFailure();
     },
-    onError: (e: Error) => {
-      toast({ title: "Couldn't delete view", description: e.message, variant: "destructive" });
+    onError: (_e: Error, vars) => {
+      // Task #301: queue a backoff retry instead of toasting. The
+      // chip stays on screen (delete is non-optimistic) until the
+      // retry actually lands, which is the right UX — the admin can
+      // see what's still pending.
+      noteSyncFailure({ type: "delete", name: vars.name, scope: vars.scope });
     },
   });
 
@@ -969,16 +1021,55 @@ export default function WebhookSubscriptions() {
         data.rows.length === 0 ? null : JSON.stringify(data.rows),
       );
       qc.invalidateQueries({ queryKey: ["public-api-webhooks-saved-views"] });
+      clearSyncFailure();
     },
-    onError: (e: Error) => {
-      toast({
-        title: "Couldn't update shared view",
-        description: e.message,
-        variant: "destructive",
+    onError: (_e: Error, vars) => {
+      // Task #301: same backoff-retry treatment as the other saved-
+      // views sync mutations.
+      noteSyncFailure({
+        type: "sharedPref",
+        name: vars.name,
+        pinned: vars.pinned,
+        hidden: vars.hidden,
       });
-      qc.invalidateQueries({ queryKey: ["public-api-webhooks-saved-views"] });
     },
   });
+
+  // Backoff retry for the most recent failed saved-views sync op
+  // (Task #301). Doubles each attempt, capped at 60s, so a permanently
+  // failing API doesn't burn cycles. When the user makes a fresh
+  // change, that mutation's onSuccess clears `syncFailure` naturally
+  // and the indicator goes away.
+  useEffect(() => {
+    if (!syncFailure) return;
+    const delay = Math.min(60_000, 4_000 * 2 ** syncFailure.attempts);
+    const timer = setTimeout(() => {
+      const op = syncFailure.op;
+      switch (op.type) {
+        case "upsert":
+          upsertViewMut.mutate(op.view);
+          break;
+        case "replace":
+          replaceViewsMut.mutate(op.views);
+          break;
+        case "delete":
+          deleteViewMut.mutate({ name: op.name, scope: op.scope });
+          break;
+        case "sharedPref":
+          sharedPrefMut.mutate({
+            name: op.name,
+            pinned: op.pinned,
+            hidden: op.hidden,
+          });
+          break;
+      }
+    }, delay);
+    return () => clearTimeout(timer);
+    // The four mutate functions are stable references from TanStack
+    // Query — listing them here would just churn the dependency
+    // array without changing behavior.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [syncFailure]);
 
   const [subSort, setSubSort] = useState<SubSort>(() => {
     const fromUrl = readUrlParams(
@@ -2603,6 +2694,23 @@ export default function WebhookSubscriptions() {
               <span className="text-xs uppercase tracking-wide text-muted-foreground mr-1">
                 Saved views
               </span>
+              {syncFailure && (
+                // Task #301: quiet inline indicator that fires when a
+                // saved-views sync (save / rename / reorder / delete /
+                // shared-pref) failed. The retry effect above will keep
+                // re-trying on backoff and the next successful sync
+                // (either the auto-retry or the admin's next change)
+                // will clear this back out.
+                <span
+                  className="inline-flex items-center gap-1 text-xs text-amber-700 dark:text-amber-300"
+                  role="status"
+                  data-testid="status-saved-views-sync-failed"
+                  title="Your latest saved-views change hasn't reached the server yet. We'll keep retrying automatically; other devices will catch up once it succeeds."
+                >
+                  <AlertTriangle className="h-3 w-3" aria-hidden="true" />
+                  Last sync failed, retrying…
+                </span>
+              )}
               {defaultView && (
                 <span
                   className={`inline-flex items-center rounded-full border text-xs ${
