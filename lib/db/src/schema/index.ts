@@ -29,5 +29,4 @@ export * from "./ipd-advance-deposits";
 export * from "./report-schedules";
 export * from "./rbac";
 export * from "./branding";
-export * from "./webhook-saved-views";
 export * from "./webhook-default-views";

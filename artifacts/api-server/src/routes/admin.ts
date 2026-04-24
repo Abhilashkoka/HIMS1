@@ -25,10 +25,6 @@ import {
 } from "../services/admin-alert-digest";
 import { getQueueAdapter } from "../lib/queue";
 import { runDatabaseBackup, listRecentBackups } from "../services/backup";
-import {
-  sanitizeWebhookSavedViews,
-  type SavedWebhookView,
-} from "../services/webhook-saved-views";
 
 const router = Router();
 const auth: RequestHandler[] = [requireAuth, requireRbac("admin",null,null,"view")];
@@ -881,68 +877,9 @@ router.get("/admin/queue/stats", ...adminOnly, async (_req, res) => {
   } catch (err) { dbError(res, err); }
 });
 
-// ── Webhook Subscriptions: per-user saved filter views (Task #297) ──
-// Saved views ("Heavy webhooks > 50MB" etc.) used to live only in the
-// admin's browser localStorage, so switching from laptop to tablet meant
-// losing the curated set. This endpoint persists the list per user so
-// the views follow the admin across devices. The frontend still falls
-// back to localStorage when the API is unreachable.
-//
-// We store the entire ordered list in a single JSONB column and replace
-// it wholesale on PUT — renames and reorders are just edits to the same
-// array — which keeps the contract dead simple and matches how the page
-// already manages the list in memory.
-
-const savedViewSchema = z.object({
-  name: z.string().min(1).max(60),
-  subSort: z.union([
-    z.literal("bytes_desc"), z.literal("bytes_asc"),
-    z.literal("rows_desc"), z.literal("rows_asc"),
-    z.literal("url_asc"), z.literal("url_desc"),
-    z.literal("branch_asc"), z.literal("branch_desc"),
-    z.null(),
-  ]),
-  minMb: z.string().max(32),
-  minRows: z.string().max(32),
-  subUrlQuery: z.string().max(512),
-});
-const savedViewsBodySchema = z.object({
-  views: z.array(savedViewSchema).max(100),
-}).strict();
-
-router.get("/admin/webhook-saved-views", requireAuth, async (req, res) => {
-  try {
-    const userId = req.user!.userId;
-    const { rows } = await db.execute(
-      sql`SELECT views FROM webhook_saved_views WHERE user_id = ${userId} LIMIT 1`,
-    );
-    const raw = rows[0]?.views ?? [];
-    const views: SavedWebhookView[] = sanitizeWebhookSavedViews(raw);
-    res.json({ views });
-  } catch (err) { dbError(res, err); }
-});
-
-router.put("/admin/webhook-saved-views", requireAuth, async (req, res) => {
-  const parsed = savedViewsBodySchema.safeParse(req.body);
-  if (!parsed.success) { res.status(400).json({ error: parsed.error.message }); return; }
-  // Re-sanitize through the same path the GET uses so server-side
-  // dedupe / sort-validation rules are applied consistently regardless
-  // of whether a row was created via the API or hydrated from a
-  // localStorage payload originally written by an older client.
-  const views = sanitizeWebhookSavedViews(parsed.data.views);
-  const userId = req.user!.userId;
-  const orgId = req.user!.orgId ?? 0;
-  try {
-    await db.execute(sql`
-      INSERT INTO webhook_saved_views (user_id, org_id, views, updated_at)
-      VALUES (${userId}, ${orgId}, ${JSON.stringify(views)}::jsonb, NOW())
-      ON CONFLICT (user_id) DO UPDATE
-        SET views = EXCLUDED.views,
-            org_id = EXCLUDED.org_id,
-            updated_at = NOW()
-    `);
-    res.json({ views });
-  } catch (err) { dbError(res, err); }
-});
+// Note: the legacy `/admin/webhook-saved-views` JSONB-blob endpoints
+// were retired in Task #313. The Webhook Subscriptions page now uses
+// the per-row schema served by `routes/public-api.ts`
+// (`/public-api/webhooks/saved-views`).
 
 export default router;

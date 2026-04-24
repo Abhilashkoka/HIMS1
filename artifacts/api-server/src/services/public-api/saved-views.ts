@@ -1,37 +1,31 @@
 import { db } from "@workspace/db";
 import { sql } from "drizzle-orm";
 
+const TABLE = "webhook_saved_views";
+
 let bootstrapped = false;
 
+/**
+ * Ensure the canonical per-row `webhook_saved_views` table exists.
+ *
+ * Task #313 retired a parallel JSONB-blob version of this table that
+ * used to live behind `routes/admin.ts`, plus a transitional
+ * `webhook_saved_views_v2` table that the previous bootstrap fell back
+ * to whenever the legacy shape was squatting the canonical name. Long-
+ * lived environments may have either or both, so this bootstrap:
+ *   1. Promotes any per-row data sitting in `webhook_saved_views_v2`
+ *      (the real saved-views in environments that hit the fallback)
+ *      back onto `webhook_saved_views`, dropping the legacy table if
+ *      it's still there.
+ *   2. Otherwise expands any legacy JSONB-blob rows on
+ *      `webhook_saved_views` into the per-row schema in place.
+ *   3. Then runs the canonical `CREATE TABLE IF NOT EXISTS` so fresh
+ *      environments are unaffected.
+ */
 export async function bootstrapSavedViews(): Promise<void> {
   if (bootstrapped) return;
-  // A legacy `webhook_saved_views` table exists in some environments
-  // (used by `routes/admin.ts` for the older JSONB-blob saved views).
-  // It collides on table name but has a totally different shape — a
-  // single `views jsonb` column and `(user_id)` PK. CREATE TABLE IF
-  // NOT EXISTS is a no-op when the legacy shape is already present,
-  // which then makes the per-row index DDL below fail with
-  // "column \"name\" does not exist". Detect that case and side-step
-  // the clash by writing into a dedicated table instead.
-  const probe = await db.execute(sql`
-    SELECT 1 FROM information_schema.columns
-    WHERE table_name = 'webhook_saved_views'
-      AND column_name = 'name'
-    LIMIT 1
-  `);
-  const hasNameColumn =
-    ((probe as unknown as { rows: unknown[] }).rows.length ?? 0) > 0;
-  const tableExistsProbe = await db.execute(sql`
-    SELECT 1 FROM information_schema.tables
-    WHERE table_name = 'webhook_saved_views' LIMIT 1
-  `);
-  const tableExists =
-    ((tableExistsProbe as unknown as { rows: unknown[] }).rows.length ?? 0) > 0;
-  if (tableExists && !hasNameColumn) {
-    // Legacy JSONB table is squatting the name. Use a v2 table for the
-    // per-row schema this service requires.
-    activeTable = "webhook_saved_views_v2";
-  }
+  await migrateV2TableIfPresent();
+  await migrateLegacyJsonbTable();
   await db.execute(sql.raw(`
     CREATE TABLE IF NOT EXISTS webhook_shared_view_events (
       id              SERIAL PRIMARY KEY,
@@ -46,7 +40,7 @@ export async function bootstrapSavedViews(): Promise<void> {
       ON webhook_shared_view_events (org_id, created_at DESC);
   `));
   await db.execute(sql.raw(`
-    CREATE TABLE IF NOT EXISTS ${activeTable} (
+    CREATE TABLE IF NOT EXISTS ${TABLE} (
       org_id         INTEGER NOT NULL,
       user_id        INTEGER NOT NULL,
       name           TEXT    NOT NULL,
@@ -55,24 +49,25 @@ export async function bootstrapSavedViews(): Promise<void> {
       min_rows       TEXT NOT NULL DEFAULT '',
       sub_url_query  TEXT NOT NULL DEFAULT '',
       sort_order     INTEGER NOT NULL DEFAULT 0,
+      scope          TEXT    NOT NULL DEFAULT 'user',
       created_at     TIMESTAMPTZ NOT NULL DEFAULT NOW(),
       updated_at     TIMESTAMPTZ NOT NULL DEFAULT NOW(),
       PRIMARY KEY (org_id, user_id, name)
     );
-    ALTER TABLE ${activeTable}
+    ALTER TABLE ${TABLE}
       ADD COLUMN IF NOT EXISTS sort_order INTEGER NOT NULL DEFAULT 0;
-    ALTER TABLE ${activeTable}
+    ALTER TABLE ${TABLE}
       ADD COLUMN IF NOT EXISTS scope TEXT NOT NULL DEFAULT 'user';
-    CREATE INDEX IF NOT EXISTS ${activeTable}_owner_idx
-      ON ${activeTable} (org_id, user_id);
-    CREATE UNIQUE INDEX IF NOT EXISTS ${activeTable}_org_shared_uidx
-      ON ${activeTable} (org_id, name) WHERE scope = 'org';
+    CREATE INDEX IF NOT EXISTS ${TABLE}_owner_idx
+      ON ${TABLE} (org_id, user_id);
+    CREATE UNIQUE INDEX IF NOT EXISTS ${TABLE}_org_shared_uidx
+      ON ${TABLE} (org_id, name) WHERE scope = 'org';
   `));
   // Per-user prefs for shared (org-wide) chips. Lets each admin pin a
   // shared chip to the front of their personal chip row, or hide a
   // shared chip they don't want to see day-to-day. Hiding is a soft
   // suppression scoped to the caller — the underlying shared row in
-  // `webhook_saved_views(_v2)` is untouched, so other admins still see
+  // `webhook_saved_views` is untouched, so other admins still see
   // the chip and the original author's order/content is preserved.
   // Pinned chips render in pin time order (`pinned_at` ASC) so newly
   // pinned chips fall in after existing pins rather than reshuffling.
@@ -90,18 +85,209 @@ export async function bootstrapSavedViews(): Promise<void> {
       ON webhook_shared_view_prefs (org_id, user_id);
   `));
   bootstrapped = true;
-  console.log(`[PublicAPI] ${activeTable} table ready`);
+  console.log(`[PublicAPI] ${TABLE} table ready`);
 }
 
-// Resolved at bootstrap. Defaults to the historical name; falls back to
-// `_v2` only if a legacy JSONB-shape table is squatting the slot.
-let activeTable = "webhook_saved_views";
-export function getSavedViewsTable(): string { return activeTable; }
-// `tableExpr()` is the SQL identifier for our table — re-resolved on
-// every call because `activeTable` may flip in `bootstrapSavedViews`
-// before the first query runs. All template literal queries below
-// interpolate this in the FROM/INTO/UPDATE/DELETE clauses.
-function tableExpr() { return sql.identifier(activeTable); }
+/**
+ * One-shot migration that promotes data sitting in
+ * `webhook_saved_views_v2` (the per-row schema the previous bootstrap
+ * created when it found the legacy JSONB shape squatting the canonical
+ * name) back onto `webhook_saved_views`. Without this, environments
+ * that ran the old `_v2` fallback would silently lose every saved view
+ * the moment the new bootstrap starts reading/writing the canonical
+ * table.
+ *
+ * Strategy:
+ *  - If `_v2` doesn't exist, no-op.
+ *  - If canonical table exists with the legacy JSONB shape, drop it
+ *    (`_v2` carries the real per-row data) and rename `_v2` into place.
+ *  - If canonical table already has the per-row shape (shouldn't
+ *    happen given the previous bootstrap's mutual-exclusion, but be
+ *    defensive against partial states), copy `_v2` rows in with
+ *    ON CONFLICT DO NOTHING — canonical wins on key collisions —
+ *    then drop `_v2`.
+ *  - Otherwise (canonical absent), simply rename `_v2` to canonical.
+ */
+async function migrateV2TableIfPresent(): Promise<void> {
+  const v2Probe = await db.execute(sql`
+    SELECT 1 FROM information_schema.tables
+    WHERE table_name = 'webhook_saved_views_v2' LIMIT 1
+  `);
+  const hasV2 = ((v2Probe as unknown as { rows: unknown[] }).rows.length ?? 0) > 0;
+  if (!hasV2) return;
+
+  const canonicalProbe = await db.execute(sql`
+    SELECT
+      COUNT(*) FILTER (WHERE column_name = 'name') AS has_name,
+      COUNT(*) FILTER (WHERE column_name = 'views') AS has_views,
+      COUNT(*) AS total
+    FROM information_schema.columns
+    WHERE table_name = 'webhook_saved_views'
+  `);
+  const probe = (canonicalProbe as unknown as {
+    rows: Array<{ has_name: string | number; has_views: string | number; total: string | number }>;
+  }).rows[0];
+  const canonicalExists = probe ? Number(probe.total) > 0 : false;
+  const canonicalHasName = probe ? Number(probe.has_name) > 0 : false;
+  const canonicalHasViewsCol = probe ? Number(probe.has_views) > 0 : false;
+  const canonicalIsLegacy = canonicalExists && canonicalHasViewsCol && !canonicalHasName;
+
+  console.log("[PublicAPI] webhook_saved_views_v2 detected — promoting to canonical table");
+  await db.transaction(async (tx) => {
+    if (!canonicalExists) {
+      await tx.execute(sql.raw(`ALTER TABLE webhook_saved_views_v2 RENAME TO ${TABLE}`));
+      await tx.execute(sql.raw(`
+        ALTER INDEX IF EXISTS webhook_saved_views_v2_pkey
+          RENAME TO ${TABLE}_pkey
+      `));
+      await tx.execute(sql.raw(`
+        ALTER INDEX IF EXISTS webhook_saved_views_v2_owner_idx
+          RENAME TO ${TABLE}_owner_idx
+      `));
+      await tx.execute(sql.raw(`
+        ALTER INDEX IF EXISTS webhook_saved_views_v2_org_shared_uidx
+          RENAME TO ${TABLE}_org_shared_uidx
+      `));
+      return;
+    }
+    if (canonicalIsLegacy) {
+      // Both stores hold real data: the legacy JSONB table received
+      // writes from the retired admin endpoints, and `_v2` received
+      // writes from the public-api per-row endpoints. Preserve the
+      // union by first folding any legacy JSONB rows into `_v2`
+      // (deterministic conflict policy: `_v2` wins on collisions
+      // because it's the active per-row store the frontend reads
+      // from), then drop the legacy table and promote `_v2`.
+      await tx.execute(sql`
+        INSERT INTO webhook_saved_views_v2
+          (org_id, user_id, name, sub_sort, min_mb, min_rows,
+           sub_url_query, sort_order, scope)
+        SELECT
+          COALESCE(t.org_id, 0)              AS org_id,
+          t.user_id                          AS user_id,
+          NULLIF(v->>'name', '')             AS name,
+          NULLIF(v->>'subSort', '')          AS sub_sort,
+          COALESCE(v->>'minMb', '')          AS min_mb,
+          COALESCE(v->>'minRows', '')        AS min_rows,
+          COALESCE(v->>'subUrlQuery', '')    AS sub_url_query,
+          (ord - 1)::int                     AS sort_order,
+          'user'                             AS scope
+        FROM webhook_saved_views t,
+          LATERAL jsonb_array_elements(
+            CASE WHEN jsonb_typeof(t.views) = 'array' THEN t.views ELSE '[]'::jsonb END
+          ) WITH ORDINALITY AS arr(v, ord)
+        WHERE NULLIF(v->>'name', '') IS NOT NULL
+        ON CONFLICT (org_id, user_id, name) DO NOTHING
+      `);
+      await tx.execute(sql.raw(`DROP TABLE webhook_saved_views`));
+      await tx.execute(sql.raw(`ALTER TABLE webhook_saved_views_v2 RENAME TO ${TABLE}`));
+      await tx.execute(sql.raw(`
+        ALTER INDEX IF EXISTS webhook_saved_views_v2_pkey
+          RENAME TO ${TABLE}_pkey
+      `));
+      await tx.execute(sql.raw(`
+        ALTER INDEX IF EXISTS webhook_saved_views_v2_owner_idx
+          RENAME TO ${TABLE}_owner_idx
+      `));
+      await tx.execute(sql.raw(`
+        ALTER INDEX IF EXISTS webhook_saved_views_v2_org_shared_uidx
+          RENAME TO ${TABLE}_org_shared_uidx
+      `));
+      return;
+    }
+    // Defensive: both tables already in per-row shape. Merge `_v2`
+    // into canonical with canonical winning collisions, then drop.
+    await tx.execute(sql.raw(`
+      INSERT INTO ${TABLE}
+        (org_id, user_id, name, sub_sort, min_mb, min_rows,
+         sub_url_query, sort_order, scope, created_at, updated_at)
+      SELECT org_id, user_id, name, sub_sort, min_mb, min_rows,
+             sub_url_query, sort_order, scope, created_at, updated_at
+      FROM webhook_saved_views_v2
+      ON CONFLICT (org_id, user_id, name) DO NOTHING
+    `));
+    await tx.execute(sql.raw(`DROP TABLE webhook_saved_views_v2`));
+  });
+  console.log("[PublicAPI] webhook_saved_views_v2 promotion complete");
+}
+
+/**
+ * One-shot migration from the legacy JSONB-blob shape (one row per user
+ * with a `views jsonb` array) into the canonical per-row schema.
+ * Detected by the presence of a `views` column and the absence of the
+ * `name` column on `webhook_saved_views`. The legacy table is dropped
+ * once its contents are copied across.
+ */
+async function migrateLegacyJsonbTable(): Promise<void> {
+  const probe = await db.execute(sql`
+    SELECT
+      COUNT(*) FILTER (WHERE column_name = 'views') AS has_views,
+      COUNT(*) FILTER (WHERE column_name = 'name')  AS has_name
+    FROM information_schema.columns
+    WHERE table_name = 'webhook_saved_views'
+  `);
+  const row = (probe as unknown as {
+    rows: Array<{ has_views: string | number; has_name: string | number }>;
+  }).rows[0];
+  if (!row) return;
+  const hasViews = Number(row.has_views) > 0;
+  const hasName = Number(row.has_name) > 0;
+  if (!hasViews || hasName) return;
+
+  console.log("[PublicAPI] Legacy webhook_saved_views JSONB table detected — migrating");
+  await db.transaction(async (tx) => {
+    await tx.execute(sql.raw(`
+      CREATE TABLE IF NOT EXISTS ${TABLE}__migrated (
+        org_id         INTEGER NOT NULL,
+        user_id        INTEGER NOT NULL,
+        name           TEXT    NOT NULL,
+        sub_sort       TEXT,
+        min_mb         TEXT NOT NULL DEFAULT '',
+        min_rows       TEXT NOT NULL DEFAULT '',
+        sub_url_query  TEXT NOT NULL DEFAULT '',
+        sort_order     INTEGER NOT NULL DEFAULT 0,
+        scope          TEXT    NOT NULL DEFAULT 'user',
+        created_at     TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+        updated_at     TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+        PRIMARY KEY (org_id, user_id, name)
+      );
+    `));
+    // Expand each user's `views` array into one row per view. Keys
+    // mirror the legacy sanitizer's output (`name`, `subSort`, `minMb`,
+    // `minRows`, `subUrlQuery`); unknown keys are coerced to safe
+    // defaults via COALESCE/`''` so partial blobs survive the move.
+    await tx.execute(sql`
+      INSERT INTO ${sql.identifier(`${TABLE}__migrated`)}
+        (org_id, user_id, name, sub_sort, min_mb, min_rows, sub_url_query, sort_order, scope)
+      SELECT
+        COALESCE(t.org_id, 0)                                AS org_id,
+        t.user_id                                            AS user_id,
+        NULLIF(v->>'name', '')                               AS name,
+        NULLIF(v->>'subSort', '')                            AS sub_sort,
+        COALESCE(v->>'minMb', '')                            AS min_mb,
+        COALESCE(v->>'minRows', '')                          AS min_rows,
+        COALESCE(v->>'subUrlQuery', '')                      AS sub_url_query,
+        (ord - 1)::int                                       AS sort_order,
+        'user'                                               AS scope
+      FROM webhook_saved_views t,
+        LATERAL jsonb_array_elements(
+          CASE WHEN jsonb_typeof(t.views) = 'array' THEN t.views ELSE '[]'::jsonb END
+        ) WITH ORDINALITY AS arr(v, ord)
+      WHERE NULLIF(v->>'name', '') IS NOT NULL
+      ON CONFLICT (org_id, user_id, name) DO NOTHING
+    `);
+    await tx.execute(sql.raw(`DROP TABLE webhook_saved_views`));
+    await tx.execute(sql.raw(`ALTER TABLE ${TABLE}__migrated RENAME TO ${TABLE}`));
+    await tx.execute(sql.raw(`
+      ALTER INDEX IF EXISTS ${TABLE}__migrated_pkey
+        RENAME TO ${TABLE}_pkey
+    `));
+  });
+  console.log("[PublicAPI] Legacy webhook_saved_views migration complete");
+}
+
+export function getSavedViewsTable(): string { return TABLE; }
+function tableExpr() { return sql.identifier(TABLE); }
 
 export type SavedViewScope = "user" | "org";
 
