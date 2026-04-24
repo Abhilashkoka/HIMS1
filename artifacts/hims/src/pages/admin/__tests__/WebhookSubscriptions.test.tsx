@@ -400,6 +400,191 @@ describe("WebhookSubscriptions retention staleness", () => {
     }
   });
 
+  it("reorders saved views via keyboard drag (Space pickup, ArrowDown, Space drop) and announces position changes", async () => {
+    retentionStats = {
+      ...baseRetentionStats,
+      retentionDays: 30,
+      lastPurgeAt: new Date(NOW - 5 * 60_000).toISOString(),
+      lastPurgeCleared: 0,
+      purgeIntervalMs: 30 * 60_000,
+      purgedCount: 0,
+      totalDeliveries: 0,
+    };
+
+    const seeded = [
+      { name: "Alpha", subSort: "bytes_desc", minMb: "", minRows: "", subUrlQuery: "" },
+      { name: "Bravo", subSort: "rows_desc", minMb: "", minRows: "", subUrlQuery: "" },
+      { name: "Charlie", subSort: null, minMb: "1", minRows: "", subUrlQuery: "" },
+    ];
+    window.localStorage.setItem(
+      "hims.webhookSubs.savedViews",
+      JSON.stringify(seeded),
+    );
+
+    try {
+      vi.useRealTimers();
+      const user = userEvent.setup();
+      renderPage();
+
+      await screen.findByTestId("text-retention-last-purge-relative");
+      await user.click(await screen.findByTestId("button-manage-saved-views"));
+
+      const dialog = await screen.findByTestId("dialog-manage-saved-views");
+      const announcement = within(dialog).getByTestId(
+        "sr-manage-views-announcement",
+      );
+      // Empty before any interaction.
+      expect(announcement).toHaveTextContent("");
+
+      // Focus + Space picks up Alpha (the row at index 0).
+      const alphaHandle = within(dialog).getByTestId(
+        "drag-handle-view-Alpha",
+      ) as HTMLButtonElement;
+      alphaHandle.focus();
+      expect(document.activeElement).toBe(alphaHandle);
+
+      await user.keyboard(" ");
+      expect(announcement).toHaveTextContent(
+        /Picked up Alpha\. Current position 1 of 3/,
+      );
+      // The row reflects the grabbed state for assistive tech.
+      expect(
+        within(dialog).getByTestId("row-manage-view-Alpha"),
+      ).toHaveAttribute("data-keyboard-grabbed", "1");
+      expect(alphaHandle).toHaveAttribute("aria-pressed", "true");
+
+      // ArrowDown moves Alpha to position 2 (between Bravo and Charlie).
+      await user.keyboard("{ArrowDown}");
+      let order = within(dialog)
+        .getAllByTestId(/^row-manage-view-/)
+        .map((el) => el.getAttribute("data-testid"));
+      expect(order).toEqual([
+        "row-manage-view-Bravo",
+        "row-manage-view-Alpha",
+        "row-manage-view-Charlie",
+      ]);
+      expect(announcement).toHaveTextContent(/Alpha, position 2 of 3/);
+
+      // Another ArrowDown moves Alpha to the bottom.
+      await user.keyboard("{ArrowDown}");
+      order = within(dialog)
+        .getAllByTestId(/^row-manage-view-/)
+        .map((el) => el.getAttribute("data-testid"));
+      expect(order).toEqual([
+        "row-manage-view-Bravo",
+        "row-manage-view-Charlie",
+        "row-manage-view-Alpha",
+      ]);
+      expect(announcement).toHaveTextContent(/Alpha, position 3 of 3/);
+
+      // ArrowDown at the bottom is a no-op (no announcement update).
+      await user.keyboard("{ArrowDown}");
+      order = within(dialog)
+        .getAllByTestId(/^row-manage-view-/)
+        .map((el) => el.getAttribute("data-testid"));
+      expect(order).toEqual([
+        "row-manage-view-Bravo",
+        "row-manage-view-Charlie",
+        "row-manage-view-Alpha",
+      ]);
+
+      // Space drops; grabbed state clears.
+      await user.keyboard(" ");
+      expect(announcement).toHaveTextContent(/Dropped Alpha at position 3 of 3/);
+      expect(
+        within(dialog).getByTestId("row-manage-view-Alpha"),
+      ).toHaveAttribute("data-keyboard-grabbed", "0");
+
+      // The drag-handle button's accessible label updates so a screen
+      // reader user re-reading the focused control after a drop hears
+      // the latest position.
+      expect(alphaHandle).toHaveAttribute(
+        "aria-label",
+        expect.stringContaining("Reorder view Alpha"),
+      );
+      expect(alphaHandle).toHaveAttribute("aria-pressed", "false");
+    } finally {
+      window.localStorage.clear();
+      window.history.replaceState(null, "", "/");
+    }
+  });
+
+  it("Escape during a keyboard drag restores the original position without closing the dialog", async () => {
+    retentionStats = {
+      ...baseRetentionStats,
+      retentionDays: 30,
+      lastPurgeAt: new Date(NOW - 5 * 60_000).toISOString(),
+      lastPurgeCleared: 0,
+      purgeIntervalMs: 30 * 60_000,
+      purgedCount: 0,
+      totalDeliveries: 0,
+    };
+
+    const seeded = [
+      { name: "Alpha", subSort: "bytes_desc", minMb: "", minRows: "", subUrlQuery: "" },
+      { name: "Bravo", subSort: "rows_desc", minMb: "", minRows: "", subUrlQuery: "" },
+      { name: "Charlie", subSort: null, minMb: "1", minRows: "", subUrlQuery: "" },
+    ];
+    window.localStorage.setItem(
+      "hims.webhookSubs.savedViews",
+      JSON.stringify(seeded),
+    );
+
+    try {
+      vi.useRealTimers();
+      const user = userEvent.setup();
+      renderPage();
+
+      await screen.findByTestId("text-retention-last-purge-relative");
+      await user.click(await screen.findByTestId("button-manage-saved-views"));
+
+      const dialog = await screen.findByTestId("dialog-manage-saved-views");
+      const bravoHandle = within(dialog).getByTestId(
+        "drag-handle-view-Bravo",
+      ) as HTMLButtonElement;
+      bravoHandle.focus();
+
+      // Pick up Bravo (idx 1), move it up to idx 0, then cancel.
+      await user.keyboard(" ");
+      await user.keyboard("{ArrowUp}");
+      let order = within(dialog)
+        .getAllByTestId(/^row-manage-view-/)
+        .map((el) => el.getAttribute("data-testid"));
+      expect(order).toEqual([
+        "row-manage-view-Bravo",
+        "row-manage-view-Alpha",
+        "row-manage-view-Charlie",
+      ]);
+
+      await user.keyboard("{Escape}");
+
+      // Order is restored to the original Alpha/Bravo/Charlie sequence.
+      order = within(dialog)
+        .getAllByTestId(/^row-manage-view-/)
+        .map((el) => el.getAttribute("data-testid"));
+      expect(order).toEqual([
+        "row-manage-view-Alpha",
+        "row-manage-view-Bravo",
+        "row-manage-view-Charlie",
+      ]);
+      // Dialog is still open — Escape should have been swallowed by the
+      // keyboard-drag handler so it doesn't bubble up to Radix.
+      expect(
+        screen.queryByTestId("dialog-manage-saved-views"),
+      ).toBeInTheDocument();
+
+      const announcement = within(dialog).getByTestId(
+        "sr-manage-views-announcement",
+      );
+      expect(announcement).toHaveTextContent(
+        /Cancelled\. Bravo returned to position 2 of 3/,
+      );
+    } finally {
+      window.localStorage.clear();
+      window.history.replaceState(null, "", "/");
+    }
+  });
+
   it("hides the staleness warning when the tick is well within the interval", async () => {
     retentionStats = {
       ...baseRetentionStats,

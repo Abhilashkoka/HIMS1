@@ -1719,6 +1719,18 @@ export default function WebhookSubscriptions() {
   // commit can detect "no actual change" and skip the round-trip.
   const [pinnedSharedDraftOrder, setPinnedSharedDraftOrder] = useState<string[]>([]);
   const [pinnedSharedSnapshot, setPinnedSharedSnapshot] = useState<string[]>([]);
+  // Task #304 — keyboard-driven drag mode. Mirrors the dnd-kit aria
+  // pattern: focus the grip handle, hit Space to "pick up" the row,
+  // arrow keys to move it, Space again to drop, Escape to cancel
+  // (which restores the original index). We track which view is
+  // currently grabbed by name so React can keep focus on the same DOM
+  // node as the row migrates through the list, and remember its
+  // starting index so Escape can put it back. `srAnnouncement` is
+  // piped into a polite/assertive live region inside the dialog so
+  // screen readers narrate every position change.
+  const [keyboardDragOriginal, setKeyboardDragOriginal] = useState<string | null>(null);
+  const [keyboardDragOrigIndex, setKeyboardDragOrigIndex] = useState<number | null>(null);
+  const [srAnnouncement, setSrAnnouncement] = useState("");
   // Manage-views dialog edits PERSONAL chips for renames/reorders, and
   // (since Task #319) the per-user order of PINNED shared chips. The
   // shared chip *content* and global ordering remain author-owned and
@@ -1742,6 +1754,9 @@ export default function WebhookSubscriptions() {
     setDragOverIndex(null);
     setPinnedDragIndex(null);
     setPinnedDragOverIndex(null);
+    setKeyboardDragOriginal(null);
+    setKeyboardDragOrigIndex(null);
+    setSrAnnouncement("");
     setManageViewsOpen(true);
   }
   function movePinnedSharedDraft(index: number, delta: -1 | 1) {
@@ -4241,17 +4256,61 @@ export default function WebhookSubscriptions() {
         </DialogContent>
       </Dialog>
 
-      <Dialog open={manageViewsOpen} onOpenChange={(open) => { if (!open) { setManageViewsOpen(false); setManageViewsError(null); } }}>
-        <DialogContent data-testid="dialog-manage-saved-views">
+      <Dialog open={manageViewsOpen} onOpenChange={(open) => { if (!open) { setManageViewsOpen(false); setManageViewsError(null); setKeyboardDragOriginal(null); setKeyboardDragOrigIndex(null); setSrAnnouncement(""); } }}>
+        <DialogContent
+          data-testid="dialog-manage-saved-views"
+          onEscapeKeyDown={(e) => {
+            // Task #304 — when a keyboard drag is in progress, Escape
+            // should cancel the drag (restoring the original index)
+            // instead of closing the dialog. Radix wires the Escape
+            // handler to a native document listener, so the React
+            // synthetic stopPropagation on the button below can't
+            // prevent the dialog from closing — this is the supported
+            // hook for that.
+            if (keyboardDragOriginal !== null) {
+              e.preventDefault();
+              const original = keyboardDragOriginal;
+              const currentIdx = manageDraftOrder.indexOf(original);
+              const restoreTo = keyboardDragOrigIndex ?? currentIdx;
+              const total = manageDraftOrder.length;
+              if (restoreTo !== currentIdx && currentIdx >= 0) {
+                reorderManageDraft(currentIdx, restoreTo);
+              }
+              setSrAnnouncement(
+                `Cancelled. ${original} returned to position ${restoreTo + 1} of ${total}.`,
+              );
+              setKeyboardDragOriginal(null);
+              setKeyboardDragOrigIndex(null);
+            }
+          }}
+        >
           <DialogHeader>
             <DialogTitle>Manage saved views</DialogTitle>
             <DialogDescription>
               Rename a view in place, drag the handle to reorder, or use the
-              arrows for keyboard control. Names must be unique. Reorder
-              your pinned shared chips below — that order is per-user and
-              doesn't affect what other admins see.
+              arrows for keyboard control. With the handle focused, press
+              Space to pick up a view, arrow keys to move it, Space to drop,
+              or Escape to cancel. Names must be unique. Reorder your pinned
+              shared chips below — that order is per-user and doesn't affect
+              what other admins see.
             </DialogDescription>
           </DialogHeader>
+          {/*
+            Task #304 — polite live region that screen readers narrate as
+            keyboard drag state changes. Kept inside the dialog so it
+            shares the dialog's a11y tree, and assertive so position
+            updates interrupt earlier announcements (otherwise rapid
+            arrow presses would queue up stale text).
+          */}
+          <div
+            role="status"
+            aria-live="assertive"
+            aria-atomic="true"
+            className="sr-only"
+            data-testid="sr-manage-views-announcement"
+          >
+            {srAnnouncement}
+          </div>
           <div className="space-y-2 max-h-[60vh] overflow-y-auto">
             {manageDraftOrder.length === 0 ? (
               <p className="text-sm text-muted-foreground" data-testid="text-manage-views-empty">
@@ -4264,16 +4323,18 @@ export default function WebhookSubscriptions() {
                   dragIndex !== null && dragOverIndex === idx && dragIndex !== idx;
                 const dropAbove = isDropTarget && (dragIndex ?? 0) > idx;
                 const dropBelow = isDropTarget && (dragIndex ?? 0) < idx;
+                const isKeyboardGrabbed = keyboardDragOriginal === original;
                 return (
                   <div
                     key={original}
                     className={`flex items-center gap-2 rounded-sm transition-colors ${
-                      isDragging ? "opacity-50" : ""
+                      isDragging || isKeyboardGrabbed ? "opacity-50" : ""
                     } ${dropAbove ? "border-t-2 border-primary" : ""} ${
                       dropBelow ? "border-b-2 border-primary" : ""
-                    }`}
+                    } ${isKeyboardGrabbed ? "ring-2 ring-primary" : ""}`}
                     data-testid={`row-manage-view-${original}`}
                     data-drag-over={isDropTarget ? "1" : "0"}
+                    data-keyboard-grabbed={isKeyboardGrabbed ? "1" : "0"}
                     onDragOver={(e) => {
                       if (dragIndex === null) return;
                       e.preventDefault();
@@ -4302,9 +4363,74 @@ export default function WebhookSubscriptions() {
                         setDragIndex(null);
                         setDragOverIndex(null);
                       }}
-                      className="flex h-8 w-6 cursor-grab items-center justify-center text-muted-foreground hover:text-foreground active:cursor-grabbing"
-                      title="Drag to reorder"
-                      aria-label={`Drag to reorder view ${original}`}
+                      onKeyDown={(e) => {
+                        // Task #304 — aria-keyboard drag pattern. We
+                        // re-resolve `idx` from the latest order
+                        // because between renders the row's index may
+                        // have moved (e.g. previous arrow press), and
+                        // the closure captured the index at render
+                        // time. Using indexOf keeps each key event
+                        // aligned with what the user actually sees.
+                        const currentIdx = manageDraftOrder.indexOf(original);
+                        const total = manageDraftOrder.length;
+                        if (e.key === " " || e.key === "Enter") {
+                          // Stop the dialog from closing or the page
+                          // from scrolling; <button> would also fire a
+                          // synthetic click on Space/Enter, but this
+                          // handle has no onClick so suppression is
+                          // purely about focus/scroll behaviour.
+                          e.preventDefault();
+                          if (isKeyboardGrabbed) {
+                            setKeyboardDragOriginal(null);
+                            setKeyboardDragOrigIndex(null);
+                            setSrAnnouncement(
+                              `Dropped ${original} at position ${currentIdx + 1} of ${total}.`,
+                            );
+                          } else if (keyboardDragOriginal === null) {
+                            setKeyboardDragOriginal(original);
+                            setKeyboardDragOrigIndex(currentIdx);
+                            setSrAnnouncement(
+                              `Picked up ${original}. Current position ${currentIdx + 1} of ${total}. Use arrow keys to move, Space to drop, Escape to cancel.`,
+                            );
+                          }
+                        } else if (e.key === "ArrowUp" && isKeyboardGrabbed) {
+                          e.preventDefault();
+                          if (currentIdx > 0) {
+                            reorderManageDraft(currentIdx, currentIdx - 1);
+                            setSrAnnouncement(
+                              `${original}, position ${currentIdx} of ${total}.`,
+                            );
+                          }
+                        } else if (e.key === "ArrowDown" && isKeyboardGrabbed) {
+                          e.preventDefault();
+                          if (currentIdx < total - 1) {
+                            reorderManageDraft(currentIdx, currentIdx + 1);
+                            setSrAnnouncement(
+                              `${original}, position ${currentIdx + 2} of ${total}.`,
+                            );
+                          }
+                        }
+                        // Escape is intentionally NOT handled here —
+                        // Radix Dialog catches Escape via a native
+                        // document listener, so we cancel the drag
+                        // from the DialogContent's onEscapeKeyDown
+                        // prop above (where preventDefault actually
+                        // stops the dialog from closing).
+                      }}
+                      className="flex h-8 w-6 cursor-grab items-center justify-center text-muted-foreground hover:text-foreground active:cursor-grabbing focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-1 rounded-sm"
+                      title={
+                        isKeyboardGrabbed
+                          ? "Use arrow keys to move, Space to drop, Escape to cancel"
+                          : "Drag to reorder, or press Space to pick up with the keyboard"
+                      }
+                      aria-label={
+                        isKeyboardGrabbed
+                          ? `${original}, grabbed. Position ${idx + 1} of ${manageDraftOrder.length}. Use arrow keys to move, Space to drop, Escape to cancel.`
+                          : `Reorder view ${original}. Press Space to pick up.`
+                      }
+                      aria-roledescription="draggable"
+                      aria-pressed={isKeyboardGrabbed}
+                      aria-keyshortcuts="Space ArrowUp ArrowDown Escape"
                       data-testid={`drag-handle-view-${original}`}
                     >
                       <GripVertical className="h-4 w-4" />
