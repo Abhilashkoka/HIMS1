@@ -5,8 +5,35 @@ let bootstrapped = false;
 
 export async function bootstrapSavedViews(): Promise<void> {
   if (bootstrapped) return;
-  await db.execute(sql`
-    CREATE TABLE IF NOT EXISTS webhook_saved_views (
+  // A legacy `webhook_saved_views` table exists in some environments
+  // (used by `routes/admin.ts` for the older JSONB-blob saved views).
+  // It collides on table name but has a totally different shape — a
+  // single `views jsonb` column and `(user_id)` PK. CREATE TABLE IF
+  // NOT EXISTS is a no-op when the legacy shape is already present,
+  // which then makes the per-row index DDL below fail with
+  // "column \"name\" does not exist". Detect that case and side-step
+  // the clash by writing into a dedicated table instead.
+  const probe = await db.execute(sql`
+    SELECT 1 FROM information_schema.columns
+    WHERE table_name = 'webhook_saved_views'
+      AND column_name = 'name'
+    LIMIT 1
+  `);
+  const hasNameColumn =
+    ((probe as unknown as { rows: unknown[] }).rows.length ?? 0) > 0;
+  const tableExistsProbe = await db.execute(sql`
+    SELECT 1 FROM information_schema.tables
+    WHERE table_name = 'webhook_saved_views' LIMIT 1
+  `);
+  const tableExists =
+    ((tableExistsProbe as unknown as { rows: unknown[] }).rows.length ?? 0) > 0;
+  if (tableExists && !hasNameColumn) {
+    // Legacy JSONB table is squatting the name. Use a v2 table for the
+    // per-row schema this service requires.
+    activeTable = "webhook_saved_views_v2";
+  }
+  await db.execute(sql.raw(`
+    CREATE TABLE IF NOT EXISTS ${activeTable} (
       org_id         INTEGER NOT NULL,
       user_id        INTEGER NOT NULL,
       name           TEXT    NOT NULL,
@@ -19,14 +46,30 @@ export async function bootstrapSavedViews(): Promise<void> {
       updated_at     TIMESTAMPTZ NOT NULL DEFAULT NOW(),
       PRIMARY KEY (org_id, user_id, name)
     );
-    ALTER TABLE webhook_saved_views
+    ALTER TABLE ${activeTable}
       ADD COLUMN IF NOT EXISTS sort_order INTEGER NOT NULL DEFAULT 0;
-    CREATE INDEX IF NOT EXISTS webhook_saved_views_owner_idx
-      ON webhook_saved_views (org_id, user_id);
-  `);
+    ALTER TABLE ${activeTable}
+      ADD COLUMN IF NOT EXISTS scope TEXT NOT NULL DEFAULT 'user';
+    CREATE INDEX IF NOT EXISTS ${activeTable}_owner_idx
+      ON ${activeTable} (org_id, user_id);
+    CREATE UNIQUE INDEX IF NOT EXISTS ${activeTable}_org_shared_uidx
+      ON ${activeTable} (org_id, name) WHERE scope = 'org';
+  `));
   bootstrapped = true;
-  console.log("[PublicAPI] webhook_saved_views table ready");
+  console.log(`[PublicAPI] ${activeTable} table ready`);
 }
+
+// Resolved at bootstrap. Defaults to the historical name; falls back to
+// `_v2` only if a legacy JSONB-shape table is squatting the slot.
+let activeTable = "webhook_saved_views";
+export function getSavedViewsTable(): string { return activeTable; }
+// `tableExpr()` is the SQL identifier for our table — re-resolved on
+// every call because `activeTable` may flip in `bootstrapSavedViews`
+// before the first query runs. All template literal queries below
+// interpolate this in the FROM/INTO/UPDATE/DELETE clauses.
+function tableExpr() { return sql.identifier(activeTable); }
+
+export type SavedViewScope = "user" | "org";
 
 export interface SavedView {
   name: string;
@@ -34,6 +77,12 @@ export interface SavedView {
   minMb: string;
   minRows: string;
   subUrlQuery: string;
+  scope: SavedViewScope;
+}
+
+export interface SavedViewWithAuthor extends SavedView {
+  authorUserId: number;
+  authorName: string | null;
 }
 
 const VALID_SORTS = new Set([
@@ -43,6 +92,8 @@ const VALID_SORTS = new Set([
   "branch_asc", "branch_desc",
 ]);
 
+const VALID_SCOPES = new Set<SavedViewScope>(["user", "org"]);
+
 const sanitizeNumStr = (v: unknown): string => {
   if (typeof v !== "string" || v === "") return "";
   const n = Number(v);
@@ -51,6 +102,11 @@ const sanitizeNumStr = (v: unknown): string => {
 
 const sanitizeSort = (v: unknown): string | null =>
   typeof v === "string" && VALID_SORTS.has(v) ? v : null;
+
+const sanitizeScope = (v: unknown): SavedViewScope =>
+  typeof v === "string" && VALID_SCOPES.has(v as SavedViewScope)
+    ? (v as SavedViewScope)
+    : "user";
 
 export function normalizeView(input: unknown): SavedView | null {
   if (!input || typeof input !== "object") return null;
@@ -63,22 +119,36 @@ export function normalizeView(input: unknown): SavedView | null {
     minMb: sanitizeNumStr(v.minMb),
     minRows: sanitizeNumStr(v.minRows),
     subUrlQuery: typeof v.subUrlQuery === "string" ? v.subUrlQuery.slice(0, 200) : "",
+    scope: sanitizeScope(v.scope),
   };
 }
 
+/**
+ * Returns the calling admin's personal views plus every org-shared view
+ * published by any admin in the same org. Personal views render first
+ * in the chip row (caller-owned `sort_order`), then shared views.
+ */
 export async function listSavedViews(
   orgId: number, userId: number,
-): Promise<SavedView[]> {
+): Promise<SavedViewWithAuthor[]> {
   await bootstrapSavedViews();
   const rows = await db.execute(sql`
-    SELECT name, sub_sort, min_mb, min_rows, sub_url_query
-    FROM webhook_saved_views
-    WHERE org_id = ${orgId} AND user_id = ${userId}
-    ORDER BY sort_order ASC, created_at ASC, name ASC
+    SELECT v.name, v.sub_sort, v.min_mb, v.min_rows, v.sub_url_query,
+           v.scope, v.user_id AS author_user_id,
+           u.full_name AS author_name,
+           v.sort_order, v.created_at
+    FROM ${tableExpr()} v
+    LEFT JOIN auth_users u ON u.id = v.user_id
+    WHERE v.org_id = ${orgId}
+      AND (v.user_id = ${userId} OR v.scope = 'org')
+    ORDER BY
+      CASE WHEN v.scope = 'org' THEN 1 ELSE 0 END,
+      v.sort_order ASC, v.created_at ASC, v.name ASC
   `);
   const list = (rows as unknown as { rows: Array<{
     name: string; sub_sort: string | null; min_mb: string;
     min_rows: string; sub_url_query: string;
+    scope: string; author_user_id: number; author_name: string | null;
   }> }).rows;
   return list.map((r) => ({
     name: r.name,
@@ -86,7 +156,16 @@ export async function listSavedViews(
     minMb: r.min_mb ?? "",
     minRows: r.min_rows ?? "",
     subUrlQuery: r.sub_url_query ?? "",
+    scope: (r.scope === "org" ? "org" : "user") as SavedViewScope,
+    authorUserId: Number(r.author_user_id),
+    authorName: r.author_name,
   }));
+}
+
+export class DuplicateSharedViewNameError extends Error {
+  constructor(public readonly name: string) {
+    super(`shared_name_taken:${name}`);
+  }
 }
 
 export async function upsertSavedView(opts: {
@@ -94,14 +173,104 @@ export async function upsertSavedView(opts: {
 }): Promise<SavedView> {
   await bootstrapSavedViews();
   const { orgId, userId, view, sortOrder } = opts;
-  // When sortOrder is not provided, append to the end so newly-saved
-  // chips show up after the admin's existing list (matches the
-  // historical localStorage push-onto-array behaviour).
+
+  // For org-shared views the row may be owned by a different admin
+  // (any org admin can edit a shared view per the task spec). When the
+  // caller is "editing" an existing shared view we must update the
+  // original author's row in place rather than creating a duplicate
+  // under the caller's user_id (which would also violate the partial
+  // unique index on (org_id, name) WHERE scope='org').
+  if (view.scope === "org") {
+    const existing = await db.execute(sql`
+      SELECT user_id, sort_order
+      FROM ${tableExpr()}
+      WHERE org_id = ${orgId} AND name = ${view.name} AND scope = 'org'
+      LIMIT 1
+    `);
+    const existingRow =
+      (existing as unknown as { rows: Array<{ user_id: number; sort_order: number }> })
+        .rows[0];
+    if (existingRow) {
+      await db.execute(sql`
+        UPDATE ${tableExpr()} SET
+          sub_sort      = ${view.subSort},
+          min_mb        = ${view.minMb},
+          min_rows      = ${view.minRows},
+          sub_url_query = ${view.subUrlQuery},
+          updated_at    = NOW()
+        WHERE org_id = ${orgId}
+          AND user_id = ${Number(existingRow.user_id)}
+          AND name = ${view.name}
+      `);
+      return view;
+    }
+    // Fresh shared view — but the caller may already have a personal
+    // view of the same name. Promote that row to scope='org' rather
+    // than fail on the (org_id, user_id, name) PK.
+    const personal = await db.execute(sql`
+      SELECT 1 FROM ${tableExpr()}
+      WHERE org_id = ${orgId} AND user_id = ${userId} AND name = ${view.name}
+      LIMIT 1
+    `);
+    const hasPersonal =
+      ((personal as unknown as { rows: unknown[] }).rows.length ?? 0) > 0;
+    if (hasPersonal) {
+      try {
+        await db.execute(sql`
+          UPDATE ${tableExpr()} SET
+            sub_sort      = ${view.subSort},
+            min_mb        = ${view.minMb},
+            min_rows      = ${view.minRows},
+            sub_url_query = ${view.subUrlQuery},
+            scope         = 'org',
+            updated_at    = NOW()
+          WHERE org_id = ${orgId} AND user_id = ${userId} AND name = ${view.name}
+        `);
+      } catch (e) {
+        // Partial unique index violation = another shared view in the
+        // org already owns this name (race with concurrent upsert).
+        if (/_org_shared_uidx/.test(String((e as Error).message))) {
+          throw new DuplicateSharedViewNameError(view.name);
+        }
+        throw e;
+      }
+      return view;
+    }
+    // Brand new — append to the caller's personal sort_order list.
+    let nextOrder = sortOrder;
+    if (nextOrder === undefined) {
+      const r = await db.execute(sql`
+        SELECT COALESCE(MAX(sort_order), -1) + 1 AS next
+        FROM ${tableExpr()}
+        WHERE org_id = ${orgId} AND user_id = ${userId}
+      `);
+      nextOrder = Number(((r as unknown as { rows: Array<{ next: number }> }).rows[0]?.next) ?? 0);
+    }
+    try {
+      await db.execute(sql`
+        INSERT INTO ${tableExpr()}
+          (org_id, user_id, name, sub_sort, min_mb, min_rows, sub_url_query, sort_order, scope)
+        VALUES
+          (${orgId}, ${userId}, ${view.name}, ${view.subSort},
+           ${view.minMb}, ${view.minRows}, ${view.subUrlQuery}, ${nextOrder}, 'org')
+      `);
+    } catch (e) {
+      if (/_org_shared_uidx/.test(String((e as Error).message))) {
+        throw new DuplicateSharedViewNameError(view.name);
+      }
+      throw e;
+    }
+    return view;
+  }
+
+  // Personal view path — unchanged behaviour from Task #294. When
+  // sortOrder is not provided, append to the end so newly-saved chips
+  // show up after the admin's existing list.
   let nextOrder = sortOrder;
   if (nextOrder === undefined) {
     const r = await db.execute(sql`
       SELECT COALESCE(MAX(sort_order), -1) + 1 AS next
-      FROM webhook_saved_views
+      FROM ${tableExpr()}
       WHERE org_id = ${orgId} AND user_id = ${userId}
     `);
     nextOrder = Number(((r as unknown as { rows: Array<{ next: number }> }).rows[0]?.next) ?? 0);
@@ -114,11 +283,11 @@ export async function upsertSavedView(opts: {
   // explicitly so its ordering still wins.
   const explicitOrder = sortOrder !== undefined;
   await db.execute(sql`
-    INSERT INTO webhook_saved_views
-      (org_id, user_id, name, sub_sort, min_mb, min_rows, sub_url_query, sort_order)
+    INSERT INTO ${tableExpr()}
+      (org_id, user_id, name, sub_sort, min_mb, min_rows, sub_url_query, sort_order, scope)
     VALUES
       (${orgId}, ${userId}, ${view.name}, ${view.subSort},
-       ${view.minMb}, ${view.minRows}, ${view.subUrlQuery}, ${nextOrder})
+       ${view.minMb}, ${view.minRows}, ${view.subUrlQuery}, ${nextOrder}, 'user')
     ON CONFLICT (org_id, user_id, name) DO UPDATE SET
       sub_sort      = EXCLUDED.sub_sort,
       min_mb        = EXCLUDED.min_mb,
@@ -126,32 +295,83 @@ export async function upsertSavedView(opts: {
       sub_url_query = EXCLUDED.sub_url_query,
       sort_order    = ${explicitOrder
         ? sql`EXCLUDED.sort_order`
-        : sql`webhook_saved_views.sort_order`},
+        : sql`${tableExpr()}.sort_order`},
+      scope         = 'user',
       updated_at    = NOW()
   `);
   return view;
 }
 
+/**
+ * Delete a personal view owned by the caller. Returns false if no
+ * matching row exists.
+ */
 export async function deleteSavedView(
   orgId: number, userId: number, name: string,
 ): Promise<boolean> {
   await bootstrapSavedViews();
   const r = await db.execute(sql`
-    DELETE FROM webhook_saved_views
+    DELETE FROM ${tableExpr()}
     WHERE org_id = ${orgId} AND user_id = ${userId} AND name = ${name}
+      AND scope = 'user'
     RETURNING name
   `);
   return ((r as unknown as { rows: unknown[] }).rows.length ?? 0) > 0;
 }
 
 /**
- * Wholesale replacement of a user's saved views list. Used by the
- * "Manage views" dialog where the admin may have renamed and/or
+ * Delete an org-shared view by name. Caller must already be authorised
+ * at the route layer (org_admin/super_admin OR the original author).
+ * Returns the original author's user_id if a row was removed, or null
+ * if no shared view with that name exists.
+ */
+export async function deleteSharedSavedView(
+  orgId: number, name: string,
+): Promise<number | null> {
+  await bootstrapSavedViews();
+  const r = await db.execute(sql`
+    DELETE FROM ${tableExpr()}
+    WHERE org_id = ${orgId} AND name = ${name} AND scope = 'org'
+    RETURNING user_id
+  `);
+  const rows = (r as unknown as { rows: Array<{ user_id: number }> }).rows;
+  if (rows.length === 0) return null;
+  return Number(rows[0]!.user_id);
+}
+
+/**
+ * Lookup the original author of an org-shared view. Used by the route
+ * layer to decide whether a non-org-admin caller is allowed to edit
+ * or delete it (the author always retains rights over their own
+ * published view).
+ */
+export async function getSharedViewAuthor(
+  orgId: number, name: string,
+): Promise<number | null> {
+  await bootstrapSavedViews();
+  const r = await db.execute(sql`
+    SELECT user_id FROM ${tableExpr()}
+    WHERE org_id = ${orgId} AND name = ${name} AND scope = 'org'
+    LIMIT 1
+  `);
+  const rows = (r as unknown as { rows: Array<{ user_id: number }> }).rows;
+  if (rows.length === 0) return null;
+  return Number(rows[0]!.user_id);
+}
+
+/**
+ * Wholesale replacement of a user's PERSONAL saved views list. Used by
+ * the "Manage views" dialog where the admin may have renamed and/or
  * reordered any number of chips at once: trying to compute a minimal
  * diff (rename vs delete vs reorder) gets fragile fast (especially with
  * swap-style renames like A→B and B→A), and the chip list is tiny, so
  * a clean delete-then-insert in a single transaction is the simplest
  * way to land a consistent end state.
+ *
+ * Org-shared views are deliberately untouched: they're managed via the
+ * single-view upsert/delete endpoints (with the role checks they
+ * require), and per-user reordering of shared chips isn't supported
+ * — every admin sees them in the author's saved order.
  */
 export class DuplicateSavedViewNameError extends Error {
   constructor(public readonly name: string) {
@@ -161,7 +381,7 @@ export class DuplicateSavedViewNameError extends Error {
 
 export async function replaceSavedViews(opts: {
   orgId: number; userId: number; views: SavedView[];
-}): Promise<SavedView[]> {
+}): Promise<SavedViewWithAuthor[]> {
   await bootstrapSavedViews();
   const { orgId, userId, views } = opts;
   // Pre-validate duplicates so the route can return a deterministic 400
@@ -173,18 +393,21 @@ export async function replaceSavedViews(opts: {
     seen.add(v.name);
   }
   await db.transaction(async (tx) => {
+    // Only wipe the caller's PERSONAL rows. Shared views (whether
+    // authored by this caller or another org admin) survive the
+    // replace; the manage-views dialog is for personal chips only.
     await tx.execute(sql`
-      DELETE FROM webhook_saved_views
-      WHERE org_id = ${orgId} AND user_id = ${userId}
+      DELETE FROM ${tableExpr()}
+      WHERE org_id = ${orgId} AND user_id = ${userId} AND scope = 'user'
     `);
     for (let i = 0; i < views.length; i++) {
       const v = views[i]!;
       await tx.execute(sql`
-        INSERT INTO webhook_saved_views
-          (org_id, user_id, name, sub_sort, min_mb, min_rows, sub_url_query, sort_order)
+        INSERT INTO ${tableExpr()}
+          (org_id, user_id, name, sub_sort, min_mb, min_rows, sub_url_query, sort_order, scope)
         VALUES
           (${orgId}, ${userId}, ${v.name}, ${v.subSort},
-           ${v.minMb}, ${v.minRows}, ${v.subUrlQuery}, ${i})
+           ${v.minMb}, ${v.minRows}, ${v.subUrlQuery}, ${i}, 'user')
       `);
     }
   });

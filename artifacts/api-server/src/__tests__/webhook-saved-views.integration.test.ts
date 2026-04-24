@@ -126,14 +126,16 @@ describe("Task #294: per-user webhook saved views", () => {
       .set("Authorization", `Bearer ${userATokenLaptop}`)
       .send(view);
     expect(post.status).toBe(200);
-    expect(post.body.rows).toEqual([view]);
+    expect(post.body.rows).toHaveLength(1);
+    expect(post.body.rows[0]).toMatchObject({ ...view, scope: "user", authorUserId: userAId });
 
     // Different device (different session) for the same admin sees it too.
     const tablet = await request()
       .get("/api/public-api/webhooks/saved-views")
       .set("Authorization", `Bearer ${userATokenTablet}`);
     expect(tablet.status).toBe(200);
-    expect(tablet.body.rows).toEqual([view]);
+    expect(tablet.body.rows).toHaveLength(1);
+    expect(tablet.body.rows[0]).toMatchObject({ ...view, scope: "user", authorUserId: userAId });
   });
 
   it("upserts a batch (used by the localStorage migration path)", async () => {

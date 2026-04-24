@@ -11,7 +11,7 @@ import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
-import { Webhook, Plus, Trash2, GitBranch, Globe, Send, RotateCw, ChevronRight, Copy, Tags, Database, Info, AlertTriangle, LineChart as LineChartIcon, ArrowDown, ArrowUp, ArrowUpDown, Bookmark, X, GripVertical } from "lucide-react";
+import { Webhook, Plus, Trash2, GitBranch, Globe, Send, RotateCw, ChevronRight, Copy, Tags, Database, Info, AlertTriangle, LineChart as LineChartIcon, ArrowDown, ArrowUp, ArrowUpDown, Bookmark, X, GripVertical, Users } from "lucide-react";
 import {
   ComposedChart, Bar, Line, XAxis, YAxis, Tooltip, ResponsiveContainer,
   CartesianGrid, ReferenceLine, Cell, Legend,
@@ -338,6 +338,18 @@ export default function WebhookSubscriptions() {
     minMb: string;
     minRows: string;
     subUrlQuery: string;
+    // Task #298: 'user' = personal chip (only the owning admin sees it).
+    // 'org' = published org-wide; every admin in the org sees it,
+    // distinguished visually from their personal chips. Defaults to
+    // 'user' for back-compat when reading legacy localStorage entries.
+    scope?: "user" | "org";
+    // Author bookkeeping — populated by the server on shared views so
+    // the UI can show "by <name>" on hover and so we can decide
+    // whether the current admin is allowed to delete the chip
+    // (author or org admin per the task spec). Absent on personal
+    // chips (the caller is always the author).
+    authorUserId?: number;
+    authorName?: string | null;
   }
   const sanitizeNumStr = (v: unknown): string => {
     if (typeof v !== "string" || v === "") return "";
@@ -366,6 +378,10 @@ export default function WebhookSubscriptions() {
           minMb: sanitizeNumStr(v.minMb),
           minRows: sanitizeNumStr(v.minRows),
           subUrlQuery: typeof v.subUrlQuery === "string" ? v.subUrlQuery : "",
+          scope: v.scope === "org" ? "org" : "user",
+          authorUserId:
+            typeof v.authorUserId === "number" ? v.authorUserId : undefined,
+          authorName: typeof v.authorName === "string" ? v.authorName : null,
         });
       }
       return out;
@@ -734,15 +750,19 @@ export default function WebhookSubscriptions() {
     },
   });
   const deleteViewMut = useMutation({
-    mutationFn: (name: string) =>
+    mutationFn: ({ name, scope }: { name: string; scope: "user" | "org" }) =>
       jsonFetch<{ ok: true }>(
-        `/public-api/webhooks/saved-views/${encodeURIComponent(name)}`,
+        `/public-api/webhooks/saved-views/${encodeURIComponent(name)}${
+          scope === "org" ? "?scope=org" : ""
+        }`,
         { method: "DELETE" },
       ),
-    onSuccess: (_data, name) => {
+    onSuccess: (_data, vars) => {
       // Optimistic local trim; the invalidate below re-syncs the truth.
       setSavedViews((prev) => {
-        const next = prev.filter((v) => v.name !== name);
+        const next = prev.filter(
+          (v) => !(v.name === vars.name && (v.scope ?? "user") === vars.scope),
+        );
         writeLS(
           SUB_SAVED_VIEWS_KEY,
           next.length === 0 ? null : JSON.stringify(next),
@@ -1175,8 +1195,8 @@ export default function WebhookSubscriptions() {
     setMinRows(v.minRows);
     setSubUrlQuery(v.subUrlQuery);
   }
-  function deleteSavedView(name: string) {
-    deleteViewMut.mutate(name);
+  function deleteSavedView(view: SavedView) {
+    deleteViewMut.mutate({ name: view.name, scope: view.scope ?? "user" });
   }
   // Save-view dialog state (open + name input). Kept separate from
   // savedViews so opening the dialog with a pre-filled name doesn't
@@ -1184,6 +1204,10 @@ export default function WebhookSubscriptions() {
   const [saveViewOpen, setSaveViewOpen] = useState(false);
   const [saveViewName, setSaveViewName] = useState("");
   const [saveViewError, setSaveViewError] = useState<string | null>(null);
+  // Task #298: org admins can publish a saved view org-wide so every
+  // teammate sees it. Defaults to off (personal) so the existing
+  // workflow is unchanged for admins who don't care about sharing.
+  const [saveViewShared, setSaveViewShared] = useState(false);
 
   // "Manage views" dialog state. Both renames and reorders are staged
   // into a local working list (`manageDraftOrder` — array of the
@@ -1201,11 +1225,17 @@ export default function WebhookSubscriptions() {
   // hovering over so we can show a drop indicator. Both reset on drag end.
   const [dragIndex, setDragIndex] = useState<number | null>(null);
   const [dragOverIndex, setDragOverIndex] = useState<number | null>(null);
+  // Manage-views dialog only edits PERSONAL chips. Shared (org-wide)
+  // views have a single canonical ordering set by the author and are
+  // edited via the chip's own controls — bringing them into this
+  // dialog would imply per-user reordering of shared views, which
+  // gets confusing fast (every admin would see a different order).
   function openManageViewsDialog() {
+    const personalViews = savedViews.filter((v) => (v.scope ?? "user") === "user");
     const drafts: Record<string, string> = {};
-    for (const v of savedViews) drafts[v.name] = v.name;
+    for (const v of personalViews) drafts[v.name] = v.name;
     setViewDrafts(drafts);
-    setManageDraftOrder(savedViews.map((v) => v.name));
+    setManageDraftOrder(personalViews.map((v) => v.name));
     setManageViewsError(null);
     setDragIndex(null);
     setDragOverIndex(null);
@@ -1257,19 +1287,28 @@ export default function WebhookSubscriptions() {
       }
       seen.add(next);
     }
-    const byOriginal = new Map(savedViews.map((v) => [v.name, v]));
-    const nextViews = resolved.map(({ original, next }) => {
-      const base = byOriginal.get(original);
-      // base is guaranteed: manageDraftOrder is seeded from savedViews
-      // and the dialog has no entry point for adding new views.
-      return { ...(base as SavedView), name: next };
+    const personalByOriginal = new Map(
+      savedViews
+        .filter((v) => (v.scope ?? "user") === "user")
+        .map((v) => [v.name, v]),
+    );
+    const nextPersonal = resolved.map(({ original, next }) => {
+      const base = personalByOriginal.get(original);
+      // base is guaranteed: manageDraftOrder is seeded from the personal
+      // subset of savedViews and the dialog has no entry point for
+      // adding new views.
+      return { ...(base as SavedView), name: next, scope: "user" as const };
     });
     // Optimistic local update so the chip row reorders/renames
-    // immediately; the replace mutation will overwrite this with the
-    // server's authoritative ordered list (and restore on failure via
-    // the onError refetch).
-    setSavedViews(nextViews);
-    replaceViewsMut.mutate(nextViews);
+    // immediately. We preserve the shared (org-wide) views as-is —
+    // the manage dialog only deals with personal chips, so they must
+    // not vanish from the local list while the server round-trip is
+    // in flight. The replace mutation will overwrite this with the
+    // server's authoritative ordered list (which includes shared
+    // chips) on success, or restore on failure via the onError refetch.
+    const sharedKept = savedViews.filter((v) => (v.scope ?? "user") === "org");
+    setSavedViews([...nextPersonal, ...sharedKept]);
+    replaceViewsMut.mutate(nextPersonal);
     setManageViewsOpen(false);
     setManageViewsError(null);
     toast({
@@ -1280,6 +1319,10 @@ export default function WebhookSubscriptions() {
   function openSaveViewDialog() {
     setSaveViewName("");
     setSaveViewError(null);
+    // If the active view is already shared, default the toggle on so
+    // re-saving it keeps it shared (org admins routinely tweak shared
+    // chips). Otherwise default off — sharing is opt-in.
+    setSaveViewShared(activeView?.scope === "org");
     setSaveViewOpen(true);
   }
   function commitSavedView() {
@@ -1301,18 +1344,30 @@ export default function WebhookSubscriptions() {
       setSaveViewError("Set a sort or filter before saving a view.");
       return;
     }
+    // Sharing is org-admin only. The toggle is hidden for everyone
+    // else, but we belt-and-braces here so a tampered DOM can't smuggle
+    // shared=true past the front door — the server enforces this too.
+    const shared = saveViewShared && isOrgAdmin;
     const next: SavedView = {
       name,
       subSort,
       minMb: minMb.trim(),
       minRows: minRows.trim(),
       subUrlQuery: subUrlQuery.trim(),
+      scope: shared ? "org" : "user",
+      // Author bookkeeping so the optimistic local insert renders the
+      // chip with the correct author affordances; the server's
+      // response will overwrite this with the authoritative values.
+      authorUserId: user?.id,
+      authorName: user?.fullName ?? user?.username ?? null,
     };
     // Optimistic local update so the chip appears instantly; the
     // mutation will overwrite this with the server's authoritative
     // list (and surface errors via toast) once the round-trip lands.
     setSavedViews((prev) => {
-      const idx = prev.findIndex((v) => v.name === name);
+      const idx = prev.findIndex(
+        (v) => v.name === name && (v.scope ?? "user") === next.scope,
+      );
       if (idx === -1) return [...prev, next];
       const copy = prev.slice();
       copy[idx] = next;
@@ -1322,7 +1377,9 @@ export default function WebhookSubscriptions() {
     setSaveViewOpen(false);
     toast({
       title: "View saved",
-      description: `"${name}" is now a quick-pick chip on every device you sign in to.`,
+      description: shared
+        ? `"${name}" is now shared with everyone in your org.`
+        : `"${name}" is now a quick-pick chip on every device you sign in to.`,
     });
   }
 
@@ -2290,37 +2347,69 @@ export default function WebhookSubscriptions() {
                 </span>
               )}
               {savedViews.map((v) => {
-                const isActive = activeView?.name === v.name;
+                const isActive = activeView?.name === v.name
+                  && (activeView?.scope ?? "user") === (v.scope ?? "user");
+                const isShared = (v.scope ?? "user") === "org";
+                // Per Task #298: only the original author or any org
+                // admin can remove a shared chip. Personal chips are
+                // always deletable by the owning admin.
+                const isAuthor = !!user?.id && v.authorUserId === user.id;
+                const canDelete = !isShared || isAuthor || isOrgAdmin;
+                const sharedTitle = isShared
+                  ? v.authorName
+                    ? `Shared with org by ${v.authorName}`
+                    : "Shared with org"
+                  : "";
                 return (
                   <span
-                    key={v.name}
+                    key={`${v.scope ?? "user"}::${v.name}`}
                     className={`inline-flex items-center rounded-full border text-xs ${
                       isActive
                         ? "border-primary bg-primary/10 text-primary"
-                        : "border-input bg-background text-foreground"
+                        : isShared
+                          ? "border-emerald-400 bg-emerald-50 text-emerald-900 dark:border-emerald-700 dark:bg-emerald-950 dark:text-emerald-200"
+                          : "border-input bg-background text-foreground"
                     }`}
                     data-testid={`chip-saved-view-${v.name}`}
                     data-active={isActive ? "1" : "0"}
+                    data-scope={v.scope ?? "user"}
                   >
                     <button
                       type="button"
                       onClick={() => applySavedView(v)}
-                      className="px-2.5 py-1 hover:underline"
-                      title={`Apply view "${v.name}"`}
+                      className="inline-flex items-center gap-1 px-2.5 py-1 hover:underline"
+                      title={isShared ? `${sharedTitle}. Apply view "${v.name}".` : `Apply view "${v.name}"`}
                       data-testid={`button-apply-saved-view-${v.name}`}
                     >
+                      {isShared && (
+                        <Users
+                          className="h-3 w-3"
+                          aria-label="Shared with org"
+                          data-testid={`icon-shared-saved-view-${v.name}`}
+                        />
+                      )}
                       {v.name}
                     </button>
-                    <button
-                      type="button"
-                      onClick={() => deleteSavedView(v.name)}
-                      className="px-1.5 py-1 text-muted-foreground hover:text-destructive border-l border-inherit"
-                      title={`Delete view "${v.name}"`}
-                      data-testid={`button-delete-saved-view-${v.name}`}
-                      aria-label={`Delete view ${v.name}`}
-                    >
-                      <X className="h-3 w-3" />
-                    </button>
+                    {canDelete && (
+                      <button
+                        type="button"
+                        onClick={() => deleteSavedView(v)}
+                        className="px-1.5 py-1 text-muted-foreground hover:text-destructive border-l border-inherit"
+                        title={
+                          isShared
+                            ? `Remove shared view "${v.name}" from your org.`
+                            : `Delete view "${v.name}"`
+                        }
+                        data-testid={`button-delete-saved-view-${v.name}`}
+                        aria-label={
+                          isShared
+                            ? `Remove shared view ${v.name}`
+                            : `Delete view ${v.name}`
+                        }
+                      >
+                        <X className="h-3 w-3" />
+                      </button>
+                    )}
                   </span>
                 );
               })}
@@ -3471,10 +3560,37 @@ export default function WebhookSubscriptions() {
                 {saveViewError}
               </p>
             )}
-            {savedViews.some((v) => v.name === saveViewName.trim()) && saveViewName.trim() !== "" && (
+            {savedViews.some((v) =>
+              v.name === saveViewName.trim()
+              && (v.scope ?? "user") === (saveViewShared && isOrgAdmin ? "org" : "user"),
+            ) && saveViewName.trim() !== "" && (
               <p className="text-xs text-amber-600 dark:text-amber-400" data-testid="text-saved-view-overwrite">
                 A view named "{saveViewName.trim()}" already exists. Saving will update it.
               </p>
+            )}
+            {isOrgAdmin && (
+              <label
+                className="flex items-start gap-2 mt-2 rounded-md border border-input p-2 cursor-pointer"
+                data-testid="label-saved-view-share"
+              >
+                <input
+                  type="checkbox"
+                  checked={saveViewShared}
+                  onChange={(e) => setSaveViewShared(e.target.checked)}
+                  className="mt-0.5"
+                  data-testid="checkbox-saved-view-share"
+                />
+                <span className="text-xs">
+                  <span className="inline-flex items-center gap-1 font-medium">
+                    <Users className="h-3.5 w-3.5" /> Share with my org
+                  </span>
+                  <span className="block text-muted-foreground">
+                    Every admin in your org will see this chip. Other org admins
+                    can edit or remove it; everyone else will see it as read-only
+                    until you publish updates.
+                  </span>
+                </span>
+              </label>
             )}
           </div>
           <DialogFooter>

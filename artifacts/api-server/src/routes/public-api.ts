@@ -45,8 +45,11 @@ import {
   listSavedViews,
   upsertSavedView,
   deleteSavedView,
+  deleteSharedSavedView,
+  getSharedViewAuthor,
   replaceSavedViews,
   DuplicateSavedViewNameError,
+  DuplicateSharedViewNameError,
   normalizeView,
 } from "../services/public-api/saved-views";
 import {
@@ -304,12 +307,44 @@ router.post(
       const v = normalizeView(raw);
       if (v) accepted.push(v);
     }
+    // Role-gate per Task #298:
+    //   - PUBLISHING a brand-new shared view requires org-admin
+    //     privileges (org_admin or super_admin).
+    //   - EDITING an existing shared view is allowed for the original
+    //     author OR any org admin, even if the author has since lost
+    //     their org-admin role (we don't want to strand someone's
+    //     own published views just because their role changed).
+    const callerRole = (req as { user?: { role?: string } }).user?.role ?? "";
+    const isOrgAdmin = callerRole === "org_admin" || callerRole === "super_admin";
+    const orgScopedIncoming = accepted.filter((v) => v.scope === "org");
+    if (orgScopedIncoming.length > 0 && !isOrgAdmin) {
+      // Allow only if EVERY incoming shared view already exists and
+      // is owned by the caller (author-edit path). Mixed batches
+      // (some new, some author-owned) still require org-admin so we
+      // don't accidentally permit creation under the cover of an edit.
+      let allOwnedByCaller = true;
+      for (const v of orgScopedIncoming) {
+        const author = await getSharedViewAuthor(orgIdOf(req), v.name);
+        if (author === null || author !== userId) {
+          allOwnedByCaller = false;
+          break;
+        }
+      }
+      if (!allOwnedByCaller) {
+        res.status(403).json({ error: "shared_view_requires_org_admin" });
+        return;
+      }
+    }
     if (replace) {
-      // Empty list is allowed in replace mode: that's how the user wipes
-      // their entire chip row from the manage dialog.
+      // The replace path is for personal (per-user) chips only. If a
+      // caller tries to send shared views through it, demote them
+      // back to personal so the manage-views dialog can't accidentally
+      // wipe the org-shared list. Shared views must be edited via
+      // single-view upsert.
+      const personalised = accepted.map((v) => ({ ...v, scope: "user" as const }));
       try {
         const rows = await replaceSavedViews({
-          orgId: orgIdOf(req), userId, views: accepted,
+          orgId: orgIdOf(req), userId, views: personalised,
         });
         res.json({ rows });
       } catch (e) {
@@ -325,8 +360,16 @@ router.post(
       res.status(400).json({ error: "no_valid_view" });
       return;
     }
-    for (const v of accepted) {
-      await upsertSavedView({ orgId: orgIdOf(req), userId, view: v });
+    try {
+      for (const v of accepted) {
+        await upsertSavedView({ orgId: orgIdOf(req), userId, view: v });
+      }
+    } catch (e) {
+      if (e instanceof DuplicateSharedViewNameError) {
+        res.status(409).json({ error: "shared_name_taken", name: e.name });
+        return;
+      }
+      throw e;
     }
     res.json({ rows: await listSavedViews(orgIdOf(req), userId) });
   }
@@ -341,6 +384,25 @@ router.delete(
     if (userId == null) { res.status(401).json({ error: "no_user" }); return; }
     const name = String(req.params.name || "").trim();
     if (!name) { res.status(400).json({ error: "name_required" }); return; }
+    // ?scope=org targets an org-shared view; otherwise we delete the
+    // caller's personal view of the same name. Per Task #298, removing
+    // a shared view is restricted to the original author or any org
+    // admin (so a teammate can clean up after an admin who left).
+    const scopeRaw = typeof req.query.scope === "string" ? req.query.scope : "";
+    if (scopeRaw === "org") {
+      const callerRole = (req as { user?: { role?: string } }).user?.role ?? "";
+      const isOrgAdmin = callerRole === "org_admin" || callerRole === "super_admin";
+      const author = await getSharedViewAuthor(orgIdOf(req), name);
+      if (author === null) { res.status(404).json({ error: "not_found" }); return; }
+      if (!isOrgAdmin && author !== userId) {
+        res.status(403).json({ error: "forbidden" });
+        return;
+      }
+      const removed = await deleteSharedSavedView(orgIdOf(req), name);
+      if (removed === null) { res.status(404).json({ error: "not_found" }); return; }
+      res.json({ ok: true });
+      return;
+    }
     const ok = await deleteSavedView(orgIdOf(req), userId, name);
     if (!ok) { res.status(404).json({ error: "not_found" }); return; }
     res.json({ ok: true });
