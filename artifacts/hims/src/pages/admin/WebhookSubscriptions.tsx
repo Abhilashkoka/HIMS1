@@ -1877,15 +1877,37 @@ export default function WebhookSubscriptions() {
                 data-testid="input-filter-min-rows"
               />
             </div>
-            {(minMb.trim() !== "" || minRows.trim() !== "" || subUrlQuery.trim() !== "") && (
+            {(
+              subSort !== null ||
+              minMb.trim() !== "" ||
+              minRows.trim() !== "" ||
+              subUrlQuery.trim() !== "" ||
+              subPage !== 0 ||
+              subPageSize !== DEFAULT_SUB_PAGE_SIZE
+            ) && (
               <Button
                 type="button"
                 size="sm"
-                variant="ghost"
-                onClick={() => { setMinMb(""); setMinRows(""); setSubUrlQuery(""); }}
-                data-testid="button-clear-subs-filter"
+                variant="outline"
+                onClick={() => {
+                  // Mirror the Recent deliveries reset: wipe every
+                  // filter/sort/pager control on the Active subscriptions
+                  // toolbar back to defaults in one click. The state
+                  // setters drive the URL-sync effects, so the matching
+                  // query params (subSort/minMb/minRows/url/page/pageSize)
+                  // are removed automatically — the deliveries filters
+                  // below stay untouched because their state lives in a
+                  // separate set of variables.
+                  setSubSort(null);
+                  setMinMb("");
+                  setMinRows("");
+                  setSubUrlQuery("");
+                  setSubPageSize(DEFAULT_SUB_PAGE_SIZE);
+                }}
+                data-testid="button-reset-subs-filters"
               >
-                Clear filter
+                <X className="h-4 w-4 mr-1" />
+                Reset filters
               </Button>
             )}
             <Button
