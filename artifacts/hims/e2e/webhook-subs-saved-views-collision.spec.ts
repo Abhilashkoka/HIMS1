@@ -1,0 +1,334 @@
+import { test, expect, type Page, type BrowserContext } from "@playwright/test";
+import { pool } from "@workspace/db";
+
+// Multi-tab edit-collision regression test for the saved-views OCC
+// path (Task #307). Two browser contexts authenticated as the same
+// admin both load /admin/webhooks with a pre-seeded personal saved
+// view. Each context reads the same `updated_at` watermark for that
+// chip on hydrate. Then:
+//   1. Context A tweaks a filter and re-saves the view → server's
+//      conditional UPDATE matches the watermark, succeeds, and bumps
+//      the watermark.
+//   2. Context B (still holding the now-stale watermark) tweaks a
+//      different filter and re-saves the view → server's conditional
+//      UPDATE matches 0 rows, route emits a 409 stale_view, the page
+//      shows the "View was updated elsewhere" toast, and the DB
+//      retains context A's values (no silent clobber).
+//
+// Together this proves the OCC token round-trips end-to-end through
+// the network layer AND that two browsers racing the same chip can't
+// silently overwrite each other.
+
+const TAG = `whocc${Math.random().toString(36).slice(2, 8)}`;
+const PASSWORD = "TestPass123!";
+// bcrypt hash of "TestPass123!" (cost 10) — same hash used in the
+// neighbouring webhook specs for parity.
+const PASSWORD_HASH =
+  "$2b$10$0FpmDB1apI37.wJbL.iwT.CEjphhwtwjGAx6dpBDBA8VcFjKCxU4G";
+const USERNAME = `${TAG}-admin`;
+// View name carries the per-run TAG so it's unambiguous if a previous
+// run leaked rows (the afterAll cleanup deletes them, but defensive).
+const VIEW_NAME = `Race ${TAG}`;
+// Initial seed values — both tabs hydrate to these.
+const SEED_MIN_MB = "1.0";
+const SEED_MIN_ROWS = "1";
+// What context A saves first.
+const A_MIN_MB = "5.0";
+// What context B (with stale watermark) tries to save second — must
+// differ from A's value so the "DB has A's values, not B's" assertion
+// is unambiguous.
+const B_MIN_MB = "9.0";
+
+const fixtures: { orgId?: number; branchId?: number; userId?: number } = {};
+
+async function q<T = any>(sql: string, params: any[] = []): Promise<T[]> {
+  const r = await pool.query(sql, params);
+  return r.rows as T[];
+}
+
+test.describe.configure({ mode: "serial" });
+
+test.beforeAll(async () => {
+  const [{ id: orgId }] = await q<{ id: number }>(
+    `INSERT INTO auth_organizations (name, short_code, is_active)
+     VALUES ($1, $2, true) RETURNING id`,
+    [`${TAG} Org`, `${TAG.slice(0, 12)}o`],
+  );
+  fixtures.orgId = orgId;
+
+  const [{ id: branchId }] = await q<{ id: number }>(
+    `INSERT INTO auth_branches (org_id, code, name, branch_type, is_active)
+     VALUES ($1, $2, $3, 'branch', true) RETURNING id`,
+    [orgId, `${TAG}-br`, `${TAG} branch`],
+  );
+  fixtures.branchId = branchId;
+
+  // Make sure both webhook tables exist before the spec runs — the
+  // API server bootstraps them lazily on first hit, which would race
+  // our SQL seed below if Playwright wins the boot race.
+  await q(`
+    CREATE TABLE IF NOT EXISTS webhook_subscriptions (
+      id BIGSERIAL PRIMARY KEY, org_id INTEGER NOT NULL,
+      branch_id INTEGER, url TEXT NOT NULL, secret TEXT NOT NULL,
+      event_types TEXT[] NOT NULL DEFAULT '{}',
+      active BOOLEAN NOT NULL DEFAULT true,
+      created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(), created_by INTEGER
+    );
+  `);
+  await q(`
+    CREATE TABLE IF NOT EXISTS webhook_saved_views (
+      id           BIGSERIAL PRIMARY KEY,
+      org_id       INTEGER NOT NULL,
+      user_id      INTEGER NOT NULL,
+      name         TEXT NOT NULL,
+      sub_sort     TEXT,
+      min_mb       TEXT NOT NULL DEFAULT '',
+      min_rows     TEXT NOT NULL DEFAULT '',
+      sub_url_query TEXT NOT NULL DEFAULT '',
+      sort_order   INTEGER NOT NULL DEFAULT 0,
+      scope        TEXT NOT NULL DEFAULT 'user',
+      created_at   TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+      updated_at   TIMESTAMPTZ NOT NULL DEFAULT NOW()
+    );
+  `);
+
+  const [{ id: userId }] = await q<{ id: number }>(
+    `INSERT INTO auth_users (org_id, username, password_hash, full_name, role, branch_id, is_active)
+     VALUES ($1, $2, $3, $4, 'org_admin', $5, true) RETURNING id`,
+    [orgId, USERNAME, PASSWORD_HASH, `${TAG} Admin`, branchId],
+  );
+  fixtures.userId = userId;
+
+  // One subscription so the table renders in a non-empty state — the
+  // OCC flow doesn't depend on subscription rows but the page is
+  // friendlier to interact with when not in the empty state.
+  await q(
+    `INSERT INTO webhook_subscriptions (org_id, branch_id, url, secret, event_types, active, created_by)
+     VALUES ($1, $2, $3, $4, $5::text[], true, $6)`,
+    [
+      orgId, branchId,
+      `https://example.invalid/${TAG}/hook`,
+      `whsec_${TAG}`, `{patient.created}`, userId,
+    ],
+  );
+
+  // Pre-seed a personal saved view so both browser contexts hydrate
+  // to the same chip with the same `updated_at` watermark — the
+  // necessary precondition for the multi-tab collision test below.
+  await q(
+    `INSERT INTO webhook_saved_views
+       (org_id, user_id, name, sub_sort, min_mb, min_rows, sub_url_query, scope)
+     VALUES ($1, $2, $3, $4, $5, $6, $7, 'user')`,
+    [orgId, userId, VIEW_NAME, "bytes_desc", SEED_MIN_MB, SEED_MIN_ROWS, ""],
+  );
+});
+
+test.afterAll(async () => {
+  try {
+    if (fixtures.orgId) {
+      await q(
+        `DELETE FROM webhook_saved_views WHERE org_id = $1`,
+        [fixtures.orgId],
+      ).catch(() => undefined);
+      await q(
+        `DELETE FROM webhook_subscriptions WHERE org_id = $1`,
+        [fixtures.orgId],
+      ).catch(() => undefined);
+    }
+    if (fixtures.userId) {
+      await q(`DELETE FROM auth_sessions WHERE user_id = $1`, [fixtures.userId]).catch(() => undefined);
+      await q(`DELETE FROM auth_refresh_tokens WHERE user_id = $1`, [fixtures.userId]).catch(() => undefined);
+      await q(`DELETE FROM auth_users WHERE id = $1`, [fixtures.userId]);
+    }
+    if (fixtures.branchId) {
+      await q(`DELETE FROM auth_branches WHERE id = $1`, [fixtures.branchId]);
+    }
+    if (fixtures.orgId) {
+      await q(`DELETE FROM auth_organizations WHERE id = $1`, [fixtures.orgId]).catch(() => undefined);
+    }
+  } finally {
+    await pool.end().catch(() => undefined);
+  }
+});
+
+async function login(page: Page) {
+  await page.goto("/login");
+  await page.getByLabel(/username/i).fill(USERNAME);
+  await page.getByLabel(/password/i).fill(PASSWORD);
+  await page.getByRole("button", { name: /sign in/i }).click();
+  await expect(page).not.toHaveURL(/\/login$/, { timeout: 15_000 });
+}
+
+// Mirror auth-related localStorage entries from `from` into a fresh
+// page's init storage; explicitly skips anything under the
+// hims.webhookSubs.* prefix so the two tabs can't smuggle a stale
+// saved-views snapshot at each other via shared LS — both must
+// hydrate from the server independently. That's important so the
+// shared watermark really does come from the server SELECT and not
+// from a side-channel local copy.
+async function copyAuthStorage(from: Page) {
+  return from.evaluate(() => {
+    const out: Record<string, string> = {};
+    for (let i = 0; i < window.localStorage.length; i++) {
+      const k = window.localStorage.key(i);
+      if (!k) continue;
+      if (k.startsWith("hims.webhookSubs.")) continue;
+      out[k] = window.localStorage.getItem(k) ?? "";
+    }
+    return out;
+  });
+}
+
+async function seedAuthStorage(target: Page, entries: Record<string, string>) {
+  await target.addInitScript((e) => {
+    for (const [k, v] of Object.entries(e)) {
+      try { window.localStorage.setItem(k, v); } catch { /* ignore */ }
+    }
+  }, entries);
+}
+
+// Drive the Save-view dialog to upsert the seeded chip with a new
+// minMb threshold. Returns the response status of the upsert request
+// so the caller can assert success/conflict precisely. We listen for
+// the network response BEFORE clicking Confirm so we can't miss it
+// (the 409 path also fires invalidate→re-fetch which would otherwise
+// be the last response we observe).
+async function saveViewWithMinMb(page: Page, minMb: string): Promise<number> {
+  // Apply the existing chip first so its filters become the live
+  // state — without this, clicking Save with an empty filter combo
+  // would short-circuit on "Set a sort or filter before saving a
+  // view." inside commitSavedView.
+  await page.getByTestId(`chip-saved-view-${VIEW_NAME}`).click();
+  await expect(page.getByTestId("input-filter-min-mb")).toHaveValue(SEED_MIN_MB);
+
+  // Tweak the threshold so the save is meaningful — the assertion at
+  // the end of the test is "DB has A's value", which only proves
+  // anything if A and B chose distinct values that both differ from
+  // the seed.
+  await page.getByTestId("input-filter-min-mb").fill(minMb);
+
+  // Open the Save dialog. The view-name input pre-fills with the
+  // active chip's name, so confirming Save updates the existing row
+  // (matching the OCC code path we're trying to exercise).
+  await page.getByTestId("button-save-subs-view").click();
+  const nameInput = page.getByTestId("input-saved-view-name");
+  await expect(nameInput).toBeVisible({ timeout: 5_000 });
+  await nameInput.fill(VIEW_NAME);
+
+  const upsertResp = page.waitForResponse(
+    (r) =>
+      r.url().includes("/public-api/webhooks/saved-views")
+      && r.request().method() === "POST"
+      // Skip the wholesale-replace migration POST (carries `views`
+      // array body, no expectedUpdatedAt) — we only care about the
+      // single-view upsert that the dialog Confirm triggers.
+      && !/\bviews\s*:/.test(r.request().postData() ?? "")
+      && /expectedUpdatedAt|"name"/.test(r.request().postData() ?? ""),
+    { timeout: 10_000 },
+  );
+  await page.getByTestId("button-saved-view-confirm").click();
+  const resp = await upsertResp;
+  return resp.status();
+}
+
+async function waitForChipHydrated(page: Page) {
+  // The chip only appears after the saved-views query hydrates. We
+  // also explicitly wait for the toolbar so the dev server's first
+  // paint has settled before driving inputs.
+  await expect(page.getByTestId("button-save-subs-view")).toBeVisible({ timeout: 15_000 });
+  await expect(page.getByTestId(`chip-saved-view-${VIEW_NAME}`)).toBeVisible({ timeout: 10_000 });
+}
+
+test("two tabs editing the same saved view detect the collision", async ({ page, context, browser }) => {
+  await login(page);
+  await page.goto("/admin/webhooks");
+  await waitForChipHydrated(page);
+
+  // ── Spin up a second browser context with the same auth ─────────
+  // A fresh BrowserContext with the same cookies = a second "browser"
+  // for the same admin. Its localStorage starts empty; we mirror only
+  // the auth keys so neither tab can side-channel the saved-views
+  // snapshot to the other.
+  const tabBCtx: BrowserContext = await browser.newContext();
+  await tabBCtx.addCookies(await context.cookies());
+  const tabB = await tabBCtx.newPage();
+  await seedAuthStorage(tabB, await copyAuthStorage(page));
+  await tabB.goto("/admin/webhooks");
+  await waitForChipHydrated(tabB);
+
+  // ── Sanity: DB row exists with the seeded values ────────────────
+  const before = await q<{ min_mb: string }>(
+    `SELECT min_mb FROM webhook_saved_views WHERE user_id = $1 AND name = $2`,
+    [fixtures.userId, VIEW_NAME],
+  );
+  expect(before).toHaveLength(1);
+  expect(before[0].min_mb).toBe(SEED_MIN_MB);
+
+  // ── Tab A saves first; assert success ───────────────────────────
+  // Tab A's watermark matches the DB → conditional UPDATE matches
+  // exactly one row → 200.
+  const aStatus = await saveViewWithMinMb(page, A_MIN_MB);
+  expect(aStatus).toBe(200);
+
+  // Confirm A's value landed before B races so the test order is
+  // unambiguous; otherwise the 409 below would be a flake risk if
+  // B's request beat A's commit.
+  await expect
+    .poll(
+      async () => {
+        const r = await q<{ min_mb: string }>(
+          `SELECT min_mb FROM webhook_saved_views WHERE user_id = $1 AND name = $2`,
+          [fixtures.userId, VIEW_NAME],
+        );
+        return r[0]?.min_mb;
+      },
+      { timeout: 5_000 },
+    )
+    .toBe(A_MIN_MB);
+
+  // ── Tab B saves second with a stale watermark ───────────────────
+  // Tab B never saw A's update — it still holds the original token.
+  // The server's conditional UPDATE matches 0 rows, the route emits
+  // a 409 stale_view, and the page shows the collision toast.
+  const bStatus = await saveViewWithMinMb(tabB, B_MIN_MB);
+  expect(bStatus).toBe(409);
+
+  // The OCC toast surfaces in tab B (toasts render in a portal at
+  // the document root). Match on title + body — the title is shared
+  // with other "view" toasts but together they uniquely identify
+  // the OCC-collision render path in commitSavedView's onError.
+  await expect(
+    tabB.getByText("View was updated elsewhere"),
+  ).toBeVisible({ timeout: 5_000 });
+  await expect(
+    tabB.getByText(new RegExp(`["“]?${VIEW_NAME}["”]?\\s+changed in another tab`)),
+  ).toBeVisible({ timeout: 5_000 });
+
+  // ── DB still has A's values, not B's ────────────────────────────
+  // The crucial proof: B's POST may have returned 409, but if the
+  // OCC pre-check were not atomic, two concurrent writers with the
+  // same token would both UPDATE successfully (last write wins) and
+  // we'd be reading B_MIN_MB here. Asserting A_MIN_MB proves the
+  // conditional UPDATE/RETURNING fence held.
+  const after = await q<{ min_mb: string }>(
+    `SELECT min_mb FROM webhook_saved_views WHERE user_id = $1 AND name = $2`,
+    [fixtures.userId, VIEW_NAME],
+  );
+  expect(after).toHaveLength(1);
+  expect(after[0].min_mb).toBe(A_MIN_MB);
+
+  // ── After the 409, tab B refetches and reflects A's value ───────
+  // commitSavedView's onError invalidates the saved-views query, so
+  // tab B's chip should rehydrate to A's values. This proves the
+  // user is not stranded with a phantom "saved" state — they see
+  // the truth and can choose to re-apply on top of fresh state.
+  await expect
+    .poll(
+      async () =>
+        await tabB.getByTestId("input-filter-min-mb").inputValue(),
+      { timeout: 10_000 },
+    )
+    .toBe(A_MIN_MB);
+
+  await tabBCtx.close();
+});

@@ -52,6 +52,7 @@ import {
   replaceSavedViews,
   DuplicateSavedViewNameError,
   DuplicateSharedViewNameError,
+  StaleSavedViewError,
   normalizeView,
   recordSharedViewEvent,
   listSharedViewEvents,
@@ -315,6 +316,19 @@ router.post(
       const v = normalizeView(raw);
       if (v) accepted.push(v);
     }
+    // Optional optimistic-concurrency token for the single-view upsert
+    // path (Task #307). Sent by the client as the `updatedAt` it last
+    // saw for this view; the server compares it to the current row's
+    // `updated_at` and rejects with 409 if a teammate (or another tab
+    // for the same admin) has already saved a newer version. Only
+    // accepted on the single-view shape — the array/replace shapes
+    // are used by the LS migration and the manage-views dialog,
+    // neither of which has a per-row token to send.
+    const expectedUpdatedAt =
+      !replace && !Array.isArray(body) && !Array.isArray(body?.views) &&
+      typeof body?.expectedUpdatedAt === "string"
+        ? body.expectedUpdatedAt
+        : undefined;
     // Role-gate per Task #298:
     //   - PUBLISHING a brand-new shared view requires org-admin
     //     privileges (org_admin or super_admin).
@@ -379,7 +393,19 @@ router.post(
         if (v.scope === "org") {
           priorAuthor = await getSharedViewAuthor(orgIdOf(req), v.name);
         }
-        await upsertSavedView({ orgId: orgIdOf(req), userId, view: v });
+        await upsertSavedView({
+          orgId: orgIdOf(req),
+          userId,
+          view: v,
+          // OCC token only applies to the single-view upsert. The
+          // route only populates `expectedUpdatedAt` when the body
+          // shape is a single view object, but belt-and-braces gate
+          // here too: if multiple views slipped through (bad client),
+          // we'd skip the token rather than mis-apply one expected
+          // watermark across multiple rows.
+          expectedUpdatedAt:
+            accepted.length === 1 ? expectedUpdatedAt : undefined,
+        });
         if (v.scope === "org" && priorAuthor !== null && priorAuthor !== userId) {
           await recordSharedViewEvent({
             orgId: orgIdOf(req),
@@ -392,6 +418,18 @@ router.post(
     } catch (e) {
       if (e instanceof DuplicateSharedViewNameError) {
         res.status(409).json({ error: "shared_name_taken", name: e.name });
+        return;
+      }
+      // Optimistic-concurrency conflict (Task #307). Hand back the
+      // current server-side row so the conflicting tab can show
+      // "this is what's there now" and let the user re-apply if
+      // they want, instead of silently clobbering it.
+      if (e instanceof StaleSavedViewError) {
+        res.status(409).json({
+          error: "stale_view",
+          name: e.name,
+          current: e.current,
+        });
         return;
       }
       throw e;

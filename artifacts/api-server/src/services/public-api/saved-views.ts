@@ -258,6 +258,13 @@ export interface SavedViewWithAuthor extends SavedView {
   // Manage-views dialog instead.
   pinned: boolean;
   hidden: boolean;
+  // Last-modified timestamp (ISO 8601) for the underlying row (Task #307).
+  // Surfaced on the wire so each browser tab can compare its local copy
+  // against the server's authoritative version on hydrate (preserving
+  // unflushed in-flight edits) and so single-view upserts can opt into
+  // optimistic concurrency control via `expectedUpdatedAt` and surface
+  // a 409 instead of silently clobbering a teammate's concurrent save.
+  updatedAt: string;
 }
 
 const VALID_SORTS = new Set([
@@ -320,7 +327,7 @@ export async function listSavedViews(
     SELECT v.name, v.sub_sort, v.min_mb, v.min_rows, v.sub_url_query,
            v.scope, v.user_id AS author_user_id,
            u.full_name AS author_name,
-           v.sort_order, v.created_at,
+           v.sort_order, v.created_at, v.updated_at,
            p.pinned_at, p.pin_sort_order,
            COALESCE(p.hidden, false) AS hidden
     FROM ${tableExpr()} v
@@ -353,6 +360,7 @@ export async function listSavedViews(
     min_rows: string; sub_url_query: string;
     scope: string; author_user_id: number; author_name: string | null;
     pinned_at: string | null; hidden: boolean | null;
+    updated_at: string | Date | null;
   }> }).rows;
   return list.map((r) => ({
     name: r.name,
@@ -365,7 +373,24 @@ export async function listSavedViews(
     authorName: r.author_name,
     pinned: r.scope === "org" && r.pinned_at != null,
     hidden: r.scope === "org" && r.hidden === true,
+    updatedAt: toIsoString(r.updated_at),
   }));
+}
+
+// Coerces whatever shape the driver hands us for a TIMESTAMPTZ column
+// into a stable ISO 8601 string. node-postgres can return either a
+// `Date` (when types are parsed) or the raw text (when not). The
+// updated_at watermark is the OCC token the client compares against on
+// PUT, so it has to be byte-for-byte stable across reads or two reads
+// of the same unchanged row would look like a conflict.
+function toIsoString(v: string | Date | null | undefined): string {
+  if (v == null) return new Date(0).toISOString();
+  if (v instanceof Date) return v.toISOString();
+  // String form from PG ("2026-04-24 12:34:56.789+00") — round-trip
+  // through Date so the format matches the Date branch above.
+  const d = new Date(v);
+  if (Number.isFinite(d.getTime())) return d.toISOString();
+  return new Date(0).toISOString();
 }
 
 /**
@@ -490,11 +515,130 @@ export class DuplicateSharedViewNameError extends Error {
   }
 }
 
+/**
+ * Optimistic-concurrency conflict (Task #307). Raised by `upsertSavedView`
+ * when the caller passes `expectedUpdatedAt` and the row's current
+ * `updated_at` doesn't match — i.e. another tab/device already saved a
+ * newer version of the same view since the caller hydrated. The route
+ * layer maps this to HTTP 409 and returns `current` so the conflicting
+ * tab can show "their version" and let the user re-apply if they want.
+ */
+export class StaleSavedViewError extends Error {
+  constructor(
+    public readonly name: string,
+    public readonly current: SavedViewWithAuthor,
+  ) {
+    super(`stale_saved_view:${name}`);
+  }
+}
+
 export async function upsertSavedView(opts: {
   orgId: number; userId: number; view: SavedView; sortOrder?: number;
+  // Optional OCC token (Task #307). When provided, the upsert will
+  // throw StaleSavedViewError if the existing row's updated_at does
+  // not match. Omit (undefined) to keep the legacy last-write-wins
+  // behaviour — used by the localStorage→server migration POST and
+  // by brand-new view creation, neither of which has a prior
+  // server-known updated_at to compare against.
+  expectedUpdatedAt?: string;
 }): Promise<SavedView> {
   await bootstrapSavedViews();
-  const { orgId, userId, view, sortOrder } = opts;
+  const { orgId, userId, view, sortOrder, expectedUpdatedAt } = opts;
+
+  // Optimistic-concurrency path (Task #307). When the caller hands us
+  // an `expectedUpdatedAt` watermark we issue a SINGLE conditional
+  // UPDATE that matches only when the row's current `updated_at` still
+  // equals the token. Postgres serialises concurrent UPDATEs on the
+  // same row at READ COMMITTED: the second writer's WHERE clause is
+  // re-evaluated against the latest committed version of the row, so
+  // two tabs that both read the same watermark and both try to save —
+  // only one wins; the other matches 0 rows and we surface a typed
+  // conflict instead of silently clobbering the first writer.
+  //
+  // The OCC path strictly performs an UPDATE (no INSERT). A token
+  // implies the caller saw an existing row of the same (name, scope);
+  // if the row is gone (deleted under us) or its watermark moved
+  // (raced edit) we throw StaleSavedViewError. The legacy paths below
+  // run only when no token was supplied — preserving back-compat for
+  // the LS migration / Manage-views array shapes that have no token to
+  // send, and for the very-first save of a brand-new view.
+  if (expectedUpdatedAt !== undefined) {
+    const explicitOrder = sortOrder !== undefined;
+    // Watermark precision: Postgres timestamptz stores microseconds but
+    // JS `Date.toISOString()` only yields millisecond precision, so the
+    // server→client→server round-trip would otherwise lose the sub-ms
+    // tail and the OCC equality check would falsely 409 on every save.
+    // Two complementary tricks fix this:
+    //   1. We store the new stamp at MILLISECOND precision via
+    //      `date_trunc('milliseconds', …)` so the next round-trip is
+    //      lossless (the value the client gets back is exactly the
+    //      value the server has stored).
+    //   2. We force the new stamp to be STRICTLY greater than the old
+    //      stamp's millisecond value via `GREATEST(old + 1ms, NOW())`.
+    //      Otherwise two writers committing within the same millisecond
+    //      could produce identical truncated stamps and the second
+    //      writer's WHERE would still match — silent overwrite.
+    // Combined, the OCC token is always exactly comparable AND every
+    // successful write strictly invalidates any token issued before it.
+    let result: unknown;
+    try {
+      result = await db.execute(sql`
+        UPDATE ${tableExpr()} SET
+          sub_sort      = ${view.subSort},
+          min_mb        = ${view.minMb},
+          min_rows      = ${view.minRows},
+          sub_url_query = ${view.subUrlQuery},
+          updated_at    = GREATEST(
+            date_trunc('milliseconds', updated_at) + interval '1 millisecond',
+            date_trunc('milliseconds', clock_timestamp())
+          )
+          ${explicitOrder ? sql`, sort_order = ${sortOrder}` : sql``}
+        WHERE org_id = ${orgId}
+          AND name = ${view.name}
+          AND scope = ${view.scope}
+          ${view.scope === "user" ? sql`AND user_id = ${userId}` : sql``}
+          AND date_trunc('milliseconds', updated_at)
+              = date_trunc('milliseconds', ${expectedUpdatedAt}::timestamptz)
+        RETURNING 1 AS ok
+      `);
+    } catch (e) {
+      // The shared partial unique index can fire if a teammate
+      // simultaneously promoted a personal view to shared with the same
+      // name. Surface as the same shape the legacy path uses so the
+      // route layer can map it to a friendly 409.
+      if (/_org_shared_uidx/.test(String((e as Error).message))) {
+        throw new DuplicateSharedViewNameError(view.name);
+      }
+      throw e;
+    }
+    const updated =
+      ((result as { rows: unknown[] }).rows.length ?? 0) > 0;
+    if (!updated) {
+      // Watermark mismatch OR row deleted out from under us. Look up
+      // the current authoritative state to hand back so the conflicting
+      // tab can render a "here's what's there now" prompt without an
+      // extra round-trip.
+      const list = await listSavedViews(orgId, userId);
+      const current = list.find(
+        (v) => v.name === view.name && v.scope === view.scope,
+      );
+      throw new StaleSavedViewError(
+        view.name,
+        current ?? {
+          ...view,
+          authorUserId: userId,
+          authorName: null,
+          pinned: false,
+          hidden: false,
+          // Sentinel watermark — the row is gone, so there's no real
+          // updatedAt to report. Distinct from any real timestamp the
+          // server would ever produce.
+          updatedAt: new Date(0).toISOString(),
+        },
+      );
+    }
+    return view;
+  }
 
   // For org-shared views the row may be owned by a different admin
   // (any org admin can edit a shared view per the task spec). When the

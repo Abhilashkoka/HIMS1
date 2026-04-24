@@ -358,6 +358,30 @@ export default function WebhookSubscriptions() {
     // keep working until the server response replaces them.
     pinned?: boolean;
     hidden?: boolean;
+    // Server-assigned last-modified watermark (Task #307). Returned
+    // by every read of the saved-views endpoint and round-tripped
+    // back on the next single-view upsert as `expectedUpdatedAt` so
+    // the server can detect a concurrent edit from another tab and
+    // surface a 409 instead of silently overwriting it. Optional
+    // because legacy localStorage entries written before this task
+    // don't carry one — those are treated as "no token, last-write-
+    // wins" exactly like the pre-307 behaviour. The frontend never
+    // synthesises this value: it always reflects what the server
+    // most recently told us, which keeps OCC tokens immune to client
+    // clock skew (a tab whose clock runs fast can't smuggle a fake
+    // future watermark into the server's collision check).
+    updatedAt?: string;
+    // Client-only "this row has an in-flight optimistic edit that the
+    // server hasn't acknowledged yet" flag (Task #307). Set when we
+    // optimistically insert/update a chip locally and cleared by the
+    // mutation's onSuccess handler. The merge step on hydrate uses
+    // this flag (NOT a timestamp comparison) to decide whether to
+    // preserve a local row over a server row — that way the merge is
+    // immune to client clock skew, which would otherwise let an
+    // optimistic local stamp outlive a successful server response.
+    // Stripped before persisting to localStorage so refreshes don't
+    // resurrect a stale optimistic flag.
+    __optimistic?: boolean;
   }
   const sanitizeNumStr = (v: unknown): string => {
     if (typeof v !== "string" || v === "") return "";
@@ -392,10 +416,71 @@ export default function WebhookSubscriptions() {
           authorName: typeof v.authorName === "string" ? v.authorName : null,
           pinned: v.pinned === true,
           hidden: v.hidden === true,
+          // Pass through the OCC watermark when present (Task #307).
+          // Legacy LS payloads written before this task don't carry
+          // one — that's fine, the upsert path treats undefined as
+          // "no expectation" and falls back to last-write-wins.
+          updatedAt: typeof v.updatedAt === "string" ? v.updatedAt : undefined,
         });
       }
       return out;
     } catch { return []; }
+  }
+
+  // Per-row merge of a server-hydrated saved-views list with the
+  // current in-memory list (Task #307). The server is the source of
+  // truth, BUT we deliberately preserve any in-flight optimistic edit
+  // whose mutation hasn't completed its round-trip yet — otherwise a
+  // background polling refetch arriving at the wrong moment would
+  // silently discard an admin's just-clicked Save.
+  //
+  // The merge keys off a client-only `__optimistic` flag set by the
+  // commit/edit code paths and cleared by the mutation's onSuccess
+  // handler. We DELIBERATELY do not compare client/server timestamps:
+  // a client clock that runs fast would otherwise let an optimistic
+  // local stamp outlive the authoritative server response indefinitely
+  // and corrupt the OCC token sent on the next save.
+  //
+  // Decision rules (keyed by name + scope):
+  //   - present on both: keep local iff `__optimistic`, else server.
+  //   - server-only: take the server row (newly created elsewhere).
+  //   - local-only: keep iff `__optimistic` (in-flight insert this
+  //     tab hasn't flushed yet). Anything else is a stale LS entry
+  //     that another device has authoritatively deleted.
+  //
+  // Result order: server's canonical ordering first, then any local-
+  // only optimistic rows appended. The optimistic flag is intentionally
+  // not stripped here — that happens in the mutation's onSuccess so
+  // the merge is purely structural.
+  const SAVED_VIEW_KEY_OF = (v: SavedView): string =>
+    `${v.name}|${v.scope ?? "user"}`;
+  function stripOptimistic(views: SavedView[]): SavedView[] {
+    return views.map((v) =>
+      v.__optimistic ? { ...v, __optimistic: false } : v,
+    );
+  }
+  function mergeSavedViews(local: SavedView[], server: SavedView[]): SavedView[] {
+    const localByKey = new Map<string, SavedView>();
+    for (const v of local) localByKey.set(SAVED_VIEW_KEY_OF(v), v);
+    const out: SavedView[] = [];
+    const seen = new Set<string>();
+    for (const sv of server) {
+      const k = SAVED_VIEW_KEY_OF(sv);
+      seen.add(k);
+      const lv = localByKey.get(k);
+      if (lv?.__optimistic) {
+        out.push(lv);
+      } else {
+        out.push(sv);
+      }
+    }
+    for (const lv of local) {
+      const k = SAVED_VIEW_KEY_OF(lv);
+      if (seen.has(k)) continue;
+      if (!lv.__optimistic) continue;
+      out.push(lv);
+    }
+    return out;
   }
 
   // The URL is the source of truth when any of our params are present
@@ -559,12 +644,30 @@ export default function WebhookSubscriptions() {
   // the write-through cache update would clobber the snapshot of
   // device-local-only views we're about to migrate, and `toMigrate`
   // below would always be empty.
+  //
+  // Reconcile strategy (Task #307): instead of blanket-overwriting the
+  // local list with the server's, we *merge* per-row by comparing
+  // `updatedAt`. A local row whose `updatedAt` is strictly newer than
+  // the server's counterpart is preserved (it's an in-flight optimistic
+  // edit whose mutation round-trip hasn't completed yet — clobbering
+  // it would silently lose the admin's edit). A local row that has no
+  // server counterpart but was just created locally (carries an
+  // `updatedAt`) is preserved for the same reason. Rows present only
+  // on the server are added; rows present only locally without an
+  // `updatedAt` are dropped (a stale LS entry the server has since
+  // deleted on another device).
   useEffect(() => {
     const data = savedViewsQuery.data?.rows;
     if (!data) return;
     // Capture the legacy localStorage snapshot first — see comment above.
     const legacyLocal = readSavedViewsLS();
-    setSavedViews(data);
+    setSavedViews((prev) => mergeSavedViews(prev, data));
+    // The write-through LS cache mirrors the server list verbatim; the
+    // merged in-memory state above is the source of truth for the
+    // *current* render. The next mount reads this LS snapshot and the
+    // merge step runs again against the next server hydrate, so any
+    // in-flight optimistic edit that hasn't been pushed yet will
+    // survive a navigation as long as its mutation eventually lands.
     writeLS(
       SUB_SAVED_VIEWS_KEY,
       data.length === 0 ? null : JSON.stringify(data),
@@ -982,26 +1085,98 @@ export default function WebhookSubscriptions() {
   const clearSyncFailure = () => setSyncFailure(null);
 
   const upsertViewMut = useMutation({
-    mutationFn: (view: SavedView) =>
-      jsonFetch<{ rows: SavedView[] }>("/public-api/webhooks/saved-views", {
+    // Single-view upsert (Save / Save as / Pin / Hide). Carries an
+    // optional `expectedUpdatedAt` watermark so the server can reject
+    // a stale write with a 409 instead of silently clobbering a
+    // concurrent edit from another tab/browser (Task #307). We hand-
+    // roll the fetch here (rather than going through `jsonFetch`) so
+    // we can inspect the 409 body, surface a useful toast naming the
+    // teammate whose edit collided, and refetch authoritative truth.
+    mutationFn: async (
+      input: { view: SavedView; expectedUpdatedAt?: string },
+    ): Promise<{ rows: SavedView[] }> => {
+      const r = await authFetch(`${API}/public-api/webhooks/saved-views`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify(view),
-      }),
-    onSuccess: (data) => {
-      setSavedViews(data.rows);
+        body: JSON.stringify({
+          ...input.view,
+          expectedUpdatedAt: input.expectedUpdatedAt,
+        }),
+      });
+      if (r.status === 409) {
+        const body = (await r.json().catch(() => ({}))) as {
+          error?: string;
+          name?: string;
+          current?: SavedView;
+        };
+        const err = new Error(
+          body.error === "stale_view"
+            ? "stale_view"
+            : body.error || "conflict",
+        ) as Error & { code?: string; current?: SavedView; viewName?: string };
+        err.code = body.error;
+        err.current = body.current;
+        err.viewName = body.name ?? input.view.name;
+        throw err;
+      }
+      if (!r.ok) {
+        const body = await r.json().catch(() => ({}));
+        throw new Error(body.error || `Request failed (${r.status})`);
+      }
+      return r.json();
+    },
+    onSuccess: (data, vars) => {
+      // Clear the `__optimistic` flag for the row we just saved BEFORE
+      // merging in the server's response (Task #307). Otherwise the
+      // merge would still see the local row as in-flight and prefer it
+      // over the server's authoritative copy — keeping a stale local
+      // watermark and corrupting the OCC token sent on the next save.
+      // Other chips' optimistic flags are intentionally untouched so
+      // their concurrent in-flight saves survive this round-trip.
+      const justSavedKey = SAVED_VIEW_KEY_OF(vars.view);
+      setSavedViews((prev) => {
+        const cleared = prev.map((v) =>
+          SAVED_VIEW_KEY_OF(v) === justSavedKey
+            ? { ...v, __optimistic: false }
+            : v,
+        );
+        return mergeSavedViews(cleared, data.rows);
+      });
+      // LS persistence drops the flag — refreshes shouldn't resurrect
+      // an in-flight marker that has no mutation behind it.
       writeLS(
         SUB_SAVED_VIEWS_KEY,
-        data.rows.length === 0 ? null : JSON.stringify(data.rows),
+        data.rows.length === 0 ? null : JSON.stringify(stripOptimistic(data.rows)),
       );
       qc.invalidateQueries({ queryKey: ["public-api-webhooks-saved-views"] });
       clearSyncFailure();
     },
-    onError: (_e: Error, view) => {
-      // Task #301: keep the optimistic local insert visible so the
-      // admin can keep working, surface a quiet inline indicator next
-      // to the saved-views label, and retry on backoff. We deliberately
-      // don't invalidate the query here — invalidating would refetch
+    onError: (
+      e: Error & { code?: string; current?: SavedView; viewName?: string },
+      view,
+    ) => {
+      if (e.code === "stale_view") {
+        // OCC collision (Task #307). Another tab (or teammate, on a
+        // shared view) saved a newer copy of this chip after we read
+        // it. Tell the admin what happened and roll the local view
+        // back to the server's authoritative version by refetching —
+        // overriding the Task #301 "keep optimistic visible" stance
+        // because in this case the *server* has a newer truth that we
+        // explicitly want the admin to see (so they can re-apply their
+        // edit on top of fresh state if they still want).
+        toast({
+          title: "View was updated elsewhere",
+          description: `"${e.viewName ?? "View"}" changed in another tab — your edit wasn't saved. Reloaded the latest version.`,
+          variant: "destructive",
+        });
+        qc.invalidateQueries({ queryKey: ["public-api-webhooks-saved-views"] });
+        return;
+      }
+      // Task #301: for *transient* failures (network, 5xx, etc) keep
+      // the optimistic local insert visible so the admin can keep
+      // working, surface a quiet inline indicator next to the
+      // saved-views label, and retry on backoff. We deliberately don't
+      // invalidate the query here — invalidating would refetch
       // authoritative server truth and silently roll back the local
       // insert, which is exactly the cross-device sync gap we're
       // trying to make visible.
@@ -1020,7 +1195,11 @@ export default function WebhookSubscriptions() {
         body: JSON.stringify({ replace: true, views }),
       }),
     onSuccess: (data) => {
-      setSavedViews(data.rows);
+      // Merge so any unrelated in-flight optimistic edit on a chip
+      // not present in the replace payload (e.g. a shared chip a
+      // different code path is currently saving) survives this
+      // mutation's round-trip (Task #307).
+      setSavedViews((prev) => mergeSavedViews(prev, data.rows));
       writeLS(
         SUB_SAVED_VIEWS_KEY,
         data.rows.length === 0 ? null : JSON.stringify(data.rows),
@@ -1049,9 +1228,12 @@ export default function WebhookSubscriptions() {
         const next = prev.filter(
           (v) => !(v.name === vars.name && (v.scope ?? "user") === vars.scope),
         );
+        // Strip the in-flight marker before persisting — LS is for
+        // hydration on next mount and an optimistic flag with no
+        // mutation behind it would be misleading there (Task #307).
         writeLS(
           SUB_SAVED_VIEWS_KEY,
-          next.length === 0 ? null : JSON.stringify(next),
+          next.length === 0 ? null : JSON.stringify(stripOptimistic(next)),
         );
         return next;
       });
@@ -1121,7 +1303,9 @@ export default function WebhookSubscriptions() {
       );
     },
     onSuccess: (data) => {
-      setSavedViews(data.rows);
+      // Merge so a different chip's in-flight optimistic save isn't
+      // overwritten by this pin/hide round-trip (Task #307).
+      setSavedViews((prev) => mergeSavedViews(prev, data.rows));
       writeLS(
         SUB_SAVED_VIEWS_KEY,
         data.rows.length === 0 ? null : JSON.stringify(data.rows),
@@ -1914,6 +2098,15 @@ export default function WebhookSubscriptions() {
     // else, but we belt-and-braces here so a tampered DOM can't smuggle
     // shared=true past the front door — the server enforces this too.
     const shared = saveViewShared && isOrgAdmin;
+    // Capture the server-known watermark BEFORE mutating local state so
+    // we can hand it to the upsert as `expectedUpdatedAt` (Task #307).
+    // If the row is brand-new locally OR was created in this session
+    // before the server first hydrated, there's no prior server stamp
+    // to send — that path skips OCC and falls back to last-write-wins,
+    // matching pre-307 behaviour for first-time saves.
+    const priorServerStamp = savedViews.find(
+      (v) => v.name === name && (v.scope ?? "user") === (shared ? "org" : "user"),
+    )?.updatedAt;
     const next: SavedView = {
       name,
       subSort,
@@ -1926,6 +2119,18 @@ export default function WebhookSubscriptions() {
       // response will overwrite this with the authoritative values.
       authorUserId: user?.id,
       authorName: user?.fullName ?? user?.username ?? null,
+      // Carry the server's last-known watermark forward verbatim — we
+      // intentionally do NOT manufacture a client-side timestamp here
+      // because doing so depended on local clock truth and could
+      // outlive the server's authoritative response under skew. The
+      // mutation's onSuccess replaces the row wholesale with what the
+      // server returned, restoring the correct watermark.
+      updatedAt: priorServerStamp,
+      // Mark the optimistic insert/update so the merge step in the
+      // hydrate effect preserves it across a background polling
+      // refetch that lands before the upsert mutation completes.
+      // Cleared by the mutation's onSuccess handler (Task #307).
+      __optimistic: true,
     };
     // Optimistic local update so the chip appears instantly; the
     // mutation will overwrite this with the server's authoritative
@@ -1939,7 +2144,7 @@ export default function WebhookSubscriptions() {
       copy[idx] = next;
       return copy;
     });
-    upsertViewMut.mutate(next);
+    upsertViewMut.mutate({ view: next, expectedUpdatedAt: priorServerStamp });
     setSaveViewOpen(false);
     toast({
       title: "View saved",

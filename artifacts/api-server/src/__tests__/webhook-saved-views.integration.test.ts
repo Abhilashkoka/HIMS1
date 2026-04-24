@@ -337,3 +337,204 @@ describe("Task #294: per-user webhook saved views", () => {
     expect((bAfter.body.rows as Array<{ name: string }>).map((v) => v.name)).toContain("B-only chip");
   });
 });
+
+/**
+ * Task #307: cross-tab safety for saved-view upserts.
+ *
+ * Each row in the GET payload now carries an `updatedAt` server
+ * watermark. The single-view POST path optionally accepts an
+ * `expectedUpdatedAt` token; if it doesn't match the current row's
+ * watermark the server rejects with 409 / { error: "stale_view",
+ * current } so the conflicting tab can refresh and re-apply instead
+ * of silently clobbering a teammate's (or another tab's) edit.
+ *
+ * The two userA tokens (laptop + tablet) act as the two browser tabs.
+ */
+describe("Task #307: optimistic-concurrency for saved-view upserts", () => {
+  // Each test uses its own view name so cleanup doesn't have to be
+  // shared, and so the tests can run in any order without crosstalk.
+  it("includes a per-row updatedAt watermark on GET", async () => {
+    const name = "OCC: watermark";
+    await request()
+      .post("/api/public-api/webhooks/saved-views")
+      .set("Authorization", `Bearer ${userATokenLaptop}`)
+      .send({ name, subSort: "bytes_desc", minMb: "1", minRows: "", subUrlQuery: "" })
+      .expect(200);
+    const r = await request()
+      .get("/api/public-api/webhooks/saved-views")
+      .set("Authorization", `Bearer ${userATokenLaptop}`);
+    const row = (r.body.rows as Array<{ name: string; updatedAt?: string }>).find(
+      (v) => v.name === name,
+    );
+    expect(row).toBeDefined();
+    expect(typeof row!.updatedAt).toBe("string");
+    // Sanity check — should be a parseable ISO timestamp from the recent past.
+    const t = Date.parse(row!.updatedAt!);
+    expect(Number.isFinite(t)).toBe(true);
+    expect(Date.now() - t).toBeLessThan(60_000);
+    expect(Date.now() - t).toBeGreaterThanOrEqual(0);
+  });
+
+  it("upserts without expectedUpdatedAt remain last-write-wins (back-compat)", async () => {
+    const name = "OCC: legacy client";
+    await request()
+      .post("/api/public-api/webhooks/saved-views")
+      .set("Authorization", `Bearer ${userATokenLaptop}`)
+      .send({ name, subSort: "bytes_desc", minMb: "1", minRows: "", subUrlQuery: "" })
+      .expect(200);
+    // No token sent — should win even though the row already exists.
+    const r = await request()
+      .post("/api/public-api/webhooks/saved-views")
+      .set("Authorization", `Bearer ${userATokenLaptop}`)
+      .send({ name, subSort: "rows_desc", minMb: "", minRows: "5", subUrlQuery: "" });
+    expect(r.status).toBe(200);
+    const row = (r.body.rows as Array<{ name: string; subSort: string; minRows: string }>).find(
+      (v) => v.name === name,
+    );
+    expect(row?.subSort).toBe("rows_desc");
+    expect(row?.minRows).toBe("5");
+  });
+
+  it("upsert with matching expectedUpdatedAt succeeds and bumps the watermark", async () => {
+    const name = "OCC: matching token";
+    await request()
+      .post("/api/public-api/webhooks/saved-views")
+      .set("Authorization", `Bearer ${userATokenLaptop}`)
+      .send({ name, subSort: "bytes_desc", minMb: "1", minRows: "", subUrlQuery: "" })
+      .expect(200);
+    const before = await request()
+      .get("/api/public-api/webhooks/saved-views")
+      .set("Authorization", `Bearer ${userATokenLaptop}`);
+    const beforeRow = (before.body.rows as Array<{ name: string; updatedAt: string }>).find(
+      (v) => v.name === name,
+    )!;
+    // Wait a tick so the new updated_at is strictly later than the
+    // captured token (Postgres now() resolves to microseconds, but
+    // a wall-clock millisecond gap keeps the assertion robust).
+    await new Promise((r) => setTimeout(r, 5));
+    const r = await request()
+      .post("/api/public-api/webhooks/saved-views")
+      .set("Authorization", `Bearer ${userATokenLaptop}`)
+      .send({
+        name,
+        subSort: "rows_desc",
+        minMb: "",
+        minRows: "9",
+        subUrlQuery: "",
+        expectedUpdatedAt: beforeRow.updatedAt,
+      });
+    expect(r.status).toBe(200);
+    const after = (r.body.rows as Array<{ name: string; updatedAt: string; minRows: string }>).find(
+      (v) => v.name === name,
+    )!;
+    expect(after.minRows).toBe("9");
+    expect(Date.parse(after.updatedAt)).toBeGreaterThan(Date.parse(beforeRow.updatedAt));
+  });
+
+  it("rejects multi-tab edit collision with 409 stale_view and returns the current row", async () => {
+    // Simulates: laptop tab and tablet tab both load the same view.
+    // Tablet saves first; laptop's save now carries a stale token and
+    // must be rejected so the laptop's edit doesn't silently clobber
+    // the tablet's.
+    const name = "OCC: multi-tab collision";
+    // Both tabs' shared starting point.
+    await request()
+      .post("/api/public-api/webhooks/saved-views")
+      .set("Authorization", `Bearer ${userATokenLaptop}`)
+      .send({ name, subSort: "bytes_desc", minMb: "10", minRows: "", subUrlQuery: "" })
+      .expect(200);
+    // Both tabs read the same watermark (this is the moment both tabs
+    // hydrated the chip and started editing).
+    const initial = await request()
+      .get("/api/public-api/webhooks/saved-views")
+      .set("Authorization", `Bearer ${userATokenLaptop}`);
+    const sharedToken = (
+      initial.body.rows as Array<{ name: string; updatedAt: string }>
+    ).find((v) => v.name === name)!.updatedAt;
+    // Tablet tab saves first.
+    await new Promise((r) => setTimeout(r, 5));
+    const tablet = await request()
+      .post("/api/public-api/webhooks/saved-views")
+      .set("Authorization", `Bearer ${userATokenTablet}`)
+      .send({
+        name,
+        subSort: "rows_desc",
+        minMb: "",
+        minRows: "100",
+        subUrlQuery: "",
+        expectedUpdatedAt: sharedToken,
+      });
+    expect(tablet.status).toBe(200);
+    // Laptop tab now tries to save with the now-stale token.
+    const laptop = await request()
+      .post("/api/public-api/webhooks/saved-views")
+      .set("Authorization", `Bearer ${userATokenLaptop}`)
+      .send({
+        name,
+        subSort: "url_asc",
+        minMb: "999",
+        minRows: "",
+        subUrlQuery: "stripe",
+        expectedUpdatedAt: sharedToken,
+      });
+    expect(laptop.status).toBe(409);
+    expect(laptop.body.error).toBe("stale_view");
+    expect(laptop.body.name).toBe(name);
+    // The 409 hands back what's actually on the server now so the
+    // laptop UI can show the conflicting state without an extra GET.
+    expect(laptop.body.current).toBeDefined();
+    expect(laptop.body.current.minRows).toBe("100");
+    expect(laptop.body.current.subSort).toBe("rows_desc");
+    // And nothing the laptop tab tried to write actually landed.
+    const final = await request()
+      .get("/api/public-api/webhooks/saved-views")
+      .set("Authorization", `Bearer ${userATokenLaptop}`);
+    const finalRow = (
+      final.body.rows as Array<{
+        name: string;
+        subSort: string;
+        minMb: string;
+        minRows: string;
+        subUrlQuery: string;
+      }>
+    ).find((v) => v.name === name)!;
+    expect(finalRow.subSort).toBe("rows_desc");
+    expect(finalRow.minRows).toBe("100");
+    expect(finalRow.minMb).toBe("");
+    expect(finalRow.subUrlQuery).toBe("");
+  });
+
+  it("rejects with 409 stale_view when the row has been deleted under us", async () => {
+    const name = "OCC: deleted under us";
+    await request()
+      .post("/api/public-api/webhooks/saved-views")
+      .set("Authorization", `Bearer ${userATokenLaptop}`)
+      .send({ name, subSort: "bytes_desc", minMb: "1", minRows: "", subUrlQuery: "" })
+      .expect(200);
+    const initial = await request()
+      .get("/api/public-api/webhooks/saved-views")
+      .set("Authorization", `Bearer ${userATokenLaptop}`);
+    const token = (
+      initial.body.rows as Array<{ name: string; updatedAt: string }>
+    ).find((v) => v.name === name)!.updatedAt;
+    // Tablet deletes the chip.
+    await request()
+      .delete(`/api/public-api/webhooks/saved-views/${encodeURIComponent(name)}`)
+      .set("Authorization", `Bearer ${userATokenTablet}`)
+      .expect(200);
+    // Laptop tries to save the now-missing chip with an old token.
+    const r = await request()
+      .post("/api/public-api/webhooks/saved-views")
+      .set("Authorization", `Bearer ${userATokenLaptop}`)
+      .send({
+        name,
+        subSort: "rows_desc",
+        minMb: "",
+        minRows: "5",
+        subUrlQuery: "",
+        expectedUpdatedAt: token,
+      });
+    expect(r.status).toBe(409);
+    expect(r.body.error).toBe("stale_view");
+  });
+});
