@@ -10,7 +10,7 @@ import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
-import { Webhook, Plus, Trash2, GitBranch, Globe, Send, RotateCw, ChevronRight, Copy, Tags, Database, Info, AlertTriangle, LineChart as LineChartIcon, ArrowDown, ArrowUp, ArrowUpDown } from "lucide-react";
+import { Webhook, Plus, Trash2, GitBranch, Globe, Send, RotateCw, ChevronRight, Copy, Tags, Database, Info, AlertTriangle, LineChart as LineChartIcon, ArrowDown, ArrowUp, ArrowUpDown, Bookmark, X } from "lucide-react";
 import {
   ComposedChart, Bar, Line, XAxis, YAxis, Tooltip, ResponsiveContainer,
   CartesianGrid, ReferenceLine, Cell, Legend,
@@ -281,6 +281,14 @@ export default function WebhookSubscriptions() {
   // against the subscription URL. Persisted across reloads so admins
   // troubleshooting the same partner don't have to retype it.
   const SUB_URL_KEY = "hims.webhookSubs.url";
+  // Saved filter views (Task #288). Admins can name the current sort +
+  // threshold + URL-filter combination so a recurring monitoring view
+  // ("Heavy webhooks > 50MB") becomes a one-click chip and a shareable
+  // link resolves by name (?view=Heavy%20webhooks%20%3E%2050MB) rather
+  // than by opaque param soup. Persisted in localStorage so they
+  // survive reloads; not synced server-side (per-admin convenience,
+  // not org policy).
+  const SUB_SAVED_VIEWS_KEY = "hims.webhookSubs.savedViews";
   // readLS / writeLS / readNumericLS are hoisted to module scope (top of
   // file) so the deliveries-log filters can share them.
   // Includes the URL and Branch sort modes added in #272 so a persisted
@@ -292,15 +300,85 @@ export default function WebhookSubscriptions() {
     "branch_asc", "branch_desc",
   ];
 
-  // The URL is the source of truth when any of our three params are present
+  // SavedView: a named bundle of (sort + threshold filters + URL
+  // substring filter). `name` is user-chosen; the rest mirrors the
+  // in-memory filter state. Stored as a JSON array under
+  // SUB_SAVED_VIEWS_KEY. `subUrlQuery` was added when this view feature
+  // and the per-partner URL filter (#284) were rebased together so a
+  // saved view captures the full filter combo, not just sort/thresholds.
+  interface SavedView {
+    name: string;
+    subSort: SubSort;
+    minMb: string;
+    minRows: string;
+    subUrlQuery: string;
+  }
+  const sanitizeNumStr = (v: unknown): string => {
+    if (typeof v !== "string" || v === "") return "";
+    const n = Number(v);
+    return Number.isFinite(n) && n >= 0 ? v : "";
+  };
+  function readSavedViewsLS(): SavedView[] {
+    const raw = readLS(SUB_SAVED_VIEWS_KEY);
+    if (!raw) return [];
+    try {
+      const parsed = JSON.parse(raw);
+      if (!Array.isArray(parsed)) return [];
+      const seen = new Set<string>();
+      const out: SavedView[] = [];
+      for (const v of parsed) {
+        if (!v || typeof v.name !== "string") continue;
+        const name = v.name.trim();
+        if (!name || seen.has(name)) continue;
+        seen.add(name);
+        const sort: SubSort = (VALID_SORTS as string[]).includes(v.subSort)
+          ? (v.subSort as SubSort)
+          : null;
+        out.push({
+          name,
+          subSort: sort,
+          minMb: sanitizeNumStr(v.minMb),
+          minRows: sanitizeNumStr(v.minRows),
+          subUrlQuery: typeof v.subUrlQuery === "string" ? v.subUrlQuery : "",
+        });
+      }
+      return out;
+    } catch { return []; }
+  }
+
+  // The URL is the source of truth when any of our params are present
   // (so a pasted link reproduces the view exactly); localStorage is only
   // consulted when the URL is bare. `useSearch` keeps us subscribed so
-  // back/forward navigation also re-syncs state below.
+  // back/forward navigation also re-syncs state below. A `view=<name>`
+  // param is preferred over the raw filter params: it resolves against
+  // the persisted saved-views list and applies that view's filters
+  // verbatim. Unknown view names fall back to whatever raw params are
+  // also present, then to "no URL state".
   const search = useSearch();
   function readUrlParams(
     qs: string,
-  ): { subSort: SubSort; minMb: string; minRows: string; subUrlQuery: string } | null {
+    views: SavedView[],
+  ): {
+    subSort: SubSort;
+    minMb: string;
+    minRows: string;
+    subUrlQuery: string;
+    viewName: string | null;
+  } | null {
     const p = new URLSearchParams(qs);
+    const viewParam = p.get("view");
+    if (viewParam) {
+      const v = views.find((x) => x.name === viewParam);
+      if (v) {
+        return {
+          subSort: v.subSort,
+          minMb: v.minMb,
+          minRows: v.minRows,
+          subUrlQuery: v.subUrlQuery,
+          viewName: v.name,
+        };
+      }
+    }
     if (
       !p.has("subSort") && !p.has("minMb") && !p.has("minRows") && !p.has("url")
     ) return null;
@@ -318,11 +396,21 @@ export default function WebhookSubscriptions() {
       minMb: sanitizeNum(p.get("minMb")),
       minRows: sanitizeNum(p.get("minRows")),
       subUrlQuery: p.get("url") ?? "",
+      viewName: null,
     };
   }
 
+  // Saved-views state. Read once at mount; updates flow through
+  // setSavedViews and persist via the effect below. The initial URL
+  // parse uses this same snapshot so a `view=` link resolves on the
+  // very first render.
+  const [savedViews, setSavedViews] = useState<SavedView[]>(() => readSavedViewsLS());
+
   const [subSort, setSubSort] = useState<SubSort>(() => {
-    const fromUrl = readUrlParams(typeof window === "undefined" ? "" : window.location.search);
+    const fromUrl = readUrlParams(
+      typeof window === "undefined" ? "" : window.location.search,
+      readSavedViewsLS(),
+    );
     if (fromUrl) return fromUrl.subSort;
     const raw = readLS(SUB_SORT_KEY);
     return (VALID_SORTS as string[]).includes(raw ?? "") ? (raw as SubSort) : null;
@@ -353,17 +441,26 @@ export default function WebhookSubscriptions() {
   // on read so garbage in localStorage falls back to "no filter".
   // (readNumericLS is defined at module scope alongside readLS/writeLS.)
   const [minMb, setMinMb] = useState<string>(() => {
-    const fromUrl = readUrlParams(typeof window === "undefined" ? "" : window.location.search);
+    const fromUrl = readUrlParams(
+      typeof window === "undefined" ? "" : window.location.search,
+      readSavedViewsLS(),
+    );
     if (fromUrl) return fromUrl.minMb;
     return readNumericLS(SUB_MIN_MB_KEY);
   });
   const [minRows, setMinRows] = useState<string>(() => {
-    const fromUrl = readUrlParams(typeof window === "undefined" ? "" : window.location.search);
+    const fromUrl = readUrlParams(
+      typeof window === "undefined" ? "" : window.location.search,
+      readSavedViewsLS(),
+    );
     if (fromUrl) return fromUrl.minRows;
     return readNumericLS(SUB_MIN_ROWS_KEY);
   });
   const [subUrlQuery, setSubUrlQuery] = useState<string>(() => {
-    const fromUrl = readUrlParams(typeof window === "undefined" ? "" : window.location.search);
+    const fromUrl = readUrlParams(
+      typeof window === "undefined" ? "" : window.location.search,
+      readSavedViewsLS(),
+    );
     if (fromUrl) return fromUrl.subUrlQuery;
     return readLS(SUB_URL_KEY) ?? "";
   });
@@ -443,6 +540,12 @@ export default function WebhookSubscriptions() {
   useEffect(() => { writeLS(SUB_MIN_MB_KEY, minMb.trim()); }, [minMb]);
   useEffect(() => { writeLS(SUB_MIN_ROWS_KEY, minRows.trim()); }, [minRows]);
   useEffect(() => { writeLS(SUB_URL_KEY, subUrlQuery.trim()); }, [subUrlQuery]);
+  useEffect(() => {
+    writeLS(
+      SUB_SAVED_VIEWS_KEY,
+      savedViews.length === 0 ? null : JSON.stringify(savedViews),
+    );
+  }, [savedViews]);
   // Reset to the first page whenever the sort/filter change — otherwise
   // an admin who was on page 7 and then narrows the filter to two
   // matching rows would see an empty table. Page-size resets are
@@ -452,38 +555,138 @@ export default function WebhookSubscriptions() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [subSort, minMb, minRows, subUrlQuery]);
 
+  // The currently active saved view (if any) is derived from state:
+  // the first saved view whose sort + threshold filters match the
+  // in-memory ones exactly. Derivation (rather than a separate
+  // "selected" state field) means changing any input or sort
+  // automatically deselects, and the URL writeback below stays
+  // consistent without bookkeeping.
+  const activeView = useMemo(() => {
+    return savedViews.find(
+      (v) =>
+        v.subSort === subSort &&
+        v.minMb.trim() === minMb.trim() &&
+        v.minRows.trim() === minRows.trim() &&
+        v.subUrlQuery.trim() === subUrlQuery.trim(),
+    ) ?? null;
+  }, [savedViews, subSort, minMb, minRows, subUrlQuery]);
+
   // Re-sync state from the URL whenever it changes post-mount (back/forward,
   // or a sibling component navigating). URL wins when any of our params are
   // present; bare URL leaves the existing in-memory state alone so we don't
-  // wipe the localStorage-derived defaults.
+  // wipe the localStorage-derived defaults. `savedViews` is included as a
+  // dep so a `view=` link that arrived before the views list was loaded
+  // (e.g. from a cross-tab storage sync) still resolves once the list
+  // shows up.
   useEffect(() => {
-    const fromUrl = readUrlParams(search);
+    const fromUrl = readUrlParams(search, savedViews);
     if (!fromUrl) return;
     setSubSort((prev) => (prev === fromUrl.subSort ? prev : fromUrl.subSort));
     setMinMb((prev) => (prev === fromUrl.minMb ? prev : fromUrl.minMb));
     setMinRows((prev) => (prev === fromUrl.minRows ? prev : fromUrl.minRows));
     setSubUrlQuery((prev) => (prev === fromUrl.subUrlQuery ? prev : fromUrl.subUrlQuery));
-  }, [search]);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [search, savedViews]);
 
   // Mirror state into the URL via replaceState (not push) so history isn't
   // flooded as the admin tweaks knobs. Unrelated query params are preserved.
+  // When the current state matches a saved view exactly, prefer the
+  // shorter `?view=<name>` form over the raw `subSort/minMb/minRows`
+  // soup — same result on resolve, much friendlier to share/read.
   useEffect(() => {
     if (typeof window === "undefined") return;
     const params = new URLSearchParams(window.location.search);
-    if (subSort) params.set("subSort", subSort); else params.delete("subSort");
-    const mb = minMb.trim();
-    if (mb) params.set("minMb", mb); else params.delete("minMb");
-    const rw = minRows.trim();
-    if (rw) params.set("minRows", rw); else params.delete("minRows");
-    const uq = subUrlQuery.trim();
-    if (uq) params.set("url", uq); else params.delete("url");
+    if (activeView) {
+      // The view name carries the full filter combo (sort + thresholds
+      // + URL filter), so the raw param soup is redundant.
+      params.set("view", activeView.name);
+      params.delete("subSort");
+      params.delete("minMb");
+      params.delete("minRows");
+      params.delete("url");
+    } else {
+      params.delete("view");
+      if (subSort) params.set("subSort", subSort); else params.delete("subSort");
+      const mb = minMb.trim();
+      if (mb) params.set("minMb", mb); else params.delete("minMb");
+      const rw = minRows.trim();
+      if (rw) params.set("minRows", rw); else params.delete("minRows");
+      const uq = subUrlQuery.trim();
+      if (uq) params.set("url", uq); else params.delete("url");
+    }
     const qs = params.toString();
     const next = `${window.location.pathname}${qs ? `?${qs}` : ""}${window.location.hash}`;
     const current = `${window.location.pathname}${window.location.search}${window.location.hash}`;
     if (next !== current) {
       window.history.replaceState(window.history.state, "", next);
     }
-  }, [subSort, minMb, minRows, subUrlQuery]);
+  }, [subSort, minMb, minRows, subUrlQuery, activeView]);
+
+  // Apply a saved view to the live filter state. Pulled out so the
+  // chip click handler and any future "load view" entry point share
+  // one implementation.
+  function applySavedView(v: SavedView) {
+    setSubSort(v.subSort);
+    setMinMb(v.minMb);
+    setMinRows(v.minRows);
+    setSubUrlQuery(v.subUrlQuery);
+  }
+  function deleteSavedView(name: string) {
+    setSavedViews((prev) => prev.filter((v) => v.name !== name));
+  }
+
+  // Save-view dialog state (open + name input). Kept separate from
+  // savedViews so opening the dialog with a pre-filled name doesn't
+  // accidentally mutate the persisted list.
+  const [saveViewOpen, setSaveViewOpen] = useState(false);
+  const [saveViewName, setSaveViewName] = useState("");
+  const [saveViewError, setSaveViewError] = useState<string | null>(null);
+  function openSaveViewDialog() {
+    setSaveViewName("");
+    setSaveViewError(null);
+    setSaveViewOpen(true);
+  }
+  function commitSavedView() {
+    const name = saveViewName.trim();
+    if (!name) {
+      setSaveViewError("Please enter a name for this view.");
+      return;
+    }
+    if (name.length > 60) {
+      setSaveViewError("Name is too long (max 60 characters).");
+      return;
+    }
+    if (
+      subSort === null &&
+      minMb.trim() === "" &&
+      minRows.trim() === "" &&
+      subUrlQuery.trim() === ""
+    ) {
+      setSaveViewError("Set a sort or filter before saving a view.");
+      return;
+    }
+    const next: SavedView = {
+      name,
+      subSort,
+      minMb: minMb.trim(),
+      minRows: minRows.trim(),
+      subUrlQuery: subUrlQuery.trim(),
+    };
+    setSavedViews((prev) => {
+      // Replace by name (case-sensitive) so re-saving an existing
+      // chip just updates its filters.
+      const idx = prev.findIndex((v) => v.name === name);
+      if (idx === -1) return [...prev, next];
+      const copy = prev.slice();
+      copy[idx] = next;
+      return copy;
+    });
+    setSaveViewOpen(false);
+    toast({
+      title: "View saved",
+      description: `"${name}" is now a quick-pick chip above the filter row.`,
+    });
+  }
 
   const subsQuery = useQuery<{
     rows: Subscription[];
@@ -1334,6 +1537,51 @@ export default function WebhookSubscriptions() {
               ? `${subsFilteredTotal} of ${subsTotal} subscription${subsTotal === 1 ? "" : "s"} match the filter.`
               : `${subsTotal} subscription${subsTotal === 1 ? "" : "s"}.`}
           </CardDescription>
+          {savedViews.length > 0 && (
+            <div
+              className="flex flex-wrap items-center gap-2 pt-2"
+              data-testid="block-saved-views"
+            >
+              <span className="text-xs uppercase tracking-wide text-muted-foreground mr-1">
+                Saved views
+              </span>
+              {savedViews.map((v) => {
+                const isActive = activeView?.name === v.name;
+                return (
+                  <span
+                    key={v.name}
+                    className={`inline-flex items-center rounded-full border text-xs ${
+                      isActive
+                        ? "border-primary bg-primary/10 text-primary"
+                        : "border-input bg-background text-foreground"
+                    }`}
+                    data-testid={`chip-saved-view-${v.name}`}
+                    data-active={isActive ? "1" : "0"}
+                  >
+                    <button
+                      type="button"
+                      onClick={() => applySavedView(v)}
+                      className="px-2.5 py-1 hover:underline"
+                      title={`Apply view "${v.name}"`}
+                      data-testid={`button-apply-saved-view-${v.name}`}
+                    >
+                      {v.name}
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => deleteSavedView(v.name)}
+                      className="px-1.5 py-1 text-muted-foreground hover:text-destructive border-l border-inherit"
+                      title={`Delete view "${v.name}"`}
+                      data-testid={`button-delete-saved-view-${v.name}`}
+                      aria-label={`Delete view ${v.name}`}
+                    >
+                      <X className="h-3 w-3" />
+                    </button>
+                  </span>
+                );
+              })}
+            </div>
+          )}
           <div className="flex flex-wrap items-end gap-3 pt-2">
             <div className="flex flex-col gap-1">
               <Label htmlFor="filter-sub-url" className="text-xs text-muted-foreground">
@@ -1430,6 +1678,26 @@ export default function WebhookSubscriptions() {
             >
               <Copy className="h-3.5 w-3.5 mr-1" />
               Copy link
+            </Button>
+            <Button
+              type="button"
+              size="sm"
+              variant="outline"
+              onClick={openSaveViewDialog}
+              disabled={
+                subSort === null && minMb.trim() === "" && minRows.trim() === ""
+              }
+              title={
+                subSort === null && minMb.trim() === "" && minRows.trim() === ""
+                  ? "Set a sort or threshold first, then save the view."
+                  : activeView
+                    ? `Already saved as "${activeView.name}". Save again to rename.`
+                    : "Save the current sort + threshold under a name."
+              }
+              data-testid="button-save-subs-view"
+            >
+              <Bookmark className="h-3.5 w-3.5 mr-1" />
+              {activeView ? "Save as…" : "Save view"}
             </Button>
           </div>
         </CardHeader>
@@ -2351,6 +2619,56 @@ export default function WebhookSubscriptions() {
               </Button>
             ) : null}
             <Button variant="ghost" onClick={() => setDetailId(null)}>Close</Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
+
+      <Dialog open={saveViewOpen} onOpenChange={(open) => { if (!open) setSaveViewOpen(false); }}>
+        <DialogContent data-testid="dialog-save-subs-view">
+          <DialogHeader>
+            <DialogTitle>Save filter view</DialogTitle>
+            <DialogDescription>
+              Give this combination of sort + thresholds a friendly name.
+              It will appear as a quick-pick chip above the filter row, and
+              the copy-link button will use the name (e.g. <code>?view={saveViewName.trim() || "Heavy webhooks"}</code>) so the shared link reads cleanly.
+            </DialogDescription>
+          </DialogHeader>
+          <div className="space-y-2">
+            <Label htmlFor="input-saved-view-name">View name</Label>
+            <Input
+              id="input-saved-view-name"
+              value={saveViewName}
+              onChange={(e) => { setSaveViewName(e.target.value); setSaveViewError(null); }}
+              placeholder="Heavy webhooks > 50MB"
+              maxLength={60}
+              data-testid="input-saved-view-name"
+              onKeyDown={(e) => {
+                if (e.key === "Enter") { e.preventDefault(); commitSavedView(); }
+              }}
+            />
+            <div className="text-xs text-muted-foreground">
+              Captures sort: <strong>{subSort ?? "default"}</strong>
+              {minMb.trim() && <>; storage &gt; <strong>{minMb.trim()} MB</strong></>}
+              {minRows.trim() && <>; rows &gt; <strong>{minRows.trim()}</strong></>}.
+            </div>
+            {saveViewError && (
+              <p className="text-sm text-destructive" data-testid="text-saved-view-error">
+                {saveViewError}
+              </p>
+            )}
+            {savedViews.some((v) => v.name === saveViewName.trim()) && saveViewName.trim() !== "" && (
+              <p className="text-xs text-amber-600 dark:text-amber-400" data-testid="text-saved-view-overwrite">
+                A view named "{saveViewName.trim()}" already exists. Saving will update it.
+              </p>
+            )}
+          </div>
+          <DialogFooter>
+            <Button variant="ghost" onClick={() => setSaveViewOpen(false)} data-testid="button-saved-view-cancel">
+              Cancel
+            </Button>
+            <Button onClick={commitSavedView} data-testid="button-saved-view-confirm">
+              Save view
+            </Button>
           </DialogFooter>
         </DialogContent>
       </Dialog>
