@@ -465,11 +465,10 @@ export default function WebhookSubscriptions() {
   // tombstone is live, `mergeSavedViews` treats the row as if the
   // server had already dropped it.
   const pendingDeleteKeysRef = useRef<Set<string>>(new Set());
-  function stripOptimistic(views: SavedView[]): SavedView[] {
-    return views.map((v) =>
-      v.__optimistic ? { ...v, __optimistic: false } : v,
-    );
-  }
+  // (Task #326 dropped the previously-defined `stripOptimistic` helper
+  // that used to live here — the centralized savedViews→LS write-
+  // through effect now mirrors in-memory state including __optimistic
+  // flags, so no caller needed it any more.)
   function mergeSavedViews(local: SavedView[], server: SavedView[]): SavedView[] {
     const tombstones = pendingDeleteKeysRef.current;
     const localByKey = new Map<string, SavedView>();
@@ -682,16 +681,12 @@ export default function WebhookSubscriptions() {
     // Capture the legacy localStorage snapshot first — see comment above.
     const legacyLocal = readSavedViewsLS();
     setSavedViews((prev) => mergeSavedViews(prev, data));
-    // The write-through LS cache mirrors the server list verbatim; the
-    // merged in-memory state above is the source of truth for the
-    // *current* render. The next mount reads this LS snapshot and the
-    // merge step runs again against the next server hydrate, so any
-    // in-flight optimistic edit that hasn't been pushed yet will
-    // survive a navigation as long as its mutation eventually lands.
-    writeLS(
-      SUB_SAVED_VIEWS_KEY,
-      data.length === 0 ? null : JSON.stringify(data),
-    );
+    // The savedViews → LS write-through is now centralised in a single
+    // effect that mirrors the in-memory (merged) state, so we no longer
+    // explicitly write the server list here. That's deliberate: writing
+    // the server list verbatim here used to silently overwrite any
+    // optimistic local entry whose retry hadn't landed yet — exactly
+    // the cross-device sync gap Task #326 is meant to plug.
     if (userIdForMigration == null) return;
     const migratedRaw = readLS(SUB_SAVED_VIEWS_MIGRATED_KEY);
     let migratedSet: Set<string>;
@@ -815,10 +810,8 @@ export default function WebhookSubscriptions() {
         if (!r.ok) throw new Error(`migrate_failed_${r.status}`);
         const body = (await r.json()) as { rows: SavedView[] };
         setSavedViews(body.rows);
-        writeLS(
-          SUB_SAVED_VIEWS_KEY,
-          body.rows.length === 0 ? null : JSON.stringify(body.rows),
-        );
+        // savedViews → LS persistence is now handled by a centralised
+        // write-through effect, so we don't write here directly.
         qc.invalidateQueries({ queryKey: ["public-api-webhooks-saved-views"] });
         finish();
         toast({
@@ -1080,29 +1073,123 @@ export default function WebhookSubscriptions() {
   // failure state — matching the task spec ("a retry happens
   // automatically when the next change is made or after a short
   // backoff; once a sync succeeds the indicator clears").
+  // Each saved-views sync mutation (upsert / wholesale replace / delete /
+  // shared-pref) carries its full retry input here so the backoff retry
+  // below can re-issue it byte-for-byte without going back through the
+  // UI. `input` for upsert is the same `{ view, expectedUpdatedAt }` shape
+  // that `upsertViewMut.mutate(...)` expects, so the OCC token captured
+  // on the original Save survives a reload.
   type PendingSyncOp =
-    | { type: "upsert"; view: SavedView }
+    | { type: "upsert"; input: { view: SavedView; expectedUpdatedAt?: string } }
     | { type: "replace"; views: SavedView[] }
     | { type: "delete"; name: string; scope: "user" | "org" }
     | { type: "sharedPref"; name: string; pinned?: boolean; hidden?: boolean };
-  interface SyncFailure {
+  // Task #326: every queued op is stored independently with its own
+  // attempt counter so a later mutation succeeding can clear ONLY its
+  // own entry instead of nuking the whole queue. The `id` is a stable
+  // key derived from the op so a flapping endpoint that re-fails the
+  // same upsert/delete/pref repeatedly collapses into a single queue
+  // entry (with bumped attempts) rather than piling up duplicates.
+  interface QueuedSyncOp {
+    id: string;
     op: PendingSyncOp;
-    // Number of failures observed for this op chain. Drives the
-    // exponential backoff in the retry effect below; bumped in
-    // onError so a flapping endpoint sleeps longer between attempts
+    // Number of failures observed for THIS op. Drives the exponential
+    // backoff in the retry effect below; bumped in noteSyncFailure so a
+    // flapping endpoint sleeps longer between attempts on this op
     // instead of hammering the API.
     attempts: number;
   }
-  const [syncFailure, setSyncFailure] = useState<SyncFailure | null>(null);
-  const noteSyncFailure = (op: PendingSyncOp) => {
-    setSyncFailure((prev) => ({
-      op,
-      // (prev?.attempts ?? -1) + 1 → first failure starts at 0
-      // (= 4s delay), each subsequent failure bumps the exponent.
-      attempts: (prev?.attempts ?? -1) + 1,
-    }));
+  // Stable key for the queue. Keyed on (type, identity) so the same
+  // logical op (e.g. saving view "Heavy webhooks" twice) collapses into
+  // one queue entry. `replace` is wholesale and has no per-name
+  // identity, so a single sentinel id is fine — a fresh replace just
+  // overwrites the previous one's input.
+  //
+  // sharedPref: pin/unpin and hide/unhide are independent partial
+  // mutations sent as separate calls (`{ pinned }` vs `{ hidden }`),
+  // so the id must include WHICH field set this op is touching.
+  // Otherwise a successful hide could clear the queued retry for an
+  // earlier failed pin on the same chip — the exact class of data-loss
+  // bug Task #326 is closing. The field flags also collapse repeated
+  // attempts on the same field set (e.g. mashing the pin button) into
+  // one queue entry as before.
+  const syncOpId = (op: PendingSyncOp): string => {
+    switch (op.type) {
+      case "upsert":
+        return `upsert:${op.input.view.name}|${op.input.view.scope ?? "user"}`;
+      case "replace":
+        return "replace";
+      case "delete":
+        return `delete:${op.name}|${op.scope}`;
+      case "sharedPref": {
+        const flags =
+          (op.pinned !== undefined ? "p" : "") +
+          (op.hidden !== undefined ? "h" : "");
+        return `sharedPref:${op.name}:${flags || "_"}`;
+      }
+    }
   };
-  const clearSyncFailure = () => setSyncFailure(null);
+  // Persistence for the pending queue (Task #326). Without this, a
+  // page reload would silently drop everything that hadn't synced yet —
+  // exactly the cross-device sync gap the inline indicator is meant
+  // to surface.
+  const SUB_PENDING_SYNC_KEY = "hims.webhookSubs.pendingSyncOps";
+  function readPendingSyncOpsLS(): QueuedSyncOp[] {
+    const raw = readLS(SUB_PENDING_SYNC_KEY);
+    if (!raw) return [];
+    try {
+      const parsed = JSON.parse(raw);
+      if (!Array.isArray(parsed)) return [];
+      const out: QueuedSyncOp[] = [];
+      const seen = new Set<string>();
+      for (const p of parsed) {
+        if (!p || typeof p.id !== "string" || !p.op) continue;
+        const t = p.op?.type;
+        if (t !== "upsert" && t !== "replace" && t !== "delete" && t !== "sharedPref") continue;
+        const attempts = Number(p.attempts);
+        if (!Number.isFinite(attempts) || attempts < 0) continue;
+        if (seen.has(p.id)) continue;
+        seen.add(p.id);
+        out.push({ id: p.id, op: p.op as PendingSyncOp, attempts });
+      }
+      return out;
+    } catch { return []; }
+  }
+  const [pendingSyncOps, setPendingSyncOps] = useState<QueuedSyncOp[]>(
+    () => readPendingSyncOpsLS(),
+  );
+  // Write-through cache for the queue so a reload mid-retry keeps the
+  // op in flight. Cleared key when the queue empties.
+  useEffect(() => {
+    writeLS(
+      SUB_PENDING_SYNC_KEY,
+      pendingSyncOps.length === 0 ? null : JSON.stringify(pendingSyncOps),
+    );
+  }, [pendingSyncOps]);
+  const noteSyncFailure = (op: PendingSyncOp) => {
+    const id = syncOpId(op);
+    setPendingSyncOps((prev) => {
+      const idx = prev.findIndex((p) => p.id === id);
+      if (idx === -1) return [...prev, { id, op, attempts: 0 }];
+      // Same op id failed again — replace the input (the latest
+      // intent wins, e.g. a re-Save with a new sort) and bump the
+      // attempt counter so the next backoff is longer.
+      const next = prev.slice();
+      next[idx] = { id, op, attempts: prev[idx].attempts + 1 };
+      return next;
+    });
+  };
+  // Clear ONLY the matching op from the queue. Crucially does not nuke
+  // the rest — that was the Task #326 bug: a successful save B used
+  // to wipe the indicator and retry timer for an earlier still-failing
+  // save A, and on reload A would silently disappear.
+  const clearSyncOp = (op: PendingSyncOp) => {
+    const id = syncOpId(op);
+    setPendingSyncOps((prev) => {
+      const next = prev.filter((p) => p.id !== id);
+      return next.length === prev.length ? prev : next;
+    });
+  };
 
   const upsertViewMut = useMutation({
     // Single-view upsert (Save / Save as / Pin / Hide). Carries an
@@ -1152,7 +1239,8 @@ export default function WebhookSubscriptions() {
       // over the server's authoritative copy — keeping a stale local
       // watermark and corrupting the OCC token sent on the next save.
       // Other chips' optimistic flags are intentionally untouched so
-      // their concurrent in-flight saves survive this round-trip.
+      // their concurrent in-flight saves survive this round-trip
+      // (Task #326: their queued retries must keep firing).
       const justSavedKey = SAVED_VIEW_KEY_OF(vars.view);
       setSavedViews((prev) => {
         const cleared = prev.map((v) =>
@@ -1162,18 +1250,14 @@ export default function WebhookSubscriptions() {
         );
         return mergeSavedViews(cleared, data.rows);
       });
-      // LS persistence drops the flag — refreshes shouldn't resurrect
-      // an in-flight marker that has no mutation behind it.
-      writeLS(
-        SUB_SAVED_VIEWS_KEY,
-        data.rows.length === 0 ? null : JSON.stringify(stripOptimistic(data.rows)),
-      );
       qc.invalidateQueries({ queryKey: ["public-api-webhooks-saved-views"] });
-      clearSyncFailure();
+      // Task #326: clear ONLY this op from the queue — earlier failed
+      // ops on different views must keep retrying.
+      clearSyncOp({ type: "upsert", input: vars });
     },
     onError: (
       e: Error & { code?: string; current?: SavedView; viewName?: string },
-      view,
+      vars,
     ) => {
       if (e.code === "stale_view" && e.current) {
         // OCC collision (Task #307 + Task #334). Another tab (or
@@ -1190,7 +1274,7 @@ export default function WebhookSubscriptions() {
         // before the modal appears. The "Use theirs" path triggers
         // the refetch instead, and "Keep mine" issues a fresh upsert
         // whose onSuccess does the canonical merge.
-        setStaleViewConflict({ pending: view.view, current: e.current });
+        setStaleViewConflict({ pending: vars.view, current: e.current });
         toast({
           title: "View was updated elsewhere",
           description: `"${e.viewName ?? "View"}" changed in another tab — review the differences and pick which version to keep.`,
@@ -1205,12 +1289,16 @@ export default function WebhookSubscriptions() {
         // back to the pre-#334 behaviour — toast + reload — so the
         // admin still sees authoritative truth instead of being
         // stranded with a phantom save.
+        // Also drop this op from the retry queue (Task #326) — re-
+        // firing it would just collide again until the admin re-applies
+        // their edit on top of fresh state.
         toast({
           title: "View was updated elsewhere",
           description: `"${e.viewName ?? "View"}" changed in another tab — your edit wasn't saved. Reloaded the latest version.`,
           variant: "destructive",
         });
         qc.invalidateQueries({ queryKey: ["public-api-webhooks-saved-views"] });
+        clearSyncOp({ type: "upsert", input: vars });
         return;
       }
       // Task #301: for *transient* failures (network, 5xx, etc) keep
@@ -1221,7 +1309,7 @@ export default function WebhookSubscriptions() {
       // authoritative server truth and silently roll back the local
       // insert, which is exactly the cross-device sync gap we're
       // trying to make visible.
-      noteSyncFailure({ type: "upsert", view });
+      noteSyncFailure({ type: "upsert", input: vars });
     },
   });
   // Wholesale replace mutation: used by the "Manage views" dialog so a
@@ -1235,18 +1323,16 @@ export default function WebhookSubscriptions() {
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ replace: true, views }),
       }),
-    onSuccess: (data) => {
+    onSuccess: (data, views) => {
       // Merge so any unrelated in-flight optimistic edit on a chip
       // not present in the replace payload (e.g. a shared chip a
       // different code path is currently saving) survives this
       // mutation's round-trip (Task #307).
       setSavedViews((prev) => mergeSavedViews(prev, data.rows));
-      writeLS(
-        SUB_SAVED_VIEWS_KEY,
-        data.rows.length === 0 ? null : JSON.stringify(data.rows),
-      );
       qc.invalidateQueries({ queryKey: ["public-api-webhooks-saved-views"] });
-      clearSyncFailure();
+      // Task #326: clear ONLY the replace op — concurrent failed
+      // upsert/delete/sharedPref ops keep retrying.
+      clearSyncOp({ type: "replace", views });
     },
     onError: (_e: Error, views) => {
       // Same Task #301 rationale as upsertViewMut.onError above:
@@ -1274,21 +1360,18 @@ export default function WebhookSubscriptions() {
     },
     onSuccess: (_data, vars) => {
       // Optimistic local trim; the invalidate below re-syncs the truth.
-      setSavedViews((prev) => {
-        const next = prev.filter(
+      // Other rows' __optimistic flags are intentionally preserved so a
+      // concurrent in-flight save on a different chip survives this
+      // round-trip (Task #326).
+      setSavedViews((prev) =>
+        prev.filter(
           (v) => !(v.name === vars.name && (v.scope ?? "user") === vars.scope),
-        );
-        // Strip the in-flight marker before persisting — LS is for
-        // hydration on next mount and an optimistic flag with no
-        // mutation behind it would be misleading there (Task #307).
-        writeLS(
-          SUB_SAVED_VIEWS_KEY,
-          next.length === 0 ? null : JSON.stringify(stripOptimistic(next)),
-        );
-        return next;
-      });
+        ),
+      );
       qc.invalidateQueries({ queryKey: ["public-api-webhooks-saved-views"] });
-      clearSyncFailure();
+      // Task #326: clear ONLY this delete op — earlier failed ops on
+      // other views must keep retrying.
+      clearSyncOp({ type: "delete", name: vars.name, scope: vars.scope });
     },
     onError: (_e: Error, vars) => {
       // Task #301: queue a backoff retry instead of toasting. The
@@ -1324,11 +1407,10 @@ export default function WebhookSubscriptions() {
         },
       ),
     onSuccess: (data) => {
-      setSavedViews(data.rows);
-      writeLS(
-        SUB_SAVED_VIEWS_KEY,
-        data.rows.length === 0 ? null : JSON.stringify(data.rows),
-      );
+      // Merge so a concurrent in-flight optimistic edit on an
+      // unrelated chip (Task #326) survives this round-trip rather
+      // than being clobbered by the server's wholesale snapshot.
+      setSavedViews((prev) => mergeSavedViews(prev, data.rows));
       qc.invalidateQueries({ queryKey: ["public-api-webhooks-saved-views"] });
     },
     onError: (e: Error) => {
@@ -1361,16 +1443,19 @@ export default function WebhookSubscriptions() {
         },
       );
     },
-    onSuccess: (data) => {
+    onSuccess: (data, vars) => {
       // Merge so a different chip's in-flight optimistic save isn't
       // overwritten by this pin/hide round-trip (Task #307).
       setSavedViews((prev) => mergeSavedViews(prev, data.rows));
-      writeLS(
-        SUB_SAVED_VIEWS_KEY,
-        data.rows.length === 0 ? null : JSON.stringify(data.rows),
-      );
       qc.invalidateQueries({ queryKey: ["public-api-webhooks-saved-views"] });
-      clearSyncFailure();
+      // Task #326: clear ONLY this op — concurrent failed saves on
+      // other chips must keep retrying.
+      clearSyncOp({
+        type: "sharedPref",
+        name: vars.name,
+        pinned: vars.pinned,
+        hidden: vars.hidden,
+      });
     },
     onError: (_e: Error, vars) => {
       // Task #301: same backoff-retry treatment as the other saved-
@@ -1384,41 +1469,91 @@ export default function WebhookSubscriptions() {
     },
   });
 
-  // Backoff retry for the most recent failed saved-views sync op
-  // (Task #301). Doubles each attempt, capped at 60s, so a permanently
-  // failing API doesn't burn cycles. When the user makes a fresh
-  // change, that mutation's onSuccess clears `syncFailure` naturally
-  // and the indicator goes away.
+  // Backoff retry for EVERY queued saved-views sync op (Task #326,
+  // building on Task #301). Each queued op gets its own timer with a
+  // delay derived from its own attempt counter so a stable failure on
+  // op A doesn't starve a fresher op B (and vice versa). Each timer is
+  // capped at 60s so a permanently failing API doesn't burn cycles.
+  // When a mutation succeeds, its onSuccess clears just that op from
+  // the queue; the array reference change here cancels and reschedules
+  // the surviving timers — those keep their `attempts` so their delays
+  // stay correct.
   useEffect(() => {
-    if (!syncFailure) return;
-    const delay = Math.min(60_000, 4_000 * 2 ** syncFailure.attempts);
-    const timer = setTimeout(() => {
-      const op = syncFailure.op;
-      switch (op.type) {
-        case "upsert":
-          upsertViewMut.mutate(op.view);
-          break;
-        case "replace":
-          replaceViewsMut.mutate(op.views);
-          break;
-        case "delete":
-          deleteViewMut.mutate({ name: op.name, scope: op.scope });
-          break;
-        case "sharedPref":
-          sharedPrefMut.mutate({
-            name: op.name,
-            pinned: op.pinned,
-            hidden: op.hidden,
-          });
-          break;
-      }
-    }, delay);
-    return () => clearTimeout(timer);
+    if (pendingSyncOps.length === 0) return;
+    const timers: ReturnType<typeof setTimeout>[] = [];
+    for (const queued of pendingSyncOps) {
+      const delay = Math.min(60_000, 4_000 * 2 ** queued.attempts);
+      const timer = setTimeout(() => {
+        const op = queued.op;
+        switch (op.type) {
+          case "upsert":
+            upsertViewMut.mutate(op.input);
+            break;
+          case "replace":
+            replaceViewsMut.mutate(op.views);
+            break;
+          case "delete":
+            deleteViewMut.mutate({ name: op.name, scope: op.scope });
+            break;
+          case "sharedPref":
+            sharedPrefMut.mutate({
+              name: op.name,
+              pinned: op.pinned,
+              hidden: op.hidden,
+            });
+            break;
+        }
+      }, delay);
+      timers.push(timer);
+    }
+    return () => { for (const t of timers) clearTimeout(t); };
     // The four mutate functions are stable references from TanStack
     // Query — listing them here would just churn the dependency
     // array without changing behavior.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [syncFailure]);
+  }, [pendingSyncOps]);
+
+  // Belt-and-braces reconciliation on mount (Task #326): if a previous
+  // session crashed mid-mutation and left a savedView with an
+  // __optimistic flag in localStorage but its corresponding upsert op
+  // never made it into the persisted retry queue, re-queue an upsert
+  // op for it now so the work isn't silently dropped on the next
+  // refetch. Runs once after savedViews and pendingSyncOps have
+  // hydrated from LS; the `[]` deps are intentional — we only want the
+  // initial-mount snapshot, not every render.
+  useEffect(() => {
+    setPendingSyncOps((prevQueue) => {
+      let next = prevQueue;
+      for (const v of savedViews) {
+        if (!v.__optimistic) continue;
+        const id = `upsert:${v.name}|${v.scope ?? "user"}`;
+        if (next.some((p) => p.id === id)) continue;
+        const op: PendingSyncOp = {
+          type: "upsert",
+          input: { view: v, expectedUpdatedAt: v.updatedAt },
+        };
+        if (next === prevQueue) next = prevQueue.slice();
+        next.push({ id, op, attempts: 0 });
+      }
+      return next;
+    });
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
+  // Single source of truth for the savedViews LS write-through cache
+  // (Task #326). Persisting in-memory state directly — instead of
+  // writing the server's response in each onSuccess — is what keeps
+  // optimistic local entries alive across a page reload until their
+  // queued retry actually lands. The hydrate/migration/mutation paths
+  // that used to write here directly have been simplified to trust
+  // this effect.
+  useEffect(() => {
+    writeLS(
+      SUB_SAVED_VIEWS_KEY,
+      savedViews.length === 0 ? null : JSON.stringify(savedViews),
+    );
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [savedViews]);
 
   const [subSort, setSubSort] = useState<SubSort>(() => {
     const fromUrl = readUrlParams(
@@ -1817,9 +1952,10 @@ export default function WebhookSubscriptions() {
   useEffect(() => { writeLS(SUB_MIN_MB_KEY, minMb.trim()); }, [minMb]);
   useEffect(() => { writeLS(SUB_MIN_ROWS_KEY, minRows.trim()); }, [minRows]);
   useEffect(() => { writeLS(SUB_URL_KEY, subUrlQuery.trim()); }, [subUrlQuery]);
-  // savedViews persistence is handled by the upsert/delete mutations
-  // and the migration effect above (write-through to localStorage as a
-  // fast-path cache for the next mount). No standalone effect needed.
+  // savedViews → localStorage write-through is handled by a single
+  // dedicated effect alongside the saved-views sync mutations above
+  // (Task #326: persisting in-memory state — including in-flight
+  // optimistic entries — keeps unsynced edits alive across reloads).
   // Reset to the first page whenever the sort/filter change — otherwise
   // an admin who was on page 7 and then narrows the filter to two
   // matching rows would see an empty table. Page-size resets are
@@ -3298,21 +3434,27 @@ export default function WebhookSubscriptions() {
               <span className="text-xs uppercase tracking-wide text-muted-foreground mr-1">
                 Saved views
               </span>
-              {syncFailure && (
-                // Task #301: quiet inline indicator that fires when a
-                // saved-views sync (save / rename / reorder / delete /
-                // shared-pref) failed. The retry effect above will keep
-                // re-trying on backoff and the next successful sync
-                // (either the auto-retry or the admin's next change)
-                // will clear this back out.
+              {pendingSyncOps.length > 0 && (
+                // Task #301 + #326: quiet inline indicator that fires
+                // when one or more saved-views syncs (save / rename /
+                // reorder / delete / shared-pref) are still queued for
+                // retry. Stays visible until EVERY queued op has
+                // succeeded — a later mutation succeeding no longer
+                // hides the indicator while an earlier op is still
+                // pending. Count is shown when more than one op is
+                // pending so admins can tell at a glance whether the
+                // queue is draining.
                 <span
                   className="inline-flex items-center gap-1 text-xs text-amber-700 dark:text-amber-300"
                   role="status"
                   data-testid="status-saved-views-sync-failed"
-                  title="Your latest saved-views change hasn't reached the server yet. We'll keep retrying automatically; other devices will catch up once it succeeds."
+                  data-pending-count={pendingSyncOps.length}
+                  title="Some saved-views changes haven't reached the server yet. We'll keep retrying automatically; other devices will catch up once they succeed."
                 >
                   <AlertTriangle className="h-3 w-3" aria-hidden="true" />
-                  Last sync failed, retrying…
+                  {pendingSyncOps.length === 1
+                    ? "1 change pending sync, retrying…"
+                    : `${pendingSyncOps.length} changes pending sync, retrying…`}
                 </span>
               )}
               {defaultView && (
