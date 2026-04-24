@@ -1011,9 +1011,10 @@ export async function recordSharedViewEvent(opts: {
 
 /**
  * Return shared-view events for the given org, strictly newer than the
- * given event id, excluding events authored by the calling admin (so
- * the actor doesn't get a toast about their own change). Capped to a
- * small limit because the frontend renders one toast per row.
+ * given event id, optionally excluding events authored by the calling
+ * admin (so the toast pipeline doesn't notify the actor about their own
+ * change). Capped to a small limit because the frontend renders one
+ * toast per row.
  *
  * We key the cursor off the event id (a SERIAL primary key) rather
  * than `created_at`, because the id watermark we return below is a
@@ -1028,28 +1029,55 @@ export async function recordSharedViewEvent(opts: {
  *   - When no rows are returned: the cursor the caller sent (so we
  *     don't move forward at all and any in-flight insert with a
  *     smaller id can still be picked up on a later poll).
+ *
+ * `oldestId` is the lowest id in the returned batch (or null when the
+ * batch is empty). The history panel (Task #315) feeds this back as
+ * `beforeId` to fetch the next page of older events — the toast poll
+ * doesn't use it.
+ *
+ * `beforeId` is the inverse cursor used by the history panel for
+ * paging backwards: when set, only events with `id < beforeId` are
+ * returned. Combined with `excludeUserId === undefined` (omit from the
+ * query string) the same endpoint serves both the per-actor toast
+ * stream and the org-wide audit history without forking routes.
  */
 export async function listSharedViewEvents(opts: {
   orgId: number;
-  excludeUserId: number;
+  excludeUserId?: number;
   sinceId?: number;
+  beforeId?: number;
   limit?: number;
-}): Promise<{ events: SharedViewEvent[]; nextCursor: number }> {
+}): Promise<{
+  events: SharedViewEvent[];
+  nextCursor: number;
+  oldestId: number | null;
+}> {
   await bootstrapSavedViews();
   const { orgId, excludeUserId } = opts;
   const limit = Math.min(Math.max(opts.limit ?? 20, 1), 100);
   const sinceId = Number.isFinite(opts.sinceId) && (opts.sinceId ?? 0) >= 0
     ? Number(opts.sinceId)
     : 0;
+  const beforeId = Number.isFinite(opts.beforeId) && (opts.beforeId ?? 0) > 0
+    ? Number(opts.beforeId)
+    : null;
   // Fetch newest-first so when the table grows past `limit` rows the
   // most relevant (most recent) ones are returned. Sort the response
-  // back to ascending so the frontend toasts in chronological order.
+  // back to ascending so the frontend toasts in chronological order
+  // — the history panel re-sorts client-side to render newest-first.
+  const excludeSql = excludeUserId !== undefined && Number.isFinite(excludeUserId)
+    ? sql`AND actor_user_id <> ${excludeUserId}`
+    : sql``;
+  const beforeSql = beforeId !== null
+    ? sql`AND id < ${beforeId}`
+    : sql``;
   const rows = await db.execute(sql`
     SELECT id, actor_user_id, actor_name, view_name, action, created_at
     FROM webhook_shared_view_events
     WHERE org_id = ${orgId}
-      AND actor_user_id <> ${excludeUserId}
+      ${excludeSql}
       AND id > ${sinceId}
+      ${beforeSql}
     ORDER BY id DESC
     LIMIT ${limit}
   `);
@@ -1072,7 +1100,8 @@ export async function listSharedViewEvents(opts: {
   const nextCursor = events.length > 0
     ? events[events.length - 1]!.id
     : sinceId;
-  return { events, nextCursor };
+  const oldestId = events.length > 0 ? events[0]!.id : null;
+  return { events, nextCursor, oldestId };
 }
 
 export async function replaceSavedViews(opts: {

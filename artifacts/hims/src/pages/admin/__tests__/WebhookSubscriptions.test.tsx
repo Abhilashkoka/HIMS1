@@ -62,6 +62,30 @@ let defaultViewResponse: {
 // tests aren't affected.
 let savedViewsPostFailures = 0;
 
+// Task #315: per-test fixture for the shared-view audit history panel.
+// `head` is what the panel's primary query receives on first load (the
+// includeSelf=1 page). `older` keys are the cursor (`beforeId`) value
+// the panel sends and the events to return for that page — letting us
+// drive the "Load older" pagination flow deterministically.
+interface SharedViewEventDTO {
+  id: number;
+  actorUserId: number;
+  actorName: string | null;
+  viewName: string;
+  action: "updated" | "deleted";
+  createdAt: string;
+}
+let sharedViewEventsHead: { events: SharedViewEventDTO[]; nextCursor: number; oldestId: number | null } = {
+  events: [],
+  nextCursor: 0,
+  oldestId: null,
+};
+let sharedViewEventsOlder: Record<string, { events: SharedViewEventDTO[]; nextCursor: number; oldestId: number | null }> = {};
+let sharedViewsRows: Array<Record<string, unknown>> = [];
+// Toggle to make the audit history endpoint return a 500 once, so the
+// component's error branch surfaces. Reset to false in afterEach.
+let sharedViewEventsHeadShouldFail = false;
+
 vi.mock("@/lib/authFetch", () => ({
   authFetch: vi.fn(async (url: string, init?: RequestInit) => {
     const json = (data: unknown, status = 200) =>
@@ -102,6 +126,29 @@ vi.mock("@/lib/authFetch", () => ({
     if (url.includes("/retention-stats")) return json(retentionStats);
     if (url.includes("/deliveries")) return json({ rows: [], total: 0, limit: 50, offset: 0 });
     if (url.includes("/default-view")) return json(defaultViewResponse);
+    // Task #315: shared-view audit history endpoint. Match before the
+    // generic /saved-views handler below so the events sub-path doesn't
+    // get swallowed by the localStorage-driven CRUD branch.
+    if (url.includes("/saved-views/events")) {
+      // Toast pipeline (no includeSelf) — not exercised here, but the
+      // component does kick off that query too on mount, so respond
+      // with an empty page rather than letting it fall through to the
+      // 200 `{}` default (which would 500-shape the toast query).
+      const parsed = new URL(url, "http://x");
+      const includeSelf = parsed.searchParams.get("includeSelf");
+      if (includeSelf !== "1" && includeSelf !== "true") {
+        return json({ events: [], nextCursor: 0, oldestId: null });
+      }
+      const beforeId = parsed.searchParams.get("beforeId");
+      if (beforeId) {
+        const page = sharedViewEventsOlder[beforeId];
+        return json(page ?? { events: [], nextCursor: 0, oldestId: null });
+      }
+      if (sharedViewEventsHeadShouldFail) {
+        return json({ error: "boom" }, 500);
+      }
+      return json(sharedViewEventsHead);
+    }
     // Saved-views CRUD: the page treats this endpoint as the source of
     // truth for the chip row, so returning `{}` (the previous catch-all
     // default) crashed `setSavedViews(data.rows)` and prevented the
@@ -135,9 +182,12 @@ vi.mock("@/lib/authFetch", () => ({
         });
       }
       // GET reflects whatever the localStorage write-through cache
-      // currently holds, so the post-mount hydration effect's per-row
-      // merge converges on the same list and tests that seed views via
-      // localStorage don't see them silently wiped by a refetch.
+      // currently holds — except when a Task #315 test populated the
+      // sharedViewsRows fixture, in which case those rows are returned
+      // directly so the matching-chip lookup for the audit-panel
+      // Apply button has authoritative data without round-tripping
+      // through localStorage.
+      if (sharedViewsRows.length > 0) return json({ rows: sharedViewsRows });
       const ls = window.localStorage.getItem("hims.webhookSubs.savedViews");
       let rows: unknown[] = [];
       if (ls) {
@@ -214,6 +264,11 @@ describe("WebhookSubscriptions retention staleness", () => {
     // toast call history so the next test starts from a clean slate.
     savedViewsPostFailures = 0;
     toastSpy.mockClear();
+    // Task #315: reset the audit-history fixtures too.
+    sharedViewEventsHead = { events: [], nextCursor: 0, oldestId: null };
+    sharedViewEventsOlder = {};
+    sharedViewsRows = [];
+    sharedViewEventsHeadShouldFail = false;
   });
 
   it("shows a relative time alongside the absolute timestamp when the purger is healthy", async () => {
@@ -718,7 +773,11 @@ describe("WebhookSubscriptions retention staleness", () => {
       const indicator = await screen.findByTestId(
         "status-saved-views-sync-failed",
       );
-      expect(indicator).toHaveTextContent(/Last sync failed, retrying/i);
+      // Task #326 reworded the indicator from "Last sync failed,
+      // retrying" to "{N} change(s) pending sync, retrying…" once the
+      // single-slot syncFailure was replaced with a per-op
+      // pendingSyncOps queue.
+      expect(indicator).toHaveTextContent(/pending sync, retrying/i);
       expect(indicator).toHaveAttribute("role", "status");
 
       // (3) Optimistic chip is still on screen — no rollback to a
@@ -1049,5 +1108,228 @@ describe("WebhookSubscriptions retention staleness", () => {
     // Wait for the card to render the relative-time line, then assert no warning row.
     await screen.findByTestId("text-retention-last-purge-relative");
     expect(screen.queryByTestId("text-retention-stale-warning")).not.toBeInTheDocument();
+  });
+
+  // ── Task #315: Recent shared-view changes audit panel ─────────────
+  // The panel pulls the includeSelf=1 history feed, renders one row
+  // per event (newest first), shows an "Apply" button on `updated`
+  // events whose shared chip is still hydrated, exposes a "Load
+  // older" cursor button, and surfaces error/empty states. These
+  // tests use the shared mock fixtures defined at the top of the
+  // file to drive the page through the relevant states without
+  // touching the real backend.
+  const baseRetention = (): RetentionStats => ({
+    ...baseRetentionStats,
+    retentionDays: 30,
+    lastPurgeAt: new Date(NOW - 5 * 60_000).toISOString(),
+    lastPurgeCleared: 0,
+    purgeIntervalMs: 30 * 60_000,
+    purgedCount: 0,
+    totalDeliveries: 0,
+  });
+
+  it("Task #315: empty state — explains the panel will populate when teammates make changes", async () => {
+    retentionStats = baseRetention();
+    renderPage();
+    expect(
+      await screen.findByTestId("text-shared-view-history-empty"),
+    ).toHaveTextContent(/teammates edit or delete a shared view/i);
+    // No rows, no "Load older" button.
+    expect(screen.queryByTestId("list-shared-view-history")).not.toBeInTheDocument();
+    expect(
+      screen.queryByTestId("button-shared-view-history-load-older"),
+    ).not.toBeInTheDocument();
+  });
+
+  it("Task #315: renders rows newest-first with action badge, view name, actor, and relative time", async () => {
+    retentionStats = baseRetention();
+    sharedViewEventsHead = {
+      events: [
+        {
+          id: 12, actorUserId: 9, actorName: "Alex Author",
+          viewName: "Storage rollup", action: "updated",
+          createdAt: new Date(NOW - 3 * 60_000).toISOString(), // 3 min ago
+        },
+        {
+          // actorName is null AND the actor is the current admin
+          // (id 1 in the AuthContext mock) → the row should fall
+          // back to "You" rather than printing the literal name.
+          id: 11, actorUserId: 1, actorName: null,
+          viewName: "Failed only", action: "deleted",
+          createdAt: new Date(NOW - 2 * 60 * 60_000).toISOString(), // 2 hours
+        },
+        {
+          id: 10, actorUserId: 9, actorName: null,
+          viewName: "Old view", action: "updated",
+          createdAt: new Date(NOW - 36 * 60 * 60_000).toISOString(), // 1 day
+        },
+      ],
+      nextCursor: 12,
+      oldestId: 10,
+    };
+    renderPage();
+
+    const list = await screen.findByTestId("list-shared-view-history");
+    const rows = within(list).getAllByRole("listitem");
+    expect(rows.map((r) => r.getAttribute("data-testid"))).toEqual([
+      "row-shared-view-history-12",
+      "row-shared-view-history-11",
+      "row-shared-view-history-10",
+    ]);
+
+    expect(screen.getByTestId("badge-shared-view-history-action-12")).toHaveTextContent("Updated");
+    expect(screen.getByTestId("badge-shared-view-history-action-11")).toHaveTextContent("Deleted");
+
+    expect(screen.getByTestId("text-shared-view-history-name-12")).toHaveTextContent("Storage rollup");
+    expect(screen.getByTestId("text-shared-view-history-when-12")).toHaveTextContent("3 minutes ago");
+    expect(screen.getByTestId("text-shared-view-history-when-11")).toHaveTextContent("2 hours ago");
+    expect(screen.getByTestId("text-shared-view-history-when-10")).toHaveTextContent("1 day ago");
+
+    // Actor display: known name, fallback to "You" for self, fallback
+    // to "Another admin" when name+self both unknown.
+    expect(rows[0]).toHaveTextContent(/by Alex Author/);
+    expect(rows[1]).toHaveTextContent(/by You/);
+    expect(rows[2]).toHaveTextContent(/by Another admin/);
+  });
+
+  it("Task #315: 'updated' rows expose an Apply button only when the matching shared chip is hydrated", async () => {
+    retentionStats = baseRetention();
+    // The page's saved-views query returns the shared chip for view
+    // "Big writes" but NOT for "Ghost view". So the first event's
+    // Apply button should be active and the second's should render
+    // disabled with an explanatory tooltip.
+    sharedViewsRows = [
+      {
+        name: "Big writes",
+        scope: "org",
+        subSort: "bytes_desc",
+        minMb: "10",
+        minRows: "",
+        subUrlQuery: "",
+        authorUserId: 9,
+        authorName: "Alex Author",
+        pinned: false,
+        hidden: false,
+        updatedAt: new Date(NOW - 60_000).toISOString(),
+      },
+    ];
+    sharedViewEventsHead = {
+      events: [
+        {
+          id: 31, actorUserId: 9, actorName: "Alex Author",
+          viewName: "Big writes", action: "updated",
+          createdAt: new Date(NOW - 60_000).toISOString(),
+        },
+        {
+          id: 30, actorUserId: 9, actorName: "Alex Author",
+          viewName: "Ghost view", action: "updated",
+          createdAt: new Date(NOW - 90_000).toISOString(),
+        },
+        {
+          // Deleted rows never get an Apply button regardless of
+          // chip hydration — apply-by-name on a deleted chip would
+          // be a no-op, and showing the button would be misleading.
+          id: 29, actorUserId: 9, actorName: "Alex Author",
+          viewName: "Big writes", action: "deleted",
+          createdAt: new Date(NOW - 120_000).toISOString(),
+        },
+      ],
+      nextCursor: 31,
+      oldestId: 29,
+    };
+
+    renderPage();
+
+    // Apply available for hydrated chip.
+    expect(
+      await screen.findByTestId("button-shared-view-history-apply-31"),
+    ).toBeEnabled();
+    // Apply rendered but disabled with the "no longer available"
+    // tooltip when the chip is gone.
+    const ghostBtn = screen.getByTestId("button-shared-view-history-apply-30-disabled");
+    expect(ghostBtn).toBeDisabled();
+    expect(ghostBtn).toHaveAttribute("title", "This shared view is no longer available.");
+    // Deleted row has no Apply button at all.
+    expect(
+      screen.queryByTestId("button-shared-view-history-apply-29"),
+    ).not.toBeInTheDocument();
+    expect(
+      screen.queryByTestId("button-shared-view-history-apply-29-disabled"),
+    ).not.toBeInTheDocument();
+  });
+
+  it("Task #315: 'Load older' fetches the next page via beforeId cursor and merges newest-first", async () => {
+    retentionStats = baseRetention();
+    // Head page is exactly HISTORY_PAGE_SIZE rows so historyHasMoreOlder
+    // stays true. Use trivial sequential ids so we can predict the
+    // cursor the panel will send.
+    const headEvents: SharedViewEventDTO[] = [];
+    for (let i = 0; i < 50; i++) {
+      const id = 200 - i; // 200, 199, …, 151
+      headEvents.push({
+        id, actorUserId: 9, actorName: "Alex Author",
+        viewName: `View ${id}`, action: "updated",
+        createdAt: new Date(NOW - i * 60_000).toISOString(),
+      });
+    }
+    sharedViewEventsHead = { events: headEvents, nextCursor: 200, oldestId: 151 };
+    // The panel paginates by passing the lowest id it currently
+    // shows (151) as `beforeId`. Stage a short older page so the
+    // "Load older" button vanishes after the second page.
+    sharedViewEventsOlder["151"] = {
+      events: [
+        {
+          id: 150, actorUserId: 9, actorName: "Alex Author",
+          viewName: "Older view A", action: "updated",
+          createdAt: new Date(NOW - 51 * 60_000).toISOString(),
+        },
+        {
+          id: 149, actorUserId: 9, actorName: "Alex Author",
+          viewName: "Older view B", action: "deleted",
+          createdAt: new Date(NOW - 52 * 60_000).toISOString(),
+        },
+      ],
+      nextCursor: 151,
+      oldestId: 149,
+    };
+
+    // Keep fake timers (with shouldAdvanceTime: true so the
+    // react-query microtasks still run) — switching to real timers
+    // here breaks react-query's internal scheduling and leaves the
+    // history query pinned in isLoading. fireEvent works fine with
+    // fake timers, which is all this test needs.
+    renderPage();
+
+    // First wait for the panel to hydrate the head page so the
+    // newest row is in the DOM — only then is the load-older button
+    // eligible to render.
+    await screen.findByTestId("row-shared-view-history-200");
+    const loadOlder = await screen.findByTestId("button-shared-view-history-load-older");
+    fireEvent.click(loadOlder);
+
+    // Both older rows now appended at the bottom of the list.
+    await screen.findByTestId("row-shared-view-history-150");
+    expect(screen.getByTestId("row-shared-view-history-149")).toBeInTheDocument();
+    // Newest still at the top.
+    const list = screen.getByTestId("list-shared-view-history");
+    const ids = within(list)
+      .getAllByRole("listitem")
+      .map((el) => Number(el.getAttribute("data-testid")?.replace("row-shared-view-history-", "")));
+    expect(ids[0]).toBe(200);
+    expect(ids[ids.length - 1]).toBe(149);
+    // Older page was short of the cap so the button has retired.
+    expect(
+      screen.queryByTestId("button-shared-view-history-load-older"),
+    ).not.toBeInTheDocument();
+  });
+
+  it("Task #315: surfaces an error when the history endpoint 500s", async () => {
+    retentionStats = baseRetention();
+    sharedViewEventsHeadShouldFail = true;
+    renderPage();
+    const err = await screen.findByTestId("text-shared-view-history-error");
+    expect(err).toHaveTextContent(/Couldn't load recent changes/);
+    // Error rendered in the empty list — no rows attempted.
+    expect(screen.queryByTestId("list-shared-view-history")).not.toBeInTheDocument();
   });
 });

@@ -796,12 +796,27 @@ router.get(
     // page load instead of having the change appear silently.
     const sinceRaw = Number(req.query.sinceId);
     const sinceId = Number.isFinite(sinceRaw) && sinceRaw > 0 ? sinceRaw : 0;
-    const { events, nextCursor } = await listSharedViewEvents({
+    // Task #315 — the WebhookSubscriptions history panel reuses this
+    // endpoint with `?includeSelf=1` (so admins see their own audit
+    // trail), `?beforeId=` (page older), and an explicit `?limit=` up
+    // to 100. The toast pipeline omits all three so the existing
+    // exclude-actor + sinceId-only behaviour is preserved.
+    const includeSelfRaw = String(req.query.includeSelf ?? "").toLowerCase();
+    const includeSelf = includeSelfRaw === "1" || includeSelfRaw === "true";
+    const beforeRaw = Number(req.query.beforeId);
+    const beforeId = Number.isFinite(beforeRaw) && beforeRaw > 0 ? beforeRaw : undefined;
+    const limitRaw = Number(req.query.limit);
+    const limit = Number.isFinite(limitRaw) && limitRaw > 0
+      ? Math.min(Math.floor(limitRaw), 100)
+      : undefined;
+    const { events, nextCursor, oldestId } = await listSharedViewEvents({
       orgId: orgIdOf(req),
-      excludeUserId: userId,
+      ...(includeSelf ? {} : { excludeUserId: userId }),
       sinceId,
+      ...(beforeId !== undefined ? { beforeId } : {}),
+      ...(limit !== undefined ? { limit } : {}),
     });
-    res.json({ events, nextCursor });
+    res.json({ events, nextCursor, oldestId });
   }
 );
 

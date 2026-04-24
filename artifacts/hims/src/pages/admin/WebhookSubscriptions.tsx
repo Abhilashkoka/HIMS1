@@ -965,6 +965,15 @@ export default function WebhookSubscriptions() {
             userIdForMigration,
           ],
         });
+        // Task #315 — also refresh the audit history panel so a
+        // teammate's just-saved edit appears at the top within
+        // seconds without waiting for the panel's own poll.
+        qc.invalidateQueries({
+          queryKey: [
+            "public-api-webhooks-shared-view-events-history",
+            userIdForMigration,
+          ],
+        });
       });
       // Presence pushes (Task #324). The payload is the full editors
       // snapshot for one shared view; we replace just that view's slot
@@ -1159,6 +1168,131 @@ export default function WebhookSubscriptions() {
     if (!editors || editors.length === 0) return [];
     if (user?.id == null) return editors;
     return editors.filter((e) => e.userId !== user.id);
+  };
+
+  // ── Shared-view audit history panel (Task #315) ───────────────────────
+  // Same `/saved-views/events` endpoint as the toast pipeline, but we
+  // pass `includeSelf=1` so admins see their own audit trail (the
+  // toast use case excludes self to avoid notifying admins about their
+  // own clicks; the history use case is the opposite — they want a
+  // recoverable record of "every shared-view change in this org").
+  // First page = the most recent HISTORY_PAGE_SIZE events; subsequent
+  // pages walk backwards via the `beforeId` cursor returned in
+  // `oldestId`. Older pages are held in component state (rather than
+  // mutated into the react-query cache) so the first page can refetch
+  // freely on SSE/window-focus without us having to merge head + tail
+  // ourselves on every refetch — the merge happens in a memo.
+  const HISTORY_PAGE_SIZE = 50;
+  interface HistoryEventDTO extends SharedViewEventDTO {}
+  const auditHistoryQuery = useQuery<{
+    events: HistoryEventDTO[];
+    nextCursor: number;
+    oldestId: number | null;
+  }>({
+    queryKey: ["public-api-webhooks-shared-view-events-history", userIdForMigration],
+    queryFn: () =>
+      jsonFetch<{ events: HistoryEventDTO[]; nextCursor: number; oldestId: number | null }>(
+        `/public-api/webhooks/saved-views/events?includeSelf=1&limit=${HISTORY_PAGE_SIZE}`,
+      ),
+    enabled: userIdForMigration != null,
+    refetchOnWindowFocus: true,
+    // 60s poll as a safety net; the SSE invalidation above is the
+    // primary freshness mechanism so this can stay relaxed.
+    refetchInterval: 60_000,
+    staleTime: 30_000,
+  });
+  const [historyOlderPages, setHistoryOlderPages] = useState<HistoryEventDTO[]>([]);
+  const [historyHasMoreOlder, setHistoryHasMoreOlder] = useState(true);
+  const [historyLoadingOlder, setHistoryLoadingOlder] = useState(false);
+  const [historyError, setHistoryError] = useState<string | null>(null);
+  // Reset older-page state whenever the active admin changes (shared
+  // browser / user switch) — otherwise the previous admin's older
+  // pages would leak into the next admin's panel.
+  useEffect(() => {
+    setHistoryOlderPages([]);
+    setHistoryHasMoreOlder(true);
+    setHistoryError(null);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [userIdForMigration]);
+  // When the first page's `oldestId` shifts we re-derive whether more
+  // older rows might exist. If the head batch is short of the cap, the
+  // server has nothing older to give us. Guard on `data !== undefined`
+  // — without this, the effect would fire on the initial render
+  // (before the query resolves), see `head.length === 0 < cap`, and
+  // permanently retire the "Load older" button before the head page
+  // had a chance to arrive.
+  useEffect(() => {
+    if (auditHistoryQuery.data === undefined) return;
+    const head = auditHistoryQuery.data.events ?? [];
+    if (head.length < HISTORY_PAGE_SIZE) {
+      setHistoryHasMoreOlder(false);
+    } else {
+      // Head page is full, so the server may have older rows. Re-arm
+      // the cursor button — the previous page may have been short
+      // and retired it; a fresh full page should bring it back.
+      setHistoryHasMoreOlder(true);
+    }
+  }, [auditHistoryQuery.data]);
+  const combinedAuditEvents = useMemo<HistoryEventDTO[]>(() => {
+    const head = auditHistoryQuery.data?.events ?? [];
+    const seen = new Set<number>();
+    const merged: HistoryEventDTO[] = [];
+    for (const ev of [...head, ...historyOlderPages]) {
+      if (seen.has(ev.id)) continue;
+      seen.add(ev.id);
+      merged.push(ev);
+    }
+    // Newest-first for the panel — the toast feed sorts ASC for
+    // chronological replay; the audit panel reads top-down for "what
+    // happened most recently".
+    merged.sort((a, b) => b.id - a.id);
+    return merged;
+  }, [auditHistoryQuery.data, historyOlderPages]);
+  const loadOlderHistory = async () => {
+    if (historyLoadingOlder || !historyHasMoreOlder) return;
+    if (combinedAuditEvents.length === 0) {
+      setHistoryHasMoreOlder(false);
+      return;
+    }
+    const cursor = combinedAuditEvents[combinedAuditEvents.length - 1]!.id;
+    if (!Number.isFinite(cursor) || cursor <= 0) {
+      setHistoryHasMoreOlder(false);
+      return;
+    }
+    setHistoryLoadingOlder(true);
+    setHistoryError(null);
+    try {
+      const res = await jsonFetch<{
+        events: HistoryEventDTO[]; nextCursor: number; oldestId: number | null;
+      }>(
+        `/public-api/webhooks/saved-views/events?includeSelf=1&limit=${HISTORY_PAGE_SIZE}&beforeId=${cursor}`,
+      );
+      const next = res.events ?? [];
+      setHistoryOlderPages((prev) => [...prev, ...next]);
+      if (next.length < HISTORY_PAGE_SIZE) setHistoryHasMoreOlder(false);
+    } catch {
+      setHistoryError("Couldn't load older changes. Try again.");
+    } finally {
+      setHistoryLoadingOlder(false);
+    }
+  };
+  // Compact "X minutes ago" formatter shared with the audit history
+  // rows. Mirrors the bucketing used by `lastPurgeRelative` further
+  // down so the two indicators read consistently. Re-derived per
+  // render so ages stay live without an interval timer.
+  const formatHistoryRelative = (iso: string): string => {
+    const ms = Date.now() - new Date(iso).getTime();
+    if (!Number.isFinite(ms) || ms < 0) return "just now";
+    const sec = Math.floor(ms / 1000);
+    if (sec < 45) return "just now";
+    const min = Math.floor(sec / 60);
+    if (min < 60) return `${min} minute${min === 1 ? "" : "s"} ago`;
+    const hr = Math.floor(min / 60);
+    if (hr < 24) return `${hr} hour${hr === 1 ? "" : "s"} ago`;
+    const d = Math.floor(hr / 24);
+    if (d < 30) return `${d} day${d === 1 ? "" : "s"} ago`;
+    const mo = Math.floor(d / 30);
+    return `${mo} month${mo === 1 ? "" : "s"} ago`;
   };
 
   // ── Saved-views sync resilience (Task #301) ───────────────────────────
@@ -4642,6 +4776,189 @@ export default function WebhookSubscriptions() {
                   Last »
                 </Button>
               </div>
+            </div>
+          )}
+        </CardContent>
+      </Card>
+
+      {/* Task #315 — recoverable audit trail of recent shared-view
+          edits/deletes. Toasts (Task #311) cover the "happening right
+          now" case but vanish on dismiss/offline; this panel lets any
+          admin look back at the last N changes without having to ask
+          the editor directly. Includes the caller's own events on
+          purpose — it's an audit log, not a notification feed. */}
+      <Card data-testid="card-shared-view-history">
+        <CardHeader className="flex flex-row items-start justify-between gap-4">
+          <div>
+            <CardTitle>Recent shared-view changes</CardTitle>
+            <CardDescription>
+              {auditHistoryQuery.isLoading
+                ? "Loading recent changes…"
+                : combinedAuditEvents.length === 0
+                ? "No shared-view changes yet."
+                : `Showing the ${combinedAuditEvents.length} most recent change${combinedAuditEvents.length === 1 ? "" : "s"} across your org.`}
+            </CardDescription>
+          </div>
+          <Button
+            size="sm"
+            variant="outline"
+            onClick={() => {
+              setHistoryError(null);
+              setHistoryOlderPages([]);
+              setHistoryHasMoreOlder(true);
+              void qc.invalidateQueries({
+                queryKey: [
+                  "public-api-webhooks-shared-view-events-history",
+                  userIdForMigration,
+                ],
+              });
+            }}
+            disabled={auditHistoryQuery.isFetching}
+            data-testid="button-shared-view-history-refresh"
+          >
+            <RotateCw className={`h-4 w-4 mr-1 ${auditHistoryQuery.isFetching ? "animate-spin" : ""}`} />
+            Refresh
+          </Button>
+        </CardHeader>
+        <CardContent className="space-y-2">
+          {auditHistoryQuery.isError && (
+            <div
+              className="text-sm text-destructive"
+              role="alert"
+              data-testid="text-shared-view-history-error"
+            >
+              Couldn't load recent changes. Try Refresh.
+            </div>
+          )}
+          {!auditHistoryQuery.isLoading && combinedAuditEvents.length === 0 && !auditHistoryQuery.isError && (
+            <div
+              className="text-sm text-muted-foreground"
+              data-testid="text-shared-view-history-empty"
+            >
+              When teammates edit or delete a shared view, the change will appear here.
+            </div>
+          )}
+          {combinedAuditEvents.length > 0 && (
+            <ul
+              className="divide-y divide-border rounded border"
+              data-testid="list-shared-view-history"
+            >
+              {combinedAuditEvents.map((ev) => {
+                const who = ev.actorName?.trim()
+                  || (ev.actorUserId === userIdForMigration ? "You" : "Another admin");
+                const matchingChip = ev.action === "updated"
+                  ? savedViews.find(
+                      (v) => v.name === ev.viewName && (v.scope ?? "user") === "org",
+                    )
+                  : undefined;
+                return (
+                  <li
+                    key={ev.id}
+                    className="flex flex-wrap items-center gap-x-3 gap-y-1 px-3 py-2"
+                    data-testid={`row-shared-view-history-${ev.id}`}
+                  >
+                    <Badge
+                      variant={ev.action === "deleted" ? "destructive" : "secondary"}
+                      data-testid={`badge-shared-view-history-action-${ev.id}`}
+                    >
+                      {ev.action === "deleted" ? "Deleted" : "Updated"}
+                    </Badge>
+                    <span
+                      className="font-medium truncate max-w-[24rem]"
+                      title={ev.viewName}
+                      data-testid={`text-shared-view-history-name-${ev.id}`}
+                    >
+                      {ev.viewName}
+                    </span>
+                    <span className="text-sm text-muted-foreground">
+                      by {who}
+                    </span>
+                    <span
+                      className="text-sm text-muted-foreground"
+                      title={new Date(ev.createdAt).toLocaleString()}
+                      data-testid={`text-shared-view-history-when-${ev.id}`}
+                    >
+                      {formatHistoryRelative(ev.createdAt)}
+                    </span>
+                    <div className="ml-auto">
+                      {ev.action === "updated" && (
+                        matchingChip ? (
+                          <Button
+                            size="sm"
+                            variant="outline"
+                            onClick={() => {
+                              // Refetch the chip list so Apply lands on the
+                              // freshest server truth, then apply by name.
+                              qc
+                                .invalidateQueries({ queryKey: ["public-api-webhooks-saved-views"] })
+                                .finally(() => {
+                                  const fresh = (
+                                    qc.getQueryData<{ rows: SavedView[] }>([
+                                      "public-api-webhooks-saved-views",
+                                      userIdForMigration,
+                                    ])?.rows ?? savedViews
+                                  ).find(
+                                    (v) =>
+                                      v.name === ev.viewName
+                                      && (v.scope ?? "user") === "org",
+                                  );
+                                  if (fresh) applySavedView(fresh);
+                                });
+                            }}
+                            data-testid={`button-shared-view-history-apply-${ev.id}`}
+                          >
+                            Apply
+                          </Button>
+                        ) : (
+                          // The shared chip the event refers to is
+                          // gone (deleted in a later event, or never
+                          // hydrated for this admin). Keep the row
+                          // visible so the audit trail is complete,
+                          // but disable Apply rather than silently
+                          // omit it — admins should know why nothing
+                          // happens when they expected to click Apply.
+                          <Button
+                            size="sm"
+                            variant="outline"
+                            disabled
+                            title="This shared view is no longer available."
+                            data-testid={`button-shared-view-history-apply-${ev.id}-disabled`}
+                          >
+                            Apply
+                          </Button>
+                        )
+                      )}
+                    </div>
+                  </li>
+                );
+              })}
+            </ul>
+          )}
+          {historyError && (
+            <div
+              className="text-sm text-destructive"
+              role="alert"
+              data-testid="text-shared-view-history-load-older-error"
+            >
+              {historyError}
+            </div>
+          )}
+          {combinedAuditEvents.length > 0 && (
+            <div className="flex items-center justify-between pt-1">
+              <div className="text-xs text-muted-foreground">
+                Older changes are pruned automatically.
+              </div>
+              {historyHasMoreOlder && (
+                <Button
+                  size="sm"
+                  variant="ghost"
+                  onClick={() => { void loadOlderHistory(); }}
+                  disabled={historyLoadingOlder}
+                  data-testid="button-shared-view-history-load-older"
+                >
+                  {historyLoadingOlder ? "Loading…" : "Load older"}
+                </Button>
+              )}
             </div>
           )}
         </CardContent>
