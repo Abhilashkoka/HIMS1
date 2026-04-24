@@ -48,6 +48,7 @@ import {
   deleteSharedSavedView,
   getSharedViewAuthor,
   setSharedViewPref,
+  reorderPinnedSharedViews,
   replaceSavedViews,
   DuplicateSavedViewNameError,
   DuplicateSharedViewNameError,
@@ -431,6 +432,44 @@ router.put(
       orgId: orgIdOf(req), userId, name, pinned, hidden,
     });
     if (!ok) { res.status(404).json({ error: "not_found" }); return; }
+    res.json({ rows: await listSavedViews(orgIdOf(req), userId) });
+  }
+);
+
+// Bulk reorder for the caller's pinned shared chips (Task #319). The
+// body is the desired final order (`{ names: [...] }`); the server
+// renumbers `pin_sort_order` accordingly. Only currently-pinned shared
+// rows for the caller are touched, so a stale name in the list (e.g.
+// the chip was unpinned in another tab between dialog-open and Save)
+// is silently ignored rather than 404. PUT because the result is
+// idempotent — sending the same body twice produces the same state.
+router.put(
+  "/public-api/webhooks/saved-views/shared-prefs-order",
+  requireAuth,
+  requireRole("org_admin", "super_admin", "branch_admin"),
+  async (req, res) => {
+    const userId = userIdOf(req);
+    if (userId == null) { res.status(401).json({ error: "no_user" }); return; }
+    const body = req.body ?? {};
+    if (!Array.isArray(body.names)) {
+      res.status(400).json({ error: "names_required" });
+      return;
+    }
+    // De-dup and trim defensively. Empty/non-string entries are
+    // dropped; an empty resulting list is still accepted (no-op) so
+    // the client doesn't have to special-case "nothing to reorder".
+    const names: string[] = [];
+    const seen = new Set<string>();
+    for (const raw of body.names) {
+      if (typeof raw !== "string") continue;
+      const t = raw.trim();
+      if (!t || seen.has(t)) continue;
+      seen.add(t);
+      names.push(t);
+    }
+    await reorderPinnedSharedViews({
+      orgId: orgIdOf(req), userId, names,
+    });
     res.json({ rows: await listSavedViews(orgIdOf(req), userId) });
   }
 );

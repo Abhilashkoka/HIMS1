@@ -1067,6 +1067,39 @@ export default function WebhookSubscriptions() {
     },
   });
 
+  // Bulk reorder for the caller's pinned shared chips (Task #319).
+  // The body is the desired final order of pinned chip names; the
+  // server renumbers `pin_sort_order` accordingly. Used by the Manage
+  // views dialog so a fresh order lands atomically alongside the
+  // personal renames/reorders.
+  const reorderPinnedSharedMut = useMutation({
+    mutationFn: (names: string[]) =>
+      jsonFetch<{ rows: SavedView[] }>(
+        "/public-api/webhooks/saved-views/shared-prefs-order",
+        {
+          method: "PUT",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ names }),
+        },
+      ),
+    onSuccess: (data) => {
+      setSavedViews(data.rows);
+      writeLS(
+        SUB_SAVED_VIEWS_KEY,
+        data.rows.length === 0 ? null : JSON.stringify(data.rows),
+      );
+      qc.invalidateQueries({ queryKey: ["public-api-webhooks-saved-views"] });
+    },
+    onError: (e: Error) => {
+      toast({
+        title: "Couldn't reorder pinned views",
+        description: e.message,
+        variant: "destructive",
+      });
+      qc.invalidateQueries({ queryKey: ["public-api-webhooks-saved-views"] });
+    },
+  });
+
   // Per-user prefs for shared chips (Task #312): pin to the front of
   // your row, or hide one you don't care about. Both flags are
   // independent and scoped to the calling admin — the underlying
@@ -1673,23 +1706,64 @@ export default function WebhookSubscriptions() {
   // Drag-to-reorder state for the Manage views dialog. `dragIndex` is the
   // row currently being dragged; `dragOverIndex` is the row the cursor is
   // hovering over so we can show a drop indicator. Both reset on drag end.
+  // The pinned-shared section uses its own pair of indices (Task #319) so
+  // a drag in one list doesn't accidentally render drop indicators in the
+  // other.
   const [dragIndex, setDragIndex] = useState<number | null>(null);
   const [dragOverIndex, setDragOverIndex] = useState<number | null>(null);
-  // Manage-views dialog only edits PERSONAL chips. Shared (org-wide)
-  // views have a single canonical ordering set by the author and are
-  // edited via the chip's own controls — bringing them into this
-  // dialog would imply per-user reordering of shared views, which
-  // gets confusing fast (every admin would see a different order).
+  const [pinnedDragIndex, setPinnedDragIndex] = useState<number | null>(null);
+  const [pinnedDragOverIndex, setPinnedDragOverIndex] = useState<number | null>(null);
+  // Task #319: per-user reorder of PINNED shared chips. Only chips the
+  // caller has actually pinned are listed here — unpinned shared chips
+  // have no per-user order. The original snapshot is held alongside so
+  // commit can detect "no actual change" and skip the round-trip.
+  const [pinnedSharedDraftOrder, setPinnedSharedDraftOrder] = useState<string[]>([]);
+  const [pinnedSharedSnapshot, setPinnedSharedSnapshot] = useState<string[]>([]);
+  // Manage-views dialog edits PERSONAL chips for renames/reorders, and
+  // (since Task #319) the per-user order of PINNED shared chips. The
+  // shared chip *content* and global ordering remain author-owned and
+  // are edited via the chip's own controls — only the caller's pin
+  // order is in scope here.
   function openManageViewsDialog() {
     const personalViews = savedViews.filter((v) => (v.scope ?? "user") === "user");
     const drafts: Record<string, string> = {};
     for (const v of personalViews) drafts[v.name] = v.name;
     setViewDrafts(drafts);
     setManageDraftOrder(personalViews.map((v) => v.name));
+    // Snapshot the caller's currently pinned shared chips in the order
+    // the server returned them (which is already the live pin order).
+    const pinnedShared = savedViews
+      .filter((v) => (v.scope ?? "user") === "org" && v.pinned === true)
+      .map((v) => v.name);
+    setPinnedSharedDraftOrder(pinnedShared);
+    setPinnedSharedSnapshot(pinnedShared);
     setManageViewsError(null);
     setDragIndex(null);
     setDragOverIndex(null);
+    setPinnedDragIndex(null);
+    setPinnedDragOverIndex(null);
     setManageViewsOpen(true);
+  }
+  function movePinnedSharedDraft(index: number, delta: -1 | 1) {
+    setPinnedSharedDraftOrder((prev) => {
+      const target = index + delta;
+      if (index < 0 || index >= prev.length) return prev;
+      if (target < 0 || target >= prev.length) return prev;
+      const next = prev.slice();
+      [next[index], next[target]] = [next[target], next[index]];
+      return next;
+    });
+  }
+  function reorderPinnedSharedDraft(from: number, to: number) {
+    setPinnedSharedDraftOrder((prev) => {
+      if (from < 0 || from >= prev.length) return prev;
+      if (to < 0 || to >= prev.length) return prev;
+      if (from === to) return prev;
+      const next = prev.slice();
+      const [moved] = next.splice(from, 1);
+      next.splice(to, 0, moved);
+      return next;
+    });
   }
   function moveManageDraft(index: number, delta: -1 | 1) {
     setManageDraftOrder((prev) => {
@@ -1756,14 +1830,41 @@ export default function WebhookSubscriptions() {
     // in flight. The replace mutation will overwrite this with the
     // server's authoritative ordered list (which includes shared
     // chips) on success, or restore on failure via the onError refetch.
-    const sharedKept = savedViews.filter((v) => (v.scope ?? "user") === "org");
-    setSavedViews([...nextPersonal, ...sharedKept]);
+    // Pinned shared chips are reordered into the caller's chosen
+    // pin order (Task #319) within the shared bucket, with unpinned
+    // shared chips kept after them in their existing relative order.
+    const sharedAll = savedViews.filter((v) => (v.scope ?? "user") === "org");
+    const sharedPinnedIndex = new Map(
+      pinnedSharedDraftOrder.map((name, i) => [name, i] as const),
+    );
+    const sharedReordered = sharedAll.slice().sort((a, b) => {
+      const aRank = sharedPinnedIndex.has(a.name)
+        ? sharedPinnedIndex.get(a.name)!
+        : Number.MAX_SAFE_INTEGER;
+      const bRank = sharedPinnedIndex.has(b.name)
+        ? sharedPinnedIndex.get(b.name)!
+        : Number.MAX_SAFE_INTEGER;
+      return aRank - bRank;
+    });
+    setSavedViews([...nextPersonal, ...sharedReordered]);
     replaceViewsMut.mutate(nextPersonal);
+    // Only fire the pinned-shared reorder if the order actually
+    // changed — re-saving the dialog with no pin reshuffle shouldn't
+    // generate a needless round-trip (or a "Couldn't reorder pinned
+    // views" toast on a transient failure).
+    const pinnedChanged =
+      pinnedSharedDraftOrder.length !== pinnedSharedSnapshot.length ||
+      pinnedSharedDraftOrder.some((n, i) => n !== pinnedSharedSnapshot[i]);
+    if (pinnedChanged) {
+      reorderPinnedSharedMut.mutate(pinnedSharedDraftOrder);
+    }
     setManageViewsOpen(false);
     setManageViewsError(null);
     toast({
       title: "Views updated",
-      description: "Saved view names and order are now synced to your account.",
+      description: pinnedChanged
+        ? "Saved view names, order, and pinned shared chip order are now synced to your account."
+        : "Saved view names and order are now synced to your account.",
     });
   }
   function openSaveViewDialog() {
@@ -4146,13 +4247,15 @@ export default function WebhookSubscriptions() {
             <DialogTitle>Manage saved views</DialogTitle>
             <DialogDescription>
               Rename a view in place, drag the handle to reorder, or use the
-              arrows for keyboard control. Names must be unique.
+              arrows for keyboard control. Names must be unique. Reorder
+              your pinned shared chips below — that order is per-user and
+              doesn't affect what other admins see.
             </DialogDescription>
           </DialogHeader>
           <div className="space-y-2 max-h-[60vh] overflow-y-auto">
             {manageDraftOrder.length === 0 ? (
               <p className="text-sm text-muted-foreground" data-testid="text-manage-views-empty">
-                No saved views yet.
+                No personal saved views yet.
               </p>
             ) : (
               manageDraftOrder.map((original, idx) => {
@@ -4254,6 +4357,118 @@ export default function WebhookSubscriptions() {
               <p className="text-sm text-destructive" data-testid="text-manage-views-error">
                 {manageViewsError}
               </p>
+            )}
+            {pinnedSharedDraftOrder.length > 0 && (
+              <div
+                className="pt-3 mt-3 border-t space-y-2"
+                data-testid="block-pinned-shared-views"
+              >
+                <p className="text-xs uppercase tracking-wide text-muted-foreground">
+                  Pinned shared views
+                </p>
+                {pinnedSharedDraftOrder.map((name, idx) => {
+                  const meta = savedViews.find(
+                    (v) => v.name === name && (v.scope ?? "user") === "org",
+                  );
+                  const isDragging = pinnedDragIndex === idx;
+                  const isDropTarget =
+                    pinnedDragIndex !== null
+                    && pinnedDragOverIndex === idx
+                    && pinnedDragIndex !== idx;
+                  const dropAbove =
+                    isDropTarget && (pinnedDragIndex ?? 0) > idx;
+                  const dropBelow =
+                    isDropTarget && (pinnedDragIndex ?? 0) < idx;
+                  return (
+                    <div
+                      key={`pinned-shared::${name}`}
+                      className={`flex items-center gap-2 rounded-sm transition-colors ${
+                        isDragging ? "opacity-50" : ""
+                      } ${dropAbove ? "border-t-2 border-primary" : ""} ${
+                        dropBelow ? "border-b-2 border-primary" : ""
+                      }`}
+                      data-testid={`row-pinned-shared-view-${name}`}
+                      data-drag-over={isDropTarget ? "1" : "0"}
+                      onDragOver={(e) => {
+                        if (pinnedDragIndex === null) return;
+                        e.preventDefault();
+                        e.dataTransfer.dropEffect = "move";
+                        if (pinnedDragOverIndex !== idx) setPinnedDragOverIndex(idx);
+                      }}
+                      onDrop={(e) => {
+                        if (pinnedDragIndex === null) return;
+                        e.preventDefault();
+                        reorderPinnedSharedDraft(pinnedDragIndex, idx);
+                        setPinnedDragIndex(null);
+                        setPinnedDragOverIndex(null);
+                      }}
+                    >
+                      <button
+                        type="button"
+                        draggable
+                        onDragStart={(e) => {
+                          setPinnedDragIndex(idx);
+                          setPinnedDragOverIndex(idx);
+                          e.dataTransfer.effectAllowed = "move";
+                          try { e.dataTransfer.setData("text/plain", name); } catch {}
+                        }}
+                        onDragEnd={() => {
+                          setPinnedDragIndex(null);
+                          setPinnedDragOverIndex(null);
+                        }}
+                        className="flex h-8 w-6 cursor-grab items-center justify-center text-muted-foreground hover:text-foreground active:cursor-grabbing"
+                        title="Drag to reorder"
+                        aria-label={`Drag to reorder pinned shared view ${name}`}
+                        data-testid={`drag-handle-pinned-shared-view-${name}`}
+                      >
+                        <GripVertical className="h-4 w-4" />
+                      </button>
+                      <div className="flex flex-col">
+                        <Button
+                          type="button"
+                          variant="ghost"
+                          size="icon"
+                          className="h-6 w-6"
+                          onClick={() => movePinnedSharedDraft(idx, -1)}
+                          disabled={idx === 0}
+                          title="Move up"
+                          aria-label={`Move pinned shared view "${name}" up`}
+                          data-testid={`button-move-up-pinned-shared-${name}`}
+                        >
+                          <ArrowUp className="h-3.5 w-3.5" />
+                        </Button>
+                        <Button
+                          type="button"
+                          variant="ghost"
+                          size="icon"
+                          className="h-6 w-6"
+                          onClick={() => movePinnedSharedDraft(idx, 1)}
+                          disabled={idx === pinnedSharedDraftOrder.length - 1}
+                          title="Move down"
+                          aria-label={`Move pinned shared view "${name}" down`}
+                          data-testid={`button-move-down-pinned-shared-${name}`}
+                        >
+                          <ArrowDown className="h-3.5 w-3.5" />
+                        </Button>
+                      </div>
+                      <Pin
+                        className="h-3.5 w-3.5 text-muted-foreground"
+                        aria-hidden="true"
+                      />
+                      <span
+                        className="flex-1 text-sm truncate"
+                        title={
+                          meta?.authorName
+                            ? `Shared with org by ${meta.authorName}`
+                            : "Shared with org"
+                        }
+                      >
+                        {name}
+                      </span>
+                    </div>
+                  );
+                })}
+              </div>
             )}
             {(() => {
               // Task #312 — surface shared chips the caller hid from

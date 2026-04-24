@@ -206,3 +206,155 @@ describe("Task #312: per-user prefs for shared chips", () => {
     expect(pinned.map((r) => r.name)).toEqual(["Heavy partners", "Acme failures"]);
   });
 });
+
+describe("Task #319: admins can reorder pinned shared chips", () => {
+  const reorderUrl = "/api/public-api/webhooks/saved-views/shared-prefs-order";
+
+  // Reset B's prefs and pin all three shared chips in a known order
+  // so each test starts from a deterministic baseline.
+  async function pinAllThreeForB(): Promise<void> {
+    await exec(sql`DELETE FROM webhook_shared_view_prefs WHERE org_id = ${ORG_ID} AND user_id = ${adminBId}`);
+    for (const name of ["Heavy partners", "Acme failures", "Slow finance"]) {
+      const r = await request()
+        .put(`/api/public-api/webhooks/saved-views/shared-prefs/${encodeURIComponent(name)}`)
+        .set("Authorization", `Bearer ${adminBToken}`)
+        .send({ pinned: true });
+      expect(r.status).toBe(200);
+      // Stagger the pinned_at so a buggy implementation that ignores
+      // pin_sort_order would pick a different (chronological) order.
+      await new Promise((rs) => setTimeout(rs, 5));
+    }
+  }
+  function pinnedNames(rows: SavedViewRow[]): string[] {
+    return rows.filter((r) => r.pinned && !r.hidden).map((r) => r.name);
+  }
+
+  it("PUT shared-prefs-order renumbers the caller's pinned shared chips", async () => {
+    await pinAllThreeForB();
+    const before = await listForB();
+    expect(pinnedNames(before)).toEqual(["Heavy partners", "Acme failures", "Slow finance"]);
+
+    const r = await request()
+      .put(reorderUrl)
+      .set("Authorization", `Bearer ${adminBToken}`)
+      .send({ names: ["Slow finance", "Heavy partners", "Acme failures"] });
+    expect(r.status).toBe(200);
+    expect(pinnedNames(r.body.rows as SavedViewRow[])).toEqual([
+      "Slow finance", "Heavy partners", "Acme failures",
+    ]);
+
+    // Re-list to confirm the order persists across requests.
+    const after = await listForB();
+    expect(pinnedNames(after)).toEqual([
+      "Slow finance", "Heavy partners", "Acme failures",
+    ]);
+  });
+
+  it("reorder is per-user — admin A's view of the chips is unaffected", async () => {
+    await pinAllThreeForB();
+    await request()
+      .put(reorderUrl)
+      .set("Authorization", `Bearer ${adminBToken}`)
+      .send({ names: ["Acme failures", "Slow finance", "Heavy partners"] });
+
+    const r = await request()
+      .get("/api/public-api/webhooks/saved-views")
+      .set("Authorization", `Bearer ${adminAToken}`);
+    expect(r.status).toBe(200);
+    // Admin A never pinned these chips, so they appear with pinned=false.
+    const aRows = r.body.rows as SavedViewRow[];
+    const aShared = aRows.filter(
+      (x) => ["Heavy partners", "Acme failures", "Slow finance"].includes(x.name),
+    );
+    for (const row of aShared) {
+      expect(row.pinned).toBe(false);
+    }
+  });
+
+  it("newly pinned chips are appended to the end of the reordered list", async () => {
+    await pinAllThreeForB();
+    // Custom order: Slow first, then Heavy, then Acme.
+    await request()
+      .put(reorderUrl)
+      .set("Authorization", `Bearer ${adminBToken}`)
+      .send({ names: ["Slow finance", "Heavy partners", "Acme failures"] });
+    // Unpin one then re-pin — the re-pin should land at the end of
+    // the pinned list, not jump to the front.
+    await request()
+      .put(`/api/public-api/webhooks/saved-views/shared-prefs/${encodeURIComponent("Slow finance")}`)
+      .set("Authorization", `Bearer ${adminBToken}`)
+      .send({ pinned: false });
+    await request()
+      .put(`/api/public-api/webhooks/saved-views/shared-prefs/${encodeURIComponent("Slow finance")}`)
+      .set("Authorization", `Bearer ${adminBToken}`)
+      .send({ pinned: true });
+    const rows = await listForB();
+    expect(pinnedNames(rows)).toEqual([
+      "Heavy partners", "Acme failures", "Slow finance",
+    ]);
+  });
+
+  it("names not currently pinned are silently ignored", async () => {
+    await pinAllThreeForB();
+    // Pass a name the caller never pinned; it should be skipped, with
+    // the rest reordered as requested.
+    const r = await request()
+      .put(reorderUrl)
+      .set("Authorization", `Bearer ${adminBToken}`)
+      .send({ names: ["Does not exist", "Acme failures", "Heavy partners", "Slow finance"] });
+    expect(r.status).toBe(200);
+    expect(pinnedNames(r.body.rows as SavedViewRow[])).toEqual([
+      "Acme failures", "Heavy partners", "Slow finance",
+    ]);
+  });
+
+  it("PUT without a names array returns 400", async () => {
+    const r = await request()
+      .put(reorderUrl)
+      .set("Authorization", `Bearer ${adminBToken}`)
+      .send({});
+    expect(r.status).toBe(400);
+  });
+
+  it("empty names array is a no-op (200, no changes)", async () => {
+    await pinAllThreeForB();
+    const before = pinnedNames(await listForB());
+    const r = await request()
+      .put(reorderUrl)
+      .set("Authorization", `Bearer ${adminBToken}`)
+      .send({ names: [] });
+    expect(r.status).toBe(200);
+    expect(pinnedNames(r.body.rows as SavedViewRow[])).toEqual(before);
+  });
+
+  it("unpinned shared chips fall back to canonical order even after a previous reorder", async () => {
+    // Pin all three, then deliberately reorder them in reverse so the
+    // stored `pin_sort_order` (3, 2, 1) is opposite to creation order.
+    await pinAllThreeForB();
+    await request()
+      .put(reorderUrl)
+      .set("Authorization", `Bearer ${adminBToken}`)
+      .send({ names: ["Slow finance", "Acme failures", "Heavy partners"] });
+    // Now unpin all three. We intentionally leave `pin_sort_order` in
+    // the row (so re-pinning preserves prior intent) — but the GET
+    // ordering must NOT use that stale value for unpinned chips.
+    for (const name of ["Slow finance", "Acme failures", "Heavy partners"]) {
+      const r = await request()
+        .put(`/api/public-api/webhooks/saved-views/shared-prefs/${encodeURIComponent(name)}`)
+        .set("Authorization", `Bearer ${adminBToken}`)
+        .send({ pinned: false });
+      expect(r.status).toBe(200);
+    }
+    // All three should now appear unpinned, in their canonical
+    // creation order ("Heavy partners", "Acme failures", "Slow finance"),
+    // not in the reversed pin order they were last reshuffled to.
+    const rows = await listForB();
+    const sharedNames = rows
+      .filter((x) => ["Heavy partners", "Acme failures", "Slow finance"].includes(x.name))
+      .map((x) => x.name);
+    expect(sharedNames).toEqual(["Heavy partners", "Acme failures", "Slow finance"]);
+    for (const row of rows.filter((x) => sharedNames.includes(x.name))) {
+      expect(row.pinned).toBe(false);
+    }
+  });
+});

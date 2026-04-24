@@ -67,20 +67,47 @@ export async function bootstrapSavedViews(): Promise<void> {
   // suppression scoped to the caller — the underlying shared row in
   // `webhook_saved_views` is untouched, so other admins still see
   // the chip and the original author's order/content is preserved.
-  // Pinned chips render in pin time order (`pinned_at` ASC) so newly
-  // pinned chips fall in after existing pins rather than reshuffling.
+  // Pinned chips render in `pin_sort_order` order (Task #319 — admins
+  // can drag/arrow them to reshuffle), with `pinned_at` as a tiebreaker
+  // so newly pinned chips fall in after existing pins.
   await db.execute(sql.raw(`
     CREATE TABLE IF NOT EXISTS webhook_shared_view_prefs (
-      org_id      INTEGER     NOT NULL,
-      user_id     INTEGER     NOT NULL,
-      name        TEXT        NOT NULL,
-      hidden      BOOLEAN     NOT NULL DEFAULT false,
-      pinned_at   TIMESTAMPTZ,
-      updated_at  TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+      org_id          INTEGER     NOT NULL,
+      user_id         INTEGER     NOT NULL,
+      name            TEXT        NOT NULL,
+      hidden          BOOLEAN     NOT NULL DEFAULT false,
+      pinned_at       TIMESTAMPTZ,
+      pin_sort_order  INTEGER,
+      updated_at      TIMESTAMPTZ NOT NULL DEFAULT NOW(),
       PRIMARY KEY (org_id, user_id, name)
     );
+    ALTER TABLE webhook_shared_view_prefs
+      ADD COLUMN IF NOT EXISTS pin_sort_order INTEGER;
     CREATE INDEX IF NOT EXISTS webhook_shared_view_prefs_owner_idx
       ON webhook_shared_view_prefs (org_id, user_id);
+  `));
+  // Backfill: any existing pinned row that predates the column gets a
+  // sort_order matching its pin time, so the post-migration order is
+  // identical to the legacy `pinned_at ASC` order admins were already
+  // looking at. ROW_NUMBER() is partitioned per (org_id, user_id) so
+  // each admin's pin list is renumbered independently. No-op once
+  // backfilled — the WHERE filters out rows that already have a value.
+  await db.execute(sql.raw(`
+    WITH ordered AS (
+      SELECT org_id, user_id, name,
+        ROW_NUMBER() OVER (
+          PARTITION BY org_id, user_id
+          ORDER BY pinned_at ASC, name ASC
+        ) - 1 AS rn
+      FROM webhook_shared_view_prefs
+      WHERE pinned_at IS NOT NULL AND pin_sort_order IS NULL
+    )
+    UPDATE webhook_shared_view_prefs p
+    SET pin_sort_order = ordered.rn
+    FROM ordered
+    WHERE p.org_id = ordered.org_id
+      AND p.user_id = ordered.user_id
+      AND p.name = ordered.name
   `));
   bootstrapped = true;
   console.log(`[PublicAPI] ${TABLE} table ready`);
@@ -283,8 +310,9 @@ export async function listSavedViews(
   // Caller-scoped prefs (Task #312) for org-shared chips: a left join
   // exposes the per-user `hidden` flag and `pinned_at` timestamp. The
   // ORDER BY puts pinned shared chips ahead of everything else (in the
-  // order the caller pinned them), then personal chips, then unpinned
-  // shared chips — matching the historical layout for unpinned rows.
+  // order the caller arranged them — Task #319 added per-user
+  // `pin_sort_order`), then personal chips, then unpinned shared
+  // chips — matching the historical layout for unpinned rows.
   // Hidden chips stay in the response (with `hidden=true`) so the
   // Manage-views dialog can offer an "unhide" affordance; the chip
   // row in the UI filters them out.
@@ -293,7 +321,7 @@ export async function listSavedViews(
            v.scope, v.user_id AS author_user_id,
            u.full_name AS author_name,
            v.sort_order, v.created_at,
-           p.pinned_at,
+           p.pinned_at, p.pin_sort_order,
            COALESCE(p.hidden, false) AS hidden
     FROM ${tableExpr()} v
     LEFT JOIN auth_users u ON u.id = v.user_id
@@ -310,7 +338,14 @@ export async function listSavedViews(
         WHEN v.scope = 'org' THEN 2
         ELSE 1
       END,
-      p.pinned_at ASC NULLS LAST,
+      -- Only let pin_sort_order / pinned_at influence ordering for chips
+      -- that are actually pinned right now. Unpinned shared chips may
+      -- carry a stale pin_sort_order from a previous pin (we leave it
+      -- in place rather than nulling on unpin so re-pinning preserves
+      -- intent), and we don't want that to leak into the unpinned
+      -- bucket's canonical sort_order/created_at/name ordering.
+      CASE WHEN p.pinned_at IS NOT NULL THEN p.pin_sort_order END ASC NULLS LAST,
+      CASE WHEN p.pinned_at IS NOT NULL THEN p.pinned_at END ASC NULLS LAST,
       v.sort_order ASC, v.created_at ASC, v.name ASC
   `);
   const list = (rows as unknown as { rows: Array<{
@@ -357,6 +392,26 @@ export async function setSharedViewPref(opts: {
   if (((exists as unknown as { rows: unknown[] }).rows.length ?? 0) === 0) {
     return false;
   }
+  // Pinning a previously-unpinned chip (or a brand-new prefs row) gets
+  // a fresh `pin_sort_order` at the end of the caller's pinned list,
+  // so newly pinned chips slot in after existing pins instead of
+  // jumping the queue. Re-pinning an already-pinned chip leaves both
+  // pinned_at AND pin_sort_order alone — the COALESCE-style preserves
+  // below handle that. Unpinning leaves the old pin_sort_order in
+  // place; it's harmless (pinned_at is the bucket flag) and means the
+  // chip lands back in the same slot if the admin re-pins later.
+  let nextPinOrder: number | null = null;
+  if (pinned === true) {
+    const r = await db.execute(sql`
+      SELECT COALESCE(MAX(pin_sort_order), -1) + 1 AS next
+      FROM webhook_shared_view_prefs
+      WHERE org_id = ${orgId} AND user_id = ${userId}
+        AND pinned_at IS NOT NULL
+    `);
+    nextPinOrder = Number(
+      ((r as unknown as { rows: Array<{ next: number }> }).rows[0]?.next) ?? 0,
+    );
+  }
   // Build the UPSERT column list dynamically so unspecified fields
   // keep their previous value on conflict (rather than being reset to
   // the table default).
@@ -365,22 +420,68 @@ export async function setSharedViewPref(opts: {
     : pinned
       ? sql`COALESCE(webhook_shared_view_prefs.pinned_at, NOW())`
       : sql`NULL`;
+  const pinOrderSql = pinned === undefined
+    ? sql`webhook_shared_view_prefs.pin_sort_order`
+    : pinned
+      ? sql`CASE
+          WHEN webhook_shared_view_prefs.pinned_at IS NOT NULL
+            THEN webhook_shared_view_prefs.pin_sort_order
+          ELSE ${nextPinOrder}
+        END`
+      : sql`webhook_shared_view_prefs.pin_sort_order`;
   const hiddenSql = hidden === undefined
     ? sql`webhook_shared_view_prefs.hidden`
     : sql`${hidden}`;
   const insertPinnedAt = pinned === true ? sql`NOW()` : sql`NULL`;
+  const insertPinOrder = pinned === true ? sql`${nextPinOrder}` : sql`NULL`;
   const insertHidden = hidden === true ? sql`true` : sql`false`;
   await db.execute(sql`
     INSERT INTO webhook_shared_view_prefs
-      (org_id, user_id, name, hidden, pinned_at)
+      (org_id, user_id, name, hidden, pinned_at, pin_sort_order)
     VALUES
-      (${orgId}, ${userId}, ${name}, ${insertHidden}, ${insertPinnedAt})
+      (${orgId}, ${userId}, ${name}, ${insertHidden},
+       ${insertPinnedAt}, ${insertPinOrder})
     ON CONFLICT (org_id, user_id, name) DO UPDATE SET
-      pinned_at  = ${pinnedSql},
-      hidden     = ${hiddenSql},
-      updated_at = NOW()
+      pinned_at      = ${pinnedSql},
+      pin_sort_order = ${pinOrderSql},
+      hidden         = ${hiddenSql},
+      updated_at     = NOW()
   `);
   return true;
+}
+
+/**
+ * Bulk-update `pin_sort_order` for the caller's pinned shared chips.
+ * `names` is the desired final order (index 0 first). Only rows that
+ * exist as a pinned shared chip for the caller are touched — names
+ * the caller never pinned (or that aren't shared chips at all) are
+ * silently skipped, so the route can pass through whatever the client
+ * sent without re-validating against the chip list.
+ *
+ * Names not present in the list keep their existing `pin_sort_order`,
+ * which means they stay in their relative position among the unlisted
+ * pins. The Manage views dialog always sends every currently-pinned
+ * chip though, so this is mostly a safety net for client/server skew.
+ */
+export async function reorderPinnedSharedViews(opts: {
+  orgId: number; userId: number; names: string[];
+}): Promise<void> {
+  await bootstrapSavedViews();
+  const { orgId, userId, names } = opts;
+  if (names.length === 0) return;
+  await db.transaction(async (tx) => {
+    for (let i = 0; i < names.length; i++) {
+      const name = names[i]!;
+      await tx.execute(sql`
+        UPDATE webhook_shared_view_prefs
+        SET pin_sort_order = ${i}, updated_at = NOW()
+        WHERE org_id = ${orgId}
+          AND user_id = ${userId}
+          AND name = ${name}
+          AND pinned_at IS NOT NULL
+      `);
+    }
+  });
 }
 
 export class DuplicateSharedViewNameError extends Error {
