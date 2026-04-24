@@ -86,6 +86,14 @@ let sharedViewsRows: Array<Record<string, unknown>> = [];
 // component's error branch surfaces. Reset to false in afterEach.
 let sharedViewEventsHeadShouldFail = false;
 
+// Task #331: tests can override this handler to control the response
+// of the pinned-shared reorder PUT (success vs failure). Defaults to
+// `null` so unrelated tests fall through to the catch-all `{}` reply
+// and keep their pre-Task #331 behaviour.
+let pinnedReorderHandler:
+  | ((names: string[]) => Promise<Response>)
+  | null = null;
+
 vi.mock("@/lib/authFetch", () => ({
   authFetch: vi.fn(async (url: string, init?: RequestInit) => {
     const json = (data: unknown, status = 200) =>
@@ -115,7 +123,36 @@ vi.mock("@/lib/authFetch", () => ({
           views?: unknown[];
           [k: string]: unknown;
         };
-        if (body.replace) return json({ rows: body.views ?? [] });
+        if (body.replace) {
+          // Task #331: the real /saved-views replace endpoint only owns
+          // personal (user-scope) rows but joins shared/org rows back
+          // into its response from a separate table. Mirror that here
+          // by appending any org rows currently in localStorage so the
+          // page's onSuccess `writeLS(data.rows)` doesn't clobber
+          // shared chips that the caller didn't (and can't) include
+          // in the replace payload — otherwise the pinned-reorder
+          // rollback assertion finds an empty shared list.
+          const lsRaw = window.localStorage.getItem(
+            "hims.webhookSubs.savedViews",
+          );
+          let sharedRows: unknown[] = [];
+          if (lsRaw) {
+            try {
+              const parsed = JSON.parse(lsRaw);
+              if (Array.isArray(parsed)) {
+                sharedRows = parsed.filter(
+                  (r) =>
+                    r &&
+                    typeof r === "object" &&
+                    (r as { scope?: string }).scope === "org",
+                );
+              }
+            } catch {
+              sharedRows = [];
+            }
+          }
+          return json({ rows: [...(body.views ?? []), ...sharedRows] });
+        }
         return json({
           rows: [{ ...body, updatedAt: new Date().toISOString() }],
         });
@@ -126,6 +163,16 @@ vi.mock("@/lib/authFetch", () => ({
     if (url.includes("/retention-stats")) return json(retentionStats);
     if (url.includes("/deliveries")) return json({ rows: [], total: 0, limit: 50, offset: 0 });
     if (url.includes("/default-view")) return json(defaultViewResponse);
+    // Task #331: shared-pin reorder PUT — must be matched BEFORE the
+    // generic /saved-views CRUD block below since its URL also
+    // contains "/saved-views". Tests that exercise the reorder set
+    // `pinnedReorderHandler` to control success/failure; otherwise we
+    // fall through and the route ends up at the catch-all `{}` reply.
+    if (url.includes("/saved-views/shared-prefs-order") && pinnedReorderHandler) {
+      const body = init?.body ? JSON.parse(String(init.body)) : {};
+      const names: string[] = Array.isArray(body.names) ? body.names : [];
+      return pinnedReorderHandler(names);
+    }
     // Task #315: shared-view audit history endpoint. Match before the
     // generic /saved-views handler below so the events sub-path doesn't
     // get swallowed by the localStorage-driven CRUD branch.
@@ -225,11 +272,13 @@ vi.mock("@/contexts/AuthContext", () => ({
   }),
 }));
 
-// Stable toast spy so a test can assert that a failed saved-views sync
-// does NOT fire a destructive toast (Task #327 — the inline indicator
-// from Task #301 replaced the old destructive-toast-plus-rollback
-// pattern). Reset in afterEach so per-test call history starts clean.
-const toastSpy = vi.fn();
+// Stable toast spy so tests can assert which toast titles fire (or
+// that a destructive one specifically does NOT — Task #327 replaced
+// the old destructive-toast-plus-rollback pattern with an inline
+// indicator). `vi.hoisted` ensures the spy exists before the
+// `vi.mock` factory below runs (Task #331). Reset in afterEach so
+// per-test call history starts clean.
+const { toastSpy } = vi.hoisted(() => ({ toastSpy: vi.fn() }));
 vi.mock("@/hooks/use-toast", () => ({
   useToast: () => ({ toast: toastSpy, dismiss: vi.fn(), toasts: [] }),
 }));
@@ -269,6 +318,9 @@ describe("WebhookSubscriptions retention staleness", () => {
     sharedViewEventsOlder = {};
     sharedViewsRows = [];
     sharedViewEventsHeadShouldFail = false;
+    // Task #331: reset the pinned-reorder PUT handler so unrelated
+    // tests fall back through to the catch-all `{}` response again.
+    pinnedReorderHandler = null;
   });
 
   it("shows a relative time alongside the absolute timestamp when the purger is healthy", async () => {
@@ -1419,5 +1471,206 @@ describe("WebhookSubscriptions retention staleness", () => {
     expect(err).toHaveTextContent(/Couldn't load recent changes/);
     // Error rendered in the empty list — no rows attempted.
     expect(screen.queryByTestId("list-shared-view-history")).not.toBeInTheDocument();
+  });
+
+  it("Task #331: confirms a successful pinned-shared reorder with a toast", async () => {
+    retentionStats = {
+      ...baseRetentionStats,
+      retentionDays: 30,
+      lastPurgeAt: new Date(NOW - 5 * 60_000).toISOString(),
+      lastPurgeCleared: 0,
+      purgeIntervalMs: 30 * 60_000,
+      purgedCount: 0,
+      totalDeliveries: 0,
+    };
+    // Two pinned shared chips and one personal chip — only the
+    // pinned shared block exposes the move-up/down controls we need
+    // to flip an order without drag-and-drop in jsdom. Seeded via
+    // localStorage so the GET handler (which reads from there) and
+    // the local hydration converge on the same list.
+    const seededRows: Array<Record<string, unknown>> = [
+      {
+        name: "Mine", subSort: null, minMb: "", minRows: "", subUrlQuery: "",
+        scope: "user",
+      },
+      {
+        name: "OrgAlpha", subSort: null, minMb: "", minRows: "", subUrlQuery: "",
+        scope: "org", pinned: true, authorUserId: 2, authorName: "Other",
+      },
+      {
+        name: "OrgBeta", subSort: null, minMb: "", minRows: "", subUrlQuery: "",
+        scope: "org", pinned: true, authorUserId: 2, authorName: "Other",
+      },
+    ];
+    window.localStorage.setItem(
+      "hims.webhookSubs.savedViews",
+      JSON.stringify(seededRows),
+    );
+    pinnedReorderHandler = async (names) =>
+      new Response(
+        JSON.stringify({
+          rows: seededRows.map((r) => {
+            if ((r.scope as string | undefined) !== "org") return r;
+            const idx = names.indexOf(r.name as string);
+            return { ...r, pinned: idx >= 0 };
+          }),
+        }),
+        { status: 200, headers: { "Content-Type": "application/json" } },
+      );
+
+    try {
+      vi.useRealTimers();
+      const user = userEvent.setup();
+      renderPage();
+
+      await screen.findByTestId("text-retention-last-purge-relative");
+
+      const manageBtn = await screen.findByTestId("button-manage-saved-views");
+      await user.click(manageBtn);
+
+      const dialog = await screen.findByTestId("dialog-manage-saved-views");
+      // Pinned shared chips list should be present with OrgAlpha first.
+      await within(dialog).findByTestId("block-pinned-shared-views");
+      const initialPinnedRows = within(dialog)
+        .getAllByTestId(/^row-pinned-shared-view-/)
+        .map((el) => el.getAttribute("data-testid"));
+      expect(initialPinnedRows).toEqual([
+        "row-pinned-shared-view-OrgAlpha",
+        "row-pinned-shared-view-OrgBeta",
+      ]);
+
+      // Move OrgBeta up so the order actually changes — otherwise
+      // commitManageViews short-circuits the pinned mutation.
+      await user.click(
+        within(dialog).getByTestId("button-move-up-pinned-shared-OrgBeta"),
+      );
+      const reorderedPinned = within(dialog)
+        .getAllByTestId(/^row-pinned-shared-view-/)
+        .map((el) => el.getAttribute("data-testid"));
+      expect(reorderedPinned).toEqual([
+        "row-pinned-shared-view-OrgBeta",
+        "row-pinned-shared-view-OrgAlpha",
+      ]);
+
+      toastSpy.mockClear();
+      await user.click(within(dialog).getByTestId("button-manage-views-save"));
+
+      // The pinned-reorder PUT lands asynchronously after Save, so wait
+      // for the success toast to fire before asserting on the call set.
+      await vi.waitFor(() => {
+        const titles = toastSpy.mock.calls.map((c) => (c[0] as { title?: string })?.title);
+        expect(titles).toContain("Pinned order updated");
+      });
+
+      const titles = toastSpy.mock.calls.map((c) => (c[0] as { title?: string })?.title);
+      // The personal "Views updated" toast still fires (the dialog
+      // owns both flows), but the pinned mention is no longer baked
+      // into its description — pinned gets its own confirmation.
+      expect(titles).toContain("Views updated");
+      const viewsUpdatedCall = toastSpy.mock.calls.find(
+        (c) => (c[0] as { title?: string })?.title === "Views updated",
+      );
+      expect(
+        (viewsUpdatedCall?.[0] as { description?: string })?.description,
+      ).not.toMatch(/pinned/i);
+      expect(titles).not.toContain("Couldn't reorder pinned views");
+    } finally {
+      window.localStorage.clear();
+      window.history.replaceState(null, "", "/");
+    }
+  });
+
+  it("Task #331: rolls back the pinned order and toasts an error when the API fails", async () => {
+    retentionStats = {
+      ...baseRetentionStats,
+      retentionDays: 30,
+      lastPurgeAt: new Date(NOW - 5 * 60_000).toISOString(),
+      lastPurgeCleared: 0,
+      purgeIntervalMs: 30 * 60_000,
+      purgedCount: 0,
+      totalDeliveries: 0,
+    };
+    // The Save button is disabled when there are no personal chips,
+    // so seed at least one even though the failure scenario only
+    // exercises the pinned-shared path. Seeded via localStorage so
+    // the GET handler (which reads from there) and the local
+    // hydration converge on the same list.
+    const seededRows: Array<Record<string, unknown>> = [
+      {
+        name: "Mine", subSort: null, minMb: "", minRows: "", subUrlQuery: "",
+        scope: "user",
+      },
+      {
+        name: "OrgAlpha", subSort: null, minMb: "", minRows: "", subUrlQuery: "",
+        scope: "org", pinned: true, authorUserId: 2, authorName: "Other",
+      },
+      {
+        name: "OrgBeta", subSort: null, minMb: "", minRows: "", subUrlQuery: "",
+        scope: "org", pinned: true, authorUserId: 2, authorName: "Other",
+      },
+    ];
+    window.localStorage.setItem(
+      "hims.webhookSubs.savedViews",
+      JSON.stringify(seededRows),
+    );
+    pinnedReorderHandler = async () =>
+      new Response(JSON.stringify({ error: "boom" }), {
+        status: 500,
+        headers: { "Content-Type": "application/json" },
+      });
+
+    try {
+      vi.useRealTimers();
+      const user = userEvent.setup();
+      renderPage();
+
+      await screen.findByTestId("text-retention-last-purge-relative");
+
+      const manageBtn = await screen.findByTestId("button-manage-saved-views");
+      await user.click(manageBtn);
+
+      const dialog = await screen.findByTestId("dialog-manage-saved-views");
+      await within(dialog).findByTestId("block-pinned-shared-views");
+
+      // Snapshot the localStorage shared-pin order pre-save so we can
+      // confirm the rollback restored it after the failed PUT.
+      const preSave = JSON.parse(
+        window.localStorage.getItem("hims.webhookSubs.savedViews") ?? "[]",
+      ) as Array<{ name: string; scope?: string }>;
+      const preSavePinnedOrder = preSave
+        .filter((v) => v.scope === "org")
+        .map((v) => v.name);
+      expect(preSavePinnedOrder).toEqual(["OrgAlpha", "OrgBeta"]);
+
+      await user.click(
+        within(dialog).getByTestId("button-move-up-pinned-shared-OrgBeta"),
+      );
+
+      toastSpy.mockClear();
+      await user.click(within(dialog).getByTestId("button-manage-views-save"));
+
+      await vi.waitFor(() => {
+        const titles = toastSpy.mock.calls.map((c) => (c[0] as { title?: string })?.title);
+        expect(titles).toContain("Couldn't reorder pinned views");
+      });
+
+      // Optimistic shared-pin reorder must have been undone — the
+      // persisted snapshot should match the pre-save order again.
+      await vi.waitFor(() => {
+        const after = JSON.parse(
+          window.localStorage.getItem("hims.webhookSubs.savedViews") ?? "[]",
+        ) as Array<{ name: string; scope?: string }>;
+        const afterPinnedOrder = after
+          .filter((v) => v.scope === "org")
+          .map((v) => v.name);
+        expect(afterPinnedOrder).toEqual(["OrgAlpha", "OrgBeta"]);
+      });
+
+      const titles = toastSpy.mock.calls.map((c) => (c[0] as { title?: string })?.title);
+      expect(titles).not.toContain("Pinned order updated");
+    } finally {
+      window.localStorage.clear();
+      window.history.replaceState(null, "", "/");
+    }
   });
 });

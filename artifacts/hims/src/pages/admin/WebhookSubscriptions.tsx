@@ -1637,7 +1637,7 @@ export default function WebhookSubscriptions() {
   // views dialog so a fresh order lands atomically alongside the
   // personal renames/reorders.
   const reorderPinnedSharedMut = useMutation({
-    mutationFn: (names: string[]) =>
+    mutationFn: ({ names }: { names: string[]; rollbackSharedOrder: string[] }) =>
       jsonFetch<{ rows: SavedView[] }>(
         "/public-api/webhooks/saved-views/shared-prefs-order",
         {
@@ -1652,8 +1652,45 @@ export default function WebhookSubscriptions() {
       // than being clobbered by the server's wholesale snapshot.
       setSavedViews((prev) => mergeSavedViews(prev, data.rows));
       qc.invalidateQueries({ queryKey: ["public-api-webhooks-saved-views"] });
+      // Task #331: confirm the pinned reorder actually landed on the
+      // server. The Manage views dialog's immediate "Views updated"
+      // toast only covers the personal renames/reorder — the pinned
+      // round-trip is async, so it gets its own confirmation here.
+      toast({ title: "Pinned order updated" });
     },
-    onError: (e: Error) => {
+    onError: (e: Error, vars) => {
+      // Task #331: roll back ONLY the optimistic shared-pin reshuffle
+      // so the chip row matches the server's actual pin order, then
+      // surface the failure. We deliberately leave personal chips
+      // untouched — replaceViewsMut owns that state and may already
+      // have applied the server's authoritative personal list by the
+      // time we land here; clobbering with a pre-save snapshot would
+      // briefly revert good personal updates until the refetch
+      // catches up.
+      setSavedViews((prev) => {
+        const sharedRank = new Map(
+          vars.rollbackSharedOrder.map((name, i) => [name, i] as const),
+        );
+        const personal = prev.filter((v) => (v.scope ?? "user") === "user");
+        const sharedRestored = prev
+          .filter((v) => (v.scope ?? "user") === "org")
+          .slice()
+          .sort((a, b) => {
+            const aRank = sharedRank.has(a.name)
+              ? sharedRank.get(a.name)!
+              : Number.MAX_SAFE_INTEGER;
+            const bRank = sharedRank.has(b.name)
+              ? sharedRank.get(b.name)!
+              : Number.MAX_SAFE_INTEGER;
+            return aRank - bRank;
+          });
+        const restored = [...personal, ...sharedRestored];
+        writeLS(
+          SUB_SAVED_VIEWS_KEY,
+          restored.length === 0 ? null : JSON.stringify(restored),
+        );
+        return restored;
+      });
       toast({
         title: "Couldn't reorder pinned views",
         description: e.message,
@@ -2749,6 +2786,14 @@ export default function WebhookSubscriptions() {
         : Number.MAX_SAFE_INTEGER;
       return aRank - bRank;
     });
+    // Snapshot the pre-optimistic shared-pin order so the pinned-
+    // reorder mutation can roll back to it on failure (Task #331).
+    // We only need the names of pinned shared chips in their pre-save
+    // order — the personal renames/reorder is owned by replaceViewsMut
+    // and recovers on its own via query invalidation.
+    const rollbackSharedOrder = savedViews
+      .filter((v) => (v.scope ?? "user") === "org")
+      .map((v) => v.name);
     setSavedViews([...nextPersonal, ...sharedReordered]);
     replaceViewsMut.mutate(nextPersonal);
     // Only fire the pinned-shared reorder if the order actually
@@ -2759,15 +2804,21 @@ export default function WebhookSubscriptions() {
       pinnedSharedDraftOrder.length !== pinnedSharedSnapshot.length ||
       pinnedSharedDraftOrder.some((n, i) => n !== pinnedSharedSnapshot[i]);
     if (pinnedChanged) {
-      reorderPinnedSharedMut.mutate(pinnedSharedDraftOrder);
+      reorderPinnedSharedMut.mutate({
+        names: pinnedSharedDraftOrder,
+        rollbackSharedOrder,
+      });
     }
     setManageViewsOpen(false);
     setManageViewsError(null);
+    // The immediate toast confirms the personal renames/reorder that
+    // were applied optimistically. The pinned-shared reorder is async
+    // and gets its own success/failure toast from the mutation
+    // handlers (Task #331), so we don't claim it's "synced" here
+    // before the API has actually responded.
     toast({
       title: "Views updated",
-      description: pinnedChanged
-        ? "Saved view names, order, and pinned shared chip order are now synced to your account."
-        : "Saved view names and order are now synced to your account.",
+      description: "Saved view names and order are now synced to your account.",
     });
   }
   // Task #332: in-row reorder of pinned shared chips. Computes the
