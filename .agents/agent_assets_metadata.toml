@@ -24,3 +24,9 @@ id = "LaB0MH3kcNCrUrBMsDWz0"
 uri = "file://.local/tasks/local-setup-guide.md"
 type = "text"
 title = "HIMS - Local Development Setup Guide"
+
+[[outputs]]
+id = "eD2aaUofFiApLPJH9Cyhk"
+uri = "file://docs/exports/HIMS-Modules-and-Modular-Install-Analysis.docx"
+type = "word_document"
+title = "HIMS — Module Map & Modular-Install Analysis"
