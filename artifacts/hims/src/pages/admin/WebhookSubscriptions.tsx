@@ -634,13 +634,83 @@ export default function WebhookSubscriptions() {
   function deleteSavedView(name: string) {
     setSavedViews((prev) => prev.filter((v) => v.name !== name));
   }
-
   // Save-view dialog state (open + name input). Kept separate from
   // savedViews so opening the dialog with a pre-filled name doesn't
   // accidentally mutate the persisted list.
   const [saveViewOpen, setSaveViewOpen] = useState(false);
   const [saveViewName, setSaveViewName] = useState("");
   const [saveViewError, setSaveViewError] = useState<string | null>(null);
+
+  // "Manage views" dialog state. Both renames and reorders are staged
+  // into a local working list (`manageDraftOrder` — array of the
+  // *original* names in their proposed order) plus a draft-name map,
+  // and only flushed to `savedViews` when the admin hits Save. That
+  // way Cancel cleanly discards every change in the dialog (rename
+  // and reorder alike), matching the Save/Cancel contract admins
+  // expect from a modal.
+  const [manageViewsOpen, setManageViewsOpen] = useState(false);
+  const [manageDraftOrder, setManageDraftOrder] = useState<string[]>([]);
+  const [viewDrafts, setViewDrafts] = useState<Record<string, string>>({});
+  const [manageViewsError, setManageViewsError] = useState<string | null>(null);
+  function openManageViewsDialog() {
+    const drafts: Record<string, string> = {};
+    for (const v of savedViews) drafts[v.name] = v.name;
+    setViewDrafts(drafts);
+    setManageDraftOrder(savedViews.map((v) => v.name));
+    setManageViewsError(null);
+    setManageViewsOpen(true);
+  }
+  function moveManageDraft(index: number, delta: -1 | 1) {
+    setManageDraftOrder((prev) => {
+      const target = index + delta;
+      if (index < 0 || index >= prev.length) return prev;
+      if (target < 0 || target >= prev.length) return prev;
+      const next = prev.slice();
+      [next[index], next[target]] = [next[target], next[index]];
+      return next;
+    });
+  }
+  function commitManageViews() {
+    // Validate every draft first so we either apply them all or none —
+    // partial renames would leave the list in a confusing half-applied
+    // state if the second name failed validation.
+    const resolved: { original: string; next: string }[] = [];
+    for (const original of manageDraftOrder) {
+      const draft = (viewDrafts[original] ?? original).trim();
+      if (!draft) {
+        setManageViewsError(`"${original}" needs a name.`);
+        return;
+      }
+      if (draft.length > 60) {
+        setManageViewsError(`"${draft}" is too long (max 60 characters).`);
+        return;
+      }
+      resolved.push({ original, next: draft });
+    }
+    const seen = new Set<string>();
+    for (const { next } of resolved) {
+      if (seen.has(next)) {
+        setManageViewsError(`Two views can't share the name "${next}".`);
+        return;
+      }
+      seen.add(next);
+    }
+    const byOriginal = new Map(savedViews.map((v) => [v.name, v]));
+    setSavedViews(
+      resolved.map(({ original, next }) => {
+        const base = byOriginal.get(original);
+        // base is guaranteed: manageDraftOrder is seeded from savedViews
+        // and the dialog has no entry point for adding new views.
+        return { ...(base as SavedView), name: next };
+      }),
+    );
+    setManageViewsOpen(false);
+    setManageViewsError(null);
+    toast({
+      title: "Views updated",
+      description: "Saved view names and order have been updated.",
+    });
+  }
   function openSaveViewDialog() {
     setSaveViewName("");
     setSaveViewError(null);
@@ -1774,6 +1844,18 @@ export default function WebhookSubscriptions() {
               <Bookmark className="h-3.5 w-3.5 mr-1" />
               {activeView ? "Save as…" : "Save view"}
             </Button>
+            {savedViews.length > 0 && (
+              <Button
+                type="button"
+                size="sm"
+                variant="outline"
+                onClick={openManageViewsDialog}
+                title="Rename or reorder your saved views."
+                data-testid="button-manage-saved-views"
+              >
+                Manage views
+              </Button>
+            )}
           </div>
         </CardHeader>
         <CardContent className="p-0">
@@ -2762,6 +2844,95 @@ export default function WebhookSubscriptions() {
             </Button>
             <Button onClick={commitSavedView} data-testid="button-saved-view-confirm">
               Save view
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
+
+      <Dialog open={manageViewsOpen} onOpenChange={(open) => { if (!open) { setManageViewsOpen(false); setManageViewsError(null); } }}>
+        <DialogContent data-testid="dialog-manage-saved-views">
+          <DialogHeader>
+            <DialogTitle>Manage saved views</DialogTitle>
+            <DialogDescription>
+              Rename a view in place or use the arrows to reorder how the
+              chips appear above the filter row. Names must be unique.
+            </DialogDescription>
+          </DialogHeader>
+          <div className="space-y-2 max-h-[60vh] overflow-y-auto">
+            {manageDraftOrder.length === 0 ? (
+              <p className="text-sm text-muted-foreground" data-testid="text-manage-views-empty">
+                No saved views yet.
+              </p>
+            ) : (
+              manageDraftOrder.map((original, idx) => (
+                <div
+                  key={original}
+                  className="flex items-center gap-2"
+                  data-testid={`row-manage-view-${original}`}
+                >
+                  <div className="flex flex-col">
+                    <Button
+                      type="button"
+                      variant="ghost"
+                      size="icon"
+                      className="h-6 w-6"
+                      onClick={() => moveManageDraft(idx, -1)}
+                      disabled={idx === 0}
+                      title="Move up"
+                      aria-label={`Move "${original}" up`}
+                      data-testid={`button-move-up-${original}`}
+                    >
+                      <ArrowUp className="h-3.5 w-3.5" />
+                    </Button>
+                    <Button
+                      type="button"
+                      variant="ghost"
+                      size="icon"
+                      className="h-6 w-6"
+                      onClick={() => moveManageDraft(idx, 1)}
+                      disabled={idx === manageDraftOrder.length - 1}
+                      title="Move down"
+                      aria-label={`Move "${original}" down`}
+                      data-testid={`button-move-down-${original}`}
+                    >
+                      <ArrowDown className="h-3.5 w-3.5" />
+                    </Button>
+                  </div>
+                  <Input
+                    value={viewDrafts[original] ?? original}
+                    onChange={(e) => {
+                      const val = e.target.value;
+                      setViewDrafts((prev) => ({ ...prev, [original]: val }));
+                      setManageViewsError(null);
+                    }}
+                    maxLength={60}
+                    className="h-8 flex-1"
+                    aria-label={`Rename view ${original}`}
+                    data-testid={`input-rename-view-${original}`}
+                  />
+                </div>
+              ))
+            )}
+            {manageViewsError && (
+              <p className="text-sm text-destructive" data-testid="text-manage-views-error">
+                {manageViewsError}
+              </p>
+            )}
+          </div>
+          <DialogFooter>
+            <Button
+              variant="ghost"
+              onClick={() => { setManageViewsOpen(false); setManageViewsError(null); }}
+              data-testid="button-manage-views-cancel"
+            >
+              Cancel
+            </Button>
+            <Button
+              onClick={commitManageViews}
+              disabled={manageDraftOrder.length === 0}
+              data-testid="button-manage-views-save"
+            >
+              Save changes
             </Button>
           </DialogFooter>
         </DialogContent>
