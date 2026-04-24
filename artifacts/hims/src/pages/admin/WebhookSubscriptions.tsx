@@ -1966,6 +1966,18 @@ export default function WebhookSubscriptions() {
   const [dragOverIndex, setDragOverIndex] = useState<number | null>(null);
   const [pinnedDragIndex, setPinnedDragIndex] = useState<number | null>(null);
   const [pinnedDragOverIndex, setPinnedDragOverIndex] = useState<number | null>(null);
+  // Task #332: drag-to-reorder for pinned shared chips directly in the
+  // main chip row (the same Kanban-style affordance that the Manage
+  // views dialog already exposes, but without forcing the admin to
+  // open the dialog first). Tracked by chip name rather than index
+  // because the rendered chip row also contains the Default-view chip,
+  // personal chips, and unpinned shared chips — the visible position
+  // of a pinned shared chip is not its position in the pinned-shared
+  // sub-list. Only org admins get the drag affordance (the API already
+  // gates the underlying PUT, but we also hide the cursor/handlers so
+  // teammates with view-only roles don't get a drag they can't commit).
+  const [chipRowDragName, setChipRowDragName] = useState<string | null>(null);
+  const [chipRowDragOverName, setChipRowDragOverName] = useState<string | null>(null);
   // Task #319: per-user reorder of PINNED shared chips. Only chips the
   // caller has actually pinned are listed here — unpinned shared chips
   // have no per-user order. The original snapshot is held alongside so
@@ -2134,6 +2146,40 @@ export default function WebhookSubscriptions() {
         ? "Saved view names, order, and pinned shared chip order are now synced to your account."
         : "Saved view names and order are now synced to your account.",
     });
+  }
+  // Task #332: in-row reorder of pinned shared chips. Computes the
+  // current pinned-shared order from `savedViews` (the server returns
+  // pinned chips first, in their `pin_sort_order`), moves `fromName`
+  // ahead of `toName`, applies the result optimistically, and pushes
+  // the new order through the same mutation the Manage views dialog
+  // uses. The optimistic update mirrors the shared/personal split in
+  // commitManageViews so personal chips and unpinned shared chips
+  // stay in their existing relative positions.
+  function commitChipRowReorder(fromName: string, toName: string) {
+    if (fromName === toName) return;
+    const currentOrder = savedViews
+      .filter((v) => (v.scope ?? "user") === "org" && v.pinned === true)
+      .map((v) => v.name);
+    const fromIdx = currentOrder.indexOf(fromName);
+    const toIdx = currentOrder.indexOf(toName);
+    if (fromIdx < 0 || toIdx < 0 || fromIdx === toIdx) return;
+    const next = currentOrder.slice();
+    const [moved] = next.splice(fromIdx, 1);
+    next.splice(toIdx, 0, moved);
+    const personalAll = savedViews.filter((v) => (v.scope ?? "user") === "user");
+    const sharedAll = savedViews.filter((v) => (v.scope ?? "user") === "org");
+    const sharedRank = new Map(next.map((n, i) => [n, i] as const));
+    const sharedReordered = sharedAll.slice().sort((a, b) => {
+      const aRank = sharedRank.has(a.name)
+        ? sharedRank.get(a.name)!
+        : Number.MAX_SAFE_INTEGER;
+      const bRank = sharedRank.has(b.name)
+        ? sharedRank.get(b.name)!
+        : Number.MAX_SAFE_INTEGER;
+      return aRank - bRank;
+    });
+    setSavedViews([...personalAll, ...sharedReordered]);
+    reorderPinnedSharedMut.mutate(next);
   }
   function openSaveViewDialog() {
     setSaveViewName("");
@@ -3314,6 +3360,19 @@ export default function WebhookSubscriptions() {
                 const isAuthor = !!user?.id && v.authorUserId === user.id;
                 const canDelete = !isShared || isAuthor || isOrgAdmin;
                 const isPinned = isShared && v.pinned === true;
+                // Task #332: only pinned shared chips are reorderable
+                // in-row, and only by org admins. Personal chips are
+                // ordered through the Manage views dialog (which has
+                // dedicated rename + reorder UX); unpinned shared
+                // chips have no per-user order to reorder against.
+                const isChipDraggable = isOrgAdmin && isPinned;
+                const isChipDragging =
+                  isChipDraggable && chipRowDragName === v.name;
+                const isChipDropTarget =
+                  isChipDraggable
+                  && chipRowDragName !== null
+                  && chipRowDragName !== v.name
+                  && chipRowDragOverName === v.name;
                 const sharedTitle = isShared
                   ? v.authorName
                     ? `Shared with org by ${v.authorName}`
@@ -3322,17 +3381,58 @@ export default function WebhookSubscriptions() {
                 return (
                   <span
                     key={`${v.scope ?? "user"}::${v.name}`}
-                    className={`inline-flex items-center rounded-full border text-xs ${
+                    draggable={isChipDraggable}
+                    onDragStart={isChipDraggable ? (e) => {
+                      setChipRowDragName(v.name);
+                      setChipRowDragOverName(v.name);
+                      e.dataTransfer.effectAllowed = "move";
+                      try { e.dataTransfer.setData("text/plain", v.name); } catch {}
+                    } : undefined}
+                    onDragEnd={isChipDraggable ? () => {
+                      setChipRowDragName(null);
+                      setChipRowDragOverName(null);
+                    } : undefined}
+                    onDragOver={isChipDraggable ? (e) => {
+                      // Only react when a chip-row drag is in flight —
+                      // otherwise we'd swallow text-drag from elsewhere
+                      // on the page.
+                      if (chipRowDragName === null) return;
+                      e.preventDefault();
+                      e.dataTransfer.dropEffect = "move";
+                      if (chipRowDragOverName !== v.name) {
+                        setChipRowDragOverName(v.name);
+                      }
+                    } : undefined}
+                    onDrop={isChipDraggable ? (e) => {
+                      if (chipRowDragName === null) return;
+                      e.preventDefault();
+                      const from = chipRowDragName;
+                      setChipRowDragName(null);
+                      setChipRowDragOverName(null);
+                      commitChipRowReorder(from, v.name);
+                    } : undefined}
+                    className={`inline-flex items-center rounded-full border text-xs transition-colors ${
                       isActive
                         ? "border-primary bg-primary/10 text-primary"
                         : isShared
                           ? "border-emerald-400 bg-emerald-50 text-emerald-900 dark:border-emerald-700 dark:bg-emerald-950 dark:text-emerald-200"
                           : "border-input bg-background text-foreground"
-                    }`}
+                    } ${isChipDraggable ? "cursor-grab active:cursor-grabbing" : ""} ${
+                      isChipDragging ? "opacity-50" : ""
+                    } ${isChipDropTarget ? "ring-2 ring-primary ring-offset-1" : ""}`}
+                    title={
+                      isChipDraggable
+                        ? `${sharedTitle}. Drag to reorder pinned shared chips.`
+                        : undefined
+                    }
                     data-testid={`chip-saved-view-${v.name}`}
                     data-active={isActive ? "1" : "0"}
                     data-scope={v.scope ?? "user"}
                     data-pinned={isPinned ? "1" : "0"}
+                    data-draggable={isChipDraggable ? "1" : "0"}
+                    data-chip-dragging={isChipDragging ? "1" : "0"}
+                    data-chip-drop-target={isChipDropTarget ? "1" : "0"}
+                    aria-grabbed={isChipDraggable ? (isChipDragging ? "true" : "false") : undefined}
                   >
                     <button
                       type="button"
