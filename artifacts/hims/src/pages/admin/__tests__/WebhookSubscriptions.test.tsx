@@ -442,6 +442,94 @@ describe("WebhookSubscriptions retention staleness", () => {
     }
   });
 
+  it("Task #303: reorders personal saved view chips by dragging them directly in the chip row (no dialog)", async () => {
+    retentionStats = {
+      ...baseRetentionStats,
+      retentionDays: 30,
+      lastPurgeAt: new Date(NOW - 5 * 60_000).toISOString(),
+      lastPurgeCleared: 0,
+      purgeIntervalMs: 30 * 60_000,
+      purgedCount: 0,
+      totalDeliveries: 0,
+    };
+
+    const seeded = [
+      { name: "Alpha", subSort: "bytes_desc", minMb: "", minRows: "", subUrlQuery: "" },
+      { name: "Bravo", subSort: "rows_desc", minMb: "", minRows: "", subUrlQuery: "" },
+      { name: "Charlie", subSort: null, minMb: "1", minRows: "", subUrlQuery: "" },
+    ];
+    window.localStorage.setItem(
+      "hims.webhookSubs.savedViews",
+      JSON.stringify(seeded),
+    );
+
+    try {
+      renderPage();
+
+      await screen.findByTestId("text-retention-last-purge-relative");
+
+      const block = await screen.findByTestId("block-saved-views");
+      const initialNames = within(block)
+        .getAllByTestId(/^chip-saved-view-/)
+        .map((el) => el.getAttribute("data-testid"));
+      expect(initialNames).toEqual([
+        "chip-saved-view-Alpha",
+        "chip-saved-view-Bravo",
+        "chip-saved-view-Charlie",
+      ]);
+
+      const alphaChip = within(block).getByTestId("chip-saved-view-Alpha");
+      const charlieChip = within(block).getByTestId("chip-saved-view-Charlie");
+      // Personal chips are draggable in-row (data-chip-drag-kind="personal")
+      // so admins can rearrange the row without opening the dialog.
+      expect(alphaChip).toHaveAttribute("data-draggable", "1");
+      expect(alphaChip).toHaveAttribute("data-chip-drag-kind", "personal");
+
+      const dataTransfer = {
+        data: {} as Record<string, string>,
+        dropEffect: "none" as string,
+        effectAllowed: "none" as string,
+        setData(type: string, val: string) { this.data[type] = val; },
+        getData(type: string) { return this.data[type] ?? ""; },
+        types: [] as string[],
+      };
+      fireEvent.dragStart(alphaChip, { dataTransfer });
+      fireEvent.dragOver(charlieChip, { dataTransfer });
+      fireEvent.drop(charlieChip, { dataTransfer });
+      fireEvent.dragEnd(alphaChip, { dataTransfer });
+
+      await waitFor(() => {
+        const reordered = within(
+          screen.getByTestId("block-saved-views"),
+        )
+          .getAllByTestId(/^chip-saved-view-/)
+          .map((el) => el.getAttribute("data-testid"));
+        expect(reordered).toEqual([
+          "chip-saved-view-Bravo",
+          "chip-saved-view-Charlie",
+          "chip-saved-view-Alpha",
+        ]);
+      });
+
+      // Reorder must persist to the same localStorage entry that
+      // hydrates the chip row on the next mount, so a reload keeps the
+      // admin's chosen sequence.
+      await waitFor(() => {
+        const persisted = JSON.parse(
+          window.localStorage.getItem("hims.webhookSubs.savedViews") ?? "[]",
+        ) as Array<{ name: string }>;
+        expect(persisted.map((v) => v.name)).toEqual([
+          "Bravo",
+          "Charlie",
+          "Alpha",
+        ]);
+      });
+    } finally {
+      window.localStorage.clear();
+      window.history.replaceState(null, "", "/");
+    }
+  });
+
   it("Task #310: Default view chip tooltip shows when + from where it was last set", async () => {
     retentionStats = {
       ...baseRetentionStats,

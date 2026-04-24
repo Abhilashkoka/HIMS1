@@ -2551,18 +2551,25 @@ export default function WebhookSubscriptions() {
   const [dragOverIndex, setDragOverIndex] = useState<number | null>(null);
   const [pinnedDragIndex, setPinnedDragIndex] = useState<number | null>(null);
   const [pinnedDragOverIndex, setPinnedDragOverIndex] = useState<number | null>(null);
-  // Task #332: drag-to-reorder for pinned shared chips directly in the
-  // main chip row (the same Kanban-style affordance that the Manage
-  // views dialog already exposes, but without forcing the admin to
-  // open the dialog first). Tracked by chip name rather than index
-  // because the rendered chip row also contains the Default-view chip,
-  // personal chips, and unpinned shared chips — the visible position
-  // of a pinned shared chip is not its position in the pinned-shared
-  // sub-list. Only org admins get the drag affordance (the API already
-  // gates the underlying PUT, but we also hide the cursor/handlers so
-  // teammates with view-only roles don't get a drag they can't commit).
+  // Task #332/#303: drag-to-reorder for chips directly in the main
+  // chip row (the same Kanban-style affordance that the Manage views
+  // dialog already exposes, but without forcing the admin to open the
+  // dialog first). Two reorder buckets are supported in-row, matching
+  // what the dialog itself can edit: PERSONAL chips (every admin can
+  // reorder their own — the row is per-user) and PINNED SHARED chips
+  // (org admins only, since the underlying PUT is org-admin gated).
+  // Unpinned shared chips have no per-user order, so they remain
+  // non-draggable in-row. We track by chip name rather than index
+  // because the rendered chip row also contains the Default-view chip
+  // and unpinned shared chips, so a pinned chip's visible position is
+  // not its index in the pinned-shared sub-list. The kind tag lets
+  // drag-over/drop ignore cross-bucket hovers — dragging a personal
+  // chip over a pinned shared chip (or vice versa) is a no-op since
+  // their orderings live in different stores.
+  type ChipRowDragKind = "personal" | "pinned-shared";
   const [chipRowDragName, setChipRowDragName] = useState<string | null>(null);
   const [chipRowDragOverName, setChipRowDragOverName] = useState<string | null>(null);
+  const [chipRowDragKind, setChipRowDragKind] = useState<ChipRowDragKind | null>(null);
   // Task #319: per-user reorder of PINNED shared chips. Only chips the
   // caller has actually pinned are listed here — unpinned shared chips
   // have no per-user order. The original snapshot is held alongside so
@@ -2796,6 +2803,29 @@ export default function WebhookSubscriptions() {
     });
     setSavedViews([...personalAll, ...sharedReordered]);
     reorderPinnedSharedMut.mutate(next);
+  }
+  // Task #303: in-row reorder of PERSONAL chips, mirroring the
+  // pinned-shared in-row reorder above. Pulls the current personal
+  // order off `savedViews`, splices the dragged chip ahead of the
+  // drop target, applies the result optimistically (keeping shared
+  // chips in their existing relative position so unrelated chips
+  // don't visually jump), and replays the change through the same
+  // wholesale-replace mutation the Manage views dialog uses. Personal
+  // chips are per-user, so every admin can reorder their own row —
+  // no role gate needed here (the gate lives in the rendered chip's
+  // `isChipDraggable` for the pinned-shared branch only).
+  function commitPersonalChipRowReorder(fromName: string, toName: string) {
+    if (fromName === toName) return;
+    const personalAll = savedViews.filter((v) => (v.scope ?? "user") === "user");
+    const sharedAll = savedViews.filter((v) => (v.scope ?? "user") === "org");
+    const fromIdx = personalAll.findIndex((v) => v.name === fromName);
+    const toIdx = personalAll.findIndex((v) => v.name === toName);
+    if (fromIdx < 0 || toIdx < 0 || fromIdx === toIdx) return;
+    const next = personalAll.slice();
+    const [moved] = next.splice(fromIdx, 1);
+    next.splice(toIdx, 0, moved);
+    setSavedViews([...next, ...sharedAll]);
+    replaceViewsMut.mutate(next);
   }
   function openSaveViewDialog() {
     setSaveViewName("");
@@ -4097,18 +4127,37 @@ export default function WebhookSubscriptions() {
                 const isAuthor = !!user?.id && v.authorUserId === user.id;
                 const canDelete = !isShared || isAuthor || isOrgAdmin;
                 const isPinned = isShared && v.pinned === true;
-                // Task #332: only pinned shared chips are reorderable
-                // in-row, and only by org admins. Personal chips are
-                // ordered through the Manage views dialog (which has
-                // dedicated rename + reorder UX); unpinned shared
-                // chips have no per-user order to reorder against.
-                const isChipDraggable = isOrgAdmin && isPinned;
+                // Task #332/#303: chips reorderable in-row are split
+                // into two buckets that match what the Manage views
+                // dialog edits — personal chips (per-user; any admin
+                // can reorder their own) and pinned shared chips
+                // (per-user pin order; org-admin only since the
+                // underlying PUT is gated). Unpinned shared chips
+                // have no per-user order, so they're not draggable.
+                const chipDragKind: ChipRowDragKind | null = isShared
+                  ? (isPinned && isOrgAdmin ? "pinned-shared" : null)
+                  : "personal";
+                const isChipDraggable = chipDragKind !== null;
+                // Also key the dragging-visual on the bucket so a
+                // personal chip and a same-named shared chip can't
+                // both light up as "the dragged one" — drop handling
+                // already guards on kind, this just keeps the visual
+                // honest for the corner case.
                 const isChipDragging =
-                  isChipDraggable && chipRowDragName === v.name;
+                  isChipDraggable
+                  && chipRowDragName === v.name
+                  && chipRowDragKind === chipDragKind;
+                // Drop targets must be in the SAME bucket as the
+                // chip currently being dragged — dragging a personal
+                // chip over a pinned shared chip (or vice versa) is
+                // a no-op since they live in different ordering
+                // stores. We also suppress the drop ring on the
+                // dragged chip itself.
                 const isChipDropTarget =
                   isChipDraggable
                   && chipRowDragName !== null
                   && chipRowDragName !== v.name
+                  && chipRowDragKind === chipDragKind
                   && chipRowDragOverName === v.name;
                 const sharedTitle = isShared
                   ? v.authorName
@@ -4123,6 +4172,11 @@ export default function WebhookSubscriptions() {
                 const liveEditorNames = liveEditors
                   .map((e) => e.actorName?.trim() || "Another admin")
                   .join(", ");
+                const dragHint = chipDragKind === "personal"
+                  ? "Drag to reorder your saved views."
+                  : chipDragKind === "pinned-shared"
+                    ? `${sharedTitle}. Drag to reorder pinned shared chips.`
+                    : undefined;
                 return (
                   <span
                     key={`${v.scope ?? "user"}::${v.name}`}
@@ -4130,18 +4184,23 @@ export default function WebhookSubscriptions() {
                     onDragStart={isChipDraggable ? (e) => {
                       setChipRowDragName(v.name);
                       setChipRowDragOverName(v.name);
+                      setChipRowDragKind(chipDragKind);
                       e.dataTransfer.effectAllowed = "move";
                       try { e.dataTransfer.setData("text/plain", v.name); } catch {}
                     } : undefined}
                     onDragEnd={isChipDraggable ? () => {
                       setChipRowDragName(null);
                       setChipRowDragOverName(null);
+                      setChipRowDragKind(null);
                     } : undefined}
                     onDragOver={isChipDraggable ? (e) => {
-                      // Only react when a chip-row drag is in flight —
-                      // otherwise we'd swallow text-drag from elsewhere
-                      // on the page.
+                      // Only react when a chip-row drag is in flight
+                      // AND the in-flight drag is in our bucket —
+                      // otherwise we'd swallow text-drag from
+                      // elsewhere on the page or render a misleading
+                      // drop ring across buckets.
                       if (chipRowDragName === null) return;
+                      if (chipRowDragKind !== chipDragKind) return;
                       e.preventDefault();
                       e.dataTransfer.dropEffect = "move";
                       if (chipRowDragOverName !== v.name) {
@@ -4150,11 +4209,18 @@ export default function WebhookSubscriptions() {
                     } : undefined}
                     onDrop={isChipDraggable ? (e) => {
                       if (chipRowDragName === null) return;
+                      if (chipRowDragKind !== chipDragKind) return;
                       e.preventDefault();
                       const from = chipRowDragName;
+                      const kind = chipRowDragKind;
                       setChipRowDragName(null);
                       setChipRowDragOverName(null);
-                      commitChipRowReorder(from, v.name);
+                      setChipRowDragKind(null);
+                      if (kind === "personal") {
+                        commitPersonalChipRowReorder(from, v.name);
+                      } else {
+                        commitChipRowReorder(from, v.name);
+                      }
                     } : undefined}
                     className={`inline-flex items-center rounded-full border text-xs transition-colors ${
                       isActive
@@ -4165,16 +4231,13 @@ export default function WebhookSubscriptions() {
                     } ${isChipDraggable ? "cursor-grab active:cursor-grabbing" : ""} ${
                       isChipDragging ? "opacity-50" : ""
                     } ${isChipDropTarget ? "ring-2 ring-primary ring-offset-1" : ""}`}
-                    title={
-                      isChipDraggable
-                        ? `${sharedTitle}. Drag to reorder pinned shared chips.`
-                        : undefined
-                    }
+                    title={dragHint}
                     data-testid={`chip-saved-view-${v.name}`}
                     data-active={isActive ? "1" : "0"}
                     data-scope={v.scope ?? "user"}
                     data-pinned={isPinned ? "1" : "0"}
                     data-draggable={isChipDraggable ? "1" : "0"}
+                    data-chip-drag-kind={chipDragKind ?? ""}
                     data-chip-dragging={isChipDragging ? "1" : "0"}
                     data-chip-drop-target={isChipDropTarget ? "1" : "0"}
                     aria-grabbed={isChipDraggable ? (isChipDragging ? "true" : "false") : undefined}
