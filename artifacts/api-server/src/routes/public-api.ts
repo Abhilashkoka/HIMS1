@@ -41,6 +41,15 @@ import {
 } from "../services/public-api/webhooks";
 import { WebhookEvents } from "../services/public-api/webhook-events";
 import {
+  bootstrapSavedViews,
+  listSavedViews,
+  upsertSavedView,
+  deleteSavedView,
+  replaceSavedViews,
+  DuplicateSavedViewNameError,
+  normalizeView,
+} from "../services/public-api/saved-views";
+import {
   bootstrapCancellationCategoryMappings,
   listMappings as listCancellationMappings,
   createMapping as createCancellationMapping,
@@ -59,6 +68,7 @@ const router: IRouter = Router();
 void Promise.all([
   bootstrapApiKeys(),
   bootstrapWebhooks(),
+  bootstrapSavedViews(),
   bootstrapCancellationCategoryMappings(),
   bootstrapPatientBillsIndexes(),
   bootstrapVisitsPatientsIndexes(),
@@ -234,11 +244,109 @@ router.get(
   }
 );
 
+// ── Admin: per-user saved filter views ────────────────────────────────────
+//
+// Saved views were previously stored only in localStorage on each device,
+// which meant an admin who triaged on a laptop and then a tablet had to
+// recreate the same chips on each device. Persisting per-user on the
+// server makes the share/recurring-monitoring story complete.
+//
+// Routes are keyed by the authenticated user_id (not org-wide) so each
+// admin's list of chips is private. Registered before the `/:id` numeric
+// routes for clarity, even though those routes guard non-numeric ids.
+router.get(
+  "/public-api/webhooks/saved-views",
+  requireAuth,
+  requireRole("org_admin", "super_admin", "branch_admin"),
+  async (req, res) => {
+    const userId = userIdOf(req);
+    if (userId == null) { res.status(401).json({ error: "no_user" }); return; }
+    res.json({ rows: await listSavedViews(orgIdOf(req), userId) });
+  }
+);
+
+router.post(
+  "/public-api/webhooks/saved-views",
+  requireAuth,
+  requireRole("org_admin", "super_admin", "branch_admin"),
+  async (req, res) => {
+    const userId = userIdOf(req);
+    if (userId == null) { res.status(401).json({ error: "no_user" }); return; }
+    // Three accepted body shapes:
+    //   1. A single view object              -> upsert
+    //   2. { views: [...] }                  -> upsert each (used by the
+    //                                            first-load LS migration)
+    //   3. { replace: true, views: [...] }   -> wholesale replacement of
+    //                                            this user's list, in the
+    //                                            given order. Used by the
+    //                                            "Manage views" dialog so a
+    //                                            mix of renames + reorders
+    //                                            lands atomically.
+    // Bad shapes are silently dropped — anything that survives
+    // normalizeView is persisted.
+    const body = req.body;
+    const replace = body?.replace === true;
+    const incoming = Array.isArray(body?.views)
+      ? body.views
+      : Array.isArray(body)
+        ? body
+        : [body];
+    const accepted: NonNullable<ReturnType<typeof normalizeView>>[] = [];
+    for (const raw of incoming) {
+      const v = normalizeView(raw);
+      if (v) accepted.push(v);
+    }
+    if (replace) {
+      // Empty list is allowed in replace mode: that's how the user wipes
+      // their entire chip row from the manage dialog.
+      try {
+        const rows = await replaceSavedViews({
+          orgId: orgIdOf(req), userId, views: accepted,
+        });
+        res.json({ rows });
+      } catch (e) {
+        if (e instanceof DuplicateSavedViewNameError) {
+          res.status(400).json({ error: "duplicate_name", name: e.name });
+          return;
+        }
+        throw e;
+      }
+      return;
+    }
+    if (accepted.length === 0) {
+      res.status(400).json({ error: "no_valid_view" });
+      return;
+    }
+    for (const v of accepted) {
+      await upsertSavedView({ orgId: orgIdOf(req), userId, view: v });
+    }
+    res.json({ rows: await listSavedViews(orgIdOf(req), userId) });
+  }
+);
+
+router.delete(
+  "/public-api/webhooks/saved-views/:name",
+  requireAuth,
+  requireRole("org_admin", "super_admin", "branch_admin"),
+  async (req, res) => {
+    const userId = userIdOf(req);
+    if (userId == null) { res.status(401).json({ error: "no_user" }); return; }
+    const name = String(req.params.name || "").trim();
+    if (!name) { res.status(400).json({ error: "name_required" }); return; }
+    const ok = await deleteSavedView(orgIdOf(req), userId, name);
+    if (!ok) { res.status(404).json({ error: "not_found" }); return; }
+    res.json({ ok: true });
+  }
+);
+
 router.delete(
   "/public-api/webhooks/:id",
   requireAuth,
   requireRole("org_admin", "super_admin", "branch_admin"),
-  async (req, res) => {
+  async (req, res, next) => {
+    // Numeric guard so /webhooks/saved-views/:name doesn't get swallowed
+    // by this handler if a future refactor reorders the registrations.
+    if (!/^\d+$/.test(String(req.params.id))) { next(); return; }
     const scope = resolveRequestBranchScope(req);
     const ok = await deactivateSubscription(orgIdOf(req), Number(req.params.id), scope);
     if (!ok) { res.status(404).json({ error: "not_found" }); return; }

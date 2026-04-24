@@ -294,7 +294,6 @@ export default function WebhookSubscriptions() {
   // unreachable; the server payload, once it arrives, replaces the LS
   // snapshot and every subsequent change is pushed back to the server.
   const SUB_SAVED_VIEWS_KEY = "hims.webhookSubs.savedViews";
-  const SAVED_VIEWS_API = `${API}/admin/webhook-saved-views`;
   // readLS / writeLS / readNumericLS are hoisted to module scope (top of
   // file) so the deliveries-log filters can share them.
   // Includes the URL and Branch sort modes added in #272 so a persisted
@@ -406,26 +405,168 @@ export default function WebhookSubscriptions() {
     };
   }
 
-  // Saved-views state. Read once at mount; updates flow through
-  // setSavedViews and persist via the effect below. The initial URL
-  // parse uses this same snapshot so a `view=` link resolves on the
-  // very first render.
-  //
-  // The seed comes from localStorage so the chips appear immediately;
-  // an effect below replaces the list with the server's authoritative
-  // copy as soon as the API responds (Task #297). Subsequent edits
-  // flow LS-then-server (best-effort) via the persistence effect so
-  // an admin's saves still feel instant when the API is slow or down.
+  // Saved-views state. Now persisted server-side per-user (Task #294)
+  // so an admin who triages on a laptop one day and a tablet the next
+  // sees the same chips on both. The localStorage list is still read
+  // synchronously at mount as a fast-path cache so the initial paint
+  // (and the very first `?view=<name>` URL resolution) doesn't block
+  // on the network round-trip; it gets reconciled with the server's
+  // list once the query resolves below. localStorage is also kept
+  // up-to-date as a write-through cache for the same reason.
   const [savedViews, setSavedViews] = useState<SavedView[]>(() => readSavedViewsLS());
-  // True once the initial GET has resolved (success OR failure).
-  // Until then the persistence effect below skips its server PUT so
-  // we don't immediately overwrite the server copy with a stale
-  // localStorage snapshot during the brief async hydration window.
-  const savedViewsServerHydrated = useRef(false);
-  // Last payload we successfully PUT, so we don't re-send the same
-  // list on every unrelated re-render. Keyed by the JSON we sent so
-  // we can compare cheaply.
-  const lastPushedSavedViews = useRef<string | null>(null);
+  // Track whether we've already migrated the device-local views up to
+  // the server for this admin. Without this we'd re-POST the same
+  // list on every page load, which is harmless but noisy in the
+  // server logs and wasteful. Scoped per user_id so a different admin
+  // signing in on the same browser still gets to migrate their own.
+  const SUB_SAVED_VIEWS_MIGRATED_KEY = "hims.webhookSubs.savedViews.migrated";
+  const userIdForMigration = user?.id ?? null;
+  const savedViewsQuery = useQuery<{ rows: SavedView[] }>({
+    queryKey: ["public-api-webhooks-saved-views", userIdForMigration],
+    queryFn: () =>
+      jsonFetch<{ rows: SavedView[] }>("/public-api/webhooks/saved-views"),
+    // The chips are tiny per-user metadata; no need to refetch on focus.
+    staleTime: 60_000,
+  });
+  // Reconcile server list -> local state, and run the one-shot
+  // migration of device-local views the first time this admin loads
+  // the page after the server-side store rolled out.
+  //
+  // Ordering matters here: we read the legacy localStorage snapshot
+  // BEFORE writing the server's list back into the same key. Otherwise
+  // the write-through cache update would clobber the snapshot of
+  // device-local-only views we're about to migrate, and `toMigrate`
+  // below would always be empty.
+  useEffect(() => {
+    const data = savedViewsQuery.data?.rows;
+    if (!data) return;
+    // Capture the legacy localStorage snapshot first — see comment above.
+    const legacyLocal = readSavedViewsLS();
+    setSavedViews(data);
+    writeLS(
+      SUB_SAVED_VIEWS_KEY,
+      data.length === 0 ? null : JSON.stringify(data),
+    );
+    if (userIdForMigration == null) return;
+    const migratedRaw = readLS(SUB_SAVED_VIEWS_MIGRATED_KEY);
+    let migratedSet: Set<string>;
+    try {
+      const parsed = migratedRaw ? JSON.parse(migratedRaw) : [];
+      migratedSet = new Set(Array.isArray(parsed) ? parsed.map(String) : []);
+    } catch { migratedSet = new Set(); }
+    if (migratedSet.has(String(userIdForMigration))) return;
+    // First load for this admin — push any localStorage-only views up.
+    // Server-side names that already exist take precedence (we filter
+    // those out so the migration never overwrites a chip the admin
+    // already has on the server from another device).
+    const serverNames = new Set(data.map((v) => v.name));
+    const toMigrate = legacyLocal.filter((v) => !serverNames.has(v.name));
+    const finish = () => {
+      migratedSet.add(String(userIdForMigration));
+      writeLS(SUB_SAVED_VIEWS_MIGRATED_KEY, JSON.stringify([...migratedSet]));
+    };
+    if (toMigrate.length === 0) { finish(); return; }
+    void authFetch(`${API}/public-api/webhooks/saved-views`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ views: toMigrate }),
+    })
+      .then(async (r) => {
+        if (!r.ok) throw new Error(`migrate_failed_${r.status}`);
+        const body = (await r.json()) as { rows: SavedView[] };
+        setSavedViews(body.rows);
+        writeLS(
+          SUB_SAVED_VIEWS_KEY,
+          body.rows.length === 0 ? null : JSON.stringify(body.rows),
+        );
+        qc.invalidateQueries({ queryKey: ["public-api-webhooks-saved-views"] });
+        finish();
+        toast({
+          title: "Saved views synced",
+          description:
+            toMigrate.length === 1
+              ? `Moved 1 device-local view to your account.`
+              : `Moved ${toMigrate.length} device-local views to your account.`,
+        });
+      })
+      .catch(() => {
+        // Best-effort migration: leave the localStorage list in place
+        // so the next reload tries again. Don't block the UI.
+      });
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [savedViewsQuery.data, userIdForMigration]);
+
+  const upsertViewMut = useMutation({
+    mutationFn: (view: SavedView) =>
+      jsonFetch<{ rows: SavedView[] }>("/public-api/webhooks/saved-views", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(view),
+      }),
+    onSuccess: (data) => {
+      setSavedViews(data.rows);
+      writeLS(
+        SUB_SAVED_VIEWS_KEY,
+        data.rows.length === 0 ? null : JSON.stringify(data.rows),
+      );
+      qc.invalidateQueries({ queryKey: ["public-api-webhooks-saved-views"] });
+    },
+    onError: (e: Error) => {
+      toast({ title: "Couldn't save view", description: e.message, variant: "destructive" });
+      // Roll back the optimistic local insert/update by refetching
+      // authoritative server truth — same pattern as the replace and
+      // delete mutations, so a failed save can't leave a chip in the
+      // UI that doesn't actually exist server-side.
+      qc.invalidateQueries({ queryKey: ["public-api-webhooks-saved-views"] });
+    },
+  });
+  // Wholesale replace mutation: used by the "Manage views" dialog so a
+  // batch of renames + reorders lands atomically server-side. Sending
+  // the dialog's full ordered list (rather than diffing) avoids tricky
+  // edge cases like swap-renames (A→B and B→A in the same Save).
+  const replaceViewsMut = useMutation({
+    mutationFn: (views: SavedView[]) =>
+      jsonFetch<{ rows: SavedView[] }>("/public-api/webhooks/saved-views", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ replace: true, views }),
+      }),
+    onSuccess: (data) => {
+      setSavedViews(data.rows);
+      writeLS(
+        SUB_SAVED_VIEWS_KEY,
+        data.rows.length === 0 ? null : JSON.stringify(data.rows),
+      );
+      qc.invalidateQueries({ queryKey: ["public-api-webhooks-saved-views"] });
+    },
+    onError: (e: Error) => {
+      toast({ title: "Couldn't update views", description: e.message, variant: "destructive" });
+      // Roll back the optimistic local state by refetching authoritative truth.
+      qc.invalidateQueries({ queryKey: ["public-api-webhooks-saved-views"] });
+    },
+  });
+  const deleteViewMut = useMutation({
+    mutationFn: (name: string) =>
+      jsonFetch<{ ok: true }>(
+        `/public-api/webhooks/saved-views/${encodeURIComponent(name)}`,
+        { method: "DELETE" },
+      ),
+    onSuccess: (_data, name) => {
+      // Optimistic local trim; the invalidate below re-syncs the truth.
+      setSavedViews((prev) => {
+        const next = prev.filter((v) => v.name !== name);
+        writeLS(
+          SUB_SAVED_VIEWS_KEY,
+          next.length === 0 ? null : JSON.stringify(next),
+        );
+        return next;
+      });
+      qc.invalidateQueries({ queryKey: ["public-api-webhooks-saved-views"] });
+    },
+    onError: (e: Error) => {
+      toast({ title: "Couldn't delete view", description: e.message, variant: "destructive" });
+    },
+  });
 
   const [subSort, setSubSort] = useState<SubSort>(() => {
     const fromUrl = readUrlParams(
@@ -561,74 +702,9 @@ export default function WebhookSubscriptions() {
   useEffect(() => { writeLS(SUB_MIN_MB_KEY, minMb.trim()); }, [minMb]);
   useEffect(() => { writeLS(SUB_MIN_ROWS_KEY, minRows.trim()); }, [minRows]);
   useEffect(() => { writeLS(SUB_URL_KEY, subUrlQuery.trim()); }, [subUrlQuery]);
-  useEffect(() => {
-    writeLS(
-      SUB_SAVED_VIEWS_KEY,
-      savedViews.length === 0 ? null : JSON.stringify(savedViews),
-    );
-  }, [savedViews]);
-
-  // Hydrate from server on mount. If the API responds, treat it as
-  // the source of truth and overwrite whatever localStorage had —
-  // that's the whole point of #297 (an admin who saved a view on
-  // their laptop should see it on their tablet, not the tablet's
-  // older snapshot). If the API is unreachable we keep the LS-derived
-  // initial state so the page stays usable offline; the next edit
-  // will retry the PUT and reconcile then.
-  useEffect(() => {
-    let cancelled = false;
-    (async () => {
-      try {
-        const res = await authFetch(SAVED_VIEWS_API);
-        if (!res.ok) throw new Error(`HTTP ${res.status}`);
-        const body = await res.json();
-        const serverViews = Array.isArray(body?.views) ? body.views as SavedView[] : [];
-        if (cancelled) return;
-        // Mark the cache to avoid an immediate echo PUT for an
-        // unchanged list. The persistence effect compares against
-        // this snapshot before deciding to push.
-        lastPushedSavedViews.current = JSON.stringify(serverViews);
-        setSavedViews(serverViews);
-      } catch {
-        // Offline / API down — fall back to whatever LS gave us at
-        // mount. A future setSavedViews call will trigger a PUT
-        // attempt to reconcile.
-      } finally {
-        if (!cancelled) savedViewsServerHydrated.current = true;
-      }
-    })();
-    return () => { cancelled = true; };
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, []);
-
-  // Push every change to the server so renames, reorders, saves and
-  // deletes all sync. Skipped until the initial GET has resolved
-  // (otherwise we'd race-overwrite the server's copy with the LS
-  // seed) and skipped when the payload matches what we last pushed
-  // (cheap dedupe so unrelated re-renders don't spam the API).
-  useEffect(() => {
-    if (!savedViewsServerHydrated.current) return;
-    const payload = JSON.stringify(savedViews);
-    if (payload === lastPushedSavedViews.current) return;
-    lastPushedSavedViews.current = payload;
-    let cancelled = false;
-    (async () => {
-      try {
-        const res = await authFetch(SAVED_VIEWS_API, {
-          method: "PUT",
-          body: JSON.stringify({ views: savedViews }),
-        });
-        if (!res.ok) throw new Error(`HTTP ${res.status}`);
-      } catch {
-        // Best-effort. localStorage already has the latest, and the
-        // next change will retry. Failing loudly here would surface
-        // a toast on every keystroke for an offline admin.
-        if (!cancelled) lastPushedSavedViews.current = null;
-      }
-    })();
-    return () => { cancelled = true; };
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [savedViews]);
+  // savedViews persistence is handled by the upsert/delete mutations
+  // and the migration effect above (write-through to localStorage as a
+  // fast-path cache for the next mount). No standalone effect needed.
   // Reset to the first page whenever the sort/filter change — otherwise
   // an admin who was on page 7 and then narrows the filter to two
   // matching rows would see an empty table. Page-size resets are
@@ -715,7 +791,7 @@ export default function WebhookSubscriptions() {
     setSubUrlQuery(v.subUrlQuery);
   }
   function deleteSavedView(name: string) {
-    setSavedViews((prev) => prev.filter((v) => v.name !== name));
+    deleteViewMut.mutate(name);
   }
   // Save-view dialog state (open + name input). Kept separate from
   // savedViews so opening the dialog with a pre-filled name doesn't
@@ -797,19 +873,23 @@ export default function WebhookSubscriptions() {
       seen.add(next);
     }
     const byOriginal = new Map(savedViews.map((v) => [v.name, v]));
-    setSavedViews(
-      resolved.map(({ original, next }) => {
-        const base = byOriginal.get(original);
-        // base is guaranteed: manageDraftOrder is seeded from savedViews
-        // and the dialog has no entry point for adding new views.
-        return { ...(base as SavedView), name: next };
-      }),
-    );
+    const nextViews = resolved.map(({ original, next }) => {
+      const base = byOriginal.get(original);
+      // base is guaranteed: manageDraftOrder is seeded from savedViews
+      // and the dialog has no entry point for adding new views.
+      return { ...(base as SavedView), name: next };
+    });
+    // Optimistic local update so the chip row reorders/renames
+    // immediately; the replace mutation will overwrite this with the
+    // server's authoritative ordered list (and restore on failure via
+    // the onError refetch).
+    setSavedViews(nextViews);
+    replaceViewsMut.mutate(nextViews);
     setManageViewsOpen(false);
     setManageViewsError(null);
     toast({
       title: "Views updated",
-      description: "Saved view names and order have been updated.",
+      description: "Saved view names and order are now synced to your account.",
     });
   }
   function openSaveViewDialog() {
@@ -843,19 +923,21 @@ export default function WebhookSubscriptions() {
       minRows: minRows.trim(),
       subUrlQuery: subUrlQuery.trim(),
     };
+    // Optimistic local update so the chip appears instantly; the
+    // mutation will overwrite this with the server's authoritative
+    // list (and surface errors via toast) once the round-trip lands.
     setSavedViews((prev) => {
-      // Replace by name (case-sensitive) so re-saving an existing
-      // chip just updates its filters.
       const idx = prev.findIndex((v) => v.name === name);
       if (idx === -1) return [...prev, next];
       const copy = prev.slice();
       copy[idx] = next;
       return copy;
     });
+    upsertViewMut.mutate(next);
     setSaveViewOpen(false);
     toast({
       title: "View saved",
-      description: `"${name}" is now a quick-pick chip above the filter row.`,
+      description: `"${name}" is now a quick-pick chip on every device you sign in to.`,
     });
   }
 
