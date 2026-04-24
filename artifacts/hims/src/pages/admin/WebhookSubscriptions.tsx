@@ -10,7 +10,7 @@ import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
-import { Webhook, Plus, Trash2, GitBranch, Globe, Send, RotateCw, ChevronRight, Copy, Tags, Database, Info, AlertTriangle, LineChart as LineChartIcon, ArrowDown, ArrowUp, ArrowUpDown, Bookmark, X } from "lucide-react";
+import { Webhook, Plus, Trash2, GitBranch, Globe, Send, RotateCw, ChevronRight, Copy, Tags, Database, Info, AlertTriangle, LineChart as LineChartIcon, ArrowDown, ArrowUp, ArrowUpDown, Bookmark, X, GripVertical } from "lucide-react";
 import {
   ComposedChart, Bar, Line, XAxis, YAxis, Tooltip, ResponsiveContainer,
   CartesianGrid, ReferenceLine, Cell, Legend,
@@ -735,12 +735,19 @@ export default function WebhookSubscriptions() {
   const [manageDraftOrder, setManageDraftOrder] = useState<string[]>([]);
   const [viewDrafts, setViewDrafts] = useState<Record<string, string>>({});
   const [manageViewsError, setManageViewsError] = useState<string | null>(null);
+  // Drag-to-reorder state for the Manage views dialog. `dragIndex` is the
+  // row currently being dragged; `dragOverIndex` is the row the cursor is
+  // hovering over so we can show a drop indicator. Both reset on drag end.
+  const [dragIndex, setDragIndex] = useState<number | null>(null);
+  const [dragOverIndex, setDragOverIndex] = useState<number | null>(null);
   function openManageViewsDialog() {
     const drafts: Record<string, string> = {};
     for (const v of savedViews) drafts[v.name] = v.name;
     setViewDrafts(drafts);
     setManageDraftOrder(savedViews.map((v) => v.name));
     setManageViewsError(null);
+    setDragIndex(null);
+    setDragOverIndex(null);
     setManageViewsOpen(true);
   }
   function moveManageDraft(index: number, delta: -1 | 1) {
@@ -750,6 +757,17 @@ export default function WebhookSubscriptions() {
       if (target < 0 || target >= prev.length) return prev;
       const next = prev.slice();
       [next[index], next[target]] = [next[target], next[index]];
+      return next;
+    });
+  }
+  function reorderManageDraft(from: number, to: number) {
+    setManageDraftOrder((prev) => {
+      if (from < 0 || from >= prev.length) return prev;
+      if (to < 0 || to >= prev.length) return prev;
+      if (from === to) return prev;
+      const next = prev.slice();
+      const [moved] = next.splice(from, 1);
+      next.splice(to, 0, moved);
       return next;
     });
   }
@@ -2937,8 +2955,8 @@ export default function WebhookSubscriptions() {
           <DialogHeader>
             <DialogTitle>Manage saved views</DialogTitle>
             <DialogDescription>
-              Rename a view in place or use the arrows to reorder how the
-              chips appear above the filter row. Names must be unique.
+              Rename a view in place, drag the handle to reorder, or use the
+              arrows for keyboard control. Names must be unique.
             </DialogDescription>
           </DialogHeader>
           <div className="space-y-2 max-h-[60vh] overflow-y-auto">
@@ -2947,54 +2965,100 @@ export default function WebhookSubscriptions() {
                 No saved views yet.
               </p>
             ) : (
-              manageDraftOrder.map((original, idx) => (
-                <div
-                  key={original}
-                  className="flex items-center gap-2"
-                  data-testid={`row-manage-view-${original}`}
-                >
-                  <div className="flex flex-col">
-                    <Button
-                      type="button"
-                      variant="ghost"
-                      size="icon"
-                      className="h-6 w-6"
-                      onClick={() => moveManageDraft(idx, -1)}
-                      disabled={idx === 0}
-                      title="Move up"
-                      aria-label={`Move "${original}" up`}
-                      data-testid={`button-move-up-${original}`}
-                    >
-                      <ArrowUp className="h-3.5 w-3.5" />
-                    </Button>
-                    <Button
-                      type="button"
-                      variant="ghost"
-                      size="icon"
-                      className="h-6 w-6"
-                      onClick={() => moveManageDraft(idx, 1)}
-                      disabled={idx === manageDraftOrder.length - 1}
-                      title="Move down"
-                      aria-label={`Move "${original}" down`}
-                      data-testid={`button-move-down-${original}`}
-                    >
-                      <ArrowDown className="h-3.5 w-3.5" />
-                    </Button>
-                  </div>
-                  <Input
-                    value={viewDrafts[original] ?? original}
-                    onChange={(e) => {
-                      const val = e.target.value;
-                      setViewDrafts((prev) => ({ ...prev, [original]: val }));
-                      setManageViewsError(null);
+              manageDraftOrder.map((original, idx) => {
+                const isDragging = dragIndex === idx;
+                const isDropTarget =
+                  dragIndex !== null && dragOverIndex === idx && dragIndex !== idx;
+                const dropAbove = isDropTarget && (dragIndex ?? 0) > idx;
+                const dropBelow = isDropTarget && (dragIndex ?? 0) < idx;
+                return (
+                  <div
+                    key={original}
+                    className={`flex items-center gap-2 rounded-sm transition-colors ${
+                      isDragging ? "opacity-50" : ""
+                    } ${dropAbove ? "border-t-2 border-primary" : ""} ${
+                      dropBelow ? "border-b-2 border-primary" : ""
+                    }`}
+                    data-testid={`row-manage-view-${original}`}
+                    data-drag-over={isDropTarget ? "1" : "0"}
+                    onDragOver={(e) => {
+                      if (dragIndex === null) return;
+                      e.preventDefault();
+                      e.dataTransfer.dropEffect = "move";
+                      if (dragOverIndex !== idx) setDragOverIndex(idx);
                     }}
-                    maxLength={60}
-                    className="h-8 flex-1"
-                    aria-label={`Rename view ${original}`}
-                    data-testid={`input-rename-view-${original}`}
-                  />
-                </div>
-              ))
+                    onDrop={(e) => {
+                      if (dragIndex === null) return;
+                      e.preventDefault();
+                      reorderManageDraft(dragIndex, idx);
+                      setDragIndex(null);
+                      setDragOverIndex(null);
+                    }}
+                  >
+                    <button
+                      type="button"
+                      draggable
+                      onDragStart={(e) => {
+                        setDragIndex(idx);
+                        setDragOverIndex(idx);
+                        e.dataTransfer.effectAllowed = "move";
+                        // Some browsers need data set to start the drag.
+                        try { e.dataTransfer.setData("text/plain", original); } catch {}
+                      }}
+                      onDragEnd={() => {
+                        setDragIndex(null);
+                        setDragOverIndex(null);
+                      }}
+                      className="flex h-8 w-6 cursor-grab items-center justify-center text-muted-foreground hover:text-foreground active:cursor-grabbing"
+                      title="Drag to reorder"
+                      aria-label={`Drag to reorder view ${original}`}
+                      data-testid={`drag-handle-view-${original}`}
+                    >
+                      <GripVertical className="h-4 w-4" />
+                    </button>
+                    <div className="flex flex-col">
+                      <Button
+                        type="button"
+                        variant="ghost"
+                        size="icon"
+                        className="h-6 w-6"
+                        onClick={() => moveManageDraft(idx, -1)}
+                        disabled={idx === 0}
+                        title="Move up"
+                        aria-label={`Move "${original}" up`}
+                        data-testid={`button-move-up-${original}`}
+                      >
+                        <ArrowUp className="h-3.5 w-3.5" />
+                      </Button>
+                      <Button
+                        type="button"
+                        variant="ghost"
+                        size="icon"
+                        className="h-6 w-6"
+                        onClick={() => moveManageDraft(idx, 1)}
+                        disabled={idx === manageDraftOrder.length - 1}
+                        title="Move down"
+                        aria-label={`Move "${original}" down`}
+                        data-testid={`button-move-down-${original}`}
+                      >
+                        <ArrowDown className="h-3.5 w-3.5" />
+                      </Button>
+                    </div>
+                    <Input
+                      value={viewDrafts[original] ?? original}
+                      onChange={(e) => {
+                        const val = e.target.value;
+                        setViewDrafts((prev) => ({ ...prev, [original]: val }));
+                        setManageViewsError(null);
+                      }}
+                      maxLength={60}
+                      className="h-8 flex-1"
+                      aria-label={`Rename view ${original}`}
+                      data-testid={`input-rename-view-${original}`}
+                    />
+                  </div>
+                );
+              })
             )}
             {manageViewsError && (
               <p className="text-sm text-destructive" data-testid="text-manage-views-error">

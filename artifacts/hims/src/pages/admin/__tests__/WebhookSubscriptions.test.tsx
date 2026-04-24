@@ -1,5 +1,6 @@
 import { describe, it, expect, beforeEach, afterEach, vi } from "vitest";
-import { render, screen, cleanup } from "@testing-library/react";
+import { render, screen, cleanup, fireEvent, within } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 
 const NOW = new Date("2026-04-23T12:00:00Z").getTime();
@@ -183,6 +184,89 @@ describe("WebhookSubscriptions retention staleness", () => {
       // Confirm the URL still reflects the rows_desc sort it was initialised with.
       expect(window.location.search).toContain("subSort=rows_desc");
       expect(window.location.search).not.toContain("bytes_desc");
+    } finally {
+      window.localStorage.clear();
+      window.history.replaceState(null, "", "/");
+    }
+  });
+
+  it("reorders saved views by drag-and-drop in the Manage views dialog", async () => {
+    retentionStats = {
+      ...baseRetentionStats,
+      retentionDays: 30,
+      lastPurgeAt: new Date(NOW - 5 * 60_000).toISOString(),
+      lastPurgeCleared: 0,
+      purgeIntervalMs: 30 * 60_000,
+      purgedCount: 0,
+      totalDeliveries: 0,
+    };
+
+    // Seed three saved views in localStorage so the chip row + Manage views
+    // button show up immediately.
+    const seeded = [
+      { name: "Alpha", subSort: "bytes_desc", minMb: "", minRows: "", subUrlQuery: "" },
+      { name: "Bravo", subSort: "rows_desc", minMb: "", minRows: "", subUrlQuery: "" },
+      { name: "Charlie", subSort: null, minMb: "1", minRows: "", subUrlQuery: "" },
+    ];
+    window.localStorage.setItem(
+      "hims.webhookSubs.savedViews",
+      JSON.stringify(seeded),
+    );
+
+    try {
+      vi.useRealTimers(); // userEvent needs real timers
+      const user = userEvent.setup();
+      renderPage();
+
+      await screen.findByTestId("text-retention-last-purge-relative");
+
+      const manageBtn = await screen.findByTestId("button-manage-saved-views");
+      await user.click(manageBtn);
+
+      const dialog = await screen.findByTestId("dialog-manage-saved-views");
+      // Initial order Alpha, Bravo, Charlie.
+      const initialRows = within(dialog)
+        .getAllByTestId(/^row-manage-view-/)
+        .map((el) => el.getAttribute("data-testid"));
+      expect(initialRows).toEqual([
+        "row-manage-view-Alpha",
+        "row-manage-view-Bravo",
+        "row-manage-view-Charlie",
+      ]);
+
+      // Drag Alpha (idx 0) onto Charlie (idx 2). DataTransfer is needed
+      // for the dragstart handler to call setData.
+      const alphaHandle = within(dialog).getByTestId("drag-handle-view-Alpha");
+      const charlieRow = within(dialog).getByTestId("row-manage-view-Charlie");
+      const dataTransfer = {
+        data: {} as Record<string, string>,
+        dropEffect: "none" as string,
+        effectAllowed: "none" as string,
+        setData(type: string, val: string) { this.data[type] = val; },
+        getData(type: string) { return this.data[type] ?? ""; },
+        types: [] as string[],
+      };
+      fireEvent.dragStart(alphaHandle, { dataTransfer });
+      fireEvent.dragOver(charlieRow, { dataTransfer });
+      fireEvent.drop(charlieRow, { dataTransfer });
+      fireEvent.dragEnd(alphaHandle, { dataTransfer });
+
+      const reorderedRows = within(dialog)
+        .getAllByTestId(/^row-manage-view-/)
+        .map((el) => el.getAttribute("data-testid"));
+      expect(reorderedRows).toEqual([
+        "row-manage-view-Bravo",
+        "row-manage-view-Charlie",
+        "row-manage-view-Alpha",
+      ]);
+
+      // Save changes — order should persist back into localStorage.
+      await user.click(within(dialog).getByTestId("button-manage-views-save"));
+
+      const persisted = JSON.parse(
+        window.localStorage.getItem("hims.webhookSubs.savedViews") ?? "[]",
+      ) as Array<{ name: string }>;
+      expect(persisted.map((v) => v.name)).toEqual(["Bravo", "Charlie", "Alpha"]);
     } finally {
       window.localStorage.clear();
       window.history.replaceState(null, "", "/");
