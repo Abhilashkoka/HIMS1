@@ -289,20 +289,43 @@ test("two tabs editing the same saved view detect the collision", async ({ page,
   // ── Tab B saves second with a stale watermark ───────────────────
   // Tab B never saw A's update — it still holds the original token.
   // The server's conditional UPDATE matches 0 rows, the route emits
-  // a 409 stale_view, and the page shows the collision toast.
+  // a 409 stale_view, and the page shows the collision modal
+  // (Task #334) with a side-by-side diff of B's pending edit vs.
+  // the server's current row.
   const bStatus = await saveViewWithMinMb(tabB, B_MIN_MB);
   expect(bStatus).toBe(409);
 
-  // The OCC toast surfaces in tab B (toasts render in a portal at
-  // the document root). Match on title + body — the title is shared
-  // with other "view" toasts but together they uniquely identify
-  // the OCC-collision render path in commitSavedView's onError.
+  // The OCC modal surfaces in tab B with the diff component visible.
+  // Title carries the same wording as the older toast so admins
+  // accustomed to the old copy still recognise the situation.
+  const conflictDialog = tabB.getByTestId("dialog-saved-view-conflict");
+  await expect(conflictDialog).toBeVisible({ timeout: 5_000 });
   await expect(
-    tabB.getByText("View was updated elsewhere"),
+    conflictDialog.getByText("View was updated elsewhere"),
   ).toBeVisible({ timeout: 5_000 });
   await expect(
-    tabB.getByText(new RegExp(`["“]?${VIEW_NAME}["”]?\\s+changed in another tab`)),
+    conflictDialog.getByText(
+      new RegExp(`["“]?${VIEW_NAME}["”]?\\s+changed in another tab`),
+    ),
   ).toBeVisible({ timeout: 5_000 });
+
+  // The diff row for `minMb` shows tab B's pending value on the
+  // "Your edit" side and tab A's saved value on the "Other tab"
+  // side, and is flagged as a difference. This is the core
+  // affordance the task spec asks for.
+  const minMbRow = tabB.getByTestId("saved-view-conflict-row-minMb");
+  await expect(minMbRow).toHaveAttribute("data-differs", "true");
+  await expect(
+    tabB.getByTestId("saved-view-conflict-mine-minMb"),
+  ).toHaveText(B_MIN_MB);
+  await expect(
+    tabB.getByTestId("saved-view-conflict-theirs-minMb"),
+  ).toHaveText(A_MIN_MB);
+
+  // The Esc key must NOT silently dismiss the dialog — both edits
+  // must survive until the admin makes an explicit choice.
+  await tabB.keyboard.press("Escape");
+  await expect(conflictDialog).toBeVisible();
 
   // ── DB still has A's values, not B's ────────────────────────────
   // The crucial proof: B's POST may have returned 409, but if the
@@ -317,11 +340,14 @@ test("two tabs editing the same saved view detect the collision", async ({ page,
   expect(after).toHaveLength(1);
   expect(after[0].min_mb).toBe(A_MIN_MB);
 
-  // ── After the 409, tab B refetches and reflects A's value ───────
-  // commitSavedView's onError invalidates the saved-views query, so
-  // tab B's chip should rehydrate to A's values. This proves the
-  // user is not stranded with a phantom "saved" state — they see
-  // the truth and can choose to re-apply on top of fresh state.
+  // ── Tab B picks "Use theirs" → discards local, accepts A's ──────
+  // Confirms the explicit "discard my edit, take the server's copy"
+  // resolver wires through to local state. The dialog closes, the
+  // chip rehydrates, and the live editor shows A's value.
+  await tabB
+    .getByTestId("button-saved-view-conflict-use-theirs")
+    .click();
+  await expect(conflictDialog).toBeHidden({ timeout: 5_000 });
   await expect
     .poll(
       async () =>
@@ -329,6 +355,78 @@ test("two tabs editing the same saved view detect the collision", async ({ page,
       { timeout: 10_000 },
     )
     .toBe(A_MIN_MB);
+
+  await tabBCtx.close();
+});
+
+// ── "Keep mine" path: re-save the local edit on top of the new
+// server watermark, proving the OCC-collision modal can also force-
+// overwrite without requiring the admin to reopen the Save dialog
+// and start from scratch (Task #334).
+test("Keep mine on a saved-view collision overwrites the server's copy", async ({ page, context, browser }) => {
+  await login(page);
+  await page.goto("/admin/webhooks");
+  await waitForChipHydrated(page);
+
+  const tabBCtx: BrowserContext = await browser.newContext();
+  await tabBCtx.addCookies(await context.cookies());
+  const tabB = await tabBCtx.newPage();
+  await seedAuthStorage(tabB, await copyAuthStorage(page));
+  await tabB.goto("/admin/webhooks");
+  await waitForChipHydrated(tabB);
+
+  // Tab A bumps the chip first so tab B's watermark is stale.
+  // We pick distinct values across both tabs (A_MIN_MB / B_MIN_MB)
+  // so the final DB state unambiguously identifies whose write won.
+  const aStatus = await saveViewWithMinMb(page, A_MIN_MB);
+  expect(aStatus).toBe(200);
+  await expect
+    .poll(
+      async () => {
+        const r = await q<{ min_mb: string }>(
+          `SELECT min_mb FROM webhook_saved_views WHERE user_id = $1 AND name = $2`,
+          [fixtures.userId, VIEW_NAME],
+        );
+        return r[0]?.min_mb;
+      },
+      { timeout: 5_000 },
+    )
+    .toBe(A_MIN_MB);
+
+  // Tab B saves with the stale watermark → 409 → modal appears.
+  const bStatus = await saveViewWithMinMb(tabB, B_MIN_MB);
+  expect(bStatus).toBe(409);
+  await expect(
+    tabB.getByTestId("dialog-saved-view-conflict"),
+  ).toBeVisible({ timeout: 5_000 });
+
+  // Tab B picks "Keep mine". This re-issues the upsert with the
+  // server's freshly-observed watermark as the new OCC token, so
+  // the second attempt's conditional UPDATE matches the row that
+  // tab A just wrote and B's value lands on top of it.
+  await tabB
+    .getByTestId("button-saved-view-conflict-keep-mine")
+    .click();
+
+  // Modal closes after the admin commits to "Keep mine".
+  await expect(
+    tabB.getByTestId("dialog-saved-view-conflict"),
+  ).toBeHidden({ timeout: 5_000 });
+
+  // DB now reflects B_MIN_MB — proves the force-overwrite worked
+  // end-to-end and we didn't drop B's edit.
+  await expect
+    .poll(
+      async () => {
+        const r = await q<{ min_mb: string }>(
+          `SELECT min_mb FROM webhook_saved_views WHERE user_id = $1 AND name = $2`,
+          [fixtures.userId, VIEW_NAME],
+        );
+        return r[0]?.min_mb;
+      },
+      { timeout: 10_000 },
+    )
+    .toBe(B_MIN_MB);
 
   await tabBCtx.close();
 });

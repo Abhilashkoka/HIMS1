@@ -1155,15 +1155,36 @@ export default function WebhookSubscriptions() {
       e: Error & { code?: string; current?: SavedView; viewName?: string },
       view,
     ) => {
+      if (e.code === "stale_view" && e.current) {
+        // OCC collision (Task #307 + Task #334). Another tab (or
+        // teammate, on a shared view) saved a newer copy of this chip
+        // after we read it. Instead of silently rolling the admin's
+        // edit back to the server's copy, capture both sides and
+        // surface a "compare and pick" modal — the admin can review
+        // exactly which fields differ and choose to keep their edit
+        // (re-saved against the new watermark) or discard it for the
+        // server's copy. We deliberately do NOT invalidate the saved-
+        // views query here: refetching now would stomp the local
+        // optimistic row before the admin has even seen the prompt,
+        // so the chip would visually flip to the server's values
+        // before the modal appears. The "Use theirs" path triggers
+        // the refetch instead, and "Keep mine" issues a fresh upsert
+        // whose onSuccess does the canonical merge.
+        setStaleViewConflict({ pending: view.view, current: e.current });
+        toast({
+          title: "View was updated elsewhere",
+          description: `"${e.viewName ?? "View"}" changed in another tab — review the differences and pick which version to keep.`,
+          variant: "destructive",
+        });
+        return;
+      }
       if (e.code === "stale_view") {
-        // OCC collision (Task #307). Another tab (or teammate, on a
-        // shared view) saved a newer copy of this chip after we read
-        // it. Tell the admin what happened and roll the local view
-        // back to the server's authoritative version by refetching —
-        // overriding the Task #301 "keep optimistic visible" stance
-        // because in this case the *server* has a newer truth that we
-        // explicitly want the admin to see (so they can re-apply their
-        // edit on top of fresh state if they still want).
+        // Defensive fallback: server returned stale_view but did not
+        // hand us a `current` row to diff against (older API shape, or
+        // the row was deleted out from under us mid-flight). Fall
+        // back to the pre-#334 behaviour — toast + reload — so the
+        // admin still sees authoritative truth instead of being
+        // stranded with a phantom save.
         toast({
           title: "View was updated elsewhere",
           description: `"${e.viewName ?? "View"}" changed in another tab — your edit wasn't saved. Reloaded the latest version.`,
@@ -1876,6 +1897,16 @@ export default function WebhookSubscriptions() {
   // workflow is unchanged for admins who don't care about sharing.
   const [saveViewShared, setSaveViewShared] = useState(false);
 
+  // Task #334: when the OCC upsert returns 409 stale_view, capture
+  // both sides of the collision so the resolve-modal below can render
+  // a side-by-side diff and let the admin pick which version to keep.
+  // `pending` is the local edit the admin tried to save; `current` is
+  // the server's authoritative row at the moment of the conflict (the
+  // 409 body's `current` field). Cleared once the admin resolves.
+  const [staleViewConflict, setStaleViewConflict] = useState<
+    { pending: SavedView; current: SavedView } | null
+  >(null);
+
   // "Manage views" dialog state. Both renames and reorders are staged
   // into a local working list (`manageDraftOrder` — array of the
   // *original* names in their proposed order) plus a draft-name map,
@@ -2151,6 +2182,87 @@ export default function WebhookSubscriptions() {
       description: shared
         ? `"${name}" is now shared with everyone in your org.`
         : `"${name}" is now a quick-pick chip on every device you sign in to.`,
+    });
+  }
+
+  // Task #334 — resolve a stale-view collision by force-overwriting
+  // the server's current row with the admin's pending edit. We
+  // re-issue the upsert with the *server's* fresh `updatedAt` as the
+  // new OCC watermark, so the conditional UPDATE matches the current
+  // row exactly and the admin's values land on top of it. The local
+  // optimistic insert is left in place so the chip continues to show
+  // the admin's values across the round-trip; onSuccess will then
+  // merge in the server's response and clear the optimistic flag.
+  function resolveStaleViewKeepMine() {
+    if (!staleViewConflict) return;
+    const { pending, current } = staleViewConflict;
+    const next: SavedView = {
+      ...pending,
+      // Carry the just-observed server watermark forward so the
+      // server's OCC check accepts this write. The mutation's
+      // onSuccess will replace this with the new authoritative stamp.
+      updatedAt: current.updatedAt,
+      __optimistic: true,
+    };
+    setSavedViews((prev) => {
+      const idx = prev.findIndex(
+        (v) => v.name === next.name && (v.scope ?? "user") === (next.scope ?? "user"),
+      );
+      if (idx === -1) return [...prev, next];
+      const copy = prev.slice();
+      copy[idx] = next;
+      return copy;
+    });
+    upsertViewMut.mutate({ view: next, expectedUpdatedAt: current.updatedAt });
+    setStaleViewConflict(null);
+    toast({
+      title: "Re-saving your edit",
+      description: `"${next.name}" will overwrite the version from the other tab.`,
+    });
+  }
+
+  // Task #334 — resolve a stale-view collision by discarding the
+  // admin's pending edit and accepting the server's current row.
+  // We splice the server row into local state (clearing the
+  // optimistic flag so a background refetch doesn't preserve our
+  // stale local copy), invalidate so the canonical list re-syncs,
+  // and — if the conflicting view was the active filter — re-apply
+  // the server's filters into the live editor state so the admin
+  // sees what they're agreeing to.
+  function resolveStaleViewUseTheirs() {
+    if (!staleViewConflict) return;
+    const { pending, current } = staleViewConflict;
+    const cleanCurrent: SavedView = { ...current, __optimistic: false };
+    setSavedViews((prev) => {
+      const idx = prev.findIndex(
+        (v) =>
+          v.name === cleanCurrent.name
+          && (v.scope ?? "user") === (cleanCurrent.scope ?? "user"),
+      );
+      if (idx === -1) return [...prev, cleanCurrent];
+      const copy = prev.slice();
+      copy[idx] = cleanCurrent;
+      return copy;
+    });
+    // If the admin was actively editing this view's filters when the
+    // collision happened, sync the live filter inputs to the server's
+    // copy so the editor doesn't continue to show the discarded edit.
+    const wasActive =
+      subSort === pending.subSort
+      && minMb.trim() === pending.minMb
+      && minRows.trim() === pending.minRows
+      && subUrlQuery.trim() === pending.subUrlQuery;
+    if (wasActive) {
+      setSubSort(cleanCurrent.subSort);
+      setMinMb(cleanCurrent.minMb);
+      setMinRows(cleanCurrent.minRows);
+      setSubUrlQuery(cleanCurrent.subUrlQuery);
+    }
+    qc.invalidateQueries({ queryKey: ["public-api-webhooks-saved-views"] });
+    setStaleViewConflict(null);
+    toast({
+      title: "Loaded the other tab's version",
+      description: `"${cleanCurrent.name}" now shows the saved values from the other tab.`,
     });
   }
 
@@ -4456,6 +4568,173 @@ export default function WebhookSubscriptions() {
             </Button>
             <Button onClick={commitSavedView} data-testid="button-saved-view-confirm">
               Save view
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
+
+      {/*
+        Task #334 — saved-view collision resolver. Renders when the
+        OCC upsert returns 409 stale_view (see upsertViewMut.onError
+        above). Shows a side-by-side diff of the admin's pending edit
+        vs. the server's current row so the admin can pick which
+        version to keep without losing either edit silently. The
+        dialog intentionally suppresses Escape / outside-click
+        dismiss: the only way to close it is to choose "Use theirs"
+        or "Keep mine" so neither edit is lost by accident.
+      */}
+      <Dialog
+        open={staleViewConflict !== null}
+        onOpenChange={(open) => {
+          // Block silent dismiss — both Esc and outside-click are
+          // already prevented below, but onOpenChange also fires for
+          // Radix's internal close paths (e.g. focus-trap escape).
+          // Keep the modal open until the admin makes an explicit
+          // choice so we never silently lose either edit.
+          if (!open) return;
+        }}
+      >
+        <DialogContent
+          data-testid="dialog-saved-view-conflict"
+          onEscapeKeyDown={(e) => e.preventDefault()}
+          onPointerDownOutside={(e) => e.preventDefault()}
+          onInteractOutside={(e) => e.preventDefault()}
+        >
+          <DialogHeader>
+            <DialogTitle>View was updated elsewhere</DialogTitle>
+            <DialogDescription>
+              {staleViewConflict ? (
+                <>
+                  "{staleViewConflict.pending.name}" changed in another tab
+                  while you were editing. Pick which version to keep — your
+                  edit is still here until you decide.
+                </>
+              ) : null}
+            </DialogDescription>
+          </DialogHeader>
+          {staleViewConflict ? (() => {
+            // Inline diff renderer (kept inside the dialog so it can
+            // close over the SavedView interface defined inside this
+            // component). Each row shows one filter field; rows where
+            // the two sides agree are de-emphasised so the differing
+            // fields pop visually.
+            const sortLabel = (s: SavedView["subSort"]): string => {
+              switch (s) {
+                case "bytes_desc": return "Storage size, largest first";
+                case "bytes_asc": return "Storage size, smallest first";
+                case "rows_desc": return "Row count, largest first";
+                case "rows_asc": return "Row count, smallest first";
+                case "url_asc": return "URL, A→Z";
+                case "url_desc": return "URL, Z→A";
+                case "branch_asc": return "Branch, A→Z";
+                case "branch_desc": return "Branch, Z→A";
+                default: return "Default";
+              }
+            };
+            const dash = (v: string): string => (v.trim() === "" ? "—" : v);
+            const { pending, current } = staleViewConflict;
+            const fields: Array<{
+              key: string;
+              label: string;
+              mine: string;
+              theirs: string;
+            }> = [
+              {
+                key: "sort",
+                label: "Sort",
+                mine: sortLabel(pending.subSort),
+                theirs: sortLabel(current.subSort),
+              },
+              {
+                key: "minMb",
+                label: "Min storage (MB)",
+                mine: dash(pending.minMb),
+                theirs: dash(current.minMb),
+              },
+              {
+                key: "minRows",
+                label: "Min rows",
+                mine: dash(pending.minRows),
+                theirs: dash(current.minRows),
+              },
+              {
+                key: "subUrlQuery",
+                label: "URL contains",
+                mine: dash(pending.subUrlQuery),
+                theirs: dash(current.subUrlQuery),
+              },
+            ];
+            const anyDiff = fields.some((f) => f.mine !== f.theirs);
+            return (
+              <div
+                className="rounded-md border border-input"
+                data-testid="saved-view-conflict-diff"
+              >
+                <div className="grid grid-cols-[minmax(0,1fr)_minmax(0,1fr)_minmax(0,1fr)] gap-px bg-muted text-xs font-medium">
+                  <div className="bg-background px-3 py-2">Field</div>
+                  <div className="bg-background px-3 py-2">Your edit</div>
+                  <div className="bg-background px-3 py-2">Other tab</div>
+                </div>
+                {fields.map((f) => {
+                  const differs = f.mine !== f.theirs;
+                  return (
+                    <div
+                      key={f.key}
+                      className="grid grid-cols-[minmax(0,1fr)_minmax(0,1fr)_minmax(0,1fr)] gap-px bg-muted text-sm border-t border-input"
+                      data-testid={`saved-view-conflict-row-${f.key}`}
+                      data-differs={differs ? "true" : "false"}
+                    >
+                      <div className="bg-background px-3 py-2 font-medium text-muted-foreground">
+                        {f.label}
+                      </div>
+                      <div
+                        className={
+                          differs
+                            ? "bg-amber-50 dark:bg-amber-950/40 px-3 py-2 break-all"
+                            : "bg-background px-3 py-2 text-muted-foreground break-all"
+                        }
+                        data-testid={`saved-view-conflict-mine-${f.key}`}
+                      >
+                        {f.mine}
+                      </div>
+                      <div
+                        className={
+                          differs
+                            ? "bg-amber-50 dark:bg-amber-950/40 px-3 py-2 break-all"
+                            : "bg-background px-3 py-2 text-muted-foreground break-all"
+                        }
+                        data-testid={`saved-view-conflict-theirs-${f.key}`}
+                      >
+                        {f.theirs}
+                      </div>
+                    </div>
+                  );
+                })}
+                {!anyDiff && (
+                  <div
+                    className="border-t border-input bg-background px-3 py-2 text-xs text-muted-foreground"
+                    data-testid="saved-view-conflict-no-diff"
+                  >
+                    Both versions have the same filter values, but the
+                    other tab saved them after you started editing.
+                  </div>
+                )}
+              </div>
+            );
+          })() : null}
+          <DialogFooter className="gap-2 sm:gap-2">
+            <Button
+              variant="outline"
+              onClick={resolveStaleViewUseTheirs}
+              data-testid="button-saved-view-conflict-use-theirs"
+            >
+              Use theirs
+            </Button>
+            <Button
+              onClick={resolveStaleViewKeepMine}
+              data-testid="button-saved-view-conflict-keep-mine"
+            >
+              Keep mine
             </Button>
           </DialogFooter>
         </DialogContent>
