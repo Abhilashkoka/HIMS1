@@ -47,6 +47,7 @@ import {
   deleteSavedView,
   deleteSharedSavedView,
   getSharedViewAuthor,
+  setSharedViewPref,
   replaceSavedViews,
   DuplicateSavedViewNameError,
   DuplicateSharedViewNameError,
@@ -390,6 +391,42 @@ router.post(
       }
       throw e;
     }
+    res.json({ rows: await listSavedViews(orgIdOf(req), userId) });
+  }
+);
+
+// Per-user prefs for org-shared chips (Task #312). Lets each admin pin
+// a shared chip to the front of their personal chip row, or hide one
+// they don't care about. Both flags are scoped to the caller; the
+// underlying shared row (and every other admin's view of it) is
+// untouched. PUT (rather than POST) because the (org_id, user_id, name)
+// triple is idempotent — the body fully describes the new pref state
+// for that chip.
+router.put(
+  "/public-api/webhooks/saved-views/shared-prefs/:name",
+  requireAuth,
+  requireRole("org_admin", "super_admin", "branch_admin"),
+  async (req, res) => {
+    const userId = userIdOf(req);
+    if (userId == null) { res.status(401).json({ error: "no_user" }); return; }
+    const name = String(req.params.name || "").trim();
+    if (!name) { res.status(400).json({ error: "name_required" }); return; }
+    const body = req.body ?? {};
+    // `pinned` and `hidden` are independent — admins can hide a chip
+    // and still keep its (now-irrelevant) pinned state, or pin without
+    // touching hidden. We treat anything other than a boolean as
+    // "leave unchanged" rather than fail loudly so the client can send
+    // partial updates without ceremony.
+    const pinned = typeof body.pinned === "boolean" ? body.pinned : undefined;
+    const hidden = typeof body.hidden === "boolean" ? body.hidden : undefined;
+    if (pinned === undefined && hidden === undefined) {
+      res.status(400).json({ error: "no_changes" });
+      return;
+    }
+    const ok = await setSharedViewPref({
+      orgId: orgIdOf(req), userId, name, pinned, hidden,
+    });
+    if (!ok) { res.status(404).json({ error: "not_found" }); return; }
     res.json({ rows: await listSavedViews(orgIdOf(req), userId) });
   }
 );

@@ -68,6 +68,27 @@ export async function bootstrapSavedViews(): Promise<void> {
     CREATE UNIQUE INDEX IF NOT EXISTS ${activeTable}_org_shared_uidx
       ON ${activeTable} (org_id, name) WHERE scope = 'org';
   `));
+  // Per-user prefs for shared (org-wide) chips. Lets each admin pin a
+  // shared chip to the front of their personal chip row, or hide a
+  // shared chip they don't want to see day-to-day. Hiding is a soft
+  // suppression scoped to the caller — the underlying shared row in
+  // `webhook_saved_views(_v2)` is untouched, so other admins still see
+  // the chip and the original author's order/content is preserved.
+  // Pinned chips render in pin time order (`pinned_at` ASC) so newly
+  // pinned chips fall in after existing pins rather than reshuffling.
+  await db.execute(sql.raw(`
+    CREATE TABLE IF NOT EXISTS webhook_shared_view_prefs (
+      org_id      INTEGER     NOT NULL,
+      user_id     INTEGER     NOT NULL,
+      name        TEXT        NOT NULL,
+      hidden      BOOLEAN     NOT NULL DEFAULT false,
+      pinned_at   TIMESTAMPTZ,
+      updated_at  TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+      PRIMARY KEY (org_id, user_id, name)
+    );
+    CREATE INDEX IF NOT EXISTS webhook_shared_view_prefs_owner_idx
+      ON webhook_shared_view_prefs (org_id, user_id);
+  `));
   bootstrapped = true;
   console.log(`[PublicAPI] ${activeTable} table ready`);
 }
@@ -96,6 +117,11 @@ export interface SavedView {
 export interface SavedViewWithAuthor extends SavedView {
   authorUserId: number;
   authorName: string | null;
+  // Per-caller prefs for org-shared chips (Task #312). Always false on
+  // personal chips — those are managed via the chip-row delete and the
+  // Manage-views dialog instead.
+  pinned: boolean;
+  hidden: boolean;
 }
 
 const VALID_SORTS = new Set([
@@ -145,23 +171,44 @@ export async function listSavedViews(
   orgId: number, userId: number,
 ): Promise<SavedViewWithAuthor[]> {
   await bootstrapSavedViews();
+  // Caller-scoped prefs (Task #312) for org-shared chips: a left join
+  // exposes the per-user `hidden` flag and `pinned_at` timestamp. The
+  // ORDER BY puts pinned shared chips ahead of everything else (in the
+  // order the caller pinned them), then personal chips, then unpinned
+  // shared chips — matching the historical layout for unpinned rows.
+  // Hidden chips stay in the response (with `hidden=true`) so the
+  // Manage-views dialog can offer an "unhide" affordance; the chip
+  // row in the UI filters them out.
   const rows = await db.execute(sql`
     SELECT v.name, v.sub_sort, v.min_mb, v.min_rows, v.sub_url_query,
            v.scope, v.user_id AS author_user_id,
            u.full_name AS author_name,
-           v.sort_order, v.created_at
+           v.sort_order, v.created_at,
+           p.pinned_at,
+           COALESCE(p.hidden, false) AS hidden
     FROM ${tableExpr()} v
     LEFT JOIN auth_users u ON u.id = v.user_id
+    LEFT JOIN webhook_shared_view_prefs p
+      ON p.org_id = v.org_id
+     AND p.user_id = ${userId}
+     AND p.name = v.name
+     AND v.scope = 'org'
     WHERE v.org_id = ${orgId}
       AND (v.user_id = ${userId} OR v.scope = 'org')
     ORDER BY
-      CASE WHEN v.scope = 'org' THEN 1 ELSE 0 END,
+      CASE
+        WHEN v.scope = 'org' AND p.pinned_at IS NOT NULL THEN 0
+        WHEN v.scope = 'org' THEN 2
+        ELSE 1
+      END,
+      p.pinned_at ASC NULLS LAST,
       v.sort_order ASC, v.created_at ASC, v.name ASC
   `);
   const list = (rows as unknown as { rows: Array<{
     name: string; sub_sort: string | null; min_mb: string;
     min_rows: string; sub_url_query: string;
     scope: string; author_user_id: number; author_name: string | null;
+    pinned_at: string | null; hidden: boolean | null;
   }> }).rows;
   return list.map((r) => ({
     name: r.name,
@@ -172,7 +219,59 @@ export async function listSavedViews(
     scope: (r.scope === "org" ? "org" : "user") as SavedViewScope,
     authorUserId: Number(r.author_user_id),
     authorName: r.author_name,
+    pinned: r.scope === "org" && r.pinned_at != null,
+    hidden: r.scope === "org" && r.hidden === true,
   }));
+}
+
+/**
+ * Update the calling admin's per-user prefs for an org-shared chip:
+ * pinning it to the front of their personal chip row and/or hiding
+ * it from view. `pinned`/`hidden` are independent — passing only one
+ * leaves the other untouched. Returns false if the named view doesn't
+ * exist as an org-shared row in the caller's org.
+ */
+export async function setSharedViewPref(opts: {
+  orgId: number; userId: number; name: string;
+  pinned?: boolean; hidden?: boolean;
+}): Promise<boolean> {
+  await bootstrapSavedViews();
+  const { orgId, userId, name, pinned, hidden } = opts;
+  if (pinned === undefined && hidden === undefined) return true;
+  // Verify the shared view exists — otherwise a typo would silently
+  // create an orphan prefs row that never matches any chip.
+  const exists = await db.execute(sql`
+    SELECT 1 FROM ${tableExpr()}
+    WHERE org_id = ${orgId} AND name = ${name} AND scope = 'org'
+    LIMIT 1
+  `);
+  if (((exists as unknown as { rows: unknown[] }).rows.length ?? 0) === 0) {
+    return false;
+  }
+  // Build the UPSERT column list dynamically so unspecified fields
+  // keep their previous value on conflict (rather than being reset to
+  // the table default).
+  const pinnedSql = pinned === undefined
+    ? sql`webhook_shared_view_prefs.pinned_at`
+    : pinned
+      ? sql`COALESCE(webhook_shared_view_prefs.pinned_at, NOW())`
+      : sql`NULL`;
+  const hiddenSql = hidden === undefined
+    ? sql`webhook_shared_view_prefs.hidden`
+    : sql`${hidden}`;
+  const insertPinnedAt = pinned === true ? sql`NOW()` : sql`NULL`;
+  const insertHidden = hidden === true ? sql`true` : sql`false`;
+  await db.execute(sql`
+    INSERT INTO webhook_shared_view_prefs
+      (org_id, user_id, name, hidden, pinned_at)
+    VALUES
+      (${orgId}, ${userId}, ${name}, ${insertHidden}, ${insertPinnedAt})
+    ON CONFLICT (org_id, user_id, name) DO UPDATE SET
+      pinned_at  = ${pinnedSql},
+      hidden     = ${hiddenSql},
+      updated_at = NOW()
+  `);
+  return true;
 }
 
 export class DuplicateSharedViewNameError extends Error {
@@ -349,6 +448,12 @@ export async function deleteSharedSavedView(
   `);
   const rows = (r as unknown as { rows: Array<{ user_id: number }> }).rows;
   if (rows.length === 0) return null;
+  // Clean up per-user pin/hide prefs that pointed at this shared chip
+  // so the prefs table doesn't accumulate orphan rows.
+  await db.execute(sql`
+    DELETE FROM webhook_shared_view_prefs
+    WHERE org_id = ${orgId} AND name = ${name}
+  `);
   return Number(rows[0]!.user_id);
 }
 

@@ -11,7 +11,7 @@ import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
-import { Webhook, Plus, Trash2, GitBranch, Globe, Send, RotateCw, ChevronRight, Copy, Tags, Database, Info, AlertTriangle, LineChart as LineChartIcon, ArrowDown, ArrowUp, ArrowUpDown, Bookmark, X, GripVertical, Users } from "lucide-react";
+import { Webhook, Plus, Trash2, GitBranch, Globe, Send, RotateCw, ChevronRight, Copy, Tags, Database, Info, AlertTriangle, LineChart as LineChartIcon, ArrowDown, ArrowUp, ArrowUpDown, Bookmark, X, GripVertical, Users, Pin, PinOff, EyeOff, Eye } from "lucide-react";
 import {
   ComposedChart, Bar, Line, XAxis, YAxis, Tooltip, ResponsiveContainer,
   CartesianGrid, ReferenceLine, Cell, Legend,
@@ -350,6 +350,14 @@ export default function WebhookSubscriptions() {
     // chips (the caller is always the author).
     authorUserId?: number;
     authorName?: string | null;
+    // Per-caller prefs for shared chips (Task #312). Each admin can
+    // pin a shared chip to the front of their personal chip row, or
+    // hide one they don't care about. Both are scoped to the calling
+    // user and untouched on personal chips. Defaults to false when
+    // absent (legacy localStorage payloads) so old cached snapshots
+    // keep working until the server response replaces them.
+    pinned?: boolean;
+    hidden?: boolean;
   }
   const sanitizeNumStr = (v: unknown): string => {
     if (typeof v !== "string" || v === "") return "";
@@ -382,6 +390,8 @@ export default function WebhookSubscriptions() {
           authorUserId:
             typeof v.authorUserId === "number" ? v.authorUserId : undefined,
           authorName: typeof v.authorName === "string" ? v.authorName : null,
+          pinned: v.pinned === true,
+          hidden: v.hidden === true,
         });
       }
       return out;
@@ -920,6 +930,44 @@ export default function WebhookSubscriptions() {
     },
     onError: (e: Error) => {
       toast({ title: "Couldn't delete view", description: e.message, variant: "destructive" });
+    },
+  });
+
+  // Per-user prefs for shared chips (Task #312): pin to the front of
+  // your row, or hide one you don't care about. Both flags are
+  // independent and scoped to the calling admin — the underlying
+  // shared row (and every teammate's view of it) is left alone.
+  const sharedPrefMut = useMutation({
+    mutationFn: ({ name, pinned, hidden }: {
+      name: string; pinned?: boolean; hidden?: boolean;
+    }) => {
+      const body: Record<string, unknown> = {};
+      if (pinned !== undefined) body.pinned = pinned;
+      if (hidden !== undefined) body.hidden = hidden;
+      return jsonFetch<{ rows: SavedView[] }>(
+        `/public-api/webhooks/saved-views/shared-prefs/${encodeURIComponent(name)}`,
+        {
+          method: "PUT",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify(body),
+        },
+      );
+    },
+    onSuccess: (data) => {
+      setSavedViews(data.rows);
+      writeLS(
+        SUB_SAVED_VIEWS_KEY,
+        data.rows.length === 0 ? null : JSON.stringify(data.rows),
+      );
+      qc.invalidateQueries({ queryKey: ["public-api-webhooks-saved-views"] });
+    },
+    onError: (e: Error) => {
+      toast({
+        title: "Couldn't update shared view",
+        description: e.message,
+        variant: "destructive",
+      });
+      qc.invalidateQueries({ queryKey: ["public-api-webhooks-saved-views"] });
     },
   });
 
@@ -2454,7 +2502,9 @@ export default function WebhookSubscriptions() {
               ? `${subsFilteredTotal} of ${subsTotal} subscription${subsTotal === 1 ? "" : "s"} match the filter.`
               : `${subsTotal} subscription${subsTotal === 1 ? "" : "s"}.`}
           </CardDescription>
-          {(savedViews.length > 0 || defaultView) && (
+          {(savedViews.some(
+            (v) => !((v.scope ?? "user") === "org" && v.hidden === true),
+          ) || defaultView) && (
             <div
               className="flex flex-wrap items-center gap-2 pt-2"
               data-testid="block-saved-views"
@@ -2493,7 +2543,14 @@ export default function WebhookSubscriptions() {
                   </button>
                 </span>
               )}
-              {savedViews.map((v) => {
+              {savedViews
+                // Task #312: each admin can soft-hide shared chips they
+                // don't care about. The hidden flag is per-user (not
+                // org-wide), so the chip is just suppressed from the
+                // row here; the Manage-views dialog still lists it
+                // under "Hidden shared views" so they can unhide it.
+                .filter((v) => !((v.scope ?? "user") === "org" && v.hidden === true))
+                .map((v) => {
                 const isActive = activeView?.name === v.name
                   && (activeView?.scope ?? "user") === (v.scope ?? "user");
                 const isShared = (v.scope ?? "user") === "org";
@@ -2502,6 +2559,7 @@ export default function WebhookSubscriptions() {
                 // always deletable by the owning admin.
                 const isAuthor = !!user?.id && v.authorUserId === user.id;
                 const canDelete = !isShared || isAuthor || isOrgAdmin;
+                const isPinned = isShared && v.pinned === true;
                 const sharedTitle = isShared
                   ? v.authorName
                     ? `Shared with org by ${v.authorName}`
@@ -2520,6 +2578,7 @@ export default function WebhookSubscriptions() {
                     data-testid={`chip-saved-view-${v.name}`}
                     data-active={isActive ? "1" : "0"}
                     data-scope={v.scope ?? "user"}
+                    data-pinned={isPinned ? "1" : "0"}
                   >
                     <button
                       type="button"
@@ -2535,8 +2594,55 @@ export default function WebhookSubscriptions() {
                           data-testid={`icon-shared-saved-view-${v.name}`}
                         />
                       )}
+                      {isPinned && (
+                        <Pin
+                          className="h-3 w-3"
+                          aria-label="Pinned to front of your chip row"
+                          data-testid={`icon-pinned-saved-view-${v.name}`}
+                        />
+                      )}
                       {v.name}
                     </button>
+                    {isShared && (
+                      <button
+                        type="button"
+                        onClick={() =>
+                          sharedPrefMut.mutate({ name: v.name, pinned: !isPinned })
+                        }
+                        disabled={sharedPrefMut.isPending}
+                        className="px-1.5 py-1 text-muted-foreground hover:text-foreground border-l border-inherit"
+                        title={
+                          isPinned
+                            ? `Unpin "${v.name}" — it will fall back to its shared position.`
+                            : `Pin "${v.name}" to the front of your chip row.`
+                        }
+                        data-testid={`button-${isPinned ? "unpin" : "pin"}-saved-view-${v.name}`}
+                        aria-label={
+                          isPinned
+                            ? `Unpin shared view ${v.name}`
+                            : `Pin shared view ${v.name}`
+                        }
+                      >
+                        {isPinned
+                          ? <PinOff className="h-3 w-3" />
+                          : <Pin className="h-3 w-3" />}
+                      </button>
+                    )}
+                    {isShared && (
+                      <button
+                        type="button"
+                        onClick={() =>
+                          sharedPrefMut.mutate({ name: v.name, hidden: true })
+                        }
+                        disabled={sharedPrefMut.isPending}
+                        className="px-1.5 py-1 text-muted-foreground hover:text-foreground border-l border-inherit"
+                        title={`Hide "${v.name}" from your chip row. Other admins still see it; restore from Manage views.`}
+                        data-testid={`button-hide-saved-view-${v.name}`}
+                        aria-label={`Hide shared view ${v.name}`}
+                      >
+                        <EyeOff className="h-3 w-3" />
+                      </button>
+                    )}
                     {canDelete && (
                       <button
                         type="button"
@@ -2725,7 +2831,7 @@ export default function WebhookSubscriptions() {
                 size="sm"
                 variant="outline"
                 onClick={openManageViewsDialog}
-                title="Rename or reorder your saved views."
+                title="Rename or reorder your saved views, or restore hidden shared views."
                 data-testid="button-manage-saved-views"
               >
                 Manage views
@@ -3866,6 +3972,57 @@ export default function WebhookSubscriptions() {
                 {manageViewsError}
               </p>
             )}
+            {(() => {
+              // Task #312 — surface shared chips the caller hid from
+              // their row so they have a single place to restore them.
+              // We deliberately don't fold this into the rename/reorder
+              // list above: hidden chips have no per-user ordering and
+              // their content is org-owned, so the only relevant
+              // affordance is "unhide".
+              const hiddenShared = savedViews.filter(
+                (v) => (v.scope ?? "user") === "org" && v.hidden === true,
+              );
+              if (hiddenShared.length === 0) return null;
+              return (
+                <div
+                  className="pt-3 mt-3 border-t space-y-2"
+                  data-testid="block-hidden-shared-views"
+                >
+                  <p className="text-xs uppercase tracking-wide text-muted-foreground">
+                    Hidden shared views
+                  </p>
+                  {hiddenShared.map((v) => (
+                    <div
+                      key={`hidden::${v.name}`}
+                      className="flex items-center gap-2 rounded-sm"
+                      data-testid={`row-hidden-shared-view-${v.name}`}
+                    >
+                      <Users className="h-3.5 w-3.5 text-muted-foreground" />
+                      <span className="flex-1 text-sm truncate" title={
+                        v.authorName
+                          ? `Shared with org by ${v.authorName}`
+                          : "Shared with org"
+                      }>
+                        {v.name}
+                      </span>
+                      <Button
+                        type="button"
+                        size="sm"
+                        variant="outline"
+                        onClick={() =>
+                          sharedPrefMut.mutate({ name: v.name, hidden: false })
+                        }
+                        disabled={sharedPrefMut.isPending}
+                        data-testid={`button-unhide-shared-view-${v.name}`}
+                      >
+                        <Eye className="h-3.5 w-3.5 mr-1" />
+                        Unhide
+                      </Button>
+                    </div>
+                  ))}
+                </div>
+              );
+            })()}
           </div>
           <DialogFooter>
             <Button
