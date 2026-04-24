@@ -623,6 +623,99 @@ export interface SharedViewEvent {
   createdAt: string;
 }
 
+// ─── Shared-view event retention ─────────────────────────────────────
+//
+// `webhook_shared_view_events` is append-only: every shared-view edit
+// or delete logs one row, and the events feed only ever reads the
+// newest entries. Without a retention window the table grows
+// unboundedly in busy orgs and the events query slows down. Mirrors
+// the webhook delivery-body purger pattern: a small periodic job
+// deletes rows older than the configured window, with a sensible
+// default (30 days) and env overrides for both the window
+// (`WEBHOOK_SHARED_VIEW_EVENTS_RETENTION_DAYS`) and the scheduler
+// interval (`WEBHOOK_SHARED_VIEW_EVENTS_PURGE_INTERVAL_MS`).
+export const DEFAULT_SHARED_VIEW_EVENTS_RETENTION_DAYS = 30;
+export const DEFAULT_SHARED_VIEW_EVENTS_PURGE_INTERVAL_MS = 24 * 60 * 60 * 1000;
+
+function clampRetentionDays(n: unknown): number {
+  // Accept finite positive numbers only; everything else (NaN, 0,
+  // negative, non-numeric strings) collapses to the default. Floored
+  // because the SQL interval expects an integer-like value.
+  const num = typeof n === "number" ? n : Number(n);
+  if (!Number.isFinite(num) || num <= 0) return DEFAULT_SHARED_VIEW_EVENTS_RETENTION_DAYS;
+  return Math.floor(num);
+}
+
+function readSharedViewEventsRetentionDays(): number {
+  const raw = process.env["WEBHOOK_SHARED_VIEW_EVENTS_RETENTION_DAYS"];
+  if (raw === undefined || raw === "") return DEFAULT_SHARED_VIEW_EVENTS_RETENTION_DAYS;
+  return clampRetentionDays(raw);
+}
+
+/**
+ * Delete shared-view events older than `retentionDays` (default 30).
+ * Returns the number of rows removed and the resolved retention window
+ * so callers and the scheduler log can report what was reclaimed.
+ *
+ * An explicit `retentionDays` argument is defensively clamped: zero,
+ * negative, or non-finite values fall back to the default rather than
+ * being interpolated into the SQL interval (which would either no-op
+ * or, with `0`, wipe the entire table).
+ */
+export async function pruneOldSharedViewEvents(
+  opts: { retentionDays?: number } = {},
+): Promise<{ deleted: number; retentionDays: number }> {
+  await bootstrapSavedViews();
+  const retentionDays = opts.retentionDays !== undefined
+    ? clampRetentionDays(opts.retentionDays)
+    : readSharedViewEventsRetentionDays();
+  const r = await db.execute(sql`
+    DELETE FROM webhook_shared_view_events
+    WHERE created_at < NOW() - (${retentionDays} || ' days')::interval
+    RETURNING id
+  `);
+  const deleted = ((r as unknown as { rows: unknown[] }).rows.length ?? 0);
+  return { deleted, retentionDays };
+}
+
+let sharedViewEventsPurgeTimer: NodeJS.Timeout | null = null;
+
+/**
+ * Start a periodic prune of `webhook_shared_view_events`. Runs once a
+ * day by default; override via `WEBHOOK_SHARED_VIEW_EVENTS_PURGE_INTERVAL_MS`.
+ * No-op if already running.
+ */
+export function startSharedViewEventsPurger(intervalMs?: number): void {
+  if (sharedViewEventsPurgeTimer) return;
+  const envIv = Number(process.env["WEBHOOK_SHARED_VIEW_EVENTS_PURGE_INTERVAL_MS"]);
+  const iv = intervalMs ?? (Number.isFinite(envIv) && envIv > 0
+    ? Math.floor(envIv)
+    : DEFAULT_SHARED_VIEW_EVENTS_PURGE_INTERVAL_MS);
+  const retentionDays = readSharedViewEventsRetentionDays();
+  sharedViewEventsPurgeTimer = setInterval(() => {
+    void pruneOldSharedViewEvents()
+      .then((res) => {
+        if (res.deleted > 0) {
+          console.log(
+            `[PublicAPI] shared-view events prune deleted ${res.deleted} rows older than ${res.retentionDays}d`,
+          );
+        }
+      })
+      .catch((e) => console.error("[PublicAPI] shared-view events prune error:", e));
+  }, iv);
+  if (typeof sharedViewEventsPurgeTimer.unref === "function") sharedViewEventsPurgeTimer.unref();
+  console.log(
+    `[PublicAPI] shared-view events purger armed (every ${iv}ms, retention ${retentionDays}d)`,
+  );
+}
+
+export function stopSharedViewEventsPurger(): void {
+  if (sharedViewEventsPurgeTimer) {
+    clearInterval(sharedViewEventsPurgeTimer);
+    sharedViewEventsPurgeTimer = null;
+  }
+}
+
 export async function recordSharedViewEvent(opts: {
   orgId: number;
   actorUserId: number;
