@@ -2058,16 +2058,35 @@ export default function WebhookSubscriptions() {
                 : `Showing ${deliveries.length} of ${deliveriesQuery.data?.total ?? deliveries.length} matching deliver${(deliveriesQuery.data?.total ?? deliveries.length) === 1 ? "y" : "ies"}.`}
             </CardDescription>
           </div>
-          <Button
-            size="sm"
-            variant="outline"
-            onClick={() => bulkRetry.mutate({ confirm: false })}
-            disabled={bulkRetry.isPending || deliveries.length === 0}
-            data-testid="button-bulk-retry"
-          >
-            <RotateCw className={`h-4 w-4 mr-1 ${bulkRetry.isPending ? "animate-spin" : ""}`} />
-            {bulkRetry.isPending ? "Retrying..." : "Retry all matching"}
-          </Button>
+          <div className="flex items-center gap-2">
+            {(statusFilter !== "all" || eventFilter || urlFilter || branchFilter !== "any" || pageSize !== 50) && (
+              <Button
+                size="sm"
+                variant="outline"
+                onClick={() => {
+                  setStatusFilter("all");
+                  setEventFilter("");
+                  setUrlFilter("");
+                  setBranchFilter("any");
+                  setPageSize(50);
+                }}
+                data-testid="button-reset-delivery-filters"
+              >
+                <X className="h-4 w-4 mr-1" />
+                Reset filters
+              </Button>
+            )}
+            <Button
+              size="sm"
+              variant="outline"
+              onClick={() => bulkRetry.mutate({ confirm: false })}
+              disabled={bulkRetry.isPending || deliveries.length === 0}
+              data-testid="button-bulk-retry"
+            >
+              <RotateCw className={`h-4 w-4 mr-1 ${bulkRetry.isPending ? "animate-spin" : ""}`} />
+              {bulkRetry.isPending ? "Retrying..." : "Retry all matching"}
+            </Button>
+          </div>
         </CardHeader>
         <CardContent className="space-y-4">
           <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-3 px-4 pt-2">
