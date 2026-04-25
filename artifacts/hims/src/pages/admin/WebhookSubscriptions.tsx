@@ -3754,6 +3754,20 @@ export default function WebhookSubscriptions() {
   // `isChipKeyboardGrabbed === true` off `chipRowKeyboardDragName`
   // alone and the visual "grabbed" ring would light up on both.
   const [chipRowKeyboardDragKind, setChipRowKeyboardDragKind] = useState<ChipRowDragKind | null>(null);
+  // Task #436 — keyboard insertion-line cue. Mirrors the mouse-drag
+  // `chip-drop-line-<name>` indicator (Task #344) so sighted keyboard
+  // users get the same visual hint of where the grabbed chip will
+  // land. `chipRowKeyboardDropNeighborName` is the chip the line
+  // attaches to (the neighbour the grabbed chip just slid past), and
+  // `chipRowKeyboardDropNeighborSide` is the side of that neighbour
+  // facing the grabbed chip's new slot — "left" when the grabbed
+  // chip is now to the LEFT of the neighbour (so the gap is on the
+  // neighbour's left edge) and "right" when grabbed sits to its
+  // right. Both reset to null on pickup (no movement yet), drop,
+  // Escape, and blur-cancel so the indicator only renders while a
+  // grabbed chip has been actively moved by the keyboard.
+  const [chipRowKeyboardDropNeighborName, setChipRowKeyboardDropNeighborName] = useState<string | null>(null);
+  const [chipRowKeyboardDropNeighborSide, setChipRowKeyboardDropNeighborSide] = useState<"left" | "right" | null>(null);
   const [chipRowSrAnnouncement, setChipRowSrAnnouncement] = useState("");
   // Task #319: per-user reorder of PINNED shared chips. Only chips the
   // caller has actually pinned are listed here — unpinned shared chips
@@ -6291,6 +6305,42 @@ export default function WebhookSubscriptions() {
                   : dropRight
                     ? "right"
                     : "";
+                // Task #436: keyboard-driven equivalent of the
+                // mouse-drag insertion-line indicator. The cue
+                // attaches to the neighbour the grabbed chip just
+                // slid past (tracked via
+                // chipRowKeyboardDropNeighborName/-Side) and only
+                // fires inside the same bucket as the active
+                // keyboard drag — same belt-and-braces guard the
+                // mouse path uses, so a personal chip's grab
+                // never lights up a same-named pinned-shared chip
+                // (or vice versa).
+                const isKeyboardDropNeighbor =
+                  chipRowKeyboardDragName !== null
+                  && chipRowKeyboardDragName !== v.name
+                  && chipRowKeyboardDragKind === chipDragKind
+                  && chipRowKeyboardDropNeighborName === v.name
+                  && chipRowKeyboardDropNeighborSide !== null;
+                const kbDropLeft =
+                  isKeyboardDropNeighbor && chipRowKeyboardDropNeighborSide === "left";
+                const kbDropRight =
+                  isKeyboardDropNeighbor && chipRowKeyboardDropNeighborSide === "right";
+                const keyboardDropSide: "left" | "right" | "" = kbDropLeft
+                  ? "left"
+                  : kbDropRight
+                    ? "right"
+                    : "";
+                // Combined for the line render — either source can
+                // light it up, never both at once (mouse drag and
+                // keyboard drag are mutually exclusive interaction
+                // modes since both gate on the chip having focus
+                // / being the drag source).
+                const showDropLine =
+                  dropLeft || dropRight || kbDropLeft || kbDropRight;
+                const lineSide: "left" | "right" =
+                  dropLeft || kbDropLeft ? "left" : "right";
+                const lineSideLabel: "left" | "right" | "" =
+                  dropSide !== "" ? dropSide : keyboardDropSide;
                 // Task #343 / #377: keyboard-driven reorder is now
                 // available for both pinned-shared chips (Task #343)
                 // and personal chips (Task #377). Unpinned shared
@@ -6488,6 +6538,12 @@ export default function WebhookSubscriptions() {
                           setChipRowKeyboardDragSharedSnapshot(null);
                           setChipRowKeyboardDragPersonalSnapshot(null);
                           setChipRowKeyboardDragKind(null);
+                          // Task #436: drop clears the keyboard
+                          // insertion-line cue alongside the rest
+                          // of the grab state so the indicator
+                          // doesn't outlive the drop.
+                          setChipRowKeyboardDropNeighborName(null);
+                          setChipRowKeyboardDropNeighborSide(null);
                           setChipRowSrAnnouncement(
                             `Dropped ${kindLabel} ${v.name} at position ${currentIdx + 1} of ${total}.`,
                           );
@@ -6516,6 +6572,15 @@ export default function WebhookSubscriptions() {
                           setChipRowKeyboardDragName(v.name);
                           setChipRowKeyboardDragOriginIndex(currentIdx);
                           setChipRowKeyboardDragKind(chipDragKind);
+                          // Task #436: pickup itself doesn't move
+                          // the chip, so there's no neighbour to
+                          // hint at yet. The cue lights up only
+                          // once the user actually presses an
+                          // Arrow key — same shape as the
+                          // mouse-drag indicator, which only
+                          // appears once the cursor enters a chip.
+                          setChipRowKeyboardDropNeighborName(null);
+                          setChipRowKeyboardDropNeighborSide(null);
                           setChipRowSrAnnouncement(
                             `Picked up ${kindLabel} ${v.name}. Position ${currentIdx + 1} of ${total}. Use Arrow Left and Arrow Right to move, Space to drop, Escape to cancel.`,
                           );
@@ -6528,6 +6593,19 @@ export default function WebhookSubscriptions() {
                           ? moveChipRowPersonalLocal(v.name, -1)
                           : moveChipRowPinnedSharedLocal(v.name, -1);
                         if (moved) {
+                          // Task #436: light up the insertion-line
+                          // cue on the neighbour the grabbed chip
+                          // just slid past. After ArrowLeft the
+                          // chip that previously sat at
+                          // currentIdx-1 is now to the RIGHT of
+                          // the grabbed chip, so the gap (where
+                          // the grabbed chip would land on Space)
+                          // is on that neighbour's LEFT edge —
+                          // mirroring the mouse-drag rule
+                          // `draggedChipIdx > idx → dropLeft`.
+                          const neighbourName = currentOrder[currentIdx - 1] ?? null;
+                          setChipRowKeyboardDropNeighborName(neighbourName);
+                          setChipRowKeyboardDropNeighborSide(neighbourName ? "left" : null);
                           setChipRowSrAnnouncement(
                             `${v.name}, position ${moved.newIndex + 1} of ${moved.total}.`,
                           );
@@ -6540,6 +6618,14 @@ export default function WebhookSubscriptions() {
                           ? moveChipRowPersonalLocal(v.name, 1)
                           : moveChipRowPinnedSharedLocal(v.name, 1);
                         if (moved) {
+                          // Task #436: mirror of the ArrowLeft
+                          // branch — after ArrowRight the chip
+                          // previously at currentIdx+1 is now to
+                          // the LEFT of the grabbed chip, so the
+                          // gap is on its RIGHT edge.
+                          const neighbourName = currentOrder[currentIdx + 1] ?? null;
+                          setChipRowKeyboardDropNeighborName(neighbourName);
+                          setChipRowKeyboardDropNeighborSide(neighbourName ? "right" : null);
                           setChipRowSrAnnouncement(
                             `${v.name}, position ${moved.newIndex + 1} of ${moved.total}.`,
                           );
@@ -6568,6 +6654,11 @@ export default function WebhookSubscriptions() {
                         setChipRowKeyboardDragSharedSnapshot(null);
                         setChipRowKeyboardDragPersonalSnapshot(null);
                         setChipRowKeyboardDragKind(null);
+                        // Task #436: Escape clears the keyboard
+                        // insertion-line cue along with the rest
+                        // of the grab state.
+                        setChipRowKeyboardDropNeighborName(null);
+                        setChipRowKeyboardDropNeighborSide(null);
                         setChipRowSrAnnouncement(
                           `Cancelled. ${v.name} returned to position ${origin + 1} of ${total}.`,
                         );
@@ -6601,6 +6692,11 @@ export default function WebhookSubscriptions() {
                       setChipRowKeyboardDragSharedSnapshot(null);
                       setChipRowKeyboardDragPersonalSnapshot(null);
                       setChipRowKeyboardDragKind(null);
+                      // Task #436: blur-cancel mirrors Escape — the
+                      // insertion-line cue must clear so the next
+                      // pickup starts from a clean slate.
+                      setChipRowKeyboardDropNeighborName(null);
+                      setChipRowKeyboardDropNeighborSide(null);
                       setChipRowSrAnnouncement(
                         `Cancelled. ${v.name} returned to its original position.`,
                       );
@@ -6636,10 +6732,11 @@ export default function WebhookSubscriptions() {
                     data-chip-drop-target={isChipDropTarget ? "1" : "0"}
                     data-chip-drop-side={dropSide}
                     data-chip-keyboard-grabbed={isChipKeyboardGrabbed ? "1" : "0"}
+                    data-chip-keyboard-drop-side={keyboardDropSide}
                     aria-grabbed={isChipDraggable ? (isChipDragging || isChipKeyboardGrabbed ? "true" : "false") : undefined}
                     data-editing={liveEditors.length > 0 ? "1" : "0"}
                   >
-                    {(dropLeft || dropRight) && (
+                    {showDropLine && (
                       // Task #344: insertion-line indicator. Sits in
                       // the middle of the gap-2 (8px) gap between
                       // chips so it visually reads as "the chip will
@@ -6648,13 +6745,20 @@ export default function WebhookSubscriptions() {
                       // aria-grabbed and a SR-only announcement
                       // would duplicate the visual cue without
                       // adding semantic value.
+                      // Task #436: the same `chip-drop-line-<name>`
+                      // marker now also fires for the keyboard
+                      // reorder path so sighted keyboard users get
+                      // the same visual cue as mouse draggers; the
+                      // side / position math is the only thing that
+                      // differs (see `kbDropLeft`/`kbDropRight`
+                      // above).
                       <span
                         aria-hidden="true"
                         className={`pointer-events-none absolute top-0 bottom-0 w-0.5 rounded-full bg-primary ${
-                          dropLeft ? "-left-1" : "-right-1"
+                          lineSide === "left" ? "-left-1" : "-right-1"
                         }`}
                         data-testid={`chip-drop-line-${v.name}`}
-                        data-side={dropSide}
+                        data-side={lineSideLabel}
                       />
                     )}
                     <button

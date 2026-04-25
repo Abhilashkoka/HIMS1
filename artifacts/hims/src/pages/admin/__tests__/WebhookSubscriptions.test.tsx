@@ -1134,6 +1134,187 @@ describe("WebhookSubscriptions retention staleness", () => {
     }
   });
 
+  it("Task #436: keyboard-grabbed chip row shows the same insertion-line cue as the mouse drag, flipping side as the chip moves and clearing on Space/Escape", async () => {
+    // Mirror of the Task #344 mouse-drag spec further up the file
+    // but driven entirely from the keyboard. We seed three personal
+    // chips, focus the leftmost, pick it up with Space, and then
+    // assert that each Arrow press lights up `chip-drop-line-<name>`
+    // on the neighbour the chip just slid past — same testid the
+    // mouse-drag covers — with `data-side` matching the gap's side
+    // relative to that neighbour. Drop (Space) and Cancel (Escape)
+    // both clear the indicator so the row returns to its idle
+    // state. This locks the parity in so a future tweak to the
+    // chip render can't silently regress the keyboard-only cue.
+    retentionStats = {
+      ...baseRetentionStats,
+      retentionDays: 30,
+      lastPurgeAt: new Date(NOW - 5 * 60_000).toISOString(),
+      lastPurgeCleared: 0,
+      purgeIntervalMs: 30 * 60_000,
+      purgedCount: 0,
+      totalDeliveries: 0,
+    };
+
+    const seeded = [
+      { name: "Alpha", subSort: "bytes_desc", minMb: "", minRows: "", subUrlQuery: "" },
+      { name: "Bravo", subSort: "rows_desc", minMb: "", minRows: "", subUrlQuery: "" },
+      { name: "Charlie", subSort: null, minMb: "1", minRows: "", subUrlQuery: "" },
+    ];
+    window.localStorage.setItem(
+      "hims.webhookSubs.savedViews",
+      JSON.stringify(seeded),
+    );
+
+    try {
+      vi.useRealTimers();
+      const user = userEvent.setup();
+      renderPage();
+
+      await screen.findByTestId("text-retention-last-purge-relative");
+
+      const block = await screen.findByTestId("block-saved-views");
+      // Personal chips render as the chip span itself (not a child
+      // button) — they're focusable via tabIndex={0} for keyboard
+      // drag. Focus Alpha and pick it up with Space.
+      const alphaChip = within(block).getByTestId("chip-saved-view-Alpha") as HTMLElement;
+      alphaChip.focus();
+      expect(document.activeElement).toBe(alphaChip);
+
+      await user.keyboard(" ");
+      expect(alphaChip).toHaveAttribute("data-chip-keyboard-grabbed", "1");
+      // Pickup itself doesn't move the chip — the cue should NOT
+      // appear yet. Mirrors the mouse-drag behaviour of holding
+      // mousedown but not yet hovering a sibling.
+      expect(
+        within(block).queryByTestId("chip-drop-line-Alpha"),
+      ).not.toBeInTheDocument();
+      expect(
+        within(block).queryByTestId("chip-drop-line-Bravo"),
+      ).not.toBeInTheDocument();
+      expect(
+        within(block).queryByTestId("chip-drop-line-Charlie"),
+      ).not.toBeInTheDocument();
+      expect(
+        within(block).getByTestId("chip-saved-view-Bravo"),
+      ).toHaveAttribute("data-chip-keyboard-drop-side", "");
+
+      // ── ArrowRight #1: Alpha moves from idx 0 to idx 1. The chip
+      // that was at idx 1 (Bravo) is now at idx 0, so it sits to
+      // the LEFT of grabbed Alpha — the gap (where grabbed sits)
+      // is on Bravo's RIGHT edge. Same rule the mouse-drag uses
+      // when draggedChipIdx < idx → dropRight.
+      await user.keyboard("{ArrowRight}");
+      let order = within(block)
+        .getAllByTestId(/^chip-saved-view-/)
+        .map((el) => el.getAttribute("data-testid"));
+      expect(order).toEqual([
+        "chip-saved-view-Bravo",
+        "chip-saved-view-Alpha",
+        "chip-saved-view-Charlie",
+      ]);
+      const bravoChip = within(block).getByTestId(
+        "chip-saved-view-Bravo",
+      ) as HTMLElement;
+      const lineBravo = within(block).getByTestId("chip-drop-line-Bravo");
+      expect(lineBravo).toHaveAttribute("data-side", "right");
+      expect(bravoChip).toHaveAttribute("data-chip-keyboard-drop-side", "right");
+      // The grabbed chip itself never carries the cue — only the
+      // neighbour it slid past does. Asserting the negative
+      // catches a regression where the cue accidentally fires on
+      // the source chip.
+      expect(
+        within(block).queryByTestId("chip-drop-line-Alpha"),
+      ).not.toBeInTheDocument();
+      expect(alphaChip).toHaveAttribute("data-chip-keyboard-drop-side", "");
+      // Charlie wasn't passed, so it stays line-free.
+      expect(
+        within(block).queryByTestId("chip-drop-line-Charlie"),
+      ).not.toBeInTheDocument();
+
+      // ── ArrowRight #2: Alpha moves from idx 1 to idx 2. Now
+      // Charlie is the just-passed neighbour and the cue flips
+      // to its RIGHT edge.
+      await user.keyboard("{ArrowRight}");
+      order = within(block)
+        .getAllByTestId(/^chip-saved-view-/)
+        .map((el) => el.getAttribute("data-testid"));
+      expect(order).toEqual([
+        "chip-saved-view-Bravo",
+        "chip-saved-view-Charlie",
+        "chip-saved-view-Alpha",
+      ]);
+      const charlieChip = within(block).getByTestId(
+        "chip-saved-view-Charlie",
+      ) as HTMLElement;
+      expect(within(block).getByTestId("chip-drop-line-Charlie")).toHaveAttribute(
+        "data-side",
+        "right",
+      );
+      expect(charlieChip).toHaveAttribute(
+        "data-chip-keyboard-drop-side",
+        "right",
+      );
+      // Bravo's cue from the previous press must clear — only ONE
+      // neighbour can be the active "would-land" hint at a time,
+      // matching how the mouse-drag indicator never lights up two
+      // chips simultaneously.
+      expect(
+        within(block).queryByTestId("chip-drop-line-Bravo"),
+      ).not.toBeInTheDocument();
+      expect(bravoChip).toHaveAttribute("data-chip-keyboard-drop-side", "");
+
+      // ── ArrowLeft: Alpha moves back to idx 1. The chip
+      // previously at idx 1 (Charlie) is now at idx 2 — so
+      // Charlie sits to the RIGHT of grabbed Alpha and the gap
+      // is on Charlie's LEFT edge. Side flips from "right" to
+      // "left" on the same neighbour.
+      await user.keyboard("{ArrowLeft}");
+      order = within(block)
+        .getAllByTestId(/^chip-saved-view-/)
+        .map((el) => el.getAttribute("data-testid"));
+      expect(order).toEqual([
+        "chip-saved-view-Bravo",
+        "chip-saved-view-Alpha",
+        "chip-saved-view-Charlie",
+      ]);
+      expect(within(block).getByTestId("chip-drop-line-Charlie")).toHaveAttribute(
+        "data-side",
+        "left",
+      );
+      expect(
+        within(block).getByTestId("chip-saved-view-Charlie"),
+      ).toHaveAttribute("data-chip-keyboard-drop-side", "left");
+
+      // ── Escape clears both the grab AND the insertion-line cue.
+      // The Task #368 dialog spec already locks this in for the
+      // Manage views dialog; we lock the chip-row variant in here
+      // so the cue can't outlive a cancelled grab.
+      await user.keyboard("{Escape}");
+      const alphaAfterEscape = within(block).getByTestId(
+        "chip-saved-view-Alpha",
+      ) as HTMLElement;
+      expect(alphaAfterEscape).toHaveAttribute(
+        "data-chip-keyboard-grabbed",
+        "0",
+      );
+      expect(
+        within(block).queryByTestId("chip-drop-line-Charlie"),
+      ).not.toBeInTheDocument();
+      expect(
+        within(block).queryByTestId("chip-drop-line-Bravo"),
+      ).not.toBeInTheDocument();
+      expect(
+        within(block).getByTestId("chip-saved-view-Charlie"),
+      ).toHaveAttribute("data-chip-keyboard-drop-side", "");
+      expect(
+        within(block).getByTestId("chip-saved-view-Bravo"),
+      ).toHaveAttribute("data-chip-keyboard-drop-side", "");
+    } finally {
+      window.localStorage.clear();
+      window.history.replaceState(null, "", "/");
+    }
+  });
+
   it("Task #368: keyboard-grabbed row shows an insertion line in place of the perimeter ring, flipping above/below as the row moves past its pickup index", async () => {
     retentionStats = {
       ...baseRetentionStats,

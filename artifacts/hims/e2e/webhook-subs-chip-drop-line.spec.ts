@@ -358,6 +358,111 @@ test("personal chip drag renders the insertion line on the correct side and clea
   await expect(alpha).toHaveAttribute("data-chip-drop-side", "");
 });
 
+test("Task #436: keyboard reorder renders the insertion line on the would-land neighbour and clears it on Escape", async ({ page }) => {
+  // Mirror of the mouse-drag spec above, but driven through the
+  // keyboard pickup/move/cancel flow that Tasks #343 and #377
+  // added. Sighted keyboard users used to get only a screen-reader
+  // announcement when reordering chips; Task #436 wires up the
+  // same `chip-drop-line-<name>` indicator so the visual cue is
+  // available regardless of input device. We assert:
+  //   - Pickup alone does NOT render the cue (no movement yet).
+  //   - ArrowRight from the leftmost personal chip lights the line
+  //     up on Bravo's RIGHT edge — same `data-side="right"` shape
+  //     the mouse-drag rightward case produces.
+  //   - Escape clears the cue and the grabbed flag together so the
+  //     row returns to its idle state.
+  await login(page, ADMIN_USERNAME);
+  await page.goto("/admin/webhooks");
+
+  await expect(page.getByTestId("button-save-subs-view")).toBeVisible({ timeout: 15_000 });
+
+  const alpha = page.getByTestId(`chip-saved-view-${PERSONAL_ALPHA}`);
+  const bravo = page.getByTestId(`chip-saved-view-${PERSONAL_BRAVO}`);
+  await expect(alpha).toBeVisible({ timeout: 10_000 });
+  await expect(bravo).toBeVisible({ timeout: 10_000 });
+  // Personal chips are focusable for keyboard drag (tabIndex=0)
+  // and advertise the keyboard-actionable role attributes so
+  // assistive tech announces "Press Space to pick up". If a
+  // future change drops this gating the test should fail loudly
+  // here rather than silently ignoring our key presses.
+  await expect(alpha).toHaveAttribute("data-chip-drag-kind", "personal");
+
+  // Focus Alpha and pick it up. Use a DOM .focus() rather than Tab
+  // to avoid coupling the test to the page's tab-stop ordering
+  // (which has many controls before the chip row and shifts
+  // around with feature flags).
+  await alpha.evaluate((el) => (el as HTMLElement).focus());
+  await page.keyboard.press(" ");
+
+  await expect(alpha).toHaveAttribute("data-chip-keyboard-grabbed", "1", {
+    timeout: 5_000,
+  });
+  // Pickup alone is not a move — the cue must stay off until the
+  // first arrow press, mirroring the mouse-drag pattern of "no
+  // hovered drop target, no line".
+  await expect(
+    page.getByTestId(`chip-drop-line-${PERSONAL_ALPHA}`),
+  ).toHaveCount(0);
+  await expect(
+    page.getByTestId(`chip-drop-line-${PERSONAL_BRAVO}`),
+  ).toHaveCount(0);
+  await expect(bravo).toHaveAttribute("data-chip-keyboard-drop-side", "");
+
+  // ArrowRight: Alpha (idx 0) slides past Bravo (idx 1). Bravo is
+  // now to the LEFT of grabbed Alpha, so the gap (where Alpha
+  // would land on Space) is on Bravo's RIGHT edge. The cue
+  // should appear on Bravo with data-side="right".
+  await page.keyboard.press("ArrowRight");
+  const lineRight = page.getByTestId(`chip-drop-line-${PERSONAL_BRAVO}`);
+  await expect(lineRight).toBeVisible({ timeout: 5_000 });
+  await expect(lineRight).toHaveAttribute("data-side", "right");
+  await expect(bravo).toHaveAttribute("data-chip-keyboard-drop-side", "right");
+  // The grabbed chip itself never carries the cue — only the
+  // neighbour it slid past does. Same negative the mouse-drag
+  // spec asserts above.
+  await expect(
+    page.getByTestId(`chip-drop-line-${PERSONAL_ALPHA}`),
+  ).toHaveCount(0);
+  await expect(alpha).toHaveAttribute("data-chip-keyboard-drop-side", "");
+
+  // Escape cancels the grab. Both the keyboard-grabbed flag and
+  // the insertion-line cue must reset together so the chip row
+  // returns to its idle state — a stale cue surviving cancel
+  // would mislead the next user about where their next pickup
+  // would land.
+  await page.keyboard.press("Escape");
+  await expect(alpha).toHaveAttribute("data-chip-keyboard-grabbed", "0", {
+    timeout: 5_000,
+  });
+  await expect(
+    page.getByTestId(`chip-drop-line-${PERSONAL_BRAVO}`),
+  ).toHaveCount(0);
+  await expect(bravo).toHaveAttribute("data-chip-keyboard-drop-side", "");
+
+  // ── Space (drop) path: pick up Alpha again, slide it past
+  // Bravo so the cue is showing, then commit with Space. The
+  // task spec calls out Space and Escape as separate clear
+  // points; the cue must reset on commit too so the row
+  // doesn't carry a stale hint into the next interaction.
+  await alpha.evaluate((el) => (el as HTMLElement).focus());
+  await page.keyboard.press(" ");
+  await expect(alpha).toHaveAttribute("data-chip-keyboard-grabbed", "1", {
+    timeout: 5_000,
+  });
+  await page.keyboard.press("ArrowRight");
+  await expect(
+    page.getByTestId(`chip-drop-line-${PERSONAL_BRAVO}`),
+  ).toBeVisible({ timeout: 5_000 });
+  await page.keyboard.press(" ");
+  await expect(alpha).toHaveAttribute("data-chip-keyboard-grabbed", "0", {
+    timeout: 5_000,
+  });
+  await expect(
+    page.getByTestId(`chip-drop-line-${PERSONAL_BRAVO}`),
+  ).toHaveCount(0);
+  await expect(bravo).toHaveAttribute("data-chip-keyboard-drop-side", "");
+});
+
 test("cross-bucket guard: dragging a personal chip over a pinned-shared chip never renders the insertion line", async ({ page }) => {
   await login(page, ADMIN_USERNAME);
   await page.goto("/admin/webhooks");
