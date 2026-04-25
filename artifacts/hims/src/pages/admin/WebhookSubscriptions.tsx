@@ -893,6 +893,14 @@ export default function WebhookSubscriptions() {
   }
   interface DefaultViewHistoryResponse {
     rows: DefaultViewHistoryEntry[];
+    // Task #421 — the GET caps `rows` at the dialog-friendly window
+    // (limit=5), but the underlying table can hold up to 10 rows or
+    // anything newer than 30 days. `total` is the unfiltered count so
+    // the dialog can surface a "+N more" hint and the "Clear history"
+    // confirm can spell out the real blast radius. Older API
+    // responses (pre-#421) won't have this field, so callers fall
+    // back to `rows.length` when it's missing.
+    total?: number;
   }
   function readDefaultViewLS(): DefaultView | null {
     const raw = readLS(SUB_DEFAULT_VIEW_KEY);
@@ -10922,6 +10930,16 @@ export default function WebhookSubscriptions() {
               // can't reason about clearing what they can't see).
               const canClearHistory =
                 !isLoading && !isError && rows.length > 0;
+              // Task #421 — `total` is the unfiltered archive count;
+              // `rows` is capped at limit=5 in the GET. Fall back to
+              // `rows.length` when the server hasn't been upgraded
+              // yet so the "+N more" hint and confirm text stay
+              // sensible against a pre-#421 API. The hidden-count
+              // hint only renders when there are genuinely more
+              // archives than the page shows.
+              const totalHistory =
+                defaultViewHistoryQuery.data?.total ?? rows.length;
+              const hiddenHistory = Math.max(0, totalHistory - rows.length);
               return (
                 <div
                   className="pt-3 mt-3 border-t space-y-2"
@@ -11119,6 +11137,21 @@ export default function WebhookSubscriptions() {
                       );
                     })
                   )}
+                  {hiddenHistory > 0 && !isLoading && !isError && (
+                    // Task #421 — the GET caps `rows` at 5, but the
+                    // table can hold up to 10 rows or anything newer
+                    // than 30 days. Surface the hidden count so the
+                    // admin knows there's more breadcrumb than the
+                    // dialog is showing — and so the "Remove all N
+                    // changes" confirm below isn't a surprise.
+                    <p
+                      className="text-xs italic text-muted-foreground"
+                      data-testid="text-default-view-history-more"
+                    >
+                      +{hiddenHistory} older change
+                      {hiddenHistory === 1 ? "" : "s"} not shown
+                    </p>
+                  )}
                   {canClearHistory && (
                     // Task #369 — small "Clear history" link gated by
                     // an AlertDialog so a misclick doesn't nuke the
@@ -11162,11 +11195,19 @@ export default function WebhookSubscriptions() {
                           Clear Default view history?
                         </AlertDialogTitle>
                         <AlertDialogDescription>
-                          This permanently removes every entry in the
-                          Recent Default view changes list above, so you
-                          won't be able to one-click restore an old
-                          baseline. Your current Default view and chip
-                          aren't affected.
+                          {/* Task #421 — spell out the real blast
+                              radius (the table may hold more rows
+                              than the capped list above shows) so
+                              the admin can't get surprised by older
+                              archives disappearing along with the
+                              ones they can see. */}
+                          This permanently removes
+                          {totalHistory > rows.length
+                            ? ` all ${totalHistory} archived default${totalHistory === 1 ? "" : "s"} for your account (including ${hiddenHistory} older one${hiddenHistory === 1 ? "" : "s"} not shown above)`
+                            : " every entry in the Recent Default view changes list above"}
+                          , so you won't be able to one-click restore
+                          an old baseline. Your current Default view
+                          and chip aren't affected.
                         </AlertDialogDescription>
                       </AlertDialogHeader>
                       <AlertDialogFooter>
@@ -11188,9 +11229,12 @@ export default function WebhookSubscriptions() {
                           disabled={clearDefaultViewHistoryMut.isPending}
                           data-testid="button-confirm-clear-default-view-history"
                         >
+                          {/* Task #421 — name the real count so admins
+                              know whether they're nuking 2 entries or
+                              12. */}
                           {clearDefaultViewHistoryMut.isPending
                             ? "Clearing…"
-                            : "Clear history"}
+                            : `Remove all ${totalHistory} change${totalHistory === 1 ? "" : "s"}`}
                         </AlertDialogAction>
                       </AlertDialogFooter>
                     </AlertDialogContent>

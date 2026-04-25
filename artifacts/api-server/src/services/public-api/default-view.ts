@@ -447,6 +447,21 @@ export interface DefaultViewHistoryEntry {
 }
 
 /**
+ * Task #421: the GET route caps `rows` at the dialog-friendly window
+ * (default 5, max 50), but the underlying table can hold up to 10
+ * rows or anything newer than 30 days — so a busy admin may have
+ * archived defaults the cap hides. `total` is the unfiltered count
+ * of archived rows for `(orgId, userId)` so the UI can render a
+ * "+N more" hint and the "Clear history" confirm can spell out the
+ * real blast radius ("Remove all N changes") instead of the capped
+ * subset the admin can see.
+ */
+export interface DefaultViewHistoryList {
+  rows: DefaultViewHistoryEntry[];
+  total: number;
+}
+
+/**
  * Task #369: per-user "Clear history" affordance from the Manage views
  * dialog. Wipes every archived row for `(orgId, userId)` so admins who
  * cycled through several drafts can dismiss the breadcrumb trail
@@ -480,7 +495,7 @@ export async function clearDefaultViewHistory(
 
 export async function listDefaultViewHistory(
   orgId: number, userId: number, limit = 5,
-): Promise<DefaultViewHistoryEntry[]> {
+): Promise<DefaultViewHistoryList> {
   await bootstrapDefaultView();
   // Clamp aggressively: callers pass user-supplied limits via the
   // route, and a runaway value would scan the index needlessly. The
@@ -489,15 +504,23 @@ export async function listDefaultViewHistory(
     1,
     Math.min(Math.floor(Number(limit) || 5), HISTORY_LIST_MAX),
   );
+  // Task #421: piggy-back the unfiltered row count via a window
+  // function so we can report "total" alongside the capped page
+  // without a second round-trip. `COUNT(*) OVER ()` is computed
+  // before LIMIT, so it returns the real per-(orgId,userId) total
+  // even when we hand the caller back only the top N. When zero
+  // rows match we get back zero rows too — fall back to total=0
+  // in that case rather than reading off `rows[0]`.
   const r = await db.execute(sql`
     SELECT id, sub_sort, min_mb, min_rows, sub_url_query, page_size,
-           device_label, set_at
+           device_label, set_at,
+           COUNT(*) OVER ()::bigint AS total_count
     FROM webhook_default_view_history
     WHERE org_id = ${orgId} AND user_id = ${userId}
     ORDER BY set_at DESC, id DESC
     LIMIT ${safeLimit}
   `);
-  const rows = (r as unknown as { rows: Array<{
+  const rawRows = (r as unknown as { rows: Array<{
     id: number | string;
     sub_sort: string | null;
     min_mb: string;
@@ -506,8 +529,10 @@ export async function listDefaultViewHistory(
     page_size: number;
     device_label: string | null;
     set_at: unknown;
+    total_count: number | string | bigint;
   }> }).rows;
-  return rows.map((row) => ({
+  const total = rawRows.length > 0 ? Number(rawRows[0].total_count) : 0;
+  const rows = rawRows.map((row) => ({
     id: Number(row.id),
     view: {
       subSort: row.sub_sort,
@@ -519,4 +544,5 @@ export async function listDefaultViewHistory(
     deviceLabel: row.device_label ?? null,
     setAt: toIso(row.set_at),
   }));
+  return { rows, total };
 }

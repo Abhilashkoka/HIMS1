@@ -552,7 +552,10 @@ describe("Task #328: webhook default view history", () => {
       .get("/api/public-api/webhooks/default-view/history")
       .set("Authorization", `Bearer ${token}`);
     expect(r.status).toBe(200);
-    expect(r.body).toEqual({ rows: [] });
+    // Task #421: GET now also returns `total` so the dialog can
+    // surface a "+N more" hint and the "Clear history" confirm can
+    // spell out the real blast radius. Empty list → total=0.
+    expect(r.body).toEqual({ rows: [], total: 0 });
   });
 
   it("does NOT archive the very first PUT (there's nothing to remember)", async () => {
@@ -784,6 +787,38 @@ describe("Task #328: webhook default view history", () => {
       .set("Authorization", `Bearer ${token}`);
     expect(hist.body.rows.map((r: any) => r.view.minMb))
       .toEqual(["13", "12", "11", "10", "9"]);
+    // Task #421 — `total` reports the unfiltered archive count
+    // even when `rows` is capped. Without this the "Clear history"
+    // confirm would understate the blast radius and the "+N more"
+    // hint would never light up.
+    expect(hist.body.total).toBe(14);
+  });
+
+  it("returns total=rows.length when the cap isn't reached (Task #421)", async () => {
+    // When the table holds fewer than `limit` rows, total and
+    // rows.length agree — i.e. no "+N more" hint is needed and the
+    // "Remove all N changes" confirm naturally matches what the
+    // admin can see in the dialog.
+    const { token } = await makeUserAndToken("total-undercap");
+    for (const ms of ["1", "2", "3"]) {
+      await request()
+        .put("/api/public-api/webhooks/default-view")
+        .set("Authorization", `Bearer ${token}`)
+        .send({
+          subSort: "bytes_desc",
+          minMb: ms,
+          minRows: "",
+          subUrlQuery: "",
+          pageSize: 25,
+        });
+    }
+    const hist = await request()
+      .get("/api/public-api/webhooks/default-view/history?limit=5")
+      .set("Authorization", `Bearer ${token}`);
+    // Three PUTs → two archive rows (the very first PUT had nothing
+    // to archive). limit=5 so rows.length === total === 2.
+    expect(hist.body.rows).toHaveLength(2);
+    expect(hist.body.total).toBe(2);
   });
 
   it("prunes rows >30 days old down to the top-10 most recent on the next archive", async () => {

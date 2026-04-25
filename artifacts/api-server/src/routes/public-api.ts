@@ -1271,6 +1271,12 @@ router.delete(
 // above — admins never see another user's history, even within the
 // same org. The optional `limit` query param tops out at 50 inside
 // the service (the dialog only renders ~5).
+//
+// Task #421: also returns the unfiltered `total` so the dialog can
+// surface a "+N more" hint and the "Clear history" confirm can spell
+// out the real blast radius — the table can hold up to 10 rows or
+// anything newer than 30 days, so a busy admin may have archived
+// defaults the cap hides.
 router.get(
   "/public-api/webhooks/default-view/history",
   requireAuth,
@@ -1280,8 +1286,8 @@ router.get(
     if (userId == null) { res.status(401).json({ error: "no_user" }); return; }
     const rawLimit = Number(req.query.limit);
     const limit = Number.isFinite(rawLimit) && rawLimit > 0 ? rawLimit : 5;
-    const rows = await listDefaultViewHistory(orgIdOf(req), userId, limit);
-    res.json({ rows });
+    const result = await listDefaultViewHistory(orgIdOf(req), userId, limit);
+    res.json(result);
   }
 );
 
