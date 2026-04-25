@@ -1441,6 +1441,366 @@ describe("WebhookSubscriptions retention staleness", () => {
     }
   });
 
+  it("Task #373: the sync indicator's Details popover lists each pending op with a Cancel control that drops the op + rolls back the optimistic chip after a confirm prompt", async () => {
+    retentionStats = {
+      ...baseRetentionStats,
+      retentionDays: 30,
+      lastPurgeAt: new Date(NOW - 5 * 60_000).toISOString(),
+      lastPurgeCleared: 0,
+      purgeIntervalMs: 30 * 60_000,
+      purgedCount: 0,
+      totalDeliveries: 0,
+    };
+
+    // Same arming pattern as the Retry-now test: fail the next save
+    // POST so the optimistic save lands in the pendingSyncOps queue
+    // and the sync indicator surfaces.
+    window.history.replaceState(null, "", "/?subSort=bytes_desc");
+    savedViewsPostFailures = 1;
+
+    const confirmSpy = vi
+      .spyOn(window, "confirm")
+      .mockImplementation(() => true);
+
+    try {
+      vi.useRealTimers();
+      const user = userEvent.setup();
+      renderPage();
+
+      await screen.findByTestId("text-retention-last-purge-relative");
+
+      // Save a view so the POST fails and queues a pending upsert op.
+      await user.click(await screen.findByTestId("button-save-subs-view"));
+      const nameInput = await screen.findByTestId("input-saved-view-name");
+      await user.type(nameInput, "PoisonPillView");
+      await user.click(await screen.findByTestId("button-saved-view-confirm"));
+
+      const indicator = await screen.findByTestId(
+        "status-saved-views-sync-failed",
+      );
+      expect(indicator).toHaveAttribute("data-pending-count", "1");
+
+      // The optimistic chip is on screen until cancellation rolls it
+      // back via the per-row merge with the server's authoritative
+      // (empty) saved-views list.
+      expect(
+        screen.getByTestId("chip-saved-view-PoisonPillView"),
+      ).toBeInTheDocument();
+
+      // Open the Details popover next to "Retry now" and verify the
+      // queued upsert is listed with its own Cancel control.
+      const detailsBtn = await screen.findByTestId(
+        "button-show-pending-saved-views-sync-ops",
+      );
+      await user.click(detailsBtn);
+
+      const list = await screen.findByTestId(
+        "list-pending-saved-views-sync-ops",
+      );
+      const rows = within(list).getAllByRole("listitem");
+      expect(rows).toHaveLength(1);
+      expect(rows[0]).toHaveAttribute("data-op-type", "upsert");
+      // Description shows the action verb + the affected view name.
+      expect(rows[0]).toHaveTextContent(/Save/i);
+      expect(rows[0]).toHaveTextContent("PoisonPillView");
+
+      const cancelBtn = within(rows[0]).getByTestId(
+        "button-cancel-pending-sync-op-upsert:PoisonPillView|user",
+      );
+
+      // Clicking Cancel must trigger a confirmation prompt — the
+      // task spec is explicit: "Confirmation prompt before cancel
+      // since this loses the admin's edit".
+      await user.click(cancelBtn);
+      expect(confirmSpy).toHaveBeenCalledTimes(1);
+      const promptText = String(confirmSpy.mock.calls[0]?.[0] ?? "");
+      expect(promptText).toMatch(/Save/i);
+      expect(promptText).toContain("PoisonPillView");
+
+      // Indicator clears (queue is now empty) and the optimistic chip
+      // is rolled back — the per-row merge prefers the server's
+      // (empty) authoritative list once the __optimistic flag is off.
+      await waitFor(() => {
+        expect(
+          screen.queryByTestId("status-saved-views-sync-failed"),
+        ).not.toBeInTheDocument();
+      });
+      await waitFor(() => {
+        expect(
+          screen.queryByTestId("chip-saved-view-PoisonPillView"),
+        ).not.toBeInTheDocument();
+      });
+
+      // A confirmation toast surfaces so the admin gets visual
+      // feedback that the queue actually drained instead of just
+      // wondering if the click registered.
+      const cancelToast = toastSpy.mock.calls.find(
+        ([arg]: [{ title?: string } | undefined]) =>
+          arg?.title === "Pending change discarded",
+      );
+      expect(cancelToast).toBeDefined();
+    } finally {
+      confirmSpy.mockRestore();
+      window.localStorage.clear();
+      window.history.replaceState(null, "", "/");
+    }
+  });
+
+  it("Task #373: dismissing the confirmation prompt leaves the queued op + the optimistic chip in place", async () => {
+    retentionStats = {
+      ...baseRetentionStats,
+      retentionDays: 30,
+      lastPurgeAt: new Date(NOW - 5 * 60_000).toISOString(),
+      lastPurgeCleared: 0,
+      purgeIntervalMs: 30 * 60_000,
+      purgedCount: 0,
+      totalDeliveries: 0,
+    };
+
+    window.history.replaceState(null, "", "/?subSort=bytes_desc");
+    savedViewsPostFailures = 1;
+
+    // Confirm returns false → the cancel handler is a no-op aside
+    // from the prompt itself.
+    const confirmSpy = vi
+      .spyOn(window, "confirm")
+      .mockImplementation(() => false);
+
+    try {
+      vi.useRealTimers();
+      const user = userEvent.setup();
+      renderPage();
+
+      await screen.findByTestId("text-retention-last-purge-relative");
+
+      await user.click(await screen.findByTestId("button-save-subs-view"));
+      const nameInput = await screen.findByTestId("input-saved-view-name");
+      await user.type(nameInput, "KeepMeView");
+      await user.click(await screen.findByTestId("button-saved-view-confirm"));
+
+      await screen.findByTestId("status-saved-views-sync-failed");
+
+      const detailsBtn = await screen.findByTestId(
+        "button-show-pending-saved-views-sync-ops",
+      );
+      await user.click(detailsBtn);
+
+      const cancelBtn = await screen.findByTestId(
+        "button-cancel-pending-sync-op-upsert:KeepMeView|user",
+      );
+      await user.click(cancelBtn);
+
+      // Prompt fired but admin said no.
+      expect(confirmSpy).toHaveBeenCalledTimes(1);
+
+      // Queue indicator + optimistic chip are still on screen — the
+      // edit was preserved.
+      expect(
+        screen.getByTestId("status-saved-views-sync-failed"),
+      ).toHaveAttribute("data-pending-count", "1");
+      expect(
+        screen.getByTestId("chip-saved-view-KeepMeView"),
+      ).toBeInTheDocument();
+
+      // No discard toast was fired since nothing was actually
+      // cancelled.
+      const cancelToast = toastSpy.mock.calls.find(
+        ([arg]: [{ title?: string } | undefined]) =>
+          arg?.title === "Pending change discarded",
+      );
+      expect(cancelToast).toBeUndefined();
+    } finally {
+      confirmSpy.mockRestore();
+      window.localStorage.clear();
+      window.history.replaceState(null, "", "/");
+    }
+  });
+
+  it("Task #373: cancelling one queued op leaves the rest of the queue retrying", async () => {
+    retentionStats = {
+      ...baseRetentionStats,
+      retentionDays: 30,
+      lastPurgeAt: new Date(NOW - 5 * 60_000).toISOString(),
+      lastPurgeCleared: 0,
+      purgeIntervalMs: 30 * 60_000,
+      purgedCount: 0,
+      totalDeliveries: 0,
+    };
+
+    window.history.replaceState(null, "", "/?subSort=bytes_desc");
+    // Two armed failures so back-to-back saves both queue.
+    savedViewsPostFailures = 2;
+
+    const confirmSpy = vi
+      .spyOn(window, "confirm")
+      .mockImplementation(() => true);
+
+    try {
+      vi.useRealTimers();
+      const user = userEvent.setup();
+      renderPage();
+
+      await screen.findByTestId("text-retention-last-purge-relative");
+
+      // Queue first op.
+      await user.click(await screen.findByTestId("button-save-subs-view"));
+      const name1 = await screen.findByTestId("input-saved-view-name");
+      await user.type(name1, "First");
+      await user.click(await screen.findByTestId("button-saved-view-confirm"));
+
+      // Queue second op.
+      await user.click(await screen.findByTestId("button-save-subs-view"));
+      const name2 = await screen.findByTestId("input-saved-view-name");
+      await user.clear(name2);
+      await user.type(name2, "Second");
+      await user.click(await screen.findByTestId("button-saved-view-confirm"));
+
+      // Both ops in the queue.
+      await waitFor(() => {
+        expect(
+          screen.getByTestId("status-saved-views-sync-failed"),
+        ).toHaveAttribute("data-pending-count", "2");
+      });
+
+      const detailsBtn = await screen.findByTestId(
+        "button-show-pending-saved-views-sync-ops",
+      );
+      await user.click(detailsBtn);
+
+      // Cancel the FIRST op only.
+      const cancelFirstBtn = await screen.findByTestId(
+        "button-cancel-pending-sync-op-upsert:First|user",
+      );
+      await user.click(cancelFirstBtn);
+
+      // Indicator is still on screen with one remaining op.
+      await waitFor(() => {
+        expect(
+          screen.getByTestId("status-saved-views-sync-failed"),
+        ).toHaveAttribute("data-pending-count", "1");
+      });
+
+      // The Second op's row is still listed; the First's is gone.
+      expect(
+        screen.queryByTestId(
+          "button-cancel-pending-sync-op-upsert:First|user",
+        ),
+      ).not.toBeInTheDocument();
+      expect(
+        screen.getByTestId(
+          "button-cancel-pending-sync-op-upsert:Second|user",
+        ),
+      ).toBeInTheDocument();
+
+      // First chip is rolled back, Second chip is still optimistically
+      // visible (its op is still queued).
+      await waitFor(() => {
+        expect(
+          screen.queryByTestId("chip-saved-view-First"),
+        ).not.toBeInTheDocument();
+      });
+      expect(
+        screen.getByTestId("chip-saved-view-Second"),
+      ).toBeInTheDocument();
+    } finally {
+      confirmSpy.mockRestore();
+      window.localStorage.clear();
+      window.history.replaceState(null, "", "/");
+    }
+  });
+
+  it("Task #373: cancelling a queued op + immediately re-saving the same view does not silently swallow the fresh failure", async () => {
+    // Race the reviewer flagged: admin cancels op A (which adds a
+    // suppression marker for the op id), then re-saves the same view
+    // as op B. If B's POST fails before A's eventual onError lands,
+    // the marker would be consumed by B's onError and the queued
+    // retry of B would be lost. Hardening: each fresh dispatch of a
+    // mutation clears any stale marker for its id.
+    retentionStats = {
+      ...baseRetentionStats,
+      retentionDays: 30,
+      lastPurgeAt: new Date(NOW - 5 * 60_000).toISOString(),
+      lastPurgeCleared: 0,
+      purgeIntervalMs: 30 * 60_000,
+      purgedCount: 0,
+      totalDeliveries: 0,
+    };
+
+    window.history.replaceState(null, "", "/?subSort=bytes_desc");
+    // First save will fail; we'll cancel that op. Second save
+    // (re-save of the same view name) will also fail and *must* end
+    // up queued — that's the suppression-marker-cleared invariant.
+    savedViewsPostFailures = 2;
+
+    const confirmSpy = vi
+      .spyOn(window, "confirm")
+      .mockImplementation(() => true);
+
+    try {
+      vi.useRealTimers();
+      const user = userEvent.setup();
+      renderPage();
+
+      await screen.findByTestId("text-retention-last-purge-relative");
+
+      // Save A.
+      await user.click(await screen.findByTestId("button-save-subs-view"));
+      const nameA = await screen.findByTestId("input-saved-view-name");
+      await user.type(nameA, "RaceView");
+      await user.click(await screen.findByTestId("button-saved-view-confirm"));
+
+      await screen.findByTestId("status-saved-views-sync-failed");
+
+      // Cancel A — adds the suppression marker for upsert:RaceView|user.
+      await user.click(
+        await screen.findByTestId(
+          "button-show-pending-saved-views-sync-ops",
+        ),
+      );
+      await user.click(
+        await screen.findByTestId(
+          "button-cancel-pending-sync-op-upsert:RaceView|user",
+        ),
+      );
+
+      // Wait for the queue + chip to clear so we know cancellation
+      // committed before we re-save.
+      await waitFor(() => {
+        expect(
+          screen.queryByTestId("status-saved-views-sync-failed"),
+        ).not.toBeInTheDocument();
+      });
+      await waitFor(() => {
+        expect(
+          screen.queryByTestId("chip-saved-view-RaceView"),
+        ).not.toBeInTheDocument();
+      });
+
+      // Save B — same view name, fresh intent. Mutation dispatch
+      // should clear the cancellation marker for this id, so when
+      // the POST fails, noteSyncFailure must observe it normally.
+      await user.click(await screen.findByTestId("button-save-subs-view"));
+      const nameB = await screen.findByTestId("input-saved-view-name");
+      await user.clear(nameB);
+      await user.type(nameB, "RaceView");
+      await user.click(await screen.findByTestId("button-saved-view-confirm"));
+
+      // Indicator and optimistic chip both come back — B's failure
+      // was NOT swallowed.
+      const indicator = await screen.findByTestId(
+        "status-saved-views-sync-failed",
+      );
+      expect(indicator).toHaveAttribute("data-pending-count", "1");
+      expect(
+        screen.getByTestId("chip-saved-view-RaceView"),
+      ).toBeInTheDocument();
+    } finally {
+      confirmSpy.mockRestore();
+      window.localStorage.clear();
+      window.history.replaceState(null, "", "/");
+    }
+  });
+
   it("hides the staleness warning when the tick is well within the interval", async () => {
     retentionStats = {
       ...baseRetentionStats,

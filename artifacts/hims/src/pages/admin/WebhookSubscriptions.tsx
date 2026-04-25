@@ -1628,8 +1628,27 @@ export default function WebhookSubscriptions() {
       pendingSyncOps.length === 0 ? null : JSON.stringify(pendingSyncOps),
     );
   }, [pendingSyncOps]);
+  // Task #373: keys for queued ops that the admin has explicitly
+  // cancelled. Used to suppress noteSyncFailure from re-queueing an
+  // op whose mutation was already mid-flight when Cancel was clicked
+  // (we can't actually abort the in-flight HTTP request, but we can
+  // make sure its eventual onError doesn't quietly resurrect the
+  // queue entry the admin just removed). Each entry is consumed
+  // (deleted) the first time it's observed in noteSyncFailure or
+  // when an op with the same id either succeeds or is freshly
+  // re-queued by the UI.
+  const cancelledOpKeysRef = useRef<Set<string>>(new Set());
   const noteSyncFailure = (op: PendingSyncOp) => {
     const id = syncOpId(op);
+    // Task #373: if this exact op was just cancelled by the admin,
+    // swallow the failure instead of re-arming the queue. Consume
+    // the cancellation marker so a *fresh* edit on the same chip
+    // (which would set up a new optimistic state and a new mutation
+    // dispatch) is not silently ignored too.
+    if (cancelledOpKeysRef.current.has(id)) {
+      cancelledOpKeysRef.current.delete(id);
+      return;
+    }
     setPendingSyncOps((prev) => {
       const idx = prev.findIndex((p) => p.id === id);
       if (idx === -1) return [...prev, { id, op, attempts: 0 }];
@@ -1647,9 +1666,147 @@ export default function WebhookSubscriptions() {
   // save A, and on reload A would silently disappear.
   const clearSyncOp = (op: PendingSyncOp) => {
     const id = syncOpId(op);
+    // Task #373: a successful round-trip means the cancellation
+    // marker (if any) is moot — drop it so the next failure on this
+    // op id is observed normally instead of being suppressed.
+    cancelledOpKeysRef.current.delete(id);
     setPendingSyncOps((prev) => {
       const next = prev.filter((p) => p.id !== id);
       return next.length === prev.length ? prev : next;
+    });
+  };
+  // Task #373: drop a queued saved-views sync op at the admin's
+  // request and roll back the matching optimistic local change so the
+  // chip row reflects the server's authoritative state (i.e. as if
+  // the edit was never made). Used by the per-op Cancel control in
+  // the sync indicator's popover for ops that are stuck retrying
+  // against a permanent failure the OCC fallback didn't catch.
+  //
+  // Per-type rollback strategy:
+  //   - upsert: clear the row's __optimistic flag so the per-row
+  //     merge prefers the server's copy, then invalidate. A brand-
+  //     new chip vanishes (the server has no row for it); an in-
+  //     place edit reverts to the server's last-known values.
+  //   - replace: invalidate so the server's authoritative ordering /
+  //     names overwrite the optimistic local rename/reorder.
+  //   - delete: nothing to roll back — delete is non-optimistic, the
+  //     chip is still visible. Just release the pending-delete
+  //     tombstone so the next refetch can see the row again.
+  //   - sharedPref: nothing to roll back — pin/hide updates are not
+  //     applied locally until onSuccess merges in the server's row.
+  //
+  // We also mark the id in cancelledOpKeysRef so an in-flight HTTP
+  // request that lands AFTER the admin clicked Cancel doesn't re-
+  // queue this op via its onError handler.
+  const cancelSyncOp = (op: PendingSyncOp) => {
+    const id = syncOpId(op);
+    cancelledOpKeysRef.current.add(id);
+    setPendingSyncOps((prev) => prev.filter((p) => p.id !== id));
+    switch (op.type) {
+      case "upsert": {
+        const targetKey = SAVED_VIEW_KEY_OF(op.input.view);
+        // Drop the optimistic row from local state so the chip
+        // disappears immediately. The LS write-through effect then
+        // mirrors the cleared state into localStorage, so a follow-
+        // up reload (or the queued GET refetch below) won't
+        // resurrect the cancelled edit. We only nuke rows tagged
+        // __optimistic — a freshly hydrated server row that happens
+        // to share the same key (e.g. another tab beat us to a save
+        // for the same name) is left intact so the admin doesn't
+        // lose someone else's authoritative copy. The follow-up
+        // invalidate then refetches authoritative truth, which for
+        // an edit case re-introduces the row at its server-known
+        // values (i.e. as if the cancelled edit never happened).
+        setSavedViews((prev) =>
+          prev.filter(
+            (v) => !(SAVED_VIEW_KEY_OF(v) === targetKey && v.__optimistic),
+          ),
+        );
+        // Defer the invalidate to a macrotask so the LS write-
+        // through effect (which runs after the React commit above)
+        // has already cleared the optimistic row from localStorage
+        // before any refetch lands. Otherwise a refetch that
+        // observes LS prior to the write would re-hydrate the
+        // cancelled row through mergeSavedViews and the chip would
+        // pop back on screen.
+        setTimeout(() => {
+          qc.invalidateQueries({
+            queryKey: ["public-api-webhooks-saved-views"],
+          });
+        }, 0);
+        break;
+      }
+      case "replace":
+        // Same deferral rationale as upsert above — let any pending
+        // savedViews → LS write commit before refetching.
+        setTimeout(() => {
+          qc.invalidateQueries({
+            queryKey: ["public-api-webhooks-saved-views"],
+          });
+        }, 0);
+        break;
+      case "delete":
+        releasePendingDeleteTombstone(`${op.name}|${op.scope}`);
+        break;
+      case "sharedPref":
+        // No optimistic local state to revert — the chip will simply
+        // continue to reflect whatever the server most recently said
+        // about its pinned/hidden flags.
+        break;
+    }
+  };
+  // Task #373: human-friendly description of a queued op for the
+  // per-op listing in the sync indicator's popover. Returns a short
+  // action verb plus the affected target so admins can tell at a
+  // glance which edit they'd be discarding before they confirm
+  // Cancel. Kept structurally close to the syncOpId switch above so
+  // adding a new op type is a one-stop change.
+  const describePendingOp = (
+    op: PendingSyncOp,
+  ): { action: string; target: string } => {
+    switch (op.type) {
+      case "upsert":
+        return { action: "Save", target: op.input.view.name };
+      case "replace":
+        return {
+          action: "Bulk rename / reorder",
+          target: `${op.views.length} saved view${op.views.length === 1 ? "" : "s"}`,
+        };
+      case "delete":
+        return { action: "Delete", target: op.name };
+      case "sharedPref": {
+        const parts: string[] = [];
+        if (op.pinned !== undefined) parts.push(op.pinned ? "Pin" : "Unpin");
+        if (op.hidden !== undefined) parts.push(op.hidden ? "Hide" : "Unhide");
+        return {
+          action: parts.length > 0 ? parts.join(" + ") : "Update preference",
+          target: op.name,
+        };
+      }
+    }
+  };
+  // Task #373: open state for the sync indicator's popover, which
+  // lists every queued op with its own Cancel control. Default
+  // closed so the indicator is a quiet status badge until the admin
+  // chooses to drill in.
+  const [syncOpsListOpen, setSyncOpsListOpen] = useState(false);
+  // Task #373: confirmation prompt before discarding a queued op.
+  // Cancelling rolls back the admin's optimistic local change, so a
+  // misclick would silently wipe an edit they may not realise is
+  // still queued. Use the same window.confirm pattern as the rest
+  // of the admin pages (Administration.tsx, CancellationMappings.tsx).
+  const handleCancelSyncOp = (queued: QueuedSyncOp) => {
+    const desc = describePendingOp(queued.op);
+    const ok = window.confirm(
+      `Discard the pending "${desc.action}" of "${desc.target}"?\n\n` +
+      `This drops the queued change and rolls your local view back to ` +
+      `the version on the server. The edit cannot be recovered.`,
+    );
+    if (!ok) return;
+    cancelSyncOp(queued.op);
+    toast({
+      title: "Pending change discarded",
+      description: `"${desc.action} ${desc.target}" was removed from the retry queue.`,
     });
   };
 
@@ -1664,6 +1821,14 @@ export default function WebhookSubscriptions() {
     mutationFn: async (
       input: { view: SavedView; expectedUpdatedAt?: string },
     ): Promise<{ rows: SavedView[] }> => {
+      // Task #373: a fresh dispatch for this op id supersedes any
+      // earlier in-flight op the admin cancelled. Clear the
+      // cancellation marker so this attempt's eventual onError is
+      // observed normally — otherwise a same-id race (admin cancels
+      // V1, immediately re-saves V2, V2's POST fails before V1's)
+      // would silently swallow V2's failure and lose the queued
+      // retry.
+      cancelledOpKeysRef.current.delete(syncOpId({ type: "upsert", input }));
       const r = await authFetch(`${API}/public-api/webhooks/saved-views`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
@@ -1791,12 +1956,19 @@ export default function WebhookSubscriptions() {
   // the dialog's full ordered list (rather than diffing) avoids tricky
   // edge cases like swap-renames (A→B and B→A in the same Save).
   const replaceViewsMut = useMutation({
-    mutationFn: (views: SavedView[]) =>
-      jsonFetch<{ rows: SavedView[] }>("/public-api/webhooks/saved-views", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ replace: true, views }),
-      }),
+    mutationFn: (views: SavedView[]) => {
+      // Task #373: see upsertViewMut.mutationFn — a fresh replace
+      // dispatch supersedes any earlier cancelled in-flight replace.
+      cancelledOpKeysRef.current.delete(syncOpId({ type: "replace", views }));
+      return jsonFetch<{ rows: SavedView[] }>(
+        "/public-api/webhooks/saved-views",
+        {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ replace: true, views }),
+        },
+      );
+    },
     onSuccess: (data, views) => {
       // Merge so any unrelated in-flight optimistic edit on a chip
       // not present in the replace payload (e.g. a shared chip a
@@ -1816,13 +1988,19 @@ export default function WebhookSubscriptions() {
     },
   });
   const deleteViewMut = useMutation({
-    mutationFn: ({ name, scope }: { name: string; scope: "user" | "org" }) =>
-      jsonFetch<{ ok: true }>(
+    mutationFn: ({ name, scope }: { name: string; scope: "user" | "org" }) => {
+      // Task #373: see upsertViewMut.mutationFn — a fresh delete
+      // dispatch supersedes any earlier cancelled in-flight delete.
+      cancelledOpKeysRef.current.delete(
+        syncOpId({ type: "delete", name, scope }),
+      );
+      return jsonFetch<{ ok: true }>(
         `/public-api/webhooks/saved-views/${encodeURIComponent(name)}${
           scope === "org" ? "?scope=org" : ""
         }`,
         { method: "DELETE" },
-      ),
+      );
+    },
     // Tombstone the row's key the moment a DELETE is dispatched
     // (Task #335). `onMutate` runs synchronously before the request
     // goes out, so any saved-views refetch that *was already in flight*
@@ -1962,6 +2140,12 @@ export default function WebhookSubscriptions() {
     mutationFn: ({ name, pinned, hidden }: {
       name: string; pinned?: boolean; hidden?: boolean;
     }) => {
+      // Task #373: see upsertViewMut.mutationFn — a fresh shared-pref
+      // dispatch supersedes any earlier cancelled in-flight pref op
+      // for the same chip + flags shape.
+      cancelledOpKeysRef.current.delete(
+        syncOpId({ type: "sharedPref", name, pinned, hidden }),
+      );
       const body: Record<string, unknown> = {};
       if (pinned !== undefined) body.pinned = pinned;
       if (hidden !== undefined) body.hidden = hidden;
@@ -5248,6 +5432,19 @@ export default function WebhookSubscriptions() {
                 // pending. Count is shown when more than one op is
                 // pending so admins can tell at a glance whether the
                 // queue is draining.
+                //
+                // Task #373: the indicator now also exposes a
+                // popover with a per-op listing — each queued op
+                // shows what would be discarded, plus a Cancel
+                // control (with a confirmation prompt) that drops
+                // the op from `pendingSyncOps` and rolls back the
+                // matching optimistic local change. Use case: a
+                // poison-pill op stuck against an endpoint that
+                // will never accept it (e.g. a permanent 4xx the
+                // OCC fallback didn't catch, or a shared-pref the
+                // admin no longer cares about) can now be
+                // surgically dropped instead of clearing
+                // localStorage.
                 <span
                   className="inline-flex items-center gap-1 text-xs text-amber-700 dark:text-amber-300"
                   role="status"
@@ -5291,6 +5488,98 @@ export default function WebhookSubscriptions() {
                     />
                     Retry now
                   </button>
+                  {/*
+                    Task #373: per-op listing trigger. Lives next to
+                    "Retry now" so the indicator stays a single
+                    glanceable status badge, but admins triaging a
+                    stuck queue can drill in and surgically discard
+                    one poison-pill op without nuking the rest.
+                  */}
+                  <Popover open={syncOpsListOpen} onOpenChange={setSyncOpsListOpen}>
+                    <PopoverTrigger asChild>
+                      <button
+                        type="button"
+                        className="ml-1 inline-flex items-center gap-0.5 underline underline-offset-2 hover:text-amber-900 dark:hover:text-amber-100"
+                        title="Show each pending change. From here you can cancel an individual change that's stuck retrying."
+                        aria-label={`Show ${pendingSyncOps.length} pending saved-views change${pendingSyncOps.length === 1 ? "" : "s"}`}
+                        data-testid="button-show-pending-saved-views-sync-ops"
+                        aria-expanded={syncOpsListOpen}
+                        aria-haspopup="dialog"
+                      >
+                        <ChevronRight
+                          className={`h-3 w-3 transition-transform ${
+                            syncOpsListOpen ? "rotate-90" : ""
+                          }`}
+                          aria-hidden="true"
+                        />
+                        Details
+                      </button>
+                    </PopoverTrigger>
+                    <PopoverContent
+                      align="start"
+                      className="w-80 p-3 text-foreground"
+                      data-testid="popover-pending-saved-views-sync-ops"
+                    >
+                      <div className="text-xs font-medium uppercase tracking-wide text-muted-foreground mb-2">
+                        Pending saved-views changes
+                      </div>
+                      <ul
+                        className="space-y-2"
+                        data-testid="list-pending-saved-views-sync-ops"
+                      >
+                        {pendingSyncOps.map((queued) => {
+                          const desc = describePendingOp(queued.op);
+                          return (
+                            <li
+                              key={queued.id}
+                              className="flex items-start justify-between gap-2 rounded-md border border-input bg-background px-2 py-1.5"
+                              data-testid={`row-pending-sync-op-${queued.id}`}
+                              data-op-type={queued.op.type}
+                              data-op-attempts={queued.attempts}
+                            >
+                              <div className="min-w-0 text-xs">
+                                <div className="font-medium truncate" title={`${desc.action} — ${desc.target}`}>
+                                  {desc.action}
+                                </div>
+                                <div
+                                  className="text-muted-foreground truncate"
+                                  title={desc.target}
+                                >
+                                  {desc.target}
+                                </div>
+                                {queued.attempts > 0 && (
+                                  <div
+                                    className="text-[10px] text-muted-foreground mt-0.5"
+                                    data-testid={`text-pending-sync-op-attempts-${queued.id}`}
+                                  >
+                                    {queued.attempts} failed{" "}
+                                    {queued.attempts === 1 ? "attempt" : "attempts"}
+                                  </div>
+                                )}
+                              </div>
+                              <button
+                                type="button"
+                                onClick={() => handleCancelSyncOp(queued)}
+                                className="shrink-0 inline-flex items-center gap-0.5 rounded-md border border-input px-2 py-1 text-xs text-muted-foreground hover:border-destructive hover:text-destructive"
+                                title={`Cancel "${desc.action} — ${desc.target}" and roll back your local edit.`}
+                                aria-label={`Cancel pending change: ${desc.action} ${desc.target}`}
+                                data-testid={`button-cancel-pending-sync-op-${queued.id}`}
+                              >
+                                <X className="h-3 w-3" aria-hidden="true" />
+                                Cancel
+                              </button>
+                            </li>
+                          );
+                        })}
+                      </ul>
+                      <p className="mt-3 text-[11px] text-muted-foreground leading-snug">
+                        Cancelling a pending change discards your local
+                        edit and rolls back to whatever the server
+                        currently has. Other queued changes keep
+                        retrying.
+                      </p>
+                    </PopoverContent>
+                  </Popover>
                 </span>
               )}
               {defaultView && (
