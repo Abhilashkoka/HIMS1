@@ -4260,14 +4260,36 @@ export default function WebhookSubscriptions() {
                   </button>
                 </span>
               )}
-              {savedViews
+              {(() => {
                 // Task #312: each admin can soft-hide shared chips they
                 // don't care about. The hidden flag is per-user (not
                 // org-wide), so the chip is just suppressed from the
                 // row here; the Manage-views dialog still lists it
                 // under "Hidden shared views" so they can unhide it.
-                .filter((v) => !((v.scope ?? "user") === "org" && v.hidden === true))
-                .map((v) => {
+                const visibleChips = savedViews.filter(
+                  (v) => !((v.scope ?? "user") === "org" && v.hidden === true),
+                );
+                // Task #344: the dragged chip's index in the visible
+                // row, used to pick which side of the hovered chip
+                // gets the insertion-line indicator. Computed once
+                // outside the map so each chip render is cheap and so
+                // we don't accidentally pick up a different bucket's
+                // chip with the same name.
+                const draggedChipScope: "user" | "org" | null =
+                  chipRowDragKind === "personal"
+                    ? "user"
+                    : chipRowDragKind === "pinned-shared"
+                      ? "org"
+                      : null;
+                const draggedChipIdx =
+                  chipRowDragName !== null && draggedChipScope !== null
+                    ? visibleChips.findIndex(
+                        (v) =>
+                          v.name === chipRowDragName
+                          && (v.scope ?? "user") === draggedChipScope,
+                      )
+                    : -1;
+                return visibleChips.map((v, idx) => {
                 const isActive = activeView?.name === v.name
                   && (activeView?.scope ?? "user") === (v.scope ?? "user");
                 const isShared = (v.scope ?? "user") === "org";
@@ -4309,6 +4331,24 @@ export default function WebhookSubscriptions() {
                   && chipRowDragName !== v.name
                   && chipRowDragKind === chipDragKind
                   && chipRowDragOverName === v.name;
+                // Task #344: mirror the Manage views dialog's
+                // top/bottom border insertion line, but rotated 90°
+                // for the horizontal chip row. If the dragged chip
+                // currently sits AFTER this hovered chip in the
+                // visible order, dropping will land it BEFORE this
+                // chip — so the line goes on the LEFT. If it
+                // currently sits BEFORE this chip, dropping lands it
+                // AFTER, so the line goes on the RIGHT. The
+                // direction is computed off the row's visible index
+                // (not the bucket-only index) but both chips are in
+                // the same bucket so the relative order is the same.
+                const dropLeft = isChipDropTarget && draggedChipIdx > idx;
+                const dropRight = isChipDropTarget && draggedChipIdx < idx;
+                const dropSide: "left" | "right" | "" = dropLeft
+                  ? "left"
+                  : dropRight
+                    ? "right"
+                    : "";
                 const sharedTitle = isShared
                   ? v.authorName
                     ? `Shared with org by ${v.authorName}`
@@ -4372,7 +4412,7 @@ export default function WebhookSubscriptions() {
                         commitChipRowReorder(from, v.name);
                       }
                     } : undefined}
-                    className={`inline-flex items-center rounded-full border text-xs transition-colors ${
+                    className={`relative inline-flex items-center rounded-full border text-xs transition-colors ${
                       isActive
                         ? "border-primary bg-primary/10 text-primary"
                         : isShared
@@ -4380,7 +4420,7 @@ export default function WebhookSubscriptions() {
                           : "border-input bg-background text-foreground"
                     } ${isChipDraggable ? "cursor-grab active:cursor-grabbing" : ""} ${
                       isChipDragging ? "opacity-50" : ""
-                    } ${isChipDropTarget ? "ring-2 ring-primary ring-offset-1" : ""}`}
+                    }`}
                     title={dragHint}
                     data-testid={`chip-saved-view-${v.name}`}
                     data-active={isActive ? "1" : "0"}
@@ -4390,9 +4430,28 @@ export default function WebhookSubscriptions() {
                     data-chip-drag-kind={chipDragKind ?? ""}
                     data-chip-dragging={isChipDragging ? "1" : "0"}
                     data-chip-drop-target={isChipDropTarget ? "1" : "0"}
+                    data-chip-drop-side={dropSide}
                     aria-grabbed={isChipDraggable ? (isChipDragging ? "true" : "false") : undefined}
                     data-editing={liveEditors.length > 0 ? "1" : "0"}
                   >
+                    {(dropLeft || dropRight) && (
+                      // Task #344: insertion-line indicator. Sits in
+                      // the middle of the gap-2 (8px) gap between
+                      // chips so it visually reads as "the chip will
+                      // land here," not "this chip is the target."
+                      // aria-hidden because the chip already exposes
+                      // aria-grabbed and a SR-only announcement
+                      // would duplicate the visual cue without
+                      // adding semantic value.
+                      <span
+                        aria-hidden="true"
+                        className={`pointer-events-none absolute top-0 bottom-0 w-0.5 rounded-full bg-primary ${
+                          dropLeft ? "-left-1" : "-right-1"
+                        }`}
+                        data-testid={`chip-drop-line-${v.name}`}
+                        data-side={dropSide}
+                      />
+                    )}
                     <button
                       type="button"
                       onClick={() => applySavedView(v)}
@@ -4495,7 +4554,8 @@ export default function WebhookSubscriptions() {
                     )}
                   </span>
                 );
-              })}
+              });
+              })()}
               {hiddenSharedCount > 0 && (
                 // Task #318: subtle entry point next to the chip row
                 // so admins remember they have shared chips parked
