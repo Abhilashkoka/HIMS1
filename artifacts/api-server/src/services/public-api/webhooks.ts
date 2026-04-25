@@ -146,6 +146,16 @@ export async function bootstrapWebhooks(): Promise<void> {
     CREATE INDEX IF NOT EXISTS webhook_subs_org_idx    ON webhook_subscriptions (org_id) WHERE active;
     CREATE INDEX IF NOT EXISTS webhook_subs_branch_idx ON webhook_subscriptions (org_id, branch_id) WHERE active;
     CREATE INDEX IF NOT EXISTS webhook_subs_events_idx ON webhook_subscriptions USING GIN (event_types) WHERE active;
+    -- Non-partial btree on branch_id used by listSubscriptions: that
+    -- query LEFT JOINs auth_branches on s.branch_id and does NOT filter
+    -- by active, so the partial (org_id, branch_id) WHERE active index
+    -- above can't be used to drive the join. On big orgs the page
+    -- request fired this on every keystroke / page change (Task #354
+    -- pushed branch sorting down to SQL), so an unconditional branch_id
+    -- index keeps the join + ORDER BY branch_name from spilling to a
+    -- full sort as the subscriptions table grows.
+    CREATE INDEX IF NOT EXISTS webhook_subs_branch_id_all_idx
+      ON webhook_subscriptions (branch_id);
 
     CREATE TABLE IF NOT EXISTS webhook_deliveries (
       id              BIGSERIAL PRIMARY KEY,
@@ -241,6 +251,33 @@ export async function bootstrapWebhooks(): Promise<void> {
     ALTER TABLE webhook_purge_state
       ADD COLUMN IF NOT EXISTS cumulative_bytes_reclaimed BIGINT NOT NULL DEFAULT 0;
   `);
+
+  // Functional index on auth_branches(lower(name)) — companion to the
+  // webhook_subs_branch_id_all_idx above. listSubscriptions(..., {
+  // sort: "branch_asc" }) joins auth_branches and orders by
+  // lower(br.name); without this index Postgres has to materialise the
+  // join and external-sort the lower(name) projection on every page
+  // request. The index lets the planner drive the sort from an index
+  // scan on auth_branches as orgs grow into hundreds of branches.
+  //
+  // Wrapped in a DO block + information_schema check because the
+  // auth_branches table is owned by the main schema migration; in
+  // unusual init orders (e.g. a public-API request landing before the
+  // schema migrations finish) we'd rather skip the index than abort
+  // bootstrap. CREATE INDEX IF NOT EXISTS keeps it idempotent across
+  // restarts.
+  await db.execute(sql`
+    DO $$
+    BEGIN
+      IF EXISTS (
+        SELECT 1 FROM information_schema.tables
+        WHERE table_name = 'auth_branches'
+      ) THEN
+        EXECUTE 'CREATE INDEX IF NOT EXISTS auth_branches_lower_name_idx ON auth_branches (lower(name))';
+      END IF;
+    END $$;
+  `);
+
   bootstrapped = true;
   console.log("[Webhooks] subscriptions + deliveries tables ready");
 }
