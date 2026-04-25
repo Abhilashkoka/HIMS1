@@ -812,7 +812,20 @@ router.post(
         return;
       }
     }
-    await pingSharedViewPresence({ orgId, userId, viewName });
+    // Optional activity hint (Task #400). The client tracks the last
+    // moment the editor actually did something in the Save dialog
+    // (typed in the name field, toggled the share checkbox, etc.) and
+    // forwards it here as epoch ms so the server can render an "idle"
+    // state on chip-row avatars *while* the heartbeat keeps the
+    // presence row alive. Missing/non-finite values pass through as
+    // undefined and the service preserves whatever was previously
+    // recorded — a pure heartbeat never silently bumps activity.
+    const rawActivity = req.body?.activityAt;
+    const activityAt =
+      typeof rawActivity === "number" && Number.isFinite(rawActivity)
+        ? rawActivity
+        : undefined;
+    await pingSharedViewPresence({ orgId, userId, viewName, activityAt });
     res.json({ ok: true });
   },
 );

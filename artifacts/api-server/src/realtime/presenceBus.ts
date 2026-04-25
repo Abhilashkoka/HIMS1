@@ -47,6 +47,22 @@ export type PresenceOp =
       viewName: string;
       userId: number;
       actorName: string | null;
+      // Wall-clock instant the editor first joined the live editor
+      // set on the publishing replica (Task #400). Carried across the
+      // bus so every replica's `presenceMap` agrees on a single
+      // "started editing at ~3m ago" reference, instead of each
+      // replica resetting it to the moment the bus event arrived.
+      // Optional so a stale event from before the upgrade still
+      // applies — receivers fall back to `now`.
+      firstSeenAt?: number;
+      // Wall-clock instant the editor last did something in the
+      // dialog on the publishing replica (Task #400). Decoupled from
+      // the heartbeat so an editor with the dialog open but no
+      // recent typing shows up faded-amber across every replica
+      // consistently. Optional so a stale event from before the
+      // upgrade still applies — receivers fall back to their own
+      // `existing.lastActivityAt` if any, otherwise `now`.
+      lastActivityAt?: number;
     }
   | {
       kind: "clear";

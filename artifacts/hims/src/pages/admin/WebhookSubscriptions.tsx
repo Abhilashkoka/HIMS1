@@ -1432,10 +1432,87 @@ export default function WebhookSubscriptions() {
   type SharedViewPresenceEditor = {
     userId: number;
     actorName: string | null;
+    // ISO 8601 timestamps from the server (Task #400). `firstSeenAt`
+    // pins the moment the editor first joined the live editor set so
+    // we can render "has been editing for ~3m"; `lastSeenAt` is the
+    // most recent heartbeat (drives presence row eviction);
+    // `lastActivityAt` is the most recent moment the editor actually
+    // touched the dialog (typed in the name field, toggled the share
+    // checkbox, etc.) and drives the faded-amber chip-row "idle"
+    // treatment — separate from `lastSeenAt` so an editor who has the
+    // dialog open but hasn't touched it in a couple of minutes can
+    // still be flagged as stepped-away while the heartbeat keeps the
+    // presence row alive. All three are optional so a stale cached
+    // snapshot from before the upgrade still parses without crashing.
+    firstSeenAt?: string;
+    lastSeenAt?: string;
+    lastActivityAt?: string;
   };
   const [sharedViewPresence, setSharedViewPresence] = useState<
     Map<string, SharedViewPresenceEditor[]>
   >(() => new Map());
+  // Coarse "now" tick (Task #400). The presence elapsed-time copy on
+  // the chip tooltip and the Save dialog banner depends on the wall
+  // clock, so we bump this counter every 30 seconds to nudge React
+  // into re-rendering the affected nodes. 30s gives "~3m" copy that
+  // is never more than 30s stale while staying out of every other
+  // render pass on the page. The interval is set up here (rather than
+  // inside the chip mapper) so a single timer serves the whole page.
+  const [presenceClockTick, setPresenceClockTick] = useState(0);
+  useEffect(() => {
+    const id = window.setInterval(() => {
+      setPresenceClockTick((n) => (n + 1) % 1_000_000);
+    }, 30_000);
+    return () => window.clearInterval(id);
+  }, []);
+  // How long an editor must be idle (no heartbeat) before the chip
+  // avatar fades to indicate "probably stepped away" rather than
+  // "actively typing" (Task #400). Sits comfortably above the 12s
+  // server-side TTL so a single missed heartbeat doesn't flip the
+  // bubble; admins only see the stale treatment when an editor has
+  // genuinely been quiet for a couple of minutes.
+  const PRESENCE_IDLE_AFTER_MS = 120_000;
+  // Render-friendly "Bailey has been editing for ~3m" copy. Returns
+  // an empty string if we don't yet have a `firstSeenAt` (e.g. an
+  // older cached snapshot from before the wire shape carried it),
+  // letting callers fall back to the original name-only message.
+  // Recompute is driven by the parent component's re-render whenever
+  // `presenceClockTick` advances, so this function stays pure.
+  const formatEditingFor = (sinceIso: string | null | undefined): string => {
+    if (!sinceIso) return "";
+    const t = new Date(sinceIso).getTime();
+    if (!Number.isFinite(t)) return "";
+    const diffMs = Math.max(0, Date.now() - t);
+    const sec = Math.floor(diffMs / 1000);
+    if (sec < 10) return "just now";
+    if (sec < 60) return `~${sec}s`;
+    const min = Math.floor(sec / 60);
+    if (min < 60) return `~${min}m`;
+    const hr = Math.floor(min / 60);
+    return `~${hr}h`;
+  };
+  // True when the editor hasn't done anything in the Save dialog
+  // (typed, toggled the share checkbox, etc.) for longer than the
+  // idle threshold — the chip avatar uses this to render a faded
+  // amber bubble (Task #400) so admins can tell at a glance who is
+  // still actively typing vs. who left the dialog open. We read
+  // `lastActivityAt` rather than `lastSeenAt` because the heartbeat
+  // keeps `lastSeenAt` fresh as long as the dialog is open, but only
+  // a real interaction bumps `lastActivityAt` — the exact distinction
+  // the idle treatment is meant to surface. Stale snapshots from
+  // before the upgrade only carry `lastSeenAt`, so we fall back to
+  // it; on those snapshots the editor will simply never appear idle
+  // (the conservative outcome).
+  const isEditorIdle = (
+    editor: SharedViewPresenceEditor | null | undefined,
+  ): boolean => {
+    if (!editor) return false;
+    const ref = editor.lastActivityAt ?? editor.lastSeenAt;
+    if (!ref) return false;
+    const t = new Date(ref).getTime();
+    if (!Number.isFinite(t)) return false;
+    return Date.now() - t > PRESENCE_IDLE_AFTER_MS;
+  };
   // Poll interval mirrors the events query: a tight 60s when SSE isn't
   // confirmed live, a much looser 10 minutes once the push channel is
   // proven up so we don't hammer the API for a feature that only
@@ -3730,6 +3807,22 @@ export default function WebhookSubscriptions() {
     saveViewOpen && saveViewShared && isOrgAdmin && windowVisible
       ? saveViewName.trim()
       : "";
+  // Task #400: track the most recent moment the editor actually
+  // touched the Save dialog (typed in the name field, toggled the
+  // share checkbox). This is forwarded to the server on each
+  // heartbeat as `activityAt` so a teammate who has the dialog open
+  // but hasn't done anything in a couple of minutes shows up with
+  // the faded-amber "stepped away" treatment, while their presence
+  // row stays alive (the heartbeat is independent). A ref instead
+  // of state so re-renders don't churn on every keystroke.
+  const lastActivityRef = useRef<number>(Date.now());
+  // Bump activity whenever the user changes the share toggle or the
+  // view name. We also seed it when the dialog opens (saveViewOpen
+  // edge), since opening the dialog is itself an interaction.
+  useEffect(() => {
+    if (!saveViewOpen) return;
+    lastActivityRef.current = Date.now();
+  }, [saveViewOpen, saveViewShared, saveViewName]);
   useEffect(() => {
     if (!presencePingTarget) return;
     if (userIdForMigration == null) return;
@@ -3740,7 +3833,10 @@ export default function WebhookSubscriptions() {
       void jsonFetch("/public-api/webhooks/saved-views/presence", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ viewName: targetSnapshot }),
+        body: JSON.stringify({
+          viewName: targetSnapshot,
+          activityAt: lastActivityRef.current,
+        }),
       }).catch(() => {
         /* presence is advisory — silent on transient failure */
       });
@@ -6565,6 +6661,24 @@ export default function WebhookSubscriptions() {
                 const liveEditorNames = liveEditors
                   .map((e) => e.actorName?.trim() || "Another admin")
                   .join(", ");
+                // Task #400: same name list, but with each editor's
+                // "has been editing for ~3m" suffix so admins can tell
+                // an editor who started 5 seconds ago apart from one
+                // who has had the dialog open for 10 minutes
+                // (probably stepped away). Falls back to the bare name
+                // when `firstSeenAt` is missing — happens for cached
+                // snapshots from before the wire shape carried it.
+                // `presenceClockTick` is referenced so the formatted
+                // copy refreshes on every 30s tick without us having
+                // to wire a per-chip useEffect.
+                void presenceClockTick;
+                const liveEditorNamesWithDuration = liveEditors
+                  .map((e) => {
+                    const who = e.actorName?.trim() || "Another admin";
+                    const elapsed = formatEditingFor(e.firstSeenAt);
+                    return elapsed ? `${who} (${elapsed})` : who;
+                  })
+                  .join(", ");
                 const dragHint = chipDragKind === "personal"
                   ? isChipKeyboardGrabbed
                     ? `Picked up — use Arrow Left/Right to move, Space to drop, Escape to cancel.`
@@ -6941,7 +7055,7 @@ export default function WebhookSubscriptions() {
                       className="inline-flex items-center gap-1 px-2.5 py-1 hover:underline"
                       title={
                         liveEditors.length > 0
-                          ? `${liveEditorNames} ${liveEditors.length === 1 ? "is" : "are"} currently editing this shared view. Save again in a moment to avoid overwriting their change.`
+                          ? `${liveEditorNamesWithDuration} ${liveEditors.length === 1 ? "is" : "are"} currently editing this shared view. Save again in a moment to avoid overwriting their change.`
                           : isShared
                             ? showHiddenByHint
                               // Task #352: append the "N admins have
@@ -6984,22 +7098,45 @@ export default function WebhookSubscriptions() {
                         // tooltip + Save dialog banner still carry the
                         // full names, so this is purely a scannability
                         // upgrade on top of the same presence data.
+                        // Task #400: each bubble fades to a softer
+                        // amber once the editor has been idle for
+                        // more than ~2 minutes (no heartbeat) so
+                        // admins can tell who is actively typing
+                        // apart from teammates who left the dialog
+                        // open. The faded treatment is also exposed
+                        // on `data-editor-idle` for tests / styling.
                         <span
                           className="ml-1 inline-flex items-center -space-x-1"
-                          aria-label={`${liveEditorNames} ${liveEditors.length === 1 ? "is" : "are"} currently editing this shared view`}
+                          aria-label={`${liveEditorNamesWithDuration} ${liveEditors.length === 1 ? "is" : "are"} currently editing this shared view`}
                           data-testid={`indicator-editing-saved-view-${v.name}`}
                           data-editor-count={liveEditors.length}
                         >
-                          {liveEditors.slice(0, 2).map((editor) => (
-                            <span
-                              key={editor.userId}
-                              aria-hidden="true"
-                              className="inline-flex h-4 w-4 items-center justify-center rounded-full bg-amber-500 text-[9px] font-semibold leading-none text-white ring-2 ring-background dark:bg-amber-400 dark:text-amber-950"
-                              data-testid={`avatar-editing-saved-view-${v.name}-${editor.userId}`}
-                            >
-                              {editorInitials(editor.actorName)}
-                            </span>
-                          ))}
+                          {liveEditors.slice(0, 2).map((editor) => {
+                            const idle = isEditorIdle(editor);
+                            return (
+                              <span
+                                key={editor.userId}
+                                aria-hidden="true"
+                                className={
+                                  idle
+                                    ? "inline-flex h-4 w-4 items-center justify-center rounded-full bg-amber-200 text-[9px] font-semibold leading-none text-amber-900 opacity-70 ring-2 ring-background dark:bg-amber-900/50 dark:text-amber-200"
+                                    : "inline-flex h-4 w-4 items-center justify-center rounded-full bg-amber-500 text-[9px] font-semibold leading-none text-white ring-2 ring-background dark:bg-amber-400 dark:text-amber-950"
+                                }
+                                data-testid={`avatar-editing-saved-view-${v.name}-${editor.userId}`}
+                                data-editor-idle={idle ? "1" : "0"}
+                                title={(() => {
+                                  const who = editor.actorName?.trim() || "Another admin";
+                                  const elapsed = formatEditingFor(editor.firstSeenAt);
+                                  if (idle && elapsed) return `${who} has had this open for ${elapsed} (idle)`;
+                                  if (idle) return `${who} is idle`;
+                                  if (elapsed) return `${who} has been editing for ${elapsed}`;
+                                  return who;
+                                })()}
+                              >
+                                {editorInitials(editor.actorName)}
+                              </span>
+                            );
+                          })}
                           {liveEditors.length > 2 && (
                             <span
                               aria-hidden="true"
@@ -8812,15 +8949,40 @@ export default function WebhookSubscriptions() {
               if (!trimmed) return null;
               const others = otherEditorsFor(trimmed);
               if (others.length === 0) return null;
+              // Task #400: each name carries a "(~3m)" elapsed-editing
+              // suffix, so the admin about to click Save can tell a
+              // teammate who started seconds ago apart from one who
+              // probably stepped away. `presenceClockTick` is touched
+              // here so the formatted copy refreshes on the 30s tick
+              // alongside the chip tooltip — without it React would
+              // only re-render the dialog when its own state changes.
+              void presenceClockTick;
               const names = others
                 .map((e) => e.actorName?.trim() || "Another admin")
                 .join(", ");
+              const namesWithDuration = others
+                .map((e) => {
+                  const who = e.actorName?.trim() || "Another admin";
+                  const elapsed = formatEditingFor(e.firstSeenAt);
+                  const idle = isEditorIdle(e);
+                  if (!elapsed) return who;
+                  return idle ? `${who} (${elapsed}, idle)` : `${who} (${elapsed})`;
+                })
+                .join(", ");
+              const anyActive = others.some((e) => !isEditorIdle(e));
               return (
                 <p
                   className="flex items-start gap-2 rounded-md border border-amber-300 bg-amber-50 px-2 py-1.5 text-xs text-amber-900 dark:border-amber-700 dark:bg-amber-950 dark:text-amber-200"
                   role="status"
                   data-testid="text-saved-view-presence"
                   data-editor-count={others.length}
+                  data-editor-any-active={anyActive ? "1" : "0"}
+                  // Surface the bare name list too (Task #349 callers
+                  // already key on it). The duration-annotated string
+                  // is the new Task #400 copy that humans actually
+                  // read; the original `names` value is kept around
+                  // for any tests / tooling pinned to the old shape.
+                  data-editor-names={names}
                 >
                   <span
                     className="mt-1 inline-block h-2 w-2 flex-shrink-0 rounded-full bg-amber-500 animate-pulse"
@@ -8828,8 +8990,8 @@ export default function WebhookSubscriptions() {
                   />
                   <span>
                     {others.length === 1
-                      ? `${names} is currently editing this shared view. Save now and you may overwrite their change.`
-                      : `${names} are currently editing this shared view. Save now and you may overwrite their changes.`}
+                      ? `${namesWithDuration} is currently editing this shared view. Save now and you may overwrite their change.`
+                      : `${namesWithDuration} are currently editing this shared view. Save now and you may overwrite their changes.`}
                   </span>
                 </p>
               );

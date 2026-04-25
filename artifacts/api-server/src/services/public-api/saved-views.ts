@@ -1697,7 +1697,45 @@ export async function replaceSavedViews(opts: {
 type PresenceEntry = {
   userId: number;
   actorName: string | null;
+  // Wall-clock instant the editor first joined the live editor set for
+  // this (org, view) pair. Stays put across heartbeats so the chip
+  // tooltip / Save dialog banner can render "Bailey has been editing
+  // for ~3m" (Task #400). Reset whenever the entry is re-created after
+  // the sweeper evicts it (rejoin after an absence is a fresh session,
+  // not a 12-minute-old stale session that just looped back round).
+  firstSeenAt: number;
+  // Most-recent heartbeat. Drives the eviction sweep — the entry is
+  // dropped 12s after the last heartbeat so an editor who closes a
+  // tab without firing the explicit DELETE doesn't linger in the
+  // chip row.
   lastSeenAt: number;
+  // Most-recent moment the editor was actually doing something in
+  // the Save dialog (typing the view name, toggling the share
+  // checkbox, etc.). Decoupled from `lastSeenAt` so an editor who
+  // has the dialog open but hasn't touched it in a couple of minutes
+  // keeps their presence row alive while still being marked as
+  // "stepped away" on the chip — exactly the signal Task #400 needs
+  // for the faded-amber idle treatment. The client passes the
+  // activity timestamp in via `activityAt`; if it doesn't, we
+  // preserve the previous value rather than implicitly bumping it
+  // (so a pure heartbeat never fakes activity).
+  lastActivityAt: number;
+};
+
+// Wire shape for a single editor in a presence snapshot. Sent to the
+// browser in:
+//   - listSharedViewPresenceForOrg's HTTP response (initial seed),
+//   - the SSE `shared_view_presence` payload (live updates).
+// Timestamps are ISO 8601 strings (rather than raw epoch ms) to match
+// the rest of the saved-views payload (`updatedAt` is also ISO) and so
+// the wire shape stays self-describing if a human inspects the SSE
+// stream during debugging.
+export type SharedViewPresenceEditor = {
+  userId: number;
+  actorName: string | null;
+  firstSeenAt: string;
+  lastSeenAt: string;
+  lastActivityAt: string;
 };
 
 // (orgId, viewName) -> userId -> PresenceEntry. We use a string key
@@ -1717,16 +1755,27 @@ function presenceKey(orgId: number, viewName: string): string {
   return `${orgId}::${viewName}`;
 }
 
+// Single mapping from in-memory PresenceEntry to wire-shape editor.
+// Lives in one place so the snapshot path (SSE emits) and the org
+// listing path (HTTP seed) can never drift on which fields they
+// expose or how timestamps are serialized.
+function presenceEntryToWire(e: PresenceEntry): SharedViewPresenceEditor {
+  return {
+    userId: e.userId,
+    actorName: e.actorName,
+    firstSeenAt: new Date(e.firstSeenAt).toISOString(),
+    lastSeenAt: new Date(e.lastSeenAt).toISOString(),
+    lastActivityAt: new Date(e.lastActivityAt).toISOString(),
+  };
+}
+
 function snapshotEditors(
   orgId: number,
   viewName: string,
-): Array<{ userId: number; actorName: string | null }> {
+): SharedViewPresenceEditor[] {
   const m = presenceMap.get(presenceKey(orgId, viewName));
   if (!m) return [];
-  return Array.from(m.values()).map(({ userId, actorName }) => ({
-    userId,
-    actorName,
-  }));
+  return Array.from(m.values()).map(presenceEntryToWire);
 }
 
 function emitPresenceChange(orgId: number, viewName: string): void {
@@ -1745,10 +1794,10 @@ function emitPresenceChange(orgId: number, viewName: string): void {
  */
 export function listSharedViewPresenceForOrg(
   orgId: number,
-): Array<{ viewName: string; editors: Array<{ userId: number; actorName: string | null }> }> {
+): Array<{ viewName: string; editors: SharedViewPresenceEditor[] }> {
   const out: Array<{
     viewName: string;
-    editors: Array<{ userId: number; actorName: string | null }>;
+    editors: SharedViewPresenceEditor[];
   }> = [];
   const prefix = `${orgId}::`;
   for (const [k, m] of presenceMap.entries()) {
@@ -1756,10 +1805,7 @@ export function listSharedViewPresenceForOrg(
     if (m.size === 0) continue;
     out.push({
       viewName: k.slice(prefix.length),
-      editors: Array.from(m.values()).map(({ userId, actorName }) => ({
-        userId,
-        actorName,
-      })),
+      editors: Array.from(m.values()).map(presenceEntryToWire),
     });
   }
   return out;
@@ -1784,8 +1830,28 @@ function applyLocalPresencePing(opts: {
   userId: number;
   viewName: string;
   actorName: string | null;
+  // Optional caller-supplied "started editing at" instant (Task #400).
+  // The route entry-point computes this from the existing local entry
+  // (or seeds it to `now` for a brand-new editor) and threads the same
+  // value through `publishPresenceOp` so every replica agrees on a
+  // single duration reference. Bus receivers also pass it through so
+  // a replica that missed the original join still sees the same
+  // "started editing for ~3m" value as the publisher.
+  firstSeenAt?: number;
+  // Optional caller-supplied "last did something in the dialog"
+  // instant (Task #400). Decoupled from the heartbeat so an editor
+  // who has the dialog open but hasn't typed in a couple of minutes
+  // shows up faded-amber while their presence row stays alive. The
+  // route entry-point computes this once on the publishing replica
+  // (clamped + monotonic — see pingSharedViewPresence) and threads
+  // the same value through `publishPresenceOp` so every replica
+  // agrees on the idle treatment. Bus receivers preserve their own
+  // local `existing.lastActivityAt` if it's already further in the
+  // future than the inbound op (handles out-of-order delivery).
+  lastActivityAt?: number;
 }): boolean {
-  const { orgId, userId, viewName, actorName } = opts;
+  const { orgId, userId, viewName, actorName, firstSeenAt, lastActivityAt } =
+    opts;
   const key = presenceKey(orgId, viewName);
   let m = presenceMap.get(key);
   if (!m) {
@@ -1793,6 +1859,47 @@ function applyLocalPresencePing(opts: {
     presenceMap.set(key, m);
   }
   const existing = m.get(userId);
+  const now = Date.now();
+  // Preserve `firstSeenAt` across heartbeats so the chip tooltip can
+  // render a steady "Bailey has been editing for ~3m" instead of
+  // resetting to 0 every time the heartbeat fires (Task #400). When
+  // `existing` is undefined the editor is either brand-new to this
+  // view or returning after the sweeper evicted them — both count as
+  // a fresh session. Order of preference for the resolved value:
+  //   1) the existing local entry (heartbeat on the same replica),
+  //   2) a caller-supplied value (route entry-point or cross-replica
+  //      op carrying the publisher's reference),
+  //   3) `now` for a fresh local join with no caller hint.
+  // Clamped to `<= now` so a tampered/clock-skewed publisher cannot
+  // claim an editor joined in the future and game the duration copy.
+  const resolvedFirstSeenAt =
+    existing?.firstSeenAt ??
+    (typeof firstSeenAt === "number" && Number.isFinite(firstSeenAt)
+      ? Math.min(now, firstSeenAt)
+      : now);
+  // Activity precedence: caller-supplied `lastActivityAt` wins
+  // (clamped to `[firstSeenAt, now]` so a stale or tampered value can
+  // never push the editor out of the idle band by accident); we also
+  // enforce monotonicity against any existing local value so a
+  // slow-arriving heartbeat or out-of-order bus event can never drag
+  // the editor backwards into the idle band. Without a caller value
+  // we keep the previous `existing.lastActivityAt` (a pure heartbeat
+  // never fakes activity) and seed brand-new entries to `now` —
+  // opening the dialog counts as activity.
+  let resolvedLastActivityAt: number;
+  if (typeof lastActivityAt === "number" && Number.isFinite(lastActivityAt)) {
+    const clamped = Math.min(
+      now,
+      Math.max(resolvedFirstSeenAt, lastActivityAt),
+    );
+    resolvedLastActivityAt = existing
+      ? Math.max(existing.lastActivityAt, clamped)
+      : clamped;
+  } else if (existing) {
+    resolvedLastActivityAt = existing.lastActivityAt;
+  } else {
+    resolvedLastActivityAt = now;
+  }
   // Prefer a freshly-resolved name (first ping / cross-replica op
   // carrying a name); fall back to whatever this replica already had
   // for the same user across heartbeats (so we don't blank out a name
@@ -1800,7 +1907,9 @@ function applyLocalPresencePing(opts: {
   m.set(userId, {
     userId,
     actorName: actorName ?? existing?.actorName ?? null,
-    lastSeenAt: Date.now(),
+    firstSeenAt: resolvedFirstSeenAt,
+    lastSeenAt: now,
+    lastActivityAt: resolvedLastActivityAt,
   });
   return !existing;
 }
@@ -1851,8 +1960,15 @@ export async function pingSharedViewPresence(opts: {
   orgId: number;
   userId: number;
   viewName: string;
+  // Optional caller-supplied "last did something in the dialog"
+  // wall-clock timestamp in ms (Task #400). When provided we bump
+  // `lastActivityAt`; when omitted we preserve the previous value so
+  // a pure heartbeat doesn't fake activity. Bounded to <= now so a
+  // tampered or clock-skewed client can't claim activity in the
+  // future and game the idle treatment.
+  activityAt?: number;
 }): Promise<void> {
-  const { orgId, userId, viewName } = opts;
+  const { orgId, userId, viewName, activityAt } = opts;
   // Snapshot whether we already had this user before any apply, so we
   // can decide whether to do the (DB-touching) name resolution and
   // whether to emit. The actual mutation happens inside
@@ -1867,7 +1983,39 @@ export async function pingSharedViewPresence(opts: {
       (nameRow as unknown as { rows: Array<{ full_name: string | null }> }).rows[0]
         ?.full_name ?? null;
   }
-  const changed = applyLocalPresencePing({ orgId, userId, viewName, actorName });
+  // Compute the firstSeenAt + lastActivityAt references once on the
+  // entry-point replica and thread the same values through both the
+  // local apply AND the bus publish, so every replica's chip-tooltip
+  // duration copy and faded-amber idle treatment agree across the
+  // fleet (Task #400). For a heartbeat we re-use the `existing`
+  // entry's firstSeenAt; for a fresh join (or rejoin after a sweep)
+  // we seed it to `now`. Receivers thread these through
+  // applyLocalPresencePing which clamps + enforces monotonicity
+  // (see that function for the precedence rules).
+  const now = Date.now();
+  const firstSeenAt = existing?.firstSeenAt ?? now;
+  // Default brand-new entries to `now` (opening the dialog counts as
+  // activity); otherwise omit so applyLocalPresencePing preserves the
+  // previous value. When the caller supplied `activityAt` we forward
+  // it as-is — applyLocalPresencePing handles the clamping +
+  // monotonic max (Task #400 / commit 8a76346 logic, now centralized
+  // in the helper so the bus-receive path on every replica gets the
+  // same treatment as the entry-point replica) so a slow-arriving
+  // heartbeat can never drag the editor backwards into the idle band.
+  const lastActivityAt =
+    typeof activityAt === "number" && Number.isFinite(activityAt)
+      ? activityAt
+      : existing
+        ? undefined
+        : now;
+  const changed = applyLocalPresencePing({
+    orgId,
+    userId,
+    viewName,
+    actorName,
+    firstSeenAt,
+    lastActivityAt,
+  });
   if (changed) emitPresenceChange(orgId, viewName);
   // Publish unconditionally (including silent heartbeats): every
   // replica needs the lastSeenAt bump so its own TTL sweeper doesn't
@@ -1880,6 +2028,8 @@ export async function pingSharedViewPresence(opts: {
     userId,
     viewName,
     actorName,
+    firstSeenAt,
+    lastActivityAt,
   });
 }
 
@@ -1918,6 +2068,15 @@ export function applyRemotePresenceOp(op: PresenceOp): void {
       userId: op.userId,
       viewName: op.viewName,
       actorName: op.actorName,
+      // Thread the publisher's firstSeenAt + lastActivityAt through
+      // so this replica's chip-tooltip duration copy and faded-amber
+      // idle treatment agree with every other replica (Task #400).
+      // Both optional on the wire — if a stale event from before the
+      // upgrade arrives, applyLocalPresencePing falls back to `now`
+      // for a fresh local entry (firstSeenAt) and preserves the
+      // existing local lastActivityAt if any, otherwise seeds `now`.
+      firstSeenAt: op.firstSeenAt,
+      lastActivityAt: op.lastActivityAt,
     });
     if (changed) emitPresenceChange(op.orgId, op.viewName);
     return;

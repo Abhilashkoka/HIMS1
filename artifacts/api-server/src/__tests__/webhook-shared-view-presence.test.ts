@@ -111,6 +111,179 @@ describe("Task #351: shared-view presence service", () => {
     expect(events[0]!.editors).toHaveLength(1);
     expect(events[0]!.editors[0]!.userId).toBe(userAId);
     expect(events[0]!.editors[0]!.actorName).toBe("Alice Editor");
+    // Task #400 — both timestamps are exposed as ISO 8601 strings on
+    // the very first ping; lastSeenAt may equal or postdate
+    // firstSeenAt depending on clock granularity.
+    const editor = events[0]!.editors[0]! as unknown as {
+      firstSeenAt: string; lastSeenAt: string;
+    };
+    expect(typeof editor.firstSeenAt).toBe("string");
+    expect(typeof editor.lastSeenAt).toBe("string");
+    const first = new Date(editor.firstSeenAt).getTime();
+    const last = new Date(editor.lastSeenAt).getTime();
+    expect(Number.isFinite(first)).toBe(true);
+    expect(Number.isFinite(last)).toBe(true);
+    expect(last).toBeGreaterThanOrEqual(first);
+    // Task #400: lastActivityAt is also exposed as ISO and seeded
+    // from the first ping when the client doesn't supply one
+    // (opening the dialog counts as activity).
+    const editor2 = events[0]!.editors[0]! as unknown as {
+      lastActivityAt: string;
+    };
+    expect(typeof editor2.lastActivityAt).toBe("string");
+    const activity = new Date(editor2.lastActivityAt).getTime();
+    expect(Number.isFinite(activity)).toBe(true);
+    expect(activity).toBeGreaterThanOrEqual(first);
+  });
+
+  it("preserves firstSeenAt across heartbeats while bumping lastSeenAt (Task #400)", async () => {
+    // First ping establishes the editor. Capture both timestamps from
+    // the snapshot, NOT from the join event — the snapshot is what
+    // the chip tooltip and Save dialog actually consume.
+    await svc.pingSharedViewPresence({
+      orgId: ORG_A, userId: userAId, viewName: "Long Edit",
+    });
+    const initial = svc.listSharedViewPresenceForOrg(ORG_A)
+      .find((r) => r.viewName === "Long Edit")!.editors[0]! as unknown as {
+        firstSeenAt: string; lastSeenAt: string;
+      };
+    const initialFirst = new Date(initial.firstSeenAt).getTime();
+    const initialLast = new Date(initial.lastSeenAt).getTime();
+
+    // Wait a tick so Date.now() definitely advances at least 1ms,
+    // then heartbeat. The heartbeat must NOT emit (silent heartbeat
+    // invariant) but must still bump lastSeenAt under the hood.
+    await new Promise((r) => setTimeout(r, 5));
+    await svc.pingSharedViewPresence({
+      orgId: ORG_A, userId: userAId, viewName: "Long Edit",
+    });
+    const after = svc.listSharedViewPresenceForOrg(ORG_A)
+      .find((r) => r.viewName === "Long Edit")!.editors[0]! as unknown as {
+        firstSeenAt: string; lastSeenAt: string;
+      };
+    expect(after.firstSeenAt).toBe(initial.firstSeenAt);
+    const afterLast = new Date(after.lastSeenAt).getTime();
+    // lastSeenAt has either advanced or held steady (5ms is just
+    // barely enough on a heavily loaded CI box) — but it MUST never
+    // go backwards relative to the first ping.
+    expect(afterLast).toBeGreaterThanOrEqual(initialLast);
+    expect(afterLast).toBeGreaterThanOrEqual(initialFirst);
+  });
+
+  it("resets firstSeenAt when the same user rejoins after the sweeper evicts them (Task #400)", async () => {
+    await svc.pingSharedViewPresence({
+      orgId: ORG_A, userId: userAId, viewName: "Rejoin Me",
+    });
+    const beforeEvict = svc.listSharedViewPresenceForOrg(ORG_A)
+      .find((r) => r.viewName === "Rejoin Me")!.editors[0]! as unknown as {
+        firstSeenAt: string;
+      };
+
+    // Push time past the TTL via fake timers + sweeper, just like the
+    // existing eviction test. After the sweep the entry is gone, so
+    // the next ping is a fresh session and firstSeenAt MUST advance.
+    vi.useFakeTimers({
+      now: Date.now(),
+      toFake: ["setInterval", "clearInterval", "Date"],
+    });
+    svc.startSharedViewPresenceSweeper();
+    vi.advanceTimersByTime(20_000);
+    svc.stopSharedViewPresenceSweeper();
+    expect(svc.listSharedViewPresenceForOrg(ORG_A)).toEqual([]);
+    // Switch back to real timers BEFORE the rejoin ping so the pg
+    // driver isn't running its auth_users lookup under a faked
+    // Date.now() — but capture the (faked) "now" for the comparison
+    // so we still know the rejoin was scheduled past the original
+    // firstSeenAt mark.
+    const fakedNowAtRejoin = Date.now();
+    vi.useRealTimers();
+
+    await svc.pingSharedViewPresence({
+      orgId: ORG_A, userId: userAId, viewName: "Rejoin Me",
+    });
+    const afterRejoin = svc.listSharedViewPresenceForOrg(ORG_A)
+      .find((r) => r.viewName === "Rejoin Me")!.editors[0]! as unknown as {
+        firstSeenAt: string;
+      };
+    const before = new Date(beforeEvict.firstSeenAt).getTime();
+    const after = new Date(afterRejoin.firstSeenAt).getTime();
+    // The rejoin's firstSeenAt is real-clock-now, which is strictly
+    // after the original ping (no fake-timer monkeying needed for the
+    // assertion). The fakedNowAtRejoin reference is included only to
+    // document why this gap is guaranteed even on a slow CI box.
+    expect(after).toBeGreaterThan(before);
+    expect(fakedNowAtRejoin).toBeGreaterThan(before);
+  });
+
+  it("preserves lastActivityAt across pure heartbeats and bumps it when activityAt is supplied (Task #400)", async () => {
+    // First ping establishes the editor. Without an activityAt the
+    // server seeds lastActivityAt from `now`, so it should equal (or
+    // be within a clock-tick of) firstSeenAt.
+    await svc.pingSharedViewPresence({
+      orgId: ORG_A, userId: userAId, viewName: "Idle Probe",
+    });
+    const initial = svc.listSharedViewPresenceForOrg(ORG_A)
+      .find((r) => r.viewName === "Idle Probe")!.editors[0]! as unknown as {
+        firstSeenAt: string; lastActivityAt: string;
+      };
+    const initialFirst = new Date(initial.firstSeenAt).getTime();
+    const initialActivity = new Date(initial.lastActivityAt).getTime();
+    expect(initialActivity).toBeGreaterThanOrEqual(initialFirst);
+
+    // A pure heartbeat (no activityAt) must NOT advance
+    // lastActivityAt — that's exactly the signal Task #400 needs to
+    // distinguish "dialog open but idle" from "actively typing". We
+    // sleep a few ms so Date.now() definitely advances; if the
+    // server were silently bumping activity on every heartbeat,
+    // lastActivityAt would jump too.
+    await new Promise((r) => setTimeout(r, 5));
+    await svc.pingSharedViewPresence({
+      orgId: ORG_A, userId: userAId, viewName: "Idle Probe",
+    });
+    const afterHeartbeat = svc.listSharedViewPresenceForOrg(ORG_A)
+      .find((r) => r.viewName === "Idle Probe")!.editors[0]! as unknown as {
+        lastActivityAt: string; lastSeenAt: string;
+      };
+    expect(afterHeartbeat.lastActivityAt).toBe(initial.lastActivityAt);
+
+    // Now a heartbeat WITH a real activityAt must bump
+    // lastActivityAt, but lastSeenAt should still be `now` (server
+    // wall clock) — they're tracked independently.
+    const typedAt = Date.now();
+    await new Promise((r) => setTimeout(r, 5));
+    await svc.pingSharedViewPresence({
+      orgId: ORG_A, userId: userAId, viewName: "Idle Probe", activityAt: typedAt,
+    });
+    const afterActivity = svc.listSharedViewPresenceForOrg(ORG_A)
+      .find((r) => r.viewName === "Idle Probe")!.editors[0]! as unknown as {
+        lastActivityAt: string; lastSeenAt: string;
+      };
+    const newActivity = new Date(afterActivity.lastActivityAt).getTime();
+    expect(newActivity).toBeGreaterThanOrEqual(initialActivity);
+    expect(newActivity).toBeGreaterThanOrEqual(typedAt);
+  });
+
+  it("clamps a future-dated activityAt back to server `now` so a tampered/skewed client can't fake fresh activity (Task #400)", async () => {
+    await svc.pingSharedViewPresence({
+      orgId: ORG_A, userId: userAId, viewName: "Future Activity",
+    });
+    // A client claiming activity 1 hour in the future must not be
+    // taken at face value — the server clamps to `now` so the idle
+    // treatment can't be permanently disabled by a bad clock.
+    const oneHourAhead = Date.now() + 60 * 60 * 1000;
+    await svc.pingSharedViewPresence({
+      orgId: ORG_A, userId: userAId, viewName: "Future Activity",
+      activityAt: oneHourAhead,
+    });
+    const snap = svc.listSharedViewPresenceForOrg(ORG_A)
+      .find((r) => r.viewName === "Future Activity")!.editors[0]! as unknown as {
+        lastActivityAt: string;
+      };
+    const recorded = new Date(snap.lastActivityAt).getTime();
+    // Allow a generous slack for slow CI: anything before
+    // (now + 60s) is "clamped". We're really just asserting it's
+    // not anywhere near +1h.
+    expect(recorded).toBeLessThanOrEqual(Date.now() + 60_000);
   });
 
   it("does NOT re-emit on a heartbeat ping when the editor set is unchanged (silent heartbeat)", async () => {
