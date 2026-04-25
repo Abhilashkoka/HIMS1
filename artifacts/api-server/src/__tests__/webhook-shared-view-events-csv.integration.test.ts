@@ -24,6 +24,11 @@ let request: () => ReturnType<typeof supertest>;
 const TAG = `__svev416__${process.pid}`;
 const JWT_SECRET = process.env.SESSION_SECRET || "fallback-dev-secret";
 const ORG_ID = 991_416;
+// Second org used by the cross-org isolation test (Task #483). Distinct
+// from ORG_ID so any leak from `streamSharedViewEvents` (e.g. dropping
+// the `WHERE org_id = …` filter) shows up as ORG_ID_B's view names
+// landing in ORG_ID's CSV.
+const ORG_ID_B = 991_483;
 
 let savedViewsTable = "webhook_saved_views";
 
@@ -131,6 +136,11 @@ afterAll(async () => {
   try {
     await exec(sql`DELETE FROM ${sql.identifier(savedViewsTable)} WHERE org_id = ${ORG_ID}`);
     await exec(sql`DELETE FROM webhook_shared_view_events WHERE org_id = ${ORG_ID}`);
+    // Task #483 cross-org isolation test seeds rows under ORG_ID_B —
+    // sweep them too so a flaky DB doesn't leave orphan rows behind
+    // for the next run.
+    await exec(sql`DELETE FROM ${sql.identifier(savedViewsTable)} WHERE org_id = ${ORG_ID_B}`);
+    await exec(sql`DELETE FROM webhook_shared_view_events WHERE org_id = ${ORG_ID_B}`);
   } catch { /* best-effort */ }
 });
 
@@ -248,6 +258,71 @@ describe("Task #416: shared-view audit history CSV export", () => {
       .get("/api/public-api/webhooks/saved-views/events.csv?includeSelf=1")
       .set("Authorization", `Bearer ${docToken}`);
     expect(res.status).toBe(403);
+  });
+
+  it("does not leak events from other orgs into the caller's CSV (Task #483)", async () => {
+    // Seed events under a SECOND org so the export must filter on
+    // org_id to keep them out. We use a unique view-name prefix so
+    // the assertion is unaffected by the broader seed data and so a
+    // leak shows up as that exact prefix appearing in org A's CSV.
+    // Reuses adminBId as the ORG_ID_B actor — the events table only
+    // stores actor_user_id (no FK to org membership), so any number
+    // works; the org boundary is enforced by `org_id` alone, which
+    // is exactly what this test pins down.
+    const sv = await import("../services/public-api/saved-views");
+    const ORG_B_TAG = `orgB-${TAG}`;
+    await exec(sql`DELETE FROM webhook_shared_view_events WHERE org_id = ${ORG_ID_B}`);
+    await sv.recordSharedViewEvent({
+      orgId: ORG_ID_B, actorUserId: adminBId,
+      viewName: `${ORG_B_TAG}-leak-1`, action: "updated",
+    });
+    await sv.recordSharedViewEvent({
+      orgId: ORG_ID_B, actorUserId: adminAId,
+      viewName: `${ORG_B_TAG}-leak-2`, action: "deleted",
+    });
+    await sv.recordSharedViewEvent({
+      orgId: ORG_ID_B, actorUserId: adminBId,
+      viewName: `${ORG_B_TAG}-leak-3`, action: "updated",
+    });
+
+    // Pull org A's CSV with org A's admin token. Caller's JWT carries
+    // orgId=ORG_ID, so `orgIdOf(req)` resolves to ORG_ID and the
+    // route's WHERE org_id = ORG_ID clause should exclude every
+    // ORG_ID_B row we just wrote.
+    const res = await request()
+      .get("/api/public-api/webhooks/saved-views/events.csv?includeSelf=1")
+      .set("Authorization", `Bearer ${adminAToken}`);
+    expect(res.status).toBe(200);
+    expect(res.headers["content-type"]).toMatch(/text\/csv/);
+
+    const dataLines = res.text.split("\n").slice(1).filter((l) => l.length > 0);
+    // The org A seed events written in beforeAll must still be there
+    // — confirms we're looking at a non-empty export and not just an
+    // accidentally-empty response that would trivially pass the leak
+    // assertion below.
+    const orgAViewNames = dataLines
+      .map(parseCsvLine)
+      .map((f) => f[4]!);
+    expect(orgAViewNames.some((n) => /Audit view \d/.test(n))).toBe(true);
+
+    // No row in org A's CSV may carry an ORG_ID_B view name. A bare
+    // substring check is enough because the prefix is process-unique
+    // (TAG embeds the pid) AND prefixed with `orgB-`, so it cannot
+    // collide with anything else seeded into this test file.
+    for (const name of orgAViewNames) {
+      expect(name.includes(ORG_B_TAG)).toBe(false);
+    }
+
+    // Sanity-check the negative space: querying with a viewName
+    // filter scoped to the ORG_B_TAG must come back header-only,
+    // because none of those rows live under org A.
+    const filtered = await request()
+      .get(`/api/public-api/webhooks/saved-views/events.csv?includeSelf=1&viewName=${encodeURIComponent(ORG_B_TAG)}`)
+      .set("Authorization", `Bearer ${adminAToken}`);
+    expect(filtered.status).toBe(200);
+    const filteredLines = filtered.text.split("\n").filter((l) => l.length > 0);
+    expect(filteredLines.length).toBe(1);
+    expect(filteredLines[0]).toBe("id,timestamp,editor_id,editor_name,view_name,action");
   });
 
   it("returns every matching row even when the count exceeds the JSON list cap of 100", async () => {
