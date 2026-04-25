@@ -40,6 +40,8 @@ import {
   getDeliveryBodyPurgeHistory,
   streamDeliveryBodyPurgeHistory,
   listDeliveryAudit,
+  recordFilterRescueEvent,
+  getTopFilterRescueCombos,
   WEBHOOK_SUBSCRIPTIONS_CHANNEL,
 } from "../services/public-api/webhooks";
 import { WebhookEvents } from "../services/public-api/webhook-events";
@@ -2237,6 +2239,80 @@ router.get(
   requireRole("org_admin", "super_admin", "branch_admin"),
   async (req, res) => {
     res.json(await getDeliveryBodyRetentionStats(orgIdOf(req)));
+  }
+);
+
+// Task #484 — ingest endpoint for the deliveries-log + active-
+// subscriptions "filter is hiding rows" rescue banners. The page
+// fires one event when the banner is shown for a given filter shape
+// and one event when the admin clicks Show all, with the filter
+// pieces sanitised to categorical flags only (no PII like the literal
+// URL substring). Branch admins can hit this since both banners
+// surface in their UI too. Bad payloads return 400; we never throw
+// because the instrumentation must not break the rescue itself.
+router.post(
+  "/public-api/webhooks/filter-rescue-events",
+  requireAuth,
+  requireRole("org_admin", "super_admin", "branch_admin"),
+  async (req, res) => {
+    const surface = String(req.body?.surface ?? "");
+    const action = String(req.body?.action ?? "");
+    const filterShape = req.body?.filterShape;
+    const filterSignature = String(req.body?.filterSignature ?? "");
+    if (surface !== "deliveries" && surface !== "subscriptions") {
+      return res.status(400).json({ error: "surface must be deliveries or subscriptions" });
+    }
+    if (action !== "shown" && action !== "reset") {
+      return res.status(400).json({ error: "action must be shown or reset" });
+    }
+    if (!filterShape || typeof filterShape !== "object" || Array.isArray(filterShape)) {
+      return res.status(400).json({ error: "filterShape must be an object" });
+    }
+    if (!filterSignature) {
+      return res.status(400).json({ error: "filterSignature required" });
+    }
+    try {
+      await recordFilterRescueEvent({
+        orgId: orgIdOf(req),
+        surface,
+        action,
+        filterShape: filterShape as Record<string, unknown>,
+        filterSignature,
+      });
+      return res.status(204).end();
+    } catch (e) {
+      // The instrumentation is best-effort; never let a write blip
+      // bubble up to the admin's banner click. Log + 204 so the
+      // client doesn't toast an error on top of the rescue UX.
+      console.error("[Webhooks] filter rescue ingest error:", e);
+      return res.status(204).end();
+    }
+  }
+);
+
+// Top filter combos that triggered the rescue banner over the last
+// `days` days (default 30, max 365). Org-admin only — branch admins
+// don't see the summary panel, only the banner. Sourced from the same
+// instrumentation table as the ingest endpoint above so the panel
+// reflects exactly what admins are running into.
+router.get(
+  "/public-api/webhooks/filter-rescue-events/top",
+  requireAuth,
+  requireRole("org_admin", "super_admin"),
+  async (req, res) => {
+    const daysRaw = Number(req.query["days"]);
+    const limitRaw = Number(req.query["limit"]);
+    const surfaceRaw = req.query["surface"];
+    const surface =
+      surfaceRaw === "deliveries" || surfaceRaw === "subscriptions"
+        ? surfaceRaw
+        : undefined;
+    const stats = await getTopFilterRescueCombos(orgIdOf(req), {
+      days: Number.isFinite(daysRaw) && daysRaw > 0 ? daysRaw : undefined,
+      limit: Number.isFinite(limitRaw) && limitRaw > 0 ? limitRaw : undefined,
+      surface,
+    });
+    res.json(stats);
   }
 );
 

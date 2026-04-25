@@ -251,6 +251,29 @@ export async function bootstrapWebhooks(): Promise<void> {
       ADD COLUMN IF NOT EXISTS last_purge_bytes_cleared   BIGINT NOT NULL DEFAULT 0;
     ALTER TABLE webhook_purge_state
       ADD COLUMN IF NOT EXISTS cumulative_bytes_reclaimed BIGINT NOT NULL DEFAULT 0;
+
+    -- Task #484: instrumentation for the "filter is hiding rows" rescue
+    -- banners on both the Active subscriptions table (Task #356) and
+    -- the Recent deliveries log (Task #414). Each row captures one
+    -- banner show OR one Show-all click with the active filter shape
+    -- (categorical flags only — no PII like the literal URL substring).
+    -- The combo signature is computed client-side and de-duplicated
+    -- so support and engineering can see which filter combinations
+    -- are responsible for the bulk of the rescues. Org-scoped so the
+    -- top-3 panel only shows the caller's tenant.
+    CREATE TABLE IF NOT EXISTS webhook_filter_rescue_events (
+      id              BIGSERIAL PRIMARY KEY,
+      org_id          INTEGER NOT NULL,
+      surface         TEXT    NOT NULL,
+      action          TEXT    NOT NULL,
+      filter_shape    JSONB   NOT NULL,
+      filter_signature TEXT   NOT NULL,
+      created_at      TIMESTAMPTZ NOT NULL DEFAULT NOW()
+    );
+    CREATE INDEX IF NOT EXISTS webhook_filter_rescue_org_idx
+      ON webhook_filter_rescue_events (org_id, created_at DESC);
+    CREATE INDEX IF NOT EXISTS webhook_filter_rescue_surface_idx
+      ON webhook_filter_rescue_events (org_id, surface, created_at DESC);
   `);
 
   // Functional index on auth_branches(lower(name)) — companion to the
@@ -2362,4 +2385,149 @@ export function stopWebhookDeliveryBodyPurger(): void {
     clearInterval(purgeTimer);
     purgeTimer = null;
   }
+}
+
+// Task #484 — instrumentation for the "filter is hiding rows" rescue
+// banners on Active subscriptions (Task #356) and Recent deliveries
+// (Task #414). Each call writes one row capturing the surface
+// (subscriptions vs deliveries), the action (banner shown vs Show-all
+// click), the categorical filter shape, and a stable signature the
+// summary panel can group by. Filter shape is sanitised by the caller
+// to categorical flags only — no PII like the literal URL substring.
+export type FilterRescueSurface = "deliveries" | "subscriptions";
+export type FilterRescueAction = "shown" | "reset";
+
+export async function recordFilterRescueEvent(opts: {
+  orgId: number;
+  surface: FilterRescueSurface;
+  action: FilterRescueAction;
+  filterShape: Record<string, unknown>;
+  filterSignature: string;
+}): Promise<void> {
+  await bootstrapWebhooks();
+  // Cap signature length defensively so a tampered client can't push
+  // unbounded strings into the index.
+  const sig = String(opts.filterSignature ?? "").slice(0, 200);
+  await db.execute(sql`
+    INSERT INTO webhook_filter_rescue_events
+      (org_id, surface, action, filter_shape, filter_signature)
+    VALUES
+      (${opts.orgId}, ${opts.surface}, ${opts.action},
+       ${JSON.stringify(opts.filterShape ?? {})}::jsonb, ${sig})
+  `);
+}
+
+export interface FilterRescueCombo {
+  surface: FilterRescueSurface;
+  filterShape: Record<string, unknown>;
+  filterSignature: string;
+  shownCount: number;
+  resetCount: number;
+  totalCount: number;
+  lastSeenAt: string;
+}
+
+// Returns the top-N filter combos that triggered the rescue banner
+// over the last `days` days, grouped by (surface, filter_signature).
+// Both the banner-show and the Show-all click count toward the combo's
+// totalCount so a combo that fires often but never gets the rescue
+// click still surfaces — both signals indicate a foot-gun. The list
+// is sorted by totalCount desc, then by most recently seen, so a
+// freshly emerging combo doesn't get buried under a long-tail combo
+// that hasn't fired in three weeks.
+export async function getTopFilterRescueCombos(
+  orgId: number,
+  opts: { days?: number; limit?: number; surface?: FilterRescueSurface } = {},
+): Promise<{
+  windowDays: number;
+  totals: { deliveries: number; subscriptions: number };
+  combos: FilterRescueCombo[];
+}> {
+  await bootstrapWebhooks();
+  // Clamp window + limit so a tampered query can't ask for the full
+  // table or N=∞ rows. 30 days matches the task's stated window;
+  // limit defaults to 3 for the top-3 panel but we accept up to 20
+  // for a future "see more" surface.
+  const days = Math.max(1, Math.min(Math.floor(opts.days ?? 30), 365));
+  const limit = Math.max(1, Math.min(Math.floor(opts.limit ?? 3), 20));
+
+  // Per-surface totals so the panel can render a "X rescues this
+  // month" headline alongside the top-3 combos. Cheap to add since
+  // we're already touching the same window.
+  const totalsRes = await db.execute(sql`
+    SELECT surface, COUNT(*)::bigint AS n
+    FROM webhook_filter_rescue_events
+    WHERE org_id = ${orgId}
+      AND created_at >= NOW() - (${days} || ' days')::interval
+    GROUP BY surface
+  `);
+  const totalsRows = (totalsRes as unknown as {
+    rows: Array<{ surface: string; n: string | number }>;
+  }).rows;
+  const totals = { deliveries: 0, subscriptions: 0 };
+  for (const r of totalsRows) {
+    if (r.surface === "deliveries") totals.deliveries = Number(r.n ?? 0);
+    if (r.surface === "subscriptions") totals.subscriptions = Number(r.n ?? 0);
+  }
+
+  // Top combos. We GROUP BY (surface, filter_signature) — the shape
+  // payload is functionally determined by the signature, so picking
+  // any row's shape via MAX/MIN aggregation would work; using one of
+  // the JSONB rows directly keeps the SQL portable. Counts split into
+  // shown vs reset so support can spot combos that fire the banner
+  // but rarely get the rescue click (a sign the admin is bouncing).
+  const surfaceFilter = opts.surface
+    ? sql`AND surface = ${opts.surface}`
+    : sql``;
+  const combosRes = await db.execute(sql`
+    SELECT surface,
+           filter_signature,
+           (ARRAY_AGG(filter_shape ORDER BY id DESC))[1] AS filter_shape,
+           COUNT(*) FILTER (WHERE action = 'shown')::bigint AS shown_count,
+           COUNT(*) FILTER (WHERE action = 'reset')::bigint AS reset_count,
+           COUNT(*)::bigint AS total_count,
+           MAX(created_at) AS last_seen_at
+    FROM webhook_filter_rescue_events
+    WHERE org_id = ${orgId}
+      AND created_at >= NOW() - (${days} || ' days')::interval
+      ${surfaceFilter}
+    GROUP BY surface, filter_signature
+    ORDER BY total_count DESC, last_seen_at DESC
+    LIMIT ${limit}
+  `);
+  const combosRows = (combosRes as unknown as {
+    rows: Array<{
+      surface: string;
+      filter_signature: string;
+      filter_shape: Record<string, unknown> | string | null;
+      shown_count: string | number;
+      reset_count: string | number;
+      total_count: string | number;
+      last_seen_at: string | Date;
+    }>;
+  }).rows;
+  const combos: FilterRescueCombo[] = combosRows.map((r) => {
+    // pg returns jsonb as object already; some drivers return string,
+    // so be defensive.
+    let shape: Record<string, unknown> = {};
+    if (r.filter_shape && typeof r.filter_shape === "object") {
+      shape = r.filter_shape as Record<string, unknown>;
+    } else if (typeof r.filter_shape === "string") {
+      try { shape = JSON.parse(r.filter_shape); } catch { shape = {}; }
+    }
+    const last = r.last_seen_at instanceof Date
+      ? r.last_seen_at.toISOString()
+      : new Date(r.last_seen_at).toISOString();
+    return {
+      surface: (r.surface === "subscriptions" ? "subscriptions" : "deliveries") as FilterRescueSurface,
+      filterShape: shape,
+      filterSignature: r.filter_signature,
+      shownCount: Number(r.shown_count ?? 0),
+      resetCount: Number(r.reset_count ?? 0),
+      totalCount: Number(r.total_count ?? 0),
+      lastSeenAt: last,
+    };
+  });
+
+  return { windowDays: days, totals, combos };
 }

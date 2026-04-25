@@ -21,7 +21,7 @@ import {
   AlertDialogHeader,
   AlertDialogTitle,
 } from "@/components/ui/alert-dialog";
-import { Webhook, Plus, Trash2, GitBranch, Globe, Send, RotateCw, RotateCcw, ChevronRight, Copy, Tags, Database, Info, AlertTriangle, LineChart as LineChartIcon, ArrowDown, ArrowUp, ArrowUpDown, Bookmark, X, GripVertical, Users, Pin, PinOff, EyeOff, Eye, Share2, Bell, BellOff, Download, Clock } from "lucide-react";
+import { Webhook, Plus, Trash2, GitBranch, Globe, Send, RotateCw, RotateCcw, ChevronRight, Copy, Tags, Database, Info, AlertTriangle, LineChart as LineChartIcon, ArrowDown, ArrowUp, ArrowUpDown, Bookmark, X, GripVertical, Users, Pin, PinOff, EyeOff, Eye, Share2, Bell, BellOff, Download, Clock, Filter } from "lucide-react";
 import {
   ComposedChart, Bar, Line, XAxis, YAxis, Tooltip, ResponsiveContainer,
   CartesianGrid, ReferenceLine, Cell, Legend,
@@ -190,6 +190,56 @@ function jsonFetch<T>(url: string, init?: RequestInit): Promise<T> {
       throw new Error(body.error || `Request failed (${r.status})`);
     }
     return r.json();
+  });
+}
+
+// Task #484 — instrumentation for the "filter is hiding rows" rescue
+// banners on Active subscriptions (Task #356) and Recent deliveries
+// (Task #414). Each banner show + Show-all click fires a single event
+// with the active filter pieces sanitised to categorical flags only:
+// no PII (no literal URL substring, no event-name substring, no branch
+// name) ever leaves the page. Support and engineering use the
+// resulting top-3 panel to spot the filter combinations responsible
+// for the bulk of the rescues so they can pre-empt or default away.
+type RescueSurface = "deliveries" | "subscriptions";
+type RescueAction = "shown" | "reset";
+type RescueFilterShape = Record<string, unknown>;
+
+// Build a stable signature for grouping. Sort keys so two filter
+// shapes with the same fields but different insertion order collapse
+// to the same combo on the server. Surface-prefixed so the same
+// shape on different surfaces (e.g. {url:true} on both) can never
+// collide in the GROUP BY.
+function buildRescueFilterSignature(
+  surface: RescueSurface,
+  shape: RescueFilterShape,
+): string {
+  const keys = Object.keys(shape).sort();
+  const norm: Record<string, unknown> = {};
+  for (const k of keys) norm[k] = shape[k];
+  return `${surface}:${JSON.stringify(norm)}`;
+}
+
+// Fire-and-forget POST. Any error is swallowed because the
+// instrumentation must NEVER break the rescue UX itself — a server
+// blip that toasts a red error on top of the admin's "Show all"
+// click would actively hurt the very workflow this exists to help.
+function postRescueEvent(opts: {
+  surface: RescueSurface;
+  action: RescueAction;
+  shape: RescueFilterShape;
+  signature: string;
+}): void {
+  void jsonFetch<void>("/public-api/webhooks/filter-rescue-events", {
+    method: "POST",
+    body: JSON.stringify({
+      surface: opts.surface,
+      action: opts.action,
+      filterShape: opts.shape,
+      filterSignature: opts.signature,
+    }),
+  }).catch(() => {
+    /* swallowed — see comment above */
   });
 }
 
@@ -6765,6 +6815,153 @@ export default function WebhookSubscriptions() {
 
   const deliveries = deliveriesQuery.data?.rows ?? [];
 
+  // Task #484 — instrumentation for the Active subscriptions rescue
+  // banner. The banner's render-time visibility check (in the IIFE
+  // below) is mirrored here at the component level so we can fire a
+  // single "shown" event per (banner-visible × filter-shape) pair via
+  // useEffect. The shape strips the literal URL substring + numeric
+  // thresholds down to categorical flags so we never log PII; the
+  // server-side GROUP BY uses the signature to bucket combos for the
+  // top-3 panel.
+  const subsBannerActive = useMemo(() => {
+    if (subsQuery.isLoading) return null;
+    if (subs.length !== 0) return null;
+    const trimmedUrl = subUrlQuery.trim();
+    const trimmedMb = minMb.trim();
+    const trimmedRows = minRows.trim();
+    const hasFilter =
+      trimmedUrl !== "" || trimmedMb !== "" || trimmedRows !== "";
+    if (!hasFilter || subsTotal <= 0) return null;
+    const shape: RescueFilterShape = {
+      url: trimmedUrl !== "",
+      minMb: trimmedMb !== "",
+      minRows: trimmedRows !== "",
+    };
+    return {
+      shape,
+      signature: buildRescueFilterSignature("subscriptions", shape),
+    };
+  }, [
+    subsQuery.isLoading,
+    subs.length,
+    subUrlQuery,
+    minMb,
+    minRows,
+    subsTotal,
+  ]);
+  const subsBannerLastFiredRef = useRef<string | null>(null);
+  useEffect(() => {
+    if (!subsBannerActive) {
+      // When the banner unmounts (admin clicked Show all, or a refetch
+      // surfaced rows again) reset the watermark so a future re-show
+      // for the same filter shape fires a fresh "shown" event — that
+      // gives support an honest count of how many times the foot-gun
+      // tripped, not just how many distinct shapes did it.
+      subsBannerLastFiredRef.current = null;
+      return;
+    }
+    if (subsBannerLastFiredRef.current === subsBannerActive.signature) return;
+    subsBannerLastFiredRef.current = subsBannerActive.signature;
+    postRescueEvent({
+      surface: "subscriptions",
+      action: "shown",
+      shape: subsBannerActive.shape,
+      signature: subsBannerActive.signature,
+    });
+  }, [subsBannerActive]);
+
+  // Task #484 — same instrumentation for the Recent deliveries rescue
+  // banner. Shape captures categorical filter pieces only (no URL
+  // substring, no event substring, no branch name); branch is bucketed
+  // into "any" | "org-wide" | "specific" so we can spot e.g. an admin
+  // pinning a stale branch dropdown without leaking which branch.
+  const deliveriesBannerActive = useMemo(() => {
+    if (deliveriesQuery.isLoading) return null;
+    if (deliveries.length !== 0) return null;
+    const trimmedEvent = eventFilter.trim();
+    const trimmedUrl = urlFilter.trim();
+    const hasFilter =
+      statusFilter !== "all" ||
+      trimmedEvent !== "" ||
+      trimmedUrl !== "" ||
+      branchFilter !== "any";
+    const unfilteredTotal = Number(
+      deliveriesQuery.data?.unfilteredTotal
+        ?? deliveriesQuery.data?.total
+        ?? 0,
+    );
+    if (!hasFilter || unfilteredTotal <= 0) return null;
+    const branchBucket: "any" | "org-wide" | "specific" =
+      branchFilter === "any"
+        ? "any"
+        : branchFilter === "__all__"
+          ? "org-wide"
+          : "specific";
+    const shape: RescueFilterShape = {
+      status: statusFilter,
+      event: trimmedEvent !== "",
+      url: trimmedUrl !== "",
+      branch: branchBucket,
+    };
+    return {
+      shape,
+      signature: buildRescueFilterSignature("deliveries", shape),
+    };
+  }, [
+    deliveriesQuery.isLoading,
+    deliveriesQuery.data?.unfilteredTotal,
+    deliveriesQuery.data?.total,
+    deliveries.length,
+    statusFilter,
+    eventFilter,
+    urlFilter,
+    branchFilter,
+  ]);
+  const deliveriesBannerLastFiredRef = useRef<string | null>(null);
+  useEffect(() => {
+    if (!deliveriesBannerActive) {
+      deliveriesBannerLastFiredRef.current = null;
+      return;
+    }
+    if (deliveriesBannerLastFiredRef.current === deliveriesBannerActive.signature) return;
+    deliveriesBannerLastFiredRef.current = deliveriesBannerActive.signature;
+    postRescueEvent({
+      surface: "deliveries",
+      action: "shown",
+      shape: deliveriesBannerActive.shape,
+      signature: deliveriesBannerActive.signature,
+    });
+  }, [deliveriesBannerActive]);
+
+  // Banner Show-all click handlers. Wrap the toolbar resets so the
+  // rescue path (banner) fires a "reset" event with the same shape we
+  // logged the "shown" with, while the toolbar's "Reset filters"
+  // button keeps calling the bare reset (it isn't a rescue — the
+  // admin is using the toolbar normally and we don't want to inflate
+  // the rescue counts).
+  function handleSubsBannerShowAll() {
+    if (subsBannerActive) {
+      postRescueEvent({
+        surface: "subscriptions",
+        action: "reset",
+        shape: subsBannerActive.shape,
+        signature: subsBannerActive.signature,
+      });
+    }
+    resetSubsFilters();
+  }
+  function handleDeliveriesBannerShowAll() {
+    if (deliveriesBannerActive) {
+      postRescueEvent({
+        surface: "deliveries",
+        action: "reset",
+        shape: deliveriesBannerActive.shape,
+        signature: deliveriesBannerActive.signature,
+      });
+    }
+    resetDeliveryFilters();
+  }
+
   // Delivery body retention stats — surfaces the auto-purge policy so
   // admins can reason about it and tune the env var with confidence.
   const retentionQuery = useQuery<{
@@ -6838,6 +7035,33 @@ export default function WebhookSubscriptions() {
     queryKey: ["public-api-shared-view-events-retention-stats"],
     queryFn: () => jsonFetch("/public-api/webhooks/shared-view-events/retention-stats"),
     refetchInterval: 60_000,
+  });
+
+  // Task #484 — top-3 filter combos that triggered the "filter is
+  // hiding rows" rescue banner over the last 30 days. Org-admin only
+  // (matches the route role gate); branch admins see the banner but
+  // not the summary panel. The same instrumentation table powers
+  // both surfaces, so this list reflects exactly what admins are
+  // actually running into. Refetched at the same cadence as the
+  // retention card next door so a quick visit doesn't show a totally
+  // stale picture.
+  const filterRescueTopQuery = useQuery<{
+    windowDays: number;
+    totals: { deliveries: number; subscriptions: number };
+    combos: Array<{
+      surface: RescueSurface;
+      filterShape: Record<string, unknown>;
+      filterSignature: string;
+      shownCount: number;
+      resetCount: number;
+      totalCount: number;
+      lastSeenAt: string;
+    }>;
+  }>({
+    queryKey: ["public-api-webhook-filter-rescue-top"],
+    queryFn: () => jsonFetch("/public-api/webhooks/filter-rescue-events/top?days=30&limit=3"),
+    refetchInterval: 60_000,
+    enabled: isOrgAdmin,
   });
 
   // Task #500 — current snooze/mute state for the two purger failure
@@ -8163,6 +8387,110 @@ export default function WebhookSubscriptions() {
           </div>
         </CardContent>
       </Card>
+
+      {isOrgAdmin ? (
+        <Card data-testid="card-webhook-filter-rescue-top">
+          <CardHeader>
+            <CardTitle className="flex items-center gap-2">
+              <Filter className="h-5 w-5" /> Filter dead-ends (last 30 days)
+            </CardTitle>
+            <CardDescription>
+              The "filter is hiding rows" rescue banner fires when a saved
+              filter on Active subscriptions or Recent deliveries hides
+              every row but matches would exist if the filter were
+              cleared. The combos below are the most common ones admins
+              in your org have hit. No URL substrings, event names, or
+              branch names are stored — only categorical flags ({" "}
+              <code>url</code> set / not, <code>status</code> bucket,
+              etc.) so we can spot the foot-gun without leaking data.
+            </CardDescription>
+          </CardHeader>
+          <CardContent>
+            {filterRescueTopQuery.isLoading ? (
+              <p
+                className="text-sm text-muted-foreground"
+                data-testid="text-filter-rescue-top-loading"
+              >
+                Loading…
+              </p>
+            ) : filterRescueTopQuery.error ? (
+              <p
+                className="text-sm text-destructive"
+                data-testid="text-filter-rescue-top-error"
+              >
+                Couldn't load the filter dead-end summary. Try refreshing.
+              </p>
+            ) : filterRescueTopQuery.data && filterRescueTopQuery.data.combos.length > 0 ? (
+              <div className="space-y-3">
+                <div
+                  className="flex flex-wrap gap-x-4 gap-y-1 text-xs text-muted-foreground"
+                  data-testid="text-filter-rescue-top-totals"
+                >
+                  <span>
+                    Window: last {filterRescueTopQuery.data.windowDays} days
+                  </span>
+                  <span>
+                    Deliveries banner events:{" "}
+                    {filterRescueTopQuery.data.totals.deliveries.toLocaleString()}
+                  </span>
+                  <span>
+                    Subscriptions banner events:{" "}
+                    {filterRescueTopQuery.data.totals.subscriptions.toLocaleString()}
+                  </span>
+                </div>
+                <ol
+                  className="space-y-2"
+                  data-testid="list-filter-rescue-top"
+                >
+                  {filterRescueTopQuery.data.combos.map((combo, idx) => (
+                    <li
+                      key={`${combo.surface}:${combo.filterSignature}`}
+                      className="flex items-start justify-between gap-3 rounded-md border border-border bg-muted/30 px-3 py-2"
+                      data-testid={`row-filter-rescue-top-${idx}`}
+                    >
+                      <div className="min-w-0 space-y-1">
+                        <div className="flex items-center gap-2 text-sm font-medium">
+                          <Badge variant="outline" data-testid={`badge-filter-rescue-surface-${idx}`}>
+                            {combo.surface === "deliveries" ? "Deliveries" : "Subscriptions"}
+                          </Badge>
+                          <code
+                            className="truncate text-xs text-muted-foreground"
+                            data-testid={`text-filter-rescue-shape-${idx}`}
+                          >
+                            {JSON.stringify(combo.filterShape)}
+                          </code>
+                        </div>
+                        <p className="text-xs text-muted-foreground">
+                          Last hit {new Date(combo.lastSeenAt).toLocaleString()}
+                        </p>
+                      </div>
+                      <div className="text-right text-xs text-muted-foreground whitespace-nowrap">
+                        <div
+                          className="text-sm font-semibold text-foreground"
+                          data-testid={`text-filter-rescue-total-${idx}`}
+                        >
+                          {combo.totalCount.toLocaleString()}
+                        </div>
+                        <div>
+                          {combo.shownCount.toLocaleString()} shown ·{" "}
+                          {combo.resetCount.toLocaleString()} reset
+                        </div>
+                      </div>
+                    </li>
+                  ))}
+                </ol>
+              </div>
+            ) : (
+              <p
+                className="text-sm text-muted-foreground"
+                data-testid="text-filter-rescue-top-empty"
+              >
+                No filter dead-ends recorded in the last 30 days.
+              </p>
+            )}
+          </CardContent>
+        </Card>
+      ) : null}
 
       {isOrgAdmin ? (
         <Card data-testid="card-webhook-purge-history">
@@ -9808,7 +10136,7 @@ export default function WebhookSubscriptions() {
                       size="sm"
                       variant="outline"
                       className="h-7"
-                      onClick={resetSubsFilters}
+                      onClick={handleSubsBannerShowAll}
                       data-testid="button-subs-filter-show-all"
                     >
                       Show all
@@ -10944,7 +11272,7 @@ export default function WebhookSubscriptions() {
                       size="sm"
                       variant="outline"
                       className="h-7"
-                      onClick={resetDeliveryFilters}
+                      onClick={handleDeliveriesBannerShowAll}
                       data-testid="button-deliveries-filter-show-all"
                     >
                       Show all

@@ -46,6 +46,30 @@ const baseRetentionStats: Omit<
 
 let retentionStats: RetentionStats;
 
+// Task #484 — captured POST bodies sent to the filter-rescue
+// instrumentation endpoint, plus the canned response served for the
+// top-3 GET. Tests reset both in afterEach via the global cleanup.
+type RescueEventCapture = {
+  surface: "deliveries" | "subscriptions";
+  action: "shown" | "reset";
+  filterShape: Record<string, unknown>;
+  filterSignature: string;
+};
+const filterRescueEvents: RescueEventCapture[] = [];
+let filterRescueTopResponse: {
+  windowDays: number;
+  totals: { deliveries: number; subscriptions: number };
+  combos: Array<{
+    surface: "deliveries" | "subscriptions";
+    filterShape: Record<string, unknown>;
+    filterSignature: string;
+    shownCount: number;
+    resetCount: number;
+    totalCount: number;
+    lastSeenAt: string;
+  }>;
+} = { windowDays: 30, totals: { deliveries: 0, subscriptions: 0 }, combos: [] };
+
 // Default fixture for the shared-view events retention sub-card (Task
 // #320). The card renders unconditionally inside the Delivery body
 // retention card so every existing test now sees a request to the
@@ -318,6 +342,26 @@ vi.mock("@/lib/authFetch", () => ({
     if (url.includes("/shared-view-events/retention-stats")) {
       return json(sharedViewEventsStats);
     }
+    // Task #484 — instrumentation endpoint for the rescue banners.
+    // POST captures the event so tests can assert the shape we sent;
+    // GET returns the canned top-3 fixture for the org-admin panel.
+    // Match this BEFORE the catch-all so the org-admin panel test can
+    // see canned combos and the per-banner tests can assert on the
+    // POST capture without the URL falling through to `{}`.
+    if (url.includes("/public-api/webhooks/filter-rescue-events/top")) {
+      return json(filterRescueTopResponse);
+    }
+    if (url.includes("/public-api/webhooks/filter-rescue-events")) {
+      if (method === "POST") {
+        try {
+          const body = JSON.parse((init?.body as string) ?? "{}") as RescueEventCapture;
+          filterRescueEvents.push(body);
+        } catch {
+          /* malformed body — production server returns 204 too */
+        }
+        return new Response(null, { status: 204 });
+      }
+    }
     // Task #498: the audit-history/filters endpoint is hit on every
     // mount via the auditHistoryFiltersQuery. Without an explicit
     // route, the catch-all `{}` reply surfaces as `data.filters ===
@@ -457,6 +501,32 @@ vi.mock("@/lib/authFetch", () => ({
         filters: { actorUserId: null, viewName: "", action: "all" },
       });
     }
+    // Task #500 purger snooze states — must answer with a `{ states }`
+    // envelope so the org-admin gated query doesn't crash on
+    // `data.states.find` when the URL falls through to the catch-all.
+    if (url.includes("/public-api/webhooks/purger-alerts")) {
+      return json({ states: [] });
+    }
+    // Org-admin only purger-digest activity card. Returns the same
+    // shape the page expects so the .map() over both purgers doesn't
+    // crash when the URL falls through to the catch-all.
+    if (url.includes("/admin/webhook-purger-digest-activity")) {
+      const empty = {
+        ticks: 0,
+        cleared: 0,
+        avgDurationMs: 0,
+        failures: 0,
+        nearCap: 0,
+        lastRanAt: null,
+        batchCap: 0,
+      };
+      return json({
+        windowFrom: new Date(NOW - 24 * 3600_000).toISOString(),
+        windowTo: new Date(NOW).toISOString(),
+        deliveryBody: empty,
+        sharedViewEvents: empty,
+      });
+    }
     return json({});
   }),
 }));
@@ -484,12 +554,24 @@ vi.mock("@/contexts/AuthContext", () => ({
       permissions: [],
     },
     accessToken: authState.accessToken,
-    hasRole: (..._roles: string[]) => false,
+    // Task #484: per-test override for role gating (org_admin top-3
+    // panel). Defaults to the empty list so `hasRole(...)` returns
+    // false, matching the pre-existing branch-admin fixture.
+    hasRole: (...roles: string[]) =>
+      roles.some((r) => mockedRoles.includes(r)),
     hasPermission: () => true,
     isAuthenticated: true,
     isLoading: false,
   }),
 }));
+
+// Task #484 — per-test override for the auth role check. Defaults to
+// the empty list so `hasRole(...)` returns false (matching the
+// pre-existing branch-admin fixture); a test that needs the org-admin
+// only top-3 panel can push "org_admin" into this list before
+// rendering. Reset in afterEach. Hoisted so the auth `vi.mock`
+// factory above (which is itself hoisted by Vitest) can close over it.
+const { mockedRoles } = vi.hoisted(() => ({ mockedRoles: [] as string[] }));
 
 // Stable toast spy so tests can assert which toast titles fire (or
 // that a destructive one specifically does NOT — Task #327 replaced
@@ -562,6 +644,18 @@ describe("WebhookSubscriptions retention staleness", () => {
     // Task #331: reset the pinned-reorder PUT handler so unrelated
     // tests fall back through to the catch-all `{}` response again.
     pinnedReorderHandler = null;
+    // Task #484: reset rescue-banner instrumentation captures + the
+    // top-3 panel fixture so unrelated tests don't see leftover
+    // events or combos in their assertions. Also reset the role
+    // override so org-admin-only assertions don't leak into the
+    // branch-admin baseline the rest of the file expects.
+    filterRescueEvents.length = 0;
+    filterRescueTopResponse = {
+      windowDays: 30,
+      totals: { deliveries: 0, subscriptions: 0 },
+      combos: [],
+    };
+    mockedRoles.length = 0;
     // Task #364: clear the saved-views GET override and DELETE failure
     // quota so the tombstone tests don't bleed into anything else.
     savedViewsGetOverride = null;
@@ -1302,6 +1396,242 @@ describe("WebhookSubscriptions retention staleness", () => {
       expect(
         (screen.getByTestId("input-delivery-url") as HTMLInputElement).value,
       ).toBe("stripe");
+    } finally {
+      window.localStorage.clear();
+      window.history.replaceState(null, "", "/");
+    }
+  });
+
+  it("Task #484: instruments the deliveries rescue banner with one shown event per filter shape and a reset event when Show all is clicked", async () => {
+    retentionStats = {
+      ...baseRetentionStats,
+      retentionDays: 30,
+      lastPurgeAt: new Date(NOW - 5 * 60_000).toISOString(),
+      lastPurgeCleared: 0,
+      purgeIntervalMs: 30 * 60_000,
+      purgedCount: 0,
+      totalDeliveries: 0,
+    };
+
+    // Same foot-gun as the existing deliveries banner test: a saved
+    // URL filter hides every row but unfiltered rows do exist.
+    window.localStorage.setItem("hims.webhookDeliveries.url", "stripe");
+    deliveriesListResponse = {
+      rows: [],
+      total: 0,
+      unfilteredTotal: 7,
+      limit: 50,
+      offset: 0,
+    };
+
+    try {
+      vi.useRealTimers();
+      const user = userEvent.setup();
+      renderPage();
+
+      const banner = await screen.findByTestId(
+        "block-deliveries-filter-hidden-banner",
+      );
+
+      // Exactly one "shown" event must fire — the useEffect watermark
+      // dedupes re-renders so we don't spam the table on every refetch
+      // tick. Shape carries categorical flags only (status bucket,
+      // url-set boolean, branch bucket) — no PII like the literal
+      // "stripe" substring.
+      await waitFor(() => {
+        expect(
+          filterRescueEvents.filter(
+            e => e.surface === "deliveries" && e.action === "shown",
+          ),
+        ).toHaveLength(1);
+      });
+      const shown = filterRescueEvents.find(
+        e => e.surface === "deliveries" && e.action === "shown",
+      )!;
+      expect(shown.filterShape).toEqual({
+        status: "all",
+        event: false,
+        url: true,
+        branch: "any",
+      });
+      expect(shown.filterSignature).toContain("deliveries:");
+      // PII guard: the literal substring the admin typed must never
+      // appear in either the shape or the signature we logged.
+      expect(JSON.stringify(shown)).not.toContain("stripe");
+
+      // Flip the fixture so the post-reset refetch can surface rows.
+      deliveriesListResponse = {
+        rows: [
+          {
+            id: 1,
+            subscription_id: 1,
+            event_type: "x",
+            status: "ok",
+            created_at: new Date(NOW).toISOString(),
+            url: "https://hooks.example.com/a",
+            branch_id: null,
+          },
+        ],
+        total: 1,
+        unfilteredTotal: 7,
+        limit: 50,
+        offset: 0,
+      };
+
+      await user.click(
+        within(banner).getByTestId("button-deliveries-filter-show-all"),
+      );
+
+      // The banner click must fire a "reset" event with the SAME
+      // signature as the "shown" event so support can pair them up.
+      await waitFor(() => {
+        expect(
+          filterRescueEvents.find(
+            e => e.surface === "deliveries" && e.action === "reset",
+          ),
+        ).toBeTruthy();
+      });
+      const reset = filterRescueEvents.find(
+        e => e.surface === "deliveries" && e.action === "reset",
+      )!;
+      expect(reset.filterSignature).toBe(shown.filterSignature);
+      expect(reset.filterShape).toEqual(shown.filterShape);
+    } finally {
+      window.localStorage.clear();
+      window.history.replaceState(null, "", "/");
+    }
+  });
+
+  it("Task #484: instruments the subscriptions rescue banner the same way and renders the org-admin top-3 dead-end panel", async () => {
+    // Org-admin role: the top-3 dead-end panel is gated on
+    // hasRole("org_admin", "super_admin") to match the route role
+    // gate; branch admins see the rescue banners but not the summary.
+    mockedRoles.push("org_admin");
+    retentionStats = {
+      ...baseRetentionStats,
+      retentionDays: 30,
+      lastPurgeAt: new Date(NOW - 5 * 60_000).toISOString(),
+      lastPurgeCleared: 0,
+      purgeIntervalMs: 30 * 60_000,
+      purgedCount: 0,
+      totalDeliveries: 0,
+    };
+
+    // Pre-populate the top-3 fixture so the org-admin panel has rows
+    // to render. Sorted high → low to exercise the rendering order.
+    filterRescueTopResponse = {
+      windowDays: 30,
+      totals: { deliveries: 12, subscriptions: 5 },
+      combos: [
+        {
+          surface: "deliveries",
+          filterShape: { status: "failed", event: false, url: false, branch: "any" },
+          filterSignature: "deliveries:{branch:any,event:false,status:failed,url:false}",
+          shownCount: 8,
+          resetCount: 4,
+          totalCount: 12,
+          lastSeenAt: new Date(NOW - 60_000).toISOString(),
+        },
+        {
+          surface: "subscriptions",
+          filterShape: { url: true, minMb: false, minRows: false },
+          filterSignature: "subscriptions:{minMb:false,minRows:false,url:true}",
+          shownCount: 3,
+          resetCount: 2,
+          totalCount: 5,
+          lastSeenAt: new Date(NOW - 5 * 60_000).toISOString(),
+        },
+      ],
+    };
+
+    window.localStorage.setItem("hims.webhookSubs.url", "stripe");
+    subsListResponse = {
+      rows: [],
+      total: 4,
+      filteredTotal: 0,
+      limit: 25,
+      offset: 0,
+    };
+
+    try {
+      vi.useRealTimers();
+      const user = userEvent.setup();
+      renderPage();
+
+      // Banner appears → exactly one "shown" event for subscriptions.
+      const banner = await screen.findByTestId(
+        "block-subs-filter-hidden-banner",
+      );
+      await waitFor(() => {
+        expect(
+          filterRescueEvents.filter(
+            e => e.surface === "subscriptions" && e.action === "shown",
+          ),
+        ).toHaveLength(1);
+      });
+      const shown = filterRescueEvents.find(
+        e => e.surface === "subscriptions" && e.action === "shown",
+      )!;
+      expect(shown.filterShape).toEqual({ url: true, minMb: false, minRows: false });
+      // Numeric thresholds and the literal URL substring must never
+      // appear in the logged shape — categorical flags only.
+      expect(JSON.stringify(shown)).not.toContain("stripe");
+
+      subsListResponse = {
+        rows: [
+          {
+            id: 1,
+            url: "https://hooks.example.com/a",
+            branch_id: null,
+            event_types: ["x"],
+            is_active: true,
+            created_at: new Date(NOW).toISOString(),
+            bytes_held: 0,
+            delivery_rows: 0,
+          },
+        ],
+        total: 4,
+        filteredTotal: 4,
+        limit: 25,
+        offset: 0,
+      };
+
+      await user.click(
+        within(banner).getByTestId("button-subs-filter-show-all"),
+      );
+
+      await waitFor(() => {
+        expect(
+          filterRescueEvents.find(
+            e => e.surface === "subscriptions" && e.action === "reset",
+          ),
+        ).toBeTruthy();
+      });
+      const reset = filterRescueEvents.find(
+        e => e.surface === "subscriptions" && e.action === "reset",
+      )!;
+      expect(reset.filterSignature).toBe(shown.filterSignature);
+
+      // Top-3 panel must render with the canned combos in order, each
+      // row showing surface badge + categorical shape (no PII).
+      const panel = await screen.findByTestId("card-webhook-filter-rescue-top");
+      const totals = within(panel).getByTestId("text-filter-rescue-top-totals");
+      expect(totals.textContent).toMatch(/Window: last 30 days/);
+      expect(totals.textContent).toMatch(/Deliveries banner events: 12/);
+      expect(totals.textContent).toMatch(/Subscriptions banner events: 5/);
+      const list = within(panel).getByTestId("list-filter-rescue-top");
+      const rows = within(list).getAllByTestId(/row-filter-rescue-top-/);
+      expect(rows).toHaveLength(2);
+      expect(within(rows[0]!).getByTestId("badge-filter-rescue-surface-0").textContent).toBe(
+        "Deliveries",
+      );
+      expect(within(rows[0]!).getByTestId("text-filter-rescue-total-0").textContent).toBe("12");
+      expect(within(rows[1]!).getByTestId("badge-filter-rescue-surface-1").textContent).toBe(
+        "Subscriptions",
+      );
+      expect(within(rows[1]!).getByTestId("text-filter-rescue-total-1").textContent).toBe("5");
+      // PII guard at the panel level too.
+      expect(panel.textContent).not.toContain("stripe");
     } finally {
       window.localStorage.clear();
       window.history.replaceState(null, "", "/");
