@@ -57,6 +57,7 @@ import {
   normalizeView,
   recordSharedViewEvent,
   listSharedViewEvents,
+  getSharedViewEventsRetentionStats,
   SHARED_VIEW_EVENTS_CHANNEL,
   SHARED_VIEW_PRESENCE_CHANNEL,
   pingSharedViewPresence,
@@ -1427,6 +1428,23 @@ router.get(
   requireRole("org_admin", "super_admin", "branch_admin"),
   async (req, res) => {
     res.json(await getDeliveryBodyRetentionStats(orgIdOf(req)));
+  }
+);
+
+// Retention stats for the shared-view events table (Task #320). Mirrors
+// /webhooks/retention-stats but for the smaller, separate purger that
+// trims `webhook_shared_view_events` (the "another admin edited this
+// chip" toast feed). Surfaces the configured retention window, the
+// last prune tick, and the org's current row count so admins can spot
+// when the purger has stalled or the table has grown unexpectedly
+// large. Read-only and org-scoped on the row count, so safe for
+// branch_admin.
+router.get(
+  "/public-api/webhooks/shared-view-events/retention-stats",
+  requireAuth,
+  requireRole("org_admin", "super_admin", "branch_admin"),
+  async (req, res) => {
+    res.json(await getSharedViewEventsRetentionStats(orgIdOf(req)));
   }
 );
 

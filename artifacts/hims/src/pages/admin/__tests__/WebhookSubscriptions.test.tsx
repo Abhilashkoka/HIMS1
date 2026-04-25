@@ -39,6 +39,30 @@ const baseRetentionStats: Omit<
 
 let retentionStats: RetentionStats;
 
+// Default fixture for the shared-view events retention sub-card (Task
+// #320). The card renders unconditionally inside the Delivery body
+// retention card so every existing test now sees a request to the
+// new endpoint. Defaults: 30-day window, 24h interval, no rows in
+// the org and no prune tick on record — i.e. a freshly-deployed
+// system that hasn't run the purger yet. Tests that want to
+// exercise the staleness warning or non-empty stats can overwrite
+// this in their `beforeEach` before calling renderPage().
+let sharedViewEventsStats: {
+  retentionDays: number;
+  purgeIntervalMs: number;
+  lastPurgeAt: string | null;
+  lastPurgeCleared: number;
+  totalEvents: number;
+  oldestEventAt: string | null;
+} = {
+  retentionDays: 30,
+  purgeIntervalMs: 24 * 60 * 60_000,
+  lastPurgeAt: null,
+  lastPurgeCleared: 0,
+  totalEvents: 0,
+  oldestEventAt: null,
+};
+
 // Task #310: tests can populate this to make the mocked GET
 // /public-api/webhooks/default-view return a saved view plus the
 // "when + from where" metadata that the chip's tooltip surfaces.
@@ -168,6 +192,13 @@ vi.mock("@/lib/authFetch", () => ({
       } catch {
         return json({ rows: [] });
       }
+    }
+    // Shared-view events retention card (Task #320) hits its own
+    // endpoint; serve a stable default fixture so the existing tests
+    // don't have to set it up explicitly. Tests that want to assert
+    // the new card's behaviour can override `sharedViewEventsStats`.
+    if (url.includes("/shared-view-events/retention-stats")) {
+      return json(sharedViewEventsStats);
     }
     if (url.includes("/retention-stats")) return json(retentionStats);
     if (url.includes("/deliveries")) return json({ rows: [], total: 0, limit: 50, offset: 0 });
@@ -1850,5 +1881,77 @@ describe("WebhookSubscriptions retention staleness", () => {
       window.localStorage.clear();
       window.history.replaceState(null, "", "/");
     }
+  });
+
+  // Task #320 — shared-view events retention sub-card. The endpoint is
+  // already wired into the authFetch mock above and serves the
+  // module-level `sharedViewEventsStats` fixture, so each case just
+  // overwrites that fixture before calling renderPage().
+  it("Task #320: renders the shared-view events retention stats with relative + absolute timestamps", async () => {
+    const lastPurge = new Date(NOW - 5 * 60_000); // 5 minutes ago
+    sharedViewEventsStats = {
+      retentionDays: 30,
+      purgeIntervalMs: 24 * 60 * 60_000,
+      lastPurgeAt: lastPurge.toISOString(),
+      lastPurgeCleared: 7,
+      totalEvents: 42,
+      oldestEventAt: new Date(NOW - 3 * 24 * 60 * 60_000).toISOString(),
+    };
+
+    renderPage();
+
+    expect(await screen.findByTestId("text-shared-view-events-retention-days"))
+      .toHaveTextContent("30d");
+    expect(screen.getByTestId("text-shared-view-events-total"))
+      .toHaveTextContent("42");
+    expect(screen.getByTestId("text-shared-view-events-last-purge-relative"))
+      .toHaveTextContent("5 minutes ago");
+    expect(screen.getByTestId("text-shared-view-events-last-purge"))
+      .toHaveTextContent(lastPurge.toLocaleString());
+    expect(screen.getByTestId("text-shared-view-events-last-cleared"))
+      .toHaveTextContent("7");
+    // No stall warning when the tick is fresh.
+    expect(screen.queryByTestId("text-shared-view-events-stale-warning"))
+      .not.toBeInTheDocument();
+  });
+
+  it("Task #320: shows 'Not yet run since startup' when no tick has been recorded", async () => {
+    sharedViewEventsStats = {
+      retentionDays: 30,
+      purgeIntervalMs: 24 * 60 * 60_000,
+      lastPurgeAt: null,
+      lastPurgeCleared: 0,
+      totalEvents: 0,
+      oldestEventAt: null,
+    };
+
+    renderPage();
+
+    // The card prints a placeholder in the Last-prune column. The
+    // accompanying "purger hasn't run since startup" stall banner is
+    // gated on process uptime exceeding 2× the interval and so is
+    // suppressed in the JSDOM environment where performance.now() is
+    // effectively zero — same behaviour as the delivery-body card.
+    expect(await screen.findByTestId("text-shared-view-events-last-purge"))
+      .toHaveTextContent("Not yet run since startup");
+  });
+
+  it("Task #320: renders the stall warning when the last tick is older than 2× the purge interval", async () => {
+    sharedViewEventsStats = {
+      retentionDays: 30,
+      // 90 minutes ago, with a 30 minute interval (threshold = 60 minutes).
+      purgeIntervalMs: 30 * 60_000,
+      lastPurgeAt: new Date(NOW - 90 * 60_000).toISOString(),
+      lastPurgeCleared: 0,
+      totalEvents: 5,
+      oldestEventAt: new Date(NOW - 7 * 24 * 60 * 60_000).toISOString(),
+    };
+
+    renderPage();
+
+    const warning = await screen.findByTestId("text-shared-view-events-stale-warning");
+    expect(warning).toHaveTextContent(/more than 2\u00d7 the configured interval/i);
+    expect(warning).toHaveTextContent("(30 minutes)");
+    expect(warning).toHaveAttribute("role", "status");
   });
 });

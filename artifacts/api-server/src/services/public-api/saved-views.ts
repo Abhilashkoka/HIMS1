@@ -40,6 +40,18 @@ export async function bootstrapSavedViews(): Promise<void> {
     );
     CREATE INDEX IF NOT EXISTS webhook_shared_view_events_org_idx
       ON webhook_shared_view_events (org_id, created_at DESC);
+    -- Singleton state row for the shared-view events purger (Task #320).
+    -- Mirrors webhook_purge_state on the delivery-body side: persists
+    -- the most recent prune tick so the admin Webhooks UI can render a
+    -- "last ran X ago, removed N rows" indicator and a stall warning
+    -- that survives API restarts and is consistent across replicas.
+    CREATE TABLE IF NOT EXISTS webhook_shared_view_events_purge_state (
+      id                 INTEGER PRIMARY KEY DEFAULT 1,
+      last_purge_at      TIMESTAMPTZ,
+      last_purge_cleared INTEGER NOT NULL DEFAULT 0,
+      updated_at         TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+      CONSTRAINT webhook_shared_view_events_purge_state_singleton CHECK (id = 1)
+    );
   `));
   await db.execute(sql.raw(`
     CREATE TABLE IF NOT EXISTS ${TABLE} (
@@ -801,7 +813,111 @@ export async function pruneOldSharedViewEvents(
     RETURNING id
   `);
   const deleted = ((r as unknown as { rows: unknown[] }).rows.length ?? 0);
+  // Persist the tick so the admin Webhooks UI can show "last ran X ago,
+  // removed N rows" and surface a stall warning. Best-effort: a write
+  // failure here mustn't shadow a successful prune, since the row
+  // delete already succeeded and reverting it would leak storage.
+  try {
+    await db.execute(sql`
+      INSERT INTO webhook_shared_view_events_purge_state
+        (id, last_purge_at, last_purge_cleared, updated_at)
+      VALUES (1, NOW(), ${deleted}, NOW())
+      ON CONFLICT (id) DO UPDATE
+        SET last_purge_at      = EXCLUDED.last_purge_at,
+            last_purge_cleared = EXCLUDED.last_purge_cleared,
+            updated_at         = EXCLUDED.updated_at
+    `);
+  } catch (e) {
+    console.error("[PublicAPI] failed to record shared-view events purge state:", e);
+  }
   return { deleted, retentionDays };
+}
+
+/**
+ * Resolve the configured purger interval the same way
+ * `startSharedViewEventsPurger` does, so the stats endpoint can expose
+ * it for the admin UI's "ran X ago" / staleness warning.
+ */
+function readSharedViewEventsPurgeIntervalMs(): number {
+  const envIv = Number(process.env["WEBHOOK_SHARED_VIEW_EVENTS_PURGE_INTERVAL_MS"]);
+  return Number.isFinite(envIv) && envIv > 0
+    ? Math.floor(envIv)
+    : DEFAULT_SHARED_VIEW_EVENTS_PURGE_INTERVAL_MS;
+}
+
+/**
+ * Stats surface for the admin Webhooks UI: the configured retention
+ * window for `webhook_shared_view_events`, when the purger last ran
+ * (and how many rows it cleared that tick), the resolved purger
+ * interval, and how many event rows are currently held for the
+ * caller's org. Org-scoped on the row count so branch-admin tenants
+ * see their own slice; the policy + last-tick fields are server-wide
+ * since the purger itself is process-global. Mirrors
+ * `getDeliveryBodyRetentionStats` so the two retention cards in the
+ * admin UI present consistent numbers.
+ */
+export async function getSharedViewEventsRetentionStats(orgId: number): Promise<{
+  retentionDays: number;
+  purgeIntervalMs: number;
+  lastPurgeAt: string | null;
+  lastPurgeCleared: number;
+  totalEvents: number;
+  oldestEventAt: string | null;
+}> {
+  await bootstrapSavedViews();
+  const retentionDays = readSharedViewEventsRetentionDays();
+  const purgeIntervalMs = readSharedViewEventsPurgeIntervalMs();
+
+  // Org-scoped row count + oldest row so admins can spot when the
+  // table is unexpectedly large or the oldest row is past the
+  // configured retention window — both indicators that the purger
+  // has stalled or isn't armed on this replica.
+  const orgRes = await db.execute(sql`
+    SELECT COUNT(*)::bigint AS total,
+           MIN(created_at)  AS oldest
+    FROM webhook_shared_view_events
+    WHERE org_id = ${orgId}
+  `);
+  const orgRow = (orgRes as unknown as {
+    rows: Array<{ total: string | number | null; oldest: string | Date | null }>;
+  }).rows[0];
+  const totalEvents = Number(orgRow?.total ?? 0);
+  let oldestEventAt: string | null = null;
+  if (orgRow?.oldest) {
+    oldestEventAt = orgRow.oldest instanceof Date
+      ? orgRow.oldest.toISOString()
+      : new Date(orgRow.oldest).toISOString();
+  }
+
+  // Read the most recent purge tick from the singleton state row so
+  // the figure survives restarts and is consistent across replicas.
+  const stateRes = await db.execute(sql`
+    SELECT last_purge_at, last_purge_cleared
+    FROM webhook_shared_view_events_purge_state
+    WHERE id = 1
+  `);
+  const stateRow = (stateRes as unknown as {
+    rows: Array<{
+      last_purge_at: string | Date | null;
+      last_purge_cleared: number | string | null;
+    }>;
+  }).rows[0];
+  let lastPurgeAt: string | null = null;
+  if (stateRow?.last_purge_at) {
+    lastPurgeAt = stateRow.last_purge_at instanceof Date
+      ? stateRow.last_purge_at.toISOString()
+      : new Date(stateRow.last_purge_at).toISOString();
+  }
+  const lastPurgeCleared = Number(stateRow?.last_purge_cleared ?? 0);
+
+  return {
+    retentionDays,
+    purgeIntervalMs,
+    lastPurgeAt,
+    lastPurgeCleared,
+    totalEvents,
+    oldestEventAt,
+  };
 }
 
 let sharedViewEventsPurgeTimer: NodeJS.Timeout | null = null;

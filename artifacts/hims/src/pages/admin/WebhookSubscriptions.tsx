@@ -11,7 +11,7 @@ import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
-import { Webhook, Plus, Trash2, GitBranch, Globe, Send, RotateCw, RotateCcw, ChevronRight, Copy, Tags, Database, Info, AlertTriangle, LineChart as LineChartIcon, ArrowDown, ArrowUp, ArrowUpDown, Bookmark, X, GripVertical, Users, Pin, PinOff, EyeOff, Eye, Share2 } from "lucide-react";
+import { Webhook, Plus, Trash2, GitBranch, Globe, Send, RotateCw, RotateCcw, ChevronRight, Copy, Tags, Database, Info, AlertTriangle, LineChart as LineChartIcon, ArrowDown, ArrowUp, ArrowUpDown, Bookmark, X, GripVertical, Users, Pin, PinOff, EyeOff, Eye, Share2, Bell } from "lucide-react";
 import {
   ComposedChart, Bar, Line, XAxis, YAxis, Tooltip, ResponsiveContainer,
   CartesianGrid, ReferenceLine, Cell, Legend,
@@ -3989,6 +3989,23 @@ export default function WebhookSubscriptions() {
     refetchInterval: 60_000,
   });
 
+  // Shared-view events retention stats (Task #320). The shared-view
+  // events table is pruned by a separate background job from the
+  // delivery-body purger, so it gets its own card with its own
+  // last-tick / staleness signals. Org-scoped on the row count.
+  const sharedViewEventsRetentionQuery = useQuery<{
+    retentionDays: number;
+    purgeIntervalMs: number;
+    lastPurgeAt: string | null;
+    lastPurgeCleared: number;
+    totalEvents: number;
+    oldestEventAt: string | null;
+  }>({
+    queryKey: ["public-api-shared-view-events-retention-stats"],
+    queryFn: () => jsonFetch("/public-api/webhooks/shared-view-events/retention-stats"),
+    refetchInterval: 60_000,
+  });
+
   // "X minutes ago" style relative-time formatting for the last purge
   // tick. We re-derive it on every render so the indicator stays fresh
   // (the underlying query also refetches every 60s as a backstop).
@@ -4033,6 +4050,73 @@ export default function WebhookSubscriptions() {
     }
     return null;
   }, [retentionQuery.data, retentionQuery.dataUpdatedAt, lastPurgeRelative]);
+
+  // Same "X ago" format as `lastPurgeRelative` above, but for the
+  // shared-view events purger so its sub-card has its own freshness
+  // indicator. Re-derived per render against `dataUpdatedAt` so the
+  // string stays current between the 60s refetches.
+  const sharedViewEventsLastPurgeRelative = useMemo(() => {
+    const iso = sharedViewEventsRetentionQuery.data?.lastPurgeAt;
+    if (!iso) return null;
+    const ms = Date.now() - new Date(iso).getTime();
+    if (!Number.isFinite(ms) || ms < 0) return "just now";
+    const sec = Math.floor(ms / 1000);
+    if (sec < 60) return `${sec}s ago`;
+    const min = Math.floor(sec / 60);
+    if (min < 60) return `${min} minute${min === 1 ? "" : "s"} ago`;
+    const hr = Math.floor(min / 60);
+    if (hr < 24) return `${hr} hour${hr === 1 ? "" : "s"} ago`;
+    const d = Math.floor(hr / 24);
+    return `${d} day${d === 1 ? "" : "s"} ago`;
+  }, [
+    sharedViewEventsRetentionQuery.data?.lastPurgeAt,
+    sharedViewEventsRetentionQuery.dataUpdatedAt,
+  ]);
+
+  // Stall heuristic for the shared-view events purger. Mirrors the
+  // delivery-body card's `purgeStaleness`: if the last tick is older
+  // than 2× the configured interval (or there's no tick on record
+  // despite the process running long enough to expect one), flag it
+  // so admins know the prune isn't keeping up. The default interval
+  // is 24h so the threshold is 48h, which is well clear of the
+  // configured retention window even at the default 30 days.
+  const sharedViewEventsStaleness = useMemo(() => {
+    const data = sharedViewEventsRetentionQuery.data;
+    if (!data) return null;
+    const interval = data.purgeIntervalMs;
+    if (!Number.isFinite(interval) || interval <= 0) return null;
+    const threshold = interval * 2;
+    if (!data.lastPurgeAt) {
+      const uptimeMs = (typeof performance !== "undefined" ? performance.now() : 0);
+      if (uptimeMs > threshold) {
+        return "The shared-view events purger hasn't run since startup. It may be misconfigured or not armed on this replica.";
+      }
+      return null;
+    }
+    const age = Date.now() - new Date(data.lastPurgeAt).getTime();
+    if (age > threshold) {
+      // Use hours only when the interval is at least one full hour;
+      // otherwise round to minutes. Math.round(0.5) returns 1, so a
+      // simple `>= 1` hours check would mislabel a 30-minute interval
+      // as "1 hour" — the explicit ms guard avoids that.
+      const ONE_HOUR_MS = 60 * 60_000;
+      const window = interval >= ONE_HOUR_MS
+        ? (() => {
+            const hrs = Math.round(interval / ONE_HOUR_MS);
+            return `${hrs} hour${hrs === 1 ? "" : "s"}`;
+          })()
+        : (() => {
+            const mins = Math.round(interval / 60_000);
+            return `${mins} minute${mins === 1 ? "" : "s"}`;
+          })();
+      return `Last shared-view events prune was ${sharedViewEventsLastPurgeRelative}, which is more than 2× the configured interval (${window}). The purger may have stalled.`;
+    }
+    return null;
+  }, [
+    sharedViewEventsRetentionQuery.data,
+    sharedViewEventsRetentionQuery.dataUpdatedAt,
+    sharedViewEventsLastPurgeRelative,
+  ]);
 
   // Recent purger ticks for the trend chart. Org/super admins only —
   // matches the server-side role gate on /webhooks/purge-history.
@@ -4263,18 +4347,129 @@ export default function WebhookSubscriptions() {
             />
           ) : null}
           <div
-            className="mt-4 pt-4 border-t border-border text-xs text-muted-foreground"
+            className="mt-4 pt-4 border-t border-border space-y-3"
             data-testid="text-shared-view-events-retention"
           >
-            Shared-view change notifications (the toasts that appear
-            when another admin edits or deletes a shared saved-view
-            chip) are pruned on a separate cycle: by default, events
-            older than <strong>30 days</strong> are removed by a
-            background job that runs every 24 hours, so older changes
-            intentionally won't replay. Tune via the{" "}
-            <code>WEBHOOK_SHARED_VIEW_EVENTS_RETENTION_DAYS</code>{" "}
-            and <code>WEBHOOK_SHARED_VIEW_EVENTS_PURGE_INTERVAL_MS</code>{" "}
-            env vars.
+            <div className="flex items-center gap-2 text-sm font-medium">
+              <Bell className="h-4 w-4" /> Shared-view change notifications
+            </div>
+            <p className="text-xs text-muted-foreground">
+              Shared-view change events (the toasts that appear when
+              another admin edits or deletes a shared saved-view chip)
+              are pruned on a separate cycle from delivery bodies, so
+              older changes intentionally won't replay. Tune via the{" "}
+              <code>WEBHOOK_SHARED_VIEW_EVENTS_RETENTION_DAYS</code>{" "}
+              and{" "}
+              <code>WEBHOOK_SHARED_VIEW_EVENTS_PURGE_INTERVAL_MS</code>{" "}
+              env vars.
+            </p>
+            {sharedViewEventsRetentionQuery.isLoading ? (
+              <p className="text-xs text-muted-foreground">
+                Loading shared-view events retention stats...
+              </p>
+            ) : sharedViewEventsRetentionQuery.isError ? (
+              <p
+                className="text-xs text-destructive"
+                data-testid="text-shared-view-events-retention-error"
+              >
+                Failed to load shared-view events retention stats.
+              </p>
+            ) : sharedViewEventsRetentionQuery.data ? (
+              <>
+                <div className="grid grid-cols-2 md:grid-cols-4 gap-4">
+                  <div>
+                    <div className="text-xs text-muted-foreground uppercase tracking-wide">
+                      Retention window
+                    </div>
+                    <div
+                      className="text-2xl font-semibold tabular-nums"
+                      data-testid="text-shared-view-events-retention-days"
+                    >
+                      {sharedViewEventsRetentionQuery.data.retentionDays}d
+                    </div>
+                  </div>
+                  <div>
+                    <div className="text-xs text-muted-foreground uppercase tracking-wide">
+                      Events held
+                    </div>
+                    <div
+                      className="text-2xl font-semibold tabular-nums"
+                      data-testid="text-shared-view-events-total"
+                    >
+                      {sharedViewEventsRetentionQuery.data.totalEvents.toLocaleString()}
+                    </div>
+                    <div className="text-xs text-muted-foreground">
+                      rows in this org
+                      {sharedViewEventsRetentionQuery.data.oldestEventAt ? (
+                        <>
+                          {" "}· oldest{" "}
+                          {new Date(
+                            sharedViewEventsRetentionQuery.data.oldestEventAt,
+                          ).toLocaleString()}
+                        </>
+                      ) : null}
+                    </div>
+                  </div>
+                  <div>
+                    <div className="text-xs text-muted-foreground uppercase tracking-wide">
+                      Last prune
+                    </div>
+                    {sharedViewEventsRetentionQuery.data.lastPurgeAt ? (
+                      <>
+                        <div
+                          className="text-sm font-medium"
+                          data-testid="text-shared-view-events-last-purge-relative"
+                          title={new Date(
+                            sharedViewEventsRetentionQuery.data.lastPurgeAt,
+                          ).toLocaleString()}
+                        >
+                          {sharedViewEventsLastPurgeRelative ?? "just now"}
+                        </div>
+                        <div
+                          className="text-xs text-muted-foreground"
+                          data-testid="text-shared-view-events-last-purge"
+                        >
+                          {new Date(
+                            sharedViewEventsRetentionQuery.data.lastPurgeAt,
+                          ).toLocaleString()}
+                        </div>
+                      </>
+                    ) : (
+                      <div
+                        className="text-sm font-medium"
+                        data-testid="text-shared-view-events-last-purge"
+                      >
+                        Not yet run since startup
+                      </div>
+                    )}
+                  </div>
+                  <div>
+                    <div className="text-xs text-muted-foreground uppercase tracking-wide">
+                      Cleared on last tick
+                    </div>
+                    <div
+                      className="text-2xl font-semibold tabular-nums"
+                      data-testid="text-shared-view-events-last-cleared"
+                    >
+                      {sharedViewEventsRetentionQuery.data.lastPurgeCleared.toLocaleString()}
+                    </div>
+                    <div className="text-xs text-muted-foreground">
+                      rows removed (server-wide)
+                    </div>
+                  </div>
+                </div>
+                {sharedViewEventsStaleness ? (
+                  <div
+                    className="flex items-start gap-2 rounded-md border border-amber-300 bg-amber-50 p-3 text-sm text-amber-900 dark:border-amber-700 dark:bg-amber-950 dark:text-amber-200"
+                    data-testid="text-shared-view-events-stale-warning"
+                    role="status"
+                  >
+                    <AlertTriangle className="h-4 w-4 mt-0.5 shrink-0" />
+                    <span>{sharedViewEventsStaleness}</span>
+                  </div>
+                ) : null}
+              </>
+            ) : null}
           </div>
         </CardContent>
       </Card>

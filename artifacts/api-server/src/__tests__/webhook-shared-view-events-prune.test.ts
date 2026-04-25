@@ -10,6 +10,15 @@ const events: Event[] = [];
 let nextId = 1;
 const inserts: Array<{ kind: "create" | "alter" | "index" }> = [];
 
+// Singleton state row written by the prune helper after each tick
+// (Task #320). Mirrors the production `webhook_shared_view_events_purge_state`
+// table: holds the most recent prune timestamp + rows cleared so the
+// stats endpoint can return them. Reset in beforeEach so tests start
+// from "no prior tick on record". `oldestEvent` is computed from
+// `events[]` on demand so the SELECT MIN(created_at) the stats helper
+// runs returns the right value as the test seeds rows.
+let purgeStateRow: { last_purge_at: string; last_purge_cleared: number } | null = null;
+
 function flatten(q: unknown, text: string[], params: unknown[]): void {
   if (q === null || q === undefined) { text.push("?"); params.push(q); return; }
   if (typeof q === "string" || typeof q === "number" || typeof q === "boolean") {
@@ -70,6 +79,42 @@ vi.mock("@workspace/db", () => ({
         return { rows: victims.map(v => ({ id: v.id })) };
       }
 
+      // UPSERT into the singleton purge-state table issued by
+      // pruneOldSharedViewEvents after each tick. We capture the
+      // tick's `cleared` count so the test can assert that the state
+      // table mirrors the prune outcome.
+      if (text.includes("insert into webhook_shared_view_events_purge_state")) {
+        const cleared = Number(params.find(p => typeof p === "number")) || 0;
+        purgeStateRow = {
+          last_purge_at: new Date().toISOString(),
+          last_purge_cleared: cleared,
+        };
+        return { rows: [] };
+      }
+
+      // SELECT for the stats helper — returns the captured row, or
+      // an empty result if the prune hasn't run yet.
+      if (text.includes("from webhook_shared_view_events_purge_state")) {
+        if (!purgeStateRow) return { rows: [] };
+        return { rows: [purgeStateRow] };
+      }
+
+      // Org-scoped row count + oldest-row probe issued by the stats
+      // helper. Computed against the in-memory `events` so the
+      // numbers stay consistent with whatever the test has seeded.
+      if (text.includes("from webhook_shared_view_events") && text.includes("count(*)")) {
+        const total = events.length;
+        const oldest = events
+          .map(e => new Date(e.created_at).getTime())
+          .reduce((a, b) => Math.min(a, b), Number.POSITIVE_INFINITY);
+        return {
+          rows: [{
+            total,
+            oldest: events.length > 0 ? new Date(oldest).toISOString() : null,
+          }],
+        };
+      }
+
       return { rows: [] };
     }),
   },
@@ -79,6 +124,7 @@ import {
   pruneOldSharedViewEvents,
   startSharedViewEventsPurger,
   stopSharedViewEventsPurger,
+  getSharedViewEventsRetentionStats,
   DEFAULT_SHARED_VIEW_EVENTS_RETENTION_DAYS,
   DEFAULT_SHARED_VIEW_EVENTS_PURGE_INTERVAL_MS,
 } from "../services/public-api/saved-views";
@@ -96,6 +142,7 @@ beforeEach(() => {
   events.length = 0;
   nextId = 1;
   inserts.length = 0;
+  purgeStateRow = null;
   delete process.env["WEBHOOK_SHARED_VIEW_EVENTS_RETENTION_DAYS"];
   delete process.env["WEBHOOK_SHARED_VIEW_EVENTS_PURGE_INTERVAL_MS"];
 });
@@ -223,5 +270,49 @@ describe("startSharedViewEventsPurger", () => {
     // The default is 24h, so a 1h advance must NOT trigger the prune.
     await vi.advanceTimersByTimeAsync(60 * 60 * 1000);
     expect(events.length).toBe(1);
+  });
+});
+
+// Task #320 — the prune tick now persists its outcome to a singleton
+// state row so the admin Webhooks UI can render a "last ran X ago"
+// indicator and a stall warning that survive API restarts. The stats
+// helper reads that row plus an org-scoped row count.
+describe("getSharedViewEventsRetentionStats", () => {
+  it("records the most recent prune tick on the state row", async () => {
+    seed(45); seed(45); seed(1);
+    const res = await pruneOldSharedViewEvents();
+    expect(res.deleted).toBe(2);
+    const stats = await getSharedViewEventsRetentionStats(1);
+    expect(stats.lastPurgeCleared).toBe(2);
+    expect(stats.lastPurgeAt).not.toBeNull();
+    // totalEvents is the org-scoped row count after the prune ran.
+    expect(stats.totalEvents).toBe(1);
+    expect(stats.oldestEventAt).not.toBeNull();
+  });
+
+  it("reports the configured retention window and default purge interval", async () => {
+    const stats = await getSharedViewEventsRetentionStats(1);
+    expect(stats.retentionDays).toBe(DEFAULT_SHARED_VIEW_EVENTS_RETENTION_DAYS);
+    expect(stats.purgeIntervalMs).toBe(DEFAULT_SHARED_VIEW_EVENTS_PURGE_INTERVAL_MS);
+  });
+
+  it("honours the env overrides for retention window and purger interval", async () => {
+    process.env["WEBHOOK_SHARED_VIEW_EVENTS_RETENTION_DAYS"] = "14";
+    process.env["WEBHOOK_SHARED_VIEW_EVENTS_PURGE_INTERVAL_MS"] = "3600000";
+    const stats = await getSharedViewEventsRetentionStats(1);
+    expect(stats.retentionDays).toBe(14);
+    expect(stats.purgeIntervalMs).toBe(3_600_000);
+  });
+
+  it("reports null lastPurgeAt before any tick has run", async () => {
+    const stats = await getSharedViewEventsRetentionStats(1);
+    expect(stats.lastPurgeAt).toBeNull();
+    expect(stats.lastPurgeCleared).toBe(0);
+  });
+
+  it("reports zero events and null oldestEventAt for an empty org table", async () => {
+    const stats = await getSharedViewEventsRetentionStats(1);
+    expect(stats.totalEvents).toBe(0);
+    expect(stats.oldestEventAt).toBeNull();
   });
 });
