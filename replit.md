@@ -22,6 +22,14 @@ Ask before making major changes.
 ## Hybrid Architecture
 The system uses a hybrid architecture with a React frontend, an Express API backend, and dedicated Python FastAPI services for LLM inference, clinical AI, vision analysis, and ML predictions.
 
+## Database id convention (BIGINT → JS number)
+
+`lib/db/src/index.ts` installs a global `pg` INT8 type parser so every BIGINT column (BIGSERIAL primary keys, FK columns, etc.) comes back from raw `db.execute(sql\`...\`)` calls as a JavaScript `number`, matching what Drizzle's typed `bigint(..., { mode: "number" })` columns and SSE/JSON payloads already use. This is a project-wide convention: TypeScript types in services and route handlers should declare BIGINT id columns as `id: number`, and client code may safely use them as `Map`/`Set` keys or compare them with `===` against ids that arrived through other paths.
+
+Without the parser, `pg` returns BIGINT as strings while typed Drizzle queries and our JSON payloads return numbers — and the strings sneak past `: number` casts because they are cast via `unknown`. Task #413 was filed after a real production bug where `recentlyChangedSubs.get(s.id)` silently missed because the Map key was a number and `s.id` was a string.
+
+Safety guard: the parser throws if a BIGINT value exceeds `Number.MAX_SAFE_INTEGER` (2^53 - 1). For BIGSERIAL ids this never happens in practice, but if a future column legitimately needs to hold values beyond that range, cast it to text in SQL (`SELECT external_id::text AS external_id`), use Drizzle's `bigint(..., { mode: "bigint" })`, or store the column as TEXT — do not disable the parser.
+
 ## Branch Isolation (Mandatory)
 Branch isolation is a **non-negotiable, project-wide rule**. Every new module, table, endpoint, job, report, AI feature, and webhook must enforce branch scoping by default. This is not an optional capability — it is a hard requirement for every change going forward, and executor agents must treat it as such without being reminded per task.
 
