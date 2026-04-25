@@ -1330,6 +1330,33 @@ export default function WebhookSubscriptions() {
       }
       return;
     }
+    // Task #350 — find the highest-id "updated" event matching the
+    // currently open Save dialog's view name and stash it as the
+    // stale-peer warning. Done in one pass over the same events the
+    // toast loop iterates so we don't spawn a second effect that
+    // tracks `sharedViewEventsQuery.data` (which would loop in this
+    // very large component because the data ref settles to a fresh
+    // object across many ambient re-renders).
+    if (saveViewOpen && saveViewShared && isOrgAdmin) {
+      const trimmedDialogName = saveViewName.trim();
+      if (trimmedDialogName) {
+        let stalest: { actorName: string | null; eventId: number } | null =
+          null;
+        for (const ev of events) {
+          if (ev.action !== "updated") continue;
+          if (ev.viewName !== trimmedDialogName) continue;
+          if (ev.id <= dialogOpenedSinceRef.current) continue;
+          if (!stalest || ev.id > stalest.eventId) {
+            stalest = { actorName: ev.actorName, eventId: ev.id };
+          }
+        }
+        if (stalest) {
+          setStaleSavePeer((prev) =>
+            prev && prev.eventId >= stalest.eventId ? prev : stalest,
+          );
+        }
+      }
+    }
     for (const ev of events) {
       if (sharedEventToastIds.current.has(ev.id)) continue;
       sharedEventToastIds.current.add(ev.id);
@@ -3923,6 +3950,93 @@ export default function WebhookSubscriptions() {
     Record<string, "mine" | "theirs">
   >({});
 
+  // Task #350 — proactive "teammate just saved over this" warning.
+  //
+  // Task #324 surfaces concurrent presence ("Bailey is editing this
+  // shared view…") but doesn't catch the closely related race where a
+  // teammate finishes saving and closes their dialog *before* the
+  // current admin clicks Save. The OCC stale_view modal (#334) does
+  // catch it, but only AFTER the click — by which point the admin has
+  // committed to a write they didn't realise would clobber.
+  //
+  // Instead, when the existing shared-view-events poll/SSE handler
+  // (effect at the top of the component) lands a new "updated" event
+  // for the same view name as the open Save dialog, it sets
+  // `staleSavePeer` here directly. The dialog body shows a warning
+  // banner and a one-click "Reload latest" button that pulls the
+  // freshly-saved server copy into the live filter inputs. The admin
+  // can still Save over the warning — the warning persists until they
+  // either Reload or Save, so it can't be dismissed silently by typing
+  // or scrolling.
+  //
+  // Wiring it into the existing events effect (rather than spinning up
+  // a new effect that reads the same data) is deliberate: useEffect
+  // bodies that depend on TanStack Query's `data` field create render
+  // loops in this very large component because the data reference
+  // settles to a fresh object across many ambient re-renders. The
+  // existing effect already iterates events safely without looping;
+  // we piggyback there.
+  const [staleSavePeer, setStaleSavePeer] = useState<
+    { actorName: string | null; eventId: number } | null
+  >(null);
+  // Cursor captured when the Save dialog opens; events with id <= this
+  // are considered "already seen" and don't surface a warning. After
+  // Reload latest or Save, advance to the just-handled peer event so
+  // a stale repeat doesn't immediately re-arm the warning either; new
+  // edits from teammates still do because their event ids will be
+  // higher.
+  const dialogOpenedSinceRef = useRef<number>(0);
+
+  // Task #350 — "Reload latest" handler. Refetches the saved-views
+  // list so the freshest server copy is in cache, then applies that
+  // view's filters into the live editor state (which is what
+  // commitSavedView captures on Save). After applying, advance the
+  // dialog watermark so the warning isn't immediately re-armed by
+  // the same event we just resolved.
+  async function reloadLatestForSaveDialog() {
+    const trimmed = saveViewName.trim();
+    if (!trimmed) {
+      setStaleSavePeer(null);
+      return;
+    }
+    try {
+      await qc.invalidateQueries({
+        queryKey: ["public-api-webhooks-saved-views"],
+      });
+    } catch {
+      /* network failure — fall through to whatever's currently cached */
+    }
+    const fresh =
+      qc.getQueryData<{ rows: SavedView[] }>([
+        "public-api-webhooks-saved-views",
+        userIdForMigration,
+      ])?.rows ?? savedViews;
+    const latest = fresh.find(
+      (v) => v.name === trimmed && (v.scope ?? "user") === "org",
+    );
+    if (latest) {
+      applySavedView(latest);
+      toast({
+        title: "Loaded latest version",
+        description: `Filters in the dialog now match the version "${trimmed}" was just saved as.`,
+      });
+    } else {
+      // The teammate's "update" event might have actually been a
+      // delete elsewhere, or the row hasn't replicated to our cache
+      // yet. Either way, the warning isn't actionable anymore.
+      toast({
+        title: "Couldn't find the latest version",
+        description: `"${trimmed}" is no longer in your shared views list. The warning has been cleared so you can save fresh.`,
+      });
+    }
+    dialogOpenedSinceRef.current = Math.max(
+      dialogOpenedSinceRef.current,
+      staleSavePeer?.eventId ?? 0,
+      sharedViewSinceRef.current,
+    );
+    setStaleSavePeer(null);
+  }
+
   // ── Save-dialog presence heartbeat (Task #324) ────────────────────────
   // While the Save dialog is open and pointed at a non-empty view name,
   // tell the server every 5s that we're editing it so other admins'
@@ -4657,6 +4771,13 @@ export default function WebhookSubscriptions() {
     // re-saving it keeps it shared (org admins routinely tweak shared
     // chips). Otherwise default off — sharing is opt-in.
     setSaveViewShared(activeView?.scope === "org");
+    // Task #350 — clear any leftover stale-peer warning from a prior
+    // open and snapshot the events cursor so only events that arrive
+    // AFTER this open count toward the inline warning. Without the
+    // snapshot, an "updated" event that just toasted moments earlier
+    // would surface as a warning the instant the dialog opens.
+    setStaleSavePeer(null);
+    dialogOpenedSinceRef.current = sharedViewSinceRef.current;
     setSaveViewOpen(true);
   }
   function commitSavedView() {
@@ -4730,6 +4851,17 @@ export default function WebhookSubscriptions() {
     });
     upsertViewMut.mutate({ view: next, expectedUpdatedAt: priorServerStamp });
     setSaveViewOpen(false);
+    // Task #350 — admin chose to commit (possibly over a warning); the
+    // OCC stale_view modal will still catch the actual race if the
+    // upsert collides on the server, so we advance the watermark past
+    // everything we've seen and clear the inline warning so it doesn't
+    // reappear if the dialog is reopened with the same name.
+    dialogOpenedSinceRef.current = Math.max(
+      dialogOpenedSinceRef.current,
+      staleSavePeer?.eventId ?? 0,
+      sharedViewSinceRef.current,
+    );
+    setStaleSavePeer(null);
     toast({
       title: "View saved",
       description: shared
@@ -9235,6 +9367,51 @@ export default function WebhookSubscriptions() {
                 </p>
               );
             })()}
+            {/*
+              Task #350 — proactive "teammate just saved" warning. When
+              an inbound shared_view_event for the same view name lands
+              while this dialog is open, surface a stronger banner than
+              the presence hint above (because the teammate isn't just
+              editing — they've already committed). The banner persists
+              until the admin either clicks Reload latest (which pulls
+              the new server copy into the live filter inputs) or Save
+              (which is then captured by the OCC modal if it actually
+              races). It will not clear on simple input changes, so
+              there's no way to dismiss it accidentally.
+            */}
+            {staleSavePeer && saveViewOpen && saveViewShared && isOrgAdmin && (
+              <div
+                data-testid="block-saved-view-stale-warning"
+                className="mt-2 flex items-start gap-2 rounded-md border border-amber-300 bg-amber-50 p-2 text-xs text-amber-900 dark:border-amber-800 dark:bg-amber-950/40 dark:text-amber-100"
+                role="alert"
+              >
+                <AlertTriangle className="h-4 w-4 mt-0.5 shrink-0" aria-hidden="true" />
+                <div className="flex-1 min-w-0">
+                  <div className="font-medium">A teammate just saved this view</div>
+                  <div className="mt-0.5">
+                    <span data-testid="text-saved-view-stale-actor">
+                      {staleSavePeer.actorName?.trim() || "Another admin"}
+                    </span>
+                    {" "}updated "{saveViewName.trim()}" while you were editing.
+                    Saving now will replace their changes — reload to see the latest first.
+                  </div>
+                  <div className="mt-2">
+                    <Button
+                      type="button"
+                      size="sm"
+                      variant="outline"
+                      onClick={() => {
+                        void reloadLatestForSaveDialog();
+                      }}
+                      data-testid="button-saved-view-reload-latest"
+                    >
+                      <RotateCw className="h-3.5 w-3.5 mr-1" aria-hidden="true" />
+                      Reload latest
+                    </Button>
+                  </div>
+                </div>
+              </div>
+            )}
             {isOrgAdmin && (
               <label
                 className="flex items-start gap-2 mt-2 rounded-md border border-input p-2 cursor-pointer"
