@@ -1,0 +1,276 @@
+import "./setup";
+import { describe, it, expect, beforeAll, afterAll } from "vitest";
+import { db } from "@workspace/db";
+import { sql, type SQL } from "drizzle-orm";
+import jwt from "jsonwebtoken";
+import type { Express } from "express";
+import supertest from "supertest";
+
+// Task #416 — CSV export of the shared-view audit history. The route
+// `GET /public-api/webhooks/saved-views/events.csv` mirrors the JSON
+// `/saved-views/events` endpoint's filter parsing (Task #358) and
+// streams every matching event — not just the visible page — as a
+// CSV file admins can attach to a ticket / compliance pack.
+//
+// We seed events directly via `recordSharedViewEvent` so the actor
+// being the caller doesn't trip the "skip-self" filter the public
+// upsert/delete routes apply at write time. The CSV route always runs
+// in includeSelf mode (the panel button passes includeSelf=1) so a
+// caller's own events DO appear in the export.
+
+let app: Express;
+let request: () => ReturnType<typeof supertest>;
+
+const TAG = `__svev416__${process.pid}`;
+const JWT_SECRET = process.env.SESSION_SECRET || "fallback-dev-secret";
+const ORG_ID = 991_416;
+
+let savedViewsTable = "webhook_saved_views";
+
+let adminAId = 0;
+let adminBId = 0;
+let adminAToken = "";
+
+interface ExecResult<T = Record<string, unknown>> { rows: T[] }
+async function exec<T = Record<string, unknown>>(q: SQL): Promise<ExecResult<T>> {
+  return (await db.execute(q)) as unknown as ExecResult<T>;
+}
+
+function makeToken(userId: number, sessionId: number, username: string, role: string) {
+  return jwt.sign(
+    { userId, username, role, branchId: null, sessionId, orgId: ORG_ID },
+    JWT_SECRET,
+    { expiresIn: "1h" },
+  );
+}
+
+// Quote-aware splitter so the assertions handle the RFC 4180 escaping
+// the route applies to view names containing commas, quotes, or
+// embedded newlines. Matches the field-level escaping used by the
+// existing delivery-audit CSV export.
+function parseCsvLine(line: string): string[] {
+  const fields: string[] = [];
+  let cur = "";
+  let i = 0;
+  let inQuotes = false;
+  while (i < line.length) {
+    const ch = line[i]!;
+    if (inQuotes) {
+      if (ch === '"') {
+        if (line[i + 1] === '"') { cur += '"'; i += 2; continue; }
+        inQuotes = false;
+        i++;
+        continue;
+      }
+      cur += ch;
+      i++;
+      continue;
+    }
+    if (ch === '"') { inQuotes = true; i++; continue; }
+    if (ch === ",") { fields.push(cur); cur = ""; i++; continue; }
+    cur += ch;
+    i++;
+  }
+  fields.push(cur);
+  return fields;
+}
+
+beforeAll(async () => {
+  const mod = await import("../app");
+  app = mod.default as Express;
+  request = () => supertest(app);
+
+  const sv = await import("../services/public-api/saved-views");
+  await sv.bootstrapSavedViews();
+  savedViewsTable = sv.getSavedViewsTable();
+
+  const ua = await exec<{ id: number }>(sql`
+    INSERT INTO auth_users (username, password_hash, full_name, role, branch_id, is_active)
+    VALUES (${`${TAG}-a`}, 'x', ${"Audit Alex"}, 'org_admin', NULL, true) RETURNING id
+  `);
+  adminAId = Number(ua.rows[0]!.id);
+  const ub = await exec<{ id: number }>(sql`
+    INSERT INTO auth_users (username, password_hash, full_name, role, branch_id, is_active)
+    VALUES (${`${TAG}-b`}, 'x', ${"Audit Bailey"}, 'org_admin', NULL, true) RETURNING id
+  `);
+  adminBId = Number(ub.rows[0]!.id);
+
+  const sa = await exec<{ id: number }>(sql`
+    INSERT INTO auth_sessions (user_id, branch_id, last_active_at, expires_at, is_active)
+    VALUES (${adminAId}, NULL, now(), now() + interval '1 hour', true) RETURNING id
+  `);
+  adminAToken = makeToken(adminAId, Number(sa.rows[0]!.id), `${TAG}-a`, "org_admin");
+
+  await exec(sql`DELETE FROM ${sql.identifier(savedViewsTable)} WHERE org_id = ${ORG_ID}`);
+  await exec(sql`DELETE FROM webhook_shared_view_events WHERE org_id = ${ORG_ID}`);
+
+  // Seed five broadcast events spanning two actors, three view names,
+  // and both action types so each filter axis the route exposes has
+  // something to narrow on. Includes a view name with a comma + a
+  // quote so the RFC 4180 escaping is exercised end-to-end.
+  await sv.recordSharedViewEvent({
+    orgId: ORG_ID, actorUserId: adminBId, viewName: "Audit view 1", action: "updated",
+  });
+  await sv.recordSharedViewEvent({
+    orgId: ORG_ID, actorUserId: adminAId, viewName: "Audit view 1", action: "updated",
+  });
+  await sv.recordSharedViewEvent({
+    orgId: ORG_ID, actorUserId: adminBId, viewName: "Audit view 2", action: "updated",
+  });
+  await sv.recordSharedViewEvent({
+    orgId: ORG_ID, actorUserId: adminAId, viewName: "Audit view 2", action: "deleted",
+  });
+  await sv.recordSharedViewEvent({
+    orgId: ORG_ID, actorUserId: adminBId,
+    viewName: 'Comma, "quoted" view',
+    action: "updated",
+  });
+});
+
+afterAll(async () => {
+  try {
+    await exec(sql`DELETE FROM ${sql.identifier(savedViewsTable)} WHERE org_id = ${ORG_ID}`);
+    await exec(sql`DELETE FROM webhook_shared_view_events WHERE org_id = ${ORG_ID}`);
+  } catch { /* best-effort */ }
+});
+
+describe("Task #416: shared-view audit history CSV export", () => {
+  it("returns a CSV attachment with the documented header columns", async () => {
+    const res = await request()
+      .get("/api/public-api/webhooks/saved-views/events.csv?includeSelf=1")
+      .set("Authorization", `Bearer ${adminAToken}`);
+    expect(res.status).toBe(200);
+    expect(res.headers["content-type"]).toMatch(/text\/csv/);
+    expect(res.headers["content-disposition"]).toMatch(/attachment;\s*filename=/);
+    expect(res.headers["content-disposition"]).toMatch(/shared-view-events-/);
+
+    const lines = res.text.split("\n").filter((l) => l.length > 0);
+    expect(lines[0]).toBe("id,timestamp,editor_id,editor_name,view_name,action");
+    // The seeded events plus any others under this org id (none) give
+    // us at least the five rows we wrote in beforeAll.
+    expect(lines.length).toBeGreaterThanOrEqual(1 + 5);
+  });
+
+  it("includeSelf=1 returns every event in the org including the caller's own", async () => {
+    const res = await request()
+      .get("/api/public-api/webhooks/saved-views/events.csv?includeSelf=1")
+      .set("Authorization", `Bearer ${adminAToken}`);
+    expect(res.status).toBe(200);
+    const dataLines = res.text.split("\n").slice(1).filter((l) => l.length > 0);
+    const ours = dataLines
+      .map(parseCsvLine)
+      .filter((f) => f[5] === "updated" || f[5] === "deleted")
+      .filter((f) => /Audit view \d|Comma/.test(f[4]!));
+    // Caller is admin A; with includeSelf=1 BOTH actors appear.
+    const actorIds = new Set(ours.map((f) => f[2]));
+    expect(actorIds.has(String(adminAId))).toBe(true);
+    expect(actorIds.has(String(adminBId))).toBe(true);
+    // ISO timestamp on every row (ends with Z).
+    for (const f of ours) {
+      expect(f[1]).toMatch(/^\d{4}-\d{2}-\d{2}T.+Z$/);
+    }
+  });
+
+  it("re-uses the editor / view-name / action filters from the panel", async () => {
+    // Filter to deletes by Alex only — only one seeded row matches
+    // ("Audit view 2" deleted by adminA).
+    const res = await request()
+      .get(`/api/public-api/webhooks/saved-views/events.csv?includeSelf=1&actorUserId=${adminAId}&action=deleted`)
+      .set("Authorization", `Bearer ${adminAToken}`);
+    expect(res.status).toBe(200);
+    const dataLines = res.text.split("\n").slice(1).filter((l) => l.length > 0);
+    const ours = dataLines
+      .map(parseCsvLine)
+      .filter((f) => /Audit view \d|Comma/.test(f[4]!));
+    expect(ours.length).toBe(1);
+    expect(ours[0]![2]).toBe(String(adminAId));
+    expect(ours[0]![4]).toBe("Audit view 2");
+    expect(ours[0]![5]).toBe("deleted");
+  });
+
+  it("substring view-name match composes with the actor + action filters", async () => {
+    // Narrow to "view 1" updates by Bailey — exactly one seeded row.
+    const res = await request()
+      .get(`/api/public-api/webhooks/saved-views/events.csv?includeSelf=1&actorUserId=${adminBId}&action=updated&viewName=view+1`)
+      .set("Authorization", `Bearer ${adminAToken}`);
+    expect(res.status).toBe(200);
+    const dataLines = res.text.split("\n").slice(1).filter((l) => l.length > 0);
+    const ours = dataLines
+      .map(parseCsvLine)
+      .filter((f) => /Audit view \d|Comma/.test(f[4]!));
+    expect(ours.length).toBe(1);
+    expect(ours[0]![4]).toBe("Audit view 1");
+    expect(ours[0]![2]).toBe(String(adminBId));
+  });
+
+  it("an empty filter result still downloads a header-only CSV (not a 404)", async () => {
+    const res = await request()
+      .get("/api/public-api/webhooks/saved-views/events.csv?includeSelf=1&viewName=__nothing-matches-this__")
+      .set("Authorization", `Bearer ${adminAToken}`);
+    expect(res.status).toBe(200);
+    expect(res.headers["content-type"]).toMatch(/text\/csv/);
+    const lines = res.text.split("\n").filter((l) => l.length > 0);
+    expect(lines.length).toBe(1);
+    expect(lines[0]).toBe("id,timestamp,editor_id,editor_name,view_name,action");
+  });
+
+  it("escapes commas, quotes, and other CSV-significant characters in view names", async () => {
+    const res = await request()
+      .get("/api/public-api/webhooks/saved-views/events.csv?includeSelf=1&viewName=Comma")
+      .set("Authorization", `Bearer ${adminAToken}`);
+    expect(res.status).toBe(200);
+    const dataLines = res.text.split("\n").slice(1).filter((l) => l.length > 0);
+    expect(dataLines.length).toBe(1);
+    // The literal cell — quotes doubled, whole field wrapped — should
+    // be `"Comma, ""quoted"" view"`. Parsing it back through the
+    // splitter must recover the original string.
+    expect(dataLines[0]).toContain('"Comma, ""quoted"" view"');
+    const parsed = parseCsvLine(dataLines[0]!);
+    expect(parsed[4]).toBe('Comma, "quoted" view');
+  });
+
+  it("rejects callers without the admin role", async () => {
+    // A staff token without org_admin / super_admin / branch_admin
+    // should be turned away by requireRole. Spin up a real doctor
+    // user + session so the auth middleware passes its session
+    // lookup and the role check is what actually rejects the call.
+    const ud = await exec<{ id: number }>(sql`
+      INSERT INTO auth_users (username, password_hash, full_name, role, branch_id, is_active)
+      VALUES (${`${TAG}-doc`}, 'x', ${"Doc Drew"}, 'doctor', NULL, true) RETURNING id
+    `);
+    const docId = Number(ud.rows[0]!.id);
+    const sd = await exec<{ id: number }>(sql`
+      INSERT INTO auth_sessions (user_id, branch_id, last_active_at, expires_at, is_active)
+      VALUES (${docId}, NULL, now(), now() + interval '1 hour', true) RETURNING id
+    `);
+    const docToken = makeToken(docId, Number(sd.rows[0]!.id), `${TAG}-doc`, "doctor");
+    const res = await request()
+      .get("/api/public-api/webhooks/saved-views/events.csv?includeSelf=1")
+      .set("Authorization", `Bearer ${docToken}`);
+    expect(res.status).toBe(403);
+  });
+
+  it("returns every matching row even when the count exceeds the JSON list cap of 100", async () => {
+    // Seed beyond the JSON-list cap so the streaming export must
+    // walk multiple internal batches. We tag these rows with a
+    // unique view-name prefix so the assertion is unaffected by
+    // the seed events from earlier in this file.
+    const sv = await import("../services/public-api/saved-views");
+    const BULK_TAG = `bulk-${TAG}`;
+    const COUNT = 120;
+    for (let i = 0; i < COUNT; i++) {
+      await sv.recordSharedViewEvent({
+        orgId: ORG_ID,
+        actorUserId: adminBId,
+        viewName: `${BULK_TAG}-${i}`,
+        action: "updated",
+      });
+    }
+    const res = await request()
+      .get(`/api/public-api/webhooks/saved-views/events.csv?includeSelf=1&viewName=${encodeURIComponent(BULK_TAG)}`)
+      .set("Authorization", `Bearer ${adminAToken}`);
+    expect(res.status).toBe(200);
+    const dataLines = res.text.split("\n").slice(1).filter((l) => l.length > 0);
+    expect(dataLines.length).toBe(COUNT);
+  });
+});

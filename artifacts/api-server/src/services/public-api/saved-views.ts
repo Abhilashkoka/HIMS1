@@ -1877,6 +1877,138 @@ export async function listSharedViewEvents(opts: {
 }
 
 /**
+ * Streaming variant of `listSharedViewEvents` for CSV export
+ * (Task #416). The JSON list endpoint caps `limit` at 100 because
+ * the audit panel only ever renders one screen at a time, but the
+ * CSV export needs every event that matches the active filters —
+ * not just the visible page — and a busy org could easily have
+ * thousands of rows inside the retention window. Yielding in
+ * batches (default 500, capped at 1000) keeps the table scan
+ * incremental and lets the route flush rows to the response
+ * stream as it goes, so memory stays bounded regardless of how
+ * many events the filter set matches.
+ *
+ * Uses the same WHERE-clause shape as `listSharedViewEvents`
+ * (excludeUserId, actorUserId, viewName, action, targetedFor) so
+ * the CSV reflects the same scope an admin sees in the panel; an
+ * empty match yields zero batches and the route writes a
+ * header-only CSV.
+ *
+ * Pagination uses `id < beforeId` rather than OFFSET so each
+ * batch is a single index seek and the iterator is unaffected by
+ * concurrent inserts (a brand-new event landing mid-export simply
+ * stays out of the snapshot — newer than the highest id we've
+ * already walked past).
+ */
+export async function* streamSharedViewEvents(opts: {
+  orgId: number;
+  excludeUserId?: number;
+  actorUserId?: number;
+  viewName?: string;
+  action?: SharedViewEventAction;
+  targetedFor?: number;
+  batchSize?: number;
+}): AsyncGenerator<SharedViewEvent[]> {
+  await bootstrapSavedViews();
+  const { orgId } = opts;
+  const batchSize = Math.min(Math.max(opts.batchSize ?? 500, 1), 1000);
+
+  const excludeSql =
+    opts.excludeUserId !== undefined && Number.isFinite(opts.excludeUserId)
+      ? sql`AND actor_user_id <> ${opts.excludeUserId}`
+      : sql``;
+  const targetSql =
+    opts.targetedFor !== undefined && Number.isFinite(opts.targetedFor)
+      ? sql`AND (target_user_id IS NULL OR target_user_id = ${opts.targetedFor})`
+      : sql`AND target_user_id IS NULL`;
+  const actorFilterSql =
+    opts.actorUserId !== undefined && Number.isFinite(opts.actorUserId)
+      ? sql`AND actor_user_id = ${opts.actorUserId}`
+      : sql``;
+  const trimmedViewName = (opts.viewName ?? "").trim();
+  const viewFilterSql = trimmedViewName.length > 0
+    ? sql`AND view_name ILIKE ${
+        "%"
+        + trimmedViewName.replace(/\\/g, "\\\\").replace(/%/g, "\\%").replace(/_/g, "\\_")
+        + "%"
+      } ESCAPE '\\'`
+    : sql``;
+  const actionFilterSql =
+    opts.action === "updated"
+    || opts.action === "deleted"
+    || opts.action === "hidden_by"
+      ? sql`AND action = ${opts.action}`
+      : sql``;
+
+  let beforeId: number | null = null;
+  // Hard upper bound on the number of batches per export. Even at
+  // the 30-day default retention an active org won't come close to
+  // this, but it stops a corrupt cursor (or a bug that fails to
+  // advance `beforeId`) from looping forever and pinning the API
+  // process. 1000 batches × 1000 rows = one million events, which
+  // is several orders of magnitude beyond the realistic ceiling.
+  const MAX_BATCHES = 1000;
+  for (let i = 0; i < MAX_BATCHES; i++) {
+    const beforeSql = beforeId !== null ? sql`AND id < ${beforeId}` : sql``;
+    const rows = await db.execute(sql`
+      SELECT id, actor_user_id, actor_name, view_name, action, created_at,
+             filters_snapshot, target_user_id
+      FROM webhook_shared_view_events
+      WHERE org_id = ${orgId}
+        ${excludeSql}
+        ${beforeSql}
+        ${targetSql}
+        ${actorFilterSql}
+        ${viewFilterSql}
+        ${actionFilterSql}
+      ORDER BY id DESC
+      LIMIT ${batchSize}
+    `);
+    const list = (rows as unknown as { rows: Array<{
+      id: number; actor_user_id: number; actor_name: string | null;
+      view_name: string; action: string; created_at: string | Date;
+      filters_snapshot: SharedViewEventSnapshot | string | null;
+      target_user_id: number | null;
+    }> }).rows;
+    if (list.length === 0) break;
+    const events: SharedViewEvent[] = list.map((r) => ({
+      id: Number(r.id),
+      actorUserId: Number(r.actor_user_id),
+      actorName: r.actor_name,
+      viewName: r.view_name,
+      action: (
+        r.action === "deleted"
+          ? "deleted"
+          : r.action === "hidden_by"
+            ? "hidden_by"
+            : "updated"
+      ) as SharedViewEventAction,
+      createdAt: r.created_at instanceof Date
+        ? r.created_at.toISOString()
+        : new Date(String(r.created_at)).toISOString(),
+      snapshot: parseSnapshot(r.filters_snapshot),
+      targetUserId: r.target_user_id != null ? Number(r.target_user_id) : null,
+    }));
+    yield events;
+    if (list.length < batchSize) break;
+    // Rows came back DESC (newest first); the smallest id in the
+    // batch (last entry) is the next paging cursor.
+    beforeId = events[events.length - 1]!.id;
+    // If this was the final allowed batch and the previous page was
+    // still full, the export is being truncated. Surface that loudly
+    // so operators can investigate (corrupt cursor, retention misconfig,
+    // or a real org that has grown past one million events) instead of
+    // a silent partial CSV.
+    if (i === MAX_BATCHES - 1 && list.length === batchSize) {
+      console.error(
+        `[PublicAPI] streamSharedViewEvents hit MAX_BATCHES=${MAX_BATCHES} `
+          + `for orgId=${orgId} (lastBeforeId=${beforeId}); export was truncated.`,
+      );
+    }
+  }
+}
+
+/**
  * Distinct (actorUserId, actorName) pairs that appear in the org's
  * shared-view event log, used to populate the "editor" filter
  * dropdown in the audit panel (Task #358). Reads from the same

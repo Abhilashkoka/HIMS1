@@ -61,6 +61,7 @@ import {
   normalizeView,
   recordSharedViewEvent,
   listSharedViewEvents,
+  streamSharedViewEvents,
   listSharedViewEventActors,
   getSharedViewEventsRetentionStats,
   getSharedViewEventsPurgeHistory,
@@ -1074,6 +1075,110 @@ router.get(
     if (userId == null) { res.status(401).json({ error: "no_user" }); return; }
     const actors = await listSharedViewEventActors({ orgId: orgIdOf(req) });
     res.json({ actors });
+  }
+);
+
+// Task #416 — CSV export of the shared-view audit history. Mirrors
+// the JSON `/saved-views/events` endpoint above so the panel's
+// active filters (editor / view-name / action — Task #358) translate
+// directly to the file an admin downloads. Streams the matching
+// events out as the response is being written so a large export
+// doesn't have to materialise every row in memory; the underlying
+// `streamSharedViewEvents` paginates the table newest-first via
+// `id < beforeId` so concurrent inserts during the export simply
+// stay out of the snapshot.
+//
+// An empty filter result still writes the header row (no body
+// rows) — admins should get a downloadable file rather than a 404
+// or a JSON error when their filters happen to match nothing.
+router.get(
+  "/public-api/webhooks/saved-views/events.csv",
+  requireAuth,
+  requireRole("org_admin", "super_admin", "branch_admin"),
+  async (req, res) => {
+    const userId = userIdOf(req);
+    if (userId == null) { res.status(401).json({ error: "no_user" }); return; }
+    // Same param-parsing shape as the JSON list route so the audit
+    // panel's existing filter state can be re-passed verbatim. We
+    // intentionally drop the `sinceId` / `beforeId` / `limit`
+    // params: the export is a snapshot of EVERY matching row, not a
+    // page of the panel feed, so honouring those would silently cap
+    // the file and miss the point of a "download everything" button.
+    const includeSelfRaw = String(req.query.includeSelf ?? "").toLowerCase();
+    const includeSelf = includeSelfRaw === "1" || includeSelfRaw === "true";
+    const actorRaw = Number(req.query.actorUserId);
+    const actorUserId = Number.isFinite(actorRaw) && actorRaw > 0
+      ? Math.floor(actorRaw)
+      : undefined;
+    const viewNameRaw = req.query.viewName;
+    const viewName = typeof viewNameRaw === "string" && viewNameRaw.trim().length > 0
+      ? viewNameRaw.slice(0, 200)
+      : undefined;
+    const actionRaw = String(req.query.action ?? "").toLowerCase();
+    const action =
+      actionRaw === "updated"
+      || actionRaw === "deleted"
+      || actionRaw === "hidden_by"
+        ? (actionRaw as "updated" | "deleted" | "hidden_by")
+        : undefined;
+
+    // RFC 4180 escaping: any field containing comma / quote / CR / LF
+    // is wrapped in double-quotes, with embedded quotes doubled.
+    // Mirrors the helper used by the delivery-audit CSV route so the
+    // two exports parse identically in Excel / Sheets.
+    const csvEscape = (val: unknown): string => {
+      const s = val == null ? "" : String(val);
+      if (s.includes(",") || s.includes('"') || s.includes("\n") || s.includes("\r")) {
+        return '"' + s.replace(/"/g, '""') + '"';
+      }
+      return s;
+    };
+
+    res.setHeader("Content-Type", "text/csv; charset=utf-8");
+    // Date-stamp the filename so an admin who exports daily ends up
+    // with a chronological pile of files rather than ten copies of
+    // `shared-view-events.csv` overwriting each other in Downloads.
+    const stamp = new Date().toISOString().slice(0, 10);
+    res.setHeader(
+      "Content-Disposition",
+      `attachment; filename="shared-view-events-${stamp}.csv"`,
+    );
+
+    // Header row — task spec calls out the exact columns. Written
+    // up-front (before iterating) so an empty filter match still
+    // produces a well-formed file rather than a 0-byte download.
+    const headers = [
+      "id", "timestamp", "editor_id", "editor_name", "view_name", "action",
+    ];
+    res.write(headers.join(",") + "\n");
+
+    for await (const batch of streamSharedViewEvents({
+      orgId: orgIdOf(req),
+      // Mirror the JSON route's includeSelf semantics: the audit
+      // panel always passes includeSelf=1 (admins want to see their
+      // own edits in the export); omitting it falls back to the
+      // toast-pipeline behaviour of excluding the caller and
+      // OR-in-ing addressed-to-them events so a downstream automated
+      // consumer would get the same scope as their toast feed.
+      ...(includeSelf ? {} : { excludeUserId: userId }),
+      ...(actorUserId !== undefined ? { actorUserId } : {}),
+      ...(viewName !== undefined ? { viewName } : {}),
+      ...(action !== undefined ? { action } : {}),
+      ...(includeSelf ? {} : { targetedFor: userId }),
+    })) {
+      for (const ev of batch) {
+        res.write([
+          ev.id,
+          ev.createdAt,
+          ev.actorUserId,
+          ev.actorName ?? "",
+          ev.viewName,
+          ev.action,
+        ].map(csvEscape).join(",") + "\n");
+      }
+    }
+
+    res.end();
   }
 );
 

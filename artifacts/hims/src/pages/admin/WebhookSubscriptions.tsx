@@ -21,7 +21,7 @@ import {
   AlertDialogHeader,
   AlertDialogTitle,
 } from "@/components/ui/alert-dialog";
-import { Webhook, Plus, Trash2, GitBranch, Globe, Send, RotateCw, RotateCcw, ChevronRight, Copy, Tags, Database, Info, AlertTriangle, LineChart as LineChartIcon, ArrowDown, ArrowUp, ArrowUpDown, Bookmark, X, GripVertical, Users, Pin, PinOff, EyeOff, Eye, Share2, Bell, BellOff } from "lucide-react";
+import { Webhook, Plus, Trash2, GitBranch, Globe, Send, RotateCw, RotateCcw, ChevronRight, Copy, Tags, Database, Info, AlertTriangle, LineChart as LineChartIcon, ArrowDown, ArrowUp, ArrowUpDown, Bookmark, X, GripVertical, Users, Pin, PinOff, EyeOff, Eye, Share2, Bell, BellOff, Download } from "lucide-react";
 import {
   ComposedChart, Bar, Line, XAxis, YAxis, Tooltip, ResponsiveContainer,
   CartesianGrid, ReferenceLine, Cell, Legend,
@@ -1962,6 +1962,11 @@ export default function WebhookSubscriptions() {
   const [historyHasMoreOlder, setHistoryHasMoreOlder] = useState(true);
   const [historyLoadingOlder, setHistoryLoadingOlder] = useState(false);
   const [historyError, setHistoryError] = useState<string | null>(null);
+  // Task #416 — local "in flight" gate for the Download CSV button so
+  // double-clicks don't fire two parallel exports against the
+  // streaming server route. Cleared in the button's finally block so
+  // a failed download still re-enables the control.
+  const [historyDownloading, setHistoryDownloading] = useState(false);
   // Reset older-page state whenever the active admin changes (shared
   // browser / user switch) — otherwise the previous admin's older
   // pages would leak into the next admin's panel.
@@ -8301,32 +8306,106 @@ export default function WebhookSubscriptions() {
                 : `Showing the ${combinedAuditEvents.length} most recent change${combinedAuditEvents.length === 1 ? "" : "s"}${hasAnyHistoryFilter ? " matching your filters" : " across your org"}.`}
             </CardDescription>
           </div>
-          <Button
-            size="sm"
-            variant="outline"
-            onClick={() => {
-              setHistoryError(null);
-              setHistoryOlderPages([]);
-              setHistoryHasMoreOlder(true);
-              void qc.invalidateQueries({
-                queryKey: [
-                  "public-api-webhooks-shared-view-events-history",
-                  userIdForMigration,
-                ],
-              });
-              void qc.invalidateQueries({
-                queryKey: [
-                  "public-api-webhooks-shared-view-events-actors",
-                  userIdForMigration,
-                ],
-              });
-            }}
-            disabled={auditHistoryQuery.isFetching}
-            data-testid="button-shared-view-history-refresh"
-          >
-            <RotateCw className={`h-4 w-4 mr-1 ${auditHistoryQuery.isFetching ? "animate-spin" : ""}`} />
-            Refresh
-          </Button>
+          <div className="flex items-center gap-2">
+            {/* Task #416 — download every event matching the active
+                filter set (not just the visible page) as a CSV. The
+                server route mirrors the same filter-parsing code as
+                the JSON list endpoint so the file admins receive
+                lines up exactly with what the panel is showing.
+                Disabled while the panel itself is still loading so
+                we don't fire a streaming export against a request
+                state the user hasn't seen yet. */}
+            <Button
+              size="sm"
+              variant="outline"
+              disabled={auditHistoryQuery.isLoading || historyDownloading}
+              onClick={async () => {
+                setHistoryDownloading(true);
+                try {
+                  const params = new URLSearchParams();
+                  params.set("includeSelf", "1");
+                  if (activeHistoryFilters.actorUserId !== null) {
+                    params.set("actorUserId", String(activeHistoryFilters.actorUserId));
+                  }
+                  if (activeHistoryFilters.viewName.length > 0) {
+                    params.set("viewName", activeHistoryFilters.viewName);
+                  }
+                  if (activeHistoryFilters.action !== "all") {
+                    params.set("action", activeHistoryFilters.action);
+                  }
+                  const res = await authFetch(
+                    `${API}/public-api/webhooks/saved-views/events.csv?${params.toString()}`,
+                  );
+                  if (!res.ok) {
+                    // Try to surface the JSON error shape the route
+                    // returns on auth failures; fall back to the
+                    // status code if the body isn't JSON (the
+                    // happy-path response is text/csv, not JSON).
+                    let msg = `Download failed (${res.status})`;
+                    try {
+                      const body = await res.json();
+                      if (body && typeof body.error === "string") {
+                        msg = body.error;
+                      }
+                    } catch { /* not JSON */ }
+                    throw new Error(msg);
+                  }
+                  const blob = await res.blob();
+                  const url = URL.createObjectURL(blob);
+                  const a = document.createElement("a");
+                  a.href = url;
+                  // Same date-stamped filename the server sets via
+                  // Content-Disposition; we re-derive it here so
+                  // browsers that fall back to the link's download
+                  // attribute still get the dated name.
+                  const stamp = new Date().toISOString().slice(0, 10);
+                  a.download = `shared-view-events-${stamp}.csv`;
+                  document.body.appendChild(a);
+                  a.click();
+                  a.remove();
+                  URL.revokeObjectURL(url);
+                } catch (e) {
+                  toast({
+                    title: "Couldn't export CSV",
+                    description: (e as Error).message,
+                    variant: "destructive",
+                  });
+                } finally {
+                  setHistoryDownloading(false);
+                }
+              }}
+              data-testid="button-shared-view-history-download-csv"
+            >
+              <Download className="h-4 w-4 mr-1" />
+              {historyDownloading ? "Preparing…" : "Download CSV"}
+            </Button>
+            <Button
+              size="sm"
+              variant="outline"
+              onClick={() => {
+                setHistoryError(null);
+                setHistoryOlderPages([]);
+                setHistoryHasMoreOlder(true);
+                void qc.invalidateQueries({
+                  queryKey: [
+                    "public-api-webhooks-shared-view-events-history",
+                    userIdForMigration,
+                  ],
+                });
+                void qc.invalidateQueries({
+                  queryKey: [
+                    "public-api-webhooks-shared-view-events-actors",
+                    userIdForMigration,
+                  ],
+                });
+              }}
+              disabled={auditHistoryQuery.isFetching}
+              data-testid="button-shared-view-history-refresh"
+            >
+              <RotateCw className={`h-4 w-4 mr-1 ${auditHistoryQuery.isFetching ? "animate-spin" : ""}`} />
+              Refresh
+            </Button>
+          </div>
         </CardHeader>
         <CardContent className="space-y-2">
           {/* Task #358 — filter controls. Editor dropdown sources its
