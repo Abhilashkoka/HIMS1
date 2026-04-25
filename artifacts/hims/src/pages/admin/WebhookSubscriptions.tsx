@@ -9337,7 +9337,7 @@ export default function WebhookSubscriptions() {
                       Couldn't load recent changes.
                     </p>
                   ) : (
-                    rows.map((entry) => {
+                    rows.map((entry, idx) => {
                       // Reuse the same relative-time bucketing the
                       // chip tooltip uses (just now / N minutes / N
                       // hours / N days / N months) so the two hints on
@@ -9382,6 +9382,69 @@ export default function WebhookSubscriptions() {
                       if (v.subUrlQuery) parts.push(`url:${v.subUrlQuery}`);
                       parts.push(`${v.pageSize}/page`);
                       const summary = parts.join(" · ");
+                      // Task #370 — render a small diff fragment under
+                      // the summary so admins can see at a glance which
+                      // field actually changed between this archived
+                      // baseline and what came after it. The comparison
+                      // target is the NEXT-newer entry in the history
+                      // list (rows are sorted newest-first, so for
+                      // index i>0 that's rows[i-1]); for the topmost
+                      // archive row it's the LIVE default. Without
+                      // this, the admin has to mentally diff two
+                      // summaries side-by-side to figure out "wait,
+                      // what did I actually change?" — the breadcrumb
+                      // doesn't really answer that question on its own.
+                      //
+                      // When the live default has been cleared (the
+                      // topmost row's "next" is null) we surface a
+                      // single "Default later cleared" hint instead of
+                      // emitting a per-field "→ cleared" line for
+                      // everything. When two consecutive archive
+                      // snapshots are byte-identical (e.g. a no-op
+                      // PUT that re-saved the same default), we render
+                      // a "No changes" hint so the row doesn't look
+                      // mysteriously empty.
+                      const FIELD_LABELS: Record<keyof DefaultView, string> = {
+                        subSort: "sort",
+                        minMb: "min_mb",
+                        minRows: "min_rows",
+                        subUrlQuery: "url",
+                        pageSize: "page_size",
+                      };
+                      const fmt = (
+                        field: keyof DefaultView,
+                        value: DefaultView[keyof DefaultView],
+                      ): string => {
+                        if (field === "subSort") {
+                          return value
+                            ? String(value).replace(/_/g, " ")
+                            : "default";
+                        }
+                        if (
+                          field === "minMb" ||
+                          field === "minRows" ||
+                          field === "subUrlQuery"
+                        ) {
+                          return value && value !== "" ? String(value) : "—";
+                        }
+                        return String(value);
+                      };
+                      const next: DefaultView | null =
+                        idx === 0 ? defaultView : rows[idx - 1].view;
+                      const diffParts: string[] = [];
+                      if (next !== null) {
+                        for (const field of Object.keys(
+                          FIELD_LABELS,
+                        ) as Array<keyof DefaultView>) {
+                          const a = v[field];
+                          const b = next[field];
+                          if (a !== b) {
+                            diffParts.push(
+                              `${FIELD_LABELS[field]} ${fmt(field, a)} → ${fmt(field, b)}`,
+                            );
+                          }
+                        }
+                      }
                       return (
                         <div
                           key={entry.id}
@@ -9403,6 +9466,34 @@ export default function WebhookSubscriptions() {
                             >
                               {summary}
                             </p>
+                            {next === null ? (
+                              <p
+                                className="text-xs italic text-muted-foreground truncate"
+                                title="Your Default view was cleared after this baseline, so every field is gone now."
+                                data-testid={`text-default-view-history-diff-${entry.id}`}
+                                data-diff-kind="cleared"
+                              >
+                                Default later cleared
+                              </p>
+                            ) : diffParts.length === 0 ? (
+                              <p
+                                className="text-xs italic text-muted-foreground truncate"
+                                title="This snapshot is identical to the next one — likely a no-op save that didn't change any field."
+                                data-testid={`text-default-view-history-diff-${entry.id}`}
+                                data-diff-kind="none"
+                              >
+                                No changes
+                              </p>
+                            ) : (
+                              <p
+                                className="text-xs text-muted-foreground truncate"
+                                title={diffParts.join(" · ")}
+                                data-testid={`text-default-view-history-diff-${entry.id}`}
+                                data-diff-kind="changes"
+                              >
+                                {diffParts.join(" · ")}
+                              </p>
+                            )}
                           </div>
                           <Button
                             type="button"
