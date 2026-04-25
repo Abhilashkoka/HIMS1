@@ -29,6 +29,9 @@ function DraggableTabsList({ tabs, onReorder, className, triggerClassName }: Dra
   const [kbGrabbedValue, setKbGrabbedValue] = useState<string | null>(null);
   const [kbOrigIdx, setKbOrigIdx] = useState<number | null>(null);
   const [announcement, setAnnouncement] = useState("");
+  // Task #488: insertion-line cue for the keyboard-grabbed tab.
+  const [kbDropNeighborValue, setKbDropNeighborValue] = useState<string | null>(null);
+  const [kbDropNeighborSide, setKbDropNeighborSide] = useState<"left" | "right" | null>(null);
 
   const handleDragStart = useCallback((e: React.DragEvent, idx: number) => {
     dragNode.current = e.currentTarget as HTMLElement;
@@ -90,10 +93,14 @@ function DraggableTabsList({ tabs, onReorder, className, triggerClassName }: Dra
       if (isGrabbed) {
         setKbGrabbedValue(null);
         setKbOrigIdx(null);
+        setKbDropNeighborValue(null);
+        setKbDropNeighborSide(null);
         setAnnouncement(`Dropped ${label} at position ${currentIdx + 1} of ${total}.`);
       } else if (kbGrabbedValue === null) {
         setKbGrabbedValue(value);
         setKbOrigIdx(currentIdx);
+        setKbDropNeighborValue(null);
+        setKbDropNeighborSide(null);
         setAnnouncement(
           `Picked up ${label}. Position ${currentIdx + 1} of ${total}. Use arrow keys to move, Space to drop, Escape to cancel.`,
         );
@@ -110,7 +117,12 @@ function DraggableTabsList({ tabs, onReorder, className, triggerClassName }: Dra
       e.preventDefault();
       e.stopPropagation();
       if (currentIdx > 0) {
+        // After the swap the displaced neighbour sits to the RIGHT
+        // of the grabbed tab, so the cue lights its LEFT edge.
+        const neighbourValue = tabs[currentIdx - 1].value;
         reorderByIdx(currentIdx, currentIdx - 1);
+        setKbDropNeighborValue(neighbourValue);
+        setKbDropNeighborSide("left");
         setAnnouncement(`${label}, position ${currentIdx} of ${total}.`);
       }
       return;
@@ -119,7 +131,10 @@ function DraggableTabsList({ tabs, onReorder, className, triggerClassName }: Dra
       e.preventDefault();
       e.stopPropagation();
       if (currentIdx < total - 1) {
+        const neighbourValue = tabs[currentIdx + 1].value;
         reorderByIdx(currentIdx, currentIdx + 1);
+        setKbDropNeighborValue(neighbourValue);
+        setKbDropNeighborSide("right");
         setAnnouncement(`${label}, position ${currentIdx + 2} of ${total}.`);
       }
       return;
@@ -134,6 +149,8 @@ function DraggableTabsList({ tabs, onReorder, className, triggerClassName }: Dra
       setAnnouncement(`Cancelled. ${label} returned to position ${restoreTo + 1} of ${total}.`);
       setKbGrabbedValue(null);
       setKbOrigIdx(null);
+      setKbDropNeighborValue(null);
+      setKbDropNeighborSide(null);
     }
   };
 
@@ -151,6 +168,18 @@ function DraggableTabsList({ tabs, onReorder, className, triggerClassName }: Dra
       <TabsList className={cn("h-10 bg-transparent gap-0 p-0 w-max", className)}>
         {tabs.map((tab, idx) => {
           const isKbGrabbed = kbGrabbedValue === tab.value;
+          const isKbDropNeighbor =
+            kbGrabbedValue !== null
+            && kbGrabbedValue !== tab.value
+            && kbDropNeighborValue === tab.value
+            && kbDropNeighborSide !== null;
+          const kbDropLeft = isKbDropNeighbor && kbDropNeighborSide === "left";
+          const kbDropRight = isKbDropNeighbor && kbDropNeighborSide === "right";
+          const kbDropSide: "left" | "right" | "" = kbDropLeft
+            ? "left"
+            : kbDropRight
+              ? "right"
+              : "";
           return (
             <Fragment key={tab.value}>
               <button
@@ -166,7 +195,7 @@ function DraggableTabsList({ tabs, onReorder, className, triggerClassName }: Dra
                 }}
                 className={cn(
                   "flex h-8 w-3 items-center justify-center rounded-sm text-muted-foreground/40 hover:text-muted-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-1",
-                  isKbGrabbed && "ring-2 ring-primary text-foreground",
+                  isKbGrabbed && "text-foreground",
                 )}
                 title={
                   isKbGrabbed
@@ -195,13 +224,24 @@ function DraggableTabsList({ tabs, onReorder, className, triggerClassName }: Dra
                 className={cn(
                   triggerClassName,
                   "select-none cursor-grab active:cursor-grabbing",
-                  isKbGrabbed && "ring-2 ring-primary",
-                  dragOverIdx === idx && draggedIdx !== null && draggedIdx < idx && "border-r-2 !border-r-primary",
-                  dragOverIdx === idx && draggedIdx !== null && draggedIdx > idx && "border-l-2 !border-l-primary",
+                  isKbGrabbed && "opacity-50",
+                  ((dragOverIdx === idx && draggedIdx !== null && draggedIdx < idx) || kbDropRight) && "border-r-2 !border-r-primary",
+                  ((dragOverIdx === idx && draggedIdx !== null && draggedIdx > idx) || kbDropLeft) && "border-l-2 !border-l-primary",
                 )}
+                data-testid={`tab-${tab.value}`}
+                data-kb-drop-side={kbDropSide}
+                data-kb-grabbed={isKbGrabbed ? "1" : "0"}
               >
                 {tab.icon}
                 {tab.label}
+                {(kbDropLeft || kbDropRight) && (
+                  <span
+                    aria-hidden="true"
+                    className="hidden"
+                    data-testid={`tab-drop-line-${tab.value}`}
+                    data-side={kbDropSide}
+                  />
+                )}
               </TabsTrigger>
             </Fragment>
           );
