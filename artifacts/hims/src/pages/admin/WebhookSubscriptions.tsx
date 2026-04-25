@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from "react";
+import { Fragment, useEffect, useMemo, useRef, useState } from "react";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import { authFetch } from "@/lib/authFetch";
 import { useAuth } from "@/contexts/AuthContext";
@@ -1773,38 +1773,75 @@ export default function WebhookSubscriptions() {
       setHistoryLoadingOlder(false);
     }
   };
-  // Render a per-row, one-line summary of a shared-view filter
-  // snapshot for the audit panel (Task #359). Kept compact so the row
-  // stays single-line on typical viewport widths but still surfaces
-  // every field that contributes to the saved view's behaviour. Empty
-  // numeric thresholds are rendered as "any" rather than "≥0" so a
+  // Per-field descriptors for the audit panel's filter summary line.
+  // Originally Task #359 emitted one joined summary string plus a
+  // "(changed: sort, minMb)" diff label; Task #433 splits the row
+  // back into individual fields so the changed ones can render their
+  // PRIOR value alongside the new value ("≥10 MB → ≥25 MB"). Going
+  // through a single descriptor table keeps `format` and `equal`
+  // co-located per field, which prevents the bug where a future
+  // contributor adds a field to the formatter but forgets to teach
+  // the diff helper about it.
+  //
+  // Empty numeric thresholds render as "any" rather than "≥0" so a
   // glance distinguishes "no threshold" from "threshold of zero",
   // which matter differently to admins inspecting a view.
-  const formatSnapshotSummary = (s: SharedViewEventSnapshotDTO): string => {
-    const parts: string[] = [];
-    parts.push(`sort: ${s.subSort ?? "default"}`);
-    parts.push(s.minMb.trim() ? `≥${s.minMb} MB` : "any size");
-    parts.push(s.minRows.trim() ? `≥${s.minRows} rows` : "any rows");
-    parts.push(s.subUrlQuery.trim() ? `url~"${s.subUrlQuery}"` : "any url");
-    return parts.join(" · ");
-  };
-  // Compute the set of fields that differ between two snapshots, used
-  // to label an audit row with "(changed: sort, minMb)" so the diff
-  // is obvious without having to mentally compare two summary strings
-  // line-by-line. Returns an empty array when both snapshots match
-  // (no-op edits do happen — e.g. an admin re-saves the same chip
-  // under OCC) so the caller can omit the suffix entirely.
-  const diffSnapshotFields = (
-    a: SharedViewEventSnapshotDTO,
-    b: SharedViewEventSnapshotDTO,
-  ): string[] => {
-    const out: string[] = [];
-    if ((a.subSort ?? null) !== (b.subSort ?? null)) out.push("sort");
-    if (a.minMb !== b.minMb) out.push("minMb");
-    if (a.minRows !== b.minRows) out.push("minRows");
-    if (a.subUrlQuery !== b.subUrlQuery) out.push("urlQuery");
-    return out;
-  };
+  const SNAPSHOT_FIELD_DESCRIPTORS: ReadonlyArray<{
+    key: "sort" | "minMb" | "minRows" | "urlQuery";
+    format: (s: SharedViewEventSnapshotDTO) => string;
+    equal: (a: SharedViewEventSnapshotDTO, b: SharedViewEventSnapshotDTO) => boolean;
+  }> = [
+    {
+      key: "sort",
+      format: (s) => `sort: ${s.subSort ?? "default"}`,
+      equal: (a, b) => (a.subSort ?? null) === (b.subSort ?? null),
+    },
+    {
+      key: "minMb",
+      format: (s) => (s.minMb.trim() ? `≥${s.minMb} MB` : "any size"),
+      equal: (a, b) => a.minMb === b.minMb,
+    },
+    {
+      key: "minRows",
+      format: (s) => (s.minRows.trim() ? `≥${s.minRows} rows` : "any rows"),
+      equal: (a, b) => a.minRows === b.minRows,
+    },
+    {
+      key: "urlQuery",
+      format: (s) => (s.subUrlQuery.trim() ? `url~"${s.subUrlQuery}"` : "any url"),
+      equal: (a, b) => a.subUrlQuery === b.subUrlQuery,
+    },
+  ];
+  // Build the per-field entries the audit row renders. When `prior`
+  // is null (oldest event in scope for that view, or a legacy
+  // snapshot-less row immediately preceded it) every entry collapses
+  // to "current value only" so the row keeps the pre-#433 single-line
+  // look. When `prior` is present, fields whose value changed carry
+  // both labels so the row can render "old → new" inline; unchanged
+  // fields still show only the current value so the row stays
+  // readable when an admin only flipped one knob.
+  const buildSnapshotFieldEntries = (
+    current: SharedViewEventSnapshotDTO,
+    prior: SharedViewEventSnapshotDTO | null,
+  ): Array<{
+    key: "sort" | "minMb" | "minRows" | "urlQuery";
+    currentLabel: string;
+    priorLabel: string | null;
+    changed: boolean;
+  }> =>
+    SNAPSHOT_FIELD_DESCRIPTORS.map((d) => {
+      const currentLabel = d.format(current);
+      if (!prior) {
+        return { key: d.key, currentLabel, priorLabel: null, changed: false };
+      }
+      const changed = !d.equal(current, prior);
+      return {
+        key: d.key,
+        currentLabel,
+        priorLabel: changed ? d.format(prior) : null,
+        changed,
+      };
+    });
   // Compact "X minutes ago" formatter shared with the audit history
   // rows. Mirrors the bucketing used by `lastPurgeRelative` further
   // down so the two indicators read consistently. Re-derived per
@@ -7534,8 +7571,8 @@ export default function WebhookSubscriptions() {
                 // to restore.
                 const snapshot = ev.snapshot ?? null;
                 const priorSnapshot = auditPriorSnapshots.get(ev.id) ?? null;
-                const changedFields = snapshot && priorSnapshot
-                  ? diffSnapshotFields(snapshot, priorSnapshot)
+                const snapshotFieldEntries = snapshot
+                  ? buildSnapshotFieldEntries(snapshot, priorSnapshot)
                   : [];
                 // Build a synthetic SavedView from the snapshot so
                 // applySavedView (which knows nothing about audit
@@ -7649,24 +7686,58 @@ export default function WebhookSubscriptions() {
                       ) : null}
                     </div>
                     {snapshot && (
-                      // Compact one-line filter summary lives on its
-                      // own row beneath the metadata so it doesn't
-                      // steal width from the badge / view name on
-                      // narrower viewports. flex-basis-full forces a
-                      // wrap inside the parent flex container.
+                      // Compact filter summary lives on its own row
+                      // beneath the metadata so it doesn't steal width
+                      // from the badge / view name on narrower
+                      // viewports. flex-basis-full forces a wrap
+                      // inside the parent flex container.
+                      //
+                      // Task #433: when a prior snapshot is in scope,
+                      // changed fields render "old → new" inline (the
+                      // prior label struck-through, the new label
+                      // emphasised) so admins comparing adjacent
+                      // edits see the delta without having to mentally
+                      // diff two summary strings. Unchanged fields
+                      // render as a single token so the row stays
+                      // readable when only one knob moved.
                       <div
                         className="basis-full flex flex-wrap items-baseline gap-x-2 gap-y-0.5 pl-1 text-xs text-muted-foreground"
                         data-testid={`text-shared-view-history-summary-${ev.id}`}
                       >
-                        <span>{formatSnapshotSummary(snapshot)}</span>
-                        {changedFields.length > 0 && (
-                          <span
-                            className="text-amber-600 dark:text-amber-400"
-                            data-testid={`text-shared-view-history-diff-${ev.id}`}
-                          >
-                            (changed: {changedFields.join(", ")})
-                          </span>
-                        )}
+                        {snapshotFieldEntries.map((entry, idx) => (
+                          <Fragment key={entry.key}>
+                            {idx > 0 && (
+                              <span aria-hidden="true">·</span>
+                            )}
+                            {entry.changed && entry.priorLabel !== null ? (
+                              <span
+                                className="inline-flex flex-wrap items-baseline gap-x-1"
+                                data-testid={`text-shared-view-history-field-${entry.key}-${ev.id}`}
+                                data-changed="true"
+                              >
+                                <s
+                                  className="text-muted-foreground/70"
+                                  data-testid={`text-shared-view-history-field-${entry.key}-${ev.id}-prior`}
+                                >
+                                  {entry.priorLabel}
+                                </s>
+                                <span aria-hidden="true">→</span>
+                                <span
+                                  className="font-medium text-amber-700 dark:text-amber-300"
+                                  data-testid={`text-shared-view-history-field-${entry.key}-${ev.id}-current`}
+                                >
+                                  {entry.currentLabel}
+                                </span>
+                              </span>
+                            ) : (
+                              <span
+                                data-testid={`text-shared-view-history-field-${entry.key}-${ev.id}`}
+                              >
+                                {entry.currentLabel}
+                              </span>
+                            )}
+                          </Fragment>
+                        ))}
                       </div>
                     )}
                   </li>

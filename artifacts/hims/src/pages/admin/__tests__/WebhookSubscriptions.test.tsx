@@ -117,6 +117,16 @@ interface SharedViewEventDTO {
   viewName: string;
   action: "updated" | "deleted";
   createdAt: string;
+  // Task #359 / #433: optional per-event filter snapshot. Tests that
+  // exercise the audit panel's per-row filter summary populate this;
+  // legacy tests omit it so the row falls back to the snapshot-less
+  // render path.
+  snapshot?: {
+    subSort: string | null;
+    minMb: string;
+    minRows: string;
+    subUrlQuery: string;
+  } | null;
 }
 let sharedViewEventsHead: { events: SharedViewEventDTO[]; nextCursor: number; oldestId: number | null } = {
   events: [],
@@ -2335,6 +2345,175 @@ describe("WebhookSubscriptions retention staleness", () => {
     expect(err).toHaveTextContent(/Couldn't load recent changes/);
     // Error rendered in the empty list — no rows attempted.
     expect(screen.queryByTestId("list-shared-view-history")).not.toBeInTheDocument();
+  });
+
+  // ── Task #433: prior-snapshot before/after on each audit row ──────
+  // Task #359 added a per-row filter summary that only printed POST
+  // values; Task #433 layers in the previous snapshot (when one is in
+  // scope for the same view) so the changed fields render
+  // "old → new" inline. Unchanged fields stay as a single token so the
+  // line stays readable when only one knob moved. Rows that have no
+  // prior snapshot in scope (the oldest event for that view, or the
+  // only one) keep the pre-#433 single-value render.
+  it("Task #433: changed fields render before/after, unchanged fields stay compact", async () => {
+    retentionStats = baseRetention();
+    // Two events for the SAME view, newest-first. The newer row
+    // changed minMb (10 → 25) and sort (default → bytes_desc) but
+    // left minRows and subUrlQuery alone, so the summary should
+    // strike-through the prior values for sort + minMb only and
+    // print the other two as plain tokens.
+    sharedViewEventsHead = {
+      events: [
+        {
+          id: 42,
+          actorUserId: 9,
+          actorName: "Alex Author",
+          viewName: "Storage rollup",
+          action: "updated",
+          createdAt: new Date(NOW - 60_000).toISOString(),
+          snapshot: {
+            subSort: "bytes_desc",
+            minMb: "25",
+            minRows: "",
+            subUrlQuery: "",
+          },
+        },
+        {
+          id: 41,
+          actorUserId: 9,
+          actorName: "Alex Author",
+          viewName: "Storage rollup",
+          action: "updated",
+          createdAt: new Date(NOW - 5 * 60_000).toISOString(),
+          snapshot: {
+            subSort: null,
+            minMb: "10",
+            minRows: "",
+            subUrlQuery: "",
+          },
+        },
+      ],
+      nextCursor: 42,
+      oldestId: 41,
+    };
+    renderPage();
+
+    // Newer row carries the diff: sort + minMb changed.
+    const newerSummary = await screen.findByTestId(
+      "text-shared-view-history-summary-42",
+    );
+    const sortField = within(newerSummary).getByTestId(
+      "text-shared-view-history-field-sort-42",
+    );
+    expect(sortField).toHaveAttribute("data-changed", "true");
+    expect(
+      within(sortField).getByTestId(
+        "text-shared-view-history-field-sort-42-prior",
+      ),
+    ).toHaveTextContent("sort: default");
+    expect(
+      within(sortField).getByTestId(
+        "text-shared-view-history-field-sort-42-current",
+      ),
+    ).toHaveTextContent("sort: bytes_desc");
+
+    const minMbField = within(newerSummary).getByTestId(
+      "text-shared-view-history-field-minMb-42",
+    );
+    expect(minMbField).toHaveAttribute("data-changed", "true");
+    expect(
+      within(minMbField).getByTestId(
+        "text-shared-view-history-field-minMb-42-prior",
+      ),
+    ).toHaveTextContent("≥10 MB");
+    expect(
+      within(minMbField).getByTestId(
+        "text-shared-view-history-field-minMb-42-current",
+      ),
+    ).toHaveTextContent("≥25 MB");
+
+    // Unchanged fields render as a single token (no -prior / -current
+    // children) so the row stays readable.
+    const minRowsField = within(newerSummary).getByTestId(
+      "text-shared-view-history-field-minRows-42",
+    );
+    expect(minRowsField).not.toHaveAttribute("data-changed");
+    expect(minRowsField).toHaveTextContent("any rows");
+    expect(
+      within(newerSummary).queryByTestId(
+        "text-shared-view-history-field-minRows-42-prior",
+      ),
+    ).not.toBeInTheDocument();
+    const urlField = within(newerSummary).getByTestId(
+      "text-shared-view-history-field-urlQuery-42",
+    );
+    expect(urlField).not.toHaveAttribute("data-changed");
+    expect(urlField).toHaveTextContent("any url");
+  });
+
+  it("Task #433: oldest row for its view has no prior snapshot, so every field renders as a single value", async () => {
+    retentionStats = baseRetention();
+    // Only one event for "Solo view" — there's no older event for the
+    // same view in scope so the panel must NOT invent a "→" diff.
+    // Every field renders as a plain token. (A second, unrelated
+    // event for a different view is included to prove the priors are
+    // matched per view name, not just by adjacency.)
+    sharedViewEventsHead = {
+      events: [
+        {
+          id: 91,
+          actorUserId: 9,
+          actorName: "Alex Author",
+          viewName: "Solo view",
+          action: "updated",
+          createdAt: new Date(NOW - 60_000).toISOString(),
+          snapshot: {
+            subSort: "bytes_desc",
+            minMb: "5",
+            minRows: "",
+            subUrlQuery: "errors",
+          },
+        },
+        {
+          id: 90,
+          actorUserId: 9,
+          actorName: "Alex Author",
+          viewName: "Other view",
+          action: "updated",
+          createdAt: new Date(NOW - 2 * 60_000).toISOString(),
+          snapshot: {
+            subSort: null,
+            minMb: "",
+            minRows: "",
+            subUrlQuery: "",
+          },
+        },
+      ],
+      nextCursor: 91,
+      oldestId: 90,
+    };
+    renderPage();
+
+    const summary = await screen.findByTestId(
+      "text-shared-view-history-summary-91",
+    );
+    // None of the fields carry the changed marker.
+    for (const key of ["sort", "minMb", "minRows", "urlQuery"]) {
+      const span = within(summary).getByTestId(
+        `text-shared-view-history-field-${key}-91`,
+      );
+      expect(span).not.toHaveAttribute("data-changed");
+      expect(
+        within(summary).queryByTestId(
+          `text-shared-view-history-field-${key}-91-prior`,
+        ),
+      ).not.toBeInTheDocument();
+    }
+    // The full set of POST values renders verbatim.
+    expect(summary).toHaveTextContent("sort: bytes_desc");
+    expect(summary).toHaveTextContent("≥5 MB");
+    expect(summary).toHaveTextContent("any rows");
+    expect(summary).toHaveTextContent('url~"errors"');
   });
 
   it("Task #331: confirms a successful pinned-shared reorder with a toast", async () => {
