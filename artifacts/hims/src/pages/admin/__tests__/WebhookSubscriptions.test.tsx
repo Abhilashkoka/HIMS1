@@ -2422,6 +2422,176 @@ describe("WebhookSubscriptions retention staleness", () => {
     }
   });
 
+  it("Task #373: cancelling while a sync POST is mid-flight discards the change without letting the eventual onError silently re-queue it", async () => {
+    // The race `cancelledOpKeysRef` was specifically introduced for:
+    // an admin opens the Details popover and clicks Cancel while the
+    // queued op's HTTP request is STILL in flight. The request can't
+    // be aborted, so its eventual onError will fire AFTER cancelSyncOp
+    // — and without the suppression marker, noteSyncFailure would
+    // silently re-queue the op the admin just discarded (and re-arm
+    // the indicator + chip). Sister tests above cover the simpler
+    // case where the request has already failed and is sitting in the
+    // queue waiting for the next backoff; this one pins the marker's
+    // role in the actual mid-flight race.
+    retentionStats = {
+      ...baseRetentionStats,
+      retentionDays: 30,
+      lastPurgeAt: new Date(NOW - 5 * 60_000).toISOString(),
+      lastPurgeCleared: 0,
+      purgeIntervalMs: 30 * 60_000,
+      purgedCount: 0,
+      totalDeliveries: 0,
+    };
+
+    window.history.replaceState(null, "", "/?subSort=bytes_desc");
+    // Two armed failures: the initial save fails to seed the queue +
+    // surface the indicator, then the in-flight retry the test
+    // cancels mid-flight ALSO fails so noteSyncFailure actually gets
+    // the chance to fire after Cancel. Without the second failure
+    // the in-flight POST would succeed and the suppression-marker
+    // branch this test exists to pin would never run.
+    savedViewsPostFailures = 2;
+    // Stretch every saved-views POST so Cancel can land squarely
+    // inside the in-flight window for the second (retry) POST.
+    // Without the delay the POST resolves before the click events
+    // fire and the race we're trying to pin doesn't actually happen.
+    savedViewsPostDelayMs = 400;
+
+    const confirmSpy = vi
+      .spyOn(window, "confirm")
+      .mockImplementation(() => true);
+
+    try {
+      vi.useRealTimers();
+      const user = userEvent.setup();
+      const { authFetch } = await import("@/lib/authFetch");
+      renderPage();
+
+      await screen.findByTestId("text-retention-last-purge-relative");
+
+      // Save a view; first POST sleeps for the configured delay then
+      // 500s, so by the time the indicator surfaces the queue is
+      // armed with a single upsert op for InFlightCancelView.
+      await user.click(await screen.findByTestId("button-save-subs-view"));
+      const nameInput = await screen.findByTestId("input-saved-view-name");
+      await user.type(nameInput, "InFlightCancelView");
+      await user.click(await screen.findByTestId("button-saved-view-confirm"));
+
+      await screen.findByTestId("status-saved-views-sync-failed");
+      expect(
+        screen.getByTestId("chip-saved-view-InFlightCancelView"),
+      ).toBeInTheDocument();
+
+      // Snapshot how many saved-views POSTs landed before we kick off
+      // the retry — Retry now will dispatch one more, and we need to
+      // know it actually went out (and is still in flight) before
+      // clicking Cancel.
+      const countSavedViewPosts = () =>
+        (
+          authFetch as unknown as {
+            mock: { calls: Array<[string, RequestInit?]> };
+          }
+        ).mock.calls.filter(([url, init]) => {
+          const method = (init?.method ?? "GET").toUpperCase();
+          return (
+            method === "POST" &&
+            url.includes("/public-api/webhooks/saved-views") &&
+            !url.includes("/events") &&
+            !url.includes("/shared-prefs") &&
+            !url.includes("/default-view")
+          );
+        }).length;
+      const postsBeforeRetry = countSavedViewPosts();
+
+      // Fire a manual Retry now so the second POST goes in flight
+      // immediately (the auto-backoff timer for attempts=0 would
+      // otherwise wait 4 s, far longer than the in-flight window we
+      // care about here).
+      await user.click(
+        await screen.findByTestId("button-retry-saved-views-sync-now"),
+      );
+
+      // Wait for the second POST to be observed in flight, but not
+      // yet settled — this is the precise window the cancellation
+      // marker exists for.
+      await waitFor(() => {
+        expect(countSavedViewPosts()).toBe(postsBeforeRetry + 1);
+      });
+
+      // Sanity check: the indicator is still rendering the queued op
+      // (the in-flight retry POST hasn't drained the queue yet
+      // because the mutation hasn't settled either way).
+      expect(
+        screen.getByTestId("status-saved-views-sync-failed"),
+      ).toHaveAttribute("data-pending-count", "1");
+
+      // Cancel during the in-flight window. cancelSyncOp adds the
+      // suppression marker for upsert:InFlightCancelView|user,
+      // removes the op from pendingSyncOps, and rolls back the
+      // optimistic chip — all while the retry's POST is still mid-
+      // flight, racing toward its onError handler.
+      await user.click(
+        await screen.findByTestId(
+          "button-show-pending-saved-views-sync-ops",
+        ),
+      );
+      await user.click(
+        await screen.findByTestId(
+          "button-cancel-pending-sync-op-upsert:InFlightCancelView|user",
+        ),
+      );
+      expect(confirmSpy).toHaveBeenCalledTimes(1);
+
+      // Indicator clears immediately on Cancel.
+      await waitFor(() => {
+        expect(
+          screen.queryByTestId("status-saved-views-sync-failed"),
+        ).not.toBeInTheDocument();
+      });
+      // Optimistic chip is rolled back — the per-row merge prefers
+      // the server's authoritative (empty) saved-views list once the
+      // __optimistic flag is gone.
+      await waitFor(() => {
+        expect(
+          screen.queryByTestId("chip-saved-view-InFlightCancelView"),
+        ).not.toBeInTheDocument();
+      });
+
+      // Let the in-flight POST settle as a 500. With the suppression
+      // marker in place, noteSyncFailure must observe the
+      // cancellation and bail out instead of re-arming the queue.
+      // The mock decrements `savedViewsPostFailures` only after the
+      // in-flight delay elapses and the 500 response is built, so
+      // polling it down to 0 is a deterministic signal that the
+      // retry POST has fully landed in the mutation's onError —
+      // sturdier than a fixed setTimeout and immune to slower CI
+      // hosts stretching the 400 ms in-flight window.
+      await waitFor(() => {
+        expect(savedViewsPostFailures).toBe(0);
+      });
+
+      // The indicator and chip remain absent — `noteSyncFailure` did
+      // NOT silently re-queue the cancelled op, which is the whole
+      // reason `cancelledOpKeysRef` exists. Use waitFor on both so
+      // any tail microtask churn from the just-settled mutation has
+      // a chance to flush before we re-assert.
+      await waitFor(() => {
+        expect(
+          screen.queryByTestId("status-saved-views-sync-failed"),
+        ).not.toBeInTheDocument();
+      });
+      await waitFor(() => {
+        expect(
+          screen.queryByTestId("chip-saved-view-InFlightCancelView"),
+        ).not.toBeInTheDocument();
+      });
+    } finally {
+      confirmSpy.mockRestore();
+      window.localStorage.clear();
+      window.history.replaceState(null, "", "/");
+    }
+  });
+
   it("hides the staleness warning when the tick is well within the interval", async () => {
     retentionStats = {
       ...baseRetentionStats,
