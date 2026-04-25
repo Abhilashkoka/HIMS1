@@ -7481,10 +7481,21 @@ export default function WebhookSubscriptions() {
                           ? "border-emerald-400 bg-emerald-50 text-emerald-900 dark:border-emerald-700 dark:bg-emerald-950 dark:text-emerald-200"
                           : "border-input bg-background text-foreground"
                     } ${isChipDraggable ? "cursor-grab active:cursor-grabbing" : ""} ${
-                      isChipDragging ? "opacity-50" : ""
+                      // Task #424: a keyboard-grabbed chip now uses the
+                      // same opacity dim as the mouse-drag source instead
+                      // of the older `ring-2 ring-primary ring-offset-1
+                      // opacity-80` perimeter, so the prospective drop
+                      // position is communicated by the LEFT/RIGHT
+                      // insertion line on the neighbour (rendered below)
+                      // — matching the mouse-drag treatment from Task
+                      // #344 and the dialog's Task #368 pattern. The
+                      // focus-visible ring further down still fires when
+                      // the chip is focused but not grabbed, so keyboard
+                      // users never lose the "where am I?" cue.
+                      isChipDragging || isChipKeyboardGrabbed ? "opacity-50" : ""
                     } ${
                       isChipKeyboardDraggable ? "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-1" : ""
-                    } ${isChipKeyboardGrabbed ? "ring-2 ring-primary ring-offset-1 opacity-80" : ""}`}
+                    }`}
                     title={dragHint}
                     data-testid={`chip-saved-view-${v.name}`}
                     data-active={isActive ? "1" : "0"}
