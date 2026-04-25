@@ -1,5 +1,5 @@
 import { describe, it, expect, beforeEach, afterEach, vi } from "vitest";
-import { render, screen, cleanup, fireEvent, within, waitFor } from "@testing-library/react";
+import { render, screen, cleanup, fireEvent, within, waitFor, act } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 
@@ -168,6 +168,13 @@ let savedViewsGetOverride: { rows: Array<Record<string, unknown>> } | null = nul
 // branch (the chip must stay on screen and a subsequent refetch
 // keeps it there). Reset to 0 in afterEach.
 let savedViewsDeleteFailures = 0;
+// Task #432: optional delay (ms) before any saved-views DELETE
+// resolves. Lets a test stretch the in-flight window so it can
+// click Cancel + drive a refetch BEFORE the in-flight DELETE
+// settles into onError (where the failure-path tombstone release
+// would otherwise mask the cancel-branch release this test pins).
+// Reset to 0 in afterEach.
+let savedViewsDeleteDelayMs = 0;
 
 vi.mock("@/lib/authFetch", () => ({
   authFetch: vi.fn(async (url: string, init?: RequestInit) => {
@@ -188,6 +195,12 @@ vi.mock("@/lib/authFetch", () => ({
       /\/public-api\/webhooks\/saved-views\/[^/?]+/.test(url) &&
       savedViewsDeleteFailures > 0
     ) {
+      // Task #432: stretch the in-flight window when a test arms
+      // the delay so it can click Cancel + drive a refetch BEFORE
+      // the eventual onError releases the tombstone.
+      if (savedViewsDeleteDelayMs > 0) {
+        await new Promise((r) => setTimeout(r, savedViewsDeleteDelayMs));
+      }
       savedViewsDeleteFailures -= 1;
       return json({ error: "internal" }, 500);
     }
@@ -443,6 +456,9 @@ describe("WebhookSubscriptions retention staleness", () => {
     // quota so the tombstone tests don't bleed into anything else.
     savedViewsGetOverride = null;
     savedViewsDeleteFailures = 0;
+    // Task #432: clear the per-test DELETE delay so unrelated tests
+    // don't inherit a slow mock.
+    savedViewsDeleteDelayMs = 0;
   });
 
   it("shows a relative time alongside the absolute timestamp when the purger is healthy", async () => {
@@ -3583,6 +3599,263 @@ describe("WebhookSubscriptions retention staleness", () => {
         screen.getByTestId("chip-saved-view-HauntedView"),
       ).toBeInTheDocument();
     } finally {
+      window.localStorage.clear();
+      window.history.replaceState(null, "", "/");
+    }
+  });
+
+  it("Task #432: cancelling a stuck DELETE retry releases the tombstone via the cancel branch so a refetch landing while the in-flight retry is still pending keeps the chip on screen", async () => {
+    // Task #364 pins the failure-path tombstone release: when a
+    // DELETE 500s, deleteViewMut.onError calls
+    // releasePendingDeleteTombstone before the op gets queued, so
+    // by the time the indicator shows up the tombstone is already
+    // gone. That means a naive "click delete, wait for indicator,
+    // click Cancel, refetch with row, assert chip" test would
+    // silently pass even if the cancel-branch release in
+    // cancelSyncOp (line ~2260, "case 'delete'") were removed —
+    // the failure path already cleared the tombstone for us.
+    //
+    // To actually pin the cancel-branch release we have to set up
+    // a state where (a) the tombstone IS set at cancel-time and
+    // (b) the in-flight retry hasn't yet had a chance to release
+    // it via onError. The recipe:
+    //   1. Initial DELETE fails -> op queued, indicator surfaces,
+    //      tombstone released (failure path).
+    //   2. Click "Retry now" -> a SECOND DELETE goes in flight.
+    //      onMutate runs synchronously and re-adds the tombstone.
+    //      The mock holds the response open via
+    //      savedViewsDeleteDelayMs so onError can't fire yet.
+    //   3. Click Cancel ON THE QUEUED OP while the retry is still
+    //      mid-flight. cancelSyncOp's "case 'delete'" is the only
+    //      thing that can release the tombstone in this window,
+    //      because the in-flight retry's onError hasn't run yet.
+    //   4. Drive a refetch whose payload still contains the row.
+    //      With the cancel-branch release in place: tombstone is
+    //      gone, mergeSavedViews keeps the row, chip stays on
+    //      screen. Without it: tombstone is still set,
+    //      mergeSavedViews filters the row out, chip vanishes —
+    //      the assertion below catches the regression.
+    //
+    // I empirically verified the regression-catching power by
+    // commenting out the releasePendingDeleteTombstone(...) line
+    // in cancelSyncOp's "case 'delete'" branch and confirming
+    // this test fails ("Unable to find element ...
+    // chip-saved-view-StuckDeleteView") at the post-refetch
+    // assertion below.
+    retentionStats = {
+      ...baseRetentionStats,
+      retentionDays: 30,
+      lastPurgeAt: new Date(NOW - 5 * 60_000).toISOString(),
+      lastPurgeCleared: 0,
+      purgeIntervalMs: 30 * 60_000,
+      purgedCount: 0,
+      totalDeliveries: 0,
+    };
+
+    const stuck = {
+      name: "StuckDeleteView",
+      subSort: "rows_desc",
+      minMb: "",
+      minRows: "",
+      subUrlQuery: "",
+      scope: "user" as const,
+    };
+    window.localStorage.setItem(
+      "hims.webhookSubs.savedViews",
+      JSON.stringify([stuck]),
+    );
+    // GET override stays pointed at the row throughout — the
+    // server never removed it, so every refetch (including the
+    // critical one we drive by hand below) legitimately carries it.
+    // Use a fresh object identity for the row + a bumping
+    // `updatedAt` so React Query's structural-sharing optimisation
+    // doesn't keep `savedViewsQuery.data` referentially stable
+    // across refetches and quietly suppress the useEffect that
+    // pipes the new payload through mergeSavedViews. (Without
+    // this, the post-cancel refetch would never re-run the merge
+    // and the regression assertion below would silently pass.)
+    savedViewsGetOverride = {
+      rows: [{ ...stuck, updatedAt: new Date(NOW).toISOString() }],
+    };
+    // Two armed failures: the initial DELETE (step 1) plus the
+    // Retry-now retry (step 2) both 500. Without the second
+    // failure the in-flight retry would succeed and the cancel-
+    // branch release would never be the only path that could
+    // clear the tombstone.
+    savedViewsDeleteFailures = 2;
+    // Stretch every armed DELETE so step 3 (Cancel) and step 4
+    // (refetch) both land squarely inside the in-flight window
+    // for the second DELETE. 2 s comfortably outlasts the
+    // userEvent click + popover open + qc.refetchQueries on real
+    // timers; if a future change makes that flow much slower the
+    // delay can be bumped without rethinking the test.
+    savedViewsDeleteDelayMs = 2_000;
+
+    const confirmSpy = vi
+      .spyOn(window, "confirm")
+      .mockImplementation(() => true);
+
+    try {
+      vi.useRealTimers();
+      const user = userEvent.setup();
+      const { authFetch } = await import("@/lib/authFetch");
+      const { qc } = renderPage();
+
+      await screen.findByTestId("text-retention-last-purge-relative");
+
+      // Sanity: chip is on screen before we click delete.
+      expect(
+        await screen.findByTestId("chip-saved-view-StuckDeleteView"),
+      ).toBeInTheDocument();
+
+      // Step 1: kick off the initial DELETE. It will fail (500)
+      // after the configured delay, releasing the tombstone via
+      // onError and queueing the op. We wait for the indicator
+      // BEFORE proceeding to Retry now so we know the failure
+      // path has fully settled.
+      await user.click(
+        await screen.findByTestId("button-delete-saved-view-StuckDeleteView"),
+      );
+
+      await screen.findByTestId(
+        "status-saved-views-sync-failed",
+        {},
+        { timeout: 5_000 },
+      );
+
+      // Snapshot how many DELETE calls have landed before Retry
+      // now so we can wait for the second one to be observed in
+      // flight (mirrors the Task #373 mid-flight test pattern).
+      const countSavedViewDeletes = () =>
+        (
+          authFetch as unknown as {
+            mock: { calls: Array<[string, RequestInit?]> };
+          }
+        ).mock.calls.filter(([url, init]) => {
+          const method = (init?.method ?? "GET").toUpperCase();
+          return (
+            method === "DELETE" &&
+            /\/public-api\/webhooks\/saved-views\/[^/?]+/.test(url)
+          );
+        }).length;
+      const deletesBeforeRetry = countSavedViewDeletes();
+
+      // Step 2: Retry now. This dispatches the second DELETE,
+      // whose onMutate synchronously re-adds the tombstone. The
+      // mock then holds the response open for 2 s so onError
+      // cannot fire in the window where steps 3-4 happen.
+      await user.click(
+        await screen.findByTestId("button-retry-saved-views-sync-now"),
+      );
+
+      await waitFor(() => {
+        expect(countSavedViewDeletes()).toBe(deletesBeforeRetry + 1);
+      });
+
+      // Sanity: queue still shows the delete op (the in-flight
+      // retry hasn't settled either way).
+      expect(
+        screen.getByTestId("status-saved-views-sync-failed"),
+      ).toHaveAttribute("data-pending-count", "1");
+
+      // Step 3: open the Details popover and click Cancel on the
+      // queued delete op while the retry is mid-flight. This is
+      // the precise moment where the cancel-branch release is the
+      // only thing that can clear the tombstone (the in-flight
+      // retry's onError won't fire for another ~2 s).
+      await user.click(
+        await screen.findByTestId(
+          "button-show-pending-saved-views-sync-ops",
+        ),
+      );
+      await user.click(
+        await screen.findByTestId(
+          "button-cancel-pending-sync-op-delete:StuckDeleteView|user",
+        ),
+      );
+      expect(confirmSpy).toHaveBeenCalledTimes(1);
+
+      // Queue indicator clears immediately on Cancel.
+      await waitFor(() => {
+        expect(
+          screen.queryByTestId("status-saved-views-sync-failed"),
+        ).not.toBeInTheDocument();
+      });
+
+      // Step 4: drive a refetch with the row still in the payload.
+      // Critical: this must land BEFORE the in-flight retry's
+      // onError fires (which would also release the tombstone and
+      // mask a missing cancel-branch release). The 2 s mock delay
+      // makes that race deterministic on real timers — we still
+      // have ~1.5+ s of headroom here. Snapshot the failure quota
+      // before the refetch so we can prove afterwards that the
+      // in-flight retry hadn't settled yet.
+      const failuresBeforeRefetch = savedViewsDeleteFailures;
+      // Forcibly inject a structurally-distinct payload directly
+      // into the React Query cache so the savedViewsQuery's data
+      // ref changes and its useEffect re-runs mergeSavedViews —
+      // the exact code path that consults pendingDeleteKeysRef.
+      //
+      // The payload deliberately carries TWO rows: the stuck row
+      // (whose tombstone is the regression target) and a
+      // throwaway sibling. The sibling exists purely to defeat
+      // React Query's default `structuralSharing: true`. With a
+      // single-row payload that only changes `updatedAt`,
+      // replaceEqualDeep was empirically observed to keep the
+      // previous data ref, the savedViewsQuery.data ref never
+      // changed, and the merge useEffect never re-fired (so the
+      // merge would never see the lingering tombstone, and the
+      // chip assertion below would silently pass even with the
+      // regression in place). Adding the sibling guarantees the
+      // array shape — and therefore the data ref — changes.
+      // Going via setQueryData rather than refetchQueries also
+      // bypasses the GET mock entirely, which keeps this step
+      // independent of the in-flight DELETE the test is racing.
+      const liveQueries = qc
+        .getQueryCache()
+        .findAll({
+          queryKey: ["public-api-webhooks-saved-views"],
+        });
+      expect(liveQueries.length).toBeGreaterThan(0);
+      await act(async () => {
+        for (const q of liveQueries) {
+          qc.setQueryData(q.queryKey, {
+            rows: [
+              { ...stuck, updatedAt: new Date(NOW + 1_000).toISOString() },
+              {
+                name: "Task432StructuralDiffSibling",
+                subSort: "rows_desc",
+                minMb: "",
+                minRows: "",
+                subUrlQuery: "",
+                scope: "user" as const,
+                updatedAt: new Date(NOW + 1_000).toISOString(),
+              },
+            ],
+          });
+        }
+        // Yield so the React Query cache subscriber + the merge
+        // useEffect both commit before the chip assertion runs.
+        await new Promise((r) => setTimeout(r, 50));
+      });
+      // The mock decrements savedViewsDeleteFailures only after
+      // the delay elapses and the 500 is built. If this is still
+      // the same as before the refetch, the in-flight DELETE has
+      // not yet settled — so the only release of the tombstone
+      // could have come from the cancel branch in step 3.
+      expect(savedViewsDeleteFailures).toBe(failuresBeforeRefetch);
+
+      // The hard assertion. mergeSavedViews(prev, server) drops
+      // any server row whose key is in pendingDeleteKeysRef. With
+      // the cancel-branch release intact, the tombstone is gone
+      // and the chip stays on screen. Without it, the tombstone
+      // (re-added by step 2's onMutate) is still set and the
+      // chip would vanish here.
+      expect(
+        screen.getByTestId("chip-saved-view-StuckDeleteView"),
+      ).toBeInTheDocument();
+    } finally {
+      confirmSpy.mockRestore();
       window.localStorage.clear();
       window.history.replaceState(null, "", "/");
     }
