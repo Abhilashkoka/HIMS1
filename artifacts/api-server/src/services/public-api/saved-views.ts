@@ -126,11 +126,22 @@ export async function bootstrapSavedViews(): Promise<void> {
       hidden          BOOLEAN     NOT NULL DEFAULT false,
       pinned_at       TIMESTAMPTZ,
       pin_sort_order  INTEGER,
+      hidden_at       TIMESTAMPTZ,
       updated_at      TIMESTAMPTZ NOT NULL DEFAULT NOW(),
       PRIMARY KEY (org_id, user_id, name)
     );
     ALTER TABLE webhook_shared_view_prefs
       ADD COLUMN IF NOT EXISTS pin_sort_order INTEGER;
+    -- Task #403: dedicated hide-transition timestamp so the
+    -- "Hidden N days ago" drill-down doesn't drift when an admin
+    -- subsequently pins/reorders the same chip (which touches
+    -- updated_at). Backfill from updated_at for legacy hidden rows
+    -- so pre-existing hides keep their apparent age.
+    ALTER TABLE webhook_shared_view_prefs
+      ADD COLUMN IF NOT EXISTS hidden_at TIMESTAMPTZ;
+    UPDATE webhook_shared_view_prefs
+      SET hidden_at = updated_at
+      WHERE hidden = true AND hidden_at IS NULL;
     CREATE INDEX IF NOT EXISTS webhook_shared_view_prefs_owner_idx
       ON webhook_shared_view_prefs (org_id, user_id);
   `));
@@ -507,19 +518,32 @@ export async function setSharedViewPref(opts: {
   const hiddenSql = hidden === undefined
     ? sql`webhook_shared_view_prefs.hidden`
     : sql`${hidden}`;
+  // Task #403: stamp `hidden_at` only on the *transition* into hidden
+  // — COALESCE preserves the original hide-time on idempotent
+  // hide=true writes (so re-saving the same prefs doesn't refresh the
+  // "Hidden N days ago" clock), and a hide=false unhide clears it so
+  // a future re-hide starts a new clock. Pin/reorder writes (hidden
+  // === undefined) leave it untouched, which is the whole point.
+  const hiddenAtSql = hidden === undefined
+    ? sql`webhook_shared_view_prefs.hidden_at`
+    : hidden
+      ? sql`COALESCE(webhook_shared_view_prefs.hidden_at, NOW())`
+      : sql`NULL`;
   const insertPinnedAt = pinned === true ? sql`NOW()` : sql`NULL`;
   const insertPinOrder = pinned === true ? sql`${nextPinOrder}` : sql`NULL`;
   const insertHidden = hidden === true ? sql`true` : sql`false`;
+  const insertHiddenAt = hidden === true ? sql`NOW()` : sql`NULL`;
   await db.execute(sql`
     INSERT INTO webhook_shared_view_prefs
-      (org_id, user_id, name, hidden, pinned_at, pin_sort_order)
+      (org_id, user_id, name, hidden, pinned_at, pin_sort_order, hidden_at)
     VALUES
       (${orgId}, ${userId}, ${name}, ${insertHidden},
-       ${insertPinnedAt}, ${insertPinOrder})
+       ${insertPinnedAt}, ${insertPinOrder}, ${insertHiddenAt})
     ON CONFLICT (org_id, user_id, name) DO UPDATE SET
       pinned_at      = ${pinnedSql},
       pin_sort_order = ${pinOrderSql},
       hidden         = ${hiddenSql},
+      hidden_at      = ${hiddenAtSql},
       updated_at     = NOW()
   `);
   return true;
@@ -557,6 +581,103 @@ export async function reorderPinnedSharedViews(opts: {
       `);
     }
   });
+}
+
+/**
+ * Authorisation check for the "who hid this shared chip" drill-down
+ * (Task #403). The aggregate `hiddenByCount` returned by
+ * `listSavedViews` is shown to authors and org admins, so the
+ * per-name list endpoint applies the same gate. `branch_admin` is
+ * deliberately NOT in the org-admin set: a branch admin who didn't
+ * author the chip can see the count exists in the tooltip (it's
+ * folded into the saved-views payload everyone gets) but can't drill
+ * into the names — that information is only meaningful to the people
+ * who can actually act on it (the author who could rename / retire
+ * the chip, and org admins overseeing the org).
+ */
+function canSeeSharedViewHiders(opts: {
+  callerRole: string; callerUserId: number; authorUserId: number;
+}): boolean {
+  if (opts.callerRole === "org_admin" || opts.callerRole === "super_admin") {
+    return true;
+  }
+  return opts.callerUserId === opts.authorUserId;
+}
+
+export type SharedViewHiderAuthFailure = "not_found" | "forbidden";
+
+export interface SharedViewHider {
+  userId: number;
+  name: string | null;
+  hiddenAt: string;
+}
+
+/**
+ * List the OTHER admins in `orgId` who have soft-hidden the named
+ * shared chip via `webhook_shared_view_prefs`. Excludes the caller
+ * themselves so the list mirrors the `hiddenByCount` aggregate the
+ * tooltip on the chip already shows — hovering "3 admins have hidden
+ * this" and clicking through must not surface a fourth name (the
+ * caller's own).
+ *
+ * The org filter on `webhook_shared_view_prefs` plus the existence
+ * check on the underlying shared chip means names from other
+ * tenants can never leak in: a chip named identically in a sibling
+ * org doesn't satisfy the (org_id, name, scope='org') key on
+ * `webhook_saved_views` for the caller's org, and even if it did,
+ * the prefs LEFT JOIN is also keyed off the same org_id.
+ *
+ * Sorted hiddenAt DESC so the freshest disengagement floats to the
+ * top of the popover — the most actionable signal for an author
+ * deciding whether to retire or rename a chip.
+ *
+ * Returns `{ ok: false, reason: "not_found" }` when no shared chip
+ * with that name exists in the caller's org (so the route layer can
+ * 404 deterministically) and `{ ok: false, reason: "forbidden" }`
+ * when the caller isn't authorised to drill in.
+ */
+export async function listSharedViewHiders(opts: {
+  orgId: number;
+  viewName: string;
+  callerUserId: number;
+  callerRole: string;
+}): Promise<
+  | { ok: true; hiders: SharedViewHider[] }
+  | { ok: false; reason: SharedViewHiderAuthFailure }
+> {
+  await bootstrapSavedViews();
+  const { orgId, viewName, callerUserId, callerRole } = opts;
+  const authorUserId = await getSharedViewAuthor(orgId, viewName);
+  if (authorUserId === null) return { ok: false, reason: "not_found" };
+  if (!canSeeSharedViewHiders({ callerRole, callerUserId, authorUserId })) {
+    return { ok: false, reason: "forbidden" };
+  }
+  const rows = await db.execute(sql`
+    SELECT hp.user_id,
+           COALESCE(hp.hidden_at, hp.updated_at) AS hidden_at,
+           u.full_name
+    FROM webhook_shared_view_prefs hp
+    LEFT JOIN auth_users u ON u.id = hp.user_id
+    WHERE hp.org_id = ${orgId}
+      AND hp.name = ${viewName}
+      AND hp.hidden = true
+      AND hp.user_id <> ${callerUserId}
+    ORDER BY COALESCE(hp.hidden_at, hp.updated_at) DESC, hp.user_id ASC
+  `);
+  const list = (rows as unknown as { rows: Array<{
+    user_id: number; hidden_at: string | Date | null; full_name: string | null;
+  }> }).rows;
+  const hiders: SharedViewHider[] = list.map((r) => ({
+    userId: Number(r.user_id),
+    name: r.full_name,
+    // `hidden_at` is stamped only on the transition into hidden=true
+    // (and preserved across idempotent re-saves), so subsequent
+    // pin/reorder writes — which only touch updated_at — can't
+    // shift the apparent age. COALESCE protects legacy rows whose
+    // backfill somehow missed (defensive; bootstrap backfills them).
+    hiddenAt: toIsoString(r.hidden_at),
+  }));
+  return { ok: true, hiders };
 }
 
 export class DuplicateSharedViewNameError extends Error {

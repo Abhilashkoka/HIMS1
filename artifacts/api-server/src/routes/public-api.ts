@@ -50,6 +50,7 @@ import {
   deleteSharedSavedView,
   getSharedViewAuthor,
   setSharedViewPref,
+  listSharedViewHiders,
   reorderPinnedSharedViews,
   replaceSavedViews,
   DuplicateSavedViewNameError,
@@ -504,6 +505,44 @@ router.put(
     });
     if (!ok) { res.status(404).json({ error: "not_found" }); return; }
     res.json({ rows: await listSavedViews(orgIdOf(req), userId) });
+  }
+);
+
+// Drill-down for the "N admins have hidden this" tooltip (Task #403).
+// The aggregate `hiddenByCount` returned by the saved-views read tells
+// the author "three teammates have hidden this chip" but doesn't say
+// WHO — three people from one team is a very different signal than
+// three random admins. This endpoint returns the names + per-user
+// "hidden at" timestamps so the chip's tooltip/popover can render the
+// list. Org-scoped via `orgIdOf(req)`; the service layer additionally
+// gates on (author || org admin) so a peer branch admin who can SEE
+// the count can't drill into the names. The caller themselves is
+// excluded from the list so it mirrors the aggregate exactly.
+router.get(
+  "/public-api/webhooks/saved-views/:name/hiders",
+  requireAuth,
+  requireRole("org_admin", "super_admin", "branch_admin"),
+  async (req, res) => {
+    const userId = userIdOf(req);
+    if (userId == null) { res.status(401).json({ error: "no_user" }); return; }
+    const name = String(req.params.name || "").trim();
+    if (!name) { res.status(400).json({ error: "name_required" }); return; }
+    const callerRole = (req as { user?: { role?: string } }).user?.role ?? "";
+    const result = await listSharedViewHiders({
+      orgId: orgIdOf(req),
+      viewName: name,
+      callerUserId: userId,
+      callerRole,
+    });
+    if (!result.ok) {
+      if (result.reason === "not_found") {
+        res.status(404).json({ error: "not_found" });
+        return;
+      }
+      res.status(403).json({ error: "forbidden" });
+      return;
+    }
+    res.json({ hiders: result.hiders });
   }
 );
 

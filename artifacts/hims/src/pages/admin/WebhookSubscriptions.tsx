@@ -166,6 +166,36 @@ function formatBytes(n: number | null | undefined): string {
   return `${x.toFixed(decimals)} ${units[i]}`;
 }
 
+// Compact "Hidden N <unit> ago" formatter for the shared-chip
+// "who hid this" popover (Task #403). Buckets to days/weeks/months
+// because the question the author is answering is "is this fresh
+// disengagement or an old vote against the chip" — second/minute
+// precision adds noise without changing that judgement. Future
+// timestamps (clock skew between the API server and the browser)
+// collapse to "Hidden today" rather than rendering a nonsensical
+// negative duration.
+function formatHiddenAgo(iso: string | null | undefined): string {
+  if (!iso) return "Hidden recently";
+  const t = Date.parse(iso);
+  if (!Number.isFinite(t)) return "Hidden recently";
+  const diffMs = Date.now() - t;
+  if (diffMs < 0) return "Hidden today";
+  const day = 24 * 60 * 60 * 1000;
+  const days = Math.floor(diffMs / day);
+  if (days < 1) return "Hidden today";
+  if (days === 1) return "Hidden yesterday";
+  if (days < 7) return `Hidden ${days} days ago`;
+  const weeks = Math.floor(days / 7);
+  if (weeks === 1) return "Hidden 1 week ago";
+  if (weeks < 5) return `Hidden ${weeks} weeks ago`;
+  const months = Math.floor(days / 30);
+  if (months <= 1) return "Hidden 1 month ago";
+  if (months < 12) return `Hidden ${months} months ago`;
+  const years = Math.floor(days / 365);
+  if (years === 1) return "Hidden 1 year ago";
+  return `Hidden ${years} years ago`;
+}
+
 function BranchCell({ branchId, branches }: { branchId: number | null; branches: Branch[] }) {
   if (branchId == null) {
     return (
@@ -179,6 +209,143 @@ function BranchCell({ branchId, branches }: { branchId: number | null; branches:
     <Badge variant="outline" className="gap-1">
       <GitBranch className="h-3 w-3" /> {name}
     </Badge>
+  );
+}
+
+/**
+ * Drill-down popover for the "N admins have hidden this" hint on a
+ * shared chip (Task #403). The aggregate count was already fetched
+ * alongside the saved-views payload (and surfaces in the chip's
+ * tooltip) but doesn't say WHO; this popover lists the names plus
+ * a relative "Hidden N days ago" timestamp so an author can tell
+ * whether disengagement is fresh, longstanding, or concentrated in
+ * one team. Names are fetched lazily on first open so chip rows
+ * with no count, or chips the admin never opens, never trigger the
+ * extra round-trip. Org boundaries are enforced server-side via the
+ * caller's session — the route is org-scoped and the service layer
+ * additionally gates on (author || org admin), matching the
+ * frontend's `showHiddenByHint` predicate.
+ */
+function HiddenBySharedChipPopover({
+  viewName,
+  count,
+  enabled,
+}: {
+  viewName: string;
+  count: number;
+  enabled: boolean;
+}) {
+  const [open, setOpen] = useState(false);
+  // Use the standard auth wrapper so the request rides the caller's
+  // session token; staleTime is short so a re-open after a few minutes
+  // refetches and picks up any hide/unhide that landed in the
+  // background. The query key includes the count so an unhide elsewhere
+  // (which decrements the parent chip's `hiddenByCount`) naturally
+  // invalidates the cached list and the next open shows the new
+  // truth, without us having to plumb a manual invalidate through
+  // every hide/unhide mutation.
+  const hidersQuery = useQuery<{ hiders: Array<{
+    userId: number; name: string | null; hiddenAt: string;
+  }> }>({
+    queryKey: ["public-api-webhooks-saved-view-hiders", viewName, count],
+    queryFn: () =>
+      jsonFetch<{ hiders: Array<{
+        userId: number; name: string | null; hiddenAt: string;
+      }> }>(
+        `/public-api/webhooks/saved-views/${encodeURIComponent(viewName)}/hiders`,
+      ),
+    enabled: enabled && open,
+    staleTime: 30_000,
+  });
+  const hiders = hidersQuery.data?.hiders ?? [];
+  const isLoading = hidersQuery.isLoading || hidersQuery.isFetching;
+  const errorMessage = hidersQuery.isError
+    ? (hidersQuery.error instanceof Error
+        ? hidersQuery.error.message
+        : "Couldn't load the list")
+    : null;
+  return (
+    <Popover open={open} onOpenChange={setOpen}>
+      <PopoverTrigger asChild>
+        <button
+          type="button"
+          className="inline-flex items-center gap-1 px-1.5 py-1 text-muted-foreground hover:text-foreground border-l border-inherit"
+          title={`${count} ${count === 1 ? "admin has" : "admins have"} hidden "${viewName}". Click to see who.`}
+          aria-label={`${count} ${count === 1 ? "admin has" : "admins have"} hidden ${viewName}. Open list of names.`}
+          aria-haspopup="dialog"
+          aria-expanded={open}
+          data-testid={`button-hidden-by-saved-view-${viewName}`}
+          data-count={count}
+        >
+          <EyeOff className="h-3 w-3" aria-hidden="true" />
+          <span className="text-[10px] font-semibold leading-none">{count}</span>
+        </button>
+      </PopoverTrigger>
+      <PopoverContent
+        align="start"
+        className="w-72 text-xs"
+        data-testid={`popover-hidden-by-saved-view-${viewName}`}
+      >
+        <div className="font-medium text-sm mb-1">
+          {count} {count === 1 ? "admin has" : "admins have"} hidden this
+        </div>
+        <p className="text-muted-foreground mb-2">
+          You can see who soft-hid &ldquo;{viewName}&rdquo; from their own chip
+          row. The chip itself stays published for everyone else.
+        </p>
+        {isLoading && hiders.length === 0 ? (
+          <div
+            className="text-muted-foreground py-2"
+            data-testid={`text-hidden-by-loading-${viewName}`}
+          >
+            Loading…
+          </div>
+        ) : errorMessage ? (
+          <div
+            className="text-destructive py-2"
+            data-testid={`text-hidden-by-error-${viewName}`}
+          >
+            {errorMessage}
+          </div>
+        ) : hiders.length === 0 ? (
+          // Possible if the count was stale (e.g. someone unhid
+          // between the saved-views poll and our drill-in fetch). We
+          // surface that honestly instead of leaving a blank panel.
+          <div
+            className="text-muted-foreground py-2"
+            data-testid={`text-hidden-by-empty-${viewName}`}
+          >
+            Nobody else currently has this chip hidden.
+          </div>
+        ) : (
+          <ul
+            className="max-h-64 overflow-y-auto -mx-1"
+            data-testid={`list-hidden-by-saved-view-${viewName}`}
+          >
+            {hiders.map((h) => {
+              const display = (h.name ?? "").trim() || "Unknown admin";
+              return (
+                <li
+                  key={h.userId}
+                  className="flex items-center justify-between gap-3 px-2 py-1.5 rounded hover:bg-muted/50"
+                  data-testid={`row-hidden-by-${viewName}-${h.userId}`}
+                  data-user-id={h.userId}
+                >
+                  <span className="truncate" title={display}>{display}</span>
+                  <span
+                    className="text-muted-foreground whitespace-nowrap"
+                    title={new Date(h.hiddenAt).toLocaleString()}
+                    data-testid={`text-hidden-at-${viewName}-${h.userId}`}
+                  >
+                    {formatHiddenAgo(h.hiddenAt)}
+                  </span>
+                </li>
+              );
+            })}
+          </ul>
+        )}
+      </PopoverContent>
+    </Popover>
   );
 }
 
@@ -6838,6 +7005,23 @@ export default function WebhookSubscriptions() {
                         </span>
                       )}
                     </button>
+                    {showHiddenByHint && (
+                      // Task #403: clickable drill-down for the
+                      // "N admins have hidden this" tooltip. Lazily
+                      // fetches the names + per-user "hidden N days
+                      // ago" timestamps when opened so chip rows the
+                      // admin never opens don't pay the round-trip.
+                      // Gated on `showHiddenByHint`, which is itself
+                      // (count > 0) AND (author || org admin), so a
+                      // peer branch admin's chip row stays uncluttered
+                      // and the trigger only renders for people who
+                      // are actually allowed to see the names.
+                      <HiddenBySharedChipPopover
+                        viewName={v.name}
+                        count={hiddenByCount}
+                        enabled={showHiddenByHint}
+                      />
+                    )}
                     {isShared && (
                       <button
                         type="button"
