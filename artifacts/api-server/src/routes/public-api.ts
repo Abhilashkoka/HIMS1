@@ -50,6 +50,7 @@ import {
   deleteSharedSavedView,
   getSharedViewAuthor,
   setSharedViewPref,
+  setSharedViewPrefsBulk,
   listSharedViewHiders,
   setSharedViewNotifyOnHide,
   reorderPinnedSharedViews,
@@ -506,6 +507,58 @@ router.put(
     });
     if (!ok) { res.status(404).json({ error: "not_found" }); return; }
     res.json({ rows: await listSavedViews(orgIdOf(req), userId) });
+  }
+);
+
+// Bulk variant of the shared-prefs PUT above (Task #408). The chip-row
+// "Unhide all" affordance previously fanned out one PUT per chip via
+// Promise.all; each round-trip carried its own DB write, query
+// invalidation, and saved-views re-list. This single endpoint applies
+// the toggle to every named chip in one transaction and returns the
+// refreshed saved-views list once, so the UI can disable the button
+// against a single in-flight mutation instead of juggling N
+// per-chip pending states. Body: `{ names: string[], hidden: boolean }`.
+// `names` may be empty (no-op), and individual names that don't
+// resolve to an org-shared row in the caller's org are silently
+// skipped (the most common cause is a teammate unsharing the chip
+// between dialog-open and click).
+router.put(
+  "/public-api/webhooks/saved-views/shared-prefs-bulk",
+  requireAuth,
+  requireRole("org_admin", "super_admin", "branch_admin"),
+  async (req, res) => {
+    const userId = userIdOf(req);
+    if (userId == null) { res.status(401).json({ error: "no_user" }); return; }
+    const body = req.body ?? {};
+    if (!Array.isArray(body.names)) {
+      res.status(400).json({ error: "names_required" });
+      return;
+    }
+    if (typeof body.hidden !== "boolean") {
+      res.status(400).json({ error: "hidden_required" });
+      return;
+    }
+    // De-dup and trim defensively, matching the shared-prefs-order
+    // route's input-cleansing pattern. An empty resulting list is a
+    // valid no-op so the client doesn't have to special-case "nothing
+    // to change" before firing.
+    const names: string[] = [];
+    const seen = new Set<string>();
+    for (const raw of body.names) {
+      if (typeof raw !== "string") continue;
+      const t = raw.trim();
+      if (!t || seen.has(t)) continue;
+      seen.add(t);
+      names.push(t);
+    }
+    const result = await setSharedViewPrefsBulk({
+      orgId: orgIdOf(req), userId, names, hidden: body.hidden,
+    });
+    res.json({
+      rows: await listSavedViews(orgIdOf(req), userId),
+      updated: result.updated,
+      skipped: result.skipped,
+    });
   }
 );
 

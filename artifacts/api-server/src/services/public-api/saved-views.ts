@@ -501,6 +501,86 @@ function toIsoString(v: string | Date | null | undefined): string {
   return new Date(0).toISOString();
 }
 
+// Drizzle-compatible executor: both `db` and a `tx` callback argument
+// satisfy this minimal `.execute(sql)` shape, so the upsert helper
+// works for the single-row route AND the bulk transaction path
+// without forcing each caller to thread the full DB type through.
+type SqlExecutor = { execute: (q: ReturnType<typeof sql>) => Promise<unknown> };
+
+/**
+ * Build + execute the canonical "set my pref for one shared chip"
+ * INSERT…ON CONFLICT against `webhook_shared_view_prefs`. Extracted
+ * (Task #408) so the per-name route AND the new bulk-unhide route
+ * share one source of truth for the column-by-column preserve/clear
+ * semantics — particularly the Task #403 `hidden_at` clock that must
+ * stamp on the transition into hidden=true, preserve across
+ * idempotent re-saves, and clear on unhide. Caller is responsible
+ * for first verifying the named view exists as an org-shared row;
+ * this helper assumes that check has happened.
+ *
+ * `nextPinOrder` is only consulted when `pinned === true`; pass null
+ * when pin state isn't being set, or when the bulk caller doesn't
+ * touch pinning at all.
+ */
+async function executeSharedPrefUpsert(
+  exec: SqlExecutor,
+  args: {
+    orgId: number; userId: number; name: string;
+    pinned: boolean | undefined; hidden: boolean | undefined;
+    nextPinOrder: number | null;
+  },
+): Promise<void> {
+  const { orgId, userId, name, pinned, hidden, nextPinOrder } = args;
+  // Build the UPSERT column list dynamically so unspecified fields
+  // keep their previous value on conflict (rather than being reset to
+  // the table default).
+  const pinnedSql = pinned === undefined
+    ? sql`webhook_shared_view_prefs.pinned_at`
+    : pinned
+      ? sql`COALESCE(webhook_shared_view_prefs.pinned_at, NOW())`
+      : sql`NULL`;
+  const pinOrderSql = pinned === undefined
+    ? sql`webhook_shared_view_prefs.pin_sort_order`
+    : pinned
+      ? sql`CASE
+          WHEN webhook_shared_view_prefs.pinned_at IS NOT NULL
+            THEN webhook_shared_view_prefs.pin_sort_order
+          ELSE ${nextPinOrder}
+        END`
+      : sql`webhook_shared_view_prefs.pin_sort_order`;
+  const hiddenSql = hidden === undefined
+    ? sql`webhook_shared_view_prefs.hidden`
+    : sql`${hidden}`;
+  // Task #403: stamp `hidden_at` only on the *transition* into hidden
+  // — COALESCE preserves the original hide-time on idempotent
+  // hide=true writes (so re-saving the same prefs doesn't refresh the
+  // "Hidden N days ago" clock), and a hide=false unhide clears it so
+  // a future re-hide starts a new clock. Pin/reorder writes (hidden
+  // === undefined) leave it untouched, which is the whole point.
+  const hiddenAtSql = hidden === undefined
+    ? sql`webhook_shared_view_prefs.hidden_at`
+    : hidden
+      ? sql`COALESCE(webhook_shared_view_prefs.hidden_at, NOW())`
+      : sql`NULL`;
+  const insertPinnedAt = pinned === true ? sql`NOW()` : sql`NULL`;
+  const insertPinOrder = pinned === true ? sql`${nextPinOrder}` : sql`NULL`;
+  const insertHidden = hidden === true ? sql`true` : sql`false`;
+  const insertHiddenAt = hidden === true ? sql`NOW()` : sql`NULL`;
+  await exec.execute(sql`
+    INSERT INTO webhook_shared_view_prefs
+      (org_id, user_id, name, hidden, pinned_at, pin_sort_order, hidden_at)
+    VALUES
+      (${orgId}, ${userId}, ${name}, ${insertHidden},
+       ${insertPinnedAt}, ${insertPinOrder}, ${insertHiddenAt})
+    ON CONFLICT (org_id, user_id, name) DO UPDATE SET
+      pinned_at      = ${pinnedSql},
+      pin_sort_order = ${pinOrderSql},
+      hidden         = ${hiddenSql},
+      hidden_at      = ${hiddenAtSql},
+      updated_at     = NOW()
+  `);
+}
+
 /**
  * Update the calling admin's per-user prefs for an org-shared chip:
  * pinning it to the front of their personal chip row and/or hiding
@@ -579,54 +659,9 @@ export async function setSharedViewPref(opts: {
       ((r as unknown as { rows: Array<{ next: number }> }).rows[0]?.next) ?? 0,
     );
   }
-  // Build the UPSERT column list dynamically so unspecified fields
-  // keep their previous value on conflict (rather than being reset to
-  // the table default).
-  const pinnedSql = pinned === undefined
-    ? sql`webhook_shared_view_prefs.pinned_at`
-    : pinned
-      ? sql`COALESCE(webhook_shared_view_prefs.pinned_at, NOW())`
-      : sql`NULL`;
-  const pinOrderSql = pinned === undefined
-    ? sql`webhook_shared_view_prefs.pin_sort_order`
-    : pinned
-      ? sql`CASE
-          WHEN webhook_shared_view_prefs.pinned_at IS NOT NULL
-            THEN webhook_shared_view_prefs.pin_sort_order
-          ELSE ${nextPinOrder}
-        END`
-      : sql`webhook_shared_view_prefs.pin_sort_order`;
-  const hiddenSql = hidden === undefined
-    ? sql`webhook_shared_view_prefs.hidden`
-    : sql`${hidden}`;
-  // Task #403: stamp `hidden_at` only on the *transition* into hidden
-  // — COALESCE preserves the original hide-time on idempotent
-  // hide=true writes (so re-saving the same prefs doesn't refresh the
-  // "Hidden N days ago" clock), and a hide=false unhide clears it so
-  // a future re-hide starts a new clock. Pin/reorder writes (hidden
-  // === undefined) leave it untouched, which is the whole point.
-  const hiddenAtSql = hidden === undefined
-    ? sql`webhook_shared_view_prefs.hidden_at`
-    : hidden
-      ? sql`COALESCE(webhook_shared_view_prefs.hidden_at, NOW())`
-      : sql`NULL`;
-  const insertPinnedAt = pinned === true ? sql`NOW()` : sql`NULL`;
-  const insertPinOrder = pinned === true ? sql`${nextPinOrder}` : sql`NULL`;
-  const insertHidden = hidden === true ? sql`true` : sql`false`;
-  const insertHiddenAt = hidden === true ? sql`NOW()` : sql`NULL`;
-  await db.execute(sql`
-    INSERT INTO webhook_shared_view_prefs
-      (org_id, user_id, name, hidden, pinned_at, pin_sort_order, hidden_at)
-    VALUES
-      (${orgId}, ${userId}, ${name}, ${insertHidden},
-       ${insertPinnedAt}, ${insertPinOrder}, ${insertHiddenAt})
-    ON CONFLICT (org_id, user_id, name) DO UPDATE SET
-      pinned_at      = ${pinnedSql},
-      pin_sort_order = ${pinOrderSql},
-      hidden         = ${hiddenSql},
-      hidden_at      = ${hiddenAtSql},
-      updated_at     = NOW()
-  `);
+  await executeSharedPrefUpsert(db, {
+    orgId, userId, name, pinned, hidden, nextPinOrder,
+  });
   // Hide-heads-up event (Task #404). Recorded AFTER the upsert
   // commits so a failure to record the event can't roll back the
   // user-facing pref change. The event flows through the existing
@@ -684,6 +719,76 @@ export async function setSharedViewNotifyOnHide(opts: {
     RETURNING name
   `);
   return ((r as unknown as { rows: unknown[] }).rows.length ?? 0) > 0;
+}
+
+/**
+ * Bulk-set the `hidden` flag on every named org-shared chip the caller
+ * cares about, in one transaction (Task #408). Used by the chip-row
+ * "Unhide all" affordance so an admin who over-pruned can repopulate
+ * their chip row in a single round-trip instead of N parallel PUTs —
+ * each of which previously triggered its own DB write, query
+ * invalidation, and saved-views re-list.
+ *
+ * Names that don't resolve to an org-shared row in the caller's org
+ * are silently skipped (the most common cause is client/server skew
+ * where the chip was unshared in another tab between the dialog
+ * opening and the click). The set of skipped names is returned so
+ * the caller can decide whether to surface a warning.
+ *
+ * Pinning is intentionally untouched — a previously-pinned-then-hidden
+ * chip stays pinned after unhide, so the admin's prior intent
+ * survives the bulk action.
+ */
+export async function setSharedViewPrefsBulk(opts: {
+  orgId: number; userId: number; names: string[]; hidden: boolean;
+}): Promise<{ updated: string[]; skipped: string[] }> {
+  await bootstrapSavedViews();
+  const { orgId, userId, names, hidden } = opts;
+  if (names.length === 0) return { updated: [], skipped: [] };
+  // Resolve which of the requested names actually exist as shared
+  // chips in this org, in one query. Anything missing falls into the
+  // `skipped` bucket so the route can decide whether to surface it;
+  // the helper itself never 404s on a partially valid batch — that
+  // would defeat the "all-or-nothing UI affordance" intent. The
+  // ARRAY[...]::text[] cast follows the pattern used elsewhere in
+  // this codebase (e.g. routes/ipd.ts) — drizzle's sql template does
+  // not auto-convert a JS array into a PG array parameter, so we
+  // build the literal explicitly with sql.join.
+  const namesArray = sql`ARRAY[${sql.join(
+    names.map((n) => sql`${n}`), sql`, `,
+  )}]::text[]`;
+  const existsRows = await db.execute(sql`
+    SELECT name FROM ${tableExpr()}
+    WHERE org_id = ${orgId} AND scope = 'org'
+      AND name = ANY(${namesArray})
+  `);
+  const existing = new Set(
+    ((existsRows as unknown as { rows: Array<{ name: string }> }).rows)
+      .map((r) => r.name),
+  );
+  const updated: string[] = [];
+  const skipped: string[] = [];
+  for (const n of names) {
+    if (existing.has(n)) updated.push(n);
+    else skipped.push(n);
+  }
+  if (updated.length === 0) return { updated, skipped };
+  // One transaction covers every per-name upsert so the caller's
+  // saved-views list either fully reflects the bulk change or stays
+  // entirely on its prior state — no half-applied "some chips
+  // unhidden" intermediate that would be confusing to debug.
+  await db.transaction(async (tx) => {
+    for (const name of updated) {
+      await executeSharedPrefUpsert(tx as unknown as SqlExecutor, {
+        orgId, userId, name,
+        // Bulk path only ever toggles `hidden`; `pinned` stays
+        // untouched (undefined) so a previously-pinned-then-hidden
+        // chip keeps its pin position after unhide.
+        pinned: undefined, hidden, nextPinOrder: null,
+      });
+    }
+  });
+  return { updated, skipped };
 }
 
 /**

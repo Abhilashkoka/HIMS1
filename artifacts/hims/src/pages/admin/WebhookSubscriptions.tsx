@@ -2905,6 +2905,39 @@ export default function WebhookSubscriptions() {
     },
   });
 
+  // Task #408: bulk pin/hide toggle for shared chips. Used by the
+  // chip-row "Unhide all" affordance so an admin who over-pruned can
+  // repopulate the row in a single round-trip instead of N parallel
+  // PUTs. The endpoint applies the toggle inside one transaction and
+  // returns the refreshed saved-views list once, so we can disable
+  // the button against this single in-flight mutation rather than
+  // juggling N per-chip pending states.
+  const sharedPrefBulkMut = useMutation({
+    mutationFn: ({ names, hidden }: { names: string[]; hidden: boolean }) =>
+      jsonFetch<{ rows: SavedView[] }>(
+        "/public-api/webhooks/saved-views/shared-prefs-bulk",
+        {
+          method: "PUT",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ names, hidden }),
+        },
+      ),
+    onSuccess: (data) => {
+      // Same merge pattern as the per-chip sharedPrefMut: a different
+      // chip's in-flight optimistic save survives this snapshot
+      // instead of being clobbered.
+      setSavedViews((prev) => mergeSavedViews(prev, data.rows));
+      qc.invalidateQueries({ queryKey: ["public-api-webhooks-saved-views"] });
+    },
+    onError: (e: Error) => {
+      toast({
+        title: "Couldn't unhide shared views",
+        description: e.message,
+        variant: "destructive",
+      });
+    },
+  });
+
   // Task #325: disabled state for the "Retry now" affordance. True
   // whenever any of the four saved-views mutations is mid-flight, so
   // the link visibly grays out while a queued retry round-trip is
@@ -10631,15 +10664,18 @@ export default function WebhookSubscriptions() {
                       // Task #353 — bulk "Unhide all" so an admin who
                       // over-pruned (or who's onboarding a teammate)
                       // can repopulate the chip row in one click
-                      // instead of N. Fires a tight Promise.all of
-                      // the same per-chip mutation the row buttons
-                      // use, so each clear flows through the existing
-                      // optimistic-merge / queued-retry plumbing —
-                      // partial failures stay isolated to their own
-                      // chip and re-enter the backoff queue. Only
-                      // shown when there are >1 hidden chips; with a
-                      // single chip the per-row Unhide is already a
-                      // one-click action.
+                      // instead of N. Task #408 swapped the original
+                      // Promise.all of per-chip PUTs for a single
+                      // bulk endpoint that clears every hidden flag
+                      // in one transaction and returns the refreshed
+                      // saved-views list once — collapsing N writes,
+                      // N invalidations, and N list refetches into
+                      // one. The button's disabled state now tracks a
+                      // single in-flight mutation rather than racing
+                      // the latest mutation's isPending across N
+                      // dispatches. Only shown when there are >1
+                      // hidden chips; with a single chip the per-row
+                      // Unhide is already a one-click action.
                       //
                       // Task #407 — above the threshold a stray click
                       // would silently undo a lot of curation, so we
@@ -10649,13 +10685,10 @@ export default function WebhookSubscriptions() {
                       // threshold the one-click flow is preserved.
                       const runUnhideAll = () => {
                         const targets = hiddenShared.map((h) => h.name);
-                        void Promise.all(
-                          targets.map((name) =>
-                            sharedPrefMut
-                              .mutateAsync({ name, hidden: false })
-                              .catch(() => {}),
-                          ),
-                        );
+                        if (targets.length === 0) return;
+                        sharedPrefBulkMut.mutate({
+                          names: targets, hidden: false,
+                        });
                       };
                       const needsConfirm =
                         hiddenShared.length > UNHIDE_ALL_CONFIRM_THRESHOLD;
@@ -10673,7 +10706,7 @@ export default function WebhookSubscriptions() {
                               size="sm"
                               variant="outline"
                               onClick={() => setConfirmUnhideAllShared(false)}
-                              disabled={sharedPrefMut.isPending}
+                              disabled={sharedPrefBulkMut.isPending}
                               data-testid="button-cancel-unhide-all-shared-views"
                             >
                               Cancel
@@ -10685,7 +10718,7 @@ export default function WebhookSubscriptions() {
                                 setConfirmUnhideAllShared(false);
                                 runUnhideAll();
                               }}
-                              disabled={sharedPrefMut.isPending}
+                              disabled={sharedPrefBulkMut.isPending}
                               data-testid="button-confirm-unhide-all-shared-views"
                             >
                               <Eye className="h-3.5 w-3.5 mr-1" />
@@ -10706,7 +10739,7 @@ export default function WebhookSubscriptions() {
                             }
                             runUnhideAll();
                           }}
-                          disabled={sharedPrefMut.isPending}
+                          disabled={sharedPrefBulkMut.isPending}
                           title={`Restore all ${hiddenShared.length} hidden shared views to your chip row.`}
                           data-testid="button-unhide-all-shared-views"
                         >

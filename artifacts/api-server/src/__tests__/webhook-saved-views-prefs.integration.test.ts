@@ -358,3 +358,179 @@ describe("Task #319: admins can reorder pinned shared chips", () => {
     }
   });
 });
+
+describe("Task #408: bulk-unhide shared chips in one round-trip", () => {
+  const bulkUrl = "/api/public-api/webhooks/saved-views/shared-prefs-bulk";
+  const perChipUrl = (n: string) =>
+    `/api/public-api/webhooks/saved-views/shared-prefs/${encodeURIComponent(n)}`;
+
+  // Hide all three shared chips for admin B so each test starts from
+  // a deterministic "everything is hidden" baseline. Uses the existing
+  // per-chip endpoint so the bulk endpoint under test is exercised in
+  // isolation.
+  async function hideAllThreeForB(): Promise<void> {
+    await exec(sql`DELETE FROM webhook_shared_view_prefs WHERE org_id = ${ORG_ID} AND user_id = ${adminBId}`);
+    for (const name of ["Heavy partners", "Acme failures", "Slow finance"]) {
+      const r = await request()
+        .put(perChipUrl(name))
+        .set("Authorization", `Bearer ${adminBToken}`)
+        .send({ hidden: true });
+      expect(r.status).toBe(200);
+    }
+  }
+
+  it("PUT shared-prefs-bulk clears hidden on every named chip in one call", async () => {
+    await hideAllThreeForB();
+    // Sanity: every chip starts hidden for B.
+    const before = await listForB();
+    const beforeShared = before.filter((r) =>
+      ["Heavy partners", "Acme failures", "Slow finance"].includes(r.name),
+    );
+    expect(beforeShared.every((r) => r.hidden)).toBe(true);
+
+    const r = await request()
+      .put(bulkUrl)
+      .set("Authorization", `Bearer ${adminBToken}`)
+      .send({
+        names: ["Heavy partners", "Acme failures", "Slow finance"],
+        hidden: false,
+      });
+    expect(r.status).toBe(200);
+    expect(r.body.updated).toEqual(
+      expect.arrayContaining(["Heavy partners", "Acme failures", "Slow finance"]),
+    );
+    expect(r.body.skipped).toEqual([]);
+    // Refreshed saved-views list comes back in the same response —
+    // no follow-up GET required.
+    const rows = r.body.rows as SavedViewRow[];
+    const shared = rows.filter((x) =>
+      ["Heavy partners", "Acme failures", "Slow finance"].includes(x.name),
+    );
+    expect(shared.length).toBe(3);
+    for (const row of shared) {
+      expect(row.hidden).toBe(false);
+    }
+  });
+
+  it("bulk hide=true sets hidden on every named chip", async () => {
+    await exec(sql`DELETE FROM webhook_shared_view_prefs WHERE org_id = ${ORG_ID} AND user_id = ${adminBId}`);
+    const r = await request()
+      .put(bulkUrl)
+      .set("Authorization", `Bearer ${adminBToken}`)
+      .send({
+        names: ["Heavy partners", "Acme failures"],
+        hidden: true,
+      });
+    expect(r.status).toBe(200);
+    const rows = r.body.rows as SavedViewRow[];
+    const heavy = rows.find((x) => x.name === "Heavy partners")!;
+    const acme = rows.find((x) => x.name === "Acme failures")!;
+    const slow = rows.find((x) => x.name === "Slow finance")!;
+    expect(heavy.hidden).toBe(true);
+    expect(acme.hidden).toBe(true);
+    // The chip not in the names list stays unaffected.
+    expect(slow.hidden).toBe(false);
+  });
+
+  it("bulk pref change is per-user — peer A's view is unaffected", async () => {
+    await hideAllThreeForB();
+    await request()
+      .put(bulkUrl)
+      .set("Authorization", `Bearer ${adminBToken}`)
+      .send({
+        names: ["Heavy partners", "Acme failures", "Slow finance"],
+        hidden: false,
+      });
+    const r = await request()
+      .get("/api/public-api/webhooks/saved-views")
+      .set("Authorization", `Bearer ${adminAToken}`);
+    expect(r.status).toBe(200);
+    // Admin A never hid these chips so the bulk action on B's prefs
+    // can't touch A's `hidden` flags.
+    const aShared = (r.body.rows as SavedViewRow[]).filter((x) =>
+      ["Heavy partners", "Acme failures", "Slow finance"].includes(x.name),
+    );
+    for (const row of aShared) {
+      expect(row.hidden).toBe(false);
+    }
+  });
+
+  it("unknown names are silently skipped, valid names still apply", async () => {
+    await hideAllThreeForB();
+    const r = await request()
+      .put(bulkUrl)
+      .set("Authorization", `Bearer ${adminBToken}`)
+      .send({
+        names: ["Does not exist", "Heavy partners", "Acme failures"],
+        hidden: false,
+      });
+    expect(r.status).toBe(200);
+    expect(r.body.skipped).toEqual(["Does not exist"]);
+    expect(r.body.updated).toEqual(
+      expect.arrayContaining(["Heavy partners", "Acme failures"]),
+    );
+    const rows = r.body.rows as SavedViewRow[];
+    expect(rows.find((x) => x.name === "Heavy partners")!.hidden).toBe(false);
+    expect(rows.find((x) => x.name === "Acme failures")!.hidden).toBe(false);
+    // The chip we never asked about stays in its prior hidden state.
+    expect(rows.find((x) => x.name === "Slow finance")!.hidden).toBe(true);
+  });
+
+  it("unhide preserves a previously-pinned chip's pin position", async () => {
+    // Pin Acme, then hide it. Bulk-unhide must not clear the pin —
+    // the admin's prior intent has to survive the bulk action.
+    await exec(sql`DELETE FROM webhook_shared_view_prefs WHERE org_id = ${ORG_ID} AND user_id = ${adminBId}`);
+    await request()
+      .put(perChipUrl("Acme failures"))
+      .set("Authorization", `Bearer ${adminBToken}`)
+      .send({ pinned: true });
+    await request()
+      .put(perChipUrl("Acme failures"))
+      .set("Authorization", `Bearer ${adminBToken}`)
+      .send({ hidden: true });
+    const r = await request()
+      .put(bulkUrl)
+      .set("Authorization", `Bearer ${adminBToken}`)
+      .send({ names: ["Acme failures"], hidden: false });
+    expect(r.status).toBe(200);
+    const acme = (r.body.rows as SavedViewRow[]).find(
+      (x) => x.name === "Acme failures",
+    )!;
+    expect(acme.hidden).toBe(false);
+    expect(acme.pinned).toBe(true);
+  });
+
+  it("PUT without a names array returns 400", async () => {
+    const r = await request()
+      .put(bulkUrl)
+      .set("Authorization", `Bearer ${adminBToken}`)
+      .send({ hidden: false });
+    expect(r.status).toBe(400);
+  });
+
+  it("PUT without a boolean hidden returns 400", async () => {
+    const r = await request()
+      .put(bulkUrl)
+      .set("Authorization", `Bearer ${adminBToken}`)
+      .send({ names: ["Heavy partners"] });
+    expect(r.status).toBe(400);
+  });
+
+  it("empty names array is a no-op (200, refreshed list returned)", async () => {
+    await hideAllThreeForB();
+    const before = (await listForB())
+      .filter((x) => ["Heavy partners", "Acme failures", "Slow finance"].includes(x.name))
+      .map((x) => ({ name: x.name, hidden: x.hidden }));
+    const r = await request()
+      .put(bulkUrl)
+      .set("Authorization", `Bearer ${adminBToken}`)
+      .send({ names: [], hidden: false });
+    expect(r.status).toBe(200);
+    expect(r.body.updated).toEqual([]);
+    expect(r.body.skipped).toEqual([]);
+    const after = (r.body.rows as SavedViewRow[])
+      .filter((x) => ["Heavy partners", "Acme failures", "Slow finance"].includes(x.name))
+      .map((x) => ({ name: x.name, hidden: x.hidden }));
+    expect(after).toEqual(before);
+  });
+});
