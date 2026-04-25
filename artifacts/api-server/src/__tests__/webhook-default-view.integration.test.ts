@@ -113,6 +113,14 @@ afterAll(async () => {
       DELETE FROM webhook_default_view_history WHERE org_id = ${ORG_ID}
     `);
   } catch {}
+  // Task #495 — drop any staging tokens the undo tests may have
+  // left behind. Real tokens TTL out after 15s, but cleaning up
+  // explicitly keeps the table empty between local re-runs.
+  try {
+    await exec(sql`
+      DELETE FROM webhook_default_view_undo_staging WHERE org_id = ${ORG_ID}
+    `);
+  } catch {}
 });
 
 describe("Task #306: per-user webhook default view", () => {
@@ -1250,7 +1258,7 @@ describe("Task #328: webhook default view history", () => {
       const { _expireAllUndoEntriesForTest } = await import(
         "../services/public-api/default-view"
       );
-      _expireAllUndoEntriesForTest();
+      await _expireAllUndoEntriesForTest();
 
       const undo = await request()
         .post("/api/public-api/webhooks/default-view/history/undo")
@@ -1285,6 +1293,81 @@ describe("Task #328: webhook default view history", () => {
         .post("/api/public-api/webhooks/default-view/history/undo")
         .send({ token: "x" });
       expect([401, 403]).toContain(r.status);
+    });
+
+    // Task #495: the undo staging used to live in a per-process Map,
+    // so an API restart (or a load-balancer flip to a second
+    // instance) during the 10s window would invalidate the in-flight
+    // token even though the wall-clock window hadn't elapsed.
+    // Persisting the staging in a shared table fixes that — there is
+    // no in-memory state for a restart to wipe. We exercise the
+    // shared-storage contract directly: write a token to the staging
+    // table as if "another API instance" had handed it out, then
+    // confirm THIS process can consume it via the public undo route.
+    it("survives an API restart (shared staging is keyed off the DB, not process memory)", async () => {
+      const { token, userId } = await makeUserAndToken("undo-restart");
+      // Build up an archive row so the undo has something to restore.
+      for (const ms of ["1", "2"]) {
+        await request()
+          .put("/api/public-api/webhooks/default-view")
+          .set("Authorization", `Bearer ${token}`)
+          .send({
+            subSort: "bytes_desc",
+            minMb: ms,
+            minRows: "",
+            subUrlQuery: "",
+            pageSize: 25,
+          });
+      }
+      // Snapshot the live archive row so we can stage an "external"
+      // undo token for it. In production this row would have been
+      // captured by the DELETE on a peer instance; we read it back
+      // out of the history table to keep the test self-contained.
+      const archived = await exec(sql`
+        DELETE FROM webhook_default_view_history
+        WHERE org_id = ${ORG_ID} AND user_id = ${userId}
+        RETURNING sub_sort, min_mb, min_rows, sub_url_query, page_size,
+                  device_label, set_at, archived_at
+      `);
+      expect(archived.rows.length).toBe(1);
+
+      // Pretend a different API instance handed the client this
+      // token. The current process has never seen it — it lives only
+      // in the shared staging table.
+      const externalToken = `external-${Date.now().toString(36)}`;
+      await exec(sql`
+        INSERT INTO webhook_default_view_undo_staging
+          (token, org_id, user_id, payload, expires_at)
+        VALUES
+          (${externalToken}, ${ORG_ID}, ${userId},
+           ${JSON.stringify(archived.rows)}::jsonb,
+           NOW() + interval '15 seconds')
+      `);
+
+      // Undo via the public route — proves THIS process can consume
+      // a token it never staged in its own memory.
+      const undo = await request()
+        .post("/api/public-api/webhooks/default-view/history/undo")
+        .set("Authorization", `Bearer ${token}`)
+        .send({ token: externalToken });
+      expect(undo.status).toBe(200);
+      expect(undo.body).toEqual({ ok: true, restored: 1 });
+
+      // The staged row was claimed-and-deleted, not just consumed
+      // from memory — a second undo attempt with the same token
+      // returns 410 because the staging row is gone.
+      const replay = await request()
+        .post("/api/public-api/webhooks/default-view/history/undo")
+        .set("Authorization", `Bearer ${token}`)
+        .send({ token: externalToken });
+      expect(replay.status).toBe(410);
+
+      // And the archive row is back in the history table.
+      const after = await exec(sql`
+        SELECT COUNT(*)::int AS n FROM webhook_default_view_history
+        WHERE org_id = ${ORG_ID} AND user_id = ${userId}
+      `);
+      expect(Number((after.rows[0] as any).n)).toBe(1);
     });
   });
 

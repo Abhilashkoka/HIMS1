@@ -93,6 +93,38 @@ export async function bootstrapDefaultView(): Promise<void> {
     CREATE INDEX IF NOT EXISTS webhook_default_view_history_owner_idx
       ON webhook_default_view_history (org_id, user_id, set_at DESC, id DESC)
   `);
+  // Task #495: shared undo-staging table. Previously the staged
+  // archive rows for the "Clear → Undo" toast lived in a per-process
+  // Map, which meant an API restart (or a routing flip to a second
+  // instance) during the ~10s window invalidated the in-flight token
+  // even though the wall-clock window hadn't actually elapsed. The
+  // client would still show the Undo button but the POST returned
+  // 410 ("undo window expired") — misleading in the single-instance
+  // case and a real source of phantom 410s once there's more than
+  // one replica behind the load balancer.
+  //
+  // Schema notes:
+  //   - `token` is the PK so the atomic claim-and-delete on undo is
+  //     a single index lookup.
+  //   - `payload` is JSONB (not a normalized row-per-archive) because
+  //     each token's snapshot is opaque to SQL — we never query into
+  //     it, only round-trip it back into webhook_default_view_history
+  //     verbatim.
+  //   - `expires_at` mirrors UNDO_WINDOW_MS; the index lets the
+  //     opportunistic sweep on each clear stay cheap.
+  await db.execute(sql`
+    CREATE TABLE IF NOT EXISTS webhook_default_view_undo_staging (
+      token       TEXT PRIMARY KEY,
+      org_id      INTEGER NOT NULL,
+      user_id     INTEGER NOT NULL,
+      payload     JSONB NOT NULL,
+      expires_at  TIMESTAMPTZ NOT NULL
+    );
+  `);
+  await db.execute(sql`
+    CREATE INDEX IF NOT EXISTS webhook_default_view_undo_staging_expires_idx
+      ON webhook_default_view_undo_staging (expires_at)
+  `);
   bootstrapped = true;
   console.log("[PublicAPI] webhook_default_views table ready");
 }
@@ -492,7 +524,7 @@ export interface DefaultViewHistoryList {
 // toast UI surfaces a ~10s undo button; we add a small buffer to
 // cover the round-trip latency on the undo POST itself so a click
 // at 9.9s doesn't race the sweeper. Kept intentionally short to
-// bound the in-memory map size (one entry per (admin, clear) pair).
+// bound the staging table size (one entry per (admin, clear) pair).
 const UNDO_WINDOW_MS = 15_000;
 
 interface ArchiveRowSnapshot {
@@ -504,27 +536,6 @@ interface ArchiveRowSnapshot {
   device_label: string | null;
   set_at: unknown;
   archived_at: unknown;
-}
-
-interface UndoEntry {
-  orgId: number;
-  userId: number;
-  rows: ArchiveRowSnapshot[];
-  expiresAt: number;
-}
-
-// Module-scoped staging map. Single-process (no replication across
-// API instances), which is fine: the undo button is best-effort
-// recovery for a 10-second window, and the same admin's clear+undo
-// will land on the same instance via the existing sticky session.
-// If they don't, the undo POST returns 410 and the destructive-action
-// toast already warned the admin the wipe is permanent.
-const undoStaging = new Map<string, UndoEntry>();
-
-function sweepExpiredUndoEntries(now: number): void {
-  for (const [token, entry] of undoStaging) {
-    if (entry.expiresAt <= now) undoStaging.delete(token);
-  }
 }
 
 // 18 random bytes → 24-char base64url token. Enough entropy to be
@@ -543,32 +554,56 @@ export async function clearDefaultViewHistory(
   orgId: number, userId: number,
 ): Promise<ClearDefaultViewHistoryResult> {
   await bootstrapDefaultView();
-  // RETURNING the deleted rows lets us stage them for undo in the
-  // same atomic step as the wipe itself — no SELECT-then-DELETE
-  // window where a concurrent prune could disagree with what the
-  // undo would restore.
-  const r = await db.execute(sql`
-    DELETE FROM webhook_default_view_history
-    WHERE org_id = ${orgId} AND user_id = ${userId}
-    RETURNING sub_sort, min_mb, min_rows, sub_url_query, page_size,
-              device_label, set_at, archived_at
-  `);
-  const rows = (r as unknown as { rows: ArchiveRowSnapshot[] }).rows ?? [];
-  if (rows.length === 0) {
-    return { cleared: 0, undoToken: null };
-  }
-  const now = Date.now();
-  // Cheap opportunistic sweep on every successful clear keeps the
-  // map bounded — entries expire after UNDO_WINDOW_MS regardless.
-  sweepExpiredUndoEntries(now);
-  const undoToken = generateUndoToken();
-  undoStaging.set(undoToken, {
-    orgId,
-    userId,
-    rows,
-    expiresAt: now + UNDO_WINDOW_MS,
+  // Task #495: wrap the history DELETE and the staging INSERT in a
+  // single transaction so the wipe and the undo affordance are
+  // atomic. If the staging INSERT fails for any reason (DB hiccup,
+  // serialization conflict, JSONB cast error on a corrupted row)
+  // the DELETE rolls back too — the admin sees the request fail and
+  // their breadcrumb trail stays intact, instead of a half-applied
+  // state where the rows are gone but no undo token was ever
+  // returned. The opportunistic sweep of expired staging rows runs
+  // inside the same transaction so it shares the same connection
+  // and is also rolled back on failure (cheap and bounded by the
+  // expires_at index either way).
+  return await db.transaction(async (tx) => {
+    // RETURNING the deleted rows lets us stage them for undo in the
+    // same atomic step as the wipe itself — no SELECT-then-DELETE
+    // window where a concurrent prune could disagree with what the
+    // undo would restore.
+    const r = await tx.execute(sql`
+      DELETE FROM webhook_default_view_history
+      WHERE org_id = ${orgId} AND user_id = ${userId}
+      RETURNING sub_sort, min_mb, min_rows, sub_url_query, page_size,
+                device_label, set_at, archived_at
+    `);
+    const rows = (r as unknown as { rows: ArchiveRowSnapshot[] }).rows ?? [];
+    if (rows.length === 0) {
+      return { cleared: 0, undoToken: null };
+    }
+    // Cheap opportunistic sweep keeps the staging table bounded —
+    // entries expire after UNDO_WINDOW_MS regardless of whether the
+    // admin ever POSTs the undo.
+    await tx.execute(sql`
+      DELETE FROM webhook_default_view_undo_staging WHERE expires_at <= NOW()
+    `);
+    const undoToken = generateUndoToken();
+    // Persist the staged snapshot so an API restart (or a routing
+    // flip to a second instance) during the undo window doesn't
+    // invalidate the in-flight token. The expires_at column carries
+    // the same UNDO_WINDOW_MS budget the in-memory map used to
+    // enforce, computed server-side via NOW() + interval so wall-
+    // clock skew between API replicas can't shorten or extend the
+    // window from one process to another.
+    await tx.execute(sql`
+      INSERT INTO webhook_default_view_undo_staging
+        (token, org_id, user_id, payload, expires_at)
+      VALUES
+        (${undoToken}, ${orgId}, ${userId},
+         ${JSON.stringify(rows)}::jsonb,
+         NOW() + (${UNDO_WINDOW_MS} || ' milliseconds')::interval)
+    `);
+    return { cleared: rows.length, undoToken };
   });
-  return { cleared: rows.length, undoToken };
 }
 
 /**
@@ -599,26 +634,44 @@ export async function undoClearDefaultViewHistory(
   orgId: number, userId: number, token: string,
 ): Promise<UndoClearDefaultViewHistoryResult | null> {
   await bootstrapDefaultView();
-  const now = Date.now();
-  sweepExpiredUndoEntries(now);
-  const entry = undoStaging.get(token);
-  if (!entry) return null;
-  // Per-user gate: the token is opaque to the client but we still
-  // refuse to restore one user's wipe under another user's session.
-  if (entry.orgId !== orgId || entry.userId !== userId) return null;
-  if (entry.expiresAt <= now) {
-    undoStaging.delete(token);
-    return null;
-  }
-  // Consume the token BEFORE the INSERTs so a doubled click that
-  // arrives mid-transaction can't double-restore. If the INSERTs
-  // throw we still consider the undo "spent" (the admin can re-run
-  // the clear if they want; we don't want to leave a half-restored
-  // state and a still-valid token).
-  undoStaging.delete(token);
-  if (entry.rows.length === 0) return { restored: 0 };
+  // Task #495: claim-and-delete the staging row in a single atomic
+  // statement. This collapses the previous lookup → expiry-check →
+  // delete sequence into one round-trip and gives us free
+  // single-use semantics: a second concurrent undo with the same
+  // token finds zero rows to delete and returns null. The same
+  // WHERE clause enforces the per-user gate (org_id + user_id must
+  // match the JWT) and the expiry check (expires_at > NOW()), so
+  // each of the three ways the token can be unusable — never
+  // existed, expired, belongs to another admin — collapses to the
+  // same null return path that the route maps to HTTP 410.
+  //
+  // Cross-user replay deliberately does NOT consume the row: a
+  // user-B replay against user-A's token leaves the org_id/user_id
+  // mismatch in place, so user A can still consume their own
+  // token afterwards. That preserves the behaviour the existing
+  // integration test ("rejects undo with a token that belongs to
+  // a different admin") asserts.
+  const r = await db.execute(sql`
+    DELETE FROM webhook_default_view_undo_staging
+    WHERE token = ${token}
+      AND org_id = ${orgId}
+      AND user_id = ${userId}
+      AND expires_at > NOW()
+    RETURNING payload
+  `);
+  const claimed = (r as unknown as { rows: Array<{ payload: unknown }> }).rows[0];
+  if (!claimed) return null;
+  // payload is a JSONB column — node-postgres parses it back into a
+  // plain JS array of snapshot objects. Timestamps round-tripped
+  // through JSONB come back as ISO strings, which `toIso` already
+  // tolerates alongside the original Date instances from the
+  // RETURNING clause in clearDefaultViewHistory.
+  const snapshots = (Array.isArray(claimed.payload)
+    ? claimed.payload
+    : []) as ArchiveRowSnapshot[];
+  if (snapshots.length === 0) return { restored: 0 };
   await db.transaction(async (tx) => {
-    for (const row of entry.rows) {
+    for (const row of snapshots) {
       await tx.execute(sql`
         INSERT INTO webhook_default_view_history
           (org_id, user_id, sub_sort, min_mb, min_rows, sub_url_query,
@@ -631,16 +684,20 @@ export async function undoClearDefaultViewHistory(
       `);
     }
   });
-  return { restored: entry.rows.length };
+  return { restored: snapshots.length };
 }
 
 // Test-only hook for forcing the undo window closed without sleeping
 // 15 seconds. Not part of the public service surface; the integration
-// tests import it via the same module path.
-export function _expireAllUndoEntriesForTest(): void {
-  for (const [token, entry] of undoStaging) {
-    undoStaging.set(token, { ...entry, expiresAt: 0 });
-  }
+// tests import it via the same module path. Async (Task #495) since
+// the staging is now persisted in Postgres rather than in process
+// memory — callers must await.
+export async function _expireAllUndoEntriesForTest(): Promise<void> {
+  await bootstrapDefaultView();
+  await db.execute(sql`
+    UPDATE webhook_default_view_undo_staging
+    SET expires_at = NOW() - interval '1 second'
+  `);
 }
 
 export async function listDefaultViewHistory(
