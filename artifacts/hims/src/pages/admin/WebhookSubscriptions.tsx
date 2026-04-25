@@ -306,6 +306,72 @@ function BranchCell({ branchId, branches }: { branchId: number | null; branches:
   );
 }
 
+// Visible "Undo (Ns)" countdown displayed inside the Default-view
+// history clear toast (Task #494). The Undo button itself is the
+// affordance from Task #422; what was missing was a legible recovery
+// window — admins saw "Undo" with no hint that the button would
+// silently disappear after ~12s. This component owns its own ticker
+// (one interval, paused when remaining hits 0) and degrades to a
+// disabled "Expired" state for the final second so the button visibly
+// communicates expiry instead of just vanishing. Mirrors the pattern
+// Gmail/Slack use on undoable destructive actions. The auto-dismiss
+// is still scheduled by the caller so the toast and the server-side
+// undo window stay in lock-step (see UNDO_TOAST_DISMISS_MS below).
+const UNDO_COUNTDOWN_SECONDS = 11;
+const UNDO_TOAST_DISMISS_MS = 12_000;
+function UndoCountdownAction({
+  seconds,
+  onUndo,
+  testId,
+  altText,
+}: {
+  seconds: number;
+  onUndo: () => void;
+  testId?: string;
+  altText: string;
+}) {
+  const [remaining, setRemaining] = useState(seconds);
+  useEffect(() => {
+    // One interval per mount; cleared on unmount (toast dismissed)
+    // or once we reach 0 so we don't keep ticking past expiry. The
+    // setState callback form guards against the closure capturing a
+    // stale `remaining` if React batches multiple renders.
+    const id = window.setInterval(() => {
+      setRemaining((s) => {
+        if (s <= 1) {
+          window.clearInterval(id);
+          return 0;
+        }
+        return s - 1;
+      });
+    }, 1000);
+    return () => window.clearInterval(id);
+  }, []);
+  const expired = remaining <= 0;
+  return (
+    <ToastAction
+      altText={altText}
+      onClick={(e) => {
+        if (expired) {
+          // Defensive: button is also `disabled`, but if a click
+          // somehow lands in the same tick the state flips, swallow
+          // it so we never fire a doomed mutation that would 410.
+          e.preventDefault();
+          return;
+        }
+        onUndo();
+      }}
+      disabled={expired}
+      data-testid={testId}
+      // Polite live region so screen readers announce the transition
+      // to "Expired" without interrupting whatever the admin is doing.
+      aria-live="polite"
+    >
+      {expired ? "Expired" : `Undo (${remaining}s)`}
+    </ToastAction>
+  );
+}
+
 /**
  * Drill-down popover for the "N admins have hidden this" hint on a
  * shared chip (Task #403). The aggregate count was already fetched
@@ -5407,23 +5473,29 @@ export default function WebhookSubscriptions() {
         const t = toast({
           title: "Default view history cleared",
           description: `Removed ${data.cleared} archived default${data.cleared === 1 ? "" : "s"}.`,
+          // Task #494 — wrap the Undo affordance in a self-ticking
+          // countdown ("Undo (Ns)") so admins can see at a glance
+          // how much of the recovery window is left, then flip to a
+          // disabled "Expired" state for the final second instead of
+          // the button just vanishing. Mirrors Gmail/Slack.
           action: (
-            <ToastAction
+            <UndoCountdownAction
+              seconds={UNDO_COUNTDOWN_SECONDS}
               altText="Undo clearing the Default view history"
-              onClick={() => {
+              onUndo={() => {
                 t.dismiss();
                 undoClearDefaultViewHistoryMut.mutate(undoToken);
               }}
-              data-testid="button-undo-clear-default-view-history"
-            >
-              Undo
-            </ToastAction>
+              testId="button-undo-clear-default-view-history"
+            />
           ),
         });
         // Auto-dismiss once the server-side window closes — leaving
         // the toast around past then would dangle a button that can
-        // only return 410.
-        window.setTimeout(() => t.dismiss(), 12_000);
+        // only return 410. The countdown is sized so the visible
+        // "Undo (Ns)" ticks down to 1, the button shows "Expired" for
+        // ~1s, and only then does the toast slide away.
+        window.setTimeout(() => t.dismiss(), UNDO_TOAST_DISMISS_MS);
       } else if (data.cleared === 0) {
         toast({
           title: "Default view history cleared",
