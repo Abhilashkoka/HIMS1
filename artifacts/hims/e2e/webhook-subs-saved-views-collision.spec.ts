@@ -552,3 +552,151 @@ test("Save merged on a saved-view collision keeps the per-field selection", asyn
 
   await tabBCtx.close();
 });
+
+// ── Bulk reset path: after toggling individual rows the admin can
+// snap every differing row back to one side with a single click,
+// without touching rows where both sides agree (Task #379). Tab A
+// bumps minMb only and tab B bumps minRows only, mirroring the merge
+// test setup so we get exactly two differing rows in the dialog.
+// We toggle one row, then click "Reset all to theirs" and verify
+// every differing row flipped to "theirs" while the no-diff row
+// (sort) stayed untouched. Then we click "Reset all to mine" and
+// verify the inverse, then commit Save merged and assert the DB
+// reflects an all-mine merge — proving the reset really did move
+// the per-field choices, not just the visual indicators.
+test("Reset all to mine/theirs bulk-flips every differing row in the collision dialog", async ({ page, context, browser }) => {
+  // Reset the seed row so this test starts from the documented
+  // baseline regardless of what previous tests left behind.
+  await q(
+    `UPDATE webhook_saved_views
+       SET min_mb = $3, min_rows = $4, sub_url_query = '', updated_at = NOW()
+     WHERE user_id = $1 AND name = $2`,
+    [fixtures.userId, VIEW_NAME, SEED_MIN_MB, SEED_MIN_ROWS],
+  );
+
+  await login(page);
+  await page.goto("/admin/webhooks");
+  await waitForChipHydrated(page);
+
+  const tabBCtx: BrowserContext = await browser.newContext();
+  await tabBCtx.addCookies(await context.cookies());
+  const tabB = await tabBCtx.newPage();
+  await seedAuthStorage(tabB, await copyAuthStorage(page));
+  await tabB.goto("/admin/webhooks");
+  await waitForChipHydrated(tabB);
+
+  // Tab A bumps minMb only, leaving minRows at the seed.
+  const aStatus = await saveViewWithMinMb(page, A_MIN_MB);
+  expect(aStatus).toBe(200);
+  await expect
+    .poll(
+      async () => {
+        const r = await q<{ min_mb: string; min_rows: string }>(
+          `SELECT min_mb, min_rows FROM webhook_saved_views WHERE user_id = $1 AND name = $2`,
+          [fixtures.userId, VIEW_NAME],
+        );
+        return r[0] && `${r[0].min_mb}|${r[0].min_rows}`;
+      },
+      { timeout: 5_000 },
+    )
+    .toBe(`${A_MIN_MB}|${SEED_MIN_ROWS}`);
+
+  // Tab B edits minRows only and triggers the 409 collision.
+  const B_MIN_ROWS = "7";
+  await tabB.getByTestId(`chip-saved-view-${VIEW_NAME}`).click();
+  await expect(tabB.getByTestId("input-filter-min-rows")).toHaveValue(SEED_MIN_ROWS);
+  await tabB.getByTestId("input-filter-min-rows").fill(B_MIN_ROWS);
+  await tabB.getByTestId("button-save-subs-view").click();
+  const bNameInput = tabB.getByTestId("input-saved-view-name");
+  await expect(bNameInput).toBeVisible({ timeout: 5_000 });
+  await bNameInput.fill(VIEW_NAME);
+  const bUpsertResp = tabB.waitForResponse(
+    (r) =>
+      r.url().includes("/public-api/webhooks/saved-views")
+      && r.request().method() === "POST"
+      && !/\bviews\s*:/.test(r.request().postData() ?? "")
+      && /expectedUpdatedAt|"name"/.test(r.request().postData() ?? ""),
+    { timeout: 10_000 },
+  );
+  await tabB.getByTestId("button-saved-view-confirm").click();
+  const bResp = await bUpsertResp;
+  expect(bResp.status()).toBe(409);
+
+  const conflictDialog = tabB.getByTestId("dialog-saved-view-conflict");
+  await expect(conflictDialog).toBeVisible({ timeout: 5_000 });
+
+  // Two differing rows: minMb (A's value vs the seed B held) and
+  // minRows (B's pending edit vs the seed A left alone). The sort
+  // row should NOT differ — we use it as the "untouched" probe.
+  const minMbRow = tabB.getByTestId("saved-view-conflict-row-minMb");
+  const minRowsRow = tabB.getByTestId("saved-view-conflict-row-minRows");
+  const sortRow = tabB.getByTestId("saved-view-conflict-row-sort");
+  await expect(minMbRow).toHaveAttribute("data-differs", "true");
+  await expect(minRowsRow).toHaveAttribute("data-differs", "true");
+  await expect(sortRow).toHaveAttribute("data-differs", "false");
+  // Identical rows must not carry a merge-choice marker — the reset
+  // buttons explicitly skip them, and asserting absence here proves
+  // the no-touch contract on the rendered DOM too.
+  await expect(sortRow).not.toHaveAttribute("data-merge-choice", /.*/);
+
+  // Default state: every differing row starts at "mine".
+  await expect(minMbRow).toHaveAttribute("data-merge-choice", "mine");
+  await expect(minRowsRow).toHaveAttribute("data-merge-choice", "mine");
+
+  // Toggle one row to "theirs" so the reset has something to undo.
+  await tabB.getByTestId("saved-view-conflict-theirs-minMb").click();
+  await expect(minMbRow).toHaveAttribute("data-merge-choice", "theirs");
+  await expect(minRowsRow).toHaveAttribute("data-merge-choice", "mine");
+
+  // ── Reset all to theirs ────────────────────────────────────────
+  // Every differing row should flip to "theirs"; the sort row (no
+  // diff) must stay flat with no merge-choice attribute.
+  await tabB.getByTestId("button-saved-view-conflict-reset-theirs").click();
+  await expect(minMbRow).toHaveAttribute("data-merge-choice", "theirs");
+  await expect(minRowsRow).toHaveAttribute("data-merge-choice", "theirs");
+  await expect(sortRow).toHaveAttribute("data-differs", "false");
+  await expect(sortRow).not.toHaveAttribute("data-merge-choice", /.*/);
+
+  // ── Reset all to mine ──────────────────────────────────────────
+  // And back the other way — the inverse of the previous bulk action.
+  await tabB.getByTestId("button-saved-view-conflict-reset-mine").click();
+  await expect(minMbRow).toHaveAttribute("data-merge-choice", "mine");
+  await expect(minRowsRow).toHaveAttribute("data-merge-choice", "mine");
+  await expect(sortRow).toHaveAttribute("data-differs", "false");
+  await expect(sortRow).not.toHaveAttribute("data-merge-choice", /.*/);
+
+  // Per-field toggles must keep working after a bulk reset — flip
+  // one row by hand to confirm the click handlers haven't been
+  // shadowed by the new buttons.
+  await tabB.getByTestId("saved-view-conflict-theirs-minRows").click();
+  await expect(minRowsRow).toHaveAttribute("data-merge-choice", "theirs");
+  // Reset back to all-mine for the commit assertion below.
+  await tabB.getByTestId("button-saved-view-conflict-reset-mine").click();
+  await expect(minRowsRow).toHaveAttribute("data-merge-choice", "mine");
+
+  // Commit the merge with everything set to "mine". Both differing
+  // rows take B's local value: minMb stays at the seed (B never
+  // edited it, so "mine" === seed) and minRows takes B's edit. The
+  // DB should therefore land at (SEED_MIN_MB, B_MIN_ROWS), proving
+  // the bulk reset really moved the per-field choices and didn't
+  // just paint the UI.
+  await tabB
+    .getByTestId("button-saved-view-conflict-save-merged")
+    .click();
+  await expect(conflictDialog).toBeHidden({ timeout: 5_000 });
+
+  await expect
+    .poll(
+      async () => {
+        const r = await q<{ min_mb: string; min_rows: string }>(
+          `SELECT min_mb, min_rows FROM webhook_saved_views WHERE user_id = $1 AND name = $2`,
+          [fixtures.userId, VIEW_NAME],
+        );
+        return r[0] && `${r[0].min_mb}|${r[0].min_rows}`;
+      },
+      { timeout: 10_000 },
+    )
+    .toBe(`${SEED_MIN_MB}|${B_MIN_ROWS}`);
+
+  await tabBCtx.close();
+});

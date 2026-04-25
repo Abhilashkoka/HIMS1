@@ -7342,6 +7342,61 @@ export default function WebhookSubscriptions() {
                   </div>
                 )}
                 {anyDiff && (
+                  // Task #379 — bulk reset of every differing row's
+                  // per-field choice. After toggling several rows the
+                  // admin may want a clean slate; clicking each one
+                  // back is tedious and easy to miss a row, leading
+                  // to a half-merged save. The two buttons rebuild
+                  // the mergeChoices map from scratch, seeding only
+                  // rows that ACTUALLY differ — identical rows stay
+                  // out of the map (they're rendered flat and the
+                  // commit path ignores them anyway, so a stray
+                  // entry would be a no-op but it'd still be wrong
+                  // shape-wise). Hidden when there's no diff because
+                  // there's nothing to reset and the buttons would
+                  // be a confusing no-op.
+                  <div
+                    className="border-t border-input bg-background px-3 py-2 flex flex-wrap items-center gap-2"
+                    data-testid="saved-view-conflict-bulk-reset"
+                  >
+                    <span className="text-xs text-muted-foreground mr-auto">
+                      Reset every differing row to one side:
+                    </span>
+                    <Button
+                      type="button"
+                      variant="outline"
+                      size="sm"
+                      onClick={() => {
+                        const next: Record<string, "mine" | "theirs"> = {};
+                        for (const f of fields) {
+                          if (f.mine !== f.theirs) next[f.key] = "mine";
+                        }
+                        setMergeChoices(next);
+                      }}
+                      data-testid="button-saved-view-conflict-reset-mine"
+                      title="Set every differing row back to your edit. Rows where both sides agree are left untouched."
+                    >
+                      Reset all to mine
+                    </Button>
+                    <Button
+                      type="button"
+                      variant="outline"
+                      size="sm"
+                      onClick={() => {
+                        const next: Record<string, "mine" | "theirs"> = {};
+                        for (const f of fields) {
+                          if (f.mine !== f.theirs) next[f.key] = "theirs";
+                        }
+                        setMergeChoices(next);
+                      }}
+                      data-testid="button-saved-view-conflict-reset-theirs"
+                      title="Set every differing row to the other tab's value. Rows where both sides agree are left untouched."
+                    >
+                      Reset all to theirs
+                    </Button>
+                  </div>
+                )}
+                {anyDiff && (
                   <div
                     className="border-t border-input bg-background px-3 py-2 text-xs text-muted-foreground"
                     data-testid="saved-view-conflict-merge-hint"
