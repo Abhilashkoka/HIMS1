@@ -106,9 +106,13 @@ export const crmDealsTable = pgTable(
     onboardingId: integer("onboarding_id"),
 
     aiWinProbability: integer("ai_win_probability"),
-    aiRiskFlags: jsonb("ai_risk_flags"),
+    aiRiskFlags: jsonb("ai_risk_flags").default([]),
     aiNextAction: varchar("ai_next_action", { length: 300 }),
+    aiNextStepDate: date("ai_next_step_date"),
+    aiCompetitiveIntel: text("ai_competitive_intel"),
     aiInsights: text("ai_insights"),
+    aiPredictedCloseDate: date("ai_predicted_close_date"),
+    aiAnalysedAt: timestamp("ai_analysed_at", { withTimezone: true }),
 
     createdBy: integer("created_by").references(() => authUsersTable.id),
     updatedBy: integer("updated_by").references(() => authUsersTable.id),

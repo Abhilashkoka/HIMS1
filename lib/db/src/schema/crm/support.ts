@@ -1,18 +1,87 @@
 import {
   pgTable,
   serial,
+  bigserial,
   varchar,
   text,
   boolean,
   timestamp,
   integer,
   jsonb,
+  index,
+  uniqueIndex,
 } from "drizzle-orm/pg-core";
 import {
   authOrganizationsTable,
   authBranchesTable,
   authUsersTable,
 } from "../auth";
+
+export const crmLeadSourcesTable = pgTable(
+  "crm_lead_sources",
+  {
+    id: serial("id").primaryKey(),
+    orgId: integer("org_id").notNull().references(() => authOrganizationsTable.id),
+    sourceKey: varchar("source_key", { length: 50 }).notNull(),
+    sourceName: varchar("source_name", { length: 100 }).notNull(),
+    sourceCategory: varchar("source_category", { length: 30 }),
+    isActive: boolean("is_active").default(true),
+    displayOrder: integer("display_order").default(99),
+    createdAt: timestamp("created_at", { withTimezone: true }).defaultNow(),
+  },
+  (t) => ({
+    orgKeyUq: uniqueIndex("uq_crm_lead_sources_org_key").on(t.orgId, t.sourceKey),
+  }),
+);
+
+export const crmNotificationsTable = pgTable(
+  "crm_notifications",
+  {
+    id: serial("id").primaryKey(),
+    orgId: integer("org_id").notNull().references(() => authOrganizationsTable.id),
+    branchId: integer("branch_id").references(() => authBranchesTable.id),
+    userId: integer("user_id").notNull().references(() => authUsersTable.id),
+    notificationType: varchar("notification_type", { length: 50 }),
+    title: varchar("title", { length: 300 }),
+    message: text("message"),
+    entityType: varchar("entity_type", { length: 30 }),
+    entityId: integer("entity_id"),
+    priority: varchar("priority", { length: 20 }).default("normal"),
+    isRead: boolean("is_read").default(false),
+    readAt: timestamp("read_at", { withTimezone: true }),
+    actionUrl: varchar("action_url", { length: 300 }),
+    aiGenerated: boolean("ai_generated").default(false),
+    createdAt: timestamp("created_at", { withTimezone: true }).defaultNow(),
+  },
+  (t) => ({
+    userIdx: index("idx_crm_notifications_user").on(t.userId, t.isRead),
+    orgIdx: index("idx_crm_notifications_org").on(t.orgId, t.createdAt),
+  }),
+);
+
+export const crmAiLogsTable = pgTable(
+  "crm_ai_logs",
+  {
+    id: bigserial("id", { mode: "number" }).primaryKey(),
+    orgId: integer("org_id").notNull().references(() => authOrganizationsTable.id),
+    userId: integer("user_id").references(() => authUsersTable.id),
+    functionName: varchar("function_name", { length: 100 }),
+    entityType: varchar("entity_type", { length: 30 }),
+    entityId: integer("entity_id"),
+    promptTokens: integer("prompt_tokens"),
+    responseTokens: integer("response_tokens"),
+    latencyMs: integer("latency_ms"),
+    modelUsed: varchar("model_used", { length: 100 }),
+    success: boolean("success"),
+    errorMessage: text("error_message"),
+    responsePreview: text("response_preview"),
+    createdAt: timestamp("created_at", { withTimezone: true }).defaultNow(),
+  },
+  (t) => ({
+    orgIdx: index("idx_crm_ai_logs_org").on(t.orgId, t.createdAt),
+    fnIdx: index("idx_crm_ai_logs_function").on(t.functionName, t.success),
+  }),
+);
 
 export const crmTeamsTable = pgTable("crm_teams", {
   id: serial("id").primaryKey(),

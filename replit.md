@@ -78,6 +78,32 @@ so far — services, routes, and UI are intentionally out of scope.
 - **Migration**: a single initial migration was generated
   (`lib/db/drizzle/0000_jazzy_prism.sql`) and the CRM-only subset was applied
   directly to the database (25 CREATE TABLEs, 21 indexes, 125 FKs).
+- **v2.0 schema delta** (Apr 2026): brought the schema up to the v2.0 spec's
+  28-table contract. Added three new tables in `crm/support.ts`
+  (`crm_lead_sources`, `crm_notifications`, `crm_ai_logs`) and topped up the
+  AI columns on `crm_accounts` (`ai_health_grade`, `ai_suggested_modules`,
+  `ai_duplicate_checked`, `ai_enriched_at`, `ai_insights`), `crm_leads`
+  (`ai_score_grade`, `ai_predicted_value`, `ai_qualification_reason`,
+  `ai_scored_at`, plus widened `ai_next_action` to 300 chars), and `crm_deals`
+  (`ai_next_step_date`, `ai_competitive_intel`, `ai_predicted_close_date`,
+  `ai_analysed_at`). Applied via direct SQL (drizzle-kit push hangs in this
+  container).
+- **Configuration knobs**: the v2.0 spec calls for the following env vars,
+  consumed lazily by services as they are built. None are required for the
+  schema itself:
+  - `CRM_HMIS_MODE` (`embedded` | `api`, default `embedded`) — selects the
+    HMIS adapter strategy.
+  - `CRM_AI_ENABLED` (`true` | `false`, default `true`) — global kill-switch
+    for AI enrichment; when `false`, every AI call short-circuits to its
+    rule-based fallback.
+  - `AI_SERVICE_URL` (default `http://localhost:8000`) and
+    `CRM_AI_TIMEOUT_MS` (default `5000`) — already used by `crm-ai.ts`.
+  - Optional messaging knobs (`WHATSAPP_PROVIDER`, `WATI_API_KEY`,
+    `WATI_API_URL`, `SMS_PROVIDER`, `MSG91_AUTH_KEY`, `MSG91_SENDER_ID`),
+    HMIS-API-mode knobs (`HMIS_API_BASE_URL`, `HMIS_API_KEY`), and PDF
+    storage path (`PDF_STORAGE_PATH`, default `./uploads/crm/proposals`).
+    These are referenced only by services / messaging modules that are not
+    yet built.
 - **AI scoring service** (`artifacts/ai-service/app/routes/crm_score.py`):
   three deterministic, rule-based endpoints registered under `/ai/crm/*` —
   `lead-score`, `deal-win-probability`, `account-health`, plus a `/health`

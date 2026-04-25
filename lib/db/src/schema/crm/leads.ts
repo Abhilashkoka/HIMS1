@@ -56,8 +56,12 @@ export const crmLeadsTable = pgTable(
     convertedBy: integer("converted_by").references(() => authUsersTable.id),
 
     aiScore: integer("ai_score"),
+    aiScoreGrade: varchar("ai_score_grade", { length: 5 }),
     aiScoreReason: text("ai_score_reason"),
-    aiNextAction: varchar("ai_next_action", { length: 200 }),
+    aiNextAction: varchar("ai_next_action", { length: 300 }),
+    aiPredictedValue: numeric("ai_predicted_value", { precision: 15, scale: 2 }),
+    aiQualificationReason: text("ai_qualification_reason"),
+    aiScoredAt: timestamp("ai_scored_at", { withTimezone: true }),
 
     campaignId: integer("campaign_id"),
 

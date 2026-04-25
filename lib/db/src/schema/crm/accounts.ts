@@ -8,6 +8,7 @@ import {
   integer,
   numeric,
   index,
+  jsonb,
   type AnyPgColumn,
 } from "drizzle-orm/pg-core";
 import {
@@ -75,9 +76,14 @@ export const crmAccountsTable = pgTable(
     duplicateOf: integer("duplicate_of").references((): AnyPgColumn => crmAccountsTable.id),
 
     aiHealthScore: integer("ai_health_score"),
+    aiHealthGrade: varchar("ai_health_grade", { length: 5 }),
     aiChurnRisk: varchar("ai_churn_risk", { length: 20 }),
     aiUpsellFlag: boolean("ai_upsell_flag").default(false),
+    aiSuggestedModules: jsonb("ai_suggested_modules").default([]),
+    aiDuplicateChecked: boolean("ai_duplicate_checked").default(false),
+    aiEnrichedAt: timestamp("ai_enriched_at", { withTimezone: true }),
     aiLastComputed: timestamp("ai_last_computed", { withTimezone: true }),
+    aiInsights: text("ai_insights"),
 
     createdBy: integer("created_by").references(() => authUsersTable.id),
     updatedBy: integer("updated_by").references(() => authUsersTable.id),
