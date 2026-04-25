@@ -566,6 +566,84 @@ describe("WebhookSubscriptions retention staleness", () => {
     expect(screen.queryByTestId("text-retention-stale-warning")).not.toBeInTheDocument();
   });
 
+  it("Task #425: surfaces the API replica's uptime as a relative string with the absolute start timestamp on hover", async () => {
+    // Pin a fixed wall clock so the absolute timestamp the badge shows
+    // on hover is deterministic. The badge derives "started at" from
+    // `Date.now() - processUptimeMs`, so freezing both ends of that
+    // subtraction yields a stable Date we can match in the title attr.
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date(NOW));
+
+    const uptimeMs = 12 * 60_000; // 12 minutes
+    retentionStats = {
+      ...baseRetentionStats,
+      retentionDays: 30,
+      // Keep the purger fixture healthy so this test isolates the
+      // uptime badge from the unrelated stall-warning surface.
+      lastPurgeAt: new Date(NOW - 60_000).toISOString(),
+      lastPurgeCleared: 1,
+      purgeIntervalMs: 30 * 60_000,
+      purgedCount: 1,
+      totalDeliveries: 1,
+      processUptimeMs: uptimeMs,
+    };
+
+    try {
+      renderPage();
+
+      const badge = await screen.findByTestId("badge-api-replica-uptime");
+      // The relative string should read in human-friendly minutes —
+      // the same formatter the lastPurgeRelative indicator uses, so
+      // admins get a familiar shape across both timestamps on the
+      // card.
+      expect(badge).toHaveTextContent(/API replica started/);
+      expect(badge).toHaveTextContent("12 minutes ago");
+
+      // The hover title carries the absolute start time AND the
+      // disclaimer that this is the replica handling the request,
+      // not the cluster — both required by the task spec.
+      const expectedStart = new Date(NOW - uptimeMs).toLocaleString();
+      const title = badge.getAttribute("title") ?? "";
+      expect(title).toContain(`API replica started ${expectedStart}`);
+      expect(title.toLowerCase()).toContain("not the cluster");
+
+      // The numeric value lives in its own testid so future tests
+      // (and admins inspecting the DOM) can grab the relative string
+      // without scraping the wrapper's combined text.
+      expect(screen.getByTestId("text-api-replica-uptime"))
+        .toHaveTextContent("12 minutes ago");
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("Task #425: omits the uptime badge entirely when the server doesn't report a numeric uptime", async () => {
+    // If the server payload happens to omit `processUptimeMs` (older
+    // build, transient deserialisation glitch, etc.) we'd rather hide
+    // the badge than render "started NaNs ago" — admins shouldn't see
+    // garbage in the chrome of the retention card.
+    retentionStats = {
+      ...baseRetentionStats,
+      retentionDays: 30,
+      lastPurgeAt: new Date(NOW - 60_000).toISOString(),
+      lastPurgeCleared: 1,
+      purgeIntervalMs: 30 * 60_000,
+      purgedCount: 1,
+      totalDeliveries: 1,
+      // Cast to satisfy the fixture type while exercising the
+      // defensive `typeof === 'number'` guard in the component.
+      processUptimeMs: undefined as unknown as number,
+    };
+
+    renderPage();
+
+    // Wait for the card to settle so a missing badge is meaningful
+    // (rather than just "we asserted before the query resolved").
+    await screen.findByTestId("text-retention-last-purge-relative");
+    expect(screen.queryByTestId("badge-api-replica-uptime"))
+      .not.toBeInTheDocument();
+  });
+
   it("renders the amber staleness warning when the last tick is older than 2× the interval", async () => {
     retentionStats = {
       ...baseRetentionStats,

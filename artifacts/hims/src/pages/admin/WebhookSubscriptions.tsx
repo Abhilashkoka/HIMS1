@@ -21,7 +21,7 @@ import {
   AlertDialogHeader,
   AlertDialogTitle,
 } from "@/components/ui/alert-dialog";
-import { Webhook, Plus, Trash2, GitBranch, Globe, Send, RotateCw, RotateCcw, ChevronRight, Copy, Tags, Database, Info, AlertTriangle, LineChart as LineChartIcon, ArrowDown, ArrowUp, ArrowUpDown, Bookmark, X, GripVertical, Users, Pin, PinOff, EyeOff, Eye, Share2, Bell, BellOff, Download } from "lucide-react";
+import { Webhook, Plus, Trash2, GitBranch, Globe, Send, RotateCw, RotateCcw, ChevronRight, Copy, Tags, Database, Info, AlertTriangle, LineChart as LineChartIcon, ArrowDown, ArrowUp, ArrowUpDown, Bookmark, X, GripVertical, Users, Pin, PinOff, EyeOff, Eye, Share2, Bell, BellOff, Download, Clock } from "lucide-react";
 import {
   ComposedChart, Bar, Line, XAxis, YAxis, Tooltip, ResponsiveContainer,
   CartesianGrid, ReferenceLine, Cell, Legend,
@@ -5748,6 +5748,39 @@ export default function WebhookSubscriptions() {
     refetchInterval: 60_000,
   });
 
+  // Task #425: surface the API replica's uptime so admins can spot
+  // recently-restarted replicas while triaging (intermittent issues
+  // right after a restart, confirming a deploy went through, or
+  // correlating freshly-empty caches with a restart). Reuses the
+  // `processUptimeMs` already returned by the retention-stats endpoint
+  // so we don't add another round-trip; refreshes naturally on each
+  // 60s retention refetch. Uses `dataUpdatedAt` as a memo dep so the
+  // string stays current between fetches too. The absolute "started
+  // at" timestamp surfaces on hover via the Title attribute.
+  const replicaUptimeAgo = useMemo(() => {
+    const ms = retentionQuery.data?.processUptimeMs;
+    if (typeof ms !== "number" || !Number.isFinite(ms) || ms < 0) return null;
+    const sec = Math.floor(ms / 1000);
+    if (sec < 60) return `${sec}s ago`;
+    const min = Math.floor(sec / 60);
+    if (min < 60) return `${min} minute${min === 1 ? "" : "s"} ago`;
+    const hr = Math.floor(min / 60);
+    if (hr < 24) return `${hr} hour${hr === 1 ? "" : "s"} ago`;
+    const d = Math.floor(hr / 24);
+    return `${d} day${d === 1 ? "" : "s"} ago`;
+  }, [retentionQuery.data?.processUptimeMs, retentionQuery.dataUpdatedAt]);
+
+  // Absolute "started at" wall-clock timestamp derived from the
+  // current uptime — best-effort, so a small clock drift between the
+  // server and the browser only nudges this by a few seconds. Used as
+  // the hover title so admins can grab a precise timestamp to paste
+  // into a deploy/incident timeline.
+  const replicaStartedAtLocal = useMemo(() => {
+    const ms = retentionQuery.data?.processUptimeMs;
+    if (typeof ms !== "number" || !Number.isFinite(ms) || ms < 0) return null;
+    return new Date(Date.now() - ms).toLocaleString();
+  }, [retentionQuery.data?.processUptimeMs, retentionQuery.dataUpdatedAt]);
+
   // "X minutes ago" style relative-time formatting for the last purge
   // tick. We re-derive it on every render so the indicator stays fresh
   // (the underlying query also refetches every 60s as a backstop).
@@ -6001,15 +6034,41 @@ export default function WebhookSubscriptions() {
 
       <Card data-testid="card-webhook-retention">
         <CardHeader>
-          <CardTitle className="flex items-center gap-2">
-            <Database className="h-5 w-5" /> Delivery body retention
-          </CardTitle>
-          <CardDescription>
-            Response bodies and headers on delivery rows older than the
-            retention window are automatically nulled out to reclaim
-            storage. Row metadata (status, timestamps, errors) is kept
-            for audit. Tune via the <code>WEBHOOK_DELIVERY_BODY_RETENTION_DAYS</code> env var.
-          </CardDescription>
+          <div className="flex items-start justify-between gap-3">
+            <div className="space-y-1.5 min-w-0">
+              <CardTitle className="flex items-center gap-2">
+                <Database className="h-5 w-5" /> Delivery body retention
+              </CardTitle>
+              <CardDescription>
+                Response bodies and headers on delivery rows older than the
+                retention window are automatically nulled out to reclaim
+                storage. Row metadata (status, timestamps, errors) is kept
+                for audit. Tune via the <code>WEBHOOK_DELIVERY_BODY_RETENTION_DAYS</code> env var.
+              </CardDescription>
+            </div>
+            {replicaUptimeAgo ? (
+              <span
+                className="shrink-0 inline-flex items-center gap-1 rounded-md border border-border bg-muted/50 px-2 py-1 text-xs font-medium text-muted-foreground whitespace-nowrap"
+                data-testid="badge-api-replica-uptime"
+                title={
+                  `API replica started ${replicaStartedAtLocal ?? "(unknown)"}` +
+                  ". This is the uptime of the single API replica that handled" +
+                  " your latest request, not the cluster as a whole — other" +
+                  " replicas may have been up for longer or shorter."
+                }
+                aria-label={`API replica started ${replicaUptimeAgo}`}
+              >
+                <Clock className="h-3 w-3" aria-hidden="true" />
+                <span className="text-muted-foreground">API replica started</span>
+                <span
+                  className="font-semibold text-foreground tabular-nums"
+                  data-testid="text-api-replica-uptime"
+                >
+                  {replicaUptimeAgo}
+                </span>
+              </span>
+            ) : null}
+          </div>
         </CardHeader>
         <CardContent>
           {retentionQuery.isLoading ? (
