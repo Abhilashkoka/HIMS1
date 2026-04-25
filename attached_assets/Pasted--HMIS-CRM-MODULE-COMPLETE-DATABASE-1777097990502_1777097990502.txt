@@ -1,0 +1,1224 @@
+════════════════════════════════════════════════════════════════
+HMIS CRM MODULE — COMPLETE DATABASE SCHEMA
+Multi-Branch | Multi-Org | API-Ready | Fully Separate Tables
+════════════════════════════════════════════════════════════════
+
+Build all CRM database models in:
+  /src/models/crm/
+
+Every table is prefixed with crm_
+Every table has org_id + branch_id
+Never reference HMIS operational tables directly
+Only reference: organisations, branches, users
+
+════════════════════════════════════════════════════════════════
+## GROUP 1: CORE ENTITY TABLES
+════════════════════════════════════════════════════════════════
+
+─────────────────────────────────────────────────────────────
+TABLE 1: crm_accounts
+─────────────────────────────────────────────────────────────
+Purpose: Every organisation/company you do
+         business with or are pursuing.
+         Could be a hospital, clinic, school,
+         corporate company, or individual.
+
+CREATE TABLE crm_accounts (
+  id                  SERIAL PRIMARY KEY,
+  org_id              INTEGER NOT NULL,
+  -- Branch that OWNS this account
+  -- NULL = org-level account (HQ owned)
+  branch_id           INTEGER,
+  -- Visibility scope
+  visibility          VARCHAR(20) DEFAULT 'branch',
+  -- Values: 'branch' | 'org' | 'shared'
+
+  -- Account identity
+  account_name        VARCHAR(200) NOT NULL,
+  account_code        VARCHAR(50) UNIQUE,
+  -- auto-generated: ACC-2026-0001
+  account_type        VARCHAR(50),
+  -- 'hospital' | 'clinic' | 'diagnostic_centre'
+  -- 'nursing_home' | 'corporate' | 'government'
+  -- 'trust' | 'educational' | 'individual'
+  account_category    VARCHAR(50),
+  -- 'prospect' | 'customer' | 'partner'
+  -- 'vendor' | 'competitor'
+  industry            VARCHAR(100),
+  sub_industry        VARCHAR(100),
+
+  -- Size & classification
+  no_of_beds          INTEGER,
+  -- for hospitals
+  no_of_employees     INTEGER,
+  annual_revenue      DECIMAL(15,2),
+  organisation_size   VARCHAR(20),
+  -- 'micro' | 'small' | 'medium' | 'large' | 'enterprise'
+
+  -- Location
+  address_line1       VARCHAR(300),
+  address_line2       VARCHAR(300),
+  city                VARCHAR(100),
+  state               VARCHAR(100),
+  pincode             VARCHAR(10),
+  country             VARCHAR(100) DEFAULT 'India',
+  latitude            DECIMAL(10,8),
+  longitude           DECIMAL(11,8),
+
+  -- Contact
+  primary_phone       VARCHAR(20),
+  secondary_phone     VARCHAR(20),
+  primary_email       VARCHAR(200),
+  website             VARCHAR(300),
+  whatsapp_number     VARCHAR(20),
+
+  -- Identity numbers
+  gstin               VARCHAR(20),
+  pan_number          VARCHAR(20),
+  cin_number          VARCHAR(30),
+  -- Company Identification Number
+  registration_number VARCHAR(50),
+
+  -- CRM fields
+  account_status      VARCHAR(30) DEFAULT 'active',
+  -- 'active' | 'inactive' | 'blacklisted' | 'churned'
+  account_rating      VARCHAR(20),
+  -- 'hot' | 'warm' | 'cold'
+  assigned_to         INTEGER,
+  -- FK → users.id (account manager)
+  assigned_team       INTEGER,
+  -- FK → crm_teams.id
+
+  -- HMIS link (set when account becomes customer)
+  hmis_org_id         INTEGER,
+  -- FK → organisations.id in HMIS
+  -- NULL until they become a paying customer
+
+  -- Source
+  lead_source         VARCHAR(50),
+  -- 'website' | 'referral' | 'cold_call'
+  -- 'exhibition' | 'social_media' | 'email_campaign'
+  -- 'partner' | 'walk_in' | 'inbound_call'
+  source_detail       VARCHAR(200),
+  -- e.g. referral person name or campaign name
+
+  -- Social
+  linkedin_url        VARCHAR(300),
+  facebook_url        VARCHAR(300),
+
+  -- Flags
+  is_key_account      BOOLEAN DEFAULT false,
+  do_not_contact      BOOLEAN DEFAULT false,
+  do_not_email        BOOLEAN DEFAULT false,
+  duplicate_of        INTEGER,
+  -- FK → crm_accounts.id if this is a duplicate
+
+  -- AI fields
+  ai_health_score     INTEGER,
+  -- 0-100, computed by AI
+  ai_churn_risk       VARCHAR(20),
+  -- 'low' | 'medium' | 'high' | 'critical'
+  ai_upsell_flag      BOOLEAN DEFAULT false,
+  ai_last_computed    TIMESTAMP,
+
+  -- Audit
+  created_by          INTEGER,
+  updated_by          INTEGER,
+  created_at          TIMESTAMP DEFAULT NOW(),
+  updated_at          TIMESTAMP DEFAULT NOW(),
+  deleted_at          TIMESTAMP
+  -- soft delete
+);
+
+─────────────────────────────────────────────────────────────
+TABLE 2: crm_contacts
+─────────────────────────────────────────────────────────────
+Purpose: Individual people at each account.
+         One account can have many contacts.
+         e.g. CEO, CMO, IT Head, Purchase Officer
+
+CREATE TABLE crm_contacts (
+  id                  SERIAL PRIMARY KEY,
+  org_id              INTEGER NOT NULL,
+  branch_id           INTEGER,
+  visibility          VARCHAR(20) DEFAULT 'branch',
+  account_id          INTEGER,
+  -- FK → crm_accounts.id
+
+  -- Personal
+  salutation          VARCHAR(10),
+  -- 'Dr.' | 'Mr.' | 'Mrs.' | 'Ms.' | 'Prof.'
+  first_name          VARCHAR(100) NOT NULL,
+  last_name           VARCHAR(100),
+  full_name           VARCHAR(200),
+  -- computed: salutation + first + last
+  profile_photo_url   VARCHAR(500),
+
+  -- Job
+  designation         VARCHAR(200),
+  department          VARCHAR(100),
+  role_in_deal        VARCHAR(50),
+  -- 'decision_maker' | 'influencer'
+  -- 'gatekeeper' | 'end_user' | 'champion'
+  seniority_level     VARCHAR(50),
+  -- 'c_suite' | 'vp' | 'director' | 'manager' | 'staff'
+
+  -- Contact
+  primary_phone       VARCHAR(20),
+  secondary_phone     VARCHAR(20),
+  primary_email       VARCHAR(200),
+  work_email          VARCHAR(200),
+  whatsapp_number     VARCHAR(20),
+  linkedin_url        VARCHAR(300),
+
+  -- Preferences
+  preferred_contact   VARCHAR(20),
+  -- 'phone' | 'email' | 'whatsapp'
+  best_time_to_call   VARCHAR(50),
+  do_not_contact      BOOLEAN DEFAULT false,
+  do_not_email        BOOLEAN DEFAULT false,
+  email_opt_in        BOOLEAN DEFAULT true,
+  sms_opt_in          BOOLEAN DEFAULT true,
+  whatsapp_opt_in     BOOLEAN DEFAULT true,
+
+  -- CRM
+  contact_status      VARCHAR(30) DEFAULT 'active',
+  assigned_to         INTEGER,
+  -- FK → users.id
+  is_primary_contact  BOOLEAN DEFAULT false,
+  -- Primary contact for the account
+
+  -- Personal notes for relationship building
+  birthday            DATE,
+  anniversary         DATE,
+  personal_interests  TEXT,
+  -- AI can use this for personalisation
+
+  -- Source
+  lead_source         VARCHAR(50),
+  source_detail       VARCHAR(200),
+
+  -- Audit
+  created_by          INTEGER,
+  updated_by          INTEGER,
+  created_at          TIMESTAMP DEFAULT NOW(),
+  updated_at          TIMESTAMP DEFAULT NOW(),
+  deleted_at          TIMESTAMP
+);
+
+─────────────────────────────────────────────────────────────
+TABLE 3: crm_leads
+─────────────────────────────────────────────────────────────
+Purpose: Early stage — not yet qualified.
+         A lead becomes an account+deal
+         once qualified.
+
+CREATE TABLE crm_leads (
+  id                  SERIAL PRIMARY KEY,
+  org_id              INTEGER NOT NULL,
+  branch_id           INTEGER,
+  visibility          VARCHAR(20) DEFAULT 'branch',
+  lead_number         VARCHAR(50) UNIQUE,
+  -- auto: LEAD-2026-00001
+
+  -- Lead identity
+  lead_name           VARCHAR(200) NOT NULL,
+  -- person name or company name
+  company_name        VARCHAR(200),
+  designation         VARCHAR(200),
+  lead_type           VARCHAR(30),
+  -- 'individual' | 'company'
+
+  -- Contact
+  phone               VARCHAR(20),
+  email               VARCHAR(200),
+  whatsapp            VARCHAR(20),
+  city                VARCHAR(100),
+  state               VARCHAR(100),
+
+  -- Classification
+  lead_source         VARCHAR(50),
+  source_detail       VARCHAR(200),
+  lead_status         VARCHAR(30) DEFAULT 'new',
+  -- 'new' | 'contacted' | 'qualified'
+  -- 'unqualified' | 'converted' | 'lost'
+  lead_rating         VARCHAR(20),
+  -- 'hot' | 'warm' | 'cold'
+  product_interest    VARCHAR(100),
+  -- 'hmis' | 'lms' | 'both' | 'crm' | 'other'
+  estimated_value     DECIMAL(15,2),
+  -- estimated deal value
+
+  -- Assignment
+  assigned_to         INTEGER,
+  -- FK → users.id
+  assigned_at         TIMESTAMP,
+
+  -- Qualification
+  is_qualified        BOOLEAN DEFAULT false,
+  qualified_by        INTEGER,
+  qualified_at        TIMESTAMP,
+  disqualify_reason   VARCHAR(200),
+
+  -- Conversion
+  converted_at        TIMESTAMP,
+  converted_account_id INTEGER,
+  -- FK → crm_accounts.id
+  converted_deal_id   INTEGER,
+  -- FK → crm_deals.id
+  converted_by        INTEGER,
+
+  -- AI scoring
+  ai_score            INTEGER,
+  -- 0-100
+  ai_score_reason     TEXT,
+  ai_next_action      VARCHAR(200),
+  -- AI suggested next step
+
+  -- Campaign link
+  campaign_id         INTEGER,
+  -- FK → crm_campaigns.id
+
+  -- Notes
+  description         TEXT,
+  internal_notes      TEXT,
+
+  -- Follow-up
+  next_followup_at    TIMESTAMP,
+  last_contacted_at   TIMESTAMP,
+
+  -- Audit
+  created_by          INTEGER,
+  updated_by          INTEGER,
+  created_at          TIMESTAMP DEFAULT NOW(),
+  updated_at          TIMESTAMP DEFAULT NOW(),
+  deleted_at          TIMESTAMP
+);
+
+════════════════════════════════════════════════════════════════
+## GROUP 2: SALES PIPELINE TABLES
+════════════════════════════════════════════════════════════════
+
+─────────────────────────────────────────────────────────────
+TABLE 4: crm_pipelines
+─────────────────────────────────────────────────────────────
+Purpose: Define multiple pipelines.
+         Each branch can have its own pipeline
+         OR share org-level pipelines.
+
+CREATE TABLE crm_pipelines (
+  id                  SERIAL PRIMARY KEY,
+  org_id              INTEGER NOT NULL,
+  branch_id           INTEGER,
+  -- NULL = pipeline available to all branches
+  pipeline_name       VARCHAR(100) NOT NULL,
+  pipeline_type       VARCHAR(50),
+  -- 'sales' | 'renewal' | 'upsell' | 'partnership'
+  description         TEXT,
+  currency            VARCHAR(10) DEFAULT 'INR',
+  is_default          BOOLEAN DEFAULT false,
+  display_order       INTEGER DEFAULT 1,
+  is_active           BOOLEAN DEFAULT true,
+  created_by          INTEGER,
+  created_at          TIMESTAMP DEFAULT NOW(),
+  updated_at          TIMESTAMP DEFAULT NOW()
+);
+
+─────────────────────────────────────────────────────────────
+TABLE 5: crm_pipeline_stages
+─────────────────────────────────────────────────────────────
+Purpose: Stages within each pipeline.
+         Fully customisable per pipeline.
+
+CREATE TABLE crm_pipeline_stages (
+  id                  SERIAL PRIMARY KEY,
+  pipeline_id         INTEGER NOT NULL,
+  -- FK → crm_pipelines.id
+  org_id              INTEGER NOT NULL,
+  stage_name          VARCHAR(100) NOT NULL,
+  stage_key           VARCHAR(50) NOT NULL,
+  stage_type          VARCHAR(30),
+  -- 'open' | 'won' | 'lost' | 'on_hold'
+  probability_pct     INTEGER DEFAULT 0,
+  -- 0-100% probability of closing
+  display_order       INTEGER NOT NULL,
+  color               VARCHAR(20) DEFAULT '#6B7280',
+  -- for kanban board colour coding
+  expected_duration_days INTEGER,
+  -- avg days a deal stays in this stage
+  is_active           BOOLEAN DEFAULT true,
+
+  -- Auto-actions when deal enters this stage
+  auto_create_task    BOOLEAN DEFAULT false,
+  auto_task_title     VARCHAR(200),
+  auto_task_due_days  INTEGER,
+  -- due X days after entering stage
+  auto_send_email     BOOLEAN DEFAULT false,
+  auto_email_template_id INTEGER,
+  -- FK → crm_email_templates.id
+
+  created_at          TIMESTAMP DEFAULT NOW()
+);
+
+-- DEFAULT STAGES SEED DATA:
+-- HMIS Sales Pipeline:
+--   New Lead (10%) → Contacted (20%) →
+--   Demo Scheduled (40%) → Demo Done (50%) →
+--   Proposal Sent (60%) → Negotiation (75%) →
+--   Closed Won (100%) | Closed Lost (0%)
+--
+-- Renewal Pipeline:
+--   Due for Renewal (50%) → Renewal Sent (60%) →
+--   In Discussion (70%) → Renewed (100%) |
+--   Churned (0%)
+
+─────────────────────────────────────────────────────────────
+TABLE 6: crm_deals
+─────────────────────────────────────────────────────────────
+Purpose: Core sales opportunity record.
+         Tracks every deal from open to close.
+
+CREATE TABLE crm_deals (
+  id                  SERIAL PRIMARY KEY,
+  org_id              INTEGER NOT NULL,
+  branch_id           INTEGER,
+  visibility          VARCHAR(20) DEFAULT 'branch',
+  deal_number         VARCHAR(50) UNIQUE,
+  -- auto: DEAL-2026-00001
+
+  -- Links
+  account_id          INTEGER NOT NULL,
+  -- FK → crm_accounts.id
+  pipeline_id         INTEGER NOT NULL,
+  -- FK → crm_pipelines.id
+  stage_id            INTEGER NOT NULL,
+  -- FK → crm_pipeline_stages.id
+  primary_contact_id  INTEGER,
+  -- FK → crm_contacts.id
+  converted_from_lead INTEGER,
+  -- FK → crm_leads.id
+
+  -- Deal details
+  deal_name           VARCHAR(300) NOT NULL,
+  deal_type           VARCHAR(50),
+  -- 'new_business' | 'renewal' | 'upsell'
+  -- 'cross_sell' | 'partnership'
+  product_interest    VARCHAR(100),
+  -- 'hmis' | 'lms' | 'crm' | 'bundle'
+  modules_interested  JSONB,
+  -- ['opd','ipd','pharmacy','inventory']
+
+  -- Financials
+  deal_value          DECIMAL(15,2),
+  -- total contract value
+  recurring_value     DECIMAL(15,2),
+  -- monthly/annual recurring
+  one_time_value      DECIMAL(15,2),
+  -- implementation + setup fees
+  currency            VARCHAR(10) DEFAULT 'INR',
+  billing_frequency   VARCHAR(20),
+  -- 'monthly' | 'quarterly' | 'annual'
+  contract_duration_months INTEGER,
+
+  -- Probability & forecast
+  probability_pct     INTEGER,
+  -- overrides stage default if set manually
+  forecast_category   VARCHAR(30),
+  -- 'pipeline' | 'best_case' | 'commit' | 'closed'
+  weighted_value      DECIMAL(15,2),
+  -- computed: deal_value * probability / 100
+
+  -- Dates
+  expected_close_date DATE,
+  actual_close_date   DATE,
+  next_step_date      DATE,
+  last_activity_date  TIMESTAMP,
+
+  -- Outcome
+  deal_status         VARCHAR(30) DEFAULT 'open',
+  -- 'open' | 'won' | 'lost' | 'on_hold' | 'cancelled'
+  won_reason          TEXT,
+  lost_reason         VARCHAR(100),
+  -- 'price' | 'competitor' | 'no_budget'
+  -- 'no_decision' | 'product_fit' | 'timing'
+  lost_to_competitor  VARCHAR(100),
+
+  -- Assignment
+  assigned_to         INTEGER NOT NULL,
+  -- FK → users.id (deal owner)
+  team_id             INTEGER,
+  -- FK → crm_teams.id
+
+  -- When deal closes → trigger HMIS onboarding
+  onboarding_triggered BOOLEAN DEFAULT false,
+  onboarding_id       INTEGER,
+  -- FK → crm_onboardings.id
+
+  -- AI fields
+  ai_win_probability  INTEGER,
+  -- AI-computed win probability
+  ai_risk_flags       JSONB,
+  -- ['no_activity_7d', 'price_objection']
+  ai_next_action      VARCHAR(300),
+  ai_insights         TEXT,
+
+  -- Audit
+  created_by          INTEGER,
+  updated_by          INTEGER,
+  created_at          TIMESTAMP DEFAULT NOW(),
+  updated_at          TIMESTAMP DEFAULT NOW(),
+  deleted_at          TIMESTAMP
+);
+
+─────────────────────────────────────────────────────────────
+TABLE 7: crm_deal_stage_history
+─────────────────────────────────────────────────────────────
+Purpose: Track every stage change for
+         analytics and AI training.
+
+CREATE TABLE crm_deal_stage_history (
+  id                  SERIAL PRIMARY KEY,
+  deal_id             INTEGER NOT NULL,
+  org_id              INTEGER NOT NULL,
+  from_stage_id       INTEGER,
+  to_stage_id         INTEGER NOT NULL,
+  changed_by          INTEGER,
+  changed_at          TIMESTAMP DEFAULT NOW(),
+  days_in_prev_stage  INTEGER,
+  reason              TEXT
+);
+
+════════════════════════════════════════════════════════════════
+## GROUP 3: ACTIVITY & COMMUNICATION TABLES
+════════════════════════════════════════════════════════════════
+
+─────────────────────────────────────────────────────────────
+TABLE 8: crm_activities
+─────────────────────────────────────────────────────────────
+Purpose: Every interaction logged against
+         leads, accounts, contacts, or deals.
+
+CREATE TABLE crm_activities (
+  id                  SERIAL PRIMARY KEY,
+  org_id              INTEGER NOT NULL,
+  branch_id           INTEGER,
+
+  -- Link to CRM entity (one of these is set)
+  lead_id             INTEGER,
+  account_id          INTEGER,
+  contact_id          INTEGER,
+  deal_id             INTEGER,
+
+  -- Activity details
+  activity_type       VARCHAR(50) NOT NULL,
+  -- 'call' | 'email' | 'meeting' | 'demo'
+  -- 'whatsapp' | 'sms' | 'site_visit'
+  -- 'proposal_sent' | 'follow_up' | 'note'
+  -- 'task' | 'linkedin_message'
+  activity_status     VARCHAR(30) DEFAULT 'completed',
+  -- 'planned' | 'completed' | 'cancelled' | 'missed'
+  subject             VARCHAR(300),
+  description         TEXT,
+  outcome             VARCHAR(100),
+  -- 'positive' | 'negative' | 'neutral' | 'no_answer'
+  next_step           TEXT,
+
+  -- For tasks/planned activities
+  due_date            TIMESTAMP,
+  reminder_at         TIMESTAMP,
+  is_task             BOOLEAN DEFAULT false,
+  task_priority       VARCHAR(20),
+  -- 'low' | 'medium' | 'high' | 'urgent'
+  completed_at        TIMESTAMP,
+
+  -- For calls
+  call_duration_mins  INTEGER,
+  call_direction      VARCHAR(20),
+  -- 'inbound' | 'outbound'
+  call_recording_url  VARCHAR(500),
+
+  -- For meetings/demos
+  meeting_location    VARCHAR(300),
+  meeting_link        VARCHAR(500),
+  -- Google Meet/Zoom link
+  attendees           JSONB,
+  -- [{name, email, role}]
+  meeting_notes       TEXT,
+  ai_meeting_summary  TEXT,
+  -- AI-generated summary
+
+  -- For emails
+  email_subject       VARCHAR(300),
+  email_template_id   INTEGER,
+  email_opened        BOOLEAN DEFAULT false,
+  email_opened_at     TIMESTAMP,
+  email_clicked       BOOLEAN DEFAULT false,
+
+  -- Assignment
+  assigned_to         INTEGER NOT NULL,
+  created_by          INTEGER,
+
+  created_at          TIMESTAMP DEFAULT NOW(),
+  updated_at          TIMESTAMP DEFAULT NOW()
+);
+
+─────────────────────────────────────────────────────────────
+TABLE 9: crm_tasks
+─────────────────────────────────────────────────────────────
+Purpose: Dedicated task management table
+         linked to CRM entities.
+
+CREATE TABLE crm_tasks (
+  id                  SERIAL PRIMARY KEY,
+  org_id              INTEGER NOT NULL,
+  branch_id           INTEGER,
+  activity_id         INTEGER,
+  -- FK → crm_activities.id
+
+  lead_id             INTEGER,
+  account_id          INTEGER,
+  deal_id             INTEGER,
+  contact_id          INTEGER,
+
+  task_title          VARCHAR(300) NOT NULL,
+  task_description    TEXT,
+  task_type           VARCHAR(50),
+  -- 'call' | 'email' | 'meeting' | 'demo'
+  -- 'send_proposal' | 'follow_up' | 'other'
+  priority            VARCHAR(20) DEFAULT 'medium',
+  status              VARCHAR(30) DEFAULT 'pending',
+  -- 'pending' | 'in_progress' | 'completed'
+  -- 'cancelled' | 'overdue'
+  due_date            TIMESTAMP,
+  reminder_minutes    INTEGER DEFAULT 30,
+  completed_at        TIMESTAMP,
+  completed_notes     TEXT,
+
+  assigned_to         INTEGER NOT NULL,
+  created_by          INTEGER,
+  created_at          TIMESTAMP DEFAULT NOW(),
+  updated_at          TIMESTAMP DEFAULT NOW()
+);
+
+════════════════════════════════════════════════════════════════
+## GROUP 4: COMMUNICATION & CAMPAIGN TABLES
+════════════════════════════════════════════════════════════════
+
+─────────────────────────────────────────────────────────────
+TABLE 10: crm_email_templates
+─────────────────────────────────────────────────────────────
+
+CREATE TABLE crm_email_templates (
+  id                  SERIAL PRIMARY KEY,
+  org_id              INTEGER NOT NULL,
+  branch_id           INTEGER,
+  template_name       VARCHAR(200) NOT NULL,
+  template_category   VARCHAR(50),
+  -- 'intro' | 'follow_up' | 'proposal'
+  -- 'demo_invite' | 'onboarding' | 'renewal'
+  subject             VARCHAR(300),
+  body_html           TEXT,
+  body_text           TEXT,
+  variables           JSONB,
+  -- ['{{contact_name}}','{{hospital_name}}']
+  is_shared           BOOLEAN DEFAULT false,
+  -- shared across branches
+  created_by          INTEGER,
+  created_at          TIMESTAMP DEFAULT NOW(),
+  updated_at          TIMESTAMP DEFAULT NOW()
+);
+
+─────────────────────────────────────────────────────────────
+TABLE 11: crm_campaigns
+─────────────────────────────────────────────────────────────
+
+CREATE TABLE crm_campaigns (
+  id                  SERIAL PRIMARY KEY,
+  org_id              INTEGER NOT NULL,
+  branch_id           INTEGER,
+  campaign_name       VARCHAR(200) NOT NULL,
+  campaign_type       VARCHAR(50),
+  -- 'email' | 'whatsapp' | 'sms'
+  -- 'social_media' | 'event' | 'webinar'
+  status              VARCHAR(30) DEFAULT 'draft',
+  -- 'draft' | 'scheduled' | 'running'
+  -- 'completed' | 'paused' | 'cancelled'
+  target_audience     VARCHAR(100),
+  -- 'all_leads' | 'hot_leads' | 'customers'
+  -- 'segment_id'
+  target_segment_id   INTEGER,
+  -- FK → crm_segments.id
+
+  -- Dates
+  start_date          TIMESTAMP,
+  end_date            TIMESTAMP,
+  scheduled_at        TIMESTAMP,
+
+  -- Budget
+  budget              DECIMAL(12,2),
+  actual_spend        DECIMAL(12,2),
+
+  -- Content
+  email_template_id   INTEGER,
+  whatsapp_template   TEXT,
+  sms_template        TEXT,
+  subject_line        VARCHAR(300),
+
+  -- Metrics (updated in real-time)
+  total_sent          INTEGER DEFAULT 0,
+  total_delivered     INTEGER DEFAULT 0,
+  total_opened        INTEGER DEFAULT 0,
+  total_clicked       INTEGER DEFAULT 0,
+  total_replied       INTEGER DEFAULT 0,
+  total_unsubscribed  INTEGER DEFAULT 0,
+  total_bounced       INTEGER DEFAULT 0,
+  leads_generated     INTEGER DEFAULT 0,
+  deals_generated     INTEGER DEFAULT 0,
+  revenue_attributed  DECIMAL(15,2) DEFAULT 0,
+
+  created_by          INTEGER,
+  created_at          TIMESTAMP DEFAULT NOW(),
+  updated_at          TIMESTAMP DEFAULT NOW()
+);
+
+─────────────────────────────────────────────────────────────
+TABLE 12: crm_campaign_recipients
+─────────────────────────────────────────────────────────────
+
+CREATE TABLE crm_campaign_recipients (
+  id                  SERIAL PRIMARY KEY,
+  campaign_id         INTEGER NOT NULL,
+  org_id              INTEGER NOT NULL,
+  -- Target entity (one of these)
+  lead_id             INTEGER,
+  contact_id          INTEGER,
+  account_id          INTEGER,
+
+  email               VARCHAR(200),
+  phone               VARCHAR(20),
+  status              VARCHAR(30) DEFAULT 'pending',
+  -- 'pending' | 'sent' | 'delivered'
+  -- 'opened' | 'clicked' | 'bounced'
+  -- 'unsubscribed' | 'replied'
+  sent_at             TIMESTAMP,
+  delivered_at        TIMESTAMP,
+  opened_at           TIMESTAMP,
+  clicked_at          TIMESTAMP,
+  reply_content       TEXT,
+  bounce_reason       VARCHAR(200),
+  created_at          TIMESTAMP DEFAULT NOW()
+);
+
+════════════════════════════════════════════════════════════════
+## GROUP 5: PROPOSAL & QUOTE TABLES
+════════════════════════════════════════════════════════════════
+
+─────────────────────────────────────────────────────────────
+TABLE 13: crm_proposals
+─────────────────────────────────────────────────────────────
+
+CREATE TABLE crm_proposals (
+  id                  SERIAL PRIMARY KEY,
+  org_id              INTEGER NOT NULL,
+  branch_id           INTEGER,
+  proposal_number     VARCHAR(50) UNIQUE,
+  -- auto: PROP-2026-00001
+
+  deal_id             INTEGER,
+  account_id          INTEGER NOT NULL,
+  contact_id          INTEGER,
+
+  proposal_title      VARCHAR(300),
+  proposal_status     VARCHAR(30) DEFAULT 'draft',
+  -- 'draft' | 'sent' | 'viewed' | 'accepted'
+  -- 'rejected' | 'expired' | 'revised'
+  version_number      INTEGER DEFAULT 1,
+  parent_proposal_id  INTEGER,
+  -- FK → crm_proposals.id for revisions
+
+  -- Content
+  executive_summary   TEXT,
+  scope_of_work       TEXT,
+  modules_included    JSONB,
+  -- ['opd','ipd','pharmacy']
+  implementation_plan TEXT,
+  terms_conditions    TEXT,
+  validity_days       INTEGER DEFAULT 30,
+
+  -- Financials
+  subtotal            DECIMAL(15,2),
+  discount_pct        DECIMAL(5,2),
+  discount_amount     DECIMAL(15,2),
+  tax_amount          DECIMAL(15,2),
+  total_amount        DECIMAL(15,2),
+  monthly_recurring   DECIMAL(15,2),
+  annual_recurring    DECIMAL(15,2),
+  setup_fee           DECIMAL(15,2),
+
+  -- Dates
+  valid_until         DATE,
+  sent_at             TIMESTAMP,
+  viewed_at           TIMESTAMP,
+  accepted_at         TIMESTAMP,
+  rejected_at         TIMESTAMP,
+
+  -- Tracking
+  view_count          INTEGER DEFAULT 0,
+  pdf_url             VARCHAR(500),
+  public_link         VARCHAR(500),
+  -- shareable link for client to view
+  public_link_token   VARCHAR(100),
+
+  -- E-signature
+  signature_required  BOOLEAN DEFAULT false,
+  signed_by_name      VARCHAR(200),
+  signed_at           TIMESTAMP,
+  signature_ip        VARCHAR(45),
+
+  created_by          INTEGER,
+  updated_by          INTEGER,
+  created_at          TIMESTAMP DEFAULT NOW(),
+  updated_at          TIMESTAMP DEFAULT NOW()
+);
+
+─────────────────────────────────────────────────────────────
+TABLE 14: crm_proposal_line_items
+─────────────────────────────────────────────────────────────
+
+CREATE TABLE crm_proposal_line_items (
+  id                  SERIAL PRIMARY KEY,
+  proposal_id         INTEGER NOT NULL,
+  org_id              INTEGER NOT NULL,
+  line_type           VARCHAR(30),
+  -- 'module' | 'service' | 'hardware'
+  -- 'training' | 'support' | 'discount'
+  item_name           VARCHAR(200) NOT NULL,
+  description         TEXT,
+  quantity            DECIMAL(10,2) DEFAULT 1,
+  unit                VARCHAR(50),
+  -- 'per month' | 'per user' | 'one-time'
+  unit_price          DECIMAL(15,2),
+  discount_pct        DECIMAL(5,2) DEFAULT 0,
+  total_price         DECIMAL(15,2),
+  is_recurring        BOOLEAN DEFAULT false,
+  billing_frequency   VARCHAR(20),
+  display_order       INTEGER
+);
+
+════════════════════════════════════════════════════════════════
+## GROUP 6: ONBOARDING TABLE
+════════════════════════════════════════════════════════════════
+
+─────────────────────────────────────────────────────────────
+TABLE 15: crm_onboardings
+─────────────────────────────────────────────────────────────
+
+CREATE TABLE crm_onboardings (
+  id                  SERIAL PRIMARY KEY,
+  org_id              INTEGER NOT NULL,
+  branch_id           INTEGER,
+  onboarding_number   VARCHAR(50) UNIQUE,
+  -- auto: ONB-2026-00001
+
+  deal_id             INTEGER,
+  account_id          INTEGER NOT NULL,
+  primary_contact_id  INTEGER,
+
+  -- HMIS integration
+  hmis_org_id         INTEGER,
+  -- FK → organisations.id in HMIS
+  -- set when HMIS org is created
+  hmis_org_created    BOOLEAN DEFAULT false,
+  hmis_org_created_at TIMESTAMP,
+
+  -- Status
+  onboarding_status   VARCHAR(30) DEFAULT 'not_started',
+  -- 'not_started' | 'in_progress' | 'on_hold'
+  -- 'completed' | 'cancelled'
+  current_phase       VARCHAR(50),
+  -- 'data_collection' | 'server_setup'
+  -- 'configuration' | 'training'
+  -- 'uat' | 'go_live' | 'handover'
+  overall_progress_pct INTEGER DEFAULT 0,
+
+  -- Dates
+  kickoff_date        DATE,
+  target_golive_date  DATE,
+  actual_golive_date  DATE,
+  handover_date       DATE,
+
+  -- Team
+  assigned_to         INTEGER,
+  -- implementation manager
+  client_poc_id       INTEGER,
+  -- FK → crm_contacts.id
+
+  -- SLA
+  sla_days            INTEGER DEFAULT 30,
+  is_delayed          BOOLEAN DEFAULT false,
+  delay_reason        TEXT,
+
+  notes               TEXT,
+  created_by          INTEGER,
+  created_at          TIMESTAMP DEFAULT NOW(),
+  updated_at          TIMESTAMP DEFAULT NOW()
+);
+
+─────────────────────────────────────────────────────────────
+TABLE 16: crm_onboarding_tasks
+─────────────────────────────────────────────────────────────
+
+CREATE TABLE crm_onboarding_tasks (
+  id                  SERIAL PRIMARY KEY,
+  onboarding_id       INTEGER NOT NULL,
+  org_id              INTEGER NOT NULL,
+  phase               VARCHAR(50),
+  task_title          VARCHAR(300) NOT NULL,
+  task_description    TEXT,
+  is_mandatory        BOOLEAN DEFAULT true,
+  display_order       INTEGER,
+  status              VARCHAR(30) DEFAULT 'pending',
+  -- 'pending' | 'in_progress' | 'completed'
+  -- 'blocked' | 'skipped'
+  assigned_to         INTEGER,
+  due_date            DATE,
+  completed_at        TIMESTAMP,
+  completed_by        INTEGER,
+  client_action_required BOOLEAN DEFAULT false,
+  -- does client need to do something
+  notes               TEXT,
+  created_at          TIMESTAMP DEFAULT NOW()
+);
+
+════════════════════════════════════════════════════════════════
+## GROUP 7: ACCOUNT MANAGEMENT TABLES
+════════════════════════════════════════════════════════════════
+
+─────────────────────────────────────────────────────────────
+TABLE 17: crm_contracts
+─────────────────────────────────────────────────────────────
+
+CREATE TABLE crm_contracts (
+  id                  SERIAL PRIMARY KEY,
+  org_id              INTEGER NOT NULL,
+  branch_id           INTEGER,
+  contract_number     VARCHAR(50) UNIQUE,
+  -- auto: CNT-2026-00001
+
+  account_id          INTEGER NOT NULL,
+  deal_id             INTEGER,
+  proposal_id         INTEGER,
+
+  contract_name       VARCHAR(300),
+  contract_type       VARCHAR(50),
+  -- 'new' | 'renewal' | 'amendment' | 'nda'
+  contract_status     VARCHAR(30) DEFAULT 'active',
+  -- 'draft' | 'sent' | 'active' | 'expired'
+  -- 'terminated' | 'renewed'
+
+  -- Financials
+  contract_value      DECIMAL(15,2),
+  monthly_value       DECIMAL(15,2),
+  payment_terms       VARCHAR(100),
+  -- '30 days' | 'advance' | 'quarterly'
+
+  -- Dates
+  start_date          DATE,
+  end_date            DATE,
+  -- renewal tracking
+  renewal_reminder_days INTEGER DEFAULT 60,
+  renewal_status      VARCHAR(30),
+  -- 'not_due' | 'due_soon' | 'in_renewal'
+  -- 'renewed' | 'churned'
+  auto_renew          BOOLEAN DEFAULT false,
+
+  -- Documents
+  contract_pdf_url    VARCHAR(500),
+  signed_copy_url     VARCHAR(500),
+
+  -- Modules covered
+  modules_covered     JSONB,
+
+  created_by          INTEGER,
+  created_at          TIMESTAMP DEFAULT NOW(),
+  updated_at          TIMESTAMP DEFAULT NOW()
+);
+
+─────────────────────────────────────────────────────────────
+TABLE 18: crm_account_health_scores
+─────────────────────────────────────────────────────────────
+Purpose: AI-computed daily health score
+         per account using HMIS usage data.
+
+CREATE TABLE crm_account_health_scores (
+  id                  SERIAL PRIMARY KEY,
+  org_id              INTEGER NOT NULL,
+  account_id          INTEGER NOT NULL,
+  hmis_org_id         INTEGER,
+  -- linked HMIS org to pull usage from
+
+  -- Score components (0-100 each)
+  usage_score         INTEGER,
+  -- how actively they use HMIS
+  payment_score       INTEGER,
+  -- payment history score
+  support_score       INTEGER,
+  -- support ticket volume/severity
+  engagement_score    INTEGER,
+  -- response rate, meeting attendance
+  nps_score           INTEGER,
+  -- Net Promoter Score if captured
+
+  -- Overall
+  composite_score     INTEGER,
+  score_grade         VARCHAR(5),
+  -- 'A' | 'B' | 'C' | 'D' | 'F'
+  churn_risk          VARCHAR(20),
+  upsell_opportunity  BOOLEAN DEFAULT false,
+  upsell_modules      JSONB,
+  -- modules they dont use but could
+
+  ai_summary          TEXT,
+  trend               VARCHAR(20),
+  -- 'improving' | 'stable' | 'declining'
+  computed_at         TIMESTAMP DEFAULT NOW()
+);
+
+════════════════════════════════════════════════════════════════
+## GROUP 8: REFERRAL & PARTNER TABLES
+════════════════════════════════════════════════════════════════
+
+─────────────────────────────────────────────────────────────
+TABLE 19: crm_partners
+─────────────────────────────────────────────────────────────
+
+CREATE TABLE crm_partners (
+  id                  SERIAL PRIMARY KEY,
+  org_id              INTEGER NOT NULL,
+  branch_id           INTEGER,
+  visibility          VARCHAR(20) DEFAULT 'shared',
+  partner_number      VARCHAR(50) UNIQUE,
+
+  partner_name        VARCHAR(200) NOT NULL,
+  partner_type        VARCHAR(50),
+  -- 'referral_individual' | 'referral_hospital'
+  -- 'reseller' | 'consultant' | 'it_partner'
+  partner_status      VARCHAR(30) DEFAULT 'active',
+
+  -- Contact
+  contact_name        VARCHAR(200),
+  phone               VARCHAR(20),
+  email               VARCHAR(200),
+  whatsapp            VARCHAR(20),
+  city                VARCHAR(100),
+  state               VARCHAR(100),
+
+  -- Commission
+  commission_type     VARCHAR(30),
+  -- 'percentage' | 'fixed' | 'tiered'
+  commission_pct      DECIMAL(5,2),
+  commission_fixed    DECIMAL(12,2),
+  commission_on       VARCHAR(30),
+  -- 'deal_value' | 'first_year' | 'recurring'
+
+  -- Bank details for payout
+  bank_name           VARCHAR(100),
+  account_number      VARCHAR(50),
+  ifsc_code           VARCHAR(20),
+  pan_number          VARCHAR(20),
+
+  total_referrals     INTEGER DEFAULT 0,
+  total_conversions   INTEGER DEFAULT 0,
+  total_commission_earned DECIMAL(15,2) DEFAULT 0,
+  total_commission_paid   DECIMAL(15,2) DEFAULT 0,
+
+  created_by          INTEGER,
+  created_at          TIMESTAMP DEFAULT NOW(),
+  updated_at          TIMESTAMP DEFAULT NOW()
+);
+
+─────────────────────────────────────────────────────────────
+TABLE 20: crm_partner_referrals
+─────────────────────────────────────────────────────────────
+
+CREATE TABLE crm_partner_referrals (
+  id                  SERIAL PRIMARY KEY,
+  org_id              INTEGER NOT NULL,
+  branch_id           INTEGER,
+  partner_id          INTEGER NOT NULL,
+  lead_id             INTEGER,
+  deal_id             INTEGER,
+  account_id          INTEGER,
+
+  referral_date       DATE,
+  referral_status     VARCHAR(30) DEFAULT 'pending',
+  -- 'pending' | 'contacted' | 'converted' | 'lost'
+
+  deal_value          DECIMAL(15,2),
+  commission_amount   DECIMAL(15,2),
+  commission_status   VARCHAR(30) DEFAULT 'pending',
+  -- 'pending' | 'approved' | 'paid'
+  commission_paid_at  TIMESTAMP,
+  payment_reference   VARCHAR(100),
+
+  notes               TEXT,
+  created_at          TIMESTAMP DEFAULT NOW()
+);
+
+════════════════════════════════════════════════════════════════
+## GROUP 9: CONFIGURATION & SUPPORT TABLES
+════════════════════════════════════════════════════════════════
+
+─────────────────────────────────────────────────────────────
+TABLE 21: crm_teams
+─────────────────────────────────────────────────────────────
+
+CREATE TABLE crm_teams (
+  id                  SERIAL PRIMARY KEY,
+  org_id              INTEGER NOT NULL,
+  branch_id           INTEGER,
+  team_name           VARCHAR(100) NOT NULL,
+  team_type           VARCHAR(50),
+  -- 'sales' | 'implementation' | 'support'
+  team_lead_id        INTEGER,
+  -- FK → users.id
+  description         TEXT,
+  is_active           BOOLEAN DEFAULT true,
+  created_at          TIMESTAMP DEFAULT NOW()
+);
+
+─────────────────────────────────────────────────────────────
+TABLE 22: crm_team_members
+─────────────────────────────────────────────────────────────
+
+CREATE TABLE crm_team_members (
+  id          SERIAL PRIMARY KEY,
+  team_id     INTEGER NOT NULL,
+  user_id     INTEGER NOT NULL,
+  org_id      INTEGER NOT NULL,
+  role        VARCHAR(50),
+  -- 'lead' | 'member'
+  joined_at   TIMESTAMP DEFAULT NOW()
+);
+
+─────────────────────────────────────────────────────────────
+TABLE 23: crm_segments
+─────────────────────────────────────────────────────────────
+Purpose: Dynamic audience segments for campaigns.
+
+CREATE TABLE crm_segments (
+  id              SERIAL PRIMARY KEY,
+  org_id          INTEGER NOT NULL,
+  branch_id       INTEGER,
+  segment_name    VARCHAR(200) NOT NULL,
+  segment_type    VARCHAR(30),
+  -- 'static' | 'dynamic'
+  entity_type     VARCHAR(30),
+  -- 'lead' | 'contact' | 'account'
+  filter_rules    JSONB NOT NULL,
+  -- Dynamic filter: [{field, operator, value}]
+  -- e.g. [{field:'account_type',
+  --        operator:'equals',
+  --        value:'hospital'}]
+  member_count    INTEGER DEFAULT 0,
+  last_computed   TIMESTAMP,
+  is_active       BOOLEAN DEFAULT true,
+  created_by      INTEGER,
+  created_at      TIMESTAMP DEFAULT NOW()
+);
+
+─────────────────────────────────────────────────────────────
+TABLE 24: crm_documents
+─────────────────────────────────────────────────────────────
+
+CREATE TABLE crm_documents (
+  id              SERIAL PRIMARY KEY,
+  org_id          INTEGER NOT NULL,
+  branch_id       INTEGER,
+  entity_type     VARCHAR(30),
+  -- 'account' | 'deal' | 'contact'
+  -- 'proposal' | 'contract' | 'onboarding'
+  entity_id       INTEGER,
+  document_name   VARCHAR(300),
+  document_type   VARCHAR(50),
+  -- 'nda' | 'proposal' | 'contract'
+  -- 'invoice' | 'presentation' | 'other'
+  file_url        VARCHAR(500),
+  file_size_kb    INTEGER,
+  mime_type       VARCHAR(100),
+  uploaded_by     INTEGER,
+  uploaded_at     TIMESTAMP DEFAULT NOW()
+);
+
+─────────────────────────────────────────────────────────────
+TABLE 25: crm_notes
+─────────────────────────────────────────────────────────────
+
+CREATE TABLE crm_notes (
+  id              SERIAL PRIMARY KEY,
+  org_id          INTEGER NOT NULL,
+  branch_id       INTEGER,
+  entity_type     VARCHAR(30),
+  entity_id       INTEGER NOT NULL,
+  note_text       TEXT NOT NULL,
+  note_type       VARCHAR(30) DEFAULT 'general',
+  -- 'general' | 'call_note' | 'meeting_note'
+  -- 'important' | 'internal' | 'client_visible'
+  is_pinned       BOOLEAN DEFAULT false,
+  created_by      INTEGER NOT NULL,
+  created_at      TIMESTAMP DEFAULT NOW(),
+  updated_at      TIMESTAMP DEFAULT NOW()
+);
+
+════════════════════════════════════════════════════════════════
+## COMPLETE INDEX LIST
+════════════════════════════════════════════════════════════════
+
+Create these indexes for query performance:
+
+-- crm_accounts
+CREATE INDEX idx_crm_accounts_org_branch
+  ON crm_accounts(org_id, branch_id);
+CREATE INDEX idx_crm_accounts_status
+  ON crm_accounts(org_id, account_status);
+CREATE INDEX idx_crm_accounts_assigned
+  ON crm_accounts(assigned_to);
+CREATE INDEX idx_crm_accounts_hmis
+  ON crm_accounts(hmis_org_id);
+
+-- crm_leads
+CREATE INDEX idx_crm_leads_org_branch
+  ON crm_leads(org_id, branch_id);
+CREATE INDEX idx_crm_leads_status
+  ON crm_leads(org_id, lead_status);
+CREATE INDEX idx_crm_leads_assigned
+  ON crm_leads(assigned_to);
+
+-- crm_deals
+CREATE INDEX idx_crm_deals_org_branch
+  ON crm_deals(org_id, branch_id);
+CREATE INDEX idx_crm_deals_stage
+  ON crm_deals(stage_id, deal_status);
+CREATE INDEX idx_crm_deals_account
+  ON crm_deals(account_id);
+CREATE INDEX idx_crm_deals_assigned
+  ON crm_deals(assigned_to);
+CREATE INDEX idx_crm_deals_close_date
+  ON crm_deals(expected_close_date);
+
+-- crm_activities
+CREATE INDEX idx_crm_activities_deal
+  ON crm_activities(deal_id);
+CREATE INDEX idx_crm_activities_account
+  ON crm_activities(account_id);
+CREATE INDEX idx_crm_activities_assigned
+  ON crm_activities(assigned_to);
+CREATE INDEX idx_crm_activities_due
+  ON crm_activities(due_date)
+  WHERE is_task = true;
+
+-- crm_contracts
+CREATE INDEX idx_crm_contracts_account
+  ON crm_contracts(account_id);
+CREATE INDEX idx_crm_contracts_end_date
+  ON crm_contracts(end_date, contract_status);
