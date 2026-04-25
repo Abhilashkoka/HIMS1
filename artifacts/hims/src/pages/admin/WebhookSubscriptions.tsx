@@ -439,6 +439,41 @@ function PurgeTickHistory({
   );
 }
 
+// Task #427 — client-side CSV export of the rolling purge-history
+// ticks already loaded into the React Query state for both the
+// delivery-body and shared-view-events purger sub-cards. We do not
+// hit the server: the chart data is already in memory and the task
+// is explicit that no backend changes are required. Columns match
+// the on-screen chart exactly: ISO timestamp, rows cleared, and the
+// per-tick duration in milliseconds.
+function downloadPurgeTicksCsv(
+  filenamePrefix: string,
+  runs: ReadonlyArray<{ ranAt: string; cleared: number; durationMs: number }>,
+) {
+  const header = "timestamp,cleared,duration_ms\n";
+  // Server returns ISO timestamps which contain no commas, quotes,
+  // or newlines, and `cleared` / `durationMs` are numbers — so no
+  // RFC-4180 escaping is needed here. Keep oldest-first to match the
+  // left→right ordering of the chart admins are looking at.
+  const body = runs
+    .slice()
+    .reverse()
+    .map((r) => `${r.ranAt},${r.cleared},${r.durationMs}`)
+    .join("\n");
+  const blob = new Blob([header + body + (body ? "\n" : "")], {
+    type: "text/csv;charset=utf-8",
+  });
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement("a");
+  a.href = url;
+  const stamp = new Date().toISOString().slice(0, 10);
+  a.download = `${filenamePrefix}-${stamp}.csv`;
+  document.body.appendChild(a);
+  a.click();
+  a.remove();
+  URL.revokeObjectURL(url);
+}
+
 export default function WebhookSubscriptions() {
   const { user, hasRole, accessToken } = useAuth();
   const isOrgAdmin = hasRole("org_admin", "super_admin");
@@ -6634,8 +6669,37 @@ export default function WebhookSubscriptions() {
                     className="space-y-3 pt-2"
                     data-testid="block-shared-view-events-purge-history"
                   >
-                    <div className="flex items-center gap-2 text-xs font-medium uppercase tracking-wide text-muted-foreground">
-                      <LineChartIcon className="h-3.5 w-3.5" /> Recent prune ticks
+                    <div className="flex items-center justify-between gap-2">
+                      <div className="flex items-center gap-2 text-xs font-medium uppercase tracking-wide text-muted-foreground">
+                        <LineChartIcon className="h-3.5 w-3.5" /> Recent prune ticks
+                      </div>
+                      {/* Task #427 — export the rolling tick history
+                          already loaded into React Query so admins can
+                          drop it straight into a spreadsheet for audits
+                          or capacity-planning conversations. Disabled
+                          while the query is loading or the chart is
+                          empty so the button never produces a
+                          headers-only file. */}
+                      <Button
+                        size="sm"
+                        variant="outline"
+                        disabled={
+                          sharedViewEventsPurgeHistoryQuery.isLoading ||
+                          sharedViewEventsPurgeChartData.length === 0
+                        }
+                        onClick={() => {
+                          const runs =
+                            sharedViewEventsPurgeHistoryQuery.data?.runs ?? [];
+                          downloadPurgeTicksCsv(
+                            "shared-view-events-purge-history",
+                            runs,
+                          );
+                        }}
+                        data-testid="button-shared-view-events-purge-history-export-csv"
+                      >
+                        <Download className="h-4 w-4 mr-1" />
+                        Export CSV
+                      </Button>
                     </div>
                     {sharedViewEventsPurgeHistoryQuery.isLoading ? (
                       <p
@@ -6768,22 +6832,46 @@ export default function WebhookSubscriptions() {
 
       {isOrgAdmin ? (
         <Card data-testid="card-webhook-purge-history">
-          <CardHeader>
-            <CardTitle className="flex items-center gap-2">
-              <LineChartIcon className="h-5 w-5" /> Purger trend
-            </CardTitle>
-            <CardDescription>
-              Recent purger ticks — bars show how many delivery rows
-              each tick cleared, the line overlays how long the tick
-              took. Bars highlighted in amber cleared at or near the
-              configured per-tick batch cap
-              {purgeHistoryQuery.data?.batchCap
-                ? <> (<code>{purgeHistoryQuery.data.batchCap.toLocaleString()}</code> rows)</>
-                : null}
-              {" "}— a sustained run of those means the purger can't
-              keep up and you should raise{" "}
-              <code>WEBHOOK_DELIVERY_BODY_PURGE_BATCH</code>.
-            </CardDescription>
+          <CardHeader className="flex flex-row items-start justify-between gap-4 space-y-0">
+            <div className="space-y-1.5">
+              <CardTitle className="flex items-center gap-2">
+                <LineChartIcon className="h-5 w-5" /> Purger trend
+              </CardTitle>
+              <CardDescription>
+                Recent purger ticks — bars show how many delivery rows
+                each tick cleared, the line overlays how long the tick
+                took. Bars highlighted in amber cleared at or near the
+                configured per-tick batch cap
+                {purgeHistoryQuery.data?.batchCap
+                  ? <> (<code>{purgeHistoryQuery.data.batchCap.toLocaleString()}</code> rows)</>
+                  : null}
+                {" "}— a sustained run of those means the purger can't
+                keep up and you should raise{" "}
+                <code>WEBHOOK_DELIVERY_BODY_PURGE_BATCH</code>.
+              </CardDescription>
+            </div>
+            {/* Task #427 — same client-side CSV export as the
+                shared-view-events sub-card above. We rely solely on
+                the React Query data already in memory; no server
+                round-trip is needed. */}
+            <Button
+              size="sm"
+              variant="outline"
+              disabled={
+                purgeHistoryQuery.isLoading || purgeChartData.length === 0
+              }
+              onClick={() => {
+                const runs = purgeHistoryQuery.data?.runs ?? [];
+                downloadPurgeTicksCsv(
+                  "delivery-body-purge-history",
+                  runs,
+                );
+              }}
+              data-testid="button-purge-history-export-csv"
+            >
+              <Download className="h-4 w-4 mr-1" />
+              Export CSV
+            </Button>
           </CardHeader>
           <CardContent>
             {purgeHistoryQuery.isLoading ? (
