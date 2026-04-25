@@ -9005,9 +9005,46 @@ export default function WebhookSubscriptions() {
                   className="pt-3 mt-3 border-t space-y-2"
                   data-testid="block-hidden-shared-views"
                 >
-                  <p className="text-xs uppercase tracking-wide text-muted-foreground">
-                    Hidden shared views
-                  </p>
+                  <div className="flex items-center justify-between gap-2">
+                    <p className="text-xs uppercase tracking-wide text-muted-foreground">
+                      Hidden shared views
+                    </p>
+                    {hiddenShared.length > 1 && (
+                      // Task #353 — bulk "Unhide all" so an admin who
+                      // over-pruned (or who's onboarding a teammate)
+                      // can repopulate the chip row in one click
+                      // instead of N. Fires a tight Promise.all of
+                      // the same per-chip mutation the row buttons
+                      // use, so each clear flows through the existing
+                      // optimistic-merge / queued-retry plumbing —
+                      // partial failures stay isolated to their own
+                      // chip and re-enter the backoff queue. Only
+                      // shown when there are >1 hidden chips; with a
+                      // single chip the per-row Unhide is already a
+                      // one-click action.
+                      <Button
+                        type="button"
+                        size="sm"
+                        variant="outline"
+                        onClick={() => {
+                          const targets = hiddenShared.map((h) => h.name);
+                          void Promise.all(
+                            targets.map((name) =>
+                              sharedPrefMut
+                                .mutateAsync({ name, hidden: false })
+                                .catch(() => {}),
+                            ),
+                          );
+                        }}
+                        disabled={sharedPrefMut.isPending}
+                        title={`Restore all ${hiddenShared.length} hidden shared views to your chip row.`}
+                        data-testid="button-unhide-all-shared-views"
+                      >
+                        <Eye className="h-3.5 w-3.5 mr-1" />
+                        Unhide all
+                      </Button>
+                    )}
+                  </div>
                   {hiddenShared.map((v) => (
                     <div
                       key={`hidden::${v.name}`}
