@@ -105,6 +105,29 @@ default for a specific environment.
   it on quiet environments to reduce background work. Non-positive
   or non-numeric values fall back to the default.
 
+### One-shot backfills
+
+- **`webhook_shared_view_events.filters_snapshot` backfill** (Task #435):
+  Task #359 added a `filters_snapshot` JSONB column to
+  `webhook_shared_view_events` so the audit panel can render a per-row
+  filter summary and let admins click Apply on an OLD row to restore
+  that exact prior state. The column starts populating only for
+  events recorded AFTER the deploy that introduced it; legacy rows
+  show up as a snapshot-less audit entry whose Apply button silently
+  falls back to the live chip's current state. To close that gap on
+  upgrade, `bootstrapSavedViews()` runs
+  `backfillSharedViewEventSnapshots()` exactly once per process at
+  startup. It copies the CURRENT filter values from the matching
+  `webhook_saved_views` row (scope='org', same `org_id` + `name`) into
+  every legacy event whose snapshot is still NULL. The UPDATE is
+  idempotent — its `WHERE filters_snapshot IS NULL` clause means
+  snapshots captured at event time are never overwritten, and rows
+  whose view has since been deleted/renamed simply stay NULL (the
+  audit panel falls back to the live chip in that case). No operator
+  action is required after deploy; the function is also exported so a
+  one-shot admin script can invoke it directly if a future migration
+  ever needs to re-trigger it.
+
 # External Dependencies
 
 - **AI Provider**: OpenAI (via Replit AI Integrations)

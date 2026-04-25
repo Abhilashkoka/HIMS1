@@ -152,8 +152,70 @@ export async function bootstrapSavedViews(): Promise<void> {
       AND p.user_id = ordered.user_id
       AND p.name = ordered.name
   `));
+  // Task #435: one-shot backfill so legacy `webhook_shared_view_events`
+  // rows recorded BEFORE Task #359 added the `filters_snapshot` column
+  // pick up a best-effort snapshot from the matching live shared view.
+  // Without it, the audit panel renders every pre-deploy edit row with
+  // no filter summary AND its Apply button silently falls back to the
+  // live chip's CURRENT state — exactly the friction Task #359 was
+  // supposed to remove. Runs inside bootstrap (gated by the
+  // module-level `bootstrapped` flag) so each API process performs the
+  // backfill exactly once at startup; the WHERE clause makes it a
+  // no-op UPDATE on subsequent calls or replicas. Rows whose shared
+  // view has since been deleted simply stay NULL — the route already
+  // falls back gracefully in that case. See `replit.md` for the
+  // operational note.
+  await backfillSharedViewEventSnapshots();
   bootstrapped = true;
   console.log(`[PublicAPI] ${TABLE} table ready`);
+}
+
+/**
+ * Best-effort one-shot backfill (Task #435) that copies the CURRENT
+ * filter values from each `webhook_saved_views` row (scope='org')
+ * into every matching `webhook_shared_view_events` row whose
+ * `filters_snapshot` is still NULL. The match is on `(org_id,
+ * view_name)` so any historical edit/delete of a shared view that
+ * still exists by the same name picks up a snapshot. Rows whose
+ * view has since been renamed or deleted stay NULL (the audit panel
+ * already handles that case by falling back to the live chip).
+ *
+ * Idempotent: re-running is a cheap no-op because the WHERE clause
+ * filters out rows that already have a non-NULL snapshot, so an
+ * event recorded WITH a snapshot at write time is never overwritten
+ * by the live (possibly newer) value.
+ *
+ * Returns the number of rows updated. Exported so a one-shot admin
+ * script or a test harness can invoke it independently of bootstrap
+ * — bootstrap calls it on first run for free.
+ */
+export async function backfillSharedViewEventSnapshots(): Promise<number> {
+  const res = await db.execute(sql`
+    UPDATE webhook_shared_view_events e
+    SET filters_snapshot = jsonb_build_object(
+      'subSort',     v.sub_sort,
+      'minMb',       v.min_mb,
+      'minRows',     v.min_rows,
+      'subUrlQuery', v.sub_url_query
+    )
+    FROM ${tableExpr()} v
+    WHERE e.filters_snapshot IS NULL
+      AND v.org_id = e.org_id
+      AND v.name = e.view_name
+      AND v.scope = 'org'
+  `);
+  // node-postgres surfaces affected rows on the underlying result as
+  // `rowCount`; drizzle's typed wrapper hides it, so we cast through
+  // unknown to read it without forcing the import of pg's QueryResult.
+  const updated = Number(
+    (res as unknown as { rowCount?: number | null }).rowCount ?? 0,
+  );
+  if (updated > 0) {
+    console.log(
+      `[PublicAPI] backfilled filters_snapshot on ${updated} legacy webhook_shared_view_events rows`,
+    );
+  }
+  return updated;
 }
 
 export function getSavedViewsTable(): string { return TABLE; }
