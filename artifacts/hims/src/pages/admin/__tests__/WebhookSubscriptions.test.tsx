@@ -699,6 +699,44 @@ describe("WebhookSubscriptions retention staleness", () => {
     expect(warning).toHaveAttribute("role", "status");
   });
 
+  it("Task #426: suppresses the delivery-body no-tick stall warning when the purge interval is shorter than the 5-minute startup floor, even if uptime exceeds 2× the interval", async () => {
+    // Mirror of the shared-view-events Task #426 regression test for
+    // the delivery-body purger card. `purgeStaleness` floors the
+    // no-tick threshold at NO_TICK_MIN_THRESHOLD_MS (5 min) so a very
+    // short configured interval can't make the banner false-fire on
+    // the first tick after a replica restart. Without the floor a
+    // 30s interval would yield a 60s threshold, and a 90s-old replica
+    // would already trip the banner — exactly the noise this guards
+    // against. Encodes that contract here so a future refactor of
+    // `purgeStaleness` can't silently regress it without a CI signal.
+    retentionStats = {
+      ...baseRetentionStats,
+      retentionDays: 30,
+      // 30 second interval → naive 60 second threshold. With the
+      // Task #426 floor in place the effective threshold becomes
+      // max(60s, 5min) = 5min, so a 90-second-old replica is *not*
+      // far enough along to expect a tick yet.
+      purgeIntervalMs: 30_000,
+      lastPurgeAt: null,
+      lastPurgeCleared: 0,
+      purgedCount: 0,
+      totalDeliveries: 0,
+      // 90s of uptime — past 2× the configured interval but well
+      // short of any realistic restart + first-tick warmup window.
+      // Without the floor the banner would false-fire here.
+      processUptimeMs: 90_000,
+    };
+
+    renderPage();
+
+    // Wait for the card to render so we know the query has resolved
+    // and the useMemo has run, then assert the banner is suppressed.
+    expect(await screen.findByTestId("text-retention-last-purge"))
+      .toHaveTextContent("Not yet run since startup");
+    expect(screen.queryByTestId("text-retention-stale-warning"))
+      .not.toBeInTheDocument();
+  });
+
   it("initialises the storage sort + minMb filter from the URL and ignores localStorage", async () => {
     retentionStats = {
       ...baseRetentionStats,
