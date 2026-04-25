@@ -2608,6 +2608,145 @@ describe("WebhookSubscriptions retention staleness", () => {
     }
   });
 
+  it("Task #401: arming two failures + clicking Retry now flags exactly one row at a time as the in-flight retry", async () => {
+    retentionStats = {
+      ...baseRetentionStats,
+      retentionDays: 30,
+      lastPurgeAt: new Date(NOW - 5 * 60_000).toISOString(),
+      lastPurgeCleared: 0,
+      purgeIntervalMs: 30 * 60_000,
+      purgedCount: 0,
+      totalDeliveries: 0,
+    };
+
+    window.history.replaceState(null, "", "/?subSort=bytes_desc");
+    // Two armed failures so back-to-back saves both queue. Two more
+    // so the retries fired by clicking "Retry now" also fail and the
+    // queue stays armed long enough to assert on the in-flight UI
+    // before the indicator clears.
+    savedViewsPostFailures = 4;
+    // Stretch each POST so the in-flight window is wide enough to
+    // open the Details popover and observe the badge before the
+    // round-trips settle. Without this, the mock would resolve
+    // before React renders the in-flight state and we'd never see
+    // the badge.
+    savedViewsPostDelayMs = 400;
+
+    try {
+      vi.useRealTimers();
+      const user = userEvent.setup();
+      renderPage();
+
+      await screen.findByTestId("text-retention-last-purge-relative");
+
+      // Queue first op.
+      await user.click(await screen.findByTestId("button-save-subs-view"));
+      const name1 = await screen.findByTestId("input-saved-view-name");
+      await user.type(name1, "AlphaView");
+      await user.click(await screen.findByTestId("button-saved-view-confirm"));
+
+      // Queue second op.
+      await user.click(await screen.findByTestId("button-save-subs-view"));
+      const name2 = await screen.findByTestId("input-saved-view-name");
+      await user.clear(name2);
+      await user.type(name2, "BetaView");
+      await user.click(await screen.findByTestId("button-saved-view-confirm"));
+
+      // Both ops in the queue, indicator surfaced.
+      await waitFor(() => {
+        expect(
+          screen.getByTestId("status-saved-views-sync-failed"),
+        ).toHaveAttribute("data-pending-count", "2");
+      });
+
+      const detailsBtn = await screen.findByTestId(
+        "button-show-pending-saved-views-sync-ops",
+      );
+
+      // Sanity: at rest (between backoff ticks, no retry firing yet),
+      // neither row carries the in-flight badge.
+      await user.click(detailsBtn);
+      const restingList = await screen.findByTestId(
+        "list-pending-saved-views-sync-ops",
+      );
+      const restingRows = within(restingList).getAllByRole("listitem");
+      expect(restingRows).toHaveLength(2);
+      for (const row of restingRows) {
+        expect(row).toHaveAttribute("data-in-flight", "0");
+      }
+      // No in-flight badges at rest either.
+      expect(
+        screen.queryByTestId(
+          "badge-pending-sync-op-in-flight-upsert:AlphaView|user",
+        ),
+      ).not.toBeInTheDocument();
+      expect(
+        screen.queryByTestId(
+          "badge-pending-sync-op-in-flight-upsert:BetaView|user",
+        ),
+      ).not.toBeInTheDocument();
+
+      // Fire both queued upserts in parallel. The Retry-now path
+      // dispatches via mutateAsync in queue order — Alpha first,
+      // then Beta — and React Query's useMutation tracks only the
+      // latest call's variables on the shared upsert hook, so Beta
+      // becomes the observable in-flight op. Clicking the trigger
+      // (which lives outside the popover) also closes the popover,
+      // so we re-open it below before asserting the in-flight UI.
+      const retryNowBtn = await screen.findByTestId(
+        "button-retry-saved-views-sync-now",
+      );
+      await user.click(retryNowBtn);
+      // Re-open the Details popover so the per-op rows render again.
+      await user.click(detailsBtn);
+
+      // The in-flight badge appears on the row whose op is currently
+      // being processed by the mutation. The 400ms POST delay above
+      // keeps this state on screen long enough for findByTestId to
+      // catch it before the round-trip settles.
+      const inFlightBadge = await screen.findByTestId(
+        "badge-pending-sync-op-in-flight-upsert:BetaView|user",
+      );
+      expect(inFlightBadge).toHaveTextContent(/Retrying now/i);
+
+      // Critical invariant from the task spec: only one row shows the
+      // in-flight badge at a time, even though two ops are queued.
+      // The other row's badge is absent.
+      expect(
+        screen.queryByTestId(
+          "badge-pending-sync-op-in-flight-upsert:AlphaView|user",
+        ),
+      ).not.toBeInTheDocument();
+
+      // Mirror the same assertion via the row-level data attribute so
+      // a future refactor of the badge testid still trips the test
+      // if the in-flight state silently lights up multiple rows.
+      const inFlightList = screen.getByTestId(
+        "list-pending-saved-views-sync-ops",
+      );
+      const inFlightRows = within(inFlightList)
+        .getAllByRole("listitem")
+        .filter((r) => r.getAttribute("data-in-flight") === "1");
+      expect(inFlightRows).toHaveLength(1);
+      expect(inFlightRows[0]).toHaveAttribute(
+        "data-testid",
+        "row-pending-sync-op-upsert:BetaView|user",
+      );
+
+      // Wait for the retries to settle (both fail again) so the
+      // afterEach teardown runs against a quiescent component.
+      await waitFor(
+        () => {
+          expect(retryNowBtn).toBeEnabled();
+        },
+        { timeout: 2000 },
+      );
+    } finally {
+      window.localStorage.clear();
+      window.history.replaceState(null, "", "/");
+    }
+  });
+
   it("hides the staleness warning when the tick is well within the interval", async () => {
     retentionStats = {
       ...baseRetentionStats,

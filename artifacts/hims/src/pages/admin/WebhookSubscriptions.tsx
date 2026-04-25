@@ -2789,6 +2789,65 @@ export default function WebhookSubscriptions() {
     replaceViewsMut.isPending ||
     deleteViewMut.isPending ||
     sharedPrefMut.isPending;
+  // Task #401: ids of the queued saved-views sync ops whose mutation
+  // is currently mid-flight. The Details popover (added by Task #373)
+  // listed every queued op but didn't show *which* row corresponded
+  // to the in-flight HTTP request — a guess admins had to make when
+  // two or more ops were stuck retrying. Surfacing the in-flight set
+  // also clarifies that the Cancel button on the in-flight row can't
+  // actually abort the network call, only suppress its eventual
+  // failure handler from re-queueing the op.
+  //
+  // Each TanStack Query mutation hook tracks the variables of its
+  // currently-firing call, so deriving the op id is a straight
+  // mapping back through `syncOpId`. The hook only tracks ONE call
+  // per type at a time — calling `mutateAsync` twice in a row on the
+  // same hook (which the Retry-now path does for parallel ops of the
+  // same type) replaces `.variables` with the latest dispatch's
+  // input, so at most one row of any given type lights up at a time.
+  // Across different types (e.g. one upsert + one delete in flight)
+  // multiple rows can be in-flight simultaneously.
+  const inFlightSyncOpIds = useMemo<Set<string>>(() => {
+    const ids = new Set<string>();
+    if (upsertViewMut.isPending && upsertViewMut.variables) {
+      ids.add(syncOpId({ type: "upsert", input: upsertViewMut.variables }));
+    }
+    if (replaceViewsMut.isPending && replaceViewsMut.variables) {
+      ids.add(syncOpId({ type: "replace", views: replaceViewsMut.variables }));
+    }
+    if (deleteViewMut.isPending && deleteViewMut.variables) {
+      ids.add(
+        syncOpId({
+          type: "delete",
+          name: deleteViewMut.variables.name,
+          scope: deleteViewMut.variables.scope,
+        }),
+      );
+    }
+    if (sharedPrefMut.isPending && sharedPrefMut.variables) {
+      ids.add(
+        syncOpId({
+          type: "sharedPref",
+          name: sharedPrefMut.variables.name,
+          pinned: sharedPrefMut.variables.pinned,
+          hidden: sharedPrefMut.variables.hidden,
+        }),
+      );
+    }
+    return ids;
+    // syncOpId is a stable closure over the component scope; the
+    // mutations' isPending + variables drive recomputation.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [
+    upsertViewMut.isPending,
+    upsertViewMut.variables,
+    replaceViewsMut.isPending,
+    replaceViewsMut.variables,
+    deleteViewMut.isPending,
+    deleteViewMut.variables,
+    sharedPrefMut.isPending,
+    sharedPrefMut.variables,
+  ]);
   // Synchronous "manual retry just fired, wait for the round-trip
   // before allowing another one" guard. Set in the click handler the
   // moment the first mutation is dispatched, cleared once every
@@ -6381,6 +6440,17 @@ export default function WebhookSubscriptions() {
                       >
                         {pendingSyncOps.map((queued) => {
                           const desc = describePendingOp(queued.op);
+                          // Task #401: surface which row corresponds
+                          // to the currently-firing mutation. The
+                          // existing per-op listing made admins guess
+                          // when more than one op was stuck retrying;
+                          // the badge + data-in-flight attribute let
+                          // them see it at a glance and (per the
+                          // task spec) hint that this row's Cancel
+                          // can't actually abort the in-flight HTTP
+                          // request, only suppress the failure
+                          // handler from re-queueing.
+                          const isInFlight = inFlightSyncOpIds.has(queued.id);
                           return (
                             <li
                               key={queued.id}
@@ -6388,6 +6458,7 @@ export default function WebhookSubscriptions() {
                               data-testid={`row-pending-sync-op-${queued.id}`}
                               data-op-type={queued.op.type}
                               data-op-attempts={queued.attempts}
+                              data-in-flight={isInFlight ? "1" : "0"}
                             >
                               <div className="min-w-0 text-xs">
                                 <div className="font-medium truncate" title={`${desc.action} — ${desc.target}`}>
@@ -6399,6 +6470,19 @@ export default function WebhookSubscriptions() {
                                 >
                                   {desc.target}
                                 </div>
+                                {isInFlight && (
+                                  <div
+                                    className="mt-0.5 inline-flex items-center gap-1 text-[10px] text-amber-700 dark:text-amber-300"
+                                    role="status"
+                                    data-testid={`badge-pending-sync-op-in-flight-${queued.id}`}
+                                  >
+                                    <RotateCw
+                                      className="h-2.5 w-2.5 animate-spin"
+                                      aria-hidden="true"
+                                    />
+                                    Retrying now…
+                                  </div>
+                                )}
                                 {queued.attempts > 0 && (
                                   <div
                                     className="text-[10px] text-muted-foreground mt-0.5"
@@ -6413,7 +6497,11 @@ export default function WebhookSubscriptions() {
                                 type="button"
                                 onClick={() => handleCancelSyncOp(queued)}
                                 className="shrink-0 inline-flex items-center gap-0.5 rounded-md border border-input px-2 py-1 text-xs text-muted-foreground hover:border-destructive hover:text-destructive"
-                                title={`Cancel "${desc.action} — ${desc.target}" and roll back your local edit.`}
+                                title={
+                                  isInFlight
+                                    ? `Cancel "${desc.action} — ${desc.target}". The retry is mid-flight — the in-flight network request can't be aborted, but its failure handler will be suppressed so the queue stays drained and your local edit is rolled back.`
+                                    : `Cancel "${desc.action} — ${desc.target}" and roll back your local edit.`
+                                }
                                 aria-label={`Cancel pending change: ${desc.action} ${desc.target}`}
                                 data-testid={`button-cancel-pending-sync-op-${queued.id}`}
                               >
