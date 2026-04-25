@@ -1746,6 +1746,141 @@ describe("WebhookSubscriptions retention staleness", () => {
     }
   });
 
+  it("Task #372: the sync indicator's Details popover lists each pending op (view name + op type + failed-attempt count) and auto-hides when the queue drains", async () => {
+    // Acceptance criteria for Task #372:
+    //   - Clicking the indicator opens a list of queued ops
+    //   - Each row names the affected view, op type, and attempts count
+    //   - Empty / drained state hides the popover automatically
+    //
+    // We cover all three by arming two POST failures (so the first
+    // failure queues the op at attempts=0 and a manual "Retry now"
+    // bumps it to attempts=1, which is when the per-row attempts
+    // copy actually surfaces in the listing), drilling into the
+    // popover, asserting view name + op type + "1 failed attempt"
+    // are all readable from a single row, then succeeding the next
+    // retry to drain the queue and asserting the entire indicator
+    // (popover included) unmounts as the queue empties.
+    retentionStats = {
+      ...baseRetentionStats,
+      retentionDays: 30,
+      lastPurgeAt: new Date(NOW - 5 * 60_000).toISOString(),
+      lastPurgeCleared: 0,
+      purgeIntervalMs: 30 * 60_000,
+      purgedCount: 0,
+      totalDeliveries: 0,
+    };
+
+    window.history.replaceState(null, "", "/?subSort=bytes_desc");
+    // Two failures: the initial Save POST fails (queues attempts=0)
+    // and the first manual Retry-now POST fails (bumps to
+    // attempts=1, surfacing the per-row failed-attempt copy).
+    savedViewsPostFailures = 2;
+
+    try {
+      vi.useRealTimers();
+      const user = userEvent.setup();
+      renderPage();
+
+      await screen.findByTestId("text-retention-last-purge-relative");
+
+      // Save a view so the POST fails and queues a pending upsert.
+      await user.click(await screen.findByTestId("button-save-subs-view"));
+      const nameInput = await screen.findByTestId("input-saved-view-name");
+      await user.type(nameInput, "AttemptsView");
+      await user.click(await screen.findByTestId("button-saved-view-confirm"));
+
+      // Indicator surfaces with the queue at one entry. Popover is
+      // closed by default — admins should land on a quiet badge,
+      // not a popped-open list — so the list element must not yet
+      // be in the DOM.
+      const indicator = await screen.findByTestId(
+        "status-saved-views-sync-failed",
+      );
+      expect(indicator).toHaveAttribute("data-pending-count", "1");
+      expect(
+        screen.queryByTestId("list-pending-saved-views-sync-ops"),
+      ).not.toBeInTheDocument();
+
+      // Bump the failed-attempt counter by manually retrying once;
+      // the second armed failure trips and the queue entry's
+      // attempts goes 0 → 1 (which is when the per-row attempts
+      // copy actually renders).
+      const retryNowBtn = await screen.findByTestId(
+        "button-retry-saved-views-sync-now",
+      );
+      await user.click(retryNowBtn);
+
+      // Wait for the in-flight retry to settle so a follow-up
+      // popover-open click isn't racing the mutation.
+      await waitFor(() => {
+        expect(retryNowBtn).toBeEnabled();
+      });
+
+      // Open the Details popover and inspect the single queued row.
+      const detailsBtn = await screen.findByTestId(
+        "button-show-pending-saved-views-sync-ops",
+      );
+      await user.click(detailsBtn);
+
+      const list = await screen.findByTestId(
+        "list-pending-saved-views-sync-ops",
+      );
+      const rows = within(list).getAllByRole("listitem");
+      expect(rows).toHaveLength(1);
+      const row = rows[0];
+
+      // Op type — exposed both as a data attribute (so other tests
+      // can disambiguate without scraping copy) and as a human-
+      // readable verb in the row body.
+      expect(row).toHaveAttribute("data-op-type", "upsert");
+      expect(row).toHaveTextContent(/Save/i);
+
+      // View name — the affected target so admins can tell at a
+      // glance which chip they'd be discarding.
+      expect(row).toHaveTextContent("AttemptsView");
+
+      // Failed-attempt count — only renders once attempts > 0, and
+      // gets its own data-testid so the assertion isn't fragile to
+      // sibling copy.
+      const attemptsText = await within(row).findByTestId(
+        /^text-pending-sync-op-attempts-/,
+      );
+      expect(attemptsText).toHaveTextContent("1 failed attempt");
+      // Also surfaced as a row data attribute so consumers can
+      // assert the raw count without re-parsing the copy.
+      expect(row).toHaveAttribute("data-op-attempts", "1");
+
+      // Drain the queue: the next retry succeeds (only two
+      // failures were armed), so the queue empties and the entire
+      // indicator — popover included — unmounts. The popover
+      // closing on outside-click when Retry-now is pressed is
+      // incidental; the load-bearing assertion is that the list
+      // node is no longer in the DOM after the queue drains, even
+      // if the popover state was open.
+      await user.click(retryNowBtn);
+      await waitFor(() => {
+        expect(
+          screen.queryByTestId("status-saved-views-sync-failed"),
+        ).not.toBeInTheDocument();
+      });
+      expect(
+        screen.queryByTestId("list-pending-saved-views-sync-ops"),
+      ).not.toBeInTheDocument();
+      expect(
+        screen.queryByTestId("popover-pending-saved-views-sync-ops"),
+      ).not.toBeInTheDocument();
+
+      // The optimistic chip survives the round-trip — the sync
+      // caught up to it server-side, no rollback needed.
+      expect(
+        screen.getByTestId("chip-saved-view-AttemptsView"),
+      ).toBeInTheDocument();
+    } finally {
+      window.localStorage.clear();
+      window.history.replaceState(null, "", "/");
+    }
+  });
+
   it("Task #373: the sync indicator's Details popover lists each pending op with a Cancel control that drops the op + rolls back the optimistic chip after a confirm prompt", async () => {
     retentionStats = {
       ...baseRetentionStats,

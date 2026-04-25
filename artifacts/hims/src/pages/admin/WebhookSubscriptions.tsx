@@ -2099,12 +2099,17 @@ export default function WebhookSubscriptions() {
         break;
     }
   };
-  // Task #373: human-friendly description of a queued op for the
+  // Task #372: human-friendly description of a queued op for the
   // per-op listing in the sync indicator's popover. Returns a short
-  // action verb plus the affected target so admins can tell at a
-  // glance which edit they'd be discarding before they confirm
-  // Cancel. Kept structurally close to the syncOpId switch above so
-  // adding a new op type is a one-stop change.
+  // action verb (the op type — Save / Bulk rename + reorder /
+  // Delete / Pin / Hide / Unpin / Unhide) plus the affected target
+  // (the saved view's name, or "N saved views" for a wholesale
+  // replace) so admins can tell at a glance which view is stuck
+  // and what the queued change would do to it. Task #373 reused
+  // the same description for the Cancel control's hover tooltip
+  // and confirmation prompt, so adding a new op type is a one-
+  // stop change here. Kept structurally close to the syncOpId
+  // switch above.
   const describePendingOp = (
     op: PendingSyncOp,
   ): { action: string; target: string } => {
@@ -2129,10 +2134,11 @@ export default function WebhookSubscriptions() {
       }
     }
   };
-  // Task #373: open state for the sync indicator's popover, which
-  // lists every queued op with its own Cancel control. Default
-  // closed so the indicator is a quiet status badge until the admin
-  // chooses to drill in.
+  // Task #372: open state for the sync indicator's popover, which
+  // lists every queued op with its view name, op type, and failed-
+  // attempt count. Default closed so the indicator is a quiet
+  // status badge until the admin chooses to drill in. Task #373
+  // added the per-row Cancel control inside the same popover.
   const [syncOpsListOpen, setSyncOpsListOpen] = useState(false);
   // Task #373: confirmation prompt before discarding a queued op.
   // Cancelling rolls back the admin's optimistic local change, so a
@@ -5981,18 +5987,32 @@ export default function WebhookSubscriptions() {
                 // pending so admins can tell at a glance whether the
                 // queue is draining.
                 //
-                // Task #373: the indicator now also exposes a
-                // popover with a per-op listing — each queued op
-                // shows what would be discarded, plus a Cancel
-                // control (with a confirmation prompt) that drops
-                // the op from `pendingSyncOps` and rolls back the
-                // matching optimistic local change. Use case: a
-                // poison-pill op stuck against an endpoint that
-                // will never accept it (e.g. a permanent 4xx the
-                // OCC fallback didn't catch, or a shared-pref the
-                // admin no longer cares about) can now be
-                // surgically dropped instead of clearing
-                // localStorage.
+                // Task #372: the indicator now also exposes a
+                // popover with a per-op listing — each row names
+                // the affected view, the op type (Save / Bulk
+                // rename + reorder / Delete / Pin / Hide /
+                // Unpin / Unhide), and how many failed attempts
+                // have piled up — so an admin who notices the
+                // amber indicator during an outage can tell at a
+                // glance whether the stuck op is a quick rename
+                // they can shrug off, a wholesale reorder they
+                // care about, or a delete that may already have
+                // landed server-side. The popover lives inside
+                // `pendingSyncOps.length > 0`, so it disappears
+                // automatically the moment the queue drains
+                // (matches the "empty/drained state hides the
+                // popover automatically" acceptance criterion).
+                //
+                // Task #373: the same per-op rows also expose a
+                // Cancel control (with a confirmation prompt)
+                // that drops the op from `pendingSyncOps` and
+                // rolls back the matching optimistic local
+                // change. Use case: a poison-pill op stuck
+                // against an endpoint that will never accept it
+                // (e.g. a permanent 4xx the OCC fallback didn't
+                // catch, or a shared-pref the admin no longer
+                // cares about) can now be surgically dropped
+                // instead of clearing localStorage.
                 <span
                   className="inline-flex items-center gap-1 text-xs text-amber-700 dark:text-amber-300"
                   role="status"
