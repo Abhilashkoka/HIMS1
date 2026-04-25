@@ -13,7 +13,7 @@ import { isSafeImageDataUrl } from "@/lib/appearance";
 export default function Login() {
   const { t } = useTranslation();
   const { login, loginWithMfa } = useAuth();
-  const [, setLocation] = useLocation();
+  const [location, setLocation] = useLocation();
   const [username, setUsername] = useState("");
   const [password, setPassword] = useState("");
   const [showPassword, setShowPassword] = useState(false);
@@ -59,6 +59,18 @@ export default function Login() {
   const brandTagline = brand.tagline || t("auth.tagline");
   const showLogo = brand.logo && isSafeImageDataUrl(brand.logo);
 
+  // After a successful sign-in we have to push the URL away from the
+  // standalone /login route so the protected route tree (which has no
+  // /login entry) can match a real page. If the admin landed on Login
+  // because they hit a protected URL while unauthenticated, the URL
+  // already points at that target — leave it alone so they end up on
+  // the page they were trying to reach.
+  const redirectAfterLogin = () => {
+    if (location === "/login" || location === "" || location === "/") {
+      setLocation("/");
+    }
+  };
+
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     setError("");
@@ -72,7 +84,9 @@ export default function Login() {
     }
     if (!result.success) {
       setError(result.error || t("auth.loginFailed"));
+      return;
     }
+    redirectAfterLogin();
   };
 
   const handleMfaSubmit = async (e: React.FormEvent) => {
@@ -92,7 +106,9 @@ export default function Login() {
         return;
       }
       setError(msg);
+      return;
     }
+    redirectAfterLogin();
   };
 
   const cancelMfa = () => {

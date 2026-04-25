@@ -155,22 +155,15 @@ async function login(page: Page) {
   await page.goto("/login");
   await page.getByLabel(/username/i).fill(USERNAME);
   await page.getByLabel(/password/i).fill(PASSWORD);
-  // Wait for the auth round-trip to complete with 200 before treating
-  // the page as authenticated. The Login component unmounts itself
-  // once the AuthContext flips isAuthenticated, but the URL stays at
-  // /login (there's no setLocation after success), so a URL-based
-  // wait would never resolve.
-  const loginResp = page.waitForResponse(
-    (r) => r.url().includes("/api/auth/login") && r.request().method() === "POST",
-    { timeout: 15_000 },
-  );
   await page.getByRole("button", { name: /sign in/i }).click();
-  const resp = await loginResp;
-  expect(resp.status()).toBe(200);
-  // Username field is only rendered while Login is mounted; once the
-  // auth state flips, ProtectedRoutes swaps it out for the routed
-  // page tree, so its disappearance is the cleanest "logged in" signal.
-  await expect(page.getByLabel(/username/i)).toHaveCount(0, { timeout: 15_000 });
+  // After a successful sign-in, Login pushes the URL away from
+  // /login (Task #378) so the protected route tree can match a real
+  // page. Wait on that navigation — it's a more honest "logged in"
+  // signal than sniffing the auth response, because it also proves
+  // the redirect itself is wired up.
+  await page.waitForURL((url) => !url.pathname.endsWith("/login"), {
+    timeout: 15_000,
+  });
 }
 
 // Mirror auth-related localStorage entries from `from` into a fresh
