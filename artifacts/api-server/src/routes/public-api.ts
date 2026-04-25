@@ -195,6 +195,27 @@ const readClientId = (raw: unknown): string | null => {
   return s.slice(0, 64);
 };
 
+// Task #481 — parse an ISO 8601 date string off a query param. Returns
+// `undefined` for missing/empty/unparseable values so the route can
+// spread `...(date !== undefined ? { afterCreatedAt: date } : {})`
+// straight into the service call without a null branch. We only
+// accept strings (Express returns `string | string[] | ParsedQs`)
+// and require `Date.parse` to land on a finite number — anything
+// else degrades to "no date filter on that side" rather than 400ing
+// the panel, so a stale browser tab with a malformed cached value
+// can't lock the admin out of their own audit history. Distinct from
+// `parseRangeIso` above (which the purger CSV uses) because the
+// audit service expects a Date object, not an ISO string, and a
+// malformed input degrades silently rather than 400ing.
+function parseIsoDateParam(raw: unknown): Date | undefined {
+  if (typeof raw !== "string") return undefined;
+  const trimmed = raw.trim();
+  if (trimmed.length === 0) return undefined;
+  const ms = Date.parse(trimmed);
+  if (!Number.isFinite(ms)) return undefined;
+  return new Date(ms);
+}
+
 // ── Partner-facing docs (markdown) ────────────────────────────────────────
 //
 // Serves the static markdown docs from artifacts/api-server/docs so the
@@ -1112,6 +1133,14 @@ router.get(
       || actionRaw === "hidden_by"
         ? (actionRaw as "updated" | "deleted" | "hidden_by")
         : undefined;
+    // Task #481 — `from` / `to` date-range bounds for the audit
+    // history panel. Accepts any ISO 8601 string the client cares
+    // to send (the panel sends start-of-day / end-of-day in UTC,
+    // but a downstream automated consumer could send a finer
+    // boundary). Anything that doesn't parse cleanly degrades to
+    // "no date filter on that side" rather than 400ing the panel.
+    const afterCreatedAt = parseIsoDateParam(req.query.afterCreatedAt);
+    const beforeCreatedAt = parseIsoDateParam(req.query.beforeCreatedAt);
     const { events, nextCursor, oldestId } = await listSharedViewEvents({
       orgId: orgIdOf(req),
       ...(includeSelf ? {} : { excludeUserId: userId }),
@@ -1121,6 +1150,8 @@ router.get(
       ...(actorUserId !== undefined ? { actorUserId } : {}),
       ...(viewName !== undefined ? { viewName } : {}),
       ...(action !== undefined ? { action } : {}),
+      ...(afterCreatedAt !== undefined ? { afterCreatedAt } : {}),
+      ...(beforeCreatedAt !== undefined ? { beforeCreatedAt } : {}),
       // Task #404 — the toast pipeline (includeSelf=false) ALSO
       // surfaces targeted "hidden_by" heads-ups addressed to the
       // caller. The audit history panel (includeSelf=true) leaves
@@ -1195,6 +1226,14 @@ router.get(
       || actionRaw === "hidden_by"
         ? (actionRaw as "updated" | "deleted" | "hidden_by")
         : undefined;
+    // Task #481 — date-range bounds. Same parse contract as the JSON
+    // list route so the panel's "From / To" pickers translate
+    // directly to the file an admin downloads. An out-of-range pair
+    // (or a window that simply matches nothing) yields zero
+    // streamed batches and the route still writes the header row
+    // below — admins get a downloadable file rather than a 404.
+    const afterCreatedAt = parseIsoDateParam(req.query.afterCreatedAt);
+    const beforeCreatedAt = parseIsoDateParam(req.query.beforeCreatedAt);
 
     // RFC 4180 escaping: any field containing comma / quote / CR / LF
     // is wrapped in double-quotes, with embedded quotes doubled.
@@ -1245,6 +1284,8 @@ router.get(
       ...(actorUserId !== undefined ? { actorUserId } : {}),
       ...(viewName !== undefined ? { viewName } : {}),
       ...(action !== undefined ? { action } : {}),
+      ...(afterCreatedAt !== undefined ? { afterCreatedAt } : {}),
+      ...(beforeCreatedAt !== undefined ? { beforeCreatedAt } : {}),
       ...(includeSelf ? {} : { targetedFor: userId }),
     })) {
       for (const ev of batch) {

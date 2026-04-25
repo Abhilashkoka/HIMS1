@@ -158,6 +158,31 @@ interface DeliveryAuditRow {
 
 interface Branch { id: number; name: string }
 
+// Task #481 — convert an HTML <input type="date"> value (YYYY-MM-DD)
+// into the inclusive UTC start-of-day or end-of-day ISO timestamp the
+// shared-view audit endpoints expect on `afterCreatedAt` /
+// `beforeCreatedAt`. Returns null for empty / structurally invalid
+// input so the query builder can simply omit the param. We pin to UTC
+// rather than the browser's local zone so two admins reviewing the
+// same window from different timezones get the same boundary — the
+// alternative ("day in my local zone") would silently shift the export
+// window by hours when a Mumbai admin and a London admin compare
+// notes against the same compliance pack.
+function dateInputToBoundary(value: string, edge: "start" | "end"): string | null {
+  if (typeof value !== "string") return null;
+  const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(value.trim());
+  if (!m) return null;
+  const y = Number(m[1]);
+  const mo = Number(m[2]);
+  const d = Number(m[3]);
+  if (!Number.isFinite(y) || !Number.isFinite(mo) || !Number.isFinite(d)) return null;
+  const ms = edge === "start"
+    ? Date.UTC(y, mo - 1, d, 0, 0, 0, 0)
+    : Date.UTC(y, mo - 1, d, 23, 59, 59, 999);
+  if (!Number.isFinite(ms)) return null;
+  return new Date(ms).toISOString();
+}
+
 function jsonFetch<T>(url: string, init?: RequestInit): Promise<T> {
   return authFetch(`${API}${url}`, init).then(async (r) => {
     if (!r.ok) {
@@ -2591,6 +2616,11 @@ export default function WebhookSubscriptions() {
       writeHistoryFilters(BLANK_HISTORY_FILTERS);
       return { ...BLANK_HISTORY_FILTERS };
     });
+    // Task #481 — also blank the (non-persisted) date-range pickers
+    // so a single "Clear filters" click resets every visible
+    // narrowing affordance, not just the editor / view-name /
+    // action triplet that's persisted server-side.
+    setHistoryDateRange({ from: "", to: "" });
     if (userIdForMigration == null) return;
     // Task #486: tag the DELETE so the SSE echo of our own clear
     // doesn't bounce back into our apply path. DELETE bodies aren't
@@ -2748,18 +2778,41 @@ export default function WebhookSubscriptions() {
     }, 250);
     return () => window.clearTimeout(id);
   }, [historyFilters.viewName]);
+  // Task #481 — "From / To" date-range pickers for the audit panel.
+  // Held as separate component state (rather than promoted into the
+  // persisted `historyFilters` bundle) on purpose: a date range is
+  // inherently temporal and a "since yesterday" choice loses its
+  // meaning the next day, so we don't want to round-trip these
+  // through localStorage / the per-user server bundle. The values
+  // are HTML <input type="date"> strings (YYYY-MM-DD) — empty string
+  // means "no bound on that side". The query builder below converts
+  // each non-empty value into a UTC start-of-day / end-of-day ISO
+  // timestamp the server can compare with `created_at` directly.
+  const [historyDateRange, setHistoryDateRange] = useState<{
+    from: string; to: string;
+  }>({ from: "", to: "" });
   const activeHistoryFilters = useMemo(
     () => ({
       actorUserId: historyFilters.actorUserId,
       viewName: debouncedViewName.trim(),
       action: historyFilters.action,
+      from: historyDateRange.from,
+      to: historyDateRange.to,
     }),
-    [historyFilters.actorUserId, historyFilters.action, debouncedViewName],
+    [
+      historyFilters.actorUserId,
+      historyFilters.action,
+      debouncedViewName,
+      historyDateRange.from,
+      historyDateRange.to,
+    ],
   );
   const hasAnyHistoryFilter =
     activeHistoryFilters.actorUserId !== null
     || activeHistoryFilters.viewName.length > 0
-    || activeHistoryFilters.action !== "all";
+    || activeHistoryFilters.action !== "all"
+    || activeHistoryFilters.from.length > 0
+    || activeHistoryFilters.to.length > 0;
   // Build the filtered query string once per filter set so both the
   // initial fetch and `loadOlderHistory` walk the same slice.
   const buildHistoryQuery = (extra?: { beforeId?: number }): string => {
@@ -2775,6 +2828,17 @@ export default function WebhookSubscriptions() {
     if (activeHistoryFilters.action !== "all") {
       params.set("action", activeHistoryFilters.action);
     }
+    // Task #481 — convert the YYYY-MM-DD date pickers into the
+    // boundary timestamps the server compares against `created_at`.
+    // Both ends are inclusive (UTC start-of-day for `from`, UTC
+    // end-of-day for `to`) so an admin who picks "from 2026-04-01
+    // to 2026-04-01" gets every event recorded that calendar day
+    // in UTC. Empty strings on either side mean "no bound on that
+    // side" — the param is simply omitted.
+    const fromStamp = dateInputToBoundary(activeHistoryFilters.from, "start");
+    if (fromStamp !== null) params.set("afterCreatedAt", fromStamp);
+    const toStamp = dateInputToBoundary(activeHistoryFilters.to, "end");
+    if (toStamp !== null) params.set("beforeCreatedAt", toStamp);
     if (extra?.beforeId !== undefined) {
       params.set("beforeId", String(extra.beforeId));
     }
@@ -2791,6 +2855,8 @@ export default function WebhookSubscriptions() {
       activeHistoryFilters.actorUserId,
       activeHistoryFilters.viewName,
       activeHistoryFilters.action,
+      activeHistoryFilters.from,
+      activeHistoryFilters.to,
     ],
     queryFn: () =>
       jsonFetch<{ events: HistoryEventDTO[]; nextCursor: number; oldestId: number | null }>(
@@ -2850,6 +2916,8 @@ export default function WebhookSubscriptions() {
     activeHistoryFilters.actorUserId,
     activeHistoryFilters.viewName,
     activeHistoryFilters.action,
+    activeHistoryFilters.from,
+    activeHistoryFilters.to,
   ]);
   // When the first page's `oldestId` shifts we re-derive whether more
   // older rows might exist. If the head batch is short of the cap, the
@@ -10129,6 +10197,16 @@ export default function WebhookSubscriptions() {
                   if (activeHistoryFilters.action !== "all") {
                     params.set("action", activeHistoryFilters.action);
                   }
+                  // Task #481 — date-range bounds. Same conversion as
+                  // the JSON list path so the CSV honours the exact
+                  // window the panel is showing; an empty range
+                  // (matched zero rows) still downloads as a header-
+                  // only file thanks to the route's pre-write of the
+                  // header row.
+                  const fromStamp = dateInputToBoundary(activeHistoryFilters.from, "start");
+                  if (fromStamp !== null) params.set("afterCreatedAt", fromStamp);
+                  const toStamp = dateInputToBoundary(activeHistoryFilters.to, "end");
+                  if (toStamp !== null) params.set("beforeCreatedAt", toStamp);
                   const res = await authFetch(
                     `${API}/public-api/webhooks/saved-views/events.csv?${params.toString()}`,
                   );
@@ -10306,6 +10384,54 @@ export default function WebhookSubscriptions() {
                   </SelectItem>
                 </SelectContent>
               </Select>
+            </div>
+            {/* Task #481 — From / To date-range pickers. Inclusive on
+                both ends (UTC start-of-day for "From", UTC end-of-day
+                for "To"). The same active values feed both the panel
+                and the Download CSV button so admins can scope a
+                quarterly / weekly review window without post-
+                processing the export in Excel. Either side can be
+                left blank — "From" alone means "everything since X",
+                "To" alone means "everything up to X". The browser's
+                native date picker enforces YYYY-MM-DD; the query
+                builder simply omits the param when the value is
+                blank. We don't enforce From <= To here so an admin
+                who picks a backwards range gets an empty result they
+                can immediately understand and correct, rather than a
+                disabled control they have to puzzle over. */}
+            <div className="flex flex-col gap-1">
+              <Label htmlFor="shared-view-history-from-filter" className="text-xs text-muted-foreground">
+                From
+              </Label>
+              <Input
+                id="shared-view-history-from-filter"
+                type="date"
+                value={historyDateRange.from}
+                max={historyDateRange.to || undefined}
+                onChange={(e) => {
+                  const v = e.target.value;
+                  setHistoryDateRange((prev) => ({ ...prev, from: v }));
+                }}
+                className="h-8 w-[10rem]"
+                data-testid="input-shared-view-history-from"
+              />
+            </div>
+            <div className="flex flex-col gap-1">
+              <Label htmlFor="shared-view-history-to-filter" className="text-xs text-muted-foreground">
+                To
+              </Label>
+              <Input
+                id="shared-view-history-to-filter"
+                type="date"
+                value={historyDateRange.to}
+                min={historyDateRange.from || undefined}
+                onChange={(e) => {
+                  const v = e.target.value;
+                  setHistoryDateRange((prev) => ({ ...prev, to: v }));
+                }}
+                className="h-8 w-[10rem]"
+                data-testid="input-shared-view-history-to"
+              />
             </div>
             {hasAnyHistoryFilter && (
               <Button

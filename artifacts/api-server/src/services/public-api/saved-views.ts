@@ -1954,6 +1954,20 @@ export async function listSharedViewEvents(opts: {
   actorUserId?: number;
   viewName?: string;
   action?: SharedViewEventAction;
+  // Task #481 — optional date-range bounds for the audit history
+  // panel. Inclusive on both ends: `afterCreatedAt` keeps rows whose
+  // `created_at >= bound`, `beforeCreatedAt` keeps rows whose
+  // `created_at <= bound`. The route layer constructs these from
+  // the panel's `from` / `to` date pickers (start-of-day / end-of-day
+  // in UTC) so admins can scope a CSV export to a quarterly review
+  // window without post-processing the file in Excel. Either bound
+  // can be set independently — `from` only ("everything since X"),
+  // `to` only ("everything up to X"), or both ("the Q1 audit
+  // window"). Composes with the existing actor / view-name / action
+  // filters and with `beforeId` paging so "Load older" continues to
+  // walk the same filtered slice.
+  afterCreatedAt?: Date;
+  beforeCreatedAt?: Date;
   // Task #404 — addressee filter. By default ONLY broadcast events
   // (target_user_id IS NULL) are returned, so the org-wide audit
   // history panel never sees the per-author "hidden_by" heads-ups.
@@ -2020,6 +2034,19 @@ export async function listSharedViewEvents(opts: {
     || opts.action === "hidden_by"
       ? sql`AND action = ${opts.action}`
       : sql``;
+  // Task #481 — date-range bounds. We only inject the clause when the
+  // caller supplied a real `Date` whose timestamp is finite; the route
+  // layer is responsible for rejecting unparseable input upstream so
+  // a malformed `?afterCreatedAt=foo` degrades to "no date filter"
+  // rather than erroring the whole panel.
+  const afterFilterSql =
+    opts.afterCreatedAt instanceof Date && Number.isFinite(opts.afterCreatedAt.getTime())
+      ? sql`AND created_at >= ${opts.afterCreatedAt.toISOString()}`
+      : sql``;
+  const beforeFilterSql =
+    opts.beforeCreatedAt instanceof Date && Number.isFinite(opts.beforeCreatedAt.getTime())
+      ? sql`AND created_at <= ${opts.beforeCreatedAt.toISOString()}`
+      : sql``;
   const rows = await db.execute(sql`
     SELECT id, actor_user_id, actor_name, view_name, action, created_at,
            filters_snapshot, target_user_id
@@ -2032,6 +2059,8 @@ export async function listSharedViewEvents(opts: {
       ${actorFilterSql}
       ${viewFilterSql}
       ${actionFilterSql}
+      ${afterFilterSql}
+      ${beforeFilterSql}
     ORDER BY id DESC
     LIMIT ${limit}
   `);
@@ -2102,6 +2131,11 @@ export async function* streamSharedViewEvents(opts: {
   actorUserId?: number;
   viewName?: string;
   action?: SharedViewEventAction;
+  // Task #481 — same date-range bounds as the JSON list above so the
+  // CSV export reflects the same scope an admin sees in the panel.
+  // Inclusive on both ends; either bound can be set independently.
+  afterCreatedAt?: Date;
+  beforeCreatedAt?: Date;
   targetedFor?: number;
   batchSize?: number;
 }): AsyncGenerator<SharedViewEvent[]> {
@@ -2135,6 +2169,17 @@ export async function* streamSharedViewEvents(opts: {
     || opts.action === "hidden_by"
       ? sql`AND action = ${opts.action}`
       : sql``;
+  // Task #481 — date-range bounds. Same shape and validation contract
+  // as the JSON list path above; the route layer rejects unparseable
+  // input upstream so we just guard against a stray non-Date here.
+  const afterFilterSql =
+    opts.afterCreatedAt instanceof Date && Number.isFinite(opts.afterCreatedAt.getTime())
+      ? sql`AND created_at >= ${opts.afterCreatedAt.toISOString()}`
+      : sql``;
+  const beforeFilterSql =
+    opts.beforeCreatedAt instanceof Date && Number.isFinite(opts.beforeCreatedAt.getTime())
+      ? sql`AND created_at <= ${opts.beforeCreatedAt.toISOString()}`
+      : sql``;
 
   let beforeId: number | null = null;
   // Hard upper bound on the number of batches per export. Even at
@@ -2157,6 +2202,8 @@ export async function* streamSharedViewEvents(opts: {
         ${actorFilterSql}
         ${viewFilterSql}
         ${actionFilterSql}
+        ${afterFilterSql}
+        ${beforeFilterSql}
       ORDER BY id DESC
       LIMIT ${batchSize}
     `);
