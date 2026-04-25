@@ -2987,6 +2987,30 @@ export default function WebhookSubscriptions() {
   const [chipRowDragName, setChipRowDragName] = useState<string | null>(null);
   const [chipRowDragOverName, setChipRowDragOverName] = useState<string | null>(null);
   const [chipRowDragKind, setChipRowDragKind] = useState<ChipRowDragKind | null>(null);
+  // Task #343 — keyboard-driven reorder for PINNED shared chips
+  // directly in the chip row, mirroring the Manage views dialog's
+  // Space/Arrow/Escape pattern (Task #304) so admins on a keyboard
+  // or screen reader don't have to open the dialog to reorder. The
+  // state is intentionally separate from `keyboardDragOriginal`
+  // (which is dialog-scoped) so a row-level drag can't be cancelled
+  // by the dialog's Escape handler and vice versa. We track the
+  // grabbed chip by name (so React keeps focus on the same DOM node
+  // as the chip slides through the row) and remember the starting
+  // index so Escape can restore it. `chipRowSrAnnouncement` is piped
+  // into a polite live region rendered next to the chip row so
+  // screen readers narrate every position change.
+  const [chipRowKeyboardDragName, setChipRowKeyboardDragName] = useState<string | null>(null);
+  const [chipRowKeyboardDragOriginIndex, setChipRowKeyboardDragOriginIndex] = useState<number | null>(null);
+  // Snapshot of the FULL shared-chip order (every shared chip name,
+  // not just pinned) at pickup time. Used by Escape / blur to revert
+  // savedViews locally without a server round-trip, and as the
+  // rollback payload for the single Drop-time mutation. We keep the
+  // entire shared order — not just pinned names — because
+  // commitChipRowReorder reorders shared chips wholesale and the
+  // unpinned tail also needs to land back in its pre-grab order on
+  // restore.
+  const [chipRowKeyboardDragSharedSnapshot, setChipRowKeyboardDragSharedSnapshot] = useState<string[] | null>(null);
+  const [chipRowSrAnnouncement, setChipRowSrAnnouncement] = useState("");
   // Task #319: per-user reorder of PINNED shared chips. Only chips the
   // caller has actually pinned are listed here — unpinned shared chips
   // have no per-user order. The original snapshot is held alongside so
@@ -3222,6 +3246,13 @@ export default function WebhookSubscriptions() {
     next.splice(toIdx, 0, moved);
     const personalAll = savedViews.filter((v) => (v.scope ?? "user") === "user");
     const sharedAll = savedViews.filter((v) => (v.scope ?? "user") === "org");
+    // Snapshot the pre-optimistic shared order (every shared chip,
+    // not just pinned) so `reorderPinnedSharedMut`'s onError handler
+    // can restore the row if the server PUT fails. This mirrors the
+    // shape the Manage views dialog passes in `commitManageViews`
+    // and is required because the mutation reads
+    // `vars.rollbackSharedOrder` unconditionally on error.
+    const rollbackSharedOrder = sharedAll.map((v) => v.name);
     const sharedRank = new Map(next.map((n, i) => [n, i] as const));
     const sharedReordered = sharedAll.slice().sort((a, b) => {
       const aRank = sharedRank.has(a.name)
@@ -3233,7 +3264,91 @@ export default function WebhookSubscriptions() {
       return aRank - bRank;
     });
     setSavedViews([...personalAll, ...sharedReordered]);
-    reorderPinnedSharedMut.mutate(next);
+    reorderPinnedSharedMut.mutate({ names: next, rollbackSharedOrder });
+  }
+  // Task #343: LOCAL-only sibling swap inside the chip row's
+  // pinned-shared bucket while a keyboard drag is in progress. Each
+  // arrow press only updates `savedViews` so the chip visibly slides
+  // through the row; the server PUT is deferred until Space/Enter
+  // drop (`commitChipRowKeyboardDrop`). This avoids two race
+  // conditions: (1) multiple in-flight reorder PUTs from rapid arrow
+  // presses arriving out of order on the server, and (2) Escape
+  // racing earlier moves' PUTs that would still land after the
+  // local restore. Returns the new index so the caller can build the
+  // live-region announcement.
+  function moveChipRowPinnedSharedLocal(name: string, delta: -1 | 1): {
+    newIndex: number;
+    total: number;
+  } | null {
+    const order = savedViews
+      .filter((v) => (v.scope ?? "user") === "org" && v.pinned === true)
+      .map((v) => v.name);
+    const idx = order.indexOf(name);
+    if (idx < 0) return null;
+    const target = idx + delta;
+    if (target < 0 || target >= order.length) return null;
+    const nextPinned = order.slice();
+    const [moved] = nextPinned.splice(idx, 1);
+    nextPinned.splice(target, 0, moved);
+    setSavedViews((prev) => {
+      const personalAll = prev.filter((v) => (v.scope ?? "user") === "user");
+      const sharedAll = prev.filter((v) => (v.scope ?? "user") === "org");
+      const sharedRank = new Map(nextPinned.map((n, i) => [n, i] as const));
+      const sharedReordered = sharedAll.slice().sort((a, b) => {
+        const aRank = sharedRank.has(a.name)
+          ? sharedRank.get(a.name)!
+          : Number.MAX_SAFE_INTEGER;
+        const bRank = sharedRank.has(b.name)
+          ? sharedRank.get(b.name)!
+          : Number.MAX_SAFE_INTEGER;
+        return aRank - bRank;
+      });
+      return [...personalAll, ...sharedReordered];
+    });
+    return { newIndex: target, total: order.length };
+  }
+  // Task #343: LOCAL-only restore on Escape / blur. Reverts the
+  // shared-chip portion of `savedViews` to the snapshot captured at
+  // pickup. No server PUT is fired — any moves the admin made during
+  // the grab were also local-only, so nothing has been persisted yet
+  // that needs undoing on the server.
+  function restoreChipRowKeyboardCancel(snapshot: string[]): void {
+    setSavedViews((prev) => {
+      const personalAll = prev.filter((v) => (v.scope ?? "user") === "user");
+      const sharedAll = prev.filter((v) => (v.scope ?? "user") === "org");
+      const rank = new Map(snapshot.map((n, i) => [n, i] as const));
+      const sharedRestored = sharedAll.slice().sort((a, b) => {
+        const aRank = rank.has(a.name) ? rank.get(a.name)! : Number.MAX_SAFE_INTEGER;
+        const bRank = rank.has(b.name) ? rank.get(b.name)! : Number.MAX_SAFE_INTEGER;
+        return aRank - bRank;
+      });
+      return [...personalAll, ...sharedRestored];
+    });
+  }
+  // Task #343: single server commit when the admin drops a grabbed
+  // pinned-shared chip with Space/Enter. Computes the final pinned
+  // order off the current `savedViews` (which already reflects all
+  // local arrow moves) and fires exactly one reorder PUT, passing
+  // the pickup-time snapshot as `rollbackSharedOrder` so the
+  // mutation can revert the row to its pre-grab order if the server
+  // rejects the change. No-op if the final order matches the
+  // snapshot's pinned subset (e.g. equal arrows left/right or no
+  // arrows at all between pickup and drop) so we don't generate a
+  // needless round-trip or a "Couldn't reorder pinned views" toast
+  // on a transient failure.
+  function commitChipRowKeyboardDrop(snapshot: string[]): void {
+    const finalPinned = savedViews
+      .filter((v) => (v.scope ?? "user") === "org" && v.pinned === true)
+      .map((v) => v.name);
+    const snapshotPinned = snapshot.filter((n) => finalPinned.includes(n));
+    const unchanged =
+      finalPinned.length === snapshotPinned.length &&
+      finalPinned.every((n, i) => n === snapshotPinned[i]);
+    if (unchanged) return;
+    reorderPinnedSharedMut.mutate({
+      names: finalPinned,
+      rollbackSharedOrder: snapshot,
+    });
   }
   // Task #303: in-row reorder of PERSONAL chips, mirroring the
   // pinned-shared in-row reorder above. Pulls the current personal
@@ -4733,6 +4848,26 @@ export default function WebhookSubscriptions() {
               className="flex flex-wrap items-center gap-2 pt-2"
               data-testid="block-saved-views"
             >
+              {/*
+                Task #343 — polite live region that screen readers
+                narrate as the chip-row keyboard drag state changes.
+                Mirrors the Manage views dialog's `srAnnouncement` so
+                pickup / move / drop / cancel events are announced
+                outside the dialog too. Polite (rather than the
+                dialog's assertive) per the task spec — the chip row
+                lives in the page flow alongside other status updates,
+                so we don't want to interrupt them on every arrow
+                press.
+              */}
+              <div
+                role="status"
+                aria-live="polite"
+                aria-atomic="true"
+                className="sr-only"
+                data-testid="sr-chip-row-announcement"
+              >
+                {chipRowSrAnnouncement}
+              </div>
               <span className="text-xs uppercase tracking-wide text-muted-foreground mr-1">
                 Saved views
               </span>
@@ -4932,6 +5067,16 @@ export default function WebhookSubscriptions() {
                   : dropRight
                     ? "right"
                     : "";
+                // Task #343: keyboard-driven reorder is gated to the
+                // pinned-shared bucket (matching the task scope —
+                // personal chips and unpinned shared chips are
+                // intentionally out of scope). Only org admins reach
+                // this branch since `chipDragKind === "pinned-shared"`
+                // already requires `isOrgAdmin` above.
+                const isChipKeyboardDraggable = chipDragKind === "pinned-shared";
+                const isChipKeyboardGrabbed =
+                  isChipKeyboardDraggable
+                  && chipRowKeyboardDragName === v.name;
                 const sharedTitle = isShared
                   ? v.authorName
                     ? `Shared with org by ${v.authorName}`
@@ -4948,7 +5093,9 @@ export default function WebhookSubscriptions() {
                 const dragHint = chipDragKind === "personal"
                   ? "Drag to reorder your saved views."
                   : chipDragKind === "pinned-shared"
-                    ? `${sharedTitle}. Drag to reorder pinned shared chips.`
+                    ? isChipKeyboardGrabbed
+                      ? `${sharedTitle}. Picked up — use Arrow Left/Right to move, Space to drop, Escape to cancel.`
+                      : `${sharedTitle}. Drag to reorder pinned shared chips, or focus and press Space to pick up with the keyboard.`
                     : undefined;
                 return (
                   <span
@@ -4995,6 +5142,146 @@ export default function WebhookSubscriptions() {
                         commitChipRowReorder(from, v.name);
                       }
                     } : undefined}
+                    // Task #343: make the chip itself a focus target
+                    // for pinned-shared chips so keyboard users can
+                    // tab to it and pick it up. Other chips stay
+                    // non-focusable to avoid adding extra tab stops
+                    // that aren't keyboard-actionable.
+                    tabIndex={isChipKeyboardDraggable ? 0 : undefined}
+                    role={isChipKeyboardDraggable ? "button" : undefined}
+                    aria-roledescription={isChipKeyboardDraggable ? "draggable pinned shared view" : undefined}
+                    aria-pressed={isChipKeyboardDraggable ? isChipKeyboardGrabbed : undefined}
+                    aria-keyshortcuts={isChipKeyboardDraggable ? "Space Enter ArrowLeft ArrowRight Escape" : undefined}
+                    aria-label={isChipKeyboardDraggable
+                      ? (isChipKeyboardGrabbed
+                          ? `Pinned shared view ${v.name}, grabbed. Use Arrow Left and Arrow Right to move, Space to drop, Escape to cancel.`
+                          : `Pinned shared view ${v.name}. Press Space to pick up and reorder with the arrow keys.`)
+                      : undefined}
+                    onKeyDown={isChipKeyboardDraggable ? (e) => {
+                      // Task #343 — keyboard drag for pinned shared
+                      // chips. The handler is on the chip span (not
+                      // the inner Apply button) so Space/Enter doesn't
+                      // collide with applying the view. Because
+                      // keydown bubbles up from inner controls
+                      // (Apply / Pin / Hide / Delete), we MUST guard
+                      // on `e.target === e.currentTarget` — otherwise
+                      // pressing Space/Enter on the Apply button
+                      // would bubble here and our preventDefault
+                      // would suppress the button's normal click
+                      // activation, breaking keyboard operability of
+                      // the existing chip controls.
+                      if (e.target !== e.currentTarget) return;
+                      // We re-resolve the current pinned-shared list
+                      // off `savedViews` on every key press because
+                      // arrow moves committed earlier in the same
+                      // keyboard drag will have shifted indices since
+                      // render time.
+                      const currentOrder = savedViews
+                        .filter((sv) => (sv.scope ?? "user") === "org" && sv.pinned === true)
+                        .map((sv) => sv.name);
+                      const currentIdx = currentOrder.indexOf(v.name);
+                      const total = currentOrder.length;
+                      if (e.key === " " || e.key === "Enter") {
+                        // Pick up / drop. preventDefault stops the
+                        // page from scrolling on Space and stops the
+                        // synthetic click that <button>-roled spans
+                        // would otherwise dispatch.
+                        e.preventDefault();
+                        e.stopPropagation();
+                        if (isChipKeyboardGrabbed) {
+                          // DROP: this is the single commit point.
+                          // Fire one PUT with the final pinned order
+                          // so rapid arrow presses can't stack
+                          // multiple in-flight reorders that arrive
+                          // out of order on the server.
+                          const snapshot = chipRowKeyboardDragSharedSnapshot;
+                          if (snapshot) {
+                            commitChipRowKeyboardDrop(snapshot);
+                          }
+                          setChipRowKeyboardDragName(null);
+                          setChipRowKeyboardDragOriginIndex(null);
+                          setChipRowKeyboardDragSharedSnapshot(null);
+                          setChipRowSrAnnouncement(
+                            `Dropped pinned shared view ${v.name} at position ${currentIdx + 1} of ${total}.`,
+                          );
+                        } else if (chipRowKeyboardDragName === null && currentIdx >= 0) {
+                          // PICKUP: snapshot the full shared order so
+                          // Escape can restore it without a server
+                          // round-trip and the eventual drop PUT has
+                          // a correct rollback payload.
+                          const sharedSnapshot = savedViews
+                            .filter((sv) => (sv.scope ?? "user") === "org")
+                            .map((sv) => sv.name);
+                          setChipRowKeyboardDragName(v.name);
+                          setChipRowKeyboardDragOriginIndex(currentIdx);
+                          setChipRowKeyboardDragSharedSnapshot(sharedSnapshot);
+                          setChipRowSrAnnouncement(
+                            `Picked up pinned shared view ${v.name}. Position ${currentIdx + 1} of ${total}. Use Arrow Left and Arrow Right to move, Space to drop, Escape to cancel.`,
+                          );
+                        }
+                      } else if (e.key === "ArrowLeft" && isChipKeyboardGrabbed) {
+                        e.preventDefault();
+                        e.stopPropagation();
+                        // Local-only swap — no server PUT until drop.
+                        const moved = moveChipRowPinnedSharedLocal(v.name, -1);
+                        if (moved) {
+                          setChipRowSrAnnouncement(
+                            `${v.name}, position ${moved.newIndex + 1} of ${moved.total}.`,
+                          );
+                        }
+                      } else if (e.key === "ArrowRight" && isChipKeyboardGrabbed) {
+                        e.preventDefault();
+                        e.stopPropagation();
+                        // Local-only swap — no server PUT until drop.
+                        const moved = moveChipRowPinnedSharedLocal(v.name, 1);
+                        if (moved) {
+                          setChipRowSrAnnouncement(
+                            `${v.name}, position ${moved.newIndex + 1} of ${moved.total}.`,
+                          );
+                        }
+                      } else if (e.key === "Escape" && isChipKeyboardGrabbed) {
+                        e.preventDefault();
+                        e.stopPropagation();
+                        // CANCEL: pure local restore from snapshot,
+                        // no server PUT. Any moves the admin made
+                        // during the grab were also local-only, so
+                        // there's nothing on the server to undo.
+                        const origin = chipRowKeyboardDragOriginIndex ?? currentIdx;
+                        const snapshot = chipRowKeyboardDragSharedSnapshot;
+                        if (snapshot) {
+                          restoreChipRowKeyboardCancel(snapshot);
+                        }
+                        setChipRowKeyboardDragName(null);
+                        setChipRowKeyboardDragOriginIndex(null);
+                        setChipRowKeyboardDragSharedSnapshot(null);
+                        setChipRowSrAnnouncement(
+                          `Cancelled. ${v.name} returned to position ${origin + 1} of ${total}.`,
+                        );
+                      }
+                    } : undefined}
+                    onBlur={isChipKeyboardDraggable && isChipKeyboardGrabbed ? (e) => {
+                      // If focus moves to a child button (Apply, Pin,
+                      // Hide, Delete) inside this chip, keep the grab
+                      // alive so screen-reader users can still
+                      // explore the chip's buttons. Anything outside
+                      // the chip (tab to next chip, click elsewhere)
+                      // cancels and restores the original index — a
+                      // mid-drag chip parked between two siblings is
+                      // confusing if the admin wandered off. Restore
+                      // is local-only (same as Escape) — no server
+                      // PUT.
+                      if (e.currentTarget.contains(e.relatedTarget as Node | null)) return;
+                      const snapshot = chipRowKeyboardDragSharedSnapshot;
+                      if (snapshot) {
+                        restoreChipRowKeyboardCancel(snapshot);
+                      }
+                      setChipRowKeyboardDragName(null);
+                      setChipRowKeyboardDragOriginIndex(null);
+                      setChipRowKeyboardDragSharedSnapshot(null);
+                      setChipRowSrAnnouncement(
+                        `Cancelled. ${v.name} returned to its original position.`,
+                      );
+                    } : undefined}
                     className={`relative inline-flex items-center rounded-full border text-xs transition-colors ${
                       isActive
                         ? "border-primary bg-primary/10 text-primary"
@@ -5003,7 +5290,9 @@ export default function WebhookSubscriptions() {
                           : "border-input bg-background text-foreground"
                     } ${isChipDraggable ? "cursor-grab active:cursor-grabbing" : ""} ${
                       isChipDragging ? "opacity-50" : ""
-                    }`}
+                    } ${
+                      isChipKeyboardDraggable ? "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-1" : ""
+                    } ${isChipKeyboardGrabbed ? "ring-2 ring-primary ring-offset-1 opacity-80" : ""}`}
                     title={dragHint}
                     data-testid={`chip-saved-view-${v.name}`}
                     data-active={isActive ? "1" : "0"}
@@ -5014,7 +5303,8 @@ export default function WebhookSubscriptions() {
                     data-chip-dragging={isChipDragging ? "1" : "0"}
                     data-chip-drop-target={isChipDropTarget ? "1" : "0"}
                     data-chip-drop-side={dropSide}
-                    aria-grabbed={isChipDraggable ? (isChipDragging ? "true" : "false") : undefined}
+                    data-chip-keyboard-grabbed={isChipKeyboardGrabbed ? "1" : "0"}
+                    aria-grabbed={isChipDraggable ? (isChipDragging || isChipKeyboardGrabbed ? "true" : "false") : undefined}
                     data-editing={liveEditors.length > 0 ? "1" : "0"}
                   >
                     {(dropLeft || dropRight) && (
