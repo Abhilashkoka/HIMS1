@@ -3847,7 +3847,14 @@ export default function WebhookSubscriptions() {
     const v = entry.view;
     setDefaultView(v);
     applyDefaultView(v);
-    setDefaultViewMut.mutate(v);
+    // Mutation expects { view, expectedUpdatedAt? } — passing the
+    // bare view sends an empty body server-side, so the restore
+    // would no-op the live default. Carry the current watermark so
+    // the OCC check stays honest (Task #346).
+    setDefaultViewMut.mutate({
+      view: v,
+      expectedUpdatedAt: defaultViewMeta.updatedAt ?? undefined,
+    });
     toast({
       title: "Default view restored",
       description:
