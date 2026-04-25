@@ -4468,6 +4468,18 @@ export default function WebhookSubscriptions() {
   const [keyboardDragOriginal, setKeyboardDragOriginal] = useState<string | null>(null);
   const [keyboardDragOrigIndex, setKeyboardDragOrigIndex] = useState<number | null>(null);
   const [srAnnouncement, setSrAnnouncement] = useState("");
+  // Task #423 — same Space/Arrow/Escape keyboard drag mode as the
+  // personal-views block above, but scoped to the pinned-shared
+  // sub-list so a drag in one block can't be cancelled by the other.
+  // Mirrors the personal block's three-state shape: name of the
+  // grabbed pinned chip (kept by name so React can keep focus on the
+  // same DOM node as the row migrates), origin index for
+  // Escape-to-restore, and a separate polite live region buffer so
+  // the two lists' announcements don't collide in a single
+  // aria-live region.
+  const [pinnedKeyboardDragOriginal, setPinnedKeyboardDragOriginal] = useState<string | null>(null);
+  const [pinnedKeyboardDragOrigIndex, setPinnedKeyboardDragOrigIndex] = useState<number | null>(null);
+  const [pinnedSrAnnouncement, setPinnedSrAnnouncement] = useState("");
   // Manage-views dialog edits PERSONAL chips for renames/reorders, and
   // (since Task #319) the per-user order of PINNED shared chips. The
   // shared chip *content* and global ordering remain author-owned and
@@ -4494,6 +4506,9 @@ export default function WebhookSubscriptions() {
     setKeyboardDragOriginal(null);
     setKeyboardDragOrigIndex(null);
     setSrAnnouncement("");
+    setPinnedKeyboardDragOriginal(null);
+    setPinnedKeyboardDragOrigIndex(null);
+    setPinnedSrAnnouncement("");
     // Task #318: a regular "Manage views" click opens at the top of
     // the dialog as before; only the "N hidden" indicator path sets
     // this flag so the effect below scrolls to the Hidden shared
@@ -10386,7 +10401,7 @@ export default function WebhookSubscriptions() {
         </DialogContent>
       </Dialog>
 
-      <Dialog open={manageViewsOpen} onOpenChange={(open) => { if (!open) { setManageViewsOpen(false); setManageViewsError(null); setKeyboardDragOriginal(null); setKeyboardDragOrigIndex(null); setSrAnnouncement(""); setScrollToHiddenSharedOnOpen(false); setConfirmUnhideAllShared(false); } }}>
+      <Dialog open={manageViewsOpen} onOpenChange={(open) => { if (!open) { setManageViewsOpen(false); setManageViewsError(null); setKeyboardDragOriginal(null); setKeyboardDragOrigIndex(null); setSrAnnouncement(""); setPinnedKeyboardDragOriginal(null); setPinnedKeyboardDragOrigIndex(null); setPinnedSrAnnouncement(""); setScrollToHiddenSharedOnOpen(false); setConfirmUnhideAllShared(false); } }}>
         <DialogContent
           data-testid="dialog-manage-saved-views"
           onEscapeKeyDown={(e) => {
@@ -10411,6 +10426,27 @@ export default function WebhookSubscriptions() {
               );
               setKeyboardDragOriginal(null);
               setKeyboardDragOrigIndex(null);
+            }
+            // Task #423 — same Escape-to-cancel behaviour for the
+            // pinned-shared block. Independent of the personal drag
+            // above so a stuck state in one block can't suppress
+            // cancel for the other; in practice only one drag can be
+            // active at a time because picking up a row sets a single
+            // grabbed name.
+            if (pinnedKeyboardDragOriginal !== null) {
+              e.preventDefault();
+              const original = pinnedKeyboardDragOriginal;
+              const currentIdx = pinnedSharedDraftOrder.indexOf(original);
+              const restoreTo = pinnedKeyboardDragOrigIndex ?? currentIdx;
+              const total = pinnedSharedDraftOrder.length;
+              if (restoreTo !== currentIdx && currentIdx >= 0) {
+                reorderPinnedSharedDraft(currentIdx, restoreTo);
+              }
+              setPinnedSrAnnouncement(
+                `Cancelled. ${original} returned to position ${restoreTo + 1} of ${total}.`,
+              );
+              setPinnedKeyboardDragOriginal(null);
+              setPinnedKeyboardDragOrigIndex(null);
             }
           }}
         >
@@ -10532,7 +10568,18 @@ export default function WebhookSubscriptions() {
                             setSrAnnouncement(
                               `Dropped ${original} at position ${currentIdx + 1} of ${total}.`,
                             );
-                          } else if (keyboardDragOriginal === null) {
+                          } else if (
+                            keyboardDragOriginal === null
+                            && pinnedKeyboardDragOriginal === null
+                          ) {
+                            // Task #423 — enforce a single active
+                            // keyboard drag across both lists in the
+                            // dialog. Without the cross-list guard a
+                            // sighted keyboard user could grab a
+                            // personal row, Tab into the pinned-shared
+                            // block and grab a pinned row too, leaving
+                            // both insertion lines lit and only one
+                            // Escape able to cancel either drag.
                             setKeyboardDragOriginal(original);
                             setKeyboardDragOrigIndex(currentIdx);
                             setSrAnnouncement(
@@ -10638,6 +10685,29 @@ export default function WebhookSubscriptions() {
                 <p className="text-xs uppercase tracking-wide text-muted-foreground">
                   Pinned shared views
                 </p>
+                {/*
+                  Task #423 — dedicated polite live region for the
+                  pinned-shared keyboard drag. Kept distinct from
+                  `sr-manage-views-announcement` (which serves the
+                  personal block above) so the two lists' SR
+                  narrations never collide in a single aria-live
+                  container. Polite (not assertive) per the task
+                  brief — pinned-shared lists are typically short
+                  (the caller's own pin set), so the
+                  rapid-arrow-press queue-up risk that drove the
+                  personal block to assertive is much smaller here.
+                  aria-atomic so each update reads as one phrase
+                  rather than diff'd word-by-word.
+                */}
+                <div
+                  role="status"
+                  aria-live="polite"
+                  aria-atomic="true"
+                  className="sr-only"
+                  data-testid="sr-pinned-shared-announcement"
+                >
+                  {pinnedSrAnnouncement}
+                </div>
                 {pinnedSharedDraftOrder.map((name, idx) => {
                   const meta = savedViews.find(
                     (v) => v.name === name && (v.scope ?? "user") === "org",
@@ -10651,16 +10721,39 @@ export default function WebhookSubscriptions() {
                     isDropTarget && (pinnedDragIndex ?? 0) > idx;
                   const dropBelow =
                     isDropTarget && (pinnedDragIndex ?? 0) < idx;
+                  const isPinnedKeyboardGrabbed =
+                    pinnedKeyboardDragOriginal === name;
+                  // Task #423 — same insertion-line treatment as the
+                  // personal block (Task #368): for the grabbed row,
+                  // show a top border while it's still at or above
+                  // its pickup index, and a bottom border once it has
+                  // moved past it. Mirrors the mouse-drag drop
+                  // indicator so sighted keyboard users see the same
+                  // landing-spot cue as drag-and-drop users.
+                  const kbDropAbove =
+                    isPinnedKeyboardGrabbed
+                    && pinnedKeyboardDragOrigIndex !== null
+                    && idx <= pinnedKeyboardDragOrigIndex;
+                  const kbDropBelow =
+                    isPinnedKeyboardGrabbed
+                    && pinnedKeyboardDragOrigIndex !== null
+                    && idx > pinnedKeyboardDragOrigIndex;
+                  const showBorderTop = dropAbove || kbDropAbove;
+                  const showBorderBottom = dropBelow || kbDropBelow;
                   return (
                     <div
                       key={`pinned-shared::${name}`}
                       className={`flex items-center gap-2 rounded-sm transition-colors ${
-                        isDragging ? "opacity-50" : ""
-                      } ${dropAbove ? "border-t-2 border-primary" : ""} ${
-                        dropBelow ? "border-b-2 border-primary" : ""
+                        isDragging || isPinnedKeyboardGrabbed ? "opacity-50" : ""
+                      } ${showBorderTop ? "border-t-2 border-primary" : ""} ${
+                        showBorderBottom ? "border-b-2 border-primary" : ""
                       }`}
                       data-testid={`row-pinned-shared-view-${name}`}
                       data-drag-over={isDropTarget ? "1" : "0"}
+                      data-keyboard-grabbed={isPinnedKeyboardGrabbed ? "1" : "0"}
+                      data-keyboard-drop-side={
+                        kbDropAbove ? "above" : kbDropBelow ? "below" : ""
+                      }
                       onDragOver={(e) => {
                         if (pinnedDragIndex === null) return;
                         e.preventDefault();
@@ -10688,9 +10781,77 @@ export default function WebhookSubscriptions() {
                           setPinnedDragIndex(null);
                           setPinnedDragOverIndex(null);
                         }}
-                        className="flex h-8 w-6 cursor-grab items-center justify-center text-muted-foreground hover:text-foreground active:cursor-grabbing"
-                        title="Drag to reorder"
-                        aria-label={`Drag to reorder pinned shared view ${name}`}
+                        onKeyDown={(e) => {
+                          // Task #423 — Space/Arrow/Escape keyboard
+                          // drag, mirroring the personal block above
+                          // (Task #304). Re-resolve the row's index
+                          // from the latest order on every event
+                          // because between renders the row's index
+                          // may have moved (e.g. previous arrow
+                          // press), and the closure captured the
+                          // index at render time.
+                          const currentIdx = pinnedSharedDraftOrder.indexOf(name);
+                          const total = pinnedSharedDraftOrder.length;
+                          if (e.key === " " || e.key === "Enter") {
+                            e.preventDefault();
+                            if (isPinnedKeyboardGrabbed) {
+                              setPinnedKeyboardDragOriginal(null);
+                              setPinnedKeyboardDragOrigIndex(null);
+                              setPinnedSrAnnouncement(
+                                `Dropped ${name} at position ${currentIdx + 1} of ${total}.`,
+                              );
+                            } else if (
+                              pinnedKeyboardDragOriginal === null
+                              && keyboardDragOriginal === null
+                            ) {
+                              // Task #423 — same single-active-drag
+                              // invariant as the personal block above:
+                              // refuse pickup if the personal-views
+                              // list already has a row grabbed, so the
+                              // dialog never holds two simultaneous
+                              // keyboard drags.
+                              setPinnedKeyboardDragOriginal(name);
+                              setPinnedKeyboardDragOrigIndex(currentIdx);
+                              setPinnedSrAnnouncement(
+                                `Picked up ${name}. Current position ${currentIdx + 1} of ${total}. Use arrow keys to move, Space to drop, Escape to cancel.`,
+                              );
+                            }
+                          } else if (e.key === "ArrowUp" && isPinnedKeyboardGrabbed) {
+                            e.preventDefault();
+                            if (currentIdx > 0) {
+                              reorderPinnedSharedDraft(currentIdx, currentIdx - 1);
+                              setPinnedSrAnnouncement(
+                                `${name}, position ${currentIdx} of ${total}.`,
+                              );
+                            }
+                          } else if (e.key === "ArrowDown" && isPinnedKeyboardGrabbed) {
+                            e.preventDefault();
+                            if (currentIdx < total - 1) {
+                              reorderPinnedSharedDraft(currentIdx, currentIdx + 1);
+                              setPinnedSrAnnouncement(
+                                `${name}, position ${currentIdx + 2} of ${total}.`,
+                              );
+                            }
+                          }
+                          // Escape is handled at the DialogContent
+                          // level so Radix's native Escape listener
+                          // can be pre-empted (same reason as the
+                          // personal block above).
+                        }}
+                        className="flex h-8 w-6 cursor-grab items-center justify-center text-muted-foreground hover:text-foreground active:cursor-grabbing focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-1 rounded-sm"
+                        title={
+                          isPinnedKeyboardGrabbed
+                            ? "Use arrow keys to move, Space to drop, Escape to cancel"
+                            : "Drag to reorder, or press Space to pick up with the keyboard"
+                        }
+                        aria-label={
+                          isPinnedKeyboardGrabbed
+                            ? `${name}, grabbed. Position ${idx + 1} of ${pinnedSharedDraftOrder.length}. Use arrow keys to move, Space to drop, Escape to cancel.`
+                            : `Reorder pinned shared view ${name}. Press Space to pick up.`
+                        }
+                        aria-roledescription="draggable"
+                        aria-pressed={isPinnedKeyboardGrabbed}
+                        aria-keyshortcuts="Space ArrowUp ArrowDown Escape"
                         data-testid={`drag-handle-pinned-shared-view-${name}`}
                       >
                         <GripVertical className="h-4 w-4" />

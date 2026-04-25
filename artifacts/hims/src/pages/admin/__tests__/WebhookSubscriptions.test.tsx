@@ -1795,6 +1795,307 @@ describe("WebhookSubscriptions retention staleness", () => {
     }
   });
 
+  it("Task #423: pinned-shared block supports Space-to-pick-up / Arrow / Space-to-drop with insertion-line cue and a separate live region", async () => {
+    retentionStats = {
+      ...baseRetentionStats,
+      retentionDays: 30,
+      lastPurgeAt: new Date(NOW - 5 * 60_000).toISOString(),
+      lastPurgeCleared: 0,
+      purgeIntervalMs: 30 * 60_000,
+      purgedCount: 0,
+      totalDeliveries: 0,
+    };
+
+    // Two pinned shared chips so the keyboard drag has somewhere to
+    // move; a personal chip alongside so the live regions for the
+    // two blocks are demonstrably independent.
+    const seededRows: Array<Record<string, unknown>> = [
+      {
+        name: "Mine", subSort: null, minMb: "", minRows: "", subUrlQuery: "",
+        scope: "user",
+      },
+      {
+        name: "OrgAlpha", subSort: null, minMb: "", minRows: "", subUrlQuery: "",
+        scope: "org", pinned: true, authorUserId: 2, authorName: "Other",
+      },
+      {
+        name: "OrgBeta", subSort: null, minMb: "", minRows: "", subUrlQuery: "",
+        scope: "org", pinned: true, authorUserId: 2, authorName: "Other",
+      },
+    ];
+    window.localStorage.setItem(
+      "hims.webhookSubs.savedViews",
+      JSON.stringify(seededRows),
+    );
+
+    try {
+      vi.useRealTimers();
+      const user = userEvent.setup();
+      renderPage();
+
+      await screen.findByTestId("text-retention-last-purge-relative");
+      await user.click(await screen.findByTestId("button-manage-saved-views"));
+
+      const dialog = await screen.findByTestId("dialog-manage-saved-views");
+      await within(dialog).findByTestId("block-pinned-shared-views");
+
+      // Sanity-check the two regions exist and start empty.
+      const pinnedAnnouncement = within(dialog).getByTestId(
+        "sr-pinned-shared-announcement",
+      );
+      const personalAnnouncement = within(dialog).getByTestId(
+        "sr-manage-views-announcement",
+      );
+      expect(pinnedAnnouncement).toHaveTextContent("");
+      expect(personalAnnouncement).toHaveTextContent("");
+      // Pinned-shared region is polite per the task brief; the
+      // personal-block region remains assertive (Task #304) so
+      // rapid-arrow-press updates there don't queue stale text.
+      expect(pinnedAnnouncement).toHaveAttribute("aria-live", "polite");
+      expect(personalAnnouncement).toHaveAttribute("aria-live", "assertive");
+
+      // Focus + Space picks up OrgAlpha (idx 0). The personal block's
+      // live region must stay empty so the two lists' announcements
+      // don't collide in a single aria-live container.
+      const alphaHandle = within(dialog).getByTestId(
+        "drag-handle-pinned-shared-view-OrgAlpha",
+      ) as HTMLButtonElement;
+      alphaHandle.focus();
+      expect(document.activeElement).toBe(alphaHandle);
+
+      await user.keyboard(" ");
+      expect(pinnedAnnouncement).toHaveTextContent(
+        /Picked up OrgAlpha\. Current position 1 of 2/,
+      );
+      expect(personalAnnouncement).toHaveTextContent("");
+
+      let alphaRow = within(dialog).getByTestId(
+        "row-pinned-shared-view-OrgAlpha",
+      );
+      expect(alphaRow).toHaveAttribute("data-keyboard-grabbed", "1");
+      expect(alphaHandle).toHaveAttribute("aria-pressed", "true");
+      // At pickup the row sits at its origin index, so the line is
+      // above (mirroring the personal-block treatment in Task #368).
+      expect(alphaRow).toHaveAttribute("data-keyboard-drop-side", "above");
+      expect(alphaRow.className).toContain("border-t-2");
+      expect(alphaRow.className).not.toContain("border-b-2");
+
+      // ArrowDown moves OrgAlpha past its origin → line flips below.
+      await user.keyboard("{ArrowDown}");
+      const order = within(dialog)
+        .getAllByTestId(/^row-pinned-shared-view-/)
+        .map((el) => el.getAttribute("data-testid"));
+      expect(order).toEqual([
+        "row-pinned-shared-view-OrgBeta",
+        "row-pinned-shared-view-OrgAlpha",
+      ]);
+      expect(pinnedAnnouncement).toHaveTextContent(
+        /OrgAlpha, position 2 of 2/,
+      );
+      alphaRow = within(dialog).getByTestId(
+        "row-pinned-shared-view-OrgAlpha",
+      );
+      expect(alphaRow).toHaveAttribute("data-keyboard-drop-side", "below");
+      expect(alphaRow.className).toContain("border-b-2");
+      expect(alphaRow.className).not.toContain("border-t-2");
+
+      // ArrowDown at the bottom is a no-op (no announcement update).
+      await user.keyboard("{ArrowDown}");
+      expect(pinnedAnnouncement).toHaveTextContent(
+        /OrgAlpha, position 2 of 2/,
+      );
+
+      // Space drops; grabbed state + insertion line clear.
+      await user.keyboard(" ");
+      expect(pinnedAnnouncement).toHaveTextContent(
+        /Dropped OrgAlpha at position 2 of 2/,
+      );
+      alphaRow = within(dialog).getByTestId(
+        "row-pinned-shared-view-OrgAlpha",
+      );
+      expect(alphaRow).toHaveAttribute("data-keyboard-grabbed", "0");
+      expect(alphaRow).toHaveAttribute("data-keyboard-drop-side", "");
+      expect(alphaRow.className).not.toContain("border-t-2");
+      expect(alphaRow.className).not.toContain("border-b-2");
+      expect(alphaHandle).toHaveAttribute("aria-pressed", "false");
+    } finally {
+      window.localStorage.clear();
+      window.history.replaceState(null, "", "/");
+    }
+  });
+
+  it("Task #423: Escape during a pinned-shared keyboard drag restores the original position without closing the dialog", async () => {
+    retentionStats = {
+      ...baseRetentionStats,
+      retentionDays: 30,
+      lastPurgeAt: new Date(NOW - 5 * 60_000).toISOString(),
+      lastPurgeCleared: 0,
+      purgeIntervalMs: 30 * 60_000,
+      purgedCount: 0,
+      totalDeliveries: 0,
+    };
+
+    const seededRows: Array<Record<string, unknown>> = [
+      {
+        name: "OrgAlpha", subSort: null, minMb: "", minRows: "", subUrlQuery: "",
+        scope: "org", pinned: true, authorUserId: 2, authorName: "Other",
+      },
+      {
+        name: "OrgBeta", subSort: null, minMb: "", minRows: "", subUrlQuery: "",
+        scope: "org", pinned: true, authorUserId: 2, authorName: "Other",
+      },
+    ];
+    window.localStorage.setItem(
+      "hims.webhookSubs.savedViews",
+      JSON.stringify(seededRows),
+    );
+
+    try {
+      vi.useRealTimers();
+      const user = userEvent.setup();
+      renderPage();
+
+      await screen.findByTestId("text-retention-last-purge-relative");
+      await user.click(await screen.findByTestId("button-manage-saved-views"));
+
+      const dialog = await screen.findByTestId("dialog-manage-saved-views");
+      await within(dialog).findByTestId("block-pinned-shared-views");
+
+      const betaHandle = within(dialog).getByTestId(
+        "drag-handle-pinned-shared-view-OrgBeta",
+      ) as HTMLButtonElement;
+      betaHandle.focus();
+
+      // Pick up OrgBeta (idx 1), move it up to idx 0, then cancel.
+      await user.keyboard(" ");
+      await user.keyboard("{ArrowUp}");
+      let order = within(dialog)
+        .getAllByTestId(/^row-pinned-shared-view-/)
+        .map((el) => el.getAttribute("data-testid"));
+      expect(order).toEqual([
+        "row-pinned-shared-view-OrgBeta",
+        "row-pinned-shared-view-OrgAlpha",
+      ]);
+
+      await user.keyboard("{Escape}");
+
+      // Order restored.
+      order = within(dialog)
+        .getAllByTestId(/^row-pinned-shared-view-/)
+        .map((el) => el.getAttribute("data-testid"));
+      expect(order).toEqual([
+        "row-pinned-shared-view-OrgAlpha",
+        "row-pinned-shared-view-OrgBeta",
+      ]);
+      // Dialog still open — Escape was swallowed by the keyboard-drag
+      // handler so it didn't bubble up to Radix.
+      expect(
+        screen.queryByTestId("dialog-manage-saved-views"),
+      ).toBeInTheDocument();
+      expect(
+        within(dialog).getByTestId("sr-pinned-shared-announcement"),
+      ).toHaveTextContent(
+        /Cancelled\. OrgBeta returned to position 2 of 2/,
+      );
+      // Grabbed state + insertion line cleared.
+      const betaRow = within(dialog).getByTestId(
+        "row-pinned-shared-view-OrgBeta",
+      );
+      expect(betaRow).toHaveAttribute("data-keyboard-grabbed", "0");
+      expect(betaRow).toHaveAttribute("data-keyboard-drop-side", "");
+    } finally {
+      window.localStorage.clear();
+      window.history.replaceState(null, "", "/");
+    }
+  });
+
+  it("Task #423: only one keyboard drag is active at a time across the personal and pinned-shared lists", async () => {
+    retentionStats = {
+      ...baseRetentionStats,
+      retentionDays: 30,
+      lastPurgeAt: new Date(NOW - 5 * 60_000).toISOString(),
+      lastPurgeCleared: 0,
+      purgeIntervalMs: 30 * 60_000,
+      purgedCount: 0,
+      totalDeliveries: 0,
+    };
+
+    const seededRows: Array<Record<string, unknown>> = [
+      {
+        name: "Mine", subSort: null, minMb: "", minRows: "", subUrlQuery: "",
+        scope: "user",
+      },
+      {
+        name: "OrgAlpha", subSort: null, minMb: "", minRows: "", subUrlQuery: "",
+        scope: "org", pinned: true, authorUserId: 2, authorName: "Other",
+      },
+      {
+        name: "OrgBeta", subSort: null, minMb: "", minRows: "", subUrlQuery: "",
+        scope: "org", pinned: true, authorUserId: 2, authorName: "Other",
+      },
+    ];
+    window.localStorage.setItem(
+      "hims.webhookSubs.savedViews",
+      JSON.stringify(seededRows),
+    );
+
+    try {
+      vi.useRealTimers();
+      const user = userEvent.setup();
+      renderPage();
+
+      await screen.findByTestId("text-retention-last-purge-relative");
+      await user.click(await screen.findByTestId("button-manage-saved-views"));
+
+      const dialog = await screen.findByTestId("dialog-manage-saved-views");
+      await within(dialog).findByTestId("block-pinned-shared-views");
+
+      // Grab the personal row first.
+      const mineHandle = within(dialog).getByTestId(
+        "drag-handle-view-Mine",
+      ) as HTMLButtonElement;
+      mineHandle.focus();
+      await user.keyboard(" ");
+      expect(
+        within(dialog).getByTestId("row-manage-view-Mine"),
+      ).toHaveAttribute("data-keyboard-grabbed", "1");
+
+      // Now try to also grab a pinned-shared row. The cross-list
+      // guard should refuse the pickup so the dialog never holds two
+      // simultaneous drags (only one Escape would be able to cancel
+      // either, which is a confusing dead-end for AT users).
+      const alphaHandle = within(dialog).getByTestId(
+        "drag-handle-pinned-shared-view-OrgAlpha",
+      ) as HTMLButtonElement;
+      alphaHandle.focus();
+      await user.keyboard(" ");
+      expect(
+        within(dialog).getByTestId("row-pinned-shared-view-OrgAlpha"),
+      ).toHaveAttribute("data-keyboard-grabbed", "0");
+      expect(alphaHandle).toHaveAttribute("aria-pressed", "false");
+      // Personal grab is still active and unaffected.
+      expect(
+        within(dialog).getByTestId("row-manage-view-Mine"),
+      ).toHaveAttribute("data-keyboard-grabbed", "1");
+
+      // Drop the personal row, then the pinned-shared pickup works.
+      mineHandle.focus();
+      await user.keyboard(" ");
+      expect(
+        within(dialog).getByTestId("row-manage-view-Mine"),
+      ).toHaveAttribute("data-keyboard-grabbed", "0");
+
+      alphaHandle.focus();
+      await user.keyboard(" ");
+      expect(
+        within(dialog).getByTestId("row-pinned-shared-view-OrgAlpha"),
+      ).toHaveAttribute("data-keyboard-grabbed", "1");
+    } finally {
+      window.localStorage.clear();
+      window.history.replaceState(null, "", "/");
+    }
+  });
+
   it("Task #327: surfaces the inline indicator on a saved-views save failure, keeps the optimistic chip in place, and clears the indicator on the next successful sync", async () => {
     retentionStats = {
       ...baseRetentionStats,
