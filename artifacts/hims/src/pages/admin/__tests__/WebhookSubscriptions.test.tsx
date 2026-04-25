@@ -448,6 +448,18 @@ vi.mock("@/lib/authFetch", () => ({
     }
     if (/\/public-api\/webhooks(\?|$)/.test(url)) return json(subsListResponse);
     if (url.includes("/admin/branches")) return json([]);
+    // Task #417 added a per-user server store for the audit-panel filters.
+    // The page's hydration effect dereferences `data.filters.actorUserId`,
+    // so the previous catch-all `{}` reply crashed the tree (`actorUserId`
+    // of undefined). Return a blank, well-typed bundle by default so every
+    // test using `renderPage()` hydrates cleanly. Tests that want to pin
+    // non-blank server filters can intercept this URL ahead of the
+    // catch-all in the future; today none do.
+    if (url.includes("/public-api/webhooks/audit-history/filters")) {
+      return json({
+        filters: { actorUserId: null, viewName: "", action: "all" },
+      });
+    }
     return json({});
   }),
 }));
@@ -4034,6 +4046,24 @@ describe("WebhookSubscriptions retention staleness", () => {
         .map((v) => v.name);
       expect(preSavePinnedOrder).toEqual(["OrgAlpha", "OrgBeta"]);
 
+      // Task #479: also snapshot the *visible* shared-pin chip order in
+      // the on-page chip row so the post-failure assertion has a baseline
+      // for the rendered list, not just the LS write-through cache. The
+      // chip row lives inside `block-saved-views`; each chip carries its
+      // scope on `data-scope` so we can isolate the org-scope (shared)
+      // pinned chips and read off the rendered order.
+      const readVisibleSharedChipOrder = (): string[] => {
+        const block = screen.getByTestId("block-saved-views");
+        return within(block)
+          .queryAllByTestId(/^chip-saved-view-/)
+          .filter((el) => el.getAttribute("data-scope") === "org")
+          .map(
+            (el) =>
+              el.getAttribute("data-testid")?.replace("chip-saved-view-", "") ?? "",
+          );
+      };
+      expect(readVisibleSharedChipOrder()).toEqual(["OrgAlpha", "OrgBeta"]);
+
       await user.click(
         within(dialog).getByTestId("button-move-up-pinned-shared-OrgBeta"),
       );
@@ -4056,6 +4086,20 @@ describe("WebhookSubscriptions retention staleness", () => {
           .filter((v) => v.scope === "org")
           .map((v) => v.name);
         expect(afterPinnedOrder).toEqual(["OrgAlpha", "OrgBeta"]);
+      });
+
+      // Task #479: the rendered chip row must agree with the LS rollback.
+      // Without this assertion a future regression that lets the
+      // `savedViews` React state diverge from the LS write-through cache
+      // (e.g. a rollback path that mutates the LS mirror but forgets to
+      // re-derive `savedViews`) would slip through silently — the
+      // user-visible chips would still read the optimistic order
+      // ["OrgBeta", "OrgAlpha"] even though the on-disk cache is back to
+      // ["OrgAlpha", "OrgBeta"]. Asserting on the chip row's rendered
+      // order closes that gap and protects the user-visible behaviour
+      // the rollback was added to guarantee.
+      await vi.waitFor(() => {
+        expect(readVisibleSharedChipOrder()).toEqual(["OrgAlpha", "OrgBeta"]);
       });
 
       const titles = toastSpy.mock.calls.map((c) => (c[0] as { title?: string })?.title);
