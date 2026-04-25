@@ -8642,17 +8642,33 @@ export default function WebhookSubscriptions() {
                 const dropAbove = isDropTarget && (dragIndex ?? 0) > idx;
                 const dropBelow = isDropTarget && (dragIndex ?? 0) < idx;
                 const isKeyboardGrabbed = keyboardDragOriginal === original;
+                // Task #368 — keyboard-grabbed row shows the same
+                // insertion line as mouse drop. Above when the row is at
+                // or above its pickup index, below once it moves past it.
+                const kbDropAbove =
+                  isKeyboardGrabbed
+                  && keyboardDragOrigIndex !== null
+                  && idx <= keyboardDragOrigIndex;
+                const kbDropBelow =
+                  isKeyboardGrabbed
+                  && keyboardDragOrigIndex !== null
+                  && idx > keyboardDragOrigIndex;
+                const showBorderTop = dropAbove || kbDropAbove;
+                const showBorderBottom = dropBelow || kbDropBelow;
                 return (
                   <div
                     key={original}
                     className={`flex items-center gap-2 rounded-sm transition-colors ${
                       isDragging || isKeyboardGrabbed ? "opacity-50" : ""
-                    } ${dropAbove ? "border-t-2 border-primary" : ""} ${
-                      dropBelow ? "border-b-2 border-primary" : ""
-                    } ${isKeyboardGrabbed ? "ring-2 ring-primary" : ""}`}
+                    } ${showBorderTop ? "border-t-2 border-primary" : ""} ${
+                      showBorderBottom ? "border-b-2 border-primary" : ""
+                    }`}
                     data-testid={`row-manage-view-${original}`}
                     data-drag-over={isDropTarget ? "1" : "0"}
                     data-keyboard-grabbed={isKeyboardGrabbed ? "1" : "0"}
+                    data-keyboard-drop-side={
+                      kbDropAbove ? "above" : kbDropBelow ? "below" : ""
+                    }
                     onDragOver={(e) => {
                       if (dragIndex === null) return;
                       e.preventDefault();

@@ -1068,6 +1068,93 @@ describe("WebhookSubscriptions retention staleness", () => {
     }
   });
 
+  it("Task #368: keyboard-grabbed row shows an insertion line in place of the perimeter ring, flipping above/below as the row moves past its pickup index", async () => {
+    retentionStats = {
+      ...baseRetentionStats,
+      retentionDays: 30,
+      lastPurgeAt: new Date(NOW - 5 * 60_000).toISOString(),
+      lastPurgeCleared: 0,
+      purgeIntervalMs: 30 * 60_000,
+      purgedCount: 0,
+      totalDeliveries: 0,
+    };
+
+    const seeded = [
+      { name: "Alpha", subSort: "bytes_desc", minMb: "", minRows: "", subUrlQuery: "" },
+      { name: "Bravo", subSort: "rows_desc", minMb: "", minRows: "", subUrlQuery: "" },
+      { name: "Charlie", subSort: null, minMb: "1", minRows: "", subUrlQuery: "" },
+    ];
+    window.localStorage.setItem(
+      "hims.webhookSubs.savedViews",
+      JSON.stringify(seeded),
+    );
+
+    try {
+      vi.useRealTimers();
+      const user = userEvent.setup();
+      renderPage();
+
+      await screen.findByTestId("text-retention-last-purge-relative");
+      await user.click(await screen.findByTestId("button-manage-saved-views"));
+
+      const dialog = await screen.findByTestId("dialog-manage-saved-views");
+
+      const bravoHandle = within(dialog).getByTestId(
+        "drag-handle-view-Bravo",
+      ) as HTMLButtonElement;
+      bravoHandle.focus();
+      await user.keyboard(" ");
+
+      let bravoRow = within(dialog).getByTestId("row-manage-view-Bravo");
+      expect(bravoRow).toHaveAttribute("data-keyboard-grabbed", "1");
+      expect(bravoRow).toHaveAttribute("data-keyboard-drop-side", "above");
+      expect(bravoRow.className).toContain("border-t-2");
+      expect(bravoRow.className).not.toContain("border-b-2");
+      expect(bravoRow.className).not.toContain("ring-2");
+      expect(bravoRow.className).not.toContain("ring-primary");
+
+      await user.keyboard("{ArrowDown}");
+      bravoRow = within(dialog).getByTestId("row-manage-view-Bravo");
+      expect(bravoRow).toHaveAttribute("data-keyboard-drop-side", "below");
+      expect(bravoRow.className).toContain("border-b-2");
+      expect(bravoRow.className).not.toContain("border-t-2");
+
+      await user.keyboard("{ArrowUp}");
+      bravoRow = within(dialog).getByTestId("row-manage-view-Bravo");
+      expect(bravoRow).toHaveAttribute("data-keyboard-drop-side", "above");
+      expect(bravoRow.className).toContain("border-t-2");
+      expect(bravoRow.className).not.toContain("border-b-2");
+
+      await user.keyboard("{ArrowUp}");
+      bravoRow = within(dialog).getByTestId("row-manage-view-Bravo");
+      expect(bravoRow).toHaveAttribute("data-keyboard-drop-side", "above");
+      expect(bravoRow.className).toContain("border-t-2");
+
+      const alphaRow = within(dialog).getByTestId("row-manage-view-Alpha");
+      const charlieRow = within(dialog).getByTestId("row-manage-view-Charlie");
+      expect(alphaRow).toHaveAttribute("data-keyboard-drop-side", "");
+      expect(charlieRow).toHaveAttribute("data-keyboard-drop-side", "");
+      expect(alphaRow.className).not.toContain("border-t-2");
+      expect(alphaRow.className).not.toContain("border-b-2");
+
+      const announcement = within(dialog).getByTestId(
+        "sr-manage-views-announcement",
+      );
+      expect(announcement).toHaveTextContent(/Bravo, position 1 of 3/);
+
+      await user.keyboard(" ");
+      bravoRow = within(dialog).getByTestId("row-manage-view-Bravo");
+      expect(bravoRow).toHaveAttribute("data-keyboard-grabbed", "0");
+      expect(bravoRow).toHaveAttribute("data-keyboard-drop-side", "");
+      expect(bravoRow.className).not.toContain("border-t-2");
+      expect(bravoRow.className).not.toContain("border-b-2");
+      expect(bravoRow.className).not.toContain("ring-2");
+    } finally {
+      window.localStorage.clear();
+      window.history.replaceState(null, "", "/");
+    }
+  });
+
   it("Task #327: surfaces the inline indicator on a saved-views save failure, keeps the optimistic chip in place, and clears the indicator on the next successful sync", async () => {
     retentionStats = {
       ...baseRetentionStats,
