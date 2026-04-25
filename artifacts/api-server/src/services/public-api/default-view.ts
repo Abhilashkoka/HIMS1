@@ -17,11 +17,32 @@
  * server's updated_at lets the chip's tooltip explain "Set 3 hours ago
  * from Chrome on Mac" so the admin can immediately reconcile what
  * happened.
+ *
+ * Task #328 added a sibling `webhook_default_view_history` table: every
+ * time setDefaultView overwrites or clearDefaultView deletes the
+ * current row, the previous baseline is archived so admins can see
+ * (and restore) the last few defaults they had. The original PUT
+ * silently overwrote the row, leaving no breadcrumb for "wait, what
+ * was my default before I touched it?". Pruning keeps at most 10 rows
+ * per (org_id, user_id), or anything newer than 30 days, whichever is
+ * larger — short enough to stay tiny, long enough to cover the "I made
+ * a mistake last week and want my old default back" case.
  */
 import { db } from "@workspace/db";
 import { sql } from "drizzle-orm";
 
 let bootstrapped = false;
+
+// Task #328: keep policy is "top N most recent OR newer than 30 days,
+// whichever is larger". 10 is enough room for an admin who tweaks
+// their default a couple of times a week, and the 30-day floor stops
+// us from pruning the only entry the admin would actually want to
+// restore on a quiet user.
+const HISTORY_KEEP_LATEST = 10;
+const HISTORY_KEEP_DAYS = 30;
+// Cap on what listHistory returns to the UI — the dialog renders a
+// short "Recent Default view changes" list, not a full audit log.
+const HISTORY_LIST_MAX = 50;
 
 export async function bootstrapDefaultView(): Promise<void> {
   if (bootstrapped) return;
@@ -45,6 +66,31 @@ export async function bootstrapDefaultView(): Promise<void> {
   await db.execute(sql`
     ALTER TABLE webhook_default_views
     ADD COLUMN IF NOT EXISTS device_label TEXT
+  `);
+  // Task #328: history table. `set_at` is the original updated_at of
+  // the row being archived (when the admin set THAT default), not when
+  // the archive happened — the latter is captured by `archived_at` for
+  // debugging only. We index by (org_id, user_id, set_at DESC, id DESC)
+  // because every read is "the N most recent for this user" and the
+  // pruning DELETE walks the same axis.
+  await db.execute(sql`
+    CREATE TABLE IF NOT EXISTS webhook_default_view_history (
+      id             BIGSERIAL PRIMARY KEY,
+      org_id         INTEGER NOT NULL,
+      user_id        INTEGER NOT NULL,
+      sub_sort       TEXT,
+      min_mb         TEXT NOT NULL DEFAULT '',
+      min_rows       TEXT NOT NULL DEFAULT '',
+      sub_url_query  TEXT NOT NULL DEFAULT '',
+      page_size      INTEGER NOT NULL DEFAULT 25,
+      device_label   TEXT,
+      set_at         TIMESTAMPTZ NOT NULL,
+      archived_at    TIMESTAMPTZ NOT NULL DEFAULT NOW()
+    );
+  `);
+  await db.execute(sql`
+    CREATE INDEX IF NOT EXISTS webhook_default_view_history_owner_idx
+      ON webhook_default_view_history (org_id, user_id, set_at DESC, id DESC)
   `);
   bootstrapped = true;
   console.log("[PublicAPI] webhook_default_views table ready");
@@ -189,30 +235,91 @@ export async function getDefaultView(
   };
 }
 
+/**
+ * Task #328: archive the user's current default into the history
+ * table (if any) and prune to the keep-window. Called from
+ * setDefaultView (before overwrite) and clearDefaultView (before
+ * delete) so every change leaves a breadcrumb.
+ *
+ * The archive row's `set_at` is copied from the live row's
+ * `updated_at` — i.e. when that default was originally set, NOT when
+ * it was archived. That's what the admin actually wants to see in the
+ * "Recent Default view changes" list ("you set this on Tuesday from
+ * iPad"), and it's also what makes ordering across the live row + the
+ * history list monotonic.
+ *
+ * Pruning keeps the union of (top N most recent) AND (newer than
+ * 30 days). We delete only rows that fall outside BOTH of those
+ * windows, so a low-traffic admin who hasn't touched their default in
+ * months still sees the breadcrumb, and a busy admin who tweaks it
+ * daily doesn't accumulate forever.
+ */
+type DefaultViewTx = Parameters<Parameters<typeof db.transaction>[0]>[0];
+
+async function archiveCurrentDefault(
+  tx: DefaultViewTx, orgId: number, userId: number,
+): Promise<void> {
+  // Single INSERT...SELECT keeps the archive a no-op when the user
+  // has no current default (i.e. clearing/setting from a fresh state),
+  // which is the right behaviour: there's nothing to remember.
+  await tx.execute(sql`
+    INSERT INTO webhook_default_view_history
+      (org_id, user_id, sub_sort, min_mb, min_rows, sub_url_query,
+       page_size, device_label, set_at)
+    SELECT org_id, user_id, sub_sort, min_mb, min_rows, sub_url_query,
+           page_size, device_label, updated_at
+    FROM webhook_default_views
+    WHERE org_id = ${orgId} AND user_id = ${userId}
+  `);
+  // Pruning runs unconditionally — even if the INSERT above was a no-
+  // op, an earlier write may have left rows that are now both outside
+  // the top-N AND past the 30-day floor. Cheap and bounded by the
+  // owner index.
+  await tx.execute(sql`
+    DELETE FROM webhook_default_view_history h
+    WHERE h.org_id = ${orgId}
+      AND h.user_id = ${userId}
+      AND h.set_at < NOW() - (${HISTORY_KEEP_DAYS} || ' days')::interval
+      AND h.id NOT IN (
+        SELECT id FROM webhook_default_view_history
+        WHERE org_id = ${orgId} AND user_id = ${userId}
+        ORDER BY set_at DESC, id DESC
+        LIMIT ${HISTORY_KEEP_LATEST}
+      )
+  `);
+}
+
 export async function setDefaultView(opts: {
   orgId: number; userId: number; view: DefaultView;
   deviceLabel?: string | null;
 }): Promise<DefaultViewWithMeta> {
   await bootstrapDefaultView();
   const { orgId, userId, view, deviceLabel = null } = opts;
-  const r = await db.execute(sql`
-    INSERT INTO webhook_default_views
-      (org_id, user_id, sub_sort, min_mb, min_rows, sub_url_query,
-       page_size, device_label)
-    VALUES
-      (${orgId}, ${userId}, ${view.subSort}, ${view.minMb},
-       ${view.minRows}, ${view.subUrlQuery}, ${view.pageSize},
-       ${deviceLabel})
-    ON CONFLICT (org_id, user_id) DO UPDATE SET
-      sub_sort      = EXCLUDED.sub_sort,
-      min_mb        = EXCLUDED.min_mb,
-      min_rows      = EXCLUDED.min_rows,
-      sub_url_query = EXCLUDED.sub_url_query,
-      page_size     = EXCLUDED.page_size,
-      device_label  = EXCLUDED.device_label,
-      updated_at    = NOW()
-    RETURNING updated_at, device_label
-  `);
+  // Wrap archive + upsert in a transaction so we can't end up with a
+  // history row pointing at a default that never existed (e.g. archive
+  // succeeds, upsert fails) or — more importantly — a silent overwrite
+  // with no breadcrumb (upsert succeeds, archive lost).
+  const r = await db.transaction(async (tx) => {
+    await archiveCurrentDefault(tx, orgId, userId);
+    return tx.execute(sql`
+      INSERT INTO webhook_default_views
+        (org_id, user_id, sub_sort, min_mb, min_rows, sub_url_query,
+         page_size, device_label)
+      VALUES
+        (${orgId}, ${userId}, ${view.subSort}, ${view.minMb},
+         ${view.minRows}, ${view.subUrlQuery}, ${view.pageSize},
+         ${deviceLabel})
+      ON CONFLICT (org_id, user_id) DO UPDATE SET
+        sub_sort      = EXCLUDED.sub_sort,
+        min_mb        = EXCLUDED.min_mb,
+        min_rows      = EXCLUDED.min_rows,
+        sub_url_query = EXCLUDED.sub_url_query,
+        page_size     = EXCLUDED.page_size,
+        device_label  = EXCLUDED.device_label,
+        updated_at    = NOW()
+      RETURNING updated_at, device_label
+    `);
+  });
   const row = (r as unknown as { rows: Array<{
     updated_at: unknown;
     device_label: string | null;
@@ -228,10 +335,74 @@ export async function clearDefaultView(
   orgId: number, userId: number,
 ): Promise<boolean> {
   await bootstrapDefaultView();
-  const r = await db.execute(sql`
-    DELETE FROM webhook_default_views
-    WHERE org_id = ${orgId} AND user_id = ${userId}
-    RETURNING user_id
-  `);
+  // Same transaction discipline as setDefaultView: the cleared row
+  // must be archived in the same atomic step, otherwise a crashed
+  // DELETE could leave a stale archive entry pointing at a default
+  // the admin never actually had.
+  const r = await db.transaction(async (tx) => {
+    await archiveCurrentDefault(tx, orgId, userId);
+    return tx.execute(sql`
+      DELETE FROM webhook_default_views
+      WHERE org_id = ${orgId} AND user_id = ${userId}
+      RETURNING user_id
+    `);
+  });
   return ((r as unknown as { rows: unknown[] }).rows.length ?? 0) > 0;
+}
+
+/**
+ * Task #328: a single archived default the admin can preview and
+ * one-click restore. `setAt` is the ISO-8601 of when the admin
+ * originally set this default (the live row's old `updated_at`),
+ * NOT when it was archived — that's what the "Set N hours ago"
+ * formatter on the client renders against.
+ */
+export interface DefaultViewHistoryEntry {
+  id: number;
+  view: DefaultView;
+  deviceLabel: string | null;
+  setAt: string | null;
+}
+
+export async function listDefaultViewHistory(
+  orgId: number, userId: number, limit = 5,
+): Promise<DefaultViewHistoryEntry[]> {
+  await bootstrapDefaultView();
+  // Clamp aggressively: callers pass user-supplied limits via the
+  // route, and a runaway value would scan the index needlessly. The
+  // dialog only ever shows ~5 rows, so even the cap is generous.
+  const safeLimit = Math.max(
+    1,
+    Math.min(Math.floor(Number(limit) || 5), HISTORY_LIST_MAX),
+  );
+  const r = await db.execute(sql`
+    SELECT id, sub_sort, min_mb, min_rows, sub_url_query, page_size,
+           device_label, set_at
+    FROM webhook_default_view_history
+    WHERE org_id = ${orgId} AND user_id = ${userId}
+    ORDER BY set_at DESC, id DESC
+    LIMIT ${safeLimit}
+  `);
+  const rows = (r as unknown as { rows: Array<{
+    id: number | string;
+    sub_sort: string | null;
+    min_mb: string;
+    min_rows: string;
+    sub_url_query: string;
+    page_size: number;
+    device_label: string | null;
+    set_at: unknown;
+  }> }).rows;
+  return rows.map((row) => ({
+    id: Number(row.id),
+    view: {
+      subSort: row.sub_sort,
+      minMb: row.min_mb ?? "",
+      minRows: row.min_rows ?? "",
+      subUrlQuery: row.sub_url_query ?? "",
+      pageSize: sanitizePageSize(row.page_size),
+    },
+    deviceLabel: row.device_label ?? null,
+    setAt: toIso(row.set_at),
+  }));
 }

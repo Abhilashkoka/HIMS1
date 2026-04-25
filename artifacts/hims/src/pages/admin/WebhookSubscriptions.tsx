@@ -11,7 +11,7 @@ import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
-import { Webhook, Plus, Trash2, GitBranch, Globe, Send, RotateCw, ChevronRight, Copy, Tags, Database, Info, AlertTriangle, LineChart as LineChartIcon, ArrowDown, ArrowUp, ArrowUpDown, Bookmark, X, GripVertical, Users, Pin, PinOff, EyeOff, Eye, Share2 } from "lucide-react";
+import { Webhook, Plus, Trash2, GitBranch, Globe, Send, RotateCw, RotateCcw, ChevronRight, Copy, Tags, Database, Info, AlertTriangle, LineChart as LineChartIcon, ArrowDown, ArrowUp, ArrowUpDown, Bookmark, X, GripVertical, Users, Pin, PinOff, EyeOff, Eye, Share2 } from "lucide-react";
 import {
   ComposedChart, Bar, Line, XAxis, YAxis, Tooltip, ResponsiveContainer,
   CartesianGrid, ReferenceLine, Cell, Legend,
@@ -650,6 +650,21 @@ export default function WebhookSubscriptions() {
     view: DefaultView | null;
     updatedAt: string | null;
     deviceLabel: string | null;
+  }
+  // Task #328 — server-side history of overwrites + clears so the
+  // Manage views dialog can show "you used to have THIS as your
+  // default" with a one-click restore. Each row is the PREVIOUS
+  // baseline (snapshotted at the moment of the overwrite/clear), so
+  // `setAt` is when the admin originally made that the active default
+  // — not when it was archived.
+  interface DefaultViewHistoryEntry {
+    id: number;
+    view: DefaultView;
+    deviceLabel: string | null;
+    setAt: string | null;
+  }
+  interface DefaultViewHistoryResponse {
+    rows: DefaultViewHistoryEntry[];
   }
   function readDefaultViewLS(): DefaultView | null {
     const raw = readLS(SUB_DEFAULT_VIEW_KEY);
@@ -2194,6 +2209,13 @@ export default function WebhookSubscriptions() {
         deviceLabel: data.deviceLabel ?? null,
       });
       qc.invalidateQueries({ queryKey: ["public-api-webhooks-default-view"] });
+      // Task #328 — every PUT either replaces an existing row (which
+      // archives the previous one) or no-ops the archive on a fresh
+      // user. Either way the history endpoint may have changed, so
+      // refetch to keep the Manage views dialog list in sync.
+      qc.invalidateQueries({
+        queryKey: ["public-api-webhooks-default-view-history"],
+      });
     },
     onError: (e: Error) => {
       toast({
@@ -2217,6 +2239,11 @@ export default function WebhookSubscriptions() {
       // metadata — there's nothing left to attribute (Task #310).
       setDefaultViewMeta({ updatedAt: null, deviceLabel: null });
       qc.invalidateQueries({ queryKey: ["public-api-webhooks-default-view"] });
+      // Task #328 — clearing also archives a row, so the dialog's
+      // history list needs to refetch to surface that breadcrumb.
+      qc.invalidateQueries({
+        queryKey: ["public-api-webhooks-default-view-history"],
+      });
     },
     onError: (e: Error) => {
       toast({
@@ -2668,6 +2695,37 @@ export default function WebhookSubscriptions() {
   // accidentally jump-scroll.
   const hiddenSharedSectionRef = useRef<HTMLDivElement | null>(null);
   const [scrollToHiddenSharedOnOpen, setScrollToHiddenSharedOnOpen] = useState(false);
+  // Task #328 — recent Default-view changes (overwrites + clears) for
+  // the calling admin. Only fetched while the Manage views dialog is
+  // open so closed-dialog noise doesn't hit the API; per-user keying
+  // lives on the server, so we don't need to thread the user id into
+  // the cache key. staleTime mirrors the saved-views/default-view
+  // queries (small per-user metadata, refetch on focus is overkill).
+  const defaultViewHistoryQuery = useQuery<DefaultViewHistoryResponse>({
+    queryKey: ["public-api-webhooks-default-view-history"],
+    queryFn: () =>
+      jsonFetch<DefaultViewHistoryResponse>(
+        "/public-api/webhooks/default-view/history?limit=5",
+      ),
+    enabled: manageViewsOpen,
+    staleTime: 60_000,
+  });
+  // Restoring an archived default goes through the same PUT mutation
+  // as the toolbar's "Set as default" button so the optimistic local
+  // state, the chip metadata, and the history list all reconcile via
+  // the existing onSuccess. Also apply it to the live toolbar so the
+  // admin sees the restored filters take effect immediately.
+  function restoreDefaultViewHistoryEntry(entry: DefaultViewHistoryEntry) {
+    const v = entry.view;
+    setDefaultView(v);
+    applyDefaultView(v);
+    setDefaultViewMut.mutate(v);
+    toast({
+      title: "Default view restored",
+      description:
+        "Your toolbar and Default view chip are now using this baseline again.",
+    });
+  }
   // Drag-to-reorder state for the Manage views dialog. `dragIndex` is the
   // row currently being dragged; `dragOverIndex` is the row the cursor is
   // hovering over so we can show a drop indicator. Both reset on drag end.
@@ -6651,6 +6709,127 @@ export default function WebhookSubscriptions() {
                 })}
               </div>
             )}
+            {(() => {
+              // Task #328 — surface the recent overwrites + clears of
+              // the calling admin's Default view so they can see (and
+              // one-click restore) the last few baselines they had.
+              // Lives at the bottom of the dialog because it's
+              // informational/recovery, not authoring — the rename and
+              // reorder lists above are what the admin came here to do.
+              if (!manageViewsOpen) return null;
+              const rows = defaultViewHistoryQuery.data?.rows ?? [];
+              const isLoading = defaultViewHistoryQuery.isLoading;
+              const isError = defaultViewHistoryQuery.isError;
+              if (!isLoading && !isError && rows.length === 0) return null;
+              return (
+                <div
+                  className="pt-3 mt-3 border-t space-y-2"
+                  data-testid="block-default-view-history"
+                >
+                  <p className="text-xs uppercase tracking-wide text-muted-foreground">
+                    Recent Default view changes
+                  </p>
+                  {isLoading ? (
+                    <p
+                      className="text-sm text-muted-foreground"
+                      data-testid="text-default-view-history-loading"
+                    >
+                      Loading…
+                    </p>
+                  ) : isError ? (
+                    <p
+                      className="text-sm text-destructive"
+                      data-testid="text-default-view-history-error"
+                    >
+                      Couldn't load recent changes.
+                    </p>
+                  ) : (
+                    rows.map((entry) => {
+                      // Reuse the same relative-time bucketing the
+                      // chip tooltip uses (just now / N minutes / N
+                      // hours / N days / N months) so the two hints on
+                      // this page read consistently. Inline rather
+                      // than memoised because the list is at most ~5
+                      // rows and re-renders only when the dialog is
+                      // open.
+                      let when = "earlier";
+                      if (entry.setAt) {
+                        const ms = Date.now() - new Date(entry.setAt).getTime();
+                        if (Number.isFinite(ms) && ms >= 0) {
+                          if (ms < 45_000) when = "just now";
+                          else {
+                            const min = Math.floor(ms / 60_000);
+                            if (min < 60) when = `${min} minute${min === 1 ? "" : "s"} ago`;
+                            else {
+                              const hr = Math.floor(min / 60);
+                              if (hr < 24) when = `${hr} hour${hr === 1 ? "" : "s"} ago`;
+                              else {
+                                const d = Math.floor(hr / 24);
+                                if (d < 30) when = `${d} day${d === 1 ? "" : "s"} ago`;
+                                else {
+                                  const mo = Math.floor(d / 30);
+                                  when = `${mo} month${mo === 1 ? "" : "s"} ago`;
+                                }
+                              }
+                            }
+                          }
+                        }
+                      }
+                      const device = entry.deviceLabel;
+                      const label = device ? `Set ${when} from ${device}` : `Set ${when}`;
+                      // Compact summary of the archived bundle so the
+                      // admin can tell two history rows apart at a
+                      // glance — restoring a default they don't
+                      // recognise is more confusing than helpful.
+                      const v = entry.view;
+                      const parts: string[] = [];
+                      if (v.subSort) parts.push(v.subSort.replace(/_/g, " "));
+                      if (v.minMb) parts.push(`≥${v.minMb}MB`);
+                      if (v.minRows) parts.push(`≥${v.minRows} rows`);
+                      if (v.subUrlQuery) parts.push(`url:${v.subUrlQuery}`);
+                      parts.push(`${v.pageSize}/page`);
+                      const summary = parts.join(" · ");
+                      return (
+                        <div
+                          key={entry.id}
+                          className="flex items-center gap-2 rounded-sm"
+                          data-testid={`row-default-view-history-${entry.id}`}
+                        >
+                          <div className="flex-1 min-w-0">
+                            <p
+                              className="text-sm truncate"
+                              title={label}
+                              data-testid={`text-default-view-history-when-${entry.id}`}
+                            >
+                              {label}
+                            </p>
+                            <p
+                              className="text-xs text-muted-foreground truncate"
+                              title={summary}
+                              data-testid={`text-default-view-history-summary-${entry.id}`}
+                            >
+                              {summary}
+                            </p>
+                          </div>
+                          <Button
+                            type="button"
+                            size="sm"
+                            variant="outline"
+                            onClick={() => restoreDefaultViewHistoryEntry(entry)}
+                            disabled={setDefaultViewMut.isPending}
+                            title="Restore this default — applies it to your toolbar and saves it as your new Default view."
+                            data-testid={`button-restore-default-view-${entry.id}`}
+                          >
+                            <RotateCcw className="h-3.5 w-3.5 mr-1" />
+                            Restore
+                          </Button>
+                        </div>
+                      );
+                    })
+                  )}
+                </div>
+              );
+            })()}
             {(() => {
               // Task #312 — surface shared chips the caller hid from
               // their row so they have a single place to restore them.

@@ -71,6 +71,7 @@ import {
   clearDefaultView,
   normalizeDefaultView,
   parseDeviceLabel,
+  listDefaultViewHistory,
 } from "../services/public-api/default-view";
 import {
   bootstrapCancellationCategoryMappings,
@@ -873,6 +874,27 @@ router.delete(
     if (userId == null) { res.status(401).json({ error: "no_user" }); return; }
     await clearDefaultView(orgIdOf(req), userId);
     res.json({ ok: true });
+  }
+);
+
+// Task #328: recent history of overwrites + clears for the calling
+// admin's Default view. Each entry is the previous baseline (NOT the
+// current one), so the dialog can render "you had this on Tuesday"
+// alongside a one-click restore. Per-user keying mirrors the GET
+// above — admins never see another user's history, even within the
+// same org. The optional `limit` query param tops out at 50 inside
+// the service (the dialog only renders ~5).
+router.get(
+  "/public-api/webhooks/default-view/history",
+  requireAuth,
+  requireRole("org_admin", "super_admin", "branch_admin"),
+  async (req, res) => {
+    const userId = userIdOf(req);
+    if (userId == null) { res.status(401).json({ error: "no_user" }); return; }
+    const rawLimit = Number(req.query.limit);
+    const limit = Number.isFinite(rawLimit) && rawLimit > 0 ? rawLimit : 5;
+    const rows = await listDefaultViewHistory(orgIdOf(req), userId, limit);
+    res.json({ rows });
   }
 );
 

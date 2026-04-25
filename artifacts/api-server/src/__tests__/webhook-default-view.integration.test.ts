@@ -95,11 +95,23 @@ beforeAll(async () => {
   userBToken = makeToken(userBId, Number((sb.rows[0] as any).id), `${TAG}-b`);
 
   await exec(sql`DELETE FROM webhook_default_views WHERE org_id = ${ORG_ID}`);
+  // Task #328 — also clear stale history rows from previous runs so
+  // the keep-window assertions below don't see residual entries.
+  await exec(sql`
+    DELETE FROM webhook_default_view_history WHERE org_id = ${ORG_ID}
+  `);
 });
 
 afterAll(async () => {
   try {
     await exec(sql`DELETE FROM webhook_default_views WHERE org_id = ${ORG_ID}`);
+  } catch {}
+  // Task #328 — also clear the history table so the test org's row
+  // count stays at zero across runs of the integration suite.
+  try {
+    await exec(sql`
+      DELETE FROM webhook_default_view_history WHERE org_id = ${ORG_ID}
+    `);
   } catch {}
 });
 
@@ -323,5 +335,394 @@ describe("Task #306: per-user webhook default view", () => {
     expect([401, 403]).toContain(r2.status);
     const r3 = await request().delete("/api/public-api/webhooks/default-view");
     expect([401, 403]).toContain(r3.status);
+    const r4 = await request().get(
+      "/api/public-api/webhooks/default-view/history",
+    );
+    expect([401, 403]).toContain(r4.status);
   });
 });
+
+/**
+ * Task #328: history of overwrites + clears so admins can see the
+ * last few baselines they had on their Default view chip and one-
+ * click restore them. The integration test exercises the round-trip
+ * against real Postgres:
+ *
+ *   GET /api/public-api/webhooks/default-view/history
+ *
+ * and asserts the side-effects on the live setDefaultView /
+ * clearDefaultView routes (a row is archived on every overwrite/clear,
+ * the list is per-user, and the keep-window caps the row count).
+ */
+describe("Task #328: webhook default view history", () => {
+  // Each test gets its own user so prior history doesn't leak across
+  // assertions — the prune logic only kicks in inside one user's
+  // window, so isolating users is the cleanest way to keep counts
+  // deterministic.
+  async function makeUserAndToken(suffix: string) {
+    const u = await exec(sql`
+      INSERT INTO auth_users (username, password_hash, full_name, role, branch_id, is_active)
+      VALUES (${`${TAG}-h-${suffix}`}, 'x', ${`${TAG}-h-${suffix}`}, 'org_admin', NULL, true)
+      RETURNING id
+    `);
+    const userId = Number((u.rows[0] as any).id);
+    const s = await exec(sql`
+      INSERT INTO auth_sessions (user_id, branch_id, last_active_at, expires_at, is_active)
+      VALUES (${userId}, NULL, now(), now() + interval '1 hour', true) RETURNING id
+    `);
+    const token = makeToken(userId, Number((s.rows[0] as any).id), `${TAG}-h-${suffix}`);
+    return { userId, token };
+  }
+
+  it("returns an empty list for a user with no history", async () => {
+    const { token } = await makeUserAndToken("empty");
+    const r = await request()
+      .get("/api/public-api/webhooks/default-view/history")
+      .set("Authorization", `Bearer ${token}`);
+    expect(r.status).toBe(200);
+    expect(r.body).toEqual({ rows: [] });
+  });
+
+  it("does NOT archive the very first PUT (there's nothing to remember)", async () => {
+    const { token } = await makeUserAndToken("first");
+    const put = await request()
+      .put("/api/public-api/webhooks/default-view")
+      .set("Authorization", `Bearer ${token}`)
+      .set(
+        "User-Agent",
+        "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36",
+      )
+      .send({
+        subSort: "bytes_desc",
+        minMb: "",
+        minRows: "",
+        subUrlQuery: "",
+        pageSize: 25,
+      });
+    expect(put.status).toBe(200);
+    const hist = await request()
+      .get("/api/public-api/webhooks/default-view/history")
+      .set("Authorization", `Bearer ${token}`);
+    expect(hist.status).toBe(200);
+    expect(hist.body.rows).toEqual([]);
+  });
+
+  it("archives the previous default on overwrite (PUT after PUT)", async () => {
+    const { token } = await makeUserAndToken("overwrite");
+    // First PUT establishes a baseline. UA → "Chrome on Mac".
+    const firstPut = await request()
+      .put("/api/public-api/webhooks/default-view")
+      .set("Authorization", `Bearer ${token}`)
+      .set(
+        "User-Agent",
+        "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36",
+      )
+      .send({
+        subSort: "bytes_desc",
+        minMb: "100",
+        minRows: "",
+        subUrlQuery: "acme.com",
+        pageSize: 50,
+      });
+    expect(firstPut.status).toBe(200);
+    const firstUpdatedAt = firstPut.body.updatedAt as string;
+    expect(typeof firstUpdatedAt).toBe("string");
+
+    // Second PUT overwrites — the FIRST baseline should land in
+    // history with its original updated_at as `setAt` and "Chrome on
+    // Mac" as deviceLabel (NOT the second PUT's UA).
+    const secondPut = await request()
+      .put("/api/public-api/webhooks/default-view")
+      .set("Authorization", `Bearer ${token}`)
+      .set(
+        "User-Agent",
+        "Mozilla/5.0 (iPad; CPU OS 17_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.0 Mobile/15E148 Safari/604.1",
+      )
+      .send({
+        subSort: "rows_asc",
+        minMb: "",
+        minRows: "10",
+        subUrlQuery: "",
+        pageSize: 25,
+      });
+    expect(secondPut.status).toBe(200);
+
+    const hist = await request()
+      .get("/api/public-api/webhooks/default-view/history")
+      .set("Authorization", `Bearer ${token}`);
+    expect(hist.status).toBe(200);
+    expect(hist.body.rows).toHaveLength(1);
+    const entry = hist.body.rows[0];
+    expect(entry.deviceLabel).toBe("Chrome on Mac");
+    expect(entry.setAt).toBe(firstUpdatedAt);
+    expect(entry.view).toMatchObject({
+      subSort: "bytes_desc",
+      minMb: "100",
+      minRows: "",
+      subUrlQuery: "acme.com",
+      pageSize: 50,
+    });
+    expect(typeof entry.id).toBe("number");
+  });
+
+  it("archives the previous default on DELETE (clearDefaultView)", async () => {
+    const { token } = await makeUserAndToken("clear");
+    const put = await request()
+      .put("/api/public-api/webhooks/default-view")
+      .set("Authorization", `Bearer ${token}`)
+      .set(
+        "User-Agent",
+        "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Firefox/124.0",
+      )
+      .send({
+        subSort: "url_asc",
+        minMb: "5",
+        minRows: "1",
+        subUrlQuery: "partner.test",
+        pageSize: 100,
+      });
+    expect(put.status).toBe(200);
+    const setAt = put.body.updatedAt as string;
+
+    const del = await request()
+      .delete("/api/public-api/webhooks/default-view")
+      .set("Authorization", `Bearer ${token}`);
+    expect(del.status).toBe(200);
+
+    const hist = await request()
+      .get("/api/public-api/webhooks/default-view/history")
+      .set("Authorization", `Bearer ${token}`);
+    expect(hist.status).toBe(200);
+    expect(hist.body.rows).toHaveLength(1);
+    expect(hist.body.rows[0].setAt).toBe(setAt);
+    expect(hist.body.rows[0].deviceLabel).toBe("Firefox on Linux");
+    expect(hist.body.rows[0].view).toMatchObject({
+      subSort: "url_asc",
+      minMb: "5",
+      minRows: "1",
+      subUrlQuery: "partner.test",
+      pageSize: 100,
+    });
+  });
+
+  it("DELETE on an empty default does not archive anything", async () => {
+    const { token } = await makeUserAndToken("clear-empty");
+    const del = await request()
+      .delete("/api/public-api/webhooks/default-view")
+      .set("Authorization", `Bearer ${token}`);
+    expect(del.status).toBe(200);
+    const hist = await request()
+      .get("/api/public-api/webhooks/default-view/history")
+      .set("Authorization", `Bearer ${token}`);
+    expect(hist.body.rows).toEqual([]);
+  });
+
+  it("returns rows newest-first and respects the ?limit query param", async () => {
+    const { token } = await makeUserAndToken("order");
+    // Three overwrites → two history entries (the very first PUT
+    // doesn't archive anything, since there was nothing to remember).
+    for (const ms of ["10", "20", "30"]) {
+      const r = await request()
+        .put("/api/public-api/webhooks/default-view")
+        .set("Authorization", `Bearer ${token}`)
+        .send({
+          subSort: "bytes_desc",
+          minMb: ms,
+          minRows: "",
+          subUrlQuery: "",
+          pageSize: 25,
+        });
+      expect(r.status).toBe(200);
+    }
+    const hist = await request()
+      .get("/api/public-api/webhooks/default-view/history")
+      .set("Authorization", `Bearer ${token}`);
+    expect(hist.body.rows).toHaveLength(2);
+    // Newest-first: the LAST archive (minMb=20) sits above the first
+    // archive (minMb=10).
+    expect(hist.body.rows[0].view.minMb).toBe("20");
+    expect(hist.body.rows[1].view.minMb).toBe("10");
+
+    const limited = await request()
+      .get("/api/public-api/webhooks/default-view/history?limit=1")
+      .set("Authorization", `Bearer ${token}`);
+    expect(limited.body.rows).toHaveLength(1);
+    expect(limited.body.rows[0].view.minMb).toBe("20");
+  });
+
+  it("does not leak one user's history to another user in the same org", async () => {
+    const a = await makeUserAndToken("leak-a");
+    const b = await makeUserAndToken("leak-b");
+    // userA writes + overwrites so A has one history row.
+    for (const ms of ["1", "2"]) {
+      await request()
+        .put("/api/public-api/webhooks/default-view")
+        .set("Authorization", `Bearer ${a.token}`)
+        .send({
+          subSort: "bytes_desc",
+          minMb: ms,
+          minRows: "",
+          subUrlQuery: "",
+          pageSize: 25,
+        });
+    }
+    const histB = await request()
+      .get("/api/public-api/webhooks/default-view/history")
+      .set("Authorization", `Bearer ${b.token}`);
+    expect(histB.body.rows).toEqual([]);
+    const histA = await request()
+      .get("/api/public-api/webhooks/default-view/history")
+      .set("Authorization", `Bearer ${a.token}`);
+    expect(histA.body.rows).toHaveLength(1);
+  });
+
+  it("does NOT prune rows that are <30 days old, even when there are more than 10 of them", async () => {
+    // The keep-window is "top 10 OR newer than 30 days, whichever is
+    // larger" — so a busy admin who tweaks their default several times
+    // a day stays under the cap by virtue of the 30-day floor, and we
+    // only ever drop genuinely stale rows. Asserting this directly is
+    // important so a future "tighten the cap to a hard 10" refactor
+    // doesn't silently delete history the admin still expects to see.
+    const { token, userId } = await makeUserAndToken("recent-burst");
+    for (let i = 0; i < 15; i++) {
+      const r = await request()
+        .put("/api/public-api/webhooks/default-view")
+        .set("Authorization", `Bearer ${token}`)
+        .send({
+          subSort: "bytes_desc",
+          minMb: String(i),
+          minRows: "",
+          subUrlQuery: "",
+          pageSize: 25,
+        });
+      expect(r.status).toBe(200);
+    }
+    // 15 PUTs → 14 archive rows (the very first PUT had nothing to
+    // archive). All <30 days old, so all 14 survive.
+    const countRow = await exec(sql`
+      SELECT COUNT(*)::int AS n FROM webhook_default_view_history
+      WHERE org_id = ${ORG_ID} AND user_id = ${userId}
+    `);
+    expect(Number((countRow.rows[0] as any).n)).toBe(14);
+
+    // The dialog itself only renders ~5 — assert the route's limit
+    // clamp picks the five newest off the top.
+    const hist = await request()
+      .get("/api/public-api/webhooks/default-view/history?limit=5")
+      .set("Authorization", `Bearer ${token}`);
+    expect(hist.body.rows.map((r: any) => r.view.minMb))
+      .toEqual(["13", "12", "11", "10", "9"]);
+  });
+
+  it("prunes rows >30 days old down to the top-10 most recent on the next archive", async () => {
+    // The "top-10" arm of the keep-window only kicks in for rows
+    // outside the 30-day floor: an admin who hasn't touched their
+    // default in months should still see the breadcrumb of their old
+    // baseline, but an admin who churned 50 times last quarter
+    // shouldn't accumulate forever.
+    const { token, userId } = await makeUserAndToken("ancient-burst");
+    // Seed 15 ancient archive rows directly — beyond the 30-day floor
+    // so they're prune candidates the next time anything triggers a
+    // sweep. set_at is staggered so we can predict which ones survive
+    // the top-10 cut.
+    for (let i = 0; i < 15; i++) {
+      await exec(sql`
+        INSERT INTO webhook_default_view_history
+          (org_id, user_id, sub_sort, min_mb, min_rows, sub_url_query,
+           page_size, device_label, set_at, archived_at)
+        VALUES
+          (${ORG_ID}, ${userId}, 'bytes_desc', ${`old${i}`}, '', '', 25,
+           'Chrome on Mac',
+           NOW() - interval '60 days' - (${i} || ' minutes')::interval,
+           NOW() - interval '60 days')
+      `);
+    }
+    // First PUT for this user → no live row to archive, but the prune
+    // step still runs unconditionally and trims the ancient pile down
+    // to 10.
+    const put = await request()
+      .put("/api/public-api/webhooks/default-view")
+      .set("Authorization", `Bearer ${token}`)
+      .send({
+        subSort: "bytes_desc",
+        minMb: "live",
+        minRows: "",
+        subUrlQuery: "",
+        pageSize: 25,
+      });
+    expect(put.status).toBe(200);
+    const countRow = await exec(sql`
+      SELECT COUNT(*)::int AS n FROM webhook_default_view_history
+      WHERE org_id = ${ORG_ID} AND user_id = ${userId}
+    `);
+    expect(Number((countRow.rows[0] as any).n)).toBe(10);
+    // The 10 newest of the ancient pile are old0..old9 (set_at
+    // descends as i ascends because we subtract more minutes for
+    // larger i).
+    const survivors = await exec(sql`
+      SELECT min_mb FROM webhook_default_view_history
+      WHERE org_id = ${ORG_ID} AND user_id = ${userId}
+      ORDER BY set_at DESC, id DESC
+    `);
+    expect((survivors.rows as any[]).map((r) => r.min_mb)).toEqual(
+      ["old0", "old1", "old2", "old3", "old4",
+       "old5", "old6", "old7", "old8", "old9"],
+    );
+  });
+
+  it("keeps recent rows alongside ancient ones — union of the two windows, not intersection", async () => {
+    const { token, userId } = await makeUserAndToken("union");
+    // Two "recent" rows the admin would expect to see in the dialog,
+    // and 15 ancient ones beyond the 30-day floor that should prune
+    // down to 10.
+    for (const lbl of ["recent-a", "recent-b"]) {
+      await exec(sql`
+        INSERT INTO webhook_default_view_history
+          (org_id, user_id, sub_sort, min_mb, min_rows, sub_url_query,
+           page_size, device_label, set_at, archived_at)
+        VALUES
+          (${ORG_ID}, ${userId}, 'bytes_desc', ${lbl}, '', '', 25,
+           'Chrome on Mac', NOW() - interval '5 days', NOW() - interval '5 days')
+      `);
+    }
+    for (let i = 0; i < 15; i++) {
+      await exec(sql`
+        INSERT INTO webhook_default_view_history
+          (org_id, user_id, sub_sort, min_mb, min_rows, sub_url_query,
+           page_size, device_label, set_at, archived_at)
+        VALUES
+          (${ORG_ID}, ${userId}, 'bytes_desc', ${`old${i}`}, '', '', 25,
+           'Chrome on Mac',
+           NOW() - interval '60 days' - (${i} || ' minutes')::interval,
+           NOW() - interval '60 days')
+      `);
+    }
+    // Trigger a prune.
+    const put = await request()
+      .put("/api/public-api/webhooks/default-view")
+      .set("Authorization", `Bearer ${token}`)
+      .send({
+        subSort: "bytes_desc",
+        minMb: "live",
+        minRows: "",
+        subUrlQuery: "",
+        pageSize: 25,
+      });
+    expect(put.status).toBe(200);
+
+    const survivors = await exec(sql`
+      SELECT min_mb FROM webhook_default_view_history
+      WHERE org_id = ${ORG_ID} AND user_id = ${userId}
+      ORDER BY set_at DESC, id DESC
+    `);
+    const labels = (survivors.rows as any[]).map((r) => r.min_mb);
+    // Both recent rows survive (they're inside the 30-day floor).
+    expect(labels).toContain("recent-a");
+    expect(labels).toContain("recent-b");
+    // The two recent rows fill the top 2 of the top-10 window, so 8
+    // of the ancient rows survive and 7 are pruned.
+    const ancientSurvivors = labels.filter((l) => l.startsWith("old"));
+    expect(ancientSurvivors).toHaveLength(8);
+  });
+});
+
