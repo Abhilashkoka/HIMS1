@@ -183,7 +183,15 @@ test("copy-link button shares the exact filtered subscriptions view", async ({ p
   expect(copiedUrl.searchParams.get("minRows")).toBe(MIN_ROWS);
 
   // ── Confirmation toast surfaces the copied URL ─────────────────────
-  const toast = page.getByText(/Link to this filtered view copied:/i);
+  // Scope to the visible Toast root (role="status" on the default
+  // variant). Radix mirrors the title + description into a separate
+  // sr-only "announce" live region for screen readers, so a plain
+  // getByText would resolve to two elements and trip strict-mode.
+  // The announce mirror has no role="status", so this locator stays
+  // unique to the visible toast.
+  const toast = page
+    .getByRole("status")
+    .filter({ hasText: /Link to this filtered view copied:/i });
   await expect(toast).toBeVisible({ timeout: 5_000 });
   await expect(toast).toContainText(copied);
 
@@ -221,13 +229,17 @@ test("copy-link button shares the exact filtered subscriptions view", async ({ p
   await otherPage.goto(copied);
 
   // The page should restore the exact filters from the URL — the inputs
-  // hold the same values and the storage header advertises bytes_desc.
+  // hold the same values. We deliberately don't probe the storage
+  // column header's data-sort attribute here: the seeded subscription
+  // (zero delivery rows) is filtered out by the API once minMb=1.5
+  // and minRows=5 are applied, so the table — and therefore every
+  // sort header — collapse into the "filter-hidden" banner that
+  // Task #356 added (block-subs-filter-hidden-banner). Same proof
+  // for the sort restoration is observed instead through the URL
+  // mirror below: the effect only writes subSort=bytes_desc when the
+  // underlying state actually round-tripped to that value.
   await expect(otherPage.getByTestId("input-filter-min-mb")).toHaveValue(MIN_MB);
   await expect(otherPage.getByTestId("input-filter-min-rows")).toHaveValue(MIN_ROWS);
-  await expect(otherPage.getByTestId("button-sort-webhook-storage")).toHaveAttribute(
-    "data-sort",
-    "bytes_desc",
-  );
 
   // And the URL the fresh page settles on still carries our params
   // (the mirror-to-URL effect must not have stripped them).
