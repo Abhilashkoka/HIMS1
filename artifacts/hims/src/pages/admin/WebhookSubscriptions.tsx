@@ -4041,6 +4041,16 @@ export default function WebhookSubscriptions() {
   // accidentally jump-scroll.
   const hiddenSharedSectionRef = useRef<HTMLDivElement | null>(null);
   const [scrollToHiddenSharedOnOpen, setScrollToHiddenSharedOnOpen] = useState(false);
+  // Task #407 — when there are a lot of hidden shared chips, the bulk
+  // "Unhide all" button is destructive-by-omission: a stray click
+  // instantly repopulates the chip row with every chip the admin had
+  // pruned, and there's no single-click undo (each chip would have to
+  // be re-hidden one by one). For >5 hidden chips we swap the button
+  // for an inline "Unhide N? Confirm / Cancel" affordance; the small-N
+  // case keeps the existing one-click behaviour. Reset whenever the
+  // dialog closes so reopening always starts in the un-armed state.
+  const UNHIDE_ALL_CONFIRM_THRESHOLD = 5;
+  const [confirmUnhideAllShared, setConfirmUnhideAllShared] = useState(false);
   // Task #328 — recent Default-view changes (overwrites + clears) for
   // the calling admin. Only fetched while the Manage views dialog is
   // open so closed-dialog noise doesn't hit the API; per-user keying
@@ -9768,7 +9778,7 @@ export default function WebhookSubscriptions() {
         </DialogContent>
       </Dialog>
 
-      <Dialog open={manageViewsOpen} onOpenChange={(open) => { if (!open) { setManageViewsOpen(false); setManageViewsError(null); setKeyboardDragOriginal(null); setKeyboardDragOrigIndex(null); setSrAnnouncement(""); setScrollToHiddenSharedOnOpen(false); } }}>
+      <Dialog open={manageViewsOpen} onOpenChange={(open) => { if (!open) { setManageViewsOpen(false); setManageViewsError(null); setKeyboardDragOriginal(null); setKeyboardDragOrigIndex(null); setSrAnnouncement(""); setScrollToHiddenSharedOnOpen(false); setConfirmUnhideAllShared(false); } }}>
         <DialogContent
           data-testid="dialog-manage-saved-views"
           onEscapeKeyDown={(e) => {
@@ -10440,7 +10450,7 @@ export default function WebhookSubscriptions() {
                     <p className="text-xs uppercase tracking-wide text-muted-foreground">
                       Hidden shared views
                     </p>
-                    {hiddenShared.length > 1 && (
+                    {hiddenShared.length > 1 && (() => {
                       // Task #353 — bulk "Unhide all" so an admin who
                       // over-pruned (or who's onboarding a teammate)
                       // can repopulate the chip row in one click
@@ -10453,28 +10463,81 @@ export default function WebhookSubscriptions() {
                       // shown when there are >1 hidden chips; with a
                       // single chip the per-row Unhide is already a
                       // one-click action.
-                      <Button
-                        type="button"
-                        size="sm"
-                        variant="outline"
-                        onClick={() => {
-                          const targets = hiddenShared.map((h) => h.name);
-                          void Promise.all(
-                            targets.map((name) =>
-                              sharedPrefMut
-                                .mutateAsync({ name, hidden: false })
-                                .catch(() => {}),
-                            ),
-                          );
-                        }}
-                        disabled={sharedPrefMut.isPending}
-                        title={`Restore all ${hiddenShared.length} hidden shared views to your chip row.`}
-                        data-testid="button-unhide-all-shared-views"
-                      >
-                        <Eye className="h-3.5 w-3.5 mr-1" />
-                        Unhide all
-                      </Button>
-                    )}
+                      //
+                      // Task #407 — above the threshold a stray click
+                      // would silently undo a lot of curation, so we
+                      // arm a small inline "Unhide N? Confirm /
+                      // Cancel" prompt instead of firing the bulk
+                      // mutation immediately. At-or-below the
+                      // threshold the one-click flow is preserved.
+                      const runUnhideAll = () => {
+                        const targets = hiddenShared.map((h) => h.name);
+                        void Promise.all(
+                          targets.map((name) =>
+                            sharedPrefMut
+                              .mutateAsync({ name, hidden: false })
+                              .catch(() => {}),
+                          ),
+                        );
+                      };
+                      const needsConfirm =
+                        hiddenShared.length > UNHIDE_ALL_CONFIRM_THRESHOLD;
+                      if (needsConfirm && confirmUnhideAllShared) {
+                        return (
+                          <div
+                            className="flex items-center gap-2"
+                            data-testid="confirm-unhide-all-shared-views"
+                          >
+                            <span className="text-xs text-muted-foreground">
+                              Unhide {hiddenShared.length}?
+                            </span>
+                            <Button
+                              type="button"
+                              size="sm"
+                              variant="outline"
+                              onClick={() => setConfirmUnhideAllShared(false)}
+                              disabled={sharedPrefMut.isPending}
+                              data-testid="button-cancel-unhide-all-shared-views"
+                            >
+                              Cancel
+                            </Button>
+                            <Button
+                              type="button"
+                              size="sm"
+                              onClick={() => {
+                                setConfirmUnhideAllShared(false);
+                                runUnhideAll();
+                              }}
+                              disabled={sharedPrefMut.isPending}
+                              data-testid="button-confirm-unhide-all-shared-views"
+                            >
+                              <Eye className="h-3.5 w-3.5 mr-1" />
+                              Confirm
+                            </Button>
+                          </div>
+                        );
+                      }
+                      return (
+                        <Button
+                          type="button"
+                          size="sm"
+                          variant="outline"
+                          onClick={() => {
+                            if (needsConfirm) {
+                              setConfirmUnhideAllShared(true);
+                              return;
+                            }
+                            runUnhideAll();
+                          }}
+                          disabled={sharedPrefMut.isPending}
+                          title={`Restore all ${hiddenShared.length} hidden shared views to your chip row.`}
+                          data-testid="button-unhide-all-shared-views"
+                        >
+                          <Eye className="h-3.5 w-3.5 mr-1" />
+                          Unhide all
+                        </Button>
+                      );
+                    })()}
                   </div>
                   {hiddenShared.map((v) => (
                     <div
