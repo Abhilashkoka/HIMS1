@@ -5509,9 +5509,12 @@ export default function WebhookSubscriptions() {
   // by the dialog's Escape handler and vice versa. We track the
   // grabbed chip by name (so React keeps focus on the same DOM node
   // as the chip slides through the row) and remember the starting
-  // index so Escape can restore it. `chipRowSrAnnouncement` is piped
-  // into a polite live region rendered next to the chip row so
-  // screen readers narrate every position change.
+  // index so Escape can restore it. The bucket-scoped
+  // `chipRowSrAnnouncement{Personal,PinnedShared}` strings (declared
+  // a few lines below) are each piped into their own polite live
+  // region rendered next to the chip row so screen readers narrate
+  // every position change without the two buckets stepping on each
+  // other (Task #491).
   const [chipRowKeyboardDragName, setChipRowKeyboardDragName] = useState<string | null>(null);
   const [chipRowKeyboardDragOriginIndex, setChipRowKeyboardDragOriginIndex] = useState<number | null>(null);
   // Snapshot of the FULL shared-chip order (every shared chip name,
@@ -5552,7 +5555,20 @@ export default function WebhookSubscriptions() {
   // grabbed chip has been actively moved by the keyboard.
   const [chipRowKeyboardDropNeighborName, setChipRowKeyboardDropNeighborName] = useState<string | null>(null);
   const [chipRowKeyboardDropNeighborSide, setChipRowKeyboardDropNeighborSide] = useState<"left" | "right" | null>(null);
-  const [chipRowSrAnnouncement, setChipRowSrAnnouncement] = useState("");
+  // Task #491 — split the chip-row keyboard-drag live region per
+  // bucket so a pinned-shared grab's announcements (pickup, position,
+  // drop, cancel) never collide with a personal grab's in a single
+  // aria-live container. Mirrors the dialog's split between
+  // `sr-manage-views-announcement` (personal) and
+  // `sr-pinned-shared-announcement` (pinned-shared) so screen readers
+  // narrate the in-row UX the same way they narrate the dialog's. The
+  // two regions are both rendered in the chip-row block and only one
+  // ever has non-empty text at a time (the keyboard handler is gated
+  // on `chipDragKind`), but keeping them physically separate avoids
+  // the SR-buffer-flushing issue where back-to-back updates to a
+  // single live region get coalesced or dropped by some readers.
+  const [chipRowSrAnnouncementPersonal, setChipRowSrAnnouncementPersonal] = useState("");
+  const [chipRowSrAnnouncementPinnedShared, setChipRowSrAnnouncementPinnedShared] = useState("");
   // Task #319: per-user reorder of PINNED shared chips. Only chips the
   // caller has actually pinned are listed here — unpinned shared chips
   // have no per-user order. The original snapshot is held alongside so
@@ -8826,24 +8842,46 @@ export default function WebhookSubscriptions() {
               data-testid="block-saved-views"
             >
               {/*
-                Task #343 — polite live region that screen readers
-                narrate as the chip-row keyboard drag state changes.
-                Mirrors the Manage views dialog's `srAnnouncement` so
-                pickup / move / drop / cancel events are announced
-                outside the dialog too. Polite (rather than the
-                dialog's assertive) per the task spec — the chip row
-                lives in the page flow alongside other status updates,
-                so we don't want to interrupt them on every arrow
-                press.
+                Task #343 / #491 — polite live regions that screen
+                readers narrate as the chip-row keyboard drag state
+                changes. Mirrors the Manage views dialog's
+                `srAnnouncement` so pickup / move / drop / cancel
+                events are announced outside the dialog too. Polite
+                (rather than the dialog's assertive) per the task
+                spec — the chip row lives in the page flow alongside
+                other status updates, so we don't want to interrupt
+                them on every arrow press.
+
+                Task #491 split this into two physically separate
+                regions — one per bucket — so a pinned-shared grab's
+                announcements never collide with a personal grab's in
+                a single aria-live container. Matches the dialog's
+                `sr-manage-views-announcement` / `sr-pinned-shared-
+                announcement` split so the in-row UX narrates the
+                same way as the dialog's. Only one of the two ever
+                has non-empty text at a time (the keyboard handler is
+                gated on `chipDragKind`), but keeping them
+                physically separate avoids the SR-buffer-flushing
+                issue where back-to-back updates to a single live
+                region get coalesced or dropped by some readers.
               */}
               <div
                 role="status"
                 aria-live="polite"
                 aria-atomic="true"
                 className="sr-only"
-                data-testid="sr-chip-row-announcement"
+                data-testid="sr-chip-row-personal-announcement"
               >
-                {chipRowSrAnnouncement}
+                {chipRowSrAnnouncementPersonal}
+              </div>
+              <div
+                role="status"
+                aria-live="polite"
+                aria-atomic="true"
+                className="sr-only"
+                data-testid="sr-chip-row-pinned-shared-announcement"
+              >
+                {chipRowSrAnnouncementPinnedShared}
               </div>
               <span className="text-xs uppercase tracking-wide text-muted-foreground mr-1">
                 Saved views
@@ -9409,6 +9447,17 @@ export default function WebhookSubscriptions() {
                       const kindLabel = isPersonalKind
                         ? "personal view"
                         : "pinned shared view";
+                      // Task #491: route every announcement through
+                      // the bucket-scoped live region so a
+                      // pinned-shared grab's pickup / move / drop /
+                      // cancel narration never lands in the
+                      // personal-bucket aria-live container (and
+                      // vice versa). Mirrors the dialog's split
+                      // between `sr-manage-views-announcement` and
+                      // `sr-pinned-shared-announcement`.
+                      const setSr = isPersonalKind
+                        ? setChipRowSrAnnouncementPersonal
+                        : setChipRowSrAnnouncementPinnedShared;
                       if (e.key === " " || e.key === "Enter") {
                         // Pick up / drop. preventDefault stops the
                         // page from scrolling on Space and stops the
@@ -9449,7 +9498,7 @@ export default function WebhookSubscriptions() {
                           // doesn't outlive the drop.
                           setChipRowKeyboardDropNeighborName(null);
                           setChipRowKeyboardDropNeighborSide(null);
-                          setChipRowSrAnnouncement(
+                          setSr(
                             `Dropped ${kindLabel} ${v.name} at position ${currentIdx + 1} of ${total}.`,
                           );
                         } else if (chipRowKeyboardDragName === null && currentIdx >= 0) {
@@ -9486,7 +9535,7 @@ export default function WebhookSubscriptions() {
                           // appears once the cursor enters a chip.
                           setChipRowKeyboardDropNeighborName(null);
                           setChipRowKeyboardDropNeighborSide(null);
-                          setChipRowSrAnnouncement(
+                          setSr(
                             `Picked up ${kindLabel} ${v.name}. Position ${currentIdx + 1} of ${total}. Use Arrow Left and Arrow Right to move, Space to drop, Escape to cancel.`,
                           );
                         }
@@ -9511,7 +9560,7 @@ export default function WebhookSubscriptions() {
                           const neighbourName = currentOrder[currentIdx - 1] ?? null;
                           setChipRowKeyboardDropNeighborName(neighbourName);
                           setChipRowKeyboardDropNeighborSide(neighbourName ? "left" : null);
-                          setChipRowSrAnnouncement(
+                          setSr(
                             `${v.name}, position ${moved.newIndex + 1} of ${moved.total}.`,
                           );
                         }
@@ -9531,7 +9580,7 @@ export default function WebhookSubscriptions() {
                           const neighbourName = currentOrder[currentIdx + 1] ?? null;
                           setChipRowKeyboardDropNeighborName(neighbourName);
                           setChipRowKeyboardDropNeighborSide(neighbourName ? "right" : null);
-                          setChipRowSrAnnouncement(
+                          setSr(
                             `${v.name}, position ${moved.newIndex + 1} of ${moved.total}.`,
                           );
                         }
@@ -9564,7 +9613,7 @@ export default function WebhookSubscriptions() {
                         // of the grab state.
                         setChipRowKeyboardDropNeighborName(null);
                         setChipRowKeyboardDropNeighborSide(null);
-                        setChipRowSrAnnouncement(
+                        setSr(
                           `Cancelled. ${v.name} returned to position ${origin + 1} of ${total}.`,
                         );
                       }
@@ -9581,7 +9630,8 @@ export default function WebhookSubscriptions() {
                       // is local-only (same as Escape) — no server
                       // PUT.
                       if (e.currentTarget.contains(e.relatedTarget as Node | null)) return;
-                      if (chipDragKind === "personal") {
+                      const isPersonalKind = chipDragKind === "personal";
+                      if (isPersonalKind) {
                         const snapshot = chipRowKeyboardDragPersonalSnapshot;
                         if (snapshot) {
                           restoreChipRowPersonalKeyboardCancel(snapshot);
@@ -9602,7 +9652,13 @@ export default function WebhookSubscriptions() {
                       // pickup starts from a clean slate.
                       setChipRowKeyboardDropNeighborName(null);
                       setChipRowKeyboardDropNeighborSide(null);
-                      setChipRowSrAnnouncement(
+                      // Task #491: route blur-cancel narration to
+                      // the bucket-scoped live region the same way
+                      // the keydown handler does.
+                      const setSr = isPersonalKind
+                        ? setChipRowSrAnnouncementPersonal
+                        : setChipRowSrAnnouncementPinnedShared;
+                      setSr(
                         `Cancelled. ${v.name} returned to its original position.`,
                       );
                     } : undefined}

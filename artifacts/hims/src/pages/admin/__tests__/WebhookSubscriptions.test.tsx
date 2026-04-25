@@ -504,8 +504,24 @@ vi.mock("@/lib/authFetch", () => ({
     // Task #500 purger snooze states — must answer with a `{ states }`
     // envelope so the org-admin gated query doesn't crash on
     // `data.states.find` when the URL falls through to the catch-all.
+    // Task #491 added the PUT/DELETE branch so tests that exercise the
+    // snooze/unsnooze mutations don't crash either.
     if (url.includes("/public-api/webhooks/purger-alerts")) {
+      if (method === "PUT" || method === "DELETE") return json({ ok: true });
       return json({ states: [] });
+    }
+    // Task #491: org-admin only purge-history queries (delivery-body
+    // and shared-view-events) — returning `{}` made `runs.reverse()`
+    // crash when the chip-row pinned-shared keyboard-drag test
+    // (which flips `mockedRoles` to `["org_admin"]`) brought the
+    // queries online. A blank, well-typed payload keeps the page
+    // rendering for any test that opts into org-admin without
+    // otherwise overriding the purge-history fixtures.
+    if (
+      url.includes("/public-api/webhooks/shared-view-events/purge-history") ||
+      url.includes("/public-api/webhooks/purge-history")
+    ) {
+      return json({ runs: [], cap: 0, batchCap: 0 });
     }
     // Org-admin only purger-digest activity card. Returns the same
     // shape the page expects so the .map() over both purgers doesn't
@@ -538,6 +554,10 @@ vi.mock("@/lib/authFetch", () => ({
 // the SSE loop never ran). Task #497 surfaces a "Reconnecting…"
 // badge tied to `sharedSseConnected` and Task #498 adds the
 // opportunistic-reconnect path; both tests share this hoisted slot.
+//
+// Task #491: pinned-shared keyboard drag is gated on `isOrgAdmin`
+// too — its test reuses the existing `mockedRoles` slot below
+// (Task #484) instead of adding a parallel role override here.
 const { authState } = vi.hoisted(() => ({
   authState: { accessToken: null as string | null },
 }));
@@ -555,8 +575,9 @@ vi.mock("@/contexts/AuthContext", () => ({
     },
     accessToken: authState.accessToken,
     // Task #484: per-test override for role gating (org_admin top-3
-    // panel). Defaults to the empty list so `hasRole(...)` returns
-    // false, matching the pre-existing branch-admin fixture.
+    // panel; reused by Task #491's chip-row pinned-shared keyboard
+    // drag test). Defaults to the empty list so `hasRole(...)`
+    // returns false, matching the pre-existing branch-admin fixture.
     hasRole: (...roles: string[]) =>
       roles.some((r) => mockedRoles.includes(r)),
     hasPermission: () => true,
@@ -2276,6 +2297,171 @@ describe("WebhookSubscriptions retention staleness", () => {
         within(block).getByTestId("chip-saved-view-Bravo"),
       ).toHaveAttribute("data-chip-keyboard-drop-side", "");
     } finally {
+      window.localStorage.clear();
+      window.history.replaceState(null, "", "/");
+    }
+  });
+
+  it("Task #491: pinned-shared chip row supports Space/Arrow/Space keyboard reorder with its OWN polite SR live region (separate from the personal one) and commits via the pinned-reorder PUT", async () => {
+    // Locks in the chip-row keyboard-drag UX for org-admins:
+    //   1. Pinned-shared chips in the chip row above the table are
+    //      keyboard-draggable the same way personal chips are
+    //      (Space pickup, Arrow move with `chip-drop-line-<name>`
+    //      insertion-line cue, Space drop).
+    //   2. The pickup / move / drop narration lands in
+    //      `sr-chip-row-pinned-shared-announcement` — the personal
+    //      bucket's polite live region
+    //      (`sr-chip-row-personal-announcement`) MUST stay empty so
+    //      the two buckets never compete for the same SR buffer.
+    //   3. Drop fires the existing pinned-shared reorder PUT
+    //      (`/saved-views/shared-prefs-order`) with the post-move
+    //      pinned-name list — same optimistic+rollback shape the
+    //      mouse-drag chip-row flow uses.
+    retentionStats = {
+      ...baseRetentionStats,
+      retentionDays: 30,
+      lastPurgeAt: new Date(NOW - 5 * 60_000).toISOString(),
+      lastPurgeCleared: 0,
+      purgeIntervalMs: 30 * 60_000,
+      purgedCount: 0,
+      totalDeliveries: 0,
+    };
+
+    // Three pinned-shared chips so we have room to move and at
+    // least one personal chip so the chip row mixes both buckets
+    // — the test asserts the personal-bucket live region stays
+    // silent throughout, which is only meaningful if a personal
+    // chip is actually rendered next to the shared ones.
+    const seeded: Array<Record<string, unknown>> = [
+      { name: "Mine", subSort: null, minMb: "", minRows: "", subUrlQuery: "", scope: "user" },
+      { name: "OrgAlpha", subSort: null, minMb: "", minRows: "", subUrlQuery: "", scope: "org", pinned: true, authorUserId: 2, authorName: "Other" },
+      { name: "OrgBravo", subSort: null, minMb: "", minRows: "", subUrlQuery: "", scope: "org", pinned: true, authorUserId: 2, authorName: "Other" },
+      { name: "OrgCharlie", subSort: null, minMb: "", minRows: "", subUrlQuery: "", scope: "org", pinned: true, authorUserId: 2, authorName: "Other" },
+    ];
+    window.localStorage.setItem(
+      "hims.webhookSubs.savedViews",
+      JSON.stringify(seeded),
+    );
+
+    // Pinned-shared keyboard drag is gated on `isOrgAdmin`
+    // (= hasRole("org_admin", "super_admin")), which the suite-wide
+    // auth mock leaves false by default. Opt this single test in
+    // via the hoisted `mockedRoles` slot established by Task #484,
+    // then clear it in finally so the next test starts from the
+    // default branch-admin shape again. (afterEach also clears
+    // mockedRoles, but the explicit reset keeps the symmetry with
+    // the rest of the chip-row tests obvious.)
+    mockedRoles.push("org_admin");
+
+    // Capture the PUT body so we can assert the drop committed
+    // with the post-move pinned order.
+    const reorderCalls: string[][] = [];
+    pinnedReorderHandler = async (names) => {
+      reorderCalls.push(names);
+      return new Response(
+        JSON.stringify({
+          rows: seeded.map((r) => {
+            if ((r.scope as string | undefined) !== "org") return r;
+            const idx = names.indexOf(r.name as string);
+            return { ...r, pinned: idx >= 0 };
+          }),
+        }),
+        { status: 200, headers: { "Content-Type": "application/json" } },
+      );
+    };
+
+    try {
+      vi.useRealTimers();
+      const user = userEvent.setup();
+      renderPage();
+
+      await screen.findByTestId("text-retention-last-purge-relative");
+
+      const block = await screen.findByTestId("block-saved-views");
+
+      // Both polite live regions are rendered (this is the
+      // headline contract — the suite must be able to read each
+      // bucket's announcement without the other in the way).
+      const personalSr = within(block).getByTestId(
+        "sr-chip-row-personal-announcement",
+      );
+      const sharedSr = within(block).getByTestId(
+        "sr-chip-row-pinned-shared-announcement",
+      );
+      expect(personalSr).toHaveAttribute("aria-live", "polite");
+      expect(sharedSr).toHaveAttribute("aria-live", "polite");
+      expect(personalSr).toHaveTextContent("");
+      expect(sharedSr).toHaveTextContent("");
+
+      // Confirm the initial pinned-shared order in the chip row.
+      const initialOrgOrder = within(block)
+        .queryAllByTestId(/^chip-saved-view-/)
+        .filter((el) => el.getAttribute("data-scope") === "org")
+        .map(
+          (el) =>
+            el.getAttribute("data-testid")?.replace("chip-saved-view-", "") ?? "",
+        );
+      expect(initialOrgOrder).toEqual(["OrgAlpha", "OrgBravo", "OrgCharlie"]);
+
+      // Focus OrgAlpha and pick it up with Space.
+      const orgAlphaChip = within(block).getByTestId(
+        "chip-saved-view-OrgAlpha",
+      ) as HTMLElement;
+      orgAlphaChip.focus();
+      expect(document.activeElement).toBe(orgAlphaChip);
+
+      await user.keyboard(" ");
+      expect(orgAlphaChip).toHaveAttribute("data-chip-keyboard-grabbed", "1");
+      // Pickup narration lands in the SHARED region only — the
+      // personal region must stay empty even though the chip row
+      // also contains personal chips.
+      expect(sharedSr).toHaveTextContent(
+        /Picked up pinned shared view OrgAlpha\. Position 1 of 3\./,
+      );
+      expect(personalSr).toHaveTextContent("");
+
+      // ── ArrowRight: OrgAlpha moves from idx 0 to idx 1. The
+      // chip that was at idx 1 (OrgBravo) is now at idx 0, so it
+      // sits to the LEFT of grabbed OrgAlpha → the gap is on
+      // OrgBravo's RIGHT edge (same rule the personal-chip
+      // Task #436 spec locks in). The PUT must NOT have fired
+      // yet — local-only swaps until drop.
+      await user.keyboard("{ArrowRight}");
+      const afterArrow = within(block)
+        .queryAllByTestId(/^chip-saved-view-/)
+        .filter((el) => el.getAttribute("data-scope") === "org")
+        .map(
+          (el) =>
+            el.getAttribute("data-testid")?.replace("chip-saved-view-", "") ?? "",
+        );
+      expect(afterArrow).toEqual(["OrgBravo", "OrgAlpha", "OrgCharlie"]);
+      const lineBravo = within(block).getByTestId("chip-drop-line-OrgBravo");
+      expect(lineBravo).toHaveAttribute("data-side", "right");
+      expect(sharedSr).toHaveTextContent(/OrgAlpha, position 2 of 3\./);
+      expect(personalSr).toHaveTextContent("");
+      expect(reorderCalls).toEqual([]);
+
+      // ── Drop with Space. Drop narration fires in the shared
+      // region only and the pinned-reorder PUT lands with the
+      // post-move pinned name list.
+      await user.keyboard(" ");
+      expect(orgAlphaChip).toHaveAttribute("data-chip-keyboard-grabbed", "0");
+      expect(sharedSr).toHaveTextContent(
+        /Dropped pinned shared view OrgAlpha at position 2 of 3\./,
+      );
+      expect(personalSr).toHaveTextContent("");
+      // Insertion-line cue must clear after drop.
+      expect(
+        within(block).queryByTestId("chip-drop-line-OrgBravo"),
+      ).not.toBeInTheDocument();
+
+      await vi.waitFor(() => {
+        expect(reorderCalls.length).toBe(1);
+      });
+      expect(reorderCalls[0]).toEqual(["OrgBravo", "OrgAlpha", "OrgCharlie"]);
+    } finally {
+      mockedRoles.length = 0;
+      pinnedReorderHandler = null;
       window.localStorage.clear();
       window.history.replaceState(null, "", "/");
     }
