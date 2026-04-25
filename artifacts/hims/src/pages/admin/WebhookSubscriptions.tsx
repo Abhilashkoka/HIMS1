@@ -1515,6 +1515,18 @@ export default function WebhookSubscriptions() {
         // the refetch instead, and "Keep mine" issues a fresh upsert
         // whose onSuccess does the canonical merge.
         setStaleViewConflict({ pending: vars.view, current: e.current });
+        // Task #345: seed merge choices to "mine" for every field
+        // so a one-click "Save merged" without touching the toggles
+        // matches the conservative "Keep mine" outcome. The actual
+        // toggles render off this map; differing fields show both
+        // sides with a per-row selector, agreeing fields just show
+        // the shared value.
+        setMergeChoices({
+          sort: "mine",
+          minMb: "mine",
+          minRows: "mine",
+          subUrlQuery: "mine",
+        });
         toast({
           title: "View was updated elsewhere",
           description: `"${e.viewName ?? "View"}" changed in another tab — review the differences and pick which version to keep.`,
@@ -2478,6 +2490,18 @@ export default function WebhookSubscriptions() {
   const [staleViewConflict, setStaleViewConflict] = useState<
     { pending: SavedView; current: SavedView } | null
   >(null);
+  // Task #345: per-field merge choices for the collision dialog. Each
+  // key is one diff-row field (sort / minMb / minRows / subUrlQuery)
+  // and the value is which side the admin currently has selected. We
+  // default every field to "mine" when the dialog opens so an admin
+  // who clicks "Save merged" without touching the toggles gets the
+  // same outcome as the existing "Keep mine" path — a safer default
+  // than "theirs", which would silently discard the local edit they
+  // were just trying to save. Cleared alongside staleViewConflict in
+  // the resolve handlers so a subsequent collision starts fresh.
+  const [mergeChoices, setMergeChoices] = useState<
+    Record<string, "mine" | "theirs">
+  >({});
 
   // ── Save-dialog presence heartbeat (Task #324) ────────────────────────
   // While the Save dialog is open and pointed at a non-empty view name,
@@ -2996,6 +3020,7 @@ export default function WebhookSubscriptions() {
     });
     upsertViewMut.mutate({ view: next, expectedUpdatedAt: current.updatedAt });
     setStaleViewConflict(null);
+    setMergeChoices({});
     toast({
       title: "Re-saving your edit",
       description: `"${next.name}" will overwrite the version from the other tab.`,
@@ -3041,9 +3066,83 @@ export default function WebhookSubscriptions() {
     }
     qc.invalidateQueries({ queryKey: ["public-api-webhooks-saved-views"] });
     setStaleViewConflict(null);
+    setMergeChoices({});
     toast({
       title: "Loaded the other tab's version",
       description: `"${cleanCurrent.name}" now shows the saved values from the other tab.`,
+    });
+  }
+
+  // Task #345 — resolve a stale-view collision by committing a merged
+  // result: each diff field uses whichever side the admin selected
+  // (mergeChoices[key]), and the upsert is re-issued with the
+  // server's just-observed watermark as the new OCC token. This is
+  // the third path alongside Keep mine / Use theirs and lets admins
+  // pick per-field rather than all-or-nothing — useful when each
+  // tab edited a different filter and both edits should land.
+  //
+  // Both the live editor state AND the optimistic local row are
+  // updated with the merged values so the chip reflects the merge
+  // immediately (mirroring the Keep mine path), and the mutation's
+  // onSuccess clears the optimistic flag and replaces the row with
+  // the server's authoritative copy.
+  function resolveStaleViewMerge() {
+    if (!staleViewConflict) return;
+    const { pending, current } = staleViewConflict;
+    const pickSort = mergeChoices.sort === "theirs" ? current.subSort : pending.subSort;
+    const pickMinMb = mergeChoices.minMb === "theirs" ? current.minMb : pending.minMb;
+    const pickMinRows = mergeChoices.minRows === "theirs" ? current.minRows : pending.minRows;
+    const pickSubUrlQuery =
+      mergeChoices.subUrlQuery === "theirs" ? current.subUrlQuery : pending.subUrlQuery;
+    const merged: SavedView = {
+      // Inherit non-filter metadata (name, scope, author bookkeeping,
+      // pinned/hidden) from the pending edit — those aren't part of
+      // the diff and don't have per-field toggles. Then overlay the
+      // four selected filter fields on top.
+      ...pending,
+      subSort: pickSort,
+      minMb: pickMinMb,
+      minRows: pickMinRows,
+      subUrlQuery: pickSubUrlQuery,
+      // Fresh server watermark so the conditional UPDATE on the
+      // server matches the row tab A just wrote — same OCC trick
+      // the Keep mine path uses.
+      updatedAt: current.updatedAt,
+      __optimistic: true,
+    };
+    // Optimistic local insert/update so the chip reflects the merged
+    // values immediately. onSuccess will overwrite this with the
+    // server's authoritative response once the upsert lands.
+    setSavedViews((prev) => {
+      const idx = prev.findIndex(
+        (v) => v.name === merged.name && (v.scope ?? "user") === (merged.scope ?? "user"),
+      );
+      if (idx === -1) return [...prev, merged];
+      const copy = prev.slice();
+      copy[idx] = merged;
+      return copy;
+    });
+    // If the admin was actively editing this view's filters when
+    // the collision happened, sync the live filter inputs to the
+    // merged values so the editor doesn't continue to show only the
+    // pre-merge local edit.
+    const wasActive =
+      subSort === pending.subSort
+      && minMb.trim() === pending.minMb
+      && minRows.trim() === pending.minRows
+      && subUrlQuery.trim() === pending.subUrlQuery;
+    if (wasActive) {
+      setSubSort(pickSort);
+      setMinMb(pickMinMb);
+      setMinRows(pickMinRows);
+      setSubUrlQuery(pickSubUrlQuery);
+    }
+    upsertViewMut.mutate({ view: merged, expectedUpdatedAt: current.updatedAt });
+    setStaleViewConflict(null);
+    setMergeChoices({});
+    toast({
+      title: "Saving merged view",
+      description: `"${merged.name}" will be saved with the fields you picked from each side.`,
     });
   }
 
@@ -5964,36 +6063,77 @@ export default function WebhookSubscriptions() {
                 </div>
                 {fields.map((f) => {
                   const differs = f.mine !== f.theirs;
+                  // Task #345 — per-row toggle. Only differing rows
+                  // need a choice; agreeing rows have nothing to pick
+                  // between, so we render them flat (and exclude them
+                  // from the merge map so a stray "theirs" wouldn't
+                  // do anything anyway). The choice defaults to
+                  // "mine" (seeded when the dialog opens) so an admin
+                  // who hits "Save merged" without touching the
+                  // toggles gets the same outcome as "Keep mine".
+                  const choice = mergeChoices[f.key] === "theirs" ? "theirs" : "mine";
+                  const setChoice = (next: "mine" | "theirs") => {
+                    setMergeChoices((prev) => ({ ...prev, [f.key]: next }));
+                  };
                   return (
                     <div
                       key={f.key}
                       className="grid grid-cols-[minmax(0,1fr)_minmax(0,1fr)_minmax(0,1fr)] gap-px bg-muted text-sm border-t border-input"
                       data-testid={`saved-view-conflict-row-${f.key}`}
                       data-differs={differs ? "true" : "false"}
+                      data-merge-choice={differs ? choice : undefined}
                     >
                       <div className="bg-background px-3 py-2 font-medium text-muted-foreground">
                         {f.label}
                       </div>
-                      <div
+                      <button
+                        type="button"
+                        disabled={!differs}
+                        onClick={() => setChoice("mine")}
+                        aria-pressed={differs ? choice === "mine" : undefined}
                         className={
                           differs
-                            ? "bg-amber-50 dark:bg-amber-950/40 px-3 py-2 break-all"
-                            : "bg-background px-3 py-2 text-muted-foreground break-all"
+                            ? choice === "mine"
+                              ? "bg-amber-100 dark:bg-amber-900/60 px-3 py-2 break-all text-left ring-2 ring-inset ring-amber-500 cursor-pointer"
+                              : "bg-amber-50/40 dark:bg-amber-950/20 px-3 py-2 break-all text-left text-muted-foreground hover:bg-amber-50 dark:hover:bg-amber-950/40 cursor-pointer"
+                            : "bg-background px-3 py-2 text-muted-foreground break-all text-left cursor-default"
+                        }
+                        title={
+                          differs
+                            ? choice === "mine"
+                              ? "Using your edit for this field. Click the other side to switch."
+                              : "Click to use your edit for this field."
+                            : "Both sides have the same value for this field."
                         }
                         data-testid={`saved-view-conflict-mine-${f.key}`}
+                        data-selected={differs ? (choice === "mine" ? "true" : "false") : undefined}
                       >
                         {f.mine}
-                      </div>
-                      <div
+                      </button>
+                      <button
+                        type="button"
+                        disabled={!differs}
+                        onClick={() => setChoice("theirs")}
+                        aria-pressed={differs ? choice === "theirs" : undefined}
                         className={
                           differs
-                            ? "bg-amber-50 dark:bg-amber-950/40 px-3 py-2 break-all"
-                            : "bg-background px-3 py-2 text-muted-foreground break-all"
+                            ? choice === "theirs"
+                              ? "bg-amber-100 dark:bg-amber-900/60 px-3 py-2 break-all text-left ring-2 ring-inset ring-amber-500 cursor-pointer"
+                              : "bg-amber-50/40 dark:bg-amber-950/20 px-3 py-2 break-all text-left text-muted-foreground hover:bg-amber-50 dark:hover:bg-amber-950/40 cursor-pointer"
+                            : "bg-background px-3 py-2 text-muted-foreground break-all text-left cursor-default"
+                        }
+                        title={
+                          differs
+                            ? choice === "theirs"
+                              ? "Using the other tab's value for this field. Click your edit to switch back."
+                              : "Click to use the other tab's value for this field."
+                            : "Both sides have the same value for this field."
                         }
                         data-testid={`saved-view-conflict-theirs-${f.key}`}
+                        data-selected={differs ? (choice === "theirs" ? "true" : "false") : undefined}
                       >
                         {f.theirs}
-                      </div>
+                      </button>
                     </div>
                   );
                 })}
@@ -6006,6 +6146,16 @@ export default function WebhookSubscriptions() {
                     other tab saved them after you started editing.
                   </div>
                 )}
+                {anyDiff && (
+                  <div
+                    className="border-t border-input bg-background px-3 py-2 text-xs text-muted-foreground"
+                    data-testid="saved-view-conflict-merge-hint"
+                  >
+                    Pick a side per row, then click Save merged to commit
+                    just those fields. Save merged uses the other tab's
+                    fresh save token, so neither edit is lost silently.
+                  </div>
+                )}
               </div>
             );
           })() : null}
@@ -6016,6 +6166,14 @@ export default function WebhookSubscriptions() {
               data-testid="button-saved-view-conflict-use-theirs"
             >
               Use theirs
+            </Button>
+            <Button
+              variant="outline"
+              onClick={resolveStaleViewMerge}
+              data-testid="button-saved-view-conflict-save-merged"
+              title="Save a merged result using whichever side you picked per row."
+            >
+              Save merged
             </Button>
             <Button
               onClick={resolveStaleViewKeepMine}

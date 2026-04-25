@@ -155,8 +155,22 @@ async function login(page: Page) {
   await page.goto("/login");
   await page.getByLabel(/username/i).fill(USERNAME);
   await page.getByLabel(/password/i).fill(PASSWORD);
+  // Wait for the auth round-trip to complete with 200 before treating
+  // the page as authenticated. The Login component unmounts itself
+  // once the AuthContext flips isAuthenticated, but the URL stays at
+  // /login (there's no setLocation after success), so a URL-based
+  // wait would never resolve.
+  const loginResp = page.waitForResponse(
+    (r) => r.url().includes("/api/auth/login") && r.request().method() === "POST",
+    { timeout: 15_000 },
+  );
   await page.getByRole("button", { name: /sign in/i }).click();
-  await expect(page).not.toHaveURL(/\/login$/, { timeout: 15_000 });
+  const resp = await loginResp;
+  expect(resp.status()).toBe(200);
+  // Username field is only rendered while Login is mounted; once the
+  // auth state flips, ProtectedRoutes swaps it out for the routed
+  // page tree, so its disappearance is the cleanest "logged in" signal.
+  await expect(page.getByLabel(/username/i)).toHaveCount(0, { timeout: 15_000 });
 }
 
 // Mirror auth-related localStorage entries from `from` into a fresh
@@ -427,6 +441,121 @@ test("Keep mine on a saved-view collision overwrites the server's copy", async (
       { timeout: 10_000 },
     )
     .toBe(B_MIN_MB);
+
+  await tabBCtx.close();
+});
+
+// ── "Save merged" path: pick one field per side and commit a merged
+// result. Tab A bumps minMb only; tab B bumps minRows only. After
+// the collision, tab B selects "use mine" for minRows and
+// "use theirs" for minMb, then clicks Save merged. The DB should end
+// up with A's minMb AND B's minRows — proving the per-field merge
+// commits both edits without forcing the admin into all-or-nothing.
+// (Task #345.)
+test("Save merged on a saved-view collision keeps the per-field selection", async ({ page, context, browser }) => {
+  // Reset the seed row so this test doesn't inherit whatever the
+  // previous test in the serial block left behind. Each test in this
+  // file expects to start from the (SEED_MIN_MB, SEED_MIN_ROWS)
+  // baseline so the assertions are independent.
+  await q(
+    `UPDATE webhook_saved_views
+       SET min_mb = $3, min_rows = $4, sub_url_query = '', updated_at = NOW()
+     WHERE user_id = $1 AND name = $2`,
+    [fixtures.userId, VIEW_NAME, SEED_MIN_MB, SEED_MIN_ROWS],
+  );
+
+  await login(page);
+  await page.goto("/admin/webhooks");
+  await waitForChipHydrated(page);
+
+  const tabBCtx: BrowserContext = await browser.newContext();
+  await tabBCtx.addCookies(await context.cookies());
+  const tabB = await tabBCtx.newPage();
+  await seedAuthStorage(tabB, await copyAuthStorage(page));
+  await tabB.goto("/admin/webhooks");
+  await waitForChipHydrated(tabB);
+
+  // Tab A: edit minMb only (leave minRows at the seed). Saves
+  // successfully because A still has the live watermark.
+  const aStatus = await saveViewWithMinMb(page, A_MIN_MB);
+  expect(aStatus).toBe(200);
+  await expect
+    .poll(
+      async () => {
+        const r = await q<{ min_mb: string; min_rows: string }>(
+          `SELECT min_mb, min_rows FROM webhook_saved_views WHERE user_id = $1 AND name = $2`,
+          [fixtures.userId, VIEW_NAME],
+        );
+        return r[0] && `${r[0].min_mb}|${r[0].min_rows}`;
+      },
+      { timeout: 5_000 },
+    )
+    .toBe(`${A_MIN_MB}|${SEED_MIN_ROWS}`);
+
+  // Tab B: apply the chip, then edit minRows only (NOT minMb), open
+  // the Save dialog and confirm. We can't reuse saveViewWithMinMb
+  // because it tweaks minMb — the whole point of this test is that
+  // the two tabs edited DIFFERENT fields, so the merge can keep
+  // both.
+  const B_MIN_ROWS = "7";
+  await tabB.getByTestId(`chip-saved-view-${VIEW_NAME}`).click();
+  await expect(tabB.getByTestId("input-filter-min-rows")).toHaveValue(SEED_MIN_ROWS);
+  await tabB.getByTestId("input-filter-min-rows").fill(B_MIN_ROWS);
+  await tabB.getByTestId("button-save-subs-view").click();
+  const bNameInput = tabB.getByTestId("input-saved-view-name");
+  await expect(bNameInput).toBeVisible({ timeout: 5_000 });
+  await bNameInput.fill(VIEW_NAME);
+  const bUpsertResp = tabB.waitForResponse(
+    (r) =>
+      r.url().includes("/public-api/webhooks/saved-views")
+      && r.request().method() === "POST"
+      && !/\bviews\s*:/.test(r.request().postData() ?? "")
+      && /expectedUpdatedAt|"name"/.test(r.request().postData() ?? ""),
+    { timeout: 10_000 },
+  );
+  await tabB.getByTestId("button-saved-view-confirm").click();
+  const bResp = await bUpsertResp;
+  expect(bResp.status()).toBe(409);
+
+  // Collision dialog opens with two differing rows: minMb (A's value
+  // vs the seed B was holding) and minRows (B's pending edit vs the
+  // seed A left alone). The merge UI defaults every choice to "mine"
+  // when the dialog opens, so we explicitly flip minMb to "theirs"
+  // and leave minRows at "mine".
+  const conflictDialog = tabB.getByTestId("dialog-saved-view-conflict");
+  await expect(conflictDialog).toBeVisible({ timeout: 5_000 });
+  const minMbRow = tabB.getByTestId("saved-view-conflict-row-minMb");
+  await expect(minMbRow).toHaveAttribute("data-differs", "true");
+  const minRowsRow = tabB.getByTestId("saved-view-conflict-row-minRows");
+  await expect(minRowsRow).toHaveAttribute("data-differs", "true");
+
+  // Click the "theirs" cell on the minMb row to flip that field's
+  // selection to A's value. The minRows row is left at the default
+  // ("mine"), so B's value will be used for it.
+  await tabB.getByTestId("saved-view-conflict-theirs-minMb").click();
+  await expect(minMbRow).toHaveAttribute("data-merge-choice", "theirs");
+  await expect(minRowsRow).toHaveAttribute("data-merge-choice", "mine");
+
+  // Commit the merge. The dialog closes, the upsert re-issues with
+  // the server's fresh watermark, and the DB ends up with A's minMb
+  // AND B's minRows.
+  await tabB
+    .getByTestId("button-saved-view-conflict-save-merged")
+    .click();
+  await expect(conflictDialog).toBeHidden({ timeout: 5_000 });
+
+  await expect
+    .poll(
+      async () => {
+        const r = await q<{ min_mb: string; min_rows: string }>(
+          `SELECT min_mb, min_rows FROM webhook_saved_views WHERE user_id = $1 AND name = $2`,
+          [fixtures.userId, VIEW_NAME],
+        );
+        return r[0] && `${r[0].min_mb}|${r[0].min_rows}`;
+      },
+      { timeout: 10_000 },
+    )
+    .toBe(`${A_MIN_MB}|${B_MIN_ROWS}`);
 
   await tabBCtx.close();
 });
