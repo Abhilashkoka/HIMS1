@@ -1,13 +1,17 @@
 import { Router, type IRouter, type Request, type Response } from "express";
-import { db, authBranchesTable } from "@workspace/db";
-import { and, eq } from "drizzle-orm";
+import { db, authBranchesTable, crmAccountsTable } from "@workspace/db";
+import { and, eq, isNull } from "drizzle-orm";
 import { requireAuth, requirePermission } from "../middleware/auth";
 import { crmAutoSeed } from "../middleware/crm-auto-seed";
+import { crmHealthRecomputeLimiter } from "../middleware/rate-limit";
 import { seedCrmForOrg, _resetCrmSeedCache } from "../services/crm-seed";
+import {
+  getAccountHealthSnapshot,
+  recomputeAccountHealthScore,
+} from "../services/crm/healthScoreService";
+import type { CrmActor } from "../services/crm/types";
 import { requireUserOrgId } from "../lib/tenant-scope";
 import { logger } from "../lib/logger";
-import { getAccountHealthSnapshot } from "../services/crm/healthScoreService";
-import type { CrmActor } from "../services/crm/types";
 
 const router: IRouter = Router();
 
@@ -144,6 +148,82 @@ router.get(
         "[CRM] account health fetch failed",
       );
       res.status(500).json({ error: "Failed to load account health" });
+    }
+  },
+);
+
+/**
+ * POST /api/crm/accounts/:id/health/recompute
+ *
+ * On-demand health-score refresh for a single account. Health scores are
+ * normally recomputed nightly by the scheduler, but reps viewing the
+ * Account 360 page often want a fresh number after a save / escalation.
+ *
+ * Authorization
+ * -------------
+ * Restricted to the account's owner (`assigned_to`) or org-wide admins
+ * (`org_admin` / `super_admin`). Branch admins do NOT get blanket access:
+ * the visibility model already lets them view the account, but recomputes
+ * cost AI calls so we keep the trigger surface narrow.
+ *
+ * Rate limiting
+ * -------------
+ * Per (user, account) via `crmHealthRecomputeLimiter` — five refreshes per
+ * five-minute window. The nightly scheduler still owns the bulk recompute,
+ * so this is purely a manual-refresh affordance.
+ */
+router.post(
+  "/crm/accounts/:id/health/recompute",
+  crmHealthRecomputeLimiter,
+  async (req: Request, res: Response) => {
+    const orgId = requireUserOrgId(req, res);
+    if (orgId === null) return;
+
+    const accountId = Number(req.params.id);
+    if (!Number.isInteger(accountId) || accountId <= 0) {
+      res.status(400).json({ error: "Invalid account id" });
+      return;
+    }
+
+    // Fetch the account scoped to the caller's org. The orgId filter is the
+    // tenancy guard — even an org_admin from another org cannot recompute.
+    const [account] = await db
+      .select()
+      .from(crmAccountsTable)
+      .where(
+        and(
+          eq(crmAccountsTable.id, accountId),
+          eq(crmAccountsTable.orgId, orgId),
+          isNull(crmAccountsTable.deletedAt),
+        ),
+      )
+      .limit(1);
+
+    if (!account) {
+      res.status(404).json({ error: "Account not found" });
+      return;
+    }
+
+    const role = req.user?.role;
+    const userId = req.user?.userId;
+    const isOrgAdmin = role === "org_admin" || role === "super_admin";
+    const isOwner = !!userId && account.assignedTo === userId;
+    if (!isOrgAdmin && !isOwner) {
+      res.status(403).json({
+        error: "Only the account owner or an org admin can recompute the health score",
+      });
+      return;
+    }
+
+    try {
+      const result = await recomputeAccountHealthScore(account);
+      res.json({ ok: true, ...result });
+    } catch (err) {
+      logger.error(
+        { err, accountId, orgId },
+        "[CRM HealthScore] Manual recompute failed",
+      );
+      res.status(500).json({ error: "Health score recompute failed" });
     }
   },
 );

@@ -29,3 +29,28 @@ export const passwordChangeLimiter = rateLimit({
   legacyHeaders: false,
   message: { error: "Too many password changes. Try again later." },
 });
+
+/**
+ * Manual CRM health-score recomputes hit the AI service, which is expensive.
+ * Reps may legitimately want a fresh number after a save/escalation, but a
+ * loop or accidental click-storm should not be able to hammer the AI provider.
+ *
+ * Scoped per-user + per-account so two reps working different accounts in
+ * the same org don't share a budget, and a single rep can't drive 5 minutes
+ * of AI traffic against one account just by holding the button.
+ */
+export const crmHealthRecomputeLimiter = rateLimit({
+  windowMs: 5 * 60 * 1000,
+  limit: 5,
+  standardHeaders: "draft-7",
+  legacyHeaders: false,
+  keyGenerator: (req: Request) => {
+    const ip = ipKeyGenerator(req.ip ?? "");
+    const userId = (req as any).user?.userId ?? "anon";
+    const accountId = req.params?.id ?? "0";
+    return `${ip}|${userId}|${accountId}`;
+  },
+  message: {
+    error: "Too many health-score refreshes for this account. Please wait a few minutes before trying again.",
+  },
+});

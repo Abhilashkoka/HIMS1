@@ -520,6 +520,16 @@ export const accountsApi = {
   deals: (id: number) => get<Paginated<CrmDeal>>(`/accounts/${id}/deals`),
   activities: (id: number) => get<Paginated<CrmActivity>>(`/accounts/${id}/activities`),
   health: (id: number) => get<CrmAccountHealth | null>(`/accounts/${id}/health`),
+  recomputeHealth: (id: number) =>
+    post<{
+      ok: true;
+      accountId: number;
+      hmisOrgId: number | null;
+      compositeScore: number | null;
+      scoreGrade: string | null;
+      churnRisk: string | null;
+      source: "ai_service" | "fallback" | "skipped";
+    }>(`/accounts/${id}/health/recompute`),
   assign: (id: number, body: { userId: number }) => post<CrmAccount>(`/accounts/${id}/assign`, body),
 };
 

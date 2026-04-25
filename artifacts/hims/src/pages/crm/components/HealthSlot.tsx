@@ -31,6 +31,7 @@ import {
   CardTitle,
 } from "@/components/ui/card";
 import { Badge } from "@/components/ui/badge";
+import { Button } from "@/components/ui/button";
 import { Progress } from "@/components/ui/progress";
 import { Skeleton } from "@/components/ui/skeleton";
 import {
@@ -41,9 +42,11 @@ import {
   AlertTriangle,
   Sparkles,
   CalendarClock,
+  RefreshCw,
 } from "lucide-react";
 import { usePermission } from "@/hooks/usePermission";
-import { useAccountHealth } from "@/lib/crm/hooks";
+import { useToast } from "@/hooks/use-toast";
+import { useAccountHealth, useRecomputeAccountHealth } from "@/lib/crm/hooks";
 import type { CrmAccountHealth } from "@/lib/crm/api";
 import { formatDate } from "./shared";
 
@@ -90,6 +93,31 @@ export function useAccountHealthSlot(accountId: number): AccountHealthSlot {
 
 export function HealthSlot({ accountId }: { accountId: number }) {
   const slot = useAccountHealthSlot(accountId);
+  const { toast } = useToast();
+  // The recompute mutation lives at the slot level so the disabled state
+  // travels with the button. The endpoint itself enforces owner / admin
+  // gating + per-(user, account) rate limiting; we just surface the result.
+  const recompute = useRecomputeAccountHealth({
+    onSuccess: (data) => {
+      const score = data.compositeScore;
+      toast({
+        title: "Health score refreshed",
+        description:
+          data.source === "skipped"
+            ? "Account is not linked to an HMIS org, so there's nothing to score."
+            : score === null
+            ? "Recompute finished."
+            : `Latest score: ${score}${data.scoreGrade ? ` (${data.scoreGrade})` : ""}.`,
+      });
+    },
+    onError: (err) => {
+      toast({
+        variant: "destructive",
+        title: "Couldn't refresh health score",
+        description: err.body?.error ?? err.message,
+      });
+    },
+  });
 
   // Permission denied — render nothing so the parent grid collapses.
   if (!slot.hasPermission) return null;
@@ -131,7 +159,25 @@ export function HealthSlot({ accountId }: { accountId: number }) {
             <HeartPulse className="h-4 w-4 text-rose-500" />
             Customer health
           </span>
-          {risk && <RiskBadge risk={risk} />}
+          <span className="flex items-center gap-2">
+            {risk && <RiskBadge risk={risk} />}
+            <Button
+              type="button"
+              variant="ghost"
+              size="sm"
+              className="h-7 gap-1 px-2 text-xs font-medium"
+              onClick={() => recompute.mutate(accountId)}
+              disabled={recompute.isPending}
+              data-testid="health-slot-refresh"
+              title="Recompute the health score for this account"
+              aria-label="Refresh health score"
+            >
+              <RefreshCw
+                className={`h-3.5 w-3.5 ${recompute.isPending ? "animate-spin" : ""}`}
+              />
+              {recompute.isPending ? "Refreshing…" : "Refresh"}
+            </Button>
+          </span>
         </CardTitle>
         {h.computedAt && (
           <CardDescription className="text-xs" data-testid="health-slot-computed-at">

@@ -231,6 +231,31 @@ export function useAccountHealth(id: number | null | undefined) {
   });
 }
 
+/**
+ * On-demand health-score recompute. Triggers the AI scoring pipeline for
+ * a single account and, on success, invalidates the cached snapshot so the
+ * Account 360 health card re-renders with the fresh number. The endpoint
+ * itself is gated to owners / org admins and rate-limited server-side.
+ */
+export type RecomputeAccountHealthResult = Awaited<
+  ReturnType<typeof accountsApi.recomputeHealth>
+>;
+
+export function useRecomputeAccountHealth(
+  opts?: UseMutationOptions<RecomputeAccountHealthResult, ApiError, number>,
+) {
+  const qc = useQueryClient();
+  return useMutation<RecomputeAccountHealthResult, ApiError, number>({
+    mutationFn: (id) => accountsApi.recomputeHealth(id),
+    ...opts,
+    onSuccess: (data, id, m, c) => {
+      qc.invalidateQueries({ queryKey: k.accountHealth(id) });
+      qc.invalidateQueries({ queryKey: k.account(id) });
+      opts?.onSuccess?.(data, id, m, c);
+    },
+  });
+}
+
 export function useCreateAccount(opts?: UseMutationOptions<CrmAccount, ApiError, Partial<CrmAccount>>) {
   const qc = useQueryClient();
   return useMutation<CrmAccount, ApiError, Partial<CrmAccount>>({
