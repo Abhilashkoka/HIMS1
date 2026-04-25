@@ -1,5 +1,5 @@
 import { db } from "@workspace/db";
-import { sql } from "drizzle-orm";
+import { sql, type SQL } from "drizzle-orm";
 import emitter from "../../realtime/realtimeEmitter";
 import {
   initPresenceBus,
@@ -1493,6 +1493,92 @@ export async function pruneOldSharedViewEvents(
 // `PURGE_RUNS_HISTORY_CAP` on the delivery-body side so the two
 // trend charts in the admin UI keep a comparable window.
 const SHARED_VIEW_EVENTS_PURGE_HISTORY_CAP = 200;
+
+/**
+ * Streaming variant of `getSharedViewEventsPurgeHistory` for the admin
+ * "Export CSV" download (Task #504). Mirrors
+ * `streamDeliveryBodyPurgeHistory` on the delivery-body side so the
+ * route handlers stay symmetrical and the chunked write pattern works
+ * the same for both sub-cards. Pages newest-first by id so concurrent
+ * inserts during a long export don't double-count or skip rows; the
+ * optional [fromIso, toIso) window lets ops pull a quarterly capacity-
+ * planning slice (e.g. last 90 days, or "Mar 1 – Mar 31") instead of
+ * being capped by the chart's rolling 60-tick window.
+ *
+ * `success`/`error` are surfaced verbatim so the CSV mirrors the chart
+ * tooltip — admins running an audit can see which ticks failed without
+ * having to cross-reference the on-screen chart.
+ */
+export async function* streamSharedViewEventsPurgeHistory(opts: {
+  fromIso?: string;
+  toIso?: string;
+  batchSize?: number;
+}): AsyncGenerator<Array<{
+  ranAt: string;
+  cleared: number;
+  durationMs: number;
+  status: "ok" | "error";
+  error: string | null;
+}>> {
+  await bootstrapSavedViews();
+  const batchSize = Math.min(Math.max(Number(opts.batchSize) || 500, 1), 1000);
+  const fromClause: SQL = opts.fromIso
+    ? sql`AND ran_at >= ${opts.fromIso}::timestamptz`
+    : sql``;
+  const toClause: SQL = opts.toIso
+    ? sql`AND ran_at < ${opts.toIso}::timestamptz`
+    : sql``;
+  let beforeId: string | null = null;
+  // Same defensive cap as streamDeliveryBodyPurgeHistory — see the
+  // matching comment there. The shared-view-events history table is
+  // capped at SHARED_VIEW_EVENTS_PURGE_HISTORY_CAP (200), so this is
+  // pure belt-and-braces against a corrupt cursor or a future cap
+  // increase.
+  const MAX_BATCHES = 1000;
+  for (let i = 0; i < MAX_BATCHES; i++) {
+    const cursorClause: SQL = beforeId !== null
+      ? sql`AND id < ${beforeId}::bigint`
+      : sql``;
+    const r = await db.execute(sql`
+      SELECT id, ran_at, cleared, duration_ms, success, error
+      FROM webhook_shared_view_events_purge_history
+      WHERE 1=1
+        ${fromClause}
+        ${toClause}
+        ${cursorClause}
+      ORDER BY id DESC
+      LIMIT ${batchSize}
+    `);
+    const rows = (r as unknown as {
+      rows: Array<{
+        id: number | string;
+        ran_at: string | Date;
+        cleared: number | string;
+        duration_ms: number | string;
+        success: boolean | null;
+        error: string | null;
+      }>;
+    }).rows;
+    if (rows.length === 0) break;
+    yield rows.map((row) => ({
+      ranAt: row.ran_at instanceof Date
+        ? row.ran_at.toISOString()
+        : new Date(row.ran_at).toISOString(),
+      cleared: Number(row.cleared ?? 0),
+      durationMs: Number(row.duration_ms ?? 0),
+      status: (row.success === false ? "error" : "ok") as "ok" | "error",
+      error: row.error ?? null,
+    }));
+    if (rows.length < batchSize) break;
+    beforeId = String(rows[rows.length - 1]!.id);
+    if (i === MAX_BATCHES - 1) {
+      console.error(
+        `[SavedViews] streamSharedViewEventsPurgeHistory hit MAX_BATCHES=${MAX_BATCHES} `
+          + `(lastBeforeId=${beforeId}); export was truncated.`,
+      );
+    }
+  }
+}
 
 /**
  * Recent shared-view-events prune ticks for the admin Webhooks UI.

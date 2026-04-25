@@ -38,6 +38,7 @@ import {
   getSubscription, listDeliveriesForSubscription, redeliverDelivery, replayDelivery,
   getDeliveryBodyRetentionStats,
   getDeliveryBodyPurgeHistory,
+  streamDeliveryBodyPurgeHistory,
   listDeliveryAudit,
   WEBHOOK_SUBSCRIPTIONS_CHANNEL,
 } from "../services/public-api/webhooks";
@@ -65,6 +66,7 @@ import {
   listSharedViewEventActors,
   getSharedViewEventsRetentionStats,
   getSharedViewEventsPurgeHistory,
+  streamSharedViewEventsPurgeHistory,
   SHARED_VIEW_EVENTS_CHANNEL,
   SHARED_VIEW_PRESENCE_CHANNEL,
   pingSharedViewPresence,
@@ -134,6 +136,45 @@ const orgIdOf = (req: Express.Request): number => {
 const userIdOf = (req: Express.Request): number | null => {
   const u = (req as { user?: { id?: number; userId?: number } }).user;
   return Number(u?.id ?? u?.userId ?? null) || null;
+};
+
+// Task #504 — shared parsers/escapers for the purger CSV exports.
+//
+// `parseRangeIso` accepts optional from/to query params (string or
+// undefined) and returns:
+//   - undefined  when the value was provided but isn't a valid date —
+//                the caller treats this as a 400 so the admin notices
+//                their typo instead of silently downloading the full
+//                window;
+//   - null       when the value was omitted (leave that side of the
+//                window open);
+//   - an ISO     string otherwise.
+// Returning the canonical ISO form (rather than the raw query value)
+// strips off Express's array-coercion edge cases and gives the SQL
+// layer a stable input regardless of what timezone the picker hands
+// us.
+const parseRangeIso = (raw: unknown): string | null | undefined => {
+  if (raw === undefined || raw === null) return null;
+  const s = Array.isArray(raw) ? String(raw[0] ?? "") : String(raw);
+  if (s.trim().length === 0) return null;
+  const t = Date.parse(s);
+  if (!Number.isFinite(t)) return undefined;
+  return new Date(t).toISOString();
+};
+
+// RFC-4180 escaping for the optional `error` column on the purger
+// CSV exports. The other columns are an ISO timestamp and integers,
+// none of which need escaping; only the captured error message can
+// contain commas, quotes, or newlines from arbitrary upstream
+// failures (timeouts, JSON-stringified PG errors, etc.). Mirrors the
+// helper inlined in the shared-view-events events.csv route so the
+// two exports parse identically in Excel/Sheets.
+const csvEscapePurgeField = (val: unknown): string => {
+  const s = val == null ? "" : String(val);
+  if (s.includes(",") || s.includes('"') || s.includes("\n") || s.includes("\r")) {
+    return '"' + s.replace(/"/g, '""') + '"';
+  }
+  return s;
 };
 
 // ── Partner-facing docs (markdown) ────────────────────────────────────────
@@ -2144,6 +2185,112 @@ router.post(
     }
     const state = await unsnoozePurgerAlert({ purgerKey: key });
     return res.json({ state });
+  }
+);
+
+// Task #504 — CSV export of the delivery-body purger tick history with
+// an admin-picked date range. The chart sub-card was previously locked
+// to the rolling 60-tick window already loaded into React state, which
+// is too narrow for quarterly capacity-planning ("last 90 days"). This
+// route honours the picked [from, to) window directly against the
+// `webhook_purge_runs` table and streams matching rows out as CSV so a
+// large window doesn't have to materialise in memory. Same role gate as
+// the JSON history route above (org/super only).
+//
+// `from`/`to` are optional ISO timestamps; either side can be omitted
+// to leave that side of the window open. Invalid timestamps are
+// rejected with 400 so an admin notices a typo rather than silently
+// downloading "everything" when they meant a tight window.
+//
+// An empty result still writes the header row so an admin who picks a
+// range with no ticks gets a well-formed file rather than a 0-byte
+// download — matches the shared-view-events events.csv route's
+// behaviour.
+router.get(
+  "/public-api/webhooks/purge-history.csv",
+  requireAuth,
+  requireRole("org_admin", "super_admin"),
+  async (req, res) => {
+    const fromIso = parseRangeIso(req.query["from"]);
+    const toIso = parseRangeIso(req.query["to"]);
+    if (fromIso === undefined || toIso === undefined) {
+      res.status(400).json({ error: "invalid_date_range" });
+      return;
+    }
+    res.setHeader("Content-Type", "text/csv; charset=utf-8");
+    const stamp = new Date().toISOString().slice(0, 10);
+    res.setHeader(
+      "Content-Disposition",
+      `attachment; filename="delivery-body-purge-history-${stamp}.csv"`,
+    );
+    res.write("timestamp,cleared,duration_ms,success,error\n");
+    for await (const batch of streamDeliveryBodyPurgeHistory({
+      ...(fromIso !== null ? { fromIso } : {}),
+      ...(toIso !== null ? { toIso } : {}),
+    })) {
+      // Reverse each batch so the file reads oldest-first within the
+      // batch, matching the chart's left-to-right time axis. Because
+      // batches themselves come newest-first, callers consuming the
+      // file in order still see newest batches before older batches —
+      // but each batch internally flows chronologically, which is what
+      // a spreadsheet user expects when they sort by timestamp.
+      for (const r of [...batch].reverse()) {
+        res.write(
+          [
+            r.ranAt,
+            r.cleared,
+            r.durationMs,
+            r.success ? "true" : "false",
+            csvEscapePurgeField(r.error),
+          ].join(",") + "\n",
+        );
+      }
+    }
+    res.end();
+  }
+);
+
+// Task #504 — companion CSV export for the shared-view-events purger.
+// Same shape and role gate as the delivery-body export above so admins
+// see one consistent UX across the two sub-cards. Mirrors the JSON
+// route's columns plus a per-tick `status` column (ok|error) so the
+// CSV is self-explanatory in a spreadsheet without having to look up
+// what `success=false` means.
+router.get(
+  "/public-api/webhooks/shared-view-events/purge-history.csv",
+  requireAuth,
+  requireRole("org_admin", "super_admin"),
+  async (req, res) => {
+    const fromIso = parseRangeIso(req.query["from"]);
+    const toIso = parseRangeIso(req.query["to"]);
+    if (fromIso === undefined || toIso === undefined) {
+      res.status(400).json({ error: "invalid_date_range" });
+      return;
+    }
+    res.setHeader("Content-Type", "text/csv; charset=utf-8");
+    const stamp = new Date().toISOString().slice(0, 10);
+    res.setHeader(
+      "Content-Disposition",
+      `attachment; filename="shared-view-events-purge-history-${stamp}.csv"`,
+    );
+    res.write("timestamp,cleared,duration_ms,status,error\n");
+    for await (const batch of streamSharedViewEventsPurgeHistory({
+      ...(fromIso !== null ? { fromIso } : {}),
+      ...(toIso !== null ? { toIso } : {}),
+    })) {
+      for (const r of [...batch].reverse()) {
+        res.write(
+          [
+            r.ranAt,
+            r.cleared,
+            r.durationMs,
+            r.status,
+            csvEscapePurgeField(r.error),
+          ].join(",") + "\n",
+        );
+      }
+    }
+    res.end();
   }
 );
 

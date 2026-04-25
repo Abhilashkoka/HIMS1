@@ -1,5 +1,5 @@
 import { db } from "@workspace/db";
-import { sql } from "drizzle-orm";
+import { sql, type SQL } from "drizzle-orm";
 import { createHash, createHmac, randomBytes, timingSafeEqual } from "crypto";
 import { validateEgressUrl } from "../abdm/gateway";
 import { upsertAdminAlert, resolveAdminAlert } from "../admin-alerts";
@@ -1944,6 +1944,97 @@ export async function purgeOldDeliveryBodies(opts: {
     throw new Error(errorMsg ?? "purge failed");
   }
   return { cleared, retentionDays, bytesCleared };
+}
+
+/**
+ * Streaming variant of `getDeliveryBodyPurgeHistory` for the admin
+ * "Export CSV" download (Task #504). Pages through `webhook_purge_runs`
+ * in batches keyed off the BIGSERIAL id so concurrent inserts during a
+ * long export never duplicate or skip rows, and so the route handler
+ * can write each batch to the response without buffering the whole
+ * window in memory. Yields newest-first batches matching the optional
+ * [fromIso, toIso) window so a "last 90d" CSV honours the admin's
+ * picked range instead of the rolling 60-tick chart cap.
+ *
+ * `fromIso` / `toIso` are pre-validated ISO strings from the route
+ * (or undefined to leave that side of the window open). The toIso
+ * comparison is exclusive so back-to-back day pickers don't double-
+ * count midnight ticks.
+ *
+ * Both columns we filter on (ran_at, id) are indexed; the `id < cursor`
+ * pagination piggybacks on the primary key so each page is an O(log n)
+ * lookup even at the configured PURGE_RUNS_HISTORY_CAP.
+ */
+export async function* streamDeliveryBodyPurgeHistory(opts: {
+  fromIso?: string;
+  toIso?: string;
+  batchSize?: number;
+}): AsyncGenerator<Array<{
+  ranAt: string;
+  cleared: number;
+  durationMs: number;
+  success: boolean;
+  error: string | null;
+}>> {
+  await bootstrapWebhooks();
+  const batchSize = Math.min(Math.max(Number(opts.batchSize) || 500, 1), 1000);
+  const fromClause: SQL = opts.fromIso
+    ? sql`AND ran_at >= ${opts.fromIso}::timestamptz`
+    : sql``;
+  const toClause: SQL = opts.toIso
+    ? sql`AND ran_at < ${opts.toIso}::timestamptz`
+    : sql``;
+  let beforeId: string | null = null;
+  // Defensive cap: even at the PURGE_RUNS_HISTORY_CAP (200) the table
+  // can never contain more than a few hundred rows, but if a future
+  // change raises the cap or a misbehaving cursor fails to advance we
+  // don't want to spin forever and pin the API process. 1000 batches ×
+  // 1000 rows = a million rows — orders of magnitude beyond the
+  // realistic ceiling.
+  const MAX_BATCHES = 1000;
+  for (let i = 0; i < MAX_BATCHES; i++) {
+    const cursorClause: SQL = beforeId !== null
+      ? sql`AND id < ${beforeId}::bigint`
+      : sql``;
+    const r = await db.execute(sql`
+      SELECT id, ran_at, cleared, duration_ms, success, error
+      FROM webhook_purge_runs
+      WHERE 1=1
+        ${fromClause}
+        ${toClause}
+        ${cursorClause}
+      ORDER BY id DESC
+      LIMIT ${batchSize}
+    `);
+    const rows = (r as unknown as {
+      rows: Array<{
+        id: number | string;
+        ran_at: string | Date;
+        cleared: number | string;
+        duration_ms: number | string;
+        success: boolean | null;
+        error: string | null;
+      }>;
+    }).rows;
+    if (rows.length === 0) break;
+    yield rows.map((row) => ({
+      ranAt: row.ran_at instanceof Date
+        ? row.ran_at.toISOString()
+        : new Date(row.ran_at).toISOString(),
+      cleared: Number(row.cleared ?? 0),
+      durationMs: Number(row.duration_ms ?? 0),
+      success: row.success !== false,
+      error: row.error ?? null,
+    }));
+    if (rows.length < batchSize) break;
+    beforeId = String(rows[rows.length - 1]!.id);
+    if (i === MAX_BATCHES - 1) {
+      console.error(
+        `[Webhooks] streamDeliveryBodyPurgeHistory hit MAX_BATCHES=${MAX_BATCHES} `
+          + `(lastBeforeId=${beforeId}); export was truncated.`,
+      );
+    }
+  }
 }
 
 /**

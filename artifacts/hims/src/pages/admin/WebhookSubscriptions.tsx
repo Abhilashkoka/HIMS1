@@ -608,39 +608,270 @@ function PurgeTickHistory({
   );
 }
 
-// Task #427 — client-side CSV export of the rolling purge-history
-// ticks already loaded into the React Query state for both the
-// delivery-body and shared-view-events purger sub-cards. We do not
-// hit the server: the chart data is already in memory and the task
-// is explicit that no backend changes are required. Columns match
-// the on-screen chart exactly: ISO timestamp, rows cleared, and the
-// per-tick duration in milliseconds.
-function downloadPurgeTicksCsv(
-  filenamePrefix: string,
-  runs: ReadonlyArray<{ ranAt: string; cleared: number; durationMs: number }>,
-) {
-  const header = "timestamp,cleared,duration_ms\n";
-  // Server returns ISO timestamps which contain no commas, quotes,
-  // or newlines, and `cleared` / `durationMs` are numbers — so no
-  // RFC-4180 escaping is needed here. Keep oldest-first to match the
-  // left→right ordering of the chart admins are looking at.
-  const body = runs
-    .slice()
-    .reverse()
-    .map((r) => `${r.ranAt},${r.cleared},${r.durationMs}`)
-    .join("\n");
-  const blob = new Blob([header + body + (body ? "\n" : "")], {
-    type: "text/csv;charset=utf-8",
-  });
+// Task #504 — server-side CSV export of the purge-history ticks
+// honouring an admin-picked [from, to) window instead of the rolling
+// 60-tick chart cap. Hits the dedicated streaming endpoint so a wider
+// quarterly window doesn't have to materialise in memory anywhere
+// (browser or server). Returns a thrown error on non-OK so the caller
+// can surface a toast; otherwise triggers a normal anchor-tag
+// download from the response Blob.
+//
+// Note we cannot point an `<a download>` straight at the URL because
+// the route is auth-gated by Bearer token in a header, not a cookie —
+// so we fetch with `authFetch` and stream the response body to a Blob,
+// which is fine in practice given the table is capped at 200 rows per
+// purger.
+async function downloadPurgeTicksCsv(opts: {
+  endpoint: "purge-history.csv" | "shared-view-events/purge-history.csv";
+  filenamePrefix: string;
+  fromIso: string | null;
+  toIso: string | null;
+}): Promise<void> {
+  const params = new URLSearchParams();
+  if (opts.fromIso) params.set("from", opts.fromIso);
+  if (opts.toIso) params.set("to", opts.toIso);
+  const qs = params.toString();
+  const path = `/public-api/webhooks/${opts.endpoint}${qs ? `?${qs}` : ""}`;
+  const r = await authFetch(`${API}${path}`);
+  if (!r.ok) {
+    let msg: string;
+    try {
+      const body = await r.json();
+      msg = body?.error || `Request failed (${r.status})`;
+    } catch {
+      msg = `Request failed (${r.status})`;
+    }
+    throw new Error(msg);
+  }
+  const blob = await r.blob();
   const url = URL.createObjectURL(blob);
   const a = document.createElement("a");
   a.href = url;
   const stamp = new Date().toISOString().slice(0, 10);
-  a.download = `${filenamePrefix}-${stamp}.csv`;
+  a.download = `${opts.filenamePrefix}-${stamp}.csv`;
   document.body.appendChild(a);
   a.click();
   a.remove();
   URL.revokeObjectURL(url);
+}
+
+// Task #504 — popover UI for picking a date range before triggering
+// the server-side purger CSV export. Quick-range buttons (7d / 30d /
+// 90d / all) cover the common ops capacity-planning windows; a
+// custom from/to pair lets admins target a specific incident review
+// (e.g. "Mar 1 – Mar 31"). The from/to inputs are optional on either
+// side so "everything before <date>" and "everything after <date>"
+// also work.
+//
+// Validation is intentionally permissive: invalid date strings short-
+// circuit before hitting the server (which would otherwise 400). The
+// server is the source of truth for the data window — this UI just
+// helps an admin assemble a sensible request.
+type QuickRange = "7d" | "30d" | "90d" | "all" | "custom";
+
+// Pure helper extracted for unit testing — translates the popover's
+// state (quick-range + custom date inputs) into the [fromIso, toIso)
+// pair the server endpoint expects.
+//
+// Custom date semantics: both `<input type="date">` values are parsed
+// at *local* midnight (not UTC, which would drift across timezones)
+// and the upper bound is shifted forward by one day so picking
+// "Mar 31" includes every tick on Mar 31. Same-day ranges
+// (`from = to = Mar 31`) are valid and produce a single-day window.
+//
+// Quick ranges anchor `from` to (today - Nd) at local midnight so
+// admins always get a clean day boundary, and leave `to` open so any
+// in-flight purger tick that lands during the export still makes the
+// file.
+export function resolveCsvExportRange(
+  quick: QuickRange,
+  fromInput: string,
+  toInput: string,
+  now: Date = new Date(),
+): { fromIso: string | null; toIso: string | null; error: string | null } {
+  if (quick === "all") return { fromIso: null, toIso: null, error: null };
+  if (quick === "custom") {
+    const fromTrim = fromInput.trim();
+    const toTrim = toInput.trim();
+    if (fromTrim && Number.isNaN(Date.parse(fromTrim))) {
+      return { fromIso: null, toIso: null, error: "Invalid 'from' date" };
+    }
+    if (toTrim && Number.isNaN(Date.parse(toTrim))) {
+      return { fromIso: null, toIso: null, error: "Invalid 'to' date" };
+    }
+    const parseLocalDate = (raw: string): Date => {
+      const [y, m, d] = raw.split("-").map((n) => parseInt(n, 10));
+      return new Date(y, m - 1, d, 0, 0, 0, 0);
+    };
+    const fromIso = fromTrim ? parseLocalDate(fromTrim).toISOString() : null;
+    let toIso: string | null = null;
+    if (toTrim) {
+      const t = parseLocalDate(toTrim);
+      t.setDate(t.getDate() + 1);
+      toIso = t.toISOString();
+    }
+    if (fromTrim && toTrim && parseLocalDate(toTrim).getTime() < parseLocalDate(fromTrim).getTime()) {
+      return { fromIso: null, toIso: null, error: "'to' must be on or after 'from'" };
+    }
+    return { fromIso, toIso, error: null };
+  }
+  const days = quick === "7d" ? 7 : quick === "30d" ? 30 : 90;
+  const from = new Date(now);
+  from.setHours(0, 0, 0, 0);
+  from.setDate(from.getDate() - days);
+  return { fromIso: from.toISOString(), toIso: null, error: null };
+}
+
+function PurgeHistoryCsvExportButton(props: {
+  endpoint: "purge-history.csv" | "shared-view-events/purge-history.csv";
+  filenamePrefix: string;
+  disabled?: boolean;
+  testIdPrefix: string;
+}) {
+  const { toast } = useToast();
+  const [open, setOpen] = useState(false);
+  const [busy, setBusy] = useState(false);
+  const [quick, setQuick] = useState<QuickRange>("30d");
+  const [fromInput, setFromInput] = useState<string>("");
+  const [toInput, setToInput] = useState<string>("");
+
+  const resolved = useMemo(
+    () => resolveCsvExportRange(quick, fromInput, toInput),
+    [quick, fromInput, toInput],
+  );
+
+  const submit = async () => {
+    if (resolved.error) return;
+    setBusy(true);
+    try {
+      await downloadPurgeTicksCsv({
+        endpoint: props.endpoint,
+        filenamePrefix: props.filenamePrefix,
+        fromIso: resolved.fromIso,
+        toIso: resolved.toIso,
+      });
+      setOpen(false);
+    } catch (e) {
+      toast({
+        title: "Export failed",
+        description: e instanceof Error ? e.message : "Please try again.",
+        variant: "destructive",
+      });
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  return (
+    <Popover open={open} onOpenChange={setOpen}>
+      <PopoverTrigger asChild>
+        <Button
+          size="sm"
+          variant="outline"
+          disabled={props.disabled}
+          data-testid={`button-${props.testIdPrefix}-export-csv`}
+        >
+          <Download className="h-4 w-4 mr-1" />
+          Export CSV
+        </Button>
+      </PopoverTrigger>
+      <PopoverContent
+        align="end"
+        className="w-80 space-y-3"
+        data-testid={`popover-${props.testIdPrefix}-export-csv`}
+      >
+        <div>
+          <div className="text-sm font-medium">Export purger ticks</div>
+          <p className="text-xs text-muted-foreground mt-0.5">
+            Pick a date range — the server streams matching ticks so larger windows are fine.
+          </p>
+        </div>
+        <div>
+          <Label className="text-xs uppercase tracking-wide text-muted-foreground">
+            Quick range
+          </Label>
+          <div className="grid grid-cols-4 gap-1 mt-1">
+            {(["7d", "30d", "90d", "all"] as const).map((r) => (
+              <Button
+                key={r}
+                size="sm"
+                variant={quick === r ? "default" : "outline"}
+                className="h-7 px-2 text-xs"
+                onClick={() => setQuick(r)}
+                data-testid={`button-${props.testIdPrefix}-range-${r}`}
+                aria-pressed={quick === r}
+              >
+                {r === "all" ? "All" : `Last ${r}`}
+              </Button>
+            ))}
+          </div>
+        </div>
+        <div className="border-t pt-3 space-y-2">
+          <Label className="text-xs uppercase tracking-wide text-muted-foreground">
+            Custom range
+          </Label>
+          <div className="grid grid-cols-2 gap-2">
+            <div>
+              <Label htmlFor={`${props.testIdPrefix}-from`} className="text-xs">From</Label>
+              <Input
+                id={`${props.testIdPrefix}-from`}
+                type="date"
+                value={fromInput}
+                onChange={(e) => {
+                  setFromInput(e.target.value);
+                  setQuick("custom");
+                }}
+                className="h-8 text-xs"
+                data-testid={`input-${props.testIdPrefix}-from`}
+              />
+            </div>
+            <div>
+              <Label htmlFor={`${props.testIdPrefix}-to`} className="text-xs">To</Label>
+              <Input
+                id={`${props.testIdPrefix}-to`}
+                type="date"
+                value={toInput}
+                onChange={(e) => {
+                  setToInput(e.target.value);
+                  setQuick("custom");
+                }}
+                className="h-8 text-xs"
+                data-testid={`input-${props.testIdPrefix}-to`}
+              />
+            </div>
+          </div>
+        </div>
+        {resolved.error ? (
+          <p
+            className="text-xs text-destructive"
+            data-testid={`text-${props.testIdPrefix}-range-error`}
+          >
+            {resolved.error}
+          </p>
+        ) : null}
+        <div className="flex justify-end gap-2 pt-1">
+          <Button
+            size="sm"
+            variant="ghost"
+            onClick={() => setOpen(false)}
+            disabled={busy}
+            data-testid={`button-${props.testIdPrefix}-export-cancel`}
+          >
+            Cancel
+          </Button>
+          <Button
+            size="sm"
+            onClick={submit}
+            disabled={busy || resolved.error !== null}
+            data-testid={`button-${props.testIdPrefix}-export-confirm`}
+          >
+            <Download className="h-4 w-4 mr-1" />
+            {busy ? "Downloading…" : "Download CSV"}
+          </Button>
+        </div>
+      </PopoverContent>
+    </Popover>
+  );
 }
 
 export default function WebhookSubscriptions() {
@@ -7330,33 +7561,18 @@ export default function WebhookSubscriptions() {
                       <div className="flex items-center gap-2 text-xs font-medium uppercase tracking-wide text-muted-foreground">
                         <LineChartIcon className="h-3.5 w-3.5" /> Recent prune ticks
                       </div>
-                      {/* Task #427 — export the rolling tick history
-                          already loaded into React Query so admins can
-                          drop it straight into a spreadsheet for audits
-                          or capacity-planning conversations. Disabled
-                          while the query is loading or the chart is
-                          empty so the button never produces a
-                          headers-only file. */}
-                      <Button
-                        size="sm"
-                        variant="outline"
-                        disabled={
-                          sharedViewEventsPurgeHistoryQuery.isLoading ||
-                          sharedViewEventsPurgeChartData.length === 0
-                        }
-                        onClick={() => {
-                          const runs =
-                            sharedViewEventsPurgeHistoryQuery.data?.runs ?? [];
-                          downloadPurgeTicksCsv(
-                            "shared-view-events-purge-history",
-                            runs,
-                          );
-                        }}
-                        data-testid="button-shared-view-events-purge-history-export-csv"
-                      >
-                        <Download className="h-4 w-4 mr-1" />
-                        Export CSV
-                      </Button>
+                      {/* Task #504 — server-side export with an admin-
+                          picked date range so quarterly capacity-planning
+                          reviews aren't capped by the rolling 60-tick
+                          chart window. The button is enabled even when
+                          the chart hasn't loaded yet because the export
+                          hits its own endpoint, not the React Query
+                          state. */}
+                      <PurgeHistoryCsvExportButton
+                        endpoint="shared-view-events/purge-history.csv"
+                        filenamePrefix="shared-view-events-purge-history"
+                        testIdPrefix="shared-view-events-purge-history"
+                      />
                     </div>
                     {sharedViewEventsPurgeHistoryQuery.isLoading ? (
                       <p
@@ -7567,28 +7783,15 @@ export default function WebhookSubscriptions() {
                 <code>WEBHOOK_DELIVERY_BODY_PURGE_BATCH</code>.
               </CardDescription>
             </div>
-            {/* Task #427 — same client-side CSV export as the
-                shared-view-events sub-card above. We rely solely on
-                the React Query data already in memory; no server
-                round-trip is needed. */}
-            <Button
-              size="sm"
-              variant="outline"
-              disabled={
-                purgeHistoryQuery.isLoading || purgeChartData.length === 0
-              }
-              onClick={() => {
-                const runs = purgeHistoryQuery.data?.runs ?? [];
-                downloadPurgeTicksCsv(
-                  "delivery-body-purge-history",
-                  runs,
-                );
-              }}
-              data-testid="button-purge-history-export-csv"
-            >
-              <Download className="h-4 w-4 mr-1" />
-              Export CSV
-            </Button>
+            {/* Task #504 — server-side export with an admin-picked
+                date range. Same UX as the shared-view-events sub-card
+                above so admins see one consistent picker regardless
+                of which trend chart they're looking at. */}
+            <PurgeHistoryCsvExportButton
+              endpoint="purge-history.csv"
+              filenamePrefix="delivery-body-purge-history"
+              testIdPrefix="purge-history"
+            />
           </CardHeader>
           <CardContent>
             {purgeHistoryQuery.isLoading ? (
