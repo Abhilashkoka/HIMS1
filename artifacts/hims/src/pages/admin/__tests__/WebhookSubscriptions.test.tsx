@@ -146,6 +146,19 @@ let pinnedReorderHandler:
 // row from the page.
 let subsListResponse: Record<string, unknown> = { rows: [] };
 
+// Task #364: when set, GET /public-api/webhooks/saved-views returns
+// this payload instead of falling through to the localStorage-backed
+// default. Lets the pending-delete-tombstone tests replay a "stale"
+// payload that still carries the just-deleted row independently of
+// what the page's own LS write-through has done in the meantime.
+// Reset to null in afterEach.
+let savedViewsGetOverride: { rows: Array<Record<string, unknown>> } | null = null;
+// Task #364: counter that lets a test fail the next N saved-views
+// DELETE requests so we can pin the tombstone-release-on-failure
+// branch (the chip must stay on screen and a subsequent refetch
+// keeps it there). Reset to 0 in afterEach.
+let savedViewsDeleteFailures = 0;
+
 vi.mock("@/lib/authFetch", () => ({
   authFetch: vi.fn(async (url: string, init?: RequestInit) => {
     const json = (data: unknown, status = 200) =>
@@ -154,6 +167,20 @@ vi.mock("@/lib/authFetch", () => ({
         headers: { "Content-Type": "application/json" },
       });
     const method = (init?.method ?? "GET").toUpperCase();
+    // Task #364: saved-views DELETE failure quota. The page calls
+    // `/saved-views/<name>` (with an optional ?scope=org); fail the
+    // next N matching DELETEs so we can pin the
+    // release-tombstone-on-error branch deterministically. Matched
+    // before the generic POST/GET blocks below since the URL also
+    // contains "/saved-views".
+    if (
+      method === "DELETE" &&
+      /\/public-api\/webhooks\/saved-views\/[^/?]+/.test(url) &&
+      savedViewsDeleteFailures > 0
+    ) {
+      savedViewsDeleteFailures -= 1;
+      return json({ error: "internal" }, 500);
+    }
     // Saved-views upserts (Task #301 / #327). Fail the next N POSTs
     // when a test has armed the counter, otherwise echo the request
     // body back as a successful response so the optimistic chip is
@@ -296,6 +323,13 @@ vi.mock("@/lib/authFetch", () => ({
       // directly so the matching-chip lookup for the audit-panel
       // Apply button has authoritative data without round-tripping
       // through localStorage.
+      // Task #364: tests pinning the pending-delete tombstone need to
+      // replay a "stale" payload that still contains a row the page
+      // has already removed from its LS write-through cache. The
+      // override is checked before LS so the test owns the response
+      // shape regardless of what setSavedViews most recently mirrored
+      // out.
+      if (savedViewsGetOverride) return json(savedViewsGetOverride);
       if (sharedViewsRows.length > 0) return json({ rows: sharedViewsRows });
       const ls = window.localStorage.getItem("hims.webhookSubs.savedViews");
       let rows: unknown[] = [];
@@ -351,11 +385,16 @@ function renderPage() {
   const qc = new QueryClient({
     defaultOptions: { queries: { retry: false, refetchOnWindowFocus: false } },
   });
-  return render(
+  const utils = render(
     <QueryClientProvider client={qc}>
       <WebhookSubscriptions />
     </QueryClientProvider>,
   );
+  // Task #364: expose the QueryClient so tests that need to drive the
+  // saved-views refetch from outside the component (to simulate a
+  // stale background refetch landing at a precise moment) can do so
+  // without reaching into the React Query cache singleton.
+  return Object.assign(utils, { qc });
 }
 
 describe("WebhookSubscriptions retention staleness", () => {
@@ -390,6 +429,10 @@ describe("WebhookSubscriptions retention staleness", () => {
     // Task #331: reset the pinned-reorder PUT handler so unrelated
     // tests fall back through to the catch-all `{}` response again.
     pinnedReorderHandler = null;
+    // Task #364: clear the saved-views GET override and DELETE failure
+    // quota so the tombstone tests don't bleed into anything else.
+    savedViewsGetOverride = null;
+    savedViewsDeleteFailures = 0;
   });
 
   it("shows a relative time alongside the absolute timestamp when the purger is healthy", async () => {
@@ -2677,5 +2720,206 @@ describe("WebhookSubscriptions retention staleness", () => {
     expect(
       within(peerChip).getByTestId("button-apply-saved-view-Peer"),
     ).toHaveAttribute("title", expect.not.stringContaining("hidden this"));
+  });
+
+  // Task #364: pin the pending-delete tombstone behavior end-to-end so
+  // the timing-sensitive fix from Tasks #335 and #339 doesn't regress
+  // silently. The two cases below cover both branches of the
+  // tombstone lifecycle:
+  //
+  //   * happy path — the DELETE confirms, but a stale background
+  //     refetch (started before the click) lands afterwards and still
+  //     carries the deleted row. The chip must NOT briefly resurrect
+  //     between the DELETE confirming and the post-invalidate refetch
+  //     landing without the row.
+  //   * failure path — the DELETE errors out, so the row is still
+  //     alive on the server. The tombstone must be released
+  //     immediately and a subsequent refetch (with the row present)
+  //     must keep the chip on screen, otherwise an admin clicking
+  //     Delete on a transiently-failing API would see the chip vanish
+  //     even though the server still has it.
+  it("Task #364: a stale saved-views payload arriving after a successful DELETE never resurrects the chip", async () => {
+    retentionStats = {
+      ...baseRetentionStats,
+      retentionDays: 30,
+      lastPurgeAt: new Date(NOW - 5 * 60_000).toISOString(),
+      lastPurgeCleared: 0,
+      purgeIntervalMs: 30 * 60_000,
+      purgedCount: 0,
+      totalDeliveries: 0,
+    };
+
+    // Seed the saved view in localStorage so the LS hydration shows
+    // the chip during first paint, and pin the GET response to the
+    // same row so the initial query resolves with the chip still
+    // present (otherwise the merge would drop it on first refetch
+    // before the test even starts).
+    const ghost = {
+      name: "GhostView",
+      subSort: "bytes_desc",
+      minMb: "",
+      minRows: "",
+      subUrlQuery: "",
+      scope: "user" as const,
+    };
+    window.localStorage.setItem(
+      "hims.webhookSubs.savedViews",
+      JSON.stringify([ghost]),
+    );
+    savedViewsGetOverride = { rows: [ghost] };
+
+    try {
+      vi.useRealTimers(); // userEvent needs real timers
+      const user = userEvent.setup();
+      const { qc } = renderPage();
+
+      await screen.findByTestId("text-retention-last-purge-relative");
+
+      // Sanity: the chip is rendered before we try to delete it.
+      const chipBefore = await screen.findByTestId(
+        "chip-saved-view-GhostView",
+      );
+      expect(chipBefore).toBeInTheDocument();
+
+      // Click the chip's delete affordance. The DELETE handler in the
+      // mock returns 200 by default, so the mutation will go straight
+      // through onMutate (which sets the tombstone) → onSuccess
+      // (which optimistically trims the row + invalidates).
+      // We deliberately leave `savedViewsGetOverride` pointing at the
+      // STALE payload so the post-invalidate refetch — and any other
+      // refetch we issue manually below — still carries the row that
+      // the admin just told the server to remove.
+      await user.click(
+        await screen.findByTestId("button-delete-saved-view-GhostView"),
+      );
+
+      // The optimistic trim is what makes the chip vanish from the
+      // DOM the moment the DELETE confirms. Wait for that, otherwise
+      // the assertions below would be racing against the click
+      // handler instead of the post-invalidate refetch.
+      await waitFor(() => {
+        expect(
+          screen.queryByTestId("chip-saved-view-GhostView"),
+        ).not.toBeInTheDocument();
+      });
+
+      // The post-invalidate refetch (kicked off by deleteViewMut's
+      // onSuccess) lands with the stale payload still containing the
+      // row. mergeSavedViews must drop it because the tombstone is
+      // still set, so the chip stays gone. Drive an extra refetch on
+      // top to mimic a SECOND background refetch arriving in the
+      // same gap (e.g. a focus refetch issued just before the click)
+      // — same payload, same expected outcome.
+      await qc.refetchQueries({
+        queryKey: ["public-api-webhooks-saved-views"],
+      });
+      await qc.refetchQueries({
+        queryKey: ["public-api-webhooks-saved-views"],
+      });
+
+      // Hard assertion: between the DELETE confirming and the
+      // tombstone being released, the chip never reappears even
+      // though every refetch in this window has the row in its
+      // payload. This is the regression Task #335/#339 plug.
+      expect(
+        screen.queryByTestId("chip-saved-view-GhostView"),
+      ).not.toBeInTheDocument();
+
+      // Now the server has caught up: the next refetch's payload
+      // omits the row, so the dataUpdatedAt-watching effect can
+      // release the tombstone. The chip stays gone (server agrees).
+      savedViewsGetOverride = { rows: [] };
+      await qc.refetchQueries({
+        queryKey: ["public-api-webhooks-saved-views"],
+      });
+      expect(
+        screen.queryByTestId("chip-saved-view-GhostView"),
+      ).not.toBeInTheDocument();
+    } finally {
+      window.localStorage.clear();
+      window.history.replaceState(null, "", "/");
+    }
+  });
+
+  it("Task #364: a failed DELETE releases the tombstone immediately so a subsequent refetch keeps the chip on screen", async () => {
+    retentionStats = {
+      ...baseRetentionStats,
+      retentionDays: 30,
+      lastPurgeAt: new Date(NOW - 5 * 60_000).toISOString(),
+      lastPurgeCleared: 0,
+      purgeIntervalMs: 30 * 60_000,
+      purgedCount: 0,
+      totalDeliveries: 0,
+    };
+
+    const haunt = {
+      name: "HauntedView",
+      subSort: "rows_desc",
+      minMb: "",
+      minRows: "",
+      subUrlQuery: "",
+      scope: "user" as const,
+    };
+    window.localStorage.setItem(
+      "hims.webhookSubs.savedViews",
+      JSON.stringify([haunt]),
+    );
+    savedViewsGetOverride = { rows: [haunt] };
+    // Arm enough DELETE failures to cover both the click and the
+    // pendingSyncOps backoff retry that would otherwise quietly
+    // succeed mid-test (the retry timer is 4s; userEvent on real
+    // timers means we can't bound the test below that). Each failure
+    // re-fires noteSyncFailure, but since the chip is non-optimistic
+    // on delete it stays put — exactly the UX we're pinning.
+    savedViewsDeleteFailures = 5;
+
+    try {
+      vi.useRealTimers();
+      const user = userEvent.setup();
+      const { qc } = renderPage();
+
+      await screen.findByTestId("text-retention-last-purge-relative");
+
+      const chip = await screen.findByTestId(
+        "chip-saved-view-HauntedView",
+      );
+      expect(chip).toBeInTheDocument();
+
+      await user.click(
+        await screen.findByTestId(
+          "button-delete-saved-view-HauntedView",
+        ),
+      );
+
+      // The failure surfaces via the inline sync indicator (Task
+      // #327 reuse) — wait for that so we know the mutation has
+      // actually settled into onError and released the tombstone.
+      await screen.findByTestId("status-saved-views-sync-failed");
+
+      // The chip never went anywhere because delete is non-
+      // optimistic on failure. The whole point of the
+      // release-on-error branch is that the NEXT refetch — which
+      // still legitimately carries the row, since the server never
+      // removed it — must NOT be filtered by a leftover tombstone.
+      expect(
+        screen.getByTestId("chip-saved-view-HauntedView"),
+      ).toBeInTheDocument();
+
+      await qc.refetchQueries({
+        queryKey: ["public-api-webhooks-saved-views"],
+      });
+
+      // Hard assertion: after the failed DELETE + a fresh refetch
+      // with the row still present, the chip is still on screen.
+      // If the tombstone had stayed set this assertion would fail
+      // (mergeSavedViews would drop the row in the payload and the
+      // chip would vanish even though the server still has it).
+      expect(
+        screen.getByTestId("chip-saved-view-HauntedView"),
+      ).toBeInTheDocument();
+    } finally {
+      window.localStorage.clear();
+      window.history.replaceState(null, "", "/");
+    }
   });
 });
