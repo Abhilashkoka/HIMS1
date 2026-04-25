@@ -1,0 +1,156 @@
+/**
+ * Per-user filter set for the "Recent shared-view changes" audit
+ * panel (Task #417).
+ *
+ * Task #358 first persisted the panel's editor / view-name / action
+ * filters to localStorage so the admin's selection survived a
+ * refresh. That covers "I'm reviewing this on my laptop", but the
+ * preference ("I always want to see only deletes") is per-admin, not
+ * per-device — opening the page on a tablet or a colleague's machine
+ * still started from a blank filter set. This module is the per-user
+ * server store for that filter bundle, mirroring the per-user keying
+ * the Default-view chip got in Task #306 (see ./default-view.ts).
+ *
+ * Single bundle per (org_id, user_id) — there's only ever one
+ * "current filter state" per admin, so no list/ordering, no history,
+ * and no optimistic-concurrency token. The audit panel is a
+ * read-mostly affordance and a last-write-wins overwrite is fine
+ * (the worst case is "I tweaked the same dropdown in two tabs" and
+ * the second pick wins, which is the same outcome an admin gets
+ * today from a single tab).
+ *
+ * The localStorage path on the client is kept as a same-device
+ * fallback so the panel still hydrates instantly on first paint and
+ * stays usable when the API is unreachable; the server payload, once
+ * it arrives, replaces the local snapshot and every subsequent
+ * change is pushed back here.
+ */
+import { db } from "@workspace/db";
+import { sql } from "drizzle-orm";
+
+let bootstrapped = false;
+
+export async function bootstrapAuditHistoryFilters(): Promise<void> {
+  if (bootstrapped) return;
+  await db.execute(sql`
+    CREATE TABLE IF NOT EXISTS webhook_audit_history_filters (
+      org_id         INTEGER NOT NULL,
+      user_id        INTEGER NOT NULL,
+      actor_user_id  INTEGER,
+      view_name      TEXT NOT NULL DEFAULT '',
+      action         TEXT NOT NULL DEFAULT 'all',
+      updated_at     TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+      PRIMARY KEY (org_id, user_id)
+    );
+  `);
+  bootstrapped = true;
+  console.log("[PublicAPI] webhook_audit_history_filters table ready");
+}
+
+export type AuditHistoryAction = "all" | "updated" | "deleted";
+
+export interface AuditHistoryFilters {
+  actorUserId: number | null;
+  viewName: string;
+  action: AuditHistoryAction;
+}
+
+/**
+ * Mirror of the client's HistoryFilters shape (see
+ * WebhookSubscriptions.tsx). `actorUserId` may be null (= "all
+ * editors"); `viewName` is a substring filter capped at the same 200
+ * chars the client also clamps to so a runaway paste can't bloat the
+ * row; `action` is the same three-value enum the panel exposes.
+ */
+const VALID_ACTIONS = new Set<AuditHistoryAction>([
+  "all", "updated", "deleted",
+]);
+
+export function normalizeAuditHistoryFilters(
+  input: unknown,
+): AuditHistoryFilters | null {
+  if (!input || typeof input !== "object") return null;
+  const v = input as Record<string, unknown>;
+  let actorUserId: number | null = null;
+  if (v.actorUserId !== null && v.actorUserId !== undefined) {
+    const n = Number(v.actorUserId);
+    if (Number.isFinite(n) && n > 0) actorUserId = Math.floor(n);
+  }
+  const viewName = typeof v.viewName === "string"
+    ? v.viewName.slice(0, 200)
+    : "";
+  const action: AuditHistoryAction =
+    typeof v.action === "string" && VALID_ACTIONS.has(v.action as AuditHistoryAction)
+      ? (v.action as AuditHistoryAction)
+      : "all";
+  return { actorUserId, viewName, action };
+}
+
+/**
+ * "All blank" baseline — the value an admin who has never touched
+ * the filter set should see, and the value the route returns when no
+ * row exists. Returned as a plain object (not null) so the client
+ * has a single shape to read; the absence of a server-side
+ * preference is encoded by every field being at its default.
+ */
+export const BLANK_FILTERS: AuditHistoryFilters = {
+  actorUserId: null,
+  viewName: "",
+  action: "all",
+};
+
+export async function getAuditHistoryFilters(
+  orgId: number, userId: number,
+): Promise<AuditHistoryFilters> {
+  await bootstrapAuditHistoryFilters();
+  const r = await db.execute(sql`
+    SELECT actor_user_id, view_name, action
+    FROM webhook_audit_history_filters
+    WHERE org_id = ${orgId} AND user_id = ${userId}
+    LIMIT 1
+  `);
+  const row = (r as unknown as { rows: Array<{
+    actor_user_id: number | null;
+    view_name: string;
+    action: string;
+  }> }).rows[0];
+  if (!row) return { ...BLANK_FILTERS };
+  return {
+    actorUserId: row.actor_user_id ?? null,
+    viewName: row.view_name ?? "",
+    action: VALID_ACTIONS.has(row.action as AuditHistoryAction)
+      ? (row.action as AuditHistoryAction)
+      : "all",
+  };
+}
+
+export async function setAuditHistoryFilters(
+  orgId: number, userId: number, filters: AuditHistoryFilters,
+): Promise<AuditHistoryFilters> {
+  await bootstrapAuditHistoryFilters();
+  await db.execute(sql`
+    INSERT INTO webhook_audit_history_filters
+      (org_id, user_id, actor_user_id, view_name, action)
+    VALUES
+      (${orgId}, ${userId}, ${filters.actorUserId},
+       ${filters.viewName}, ${filters.action})
+    ON CONFLICT (org_id, user_id) DO UPDATE SET
+      actor_user_id = EXCLUDED.actor_user_id,
+      view_name     = EXCLUDED.view_name,
+      action        = EXCLUDED.action,
+      updated_at    = NOW()
+  `);
+  return filters;
+}
+
+export async function clearAuditHistoryFilters(
+  orgId: number, userId: number,
+): Promise<boolean> {
+  await bootstrapAuditHistoryFilters();
+  const r = await db.execute(sql`
+    DELETE FROM webhook_audit_history_filters
+    WHERE org_id = ${orgId} AND user_id = ${userId}
+    RETURNING user_id
+  `);
+  return ((r as unknown as { rows: unknown[] }).rows.length ?? 0) > 0;
+}

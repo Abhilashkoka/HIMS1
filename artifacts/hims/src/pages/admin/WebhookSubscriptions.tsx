@@ -1852,16 +1852,20 @@ export default function WebhookSubscriptions() {
     action: HistoryActionFilter;
   }
   const HISTORY_FILTERS_LS_KEY = "hims.webhookSubs.sharedViewHistory.filters";
+  const BLANK_HISTORY_FILTERS: HistoryFilters = {
+    actorUserId: null, viewName: "", action: "all",
+  };
+  const isBlankHistoryFilters = (f: HistoryFilters): boolean =>
+    f.actorUserId === null && f.viewName === "" && f.action === "all";
   const readHistoryFilters = (): HistoryFilters => {
-    const blank: HistoryFilters = { actorUserId: null, viewName: "", action: "all" };
-    if (userIdForMigration == null) return blank;
+    if (userIdForMigration == null) return { ...BLANK_HISTORY_FILTERS };
     const raw = readLS(HISTORY_FILTERS_LS_KEY);
-    if (!raw) return blank;
+    if (!raw) return { ...BLANK_HISTORY_FILTERS };
     try {
       const parsed = JSON.parse(raw);
-      if (!parsed || typeof parsed !== "object") return blank;
+      if (!parsed || typeof parsed !== "object") return { ...BLANK_HISTORY_FILTERS };
       const slot = (parsed as Record<string, unknown>)[String(userIdForMigration)];
-      if (!slot || typeof slot !== "object") return blank;
+      if (!slot || typeof slot !== "object") return { ...BLANK_HISTORY_FILTERS };
       const s = slot as Record<string, unknown>;
       const actorRaw = Number(s.actorUserId);
       const actorUserId = Number.isFinite(actorRaw) && actorRaw > 0
@@ -1871,7 +1875,7 @@ export default function WebhookSubscriptions() {
       const action: HistoryActionFilter =
         s.action === "updated" || s.action === "deleted" ? s.action : "all";
       return { actorUserId, viewName, action };
-    } catch { return blank; }
+    } catch { return { ...BLANK_HISTORY_FILTERS }; }
   };
   const writeHistoryFilters = (next: HistoryFilters) => {
     if (userIdForMigration == null) return;
@@ -1885,22 +1889,188 @@ export default function WebhookSubscriptions() {
     writeLS(HISTORY_FILTERS_LS_KEY, JSON.stringify(obj));
   };
   const [historyFilters, setHistoryFiltersState] = useState<HistoryFilters>(
-    () => ({ actorUserId: null, viewName: "", action: "all" }),
+    () => ({ ...BLANK_HISTORY_FILTERS }),
   );
-  // Hydrate persisted filters when the active admin id resolves. We
-  // can't read from localStorage in the initial state (the lazy
-  // initializer runs once before `userIdForMigration` is known) so
-  // hydration happens here. Subsequent admin switches reset to the
-  // new admin's stored filters (or blank if none).
+  // Task #417 — promote the audit-panel filter set from device-local
+  // localStorage to per-user server storage so an admin who narrows
+  // to "deletes by Priya" on their laptop sees the same filter set
+  // when they reopen the page on a tablet. localStorage is kept as a
+  // same-device fallback so first paint stays instant and the panel
+  // remains usable when the API is unreachable.
+  //
+  // `auditFiltersHydrated` flips true exactly once after we've
+  // reconciled with the server (or fallen back to LS on error). All
+  // pushes to the server are gated on it so the hydration-time state
+  // change doesn't immediately echo back as a redundant PUT.
+  const auditHistoryFiltersQuery = useQuery<{ filters: HistoryFilters }>({
+    queryKey: ["public-api-webhooks-audit-history-filters", userIdForMigration],
+    queryFn: () =>
+      jsonFetch<{ filters: HistoryFilters }>(
+        "/public-api/webhooks/audit-history/filters",
+      ),
+    enabled: userIdForMigration != null,
+    // Tiny per-user metadata, same shape as the saved-views /
+    // default-view queries — no need to refetch on focus.
+    staleTime: 60_000,
+  });
+  const [auditFiltersHydrated, setAuditFiltersHydrated] = useState(false);
+  // `auditFiltersSkipNextPut` short-circuits the debounced PUT effect
+  // for changes that already pushed their truth to the server through
+  // a different verb (currently only the explicit Clear-filters path,
+  // which fires DELETE). Without this, a Clear immediately followed
+  // by a debounced PUT(blank) would re-create a blank row in the
+  // server table that the DELETE was supposed to remove. Refs (not
+  // state) on purpose: we never want a re-render from flipping the
+  // flag, only the next run of the push effect to consume it.
+  const auditFiltersSkipNextPut = useRef(false);
+  // Reset the hydration gate AND the in-memory filter state whenever
+  // the active admin changes (a user switch on a shared browser).
+  // Without resetting the state too, the previous admin's filters
+  // would briefly stay on screen — and worse, the debounced PUT
+  // effect would then attribute them to the new admin's account,
+  // breaking the per-user isolation the task spec requires. The
+  // `readHistoryFilters` call seeds the new admin's LS snapshot (or
+  // blank) for an instant first paint while the server query
+  // resolves; the push effect skips this initial seed because the
+  // hydration gate is now false.
   useEffect(() => {
+    auditFiltersSkipNextPut.current = false;
+    setAuditFiltersHydrated(false);
     setHistoryFiltersState(readHistoryFilters());
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [userIdForMigration]);
+  // Hydration: server wins when reachable. If the server has a blank
+  // bundle but LS has values (this admin was last on the LS-only
+  // path from Task #358), push LS up so the next device sees the
+  // same filters too. If the GET errored entirely, fall back to LS
+  // so the panel still respects the admin's last-known choices on
+  // this device.
+  const migrateAuditFiltersFromLs = async (next: HistoryFilters) => {
+    try {
+      await jsonFetch<{ filters: HistoryFilters }>(
+        "/public-api/webhooks/audit-history/filters",
+        {
+          method: "PUT",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify(next),
+        },
+      );
+    } catch {
+      // Best-effort; the LS values stay in place and the next change
+      // will retry the upsert.
+    }
+  };
+  useEffect(() => {
+    if (userIdForMigration == null || auditFiltersHydrated) return;
+    if (auditHistoryFiltersQuery.isLoading) return;
+    const ls = readHistoryFilters();
+    if (auditHistoryFiltersQuery.isError) {
+      // Server unreachable — fall back to the LS snapshot so the
+      // admin still sees their last-known filters on this device.
+      // Don't mark "hydrated from server" so the next mount can
+      // retry; we still allow local edits, which the change-pusher
+      // effect below will attempt to PUT (and silently retry on the
+      // next reload if the API is still down).
+      setHistoryFiltersState(ls);
+      setAuditFiltersHydrated(true);
+      return;
+    }
+    const data = auditHistoryFiltersQuery.data;
+    if (!data) return;
+    const server = data.filters;
+    if (!isBlankHistoryFilters(server)) {
+      // Server has authoritative values — use them and overwrite the
+      // local LS slot so this device's fallback matches what other
+      // devices will see too.
+      setHistoryFiltersState(server);
+      writeHistoryFilters(server);
+      setAuditFiltersHydrated(true);
+      return;
+    }
+    // Server is blank. If LS has values, treat this as the
+    // first-ever hydration after the server-side store rolled out
+    // (Task #417): push the LS values up so the next device picks
+    // them up. If LS is blank too, settle on blank EXPLICITLY —
+    // without this, a previous admin's in-memory filters could
+    // remain on screen on a shared-browser user switch and then be
+    // persisted to the new admin's account by the debounced PUT
+    // effect below.
+    if (!isBlankHistoryFilters(ls)) {
+      setHistoryFiltersState(ls);
+      void migrateAuditFiltersFromLs(ls);
+    } else {
+      setHistoryFiltersState({ ...BLANK_HISTORY_FILTERS });
+    }
+    setAuditFiltersHydrated(true);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [
+    auditHistoryFiltersQuery.data,
+    auditHistoryFiltersQuery.isLoading,
+    auditHistoryFiltersQuery.isError,
+    userIdForMigration,
+    auditFiltersHydrated,
+  ]);
+  // Push every post-hydration change to the server. Debounced so a
+  // flurry of edits (typing in the view-name input, or several
+  // dropdown picks in a row) collapses to one PUT. The cleanup
+  // function cancels a pending PUT when state changes again, so the
+  // server always sees the latest value rather than a stale
+  // intermediate one.
+  useEffect(() => {
+    if (!auditFiltersHydrated || userIdForMigration == null) return;
+    // Consume a one-shot skip flag set by paths that already pushed
+    // their own truth to the server (currently only Clear filters,
+    // which fires DELETE). Without this, the debounced PUT(blank)
+    // would re-create the row the DELETE just removed.
+    if (auditFiltersSkipNextPut.current) {
+      auditFiltersSkipNextPut.current = false;
+      return;
+    }
+    const id = window.setTimeout(() => {
+      void jsonFetch<{ filters: HistoryFilters }>(
+        "/public-api/webhooks/audit-history/filters",
+        {
+          method: "PUT",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify(historyFilters),
+        },
+      ).catch(() => {
+        // Best-effort: the LS write already kept the same-device
+        // fallback, and the next change will retry. We don't toast
+        // on every transient blip — that would be noisier than the
+        // panel's value justifies.
+      });
+    }, 400);
+    return () => window.clearTimeout(id);
+  }, [historyFilters, auditFiltersHydrated, userIdForMigration]);
   const setHistoryFilters = (updater: (prev: HistoryFilters) => HistoryFilters) => {
     setHistoryFiltersState((prev) => {
       const next = updater(prev);
       writeHistoryFilters(next);
       return next;
+    });
+  };
+  // Explicit "Clear filters" path: blanks state + LS, then DELETEs
+  // the server row outright (rather than upserting blanks). DELETE
+  // keeps the server table tidy — an admin who tried filters once
+  // and reverted shouldn't leave a row behind. We arm
+  // `auditFiltersSkipNextPut` BEFORE setting state so the debounced
+  // PUT effect, which will fire from this state change, sees the
+  // flag and bails — otherwise the PUT(blank) that follows would
+  // re-create the row the DELETE just removed.
+  const clearHistoryFilters = () => {
+    auditFiltersSkipNextPut.current = true;
+    setHistoryFiltersState(() => {
+      writeHistoryFilters(BLANK_HISTORY_FILTERS);
+      return { ...BLANK_HISTORY_FILTERS };
+    });
+    if (userIdForMigration == null) return;
+    void jsonFetch<{ ok: true }>(
+      "/public-api/webhooks/audit-history/filters",
+      { method: "DELETE" },
+    ).catch(() => {
+      // Best-effort; the next change will PUT, and the next reload
+      // will reconcile from the server.
     });
   };
   // Debounce the view-name input so each keystroke doesn't fire its
@@ -8777,13 +8947,7 @@ export default function WebhookSubscriptions() {
               <Button
                 size="sm"
                 variant="ghost"
-                onClick={() => {
-                  setHistoryFilters(() => ({
-                    actorUserId: null,
-                    viewName: "",
-                    action: "all",
-                  }));
-                }}
+                onClick={clearHistoryFilters}
                 data-testid="button-shared-view-history-clear-filters"
               >
                 Clear filters

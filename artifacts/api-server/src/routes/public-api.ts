@@ -86,6 +86,13 @@ import {
   StaleDefaultViewError,
 } from "../services/public-api/default-view";
 import {
+  bootstrapAuditHistoryFilters,
+  getAuditHistoryFilters,
+  setAuditHistoryFilters,
+  clearAuditHistoryFilters,
+  normalizeAuditHistoryFilters,
+} from "../services/public-api/audit-history-filters";
+import {
   bootstrapCancellationCategoryMappings,
   listMappings as listCancellationMappings,
   createMapping as createCancellationMapping,
@@ -106,6 +113,7 @@ void Promise.all([
   bootstrapWebhooks(),
   bootstrapSavedViews(),
   bootstrapDefaultView(),
+  bootstrapAuditHistoryFilters(),
   bootstrapCancellationCategoryMappings(),
   bootstrapPatientBillsIndexes(),
   bootstrapVisitsPatientsIndexes(),
@@ -1348,6 +1356,54 @@ router.post(
       return;
     }
     res.json({ ok: true, restored: result.restored });
+  }
+);
+
+// ── Admin: per-user audit-history filter set ──────────────────────────────
+//
+// Promoted from device-local localStorage to per-user server storage in
+// Task #417 — same per-user keying as the named saved views and the
+// Default-view chip above. The audit panel's editor / view-name /
+// action filter bundle now follows the admin across devices instead of
+// resetting to blank when they switch from laptop to tablet. Single
+// bundle per user (not a list, no history, no OCC) — overlaps with the
+// localStorage path on the client, which is kept as a same-device
+// fallback for offline / API-unreachable use.
+router.get(
+  "/public-api/webhooks/audit-history/filters",
+  requireAuth,
+  requireRole("org_admin", "super_admin", "branch_admin"),
+  async (req, res) => {
+    const userId = userIdOf(req);
+    if (userId == null) { res.status(401).json({ error: "no_user" }); return; }
+    const filters = await getAuditHistoryFilters(orgIdOf(req), userId);
+    res.json({ filters });
+  }
+);
+
+router.put(
+  "/public-api/webhooks/audit-history/filters",
+  requireAuth,
+  requireRole("org_admin", "super_admin", "branch_admin"),
+  async (req, res) => {
+    const userId = userIdOf(req);
+    if (userId == null) { res.status(401).json({ error: "no_user" }); return; }
+    const f = normalizeAuditHistoryFilters(req.body);
+    if (!f) { res.status(400).json({ error: "invalid_filters" }); return; }
+    const filters = await setAuditHistoryFilters(orgIdOf(req), userId, f);
+    res.json({ filters });
+  }
+);
+
+router.delete(
+  "/public-api/webhooks/audit-history/filters",
+  requireAuth,
+  requireRole("org_admin", "super_admin", "branch_admin"),
+  async (req, res) => {
+    const userId = userIdOf(req);
+    if (userId == null) { res.status(401).json({ error: "no_user" }); return; }
+    await clearAuditHistoryFilters(orgIdOf(req), userId);
+    res.json({ ok: true });
   }
 );
 
