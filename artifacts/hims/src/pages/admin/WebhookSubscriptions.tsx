@@ -3100,6 +3100,20 @@ export default function WebhookSubscriptions() {
     setMinRows(v.minRows);
     setSubUrlQuery(v.subUrlQuery);
   }
+  // Wipe every filter/sort/pager control on the Active subscriptions
+  // toolbar back to defaults in one click (Task #356). Extracted so the
+  // toolbar's "Reset filters" button and the empty-state "Show all"
+  // banner share one implementation — the banner exists specifically to
+  // rescue admins whose localStorage-rehydrated filter is silently
+  // hiding rows after they dropped the URL params, so it must call the
+  // exact same setters and not drift from the toolbar reset.
+  function resetSubsFilters() {
+    setSubSort(null);
+    setMinMb("");
+    setMinRows("");
+    setSubUrlQuery("");
+    setSubPageSize(DEFAULT_SUB_PAGE_SIZE);
+  }
   function deleteSavedView(view: SavedView) {
     deleteViewMut.mutate({ name: view.name, scope: view.scope ?? "user" });
   }
@@ -6275,21 +6289,7 @@ export default function WebhookSubscriptions() {
                 type="button"
                 size="sm"
                 variant="outline"
-                onClick={() => {
-                  // Mirror the Recent deliveries reset: wipe every
-                  // filter/sort/pager control on the Active subscriptions
-                  // toolbar back to defaults in one click. The state
-                  // setters drive the URL-sync effects, so the matching
-                  // query params (subSort/minMb/minRows/url/page/pageSize)
-                  // are removed automatically — the deliveries filters
-                  // below stay untouched because their state lives in a
-                  // separate set of variables.
-                  setSubSort(null);
-                  setMinMb("");
-                  setMinRows("");
-                  setSubUrlQuery("");
-                  setSubPageSize(DEFAULT_SUB_PAGE_SIZE);
-                }}
+                onClick={resetSubsFilters}
                 data-testid="button-reset-subs-filters"
               >
                 <X className="h-4 w-4 mr-1" />
@@ -6387,11 +6387,77 @@ export default function WebhookSubscriptions() {
         </CardHeader>
         <CardContent className="p-0">
           {subs.length === 0 && !subsQuery.isLoading ? (
-            <p className="text-sm text-muted-foreground text-center py-8">
-              {subsTotal > 0 && (minMb.trim() !== "" || minRows.trim() !== "" || subUrlQuery.trim() !== "")
-                ? "No subscriptions match the current filters."
-                : "No subscriptions yet."}
-            </p>
+            (() => {
+              // Task #356: Active subscriptions persists filter state in
+              // both the URL and localStorage, with the URL winning when
+              // params are present. The foot-gun: an admin who bookmarks
+              // a bare /admin/webhooks after previously saving a heavy
+              // filter on the same device gets that filter silently
+              // re-applied from LS, sees an empty table, and has no clue
+              // why. When the empty state is filter-driven (subsTotal >
+              // 0), surface a one-line banner naming the active filter
+              // pieces and offer a one-click "Show all" that reuses the
+              // same resetSubsFilters() the toolbar's Reset button calls,
+              // so we don't drift between the two reset paths. When
+              // subsTotal === 0 the table is genuinely empty (no
+              // subscriptions exist yet) and we suppress the banner.
+              const trimmedUrl = subUrlQuery.trim();
+              const trimmedMb = minMb.trim();
+              const trimmedRows = minRows.trim();
+              const hasFilter =
+                trimmedUrl !== "" || trimmedMb !== "" || trimmedRows !== "";
+              const filterDriven = subsTotal > 0 && hasFilter;
+              if (!filterDriven) {
+                return (
+                  <p
+                    className="text-sm text-muted-foreground text-center py-8"
+                    data-testid="text-subs-empty-state"
+                  >
+                    No subscriptions yet.
+                  </p>
+                );
+              }
+              const parts: string[] = [];
+              if (trimmedUrl !== "") parts.push(`URL contains "${trimmedUrl}"`);
+              if (trimmedMb !== "") parts.push(`min storage ${trimmedMb} MB`);
+              if (trimmedRows !== "") parts.push(`min ${trimmedRows} rows`);
+              const filterSummary = parts.join(", ");
+              return (
+                <div
+                  className="flex flex-col items-center gap-3 py-8 px-4"
+                  data-testid="block-subs-filter-hidden-banner"
+                >
+                  <div
+                    className="flex flex-wrap items-center justify-center gap-x-3 gap-y-2 rounded-md border border-amber-300 bg-amber-50 px-3 py-2 text-sm text-amber-900 dark:border-amber-700 dark:bg-amber-950 dark:text-amber-200"
+                    role="status"
+                  >
+                    <AlertTriangle
+                      className="h-4 w-4 flex-shrink-0"
+                      aria-hidden="true"
+                    />
+                    <span data-testid="text-subs-filter-hidden-summary">
+                      {`${subsTotal} subscription${subsTotal === 1 ? "" : "s"} hidden by your saved filter: ${filterSummary}.`}
+                    </span>
+                    <Button
+                      type="button"
+                      size="sm"
+                      variant="outline"
+                      className="h-7"
+                      onClick={resetSubsFilters}
+                      data-testid="button-subs-filter-show-all"
+                    >
+                      Show all
+                    </Button>
+                  </div>
+                  <p
+                    className="text-sm text-muted-foreground text-center"
+                    data-testid="text-subs-empty-state"
+                  >
+                    No subscriptions match the current filters.
+                  </p>
+                </div>
+              );
+            })()
           ) : (
             <div className="overflow-x-auto">
               <table className="w-full text-sm">

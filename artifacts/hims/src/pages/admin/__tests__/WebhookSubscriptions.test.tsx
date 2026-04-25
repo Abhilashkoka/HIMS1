@@ -124,6 +124,15 @@ let pinnedReorderHandler:
   | ((names: string[]) => Promise<Response>)
   | null = null;
 
+// Task #356: per-test fixture for the GET /public-api/webhooks
+// listSubscriptions response. Defaults to `{ rows: [] }` so the
+// pre-#356 tests keep seeing the same "empty list, no banner"
+// shape (subsTotal === 0). The filter-hidden banner test sets
+// `total > 0` with an empty `rows` slice to simulate the real
+// rehydration foot-gun where the saved filter eliminates every
+// row from the page.
+let subsListResponse: Record<string, unknown> = { rows: [] };
+
 vi.mock("@/lib/authFetch", () => ({
   authFetch: vi.fn(async (url: string, init?: RequestInit) => {
     const json = (data: unknown, status = 200) =>
@@ -287,7 +296,7 @@ vi.mock("@/lib/authFetch", () => ({
       }
       return json({ rows });
     }
-    if (/\/public-api\/webhooks$/.test(url)) return json({ rows: [] });
+    if (/\/public-api\/webhooks(\?|$)/.test(url)) return json(subsListResponse);
     if (url.includes("/admin/branches")) return json([]);
     return json({});
   }),
@@ -361,6 +370,10 @@ describe("WebhookSubscriptions retention staleness", () => {
     sharedViewEventsOlder = {};
     sharedViewsRows = [];
     sharedViewEventsHeadShouldFail = false;
+    // Task #356: reset the listSubscriptions fixture so an earlier
+    // test that simulated "rows hidden by filter" doesn't leak its
+    // override into unrelated cases.
+    subsListResponse = { rows: [] };
     // Task #331: reset the pinned-reorder PUT handler so unrelated
     // tests fall back through to the catch-all `{}` response again.
     pinnedReorderHandler = null;
@@ -448,6 +461,145 @@ describe("WebhookSubscriptions retention staleness", () => {
       // Confirm the URL still reflects the rows_desc sort it was initialised with.
       expect(window.location.search).toContain("subSort=rows_desc");
       expect(window.location.search).not.toContain("bytes_desc");
+    } finally {
+      window.localStorage.clear();
+      window.history.replaceState(null, "", "/");
+    }
+  });
+
+  it("Task #356: surfaces a 'filter is hiding rows' banner with a one-click Show all when a localStorage-rehydrated filter empties the table", async () => {
+    retentionStats = {
+      ...baseRetentionStats,
+      retentionDays: 30,
+      lastPurgeAt: new Date(NOW - 5 * 60_000).toISOString(),
+      lastPurgeCleared: 0,
+      purgeIntervalMs: 30 * 60_000,
+      purgedCount: 0,
+      totalDeliveries: 0,
+    };
+
+    // Simulate the foot-gun the task is fixing: the admin previously
+    // saved a heavy URL-substring filter on this device and bookmarked
+    // the bare /admin/webhooks URL. The URL has no params, so the
+    // localStorage value silently rehydrates the input and the server
+    // returns 0 of 4 matching rows.
+    window.localStorage.setItem("hims.webhookSubs.url", "stripe");
+    subsListResponse = {
+      rows: [],
+      total: 4,
+      filteredTotal: 0,
+      limit: 25,
+      offset: 0,
+    };
+
+    try {
+      vi.useRealTimers();
+      const user = userEvent.setup();
+      renderPage();
+
+      // Banner appears with the active filter named explicitly so the
+      // admin can see why the table looks empty, alongside the count
+      // of subscriptions that actually exist.
+      const banner = await screen.findByTestId(
+        "block-subs-filter-hidden-banner",
+      );
+      expect(
+        within(banner).getByTestId("text-subs-filter-hidden-summary")
+          .textContent,
+      ).toMatch(/4 subscriptions hidden by your saved filter:.*URL contains "stripe"/);
+
+      // The empty-state copy still renders below the banner so the
+      // table cell isn't blank — but the banner is the actionable bit.
+      expect(
+        within(banner).getByTestId("text-subs-empty-state").textContent,
+      ).toMatch(/No subscriptions match the current filters/);
+
+      // Pre-flight: the URL filter input is what localStorage seeded.
+      const urlInput = screen.getByTestId(
+        "input-filter-sub-url",
+      ) as HTMLInputElement;
+      expect(urlInput.value).toBe("stripe");
+
+      // Now flip the server fixture so the post-reset refetch can
+      // actually surface the rows that were being hidden, and click
+      // Show all. It must call the SAME setter as the toolbar's Reset
+      // filters button — i.e. blank every filter input in one shot.
+      subsListResponse = {
+        rows: [
+          {
+            id: 1,
+            url: "https://hooks.example.com/a",
+            branch_id: null,
+            event_types: ["x"],
+            is_active: true,
+            created_at: new Date(NOW).toISOString(),
+            bytes_held: 0,
+            delivery_rows: 0,
+          },
+        ],
+        total: 4,
+        filteredTotal: 4,
+        limit: 25,
+        offset: 0,
+      };
+
+      await user.click(
+        within(banner).getByTestId("button-subs-filter-show-all"),
+      );
+
+      // After Show all the banner unmounts (no active filters remain
+      // to hide rows) and the URL-substring filter input is blank.
+      await waitFor(() => {
+        expect(
+          screen.queryByTestId("block-subs-filter-hidden-banner"),
+        ).toBeNull();
+      });
+      expect(
+        (
+          screen.getByTestId("input-filter-sub-url") as HTMLInputElement
+        ).value,
+      ).toBe("");
+
+      // Sanity: the URL doesn't carry the stale `url=stripe` param
+      // anymore — the existing URL-sync effect drops it on reset.
+      expect(window.location.search).not.toContain("url=stripe");
+    } finally {
+      window.localStorage.clear();
+      window.history.replaceState(null, "", "/");
+    }
+  });
+
+  it("Task #356: keeps the empty-state copy plain (no banner) when there are genuinely no subscriptions yet", async () => {
+    retentionStats = {
+      ...baseRetentionStats,
+      retentionDays: 30,
+      lastPurgeAt: new Date(NOW - 5 * 60_000).toISOString(),
+      lastPurgeCleared: 0,
+      purgeIntervalMs: 30 * 60_000,
+      purgedCount: 0,
+      totalDeliveries: 0,
+    };
+    // Even with a stale filter sitting in localStorage, when the org
+    // has zero subscriptions overall (subsTotal === 0) the banner
+    // must stay suppressed — otherwise we'd lie to a brand-new admin
+    // about hidden rows that don't exist.
+    window.localStorage.setItem("hims.webhookSubs.url", "stripe");
+    subsListResponse = {
+      rows: [],
+      total: 0,
+      filteredTotal: 0,
+      limit: 25,
+      offset: 0,
+    };
+
+    try {
+      renderPage();
+
+      const empty = await screen.findByTestId("text-subs-empty-state");
+      expect(empty.textContent).toMatch(/No subscriptions yet/);
+      expect(
+        screen.queryByTestId("block-subs-filter-hidden-banner"),
+      ).toBeNull();
     } finally {
       window.localStorage.clear();
       window.history.replaceState(null, "", "/");
