@@ -285,6 +285,69 @@ describe("Task #298: org-shared webhook saved views", () => {
     expect(branchCreate.status).toBe(403);
   });
 
+  // Task #410: Task #354 added Branch and Events column sorts to the
+  // Active subscriptions table on top of the existing Storage / URL sorts.
+  // The earlier coverage in this file only exercised `bytes_*` / `rows_*`
+  // / `url_asc` chips, so a regression that quietly dropped `branch_*` /
+  // `events_*` from `normalizeView`'s allow-list would survive the entire
+  // suite — the chip would still save and reload, but `subSort` would come
+  // back as null and the next apply would land on the default sort instead
+  // of the one the admin chose. Round-trip each new sort through POST
+  // (save), GET (reload), and a re-POST with the same value (apply path)
+  // so a future trim of VALID_SORTS fails loudly here.
+  it("Branch and Events shared chip sorts round-trip through save -> reload -> apply", async () => {
+    const sorts = ["branch_asc", "branch_desc", "events_asc", "events_desc"] as const;
+
+    for (const subSort of sorts) {
+      const name = `Sort round-trip: ${subSort}`;
+      const post = await request()
+        .post("/api/public-api/webhooks/saved-views")
+        .set("Authorization", `Bearer ${adminAToken}`)
+        .send({
+          name,
+          subSort,
+          minMb: "",
+          minRows: "",
+          subUrlQuery: "",
+          scope: "org",
+        });
+      expect(post.status).toBe(200);
+
+      const peer = await request()
+        .get("/api/public-api/webhooks/saved-views")
+        .set("Authorization", `Bearer ${adminBToken}`);
+      expect(peer.status).toBe(200);
+      const rows = peer.body.rows as SavedViewRow[];
+      const found = rows.find((r) => r.name === name && r.scope === "org");
+      expect(found, `expected shared view ${name} in peer list`).toBeTruthy();
+      expect(found!.subSort).toBe(subSort);
+
+      // Apply path: re-saving the same chip with the round-tripped value
+      // (which is what the chip-click handler does — read the live row,
+      // push it back into the URL/state, then persist) must keep `subSort`
+      // intact instead of normalizing it back to null.
+      const apply = await request()
+        .post("/api/public-api/webhooks/saved-views")
+        .set("Authorization", `Bearer ${adminAToken}`)
+        .send({
+          name,
+          subSort: found!.subSort,
+          minMb: found!.minMb,
+          minRows: found!.minRows,
+          subUrlQuery: found!.subUrlQuery,
+          scope: "org",
+        });
+      expect(apply.status).toBe(200);
+
+      const after = await request()
+        .get("/api/public-api/webhooks/saved-views")
+        .set("Authorization", `Bearer ${adminAToken}`);
+      const reloaded = (after.body.rows as SavedViewRow[])
+        .find((r) => r.name === name && r.scope === "org");
+      expect(reloaded!.subSort).toBe(subSort);
+    }
+  });
+
   it("replace=true wipes only personal chips; shared views survive", async () => {
     await request()
       .post("/api/public-api/webhooks/saved-views")

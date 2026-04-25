@@ -307,11 +307,19 @@ export interface SavedViewWithAuthor extends SavedView {
   notifyOnHide: boolean;
 }
 
+// Mirrors the `SubSort` allow-list on the WebhookSubscriptions page:
+// every column the Active subscriptions table can sort by must round-trip
+// through normalize() so saving a chip while sorted by Branch or Events
+// (Task #354) restores the same sort on apply. Stripping a value here
+// would silently downgrade the chip to the default sort on the next
+// save -> reload -> apply, hence the dedicated round-trip coverage in
+// `webhook-saved-views-shared.integration.test.ts`.
 const VALID_SORTS = new Set([
   "bytes_desc", "bytes_asc",
   "rows_desc", "rows_asc",
   "url_asc", "url_desc",
   "branch_asc", "branch_desc",
+  "events_asc", "events_desc",
 ]);
 
 const VALID_SCOPES = new Set<SavedViewScope>(["user", "org"]);
