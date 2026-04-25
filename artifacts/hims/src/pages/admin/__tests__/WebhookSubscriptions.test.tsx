@@ -3724,6 +3724,35 @@ describe("WebhookSubscriptions retention staleness", () => {
       .not.toBeInTheDocument();
   });
 
+  it("Task #426: suppresses the no-tick stall warning when the purge interval is shorter than the 5-minute startup floor, even if uptime exceeds 2× the interval", async () => {
+    sharedViewEventsStats = {
+      retentionDays: 30,
+      // 30 second interval → naive 60 second threshold. With the
+      // Task #426 floor in place the effective threshold becomes
+      // max(60s, 5min) = 5min, so a 90-second-old replica is *not*
+      // far enough along to expect a tick yet.
+      purgeIntervalMs: 30_000,
+      lastPurgeAt: null,
+      lastPurgeCleared: 0,
+      totalEvents: 0,
+      oldestEventAt: null,
+      // 90s of uptime — past 2× the configured interval but well
+      // short of any realistic restart + first-tick warmup window.
+      // Without the floor the banner would false-fire here, which is
+      // the noise this task is fixing.
+      processUptimeMs: 90_000,
+    };
+
+    renderPage();
+
+    // Wait for the card to render so we know the query has resolved
+    // and the useMemo has run, then assert the banner is suppressed.
+    expect(await screen.findByTestId("text-shared-view-events-last-purge"))
+      .toHaveTextContent("Not yet run since startup");
+    expect(screen.queryByTestId("text-shared-view-events-stale-warning"))
+      .not.toBeInTheDocument();
+  });
+
   it("Task #366: shows the no-tick stall warning once the API replica has been up longer than 2× the purge interval", async () => {
     sharedViewEventsStats = {
       retentionDays: 30,

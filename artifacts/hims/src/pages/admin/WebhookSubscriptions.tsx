@@ -66,6 +66,20 @@ const DEL_BRANCH_KEY = "hims.webhookDeliveries.branch";
 const DEL_PAGE_SIZE_KEY = "hims.webhookDeliveries.pageSize";
 const VALID_DEL_STATUSES = ["all", "delivered", "failed", "pending"];
 
+// Task #426: floor for the "purger hasn't run since startup" stall
+// banner. We normally fire the warning once the API replica has been
+// up for more than 2× the configured purge interval, but at very short
+// intervals (e.g. the 60s test setting from
+// WEBHOOK_SHARED_VIEW_EVENTS_PURGE_INTERVAL_MS=60000) that 2× window
+// is shorter than a typical replica restart + first-tick warmup, so
+// the banner would flap every time the page is opened just after a
+// restart. Five minutes is comfortably past any realistic startup
+// hiccup while still being short enough that a genuinely stuck purger
+// is surfaced quickly. Default intervals (24h shared-view, 1h
+// delivery-body) are well above this floor, so their behaviour is
+// unchanged.
+const NO_TICK_MIN_THRESHOLD_MS = 5 * 60_000;
+
 interface Subscription {
   id: number;
   url: string;
@@ -5769,10 +5783,16 @@ export default function WebhookSubscriptions() {
       // than `performance.now()`, which resets on every tab navigation
       // and so used to silently swallow the warning for any admin who
       // opened the page right after a server restart.
+      // Task #426: floor the no-tick threshold at NO_TICK_MIN_THRESHOLD_MS
+      // (5 minutes). Very short purge intervals (e.g. a 30s test setting)
+      // would otherwise have a 60s threshold, which is shorter than a
+      // typical replica restart + first-tick warmup, causing the banner
+      // to flap on the first tick after a restart for no real reason.
       const uptimeMs = Number.isFinite(data.processUptimeMs)
         ? data.processUptimeMs
         : 0;
-      if (uptimeMs > threshold) {
+      const noTickThreshold = Math.max(threshold, NO_TICK_MIN_THRESHOLD_MS);
+      if (uptimeMs > noTickThreshold) {
         return "The purger hasn't run since startup. It may be misconfigured or not armed on this replica.";
       }
       return null;
@@ -5826,10 +5846,15 @@ export default function WebhookSubscriptions() {
       // which resets on every tab navigation and so used to silently
       // swallow the warning for any admin who opened the page right
       // after a server restart.
+      // Task #426: floor the no-tick threshold at NO_TICK_MIN_THRESHOLD_MS
+      // (5 minutes) so very short intervals (e.g. a 60s test setting)
+      // don't false-fire the banner on the first tick after a restart,
+      // when the replica simply hasn't had time to land its first prune.
       const uptimeMs = Number.isFinite(data.processUptimeMs)
         ? data.processUptimeMs
         : 0;
-      if (uptimeMs > threshold) {
+      const noTickThreshold = Math.max(threshold, NO_TICK_MIN_THRESHOLD_MS);
+      if (uptimeMs > noTickThreshold) {
         return "The shared-view events purger hasn't run since startup. It may be misconfigured or not armed on this replica.";
       }
       return null;
