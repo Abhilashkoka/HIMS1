@@ -1463,6 +1463,11 @@ export default function WebhookSubscriptions() {
     let retryTimer: number | null = null;
     let retries = 0;
     let cancelled = false;
+    // Tracks whether the stream is currently live (the server has
+    // emitted `ready`). Kept as a local variable rather than reading
+    // the React state because the opportunistic-reconnect handlers
+    // below need the freshest value within the same effect closure.
+    let isConnected = false;
     const SSE_RETRY_BASE_MS = 5_000;
     const SSE_RETRY_MAX_MS = 60_000;
 
@@ -1478,6 +1483,7 @@ export default function WebhookSubscriptions() {
       }
       es.addEventListener("ready", () => {
         retries = 0;
+        isConnected = true;
         setSharedSseConnected(true);
       });
       es.addEventListener("shared_view_event", () => {
@@ -1526,6 +1532,7 @@ export default function WebhookSubscriptions() {
       es.onerror = () => {
         es?.close();
         es = null;
+        isConnected = false;
         setSharedSseConnected(false);
         if (cancelled) return;
         retries += 1;
@@ -1536,6 +1543,53 @@ export default function WebhookSubscriptions() {
         retryTimer = window.setTimeout(connect, delay);
       };
     };
+    // Opportunistic reconnect: when the tab regains focus or the
+    // browser reports the network came back, short-circuit any
+    // in-flight exponential-backoff timer and try a fresh connect
+    // immediately. Without this, an admin returning to the tab
+    // after a long outage (e.g. proxy maintenance) can sit on the
+    // 60s retry ceiling for nearly a full minute before realtime
+    // updates resume — even though the network is already healthy.
+    // The gate is `isConnected`, which only flips true after the
+    // server emits `ready` — so a pre-ready EventSource is treated
+    // as "not connected" and may be recycled here. That's
+    // intentional: a stuck handshake is exactly the case where an
+    // online/focus signal is the most useful "try again now" prompt.
+    const opportunisticReconnect = () => {
+      if (cancelled) return;
+      if (isConnected) return;
+      if (retryTimer !== null) {
+        window.clearTimeout(retryTimer);
+        retryTimer = null;
+      }
+      // Reset the backoff counter — this isn't another failed retry,
+      // it's an externally-signalled "the network is probably back
+      // now" prompt, so the next attempt should fire immediately and
+      // (if it fails) start the backoff over from the base delay.
+      retries = 0;
+      // Tear down any half-open ES so connect() can construct a
+      // fresh one rather than racing two sockets.
+      if (es) {
+        try {
+          es.close();
+        } catch {
+          /* close() is safe to call repeatedly; ignore errors */
+        }
+        es = null;
+      }
+      connect();
+    };
+    const onOnline = () => opportunisticReconnect();
+    const onVisibilityChange = () => {
+      if (typeof document === "undefined") return;
+      if (document.visibilityState === "visible") opportunisticReconnect();
+    };
+    if (typeof window !== "undefined") {
+      window.addEventListener("online", onOnline);
+    }
+    if (typeof document !== "undefined") {
+      document.addEventListener("visibilitychange", onVisibilityChange);
+    }
     connect();
     return () => {
       cancelled = true;
@@ -1543,6 +1597,12 @@ export default function WebhookSubscriptions() {
       if (retryTimer !== null) window.clearTimeout(retryTimer);
       es?.close();
       es = null;
+      if (typeof window !== "undefined") {
+        window.removeEventListener("online", onOnline);
+      }
+      if (typeof document !== "undefined") {
+        document.removeEventListener("visibilitychange", onVisibilityChange);
+      }
     };
   }, [userIdForMigration, accessToken, qc]);
   useEffect(() => {

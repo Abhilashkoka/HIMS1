@@ -317,6 +317,18 @@ vi.mock("@/lib/authFetch", () => ({
     if (url.includes("/shared-view-events/retention-stats")) {
       return json(sharedViewEventsStats);
     }
+    // Task #498: the audit-history/filters endpoint is hit on every
+    // mount via the auditHistoryFiltersQuery. Without an explicit
+    // route, the catch-all `{}` reply surfaces as `data.filters ===
+    // undefined`, which crashes the hydration effect when it calls
+    // `isBlankHistoryFilters(server)`. Reply with the blank shape so
+    // the page renders cleanly. Tests that need to assert non-blank
+    // server-side filters can still override this in future work.
+    if (url.includes("/audit-history/filters")) {
+      return json({
+        filters: { actorUserId: null, viewName: "", action: "all" },
+      });
+    }
     if (url.includes("/retention-stats")) return json(retentionStats);
     if (url.includes("/deliveries")) return json(deliveriesListResponse);
     if (url.includes("/default-view")) return json(defaultViewResponse);
@@ -440,6 +452,14 @@ vi.mock("@/lib/authFetch", () => ({
   }),
 }));
 
+// Task #498: tests that exercise the SSE useEffect need a truthy
+// accessToken to get past the early-return guard. Hoist a mutable
+// auth state so individual tests can opt in (default `null` mirrors
+// the previous mock, where `accessToken` was undefined and the SSE
+// loop never ran).
+const { authState } = vi.hoisted(() => ({
+  authState: { accessToken: null as string | null },
+}));
 vi.mock("@/contexts/AuthContext", () => ({
   useAuth: () => ({
     user: {
@@ -452,6 +472,7 @@ vi.mock("@/contexts/AuthContext", () => ({
       branchName: "Main Branch",
       permissions: [],
     },
+    accessToken: authState.accessToken,
     hasRole: (..._roles: string[]) => false,
     hasPermission: () => true,
     isAuthenticated: true,
@@ -4714,5 +4735,263 @@ describe("WebhookSubscriptions retention staleness", () => {
       window.localStorage.clear();
       window.history.replaceState(null, "", "/");
     }
+  });
+});
+
+// ── Task #498 ────────────────────────────────────────────────────────
+// Cap the SSE reconnect backoff so a long outage doesn't leave admins
+// waiting up to a full minute when the network recovers. The page's
+// shared-views SSE useEffect uses exponential backoff (5s → 10s → 20s
+// → 40s, capped at 60s). Without an opportunistic reconnect signal,
+// every admin's tab can be sitting on the 60s ceiling after a proxy
+// outage — so the next peer edit lands a minute late.
+//
+// The fix listens for `window` 'online' and `document` 'visibilitychange'
+// events and, when either fires while the stream is disconnected,
+// cancels the pending backoff timer and tries a fresh connect
+// immediately (resetting the retry counter).
+//
+// We pin the new behaviour with a focused test that:
+//   1. Installs a global EventSource mock so the SSE useEffect runs.
+//   2. Sets a truthy accessToken so the useEffect doesn't bail.
+//   3. Drives the EventSource into the disconnected/backoff state.
+//   4. Dispatches `online` + `visibilitychange` and asserts the next
+//      EventSource is constructed synchronously — i.e. without
+//      waiting on the (still-pending) backoff timer.
+describe("Task #498: SSE opportunistic reconnect on online / visibilitychange", () => {
+  // Capture every EventSource the page constructs so we can assert
+  // on the connect cadence directly. Reset before each test.
+  class MockEventSource {
+    static instances: MockEventSource[] = [];
+    url: string;
+    onerror: ((evt: Event) => void) | null = null;
+    onopen: ((evt: Event) => void) | null = null;
+    onmessage: ((evt: MessageEvent) => void) | null = null;
+    closed = false;
+    listeners: Map<string, Array<(evt: Event | MessageEvent) => void>> =
+      new Map();
+    constructor(url: string) {
+      this.url = url;
+      MockEventSource.instances.push(this);
+    }
+    addEventListener(
+      type: string,
+      fn: (evt: Event | MessageEvent) => void,
+    ): void {
+      const arr = this.listeners.get(type) ?? [];
+      arr.push(fn);
+      this.listeners.set(type, arr);
+    }
+    removeEventListener(
+      type: string,
+      fn: (evt: Event | MessageEvent) => void,
+    ): void {
+      const arr = this.listeners.get(type);
+      if (!arr) return;
+      this.listeners.set(
+        type,
+        arr.filter((f) => f !== fn),
+      );
+    }
+    dispatchEvent(_evt: Event): boolean {
+      return true;
+    }
+    close(): void {
+      this.closed = true;
+    }
+    // Test helpers ----------------------------------------------------
+    fireError(): void {
+      this.onerror?.(new Event("error"));
+    }
+    fireReady(): void {
+      const fns = this.listeners.get("ready") ?? [];
+      for (const fn of fns) fn(new Event("ready"));
+    }
+  }
+
+  let realEventSource: typeof EventSource | undefined;
+  let realVisibilityDescriptor: PropertyDescriptor | undefined;
+
+  beforeEach(() => {
+    // Real timers — the test asserts that the new EventSource is
+    // constructed *immediately* on the dispatched event, ahead of any
+    // pending backoff timer firing. Real timers keep the assertion
+    // honest: a regression that waits on the backoff timer would
+    // never reach `instances.length === 2` within the test budget.
+    vi.useRealTimers();
+    MockEventSource.instances.length = 0;
+    realEventSource = (
+      globalThis as unknown as { EventSource?: typeof EventSource }
+    ).EventSource;
+    (globalThis as unknown as { EventSource: unknown }).EventSource =
+      MockEventSource;
+    // jsdom's `document.visibilityState` is a read-only getter; stash
+    // the original descriptor so we can override + restore it.
+    realVisibilityDescriptor = Object.getOwnPropertyDescriptor(
+      Document.prototype,
+      "visibilityState",
+    );
+    authState.accessToken = "tok-task498";
+  });
+
+  afterEach(() => {
+    cleanup();
+    authState.accessToken = null;
+    if (realEventSource) {
+      (globalThis as unknown as { EventSource: unknown }).EventSource =
+        realEventSource;
+    } else {
+      delete (globalThis as unknown as { EventSource?: unknown }).EventSource;
+    }
+    if (realVisibilityDescriptor) {
+      Object.defineProperty(
+        Document.prototype,
+        "visibilityState",
+        realVisibilityDescriptor,
+      );
+    }
+    MockEventSource.instances.length = 0;
+    vi.clearAllMocks();
+  });
+
+  // The page mounts TWO SSE useEffects (shared-views events stream
+  // and subscriptions changes stream) on mount, so the instance log
+  // captures both. Filter by the saved-views URL so we're only
+  // asserting on the stream the Task #498 fix touches.
+  const SHARED_VIEWS_URL_RE = /\/saved-views\/events\/stream/;
+  const sharedViewsInstances = (): MockEventSource[] =>
+    MockEventSource.instances.filter((es) => SHARED_VIEWS_URL_RE.test(es.url));
+
+  it("opens an immediate fresh EventSource when 'online' fires while disconnected, instead of waiting on the exponential-backoff timer", async () => {
+    renderPage();
+
+    // Wait for the shared-views SSE useEffect to construct its
+    // stream. There's a sibling subscriptions-stream EventSource on
+    // the same mount; we filter on URL so the assertion only
+    // counts the stream the Task #498 fix touches.
+    await waitFor(() => {
+      expect(sharedViewsInstances().length).toBeGreaterThanOrEqual(1);
+    });
+    const first = sharedViewsInstances()[0];
+    expect(first.url).toMatch(/token=tok-task498/);
+
+    // Drop the connection. onerror runs setState, so wrap in act().
+    await act(async () => {
+      first.fireError();
+    });
+    expect(first.closed).toBe(true);
+    // The retry timer is now pending (5s base delay). No new
+    // shared-views EventSource has been constructed — proves we're
+    // in the backoff state the opportunistic-reconnect path is
+    // meant to short-circuit.
+    expect(sharedViewsInstances().length).toBe(1);
+
+    // Dispatch the browser's 'online' signal. The handler should
+    // cancel the pending backoff timer and call connect() inline,
+    // so a brand-new EventSource shows up synchronously — not 5s
+    // later when the timer would have fired.
+    await act(async () => {
+      window.dispatchEvent(new Event("online"));
+    });
+    expect(sharedViewsInstances().length).toBe(2);
+    const second = sharedViewsInstances()[1];
+    expect(second.url).toMatch(/token=tok-task498/);
+    expect(second.closed).toBe(false);
+
+    // Sanity: the original backoff timer was cancelled, not just
+    // beaten to the punch — wait past a couple of event-loop ticks
+    // and confirm no extra shared-views EventSource has been
+    // constructed by a stale timer.
+    await new Promise((r) => setTimeout(r, 50));
+    expect(sharedViewsInstances().length).toBe(2);
+  });
+
+  it("opens an immediate fresh EventSource when the tab becomes visible while disconnected", async () => {
+    // Start the page with the tab hidden so the visibilitychange
+    // dispatched below corresponds to a tab that just regained focus.
+    Object.defineProperty(Document.prototype, "visibilityState", {
+      configurable: true,
+      get: () => "hidden",
+    });
+
+    renderPage();
+    await waitFor(() => {
+      expect(sharedViewsInstances().length).toBeGreaterThanOrEqual(1);
+    });
+    const first = sharedViewsInstances()[0];
+
+    await act(async () => {
+      first.fireError();
+    });
+    expect(first.closed).toBe(true);
+    expect(sharedViewsInstances().length).toBe(1);
+
+    // Now the tab "regains focus" — flip visibilityState to visible
+    // and fire the event. The handler should cancel the pending
+    // backoff timer and reconnect immediately.
+    Object.defineProperty(Document.prototype, "visibilityState", {
+      configurable: true,
+      get: () => "visible",
+    });
+    await act(async () => {
+      document.dispatchEvent(new Event("visibilitychange"));
+    });
+    expect(sharedViewsInstances().length).toBe(2);
+    expect(sharedViewsInstances()[1].closed).toBe(false);
+  });
+
+  it("ignores 'online' / 'visibilitychange' while the SSE is currently live (no reconnect storm)", async () => {
+    renderPage();
+    await waitFor(() => {
+      expect(sharedViewsInstances().length).toBeGreaterThanOrEqual(1);
+    });
+    const first = sharedViewsInstances()[0];
+
+    // Server confirms the stream is live. The opportunistic-
+    // reconnect path must skip in this state — otherwise a normal
+    // tab-focus or a passing 'online' blip would tear down a
+    // perfectly healthy connection.
+    await act(async () => {
+      first.fireReady();
+    });
+
+    Object.defineProperty(Document.prototype, "visibilityState", {
+      configurable: true,
+      get: () => "visible",
+    });
+    await act(async () => {
+      window.dispatchEvent(new Event("online"));
+      document.dispatchEvent(new Event("visibilitychange"));
+    });
+
+    // Same single shared-views stream we started with — no extra
+    // EventSource was constructed and the original wasn't closed.
+    expect(sharedViewsInstances().length).toBe(1);
+    expect(first.closed).toBe(false);
+  });
+
+  it("removes the 'online' / 'visibilitychange' listeners on unmount so they can't reconnect against a torn-down effect", async () => {
+    const { unmount } = renderPage();
+    await waitFor(() => {
+      expect(sharedViewsInstances().length).toBeGreaterThanOrEqual(1);
+    });
+    const first = sharedViewsInstances()[0];
+    await act(async () => {
+      first.fireError();
+    });
+    expect(sharedViewsInstances().length).toBe(1);
+
+    // Tear the component down.
+    unmount();
+    expect(first.closed).toBe(true);
+
+    // Dispatch the events that previously would have re-attached.
+    // No new shared-views EventSource should be constructed because
+    // the cleanup removed the listeners.
+    await act(async () => {
+      window.dispatchEvent(new Event("online"));
+      document.dispatchEvent(new Event("visibilitychange"));
+    });
+    expect(sharedViewsInstances().length).toBe(1);
   });
 });
