@@ -1148,10 +1148,62 @@ export default function WebhookSubscriptions() {
       if (sharedEventToastIds.current.has(ev.id)) continue;
       sharedEventToastIds.current.add(ev.id);
       const who = ev.actorName?.trim() || "Another admin";
-      const description =
+      // Task #434: when the SSE event carries a post-edit filter
+      // snapshot, surface it inside the toast so admins can decide
+      // whether the change is worth applying without first opening
+      // the audit panel. If the receiving admin already has the
+      // shared chip hydrated locally we additionally diff the
+      // incoming snapshot against their local copy and append a
+      // "(changed: sort, minMb)" hint — same vocabulary the audit
+      // panel uses, so the two surfaces read consistently. Legacy
+      // events that arrive without a `snapshot` (rows pre-#359)
+      // fall through to the original single-line toast unchanged.
+      const newSnapshot = ev.snapshot ?? null;
+      const localChip =
+        ev.action === "updated"
+          ? savedViews.find(
+              (v) =>
+                v.name === ev.viewName && (v.scope ?? "user") === "org",
+            )
+          : undefined;
+      const localSnapshot: SharedViewEventSnapshotDTO | null = localChip
+        ? {
+            subSort: localChip.subSort,
+            minMb: localChip.minMb,
+            minRows: localChip.minRows,
+            subUrlQuery: localChip.subUrlQuery,
+          }
+        : null;
+      const changedFields =
+        newSnapshot && localSnapshot
+          ? diffSnapshotFields(newSnapshot, localSnapshot)
+          : [];
+      const baseLine =
         ev.action === "deleted"
           ? `${who} removed the shared view "${ev.viewName}".`
           : `${who} updated the shared view "${ev.viewName}". Click "Apply" to load the latest filters.`;
+      const description =
+        ev.action === "updated" && newSnapshot ? (
+          <div className="space-y-1">
+            <div>{baseLine}</div>
+            <div
+              className="text-xs"
+              data-testid={`text-shared-view-toast-summary-${ev.id}`}
+            >
+              New filters: {formatSnapshotSummary(newSnapshot)}
+            </div>
+            {changedFields.length > 0 && (
+              <div
+                className="text-xs text-amber-600 dark:text-amber-400"
+                data-testid={`text-shared-view-toast-diff-${ev.id}`}
+              >
+                (changed: {changedFields.join(", ")})
+              </div>
+            )}
+          </div>
+        ) : (
+          baseLine
+        );
       toast({
         title:
           ev.action === "deleted"
