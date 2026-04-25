@@ -427,7 +427,10 @@ export async function updateSubscription(
  * "X of Y match the filter" without an extra round trip.
  */
 export type SubscriptionSort =
-  | "bytes_desc" | "bytes_asc" | "rows_desc" | "rows_asc";
+  | "bytes_desc" | "bytes_asc" | "rows_desc" | "rows_asc"
+  | "url_desc" | "url_asc"
+  | "branch_desc" | "branch_asc"
+  | "events_desc" | "events_asc";
 export interface ListSubscriptionsOptions {
   sort?: SubscriptionSort | null;
   // Strict ">" semantics — a sub at exactly the threshold is hidden.
@@ -453,13 +456,28 @@ export const MAX_SUBSCRIPTIONS_PAGE_SIZE = 200;
 
 const ALLOWED_SUB_SORTS = new Set<SubscriptionSort>([
   "bytes_desc", "bytes_asc", "rows_desc", "rows_asc",
+  "url_desc", "url_asc",
+  "branch_desc", "branch_asc",
+  "events_desc", "events_asc",
 ]);
 
 export async function listSubscriptions(
   orgId: number,
   branchScope?: number[] | null,
   opts: ListSubscriptionsOptions = {},
-): Promise<{ rows: unknown[]; total: number }> {
+): Promise<{
+  rows: unknown[];
+  total: number;
+  // Pre-filter total stays in `total`; `filteredTotal` reflects the
+  // count after threshold/url filters so the pager can render
+  // "X of Y match the filter" without a second round trip.
+  filteredTotal: number;
+  // Echoed back so callers can verify the server clamped/honoured
+  // their pagination request. `limit: null` means "no limit applied"
+  // (historical all-rows behaviour preserved for older callers).
+  limit: number | null;
+  offset: number;
+}> {
   await bootstrapWebhooks();
   // bytes_held: per-subscription approximation of disk used by un-purged
   // delivery rows. Mirrors the org-wide bytesHeld figure surfaced by
@@ -479,25 +497,51 @@ export async function listSubscriptions(
   // aggregation so it stays single-query.
   // Build the branch-scope clause once and reuse it for both the row
   // query and the pre-filter total. Branch admins with an empty scope
-  // legitimately see nothing — return early so we don't issue SQL with
-  // an empty IN list.
+  // legitimately see nothing — short-circuit with the same shape the
+  // row query returns so callers don't have to special-case the early
+  // out.
+  const emptyResult = { rows: [], total: 0, filteredTotal: 0, limit: null, offset: 0 };
   let branchClause = sql``;
   if (branchScope !== undefined && branchScope !== null) {
-    if (branchScope.length === 0) return { rows: [], total: 0 };
+    if (branchScope.length === 0) return emptyResult;
     const ids = branchScope.map(n => Number(n)).filter(n => Number.isInteger(n) && n > 0);
-    if (ids.length === 0) return { rows: [], total: 0 };
+    if (ids.length === 0) return emptyResult;
     const arrLit = `{${ids.join(",")}}`;
     branchClause = sql`AND s.branch_id = ANY(${arrLit}::int[])`;
   }
 
   // Sort: validated against an allow-list so the ORDER BY can never be
   // attacker-controlled. `null` keeps the historical newest-first order.
+  //
+  // url/branch/events sorts mirror the client-side comparators that
+  // used to run after the page returned (Tasks #272, #274). Pushing
+  // them down to SQL means a "sort by Events" on an org with hundreds
+  // of subscriptions actually surfaces the chattiest one — not just
+  // the chattiest visible on the current page (Task #354).
+  //   - url_*    : case-insensitive on the URL string.
+  //   - branch_* : org-wide (NULL branch_id) rows are grouped together
+  //                at the top for asc / bottom for desc, matching the
+  //                client's "all-branches first" treatment. Ties
+  //                inside each group break on lower(branch_name) with
+  //                a stable `Branch #<id>` fallback when the branches
+  //                row is missing (e.g. soft-deleted).
+  //   - events_* : event-type fan-out (count). Tie-breaker is the
+  //                alphabetically-first event name (lower-cased,
+  //                always ascending) so equally-noisy subscribers are
+  //                grouped predictably — same rule as the previous
+  //                client-side comparator.
   const sortKey = opts.sort && ALLOWED_SUB_SORTS.has(opts.sort) ? opts.sort : null;
   let orderClause = sql`ORDER BY id DESC`;
   if (sortKey === "bytes_desc") orderClause = sql`ORDER BY bytes_held DESC, id DESC`;
   else if (sortKey === "bytes_asc") orderClause = sql`ORDER BY bytes_held ASC, id DESC`;
   else if (sortKey === "rows_desc") orderClause = sql`ORDER BY delivery_rows DESC, id DESC`;
   else if (sortKey === "rows_asc") orderClause = sql`ORDER BY delivery_rows ASC, id DESC`;
+  else if (sortKey === "url_desc") orderClause = sql`ORDER BY lower(url) DESC, id DESC`;
+  else if (sortKey === "url_asc") orderClause = sql`ORDER BY lower(url) ASC, id DESC`;
+  else if (sortKey === "branch_asc") orderClause = sql`ORDER BY (branch_id IS NULL) DESC, branch_name_sortkey ASC, id DESC`;
+  else if (sortKey === "branch_desc") orderClause = sql`ORDER BY (branch_id IS NULL) ASC, branch_name_sortkey DESC, id DESC`;
+  else if (sortKey === "events_desc") orderClause = sql`ORDER BY event_count DESC, first_event ASC, id DESC`;
+  else if (sortKey === "events_asc") orderClause = sql`ORDER BY event_count ASC, first_event ASC, id DESC`;
 
   // Threshold filters: applied in the outer SELECT so they can reference
   // the bytes_held / delivery_rows aliases. Strict ">" matches the
@@ -545,13 +589,31 @@ export async function listSubscriptions(
     : 0;
   const limitClause = limit != null ? sql`LIMIT ${limit} OFFSET ${offset}` : sql``;
 
+  // event_count / first_event / branch_name_sortkey are surfaced from
+  // the inner SELECT so the outer ORDER BY can reference them by alias
+  // — see the events/branch ORDER BY clauses above. They're computed
+  // unconditionally (rather than gated on the active sort) because the
+  // cost is negligible vs. the maintenance cost of keeping the
+  // sort/projection branches in sync, and Postgres prunes unused
+  // expressions in the planner. The branches LEFT JOIN is similarly
+  // cheap — webhook_subscriptions is a small table, the join is on the
+  // PK, and most listings touch under a thousand rows.
   const rowsRes = await db.execute(sql`
     SELECT id, branch_id, url, event_types, active, created_at,
            bytes_held, delivery_rows
     FROM (
       SELECT s.id, s.branch_id, s.url, s.event_types, s.active, s.created_at,
              COALESCE(b.bytes_held, 0)::bigint AS bytes_held,
-             COALESCE(b.delivery_rows, 0)::bigint AS delivery_rows
+             COALESCE(b.delivery_rows, 0)::bigint AS delivery_rows,
+             COALESCE(array_length(s.event_types, 1), 0) AS event_count,
+             lower(COALESCE(
+               (SELECT MIN(e) FROM unnest(s.event_types) e),
+               ''
+             )) AS first_event,
+             CASE
+               WHEN s.branch_id IS NULL THEN ''
+               ELSE lower(COALESCE(br.name, 'branch #' || s.branch_id::text))
+             END AS branch_name_sortkey
       FROM webhook_subscriptions s
       LEFT JOIN (
         SELECT subscription_id,
@@ -562,6 +624,7 @@ export async function listSubscriptions(
         FROM webhook_deliveries
         GROUP BY subscription_id
       ) b ON b.subscription_id = s.id
+      LEFT JOIN auth_branches br ON br.id = s.branch_id
       WHERE s.org_id = ${orgId}
         ${branchClause}
         ${urlClause}

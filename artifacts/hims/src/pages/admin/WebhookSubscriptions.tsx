@@ -258,11 +258,12 @@ export default function WebhookSubscriptions() {
   // bytesHeld total. Pushed down to the server (see listSubscriptions)
   // so orgs with hundreds of subscriptions don't pay a download/render
   // cost for rows they immediately filter out.
-  // The Storage header (bytes/rows) is sorted server-side via
-  // listSubscriptions. The URL and Branch sort modes (added in #272)
-  // are applied client-side to the rows the server returned, since
-  // the server does not understand those modes — see the `subsQuery`
-  // queryFn below where they are deliberately not forwarded.
+  // All four column sort modes (Storage, URL, Branch, Events) are
+  // honoured server-side by listSubscriptions — see the `subsQuery`
+  // queryFn below, which forwards every non-null subSort value
+  // verbatim. The per-row `subs` lookup further down does no client-
+  // side reshuffling, so the order on the page matches the order the
+  // database returned for the current limit/offset window (Task #354).
   type SubSort =
     | null
     | "bytes_desc" | "bytes_asc"
@@ -4342,12 +4343,13 @@ export default function WebhookSubscriptions() {
     queryKey: ["public-api-webhooks", subSort, minMb, minRows, subUrlQuery, subPageSize, subPage],
     queryFn: () => {
       const qs = new URLSearchParams();
-      // Only the bytes/rows storage sorts are understood by the server;
-      // url/branch sorts are applied client-side below.
-      if (
-        subSort === "bytes_desc" || subSort === "bytes_asc" ||
-        subSort === "rows_desc" || subSort === "rows_asc"
-      ) {
+      // All four column sorts are now server-side (Task #354 added
+      // url/branch/events alongside the existing bytes/rows storage
+      // sorts), so any non-null subSort is forwarded directly. Pushing
+      // them down means a "sort by Events" on a paginated org actually
+      // surfaces the chattiest subscriber globally, not just the
+      // chattiest visible on the current page.
+      if (subSort !== null) {
         qs.set("sort", subSort);
       }
       const mb = Number(minMb);
@@ -4696,11 +4698,11 @@ export default function WebhookSubscriptions() {
   // `subsFilteredTotal` is the post-threshold-filter count and drives
   // the pager. Sort + filter inputs are persisted in localStorage and
   // mirrored in the URL at the state declarations above so the admin's
-  // chosen view survives reloads and is shareable via link. The URL and
-  // Branch sorts (#272) are layered on client-side below since the
-  // server doesn't know about those modes — note they only sort within
-  // the current page, since pagination happens server-side before the
-  // rows reach us.
+  // chosen view survives reloads and is shareable via link. All four
+  // column sorts (Storage, URL, Branch, Events) are now honoured by
+  // the server (Task #354), so a "sort by Events" on a paginated org
+  // surfaces the chattiest subscriber globally — not just the
+  // chattiest visible on the current 25-row page.
   const rawSubs = subsQuery.data?.rows ?? [];
   const subsTotal = Number(subsQuery.data?.total ?? rawSubs.length);
   const subsFilteredTotal = Number(
@@ -4717,78 +4719,15 @@ export default function WebhookSubscriptions() {
   }, [subPage, subTotalPages]);
   const subPageStart = subsFilteredTotal === 0 ? 0 : subPage * subPageSize + 1;
   const subPageEnd = Math.min(subsFilteredTotal, (subPage + 1) * subPageSize);
-  // Pre-compute the branch-name lookup once so the branch sort doesn't
-  // do an O(n) `branches.find` per comparison.
-  const branchNameById = useMemo(() => {
-    const m = new Map<number, string>();
-    for (const b of branches) m.set(b.id, b.name);
-    return m;
-  }, [branches]);
-  const subs = useMemo(() => {
-    if (subSort === "url_asc" || subSort === "url_desc") {
-      const dir = subSort === "url_asc" ? 1 : -1;
-      const sorted = [...rawSubs];
-      sorted.sort((a, b) => {
-        const av = (a.url ?? "").toLowerCase();
-        const bv = (b.url ?? "").toLowerCase();
-        if (av === bv) return 0;
-        return av < bv ? -1 * dir : 1 * dir;
-      });
-      return sorted;
-    }
-    if (subSort === "events_asc" || subSort === "events_desc") {
-      // Sort by event-type fan-out (count). Ties are broken by the
-      // alphabetically-first event name so subscribers listening to
-      // the same number of events are grouped predictably (a single
-      // "appointment.created" subscriber sits next to another single
-      // "appointment.created" subscriber, not next to a single
-      // "patient.deleted" subscriber).
-      const dir = subSort === "events_asc" ? 1 : -1;
-      const sorted = [...rawSubs];
-      const firstEvent = (s: Subscription): string => {
-        const evs = s.event_types ?? s.eventTypes ?? [];
-        if (evs.length === 0) return "";
-        let min = evs[0];
-        for (let i = 1; i < evs.length; i++) {
-          if (evs[i] < min) min = evs[i];
-        }
-        return min.toLowerCase();
-      };
-      sorted.sort((a, b) => {
-        const ac = (a.event_types ?? a.eventTypes ?? []).length;
-        const bc = (b.event_types ?? b.eventTypes ?? []).length;
-        if (ac !== bc) return (ac - bc) * dir;
-        const an = firstEvent(a);
-        const bn = firstEvent(b);
-        if (an === bn) return 0;
-        return an < bn ? -1 : 1;
-      });
-      return sorted;
-    }
-    if (subSort === "branch_asc" || subSort === "branch_desc") {
-      // Group org-wide (branch_id == null) rows together; for asc we
-      // float them to the top (they apply to "all branches" so they
-      // read naturally before any specific branch), for desc they
-      // sink to the bottom. Within each group, sort by branch name.
-      const dir = subSort === "branch_asc" ? 1 : -1;
-      const orgFirst = subSort === "branch_asc";
-      const sorted = [...rawSubs];
-      sorted.sort((a, b) => {
-        const aOrg = a.branch_id == null;
-        const bOrg = b.branch_id == null;
-        if (aOrg !== bOrg) return aOrg === orgFirst ? -1 : 1;
-        if (aOrg && bOrg) return 0;
-        const an = (branchNameById.get(a.branch_id as number) ?? `Branch #${a.branch_id}`).toLowerCase();
-        const bn = (branchNameById.get(b.branch_id as number) ?? `Branch #${b.branch_id}`).toLowerCase();
-        if (an === bn) return 0;
-        return an < bn ? -1 * dir : 1 * dir;
-      });
-      return sorted;
-    }
-    // bytes/rows sorts and the default ordering already come from the
-    // server in the right order — no client-side reshuffle needed.
-    return rawSubs;
-  }, [rawSubs, subSort, branchNameById]);
+  // All four column sorts (URL, Branch, Events, Storage) are now
+  // applied server-side — see the `subsQuery` queryFn above and
+  // listSubscriptions in the API service. The previous client-side
+  // fallback only reshuffled the visible page, which on a big org
+  // (hundreds of subs paginated 25 at a time) hid the actual
+  // top-of-list row on whichever page it was sitting (Task #354).
+  // The pre-computed branch-name lookup the client comparator used is
+  // gone too — branches.name is joined into the SQL ORDER BY now.
+  const subs = rawSubs;
 
 
   const deliveries = deliveriesQuery.data?.rows ?? [];

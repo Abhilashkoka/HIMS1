@@ -3,7 +3,21 @@ import { describe, it, expect, vi, beforeEach } from "vitest";
 // In-memory subscriptions and deliveries used by the mock below.
 // Keeps the test focused on listSubscriptions' new bytes_held column
 // without dragging in the full retention purge mock surface.
-type Sub = { id: number; org_id: number; branch_id: number | null; url: string };
+type Sub = {
+  id: number;
+  org_id: number;
+  branch_id: number | null;
+  url: string;
+  // Optional so existing test seeds (which only care about bytes/rows
+  // sorts) stay terse. The mock falls back to a single-element wildcard
+  // event_types when omitted, matching the original behaviour.
+  event_types?: string[];
+};
+// Branch lookup used by the auth_branches LEFT JOIN. Tests that exercise
+// the branch_* sorts populate this; everyone else leaves it empty so the
+// production CASE expression falls through to its 'branch #<id>'
+// fallback (or to '' for org-wide subs).
+const branches = new Map<number, string>();
 type Delivery = {
   id: number;
   subscription_id: number;
@@ -136,7 +150,7 @@ vi.mock("@workspace/db", () => ({
             id: s.id,
             branch_id: s.branch_id,
             url: s.url,
-            event_types: ["*"],
+            event_types: s.event_types ?? ["*"],
             active: true,
             created_at: new Date().toISOString(),
             bytes_held: bytesBySub.get(s.id) ?? 0,
@@ -153,6 +167,30 @@ vi.mock("@workspace/db", () => ({
         }
         // Sort: mirror the production ORDER BY clauses. All non-default
         // sorts use `id DESC` as the tie-breaker.
+        //
+        // url/branch/events sorts (Task #354) join the existing
+        // bytes/rows sorts. The mock recreates the SQL semantics in JS
+        // so the tests assert against listSubscriptions' contract
+        // rather than the SQL syntax: lower(...) for url, branch_id-
+        // null grouping with lower(branch_name) tie-breaker for branch,
+        // and event-count with lower(min event name) tie-breaker for
+        // events.
+        const branchSortKey = (s: Sub): string => {
+          if (s.branch_id == null) return "";
+          const name = branches.get(s.branch_id) ?? `branch #${s.branch_id}`;
+          return name.toLowerCase();
+        };
+        const eventCount = (s: Sub): number => (s.event_types ?? []).length;
+        const firstEvent = (s: Sub): string => {
+          const evs = s.event_types ?? [];
+          if (evs.length === 0) return "";
+          let min = evs[0];
+          for (let i = 1; i < evs.length; i++) {
+            if (evs[i] < min) min = evs[i];
+          }
+          return min.toLowerCase();
+        };
+        const subById = new Map(subs.map(s => [s.id, s]));
         if (text.includes("order by bytes_held desc")) {
           mapped.sort((a, b) => (b.bytes_held - a.bytes_held) || (b.id - a.id));
         } else if (text.includes("order by bytes_held asc")) {
@@ -161,6 +199,62 @@ vi.mock("@workspace/db", () => ({
           mapped.sort((a, b) => (b.delivery_rows - a.delivery_rows) || (b.id - a.id));
         } else if (text.includes("order by delivery_rows asc")) {
           mapped.sort((a, b) => (a.delivery_rows - b.delivery_rows) || (b.id - a.id));
+        } else if (text.includes("order by lower(url) desc")) {
+          mapped.sort((a, b) => {
+            const av = a.url.toLowerCase();
+            const bv = b.url.toLowerCase();
+            if (av !== bv) return av < bv ? 1 : -1;
+            return b.id - a.id;
+          });
+        } else if (text.includes("order by lower(url) asc")) {
+          mapped.sort((a, b) => {
+            const av = a.url.toLowerCase();
+            const bv = b.url.toLowerCase();
+            if (av !== bv) return av < bv ? -1 : 1;
+            return b.id - a.id;
+          });
+        } else if (text.includes("order by (branch_id is null) desc")) {
+          // branch_asc — org-wide first, then by branch name asc.
+          mapped.sort((a, b) => {
+            const aOrg = a.branch_id == null ? 1 : 0;
+            const bOrg = b.branch_id == null ? 1 : 0;
+            if (aOrg !== bOrg) return bOrg - aOrg;
+            const an = branchSortKey(subById.get(a.id)!);
+            const bn = branchSortKey(subById.get(b.id)!);
+            if (an !== bn) return an < bn ? -1 : 1;
+            return b.id - a.id;
+          });
+        } else if (text.includes("order by (branch_id is null) asc")) {
+          // branch_desc — org-wide last, then by branch name desc.
+          mapped.sort((a, b) => {
+            const aOrg = a.branch_id == null ? 1 : 0;
+            const bOrg = b.branch_id == null ? 1 : 0;
+            if (aOrg !== bOrg) return aOrg - bOrg;
+            const an = branchSortKey(subById.get(a.id)!);
+            const bn = branchSortKey(subById.get(b.id)!);
+            if (an !== bn) return an < bn ? 1 : -1;
+            return b.id - a.id;
+          });
+        } else if (text.includes("order by event_count desc")) {
+          mapped.sort((a, b) => {
+            const ac = eventCount(subById.get(a.id)!);
+            const bc = eventCount(subById.get(b.id)!);
+            if (ac !== bc) return bc - ac;
+            const an = firstEvent(subById.get(a.id)!);
+            const bn = firstEvent(subById.get(b.id)!);
+            if (an !== bn) return an < bn ? -1 : 1;
+            return b.id - a.id;
+          });
+        } else if (text.includes("order by event_count asc")) {
+          mapped.sort((a, b) => {
+            const ac = eventCount(subById.get(a.id)!);
+            const bc = eventCount(subById.get(b.id)!);
+            if (ac !== bc) return ac - bc;
+            const an = firstEvent(subById.get(a.id)!);
+            const bn = firstEvent(subById.get(b.id)!);
+            if (an !== bn) return an < bn ? -1 : 1;
+            return b.id - a.id;
+          });
         } else {
           mapped.sort((a, b) => b.id - a.id);
         }
@@ -190,6 +284,7 @@ import { listSubscriptions } from "../services/public-api/webhooks";
 beforeEach(() => {
   subs.length = 0;
   deliveries.length = 0;
+  branches.clear();
 });
 
 describe("listSubscriptions — per-subscription bytes_held", () => {
@@ -327,6 +422,153 @@ describe("listSubscriptions — per-subscription bytes_held", () => {
       const out = await listSubscriptions(7, null, { sort: "rows_asc" });
       const rows = out.rows as Array<{ id: number }>;
       expect(rows.map(r => r.id)).toEqual([1, 2, 3]);
+    });
+
+    // url/branch/events sorts (Task #354) — moved server-side so they
+    // re-order the entire org-wide result set instead of just whatever
+    // 25-row page the admin happened to be looking at. Each test seeds
+    // the minimum data the comparator depends on (URL strings,
+    // auth_branches.name, event_types arrays) and works across pages
+    // so a regression to client-side sorting would surface here.
+    it("url_asc orders by lower(url) ascending across the full result set", async () => {
+      // Mixed-case URLs prove the lower(...) wrap is doing real work —
+      // a naive ORDER BY url would put "Acme" before "alpha".
+      subs.push({ id: 1, org_id: 7, branch_id: null, url: "https://Charlie.example/hook" });
+      subs.push({ id: 2, org_id: 7, branch_id: null, url: "https://alpha.example/hook" });
+      subs.push({ id: 3, org_id: 7, branch_id: null, url: "https://Bravo.example/hook" });
+      const out = await listSubscriptions(7, null, { sort: "url_asc" });
+      const rows = out.rows as Array<{ id: number }>;
+      expect(rows.map(r => r.id)).toEqual([2, 3, 1]);
+    });
+
+    it("url_desc orders by lower(url) descending", async () => {
+      subs.push({ id: 1, org_id: 7, branch_id: null, url: "https://Charlie.example/hook" });
+      subs.push({ id: 2, org_id: 7, branch_id: null, url: "https://alpha.example/hook" });
+      subs.push({ id: 3, org_id: 7, branch_id: null, url: "https://Bravo.example/hook" });
+      const out = await listSubscriptions(7, null, { sort: "url_desc" });
+      const rows = out.rows as Array<{ id: number }>;
+      expect(rows.map(r => r.id)).toEqual([1, 3, 2]);
+    });
+
+    it("url_asc reorders the global result set, not just the current page", async () => {
+      // Five subs with deliberately out-of-creation-order URLs. With
+      // pagination at 2 rows/page, a client-side sort would only
+      // touch the first two ids (5, 4) — the alphabetically-first
+      // URL ("alpha") is on row id 1 and would never make page 1.
+      subs.push({ id: 1, org_id: 7, branch_id: null, url: "https://alpha.example/hook" });
+      subs.push({ id: 2, org_id: 7, branch_id: null, url: "https://echo.example/hook" });
+      subs.push({ id: 3, org_id: 7, branch_id: null, url: "https://bravo.example/hook" });
+      subs.push({ id: 4, org_id: 7, branch_id: null, url: "https://delta.example/hook" });
+      subs.push({ id: 5, org_id: 7, branch_id: null, url: "https://charlie.example/hook" });
+      const page1 = await listSubscriptions(7, null, { sort: "url_asc", limit: 2, offset: 0 });
+      // alpha (1), bravo (3) — server-side sort surfaces them on page 1.
+      expect((page1.rows as Array<{ id: number }>).map(r => r.id)).toEqual([1, 3]);
+    });
+
+    it("branch_asc floats org-wide rows to the top, then sorts by branch name", async () => {
+      branches.set(10, "Zulu Branch");
+      branches.set(20, "Alpha Branch");
+      branches.set(30, "Mike Branch");
+      subs.push({ id: 1, org_id: 7, branch_id: 10, url: "https://x.example/1" });
+      subs.push({ id: 2, org_id: 7, branch_id: null, url: "https://x.example/2" });
+      subs.push({ id: 3, org_id: 7, branch_id: 20, url: "https://x.example/3" });
+      subs.push({ id: 4, org_id: 7, branch_id: 30, url: "https://x.example/4" });
+      subs.push({ id: 5, org_id: 7, branch_id: null, url: "https://x.example/5" });
+      const out = await listSubscriptions(7, null, { sort: "branch_asc" });
+      const rows = out.rows as Array<{ id: number; branch_id: number | null }>;
+      // Org-wide first (5, 2 — id DESC tie-break), then Alpha (3),
+      // Mike (4), Zulu (1).
+      expect(rows.map(r => r.id)).toEqual([5, 2, 3, 4, 1]);
+    });
+
+    it("branch_desc sinks org-wide rows to the bottom and reverses branch names", async () => {
+      branches.set(10, "Zulu Branch");
+      branches.set(20, "Alpha Branch");
+      branches.set(30, "Mike Branch");
+      subs.push({ id: 1, org_id: 7, branch_id: 10, url: "https://x.example/1" });
+      subs.push({ id: 2, org_id: 7, branch_id: null, url: "https://x.example/2" });
+      subs.push({ id: 3, org_id: 7, branch_id: 20, url: "https://x.example/3" });
+      subs.push({ id: 4, org_id: 7, branch_id: 30, url: "https://x.example/4" });
+      subs.push({ id: 5, org_id: 7, branch_id: null, url: "https://x.example/5" });
+      const out = await listSubscriptions(7, null, { sort: "branch_desc" });
+      const rows = out.rows as Array<{ id: number }>;
+      // Zulu (1), Mike (4), Alpha (3), then org-wide (5, 2).
+      expect(rows.map(r => r.id)).toEqual([1, 4, 3, 5, 2]);
+    });
+
+    it("branch_asc falls back to 'branch #<id>' when the branches row is missing", async () => {
+      // Sub points at branch_id 99 but the auth_branches row isn't
+      // present (e.g. soft-deleted). The CASE in the SQL falls back
+      // to lower('branch #99'), which sorts after "Alpha Branch" and
+      // before any branch starting with 'c' or later.
+      branches.set(20, "Alpha Branch");
+      branches.set(30, "Charlie Branch");
+      subs.push({ id: 1, org_id: 7, branch_id: 99, url: "https://x.example/1" });
+      subs.push({ id: 2, org_id: 7, branch_id: 20, url: "https://x.example/2" });
+      subs.push({ id: 3, org_id: 7, branch_id: 30, url: "https://x.example/3" });
+      const out = await listSubscriptions(7, null, { sort: "branch_asc" });
+      const rows = out.rows as Array<{ id: number }>;
+      // Alpha (2), Branch #99 (1), Charlie (3) — alphabetical on
+      // lower-cased name.
+      expect(rows.map(r => r.id)).toEqual([2, 1, 3]);
+    });
+
+    it("events_desc orders by event_count descending with first-event tie-breaker", async () => {
+      // sub 1: 3 events, min "appointment.created"
+      // sub 2: 1 event,  min "appointment.created"
+      // sub 3: 1 event,  min "patient.deleted"
+      // sub 4: 3 events, min "billing.created"
+      subs.push({ id: 1, org_id: 7, branch_id: null, url: "https://x.example/1",
+        event_types: ["appointment.created", "appointment.cancelled", "billing.created"] });
+      subs.push({ id: 2, org_id: 7, branch_id: null, url: "https://x.example/2",
+        event_types: ["appointment.created"] });
+      subs.push({ id: 3, org_id: 7, branch_id: null, url: "https://x.example/3",
+        event_types: ["patient.deleted"] });
+      subs.push({ id: 4, org_id: 7, branch_id: null, url: "https://x.example/4",
+        event_types: ["billing.created", "billing.refunded", "patient.created"] });
+      const out = await listSubscriptions(7, null, { sort: "events_desc" });
+      const rows = out.rows as Array<{ id: number }>;
+      // Counts: 3 (subs 1, 4), then 1 (subs 2, 3). Within count=3,
+      // tie-break by alphabetically-first event ASC: "appointment.cancelled" (1)
+      // before "billing.created" (4). Within count=1: "appointment.created" (2)
+      // before "patient.deleted" (3).
+      expect(rows.map(r => r.id)).toEqual([1, 4, 2, 3]);
+    });
+
+    it("events_asc orders by event_count ascending with first-event tie-breaker (always ASC)", async () => {
+      subs.push({ id: 1, org_id: 7, branch_id: null, url: "https://x.example/1",
+        event_types: ["appointment.created", "appointment.cancelled", "billing.created"] });
+      subs.push({ id: 2, org_id: 7, branch_id: null, url: "https://x.example/2",
+        event_types: ["appointment.created"] });
+      subs.push({ id: 3, org_id: 7, branch_id: null, url: "https://x.example/3",
+        event_types: ["patient.deleted"] });
+      subs.push({ id: 4, org_id: 7, branch_id: null, url: "https://x.example/4",
+        event_types: ["billing.created", "billing.refunded", "patient.created"] });
+      const out = await listSubscriptions(7, null, { sort: "events_asc" });
+      const rows = out.rows as Array<{ id: number }>;
+      // Counts ASC: 1 (subs 2, 3), then 3 (subs 1, 4). Tie-break is
+      // ALWAYS ASC on first event name (matches client comparator).
+      expect(rows.map(r => r.id)).toEqual([2, 3, 1, 4]);
+    });
+
+    it("events_desc reorders the global result set, not just the current page", async () => {
+      // Five subs, paginated at 2 rows. The chattiest (id 1, 5 events)
+      // is on row id 1 — a client-side sort would have to wait until
+      // page 3 to see it. The server-side sort surfaces it on page 1.
+      subs.push({ id: 1, org_id: 7, branch_id: null, url: "https://x.example/1",
+        event_types: ["a", "b", "c", "d", "e"] });
+      subs.push({ id: 2, org_id: 7, branch_id: null, url: "https://x.example/2",
+        event_types: ["a"] });
+      subs.push({ id: 3, org_id: 7, branch_id: null, url: "https://x.example/3",
+        event_types: ["a", "b"] });
+      subs.push({ id: 4, org_id: 7, branch_id: null, url: "https://x.example/4",
+        event_types: ["a"] });
+      subs.push({ id: 5, org_id: 7, branch_id: null, url: "https://x.example/5",
+        event_types: ["a", "b", "c"] });
+      const page1 = await listSubscriptions(7, null, {
+        sort: "events_desc", limit: 2, offset: 0,
+      });
+      expect((page1.rows as Array<{ id: number }>).map(r => r.id)).toEqual([1, 5]);
     });
   });
 
