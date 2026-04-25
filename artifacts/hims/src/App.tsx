@@ -53,6 +53,16 @@ import ReferralManagement from "@/pages/ReferralManagement";
 import Finance from "@/pages/Finance";
 import DashboardManagement from "@/pages/DashboardManagement";
 import VendorPortal from "@/pages/vendor-portal";
+import CrmLeads from "@/pages/crm/Leads";
+import CrmAccounts from "@/pages/crm/Accounts";
+import CrmAccountDetail from "@/pages/crm/AccountDetail";
+import CrmPipelines from "@/pages/crm/Pipelines";
+import CrmDeals from "@/pages/crm/Deals";
+import CrmCampaigns from "@/pages/crm/Campaigns";
+import CrmProposals from "@/pages/crm/Proposals";
+import CrmOnboarding from "@/pages/crm/Onboarding";
+import CrmPartners from "@/pages/crm/Partners";
+import CrmReports from "@/pages/crm/Reports";
 
 const queryClient = new QueryClient({
   defaultOptions: {
@@ -123,6 +133,17 @@ function ProtectedRoutes() {
             <Route path="/admin/webhooks/cancellation-mappings" component={CancellationMappings} />
             <Route path="/admin/webhooks/:id" component={WebhookSubscriptionDetail} />
             <Route path="/admin" component={Administration} />
+            <Route path="/crm/leads" component={CrmLeads} />
+            <Route path="/crm/accounts" component={CrmAccounts} />
+            <Route path="/crm/accounts/:id" component={CrmAccountDetail} />
+            <Route path="/crm/pipelines" component={CrmPipelines} />
+            <Route path="/crm/deals" component={CrmDeals} />
+            <Route path="/crm/campaigns" component={CrmCampaigns} />
+            <Route path="/crm/proposals" component={CrmProposals} />
+            <Route path="/crm/onboarding" component={CrmOnboarding} />
+            <Route path="/crm/partners" component={CrmPartners} />
+            <Route path="/crm/reports" component={CrmReports} />
+            <Route path="/crm" component={CrmLeads} />
             <Route path="/referral-management" component={ReferralManagement} />
             <Route path="/dashboard-management" component={DashboardManagement} />
             <Route path="/settings" component={Settings} />

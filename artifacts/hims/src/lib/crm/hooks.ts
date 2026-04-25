@@ -1,0 +1,742 @@
+/**
+ * React Query hooks wrapping `api.ts`.  One query/mutation hook per
+ * route keeps pages declarative — they should never reach for the raw
+ * fetch wrappers.  Cache keys are namespaced under `["crm", ...]` so
+ * other modules' caches don't collide.
+ */
+import {
+  useQuery,
+  useMutation,
+  useQueryClient,
+  type UseQueryOptions,
+  type UseMutationOptions,
+} from "@tanstack/react-query";
+import {
+  ApiError,
+  accountsApi,
+  campaignsApi,
+  contactsApi,
+  dealsApi,
+  leadsApi,
+  onboardingApi,
+  partnersApi,
+  pipelinesApi,
+  proposalsApi,
+  reportsApi,
+  type CrmAccount,
+  type CrmAccountHealth,
+  type CrmActivity,
+  type CrmCampaign,
+  type CrmCampaignRecipient,
+  type CrmContact,
+  type CrmDeal,
+  type CrmLead,
+  type CrmListParams,
+  type CrmOnboarding,
+  type CrmOnboardingTask,
+  type CrmPartner,
+  type CrmPartnerReferral,
+  type CrmPipeline,
+  type CrmPipelineStage,
+  type CrmProposal,
+  type CrmReportSummary,
+  type CrmForecast,
+  type Paginated,
+} from "./api";
+
+export { ApiError } from "./api";
+
+const k = {
+  leads: (params?: CrmListParams) => ["crm", "leads", params ?? {}] as const,
+  lead: (id: number) => ["crm", "lead", id] as const,
+  leadActivities: (id: number) => ["crm", "lead", id, "activities"] as const,
+  accounts: (params?: CrmListParams) => ["crm", "accounts", params ?? {}] as const,
+  account: (id: number) => ["crm", "account", id] as const,
+  accountContacts: (id: number) => ["crm", "account", id, "contacts"] as const,
+  accountDeals: (id: number) => ["crm", "account", id, "deals"] as const,
+  accountActivities: (id: number) => ["crm", "account", id, "activities"] as const,
+  accountHealth: (id: number) => ["crm", "account", id, "health"] as const,
+  contacts: (params?: CrmListParams) => ["crm", "contacts", params ?? {}] as const,
+  deals: (params?: CrmListParams) => ["crm", "deals", params ?? {}] as const,
+  deal: (id: number) => ["crm", "deal", id] as const,
+  pipelines: () => ["crm", "pipelines"] as const,
+  pipeline: (id: number) => ["crm", "pipeline", id] as const,
+  pipelineKanban: (id: number) => ["crm", "pipeline", id, "kanban"] as const,
+  campaigns: (params?: CrmListParams) => ["crm", "campaigns", params ?? {}] as const,
+  campaign: (id: number) => ["crm", "campaign", id] as const,
+  campaignRecipients: (id: number) => ["crm", "campaign", id, "recipients"] as const,
+  proposals: (params?: CrmListParams) => ["crm", "proposals", params ?? {}] as const,
+  proposal: (id: number) => ["crm", "proposal", id] as const,
+  onboardings: (params?: CrmListParams) => ["crm", "onboardings", params ?? {}] as const,
+  onboarding: (id: number) => ["crm", "onboarding", id] as const,
+  onboardingTasks: (id: number) => ["crm", "onboarding", id, "tasks"] as const,
+  partners: (params?: CrmListParams) => ["crm", "partners", params ?? {}] as const,
+  partner: (id: number) => ["crm", "partner", id] as const,
+  partnerReferrals: (id: number) => ["crm", "partner", id, "referrals"] as const,
+  reports: () => ["crm", "reports"] as const,
+};
+
+/**
+ * Helper to invalidate every key under the CRM namespace, used after
+ * cross-cutting mutations (eg. lead conversion creates an account + deal,
+ * which would otherwise need surgical invalidation across three keys).
+ */
+function invalidateAllCrm(qc: ReturnType<typeof useQueryClient>) {
+  qc.invalidateQueries({ queryKey: ["crm"] });
+}
+
+// ---------------------------------------------------------------------------
+// Leads
+// ---------------------------------------------------------------------------
+
+export function useLeads(params?: CrmListParams, opts?: Partial<UseQueryOptions<Paginated<CrmLead>>>) {
+  return useQuery<Paginated<CrmLead>>({
+    queryKey: k.leads(params),
+    queryFn: () => leadsApi.list(params),
+    ...opts,
+  });
+}
+
+export function useLead(id: number | null | undefined, opts?: Partial<UseQueryOptions<CrmLead>>) {
+  return useQuery<CrmLead>({
+    queryKey: k.lead(id ?? -1),
+    queryFn: () => leadsApi.get(id!),
+    enabled: !!id && id > 0,
+    ...opts,
+  });
+}
+
+export function useLeadActivities(id: number | null | undefined) {
+  return useQuery<Paginated<CrmActivity>>({
+    queryKey: k.leadActivities(id ?? -1),
+    queryFn: () => leadsApi.activities(id!),
+    enabled: !!id && id > 0,
+  });
+}
+
+export function useCreateLead(opts?: UseMutationOptions<CrmLead, ApiError, Partial<CrmLead>>) {
+  const qc = useQueryClient();
+  return useMutation<CrmLead, ApiError, Partial<CrmLead>>({
+    mutationFn: leadsApi.create,
+    ...opts,
+    onSuccess: (data, vars, onMutateResult, ctx) => {
+      qc.invalidateQueries({ queryKey: ["crm", "leads"] });
+      opts?.onSuccess?.(data, vars, onMutateResult, ctx);
+    },
+  });
+}
+
+export function useUpdateLead(opts?: UseMutationOptions<CrmLead, ApiError, { id: number; body: Partial<CrmLead> }>) {
+  const qc = useQueryClient();
+  return useMutation<CrmLead, ApiError, { id: number; body: Partial<CrmLead> }>({
+    mutationFn: ({ id, body }) => leadsApi.update(id, body),
+    ...opts,
+    onSuccess: (data, vars, onMutateResult, ctx) => {
+      qc.invalidateQueries({ queryKey: ["crm", "leads"] });
+      qc.invalidateQueries({ queryKey: k.lead(vars.id) });
+      opts?.onSuccess?.(data, vars, onMutateResult, ctx);
+    },
+  });
+}
+
+export function useDeleteLead(opts?: UseMutationOptions<{ ok: true }, ApiError, number>) {
+  const qc = useQueryClient();
+  return useMutation<{ ok: true }, ApiError, number>({
+    mutationFn: leadsApi.remove,
+    ...opts,
+    onSuccess: (data, vars, onMutateResult, ctx) => {
+      qc.invalidateQueries({ queryKey: ["crm", "leads"] });
+      opts?.onSuccess?.(data, vars, onMutateResult, ctx);
+    },
+  });
+}
+
+export function useConvertLead(
+  opts?: UseMutationOptions<{ accountId: number; dealId: number }, ApiError, { id: number; body?: Parameters<typeof leadsApi.convert>[1] }>,
+) {
+  const qc = useQueryClient();
+  return useMutation<{ accountId: number; dealId: number }, ApiError, { id: number; body?: Parameters<typeof leadsApi.convert>[1] }>({
+    mutationFn: ({ id, body }) => leadsApi.convert(id, body),
+    ...opts,
+    onSuccess: (data, vars, onMutateResult, ctx) => {
+      invalidateAllCrm(qc);
+      opts?.onSuccess?.(data, vars, onMutateResult, ctx);
+    },
+  });
+}
+
+export function useAssignLead(opts?: UseMutationOptions<CrmLead, ApiError, { id: number; userId: number }>) {
+  const qc = useQueryClient();
+  return useMutation<CrmLead, ApiError, { id: number; userId: number }>({
+    mutationFn: ({ id, userId }) => leadsApi.assign(id, { userId }),
+    ...opts,
+    onSuccess: (data, vars, onMutateResult, ctx) => {
+      qc.invalidateQueries({ queryKey: ["crm", "leads"] });
+      qc.invalidateQueries({ queryKey: k.lead(vars.id) });
+      opts?.onSuccess?.(data, vars, onMutateResult, ctx);
+    },
+  });
+}
+
+// ---------------------------------------------------------------------------
+// Accounts
+// ---------------------------------------------------------------------------
+
+export function useAccounts(params?: CrmListParams) {
+  return useQuery<Paginated<CrmAccount>>({
+    queryKey: k.accounts(params),
+    queryFn: () => accountsApi.list(params),
+  });
+}
+
+export function useAccount(id: number | null | undefined) {
+  return useQuery<CrmAccount>({
+    queryKey: k.account(id ?? -1),
+    queryFn: () => accountsApi.get(id!),
+    enabled: !!id && id > 0,
+  });
+}
+
+export function useAccountContacts(id: number | null | undefined) {
+  return useQuery<Paginated<CrmContact>>({
+    queryKey: k.accountContacts(id ?? -1),
+    queryFn: () => accountsApi.contacts(id!),
+    enabled: !!id && id > 0,
+  });
+}
+
+export function useAccountDeals(id: number | null | undefined) {
+  return useQuery<Paginated<CrmDeal>>({
+    queryKey: k.accountDeals(id ?? -1),
+    queryFn: () => accountsApi.deals(id!),
+    enabled: !!id && id > 0,
+  });
+}
+
+export function useAccountActivities(id: number | null | undefined) {
+  return useQuery<Paginated<CrmActivity>>({
+    queryKey: k.accountActivities(id ?? -1),
+    queryFn: () => accountsApi.activities(id!),
+    enabled: !!id && id > 0,
+  });
+}
+
+export function useAccountHealth(id: number | null | undefined) {
+  return useQuery<CrmAccountHealth | null>({
+    queryKey: k.accountHealth(id ?? -1),
+    queryFn: () => accountsApi.health(id!),
+    enabled: !!id && id > 0,
+    /** Health endpoint may not yet be wired — never raise a toast. */
+    retry: false,
+  });
+}
+
+export function useCreateAccount(opts?: UseMutationOptions<CrmAccount, ApiError, Partial<CrmAccount>>) {
+  const qc = useQueryClient();
+  return useMutation<CrmAccount, ApiError, Partial<CrmAccount>>({
+    mutationFn: accountsApi.create,
+    ...opts,
+    onSuccess: (d, v, m, c) => {
+      qc.invalidateQueries({ queryKey: ["crm", "accounts"] });
+      opts?.onSuccess?.(d, v, m, c);
+    },
+  });
+}
+
+export function useUpdateAccount(opts?: UseMutationOptions<CrmAccount, ApiError, { id: number; body: Partial<CrmAccount> }>) {
+  const qc = useQueryClient();
+  return useMutation<CrmAccount, ApiError, { id: number; body: Partial<CrmAccount> }>({
+    mutationFn: ({ id, body }) => accountsApi.update(id, body),
+    ...opts,
+    onSuccess: (d, v, m, c) => {
+      qc.invalidateQueries({ queryKey: ["crm", "accounts"] });
+      qc.invalidateQueries({ queryKey: k.account(v.id) });
+      opts?.onSuccess?.(d, v, m, c);
+    },
+  });
+}
+
+// ---------------------------------------------------------------------------
+// Contacts
+// ---------------------------------------------------------------------------
+
+export function useContacts(params?: CrmListParams) {
+  return useQuery<Paginated<CrmContact>>({
+    queryKey: k.contacts(params),
+    queryFn: () => contactsApi.list(params),
+  });
+}
+
+export function useCreateContact(opts?: UseMutationOptions<CrmContact, ApiError, Partial<CrmContact>>) {
+  const qc = useQueryClient();
+  return useMutation<CrmContact, ApiError, Partial<CrmContact>>({
+    mutationFn: contactsApi.create,
+    ...opts,
+    onSuccess: (d, v, m, c) => {
+      qc.invalidateQueries({ queryKey: ["crm", "contacts"] });
+      if (v.accountId) qc.invalidateQueries({ queryKey: k.accountContacts(v.accountId) });
+      opts?.onSuccess?.(d, v, m, c);
+    },
+  });
+}
+
+// ---------------------------------------------------------------------------
+// Deals
+// ---------------------------------------------------------------------------
+
+export function useDeals(
+  params?: CrmListParams,
+  opts?: Partial<UseQueryOptions<Paginated<CrmDeal>>>,
+) {
+  return useQuery<Paginated<CrmDeal>>({
+    queryKey: k.deals(params),
+    queryFn: () => dealsApi.list(params),
+    ...opts,
+  });
+}
+
+export function useDeal(id: number | null | undefined) {
+  return useQuery<CrmDeal>({
+    queryKey: k.deal(id ?? -1),
+    queryFn: () => dealsApi.get(id!),
+    enabled: !!id && id > 0,
+  });
+}
+
+export function useCreateDeal(opts?: UseMutationOptions<CrmDeal, ApiError, Partial<CrmDeal>>) {
+  const qc = useQueryClient();
+  return useMutation<CrmDeal, ApiError, Partial<CrmDeal>>({
+    mutationFn: dealsApi.create,
+    ...opts,
+    onSuccess: (d, v, m, c) => {
+      invalidateAllCrm(qc);
+      opts?.onSuccess?.(d, v, m, c);
+    },
+  });
+}
+
+export function useUpdateDeal(opts?: UseMutationOptions<CrmDeal, ApiError, { id: number; body: Partial<CrmDeal> }>) {
+  const qc = useQueryClient();
+  return useMutation<CrmDeal, ApiError, { id: number; body: Partial<CrmDeal> }>({
+    mutationFn: ({ id, body }) => dealsApi.update(id, body),
+    ...opts,
+    onSuccess: (d, v, m, c) => {
+      qc.invalidateQueries({ queryKey: ["crm", "deals"] });
+      qc.invalidateQueries({ queryKey: k.deal(v.id) });
+      qc.invalidateQueries({ queryKey: ["crm", "pipeline"] });
+      opts?.onSuccess?.(d, v, m, c);
+    },
+  });
+}
+
+/**
+ * Drag-and-drop on the kanban calls THIS hook, never `useUpdateDeal`.
+ * The dedicated stage-change endpoint owns the history insert,
+ * weighted-value recompute, and optional auto-task creation.
+ */
+export function useChangeDealStage(
+  opts?: UseMutationOptions<CrmDeal, ApiError, { id: number; stageId: number; reason?: string }>,
+) {
+  const qc = useQueryClient();
+  return useMutation<CrmDeal, ApiError, { id: number; stageId: number; reason?: string }>({
+    mutationFn: ({ id, stageId, reason }) => dealsApi.changeStage(id, { stageId, reason }),
+    ...opts,
+    onSuccess: (d, v, m, c) => {
+      qc.invalidateQueries({ queryKey: ["crm", "deals"] });
+      qc.invalidateQueries({ queryKey: k.deal(v.id) });
+      qc.invalidateQueries({ queryKey: ["crm", "pipeline"] });
+      opts?.onSuccess?.(d, v, m, c);
+    },
+  });
+}
+
+export function useMarkDealWon(
+  opts?: UseMutationOptions<CrmDeal, ApiError, { id: number; closeDate?: string; note?: string }>,
+) {
+  const qc = useQueryClient();
+  return useMutation<CrmDeal, ApiError, { id: number; closeDate?: string; note?: string }>({
+    mutationFn: ({ id, ...body }) => dealsApi.markWon(id, body),
+    ...opts,
+    onSuccess: (d, v, m, c) => {
+      invalidateAllCrm(qc);
+      opts?.onSuccess?.(d, v, m, c);
+    },
+  });
+}
+
+export function useMarkDealLost(
+  opts?: UseMutationOptions<CrmDeal, ApiError, { id: number; reason?: string; note?: string }>,
+) {
+  const qc = useQueryClient();
+  return useMutation<CrmDeal, ApiError, { id: number; reason?: string; note?: string }>({
+    mutationFn: ({ id, ...body }) => dealsApi.markLost(id, body),
+    ...opts,
+    onSuccess: (d, v, m, c) => {
+      invalidateAllCrm(qc);
+      opts?.onSuccess?.(d, v, m, c);
+    },
+  });
+}
+
+// ---------------------------------------------------------------------------
+// Pipelines
+// ---------------------------------------------------------------------------
+
+export function usePipelines() {
+  return useQuery<{ rows: CrmPipeline[] }>({
+    queryKey: k.pipelines(),
+    queryFn: () => pipelinesApi.list(),
+  });
+}
+
+export function usePipeline(id: number | null | undefined) {
+  return useQuery<CrmPipeline>({
+    queryKey: k.pipeline(id ?? -1),
+    queryFn: () => pipelinesApi.get(id!),
+    enabled: !!id && id > 0,
+  });
+}
+
+export function usePipelineKanban(
+  id: number | null | undefined,
+  opts?: { enabled?: boolean },
+) {
+  return useQuery<{ pipeline: CrmPipeline; stages: (CrmPipelineStage & { deals: CrmDeal[] })[] }>({
+    queryKey: k.pipelineKanban(id ?? -1),
+    queryFn: () => pipelinesApi.kanban(id!),
+    enabled: !!id && id > 0 && (opts?.enabled ?? true),
+  });
+}
+
+/**
+ * Convenience alias used by `/crm/deals` so the page can opt the kanban
+ * query in/out of fetching when the user is on the list view.
+ */
+export const useDealKanban = usePipelineKanban;
+
+export function useCreatePipeline(opts?: UseMutationOptions<CrmPipeline, ApiError, Partial<CrmPipeline>>) {
+  const qc = useQueryClient();
+  return useMutation<CrmPipeline, ApiError, Partial<CrmPipeline>>({
+    mutationFn: pipelinesApi.create,
+    ...opts,
+    onSuccess: (d, v, m, c) => {
+      qc.invalidateQueries({ queryKey: ["crm", "pipelines"] });
+      opts?.onSuccess?.(d, v, m, c);
+    },
+  });
+}
+
+export function useCreatePipelineStage(
+  opts?: UseMutationOptions<CrmPipelineStage, ApiError, { pipelineId: number; body: Partial<CrmPipelineStage> }>,
+) {
+  const qc = useQueryClient();
+  return useMutation<CrmPipelineStage, ApiError, { pipelineId: number; body: Partial<CrmPipelineStage> }>({
+    mutationFn: ({ pipelineId, body }) => pipelinesApi.createStage(pipelineId, body),
+    ...opts,
+    onSuccess: (d, v, m, c) => {
+      qc.invalidateQueries({ queryKey: ["crm", "pipeline"] });
+      qc.invalidateQueries({ queryKey: ["crm", "pipelines"] });
+      opts?.onSuccess?.(d, v, m, c);
+    },
+  });
+}
+
+// ---------------------------------------------------------------------------
+// Campaigns
+// ---------------------------------------------------------------------------
+
+export function useCampaigns(params?: CrmListParams) {
+  return useQuery<Paginated<CrmCampaign>>({
+    queryKey: k.campaigns(params),
+    queryFn: () => campaignsApi.list(params),
+  });
+}
+
+export function useCampaign(id: number | null | undefined) {
+  return useQuery<CrmCampaign>({
+    queryKey: k.campaign(id ?? -1),
+    queryFn: () => campaignsApi.get(id!),
+    enabled: !!id && id > 0,
+  });
+}
+
+export function useCampaignRecipients(id: number | null | undefined) {
+  return useQuery<Paginated<CrmCampaignRecipient>>({
+    queryKey: k.campaignRecipients(id ?? -1),
+    queryFn: () => campaignsApi.recipients(id!),
+    enabled: !!id && id > 0,
+  });
+}
+
+export function useCreateCampaign(opts?: UseMutationOptions<CrmCampaign, ApiError, Partial<CrmCampaign>>) {
+  const qc = useQueryClient();
+  return useMutation<CrmCampaign, ApiError, Partial<CrmCampaign>>({
+    mutationFn: campaignsApi.create,
+    ...opts,
+    onSuccess: (d, v, m, c) => {
+      qc.invalidateQueries({ queryKey: ["crm", "campaigns"] });
+      opts?.onSuccess?.(d, v, m, c);
+    },
+  });
+}
+
+export function useUpdateCampaign(opts?: UseMutationOptions<CrmCampaign, ApiError, { id: number; body: Partial<CrmCampaign> }>) {
+  const qc = useQueryClient();
+  return useMutation<CrmCampaign, ApiError, { id: number; body: Partial<CrmCampaign> }>({
+    mutationFn: ({ id, body }) => campaignsApi.update(id, body),
+    ...opts,
+    onSuccess: (d, v, m, c) => {
+      qc.invalidateQueries({ queryKey: ["crm", "campaigns"] });
+      qc.invalidateQueries({ queryKey: k.campaign(v.id) });
+      opts?.onSuccess?.(d, v, m, c);
+    },
+  });
+}
+
+export function useLaunchCampaign(opts?: UseMutationOptions<CrmCampaign, ApiError, number>) {
+  const qc = useQueryClient();
+  return useMutation<CrmCampaign, ApiError, number>({
+    mutationFn: campaignsApi.launch,
+    ...opts,
+    onSuccess: (d, v, m, c) => {
+      qc.invalidateQueries({ queryKey: ["crm", "campaigns"] });
+      qc.invalidateQueries({ queryKey: k.campaign(v) });
+      opts?.onSuccess?.(d, v, m, c);
+    },
+  });
+}
+
+export function usePauseCampaign(opts?: UseMutationOptions<CrmCampaign, ApiError, number>) {
+  const qc = useQueryClient();
+  return useMutation<CrmCampaign, ApiError, number>({
+    mutationFn: campaignsApi.pause,
+    ...opts,
+    onSuccess: (d, v, m, c) => {
+      qc.invalidateQueries({ queryKey: ["crm", "campaigns"] });
+      qc.invalidateQueries({ queryKey: k.campaign(v) });
+      opts?.onSuccess?.(d, v, m, c);
+    },
+  });
+}
+
+// ---------------------------------------------------------------------------
+// Proposals
+// ---------------------------------------------------------------------------
+
+export function useProposals(params?: CrmListParams) {
+  return useQuery<Paginated<CrmProposal>>({
+    queryKey: k.proposals(params),
+    queryFn: () => proposalsApi.list(params),
+  });
+}
+
+export function useProposal(id: number | null | undefined) {
+  return useQuery<CrmProposal>({
+    queryKey: k.proposal(id ?? -1),
+    queryFn: () => proposalsApi.get(id!),
+    enabled: !!id && id > 0,
+  });
+}
+
+export function useCreateProposal(opts?: UseMutationOptions<CrmProposal, ApiError, Partial<CrmProposal>>) {
+  const qc = useQueryClient();
+  return useMutation<CrmProposal, ApiError, Partial<CrmProposal>>({
+    mutationFn: proposalsApi.create,
+    ...opts,
+    onSuccess: (d, v, m, c) => {
+      qc.invalidateQueries({ queryKey: ["crm", "proposals"] });
+      opts?.onSuccess?.(d, v, m, c);
+    },
+  });
+}
+
+export function useUpdateProposal(opts?: UseMutationOptions<CrmProposal, ApiError, { id: number; body: Partial<CrmProposal> }>) {
+  const qc = useQueryClient();
+  return useMutation<CrmProposal, ApiError, { id: number; body: Partial<CrmProposal> }>({
+    mutationFn: ({ id, body }) => proposalsApi.update(id, body),
+    ...opts,
+    onSuccess: (d, v, m, c) => {
+      qc.invalidateQueries({ queryKey: ["crm", "proposals"] });
+      qc.invalidateQueries({ queryKey: k.proposal(v.id) });
+      opts?.onSuccess?.(d, v, m, c);
+    },
+  });
+}
+
+export function useSendProposal(opts?: UseMutationOptions<CrmProposal, ApiError, { id: number; email?: string; message?: string }>) {
+  const qc = useQueryClient();
+  return useMutation<CrmProposal, ApiError, { id: number; email?: string; message?: string }>({
+    mutationFn: ({ id, email, message }) => proposalsApi.send(id, { email, message }),
+    ...opts,
+    onSuccess: (d, v, m, c) => {
+      qc.invalidateQueries({ queryKey: ["crm", "proposals"] });
+      qc.invalidateQueries({ queryKey: k.proposal(v.id) });
+      opts?.onSuccess?.(d, v, m, c);
+    },
+  });
+}
+
+export function useAcceptProposal(opts?: UseMutationOptions<CrmProposal, ApiError, number>) {
+  const qc = useQueryClient();
+  return useMutation<CrmProposal, ApiError, number>({
+    mutationFn: (id) => proposalsApi.accept(id),
+    ...opts,
+    onSuccess: (d, v, m, c) => {
+      qc.invalidateQueries({ queryKey: ["crm", "proposals"] });
+      qc.invalidateQueries({ queryKey: k.proposal(v) });
+      opts?.onSuccess?.(d, v, m, c);
+    },
+  });
+}
+
+export function useRejectProposal(opts?: UseMutationOptions<CrmProposal, ApiError, { id: number; reason?: string }>) {
+  const qc = useQueryClient();
+  return useMutation<CrmProposal, ApiError, { id: number; reason?: string }>({
+    mutationFn: ({ id, reason }) => proposalsApi.reject(id, { reason }),
+    ...opts,
+    onSuccess: (d, v, m, c) => {
+      qc.invalidateQueries({ queryKey: ["crm", "proposals"] });
+      qc.invalidateQueries({ queryKey: k.proposal(v.id) });
+      opts?.onSuccess?.(d, v, m, c);
+    },
+  });
+}
+
+// ---------------------------------------------------------------------------
+// Onboarding
+// ---------------------------------------------------------------------------
+
+export function useOnboardings(params?: CrmListParams) {
+  return useQuery<Paginated<CrmOnboarding>>({
+    queryKey: k.onboardings(params),
+    queryFn: () => onboardingApi.list(params),
+  });
+}
+
+export function useCreateOnboarding(opts?: UseMutationOptions<CrmOnboarding, ApiError, Partial<CrmOnboarding>>) {
+  const qc = useQueryClient();
+  return useMutation<CrmOnboarding, ApiError, Partial<CrmOnboarding>>({
+    mutationFn: onboardingApi.create,
+    ...opts,
+    onSuccess: (d, v, m, c) => {
+      qc.invalidateQueries({ queryKey: ["crm", "onboardings"] });
+      opts?.onSuccess?.(d, v, m, c);
+    },
+  });
+}
+
+export function useUpdateOnboarding(opts?: UseMutationOptions<CrmOnboarding, ApiError, { id: number; body: Partial<CrmOnboarding> }>) {
+  const qc = useQueryClient();
+  return useMutation<CrmOnboarding, ApiError, { id: number; body: Partial<CrmOnboarding> }>({
+    mutationFn: ({ id, body }) => onboardingApi.update(id, body),
+    ...opts,
+    onSuccess: (d, v, m, c) => {
+      qc.invalidateQueries({ queryKey: ["crm", "onboardings"] });
+      qc.invalidateQueries({ queryKey: k.onboarding(v.id) });
+      opts?.onSuccess?.(d, v, m, c);
+    },
+  });
+}
+
+export function useOnboarding(id: number | null | undefined) {
+  return useQuery<CrmOnboarding>({
+    queryKey: k.onboarding(id ?? -1),
+    queryFn: () => onboardingApi.get(id!),
+    enabled: !!id && id > 0,
+  });
+}
+
+export function useOnboardingTasks(id: number | null | undefined) {
+  return useQuery<{ rows: CrmOnboardingTask[] }>({
+    queryKey: k.onboardingTasks(id ?? -1),
+    queryFn: () => onboardingApi.tasks(id!),
+    enabled: !!id && id > 0,
+  });
+}
+
+export function useUpdateOnboardingTask(
+  opts?: UseMutationOptions<CrmOnboardingTask, ApiError, { onboardingId: number; taskId: number; body: Partial<CrmOnboardingTask> }>,
+) {
+  const qc = useQueryClient();
+  return useMutation<CrmOnboardingTask, ApiError, { onboardingId: number; taskId: number; body: Partial<CrmOnboardingTask> }>({
+    mutationFn: ({ onboardingId, taskId, body }) => onboardingApi.updateTask(onboardingId, taskId, body),
+    ...opts,
+    onSuccess: (d, v, m, c) => {
+      qc.invalidateQueries({ queryKey: k.onboardingTasks(v.onboardingId) });
+      qc.invalidateQueries({ queryKey: k.onboarding(v.onboardingId) });
+      opts?.onSuccess?.(d, v, m, c);
+    },
+  });
+}
+
+// ---------------------------------------------------------------------------
+// Partners
+// ---------------------------------------------------------------------------
+
+export function usePartners(params?: CrmListParams) {
+  return useQuery<Paginated<CrmPartner>>({
+    queryKey: k.partners(params),
+    queryFn: () => partnersApi.list(params),
+  });
+}
+
+export function useCreatePartner(opts?: UseMutationOptions<CrmPartner, ApiError, Partial<CrmPartner>>) {
+  const qc = useQueryClient();
+  return useMutation<CrmPartner, ApiError, Partial<CrmPartner>>({
+    mutationFn: partnersApi.create,
+    ...opts,
+    onSuccess: (d, v, m, c) => {
+      qc.invalidateQueries({ queryKey: ["crm", "partners"] });
+      opts?.onSuccess?.(d, v, m, c);
+    },
+  });
+}
+
+export function useUpdatePartner(opts?: UseMutationOptions<CrmPartner, ApiError, { id: number; body: Partial<CrmPartner> }>) {
+  const qc = useQueryClient();
+  return useMutation<CrmPartner, ApiError, { id: number; body: Partial<CrmPartner> }>({
+    mutationFn: ({ id, body }) => partnersApi.update(id, body),
+    ...opts,
+    onSuccess: (d, v, m, c) => {
+      qc.invalidateQueries({ queryKey: ["crm", "partners"] });
+      qc.invalidateQueries({ queryKey: k.partner(v.id) });
+      opts?.onSuccess?.(d, v, m, c);
+    },
+  });
+}
+
+export function usePartner(id: number | null | undefined) {
+  return useQuery<CrmPartner>({
+    queryKey: k.partner(id ?? -1),
+    queryFn: () => partnersApi.get(id!),
+    enabled: !!id && id > 0,
+  });
+}
+
+export function usePartnerReferrals(id: number | null | undefined) {
+  return useQuery<Paginated<CrmPartnerReferral>>({
+    queryKey: k.partnerReferrals(id ?? -1),
+    queryFn: () => partnersApi.referrals(id!),
+    enabled: !!id && id > 0,
+  });
+}
+
+// ---------------------------------------------------------------------------
+// Reports
+// ---------------------------------------------------------------------------
+
+export function useReports() {
+  return useQuery<{ rows: CrmReportSummary[] }>({
+    queryKey: k.reports(),
+    queryFn: () => reportsApi.list(),
+  });
+}
+
+export function useForecast(params?: { period?: string }) {
+  return useQuery<CrmForecast>({
+    queryKey: ["crm", "reports", "forecast", params ?? {}] as const,
+    queryFn: () => reportsApi.forecast(params),
+    /** Forecast endpoint may not yet be wired — never raise a toast. */
+    retry: false,
+  });
+}

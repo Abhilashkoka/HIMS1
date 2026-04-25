@@ -115,6 +115,21 @@ so far — services, routes, and UI are intentionally out of scope.
   `AI_SERVICE_URL` (default `http://localhost:8000`) and `CRM_AI_TIMEOUT_MS`
   (default 5s). The returned object's `source` field indicates whether the
   result came from the AI service or the fallback.
+- **CRM Sales Operator UI** (`artifacts/hims/src/pages/crm/`, Apr 2026): the
+  full Spec Parts 7–9 sales workspace lives under `/crm` in the HIMS web app.
+  Pages: Leads, Deals (kanban + list), Accounts, Account 360, Pipelines,
+  Campaigns, Proposals, Onboarding, Partners, Reports. Sidebar nav is gated
+  on the `crm` permission. Kanban uses `@dnd-kit/core` with the dedicated
+  `PUT /deals/:id/stage` endpoint via `useChangeDealStage`. The customer-
+  success / health view is rendered through a `HealthSlot` placeholder so the
+  sibling task can wire it in without touching this file. The typed React
+  client (`artifacts/hims/src/lib/crm/api.ts`) and React Query hooks
+  (`hooks.ts`) are aligned to the canonical schema column names
+  (`dealValue`, `proposalStatus`, `onboardingNumber`, `partnerNumber`,
+  `probabilityPct`, `displayOrder`, `stageType`, etc.) while accepting legacy
+  aliases for forward compatibility. Backend list/CRUD routes are still TODO
+  (only `POST /api/crm/bootstrap` exists today) — pages render error/empty
+  states gracefully until those routes are added.
 
 # External Dependencies
 

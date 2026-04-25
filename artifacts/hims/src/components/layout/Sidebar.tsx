@@ -27,6 +27,7 @@ import {
   GitBranch,
   Webhook,
   Landmark,
+  Briefcase,
   ChevronsLeft,
   ChevronsRight,
   ChevronDown,
@@ -103,6 +104,16 @@ const MODULE_MAP: Record<string, string> = {
   "/admin/rbac": "settings",
   "/admin/webhooks": "settings",
   "/referral-management": "referral",
+  "/crm": "crm",
+  "/crm/leads": "crm_leads",
+  "/crm/accounts": "crm_accounts",
+  "/crm/pipelines": "crm_pipelines",
+  "/crm/deals": "crm_deals",
+  "/crm/campaigns": "crm_campaigns",
+  "/crm/proposals": "crm_proposals",
+  "/crm/onboarding": "crm_onboarding",
+  "/crm/partners": "crm_partners",
+  "/crm/reports": "crm_reports",
   "/dashboard-management": "settings",
   "/settings": "settings",
 };
@@ -125,6 +136,20 @@ const navigation: NavItem[] = [
   { i18nKey: "nav.pharmacy", name: "Pharmacy", href: "/pharmacy", icon: Pill },
   { i18nKey: "nav.tpaInsurance", name: "TPA / Insurance", href: "/tpa-insurance", icon: FileCheck },
   { i18nKey: "nav.referral", name: "Referral Mgmt", href: "/referral-management", icon: GitBranch },
+  {
+    i18nKey: "nav.crm", name: "CRM", href: "/crm", icon: Briefcase,
+    children: [
+      { i18nKey: "nav.crmLeads", name: "Leads", href: "/crm/leads" },
+      { i18nKey: "nav.crmAccounts", name: "Accounts", href: "/crm/accounts" },
+      { i18nKey: "nav.crmPipelines", name: "Pipelines", href: "/crm/pipelines" },
+      { i18nKey: "nav.crmDeals", name: "Deals", href: "/crm/deals" },
+      { i18nKey: "nav.crmCampaigns", name: "Campaigns", href: "/crm/campaigns" },
+      { i18nKey: "nav.crmProposals", name: "Proposals", href: "/crm/proposals" },
+      { i18nKey: "nav.crmOnboarding", name: "Onboarding", href: "/crm/onboarding" },
+      { i18nKey: "nav.crmPartners", name: "Partners", href: "/crm/partners" },
+      { i18nKey: "nav.crmReports", name: "Reports", href: "/crm/reports" },
+    ],
+  },
   { i18nKey: "nav.billing", name: "Billing", href: "/billing", icon: CreditCard },
   { i18nKey: "nav.finance", name: "Finance", href: "/finance", icon: Landmark },
   { i18nKey: "nav.financialReports", name: "Financial Reports", href: "/financial-reports", icon: BarChart3 },
@@ -164,15 +189,42 @@ export function Sidebar({ collapsed, onToggle, mobileOpen, onMobileClose }: Side
   };
 
   const TPA_PERMISSIONS = ["tpa_master", "tpa_reports", "tpa_preauth", "tpa_registration", "tpa_billing", "tpa_claims", "tpa_reconciliation", "tpa_fraud"];
+  const CRM_PERMISSIONS = ["crm", "crm_leads", "crm_accounts", "crm_pipelines", "crm_deals", "crm_campaigns", "crm_proposals", "crm_onboarding", "crm_partners", "crm_reports"];
 
-  const visibleNav = navigation.filter(item => {
-    if (item.href === "/tpa-insurance") {
-      return TPA_PERMISSIONS.some(p => hasPermission(p));
-    }
-    const mod = MODULE_MAP[item.href];
+  const childIsVisible = (childHref: string) => {
+    const mod = MODULE_MAP[childHref];
     if (!mod) return true;
+    // CRM children are gated on screen-specific tokens (e.g. crm_leads).
+    // Operators with the umbrella `crm` permission see everything.
+    if (mod.startsWith("crm_") && hasPermission("crm")) return true;
     return hasPermission(mod);
-  });
+  };
+
+  const visibleNav = navigation
+    .map(item => {
+      if (!item.children?.length) return item;
+      const visibleChildren = item.children.filter(c => childIsVisible(c.href));
+      return { ...item, children: visibleChildren };
+    })
+    .filter(item => {
+      if (item.href === "/tpa-insurance") {
+        return TPA_PERMISSIONS.some(p => hasPermission(p));
+      }
+      if (item.href === "/crm") {
+        // Show the CRM group when the user has any CRM permission AND at
+        // least one child screen survived per-item gating.
+        return CRM_PERMISSIONS.some(p => hasPermission(p)) && (item.children?.length ?? 0) > 0;
+      }
+      const mod = MODULE_MAP[item.href];
+      // For grouped items, hide the group when no children remain visible
+      // even if the group's own permission gate is open.
+      if (item.children) {
+        if (mod && !hasPermission(mod)) return false;
+        return item.children.length > 0;
+      }
+      if (!mod) return true;
+      return hasPermission(mod);
+    });
 
   const sidebarContent = (
     <div className={cn(
