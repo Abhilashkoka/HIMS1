@@ -2372,6 +2372,40 @@ export default function WebhookSubscriptions() {
     action: HistoryActionFilter;
   }
   const HISTORY_FILTERS_LS_KEY = "hims.webhookSubs.sharedViewHistory.filters";
+  // Per-user sentinel marking that this device has finished the
+  // one-shot Task-#358 → Task-#417 LS-to-server migration for the
+  // logged-in admin. Once set, the hydration effect below treats a
+  // blank server response as "actually blank" instead of "needs
+  // migration from LS" — without this, an admin who CLEARS filters
+  // on device A would see the cleared values resurrected on device
+  // B, because device B's LS still holds the pre-clear snapshot
+  // from its last successful hydration. Mirrors the same pattern
+  // SUB_SAVED_VIEWS_MIGRATED_KEY and SUB_DEFAULT_VIEW_MIGRATED_KEY
+  // use for the saved-views and default-view chips.
+  const HISTORY_FILTERS_MIGRATED_KEY =
+    "hims.webhookSubs.sharedViewHistory.migrated";
+  const readHistoryFiltersMigrated = (): boolean => {
+    if (userIdForMigration == null) return false;
+    const raw = readLS(HISTORY_FILTERS_MIGRATED_KEY);
+    if (!raw) return false;
+    try {
+      const parsed = JSON.parse(raw);
+      const set = new Set(Array.isArray(parsed) ? parsed.map(String) : []);
+      return set.has(String(userIdForMigration));
+    } catch { return false; }
+  };
+  const markHistoryFiltersMigrated = () => {
+    if (userIdForMigration == null) return;
+    const raw = readLS(HISTORY_FILTERS_MIGRATED_KEY);
+    let set: Set<string>;
+    try {
+      const parsed = raw ? JSON.parse(raw) : [];
+      set = new Set(Array.isArray(parsed) ? parsed.map(String) : []);
+    } catch { set = new Set(); }
+    if (set.has(String(userIdForMigration))) return;
+    set.add(String(userIdForMigration));
+    writeLS(HISTORY_FILTERS_MIGRATED_KEY, JSON.stringify([...set]));
+  };
   const BLANK_HISTORY_FILTERS: HistoryFilters = {
     actorUserId: null, viewName: "", action: "all",
   };
@@ -2502,9 +2536,15 @@ export default function WebhookSubscriptions() {
           }),
         },
       );
+      // Migration succeeded — record it so a future cross-device
+      // CLEAR can't be misread as "needs migration from LS" on the
+      // next mount.
+      markHistoryFiltersMigrated();
     } catch {
       // Best-effort; the LS values stay in place and the next change
-      // will retry the upsert.
+      // will retry the upsert. We deliberately do NOT mark the
+      // sentinel here — a network hiccup shouldn't suppress the
+      // retry on the next reload.
     }
   };
   useEffect(() => {
@@ -2528,25 +2568,48 @@ export default function WebhookSubscriptions() {
     if (!isBlankHistoryFilters(server)) {
       // Server has authoritative values — use them and overwrite the
       // local LS slot so this device's fallback matches what other
-      // devices will see too.
+      // devices will see too. Mark the migration sentinel so a
+      // later cross-device CLEAR (which leaves us with server=blank
+      // and LS=stale-non-blank) is recognised as a real clear
+      // instead of being mis-routed back through the LS-migration
+      // branch below.
       setHistoryFiltersState(server);
       writeHistoryFilters(server);
+      markHistoryFiltersMigrated();
       setAuditFiltersHydrated(true);
       return;
     }
-    // Server is blank. If LS has values, treat this as the
-    // first-ever hydration after the server-side store rolled out
-    // (Task #417): push the LS values up so the next device picks
-    // them up. If LS is blank too, settle on blank EXPLICITLY —
-    // without this, a previous admin's in-memory filters could
-    // remain on screen on a shared-browser user switch and then be
-    // persisted to the new admin's account by the debounced PUT
-    // effect below.
-    if (!isBlankHistoryFilters(ls)) {
+    // Server is blank. Two distinct cases:
+    //
+    //   * This admin has already migrated on this device at least
+    //     once (sentinel set, OR they're a Task-#417-era brand-new
+    //     account that never had a Task-#358 LS-only past). In
+    //     either case, blank server = blank state. This is the
+    //     branch that makes the "Clear filters on device A wipes
+    //     device B after a reload" promise hold: device B's LS may
+    //     still hold the pre-clear snapshot from its last
+    //     successful hydration, but the sentinel records that the
+    //     server is the source of truth from here on.
+    //
+    //   * The admin has NOT migrated yet on this device AND LS has
+    //     values (a Task-#358-only client coming up under Task #417
+    //     for the first time). We carry their LS values up so the
+    //     next device picks them up, then mark the sentinel so
+    //     future blank-server reads aren't re-interpreted as a
+    //     migration.
+    //
+    // The blank-LS / blank-sentinel fallback settles on blank
+    // EXPLICITLY — without this, a previous admin's in-memory
+    // filters could remain on screen on a shared-browser user
+    // switch and then be persisted to the new admin's account by
+    // the debounced PUT effect below.
+    if (readHistoryFiltersMigrated() || isBlankHistoryFilters(ls)) {
+      setHistoryFiltersState({ ...BLANK_HISTORY_FILTERS });
+      writeHistoryFilters(BLANK_HISTORY_FILTERS);
+      markHistoryFiltersMigrated();
+    } else {
       setHistoryFiltersState(ls);
       void migrateAuditFiltersFromLs(ls);
-    } else {
-      setHistoryFiltersState({ ...BLANK_HISTORY_FILTERS });
     }
     setAuditFiltersHydrated(true);
     // eslint-disable-next-line react-hooks/exhaustive-deps
