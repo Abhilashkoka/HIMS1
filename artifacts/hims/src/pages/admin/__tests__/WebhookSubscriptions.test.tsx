@@ -61,6 +61,12 @@ let defaultViewResponse: {
 // behaviour added in Task #301. Reset to 0 in afterEach so unrelated
 // tests aren't affected.
 let savedViewsPostFailures = 0;
+// Task #325: optional delay (ms) before the saved-views POST mock
+// resolves. Lets the "Retry now" test observe the in-flight window
+// — without it, the synchronous mock means the mutation settles
+// before a follow-up user.click can happen, so the disabled state
+// would never be reachable from the test. Reset to 0 in afterEach.
+let savedViewsPostDelayMs = 0;
 
 // Task #315: per-test fixture for the shared-view audit history panel.
 // `head` is what the panel's primary query receives on first load (the
@@ -113,6 +119,9 @@ vi.mock("@/lib/authFetch", () => ({
       !url.includes("/default-view") &&
       method === "POST"
     ) {
+      if (savedViewsPostDelayMs > 0) {
+        await new Promise((r) => setTimeout(r, savedViewsPostDelayMs));
+      }
       if (savedViewsPostFailures > 0) {
         savedViewsPostFailures -= 1;
         return json({ error: "internal" }, 500);
@@ -312,6 +321,9 @@ describe("WebhookSubscriptions retention staleness", () => {
     // Task #327: clear any saved-views POST-failure quota and the
     // toast call history so the next test starts from a clean slate.
     savedViewsPostFailures = 0;
+    // Task #325: clear any per-test POST delay so the next test
+    // doesn't inherit a slow mock.
+    savedViewsPostDelayMs = 0;
     toastSpy.mockClear();
     // Task #315: reset the audit-history fixtures too.
     sharedViewEventsHead = { events: [], nextCursor: 0, oldestId: null };
@@ -1226,6 +1238,172 @@ describe("WebhookSubscriptions retention staleness", () => {
       const banner = await screen.findByTestId("banner-adopt-default-view");
       const adoptBtn = within(banner).getByTestId("button-adopt-default-view");
       expect(adoptBtn).toHaveTextContent("Replace my Default");
+    } finally {
+      window.localStorage.clear();
+      window.history.replaceState(null, "", "/");
+    }
+  });
+
+  it("Task #325: 'Retry now' link in the sync indicator fires the queued sync immediately and clears the indicator on success", async () => {
+    retentionStats = {
+      ...baseRetentionStats,
+      retentionDays: 30,
+      lastPurgeAt: new Date(NOW - 5 * 60_000).toISOString(),
+      lastPurgeCleared: 0,
+      purgeIntervalMs: 30 * 60_000,
+      purgedCount: 0,
+      totalDeliveries: 0,
+    };
+
+    // Same setup as the Task #327 test: arm a single 500 so the
+    // optimistic save fails and the inline indicator + retry queue
+    // arm. Then verify the "Retry now" affordance lets us flush the
+    // queued op immediately rather than waiting out the backoff.
+    window.history.replaceState(null, "", "/?subSort=bytes_desc");
+    savedViewsPostFailures = 1;
+
+    try {
+      vi.useRealTimers();
+      const user = userEvent.setup();
+      renderPage();
+
+      await screen.findByTestId("text-retention-last-purge-relative");
+
+      // Save a view so the POST fails and queues a pending sync op.
+      await user.click(await screen.findByTestId("button-save-subs-view"));
+      const nameInput = await screen.findByTestId("input-saved-view-name");
+      await user.type(nameInput, "RetryNowView");
+      await user.click(await screen.findByTestId("button-saved-view-confirm"));
+
+      const indicator = await screen.findByTestId(
+        "status-saved-views-sync-failed",
+      );
+      expect(indicator).toHaveAttribute("data-pending-count", "1");
+
+      // The "Retry now" button is rendered inside the indicator and
+      // is enabled (no mutation in flight at rest, only between
+      // backoff ticks).
+      const retryNowBtn = await screen.findByTestId(
+        "button-retry-saved-views-sync-now",
+      );
+      expect(retryNowBtn).toBeEnabled();
+      expect(retryNowBtn).toHaveAttribute("data-disabled", "0");
+
+      // Click — the queue should drain to 0 well under the 4s the
+      // first backoff tick would otherwise take. Without the manual
+      // retry path, this assertion would time out waiting on the
+      // backoff timer instead of completing on the next macrotask.
+      await user.click(retryNowBtn);
+
+      await waitFor(() => {
+        expect(
+          screen.queryByTestId("status-saved-views-sync-failed"),
+        ).not.toBeInTheDocument();
+      });
+
+      // The optimistic chip survives the round-trip — the sync just
+      // caught up to it on the server.
+      expect(
+        screen.getByTestId("chip-saved-view-RetryNowView"),
+      ).toBeInTheDocument();
+    } finally {
+      window.localStorage.clear();
+      window.history.replaceState(null, "", "/");
+    }
+  });
+
+  it("Task #325: 'Retry now' is disabled while a saved-views retry is mid-flight, so a rapid double-click doesn't queue duplicate requests", async () => {
+    retentionStats = {
+      ...baseRetentionStats,
+      retentionDays: 30,
+      lastPurgeAt: new Date(NOW - 5 * 60_000).toISOString(),
+      lastPurgeCleared: 0,
+      purgeIntervalMs: 30 * 60_000,
+      purgedCount: 0,
+      totalDeliveries: 0,
+    };
+
+    window.history.replaceState(null, "", "/?subSort=bytes_desc");
+    // Arm enough failures so every retry — including the one fired
+    // by clicking the link — will fail. This pins the in-flight
+    // window during which the button must be disabled.
+    savedViewsPostFailures = 5;
+    // Stretch each POST so the in-flight window is wide enough that
+    // a follow-up user.click within it observes the disabled state.
+    // Without this, the synchronous mock resolves before the second
+    // click event fires and the test can't tell the
+    // disabled-during-flight branch from the always-enabled one.
+    savedViewsPostDelayMs = 120;
+
+    try {
+      vi.useRealTimers();
+      const user = userEvent.setup();
+      const { authFetch } = await import("@/lib/authFetch");
+      renderPage();
+
+      await screen.findByTestId("text-retention-last-purge-relative");
+
+      await user.click(await screen.findByTestId("button-save-subs-view"));
+      const nameInput = await screen.findByTestId("input-saved-view-name");
+      await user.type(nameInput, "DisabledRetryView");
+      await user.click(await screen.findByTestId("button-saved-view-confirm"));
+
+      await screen.findByTestId("status-saved-views-sync-failed");
+      const retryNowBtn = await screen.findByTestId(
+        "button-retry-saved-views-sync-now",
+      );
+
+      // Snapshot how many saved-views POSTs landed before the manual
+      // retry, so we can prove a rapid double-click only adds one
+      // more request (not two) while the first is still in flight.
+      const postCallsBefore = (
+        authFetch as unknown as { mock: { calls: Array<[string, RequestInit?]> } }
+      ).mock.calls.filter(([url, init]) => {
+        const method = (init?.method ?? "GET").toUpperCase();
+        return (
+          method === "POST" &&
+          url.includes("/public-api/webhooks/saved-views") &&
+          !url.includes("/events") &&
+          !url.includes("/shared-prefs") &&
+          !url.includes("/default-view")
+        );
+      }).length;
+
+      // Fire two clicks back-to-back. The second one should be a
+      // no-op because the first click set the mutation isPending and
+      // the disabled prop blocks the click handler. (userEvent's
+      // click respects the disabled attribute.)
+      await user.click(retryNowBtn);
+      await user.click(retryNowBtn);
+
+      // Wait for the indicator to settle back to a queued state — the
+      // retry will fail again because failures are armed, which
+      // re-arms the queue with bumped attempts.
+      await waitFor(() => {
+        expect(retryNowBtn).toBeEnabled();
+      });
+
+      const postCallsAfter = (
+        authFetch as unknown as { mock: { calls: Array<[string, RequestInit?]> } }
+      ).mock.calls.filter(([url, init]) => {
+        const method = (init?.method ?? "GET").toUpperCase();
+        return (
+          method === "POST" &&
+          url.includes("/public-api/webhooks/saved-views") &&
+          !url.includes("/events") &&
+          !url.includes("/shared-prefs") &&
+          !url.includes("/default-view")
+        );
+      }).length;
+
+      // Exactly one new POST landed despite two clicks.
+      expect(postCallsAfter - postCallsBefore).toBe(1);
+
+      // Indicator is still on screen — the retry failed, so the
+      // queue is still armed and ready for the next attempt.
+      expect(
+        screen.getByTestId("status-saved-views-sync-failed"),
+      ).toBeInTheDocument();
     } finally {
       window.localStorage.clear();
       window.history.replaceState(null, "", "/");

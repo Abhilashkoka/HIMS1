@@ -1839,6 +1839,95 @@ export default function WebhookSubscriptions() {
     },
   });
 
+  // Task #325: disabled state for the "Retry now" affordance. True
+  // whenever any of the four saved-views mutations is mid-flight, so
+  // the link visibly grays out while a queued retry round-trip is
+  // pending. Combined with the synchronous ref guard below, a rapid
+  // double-click can't queue a duplicate request even if React
+  // hasn't rendered the new disabled state between the two clicks.
+  const isSavedViewSyncRetrying =
+    upsertViewMut.isPending ||
+    replaceViewsMut.isPending ||
+    deleteViewMut.isPending ||
+    sharedPrefMut.isPending;
+  // Synchronous "manual retry just fired, wait for the round-trip
+  // before allowing another one" guard. Set in the click handler the
+  // moment the first mutation is dispatched, cleared once every
+  // dispatched mutation has settled. We need a ref (not a state) so a
+  // second click landing in the same tick — before React has had a
+  // chance to flush the isPending → disabled re-render — still sees
+  // the in-flight signal and returns early.
+  const retryNowInFlightRef = useRef(false);
+  // Click handler for the "Retry now" link. Resets attempts to 0 on
+  // every queued op (so a fresh post-click failure starts the backoff
+  // ladder over from the bottom) and dispatches each queued op
+  // immediately via mutateAsync — bypassing the up-to-60s backoff
+  // setTimeout. The setPendingSyncOps state change re-runs the
+  // backoff useEffect, whose cleanup cancels the in-flight setTimeout
+  // so the auto-retry doesn't fire a duplicate alongside the manual
+  // one. While the round-trip is pending, both `disabled` (driven by
+  // isSavedViewSyncRetrying once React renders) and the
+  // retryNowInFlightRef (synchronous, blocks even pre-render
+  // double-clicks) prevent another retry from being queued.
+  const retrySavedViewsSyncNow = () => {
+    if (
+      pendingSyncOps.length === 0 ||
+      isSavedViewSyncRetrying ||
+      retryNowInFlightRef.current
+    ) {
+      return;
+    }
+    retryNowInFlightRef.current = true;
+    // Snapshot the queue before resetting attempts: we need the
+    // original ops to dispatch, and the state update below races
+    // with the synchronous mutate dispatches — work off a stable
+    // local copy so neither path sees a half-updated queue.
+    const opsToFire = pendingSyncOps.slice();
+    setPendingSyncOps((prev) =>
+      prev.every((q) => q.attempts === 0)
+        ? prev
+        : prev.map((q) => (q.attempts === 0 ? q : { ...q, attempts: 0 })),
+    );
+    const promises: Promise<unknown>[] = [];
+    for (const queued of opsToFire) {
+      const op = queued.op;
+      switch (op.type) {
+        case "upsert":
+          // .catch on each mutateAsync: errors flow through the
+          // mutation's onError (which calls noteSyncFailure to
+          // re-arm the backoff queue) — we just need Promise.all
+          // to resolve so the in-flight ref clears, even if some
+          // of the dispatched retries fail.
+          promises.push(upsertViewMut.mutateAsync(op.input).catch(() => {}));
+          break;
+        case "replace":
+          promises.push(replaceViewsMut.mutateAsync(op.views).catch(() => {}));
+          break;
+        case "delete":
+          promises.push(
+            deleteViewMut
+              .mutateAsync({ name: op.name, scope: op.scope })
+              .catch(() => {}),
+          );
+          break;
+        case "sharedPref":
+          promises.push(
+            sharedPrefMut
+              .mutateAsync({
+                name: op.name,
+                pinned: op.pinned,
+                hidden: op.hidden,
+              })
+              .catch(() => {}),
+          );
+          break;
+      }
+    }
+    Promise.all(promises).finally(() => {
+      retryNowInFlightRef.current = false;
+    });
+  };
+
   // Backoff retry for EVERY queued saved-views sync op (Task #326,
   // building on Task #301). Each queued op gets its own timer with a
   // delay derived from its own attempt counter so a stable failure on
@@ -1848,6 +1937,13 @@ export default function WebhookSubscriptions() {
   // the queue; the array reference change here cancels and reschedules
   // the surviving timers — those keep their `attempts` so their delays
   // stay correct.
+  //
+  // Task #325: the cleanup-on-deps-change behaviour is what makes the
+  // manual "Retry now" affordance work cleanly. When the click handler
+  // calls setPendingSyncOps to reset attempts to 0, this effect re-
+  // runs and the cleanup cancels any in-flight setTimeout — so the
+  // mutateAsync call the click handler dispatches in parallel doesn't
+  // race a duplicate fire from the backoff timer.
   useEffect(() => {
     if (pendingSyncOps.length === 0) return;
     const timers: ReturnType<typeof setTimeout>[] = [];
@@ -4330,6 +4426,38 @@ export default function WebhookSubscriptions() {
                   {pendingSyncOps.length === 1
                     ? "1 change pending sync, retrying…"
                     : `${pendingSyncOps.length} changes pending sync, retrying…`}
+                  {/* Task #325: explicit "Retry now" affordance for
+                      admins who notice the indicator during an outage
+                      and don't want to wait out the (up to 60s)
+                      backoff. Cancels the in-flight setTimeout(s),
+                      resets attempts to 0 so a fresh post-click
+                      failure starts the backoff ladder over, and
+                      fires every queued op on the very next
+                      macrotask. Disabled while a mutation is already
+                      mid-flight so a rapid double-click can't queue
+                      duplicate requests. */}
+                  <button
+                    type="button"
+                    onClick={retrySavedViewsSyncNow}
+                    disabled={isSavedViewSyncRetrying}
+                    className="ml-1 inline-flex items-center gap-0.5 underline underline-offset-2 hover:text-amber-900 dark:hover:text-amber-100 disabled:opacity-60 disabled:cursor-not-allowed disabled:no-underline"
+                    title={
+                      isSavedViewSyncRetrying
+                        ? "A retry is already in flight — wait for it to settle."
+                        : "Cancel the backoff timer and retry the pending saved-views sync immediately."
+                    }
+                    aria-label="Retry saved-views sync now"
+                    data-testid="button-retry-saved-views-sync-now"
+                    data-disabled={isSavedViewSyncRetrying ? "1" : "0"}
+                  >
+                    <RotateCw
+                      className={`h-3 w-3 ${
+                        isSavedViewSyncRetrying ? "animate-spin" : ""
+                      }`}
+                      aria-hidden="true"
+                    />
+                    Retry now
+                  </button>
                 </span>
               )}
               {defaultView && (
