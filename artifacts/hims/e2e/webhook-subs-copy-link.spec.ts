@@ -19,6 +19,27 @@ const PASSWORD_HASH =
   "$2b$10$0FpmDB1apI37.wJbL.iwT.CEjphhwtwjGAx6dpBDBA8VcFjKCxU4G";
 const USERNAME = `${TAG}-admin`;
 
+// Saved-view fixture used by the `?view=<name>` resolution tests at
+// the bottom of this file (Task #357). The name carries a literal
+// space so we also exercise the URL-encoding round-trip
+// (?view=Heavy%20webhooks). Filter combo is deliberately distinctive
+// — a sort + both threshold filters + a URL-substring filter — so a
+// passing assertion proves every field of the view was restored, not
+// just whichever happens to be the default. The values are unique
+// enough that they'd never coincide with the page's idle defaults
+// (sort=null, all inputs empty), so a regression that silently
+// dropped the view-name resolution couldn't accidentally render the
+// same toolbar state.
+const SAVED_VIEW_NAME = "Heavy webhooks";
+const SAVED_VIEW_SORT = "bytes_desc";
+const SAVED_VIEW_MIN_MB = "50";
+const SAVED_VIEW_MIN_ROWS = "100";
+// The URL-substring filter intentionally does NOT include the seeded
+// subscription's URL needle — these tests aren't asserting against
+// the row set, only against the toolbar state, so we don't need the
+// table to render any matches.
+const SAVED_VIEW_URL_QUERY = "partner-x";
+
 const fixtures: {
   orgId?: number;
   branchId?: number;
@@ -60,7 +81,6 @@ test.beforeAll(async () => {
       created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(), created_by INTEGER
     );
   `);
-
   const [{ id: userId }] = await q<{ id: number }>(
     `INSERT INTO auth_users (org_id, username, password_hash, full_name, role, branch_id, is_active)
      VALUES ($1, $2, $3, $4, 'org_admin', $5, true) RETURNING id`,
@@ -77,6 +97,7 @@ test.beforeAll(async () => {
     [orgId, branchId, `https://example.invalid/${TAG}/hook`, `whsec_${TAG}`, `{patient.created}`, userId],
   );
   fixtures.subscriptionId = subscriptionId;
+
 });
 
 test.afterAll(async () => {
@@ -356,5 +377,194 @@ test("URL with malformed params (subSort=bogus, minMb=-5) falls back to defaults
 
   // No render-time exception was raised — the parser handled the
   // garbage input without crashing the page.
+  expect(pageErrors).toEqual([]);
+});
+
+// Saved-view name resolution coverage (Task #357). The URL parser has
+// a third resolution mode that the partial-link tests above don't
+// exercise: when the URL carries `?view=<name>`, the parser looks the
+// name up in the persisted saved-views list and applies that view's
+// full filter combo. Unknown names are supposed to fall back to the
+// raw subSort/minMb/minRows params, then to "no URL state".
+//
+// We seed the saved view via localStorage (addInitScript before
+// goto) — Task #357 explicitly allows either LS or the saved-views
+// API as the seed source. LS is the right channel here because the
+// WebhookSubscriptions page's `savedViews` useState initializer
+// reads `hims.webhookSubs.savedViews` synchronously on mount, which
+// guarantees the chip list is populated before the URL parser runs.
+// Seeding only via the server-side saved-views API would race the
+// mirror-to-URL effect (which strips `?view=` whenever no
+// `activeView` is derived) against the network round-trip and
+// turn this assertion flaky. Each test runs in its own page so
+// LS seeded for the first case can't leak into the unknown-view
+// fallback cases below.
+
+test("URL with ?view=<known name> applies the seeded saved view's full filter combo", async ({ page }) => {
+  const pageErrors: Error[] = [];
+  page.on("pageerror", (err) => pageErrors.push(err));
+
+  // Seed the saved-views localStorage cache BEFORE the page loads
+  // so the in-memory chip list is populated synchronously on first
+  // render. The shape mirrors what `readSavedViewsLS` accepts: a
+  // JSON array of {name, subSort, minMb, minRows, subUrlQuery,
+  // scope}. Other optional fields (pinned, hidden, updatedAt,
+  // authorUserId, authorName) are deliberately omitted — the LS
+  // reader treats them as defaulted.
+  await page.addInitScript(
+    ({ key, view }) => {
+      try { window.localStorage.setItem(key, JSON.stringify([view])); }
+      catch { /* private-mode or quota — test will fail loudly downstream */ }
+    },
+    {
+      key: "hims.webhookSubs.savedViews",
+      view: {
+        name: SAVED_VIEW_NAME,
+        subSort: SAVED_VIEW_SORT,
+        minMb: SAVED_VIEW_MIN_MB,
+        minRows: SAVED_VIEW_MIN_ROWS,
+        subUrlQuery: SAVED_VIEW_URL_QUERY,
+        scope: "user",
+      },
+    },
+  );
+
+  await login(page);
+  await page.goto(
+    `/admin/webhooks?view=${encodeURIComponent(SAVED_VIEW_NAME)}`,
+  );
+
+  // Wait until the toolbar paints. With the saved-views LS cache
+  // pre-seeded, the chip list is in memory from the very first
+  // render — no API round-trip race — so `?view=Heavy webhooks`
+  // resolves on the initial URL parse.
+  const minMbInput = page.getByTestId("input-filter-min-mb");
+  await expect(minMbInput).toBeVisible({ timeout: 15_000 });
+
+  // Every field of the seeded view is reflected in the toolbar —
+  // sort header, both threshold filters, and the URL substring
+  // filter. A regression that dropped any one field would surface
+  // here as a per-input mismatch.
+  await expect(minMbInput).toHaveValue(SAVED_VIEW_MIN_MB, { timeout: 10_000 });
+  await expect(page.getByTestId("input-filter-min-rows")).toHaveValue(
+    SAVED_VIEW_MIN_ROWS,
+  );
+  await expect(page.getByTestId("input-filter-sub-url")).toHaveValue(
+    SAVED_VIEW_URL_QUERY,
+  );
+
+  // The mirror-to-URL effect prefers the canonical `?view=<name>`
+  // form once `activeView` derives a match — proving the address
+  // bar didn't decay back to the raw subSort/minMb/minRows soup.
+  // The presence of `?view=Heavy webhooks` (and absence of the raw
+  // params) is also concrete proof that `subSort` got applied: the
+  // `activeView` memo only matches when ALL four fields (subSort +
+  // minMb + minRows + subUrlQuery) equal the saved view's stored
+  // values, so the URL collapse to `?view=` couldn't happen unless
+  // subSort was set to bytes_desc. We deliberately don't read the
+  // sort header DOM here — with these (intentionally restrictive)
+  // thresholds the seeded fixture row falls below the cutoff and
+  // the table renders an empty state with no headers in the DOM.
+  await expect
+    .poll(() => new URL(page.url()).searchParams.get("view"), { timeout: 10_000 })
+    .toBe(SAVED_VIEW_NAME);
+  for (const k of ["subSort", "minMb", "minRows", "url"]) {
+    expect(new URL(page.url()).searchParams.get(k)).toBeNull();
+  }
+
+  expect(pageErrors).toEqual([]);
+});
+
+test("URL with ?view=<unknown name>&minMb=1.5 ignores the view name and applies the raw param", async ({ page }) => {
+  const pageErrors: Error[] = [];
+  page.on("pageerror", (err) => pageErrors.push(err));
+
+  // Unknown by construction — the random suffix can't collide with
+  // any seeded view (and is a `_` rather than a space so the URL
+  // doesn't need extra encoding for clarity).
+  const UNKNOWN = `nope_${TAG}`;
+  const RAW_MIN_MB = "1.5";
+
+  await login(page);
+  await page.goto(
+    `/admin/webhooks?view=${encodeURIComponent(UNKNOWN)}&minMb=${RAW_MIN_MB}`,
+  );
+
+  // Toolbar landmark — same wait-for-render rationale as above.
+  const minMbInput = page.getByTestId("input-filter-min-mb");
+  await expect(minMbInput).toBeVisible({ timeout: 15_000 });
+
+  // The raw `minMb=1.5` is honoured because the view name didn't
+  // resolve. The other inputs/sort stay at their defaults — proving
+  // the parser fell back to the raw-param branch *only*, not to the
+  // seeded view (whose values would have populated min-rows + url +
+  // sort instead).
+  await expect(minMbInput).toHaveValue(RAW_MIN_MB, { timeout: 10_000 });
+  await expect(page.getByTestId("input-filter-min-rows")).toHaveValue("");
+  await expect(page.getByTestId("input-filter-sub-url")).toHaveValue("");
+
+  // The mirror-to-URL effect strips the unresolved `view` name (it
+  // can't survive without an `activeView`) and keeps the raw
+  // `minMb` it actually applied — concrete proof that the raw-param
+  // branch won, not the view branch. The absence of `subSort` in
+  // the URL is also our proof that no sort got applied (sort header
+  // DOM isn't asserted here because this minMb threshold filters
+  // the seeded fixture row out of the table, collapsing the table
+  // to its empty state with no headers rendered).
+  await expect
+    .poll(() => new URL(page.url()).searchParams.get("view"), { timeout: 10_000 })
+    .toBeNull();
+  await expect
+    .poll(() => new URL(page.url()).searchParams.get("minMb"), { timeout: 5_000 })
+    .toBe(RAW_MIN_MB);
+  expect(new URL(page.url()).searchParams.get("minRows")).toBeNull();
+  expect(new URL(page.url()).searchParams.get("subSort")).toBeNull();
+
+  expect(pageErrors).toEqual([]);
+});
+
+test("URL with ?view=<unknown name> alone leaves the toolbar in its no-URL-state default", async ({ page }) => {
+  const pageErrors: Error[] = [];
+  page.on("pageerror", (err) => pageErrors.push(err));
+
+  const UNKNOWN = `nope_${TAG}`;
+
+  await login(page);
+  await page.goto(`/admin/webhooks?view=${encodeURIComponent(UNKNOWN)}`);
+
+  // Toolbar landmark — same wait-for-render rationale as above.
+  const minMbInput = page.getByTestId("input-filter-min-mb");
+  await expect(minMbInput).toBeVisible({ timeout: 15_000 });
+
+  // Unknown view + no raw params = readUrlParams returns null and the
+  // page falls through to its no-URL-state default. With no LS-
+  // persisted filters for this fresh test page either, every input
+  // and every sort header should sit at the empty/none baseline.
+  await expect(minMbInput).toHaveValue("");
+  await expect(page.getByTestId("input-filter-min-rows")).toHaveValue("");
+  await expect(page.getByTestId("input-filter-sub-url")).toHaveValue("");
+  await expect(page.getByTestId("button-sort-webhook-storage")).toHaveAttribute(
+    "data-sort",
+    "none",
+  );
+  await expect(page.getByTestId("button-sort-webhook-url")).toHaveAttribute(
+    "data-sort",
+    "none",
+  );
+  await expect(page.getByTestId("button-sort-webhook-branch")).toHaveAttribute(
+    "data-sort",
+    "none",
+  );
+
+  // The address bar should clear the unresolved `view` param (the
+  // mirror-to-URL effect drops it because no activeView matches),
+  // and no other filter params materialise out of nowhere.
+  await expect
+    .poll(() => new URL(page.url()).searchParams.get("view"), { timeout: 10_000 })
+    .toBeNull();
+  for (const k of ["subSort", "minMb", "minRows", "url"]) {
+    expect(new URL(page.url()).searchParams.get(k)).toBeNull();
+  }
+
   expect(pageErrors).toEqual([]);
 });
