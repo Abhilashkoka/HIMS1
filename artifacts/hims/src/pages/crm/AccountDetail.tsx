@@ -16,7 +16,7 @@ import {
   ErrorState, Loading, PageBody, PageHeader, StatusBadge,
   formatDate, formatDateTime, formatMoney,
 } from "./components/shared";
-import { HealthSlot } from "./components/HealthSlot";
+import { HealthSlot, useAccountHealthSlot } from "./components/HealthSlot";
 
 export default function CrmAccountDetail() {
   const params = useParams<{ id: string }>();
@@ -26,6 +26,10 @@ export default function CrmAccountDetail() {
   const contacts = useAccountContacts(id);
   const deals = useAccountDeals(id);
   const activities = useAccountActivities(id);
+  // Drives both the slot itself and the surrounding grid: when the health
+  // module is disabled / unauthorised the Overview card claims the row.
+  const healthSlot = useAccountHealthSlot(id);
+  const showHealth = healthSlot.visible || healthSlot.isLoading;
 
   if (account.isLoading) return <div className="p-6"><Loading /></div>;
   if (account.isError) return <div className="p-6"><ErrorState error={account.error} onRetry={() => account.refetch()} /></div>;
@@ -50,8 +54,8 @@ export default function CrmAccountDetail() {
         }
       />
       <PageBody>
-        <div className="grid grid-cols-1 lg:grid-cols-3 gap-4 mb-4">
-          <Card className="lg:col-span-2">
+        <div className={`grid grid-cols-1 gap-4 mb-4 ${showHealth ? "lg:grid-cols-3" : ""}`}>
+          <Card className={showHealth ? "lg:col-span-2" : ""}>
             <CardHeader className="pb-2">
               <CardTitle className="text-base">Overview</CardTitle>
             </CardHeader>
@@ -72,8 +76,11 @@ export default function CrmAccountDetail() {
               <Field label="Created" value={formatDate(a.createdAt)} />
             </CardContent>
           </Card>
-          {/* Customer-health slot — placeholder filled by sibling task. */}
-          <HealthSlot accountId={id} />
+          {/* Customer-health slot — wired to the customer-success module via
+              `useAccountHealthSlot` above.  Renders nothing (and the grid
+              collapses to 1 column) when the org doesn't have the health
+              module enabled or the user lacks permission. */}
+          {showHealth && <HealthSlot accountId={id} />}
         </div>
 
         <Tabs defaultValue="overview" className="space-y-3">

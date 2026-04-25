@@ -1,23 +1,332 @@
-// Reserved Account 360 customer-health slot. Per Task #555 spec this is a
-// strict placeholder — the sibling UI task owns the real visualisation. We
-// only render an empty layout shell so the surrounding grid keeps its shape.
-import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
-import { HeartPulse } from "lucide-react";
+/**
+ * Account 360 customer-health slot.
+ *
+ * Wires the placeholder slot reserved by Task #555 to the real customer
+ * success / health module:
+ *   - Pulls the latest snapshot from `GET /api/crm/accounts/:id/health`
+ *     via `useAccountHealth`.
+ *   - Renders composite score + grade, churn-risk badge, trend indicator,
+ *     the four sub-score "drivers" (usage / payment / support / engagement)
+ *     plus NPS and the AI summary when present.
+ *
+ * Permission gating
+ * -----------------
+ * - The slot is hidden entirely when the caller lacks the
+ *   `crm:crm_accounts:health:view` permission.
+ * - The slot is hidden when the health endpoint is missing or returns no
+ *   snapshot — that's how an org without the customer-success module
+ *   deployed sees the page.  We never raise a toast (the underlying hook
+ *   already opts out of retries), so a disabled module simply renders as
+ *   if the slot were never there.
+ *
+ * Parents that need to know whether the slot will render (so they can
+ * widen the surrounding grid column) should call `useAccountHealthSlot`
+ * — the React-Query cache dedupes the second subscription.
+ */
+import {
+  Card,
+  CardContent,
+  CardDescription,
+  CardHeader,
+  CardTitle,
+} from "@/components/ui/card";
+import { Badge } from "@/components/ui/badge";
+import { Progress } from "@/components/ui/progress";
+import { Skeleton } from "@/components/ui/skeleton";
+import {
+  HeartPulse,
+  TrendingUp,
+  TrendingDown,
+  Minus,
+  AlertTriangle,
+  Sparkles,
+  CalendarClock,
+} from "lucide-react";
+import { usePermission } from "@/hooks/usePermission";
+import { useAccountHealth } from "@/lib/crm/hooks";
+import type { CrmAccountHealth } from "@/lib/crm/api";
+import { formatDate } from "./shared";
 
-export function HealthSlot(_props: { accountId: number }) {
+// ---------------------------------------------------------------------------
+// Visibility gate (shared by the slot itself and Account 360's grid).
+// ---------------------------------------------------------------------------
+
+export interface AccountHealthSlot {
+  /** True only when permission allows AND the API returned a snapshot. */
+  visible: boolean;
+  /** True while we're still resolving permission/data — keep layout stable. */
+  isLoading: boolean;
+  /** True when the user has permission to see customer-success data. */
+  hasPermission: boolean;
+  /** The snapshot, when one is available. */
+  data: CrmAccountHealth | null | undefined;
+}
+
+/**
+ * Resolves whether the customer-health slot should appear for the current
+ * user + account.  React-Query dedupes calls under the same key, so it's
+ * safe for both the parent layout and the slot itself to subscribe.
+ */
+export function useAccountHealthSlot(accountId: number): AccountHealthSlot {
+  const { can } = usePermission();
+  const hasPermission = can("crm", "view", "crm_accounts", "health");
+  const query = useAccountHealth(hasPermission ? accountId : null);
+
+  const data = query.data ?? null;
+  // Hide the slot if the module is disabled (404 / 403 / null payload).
+  // We never surface the error to the user — the slot just disappears.
+  const visible = hasPermission && !query.isError && data !== null;
+  return {
+    visible,
+    isLoading: hasPermission && query.isLoading,
+    hasPermission,
+    data,
+  };
+}
+
+// ---------------------------------------------------------------------------
+// Component
+// ---------------------------------------------------------------------------
+
+export function HealthSlot({ accountId }: { accountId: number }) {
+  const slot = useAccountHealthSlot(accountId);
+
+  // Permission denied — render nothing so the parent grid collapses.
+  if (!slot.hasPermission) return null;
+
+  // Loading — keep layout stable with a skeleton card.
+  if (slot.isLoading) {
+    return (
+      <Card data-testid="account-health-slot">
+        <CardHeader className="pb-3">
+          <CardTitle className="flex items-center gap-2 text-base">
+            <HeartPulse className="h-4 w-4 text-rose-500" />
+            Customer health
+          </CardTitle>
+        </CardHeader>
+        <CardContent className="space-y-2.5" data-testid="health-slot-loading">
+          <Skeleton className="h-8 w-24" />
+          <Skeleton className="h-3 w-full" />
+          <Skeleton className="h-3 w-2/3" />
+        </CardContent>
+      </Card>
+    );
+  }
+
+  // No data / module disabled — hide entirely.
+  if (!slot.visible || !slot.data) return null;
+
+  const h = slot.data;
+  const score = pickScore(h);
+  const grade = h.scoreGrade ?? h.healthGrade ?? null;
+  const risk = h.churnRisk ?? h.riskLevel ?? null;
+  const trend = h.trend ?? null;
+  const drivers = buildDrivers(h);
+
   return (
     <Card data-testid="account-health-slot">
       <CardHeader className="pb-3">
-        <CardTitle className="flex items-center gap-2 text-base">
-          <HeartPulse className="h-4 w-4 text-rose-500" />
-          Customer health
+        <CardTitle className="flex items-center justify-between gap-2 text-base">
+          <span className="flex items-center gap-2">
+            <HeartPulse className="h-4 w-4 text-rose-500" />
+            Customer health
+          </span>
+          {risk && <RiskBadge risk={risk} />}
         </CardTitle>
+        {h.computedAt && (
+          <CardDescription className="text-xs" data-testid="health-slot-computed-at">
+            Updated {formatDate(h.computedAt)}
+          </CardDescription>
+        )}
       </CardHeader>
-      <CardContent>
-        <p className="text-xs text-muted-foreground" data-testid="health-slot-empty">
-          No data yet.
-        </p>
+      <CardContent className="space-y-3">
+        <div className="flex items-end justify-between gap-3">
+          <div>
+            <div className="flex items-baseline gap-2">
+              <span
+                className={`text-3xl font-semibold leading-none ${scoreColor(score)}`}
+                data-testid="health-slot-score"
+              >
+                {score === null ? "—" : score}
+              </span>
+              {grade && (
+                <span
+                  className="text-sm font-medium text-muted-foreground"
+                  data-testid="health-slot-grade"
+                >
+                  {grade}
+                </span>
+              )}
+            </div>
+            <p className="mt-1 text-xs text-muted-foreground">Composite score</p>
+          </div>
+          {trend && <TrendBadge trend={trend} />}
+        </div>
+
+        {drivers.length > 0 && (
+          <div className="space-y-2" data-testid="health-slot-drivers">
+            <p className="text-xs font-medium uppercase tracking-wide text-muted-foreground">
+              Key drivers
+            </p>
+            <ul className="space-y-1.5">
+              {drivers.map((d) => (
+                <li
+                  key={d.key}
+                  className="flex items-center gap-2 text-xs"
+                  data-testid={`health-driver-${d.key}`}
+                >
+                  <span className="w-20 shrink-0 text-muted-foreground">{d.label}</span>
+                  <Progress
+                    value={d.value ?? 0}
+                    className="h-1.5 flex-1"
+                    aria-label={`${d.label} score`}
+                  />
+                  <span className="w-8 text-right tabular-nums">
+                    {d.value === null ? "—" : d.value}
+                  </span>
+                </li>
+              ))}
+            </ul>
+          </div>
+        )}
+
+        {(h.renewalDate || h.renewalStatus) && (
+          <div
+            className="flex items-center gap-2 rounded-md border border-border bg-muted/40 px-2 py-1.5 text-xs"
+            data-testid="health-slot-renewal"
+          >
+            <CalendarClock className="h-3.5 w-3.5 shrink-0 text-muted-foreground" />
+            <span className="text-muted-foreground">Renewal</span>
+            {h.renewalDate && (
+              <span className="font-medium" data-testid="health-slot-renewal-date">
+                {formatDate(h.renewalDate)}
+              </span>
+            )}
+            {h.renewalStatus && (
+              <Badge
+                variant="outline"
+                className="ml-auto text-[10px] uppercase tracking-wide"
+                data-testid="health-slot-renewal-status"
+              >
+                {h.renewalStatus}
+              </Badge>
+            )}
+          </div>
+        )}
+
+        {h.upsellOpportunity && h.upsellModules && h.upsellModules.length > 0 && (
+          <div
+            className="flex items-start gap-2 rounded-md border border-emerald-200 bg-emerald-50 p-2 text-xs text-emerald-900 dark:border-emerald-900/40 dark:bg-emerald-950/30 dark:text-emerald-200"
+            data-testid="health-slot-upsell"
+          >
+            <Sparkles className="mt-0.5 h-3.5 w-3.5 shrink-0" />
+            <span>
+              Upsell opportunity: {h.upsellModules.slice(0, 3).join(", ")}
+            </span>
+          </div>
+        )}
+
+        {h.aiSummary && (
+          <p
+            className="text-xs leading-relaxed text-muted-foreground"
+            data-testid="health-slot-summary"
+          >
+            {h.aiSummary}
+          </p>
+        )}
       </CardContent>
     </Card>
   );
+}
+
+// ---------------------------------------------------------------------------
+// Helpers
+// ---------------------------------------------------------------------------
+
+function pickScore(h: CrmAccountHealth): number | null {
+  const v = h.compositeScore ?? h.healthScore;
+  return typeof v === "number" ? v : null;
+}
+
+function scoreColor(score: number | null): string {
+  if (score === null) return "text-foreground";
+  if (score >= 80) return "text-emerald-600 dark:text-emerald-400";
+  if (score >= 60) return "text-amber-600 dark:text-amber-400";
+  return "text-rose-600 dark:text-rose-400";
+}
+
+interface Driver {
+  key: string;
+  label: string;
+  value: number | null;
+}
+
+function buildDrivers(h: CrmAccountHealth): Driver[] {
+  const drivers: Driver[] = [
+    { key: "usage", label: "Usage", value: numOrNull(h.usageScore) },
+    { key: "payment", label: "Payments", value: numOrNull(h.paymentScore) },
+    { key: "support", label: "Support", value: numOrNull(h.supportScore) },
+    { key: "engagement", label: "Engagement", value: numOrNull(h.engagementScore) },
+  ];
+  if (h.npsScore !== undefined && h.npsScore !== null) {
+    drivers.push({ key: "nps", label: "NPS", value: numOrNull(h.npsScore) });
+  }
+  // Drop drivers whose sub-score wasn't reported by the API.
+  return drivers.filter((d) => d.value !== null);
+}
+
+function numOrNull(v: number | null | undefined): number | null {
+  return typeof v === "number" ? v : null;
+}
+
+function RiskBadge({ risk }: { risk: string }) {
+  const norm = risk.toLowerCase();
+  // Tailwind-only colour — kept inline so the placeholder card matches the
+  // rest of the CRM's compact badge styling.
+  const cls =
+    norm === "critical"
+      ? "border-rose-300 bg-rose-100 text-rose-900 dark:border-rose-900/50 dark:bg-rose-950/40 dark:text-rose-200"
+      : norm === "high"
+      ? "border-orange-300 bg-orange-100 text-orange-900 dark:border-orange-900/50 dark:bg-orange-950/40 dark:text-orange-200"
+      : norm === "medium"
+      ? "border-amber-300 bg-amber-100 text-amber-900 dark:border-amber-900/50 dark:bg-amber-950/40 dark:text-amber-200"
+      : "border-emerald-300 bg-emerald-100 text-emerald-900 dark:border-emerald-900/50 dark:bg-emerald-950/40 dark:text-emerald-200";
+  return (
+    <Badge
+      variant="outline"
+      className={`gap-1 text-[10px] font-medium uppercase tracking-wide ${cls}`}
+      data-testid="health-slot-risk"
+    >
+      {(norm === "high" || norm === "critical") && (
+        <AlertTriangle className="h-3 w-3" />
+      )}
+      {norm} risk
+    </Badge>
+  );
+}
+
+function TrendBadge({ trend }: { trend: string }) {
+  const norm = trend.toLowerCase();
+  const isUp = norm === "up" || norm === "improving" || norm === "rising";
+  const isDown = norm === "down" || norm === "declining" || norm === "falling";
+  const Icon = isUp ? TrendingUp : isDown ? TrendingDown : Minus;
+  const cls = isUp
+    ? "text-emerald-600 dark:text-emerald-400"
+    : isDown
+    ? "text-rose-600 dark:text-rose-400"
+    : "text-muted-foreground";
+  return (
+    <span
+      className={`inline-flex items-center gap-1 text-xs font-medium ${cls}`}
+      data-testid="health-slot-trend"
+      title={`Trend: ${trend}`}
+    >
+      <Icon className="h-3.5 w-3.5" />
+      {capitalize(trend)}
+    </span>
+  );
+}
+
+function capitalize(s: string): string {
+  return s ? s[0].toUpperCase() + s.slice(1) : s;
 }

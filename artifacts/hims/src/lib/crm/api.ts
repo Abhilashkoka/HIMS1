@@ -454,14 +454,44 @@ export interface CrmPartnerReferral {
   createdAt?: string | null;
 }
 
+/**
+ * Snapshot returned by `GET /api/crm/accounts/:id/health`.  Mirrors the
+ * `crm_account_health_scores` row produced by `healthScoreService` plus
+ * the rolling fields stamped on `crm_accounts`.  All numeric fields are
+ * 0-100.  Legacy aliases (`healthScore`, `healthGrade`, `riskLevel`,
+ * `churnProbability`) are kept so older callers don't break.
+ */
 export interface CrmAccountHealth {
   id?: number;
   accountId: number;
+  /** Composite 0-100 score from the health module. */
+  compositeScore?: number | null;
+  /** Letter grade (A, B, C, D, F). */
+  scoreGrade?: string | null;
+  /** "low" | "medium" | "high" | "critical". */
+  churnRisk?: string | null;
+  /** "improving" | "stable" | "declining" (or AI free-form). */
+  trend?: string | null;
+  /** Sub-scores feeding the composite — used as the "key drivers" list. */
+  usageScore?: number | null;
+  paymentScore?: number | null;
+  supportScore?: number | null;
+  engagementScore?: number | null;
+  npsScore?: number | null;
+  /** Renewal info surfaced from the contract module when available. */
+  renewalDate?: string | null;
+  renewalStatus?: string | null;
+  /** Upsell hints from the AI service. */
+  upsellOpportunity?: boolean | null;
+  upsellModules?: string[] | null;
+  /** Short natural-language summary from the AI service. */
+  aiSummary?: string | null;
+  computedAt?: string | null;
+  /** Legacy aliases retained for back-compat with the original placeholder. */
   healthScore?: number | null;
   healthGrade?: string | null;
   riskLevel?: string | null;
   churnProbability?: number | null;
-  computedAt?: string | null;
 }
 
 // ---------------------------------------------------------------------------
