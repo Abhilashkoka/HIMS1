@@ -99,6 +99,7 @@ import {
   setAuditHistoryFilters,
   clearAuditHistoryFilters,
   normalizeAuditHistoryFilters,
+  AUDIT_HISTORY_FILTERS_CHANNEL,
 } from "../services/public-api/audit-history-filters";
 import {
   bootstrapCancellationCategoryMappings,
@@ -175,6 +176,23 @@ const csvEscapePurgeField = (val: unknown): string => {
     return '"' + s.replace(/"/g, '""') + '"';
   }
   return s;
+};
+
+// Task #486: opaque per-tab tag the client can attach to writes that
+// also fan out over a realtime channel, so the writer's own SSE
+// connection can drop the echo of its own change rather than
+// stomping local edits already on screen. Capped at 64 chars and
+// trimmed; any non-string value yields null so the route can pass
+// through the sane absence case rather than 400-ing.
+const readClientId = (raw: unknown): string | null => {
+  if (raw == null) return null;
+  if (typeof raw !== "string") {
+    if (Array.isArray(raw) && typeof raw[0] === "string") raw = raw[0];
+    else return null;
+  }
+  const s = String(raw).trim();
+  if (!s) return null;
+  return s.slice(0, 64);
 };
 
 // ── Partner-facing docs (markdown) ────────────────────────────────────────
@@ -1437,7 +1455,14 @@ router.put(
     if (userId == null) { res.status(401).json({ error: "no_user" }); return; }
     const f = normalizeAuditHistoryFilters(req.body);
     if (!f) { res.status(400).json({ error: "invalid_filters" }); return; }
-    const filters = await setAuditHistoryFilters(orgIdOf(req), userId, f);
+    // Task #486: optional opaque client tag rides through to the SSE
+    // echo so the writer's own EventSource can drop the push and avoid
+    // stomping local edits the admin is mid-typing. Capped at 64 chars
+    // so a malformed/oversized value can't bloat the in-memory event.
+    const clientId = readClientId(req.body?.clientId);
+    const filters = await setAuditHistoryFilters(
+      orgIdOf(req), userId, f, { clientId },
+    );
     res.json({ filters });
   }
 );
@@ -1449,9 +1474,109 @@ router.delete(
   async (req, res) => {
     const userId = userIdOf(req);
     if (userId == null) { res.status(401).json({ error: "no_user" }); return; }
-    await clearAuditHistoryFilters(orgIdOf(req), userId);
+    // DELETE uses query string for the clientId since browsers / fetch
+    // wrappers can't reliably attach a body to DELETE — same trick the
+    // saved-views routes use elsewhere.
+    const clientId = readClientId(req.query.clientId);
+    await clearAuditHistoryFilters(orgIdOf(req), userId, { clientId });
     res.json({ ok: true });
   }
+);
+
+// ── Admin: per-user audit-history filter set realtime stream (Task #486) ──
+//
+// SSE channel that pushes the filter bundle to every other open tab
+// for the same admin so a change made on their tablet appears in the
+// open laptop tab within seconds — same admin only, never another
+// admin in the same org (their bundle is unrelated). Mirrors the
+// /webhooks/subscriptions/stream pattern (token query auth + tenant
+// scope) with one extra filter: payload.userId must equal the
+// caller's user id, since the filter bundle is per-account, not
+// org-wide.
+//
+// Auth comes via `?token=` because EventSource cannot send headers,
+// matching the other admin SSE endpoints in this file.
+router.get(
+  "/public-api/webhooks/audit-history/filters/stream",
+  async (req, res) => {
+    const token =
+      (req.query.token as string) ||
+      req.headers.authorization?.replace("Bearer ", "");
+    if (!token) {
+      res.status(401).json({ error: "Auth required" });
+      return;
+    }
+    const auth = await authenticateToken(token);
+    if (!auth.ok) {
+      const body: { error: string; code?: string } = { error: auth.error };
+      if (auth.code) body.code = auth.code;
+      res.status(auth.status).json(body);
+      return;
+    }
+    const role = auth.payload.role;
+    if (
+      role !== "org_admin" &&
+      role !== "super_admin" &&
+      role !== "branch_admin"
+    ) {
+      res.status(403).json({ error: "Insufficient permissions" });
+      return;
+    }
+    const callerOrgId = Number(
+      (auth.payload as { orgId?: number; org_id?: number }).orgId ??
+        (auth.payload as { orgId?: number; org_id?: number }).org_id ??
+        0,
+    );
+    const callerUserId = Number(
+      (auth.payload as { userId?: number; id?: number }).userId ??
+        (auth.payload as { userId?: number; id?: number }).id ??
+        0,
+    );
+    if (!callerOrgId || !callerUserId) {
+      res.status(401).json({ error: "Token missing organization assignment" });
+      return;
+    }
+
+    res.setHeader("Content-Type", "text/event-stream");
+    res.setHeader("Cache-Control", "no-cache");
+    res.setHeader("Connection", "keep-alive");
+    res.setHeader("X-Accel-Buffering", "no");
+    res.flushHeaders();
+
+    const send = (eventName: string, data: unknown) => {
+      if (res.writableEnded) return;
+      res.write(`event: ${eventName}\n`);
+      res.write(`data: ${JSON.stringify(data)}\n\n`);
+    };
+    send("ready", { ts: Date.now() });
+
+    const handler = (payload: Record<string, unknown>) => {
+      const evtOrgId = Number(payload.orgId ?? 0);
+      const evtUserId = Number(payload.userId ?? 0);
+      // Two-level scope: tenant + same admin. Cross-tenant rows are
+      // filtered for the obvious leak; cross-admin rows are filtered
+      // because the audit-history filter bundle is per-account, so a
+      // peer admin's change has no business landing on this tab.
+      if (evtOrgId !== callerOrgId) return;
+      if (evtUserId !== callerUserId) return;
+      send("audit_history_filters_changed", payload);
+    };
+    emitter.on(AUDIT_HISTORY_FILTERS_CHANNEL, handler);
+
+    const heartbeat = setInterval(() => {
+      if (res.writableEnded) {
+        clearInterval(heartbeat);
+        return;
+      }
+      res.write(`: heartbeat ${Date.now()}\n\n`);
+    }, 30000);
+
+    req.on("close", () => {
+      clearInterval(heartbeat);
+      emitter.off(AUDIT_HISTORY_FILTERS_CHANNEL, handler);
+      if (!res.writableEnded) res.end();
+    });
+  },
 );
 
 // PATCH /webhooks/:id — edit URL, event types, or active flag of an

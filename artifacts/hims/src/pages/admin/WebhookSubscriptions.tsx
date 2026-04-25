@@ -2386,6 +2386,27 @@ export default function WebhookSubscriptions() {
   const [historyFilters, setHistoryFiltersState] = useState<HistoryFilters>(
     () => ({ ...BLANK_HISTORY_FILTERS }),
   );
+  // Task #486 — opaque per-tab tag attached to every PUT/DELETE we
+  // send for this admin's audit-history filter bundle. The server
+  // round-trips it on the SSE echo so this tab can drop the push of
+  // its own change rather than re-applying server state on top of
+  // an in-progress local edit. Generated once per mount so a single
+  // tab keeps the same id across many filter tweaks; sibling tabs
+  // get their own id and therefore do see each other's pushes.
+  const auditFiltersClientIdRef = useRef<string>("");
+  if (!auditFiltersClientIdRef.current) {
+    auditFiltersClientIdRef.current =
+      typeof crypto !== "undefined"
+        && typeof (crypto as Crypto).randomUUID === "function"
+          ? (crypto as Crypto).randomUUID()
+          : `c-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 10)}`;
+  }
+  // Ref to the view-name <Input> so the SSE handler can detect that
+  // the admin is mid-typing in that field and skip overwriting just
+  // that slot. Discrete picks (editor dropdown, action toggle) still
+  // apply unconditionally — they're not "in the middle of a stroke"
+  // shapes the way a free-text input is.
+  const historyViewNameInputRef = useRef<HTMLInputElement | null>(null);
   // Task #417 — promote the audit-panel filter set from device-local
   // localStorage to per-user server storage so an admin who narrows
   // to "deletes by Priya" on their laptop sees the same filter set
@@ -2447,7 +2468,13 @@ export default function WebhookSubscriptions() {
         {
           method: "PUT",
           headers: { "Content-Type": "application/json" },
-          body: JSON.stringify(next),
+          body: JSON.stringify({
+            ...next,
+            // Tag the migration PUT with our tab id (Task #486) so the
+            // SSE echo of this LS-promotion doesn't bounce back into
+            // our own apply path on first paint.
+            clientId: auditFiltersClientIdRef.current,
+          }),
         },
       );
     } catch {
@@ -2527,7 +2554,12 @@ export default function WebhookSubscriptions() {
         {
           method: "PUT",
           headers: { "Content-Type": "application/json" },
-          body: JSON.stringify(historyFilters),
+          body: JSON.stringify({
+            ...historyFilters,
+            // Task #486: round-trips through the SSE echo so this tab
+            // skips the push of its own change.
+            clientId: auditFiltersClientIdRef.current,
+          }),
         },
       ).catch(() => {
         // Best-effort: the LS write already kept the same-device
@@ -2560,14 +2592,151 @@ export default function WebhookSubscriptions() {
       return { ...BLANK_HISTORY_FILTERS };
     });
     if (userIdForMigration == null) return;
+    // Task #486: tag the DELETE so the SSE echo of our own clear
+    // doesn't bounce back into our apply path. DELETE bodies aren't
+    // reliably forwarded by every fetch wrapper, so we ride on the
+    // query string instead.
     void jsonFetch<{ ok: true }>(
-      "/public-api/webhooks/audit-history/filters",
+      `/public-api/webhooks/audit-history/filters?clientId=${encodeURIComponent(
+        auditFiltersClientIdRef.current,
+      )}`,
       { method: "DELETE" },
     ).catch(() => {
       // Best-effort; the next change will PUT, and the next reload
       // will reconcile from the server.
     });
   };
+  // ── Cross-tab realtime sync for the audit-history filter bundle ──────
+  //
+  // Task #486 — when this admin changes the panel's filters in another
+  // tab or on another device, the server emits on the
+  // AUDIT_HISTORY_FILTERS_CHANNEL and the SSE connection below pushes
+  // the post-write state to every other open tab for the same admin
+  // within seconds. Without this, the per-account hand-off introduced
+  // by Task #417 only ran at page load and a peer-tab edit wouldn't
+  // surface here until the admin refreshed.
+  //
+  // Reuses the SSE-with-token-query pattern already established for
+  // /webhooks/subscriptions/stream and /saved-views/events/stream
+  // (EventSource cannot send headers so the access token rides on
+  // the URL). Auto-reconnects with exponential backoff when the
+  // socket drops; nothing here is critical-path because the next
+  // mount/poll would hydrate from the same per-user server row.
+  //
+  // Two pieces of bookkeeping keep local edits safe from the push:
+  //   1. The writer's clientId rides through to the SSE payload, so
+  //      the originating tab drops its own echo and never re-applies
+  //      its own change on top of state that may already be different
+  //      due to subsequent local typing.
+  //   2. While the view-name <Input> has focus, the incoming push
+  //      preserves whatever the admin has typed locally and only
+  //      writes the discrete dropdown / action fields. That avoids
+  //      stomping a half-typed substring with a peer's bundle.
+  useEffect(() => {
+    if (userIdForMigration == null) return;
+    if (!accessToken) return;
+    if (!auditFiltersHydrated) return;
+    let es: EventSource | null = null;
+    let retryTimer: number | null = null;
+    let retries = 0;
+    let cancelled = false;
+    const SSE_RETRY_BASE_MS = 5_000;
+    const SSE_RETRY_MAX_MS = 60_000;
+
+    const applyIncoming = (incoming: HistoryFilters) => {
+      // Skip our own echo — the server round-trips clientId from the
+      // PUT/DELETE we sent, and the writer's own state is already
+      // authoritative locally (and may have moved on since the
+      // request flushed). The dedupe ref isn't sufficient on its
+      // own because two open tabs of the same admin both PUT with
+      // the same userId — only the per-tab clientId distinguishes
+      // them.
+      auditFiltersSkipNextPut.current = true;
+      setHistoryFiltersState((prev) => {
+        // Preserve in-progress local typing in the view-name input.
+        // The dropdown (`actorUserId`) and the action toggle are
+        // discrete picks — overwriting them mid-interaction is fine,
+        // there's no half-typed shape to lose. Free-text typing is
+        // the one slot worth guarding.
+        const inputEl = historyViewNameInputRef.current;
+        const isViewNameFocused =
+          typeof document !== "undefined"
+            && inputEl != null
+            && document.activeElement === inputEl;
+        const next: HistoryFilters = {
+          actorUserId: incoming.actorUserId,
+          action: incoming.action,
+          viewName: isViewNameFocused ? prev.viewName : incoming.viewName,
+        };
+        writeHistoryFilters(next);
+        return next;
+      });
+    };
+
+    const connect = () => {
+      if (cancelled) return;
+      try {
+        const url = `${API}/public-api/webhooks/audit-history/filters/stream?token=${encodeURIComponent(
+          accessToken,
+        )}`;
+        es = new EventSource(url);
+      } catch {
+        return;
+      }
+      es.addEventListener("ready", () => {
+        retries = 0;
+      });
+      es.addEventListener("audit_history_filters_changed", (msg: MessageEvent) => {
+        let data: {
+          action?: string;
+          filters?: Partial<HistoryFilters>;
+          clientId?: string | null;
+        } = {};
+        try {
+          data = JSON.parse(msg.data) as typeof data;
+        } catch {
+          return;
+        }
+        // Skip our own echo — see applyIncoming for the rationale.
+        if (data.clientId
+          && data.clientId === auditFiltersClientIdRef.current) {
+          return;
+        }
+        // Normalize the incoming bundle defensively (the server has
+        // already validated it, but the SSE payload is just JSON
+        // over the wire so we can't trust types).
+        const f = (data.filters ?? {}) as Partial<HistoryFilters>;
+        const actorRaw = Number((f as Record<string, unknown>).actorUserId);
+        const actorUserId = Number.isFinite(actorRaw) && actorRaw > 0
+          ? Math.floor(actorRaw)
+          : null;
+        const viewName = typeof f.viewName === "string"
+          ? f.viewName.slice(0, 200)
+          : "";
+        const action: HistoryActionFilter =
+          f.action === "updated" || f.action === "deleted" ? f.action : "all";
+        applyIncoming({ actorUserId, viewName, action });
+      });
+      es.onerror = () => {
+        es?.close();
+        es = null;
+        if (cancelled) return;
+        retries += 1;
+        const delay = Math.min(
+          SSE_RETRY_BASE_MS * Math.pow(2, retries - 1),
+          SSE_RETRY_MAX_MS,
+        );
+        retryTimer = window.setTimeout(connect, delay);
+      };
+    };
+    connect();
+    return () => {
+      cancelled = true;
+      if (retryTimer !== null) window.clearTimeout(retryTimer);
+      es?.close();
+      es = null;
+    };
+  }, [userIdForMigration, accessToken, auditFiltersHydrated]);
   // Debounce the view-name input so each keystroke doesn't fire its
   // own request — the dropdown and action toggle apply immediately
   // (they're discrete picks) but the substring match would otherwise
@@ -10095,6 +10264,7 @@ export default function WebhookSubscriptions() {
               </Label>
               <Input
                 id="shared-view-history-name-filter"
+                ref={historyViewNameInputRef}
                 value={historyFilters.viewName}
                 onChange={(e) => {
                   const v = e.target.value;

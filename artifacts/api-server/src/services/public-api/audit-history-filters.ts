@@ -27,6 +27,58 @@
  */
 import { db } from "@workspace/db";
 import { sql } from "drizzle-orm";
+import emitter from "../../realtime/realtimeEmitter";
+
+/**
+ * Realtime channel for cross-device sync of an admin's audit-history
+ * filter bundle (Task #486). Task #417 made the bundle per-user and
+ * server-stored so an admin sees the same filter set on their tablet
+ * as on their laptop, but the cross-device handoff only ran at page
+ * load — once the page was open, a filter change made in another tab
+ * or on another device of the same admin wouldn't appear until they
+ * refreshed.
+ *
+ * The PUT and DELETE service calls below now emit on this channel so
+ * the SSE endpoint in routes/public-api.ts can push the change to
+ * every other open tab for the same (orgId, userId) within seconds.
+ *
+ * Payload carries `orgId` + `userId` so the SSE handler can scope
+ * narrowly: this admin's other tabs only — never another admin in the
+ * same org (their filter bundle is unrelated) and never another
+ * tenant. `clientId`, an opaque string the writing client can supply
+ * with its PUT/DELETE, also rides along so the writer's own
+ * EventSource can ignore the echo of its own change (otherwise the
+ * push would race the writer's own state and could stomp local edits
+ * already on screen).
+ */
+export const AUDIT_HISTORY_FILTERS_CHANNEL = "audit_history_filters";
+
+export type AuditHistoryFiltersChangeAction = "updated" | "deleted";
+
+function emitAuditHistoryFiltersChange(opts: {
+  orgId: number;
+  userId: number;
+  action: AuditHistoryFiltersChangeAction;
+  filters: AuditHistoryFilters;
+  clientId: string | null;
+}): void {
+  // Best-effort: the realtime push must never block the verb that
+  // already succeeded against the DB. emitter.emitChange is
+  // synchronous and the underlying EventEmitter.emit is documented to
+  // not throw, but we wrap defensively anyway so a misbehaving
+  // listener can't poison the request path.
+  try {
+    emitter.emitChange(AUDIT_HISTORY_FILTERS_CHANNEL, {
+      orgId: opts.orgId,
+      userId: opts.userId,
+      action: opts.action,
+      filters: opts.filters,
+      clientId: opts.clientId,
+    });
+  } catch {
+    /* swallow — caller already returned the authoritative payload */
+  }
+}
 
 let bootstrapped = false;
 
@@ -126,6 +178,7 @@ export async function getAuditHistoryFilters(
 
 export async function setAuditHistoryFilters(
   orgId: number, userId: number, filters: AuditHistoryFilters,
+  opts?: { clientId?: string | null },
 ): Promise<AuditHistoryFilters> {
   await bootstrapAuditHistoryFilters();
   await db.execute(sql`
@@ -140,11 +193,20 @@ export async function setAuditHistoryFilters(
       action        = EXCLUDED.action,
       updated_at    = NOW()
   `);
+  // Task #486: push the post-write state to every other open tab for
+  // this admin so a filter change made on their tablet appears in the
+  // open laptop tab within seconds. Echo carries the writer's
+  // `clientId` so the writer's own EventSource can drop it.
+  emitAuditHistoryFiltersChange({
+    orgId, userId, action: "updated", filters,
+    clientId: opts?.clientId ?? null,
+  });
   return filters;
 }
 
 export async function clearAuditHistoryFilters(
   orgId: number, userId: number,
+  opts?: { clientId?: string | null },
 ): Promise<boolean> {
   await bootstrapAuditHistoryFilters();
   const r = await db.execute(sql`
@@ -152,5 +214,14 @@ export async function clearAuditHistoryFilters(
     WHERE org_id = ${orgId} AND user_id = ${userId}
     RETURNING user_id
   `);
+  // Task #486: announce the wipe to peer tabs so they reset to the
+  // blank baseline without needing a refresh. We emit even when the
+  // DELETE affected zero rows (already absent) — a peer tab that has
+  // a stale local snapshot still benefits from snapping back to
+  // BLANK_FILTERS, and the payload is tiny.
+  emitAuditHistoryFiltersChange({
+    orgId, userId, action: "deleted", filters: { ...BLANK_FILTERS },
+    clientId: opts?.clientId ?? null,
+  });
   return ((r as unknown as { rows: unknown[] }).rows.length ?? 0) > 0;
 }
