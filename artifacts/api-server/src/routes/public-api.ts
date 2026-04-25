@@ -74,6 +74,7 @@ import {
   normalizeDefaultView,
   parseDeviceLabel,
   listDefaultViewHistory,
+  StaleDefaultViewError,
 } from "../services/public-api/default-view";
 import {
   bootstrapCancellationCategoryMappings,
@@ -860,10 +861,36 @@ router.put(
       ? uaHeader
       : Array.isArray(uaHeader) ? uaHeader[0] : null;
     const deviceLabel = parseDeviceLabel(ua);
-    const data = await setDefaultView({
-      orgId: orgIdOf(req), userId, view: v, deviceLabel,
-    });
-    res.json(data);
+    // Optional optimistic-concurrency token (Task #346). Sent by the
+    // client as the `updatedAt` it last saw for this admin's default;
+    // the server compares against the current row and rejects with 409
+    // if a newer write has landed in between. The legacy back-compat
+    // path (no token) preserves last-write-wins for the very-first save
+    // and the localStorage→server migration PUT, neither of which has a
+    // prior server-known watermark.
+    const expectedUpdatedAt =
+      typeof req.body?.expectedUpdatedAt === "string"
+        ? req.body.expectedUpdatedAt
+        : undefined;
+    try {
+      const data = await setDefaultView({
+        orgId: orgIdOf(req), userId, view: v, deviceLabel,
+        expectedUpdatedAt,
+      });
+      res.json(data);
+    } catch (e) {
+      // Task #346: hand back the current server-side row so the
+      // conflicting tab can render the same compare-and-pick modal
+      // the saved-view chip uses, without an extra round-trip.
+      if (e instanceof StaleDefaultViewError) {
+        res.status(409).json({
+          error: "stale_default_view",
+          current: e.current,
+        });
+        return;
+      }
+      throw e;
+    }
   }
 );
 

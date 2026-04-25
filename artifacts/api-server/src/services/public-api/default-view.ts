@@ -289,16 +289,98 @@ async function archiveCurrentDefault(
   `);
 }
 
+/**
+ * Optimistic-concurrency conflict (Task #346). Mirrors
+ * `StaleSavedViewError` for the saved-view chip path: raised by
+ * `setDefaultView` when the caller hands us an `expectedUpdatedAt`
+ * watermark that no longer matches the current row (a teammate / a
+ * second tab for the same admin saved a newer default since this
+ * caller hydrated). The route layer maps this to HTTP 409 and returns
+ * `current` so the conflicting tab can render the same compare-and-
+ * pick modal the saved-view chip uses, without a second round-trip.
+ */
+export class StaleDefaultViewError extends Error {
+  constructor(public readonly current: DefaultViewWithMeta) {
+    super("stale_default_view");
+  }
+}
+
 export async function setDefaultView(opts: {
   orgId: number; userId: number; view: DefaultView;
   deviceLabel?: string | null;
+  // Optional OCC token (Task #346). When provided, the upsert performs
+  // a strict UPDATE conditional on the row's current `updated_at` still
+  // matching — if it doesn't (raced edit, or row deleted out from under
+  // us) we throw StaleDefaultViewError so the route can surface a 409
+  // with the server's current row. Omit (undefined) to keep the legacy
+  // last-write-wins behaviour — used by the very-first save (no row
+  // yet) and by the localStorage→server migration PUT, neither of
+  // which has a prior server-known watermark.
+  expectedUpdatedAt?: string;
 }): Promise<DefaultViewWithMeta> {
   await bootstrapDefaultView();
-  const { orgId, userId, view, deviceLabel = null } = opts;
-  // Wrap archive + upsert in a transaction so we can't end up with a
-  // history row pointing at a default that never existed (e.g. archive
-  // succeeds, upsert fails) or — more importantly — a silent overwrite
-  // with no breadcrumb (upsert succeeds, archive lost).
+  const { orgId, userId, view, deviceLabel = null, expectedUpdatedAt } = opts;
+
+  // Task #346: Optimistic-concurrency path.
+  //
+  // Archive + conditional UPDATE run inside a single transaction so a
+  // stale watermark unwinds BOTH operations. If we archived first and
+  // then committed an UPDATE that matched zero rows, we'd leave a
+  // breadcrumb for an overwrite that never happened — the admin would
+  // see "you changed your default" in the history list when they
+  // actually got rejected. Throwing StaleDefaultViewError from inside
+  // the transaction body makes drizzle roll the archive INSERT back
+  // along with the no-op UPDATE.
+  //
+  // Same precision tricks as the saved-views OCC path:
+  //   1. Store the new stamp at MILLISECOND precision via
+  //      `date_trunc('milliseconds', …)` so the round-trip token
+  //      (server → client → server) is byte-stable.
+  //   2. Force the new stamp STRICTLY greater than the old one via
+  //      `GREATEST(old + 1ms, NOW())` so two writers committing within
+  //      the same millisecond can't both produce identical truncated
+  //      stamps.
+  if (expectedUpdatedAt !== undefined) {
+    return await db.transaction(async (tx) => {
+      await archiveCurrentDefault(tx, orgId, userId);
+      const r = await tx.execute(sql`
+        UPDATE webhook_default_views SET
+          sub_sort      = ${view.subSort},
+          min_mb        = ${view.minMb},
+          min_rows      = ${view.minRows},
+          sub_url_query = ${view.subUrlQuery},
+          page_size     = ${view.pageSize},
+          device_label  = ${deviceLabel},
+          updated_at    = GREATEST(
+            date_trunc('milliseconds', updated_at) + interval '1 millisecond',
+            date_trunc('milliseconds', clock_timestamp())
+          )
+        WHERE org_id = ${orgId} AND user_id = ${userId}
+          AND date_trunc('milliseconds', updated_at)
+              = date_trunc('milliseconds', ${expectedUpdatedAt}::timestamptz)
+        RETURNING updated_at, device_label
+      `);
+      const row = (r as unknown as { rows: Array<{
+        updated_at: unknown;
+        device_label: string | null;
+      }> }).rows[0];
+      if (!row) {
+        // Watermark mismatch OR row deleted out from under us. Read
+        // the current authoritative state from a fresh connection so
+        // we can hand it back in the 409 response. Throwing here also
+        // unwinds the archiveINSERT...SELECT we just did above.
+        const current = await getDefaultView(orgId, userId);
+        throw new StaleDefaultViewError(current);
+      }
+      return {
+        view,
+        updatedAt: toIso(row.updated_at),
+        deviceLabel: row.device_label ?? deviceLabel,
+      };
+    });
+  }
+
+  // Legacy/First-write path (Task #328 + Task #306)
   const r = await db.transaction(async (tx) => {
     await archiveCurrentDefault(tx, orgId, userId);
     return tx.execute(sql`

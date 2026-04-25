@@ -2421,12 +2421,48 @@ export default function WebhookSubscriptions() {
   }, [defaultViewQuery.data, userIdForMigration]);
 
   const setDefaultViewMut = useMutation({
-    mutationFn: (v: DefaultView) =>
-      jsonFetch<DefaultViewResponse>("/public-api/webhooks/default-view", {
+    // Single-bundle PUT for the per-admin Default view chip. Carries an
+    // optional `expectedUpdatedAt` watermark (Task #346) so the server
+    // can reject a stale write with a 409 instead of silently
+    // clobbering a concurrent edit from another tab/device. We hand-
+    // roll the fetch here (rather than going through `jsonFetch`) so
+    // we can inspect the 409 body, capture the server's current row,
+    // and surface the same compare-and-pick modal the saved-view chip
+    // uses.
+    mutationFn: async (
+      input: { view: DefaultView; expectedUpdatedAt?: string },
+    ): Promise<DefaultViewResponse> => {
+      const r = await authFetch(`${API}/public-api/webhooks/default-view`, {
         method: "PUT",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify(v),
-      }),
+        body: JSON.stringify({
+          ...input.view,
+          expectedUpdatedAt: input.expectedUpdatedAt,
+        }),
+      });
+      if (r.status === 409) {
+        const body = (await r.json().catch(() => ({}))) as {
+          error?: string;
+          current?: DefaultViewResponse;
+        };
+        const err = new Error(
+          body.error === "stale_default_view"
+            ? "stale_default_view"
+            : body.error || "conflict",
+        ) as Error & {
+          code?: string;
+          current?: DefaultViewResponse;
+        };
+        err.code = body.error;
+        err.current = body.current;
+        throw err;
+      }
+      if (!r.ok) {
+        const body = await r.json().catch(() => ({}));
+        throw new Error(body.error || `Request failed (${r.status})`);
+      }
+      return r.json();
+    },
     onSuccess: (data) => {
       const v = data.view ? normalizeDefaultViewClient(data.view) : null;
       if (v) {
@@ -2449,7 +2485,56 @@ export default function WebhookSubscriptions() {
         queryKey: ["public-api-webhooks-default-view-history"],
       });
     },
-    onError: (e: Error) => {
+    onError: (
+      e: Error & { code?: string; current?: DefaultViewResponse },
+      vars,
+    ) => {
+      if (e.code === "stale_default_view" && e.current) {
+        // OCC collision (Task #346). Another tab/device saved a newer
+        // copy of this admin's Default view after we read it. Surface
+        // the same compare-and-pick affordance the saved-view chip
+        // uses: capture both sides, default the per-field choices to
+        // "mine" (matching Keep mine), and pop the resolver dialog.
+        // We deliberately do NOT invalidate the query here — refetching
+        // would stomp the local optimistic chip state before the admin
+        // has even seen the prompt. The "Use theirs" path triggers the
+        // refetch instead, and "Keep mine" issues a fresh PUT whose
+        // onSuccess does the canonical merge.
+        setStaleDefaultViewConflict({
+          pending: vars.view,
+          current: e.current,
+        });
+        setDefaultMergeChoices({
+          sort: "mine",
+          minMb: "mine",
+          minRows: "mine",
+          subUrlQuery: "mine",
+          pageSize: "mine",
+        });
+        toast({
+          title: "Default view was updated elsewhere",
+          description:
+            "Your default changed in another tab — review the differences and pick which version to keep.",
+          variant: "destructive",
+        });
+        return;
+      }
+      if (e.code === "stale_default_view") {
+        // Defensive fallback: server returned stale_default_view but
+        // didn't hand us a `current` row to diff against (older API
+        // shape, or the row was deleted out from under us mid-flight).
+        // Fall back to the pre-#346 behaviour — toast + reload — so the
+        // admin still sees authoritative truth instead of being
+        // stranded with a phantom save.
+        toast({
+          title: "Default view was updated elsewhere",
+          description:
+            "Your default changed in another tab — your edit wasn't saved. Reloaded the latest version.",
+          variant: "destructive",
+        });
+        qc.invalidateQueries({ queryKey: ["public-api-webhooks-default-view"] });
+        return;
+      }
       toast({
         title: "Couldn't save default view",
         description: e.message,
@@ -2543,7 +2628,15 @@ export default function WebhookSubscriptions() {
     // Optimistic local update so the chip flips state immediately;
     // the mutation reconciles with the server's authoritative copy.
     setDefaultView(next);
-    setDefaultViewMut.mutate(next);
+    // Task #346: pass the most recent server watermark so a concurrent
+    // save from another tab/device is rejected with 409 instead of
+    // silently clobbering it. The watermark is null on the very-first
+    // save (no row yet) — undefined in that case keeps the legacy
+    // last-write-wins INSERT path.
+    setDefaultViewMut.mutate({
+      view: next,
+      expectedUpdatedAt: defaultViewMeta.updatedAt ?? undefined,
+    });
     toast({
       title: "Default view saved",
       description:
@@ -2669,7 +2762,13 @@ export default function WebhookSubscriptions() {
       pageSize: subPageSize,
     };
     setDefaultView(next);
-    setDefaultViewMut.mutate(next);
+    // Task #346: pass the most recent server watermark so adoption
+    // from a shared link races safely with another tab also editing
+    // this admin's Default — see setCurrentAsDefault for the full note.
+    setDefaultViewMut.mutate({
+      view: next,
+      expectedUpdatedAt: defaultViewMeta.updatedAt ?? undefined,
+    });
     stripAdoptDefaultParam();
     setAdoptBannerVisible(false);
     toast({
@@ -2825,6 +2924,26 @@ export default function WebhookSubscriptions() {
   // were just trying to save. Cleared alongside staleViewConflict in
   // the resolve handlers so a subsequent collision starts fresh.
   const [mergeChoices, setMergeChoices] = useState<
+    Record<string, "mine" | "theirs">
+  >({});
+
+  // Task #346: same OCC collision shape as the saved-view chip, but
+  // for the per-admin Default view chip. `pending` is the local edit
+  // the admin tried to save; `current` is the server's authoritative
+  // bundle (with metadata) at the moment of the conflict — we keep
+  // the response shape (DefaultViewResponse) rather than just the bare
+  // view so the resolve-mine path has the fresh `updatedAt` watermark
+  // ready to forward as the new OCC token.
+  const [staleDefaultViewConflict, setStaleDefaultViewConflict] = useState<
+    { pending: DefaultView; current: DefaultViewResponse } | null
+  >(null);
+  // Per-field merge choices for the Default view collision dialog
+  // (Task #346, mirroring Task #345's saved-view behaviour). The
+  // Default view bundles a 5th field — pageSize — alongside the
+  // saved-view fields, since admins routinely treat "show me 50 at
+  // a time" as part of their baseline. Defaults to "mine" for every
+  // key so a no-touch "Save merged" matches "Keep mine".
+  const [defaultMergeChoices, setDefaultMergeChoices] = useState<
     Record<string, "mine" | "theirs">
   >({});
 
@@ -3614,6 +3733,134 @@ export default function WebhookSubscriptions() {
     toast({
       title: "Saving merged view",
       description: `"${merged.name}" will be saved with the fields you picked from each side.`,
+    });
+  }
+
+  // ── Task #346: resolve handlers for the Default-view collision ────
+  // Mirror the saved-view trio above (Keep mine / Use theirs / Save
+  // merged) so the affordance feels identical between the two chips.
+  // The Default view bundles a 5th field (pageSize) so each handler
+  // also writes/reads it alongside the four shared filter fields.
+
+  function resolveStaleDefaultViewKeepMine() {
+    if (!staleDefaultViewConflict) return;
+    const { pending, current } = staleDefaultViewConflict;
+    // Re-issue the PUT with the *server's* fresh `updatedAt` as the
+    // new OCC token so the conditional UPDATE matches the current row
+    // exactly and the admin's values land on top of it. The local
+    // optimistic chip stays as `pending` across the round-trip; the
+    // mutation's onSuccess will replace it with the server's
+    // authoritative row.
+    setDefaultView(pending);
+    setDefaultViewMut.mutate({
+      view: pending,
+      expectedUpdatedAt: current.updatedAt ?? undefined,
+    });
+    setStaleDefaultViewConflict(null);
+    setDefaultMergeChoices({});
+    toast({
+      title: "Re-saving your default",
+      description:
+        "Your default view will overwrite the version from the other tab.",
+    });
+  }
+
+  function resolveStaleDefaultViewUseTheirs() {
+    if (!staleDefaultViewConflict) return;
+    const { pending, current } = staleDefaultViewConflict;
+    const serverView = current.view
+      ? normalizeDefaultViewClient(current.view)
+      : null;
+    // If the conflicting save was the active toolbar state (i.e. the
+    // admin was looking at the values they just tried to save), sync
+    // the live editor inputs to the server's copy so the editor
+    // doesn't continue to show the discarded edit.
+    const wasActive =
+      subSort === pending.subSort
+      && minMb.trim() === pending.minMb
+      && minRows.trim() === pending.minRows
+      && subUrlQuery.trim() === pending.subUrlQuery
+      && subPageSize === pending.pageSize;
+    if (serverView) {
+      setDefaultView(serverView);
+      writeLS(SUB_DEFAULT_VIEW_KEY, JSON.stringify(serverView));
+      if (wasActive) applyDefaultView(serverView);
+    } else {
+      // Server's row has been deleted — accept that the default is
+      // gone now. The chip will hide itself on next render.
+      setDefaultView(null);
+      writeLS(SUB_DEFAULT_VIEW_KEY, null);
+    }
+    setDefaultViewMeta({
+      updatedAt: current.updatedAt ?? null,
+      deviceLabel: current.deviceLabel ?? null,
+    });
+    qc.invalidateQueries({ queryKey: ["public-api-webhooks-default-view"] });
+    setStaleDefaultViewConflict(null);
+    setDefaultMergeChoices({});
+    toast({
+      title: "Loaded the other tab's version",
+      description:
+        "Your default view now shows the saved values from the other tab.",
+    });
+  }
+
+  function resolveStaleDefaultViewMerge() {
+    if (!staleDefaultViewConflict) return;
+    const { pending, current } = staleDefaultViewConflict;
+    // Treat a deleted server row as the same diff baseline the dialog
+    // already rendered: every field on the "theirs" side reads as
+    // empty/unset. Merging "theirs" then effectively means "set this
+    // field to its empty default" — which lines up with what an admin
+    // who chose theirs in the dialog would see.
+    const cur = current.view ?? {
+      subSort: null as DefaultView["subSort"],
+      minMb: "",
+      minRows: "",
+      subUrlQuery: "",
+      pageSize: pending.pageSize,
+    };
+    const pickSort =
+      defaultMergeChoices.sort === "theirs" ? cur.subSort : pending.subSort;
+    const pickMinMb =
+      defaultMergeChoices.minMb === "theirs" ? cur.minMb : pending.minMb;
+    const pickMinRows =
+      defaultMergeChoices.minRows === "theirs" ? cur.minRows : pending.minRows;
+    const pickSubUrlQuery =
+      defaultMergeChoices.subUrlQuery === "theirs"
+        ? cur.subUrlQuery
+        : pending.subUrlQuery;
+    const pickPageSize =
+      defaultMergeChoices.pageSize === "theirs" ? cur.pageSize : pending.pageSize;
+    const merged: DefaultView = {
+      subSort: pickSort,
+      minMb: pickMinMb,
+      minRows: pickMinRows,
+      subUrlQuery: pickSubUrlQuery,
+      pageSize: pickPageSize,
+    };
+    setDefaultView(merged);
+    // If the admin was looking at their pending edit when the
+    // collision happened, sync the live editor inputs to the merged
+    // values so the editor doesn't continue to show only the
+    // pre-merge local edit.
+    const wasActive =
+      subSort === pending.subSort
+      && minMb.trim() === pending.minMb
+      && minRows.trim() === pending.minRows
+      && subUrlQuery.trim() === pending.subUrlQuery
+      && subPageSize === pending.pageSize;
+    if (wasActive) applyDefaultView(merged);
+    setDefaultViewMut.mutate({
+      view: merged,
+      expectedUpdatedAt: current.updatedAt ?? undefined,
+    });
+    setStaleDefaultViewConflict(null);
+    setDefaultMergeChoices({});
+    toast({
+      title: "Saving merged default view",
+      description:
+        "Your default view will be saved with the fields you picked from each side.",
     });
   }
 
@@ -7126,6 +7373,230 @@ export default function WebhookSubscriptions() {
             <Button
               onClick={resolveStaleViewKeepMine}
               data-testid="button-saved-view-conflict-keep-mine"
+            >
+              Keep mine
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
+
+      {/*
+        Task #346 — Default-view collision resolver. Renders when the
+        OCC PUT to /default-view returns 409 stale_default_view (see
+        setDefaultViewMut.onError above). Reuses the same compare-and-
+        pick affordance the saved-view chip uses for visual + behavioural
+        consistency: side-by-side diff per filter field (sort,
+        thresholds, URL filter, page size), per-row "mine / theirs"
+        toggles, three explicit resolve buttons. Esc + outside-click are
+        suppressed so neither edit is silently lost.
+      */}
+      <Dialog
+        open={staleDefaultViewConflict !== null}
+        onOpenChange={(open) => {
+          if (!open) return;
+        }}
+      >
+        <DialogContent
+          data-testid="dialog-default-view-conflict"
+          onEscapeKeyDown={(e) => e.preventDefault()}
+          onPointerDownOutside={(e) => e.preventDefault()}
+          onInteractOutside={(e) => e.preventDefault()}
+        >
+          <DialogHeader>
+            <DialogTitle>Default view was updated elsewhere</DialogTitle>
+            <DialogDescription>
+              Your personal default changed in another tab while you were
+              editing. Pick which version to keep — your edit is still here
+              until you decide.
+            </DialogDescription>
+          </DialogHeader>
+          {staleDefaultViewConflict ? (() => {
+            const sortLabel = (s: DefaultView["subSort"]): string => {
+              switch (s) {
+                case "bytes_desc": return "Storage size, largest first";
+                case "bytes_asc": return "Storage size, smallest first";
+                case "rows_desc": return "Row count, largest first";
+                case "rows_asc": return "Row count, smallest first";
+                case "url_asc": return "URL, A→Z";
+                case "url_desc": return "URL, Z→A";
+                case "branch_asc": return "Branch, A→Z";
+                case "branch_desc": return "Branch, Z→A";
+                case "events_asc": return "Event count, fewest first";
+                case "events_desc": return "Event count, most first";
+                default: return "Default";
+              }
+            };
+            const dash = (v: string): string => (v.trim() === "" ? "—" : v);
+            const { pending, current } = staleDefaultViewConflict;
+            // Treat a deleted server row as the diff-baseline empty
+            // bundle so the dialog still renders something coherent
+            // (otherwise every "theirs" cell would be blank with no
+            // hint that the row is gone).
+            const cur = current.view ?? {
+              subSort: null as DefaultView["subSort"],
+              minMb: "",
+              minRows: "",
+              subUrlQuery: "",
+              pageSize: pending.pageSize,
+            };
+            const fields: Array<{
+              key: string;
+              label: string;
+              mine: string;
+              theirs: string;
+            }> = [
+              {
+                key: "sort",
+                label: "Sort",
+                mine: sortLabel(pending.subSort),
+                theirs: sortLabel(cur.subSort),
+              },
+              {
+                key: "minMb",
+                label: "Min storage (MB)",
+                mine: dash(pending.minMb),
+                theirs: dash(cur.minMb),
+              },
+              {
+                key: "minRows",
+                label: "Min rows",
+                mine: dash(pending.minRows),
+                theirs: dash(cur.minRows),
+              },
+              {
+                key: "subUrlQuery",
+                label: "URL contains",
+                mine: dash(pending.subUrlQuery),
+                theirs: dash(cur.subUrlQuery),
+              },
+              {
+                key: "pageSize",
+                label: "Page size",
+                mine: String(pending.pageSize),
+                theirs: String(cur.pageSize),
+              },
+            ];
+            const anyDiff = fields.some((f) => f.mine !== f.theirs);
+            return (
+              <div
+                className="rounded-md border border-input"
+                data-testid="default-view-conflict-diff"
+              >
+                <div className="grid grid-cols-[minmax(0,1fr)_minmax(0,1fr)_minmax(0,1fr)] gap-px bg-muted text-xs font-medium">
+                  <div className="bg-background px-3 py-2">Field</div>
+                  <div className="bg-background px-3 py-2">Your edit</div>
+                  <div className="bg-background px-3 py-2">Other tab</div>
+                </div>
+                {fields.map((f) => {
+                  const differs = f.mine !== f.theirs;
+                  const choice =
+                    defaultMergeChoices[f.key] === "theirs" ? "theirs" : "mine";
+                  const setChoice = (next: "mine" | "theirs") => {
+                    setDefaultMergeChoices((prev) => ({ ...prev, [f.key]: next }));
+                  };
+                  return (
+                    <div
+                      key={f.key}
+                      className="grid grid-cols-[minmax(0,1fr)_minmax(0,1fr)_minmax(0,1fr)] gap-px bg-muted text-sm border-t border-input"
+                      data-testid={`default-view-conflict-row-${f.key}`}
+                      data-differs={differs ? "true" : "false"}
+                      data-merge-choice={differs ? choice : undefined}
+                    >
+                      <div className="bg-background px-3 py-2 font-medium text-muted-foreground">
+                        {f.label}
+                      </div>
+                      <button
+                        type="button"
+                        disabled={!differs}
+                        onClick={() => setChoice("mine")}
+                        aria-pressed={differs ? choice === "mine" : undefined}
+                        className={
+                          differs
+                            ? choice === "mine"
+                              ? "bg-amber-100 dark:bg-amber-900/60 px-3 py-2 break-all text-left ring-2 ring-inset ring-amber-500 cursor-pointer"
+                              : "bg-amber-50/40 dark:bg-amber-950/20 px-3 py-2 break-all text-left text-muted-foreground hover:bg-amber-50 dark:hover:bg-amber-950/40 cursor-pointer"
+                            : "bg-background px-3 py-2 text-muted-foreground break-all text-left cursor-default"
+                        }
+                        title={
+                          differs
+                            ? choice === "mine"
+                              ? "Using your edit for this field. Click the other side to switch."
+                              : "Click to use your edit for this field."
+                            : "Both sides have the same value for this field."
+                        }
+                        data-testid={`default-view-conflict-mine-${f.key}`}
+                        data-selected={differs ? (choice === "mine" ? "true" : "false") : undefined}
+                      >
+                        {f.mine}
+                      </button>
+                      <button
+                        type="button"
+                        disabled={!differs}
+                        onClick={() => setChoice("theirs")}
+                        aria-pressed={differs ? choice === "theirs" : undefined}
+                        className={
+                          differs
+                            ? choice === "theirs"
+                              ? "bg-amber-100 dark:bg-amber-900/60 px-3 py-2 break-all text-left ring-2 ring-inset ring-amber-500 cursor-pointer"
+                              : "bg-amber-50/40 dark:bg-amber-950/20 px-3 py-2 break-all text-left text-muted-foreground hover:bg-amber-50 dark:hover:bg-amber-950/40 cursor-pointer"
+                            : "bg-background px-3 py-2 text-muted-foreground break-all text-left cursor-default"
+                        }
+                        title={
+                          differs
+                            ? choice === "theirs"
+                              ? "Using the other tab's value for this field. Click your edit to switch back."
+                              : "Click to use the other tab's value for this field."
+                            : "Both sides have the same value for this field."
+                        }
+                        data-testid={`default-view-conflict-theirs-${f.key}`}
+                        data-selected={differs ? (choice === "theirs" ? "true" : "false") : undefined}
+                      >
+                        {f.theirs}
+                      </button>
+                    </div>
+                  );
+                })}
+                {!anyDiff && (
+                  <div
+                    className="border-t border-input bg-background px-3 py-2 text-xs text-muted-foreground"
+                    data-testid="default-view-conflict-no-diff"
+                  >
+                    Both versions have the same values, but the other tab
+                    saved them after you started editing.
+                  </div>
+                )}
+                {anyDiff && (
+                  <div
+                    className="border-t border-input bg-background px-3 py-2 text-xs text-muted-foreground"
+                    data-testid="default-view-conflict-merge-hint"
+                  >
+                    Pick a side per row, then click Save merged to commit
+                    just those fields. Save merged uses the other tab's
+                    fresh save token, so neither edit is lost silently.
+                  </div>
+                )}
+              </div>
+            );
+          })() : null}
+          <DialogFooter className="gap-2 sm:gap-2">
+            <Button
+              variant="outline"
+              onClick={resolveStaleDefaultViewUseTheirs}
+              data-testid="button-default-view-conflict-use-theirs"
+            >
+              Use theirs
+            </Button>
+            <Button
+              variant="outline"
+              onClick={resolveStaleDefaultViewMerge}
+              data-testid="button-default-view-conflict-save-merged"
+              title="Save a merged result using whichever side you picked per row."
+            >
+              Save merged
+            </Button>
+            <Button
+              onClick={resolveStaleDefaultViewKeepMine}
+              data-testid="button-default-view-conflict-keep-mine"
             >
               Keep mine
             </Button>

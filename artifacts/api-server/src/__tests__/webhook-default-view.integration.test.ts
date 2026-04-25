@@ -340,6 +340,178 @@ describe("Task #306: per-user webhook default view", () => {
     );
     expect([401, 403]).toContain(r4.status);
   });
+
+  // ── Task #346: optimistic concurrency on PUT /default-view ───────────
+  // The chip lives on a per-admin row, but a single admin can have the
+  // page open in two tabs (laptop + tablet). Without OCC, the second
+  // PUT silently clobbers whatever the first PUT just saved. Mirror
+  // the saved-views OCC affordance: clients send `expectedUpdatedAt`
+  // (the watermark from the GET they last loaded), the server only
+  // touches the row when the watermark still matches, and otherwise
+  // returns 409 with the current authoritative bundle so the UI can
+  // open a compare-and-pick modal.
+
+  describe("OCC (optimistic concurrency) — Task #346", () => {
+    it("matching expectedUpdatedAt updates the row and bumps the watermark", async () => {
+      await exec(sql`DELETE FROM webhook_default_views WHERE org_id = ${ORG_ID}`);
+      // Seed a baseline so the second call is an UPDATE, not an INSERT.
+      const seed = await request()
+        .put("/api/public-api/webhooks/default-view")
+        .set("Authorization", `Bearer ${userATokenLaptop}`)
+        .send({ subSort: "bytes_desc", minMb: "1", minRows: "10", subUrlQuery: "x", pageSize: 25 });
+      expect(seed.status).toBe(200);
+      const seedUpdatedAt = seed.body.updatedAt as string;
+      expect(seedUpdatedAt).toBeTruthy();
+
+      const r = await request()
+        .put("/api/public-api/webhooks/default-view")
+        .set("Authorization", `Bearer ${userATokenTablet}`)
+        .send({
+          subSort: "rows_desc",
+          minMb: "2",
+          minRows: "20",
+          subUrlQuery: "y",
+          pageSize: 50,
+          expectedUpdatedAt: seedUpdatedAt,
+        });
+      expect(r.status).toBe(200);
+      expect(r.body.view.subSort).toBe("rows_desc");
+      expect(r.body.view.pageSize).toBe(50);
+      expect(r.body.updatedAt).toBeTruthy();
+      // Watermark must have moved forward (strictly greater).
+      expect(new Date(r.body.updatedAt).getTime()).toBeGreaterThan(
+        new Date(seedUpdatedAt).getTime(),
+      );
+    });
+
+    it("stale expectedUpdatedAt returns 409 with the current authoritative bundle", async () => {
+      await exec(sql`DELETE FROM webhook_default_views WHERE org_id = ${ORG_ID}`);
+      // Both tabs load the same baseline.
+      const seed = await request()
+        .put("/api/public-api/webhooks/default-view")
+        .set("Authorization", `Bearer ${userATokenLaptop}`)
+        .send({ subSort: "bytes_desc", minMb: "", minRows: "", subUrlQuery: "", pageSize: 25 });
+      expect(seed.status).toBe(200);
+      const sharedToken = seed.body.updatedAt as string;
+
+      // Tablet wins the race first.
+      const tabletWins = await request()
+        .put("/api/public-api/webhooks/default-view")
+        .set("Authorization", `Bearer ${userATokenTablet}`)
+        .send({
+          subSort: "rows_desc",
+          minMb: "5",
+          minRows: "",
+          subUrlQuery: "tablet",
+          pageSize: 100,
+          expectedUpdatedAt: sharedToken,
+        });
+      expect(tabletWins.status).toBe(200);
+      const tabletWatermark = tabletWins.body.updatedAt as string;
+      expect(new Date(tabletWatermark).getTime()).toBeGreaterThan(
+        new Date(sharedToken).getTime(),
+      );
+
+      // Laptop submits with the stale watermark — must 409 and surface
+      // the tablet's saved row so the UI can render the diff.
+      const laptopLoses = await request()
+        .put("/api/public-api/webhooks/default-view")
+        .set("Authorization", `Bearer ${userATokenLaptop}`)
+        .send({
+          subSort: "url_asc",
+          minMb: "9",
+          minRows: "9",
+          subUrlQuery: "laptop",
+          pageSize: 25,
+          expectedUpdatedAt: sharedToken,
+        });
+      expect(laptopLoses.status).toBe(409);
+      expect(laptopLoses.body.error).toBe("stale_default_view");
+      expect(laptopLoses.body.current).toBeTruthy();
+      expect(laptopLoses.body.current.view.subSort).toBe("rows_desc");
+      expect(laptopLoses.body.current.view.subUrlQuery).toBe("tablet");
+      expect(laptopLoses.body.current.view.pageSize).toBe(100);
+      expect(laptopLoses.body.current.updatedAt).toBe(tabletWatermark);
+
+      // The losing PUT must NOT have mutated the row.
+      const verify = await request()
+        .get("/api/public-api/webhooks/default-view")
+        .set("Authorization", `Bearer ${userATokenLaptop}`);
+      expect(verify.status).toBe(200);
+      expect(verify.body.view.subSort).toBe("rows_desc");
+      expect(verify.body.view.subUrlQuery).toBe("tablet");
+      expect(verify.body.view.pageSize).toBe(100);
+      expect(verify.body.updatedAt).toBe(tabletWatermark);
+    });
+
+    it("expectedUpdatedAt against a deleted row returns 409 with current.view=null", async () => {
+      await exec(sql`DELETE FROM webhook_default_views WHERE org_id = ${ORG_ID}`);
+      // Tab loaded a row that another tab has since cleared.
+      const seed = await request()
+        .put("/api/public-api/webhooks/default-view")
+        .set("Authorization", `Bearer ${userATokenLaptop}`)
+        .send({ subSort: "bytes_desc", minMb: "", minRows: "", subUrlQuery: "", pageSize: 25 });
+      expect(seed.status).toBe(200);
+      const staleToken = seed.body.updatedAt as string;
+
+      const cleared = await request()
+        .delete("/api/public-api/webhooks/default-view")
+        .set("Authorization", `Bearer ${userATokenTablet}`);
+      expect([200, 204]).toContain(cleared.status);
+
+      const r = await request()
+        .put("/api/public-api/webhooks/default-view")
+        .set("Authorization", `Bearer ${userATokenLaptop}`)
+        .send({
+          subSort: "rows_desc",
+          minMb: "",
+          minRows: "",
+          subUrlQuery: "",
+          pageSize: 25,
+          expectedUpdatedAt: staleToken,
+        });
+      expect(r.status).toBe(409);
+      expect(r.body.error).toBe("stale_default_view");
+      expect(r.body.current).toBeTruthy();
+      expect(r.body.current.view).toBeNull();
+      expect(r.body.current.updatedAt).toBeNull();
+    });
+
+    it("omitting expectedUpdatedAt keeps legacy last-write-wins behaviour", async () => {
+      await exec(sql`DELETE FROM webhook_default_views WHERE org_id = ${ORG_ID}`);
+      // First save creates the row; legacy clients have no token to send.
+      const r1 = await request()
+        .put("/api/public-api/webhooks/default-view")
+        .set("Authorization", `Bearer ${userATokenLaptop}`)
+        .send({ subSort: "bytes_desc", minMb: "", minRows: "", subUrlQuery: "", pageSize: 25 });
+      expect(r1.status).toBe(200);
+
+      // Second save from a "legacy" client also omits the token — must
+      // still succeed (200), overwriting whatever's there. This keeps
+      // older bundled JS from breaking the moment OCC ships.
+      const r2 = await request()
+        .put("/api/public-api/webhooks/default-view")
+        .set("Authorization", `Bearer ${userATokenTablet}`)
+        .send({ subSort: "rows_desc", minMb: "", minRows: "", subUrlQuery: "", pageSize: 50 });
+      expect(r2.status).toBe(200);
+      expect(r2.body.view.subSort).toBe("rows_desc");
+      expect(r2.body.view.pageSize).toBe(50);
+    });
+
+    it("DELETE remains last-write-wins (no OCC token surface)", async () => {
+      await exec(sql`DELETE FROM webhook_default_views WHERE org_id = ${ORG_ID}`);
+      const seed = await request()
+        .put("/api/public-api/webhooks/default-view")
+        .set("Authorization", `Bearer ${userATokenLaptop}`)
+        .send({ subSort: "bytes_desc", minMb: "", minRows: "", subUrlQuery: "", pageSize: 25 });
+      expect(seed.status).toBe(200);
+
+      const r = await request()
+        .delete("/api/public-api/webhooks/default-view")
+        .set("Authorization", `Bearer ${userATokenTablet}`);
+      expect([200, 204]).toContain(r.status);
+    });
+  });
 });
 
 /**
