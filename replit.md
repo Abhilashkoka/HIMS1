@@ -52,6 +52,9 @@ The current state of branch-isolation coverage across every existing module — 
 ## UI/UX and Design
 The frontend features a Swiss minimalist design with a pastel color palette and clear sidebar navigation. A mobile Progressive Web App (PWA) offers offline capabilities. Branding and appearance settings are dynamic and auto-saved, supporting organization, branch, and user-level customizations.
 
+### Drag-and-drop accessibility
+Every drag-and-drop, sortable, drop-zone, or pointer-driven move/resize affordance in the HIMS frontend must ship with a keyboard equivalent (Space-to-pickup, arrow-to-move, Space-to-drop, Escape-to-cancel) and a polite `aria-live` region — the reference implementation is the saved-views grip in `artifacts/hims/src/pages/admin/WebhookSubscriptions.tsx`. The complete inventory of existing DnD surfaces, their current keyboard story, and any open follow-ups is documented in `docs/dnd-accessibility-audit.md`. Update that audit in the same change whenever you add or modify a DnD surface.
+
 ## Feature Specifications
 - **Comprehensive Modules**: Includes Dashboard, Patient Management, OPD & IPD, Pathology LIS, Radiology, Operation Theater, Appointments, HR, Inventory, Pharmacy, Billing, Finance, Government ID & Case System, Referral Management, Blood Bank Management, Fleet & Ambulance Management, and Duty Roster Management.
 - **Finance Module**: Full-featured financial management with dashboards, Chart of Accounts, Journal Entries (maker-checker), Financial Reports, Supplier/Purchase/Payment management, Payroll, GST, TDS, Fixed Assets, Budgeting, Bank Reconciliation, Corporate Clients, and AI Insights.
