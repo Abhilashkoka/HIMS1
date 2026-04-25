@@ -428,11 +428,23 @@ router.post(
             accepted.length === 1 ? expectedUpdatedAt : undefined,
         });
         if (v.scope === "org" && priorAuthor !== null && priorAuthor !== userId) {
+          // Snapshot the post-edit filter values (Task #359) so the
+          // audit panel can render a per-row "what changed" diff and
+          // the older Apply button can restore THIS specific edit's
+          // state — not the live chip's current state, which made
+          // earlier rows feel redundant when the same view was
+          // edited multiple times in a row.
           await recordSharedViewEvent({
             orgId: orgIdOf(req),
             actorUserId: userId,
             viewName: v.name,
             action: "updated",
+            snapshot: {
+              subSort: v.subSort,
+              minMb: v.minMb,
+              minRows: v.minRows,
+              subUrlQuery: v.subUrlQuery,
+            },
           });
         }
       }
@@ -561,12 +573,18 @@ router.delete(
       // Only notify other admins when the deleter is NOT the original
       // author — an admin removing their own published view doesn't
       // need to surprise themselves with a toast.
-      if (removed !== userId) {
+      if (removed.userId !== userId) {
+        // Carry the row's pre-delete filter snapshot (Task #359) into
+        // the event so the audit panel can still render a compact
+        // filter summary AND let admins click Apply on the event to
+        // restore those exact filters into their live chip — even
+        // though the underlying shared-view row no longer exists.
         await recordSharedViewEvent({
           orgId: orgIdOf(req),
           actorUserId: userId,
           viewName: name,
           action: "deleted",
+          snapshot: removed.snapshot,
         });
       }
       res.json({ ok: true });

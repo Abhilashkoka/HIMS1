@@ -940,6 +940,21 @@ export default function WebhookSubscriptions() {
   // — the server returns its most-recent capped batch so admins who
   // were offline when a teammate edited a shared view still see the
   // change on their next page load (which is exactly the task spec).
+  // Snapshot of the four shared-view filter fields captured server-
+  // side at the moment of the event (Task #359). Used by the audit
+  // panel to render a compact "what changed" summary per row AND to
+  // restore THAT row's exact filters when the admin clicks Apply on
+  // an older event (instead of always landing on the live chip's
+  // current state, which made earlier rows feel redundant when the
+  // same view was edited multiple times in a row). `null` on legacy
+  // rows that pre-date the snapshot column — the UI degrades to the
+  // pre-#359 behaviour (Apply uses the live chip; no summary line).
+  interface SharedViewEventSnapshotDTO {
+    subSort: SubSort;
+    minMb: string;
+    minRows: string;
+    subUrlQuery: string;
+  }
   interface SharedViewEventDTO {
     id: number;
     actorUserId: number;
@@ -947,6 +962,7 @@ export default function WebhookSubscriptions() {
     viewName: string;
     action: "updated" | "deleted";
     createdAt: string;
+    snapshot?: SharedViewEventSnapshotDTO | null;
   }
   const SUB_SHARED_VIEW_EVENTS_SINCE_KEY = "hims.webhookSubs.sharedViewEvents.sinceId";
   const readSharedSince = (): number => {
@@ -1646,6 +1662,33 @@ export default function WebhookSubscriptions() {
     merged.sort((a, b) => b.id - a.id);
     return merged;
   }, [auditHistoryQuery.data, historyOlderPages]);
+  // Map each audit row's id to the snapshot of the most-recent prior
+  // event for the SAME view name (Task #359). Used by the audit
+  // panel to label rows like "(changed: sort, minMb)" so the diff is
+  // obvious without forcing the admin to mentally compare two
+  // summary strings line-by-line. Walks the (newest-first) merged
+  // list once: for each row, scan forward (= older) until we find
+  // another event for the same view that has a snapshot we can
+  // compare against. Falls back to null (no diff label) if there's
+  // no prior event in our window — typical for the oldest entry of
+  // each view, or when the prior event was a legacy snapshot-less
+  // row that we can't usefully diff against.
+  const auditPriorSnapshots = useMemo(() => {
+    const map = new Map<number, SharedViewEventSnapshotDTO | null>();
+    for (let i = 0; i < combinedAuditEvents.length; i++) {
+      const cur = combinedAuditEvents[i]!;
+      let prior: SharedViewEventSnapshotDTO | null = null;
+      for (let j = i + 1; j < combinedAuditEvents.length; j++) {
+        const candidate = combinedAuditEvents[j]!;
+        if (candidate.viewName === cur.viewName && candidate.snapshot) {
+          prior = candidate.snapshot;
+          break;
+        }
+      }
+      map.set(cur.id, prior);
+    }
+    return map;
+  }, [combinedAuditEvents]);
   const loadOlderHistory = async () => {
     if (historyLoadingOlder || !historyHasMoreOlder) return;
     if (combinedAuditEvents.length === 0) {
@@ -1677,6 +1720,38 @@ export default function WebhookSubscriptions() {
     } finally {
       setHistoryLoadingOlder(false);
     }
+  };
+  // Render a per-row, one-line summary of a shared-view filter
+  // snapshot for the audit panel (Task #359). Kept compact so the row
+  // stays single-line on typical viewport widths but still surfaces
+  // every field that contributes to the saved view's behaviour. Empty
+  // numeric thresholds are rendered as "any" rather than "≥0" so a
+  // glance distinguishes "no threshold" from "threshold of zero",
+  // which matter differently to admins inspecting a view.
+  const formatSnapshotSummary = (s: SharedViewEventSnapshotDTO): string => {
+    const parts: string[] = [];
+    parts.push(`sort: ${s.subSort ?? "default"}`);
+    parts.push(s.minMb.trim() ? `≥${s.minMb} MB` : "any size");
+    parts.push(s.minRows.trim() ? `≥${s.minRows} rows` : "any rows");
+    parts.push(s.subUrlQuery.trim() ? `url~"${s.subUrlQuery}"` : "any url");
+    return parts.join(" · ");
+  };
+  // Compute the set of fields that differ between two snapshots, used
+  // to label an audit row with "(changed: sort, minMb)" so the diff
+  // is obvious without having to mentally compare two summary strings
+  // line-by-line. Returns an empty array when both snapshots match
+  // (no-op edits do happen — e.g. an admin re-saves the same chip
+  // under OCC) so the caller can omit the suffix entirely.
+  const diffSnapshotFields = (
+    a: SharedViewEventSnapshotDTO,
+    b: SharedViewEventSnapshotDTO,
+  ): string[] => {
+    const out: string[] = [];
+    if ((a.subSort ?? null) !== (b.subSort ?? null)) out.push("sort");
+    if (a.minMb !== b.minMb) out.push("minMb");
+    if (a.minRows !== b.minRows) out.push("minRows");
+    if (a.subUrlQuery !== b.subUrlQuery) out.push("urlQuery");
+    return out;
   };
   // Compact "X minutes ago" formatter shared with the audit history
   // rows. Mirrors the bucketing used by `lastPurgeRelative` further
@@ -7384,11 +7459,53 @@ export default function WebhookSubscriptions() {
               {combinedAuditEvents.map((ev) => {
                 const who = ev.actorName?.trim()
                   || (ev.actorUserId === userIdForMigration ? "You" : "Another admin");
+                // Live chip lookup is only consulted on the legacy
+                // (snapshot-less) "updated" path below — the snapshot
+                // path doesn't need it. Computed once per row so we
+                // don't search `savedViews` twice on legacy rows.
                 const matchingChip = ev.action === "updated"
                   ? savedViews.find(
                       (v) => v.name === ev.viewName && (v.scope ?? "user") === "org",
                     )
                   : undefined;
+                // Task #359: prefer the per-event snapshot for both the
+                // "what changed" summary AND the Apply action — that way
+                // clicking Apply on an OLDER row restores that exact
+                // historical state instead of always landing on the
+                // live chip's current values (the previous behaviour
+                // made earlier rows feel redundant when the same view
+                // was edited multiple times in a row). Legacy rows
+                // without a snapshot fall back to the pre-#359 path:
+                // omit the summary line and (for "updated") apply by
+                // refetching the live chip; "deleted" stays
+                // un-Applyable in that case because we have no filters
+                // to restore.
+                const snapshot = ev.snapshot ?? null;
+                const priorSnapshot = auditPriorSnapshots.get(ev.id) ?? null;
+                const changedFields = snapshot && priorSnapshot
+                  ? diffSnapshotFields(snapshot, priorSnapshot)
+                  : [];
+                // Build a synthetic SavedView from the snapshot so
+                // applySavedView (which knows nothing about audit
+                // events) can consume the same shape it would receive
+                // from a live chip click. Scope/name borrowed from
+                // the event so the chip-active highlight in the chip
+                // row tracks correctly after restore.
+                const restoreFromSnapshot = () => {
+                  if (!snapshot) return;
+                  const synthetic: SavedView = {
+                    name: ev.viewName,
+                    subSort: snapshot.subSort,
+                    minMb: snapshot.minMb,
+                    minRows: snapshot.minRows,
+                    subUrlQuery: snapshot.subUrlQuery,
+                    scope: "org",
+                  };
+                  applySavedView(synthetic);
+                  toast({
+                    title: `Restored ${ev.viewName} from ${formatHistoryRelative(ev.createdAt)}`,
+                  });
+                };
                 return (
                   <li
                     key={ev.id}
@@ -7419,14 +7536,28 @@ export default function WebhookSubscriptions() {
                       {formatHistoryRelative(ev.createdAt)}
                     </span>
                     <div className="ml-auto">
-                      {ev.action === "updated" && (
+                      {snapshot ? (
+                        // Snapshot present — Apply restores THIS row's
+                        // exact filters in one click, regardless of
+                        // whether the live shared chip still exists
+                        // (so deleted rows are restorable too).
+                        <Button
+                          size="sm"
+                          variant="outline"
+                          onClick={restoreFromSnapshot}
+                          data-testid={`button-shared-view-history-apply-${ev.id}`}
+                        >
+                          Apply
+                        </Button>
+                      ) : ev.action === "updated" ? (
                         matchingChip ? (
+                          // Legacy snapshot-less "updated" row: fall
+                          // back to the pre-#359 behaviour and apply
+                          // the live chip after a refetch.
                           <Button
                             size="sm"
                             variant="outline"
                             onClick={() => {
-                              // Refetch the chip list so Apply lands on the
-                              // freshest server truth, then apply by name.
                               qc
                                 .invalidateQueries({ queryKey: ["public-api-webhooks-saved-views"] })
                                 .finally(() => {
@@ -7448,13 +7579,11 @@ export default function WebhookSubscriptions() {
                             Apply
                           </Button>
                         ) : (
-                          // The shared chip the event refers to is
-                          // gone (deleted in a later event, or never
-                          // hydrated for this admin). Keep the row
-                          // visible so the audit trail is complete,
-                          // but disable Apply rather than silently
-                          // omit it — admins should know why nothing
-                          // happens when they expected to click Apply.
+                          // Legacy row AND the chip is gone — keep the
+                          // row visible for the audit trail but
+                          // disable Apply rather than silently omit
+                          // it; admins should know why nothing
+                          // happens when they expected to click.
                           <Button
                             size="sm"
                             variant="outline"
@@ -7465,8 +7594,29 @@ export default function WebhookSubscriptions() {
                             Apply
                           </Button>
                         )
-                      )}
+                      ) : null}
                     </div>
+                    {snapshot && (
+                      // Compact one-line filter summary lives on its
+                      // own row beneath the metadata so it doesn't
+                      // steal width from the badge / view name on
+                      // narrower viewports. flex-basis-full forces a
+                      // wrap inside the parent flex container.
+                      <div
+                        className="basis-full flex flex-wrap items-baseline gap-x-2 gap-y-0.5 pl-1 text-xs text-muted-foreground"
+                        data-testid={`text-shared-view-history-summary-${ev.id}`}
+                      >
+                        <span>{formatSnapshotSummary(snapshot)}</span>
+                        {changedFields.length > 0 && (
+                          <span
+                            className="text-amber-600 dark:text-amber-400"
+                            data-testid={`text-shared-view-history-diff-${ev.id}`}
+                          >
+                            (changed: {changedFields.join(", ")})
+                          </span>
+                        )}
+                      </div>
+                    )}
                   </li>
                 );
               })}

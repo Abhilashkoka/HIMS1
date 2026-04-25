@@ -38,6 +38,18 @@ export async function bootstrapSavedViews(): Promise<void> {
       action          TEXT NOT NULL,
       created_at      TIMESTAMPTZ NOT NULL DEFAULT NOW()
     );
+    -- Filter snapshot captured at the moment of the event (Task #359).
+    -- For "updated" we record the post-edit filter values; for
+    -- "deleted" we record the row's filters just before removal. Lets
+    -- the audit panel render a compact diff per row AND lets admins
+    -- click Apply on an OLD row to restore that exact prior state
+    -- (vs. always landing on the live chip's current state, which made
+    -- earlier rows feel redundant when the same view was edited
+    -- multiple times in a row). NULL on legacy rows that pre-date this
+    -- column — the route falls back to the current live chip in that
+    -- case so older audit entries still work.
+    ALTER TABLE webhook_shared_view_events
+      ADD COLUMN IF NOT EXISTS filters_snapshot JSONB;
     CREATE INDEX IF NOT EXISTS webhook_shared_view_events_org_idx
       ON webhook_shared_view_events (org_id, created_at DESC);
     -- Singleton state row for the shared-view events purger (Task #320).
@@ -316,6 +328,36 @@ export async function listSavedViews(
     // them, but the Number() cast keeps the wire shape uniform.
     hiddenByCount: r.scope === "org" ? Number(r.hidden_by_count ?? 0) : 0,
   }));
+}
+
+// Coerce whatever shape the driver hands back for the JSONB
+// `filters_snapshot` column (Task #359) into a typed
+// SharedViewEventSnapshot, or null if the row predates the column /
+// the value is corrupt. node-postgres may return either a pre-parsed
+// object (when the JSONB type parser is registered) or the raw string
+// literal — we accept both and validate the four expected fields
+// rather than trust the shape blindly. Missing/typed-wrong fields
+// collapse the whole snapshot to null so the UI can fall back to the
+// live chip instead of rendering a half-broken diff.
+function parseSnapshot(
+  raw: SharedViewEventSnapshot | string | null | undefined,
+): SharedViewEventSnapshot | null {
+  if (raw === null || raw === undefined) return null;
+  let obj: unknown = raw;
+  if (typeof raw === "string") {
+    try { obj = JSON.parse(raw); } catch { return null; }
+  }
+  if (!obj || typeof obj !== "object") return null;
+  const o = obj as Record<string, unknown>;
+  const subSort = o.subSort;
+  const minMb = o.minMb;
+  const minRows = o.minRows;
+  const subUrlQuery = o.subUrlQuery;
+  if (subSort !== null && typeof subSort !== "string") return null;
+  if (typeof minMb !== "string") return null;
+  if (typeof minRows !== "string") return null;
+  if (typeof subUrlQuery !== "string") return null;
+  return { subSort, minMb, minRows, subUrlQuery };
 }
 
 // Coerces whatever shape the driver hands us for a TIMESTAMPTZ column
@@ -734,19 +776,34 @@ export async function deleteSavedView(
 /**
  * Delete an org-shared view by name. Caller must already be authorised
  * at the route layer (org_admin/super_admin OR the original author).
- * Returns the original author's user_id if a row was removed, or null
- * if no shared view with that name exists.
+ * Returns the original author's user_id and a snapshot of the row's
+ * filters at the moment of deletion (Task #359 — so the audit event
+ * can record what was there just before the delete), or null if no
+ * shared view with that name exists.
  */
 export async function deleteSharedSavedView(
   orgId: number, name: string,
-): Promise<number | null> {
+): Promise<
+  | { userId: number; snapshot: SharedViewEventSnapshot }
+  | null
+> {
   await bootstrapSavedViews();
+  // RETURNING the filter columns alongside the user id gives us a
+  // single round-trip that's atomic with the delete itself — no risk
+  // of capturing a snapshot a millisecond before another tab edits
+  // the row, then deleting the (newer) state.
   const r = await db.execute(sql`
     DELETE FROM ${tableExpr()}
     WHERE org_id = ${orgId} AND name = ${name} AND scope = 'org'
-    RETURNING user_id
+    RETURNING user_id, sub_sort, min_mb, min_rows, sub_url_query
   `);
-  const rows = (r as unknown as { rows: Array<{ user_id: number }> }).rows;
+  const rows = (r as unknown as { rows: Array<{
+    user_id: number;
+    sub_sort: string | null;
+    min_mb: string | null;
+    min_rows: string | null;
+    sub_url_query: string | null;
+  }> }).rows;
   if (rows.length === 0) return null;
   // Clean up per-user pin/hide prefs that pointed at this shared chip
   // so the prefs table doesn't accumulate orphan rows.
@@ -754,7 +811,16 @@ export async function deleteSharedSavedView(
     DELETE FROM webhook_shared_view_prefs
     WHERE org_id = ${orgId} AND name = ${name}
   `);
-  return Number(rows[0]!.user_id);
+  const row = rows[0]!;
+  return {
+    userId: Number(row.user_id),
+    snapshot: {
+      subSort: row.sub_sort,
+      minMb: row.min_mb ?? "",
+      minRows: row.min_rows ?? "",
+      subUrlQuery: row.sub_url_query ?? "",
+    },
+  };
 }
 
 /**
@@ -805,6 +871,20 @@ export class DuplicateSavedViewNameError extends Error {
  */
 export type SharedViewEventAction = "updated" | "deleted";
 
+// Compact post-event snapshot of the four filter fields a shared view
+// carries (Task #359). Persisted alongside the event so the audit
+// panel can show "what changed in this row" and so an admin clicking
+// Apply on an OLDER row restores THAT row's filters rather than the
+// live chip's current state. `null` means the event predates the
+// snapshot column (legacy rows) — the UI falls back to the live chip
+// in that case.
+export interface SharedViewEventSnapshot {
+  subSort: string | null;
+  minMb: string;
+  minRows: string;
+  subUrlQuery: string;
+}
+
 export interface SharedViewEvent {
   id: number;
   actorUserId: number;
@@ -812,6 +892,11 @@ export interface SharedViewEvent {
   viewName: string;
   action: SharedViewEventAction;
   createdAt: string;
+  // Optional / nullable on the wire — every fresh event written by
+  // `recordSharedViewEvent` carries one, but historical rows (and any
+  // future event that genuinely has no filter state to record) come
+  // back as null so the client can degrade gracefully.
+  snapshot: SharedViewEventSnapshot | null;
 }
 
 // ─── Shared-view event retention ─────────────────────────────────────
@@ -1118,20 +1203,33 @@ export async function recordSharedViewEvent(opts: {
   actorUserId: number;
   viewName: string;
   action: SharedViewEventAction;
+  // Post-event filter snapshot (Task #359). For "updated" pass the
+  // post-edit values; for "deleted" pass the values just before
+  // removal. Optional so legacy callers (and tests that only care
+  // about the actor/view metadata) keep compiling — when omitted, the
+  // event row stores NULL and the UI falls back to the live chip.
+  snapshot?: SharedViewEventSnapshot | null;
 }): Promise<void> {
   await bootstrapSavedViews();
   const { orgId, actorUserId, viewName, action } = opts;
+  const snapshot = opts.snapshot ?? null;
   const nameRow = await db.execute(sql`
     SELECT full_name FROM auth_users WHERE id = ${actorUserId} LIMIT 1
   `);
   const actorName =
     (nameRow as unknown as { rows: Array<{ full_name: string | null }> }).rows[0]?.full_name
       ?? null;
+  // Stringify ourselves so the JSONB column receives a valid JSON
+  // literal whether or not the underlying driver auto-marshals plain
+  // objects. `null` is passed through unchanged so the column stores
+  // SQL NULL on legacy / metadata-only callers.
+  const snapshotJson = snapshot ? JSON.stringify(snapshot) : null;
   const inserted = await db.execute(sql`
     INSERT INTO webhook_shared_view_events
-      (org_id, actor_user_id, actor_name, view_name, action)
+      (org_id, actor_user_id, actor_name, view_name, action, filters_snapshot)
     VALUES
-      (${orgId}, ${actorUserId}, ${actorName}, ${viewName}, ${action})
+      (${orgId}, ${actorUserId}, ${actorName}, ${viewName}, ${action},
+       ${snapshotJson}::jsonb)
     RETURNING id
   `);
   const eventId = Number(
@@ -1140,7 +1238,10 @@ export async function recordSharedViewEvent(opts: {
   // Push the change onto the realtime channel so the WebhookSubscriptions
   // page can toast within seconds (Task #316). The SSE handler filters
   // by `orgId` and excludes the actor — same rules as the REST poll —
-  // before forwarding to subscribed clients.
+  // before forwarding to subscribed clients. The snapshot rides along
+  // so the audit panel could in principle apply directly off the SSE
+  // payload too; the current frontend re-fetches the events feed
+  // first so this is purely informational on the wire.
   emitter.emitChange(SHARED_VIEW_EVENTS_CHANNEL, {
     orgId,
     actorUserId,
@@ -1148,6 +1249,7 @@ export async function recordSharedViewEvent(opts: {
     viewName,
     action,
     eventId,
+    snapshot,
   });
 }
 
@@ -1247,7 +1349,8 @@ export async function listSharedViewEvents(opts: {
     ? sql`AND action = ${opts.action}`
     : sql``;
   const rows = await db.execute(sql`
-    SELECT id, actor_user_id, actor_name, view_name, action, created_at
+    SELECT id, actor_user_id, actor_name, view_name, action, created_at,
+           filters_snapshot
     FROM webhook_shared_view_events
     WHERE org_id = ${orgId}
       ${excludeSql}
@@ -1262,6 +1365,7 @@ export async function listSharedViewEvents(opts: {
   const list = (rows as unknown as { rows: Array<{
     id: number; actor_user_id: number; actor_name: string | null;
     view_name: string; action: string; created_at: string | Date;
+    filters_snapshot: SharedViewEventSnapshot | string | null;
   }> }).rows;
   const events = list
     .map((r) => ({
@@ -1273,6 +1377,11 @@ export async function listSharedViewEvents(opts: {
       createdAt: r.created_at instanceof Date
         ? r.created_at.toISOString()
         : String(r.created_at),
+      // The driver may return JSONB pre-parsed (object) or as a raw
+      // string depending on configuration; normalise to a plain object
+      // so wire shape is stable. Anything that doesn't parse cleanly
+      // collapses to null — same fallback contract as legacy rows.
+      snapshot: parseSnapshot(r.filters_snapshot),
     }))
     .sort((a, b) => a.id - b.id);
   const nextCursor = events.length > 0

@@ -58,6 +58,15 @@ interface EventRow {
   viewName: string;
   action: "updated" | "deleted";
   createdAt: string;
+  // Task #359: optional on the wire because legacy rows (and any
+  // test that records an event without snapshot context) come back
+  // with `null` here.
+  snapshot: {
+    subSort: string | null;
+    minMb: string;
+    minRows: string;
+    subUrlQuery: string;
+  } | null;
 }
 
 beforeAll(async () => {
@@ -205,5 +214,51 @@ describe("Task #315: shared-view audit history endpoint params", () => {
     expect(feed.status).toBe(200);
     const all = ourEvents(feed.body.events as EventRow[]);
     expect(all.length).toBe(5);
+  });
+
+  // Task #359: events written by the seed loop above (no snapshot
+  // arg) MUST come back with `snapshot: null` so the frontend can
+  // recognise them as legacy and fall back to the live-chip Apply
+  // path. Events recorded WITH a snapshot must round-trip the four
+  // filter fields verbatim — that's what powers the "Apply restores
+  // this exact prior state" + per-row diff summary in the audit
+  // panel. We assert both shapes here so a regression to e.g.
+  // dropping the column from the SELECT, or accidentally storing
+  // `"null"` (string) instead of SQL NULL, would fail loudly.
+  it("snapshot round-trips on the wire (null for legacy, full object for new events)", async () => {
+    const sv = await import("../services/public-api/saved-views");
+    const fullSnapshot = {
+      subSort: "bytes_desc",
+      minMb: "10",
+      minRows: "5",
+      subUrlQuery: "stripe.com",
+    } as const;
+    await sv.recordSharedViewEvent({
+      orgId: ORG_ID,
+      actorUserId: adminBId,
+      viewName: "Audit view 1",
+      action: "updated",
+      snapshot: fullSnapshot,
+    });
+    const feed = await request()
+      .get("/api/public-api/webhooks/saved-views/events?includeSelf=1&limit=100")
+      .set("Authorization", `Bearer ${adminBToken}`);
+    expect(feed.status).toBe(200);
+    const events = (feed.body.events as EventRow[]).filter((e) =>
+      /^Audit view \d$/.test(e.viewName)
+    );
+    // The seeded events from beforeAll were recorded without a
+    // snapshot, so they MUST come back with `snapshot: null`.
+    const legacy = events.filter((e) => e.viewName !== "Audit view 1"
+      || e.snapshot === null);
+    expect(legacy.length).toBeGreaterThan(0);
+    expect(legacy.every((e) => e.snapshot === null)).toBe(true);
+    // The freshly-recorded event with a snapshot should be present
+    // and its snapshot should match byte-for-byte.
+    const withSnap = events.find((e) =>
+      e.viewName === "Audit view 1" && e.snapshot !== null,
+    );
+    expect(withSnap).toBeDefined();
+    expect(withSnap!.snapshot).toEqual(fullSnapshot);
   });
 });
