@@ -849,14 +849,15 @@ export async function tickPurgerDigest(
   return r;
 }
 
-export function startPurgerDigestScheduler(): void {
-  if (schedulerStarted) return;
-  schedulerStarted = true;
-
-  const tick = async () => {
-    try {
-      const r = await tickPurgerDigest();
-      if (!r) return;
+/**
+ * Single scheduler tick: runs the daily digest evaluator AND the
+ * real-time alert evaluator, independently. Exported so the wiring
+ * can be unit-tested without spinning up timers.
+ */
+export async function runPurgerSchedulerTick(): Promise<void> {
+  try {
+    const r = await tickPurgerDigest();
+    if (r) {
       if (r.status === "sent") {
         console.log(
           `[Webhook Purger Digest] Sent to ${r.recipientCount} recipient(s); ` +
@@ -869,12 +870,40 @@ export function startPurgerDigestScheduler(): void {
       ) {
         console.log(`[Webhook Purger Digest] ${r.status}`);
       }
-    } catch (e) {
-      console.error("[Webhook Purger Digest] Run failed:", e);
     }
-  };
+  } catch (e) {
+    console.error("[Webhook Purger Digest] Run failed:", e);
+  }
 
-  setTimeout(() => void tick(), 60 * 1000).unref?.();
-  const t = setInterval(() => void tick(), TICK_INTERVAL_MS);
+  // Real-time stall / consecutive-failure alerting runs every minute,
+  // independent of whether the daily digest had any work to do this
+  // tick. Lazy-imported so an import-time failure inside the alert
+  // module can never prevent the daily digest from running.
+  try {
+    const { tickPurgerAlerts } = await import("./webhook-purger-alert");
+    const a = await tickPurgerAlerts();
+    if (
+      a.status === "alerts_sent" ||
+      a.status === "recoveries_sent" ||
+      a.status === "alerts_and_recoveries"
+    ) {
+      console.log(
+        `[Webhook Purger Alert] ${a.status} ` +
+          `(alerts=${a.alertsSent}, recoveries=${a.recoveriesSent}, transitions=${a.transitions}).`,
+      );
+    } else if (a.status !== "no_changes" && a.status !== "disabled") {
+      console.log(`[Webhook Purger Alert] ${a.status}`);
+    }
+  } catch (e) {
+    console.error("[Webhook Purger Alert] Tick failed:", e);
+  }
+}
+
+export function startPurgerDigestScheduler(): void {
+  if (schedulerStarted) return;
+  schedulerStarted = true;
+
+  setTimeout(() => void runPurgerSchedulerTick(), 60 * 1000).unref?.();
+  const t = setInterval(() => void runPurgerSchedulerTick(), TICK_INTERVAL_MS);
   if (typeof t.unref === "function") t.unref();
 }

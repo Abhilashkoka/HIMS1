@@ -1263,6 +1263,7 @@ export default function Administration() {
       {activeTab === "purger-digest" && (
         <div className="space-y-6">
           <PurgerDigestTab />
+          <PurgerAlertTab />
           <PurgerDigestLogTab />
         </div>
       )}
@@ -1522,6 +1523,278 @@ function PurgerDigestTab() {
           >
             <Send className="h-3.5 w-3.5 mr-1.5" />
             {sendNow.isPending ? "Sending..." : "Send test now"}
+          </Button>
+        </div>
+      </CardContent>
+    </Card>
+  );
+}
+
+interface PurgerAlertStateRow {
+  purgerType: "delivery_body" | "shared_view_events";
+  state: "healthy" | "alerting";
+  stateSince: string;
+  lastKind: "stall" | "consecutive_failures" | null;
+  lastMessage: string | null;
+  lastAlertSentAt: string | null;
+  lastRecoverySentAt: string | null;
+  updatedAt: string;
+}
+
+interface PurgerAlertSettingsResponse {
+  alertEnabled: boolean;
+  stallMinutes: number;
+  consecutiveFailures: number;
+  extraRecipients: string[];
+  smtpConfigured: boolean;
+  state: PurgerAlertStateRow[];
+}
+
+const PURGER_LABEL: Record<PurgerAlertStateRow["purgerType"], string> = {
+  delivery_body: "Delivery-body purger",
+  shared_view_events: "Shared-view-events purger",
+};
+
+function PurgerAlertTab() {
+  const { data, isLoading, error } = useQuery<PurgerAlertSettingsResponse>({
+    queryKey: ["admin-purger-alert-settings"],
+    queryFn: async () => {
+      const r = await authFetch(`${API}/admin/webhook-purger-alert-settings`);
+      if (r.status === 401 || r.status === 403) {
+        throw new Error("You don't have permission to view purger alert settings.");
+      }
+      if (!r.ok) {
+        const body = await r.json().catch(() => ({}));
+        throw new Error(body?.error || `Failed to load (HTTP ${r.status}).`);
+      }
+      return r.json();
+    },
+    refetchInterval: 60_000,
+    retry: false,
+  });
+
+  const qc = useQueryClient();
+  const { toast } = useToast();
+  const [form, setForm] = useState<Partial<PurgerAlertSettingsResponse>>({});
+  const [recipientsText, setRecipientsText] = useState<string>("");
+  const [recipientsTouched, setRecipientsTouched] = useState(false);
+
+  useEffect(() => {
+    if (data) {
+      setForm({});
+      setRecipientsText((data.extraRecipients ?? []).join(", "));
+      setRecipientsTouched(false);
+    }
+  }, [data]);
+
+  const merged: PurgerAlertSettingsResponse | null = useMemo(() => {
+    if (!data) return null;
+    return { ...data, ...form };
+  }, [data, form]);
+
+  const save = useMutation({
+    mutationFn: async (patch: Partial<PurgerAlertSettingsResponse>) => {
+      const r = await authFetch(`${API}/admin/webhook-purger-alert-settings`, {
+        method: "PATCH",
+        headers: getAuthHeaders(),
+        body: JSON.stringify(patch),
+      });
+      if (!r.ok) throw new Error((await r.json().catch(() => ({}))).error || "Failed to save");
+      return r.json();
+    },
+    onSuccess: () => {
+      qc.invalidateQueries({ queryKey: ["admin-purger-alert-settings"] });
+      setForm({});
+      setRecipientsTouched(false);
+      toast({ title: "Saved", description: "Purger alert settings updated." });
+    },
+    onError: (e: Error) => toast({ title: "Error", description: e.message, variant: "destructive" }),
+  });
+
+  const sendTest = useMutation({
+    mutationFn: async (purgerType: PurgerAlertStateRow["purgerType"]) => {
+      const r = await authFetch(`${API}/admin/webhook-purger-alert-settings/send-test`, {
+        method: "POST",
+        headers: getAuthHeaders(),
+        body: JSON.stringify({ purgerType }),
+      });
+      if (!r.ok) throw new Error((await r.json().catch(() => ({}))).error || "Send failed");
+      return r.json() as Promise<{ status: string; recipientCount: number }>;
+    },
+    onSuccess: (r) => {
+      let title = "Test alert not sent";
+      let desc = `Status: ${r.status.replace(/^skipped_/, "").replace(/_/g, " ")}.`;
+      if (r.status === "sent") {
+        title = "Test alert sent";
+        desc = `Delivered to ${r.recipientCount} recipient(s).`;
+      } else if (r.status === "send_failed") {
+        title = "Test alert failed";
+        desc = "All sends failed. Check SMTP configuration and server logs.";
+      }
+      toast({
+        title,
+        description: desc,
+        variant: r.status === "send_failed" ? "destructive" : undefined,
+      });
+    },
+    onError: (e: Error) => toast({ title: "Error", description: e.message, variant: "destructive" }),
+  });
+
+  if (isLoading) {
+    return <div className="h-48 bg-muted animate-pulse rounded-lg" />;
+  }
+  if (error || !merged) {
+    return (
+      <Card data-testid="card-purger-alert-error">
+        <CardHeader>
+          <CardTitle>Purger Stall Alerts</CardTitle>
+          <CardDescription className="text-destructive">
+            {error instanceof Error ? error.message : "Could not load purger alert settings."}
+          </CardDescription>
+        </CardHeader>
+      </Card>
+    );
+  }
+
+  const parseRecipients = (text: string): string[] =>
+    text.split(/[\n,;]+/).map(s => s.trim()).filter(Boolean);
+
+  const handleSave = () => {
+    const patch: Partial<PurgerAlertSettingsResponse> = { ...form };
+    if (recipientsTouched) {
+      patch.extraRecipients = parseRecipients(recipientsText);
+    }
+    if (Object.keys(patch).length === 0) {
+      toast({ title: "No changes", description: "Nothing to save." });
+      return;
+    }
+    save.mutate(patch);
+  };
+
+  const fmtSince = (iso: string) => {
+    const t = new Date(iso).getTime();
+    if (!Number.isFinite(t)) return iso;
+    const mins = Math.max(0, Math.floor((Date.now() - t) / 60_000));
+    if (mins < 60) return `${mins} min ago`;
+    const hours = Math.floor(mins / 60);
+    if (hours < 24) return `${hours} h ${mins % 60} min ago`;
+    const days = Math.floor(hours / 24);
+    return `${days} day${days === 1 ? "" : "s"} ago`;
+  };
+
+  return (
+    <Card data-testid="card-purger-alert-settings">
+      <CardHeader>
+        <CardTitle>Purger Stall Alerts</CardTitle>
+        <CardDescription>
+          Sends a near-real-time email when a webhook purger stops succeeding for too long, or when several ticks in a row fail. A "recovered" email follows once the purger ticks successfully again. Closes the gap between failures and the next daily digest.
+        </CardDescription>
+      </CardHeader>
+      <CardContent className="space-y-6">
+        {merged.smtpConfigured === false && (
+          <div className="flex items-start gap-2 text-sm text-amber-800 bg-amber-50 border border-amber-200 rounded-md px-3 py-2">
+            <AlertTriangle className="h-4 w-4 mt-0.5 flex-shrink-0" />
+            <div>
+              <div className="font-medium">SMTP is not configured.</div>
+              <div className="text-xs mt-0.5">Alerts will only be delivered once SMTP is set on the server.</div>
+            </div>
+          </div>
+        )}
+
+        <div className="flex items-center justify-between" data-testid="toggle-purger-alert-enabled">
+          <div>
+            <p className="font-medium">Enable real-time alerting</p>
+            <p className="text-sm text-muted-foreground">When off, no alert or recovery emails are sent regardless of purger health.</p>
+          </div>
+          <Switch
+            checked={merged.alertEnabled}
+            onCheckedChange={(v) => setForm((p) => ({ ...p, alertEnabled: v }))}
+            data-testid="switch-purger-alert-enabled"
+          />
+        </div>
+
+        <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+          <div className="space-y-2">
+            <Label>Stall threshold (minutes)</Label>
+            <Input
+              type="number" min={1} max={7 * 24 * 60}
+              value={merged.stallMinutes}
+              onChange={(e) => setForm((p) => ({ ...p, stallMinutes: parseInt(e.target.value || "0", 10) }))}
+              data-testid="input-purger-alert-stall-minutes"
+            />
+            <p className="text-xs text-muted-foreground">Alert fires when a purger has gone this long without a successful tick.</p>
+          </div>
+          <div className="space-y-2">
+            <Label>Consecutive failed ticks</Label>
+            <Input
+              type="number" min={1} max={100}
+              value={merged.consecutiveFailures}
+              onChange={(e) => setForm((p) => ({ ...p, consecutiveFailures: parseInt(e.target.value || "0", 10) }))}
+              data-testid="input-purger-alert-consecutive"
+            />
+            <p className="text-xs text-muted-foreground">Alert also fires when this many ticks in a row fail.</p>
+          </div>
+        </div>
+
+        <div className="space-y-2">
+          <Label>Alert recipients</Label>
+          <Textarea
+            value={recipientsText}
+            onChange={(e) => { setRecipientsText(e.target.value); setRecipientsTouched(true); }}
+            placeholder="oncall@example.com, ops-pager@example.com"
+            rows={3}
+            data-testid="textarea-purger-alert-recipients"
+          />
+          <p className="text-xs text-muted-foreground">
+            Comma-, semicolon- or newline-separated. Org/super admins and finance leads always receive alerts in addition to these.
+          </p>
+        </div>
+
+        <div className="rounded-md border">
+          <div className="border-b px-3 py-2 text-xs uppercase tracking-wide text-muted-foreground bg-muted/30">Current status</div>
+          <table className="w-full text-sm" data-testid="table-purger-alert-state">
+            <tbody>
+              {(merged.state ?? []).map((s) => (
+                <tr key={s.purgerType} className="border-t first:border-t-0">
+                  <td className="px-3 py-2 font-medium">{PURGER_LABEL[s.purgerType]}</td>
+                  <td className="px-3 py-2">
+                    {s.state === "alerting" ? (
+                      <Badge variant="destructive">Alerting</Badge>
+                    ) : (
+                      <Badge variant="outline" className="text-emerald-700 border-emerald-300">Healthy</Badge>
+                    )}
+                  </td>
+                  <td className="px-3 py-2 text-muted-foreground text-xs">
+                    {s.lastMessage || "(no evaluation yet)"}
+                  </td>
+                  <td className="px-3 py-2 text-right text-xs text-muted-foreground whitespace-nowrap">
+                    Since {fmtSince(s.stateSince)}
+                  </td>
+                </tr>
+              ))}
+              {(merged.state ?? []).length === 0 && (
+                <tr><td className="px-3 py-2 text-muted-foreground text-sm" colSpan={4}>No state recorded yet.</td></tr>
+              )}
+            </tbody>
+          </table>
+        </div>
+
+        <div className="flex flex-wrap gap-2 pt-2">
+          <Button
+            onClick={handleSave}
+            disabled={save.isPending || (Object.keys(form).length === 0 && !recipientsTouched)}
+            data-testid="button-save-purger-alert"
+          >
+            {save.isPending ? "Saving..." : "Save settings"}
+          </Button>
+          <Button
+            variant="outline"
+            onClick={() => sendTest.mutate("delivery_body")}
+            disabled={sendTest.isPending}
+            data-testid="button-send-purger-alert-test"
+          >
+            <Send className="h-3.5 w-3.5 mr-1.5" />
+            {sendTest.isPending ? "Sending..." : "Send test alert"}
           </Button>
         </div>
       </CardContent>

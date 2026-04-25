@@ -30,6 +30,12 @@ import {
   listPurgerDigestLog,
   collectPurgerActivity,
 } from "../services/webhook-purger-digest";
+import {
+  getPurgerAlertSettings,
+  updatePurgerAlertSettings,
+  listPurgerAlertState,
+  runPurgerAlertTest,
+} from "../services/webhook-purger-alert";
 import { isEmailConfigured } from "../services/email";
 import { getQueueAdapter } from "../lib/queue";
 import { runDatabaseBackup, listRecentBackups } from "../services/backup";
@@ -908,6 +914,65 @@ router.get("/admin/webhook-purger-digest-log", ...adminOnly, async (req, res) =>
     const limit = Number.isFinite(limitRaw) && limitRaw > 0 ? limitRaw : 20;
     const entries = await listPurgerDigestLog(limit);
     res.json({ smtpConfigured: isEmailConfigured(), entries });
+  } catch (err) { dbError(res, err); }
+});
+
+// ── Webhook Purger Real-Time Alerting ──
+// Configurable thresholds + recipients for the near-real-time alert
+// that fires when a purger stops succeeding for too long or has N
+// consecutive failed ticks. State is read-only on this endpoint —
+// transitions are persisted by the scheduler tick.
+
+router.get("/admin/webhook-purger-alert-settings", ...adminOnly, async (_req, res) => {
+  try {
+    const [settings, state] = await Promise.all([
+      getPurgerAlertSettings(),
+      listPurgerAlertState(),
+    ]);
+    res.json({
+      ...settings,
+      smtpConfigured: isEmailConfigured(),
+      state,
+    });
+  } catch (err) { dbError(res, err); }
+});
+
+const purgerAlertUpdateSchema = z.object({
+  alertEnabled: z.boolean().optional(),
+  // Stall window in minutes. Capped at 7 days so a typo doesn't
+  // accidentally disable alerting indefinitely.
+  stallMinutes: z.number().int().min(1).max(7 * 24 * 60).optional(),
+  consecutiveFailures: z.number().int().min(1).max(100).optional(),
+  // Reuses the per-recipient send + digest recipient resolver, but
+  // keeps the alert recipients in their own column so admins can
+  // route alerts to a pager mailbox without subscribing them to the
+  // full daily digest. The role-derived recipients (org/super admins
+  // + finance leads) are always included in addition to these.
+  extraRecipients: z.array(z.string().email().max(254)).max(50).optional(),
+}).strict();
+
+router.patch("/admin/webhook-purger-alert-settings", ...adminOnly, async (req, res) => {
+  const parsed = purgerAlertUpdateSchema.safeParse(req.body);
+  if (!parsed.success) { res.status(400).json({ error: parsed.error.message }); return; }
+  try {
+    const updated = await updatePurgerAlertSettings(parsed.data);
+    res.json(updated);
+  } catch (err: unknown) {
+    const msg = err instanceof Error ? err.message : "Update failed";
+    res.status(400).json({ error: msg });
+  }
+});
+
+const purgerAlertTestSchema = z.object({
+  purgerType: z.enum(["delivery_body", "shared_view_events"]).optional(),
+}).strict();
+
+router.post("/admin/webhook-purger-alert-settings/send-test", ...adminOnly, async (req, res) => {
+  const parsed = purgerAlertTestSchema.safeParse(req.body ?? {});
+  if (!parsed.success) { res.status(400).json({ error: parsed.error.message }); return; }
+  try {
+    const r = await runPurgerAlertTest(parsed.data.purgerType);
+    res.json(r);
   } catch (err) { dbError(res, err); }
 });
 
