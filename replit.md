@@ -193,6 +193,40 @@ toast on the author's next poll. The pipeline reuses the existing
   one-shot admin script can invoke it directly if a future migration
   ever needs to re-trigger it.
 
+# CRM Module (Database + AI Scoring)
+
+The CRM module lives entirely in the existing api-server / db packages and the
+shared Python AI service. Only the schema and AI scoring layer have been built
+so far — services, routes, and UI are intentionally out of scope.
+
+- **Schema** (`lib/db/src/schema/crm/`): 25 Drizzle tables, all prefixed
+  `crm_`, organised across 11 files matching the spec's 9 functional groups —
+  accounts, contacts, leads, pipelines (pipelines / stages / deals /
+  deal_stage_history), activities (activities / tasks), campaigns (templates /
+  campaigns / recipients), proposals (with line_items), onboarding (with
+  onboarding_tasks), account-management (contracts / health_scores), partners
+  (with referrals), and support primitives (teams / team_members / segments /
+  documents / notes). Re-exported via `lib/db/src/schema/crm/index.ts` and
+  `lib/db/src/schema/index.ts`. Tenancy follows the existing
+  Org → Entity → Branch model with the same `org_id` / `branch_id` columns
+  used elsewhere in the codebase. FKs to `auth_*` tables and same-file
+  siblings use `.references()`; cross-file CRM relationships are kept as plain
+  `integer()` columns to avoid circular imports.
+- **Migration**: a single initial migration was generated
+  (`lib/db/drizzle/0000_jazzy_prism.sql`) and the CRM-only subset was applied
+  directly to the database (25 CREATE TABLEs, 21 indexes, 125 FKs).
+- **AI scoring service** (`artifacts/ai-service/app/routes/crm_score.py`):
+  three deterministic, rule-based endpoints registered under `/ai/crm/*` —
+  `lead-score`, `deal-win-probability`, `account-health`, plus a `/health`
+  probe. The service uses no external LLM dependencies.
+- **AI client** (`artifacts/api-server/src/services/crm-ai.ts`): typed
+  TypeScript wrapper around the Python endpoints. Every call has a local
+  rule-based fallback that mirrors the service's logic, so callers always get
+  a result on timeout / network error / malformed response. Configurable via
+  `AI_SERVICE_URL` (default `http://localhost:8000`) and `CRM_AI_TIMEOUT_MS`
+  (default 5s). The returned object's `source` field indicates whether the
+  result came from the AI service or the fallback.
+
 # External Dependencies
 
 - **AI Provider**: OpenAI (via Replit AI Integrations)

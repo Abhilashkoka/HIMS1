@@ -14,6 +14,7 @@ from app.routes.medasr import router as medasr_router
 from app.routes.unified_query import router as unified_query_router
 from app.routes.discharge import router as discharge_router
 from app.routes.triage import router as triage_router
+from app.routes.crm_score import router as crm_score_router
 
 app = FastAPI(
     title="MedCore HIMS AI Service",
@@ -38,6 +39,7 @@ app.include_router(medasr_router)
 app.include_router(unified_query_router)
 app.include_router(discharge_router)
 app.include_router(triage_router)
+app.include_router(crm_score_router)
 
 
 @app.get("/health")

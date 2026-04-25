@@ -1,0 +1,85 @@
+import {
+  pgTable,
+  serial,
+  varchar,
+  text,
+  boolean,
+  timestamp,
+  integer,
+  numeric,
+  jsonb,
+  date,
+  index,
+} from "drizzle-orm/pg-core";
+import {
+  authOrganizationsTable,
+  authBranchesTable,
+  authUsersTable,
+} from "../auth";
+import { crmAccountsTable } from "./accounts";
+import { crmDealsTable } from "./pipelines";
+import { crmProposalsTable } from "./proposals";
+
+export const crmContractsTable = pgTable(
+  "crm_contracts",
+  {
+    id: serial("id").primaryKey(),
+    orgId: integer("org_id").notNull().references(() => authOrganizationsTable.id),
+    branchId: integer("branch_id").references(() => authBranchesTable.id),
+    contractNumber: varchar("contract_number", { length: 50 }).unique(),
+
+    accountId: integer("account_id").notNull().references(() => crmAccountsTable.id),
+    dealId: integer("deal_id").references(() => crmDealsTable.id),
+    proposalId: integer("proposal_id").references(() => crmProposalsTable.id),
+
+    contractName: varchar("contract_name", { length: 300 }),
+    contractType: varchar("contract_type", { length: 50 }),
+    contractStatus: varchar("contract_status", { length: 30 }).default("active"),
+
+    contractValue: numeric("contract_value", { precision: 15, scale: 2 }),
+    monthlyValue: numeric("monthly_value", { precision: 15, scale: 2 }),
+    paymentTerms: varchar("payment_terms", { length: 100 }),
+
+    startDate: date("start_date"),
+    endDate: date("end_date"),
+    renewalReminderDays: integer("renewal_reminder_days").default(60),
+    renewalStatus: varchar("renewal_status", { length: 30 }),
+    autoRenew: boolean("auto_renew").default(false),
+
+    contractPdfUrl: varchar("contract_pdf_url", { length: 500 }),
+    signedCopyUrl: varchar("signed_copy_url", { length: 500 }),
+
+    modulesCovered: jsonb("modules_covered"),
+
+    createdBy: integer("created_by").references(() => authUsersTable.id),
+    createdAt: timestamp("created_at", { withTimezone: true }).defaultNow(),
+    updatedAt: timestamp("updated_at", { withTimezone: true }).defaultNow(),
+  },
+  (t) => ({
+    accountIdx: index("idx_crm_contracts_account").on(t.accountId),
+    endDateIdx: index("idx_crm_contracts_end_date").on(t.endDate),
+  }),
+);
+
+export const crmAccountHealthScoresTable = pgTable("crm_account_health_scores", {
+  id: serial("id").primaryKey(),
+  orgId: integer("org_id").notNull().references(() => authOrganizationsTable.id),
+  accountId: integer("account_id").notNull().references(() => crmAccountsTable.id),
+  hmisOrgId: integer("hmis_org_id").references(() => authOrganizationsTable.id),
+
+  usageScore: integer("usage_score"),
+  paymentScore: integer("payment_score"),
+  supportScore: integer("support_score"),
+  engagementScore: integer("engagement_score"),
+  npsScore: integer("nps_score"),
+
+  compositeScore: integer("composite_score"),
+  scoreGrade: varchar("score_grade", { length: 5 }),
+  churnRisk: varchar("churn_risk", { length: 20 }),
+  upsellOpportunity: boolean("upsell_opportunity").default(false),
+  upsellModules: jsonb("upsell_modules"),
+
+  aiSummary: text("ai_summary"),
+  trend: varchar("trend", { length: 20 }),
+  computedAt: timestamp("computed_at", { withTimezone: true }).defaultNow(),
+});

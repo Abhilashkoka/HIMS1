@@ -1,0 +1,471 @@
+════════════════════════════════════════════════════════════════
+PART 0.5: INTERNAL AI SERVICE LAYER
+Gemma 4 — Locally Hosted — No External API Calls
+════════════════════════════════════════════════════════════════
+
+AI MODEL: Gemma 4 26B-A4B (via Ollama or vLLM)
+DEPLOYMENT: Internal server — data never leaves system
+CONNECTION: OpenAI-compatible REST API at:
+  process.env.AI_BASE_URL
+  (default: http://localhost:11434)
+
+ALL AI functionality lives in ONE service file:
+  /src/services/crm/crmAiService.js
+
+CRM code NEVER calls the AI model directly.
+Always call through crmAiService functions.
+Same pattern as hmisAdapter — service layer only.
+
+─────────────────────────────────────────────
+BUILD THIS FILE FIRST:
+/src/services/crm/crmAiService.js
+─────────────────────────────────────────────
+
+```javascript
+// /src/services/crm/crmAiService.js
+// Internal AI service for CRM module
+// Uses Gemma 4 via Ollama (OpenAI-compatible API)
+// Data never leaves the server
+
+const axios = require('axios');
+
+const AI_BASE_URL =
+  process.env.AI_BASE_URL
+  || 'http://localhost:11434';
+
+const AI_MODEL =
+  process.env.CRM_AI_MODEL
+  || 'gemma4:26b';
+
+const AI_TIMEOUT =
+  parseInt(process.env.AI_TIMEOUT_MS)
+  || 30000;
+
+// Core AI caller — all functions use this
+const callAI = async (prompt, options = {}) => {
+  try {
+    const response = await axios.post(
+      `${AI_BASE_URL}/api/generate`,
+      {
+        model:  AI_MODEL,
+        prompt: prompt,
+        stream: false,
+        options: {
+          temperature: options.temperature || 0.3,
+          top_p:       options.top_p       || 0.95,
+          top_k:       options.top_k       || 64,
+          num_predict: options.max_tokens  || 500
+        }
+      },
+      { timeout: AI_TIMEOUT }
+    );
+    return response.data.response?.trim() || '';
+  } catch (err) {
+    console.error('[CRM AI] callAI failed:', err.message);
+    return null;
+    // Always return null on failure
+    // Never throw — AI failure should not
+    // break core CRM functionality
+  }
+};
+
+// Parse JSON safely from AI response
+const parseJsonResponse = (text) => {
+  try {
+    const jsonMatch =
+      text.match(/\{[\s\S]*\}|\[[\s\S]*\]/);
+    if (jsonMatch) {
+      return JSON.parse(jsonMatch);
+    }
+  } catch (e) {}
+  return null;
+};
+
+// ══════════════════════════════════════════
+// LEAD AI FUNCTIONS
+// ══════════════════════════════════════════
+
+// Score a lead 0-100 based on profile
+const scoreLeadAI = async (lead) => {
+  const prompt = `
+You are a B2B sales AI for a healthcare IT
+software company. Score this lead 0-100.
+
+Lead data:
+  Company: ${lead.company_name || 'Unknown'}
+  Type: ${lead.account_type || 'Unknown'}
+  Designation: ${lead.designation || 'Unknown'}
+  City: ${lead.city || 'Unknown'}
+  Product Interest: ${lead.product_interest || 'hmis'}
+  Source: ${lead.lead_source || 'Unknown'}
+  Estimated Value: ₹${lead.estimated_value || 0}
+
+Score based on:
+  - Seniority (decision maker = higher)
+  - Hospital/clinic type (larger = higher)
+  - Product fit
+  - Lead source quality
+
+Respond in JSON only:
+{
+  "score": 75,
+  "grade": "B",
+  "reason": "brief explanation",
+  "next_action": "suggested next step"
+}`;
+
+  const result = await callAI(prompt,
+    { temperature: 0.2, max_tokens: 200 });
+  return parseJsonResponse(result) || {
+    score: 50, grade: 'C',
+    reason: 'AI scoring unavailable',
+    next_action: 'Follow up with a call'
+  };
+};
+
+// ══════════════════════════════════════════
+// DEAL AI FUNCTIONS
+// ══════════════════════════════════════════
+
+// Predict win probability for a deal
+const predictDealWinProbability = async (deal) => {
+  const prompt = `
+You are a sales forecasting AI for healthcare IT.
+Predict win probability for this deal.
+
+Deal:
+  Name: ${deal.deal_name}
+  Stage: ${deal.stage_name}
+  Value: ₹${deal.deal_value}
+  Days in current stage: ${deal.days_in_stage}
+  Last activity: ${deal.days_since_activity} days ago
+  Modules interested: ${JSON.stringify(
+    deal.modules_interested)}
+  Account type: ${deal.account_type}
+  Decision maker contacted: ${
+    deal.decision_maker_contacted}
+
+Respond in JSON only:
+{
+  "win_probability": 65,
+  "risk_flags": ["no_activity_5d"],
+  "next_action": "Schedule demo with CMO",
+  "insight": "one sentence insight"
+}`;
+
+  const result = await callAI(prompt,
+    { temperature: 0.2, max_tokens: 250 });
+  return parseJsonResponse(result) || {
+    win_probability: deal.probability_pct,
+    risk_flags: [],
+    next_action: 'Review deal status',
+    insight: 'AI analysis unavailable'
+  };
+};
+
+// ══════════════════════════════════════════
+// ACTIVITY AI FUNCTIONS
+// ══════════════════════════════════════════
+
+// Summarise meeting notes
+const summariseMeetingNotes = async (notes) => {
+  const prompt = `
+Summarise these sales meeting notes concisely.
+Extract: key decisions, objections raised,
+next steps, and follow-up actions.
+
+Notes:
+${notes}
+
+Respond in JSON:
+{
+  "summary": "2-3 sentence summary",
+  "key_decisions": ["..."],
+  "objections": ["..."],
+  "next_steps": ["..."],
+  "follow_up_date_suggested": "YYYY-MM-DD or null"
+}`;
+
+  const result = await callAI(prompt,
+    { temperature: 0.3, max_tokens: 400 });
+  return parseJsonResponse(result) || {
+    summary: notes.substring(0, 200),
+    key_decisions: [],
+    objections: [],
+    next_steps: ['Review notes manually'],
+    follow_up_date_suggested: null
+  };
+};
+
+// Generate follow-up email
+const generateFollowUpEmail = async (
+  context) => {
+  const prompt = `
+Write a professional B2B follow-up email for
+a healthcare IT sales executive in India.
+
+Context:
+  Contact: ${context.contact_name}
+  Hospital: ${context.account_name}
+  Last meeting: ${context.last_meeting_summary}
+  Product: ${context.product_interest}
+  Next step: ${context.next_step}
+  Tone: Professional, warm, concise
+
+Write only the email body (no subject line).
+Maximum 150 words.`;
+
+  const result = await callAI(prompt,
+    { temperature: 0.5, max_tokens: 300 });
+  return result || 'Unable to generate email. Please write manually.';
+};
+
+// ══════════════════════════════════════════
+// PROPOSAL AI FUNCTIONS
+// ══════════════════════════════════════════
+
+// Draft proposal executive summary
+const draftProposalSummary = async (proposal) => {
+  const prompt = `
+Write an executive summary for a software
+proposal for a hospital in India.
+
+Hospital: ${proposal.account_name}
+Hospital type: ${proposal.account_type}
+Bed count: ${proposal.no_of_beds || 'unknown'}
+Modules proposed: ${JSON.stringify(
+  proposal.modules_included)}
+Total value: ₹${proposal.total_amount}
+Implementation timeline: ${
+  proposal.timeline || '30 days'}
+
+Write a professional 3-paragraph executive
+summary. Be specific to healthcare IT.
+Maximum 200 words.`;
+
+  const result = await callAI(prompt,
+    { temperature: 0.4, max_tokens: 400 });
+  return result ||
+    'Executive summary to be written manually.';
+};
+
+// ══════════════════════════════════════════
+// ACCOUNT HEALTH AI FUNCTIONS
+// ══════════════════════════════════════════
+
+// Compute health score from HMIS metrics
+const computeAccountHealthScore = async (
+  metrics) => {
+  const prompt = `
+Compute a health score for a hospital
+software customer.
+
+Usage metrics (last 30 days):
+  Login sessions: ${metrics.sessions_last_30d}
+  Modules active: ${metrics.modules_active}
+  Support tickets open: ${metrics.open_tickets}
+  Overdue invoices: ${metrics.overdue_invoices}
+  Last login: ${metrics.last_login}
+  NPS score: ${metrics.nps_score || 'not captured'}
+  Contract end: ${metrics.contract_end_date}
+
+Score each component 0-100:
+  - usage_score (based on sessions)
+  - payment_score (based on overdue invoices)
+  - support_score (based on open tickets)
+  - engagement_score (based on last login)
+
+Respond in JSON:
+{
+  "composite_score": 72,
+  "grade": "B",
+  "usage_score": 80,
+  "payment_score": 90,
+  "support_score": 60,
+  "engagement_score": 70,
+  "churn_risk": "low",
+  "upsell_opportunity": true,
+  "upsell_modules": ["radiology","inventory"],
+  "trend": "stable",
+  "ai_summary": "one sentence summary"
+}`;
+
+  const result = await callAI(prompt,
+    { temperature: 0.1, max_tokens: 300 });
+  return parseJsonResponse(result) || {
+    composite_score: 50,
+    grade: 'C',
+    churn_risk: 'medium',
+    upsell_opportunity: false,
+    upsell_modules: [],
+    trend: 'stable',
+    ai_summary: 'Health score computation unavailable'
+  };
+};
+
+// ══════════════════════════════════════════
+// REPORTS AI FUNCTIONS
+// ══════════════════════════════════════════
+
+// Generate daily AI briefing
+const generateDailyBriefing = async (data) => {
+  const prompt = `
+You are a CRM analytics AI for a healthcare
+IT company in India. Write a daily briefing
+for the sales manager.
+
+Today's data:
+  New leads today: ${data.new_leads}
+  Deals closing this week: ${
+    data.deals_closing_this_week}
+  Overdue tasks: ${data.overdue_tasks}
+  Pipeline value: ₹${data.pipeline_value}
+  Deals won this month: ${data.won_this_month}
+  At-risk accounts: ${data.at_risk_accounts}
+  Follow-ups due today: ${data.followups_due}
+
+Write a concise 3-paragraph briefing:
+  1. What happened yesterday
+  2. What needs attention today
+  3. What looks good / positive signals
+
+Maximum 200 words. Direct and actionable.`;
+
+  const result = await callAI(prompt,
+    { temperature: 0.4, max_tokens: 400 });
+  return result || 'Daily briefing unavailable.';
+};
+
+// ══════════════════════════════════════════
+// CAMPAIGN AI FUNCTIONS
+// ══════════════════════════════════════════
+
+// Write email campaign copy
+const generateCampaignEmail = async (campaign) => {
+  const prompt = `
+Write a marketing email for a healthcare IT
+software company targeting hospitals in India.
+
+Campaign goal: ${campaign.goal}
+Target audience: ${campaign.audience}
+Product/feature to promote: ${campaign.product}
+Tone: ${campaign.tone || 'professional, friendly'}
+CTA: ${campaign.cta || 'Book a free demo'}
+
+Write:
+  Subject line (max 60 chars)
+  Email body (max 200 words)
+
+Respond in JSON:
+{
+  "subject": "...",
+  "body": "..."
+}`;
+
+  const result = await callAI(prompt,
+    { temperature: 0.6, max_tokens: 500 });
+  return parseJsonResponse(result) || {
+    subject: 'Transform your hospital operations',
+    body: 'Please write email body manually.'
+  };
+};
+
+// ══════════════════════════════════════════
+// DUPLICATE DETECTION
+// ══════════════════════════════════════════
+
+// Check if new account is duplicate
+const checkDuplicateAccount = async (
+  newAccount, existingAccounts) => {
+  if (!existingAccounts.length) {
+    return { is_duplicate: false };
+  }
+
+  const prompt = `
+Is this new hospital account a duplicate
+of any existing account?
+
+New account:
+  Name: ${newAccount.account_name}
+  City: ${newAccount.city}
+  Phone: ${newAccount.primary_phone}
+  Email: ${newAccount.primary_email}
+
+Existing accounts (top 5 similar names):
+${existingAccounts.map((a, i) =>
+  `${i+1}. ${a.account_name}, ${a.city}, ${a.primary_phone}`
+).join('\n')}
+
+Respond in JSON:
+{
+  "is_duplicate": true,
+  "duplicate_of_id": 42,
+  "confidence": "high",
+  "reason": "same name and phone"
+}`;
+
+  const result = await callAI(prompt,
+    { temperature: 0.1, max_tokens: 150 });
+  return parseJsonResponse(result) ||
+    { is_duplicate: false };
+};
+
+module.exports = {
+  scoreLeadAI,
+  predictDealWinProbability,
+  summariseMeetingNotes,
+  generateFollowUpEmail,
+  draftProposalSummary,
+  computeAccountHealthScore,
+  generateDailyBriefing,
+  generateCampaignEmail,
+  checkDuplicateAccount
+};
+```
+
+─────────────────────────────────────────────
+AI ENVIRONMENT VARIABLES (.env additions):
+─────────────────────────────────────────────
+
+Add to .env:
+
+  # AI Model Configuration
+  AI_BASE_URL=http://localhost:11434
+  CRM_AI_MODEL=gemma4:26b
+  AI_TIMEOUT_MS=30000
+
+  # Set to 'disabled' to turn off AI features
+  # without breaking any CRM functionality
+  CRM_AI_ENABLED=true
+
+─────────────────────────────────────────────
+AI RULE — NEVER BREAK CORE FUNCTIONALITY:
+─────────────────────────────────────────────
+
+Every AI call is OPTIONAL and FALLBACK-SAFE.
+
+  ✅ If AI returns null → use default value
+  ✅ If AI times out → core feature still works
+  ✅ AI enriches data, never gates it
+  ❌ Never make a save/create depend on AI
+
+Example pattern in controllers:
+
+  // Save lead first (always works)
+  const lead = await CrmLead.create(leadData);
+
+  // AI enrichment after save (optional)
+  if (process.env.CRM_AI_ENABLED === 'true') {
+    const aiScore = await crmAiService
+      .scoreLeadAI(lead)
+      .catch(() => null);
+    if (aiScore) {
+      await lead.update({
+        ai_score: aiScore.score,
+        ai_score_reason: aiScore.reason,
+        ai_next_action: aiScore.next_action
+      });
+    }
+  }
+
+════════════════════════════════════════════════════════════════
