@@ -446,6 +446,38 @@ export interface DefaultViewHistoryEntry {
   setAt: string | null;
 }
 
+/**
+ * Task #369: per-user "Clear history" affordance from the Manage views
+ * dialog. Wipes every archived row for `(orgId, userId)` so admins who
+ * cycled through several drafts can dismiss the breadcrumb trail
+ * rather than wait for the 30-day prune to catch up.
+ *
+ * Strictly per-user — we never touch other admins' rows in the same
+ * org (that's why both `org_id` AND `user_id` are in the WHERE), and
+ * we never touch the live `webhook_default_views` row (the admin's
+ * current default isn't part of the history they're clearing).
+ *
+ * Idempotent: clearing an already-empty history returns 0 and is a
+ * no-op, so a misclick → confirm → confirm-again can't error.
+ *
+ * Returns the number of archived rows that were deleted, mostly so
+ * tests can assert the no-op vs the wipe path. The route doesn't
+ * surface this to the client because the UI just refetches the list.
+ */
+export async function clearDefaultViewHistory(
+  orgId: number, userId: number,
+): Promise<number> {
+  await bootstrapDefaultView();
+  const r = await db.execute(sql`
+    DELETE FROM webhook_default_view_history
+    WHERE org_id = ${orgId} AND user_id = ${userId}
+  `);
+  // pg's DELETE returns rowCount on the result object; drizzle's
+  // execute wraps it in `rowCount` too. Fall back to 0 on drivers
+  // that don't expose it so the caller still gets a sensible number.
+  return Number((r as unknown as { rowCount?: number }).rowCount ?? 0);
+}
+
 export async function listDefaultViewHistory(
   orgId: number, userId: number, limit = 5,
 ): Promise<DefaultViewHistoryEntry[]> {

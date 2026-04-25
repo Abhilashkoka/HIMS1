@@ -76,6 +76,7 @@ import {
   normalizeDefaultView,
   parseDeviceLabel,
   listDefaultViewHistory,
+  clearDefaultViewHistory,
   StaleDefaultViewError,
 } from "../services/public-api/default-view";
 import {
@@ -978,6 +979,26 @@ router.get(
     const limit = Number.isFinite(rawLimit) && rawLimit > 0 ? rawLimit : 5;
     const rows = await listDefaultViewHistory(orgIdOf(req), userId, limit);
     res.json({ rows });
+  }
+);
+
+// Task #369 — admins can manually wipe their Default-view history from
+// the Manage views dialog when they've cycled through several drafts
+// and want to dismiss the breadcrumb trail rather than wait for the
+// 30-day prune. Per-user keying mirrors the GET above (one admin's
+// clear never touches another admin's rows, even within the same
+// org), and the underlying service is idempotent so a misclick →
+// confirm → confirm-again can't error. Same role gate as the GET so
+// the read/write surface stays symmetric.
+router.delete(
+  "/public-api/webhooks/default-view/history",
+  requireAuth,
+  requireRole("org_admin", "super_admin", "branch_admin"),
+  async (req, res) => {
+    const userId = userIdOf(req);
+    if (userId == null) { res.status(401).json({ error: "no_user" }); return; }
+    const cleared = await clearDefaultViewHistory(orgIdOf(req), userId);
+    res.json({ ok: true, cleared });
   }
 );
 

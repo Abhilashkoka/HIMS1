@@ -842,6 +842,202 @@ describe("Task #328: webhook default view history", () => {
     );
   });
 
+  // ── Task #369: DELETE /default-view/history (Clear history) ──────────
+  // The Manage views dialog gets a "Clear history" affordance behind
+  // an AlertDialog so admins who cycled through several drafts can
+  // dismiss the breadcrumb trail rather than wait for the 30-day
+  // prune. The route MUST be strictly per-user (one admin's clear
+  // never wipes another admin's rows in the same org) and MUST be
+  // idempotent (a confirm-then-confirm-again sequence still 200s).
+  describe("DELETE /default-view/history — Task #369", () => {
+    it("wipes every archived row for the calling user and returns the count", async () => {
+      const { token, userId } = await makeUserAndToken("clear-mine");
+      // Two PUTs → one archived row. Confirm the precondition before
+      // we exercise the wipe path itself.
+      for (const ms of ["1", "2"]) {
+        await request()
+          .put("/api/public-api/webhooks/default-view")
+          .set("Authorization", `Bearer ${token}`)
+          .send({
+            subSort: "bytes_desc",
+            minMb: ms,
+            minRows: "",
+            subUrlQuery: "",
+            pageSize: 25,
+          });
+      }
+      const before = await exec(sql`
+        SELECT COUNT(*)::int AS n FROM webhook_default_view_history
+        WHERE org_id = ${ORG_ID} AND user_id = ${userId}
+      `);
+      expect(Number((before.rows[0] as any).n)).toBe(1);
+
+      const del = await request()
+        .delete("/api/public-api/webhooks/default-view/history")
+        .set("Authorization", `Bearer ${token}`);
+      expect(del.status).toBe(200);
+      expect(del.body).toEqual({ ok: true, cleared: 1 });
+
+      // History list goes back to empty for the calling user.
+      const hist = await request()
+        .get("/api/public-api/webhooks/default-view/history")
+        .set("Authorization", `Bearer ${token}`);
+      expect(hist.status).toBe(200);
+      expect(hist.body.rows).toEqual([]);
+    });
+
+    it("does NOT touch the live Default-view row — only archives are wiped", async () => {
+      const { token, userId } = await makeUserAndToken("clear-keeps-live");
+      // Two PUTs leaves one archive row AND a live row.
+      for (const ms of ["10", "20"]) {
+        await request()
+          .put("/api/public-api/webhooks/default-view")
+          .set("Authorization", `Bearer ${token}`)
+          .send({
+            subSort: "rows_asc",
+            minMb: ms,
+            minRows: "",
+            subUrlQuery: "",
+            pageSize: 50,
+          });
+      }
+      const liveBefore = await exec(sql`
+        SELECT min_mb FROM webhook_default_views
+        WHERE org_id = ${ORG_ID} AND user_id = ${userId}
+      `);
+      expect((liveBefore.rows[0] as any).min_mb).toBe("20");
+
+      const del = await request()
+        .delete("/api/public-api/webhooks/default-view/history")
+        .set("Authorization", `Bearer ${token}`);
+      expect(del.status).toBe(200);
+
+      // Live row still says 20 — the admin's current default is
+      // untouched, only their breadcrumb trail was cleared.
+      const liveAfter = await exec(sql`
+        SELECT min_mb FROM webhook_default_views
+        WHERE org_id = ${ORG_ID} AND user_id = ${userId}
+      `);
+      expect((liveAfter.rows[0] as any).min_mb).toBe("20");
+      const get = await request()
+        .get("/api/public-api/webhooks/default-view")
+        .set("Authorization", `Bearer ${token}`);
+      expect(get.body.view).toMatchObject({ minMb: "20" });
+    });
+
+    it("is per-user — clearing user A does not touch user B's history rows in the same org", async () => {
+      const a = await makeUserAndToken("clear-iso-a");
+      const b = await makeUserAndToken("clear-iso-b");
+      // Both users build up history (two PUTs each → one archive each).
+      for (const ms of ["1", "2"]) {
+        await request()
+          .put("/api/public-api/webhooks/default-view")
+          .set("Authorization", `Bearer ${a.token}`)
+          .send({
+            subSort: "bytes_desc",
+            minMb: ms,
+            minRows: "",
+            subUrlQuery: "",
+            pageSize: 25,
+          });
+      }
+      for (const ms of ["3", "4"]) {
+        await request()
+          .put("/api/public-api/webhooks/default-view")
+          .set("Authorization", `Bearer ${b.token}`)
+          .send({
+            subSort: "rows_asc",
+            minMb: ms,
+            minRows: "",
+            subUrlQuery: "",
+            pageSize: 50,
+          });
+      }
+      // Sanity: each user has exactly one archive row.
+      const aBefore = await exec(sql`
+        SELECT COUNT(*)::int AS n FROM webhook_default_view_history
+        WHERE org_id = ${ORG_ID} AND user_id = ${a.userId}
+      `);
+      const bBefore = await exec(sql`
+        SELECT COUNT(*)::int AS n FROM webhook_default_view_history
+        WHERE org_id = ${ORG_ID} AND user_id = ${b.userId}
+      `);
+      expect(Number((aBefore.rows[0] as any).n)).toBe(1);
+      expect(Number((bBefore.rows[0] as any).n)).toBe(1);
+
+      // User A clears — user B's archive must stay intact.
+      const del = await request()
+        .delete("/api/public-api/webhooks/default-view/history")
+        .set("Authorization", `Bearer ${a.token}`);
+      expect(del.status).toBe(200);
+      expect(del.body.cleared).toBe(1);
+
+      const aAfter = await exec(sql`
+        SELECT COUNT(*)::int AS n FROM webhook_default_view_history
+        WHERE org_id = ${ORG_ID} AND user_id = ${a.userId}
+      `);
+      const bAfter = await exec(sql`
+        SELECT COUNT(*)::int AS n FROM webhook_default_view_history
+        WHERE org_id = ${ORG_ID} AND user_id = ${b.userId}
+      `);
+      expect(Number((aAfter.rows[0] as any).n)).toBe(0);
+      expect(Number((bAfter.rows[0] as any).n)).toBe(1);
+      // And user B's history list still surfaces the row through the
+      // GET — proving the per-user keying isn't just at the table
+      // level but flows through the route.
+      const histB = await request()
+        .get("/api/public-api/webhooks/default-view/history")
+        .set("Authorization", `Bearer ${b.token}`);
+      expect(histB.body.rows).toHaveLength(1);
+      expect(histB.body.rows[0].view.minMb).toBe("3");
+    });
+
+    it("is idempotent — calling clear twice in a row still 200s and returns cleared=0 on the second call", async () => {
+      const { token } = await makeUserAndToken("clear-idem");
+      // Build up one archive row first so the first DELETE has work
+      // to do — that lets us assert the count delta cleanly.
+      for (const ms of ["1", "2"]) {
+        await request()
+          .put("/api/public-api/webhooks/default-view")
+          .set("Authorization", `Bearer ${token}`)
+          .send({
+            subSort: "bytes_desc",
+            minMb: ms,
+            minRows: "",
+            subUrlQuery: "",
+            pageSize: 25,
+          });
+      }
+      const first = await request()
+        .delete("/api/public-api/webhooks/default-view/history")
+        .set("Authorization", `Bearer ${token}`);
+      expect(first.status).toBe(200);
+      expect(first.body.cleared).toBe(1);
+
+      const second = await request()
+        .delete("/api/public-api/webhooks/default-view/history")
+        .set("Authorization", `Bearer ${token}`);
+      expect(second.status).toBe(200);
+      expect(second.body.cleared).toBe(0);
+    });
+
+    it("on a user who never had any history, returns 200 + cleared=0", async () => {
+      const { token } = await makeUserAndToken("clear-fresh");
+      const del = await request()
+        .delete("/api/public-api/webhooks/default-view/history")
+        .set("Authorization", `Bearer ${token}`);
+      expect(del.status).toBe(200);
+      expect(del.body).toEqual({ ok: true, cleared: 0 });
+    });
+
+    it("rejects unauthenticated DELETE requests with 401 or 403", async () => {
+      const r = await request().delete(
+        "/api/public-api/webhooks/default-view/history",
+      );
+      expect([401, 403]).toContain(r.status);
+    });
+  });
+
   it("keeps recent rows alongside ancient ones — union of the two windows, not intersection", async () => {
     const { token, userId } = await makeUserAndToken("union");
     // Two "recent" rows the admin would expect to see in the dialog,

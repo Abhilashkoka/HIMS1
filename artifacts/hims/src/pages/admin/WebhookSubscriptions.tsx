@@ -11,6 +11,16 @@ import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
+import {
+  AlertDialog,
+  AlertDialogAction,
+  AlertDialogCancel,
+  AlertDialogContent,
+  AlertDialogDescription,
+  AlertDialogFooter,
+  AlertDialogHeader,
+  AlertDialogTitle,
+} from "@/components/ui/alert-dialog";
 import { Webhook, Plus, Trash2, GitBranch, Globe, Send, RotateCw, RotateCcw, ChevronRight, Copy, Tags, Database, Info, AlertTriangle, LineChart as LineChartIcon, ArrowDown, ArrowUp, ArrowUpDown, Bookmark, X, GripVertical, Users, Pin, PinOff, EyeOff, Eye, Share2, Bell } from "lucide-react";
 import {
   ComposedChart, Bar, Line, XAxis, YAxis, Tooltip, ResponsiveContainer,
@@ -3453,6 +3463,43 @@ export default function WebhookSubscriptions() {
       ),
     enabled: manageViewsOpen,
     staleTime: 60_000,
+  });
+  // Task #369 — let admins manually wipe the Default-view history list
+  // from the bottom of the dialog, gated by the AlertDialog confirm
+  // below. Per-user on the server, so this never touches another
+  // admin's breadcrumbs in the same org. Idempotent — a second click
+  // on an already-empty list still 200s. We invalidate the same query
+  // key the dialog reads from so the list collapses to "no recent
+  // changes" the moment the wipe lands; the live default + its chip
+  // are deliberately untouched (the admin is clearing breadcrumbs,
+  // not their current default).
+  const [clearHistoryConfirmOpen, setClearHistoryConfirmOpen] = useState(false);
+  const clearDefaultViewHistoryMut = useMutation({
+    mutationFn: () =>
+      jsonFetch<{ ok: true; cleared: number }>(
+        "/public-api/webhooks/default-view/history",
+        { method: "DELETE" },
+      ),
+    onSuccess: (data) => {
+      qc.invalidateQueries({
+        queryKey: ["public-api-webhooks-default-view-history"],
+      });
+      setClearHistoryConfirmOpen(false);
+      toast({
+        title: "Default view history cleared",
+        description:
+          data.cleared > 0
+            ? `Removed ${data.cleared} archived default${data.cleared === 1 ? "" : "s"}.`
+            : "No archived defaults to remove.",
+      });
+    },
+    onError: (e: Error) => {
+      toast({
+        title: "Couldn't clear history",
+        description: e.message,
+        variant: "destructive",
+      });
+    },
   });
   // Restoring an archived default goes through the same PUT mutation
   // as the toolbar's "Set as default" button so the optimistic local
@@ -8879,6 +8926,13 @@ export default function WebhookSubscriptions() {
               const isLoading = defaultViewHistoryQuery.isLoading;
               const isError = defaultViewHistoryQuery.isError;
               if (!isLoading && !isError && rows.length === 0) return null;
+              // Task #369 — only show the wipe affordance once we have
+              // a non-empty list to wipe. Hiding it during loading and
+              // on a hard error keeps the AlertDialog from sitting
+              // next to "Couldn't load recent changes." (the admin
+              // can't reason about clearing what they can't see).
+              const canClearHistory =
+                !isLoading && !isError && rows.length > 0;
               return (
                 <div
                   className="pt-3 mt-3 border-t space-y-2"
@@ -8985,6 +9039,82 @@ export default function WebhookSubscriptions() {
                       );
                     })
                   )}
+                  {canClearHistory && (
+                    // Task #369 — small "Clear history" link gated by
+                    // an AlertDialog so a misclick doesn't nuke the
+                    // breadcrumb trail an admin might still want to
+                    // browse. Sits BELOW the rows so the eye reads
+                    // the entries first; styled as a link, not a
+                    // primary button, because the whole section is
+                    // recovery, not authoring.
+                    <div className="pt-1">
+                      <Button
+                        type="button"
+                        variant="link"
+                        size="sm"
+                        className="h-auto p-0 text-xs text-muted-foreground hover:text-destructive"
+                        onClick={() => setClearHistoryConfirmOpen(true)}
+                        disabled={clearDefaultViewHistoryMut.isPending}
+                        title="Permanently remove every entry in the Recent Default view changes list above. Your current default and chip aren't affected."
+                        data-testid="button-clear-default-view-history"
+                      >
+                        <Trash2 className="h-3 w-3 mr-1" />
+                        Clear history
+                      </Button>
+                    </div>
+                  )}
+                  <AlertDialog
+                    open={clearHistoryConfirmOpen}
+                    onOpenChange={(open) => {
+                      // Block dismiss-while-pending so the in-flight
+                      // wipe completes before the dialog tears down
+                      // its toast-target context. The mutation's
+                      // onSuccess closes the dialog itself.
+                      if (clearDefaultViewHistoryMut.isPending) return;
+                      setClearHistoryConfirmOpen(open);
+                    }}
+                  >
+                    <AlertDialogContent
+                      data-testid="dialog-confirm-clear-default-view-history"
+                    >
+                      <AlertDialogHeader>
+                        <AlertDialogTitle>
+                          Clear Default view history?
+                        </AlertDialogTitle>
+                        <AlertDialogDescription>
+                          This permanently removes every entry in the
+                          Recent Default view changes list above, so you
+                          won't be able to one-click restore an old
+                          baseline. Your current Default view and chip
+                          aren't affected.
+                        </AlertDialogDescription>
+                      </AlertDialogHeader>
+                      <AlertDialogFooter>
+                        <AlertDialogCancel
+                          disabled={clearDefaultViewHistoryMut.isPending}
+                          data-testid="button-cancel-clear-default-view-history"
+                        >
+                          Cancel
+                        </AlertDialogCancel>
+                        <AlertDialogAction
+                          onClick={(e) => {
+                            // Prevent the default Radix behaviour of
+                            // closing on click — onSuccess closes the
+                            // dialog so we don't briefly show "no
+                            // recent changes" before the toast.
+                            e.preventDefault();
+                            clearDefaultViewHistoryMut.mutate();
+                          }}
+                          disabled={clearDefaultViewHistoryMut.isPending}
+                          data-testid="button-confirm-clear-default-view-history"
+                        >
+                          {clearDefaultViewHistoryMut.isPending
+                            ? "Clearing…"
+                            : "Clear history"}
+                        </AlertDialogAction>
+                      </AlertDialogFooter>
+                    </AlertDialogContent>
+                  </AlertDialog>
                 </div>
               );
             })()}
