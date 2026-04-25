@@ -514,4 +514,58 @@ describe("GET /public-api/webhooks/deliveries/:id/audit (HTTP route)", () => {
     expect(res.status).toBe(400);
     expect(res.body.error).toBe("invalid_id");
   });
+
+  // Task #482 — Excel for Windows defaults to ANSI/CP-1252 when a
+  // .csv is double-clicked. Without a UTF-8 BOM, non-Latin actor
+  // names / error messages in the audit timeline come out garbled.
+  // Confirm the route writes the BOM as the very first byte AND
+  // still preserves a non-Latin error string round-trip through the
+  // CSV body.
+  it("delivery audit CSV begins with a UTF-8 BOM and preserves non-Latin bytes", async () => {
+    const d = seedReplayableDelivery({
+      id: 830, subId: 23, orgId: 10, branchId: 5, url: baseUrl,
+    });
+    // Inject an audit row directly so we can assert non-Latin
+    // characters survive the CSV serialisation. The route's CSV
+    // helper escapes commas/quotes/CR/LF only — multibyte UTF-8 must
+    // pass through unchanged.
+    const NON_LATIN_ERROR = "हिन्दी 中文 तमிழ்";
+    auditRows.push({
+      id: nextAuditId++,
+      org_id: 10,
+      branch_id: 5,
+      delivery_id: d.id,
+      subscription_id: 23,
+      action: "manual_replay",
+      previous_status: "failed",
+      previous_attempts: 1,
+      actor_user_id: 7,
+      response_code: 500,
+      error: NON_LATIN_ERROR,
+      created_at: new Date().toISOString(),
+    });
+
+    const res = await request(makeApp())
+      .get(`/api/public-api/webhooks/deliveries/${d.id}/audit.csv`)
+      // Force supertest to deliver the raw body bytes — the default
+      // utf8-decoded `res.text` swallows the BOM in some versions.
+      .buffer(true)
+      .parse((response, cb) => {
+        const chunks: Buffer[] = [];
+        response.on("data", (c: Buffer) => chunks.push(c));
+        response.on("end", () => cb(null, Buffer.concat(chunks)));
+      });
+    expect(res.status).toBe(200);
+    expect(res.headers["content-type"]).toMatch(/text\/csv/);
+    const buf = res.body as Buffer;
+    expect(buf[0]).toBe(0xef);
+    expect(buf[1]).toBe(0xbb);
+    expect(buf[2]).toBe(0xbf);
+    const text = buf.toString("utf8");
+    // Header row, sans BOM, comes first.
+    expect(text.slice(1).split("\n")[0]).toBe(
+      "id,action,actor,timestamp,previous_status,previous_attempts,response_code,error",
+    );
+    expect(text).toContain(NON_LATIN_ERROR);
+  });
 });

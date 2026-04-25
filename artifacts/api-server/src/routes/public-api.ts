@@ -1221,10 +1221,17 @@ router.get(
     // Header row — task spec calls out the exact columns. Written
     // up-front (before iterating) so an empty filter match still
     // produces a well-formed file rather than a 0-byte download.
+    //
+    // Task #482 — prepend a UTF-8 BOM (`\uFEFF`) before the header so
+    // Microsoft Excel on Windows auto-detects UTF-8 when the .csv is
+    // double-clicked. Without it Excel falls back to ANSI/CP-1252 and
+    // garbles non-Latin view names (Hindi / Tamil / Chinese / etc.)
+    // unless the admin uses the Data > Import wizard. Sheets / Numbers
+    // / LibreOffice tolerate the BOM and parse the file unchanged.
     const headers = [
       "id", "timestamp", "editor_id", "editor_name", "view_name", "action",
     ];
-    res.write(headers.join(",") + "\n");
+    res.write("\uFEFF" + headers.join(",") + "\n");
 
     for await (const batch of streamSharedViewEvents({
       orgId: orgIdOf(req),
@@ -2045,7 +2052,12 @@ router.get(
       "Content-Disposition",
       `attachment; filename="delivery-${id}-audit.csv"`,
     );
-    res.send(lines.join("\n"));
+    // Task #482 — prepend a UTF-8 BOM (`\uFEFF`) so Microsoft Excel on
+    // Windows auto-detects UTF-8 when the .csv is double-clicked.
+    // Without it Excel falls back to ANSI/CP-1252 and garbles any
+    // non-Latin actor names / error messages in the audit timeline.
+    // Sheets / Numbers / LibreOffice tolerate the BOM unchanged.
+    res.send("\uFEFF" + lines.join("\n"));
   }
 );
 

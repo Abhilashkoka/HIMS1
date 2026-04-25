@@ -154,11 +154,63 @@ describe("Task #416: shared-view audit history CSV export", () => {
     expect(res.headers["content-disposition"]).toMatch(/attachment;\s*filename=/);
     expect(res.headers["content-disposition"]).toMatch(/shared-view-events-/);
 
-    const lines = res.text.split("\n").filter((l) => l.length > 0);
+    // Task #482 — the very first character of the file is a UTF-8 BOM
+    // so Excel for Windows auto-detects UTF-8 instead of falling back
+    // to ANSI/CP-1252 (which mangles non-Latin view names). Strip it
+    // before comparing the header text against the documented column
+    // list — Sheets / Numbers / LibreOffice quietly skip the BOM too.
+    expect(res.text.charCodeAt(0)).toBe(0xfeff);
+    const body = res.text.startsWith("\uFEFF") ? res.text.slice(1) : res.text;
+    const lines = body.split("\n").filter((l) => l.length > 0);
     expect(lines[0]).toBe("id,timestamp,editor_id,editor_name,view_name,action");
     // The seeded events plus any others under this org id (none) give
     // us at least the five rows we wrote in beforeAll.
     expect(lines.length).toBeGreaterThanOrEqual(1 + 5);
+  });
+
+  // Task #482 — the BOM exists specifically so Excel for Windows opens
+  // a CSV containing non-Latin view names without the admin having to
+  // walk through Data > Import. Seed a Hindi + Tamil + Chinese view
+  // name, export, and assert the bytes round-trip through the route
+  // unchanged (i.e. the response isn't being re-encoded as Latin-1
+  // somewhere) AND that the BOM lands at offset 0 so Excel will
+  // actually pick UTF-8.
+  it("prepends a UTF-8 BOM and preserves non-Latin view names byte-for-byte", async () => {
+    const sv = await import("../services/public-api/saved-views");
+    const NON_LATIN_TAG = `i18n-${TAG}`;
+    const samples = [
+      `${NON_LATIN_TAG} हिन्दी दृश्य`,    // Hindi
+      `${NON_LATIN_TAG} தமிழ் காட்சி`,   // Tamil
+      `${NON_LATIN_TAG} 中文视图`,         // Chinese
+    ];
+    for (const name of samples) {
+      await sv.recordSharedViewEvent({
+        orgId: ORG_ID, actorUserId: adminBId, viewName: name, action: "updated",
+      });
+    }
+    const res = await request()
+      .get(`/api/public-api/webhooks/saved-views/events.csv?includeSelf=1&viewName=${encodeURIComponent(NON_LATIN_TAG)}`)
+      .set("Authorization", `Bearer ${adminAToken}`)
+      // Force supertest to give us the raw bytes — without this it
+      // hands back a parsed-as-utf8 string and we can't tell whether
+      // the leading 0xEF 0xBB 0xBF actually went over the wire.
+      .buffer(true)
+      .parse((response, cb) => {
+        const chunks: Buffer[] = [];
+        response.on("data", (c: Buffer) => chunks.push(c));
+        response.on("end", () => cb(null, Buffer.concat(chunks)));
+      });
+    expect(res.status).toBe(200);
+    const buf = res.body as Buffer;
+    // First three bytes must be the UTF-8 BOM. Excel for Windows uses
+    // exactly this signature to auto-detect UTF-8 on a .csv.
+    expect(buf[0]).toBe(0xef);
+    expect(buf[1]).toBe(0xbb);
+    expect(buf[2]).toBe(0xbf);
+    const text = buf.toString("utf8");
+    for (const name of samples) {
+      expect(text).toContain(name);
+    }
   });
 
   it("includeSelf=1 returns every event in the org including the caller's own", async () => {
@@ -219,7 +271,11 @@ describe("Task #416: shared-view audit history CSV export", () => {
       .set("Authorization", `Bearer ${adminAToken}`);
     expect(res.status).toBe(200);
     expect(res.headers["content-type"]).toMatch(/text\/csv/);
-    const lines = res.text.split("\n").filter((l) => l.length > 0);
+    // Strip the leading UTF-8 BOM (Task #482) before comparing against
+    // the literal header text — Excel-for-Windows needs it, but it is
+    // not part of the column list the route documents.
+    const body = res.text.startsWith("\uFEFF") ? res.text.slice(1) : res.text;
+    const lines = body.split("\n").filter((l) => l.length > 0);
     expect(lines.length).toBe(1);
     expect(lines[0]).toBe("id,timestamp,editor_id,editor_name,view_name,action");
   });
