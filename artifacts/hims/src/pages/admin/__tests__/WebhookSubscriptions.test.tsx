@@ -4262,6 +4262,177 @@ describe("WebhookSubscriptions retention staleness", () => {
     expect(warning).toHaveAttribute("role", "status");
   });
 
+  it("Task #490: shared-view events card shows the projected fire-at hint while the no-tick banner is suppressed", async () => {
+    // Pin the wall clock so the projected fire-at timestamp is
+    // deterministic. The hint reads:
+    //   `Date.now() - processUptimeMs + max(2 * interval, 5 min)`
+    // …so freezing both ends of that subtraction lets us match the
+    // exact toLocaleString() value the component renders.
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date(NOW));
+
+    const uptimeMs = 90_000; // 90s — under the 5-min Task #426 floor
+    const intervalMs = 30_000; // naive threshold = 60s, floored to 5min
+    sharedViewEventsStats = {
+      retentionDays: 30,
+      purgeIntervalMs: intervalMs,
+      lastPurgeAt: null,
+      lastPurgeCleared: 0,
+      totalEvents: 0,
+      oldestEventAt: null,
+      processUptimeMs: uptimeMs,
+    };
+
+    try {
+      renderPage();
+
+      // Banner is suppressed (Task #426 floor) so the placeholder
+      // remains visible.
+      expect(await screen.findByTestId("text-shared-view-events-last-purge"))
+        .toHaveTextContent("Not yet run since startup");
+      expect(screen.queryByTestId("text-shared-view-events-stale-warning"))
+        .not.toBeInTheDocument();
+
+      // The hint should surface the wall-clock time at which the
+      // banner would start firing — i.e. process_start + 5 minutes.
+      const expectedFireAt = new Date(
+        NOW - uptimeMs + 5 * 60_000,
+      ).toLocaleString();
+      const hint = screen.getByTestId(
+        "text-shared-view-events-no-tick-fire-hint",
+      );
+      expect(hint).toHaveTextContent(
+        `We'll flag this as stalled if no tick lands by ${expectedFireAt}`,
+      );
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("Task #490: shared-view events fire-at hint disappears once a tick lands", async () => {
+    // A landed tick removes both the placeholder and the hint —
+    // the freshness indicator takes over. Asserting both lets a
+    // future regression that forgets to gate the hint on
+    // `lastPurgeAt` show up immediately.
+    sharedViewEventsStats = {
+      retentionDays: 30,
+      purgeIntervalMs: 30_000,
+      lastPurgeAt: new Date(NOW - 10_000).toISOString(),
+      lastPurgeCleared: 1,
+      totalEvents: 1,
+      oldestEventAt: new Date(NOW - 60_000).toISOString(),
+      processUptimeMs: 90_000,
+    };
+
+    renderPage();
+
+    await screen.findByTestId("text-shared-view-events-last-purge-relative");
+    expect(screen.queryByTestId("text-shared-view-events-no-tick-fire-hint"))
+      .not.toBeInTheDocument();
+  });
+
+  it("Task #490: shared-view events fire-at hint disappears once the no-tick banner actually fires", async () => {
+    // Once uptime crosses the threshold the banner takes over;
+    // the hint must step out of the way so the two surfaces don't
+    // compete for the admin's attention.
+    sharedViewEventsStats = {
+      retentionDays: 30,
+      purgeIntervalMs: 30 * 60_000,
+      lastPurgeAt: null,
+      lastPurgeCleared: 0,
+      totalEvents: 0,
+      oldestEventAt: null,
+      // 2h uptime — well past the 60min threshold, so the banner
+      // is firing.
+      processUptimeMs: 2 * 60 * 60_000,
+    };
+
+    renderPage();
+
+    await screen.findByTestId("text-shared-view-events-stale-warning");
+    expect(screen.queryByTestId("text-shared-view-events-no-tick-fire-hint"))
+      .not.toBeInTheDocument();
+  });
+
+  it("Task #490: delivery-body card shows the projected fire-at hint while the no-tick banner is suppressed", async () => {
+    // Mirror of the shared-view-events test for the sibling
+    // delivery-body retention card. Same arithmetic, different
+    // testid, so a regression in either card is caught
+    // independently.
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date(NOW));
+
+    const uptimeMs = 90_000;
+    retentionStats = {
+      ...baseRetentionStats,
+      retentionDays: 30,
+      // 30s interval → naive 60s threshold, floored to 5min by
+      // Task #426. Banner stays suppressed at 90s of uptime.
+      purgeIntervalMs: 30_000,
+      lastPurgeAt: null,
+      lastPurgeCleared: 0,
+      purgedCount: 0,
+      totalDeliveries: 0,
+      processUptimeMs: uptimeMs,
+    };
+
+    try {
+      renderPage();
+
+      expect(await screen.findByTestId("text-retention-last-purge"))
+        .toHaveTextContent("Not yet run since startup");
+      expect(screen.queryByTestId("text-retention-stale-warning"))
+        .not.toBeInTheDocument();
+
+      const expectedFireAt = new Date(
+        NOW - uptimeMs + 5 * 60_000,
+      ).toLocaleString();
+      const hint = screen.getByTestId("text-retention-no-tick-fire-hint");
+      expect(hint).toHaveTextContent(
+        `We'll flag this as stalled if no tick lands by ${expectedFireAt}`,
+      );
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("Task #490: delivery-body fire-at hint uses the 2× interval threshold (not the floor) for the default 1h interval", async () => {
+    // Sanity check that the projected timestamp uses the larger of
+    // (2 × interval, 5 min). For a 1h interval the projection is
+    // 2h after process start, NOT 5min — i.e. the default-interval
+    // case from the task spec, where the hint reads "a far-future
+    // timestamp".
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date(NOW));
+
+    const intervalMs = 60 * 60_000; // 1 hour → 2h threshold
+    const uptimeMs = 30 * 60_000;   // 30 min — under threshold
+    retentionStats = {
+      ...baseRetentionStats,
+      retentionDays: 30,
+      purgeIntervalMs: intervalMs,
+      lastPurgeAt: null,
+      lastPurgeCleared: 0,
+      purgedCount: 0,
+      totalDeliveries: 0,
+      processUptimeMs: uptimeMs,
+    };
+
+    try {
+      renderPage();
+
+      const expectedFireAt = new Date(
+        NOW - uptimeMs + 2 * intervalMs,
+      ).toLocaleString();
+      const hint = await screen.findByTestId("text-retention-no-tick-fire-hint");
+      expect(hint).toHaveTextContent(
+        `We'll flag this as stalled if no tick lands by ${expectedFireAt}`,
+      );
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it("Task #320: renders the stall warning when the last tick is older than 2× the purge interval", async () => {
     sharedViewEventsStats = {
       retentionDays: 30,

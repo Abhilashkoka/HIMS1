@@ -6733,6 +6733,37 @@ export default function WebhookSubscriptions() {
     return null;
   }, [retentionQuery.data, retentionQuery.dataUpdatedAt, lastPurgeRelative]);
 
+  // Task #490: when no tick has been recorded yet AND the no-tick
+  // banner above is suppressed (because uptime hasn't crossed the
+  // effective threshold), surface the absolute wall-clock time at
+  // which the banner *will* start firing. With the Task #426 5-minute
+  // floor on very short intervals it isn't obvious to an admin
+  // staring at the placeholder how long they need to wait before
+  // "Not yet run since startup" stops being benign — the hint makes
+  // the heuristic transparent. For the default 24h interval the
+  // threshold is 48h so this is a far-future timestamp; for a 30s
+  // test interval it's ~5 minutes after process start.
+  //
+  // Computed as `(Date.now() - processUptimeMs) + noTickThreshold`,
+  // which is the same arithmetic the banner itself uses (`uptimeMs >
+  // noTickThreshold`) projected onto the admin's wall clock.
+  const purgeNoTickFireAtLocal = useMemo<string | null>(() => {
+    const data = retentionQuery.data;
+    if (!data || data.lastPurgeAt) return null;
+    // Hint disappears the moment the banner actually fires (any
+    // severity — error or stall) so the two surfaces never compete.
+    if (purgeStaleness) return null;
+    const interval = data.purgeIntervalMs;
+    if (!Number.isFinite(interval) || interval <= 0) return null;
+    const uptimeMs = Number.isFinite(data.processUptimeMs)
+      ? data.processUptimeMs
+      : 0;
+    const noTickThreshold = Math.max(interval * 2, NO_TICK_MIN_THRESHOLD_MS);
+    return new Date(
+      Date.now() - uptimeMs + noTickThreshold,
+    ).toLocaleString();
+  }, [retentionQuery.data, retentionQuery.dataUpdatedAt, purgeStaleness]);
+
   // Same "X ago" format as `lastPurgeRelative` above, but for the
   // shared-view events purger so its sub-card has its own freshness
   // indicator. Re-derived per render against `dataUpdatedAt` so the
@@ -6848,6 +6879,33 @@ export default function WebhookSubscriptions() {
     sharedViewEventsRetentionQuery.data,
     sharedViewEventsRetentionQuery.dataUpdatedAt,
     sharedViewEventsLastPurgeRelative,
+  ]);
+
+  // Task #490: shared-view-events analogue of `purgeNoTickFireAtLocal`
+  // above. When the prune has never run yet on this replica AND its
+  // stall banner is suppressed (uptime hasn't crossed the effective
+  // threshold), tell the admin the wall-clock time at which the
+  // banner *will* start firing so the placeholder doesn't look like
+  // a frozen UI. With the default 24h interval the projected time is
+  // ~48h after restart (a far-future timestamp, harmless), and with a
+  // tight test interval it lands at the Task #426 5-minute floor.
+  const sharedViewEventsNoTickFireAtLocal = useMemo<string | null>(() => {
+    const data = sharedViewEventsRetentionQuery.data;
+    if (!data || data.lastPurgeAt) return null;
+    if (sharedViewEventsStaleness) return null;
+    const interval = data.purgeIntervalMs;
+    if (!Number.isFinite(interval) || interval <= 0) return null;
+    const uptimeMs = Number.isFinite(data.processUptimeMs)
+      ? data.processUptimeMs
+      : 0;
+    const noTickThreshold = Math.max(interval * 2, NO_TICK_MIN_THRESHOLD_MS);
+    return new Date(
+      Date.now() - uptimeMs + noTickThreshold,
+    ).toLocaleString();
+  }, [
+    sharedViewEventsRetentionQuery.data,
+    sharedViewEventsRetentionQuery.dataUpdatedAt,
+    sharedViewEventsStaleness,
   ]);
 
   // Recent purger ticks for the trend chart. Org/super admins only —
@@ -7260,9 +7318,33 @@ export default function WebhookSubscriptions() {
                       </div>
                     </>
                   ) : (
-                    <div className="text-sm font-medium" data-testid="text-retention-last-purge">
-                      Not yet run since startup
-                    </div>
+                    <>
+                      <div className="text-sm font-medium" data-testid="text-retention-last-purge">
+                        Not yet run since startup
+                      </div>
+                      {/* Task #490: tell admins exactly when the
+                          stall banner will start firing if no tick
+                          has landed by then. Computed from the
+                          server-reported uptime + the effective
+                          no-tick threshold (Task #426 5-min floor),
+                          so for short test intervals the hint reads
+                          ~5 minutes after process start, and for
+                          the default 24h interval it's a far-future
+                          ~48h timestamp (still informative). The
+                          hint is only rendered while the banner is
+                          suppressed — once it fires the banner
+                          itself takes over, and once a tick lands
+                          the hint disappears with the placeholder. */}
+                      {purgeNoTickFireAtLocal ? (
+                        <div
+                          className="text-xs text-muted-foreground"
+                          data-testid="text-retention-no-tick-fire-hint"
+                        >
+                          We'll flag this as stalled if no tick lands by{" "}
+                          {purgeNoTickFireAtLocal}.
+                        </div>
+                      ) : null}
+                    </>
                   )}
                 </div>
                 <div>
@@ -7484,12 +7566,31 @@ export default function WebhookSubscriptions() {
                         </div>
                       </>
                     ) : (
-                      <div
-                        className="text-sm font-medium"
-                        data-testid="text-shared-view-events-last-purge"
-                      >
-                        Not yet run since startup
-                      </div>
+                      <>
+                        <div
+                          className="text-sm font-medium"
+                          data-testid="text-shared-view-events-last-purge"
+                        >
+                          Not yet run since startup
+                        </div>
+                        {/* Task #490: mirror the delivery-body
+                            card's hint — when the prune has never
+                            run yet on this replica AND its stall
+                            banner is suppressed, surface the
+                            wall-clock time at which the banner
+                            will start firing. Same arithmetic as
+                            the no-tick gate above so the two
+                            surfaces stay in lock-step. */}
+                        {sharedViewEventsNoTickFireAtLocal ? (
+                          <div
+                            className="text-xs text-muted-foreground"
+                            data-testid="text-shared-view-events-no-tick-fire-hint"
+                          >
+                            We'll flag this as stalled if no tick lands by{" "}
+                            {sharedViewEventsNoTickFireAtLocal}.
+                          </div>
+                        ) : null}
+                      </>
                     )}
                   </div>
                   <div>
