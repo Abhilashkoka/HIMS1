@@ -447,6 +447,14 @@ function DashboardDesigner({ dashboardId, onBack }: { dashboardId: number; onBac
           widgetLibrary={widgetLib || []} existingWidgets={widgets}
           onDragStart={(item: any) => setDroppingItem({ i: "__dropping-elem__", w: item.default_width || 4, h: item.default_height || 2 })}
           onAiSuggest={handleAiSuggest} aiSuggestions={aiSuggestions} currentRole={dashboard.created_for_role}
+          gridCols={12}
+          getInitialDropY={() =>
+            widgets.reduce(
+              (m: number, wd: any) => Math.max(m, (wd.grid_y || 0) + (wd.grid_h || 0)),
+              0,
+            )
+          }
+          onKeyboardAdd={(item: any, position) => handleDropFromPalette(item, position)}
         />
         <div ref={containerRef} className="flex-1 overflow-auto p-4">
           <div style={{ maxWidth: BREAKPOINT_WIDTHS[breakpoint], margin: "0 auto", transition: "max-width 0.3s ease" }}>

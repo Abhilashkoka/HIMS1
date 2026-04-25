@@ -1,4 +1,4 @@
-import { useState, useCallback, useRef } from "react";
+import { useState, useCallback, useRef, useEffect } from "react";
 import RGL from "react-grid-layout";
 const GridLayout: any = RGL;
 import "react-grid-layout/css/styles.css";
@@ -11,15 +11,49 @@ const ROW_HEIGHT = 80;
 const MARGIN: [number, number] = [16, 16];
 const CONTAINER_PADDING: [number, number] = [16, 16];
 
-function WidgetToolbar({ onConfig, onDelete, onDuplicate, onHide, onLock, isLocked }: {
+function WidgetToolbar({
+  widgetId, widgetLabel, isKbGrabbed, kbPositionLabel,
+  onConfig, onDelete, onDuplicate, onHide, onLock, isLocked,
+  onGripKeyDown,
+}: {
+  widgetId: number;
+  widgetLabel: string;
+  isKbGrabbed: boolean;
+  kbPositionLabel: string;
   onConfig: () => void; onDelete: () => void; onDuplicate: () => void;
   onHide: () => void; onLock: () => void; isLocked: boolean;
+  onGripKeyDown: (e: React.KeyboardEvent<HTMLButtonElement>) => void;
 }) {
   return (
-    <div className="absolute top-1 right-1 z-20 flex items-center gap-0.5 bg-white/90 backdrop-blur-sm rounded-lg shadow-md border border-gray-200 px-1 py-0.5 opacity-0 group-hover:opacity-100 transition-opacity duration-150">
-      <div className="drag-handle cursor-grab active:cursor-grabbing p-1 text-gray-400 hover:text-gray-600" title="Drag to move">
+    <div className={`absolute top-1 right-1 z-20 flex items-center gap-0.5 bg-white/90 backdrop-blur-sm rounded-lg shadow-md border border-gray-200 px-1 py-0.5 transition-opacity duration-150 ${
+      isKbGrabbed ? "opacity-100" : "opacity-0 group-hover:opacity-100 focus-within:opacity-100"
+    }`}>
+      {/* .drag-handle is also react-grid-layout's draggableHandle, so
+          mouse and keyboard share the same affordance. */}
+      <button
+        type="button"
+        className={`drag-handle cursor-grab active:cursor-grabbing p-1 text-gray-400 hover:text-gray-600 rounded focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-500 ${
+          isKbGrabbed ? "ring-2 ring-blue-500 text-gray-700" : ""
+        }`}
+        title={
+          isKbGrabbed
+            ? "Use arrow keys to move, Space to drop, Escape to cancel"
+            : "Drag to move, or press Space to pick up with the keyboard"
+        }
+        aria-label={
+          isKbGrabbed
+            ? `${widgetLabel}, grabbed. ${kbPositionLabel}. Use arrow keys to move, Space to drop, Escape to cancel.`
+            : `Reorder widget ${widgetLabel}. Press Space to pick up.`
+        }
+        aria-roledescription="draggable"
+        aria-pressed={isKbGrabbed}
+        aria-keyshortcuts="Space ArrowUp ArrowDown ArrowLeft ArrowRight Escape"
+        data-testid={`drag-handle-widget-${widgetId}`}
+        onKeyDown={onGripKeyDown}
+        onClick={(e) => e.stopPropagation()}
+      >
         <GripVertical size={12} />
-      </div>
+      </button>
       <div className="w-px h-4 bg-gray-200 mx-0.5" />
       <button onClick={e => { e.stopPropagation(); onConfig(); }} className="p-1 text-gray-400 hover:text-blue-600 rounded transition-colors" title="Configure widget"><Settings size={12} /></button>
       <button onClick={e => { e.stopPropagation(); onDuplicate(); }} className="p-1 text-gray-400 hover:text-green-600 rounded transition-colors" title="Duplicate widget"><Copy size={12} /></button>
@@ -70,20 +104,34 @@ export default function DesignerCanvas({
   const [isDragOver, setIsDragOver] = useState(false);
   const [lockedWidgets, setLockedWidgets] = useState<Set<number>>(new Set());
 
+  // Keyboard drag state. Track widget id + original position so Escape
+  // can restore. kbCurrentPos lets arrow presses preview visually
+  // without committing every step to the parent's undo history.
+  const [kbGrabbedId, setKbGrabbedId] = useState<number | null>(null);
+  const [kbOrigPos, setKbOrigPos] = useState<{ x: number; y: number } | null>(null);
+  const [kbCurrentPos, setKbCurrentPos] = useState<{ x: number; y: number } | null>(null);
+  const [announcement, setAnnouncement] = useState("");
+
   const visibleWidgets = widgets.filter(w => w.is_visible !== false);
 
-  const layout = visibleWidgets.map(w => ({
-    i: String(w.id),
-    x: w.grid_x,
-    y: w.grid_y,
-    w: w.grid_w,
-    h: w.grid_h,
-    minW: 2,
-    minH: 1,
-    static: lockedWidgets.has(w.id),
-  }));
+  const layout = visibleWidgets.map(w => {
+    const useKbPos = kbGrabbedId === w.id && kbCurrentPos;
+    return {
+      i: String(w.id),
+      x: useKbPos ? kbCurrentPos!.x : w.grid_x,
+      y: useKbPos ? kbCurrentPos!.y : w.grid_y,
+      w: w.grid_w,
+      h: w.grid_h,
+      minW: 2,
+      minH: 1,
+      static: lockedWidgets.has(w.id),
+    };
+  });
 
   const handleLayoutChange = useCallback((newLayout: any[]) => {
+    // Suppress RGL callbacks while a keyboard drag is in flight; we
+    // commit on Space drop instead.
+    if (kbGrabbedId !== null) return;
     const updated = newLayout.map((item: any) => ({
       id: parseInt(item.i),
       grid_x: item.x,
@@ -92,7 +140,7 @@ export default function DesignerCanvas({
       grid_h: item.h,
     }));
     onLayoutChange(updated);
-  }, [onLayoutChange]);
+  }, [onLayoutChange, kbGrabbedId]);
 
   const handleCanvasDrop = useCallback((e: React.DragEvent) => {
     e.preventDefault();
@@ -131,6 +179,90 @@ export default function DesignerCanvas({
     onWidgetLock(widgetId);
   };
 
+  // Commit a keyboard-drag position to the parent. Called on Space
+  // drop and Escape cancel (the latter unconditionally re-commits the
+  // original so suppressed RGL callbacks never leave parent state out
+  // of sync with rendered positions).
+  const commitKeyboardDrag = useCallback((widgetId: number, x: number, y: number) => {
+    const updated = visibleWidgets.map((w) => ({
+      id: w.id,
+      grid_x: w.id === widgetId ? x : w.grid_x,
+      grid_y: w.id === widgetId ? y : w.grid_y,
+      grid_w: w.grid_w,
+      grid_h: w.grid_h,
+    }));
+    onLayoutChange(updated);
+  }, [visibleWidgets, onLayoutChange]);
+
+  const handleGripKeyDown = (e: React.KeyboardEvent<HTMLButtonElement>, widget: any) => {
+    const total = visibleWidgets.length;
+    const widgetLabel = widget.config?.title || widget.widget_key || `Widget ${widget.id}`;
+    const isGrabbed = kbGrabbedId === widget.id;
+    const curX = isGrabbed && kbCurrentPos ? kbCurrentPos.x : widget.grid_x;
+    const curY = isGrabbed && kbCurrentPos ? kbCurrentPos.y : widget.grid_y;
+    const w = widget.grid_w;
+    const h = widget.grid_h;
+    const visIdx = visibleWidgets.findIndex((x) => x.id === widget.id);
+
+    if (e.key === " " || e.key === "Enter") {
+      e.preventDefault();
+      e.stopPropagation();
+      if (isGrabbed) {
+        commitKeyboardDrag(widget.id, curX, curY);
+        setAnnouncement(
+          `Dropped ${widgetLabel} at column ${curX + 1}, row ${curY + 1}.`,
+        );
+        setKbGrabbedId(null);
+        setKbOrigPos(null);
+        setKbCurrentPos(null);
+      } else if (kbGrabbedId === null) {
+        setKbGrabbedId(widget.id);
+        setKbOrigPos({ x: widget.grid_x, y: widget.grid_y });
+        setKbCurrentPos({ x: widget.grid_x, y: widget.grid_y });
+        setAnnouncement(
+          `Picked up ${widgetLabel}. Position ${visIdx + 1} of ${total}, column ${widget.grid_x + 1}, row ${widget.grid_y + 1}. Use arrow keys to move, Space to drop, Escape to cancel.`,
+        );
+      }
+      return;
+    }
+
+    if (!isGrabbed) return;
+
+    const move = (dx: number, dy: number) => {
+      const nx = Math.max(0, Math.min(COLS - w, curX + dx));
+      const ny = Math.max(0, curY + dy);
+      if (nx === curX && ny === curY) return;
+      setKbCurrentPos({ x: nx, y: ny });
+      setAnnouncement(`${widgetLabel}, column ${nx + 1}, row ${ny + 1}.`);
+    };
+
+    if (e.key === "ArrowLeft") { e.preventDefault(); e.stopPropagation(); move(-1, 0); return; }
+    if (e.key === "ArrowRight") { e.preventDefault(); e.stopPropagation(); move(1, 0); return; }
+    if (e.key === "ArrowUp") { e.preventDefault(); e.stopPropagation(); move(0, -1); return; }
+    if (e.key === "ArrowDown") { e.preventDefault(); e.stopPropagation(); move(0, 1); return; }
+    if (e.key === "Escape") {
+      e.preventDefault();
+      e.stopPropagation();
+      const orig = kbOrigPos ?? { x: widget.grid_x, y: widget.grid_y };
+      commitKeyboardDrag(widget.id, orig.x, orig.y);
+      setAnnouncement(`Cancelled. ${widgetLabel} returned to column ${orig.x + 1}, row ${orig.y + 1}.`);
+      setKbGrabbedId(null);
+      setKbOrigPos(null);
+      setKbCurrentPos(null);
+    }
+  };
+
+  // If the grabbed widget disappears (deleted, hidden) cancel the
+  // keyboard drag so we don't strand the live region in a stale state.
+  useEffect(() => {
+    if (kbGrabbedId === null) return;
+    if (!visibleWidgets.some((w) => w.id === kbGrabbedId)) {
+      setKbGrabbedId(null);
+      setKbOrigPos(null);
+      setKbCurrentPos(null);
+    }
+  }, [visibleWidgets, kbGrabbedId]);
+
   const themes: Record<string, string> = {
     light: "bg-gray-50", dark: "bg-gray-900", hospital_blue: "bg-blue-50",
     minimal: "bg-white", high_contrast: "bg-black",
@@ -146,6 +278,15 @@ export default function DesignerCanvas({
       onDragLeave={e => { if (e.currentTarget === e.target || !e.currentTarget.contains(e.relatedTarget as Node)) setIsDragOver(false); }}
       onDrop={handleCanvasDrop}
     >
+      <div
+        role="status"
+        aria-live="polite"
+        aria-atomic="true"
+        className="sr-only"
+        data-testid="sr-designer-canvas-announcement"
+      >
+        {announcement}
+      </div>
       {showGrid && <GridOverlay cols={COLS} rowHeight={ROW_HEIGHT} margin={MARGIN} containerWidth={containerWidth} />}
       {visibleWidgets.length === 0 && <EmptyDropZone />}
       <GridLayout
@@ -157,48 +298,63 @@ export default function DesignerCanvas({
         margin={MARGIN as any}
         containerPadding={CONTAINER_PADDING as any}
         onLayoutChange={handleLayoutChange}
-        isDraggable={true}
-        isResizable={true}
+        isDraggable={kbGrabbedId === null}
+        isResizable={kbGrabbedId === null}
         compactType="vertical"
         preventCollision={false}
         useCSSTransforms={true}
         draggableHandle=".drag-handle"
         resizeHandles={["se", "sw", "s", "e"] as any}
       >
-        {visibleWidgets.map(widget => (
-          <div
-            key={String(widget.id)}
-            className={`group relative ${selectedWidgetId === widget.id ? "ring-2 ring-blue-500 rounded-xl" : ""}`}
-          >
-            <WidgetToolbar
-              onConfig={() => onWidgetConfig(widget.id)}
-              onDelete={() => onWidgetDelete(widget.id)}
-              onDuplicate={() => onWidgetDuplicate(widget.id)}
-              onHide={() => onWidgetHide(widget.id)}
-              onLock={() => handleLock(widget.id)}
-              isLocked={lockedWidgets.has(widget.id)}
-            />
+        {visibleWidgets.map(widget => {
+          const isKbGrabbed = kbGrabbedId === widget.id;
+          const widgetLabel = widget.config?.title || widget.widget_key || `Widget ${widget.id}`;
+          const visIdx = visibleWidgets.findIndex((x) => x.id === widget.id);
+          const curX = isKbGrabbed && kbCurrentPos ? kbCurrentPos.x : widget.grid_x;
+          const curY = isKbGrabbed && kbCurrentPos ? kbCurrentPos.y : widget.grid_y;
+          const kbPositionLabel = `Position ${visIdx + 1} of ${visibleWidgets.length}, column ${curX + 1}, row ${curY + 1}`;
+          return (
             <div
-              className="w-full h-full cursor-pointer"
-              onClick={() => {
-                onWidgetSelect(widget.id);
-                onWidgetConfig(widget.id);
-              }}
+              key={String(widget.id)}
+              className={`group relative ${selectedWidgetId === widget.id ? "ring-2 ring-blue-500 rounded-xl" : ""} ${isKbGrabbed ? "ring-2 ring-blue-500 rounded-xl" : ""}`}
+              data-keyboard-grabbed={isKbGrabbed ? "1" : "0"}
+              data-testid={`canvas-widget-${widget.id}`}
             >
-              <WidgetRenderer
-                widget={widget}
-                data={widgetData?.[widget.id]}
-                isLoading={!widgetData?.[widget.id]}
-                error={widgetData?.[widget.id]?.error}
-                isDesignMode={true}
-                onConfigClick={() => onWidgetConfig(widget.id)}
+              <WidgetToolbar
+                widgetId={widget.id}
+                widgetLabel={widgetLabel}
+                isKbGrabbed={isKbGrabbed}
+                kbPositionLabel={kbPositionLabel}
+                onConfig={() => onWidgetConfig(widget.id)}
+                onDelete={() => onWidgetDelete(widget.id)}
+                onDuplicate={() => onWidgetDuplicate(widget.id)}
+                onHide={() => onWidgetHide(widget.id)}
+                onLock={() => handleLock(widget.id)}
+                isLocked={lockedWidgets.has(widget.id)}
+                onGripKeyDown={(e) => handleGripKeyDown(e, widget)}
               />
+              <div
+                className="w-full h-full cursor-pointer"
+                onClick={() => {
+                  onWidgetSelect(widget.id);
+                  onWidgetConfig(widget.id);
+                }}
+              >
+                <WidgetRenderer
+                  widget={widget}
+                  data={widgetData?.[widget.id]}
+                  isLoading={!widgetData?.[widget.id]}
+                  error={widgetData?.[widget.id]?.error}
+                  isDesignMode={true}
+                  onConfigClick={() => onWidgetConfig(widget.id)}
+                />
+              </div>
+              {selectedWidgetId === widget.id && (
+                <div className="absolute bottom-0 left-0 right-0 h-0.5 bg-blue-500 rounded-b-xl z-30" />
+              )}
             </div>
-            {selectedWidgetId === widget.id && (
-              <div className="absolute bottom-0 left-0 right-0 h-0.5 bg-blue-500 rounded-b-xl z-30" />
-            )}
-          </div>
-        ))}
+          );
+        })}
       </GridLayout>
     </div>
   );

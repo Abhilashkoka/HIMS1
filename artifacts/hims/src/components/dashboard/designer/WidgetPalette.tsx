@@ -44,18 +44,45 @@ function getWidgetIcon(category: string): string {
   return icons[category] || "W";
 }
 
-function PaletteItem({ item, onDragStart }: { item: any; onDragStart?: (item: any) => void }) {
+interface PaletteItemProps {
+  item: any;
+  onDragStart?: (item: any) => void;
+  isKbGrabbed: boolean;
+  kbDropLabel?: string;
+  onGripKeyDown: (e: React.KeyboardEvent<HTMLDivElement>, item: any) => void;
+}
+
+function PaletteItem({ item, onDragStart, isKbGrabbed, kbDropLabel, onGripKeyDown }: PaletteItemProps) {
   const moduleColor = MODULE_COLORS[item.module_source] || MODULE_COLORS.cross_module;
   return (
     <div
+      role="button"
+      tabIndex={0}
       draggable
       onDragStart={e => {
         e.dataTransfer.setData("application/widget-palette", JSON.stringify(item));
         e.dataTransfer.effectAllowed = "copy";
         onDragStart?.(item);
       }}
-      className="group flex items-center gap-2.5 p-2.5 rounded-xl border border-gray-100 bg-white hover:bg-blue-50 hover:border-blue-200 cursor-grab active:cursor-grabbing transition-all duration-150 active:scale-95 active:shadow-lg select-none"
-      title={item.description || item.widget_name}
+      onKeyDown={(e) => onGripKeyDown(e, item)}
+      className={`group flex items-center gap-2.5 p-2.5 rounded-xl border bg-white hover:bg-blue-50 hover:border-blue-200 cursor-grab active:cursor-grabbing transition-all duration-150 active:scale-95 active:shadow-lg select-none focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-500 ${
+        isKbGrabbed ? "border-blue-500 ring-2 ring-blue-500" : "border-gray-100"
+      }`}
+      title={
+        isKbGrabbed
+          ? "Use arrow keys to move, Space or Enter to drop, Escape to cancel"
+          : item.description || item.widget_name
+      }
+      aria-label={
+        isKbGrabbed
+          ? `${item.widget_name}, picked up.${kbDropLabel ? ` ${kbDropLabel}.` : ""} Use arrow keys to move, Space or Enter to drop, Escape to cancel.`
+          : `${item.widget_name}. Press Space to pick up and add to the dashboard.`
+      }
+      aria-pressed={isKbGrabbed}
+      aria-roledescription="draggable widget"
+      aria-keyshortcuts="Space Enter Escape ArrowUp ArrowDown ArrowLeft ArrowRight"
+      data-testid={`palette-item-${item.widget_key}`}
+      data-keyboard-grabbed={isKbGrabbed ? "1" : "0"}
     >
       <div className="w-10 h-8 flex-shrink-0 bg-gray-100 group-hover:bg-blue-100 rounded-lg flex items-center justify-center text-[10px] font-bold text-gray-500 transition-colors">
         {getWidgetIcon(item.widget_category)}
@@ -78,12 +105,26 @@ interface WidgetPaletteProps {
   onAiSuggest?: () => void;
   aiSuggestions?: any[];
   currentRole?: string;
+  onKeyboardAdd?: (item: any, position: { x: number; y: number; w: number; h: number }) => void;
+  gridCols?: number;
+  getInitialDropY?: () => number;
 }
 
-export default function WidgetPalette({ widgetLibrary = [], existingWidgets = [], onDragStart, onAiSuggest, aiSuggestions = [] }: WidgetPaletteProps) {
+export default function WidgetPalette({
+  widgetLibrary = [], existingWidgets = [], onDragStart, onAiSuggest,
+  aiSuggestions = [], onKeyboardAdd,
+  gridCols = 12, getInitialDropY,
+}: WidgetPaletteProps) {
   const [search, setSearch] = useState("");
   const [expandedCategories, setExpandedCategories] = useState<Set<string>>(new Set(["kpi", "chart", "ai"]));
   const [activeFilter, setActiveFilter] = useState("all");
+
+  // Track grabbed item by widget_key (stable across re-filtering) plus a
+  // tentative drop position the user adjusts with arrow keys before
+  // committing with Space.
+  const [kbGrabbedKey, setKbGrabbedKey] = useState<string | null>(null);
+  const [kbDropPos, setKbDropPos] = useState<{ x: number; y: number } | null>(null);
+  const [announcement, setAnnouncement] = useState("");
 
   const existingKeys = new Set(existingWidgets.map(w => w.widget_key));
 
@@ -118,8 +159,96 @@ export default function WidgetPalette({ widgetLibrary = [], existingWidgets = []
     });
   };
 
+  const handleItemKeyDown = (e: React.KeyboardEvent<HTMLDivElement>, item: any) => {
+    const isGrabbed = kbGrabbedKey === item.widget_key;
+    const w = item.default_width || 4;
+    const h = item.default_height || 2;
+    const maxX = Math.max(0, gridCols - w);
+
+    if (e.key === " " || e.key === "Enter") {
+      e.preventDefault();
+      e.stopPropagation();
+      if (isGrabbed && kbDropPos) {
+        onKeyboardAdd?.(item, { x: kbDropPos.x, y: kbDropPos.y, w, h });
+        setAnnouncement(`Added ${item.widget_name} at column ${kbDropPos.x + 1}, row ${kbDropPos.y + 1}.`);
+        setKbGrabbedKey(null);
+        setKbDropPos(null);
+      } else if (kbGrabbedKey === null) {
+        const initialY = getInitialDropY ? getInitialDropY() : 0;
+        setKbGrabbedKey(item.widget_key);
+        setKbDropPos({ x: 0, y: initialY });
+        setAnnouncement(
+          `Picked up ${item.widget_name}. Drop position column 1, row ${initialY + 1}. Use arrow keys to move, Space or Enter to drop, Escape to cancel.`,
+        );
+      }
+      return;
+    }
+    if (isGrabbed && e.key === "Escape") {
+      e.preventDefault();
+      e.stopPropagation();
+      setAnnouncement(`Cancelled. ${item.widget_name} not added.`);
+      setKbGrabbedKey(null);
+      setKbDropPos(null);
+      return;
+    }
+    if (
+      e.key === "ArrowDown" || e.key === "ArrowRight" ||
+      e.key === "ArrowUp" || e.key === "ArrowLeft"
+    ) {
+      // While grabbed, arrows adjust the destination position on the
+      // canvas grid. Otherwise they move focus between palette cards
+      // so keyboard users can browse without Tabbing through every
+      // item.
+      if (isGrabbed && kbDropPos) {
+        e.preventDefault();
+        e.stopPropagation();
+        const dx = e.key === "ArrowRight" ? 1 : e.key === "ArrowLeft" ? -1 : 0;
+        const dy = e.key === "ArrowDown" ? 1 : e.key === "ArrowUp" ? -1 : 0;
+        const nx = Math.max(0, Math.min(maxX, kbDropPos.x + dx));
+        const ny = Math.max(0, kbDropPos.y + dy);
+        if (nx === kbDropPos.x && ny === kbDropPos.y) return;
+        setKbDropPos({ x: nx, y: ny });
+        setAnnouncement(`${item.widget_name}, drop position column ${nx + 1}, row ${ny + 1}.`);
+        return;
+      }
+      if (kbGrabbedKey !== null) {
+        e.preventDefault();
+        e.stopPropagation();
+        return;
+      }
+      const target = e.currentTarget as HTMLElement;
+      const root = target.closest("[data-palette-root]");
+      if (!root) return;
+      const items = Array.from(
+        root.querySelectorAll<HTMLElement>('[data-testid^="palette-item-"]'),
+      );
+      const idx = items.indexOf(target);
+      if (idx === -1) return;
+      const delta = (e.key === "ArrowDown" || e.key === "ArrowRight") ? 1 : -1;
+      const next = items[idx + delta];
+      if (!next) return;
+      e.preventDefault();
+      e.stopPropagation();
+      next.focus();
+    }
+  };
+
+  const dropLabel = (item: any) =>
+    kbDropPos && kbGrabbedKey === item.widget_key
+      ? `Drop position column ${kbDropPos.x + 1}, row ${kbDropPos.y + 1}`
+      : undefined;
+
   return (
-    <div className="w-64 flex-shrink-0 h-full flex flex-col bg-gray-50 border-r border-gray-200 overflow-hidden">
+    <div data-palette-root className="w-64 flex-shrink-0 h-full flex flex-col bg-gray-50 border-r border-gray-200 overflow-hidden">
+      <div
+        role="status"
+        aria-live="polite"
+        aria-atomic="true"
+        className="sr-only"
+        data-testid="sr-widget-palette-announcement"
+      >
+        {announcement}
+      </div>
       <div className="px-3 pt-4 pb-2 flex-shrink-0">
         <div className="flex items-center justify-between mb-3">
           <h3 className="text-xs font-bold text-gray-700 uppercase tracking-wide">Widget Library</h3>
@@ -190,7 +319,13 @@ export default function WidgetPalette({ widgetLibrary = [], existingWidgets = []
                       {existingKeys.has(item.widget_key) && (
                         <div className="absolute -top-1 -right-1 bg-green-500 text-white text-[8px] px-1 py-0.5 rounded-full z-10 leading-none">added</div>
                       )}
-                      <PaletteItem item={item} onDragStart={onDragStart} />
+                      <PaletteItem
+                        item={item}
+                        onDragStart={onDragStart}
+                        isKbGrabbed={kbGrabbedKey === item.widget_key}
+                        kbDropLabel={dropLabel(item)}
+                        onGripKeyDown={handleItemKeyDown}
+                      />
                     </div>
                   ))}
                 </div>
