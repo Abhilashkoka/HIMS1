@@ -1,0 +1,479 @@
+import "./setup";
+import { describe, it, expect, beforeAll, afterAll } from "vitest";
+import { db } from "@workspace/db";
+import { sql, type SQL } from "drizzle-orm";
+import jwt from "jsonwebtoken";
+import type { Express } from "express";
+import supertest from "supertest";
+
+// Task #418 — locks in the audit-panel filter contract added by
+// Task #358 (`actorUserId`, `viewName`, `action` on
+// GET /public-api/webhooks/saved-views/events) and the actors
+// dropdown endpoint (GET /public-api/webhooks/saved-views/events/actors).
+//
+// What we're protecting against:
+//   1. A future refactor of `listSharedViewEvents` silently dropping
+//      one of the three filter clauses.
+//   2. The `viewName` ILIKE substring losing its `%`/`_` escaping
+//      (which would turn admin-typed text into wildcards and surface
+//      audit rows the admin didn't ask for).
+//   3. `beforeId` paging broadening the filter set on the second page
+//      (a regression that would let "Load older" leak unrelated rows
+//      back into a narrowed view).
+//   4. `listSharedViewEventActors` deduping incorrectly so the
+//      dropdown surfaces the same admin twice or — worse — leaks
+//      actors from another org into this org's dropdown.
+//   5. Cross-tenant leakage on either endpoint.
+//
+// We seed events directly via `recordSharedViewEvent` (rather than
+// driving them through the saved-views POST/DELETE routes) because
+// the routes deliberately skip recording self-events, which would
+// obscure the param semantics under test here.
+
+let app: Express;
+let request: () => ReturnType<typeof supertest>;
+
+const TAG = `__svev418__${process.pid}`;
+const JWT_SECRET = process.env.SESSION_SECRET || "fallback-dev-secret";
+const ORG_A = 994_181;
+const ORG_B = 994_182;
+
+let savedViewsTable = "webhook_saved_views";
+
+let alexAId = 0;
+let baileyAId = 0;
+let alexAToken = "";
+let baileyAToken = "";
+
+let casseyBId = 0;
+let casseyBToken = "";
+
+interface ExecResult<T = Record<string, unknown>> { rows: T[] }
+async function exec<T = Record<string, unknown>>(q: SQL): Promise<ExecResult<T>> {
+  return (await db.execute(q)) as unknown as ExecResult<T>;
+}
+
+function makeToken(
+  userId: number, sessionId: number, username: string, role: string, orgId: number,
+) {
+  return jwt.sign(
+    { userId, username, role, branchId: null, sessionId, orgId },
+    JWT_SECRET,
+    { expiresIn: "1h" },
+  );
+}
+
+interface EventRow {
+  id: number;
+  actorUserId: number;
+  actorName: string | null;
+  viewName: string;
+  action: "updated" | "deleted" | "hidden_by";
+  createdAt: string;
+  snapshot: {
+    subSort: string | null;
+    minMb: string;
+    minRows: string;
+    subUrlQuery: string;
+  } | null;
+}
+
+interface ActorRow {
+  actorUserId: number;
+  actorName: string | null;
+}
+
+beforeAll(async () => {
+  const mod = await import("../app");
+  app = mod.default as Express;
+  request = () => supertest(app);
+
+  const sv = await import("../services/public-api/saved-views");
+  await sv.bootstrapSavedViews();
+  savedViewsTable = sv.getSavedViewsTable();
+
+  const ua = await exec<{ id: number }>(sql`
+    INSERT INTO auth_users (username, password_hash, full_name, role, branch_id, is_active)
+    VALUES (${`${TAG}-alex`}, 'x', ${"Filter Alex"}, 'org_admin', NULL, true) RETURNING id
+  `);
+  alexAId = Number(ua.rows[0]!.id);
+  const ub = await exec<{ id: number }>(sql`
+    INSERT INTO auth_users (username, password_hash, full_name, role, branch_id, is_active)
+    VALUES (${`${TAG}-bailey`}, 'x', ${"Filter Bailey"}, 'org_admin', NULL, true) RETURNING id
+  `);
+  baileyAId = Number(ub.rows[0]!.id);
+  const uc = await exec<{ id: number }>(sql`
+    INSERT INTO auth_users (username, password_hash, full_name, role, branch_id, is_active)
+    VALUES (${`${TAG}-cassey`}, 'x', ${"Filter Cassey"}, 'org_admin', NULL, true) RETURNING id
+  `);
+  casseyBId = Number(uc.rows[0]!.id);
+
+  const sa = await exec<{ id: number }>(sql`
+    INSERT INTO auth_sessions (user_id, branch_id, last_active_at, expires_at, is_active)
+    VALUES (${alexAId}, NULL, now(), now() + interval '1 hour', true) RETURNING id
+  `);
+  const sb = await exec<{ id: number }>(sql`
+    INSERT INTO auth_sessions (user_id, branch_id, last_active_at, expires_at, is_active)
+    VALUES (${baileyAId}, NULL, now(), now() + interval '1 hour', true) RETURNING id
+  `);
+  const sc = await exec<{ id: number }>(sql`
+    INSERT INTO auth_sessions (user_id, branch_id, last_active_at, expires_at, is_active)
+    VALUES (${casseyBId}, NULL, now(), now() + interval '1 hour', true) RETURNING id
+  `);
+  alexAToken   = makeToken(alexAId,   Number(sa.rows[0]!.id), `${TAG}-alex`,   "org_admin", ORG_A);
+  baileyAToken = makeToken(baileyAId, Number(sb.rows[0]!.id), `${TAG}-bailey`, "org_admin", ORG_A);
+  casseyBToken = makeToken(casseyBId, Number(sc.rows[0]!.id), `${TAG}-cassey`, "org_admin", ORG_B);
+
+  await exec(sql`DELETE FROM ${sql.identifier(savedViewsTable)} WHERE org_id IN (${ORG_A}, ${ORG_B})`);
+  await exec(sql`DELETE FROM webhook_shared_view_events WHERE org_id IN (${ORG_A}, ${ORG_B})`);
+
+  // Org A seed: a deliberate mix of actors / view names / actions so
+  // each filter axis has at least two distinct values to assert on.
+  // Two of the names embed a literal `%` and a literal `_` — they
+  // exist specifically to validate the LIKE escaping path.
+  await sv.recordSharedViewEvent({
+    orgId: ORG_A, actorUserId: alexAId,   viewName: "Storage rollup",   action: "updated",
+  });
+  await sv.recordSharedViewEvent({
+    orgId: ORG_A, actorUserId: alexAId,   viewName: "Storage rollup",   action: "deleted",
+  });
+  await sv.recordSharedViewEvent({
+    orgId: ORG_A, actorUserId: baileyAId, viewName: "Storage rollup",   action: "updated",
+  });
+  await sv.recordSharedViewEvent({
+    orgId: ORG_A, actorUserId: baileyAId, viewName: "Failure triage",   action: "updated",
+  });
+  await sv.recordSharedViewEvent({
+    orgId: ORG_A, actorUserId: alexAId,   viewName: "Failure triage",   action: "deleted",
+  });
+  // Literal-special-character names (Task #358's escape requirement).
+  await sv.recordSharedViewEvent({
+    orgId: ORG_A, actorUserId: baileyAId, viewName: "100%_storage",     action: "updated",
+  });
+  await sv.recordSharedViewEvent({
+    orgId: ORG_A, actorUserId: alexAId,   viewName: "regular_storage",  action: "updated",
+  });
+
+  // Org B seed: a single event by an Org B admin on a name that exists
+  // verbatim in Org A. The actors endpoint and the events endpoint
+  // must NEVER surface this row to an Org A caller, and vice versa.
+  await sv.recordSharedViewEvent({
+    orgId: ORG_B, actorUserId: casseyBId, viewName: "Storage rollup",   action: "updated",
+  });
+});
+
+afterAll(async () => {
+  try {
+    await exec(sql`DELETE FROM ${sql.identifier(savedViewsTable)} WHERE org_id IN (${ORG_A}, ${ORG_B})`);
+    await exec(sql`DELETE FROM webhook_shared_view_events WHERE org_id IN (${ORG_A}, ${ORG_B})`);
+    await exec(sql`DELETE FROM auth_sessions WHERE user_id IN (${alexAId}, ${baileyAId}, ${casseyBId})`);
+    await exec(sql`DELETE FROM auth_users    WHERE id      IN (${alexAId}, ${baileyAId}, ${casseyBId})`);
+  } catch { /* best-effort */ }
+});
+
+const seededNamesA = new Set([
+  "Storage rollup",
+  "Failure triage",
+  "100%_storage",
+  "regular_storage",
+]);
+const ourEventsA = (events: EventRow[]) =>
+  events.filter((e) => seededNamesA.has(e.viewName));
+
+describe("Task #358/418: shared-view audit history filters", () => {
+  it("actorUserId filter narrows to events authored by that one admin", async () => {
+    const feed = await request()
+      .get(`/api/public-api/webhooks/saved-views/events?includeSelf=1&limit=100&actorUserId=${alexAId}`)
+      .set("Authorization", `Bearer ${alexAToken}`);
+    expect(feed.status).toBe(200);
+    const ours = ourEventsA(feed.body.events as EventRow[]);
+    // Alex authored four of the seven Org A events (Storage rollup
+    // updated + deleted, Failure triage deleted, regular_storage
+    // updated). Bailey's three rows must not appear.
+    expect(ours.length).toBe(4);
+    expect(ours.every((e) => e.actorUserId === alexAId)).toBe(true);
+  });
+
+  it("viewName filter is a case-insensitive substring match", async () => {
+    const feed = await request()
+      .get("/api/public-api/webhooks/saved-views/events?includeSelf=1&limit=100&viewName=STORAGE%20ROLLUP")
+      .set("Authorization", `Bearer ${alexAToken}`);
+    expect(feed.status).toBe(200);
+    const ours = ourEventsA(feed.body.events as EventRow[]);
+    // All three Storage rollup rows match (case-insensitive). The
+    // "100%_storage" row must NOT match — its name does not contain
+    // the substring "storage rollup".
+    expect(ours.length).toBe(3);
+    expect(ours.every((e) => e.viewName === "Storage rollup")).toBe(true);
+  });
+
+  it("viewName partial substring still matches case-insensitively", async () => {
+    const feed = await request()
+      .get("/api/public-api/webhooks/saved-views/events?includeSelf=1&limit=100&viewName=triAGE")
+      .set("Authorization", `Bearer ${alexAToken}`);
+    expect(feed.status).toBe(200);
+    const ours = ourEventsA(feed.body.events as EventRow[]);
+    expect(ours.length).toBe(2);
+    expect(ours.every((e) => e.viewName === "Failure triage")).toBe(true);
+  });
+
+  it("action filter narrows to a single action verb", async () => {
+    const feed = await request()
+      .get("/api/public-api/webhooks/saved-views/events?includeSelf=1&limit=100&action=deleted")
+      .set("Authorization", `Bearer ${alexAToken}`);
+    expect(feed.status).toBe(200);
+    const ours = ourEventsA(feed.body.events as EventRow[]);
+    // Two seeded deletes (Storage rollup deleted by Alex, Failure
+    // triage deleted by Alex). All five "updated" rows must be gone.
+    expect(ours.length).toBe(2);
+    expect(ours.every((e) => e.action === "deleted")).toBe(true);
+  });
+
+  it("malformed action values are dropped silently (no extra filter)", async () => {
+    const baseline = await request()
+      .get("/api/public-api/webhooks/saved-views/events?includeSelf=1&limit=100")
+      .set("Authorization", `Bearer ${alexAToken}`);
+    const noisy = await request()
+      .get("/api/public-api/webhooks/saved-views/events?includeSelf=1&limit=100&action=DROP")
+      .set("Authorization", `Bearer ${alexAToken}`);
+    expect(baseline.status).toBe(200);
+    expect(noisy.status).toBe(200);
+    expect(ourEventsA(noisy.body.events as EventRow[]).map((e) => e.id))
+      .toEqual(ourEventsA(baseline.body.events as EventRow[]).map((e) => e.id));
+  });
+
+  it("non-numeric actorUserId is dropped silently (no extra filter)", async () => {
+    const baseline = await request()
+      .get("/api/public-api/webhooks/saved-views/events?includeSelf=1&limit=100")
+      .set("Authorization", `Bearer ${alexAToken}`);
+    const noisy = await request()
+      .get("/api/public-api/webhooks/saved-views/events?includeSelf=1&limit=100&actorUserId=notanumber")
+      .set("Authorization", `Bearer ${alexAToken}`);
+    expect(baseline.status).toBe(200);
+    expect(noisy.status).toBe(200);
+    expect(ourEventsA(noisy.body.events as EventRow[]).map((e) => e.id))
+      .toEqual(ourEventsA(baseline.body.events as EventRow[]).map((e) => e.id));
+  });
+
+  it("all three filters combine (AND-style, not broadened)", async () => {
+    const feed = await request()
+      .get(
+        `/api/public-api/webhooks/saved-views/events?includeSelf=1&limit=100`
+        + `&actorUserId=${alexAId}&viewName=Storage%20rollup&action=updated`,
+      )
+      .set("Authorization", `Bearer ${alexAToken}`);
+    expect(feed.status).toBe(200);
+    const ours = ourEventsA(feed.body.events as EventRow[]);
+    // Exactly one row matches: Storage rollup updated by Alex.
+    expect(ours.length).toBe(1);
+    expect(ours[0]!.actorUserId).toBe(alexAId);
+    expect(ours[0]!.viewName).toBe("Storage rollup");
+    expect(ours[0]!.action).toBe("updated");
+  });
+
+  it("literal `%` in a stored view name is matched literally, not as a wildcard", async () => {
+    // Positive baseline: searching for the literal substring "100%_"
+    // must return the seeded "100%_storage" row.
+    const literal = await request()
+      .get("/api/public-api/webhooks/saved-views/events?includeSelf=1&limit=100&viewName=100%25_")
+      .set("Authorization", `Bearer ${alexAToken}`);
+    expect(literal.status).toBe(200);
+    const literalOurs = ourEventsA(literal.body.events as EventRow[]);
+    expect(literalOurs.length).toBe(1);
+    expect(literalOurs[0]!.viewName).toBe("100%_storage");
+
+    // Wildcard discriminator: viewName=`100%s`.
+    //   - With escape (correct): pattern looks for the literal
+    //     substring "100%s" — NOT present in "100%_storage" (which
+    //     has "100%_" followed by "storage", not "100%s"). Result: 0.
+    //   - Without escape (regression): the `%` in the user's input
+    //     becomes a SQL wildcard so the pattern `%100%s%` matches
+    //     anything containing "100" followed (anywhere) by "s" —
+    //     "100%_storage" matches. Result: 1.
+    // Asserting 0 here guards the escape path.
+    const wildcard = await request()
+      .get("/api/public-api/webhooks/saved-views/events?includeSelf=1&limit=100&viewName=100%25s")
+      .set("Authorization", `Bearer ${alexAToken}`);
+    expect(wildcard.status).toBe(200);
+    expect(ourEventsA(wildcard.body.events as EventRow[]).length).toBe(0);
+  });
+
+  it("literal `_` in a stored view name is matched literally, not as a single-char wildcard", async () => {
+    // Positive baseline: "ar_st" appears as a literal substring inside
+    // "regular_storage" (positions r-e-g-u-l-[a-r-_-s-t]) and is NOT
+    // present anywhere in "100%_storage". So a literal-match query
+    // must return exactly the one row.
+    const literal = await request()
+      .get("/api/public-api/webhooks/saved-views/events?includeSelf=1&limit=100&viewName=ar_st")
+      .set("Authorization", `Bearer ${alexAToken}`);
+    expect(literal.status).toBe(200);
+    const ours = ourEventsA(literal.body.events as EventRow[]);
+    expect(ours.length).toBe(1);
+    expect(ours[0]!.viewName).toBe("regular_storage");
+
+    // Wildcard discriminator: viewName=`r_g`.
+    //   - With escape (correct): pattern looks for the literal
+    //     substring "r_g". Neither "regular_storage" (which contains
+    //     "r_s", not "r_g") nor "100%_storage" contains it. Result: 0.
+    //   - Without escape (regression): `_` becomes a SQL single-char
+    //     wildcard so `r_g` matches r + any-char + g. "regular_storage"
+    //     contains "reg" at the start (r-e-g) and so does
+    //     "100%_storage" via its tail (r-a-g in "rage"). Result: 2.
+    // Asserting 0 here guards the underscore-escape path.
+    const wildcard = await request()
+      .get("/api/public-api/webhooks/saved-views/events?includeSelf=1&limit=100&viewName=r_g")
+      .set("Authorization", `Bearer ${alexAToken}`);
+    expect(wildcard.status).toBe(200);
+    expect(ourEventsA(wildcard.body.events as EventRow[]).length).toBe(0);
+  });
+
+  it("beforeId paging keeps the same filter set on the second page (no broadening)", async () => {
+    // Filter to "updated" only — the Org A seed contains five
+    // updates. With limit=2 we expect to walk them in two pages
+    // (2 + 2) and a tail of 1, all still constrained to "updated".
+    const filterQs = "includeSelf=1&action=updated&limit=2";
+    const page1 = await request()
+      .get(`/api/public-api/webhooks/saved-views/events?${filterQs}`)
+      .set("Authorization", `Bearer ${alexAToken}`);
+    expect(page1.status).toBe(200);
+    const page1Events = page1.body.events as EventRow[];
+    expect(page1Events.length).toBe(2);
+    expect(page1Events.every((e) => e.action === "updated")).toBe(true);
+    const oldestId = Number(page1.body.oldestId);
+    expect(oldestId).toBeGreaterThan(0);
+
+    const page2 = await request()
+      .get(`/api/public-api/webhooks/saved-views/events?${filterQs}&beforeId=${oldestId}`)
+      .set("Authorization", `Bearer ${alexAToken}`);
+    expect(page2.status).toBe(200);
+    const page2Events = page2.body.events as EventRow[];
+    // Critical assertion: the second page must NOT broaden — every
+    // returned row is still an "updated" event. A regression that
+    // dropped `action` from the second-page query would surface
+    // "deleted" rows here.
+    expect(page2Events.length).toBeGreaterThan(0);
+    expect(page2Events.every((e) => e.action === "updated")).toBe(true);
+    for (const ev of page2Events) {
+      expect(ev.id).toBeLessThan(oldestId);
+    }
+    // No id overlap between pages.
+    const page1Ids = new Set(page1Events.map((e) => e.id));
+    for (const ev of page2Events) {
+      expect(page1Ids.has(ev.id)).toBe(false);
+    }
+  });
+
+  it("beforeId paging keeps actorUserId AND viewName on the second page", async () => {
+    // Stronger check: combine all three filters so the second-page
+    // assertion exercises the full filter pipeline. Alex authored
+    // two Storage-rollup rows (one updated, one deleted). With
+    // action=updated those collapse to one — pad the assertion by
+    // testing actor + view alone (no action) so we have two rows
+    // to walk across two pages.
+    const filterQs = `includeSelf=1&actorUserId=${alexAId}&viewName=Storage%20rollup&limit=1`;
+    const page1 = await request()
+      .get(`/api/public-api/webhooks/saved-views/events?${filterQs}`)
+      .set("Authorization", `Bearer ${alexAToken}`);
+    expect(page1.status).toBe(200);
+    const p1 = page1.body.events as EventRow[];
+    expect(p1.length).toBe(1);
+    expect(p1[0]!.actorUserId).toBe(alexAId);
+    expect(p1[0]!.viewName).toBe("Storage rollup");
+
+    const oldestId = Number(page1.body.oldestId);
+    const page2 = await request()
+      .get(`/api/public-api/webhooks/saved-views/events?${filterQs}&beforeId=${oldestId}`)
+      .set("Authorization", `Bearer ${alexAToken}`);
+    expect(page2.status).toBe(200);
+    const p2 = page2.body.events as EventRow[];
+    expect(p2.length).toBe(1);
+    expect(p2[0]!.actorUserId).toBe(alexAId);
+    expect(p2[0]!.viewName).toBe("Storage rollup");
+    expect(p2[0]!.id).toBeLessThan(oldestId);
+  });
+
+  it("never returns events from another org, even with permissive filters", async () => {
+    // Cassey (Org B) authored a "Storage rollup" event in their own
+    // org. From Alex's Org A view the events feed must never surface
+    // Cassey's row no matter how loose the filters are.
+    const feedAsAlex = await request()
+      .get("/api/public-api/webhooks/saved-views/events?includeSelf=1&limit=100")
+      .set("Authorization", `Bearer ${alexAToken}`);
+    expect(feedAsAlex.status).toBe(200);
+    const events = feedAsAlex.body.events as EventRow[];
+    expect(events.every((e) => e.actorUserId !== casseyBId)).toBe(true);
+
+    // And the symmetric direction: Cassey's Org B feed must not
+    // contain Alex / Bailey or any of the Org A view names.
+    const feedAsCassey = await request()
+      .get("/api/public-api/webhooks/saved-views/events?includeSelf=1&limit=100")
+      .set("Authorization", `Bearer ${casseyBToken}`);
+    expect(feedAsCassey.status).toBe(200);
+    const evB = feedAsCassey.body.events as EventRow[];
+    for (const e of evB) {
+      expect(e.actorUserId).not.toBe(alexAId);
+      expect(e.actorUserId).not.toBe(baileyAId);
+    }
+  });
+
+  it("cross-org leak guard: Org A's actorUserId can't pull Org A rows into an Org B caller", async () => {
+    // Even though Alex's id exists in Org A's event log, Cassey's
+    // org-scoped query should still come back empty for that filter
+    // — `org_id` always wraps the WHERE clause.
+    const feed = await request()
+      .get(`/api/public-api/webhooks/saved-views/events?includeSelf=1&limit=100&actorUserId=${alexAId}`)
+      .set("Authorization", `Bearer ${casseyBToken}`);
+    expect(feed.status).toBe(200);
+    const events = feed.body.events as EventRow[];
+    // All of Alex's events live in Org A — none should be visible to Cassey.
+    expect(events.every((e) => e.actorUserId !== alexAId)).toBe(true);
+  });
+});
+
+describe("Task #358/418: shared-view audit history actors endpoint", () => {
+  it("returns one entry per (actorUserId, actorName) pair within the org", async () => {
+    const res = await request()
+      .get("/api/public-api/webhooks/saved-views/events/actors")
+      .set("Authorization", `Bearer ${alexAToken}`);
+    expect(res.status).toBe(200);
+    const actors = res.body.actors as ActorRow[];
+    // Of the actors returned, only consider the two we seeded for
+    // Org A (the env may have unrelated rows from other tests).
+    const ours = actors.filter(
+      (a) => a.actorUserId === alexAId || a.actorUserId === baileyAId,
+    );
+    // Both actors present, exactly once each (no dupes from the
+    // many events each authored).
+    expect(ours.length).toBe(2);
+    const ids = ours.map((a) => a.actorUserId).sort((a, b) => a - b);
+    const expected = [alexAId, baileyAId].sort((a, b) => a - b);
+    expect(ids).toEqual(expected);
+
+    // Names round-trip from auth_users.full_name.
+    const byId = new Map(ours.map((a) => [a.actorUserId, a.actorName]));
+    expect(byId.get(alexAId)).toBe("Filter Alex");
+    expect(byId.get(baileyAId)).toBe("Filter Bailey");
+  });
+
+  it("never surfaces another org's actors", async () => {
+    // Cassey (Org B) appears in Org B's event log but must NOT
+    // appear in Alex's Org A actors response.
+    const resA = await request()
+      .get("/api/public-api/webhooks/saved-views/events/actors")
+      .set("Authorization", `Bearer ${alexAToken}`);
+    expect(resA.status).toBe(200);
+    const actorsA = resA.body.actors as ActorRow[];
+    expect(actorsA.every((a) => a.actorUserId !== casseyBId)).toBe(true);
+
+    // And the symmetric direction.
+    const resB = await request()
+      .get("/api/public-api/webhooks/saved-views/events/actors")
+      .set("Authorization", `Bearer ${casseyBToken}`);
+    expect(resB.status).toBe(200);
+    const actorsB = resB.body.actors as ActorRow[];
+    expect(actorsB.every((a) => a.actorUserId !== alexAId && a.actorUserId !== baileyAId)).toBe(true);
+    // Cassey's own id is the only one we seeded for Org B; they
+    // should appear in their own org's response.
+    expect(actorsB.some((a) => a.actorUserId === casseyBId)).toBe(true);
+  });
+});
