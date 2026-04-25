@@ -463,6 +463,20 @@ describe("getDeliveryBodyRetentionStats", () => {
     }
   });
 
+  // Task #366 — exposes the API process uptime so the admin UI can
+  // gate the "purger hasn't run since startup" stall banner on the
+  // server's lifetime rather than the browser tab's `performance.now()`,
+  // which used to silently swallow the warning right after a restart.
+  it("Task #366: exposes processUptimeMs as a non-negative integer derived from process.uptime()", async () => {
+    const stats = await getDeliveryBodyRetentionStats(1);
+    expect(typeof stats.processUptimeMs).toBe("number");
+    expect(Number.isFinite(stats.processUptimeMs)).toBe(true);
+    expect(Number.isInteger(stats.processUptimeMs)).toBe(true);
+    expect(stats.processUptimeMs).toBeGreaterThanOrEqual(0);
+    const expected = Math.round(process.uptime() * 1000);
+    expect(Math.abs(stats.processUptimeMs - expected)).toBeLessThan(5_000);
+  });
+
   it("records bytes reclaimed by the most recent purge tick", async () => {
     const old1 = seed(60);
     const old2 = seed(60);

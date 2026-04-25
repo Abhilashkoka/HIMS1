@@ -23,6 +23,12 @@ interface RetentionStats {
   }>;
   bytesHeld: number;
   bytesHeldWarnThreshold: number;
+  // Task #366: API process uptime in ms. The component's no-tick stall
+  // banner is gated on this value (instead of `performance.now()`) so
+  // the warning surfaces consistently regardless of when the page was
+  // opened. Default fixtures keep this at 0 so the existing tests —
+  // which neither set `lastPurgeAt` nor want the banner — still pass.
+  processUptimeMs: number;
 }
 
 const baseRetentionStats: Omit<
@@ -35,6 +41,7 @@ const baseRetentionStats: Omit<
   recentTicks: [],
   bytesHeld: 0,
   bytesHeldWarnThreshold: 1_000_000_000,
+  processUptimeMs: 0,
 };
 
 let retentionStats: RetentionStats;
@@ -54,6 +61,11 @@ let sharedViewEventsStats: {
   lastPurgeCleared: number;
   totalEvents: number;
   oldestEventAt: string | null;
+  // Task #366: API process uptime in ms. The component's no-tick stall
+  // banner is gated on this value rather than `performance.now()`.
+  // Default to 0 so existing tests that omit `lastPurgeAt` don't trip
+  // the banner; tests that want it can override the fixture.
+  processUptimeMs: number;
 } = {
   retentionDays: 30,
   purgeIntervalMs: 24 * 60 * 60_000,
@@ -61,6 +73,7 @@ let sharedViewEventsStats: {
   lastPurgeCleared: 0,
   totalEvents: 0,
   oldestEventAt: null,
+  processUptimeMs: 0,
 };
 
 // Task #310: tests can populate this to make the mocked GET
@@ -2495,6 +2508,7 @@ describe("WebhookSubscriptions retention staleness", () => {
       lastPurgeCleared: 7,
       totalEvents: 42,
       oldestEventAt: new Date(NOW - 3 * 24 * 60 * 60_000).toISOString(),
+      processUptimeMs: 5 * 60_000,
     };
 
     renderPage();
@@ -2522,17 +2536,50 @@ describe("WebhookSubscriptions retention staleness", () => {
       lastPurgeCleared: 0,
       totalEvents: 0,
       oldestEventAt: null,
+      // Process just started — uptime well under 2× interval, so the
+      // no-tick warning should still be suppressed (we expect a tick
+      // to land soon enough that complaining now would be noise).
+      processUptimeMs: 5_000,
     };
 
     renderPage();
 
-    // The card prints a placeholder in the Last-prune column. The
-    // accompanying "purger hasn't run since startup" stall banner is
-    // gated on process uptime exceeding 2× the interval and so is
-    // suppressed in the JSDOM environment where performance.now() is
-    // effectively zero — same behaviour as the delivery-body card.
+    // The card prints a placeholder in the Last-prune column…
     expect(await screen.findByTestId("text-shared-view-events-last-purge"))
       .toHaveTextContent("Not yet run since startup");
+    // …and the stall banner is correctly suppressed because the
+    // server reports the process has only just started.
+    expect(screen.queryByTestId("text-shared-view-events-stale-warning"))
+      .not.toBeInTheDocument();
+  });
+
+  it("Task #366: shows the no-tick stall warning once the API replica has been up longer than 2× the purge interval", async () => {
+    sharedViewEventsStats = {
+      retentionDays: 30,
+      // 30 minute interval → 60 minute threshold.
+      purgeIntervalMs: 30 * 60_000,
+      lastPurgeAt: null,
+      lastPurgeCleared: 0,
+      totalEvents: 0,
+      oldestEventAt: null,
+      // 2 hours of uptime is well past the threshold — the banner
+      // should fire even though `performance.now()` (the previous
+      // gate) is effectively zero in JSDOM. This is the regression
+      // the task is fixing: an admin opening the page right after a
+      // server restart used to never see this warning because the
+      // browser timer reset on every navigation.
+      processUptimeMs: 2 * 60 * 60_000,
+    };
+
+    renderPage();
+
+    const warning = await screen.findByTestId(
+      "text-shared-view-events-stale-warning",
+    );
+    expect(warning).toHaveTextContent(
+      /shared-view events purger hasn't run since startup/i,
+    );
+    expect(warning).toHaveAttribute("role", "status");
   });
 
   it("Task #320: renders the stall warning when the last tick is older than 2× the purge interval", async () => {
@@ -2544,6 +2591,7 @@ describe("WebhookSubscriptions retention staleness", () => {
       lastPurgeCleared: 0,
       totalEvents: 5,
       oldestEventAt: new Date(NOW - 7 * 24 * 60 * 60_000).toISOString(),
+      processUptimeMs: 24 * 60 * 60_000,
     };
 
     renderPage();

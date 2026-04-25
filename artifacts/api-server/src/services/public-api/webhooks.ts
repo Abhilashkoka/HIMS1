@@ -2003,6 +2003,12 @@ export async function getDeliveryBodyRetentionStats(orgId: number): Promise<{
     durationMs: number;
     success: boolean;
   }>;
+  // How long this API process has been up (Task #366). The admin UI
+  // gates the "purger hasn't run since startup" stall warning on this
+  // rather than the browser's `performance.now()`, which resets on
+  // every tab navigation and so used to silently swallow the warning
+  // for any admin who opened the page right after a server restart.
+  processUptimeMs: number;
 }> {
   await bootstrapWebhooks();
   const retentionDays = readRetentionDays();
@@ -2120,6 +2126,10 @@ export async function getDeliveryBodyRetentionStats(orgId: number): Promise<{
     bytesHeldWarnThreshold: readBytesHeldWarnThreshold(),
     stalls24h,
     recentTicks,
+    // Task #366: expose process uptime so the UI can gate the
+    // "no tick recorded" stall banner on the API replica's lifetime
+    // rather than the browser tab's. process.uptime() is in seconds.
+    processUptimeMs: Math.round(process.uptime() * 1000),
   };
 }
 

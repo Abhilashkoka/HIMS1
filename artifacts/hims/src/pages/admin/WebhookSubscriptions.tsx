@@ -4818,6 +4818,10 @@ export default function WebhookSubscriptions() {
     }>;
     bytesHeld: number;
     bytesHeldWarnThreshold: number;
+    // Task #366: API process uptime in ms. Used by the no-tick stall
+    // banner instead of `performance.now()` so the warning surfaces
+    // consistently regardless of when the admin opened the page.
+    processUptimeMs: number;
   }>({
     queryKey: ["public-api-webhook-retention-stats"],
     queryFn: () => jsonFetch("/public-api/webhooks/retention-stats"),
@@ -4835,6 +4839,10 @@ export default function WebhookSubscriptions() {
     lastPurgeCleared: number;
     totalEvents: number;
     oldestEventAt: string | null;
+    // Task #366: API process uptime in ms. Used by the no-tick stall
+    // banner instead of `performance.now()` so the warning surfaces
+    // consistently regardless of when the admin opened the page.
+    processUptimeMs: number;
   }>({
     queryKey: ["public-api-shared-view-events-retention-stats"],
     queryFn: () => jsonFetch("/public-api/webhooks/shared-view-events/retention-stats"),
@@ -4871,8 +4879,14 @@ export default function WebhookSubscriptions() {
     const threshold = interval * 2;
     if (!data.lastPurgeAt) {
       // No tick on record. Only complain once we'd reasonably expect
-      // one — i.e. this process has been up longer than 2× the tick.
-      const uptimeMs = (typeof performance !== "undefined" ? performance.now() : 0);
+      // one — i.e. the API process has been up longer than 2× the tick.
+      // Task #366: gate this on the server's reported uptime rather
+      // than `performance.now()`, which resets on every tab navigation
+      // and so used to silently swallow the warning for any admin who
+      // opened the page right after a server restart.
+      const uptimeMs = Number.isFinite(data.processUptimeMs)
+        ? data.processUptimeMs
+        : 0;
       if (uptimeMs > threshold) {
         return "The purger hasn't run since startup. It may be misconfigured or not armed on this replica.";
       }
@@ -4922,7 +4936,14 @@ export default function WebhookSubscriptions() {
     if (!Number.isFinite(interval) || interval <= 0) return null;
     const threshold = interval * 2;
     if (!data.lastPurgeAt) {
-      const uptimeMs = (typeof performance !== "undefined" ? performance.now() : 0);
+      // Task #366: gate the no-tick warning on the API replica's
+      // uptime (reported by the server) rather than `performance.now()`,
+      // which resets on every tab navigation and so used to silently
+      // swallow the warning for any admin who opened the page right
+      // after a server restart.
+      const uptimeMs = Number.isFinite(data.processUptimeMs)
+        ? data.processUptimeMs
+        : 0;
       if (uptimeMs > threshold) {
         return "The shared-view events purger hasn't run since startup. It may be misconfigured or not armed on this replica.";
       }
