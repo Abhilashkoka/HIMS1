@@ -3,6 +3,7 @@ import { sql } from "drizzle-orm";
 import { createHash, createHmac, randomBytes, timingSafeEqual } from "crypto";
 import { validateEgressUrl } from "../abdm/gateway";
 import { upsertAdminAlert, resolveAdminAlert } from "../admin-alerts";
+import { evaluatePurgerFailureAlert } from "./purger-failure-alerts";
 import emitter from "../../realtime/realtimeEmitter";
 
 // Realtime channel for "another admin in this org just created/disabled
@@ -1930,6 +1931,15 @@ export async function purgeOldDeliveryBodies(opts: {
   // table state. Best-effort; runs even on failed ticks so a stalling
   // purger that lets storage drift up still gets flagged.
   await reconcileBytesHeldAlert();
+  // Task #500: out-of-band notification when this purger has been
+  // failing repeatedly. Wrapped in its own try/catch so an alerting
+  // hiccup can't shadow the underlying purge outcome (re-thrown
+  // below). Mirrors the same hook in `pruneOldSharedViewEvents`.
+  try {
+    await evaluatePurgerFailureAlert({ purgerKey: "delivery_body" });
+  } catch (e) {
+    console.error("[Webhooks] purger failure-alert evaluation failed:", e);
+  }
   if (!success) {
     throw new Error(errorMsg ?? "purge failed");
   }

@@ -376,6 +376,171 @@ function HiddenBySharedChipPopover({
  * the exact tick details. Lets admins spot whether stalls are a one-
  * off or a recurring pattern at a glance.
  */
+// Task #500 — snooze/mute control for the out-of-band purger failure
+// alerts surfaced in `purger_failure_alert_state`. Mounted next to each
+// retention card's stale-warning banner so when the same purger that
+// just paged on-call also surfaces its red banner, the admin can mute
+// further pages with one click while they investigate (the in-app alert
+// + email digest stay live so the failure isn't silently hidden).
+//
+// Kept intentionally minimal: a small popover with three preset durations
+// + an "Unmute" button when a snooze is active. Renders an inline status
+// chip showing whether each out-of-band channel is wired so the admin
+// can confirm at a glance whether their changes would actually reach
+// on-call. Pure presentational — all mutations route through the parent's
+// `onSnooze`/`onUnsnooze` callbacks so the parent owns the React Query
+// cache invalidation.
+type PurgerAlertStateDTO = {
+  purgerKey: "shared_view_events" | "delivery_body";
+  label: string;
+  lastAlertAt: string | null;
+  lastAlertStreak: number;
+  snoozedUntil: string | null;
+  snoozedByUserId: number | null;
+  snoozedAt: string | null;
+  consecFailuresThreshold: number;
+  failureHoursThreshold: number;
+  cooldownHours: number;
+  emailConfigured: boolean;
+  slackConfigured: boolean;
+  webhookConfigured: boolean;
+};
+
+function PurgerAlertSnoozeControl({
+  state,
+  onSnooze,
+  onUnsnooze,
+  isMutating,
+}: {
+  state: PurgerAlertStateDTO;
+  onSnooze: (hours: number) => void;
+  onUnsnooze: () => void;
+  isMutating: boolean;
+}) {
+  const snoozeUntilMs = state.snoozedUntil
+    ? new Date(state.snoozedUntil).getTime()
+    : 0;
+  const isSnoozed = snoozeUntilMs > Date.now();
+  const channelChips: Array<{ label: string; on: boolean }> = [
+    { label: "email", on: state.emailConfigured },
+    { label: "slack", on: state.slackConfigured },
+    { label: "webhook", on: state.webhookConfigured },
+  ];
+  const noChannels = channelChips.every(c => !c.on);
+  return (
+    <div
+      className="flex flex-wrap items-center gap-2 rounded-md border border-border bg-muted/20 px-3 py-2 text-xs"
+      data-testid={`block-purger-alert-snooze-${state.purgerKey}`}
+    >
+      <span className="font-medium uppercase tracking-wide text-muted-foreground">
+        On-call alerts
+      </span>
+      <span className="flex items-center gap-1">
+        {channelChips.map(c => (
+          <span
+            key={c.label}
+            className={
+              c.on
+                ? "rounded bg-emerald-100 px-1.5 py-0.5 text-emerald-800 dark:bg-emerald-900 dark:text-emerald-200"
+                : "rounded bg-muted px-1.5 py-0.5 text-muted-foreground line-through"
+            }
+            data-testid={`badge-purger-channel-${state.purgerKey}-${c.label}`}
+            data-on={c.on ? "1" : "0"}
+            title={c.on ? `${c.label} channel configured` : `${c.label} channel not configured`}
+          >
+            {c.label}
+          </span>
+        ))}
+      </span>
+      {noChannels ? (
+        <span className="text-muted-foreground" title="No external channel is configured — the alert still surfaces on the in-app bell + the email digest.">
+          (in-app only)
+        </span>
+      ) : null}
+      <span className="ml-auto flex items-center gap-2">
+        {isSnoozed ? (
+          <>
+            <span
+              className="inline-flex items-center gap-1 rounded-md border border-amber-300 bg-amber-50 px-2 py-0.5 text-amber-900 dark:border-amber-700 dark:bg-amber-950 dark:text-amber-200"
+              data-testid={`text-purger-alert-snoozed-${state.purgerKey}`}
+              title={`Muted until ${new Date(snoozeUntilMs).toLocaleString()}`}
+            >
+              <BellOff className="h-3 w-3" />
+              Muted until {new Date(snoozeUntilMs).toLocaleString()}
+            </span>
+            <Button
+              type="button"
+              variant="outline"
+              size="sm"
+              className="h-7"
+              disabled={isMutating}
+              onClick={onUnsnooze}
+              data-testid={`btn-purger-alert-unsnooze-${state.purgerKey}`}
+            >
+              Unmute
+            </Button>
+          </>
+        ) : (
+          <Popover>
+            <PopoverTrigger asChild>
+              <Button
+                type="button"
+                variant="outline"
+                size="sm"
+                className="h-7"
+                disabled={isMutating}
+                data-testid={`btn-purger-alert-snooze-${state.purgerKey}`}
+              >
+                <BellOff className="h-3.5 w-3.5 mr-1" />
+                Snooze
+              </Button>
+            </PopoverTrigger>
+            <PopoverContent align="end" className="w-48 p-2">
+              <div className="text-xs text-muted-foreground mb-2">
+                Mute on-call paging for:
+              </div>
+              {[
+                { label: "1 hour", hours: 1 },
+                { label: "4 hours", hours: 4 },
+                { label: "24 hours", hours: 24 },
+                { label: "7 days", hours: 24 * 7 },
+              ].map(opt => (
+                <Button
+                  key={opt.hours}
+                  type="button"
+                  variant="ghost"
+                  size="sm"
+                  className="w-full justify-start"
+                  onClick={() => onSnooze(opt.hours)}
+                  data-testid={`btn-purger-alert-snooze-${state.purgerKey}-${opt.hours}h`}
+                >
+                  {opt.label}
+                </Button>
+              ))}
+              <div className="mt-2 border-t pt-2 text-[10px] text-muted-foreground">
+                Thresholds: {state.consecFailuresThreshold} consecutive failures
+                or {state.failureHoursThreshold}h. Cooldown {state.cooldownHours}h.
+              </div>
+            </PopoverContent>
+          </Popover>
+        )}
+      </span>
+      {state.lastAlertAt && !isSnoozed ? (
+        <span
+          className="basis-full text-[11px] text-muted-foreground"
+          data-testid={`text-purger-alert-last-${state.purgerKey}`}
+        >
+          Last paged{" "}
+          <time dateTime={state.lastAlertAt} title={new Date(state.lastAlertAt).toLocaleString()}>
+            {new Date(state.lastAlertAt).toLocaleString()}
+          </time>{" "}
+          (streak of {state.lastAlertStreak})
+        </span>
+      ) : null}
+    </div>
+  );
+}
+
 function PurgeTickHistory({
   ticks,
   stalls24h,
@@ -6066,6 +6231,75 @@ export default function WebhookSubscriptions() {
     refetchInterval: 60_000,
   });
 
+  // Task #500 — current snooze/mute state for the two purger failure
+  // alerts. Polled at the same cadence as the retention queries so
+  // the snooze countdown stays roughly fresh without a separate ticker.
+  // Org/super only: branch admins don't see the retention card the
+  // snooze control sits next to (matches the route role gate).
+  const purgerAlertsQuery = useQuery<{ states: PurgerAlertStateDTO[] }>({
+    queryKey: ["public-api-webhook-purger-alerts"],
+    queryFn: () => jsonFetch("/public-api/webhooks/purger-alerts"),
+    refetchInterval: 60_000,
+    enabled: isOrgAdmin,
+  });
+  const sharedViewEventsAlertState = useMemo(
+    () => purgerAlertsQuery.data?.states.find(s => s.purgerKey === "shared_view_events") ?? null,
+    [purgerAlertsQuery.data],
+  );
+  const deliveryBodyAlertState = useMemo(
+    () => purgerAlertsQuery.data?.states.find(s => s.purgerKey === "delivery_body") ?? null,
+    [purgerAlertsQuery.data],
+  );
+
+  const snoozePurgerAlertMutation = useMutation({
+    mutationFn: async (vars: { purgerKey: "shared_view_events" | "delivery_body"; hours: number }) =>
+      jsonFetch<{ state: PurgerAlertStateDTO }>(
+        `/public-api/webhooks/purger-alerts/${vars.purgerKey}/snooze`,
+        {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ hours: vars.hours }),
+        },
+      ),
+    onSuccess: () => {
+      // Re-fetch so the snooze countdown chip mirrors the just-saved
+      // server-side state (the server clamps the hours so the optimistic
+      // value can drift slightly from what was persisted).
+      void qc.invalidateQueries({ queryKey: ["public-api-webhook-purger-alerts"] });
+      toast({ title: "On-call alerts muted", description: "We won't page on this purger until the snooze expires." });
+    },
+    onError: (e) => {
+      toast({
+        title: "Could not mute alerts",
+        description: e instanceof Error ? e.message : "Unknown error",
+        variant: "destructive",
+      });
+    },
+  });
+
+  const unsnoozePurgerAlertMutation = useMutation({
+    mutationFn: async (vars: { purgerKey: "shared_view_events" | "delivery_body" }) =>
+      jsonFetch<{ state: PurgerAlertStateDTO }>(
+        `/public-api/webhooks/purger-alerts/${vars.purgerKey}/unsnooze`,
+        {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: "{}",
+        },
+      ),
+    onSuccess: () => {
+      void qc.invalidateQueries({ queryKey: ["public-api-webhook-purger-alerts"] });
+      toast({ title: "On-call alerts re-enabled" });
+    },
+    onError: (e) => {
+      toast({
+        title: "Could not unmute alerts",
+        description: e instanceof Error ? e.message : "Unknown error",
+        variant: "destructive",
+      });
+    },
+  });
+
   // Task #425: surface the API replica's uptime so admins can spot
   // recently-restarted replicas while triaging (intermittent issues
   // right after a restart, confirming a deploy went through, or
@@ -6600,6 +6834,28 @@ export default function WebhookSubscriptions() {
               <span>{purgeStaleness}</span>
             </div>
           ) : null}
+          {/* Task #500: snooze/mute control for the out-of-band purger
+              failure alerts. Surfaces channel wiring + a one-click
+              mute so the on-call admin can quiet pages while
+              investigating without losing the in-app + digest
+              signals. */}
+          {isOrgAdmin && deliveryBodyAlertState ? (
+            <div className="mt-3">
+              <PurgerAlertSnoozeControl
+                state={deliveryBodyAlertState}
+                onSnooze={(hours) =>
+                  snoozePurgerAlertMutation.mutate({ purgerKey: "delivery_body", hours })
+                }
+                onUnsnooze={() =>
+                  unsnoozePurgerAlertMutation.mutate({ purgerKey: "delivery_body" })
+                }
+                isMutating={
+                  snoozePurgerAlertMutation.isPending ||
+                  unsnoozePurgerAlertMutation.isPending
+                }
+              />
+            </div>
+          ) : null}
           {retentionQuery.data && retentionQuery.data.recentTicks.length > 0 ? (
             <PurgeTickHistory
               ticks={retentionQuery.data.recentTicks}
@@ -6732,6 +6988,25 @@ export default function WebhookSubscriptions() {
                     <AlertTriangle className="h-4 w-4 mt-0.5 shrink-0" />
                     <span>{sharedViewEventsStaleness.message}</span>
                   </div>
+                ) : null}
+                {/* Task #500: snooze/mute control for the shared-view
+                    events purger out-of-band alert. Mirrors the
+                    delivery-body sub-card above so the two retention
+                    cards present the same on-call surface. */}
+                {isOrgAdmin && sharedViewEventsAlertState ? (
+                  <PurgerAlertSnoozeControl
+                    state={sharedViewEventsAlertState}
+                    onSnooze={(hours) =>
+                      snoozePurgerAlertMutation.mutate({ purgerKey: "shared_view_events", hours })
+                    }
+                    onUnsnooze={() =>
+                      unsnoozePurgerAlertMutation.mutate({ purgerKey: "shared_view_events" })
+                    }
+                    isMutating={
+                      snoozePurgerAlertMutation.isPending ||
+                      unsnoozePurgerAlertMutation.isPending
+                    }
+                  />
                 ) : null}
                 {/*
                   Task #365 — multi-tick trend chart for the shared-view

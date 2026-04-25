@@ -71,6 +71,12 @@ import {
   clearSharedViewPresence,
   listSharedViewPresenceForOrg,
 } from "../services/public-api/saved-views";
+import {
+  isPurgerKey,
+  listPurgerAlertStates,
+  snoozePurgerAlert,
+  unsnoozePurgerAlert,
+} from "../services/public-api/purger-failure-alerts";
 import { authenticateToken } from "../middleware/auth";
 import emitter from "../realtime/realtimeEmitter";
 import {
@@ -2066,6 +2072,78 @@ router.get(
     res.json(await getSharedViewEventsPurgeHistory(
       Number.isFinite(limit) && limit > 0 ? { limit } : {},
     ));
+  }
+);
+
+// Task #500 — out-of-band failure-alert state for the two webhook
+// purgers (delivery-body + shared-view events). Surfaces the current
+// snooze (if any), the last out-of-band page we sent, the configured
+// thresholds, and which channels are wired up so the WebhookSubscriptions
+// page can render the snooze/mute control plus a tiny "would page on:
+// email ✓ · slack ✗ · webhook ✗" hint. Read-only and gated to org/super
+// admin (branch admins don't see the retention card these alerts live
+// next to).
+router.get(
+  "/public-api/webhooks/purger-alerts",
+  requireAuth,
+  requireRole("org_admin", "super_admin"),
+  async (_req, res) => {
+    res.json({ states: await listPurgerAlertStates() });
+  }
+);
+
+// Snooze a purger's out-of-band alerts for `hours` hours. The in-app
+// admin alert (bell + digest) keeps surfacing the failure — snoozing
+// only mutes the page on email/Slack/webhook so on-call isn't paged
+// while the operator investigates a known-failing purger. Idempotent
+// (re-snooze just resets the window). `hours` is clamped server-side
+// so a misclick can't disable paging for years.
+router.post(
+  "/public-api/webhooks/purger-alerts/:key/snooze",
+  requireAuth,
+  requireRole("org_admin", "super_admin"),
+  async (req, res) => {
+    const key = req.params["key"];
+    if (!isPurgerKey(key)) {
+      return res.status(400).json({ error: "unknown purger key" });
+    }
+    const hours = Number(req.body?.hours);
+    if (!Number.isFinite(hours) || hours <= 0) {
+      return res.status(400).json({ error: "hours must be a positive number" });
+    }
+    // Auth middleware in this codebase populates either `req.user.id` (legacy
+    // shape) or `req.user.userId` (typed AuthPayload shape). Use the existing
+    // `userIdOf` helper so we accept either — otherwise valid admins would
+    // get 401 here even though `requireAuth` already let them through.
+    const userId = userIdOf(req);
+    if (userId == null) {
+      return res.status(401).json({ error: "user not identified" });
+    }
+    try {
+      const state = await snoozePurgerAlert({ purgerKey: key, hours, userId });
+      return res.json({ state });
+    } catch (e) {
+      return res.status(400).json({
+        error: e instanceof Error ? e.message : "snooze failed",
+      });
+    }
+  }
+);
+
+// Clear an existing snooze. Idempotent — calling it on a never-snoozed
+// purger just upserts a row with NULL snooze fields so the UI can wire
+// the same endpoint without first checking whether a row exists.
+router.post(
+  "/public-api/webhooks/purger-alerts/:key/unsnooze",
+  requireAuth,
+  requireRole("org_admin", "super_admin"),
+  async (req, res) => {
+    const key = req.params["key"];
+    if (!isPurgerKey(key)) {
+      return res.status(400).json({ error: "unknown purger key" });
+    }
+    const state = await unsnoozePurgerAlert({ purgerKey: key });
+    return res.json({ state });
   }
 );
 

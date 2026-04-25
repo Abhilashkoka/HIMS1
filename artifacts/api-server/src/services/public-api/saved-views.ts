@@ -6,6 +6,7 @@ import {
   publishPresenceOp,
   type PresenceOp,
 } from "../../realtime/presenceBus";
+import { evaluatePurgerFailureAlert } from "./purger-failure-alerts";
 
 // Realtime channel name used to push shared-view edit/delete notifications
 // to the WebhookSubscriptions page so the toast appears within seconds of
@@ -1466,6 +1467,17 @@ export async function pruneOldSharedViewEvents(
     `);
   } catch (e) {
     console.error("[PublicAPI] failed to record shared-view events purge tick history:", e);
+  }
+  // Task #500: out-of-band notification when the purger has been
+  // failing repeatedly. Wrapped in its own try/catch so an alerting
+  // hiccup (DB blip, slow Slack endpoint) can never propagate back
+  // to the purge tick — the tick (success or failure) is the
+  // authoritative outcome above. Awaited so test fakes can observe
+  // the call without race conditions, but its failure is swallowed.
+  try {
+    await evaluatePurgerFailureAlert({ purgerKey: "shared_view_events" });
+  } catch (e) {
+    console.error("[PublicAPI] purger failure-alert evaluation failed:", e);
   }
   if (!success) {
     // Re-throw so the scheduler's `.catch` logs the failure and any

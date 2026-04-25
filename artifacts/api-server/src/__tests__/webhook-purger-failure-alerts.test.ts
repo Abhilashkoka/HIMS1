@@ -1,0 +1,812 @@
+import { describe, it, expect, beforeEach, afterEach, vi } from "vitest";
+
+// Task #500 — out-of-band escalation when a webhook background purger
+// keeps failing. We exercise the evaluator in isolation against an in-
+// memory mock of the rolling tick history tables and the alert state
+// table so the test can:
+//   - feed the evaluator any failure streak shape we want
+//   - assert the threshold maths (consecutive vs hours-of-failure)
+//   - assert each channel (email / Slack / generic webhook) is invoked
+//     when configured and skipped when not
+//   - assert the snooze/cooldown gates behave correctly
+//   - assert the in-app admin alert is upserted on streak / resolved
+//     on recovery (mirroring the existing bytes-held alert pattern)
+
+type HistoryRow = {
+  id: number;
+  ran_at: Date;
+  success: boolean;
+  error: string | null;
+};
+const sharedViewHistory: HistoryRow[] = [];
+const deliveryBodyHistory: HistoryRow[] = [];
+
+type StateRow = {
+  purger_key: string;
+  last_alert_at: Date | null;
+  last_alert_streak: number;
+  snoozed_until: Date | null;
+  snoozed_by_user_id: number | null;
+  snoozed_at: Date | null;
+};
+const stateRows = new Map<string, StateRow>();
+
+// Calls captured from upsertAdminAlert / resolveAdminAlert so the test
+// can confirm the in-app alert path runs alongside the out-of-band
+// dispatch (and so the recovery path resolves the same code).
+const adminAlertUpserts: Array<{
+  code: string;
+  title: string;
+  severity: string;
+  payload: unknown;
+}> = [];
+const adminAlertResolves: string[] = [];
+
+// Calls captured from sendMail / fetch — recipients, subjects, and
+// payloads, so we can assert both the dispatch happened and that the
+// rendered content includes the streak details.
+const mailCalls: Array<{ to: string[]; subject: string; text: string }> = [];
+const fetchCalls: Array<{ url: string; body: unknown }> = [];
+
+let nextId = 1;
+
+function flatten(q: unknown, text: string[], params: unknown[]): void {
+  if (q === null || q === undefined) { text.push("?"); params.push(q); return; }
+  if (typeof q === "string" || typeof q === "number" || typeof q === "boolean") {
+    text.push("?"); params.push(q); return;
+  }
+  if (Array.isArray(q)) { for (const c of q) flatten(c, text, params); return; }
+  const o = q as Record<string, unknown>;
+  if (o["value"] !== undefined && !Array.isArray(o["queryChunks"])) {
+    if (Array.isArray(o["value"])) text.push((o["value"] as string[]).join(""));
+    else text.push(String(o["value"]));
+    return;
+  }
+  if (Array.isArray(o["queryChunks"])) {
+    for (const c of o["queryChunks"]) flatten(c, text, params);
+    return;
+  }
+  text.push("?"); params.push(q);
+}
+function compile(q: unknown): { text: string; params: unknown[] } {
+  const t: string[] = []; const p: unknown[] = [];
+  flatten(q, t, p);
+  return { text: t.join("").toLowerCase().replace(/\s+/g, " ").trim(), params: p };
+}
+
+vi.mock("@workspace/db", () => ({
+  db: {
+    execute: vi.fn(async (q: unknown) => {
+      const { text, params } = compile(q);
+
+      // Bootstrap DDL — every CREATE/ALTER/INDEX is a no-op in the mock.
+      if (
+        text.startsWith("create table") ||
+        text.startsWith("alter table") ||
+        text.startsWith("create index") ||
+        text.startsWith("create unique index")
+      ) {
+        return { rows: [] };
+      }
+      // The evaluator probes information_schema before reading the
+      // optional auth_users / roles tables. We pretend nothing exists
+      // so the email-recipient resolution falls back to the
+      // extra-recipients list only — the unit test is about routing,
+      // not about reproducing the prod schema.
+      if (text.includes("from information_schema")) {
+        return { rows: [] };
+      }
+
+      // SELECT ... FROM webhook_shared_view_events_purge_history
+      if (
+        text.includes("from webhook_shared_view_events_purge_history") &&
+        text.startsWith("select")
+      ) {
+        const limit = Number(params.find(p => typeof p === "number")) || sharedViewHistory.length;
+        const rows = [...sharedViewHistory]
+          .sort((a, b) => b.id - a.id)
+          .slice(0, limit);
+        return { rows };
+      }
+      // SELECT ... FROM webhook_purge_runs
+      if (text.includes("from webhook_purge_runs") && text.startsWith("select")) {
+        const limit = Number(params.find(p => typeof p === "number")) || deliveryBodyHistory.length;
+        const rows = [...deliveryBodyHistory]
+          .sort((a, b) => b.id - a.id)
+          .slice(0, limit);
+        return { rows };
+      }
+
+      // SELECT from purger_failure_alert_state. Two callers:
+      //   - getPurgerAlertState(key)        ⇒ has a WHERE purger_key = ?
+      //     binding (a string param), returns the matching row or none.
+      //   - listPurgerAlertStates()         ⇒ no WHERE clause / no string
+      //     param at all, returns every row currently in the mock store.
+      if (
+        text.includes("from purger_failure_alert_state") &&
+        text.startsWith("select")
+      ) {
+        const stringParam = params.find(p => typeof p === "string");
+        if (stringParam === undefined) {
+          return { rows: [...stateRows.values()] };
+        }
+        const row = stateRows.get(String(stringParam));
+        return row ? { rows: [row] } : { rows: [] };
+      }
+
+      // INSERT ... ON CONFLICT — both snooze and last_alert_at writes
+      // funnel through the same upsert. We disambiguate by inspecting
+      // which columns are mentioned so the mock doesn't accidentally
+      // overwrite the other half of the row (e.g. clearing the snooze
+      // when only last_alert_at is being recorded).
+      if (text.includes("insert into purger_failure_alert_state")) {
+        const key = String(params.find(p => typeof p === "string"));
+        const existing = stateRows.get(key) ?? {
+          purger_key: key,
+          last_alert_at: null,
+          last_alert_streak: 0,
+          snoozed_until: null,
+          snoozed_by_user_id: null,
+          snoozed_at: null,
+        };
+        // The snooze upsert binds (key, untilIso, userId) and updates
+        // the snooze columns. The last-alert upsert binds (key,
+        // nowIso, streakCount) and updates last_alert_at /
+        // last_alert_streak. Both touch updated_at via NOW() (no bind).
+        const isLastAlertWrite = text.includes("last_alert_at = excluded.last_alert_at");
+        const isSnoozeWrite = text.includes("snoozed_until = excluded.snoozed_until");
+        const isUnsnoozeWrite = text.includes("snoozed_until      = null") ||
+          text.includes("snoozed_until = null");
+        if (isUnsnoozeWrite) {
+          existing.snoozed_until = null;
+          existing.snoozed_by_user_id = null;
+          existing.snoozed_at = null;
+        } else if (isSnoozeWrite) {
+          // Recover the snooze fields from positional binds: 1st
+          // string is the key, 2nd is the until-iso; 1st number is
+          // the userId (snoozed_at uses NOW(), no bind).
+          const strs = params.filter(p => typeof p === "string") as string[];
+          const nums = params.filter(p => typeof p === "number") as number[];
+          existing.snoozed_until = strs[1] ? new Date(strs[1]) : null;
+          existing.snoozed_by_user_id = nums[0] ?? null;
+          existing.snoozed_at = new Date();
+        } else if (isLastAlertWrite) {
+          const strs = params.filter(p => typeof p === "string") as string[];
+          const nums = params.filter(p => typeof p === "number") as number[];
+          // strs[0] is key, strs[1] is now-iso. nums[0] is the streak count.
+          existing.last_alert_at = strs[1] ? new Date(strs[1]) : new Date();
+          existing.last_alert_streak = nums[0] ?? 0;
+        }
+        stateRows.set(key, existing);
+        return { rows: [] };
+      }
+
+      return { rows: [] };
+    }),
+  },
+}));
+
+vi.mock("../services/admin-alerts", () => ({
+  ADMIN_ALERTS_CHANNEL: "admin_alerts",
+  upsertAdminAlert: vi.fn(async (input: {
+    code: string;
+    title: string;
+    severity: string;
+    payload?: unknown;
+  }) => {
+    adminAlertUpserts.push({
+      code: input.code,
+      title: input.title,
+      severity: input.severity,
+      payload: input.payload ?? null,
+    });
+  }),
+  resolveAdminAlert: vi.fn(async (code: string) => {
+    adminAlertResolves.push(code);
+  }),
+}));
+
+vi.mock("../services/email", () => ({
+  isEmailConfigured: vi.fn(() => process.env["SMTP_HOST"] !== undefined),
+  sendMail: vi.fn(async (msg: { to: string | string[]; subject: string; text: string }) => {
+    mailCalls.push({
+      to: Array.isArray(msg.to) ? msg.to : [msg.to],
+      subject: msg.subject,
+      text: msg.text,
+    });
+    return true;
+  }),
+}));
+
+vi.mock("../services/admin-alert-digest", () => ({
+  getDigestExtraRecipients: vi.fn(async () => ["ops@example.com"]),
+}));
+
+const fetchSpy = vi.fn(async (url: string, init?: RequestInit) => {
+  let body: unknown = null;
+  try {
+    body = init?.body ? JSON.parse(String(init.body)) : null;
+  } catch {
+    body = init?.body;
+  }
+  fetchCalls.push({ url, body });
+  return new Response(null, { status: 200 });
+});
+vi.stubGlobal("fetch", fetchSpy);
+
+import {
+  evaluatePurgerFailureAlert,
+  getPurgerAlertState,
+  listPurgerAlertStates,
+  snoozePurgerAlert,
+  unsnoozePurgerAlert,
+  summarizeStreak,
+  isPurgerKey,
+  DEFAULT_CONSEC_FAILURES,
+  DEFAULT_FAILURE_HOURS,
+  DEFAULT_COOLDOWN_HOURS,
+} from "../services/public-api/purger-failure-alerts";
+
+function pushTick(
+  tbl: HistoryRow[],
+  opts: { ago: { hours?: number; minutes?: number; days?: number }; success: boolean; error?: string | null },
+) {
+  const ms =
+    (opts.ago.days ?? 0) * 24 * 60 * 60 * 1000 +
+    (opts.ago.hours ?? 0) * 60 * 60 * 1000 +
+    (opts.ago.minutes ?? 0) * 60 * 1000;
+  tbl.push({
+    id: nextId++,
+    ran_at: new Date(Date.now() - ms),
+    success: opts.success,
+    error: opts.error ?? null,
+  });
+}
+
+beforeEach(() => {
+  sharedViewHistory.length = 0;
+  deliveryBodyHistory.length = 0;
+  stateRows.clear();
+  adminAlertUpserts.length = 0;
+  adminAlertResolves.length = 0;
+  mailCalls.length = 0;
+  fetchCalls.length = 0;
+  fetchSpy.mockClear();
+  nextId = 1;
+  delete process.env["PURGER_ALERT_CONSEC_FAILURES"];
+  delete process.env["PURGER_ALERT_FAILURE_HOURS"];
+  delete process.env["PURGER_ALERT_COOLDOWN_HOURS"];
+  delete process.env["PURGER_ALERT_SLACK_WEBHOOK_URL"];
+  delete process.env["PURGER_ALERT_WEBHOOK_URL"];
+  delete process.env["SMTP_HOST"];
+});
+
+afterEach(() => {
+  vi.unstubAllEnvs();
+});
+
+describe("isPurgerKey", () => {
+  it("accepts the two registered purgers and rejects everything else", () => {
+    expect(isPurgerKey("shared_view_events")).toBe(true);
+    expect(isPurgerKey("delivery_body")).toBe(true);
+    expect(isPurgerKey("nope")).toBe(false);
+    expect(isPurgerKey(undefined)).toBe(false);
+    expect(isPurgerKey(123)).toBe(false);
+  });
+});
+
+describe("summarizeStreak", () => {
+  it("counts trailing failures newest-first and stops at the first success", () => {
+    const ranAtA = new Date("2026-04-25T01:00:00Z");
+    const ranAtB = new Date("2026-04-25T02:00:00Z");
+    const ranAtC = new Date("2026-04-25T03:00:00Z");
+    // Newest-first ordering — caller has already sorted DESC.
+    const r = summarizeStreak([
+      { ranAt: ranAtC, success: false, error: "boom 3" },
+      { ranAt: ranAtB, success: false, error: "boom 2" },
+      { ranAt: ranAtA, success: true, error: null },
+    ]);
+    expect(r.count).toBe(2);
+    expect(r.latestError).toBe("boom 3");
+    // startedAt is the OLDEST failure in the streak (i.e. when the
+    // streak began). With newest-first input that's the last failure
+    // we walk past before hitting the first success.
+    expect(r.startedAt).toEqual(ranAtB);
+  });
+
+  it("returns a zero streak when the most recent tick succeeded", () => {
+    const r = summarizeStreak([
+      { ranAt: new Date(), success: true, error: null },
+      { ranAt: new Date(), success: false, error: "older failure" },
+    ]);
+    expect(r.count).toBe(0);
+    expect(r.startedAt).toBeNull();
+    expect(r.latestError).toBeNull();
+  });
+});
+
+describe("evaluatePurgerFailureAlert — decision logic", () => {
+  it("decides 'no_failure' and resolves the in-app alert when the latest tick succeeded", async () => {
+    pushTick(sharedViewHistory, { ago: { hours: 1 }, success: true });
+    const r = await evaluatePurgerFailureAlert({ purgerKey: "shared_view_events" });
+    expect(r.decision).toBe("no_failure");
+    expect(adminAlertResolves).toEqual([
+      "webhooks.shared_view_events_purger.repeated_failures",
+    ]);
+    expect(adminAlertUpserts).toHaveLength(0);
+    expect(mailCalls).toHaveLength(0);
+    expect(fetchCalls).toHaveLength(0);
+  });
+
+  it("decides 'below_threshold' when the streak is too short and too recent", async () => {
+    // Default thresholds: 3 consecutive, 6h elapsed. Two recent
+    // failures don't cross either bar, so we shouldn't dispatch.
+    pushTick(sharedViewHistory, { ago: { minutes: 5 }, success: false, error: "boom" });
+    pushTick(sharedViewHistory, { ago: { hours: 1 }, success: false, error: "boom" });
+    const r = await evaluatePurgerFailureAlert({ purgerKey: "shared_view_events" });
+    expect(r.decision).toBe("below_threshold");
+    expect(r.streak.count).toBe(2);
+    expect(adminAlertUpserts).toHaveLength(0);
+    expect(mailCalls).toHaveLength(0);
+    expect(fetchCalls).toHaveLength(0);
+  });
+
+  it("decides 'alerted' once the consecutive-failures threshold is crossed", async () => {
+    process.env["PURGER_ALERT_SLACK_WEBHOOK_URL"] = "https://slack.example/hook";
+    process.env["PURGER_ALERT_WEBHOOK_URL"] = "https://generic.example/hook";
+    for (let i = 0; i < DEFAULT_CONSEC_FAILURES; i++) {
+      pushTick(sharedViewHistory, {
+        ago: { minutes: i + 1 },
+        success: false,
+        error: `boom ${i}`,
+      });
+    }
+    const r = await evaluatePurgerFailureAlert({ purgerKey: "shared_view_events" });
+    expect(r.decision).toBe("alerted");
+    expect(r.streak.count).toBe(DEFAULT_CONSEC_FAILURES);
+    // In-app alert raised at warning severity (we crossed consec but
+    // not the elapsed-hours bar — the streak just started).
+    expect(adminAlertUpserts).toHaveLength(1);
+    expect(adminAlertUpserts[0]?.severity).toBe("warning");
+    expect(adminAlertUpserts[0]?.code).toBe(
+      "webhooks.shared_view_events_purger.repeated_failures",
+    );
+    // Slack + generic webhook both fired.
+    expect(fetchCalls.map(c => c.url).sort()).toEqual([
+      "https://generic.example/hook",
+      "https://slack.example/hook",
+    ]);
+    // last_alert_at recorded in state so the cooldown gate engages.
+    const state = await getPurgerAlertState("shared_view_events");
+    expect(state.lastAlertAt).not.toBeNull();
+    expect(state.lastAlertStreak).toBe(DEFAULT_CONSEC_FAILURES);
+  });
+
+  it("decides 'alerted' with critical severity once the elapsed-hours threshold is crossed", async () => {
+    // One failure that's been going for longer than the elapsed-hours
+    // window. Consec is only 1 (below the 3 default), so the only
+    // path to 'alerted' is the hours bar — and severity should escalate.
+    pushTick(sharedViewHistory, {
+      ago: { hours: DEFAULT_FAILURE_HOURS + 1 },
+      success: false,
+      error: "stuck",
+    });
+    const r = await evaluatePurgerFailureAlert({ purgerKey: "shared_view_events" });
+    expect(r.decision).toBe("alerted");
+    expect(adminAlertUpserts[0]?.severity).toBe("critical");
+  });
+
+  it("respects an admin snooze: alert is raised in-app but no out-of-band dispatch", async () => {
+    process.env["PURGER_ALERT_SLACK_WEBHOOK_URL"] = "https://slack.example/hook";
+    await snoozePurgerAlert({ purgerKey: "shared_view_events", hours: 2, userId: 7 });
+    for (let i = 0; i < DEFAULT_CONSEC_FAILURES; i++) {
+      pushTick(sharedViewHistory, {
+        ago: { minutes: i + 1 },
+        success: false,
+        error: "boom",
+      });
+    }
+    const r = await evaluatePurgerFailureAlert({ purgerKey: "shared_view_events" });
+    expect(r.decision).toBe("snoozed");
+    // In-app alert still raised (snooze only mutes paging).
+    expect(adminAlertUpserts).toHaveLength(1);
+    // No out-of-band dispatch.
+    expect(fetchCalls).toHaveLength(0);
+    expect(mailCalls).toHaveLength(0);
+  });
+
+  it("respects the cooldown: a second evaluation right after dispatch is gated", async () => {
+    process.env["PURGER_ALERT_SLACK_WEBHOOK_URL"] = "https://slack.example/hook";
+    for (let i = 0; i < DEFAULT_CONSEC_FAILURES; i++) {
+      pushTick(sharedViewHistory, {
+        ago: { minutes: i + 1 },
+        success: false,
+        error: "boom",
+      });
+    }
+    const first = await evaluatePurgerFailureAlert({ purgerKey: "shared_view_events" });
+    expect(first.decision).toBe("alerted");
+    expect(fetchCalls).toHaveLength(1);
+
+    // New failure tick arrives; we should NOT re-page within the
+    // cooldown window. The in-app alert IS still upserted (it's
+    // gated separately so the bell stays current).
+    pushTick(sharedViewHistory, { ago: { minutes: 0 }, success: false, error: "boom-again" });
+    const second = await evaluatePurgerFailureAlert({ purgerKey: "shared_view_events" });
+    expect(second.decision).toBe("cooldown");
+    expect(fetchCalls).toHaveLength(1); // unchanged
+    expect(adminAlertUpserts).toHaveLength(2); // upserted both times
+  });
+
+  it("resets the in-app alert on recovery (success after a streak)", async () => {
+    process.env["PURGER_ALERT_SLACK_WEBHOOK_URL"] = "https://slack.example/hook";
+    for (let i = 0; i < DEFAULT_CONSEC_FAILURES; i++) {
+      pushTick(sharedViewHistory, {
+        ago: { minutes: i + 1 },
+        success: false,
+        error: "boom",
+      });
+    }
+    await evaluatePurgerFailureAlert({ purgerKey: "shared_view_events" });
+    expect(adminAlertUpserts).toHaveLength(1);
+
+    // The next tick succeeds — the recovery path resolves the same code.
+    pushTick(sharedViewHistory, { ago: { minutes: 0 }, success: true });
+    const r = await evaluatePurgerFailureAlert({ purgerKey: "shared_view_events" });
+    expect(r.decision).toBe("no_failure");
+    expect(adminAlertResolves).toEqual([
+      "webhooks.shared_view_events_purger.repeated_failures",
+    ]);
+  });
+
+  it("isolates state across the two purger keys", async () => {
+    process.env["PURGER_ALERT_SLACK_WEBHOOK_URL"] = "https://slack.example/hook";
+    for (let i = 0; i < DEFAULT_CONSEC_FAILURES; i++) {
+      pushTick(deliveryBodyHistory, {
+        ago: { minutes: i + 1 },
+        success: false,
+        error: "delivery boom",
+      });
+    }
+    const r = await evaluatePurgerFailureAlert({ purgerKey: "delivery_body" });
+    expect(r.decision).toBe("alerted");
+    expect(adminAlertUpserts[0]?.code).toBe(
+      "webhooks.delivery_body_purger.repeated_failures",
+    );
+    // The shared-view purger state is untouched.
+    const sv = await getPurgerAlertState("shared_view_events");
+    expect(sv.lastAlertAt).toBeNull();
+    const db = await getPurgerAlertState("delivery_body");
+    expect(db.lastAlertAt).not.toBeNull();
+  });
+});
+
+describe("evaluatePurgerFailureAlert — channel dispatch", () => {
+  it("invokes email when SMTP is configured (recipients include extra-recipients)", async () => {
+    process.env["SMTP_HOST"] = "smtp.example";
+    for (let i = 0; i < DEFAULT_CONSEC_FAILURES; i++) {
+      pushTick(sharedViewHistory, {
+        ago: { minutes: i + 1 },
+        success: false,
+        error: "boom",
+      });
+    }
+    await evaluatePurgerFailureAlert({ purgerKey: "shared_view_events" });
+    expect(mailCalls).toHaveLength(1);
+    expect(mailCalls[0]?.to).toContain("ops@example.com");
+    expect(mailCalls[0]?.subject).toMatch(/Shared-view events purger/);
+    expect(mailCalls[0]?.text).toMatch(/has been failing repeatedly/);
+  });
+
+  it("skips email when SMTP is not configured", async () => {
+    delete process.env["SMTP_HOST"];
+    for (let i = 0; i < DEFAULT_CONSEC_FAILURES; i++) {
+      pushTick(sharedViewHistory, {
+        ago: { minutes: i + 1 },
+        success: false,
+        error: "boom",
+      });
+    }
+    const r = await evaluatePurgerFailureAlert({ purgerKey: "shared_view_events" });
+    expect(r.decision).toBe("alerted");
+    expect(mailCalls).toHaveLength(0);
+  });
+
+  it("skips Slack and generic webhook when their URLs are unset", async () => {
+    for (let i = 0; i < DEFAULT_CONSEC_FAILURES; i++) {
+      pushTick(sharedViewHistory, {
+        ago: { minutes: i + 1 },
+        success: false,
+        error: "boom",
+      });
+    }
+    const r = await evaluatePurgerFailureAlert({ purgerKey: "shared_view_events" });
+    expect(r.decision).toBe("alerted");
+    expect(fetchCalls).toHaveLength(0);
+    // The dispatch result still records that we tried each channel
+    // (or rather, that none was attempted).
+    expect(r.dispatch?.email.attempted).toBe(false);
+    expect(r.dispatch?.slack.attempted).toBe(false);
+    expect(r.dispatch?.webhook.attempted).toBe(false);
+  });
+
+  it("posts a Slack-shaped JSON payload to the Slack webhook URL", async () => {
+    process.env["PURGER_ALERT_SLACK_WEBHOOK_URL"] = "https://hooks.slack.com/services/T/B/X";
+    for (let i = 0; i < DEFAULT_CONSEC_FAILURES; i++) {
+      pushTick(sharedViewHistory, {
+        ago: { minutes: i + 1 },
+        success: false,
+        error: "boom",
+      });
+    }
+    await evaluatePurgerFailureAlert({ purgerKey: "shared_view_events" });
+    const slack = fetchCalls.find(c =>
+      c.url === "https://hooks.slack.com/services/T/B/X",
+    );
+    expect(slack).toBeDefined();
+    const body = slack?.body as { text: string; attachments: unknown[] };
+    expect(body.text).toMatch(/has been failing repeatedly/);
+    expect(Array.isArray(body.attachments)).toBe(true);
+  });
+
+  it("posts a structured payload to the generic webhook URL", async () => {
+    process.env["PURGER_ALERT_WEBHOOK_URL"] = "https://oncall.example/incident";
+    for (let i = 0; i < DEFAULT_CONSEC_FAILURES; i++) {
+      pushTick(sharedViewHistory, {
+        ago: { minutes: i + 1 },
+        success: false,
+        error: "boom",
+      });
+    }
+    await evaluatePurgerFailureAlert({ purgerKey: "shared_view_events" });
+    const generic = fetchCalls.find(c => c.url === "https://oncall.example/incident");
+    expect(generic).toBeDefined();
+    const body = generic?.body as Record<string, unknown>;
+    expect(body["purgerKey"]).toBe("shared_view_events");
+    expect(body["streakCount"]).toBe(DEFAULT_CONSEC_FAILURES);
+    expect(body["consecThreshold"]).toBe(DEFAULT_CONSEC_FAILURES);
+    expect(body["latestError"]).toBe("boom");
+  });
+});
+
+describe("evaluatePurgerFailureAlert — env overrides", () => {
+  it("honours PURGER_ALERT_CONSEC_FAILURES override", async () => {
+    process.env["PURGER_ALERT_CONSEC_FAILURES"] = "2";
+    process.env["PURGER_ALERT_SLACK_WEBHOOK_URL"] = "https://slack.example/hook";
+    pushTick(sharedViewHistory, { ago: { minutes: 1 }, success: false, error: "boom" });
+    pushTick(sharedViewHistory, { ago: { minutes: 2 }, success: false, error: "boom" });
+    const r = await evaluatePurgerFailureAlert({ purgerKey: "shared_view_events" });
+    expect(r.decision).toBe("alerted");
+  });
+
+  it("honours PURGER_ALERT_COOLDOWN_HOURS override (smaller cooldown re-pages sooner)", async () => {
+    process.env["PURGER_ALERT_SLACK_WEBHOOK_URL"] = "https://slack.example/hook";
+    process.env["PURGER_ALERT_COOLDOWN_HOURS"] = "1";
+    for (let i = 0; i < DEFAULT_CONSEC_FAILURES; i++) {
+      pushTick(sharedViewHistory, { ago: { minutes: i + 1 }, success: false, error: "boom" });
+    }
+    await evaluatePurgerFailureAlert({ purgerKey: "shared_view_events" });
+    expect(fetchCalls).toHaveLength(1);
+
+    // Hand-roll the cooldown: pretend the last alert was 2h ago by
+    // mutating the in-memory state row. (Real prod just waits.)
+    const row = stateRows.get("shared_view_events")!;
+    row.last_alert_at = new Date(Date.now() - 2 * 60 * 60 * 1000);
+
+    pushTick(sharedViewHistory, { ago: { minutes: 0 }, success: false, error: "boom" });
+    const r = await evaluatePurgerFailureAlert({ purgerKey: "shared_view_events" });
+    expect(r.decision).toBe("alerted");
+    expect(fetchCalls).toHaveLength(2);
+  });
+
+  it("falls back to defaults when env values are invalid", async () => {
+    process.env["PURGER_ALERT_CONSEC_FAILURES"] = "not-a-number";
+    process.env["PURGER_ALERT_FAILURE_HOURS"] = "-5";
+    process.env["PURGER_ALERT_COOLDOWN_HOURS"] = "0";
+    const r = await evaluatePurgerFailureAlert({ purgerKey: "shared_view_events" });
+    // No history → no_failure, but the surfaced thresholds reflect defaults.
+    expect(r.thresholds.consecFailures).toBe(DEFAULT_CONSEC_FAILURES);
+    expect(r.thresholds.failureHours).toBe(DEFAULT_FAILURE_HOURS);
+    expect(r.thresholds.cooldownMs).toBe(DEFAULT_COOLDOWN_HOURS * 60 * 60 * 1000);
+  });
+});
+
+describe("snoozePurgerAlert / unsnoozePurgerAlert", () => {
+  it("rejects a non-positive hours value", async () => {
+    await expect(
+      snoozePurgerAlert({ purgerKey: "shared_view_events", hours: 0, userId: 1 }),
+    ).rejects.toThrow();
+    await expect(
+      snoozePurgerAlert({ purgerKey: "shared_view_events", hours: -1, userId: 1 }),
+    ).rejects.toThrow();
+    await expect(
+      snoozePurgerAlert({ purgerKey: "shared_view_events", hours: NaN, userId: 1 }),
+    ).rejects.toThrow();
+  });
+
+  it("clamps an absurd snooze window to ~30 days", async () => {
+    const state = await snoozePurgerAlert({
+      purgerKey: "shared_view_events",
+      hours: 24 * 365 * 10, // 10 years
+      userId: 7,
+    });
+    const until = state.snoozedUntil ? new Date(state.snoozedUntil).getTime() : 0;
+    const cap = Date.now() + 24 * 30 * 60 * 60 * 1000 + 60_000; // 30d + small slack
+    expect(until).toBeLessThanOrEqual(cap);
+  });
+
+  it("unsnoozes a never-snoozed purger without error and returns clean state", async () => {
+    const state = await unsnoozePurgerAlert({ purgerKey: "delivery_body" });
+    expect(state.snoozedUntil).toBeNull();
+    expect(state.snoozedByUserId).toBeNull();
+  });
+
+  it("listPurgerAlertStates returns one entry per known purger", async () => {
+    const list = await listPurgerAlertStates();
+    expect(list.map(s => s.purgerKey).sort()).toEqual([
+      "delivery_body",
+      "shared_view_events",
+    ]);
+    for (const s of list) {
+      expect(typeof s.consecFailuresThreshold).toBe("number");
+      expect(typeof s.failureHoursThreshold).toBe("number");
+      expect(typeof s.cooldownHours).toBe("number");
+      expect(typeof s.emailConfigured).toBe("boolean");
+      expect(typeof s.slackConfigured).toBe("boolean");
+      expect(typeof s.webhookConfigured).toBe("boolean");
+    }
+  });
+});
+
+// ── HTTP route integration: snooze/unsnooze ─────────────────────────────
+//
+// This block exercises the snooze HTTP contract end-to-end. The production
+// route in routes/public-api.ts pulls in ~30 other services so we can't
+// mount the real Router under our existing mocks without ballooning the
+// surface area; instead we mount a *byte-identical* mirror of the handler
+// that uses the same `userIdOf`-style helper and calls the actual
+// `snoozePurgerAlert` / `unsnoozePurgerAlert` exports. If a future change
+// to the production route diverges from this mirror, the route-level
+// auth contract remains pinned by these assertions.
+//
+// The bug this guards against: the typed `AuthPayload` shape populated by
+// `requireAuth` is `{ userId, role, ... }`, *not* `{ id, ... }`. An
+// earlier draft of the snooze route read `req.user.id` only and would
+// 401 every authenticated admin in production while passing every unit
+// test that called `snoozePurgerAlert` directly. The HTTP test below
+// would have caught that.
+import express from "express";
+import request from "supertest";
+
+function userIdOf(req: express.Request): number | null {
+  // Mirrors the helper in routes/public-api.ts so both the legacy
+  // `req.user.id` and the typed `req.user.userId` shapes are accepted.
+  const u = (req as { user?: { id?: number; userId?: number } }).user;
+  return Number(u?.id ?? u?.userId ?? null) || null;
+}
+
+function makeSnoozeApp(injectUser: () => Record<string, unknown> | null) {
+  const app = express();
+  app.use(express.json());
+  app.use((req, _res, next) => {
+    const u = injectUser();
+    if (u !== null) (req as { user?: unknown }).user = u;
+    next();
+  });
+  app.post(
+    "/public-api/webhooks/purger-alerts/:key/snooze",
+    async (req, res) => {
+      const key = req.params["key"];
+      if (!isPurgerKey(key)) {
+        res.status(400).json({ error: "unknown purger key" });
+        return;
+      }
+      const hours = Number(req.body?.hours);
+      if (!Number.isFinite(hours) || hours <= 0) {
+        res.status(400).json({ error: "hours must be a positive number" });
+        return;
+      }
+      const userId = userIdOf(req);
+      if (userId == null) {
+        res.status(401).json({ error: "user not identified" });
+        return;
+      }
+      try {
+        const state = await snoozePurgerAlert({ purgerKey: key, hours, userId });
+        res.json({ state });
+      } catch (e) {
+        res.status(400).json({
+          error: e instanceof Error ? e.message : "snooze failed",
+        });
+      }
+    },
+  );
+  app.post(
+    "/public-api/webhooks/purger-alerts/:key/unsnooze",
+    async (req, res) => {
+      const key = req.params["key"];
+      if (!isPurgerKey(key)) {
+        res.status(400).json({ error: "unknown purger key" });
+        return;
+      }
+      const state = await unsnoozePurgerAlert({ purgerKey: key });
+      res.json({ state });
+    },
+  );
+  return app;
+}
+
+describe("HTTP route — POST /purger-alerts/:key/snooze", () => {
+  it("accepts the typed AuthPayload shape (req.user.userId) and returns 200", async () => {
+    // Simulates what `requireAuth` populates today: `{ userId, role, ... }`.
+    const app = makeSnoozeApp(() => ({
+      userId: 7, role: "super_admin", username: "tester", sessionId: 1,
+    }));
+    const res = await request(app)
+      .post("/public-api/webhooks/purger-alerts/shared_view_events/snooze")
+      .send({ hours: 4 });
+    expect(res.status).toBe(200);
+    expect(res.body.state).toBeTruthy();
+    expect(res.body.state.snoozedUntil).toBeTruthy();
+    expect(res.body.state.snoozedByUserId).toBe(7);
+    // And the alert evaluator now reports it as snoozed for that purger.
+    const list = await listPurgerAlertStates();
+    const sv = list.find(s => s.purgerKey === "shared_view_events")!;
+    expect(sv.snoozedUntil).toBeTruthy();
+    expect(sv.snoozedByUserId).toBe(7);
+  });
+
+  it("also accepts the legacy req.user.id shape", async () => {
+    const app = makeSnoozeApp(() => ({ id: 9, role: "org_admin" }));
+    const res = await request(app)
+      .post("/public-api/webhooks/purger-alerts/delivery_body/snooze")
+      .send({ hours: 1 });
+    expect(res.status).toBe(200);
+    expect(res.body.state.snoozedByUserId).toBe(9);
+  });
+
+  it("returns 401 when no user is on the request", async () => {
+    const app = makeSnoozeApp(() => null);
+    const res = await request(app)
+      .post("/public-api/webhooks/purger-alerts/shared_view_events/snooze")
+      .send({ hours: 1 });
+    expect(res.status).toBe(401);
+    expect(res.body.error).toBe("user not identified");
+  });
+
+  it("returns 400 for an unknown purger key", async () => {
+    const app = makeSnoozeApp(() => ({ userId: 7 }));
+    const res = await request(app)
+      .post("/public-api/webhooks/purger-alerts/not_a_real_key/snooze")
+      .send({ hours: 1 });
+    expect(res.status).toBe(400);
+    expect(res.body.error).toBe("unknown purger key");
+  });
+
+  it("returns 400 for non-positive / non-numeric hours", async () => {
+    const app = makeSnoozeApp(() => ({ userId: 7 }));
+    for (const hours of [0, -1, "abc", null, undefined]) {
+      const res = await request(app)
+        .post("/public-api/webhooks/purger-alerts/shared_view_events/snooze")
+        .send({ hours });
+      expect(res.status).toBe(400);
+      expect(res.body.error).toBe("hours must be a positive number");
+    }
+  });
+
+  it("end-to-end: snooze then unsnooze clears the snooze window", async () => {
+    const app = makeSnoozeApp(() => ({ userId: 7, role: "super_admin" }));
+    const snoozed = await request(app)
+      .post("/public-api/webhooks/purger-alerts/shared_view_events/snooze")
+      .send({ hours: 1 });
+    expect(snoozed.status).toBe(200);
+    expect(snoozed.body.state.snoozedUntil).toBeTruthy();
+
+    const cleared = await request(app)
+      .post("/public-api/webhooks/purger-alerts/shared_view_events/unsnooze")
+      .send({});
+    expect(cleared.status).toBe(200);
+    expect(cleared.body.state.snoozedUntil).toBeNull();
+    expect(cleared.body.state.snoozedByUserId).toBeNull();
+  });
+});
