@@ -448,8 +448,11 @@ vi.mock("@/lib/authFetch", () => ({
     // of undefined). Return a blank, well-typed bundle by default so every
     // test using `renderPage()` hydrates cleanly. Tests that want to pin
     // non-blank server filters can intercept this URL ahead of the
-    // catch-all in the future; today none do.
+    // catch-all in the future; today none do. PUT/DELETE just need to
+    // succeed so the page's update-on-edit and clear-on-reset paths don't
+    // explode either.
     if (url.includes("/public-api/webhooks/audit-history/filters")) {
+      if (method === "PUT" || method === "DELETE") return json({ ok: true });
       return json({
         filters: { actorUserId: null, viewName: "", action: "all" },
       });
@@ -458,11 +461,13 @@ vi.mock("@/lib/authFetch", () => ({
   }),
 }));
 
-// Task #498: tests that exercise the SSE useEffect need a truthy
-// accessToken to get past the early-return guard. Hoist a mutable
-// auth state so individual tests can opt in (default `null` mirrors
-// the previous mock, where `accessToken` was undefined and the SSE
-// loop never ran).
+// Task #497 / #498: tests that exercise the SSE useEffect need a
+// truthy accessToken to get past the early-return guard. Hoist a
+// mutable auth state so individual tests can opt in (default `null`
+// mirrors the previous mock, where `accessToken` was undefined and
+// the SSE loop never ran). Task #497 surfaces a "Reconnecting…"
+// badge tied to `sharedSseConnected` and Task #498 adds the
+// opportunistic-reconnect path; both tests share this hoisted slot.
 const { authState } = vi.hoisted(() => ({
   authState: { accessToken: null as string | null },
 }));
@@ -5030,5 +5035,151 @@ describe("Task #498: SSE opportunistic reconnect on online / visibilitychange", 
       document.dispatchEvent(new Event("visibilitychange"));
     });
     expect(sharedViewsInstances().length).toBe(1);
+  });
+});
+
+// Task #497 — the audit history card surfaces a small "Reconnecting…"
+// badge whenever the realtime SSE channel for shared-view events is
+// down. The data still catches up via the 60s REST poll, but for up
+// to a minute the panel LOOKS live while it isn't, so an admin can
+// reasonably double-edit a shared view someone else just touched.
+// These tests pin the badge to `sharedSseConnected`: visible when
+// the SSE has not (yet) ack'd a `ready` frame, and gone the moment
+// it does.
+describe("WebhookSubscriptions realtime offline indicator", () => {
+  beforeEach(() => {
+    // Run with real timers so the SSE retry path's `setTimeout`
+    // doesn't fire mid-test and reset things; this suite only
+    // cares about the synchronous `setSharedSseConnected(...)`
+    // edges, not the reconnect schedule.
+    vi.useRealTimers();
+    vi.setSystemTime(NOW);
+  });
+
+  afterEach(() => {
+    cleanup();
+    vi.useRealTimers();
+    vi.unstubAllGlobals();
+    vi.clearAllMocks();
+    authState.accessToken = null;
+    sharedViewEventsHead = { events: [], nextCursor: 0, oldestId: null };
+    sharedViewEventsOlder = {};
+    sharedViewsRows = [];
+    sharedViewEventsHeadShouldFail = false;
+    subsListResponse = { rows: [] };
+    deliveriesListResponse = {
+      rows: [],
+      total: 0,
+      unfilteredTotal: 0,
+      limit: 50,
+      offset: 0,
+    };
+    toastSpy.mockClear();
+    window.localStorage.clear();
+    window.history.replaceState(null, "", "/");
+  });
+
+  it("shows the Reconnecting badge while the SSE channel hasn't connected", async () => {
+    // No accessToken → the SSE useEffect bails out at the early
+    // guard, so `sharedSseConnected` stays at its initial `false`.
+    // The badge MUST surface in that state — that's the whole
+    // point of Task #497, so an admin doesn't mistake "no fresh
+    // row" for "no peer activity".
+    renderPage();
+    await screen.findByTestId("card-shared-view-history");
+    expect(
+      screen.getByTestId("badge-shared-view-history-realtime-offline"),
+    ).toBeInTheDocument();
+    expect(
+      screen.getByTestId("badge-shared-view-history-realtime-offline"),
+    ).toHaveTextContent(/Reconnecting/i);
+  });
+
+  it("hides the badge once SSE 'ready' fires and brings it back on error", async () => {
+    // Provide a token so the SSE useEffect actually creates the
+    // EventSource (otherwise it bails before reaching `connect()`),
+    // and stub a controllable EventSource so the test can flip the
+    // `ready` / `onerror` lifecycle deterministically.
+    authState.accessToken = "test-access-token";
+
+    type Listener = (e: unknown) => void;
+    // Track every fake EventSource the page constructs so the test
+    // can reach into the latest one (the SSE useEffect tears down +
+    // rebuilds on retry) and dispatch its captured listeners.
+    const instances: FakeEventSource[] = [];
+    class FakeEventSource {
+      url: string;
+      listeners: Record<string, Listener[]> = {};
+      // The page assigns `es.onerror = () => { ... }` directly rather
+      // than via addEventListener, so a plain mutable field is enough
+      // to capture it for later replay from the test.
+      onerror: ((e: unknown) => void) | null = null;
+      close = vi.fn();
+      constructor(url: string) {
+        this.url = url;
+        instances.push(this);
+      }
+      addEventListener(name: string, cb: Listener) {
+        (this.listeners[name] ??= []).push(cb);
+      }
+      removeEventListener(name: string, cb: Listener) {
+        const arr = this.listeners[name];
+        if (!arr) return;
+        const idx = arr.indexOf(cb);
+        if (idx >= 0) arr.splice(idx, 1);
+      }
+    }
+    vi.stubGlobal("EventSource", FakeEventSource);
+
+    renderPage();
+    await screen.findByTestId("card-shared-view-history");
+
+    // Initial render: SSE hasn't dispatched `ready` yet, so the
+    // badge should be visible — same state as test #1.
+    expect(
+      screen.getByTestId("badge-shared-view-history-realtime-offline"),
+    ).toBeInTheDocument();
+    // The page builds two EventSource connections — one for shared
+    // saved-view events (the channel this badge tracks) and one for
+    // public-API webhook deliveries. We only need to flip the first
+    // one's lifecycle since `sharedSseConnected` is owned by that
+    // useEffect alone.
+    expect(instances.length).toBeGreaterThan(0);
+    const sharedEsIdx = instances.findIndex((i) =>
+      i.url.includes("/saved-views/events/stream"),
+    );
+    expect(sharedEsIdx).toBeGreaterThanOrEqual(0);
+
+    // Dispatch the server's `ready` frame on the EventSource the
+    // page constructed. The handler the page registered flips
+    // `sharedSseConnected` to true, which should hide the badge.
+    await act(async () => {
+      const live = instances[sharedEsIdx];
+      const cbs = live.listeners["ready"] ?? [];
+      cbs.forEach((cb) => cb({}));
+    });
+
+    await waitFor(() => {
+      expect(
+        screen.queryByTestId("badge-shared-view-history-realtime-offline"),
+      ).not.toBeInTheDocument();
+    });
+
+    // Simulate the socket dropping. The page's `onerror` handler
+    // closes the source, flips `sharedSseConnected` back to false
+    // and schedules a retry; the badge should reappear immediately.
+    await act(async () => {
+      const live = instances[sharedEsIdx];
+      live.onerror?.({});
+      // Yield once so React commits the false-state re-render
+      // inside this act() block before waitFor starts polling.
+      await Promise.resolve();
+    });
+
+    await waitFor(() => {
+      expect(
+        screen.getByTestId("badge-shared-view-history-realtime-offline"),
+      ).toBeInTheDocument();
+    });
   });
 });

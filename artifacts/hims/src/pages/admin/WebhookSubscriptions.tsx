@@ -9799,7 +9799,29 @@ export default function WebhookSubscriptions() {
       <Card data-testid="card-shared-view-history">
         <CardHeader className="flex flex-row items-start justify-between gap-4">
           <div>
-            <CardTitle>Recent shared-view changes</CardTitle>
+            <div className="flex items-center gap-2">
+              <CardTitle>Recent shared-view changes</CardTitle>
+              {/* Task #497 — when the realtime push channel drops, the
+                  panel falls back to the 60s REST poll. The data still
+                  catches up but for up to a minute the card LOOKS live
+                  while it isn't, so an admin can reasonably assume "no
+                  new row = no peer activity" and double-edit a shared
+                  view someone else just touched. Surface a small
+                  "Reconnecting…" badge whenever `sharedSseConnected`
+                  is false; it clears the moment the SSE re-attaches
+                  (the `ready` listener flips the state back to true). */}
+              {!sharedSseConnected && (
+                <Badge
+                  variant="outline"
+                  className="gap-1 text-xs"
+                  title="Live updates are temporarily offline. The panel is still refreshing every 60 seconds in the background."
+                  data-testid="badge-shared-view-history-realtime-offline"
+                >
+                  <RotateCw className="h-3 w-3 animate-spin" aria-hidden="true" />
+                  Reconnecting…
+                </Badge>
+              )}
+            </div>
             <CardDescription>
               {auditHistoryQuery.isLoading
                 ? "Loading recent changes…"
