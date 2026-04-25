@@ -5388,11 +5388,31 @@ export default function WebhookSubscriptions() {
   // lives on the server, so we don't need to thread the user id into
   // the cache key. staleTime mirrors the saved-views/default-view
   // queries (small per-user metadata, refetch on focus is overkill).
+  //
+  // Task #492 — admins can expand the list to fetch the full archive
+  // (up to the service-side cap of 50, which matches the table's
+  // 10-row + 30-day keep window in practice). The collapsed view
+  // keeps the dialog short for the common case; the "Show all N
+  // changes" link below the rows flips `historyExpanded`, which
+  // bumps the URL's `limit` query param and re-fetches via the
+  // cache key. We deliberately do NOT page incrementally — the
+  // service caps at 50 and offers no offset, so fetching the whole
+  // window in one shot is both simpler and matches what the admin
+  // expects ("show me the rest"). Other cache invalidations key off
+  // just the prefix `["public-api-webhooks-default-view-history"]`
+  // so they continue to invalidate this query regardless of the
+  // expanded flag (React Query uses prefix-matching by default).
+  const HISTORY_DEFAULT_LIMIT = 5;
+  const HISTORY_EXPANDED_LIMIT = 50;
+  const [historyExpanded, setHistoryExpanded] = useState(false);
+  const historyFetchLimit = historyExpanded
+    ? HISTORY_EXPANDED_LIMIT
+    : HISTORY_DEFAULT_LIMIT;
   const defaultViewHistoryQuery = useQuery<DefaultViewHistoryResponse>({
-    queryKey: ["public-api-webhooks-default-view-history"],
+    queryKey: ["public-api-webhooks-default-view-history", historyFetchLimit],
     queryFn: () =>
       jsonFetch<DefaultViewHistoryResponse>(
-        "/public-api/webhooks/default-view/history?limit=5",
+        `/public-api/webhooks/default-view/history?limit=${historyFetchLimit}`,
       ),
     enabled: manageViewsOpen,
     staleTime: 60_000,
@@ -5700,6 +5720,15 @@ export default function WebhookSubscriptions() {
     setPinnedKeyboardDragOriginal(null);
     setPinnedKeyboardDragOrigIndex(null);
     setPinnedSrAnnouncement("");
+    // Task #492: every fresh open of the dialog starts with the
+    // history list collapsed to its default page-cap so admins
+    // don't reopen into a long expanded list from a previous
+    // session. The Cancel button bypasses Radix's onOpenChange
+    // (it sets manageViewsOpen=false directly), so we can't rely
+    // on the close handler alone to reset this — resetting on
+    // open closes that gap regardless of which path tore the
+    // dialog down.
+    setHistoryExpanded(false);
     // Task #318: a regular "Manage views" click opens at the top of
     // the dialog as before; only the "N hidden" indicator path sets
     // this flag so the effect below scrolls to the Hidden shared
@@ -12662,7 +12691,7 @@ export default function WebhookSubscriptions() {
         </DialogContent>
       </Dialog>
 
-      <Dialog open={manageViewsOpen} onOpenChange={(open) => { if (!open) { setManageViewsOpen(false); setManageViewsError(null); setKeyboardDragOriginal(null); setKeyboardDragOrigIndex(null); setSrAnnouncement(""); setPinnedKeyboardDragOriginal(null); setPinnedKeyboardDragOrigIndex(null); setPinnedSrAnnouncement(""); setScrollToHiddenSharedOnOpen(false); setConfirmUnhideAllShared(false); } }}>
+      <Dialog open={manageViewsOpen} onOpenChange={(open) => { if (!open) { setManageViewsOpen(false); setManageViewsError(null); setKeyboardDragOriginal(null); setKeyboardDragOrigIndex(null); setSrAnnouncement(""); setPinnedKeyboardDragOriginal(null); setPinnedKeyboardDragOrigIndex(null); setPinnedSrAnnouncement(""); setScrollToHiddenSharedOnOpen(false); setConfirmUnhideAllShared(false); setHistoryExpanded(false); } }}>
         <DialogContent
           data-testid="dialog-manage-saved-views"
           onEscapeKeyDown={(e) => {
@@ -13397,14 +13426,67 @@ export default function WebhookSubscriptions() {
                     // admin knows there's more breadcrumb than the
                     // dialog is showing — and so the "Remove all N
                     // changes" confirm below isn't a surprise.
+                    //
+                    // Task #492 — make the hint actionable: a
+                    // "Show all N changes" link bumps the GET's
+                    // `limit` (capped at 50 by the service) and
+                    // re-fetches so the admin can actually browse
+                    // and one-click restore the older archives that
+                    // previously sat hidden behind the cap. Rendered
+                    // as a link rather than a primary button because
+                    // it's a disclosure affordance, not authoring,
+                    // and sits inline with the hint so the eye reads
+                    // "+N older not shown — show all" as one phrase.
                     <p
                       className="text-xs italic text-muted-foreground"
                       data-testid="text-default-view-history-more"
                     >
                       +{hiddenHistory} older change
                       {hiddenHistory === 1 ? "" : "s"} not shown
+                      {!historyExpanded && (
+                        <>
+                          {" — "}
+                          <Button
+                            type="button"
+                            variant="link"
+                            size="sm"
+                            className="h-auto p-0 text-xs italic align-baseline"
+                            onClick={() => setHistoryExpanded(true)}
+                            title={`Load all ${totalHistory} archived defaults so you can browse and restore the older ones too.`}
+                            data-testid="button-show-all-default-view-history"
+                          >
+                            Show all {totalHistory} change
+                            {totalHistory === 1 ? "" : "s"}
+                          </Button>
+                        </>
+                      )}
                     </p>
                   )}
+                  {historyExpanded &&
+                    !isLoading &&
+                    !isError &&
+                    rows.length > HISTORY_DEFAULT_LIMIT && (
+                      // Task #492 — let admins collapse the expanded
+                      // list back to the default short window. Only
+                      // shown after expansion AND when the rendered
+                      // list is actually longer than the collapsed
+                      // cap, so the link doesn't dangle in cases
+                      // where the expanded fetch returned ≤5 rows
+                      // (nothing meaningful to collapse).
+                      <p className="text-xs italic text-muted-foreground">
+                        <Button
+                          type="button"
+                          variant="link"
+                          size="sm"
+                          className="h-auto p-0 text-xs italic align-baseline"
+                          onClick={() => setHistoryExpanded(false)}
+                          title="Collapse the list back to the most recent few changes."
+                          data-testid="button-show-fewer-default-view-history"
+                        >
+                          Show fewer
+                        </Button>
+                      </p>
+                    )}
                   {canClearHistory && (
                     // Task #369 — small "Clear history" link gated by
                     // an AlertDialog so a misclick doesn't nuke the
