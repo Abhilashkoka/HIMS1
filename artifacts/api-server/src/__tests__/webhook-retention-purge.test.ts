@@ -550,23 +550,55 @@ describe("getDeliveryBodyPurgeHistory", () => {
     const h = await getDeliveryBodyPurgeHistory();
     expect(h.runs.length).toBe(3);
     // newest first
-    expect(h.runs[0]!.success).toBe(true);
+    // Task #501: payload now uses `status: "ok" | "error"` to mirror
+    // the shared-view-events purger (Task #428) so the admin chart
+    // can colour failed ticks red and surface the error in the
+    // tooltip with the same code path on both sub-cards.
+    expect(h.runs[0]!.status).toBe("ok");
     expect(h.runs[0]!.error).toBeNull();
-    expect(h.runs[1]!.success).toBe(false);
+    expect(h.runs[1]!.status).toBe("error");
     expect(h.runs[1]!.error).toMatch(/simulated/);
-    expect(h.runs[2]!.success).toBe(true);
+    expect(h.runs[2]!.status).toBe("ok");
   });
 });
 
 describe("getDeliveryBodyRetentionStats stalls24h + recentTicks", () => {
-  it("returns recentTicks newest-first with success flags", async () => {
+  it("returns recentTicks newest-first with status flags", async () => {
     await purgeOldDeliveryBodies({ retentionDays: 30 });
     failNextPurge = true;
     await expect(purgeOldDeliveryBodies({ retentionDays: 30 })).rejects.toThrow();
     await purgeOldDeliveryBodies({ retentionDays: 30 });
     const stats = await getDeliveryBodyRetentionStats(1);
     expect(stats.recentTicks.length).toBe(3);
-    expect(stats.recentTicks.map(t => t.success)).toEqual([true, false, true]);
+    // Task #501: recentTicks now uses `status: "ok" | "error"` to
+    // mirror the shared-view-events purger payload shape.
+    expect(stats.recentTicks.map(t => t.status)).toEqual(["ok", "error", "ok"]);
+  });
+
+  it("Task #501: surfaces lastTickStatus=\"error\" + lastTickError after a failed tick", async () => {
+    await purgeOldDeliveryBodies({ retentionDays: 30 });
+    failNextPurge = true;
+    await expect(purgeOldDeliveryBodies({ retentionDays: 30 })).rejects.toThrow();
+    const stats = await getDeliveryBodyRetentionStats(1);
+    expect(stats.lastTickStatus).toBe("error");
+    expect(stats.lastTickError).toMatch(/simulated purge failure/);
+    expect(stats.lastTickAt).not.toBeNull();
+  });
+
+  it("Task #501: a successful tick after a failure resets lastTickStatus to ok and clears lastTickError", async () => {
+    failNextPurge = true;
+    await expect(purgeOldDeliveryBodies({ retentionDays: 30 })).rejects.toThrow();
+    await purgeOldDeliveryBodies({ retentionDays: 30 });
+    const stats = await getDeliveryBodyRetentionStats(1);
+    expect(stats.lastTickStatus).toBe("ok");
+    expect(stats.lastTickError).toBeNull();
+  });
+
+  it("Task #501: lastTickStatus is null when no ticks have been recorded", async () => {
+    const stats = await getDeliveryBodyRetentionStats(1);
+    expect(stats.lastTickStatus).toBeNull();
+    expect(stats.lastTickAt).toBeNull();
+    expect(stats.lastTickError).toBeNull();
   });
 
   it("counts errored ticks within the last 24h as stalls", async () => {

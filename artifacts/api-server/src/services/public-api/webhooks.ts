@@ -1951,6 +1951,13 @@ export async function purgeOldDeliveryBodies(opts: {
  * Returns up to `limit` rows (clamped to [1, PURGE_RUNS_HISTORY_CAP]).
  * Not org-scoped — the purger itself is global (one process tick
  * affects every org's old delivery rows) so the history is global too.
+ *
+ * Each run carries a `status: "ok" | "error"` derived from the
+ * underlying `success` column plus the captured `error` message.
+ * Mirrors the shared-view-events purger payload shape (Task #501)
+ * so the admin Webhooks page can consume both purgers' tick history
+ * with the same chart code path — failed ticks render as red bars
+ * with the error in the tooltip on both sub-cards.
  */
 export async function getDeliveryBodyPurgeHistory(
   opts: { limit?: number } = {},
@@ -1959,7 +1966,12 @@ export async function getDeliveryBodyPurgeHistory(
     ranAt: string;
     cleared: number;
     durationMs: number;
-    success: boolean;
+    // "ok" for a successful purge, "error" when the SQL/state-row
+    // write threw. Treat unknown/null as "ok" so legacy rows recorded
+    // before the success column was added (Task #428) don't render as
+    // a sea of red. The accompanying `error` carries the truncated
+    // message; null on successful ticks.
+    status: "ok" | "error";
     error: string | null;
   }>;
   cap: number;
@@ -1994,7 +2006,9 @@ export async function getDeliveryBodyPurgeHistory(
         : new Date(row.ran_at).toISOString(),
       cleared: Number(row.cleared ?? 0),
       durationMs: Number(row.duration_ms ?? 0),
-      success: row.success !== false,
+      // Treat unknown/null as success so legacy rows recorded before
+      // the success column was added don't render as a sea of red.
+      status: row.success === false ? "error" : "ok",
       error: row.error ?? null,
     })),
   };
@@ -2048,7 +2062,11 @@ export async function getDeliveryBodyRetentionStats(orgId: number): Promise<{
     ranAt: string;
     cleared: number;
     durationMs: number;
-    success: boolean;
+    // "ok" for a successful purge, "error" when the SQL/state-row
+    // write threw. Mirrors the shared-view-events purger payload
+    // shape (Task #501) so the sparkline/chart consume the same
+    // status field on both purgers.
+    status: "ok" | "error";
   }>;
   // How long this API process has been up (Task #366). The admin UI
   // gates the "purger hasn't run since startup" stall warning on this
@@ -2056,6 +2074,19 @@ export async function getDeliveryBodyRetentionStats(orgId: number): Promise<{
   // every tab navigation and so used to silently swallow the warning
   // for any admin who opened the page right after a server restart.
   processUptimeMs: number;
+  // Outcome of the most recent purge tick (Task #501, mirrors
+  // shared-view events Task #428). Pulled from the rolling history
+  // table, which records BOTH successful and failed ticks (the
+  // singleton state row only advances on success so `lastPurgeAt`
+  // alone can't distinguish a stalled purger from a freshly errored
+  // one). When the latest tick errored, the admin UI escalates the
+  // existing "purger may be stale" amber banner to a red error
+  // banner and surfaces the captured error message so admins can act
+  // without diving into server logs. Null when no ticks have been
+  // recorded yet.
+  lastTickStatus: "ok" | "error" | null;
+  lastTickAt: string | null;
+  lastTickError: string | null;
 }> {
   await bootstrapWebhooks();
   const retentionDays = readRetentionDays();
@@ -2119,9 +2150,12 @@ export async function getDeliveryBodyRetentionStats(orgId: number): Promise<{
   // render a compact sparkline + "N stalls in last 24h" badge without
   // a second round-trip. A "stall" is either an errored tick or a gap
   // between successive ticks longer than 2× the configured interval —
-  // both indicate the purger isn't keeping up.
+  // both indicate the purger isn't keeping up. We also pull `error`
+  // here so the most recent tick's captured error message can be
+  // surfaced on the staleness banner (Task #501) without a second
+  // round-trip.
   const histRes = await db.execute(sql`
-    SELECT ran_at, cleared, duration_ms, success
+    SELECT ran_at, cleared, duration_ms, success, error
     FROM webhook_purge_runs
     ORDER BY id DESC
     LIMIT 50
@@ -2132,13 +2166,18 @@ export async function getDeliveryBodyRetentionStats(orgId: number): Promise<{
       cleared: number | string;
       duration_ms: number | string;
       success: boolean | null;
+      error: string | null;
     }>;
   }).rows;
   const recentTicks = histRows.map((rr) => ({
     ranAt: rr.ran_at instanceof Date ? rr.ran_at.toISOString() : new Date(rr.ran_at).toISOString(),
     cleared: Number(rr.cleared ?? 0),
     durationMs: Number(rr.duration_ms ?? 0),
-    success: rr.success !== false,
+    // Treat unknown/null as success so legacy rows recorded before
+    // the success column was added (Task #428) don't render as a
+    // sea of red. Mirrors the shared-view-events purger payload
+    // shape so the sparkline and chart consume the same status field.
+    status: (rr.success === false ? "error" : "ok") as "ok" | "error",
   }));
   const cutoff = Date.now() - 24 * 60 * 60 * 1000;
   const stallGapThreshold = Math.max(purgeIntervalMs, 0) * 2;
@@ -2152,12 +2191,31 @@ export async function getDeliveryBodyRetentionStats(orgId: number): Promise<{
     const t = recentTicks[i]!;
     const tMs = new Date(t.ranAt).getTime();
     if (tMs < cutoff) break;
-    if (!t.success) stalls24h++;
+    if (t.status === "error") stalls24h++;
     const next = recentTicks[i + 1];
     if (next && stallGapThreshold > 0) {
       const gap = tMs - new Date(next.ranAt).getTime();
       if (gap > stallGapThreshold) stalls24h++;
     }
+  }
+
+  // Task #501: pull the most recent tick's status + captured error so
+  // the staleness banner can escalate to a red error tone when the
+  // latest prune failed. The singleton `webhook_purge_state` row only
+  // advances on a successful tick, so a freshly-errored tick would
+  // otherwise look identical to a stalled one. histRows is already
+  // ordered newest-first; reuse the head row instead of issuing
+  // another round-trip. Mirrors the shared-view events implementation.
+  let lastTickStatus: "ok" | "error" | null = null;
+  let lastTickAt: string | null = null;
+  let lastTickError: string | null = null;
+  const lastTickRow = histRows[0];
+  if (lastTickRow) {
+    lastTickStatus = lastTickRow.success === false ? "error" : "ok";
+    lastTickAt = lastTickRow.ran_at instanceof Date
+      ? lastTickRow.ran_at.toISOString()
+      : new Date(lastTickRow.ran_at).toISOString();
+    lastTickError = lastTickRow.error ?? null;
   }
 
   return {
@@ -2177,6 +2235,9 @@ export async function getDeliveryBodyRetentionStats(orgId: number): Promise<{
     // "no tick recorded" stall banner on the API replica's lifetime
     // rather than the browser tab's. process.uptime() is in seconds.
     processUptimeMs: Math.round(process.uptime() * 1000),
+    lastTickStatus,
+    lastTickAt,
+    lastTickError,
   };
 }
 

@@ -545,7 +545,10 @@ function PurgeTickHistory({
   ticks,
   stalls24h,
 }: {
-  ticks: Array<{ ranAt: string; cleared: number; durationMs: number; success: boolean }>;
+  // Task #501: shape now mirrors the shared-view-events purger payload
+  // (`status: "ok" | "error"`) so both purgers' history feeds use the
+  // same field names. Failed ticks render as red bars in the sparkline.
+  ticks: Array<{ ranAt: string; cleared: number; durationMs: number; status: "ok" | "error" }>;
   stalls24h: number;
 }) {
   // ticks come newest-first from the API; render oldest-left so the
@@ -581,7 +584,8 @@ function PurgeTickHistory({
       >
         {ordered.map((t, i) => {
           const heightPct = Math.max(8, Math.round((t.cleared / maxCleared) * 100));
-          const fill = !t.success
+          const failed = t.status === "error";
+          const fill = failed
             ? "bg-red-500 dark:bg-red-400"
             : t.cleared === 0
             ? "bg-muted-foreground/30"
@@ -592,10 +596,10 @@ function PurgeTickHistory({
               className={`flex-1 min-w-[2px] rounded-sm ${fill}`}
               style={{ height: `${heightPct}%` }}
               title={`${new Date(t.ranAt).toLocaleString()} — ${
-                t.success ? `cleared ${t.cleared} in ${t.durationMs}ms` : "failed"
+                failed ? "failed" : `cleared ${t.cleared} in ${t.durationMs}ms`
               }`}
               data-testid={`bar-purge-tick-${i}`}
-              data-success={t.success ? "1" : "0"}
+              data-status={t.status}
             />
           );
         })}
@@ -6186,7 +6190,10 @@ export default function WebhookSubscriptions() {
       ranAt: string;
       cleared: number;
       durationMs: number;
-      success: boolean;
+      // Task #501: shape now mirrors the shared-view-events purger
+      // payload (`status: "ok" | "error"`) so failed ticks render as
+      // red bars on the sparkline below.
+      status: "ok" | "error";
     }>;
     bytesHeld: number;
     bytesHeldWarnThreshold: number;
@@ -6194,6 +6201,17 @@ export default function WebhookSubscriptions() {
     // banner instead of `performance.now()` so the warning surfaces
     // consistently regardless of when the admin opened the page.
     processUptimeMs: number;
+    // Task #501: outcome of the most recent purge tick. The
+    // singleton `lastPurgeAt` only advances on success so a freshly
+    // errored prune would otherwise look identical to a stalled one.
+    // When the latest tick errored we escalate the existing amber
+    // stale-purger banner to a red error banner and surface the
+    // captured message so admins can act without diving into server
+    // logs. Mirrors the shared-view-events retention payload (Task
+    // #428).
+    lastTickStatus: "ok" | "error" | null;
+    lastTickAt: string | null;
+    lastTickError: string | null;
   }>({
     queryKey: ["public-api-webhook-retention-stats"],
     queryFn: () => jsonFetch("/public-api/webhooks/retention-stats"),
@@ -6355,9 +6373,35 @@ export default function WebhookSubscriptions() {
   // (or the purger has never run since startup despite being armed).
   // That's a strong signal it has stalled or isn't running on this
   // replica, and it's exactly what an admin needs to know to act.
-  const purgeStaleness = useMemo(() => {
+  //
+  // Task #501 — also escalate when the most recent recorded tick
+  // ERRORED (separate from staleness, since `lastPurgeAt` only
+  // advances on a successful tick and so a freshly-errored prune
+  // would otherwise look identical to a stalled one). Errored ticks
+  // surface as a red banner that includes the captured error
+  // message; staleness stays amber. Mirrors the shared-view-events
+  // purger card's `sharedViewEventsStaleness` (Task #428).
+  const purgeStaleness = useMemo<
+    | { severity: "warning" | "error"; message: string }
+    | null
+  >(() => {
     const data = retentionQuery.data;
     if (!data) return null;
+    // Errored most-recent tick takes precedence over the staleness
+    // heuristic — a fresh error is more actionable than a stale
+    // last-success timestamp, and we want admins to see the captured
+    // message before they go hunting through server logs.
+    if (data.lastTickStatus === "error") {
+      const errSuffix = data.lastTickError
+        ? ` Error: ${data.lastTickError}`
+        : "";
+      return {
+        severity: "error",
+        message:
+          `The delivery-body purger errored on its most recent tick. ` +
+          `Subsequent ticks may continue to fail until the underlying issue is resolved.${errSuffix}`,
+      };
+    }
     const interval = data.purgeIntervalMs;
     if (!Number.isFinite(interval) || interval <= 0) return null;
     const threshold = interval * 2;
@@ -6378,14 +6422,22 @@ export default function WebhookSubscriptions() {
         : 0;
       const noTickThreshold = Math.max(threshold, NO_TICK_MIN_THRESHOLD_MS);
       if (uptimeMs > noTickThreshold) {
-        return "The purger hasn't run since startup. It may be misconfigured or not armed on this replica.";
+        return {
+          severity: "warning",
+          message:
+            "The purger hasn't run since startup. It may be misconfigured or not armed on this replica.",
+        };
       }
       return null;
     }
     const age = Date.now() - new Date(data.lastPurgeAt).getTime();
     if (age > threshold) {
       const mins = Math.round(interval / 60_000);
-      return `Last purge was ${lastPurgeRelative}, which is more than 2× the configured interval (${mins} minute${mins === 1 ? "" : "s"}). The purger may have stalled.`;
+      return {
+        severity: "warning",
+        message:
+          `Last purge was ${lastPurgeRelative}, which is more than 2× the configured interval (${mins} minute${mins === 1 ? "" : "s"}). The purger may have stalled.`,
+      };
     }
     return null;
   }, [retentionQuery.data, retentionQuery.dataUpdatedAt, lastPurgeRelative]);
@@ -6510,7 +6562,17 @@ export default function WebhookSubscriptions() {
   // Recent purger ticks for the trend chart. Org/super admins only —
   // matches the server-side role gate on /webhooks/purge-history.
   const purgeHistoryQuery = useQuery<{
-    runs: Array<{ ranAt: string; cleared: number; durationMs: number }>;
+    // Task #501: each run carries its outcome + captured error (mirrors
+    // the shared-view-events purge-history payload added in Task #428)
+    // so the trend chart can render failed ticks as red bars and surface
+    // the error in the hover tooltip.
+    runs: Array<{
+      ranAt: string;
+      cleared: number;
+      durationMs: number;
+      status: "ok" | "error";
+      error: string | null;
+    }>;
     cap: number;
     batchCap: number;
   }>({
@@ -6542,11 +6604,25 @@ export default function WebhookSubscriptions() {
         cleared: r.cleared,
         durationMs: r.durationMs,
         nearCap: r.cleared >= nearCapThreshold,
+        // Task #501: carry the per-tick outcome/error through to the
+        // chart Cell colouring + custom tooltip.
+        status: r.status,
+        error: r.error,
       }));
   }, [purgeHistoryQuery.data]);
 
   const purgeAtCapCount = useMemo(
     () => purgeChartData.filter((d) => d.nearCap).length,
+    [purgeChartData],
+  );
+
+  // Number of failed ticks in the visible window (Task #501). When
+  // non-zero we surface a small banner above the chart in addition to
+  // the red bars themselves, so admins notice the failures even if
+  // they only glance at the card. Mirrors `sharedViewEventsPurgeErrorCount`
+  // (Task #428) for the sister sub-card.
+  const purgeErrorCount = useMemo(
+    () => purgeChartData.filter((d) => d.status === "error").length,
     [purgeChartData],
   );
 
@@ -6987,12 +7063,17 @@ export default function WebhookSubscriptions() {
           ) : null}
           {purgeStaleness ? (
             <div
-              className="mt-4 flex items-start gap-2 rounded-md border border-amber-300 bg-amber-50 p-3 text-sm text-amber-900 dark:border-amber-700 dark:bg-amber-950 dark:text-amber-200"
+              className={
+                purgeStaleness.severity === "error"
+                  ? "mt-4 flex items-start gap-2 rounded-md border border-red-300 bg-red-50 p-3 text-sm text-red-900 dark:border-red-700 dark:bg-red-950 dark:text-red-200"
+                  : "mt-4 flex items-start gap-2 rounded-md border border-amber-300 bg-amber-50 p-3 text-sm text-amber-900 dark:border-amber-700 dark:bg-amber-950 dark:text-amber-200"
+              }
               data-testid="text-retention-stale-warning"
-              role="status"
+              data-severity={purgeStaleness.severity}
+              role={purgeStaleness.severity === "error" ? "alert" : "status"}
             >
               <AlertTriangle className="h-4 w-4 mt-0.5 shrink-0" />
-              <span>{purgeStaleness}</span>
+              <span>{purgeStaleness.message}</span>
             </div>
           ) : null}
           {/* Task #500: snooze/mute control for the out-of-band purger
@@ -7477,6 +7558,24 @@ export default function WebhookSubscriptions() {
                     </span>
                   </div>
                 ) : null}
+                {/*
+                  Task #501: failed-tick banner. Mirrors the
+                  shared-view-events purger card so a recurring stall
+                  is visible even when an admin only glances at the
+                  chart and doesn't notice the red bars.
+                */}
+                {purgeErrorCount > 0 ? (
+                  <div
+                    className="text-xs rounded-md border border-red-300 bg-red-50 text-red-900 dark:border-red-700 dark:bg-red-950 dark:text-red-200 px-3 py-2 flex items-start gap-2"
+                    data-testid="alert-purge-errors"
+                  >
+                    <AlertTriangle className="h-3.5 w-3.5 mt-0.5 shrink-0" />
+                    <span>
+                      <strong>{purgeErrorCount}</strong> of the last{" "}
+                      {purgeChartData.length} ticks failed. Red bars below mark the failed runs; hover for the captured error.
+                    </span>
+                  </div>
+                ) : null}
                 <div className="h-64 w-full" data-testid="chart-purge-history">
                   <ResponsiveContainer width="100%" height="100%">
                     <ComposedChart
@@ -7503,9 +7602,36 @@ export default function WebhookSubscriptions() {
                         label={{ value: "ms", angle: 90, position: "insideRight", style: { fontSize: 10 } }}
                       />
                       <Tooltip
+                        // Task #501: surface the captured error
+                        // alongside the cleared/duration values when
+                        // a tick failed. Recharts hands us the raw
+                        // row through `payload[0].payload` — render
+                        // the error as a third line so admins can
+                        // read it without diving into server logs.
+                        // Mirrors the shared-view-events chart
+                        // tooltip added in Task #428.
                         formatter={(value: number, name: string) => {
                           if (name === "Duration (ms)") return [`${value.toLocaleString()} ms`, name];
                           return [value.toLocaleString(), name];
+                        }}
+                        content={({ active, payload, label }) => {
+                          if (!active || !payload || payload.length === 0) return null;
+                          const row = payload[0]?.payload as
+                            | (typeof purgeChartData)[number]
+                            | undefined;
+                          if (!row) return null;
+                          return (
+                            <div className="rounded-md border bg-popover text-popover-foreground px-3 py-2 text-xs shadow-md">
+                              <div className="font-medium">{label}</div>
+                              <div>Rows cleared: {row.cleared.toLocaleString()}</div>
+                              <div>Duration: {row.durationMs.toLocaleString()} ms</div>
+                              {row.status === "error" ? (
+                                <div className="mt-1 text-red-600 dark:text-red-300">
+                                  Failed{row.error ? `: ${row.error}` : ""}
+                                </div>
+                              ) : null}
+                            </div>
+                          );
                         }}
                       />
                       <Legend wrapperStyle={{ fontSize: 11 }} />
@@ -7525,7 +7651,25 @@ export default function WebhookSubscriptions() {
                       ) : null}
                       <Bar yAxisId="left" dataKey="cleared" name="Rows cleared" fill="#3b82f6">
                         {purgeChartData.map((entry, idx) => (
-                          <Cell key={idx} fill={entry.nearCap ? "#f59e0b" : "#3b82f6"} />
+                          <Cell
+                            key={idx}
+                            // Task #501: failed ticks render as red
+                            // so admins can spot them at a glance
+                            // instead of seeing a silent gap. Failure
+                            // precedes the near-cap highlight: a tick
+                            // that both errored and would have hit
+                            // the cap is more useful surfaced as a
+                            // failure.
+                            fill={
+                              entry.status === "error"
+                                ? "#ef4444"
+                                : entry.nearCap
+                                ? "#f59e0b"
+                                : "#3b82f6"
+                            }
+                            data-testid={`bar-purge-tick-${idx}`}
+                            data-status={entry.status}
+                          />
                         ))}
                       </Bar>
                       <Line
