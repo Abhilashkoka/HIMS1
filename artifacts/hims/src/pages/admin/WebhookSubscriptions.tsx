@@ -1236,7 +1236,11 @@ export default function WebhookSubscriptions() {
   // we don't repeat that filter here. Toast IDs are de-duped by
   // (action + subscriptionId + actorUserId) — a duplicate frame from a
   // brief reconnect race shouldn't double-toast.
-  type SubscriptionChangeAction = "created" | "deleted";
+  // "updated" was added in Task #374 — peer admins now also see edits
+  // to a subscription's URL / event types / active flag, not just
+  // creates and deletes. The same SSE channel carries the new event
+  // type; the row highlight + toast fork on the action below.
+  type SubscriptionChangeAction = "created" | "updated" | "deleted";
   const [recentlyChangedSubs, setRecentlyChangedSubs] = useState<
     Map<number, SubscriptionChangeAction>
   >(() => new Map());
@@ -1291,7 +1295,11 @@ export default function WebhookSubscriptions() {
         }
         const subscriptionId = Number(data.subscriptionId ?? 0) || 0;
         const action: SubscriptionChangeAction =
-          data.action === "deleted" ? "deleted" : "created";
+          data.action === "deleted"
+            ? "deleted"
+            : data.action === "updated"
+            ? "updated"
+            : "created";
         const dedupeKey = `${action}:${subscriptionId}:${
           data.actorUserId ?? "anon"
         }`;
@@ -1307,10 +1315,14 @@ export default function WebhookSubscriptions() {
           title:
             action === "deleted"
               ? "Subscription removed"
+              : action === "updated"
+              ? "Subscription updated"
               : "New subscription added",
           description:
             action === "deleted"
               ? `${who} disabled the subscription${urlSnippet ? ` for ${urlSnippet}` : ""}.`
+              : action === "updated"
+              ? `${who} edited the subscription${urlSnippet ? ` for ${urlSnippet}` : ""}.`
               : `${who} added a new subscription${urlSnippet ? ` for ${urlSnippet}` : ""}.`,
         });
         if (subscriptionId > 0) {
@@ -6220,6 +6232,13 @@ export default function WebhookSubscriptions() {
                       ? "bg-red-50 dark:bg-red-950/40 transition-colors"
                       : recentChange === "created"
                       ? "bg-emerald-50 dark:bg-emerald-950/40 transition-colors"
+                      : recentChange === "updated"
+                      // Amber tints the row when a peer admin just edited
+                      // an existing subscription (Task #374) — distinct
+                      // from the green "new" and red "removed" tints so
+                      // admins can see at a glance which kind of change
+                      // just happened in a busy table.
+                      ? "bg-amber-50 dark:bg-amber-950/40 transition-colors"
                       : "";
                     return (
                       <tr

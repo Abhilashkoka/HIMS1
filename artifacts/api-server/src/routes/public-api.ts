@@ -33,6 +33,7 @@ import {
 } from "../services/public-api/api-keys";
 import {
   createSubscription, listSubscriptions, deactivateSubscription,
+  updateSubscription,
   emitEvent, flushPending, bootstrapWebhooks, retryDelivery, retryDeliveriesBulk, getDelivery,
   getSubscription, listDeliveriesForSubscription, redeliverDelivery, replayDelivery,
   getDeliveryBodyRetentionStats,
@@ -924,6 +925,53 @@ router.get(
     const limit = Number.isFinite(rawLimit) && rawLimit > 0 ? rawLimit : 5;
     const rows = await listDefaultViewHistory(orgIdOf(req), userId, limit);
     res.json({ rows });
+  }
+);
+
+// PATCH /webhooks/:id — edit URL, event types, or active flag of an
+// existing subscription. Mirrors the role/branch gating used by the
+// POST and DELETE routes (branch admins can only touch subscriptions
+// in their own branch; org/super admins can touch any in the org).
+// On success the service emits a realtime "updated" event on the
+// WEBHOOK_SUBSCRIPTIONS_CHANNEL so peer admins on the Webhook
+// Subscriptions page see the row update + a toast within seconds
+// instead of waiting for the next REST poll (Task #374).
+router.patch(
+  "/public-api/webhooks/:id",
+  requireAuth,
+  requireRole("org_admin", "super_admin", "branch_admin"),
+  async (req, res, next) => {
+    if (!/^\d+$/.test(String(req.params.id))) { next(); return; }
+    const scope = resolveRequestBranchScope(req);
+    const body = (req.body ?? {}) as Record<string, unknown>;
+    const fields: { url?: string; eventTypes?: string[]; active?: boolean } = {};
+    if (body.url !== undefined) {
+      if (typeof body.url !== "string") {
+        res.status(400).json({ error: "url must be a string" }); return;
+      }
+      fields.url = body.url;
+    }
+    if (body.eventTypes !== undefined) {
+      if (!Array.isArray(body.eventTypes)) {
+        res.status(400).json({ error: "eventTypes must be an array" }); return;
+      }
+      fields.eventTypes = body.eventTypes.map((e) => String(e));
+    }
+    if (body.active !== undefined) {
+      if (typeof body.active !== "boolean") {
+        res.status(400).json({ error: "active must be a boolean" }); return;
+      }
+      fields.active = body.active;
+    }
+    try {
+      const row = await updateSubscription(
+        orgIdOf(req), Number(req.params.id), scope, fields, userIdOf(req),
+      );
+      if (!row) { res.status(404).json({ error: "not_found" }); return; }
+      res.json(row);
+    } catch (e) {
+      res.status(400).json({ error: (e as Error).message });
+    }
   }
 );
 

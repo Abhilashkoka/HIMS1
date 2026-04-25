@@ -18,6 +18,7 @@ const ORG_ID = 992_323;
 describe("Task #323: webhook subscription realtime emission", () => {
   let createSubscription: typeof import("../services/public-api/webhooks").createSubscription;
   let deactivateSubscription: typeof import("../services/public-api/webhooks").deactivateSubscription;
+  let updateSubscription: typeof import("../services/public-api/webhooks").updateSubscription;
   let WEBHOOK_SUBSCRIPTIONS_CHANNEL: string;
   let emitter: typeof import("../realtime/realtimeEmitter").default;
   let actorId = 0;
@@ -27,6 +28,7 @@ describe("Task #323: webhook subscription realtime emission", () => {
     await wh.bootstrapWebhooks();
     createSubscription = wh.createSubscription;
     deactivateSubscription = wh.deactivateSubscription;
+    updateSubscription = wh.updateSubscription;
     WEBHOOK_SUBSCRIPTIONS_CHANNEL = wh.WEBHOOK_SUBSCRIPTIONS_CHANNEL;
     emitter = (await import("../realtime/realtimeEmitter")).default;
 
@@ -108,6 +110,112 @@ describe("Task #323: webhook subscription realtime emission", () => {
     expect(evt.url).toBe("https://example.test/hooks/deleted");
     expect(Number(evt.actorUserId)).toBe(actorId);
     expect(evt.actorName).toBe("Realtime Subscriber");
+  });
+
+  it("emits an 'updated' event when a subscription is edited", async () => {
+    // Seed a subscription quietly (the create push fires too — we only
+    // care about the update one in this assertion).
+    const sub = await createSubscription({
+      orgId: ORG_ID,
+      branchId: null,
+      url: "https://example.test/hooks/before-edit",
+      eventTypes: ["bill.created"],
+      createdBy: actorId,
+    });
+    const subId = Number(sub.id);
+
+    const received: Array<Record<string, unknown>> = [];
+    const handler = (payload: Record<string, unknown>) => {
+      if (
+        Number(payload.orgId) === ORG_ID &&
+        payload.action === "updated" &&
+        Number(payload.subscriptionId) === subId
+      ) {
+        received.push(payload);
+      }
+    };
+    emitter.on(WEBHOOK_SUBSCRIPTIONS_CHANNEL, handler);
+    try {
+      const row = await updateSubscription(
+        ORG_ID,
+        subId,
+        null,
+        {
+          url: "https://example.test/hooks/after-edit",
+          eventTypes: ["bill.created", "bill.cancelled"],
+          active: false,
+        },
+        actorId,
+      );
+      expect(row).not.toBeNull();
+      expect(row!.url).toBe("https://example.test/hooks/after-edit");
+      expect(row!.active).toBe(false);
+    } finally {
+      emitter.off(WEBHOOK_SUBSCRIPTIONS_CHANNEL, handler);
+    }
+    expect(received.length).toBe(1);
+    const evt = received[0]!;
+    // The push carries the post-update URL so peer admins' toasts show
+    // the new endpoint, not the stale one.
+    expect(evt.url).toBe("https://example.test/hooks/after-edit");
+    expect(Number(evt.actorUserId)).toBe(actorId);
+    expect(evt.actorName).toBe("Realtime Subscriber");
+    expect(evt.branchId).toBeNull();
+  });
+
+  it("does not emit an 'updated' event when no fields are provided", async () => {
+    // No-op edits (stray empty PATCH) shouldn't spam peer admins with
+    // a toast for nothing — the service short-circuits before emit.
+    const sub = await createSubscription({
+      orgId: ORG_ID,
+      branchId: null,
+      url: "https://example.test/hooks/noop",
+      eventTypes: ["bill.created"],
+      createdBy: actorId,
+    });
+    const subId = Number(sub.id);
+    const received: Array<Record<string, unknown>> = [];
+    const handler = (payload: Record<string, unknown>) => {
+      if (
+        Number(payload.orgId) === ORG_ID &&
+        payload.action === "updated" &&
+        Number(payload.subscriptionId) === subId
+      ) {
+        received.push(payload);
+      }
+    };
+    emitter.on(WEBHOOK_SUBSCRIPTIONS_CHANNEL, handler);
+    try {
+      const row = await updateSubscription(ORG_ID, subId, null, {}, actorId);
+      expect(row).not.toBeNull();
+    } finally {
+      emitter.off(WEBHOOK_SUBSCRIPTIONS_CHANNEL, handler);
+    }
+    expect(received.length).toBe(0);
+  });
+
+  it("does not emit an 'updated' event when the row is out of scope", async () => {
+    const received: Array<Record<string, unknown>> = [];
+    const handler = (payload: Record<string, unknown>) => {
+      if (Number(payload.orgId) === ORG_ID && payload.action === "updated") {
+        received.push(payload);
+      }
+    };
+    emitter.on(WEBHOOK_SUBSCRIPTIONS_CHANNEL, handler);
+    try {
+      // Bogus id that the org doesn't own.
+      const row = await updateSubscription(
+        ORG_ID,
+        99_999_999,
+        null,
+        { url: "https://example.test/hooks/should-not-emit" },
+        actorId,
+      );
+      expect(row).toBeNull();
+    } finally {
+      emitter.off(WEBHOOK_SUBSCRIPTIONS_CHANNEL, handler);
+    }
+    expect(received.length).toBe(0);
   });
 
   it("does not emit a delete event when the row is out of scope", async () => {

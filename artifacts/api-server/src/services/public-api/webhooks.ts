@@ -15,7 +15,7 @@ import emitter from "../../realtime/realtimeEmitter";
 // next REST poll.
 export const WEBHOOK_SUBSCRIPTIONS_CHANNEL = "webhook_subscriptions";
 
-export type WebhookSubscriptionAction = "created" | "deleted";
+export type WebhookSubscriptionAction = "created" | "updated" | "deleted";
 
 async function emitWebhookSubscriptionChange(opts: {
   orgId: number;
@@ -292,6 +292,125 @@ export async function createSubscription(opts: {
     actorUserId: opts.createdBy ?? null,
   }).catch((e) => console.error("[Webhooks] subscription push (created) failed:", e));
   return { id, secret, branchId };
+}
+
+export interface UpdateSubscriptionFields {
+  // Each field is optional — only provided fields are updated. Passing
+  // an empty `opts` is a no-op and returns the current row unchanged
+  // (no realtime push). Mirrors the inputs accepted by createSubscription
+  // so admins can change anything they could set at create time.
+  url?: string;
+  eventTypes?: string[];
+  active?: boolean;
+}
+
+/**
+ * Edit an existing subscription's URL, event types, or active flag.
+ * Only fields present in `opts` are updated; missing fields are left
+ * alone. Returns the post-update row, or `null` if the subscription
+ * doesn't exist or isn't in the caller's branch scope (mirrors
+ * `deactivateSubscription`'s 404 contract).
+ *
+ * `actorUserId` is the admin doing the edit; it propagates onto the
+ * realtime "updated" push (Task #374) so peer admins on the Webhook
+ * Subscriptions page can filter out their own click and surface a
+ * toast naming the actor + URL within seconds.
+ */
+export async function updateSubscription(
+  orgId: number,
+  id: number,
+  branchScope: number[] | null | undefined,
+  opts: UpdateSubscriptionFields,
+  actorUserId?: number | null,
+): Promise<SubscriptionRow | null> {
+  await bootstrapWebhooks();
+  if (!Number.isInteger(id) || id <= 0) return null;
+
+  // Validate URL up-front so we never half-apply an edit (URL written
+  // but eventTypes rejected later, etc.). Same SSRF egress validator
+  // we use on create — defends against an admin re-pointing a webhook
+  // at our own internal services after the fact.
+  if (opts.url !== undefined) {
+    if (typeof opts.url !== "string" || opts.url.length === 0) {
+      throw new Error("invalid webhook URL");
+    }
+    const egress = validateEgressUrl(opts.url);
+    if (!egress.ok) throw new Error(`invalid webhook URL: ${egress.reason}`);
+  }
+  if (opts.eventTypes !== undefined) {
+    if (!Array.isArray(opts.eventTypes) || opts.eventTypes.length === 0) {
+      throw new Error("eventTypes must be a non-empty array");
+    }
+    for (const e of opts.eventTypes) {
+      if (typeof e !== "string" || !/^[a-z0-9._:*-]{1,64}$/i.test(e)) {
+        throw new Error(`invalid eventType: ${String(e)}`);
+      }
+    }
+  }
+  if (opts.active !== undefined && typeof opts.active !== "boolean") {
+    throw new Error("active must be a boolean");
+  }
+
+  // No-op shortcut: if the caller passed nothing, just return the
+  // current row (so a stray empty PATCH doesn't fire a realtime push).
+  if (
+    opts.url === undefined &&
+    opts.eventTypes === undefined &&
+    opts.active === undefined
+  ) {
+    return getSubscription(orgId, id, branchScope);
+  }
+
+  // Build the SET clause from only the provided fields. Drizzle's `sql`
+  // join lets us keep parameter binding throughout — no string concat
+  // of user-controlled input. eventTypes is serialised as a Postgres
+  // array literal (validated above so it can't contain `,` or `}`).
+  const sets: ReturnType<typeof sql>[] = [];
+  if (opts.url !== undefined) sets.push(sql`url = ${opts.url}`);
+  if (opts.eventTypes !== undefined) {
+    const eventsLit = `{${opts.eventTypes.join(",")}}`;
+    sets.push(sql`event_types = ${eventsLit}::text[]`);
+  }
+  if (opts.active !== undefined) sets.push(sql`active = ${opts.active}`);
+  const setClause = sql.join(sets, sql`, `);
+
+  let row: SubscriptionRow | undefined;
+  if (branchScope === undefined || branchScope === null) {
+    const r = await db.execute(sql`
+      UPDATE webhook_subscriptions SET ${setClause}
+      WHERE id = ${id} AND org_id = ${orgId}
+      RETURNING id, branch_id, url, event_types, active, created_at
+    `);
+    row = (r as unknown as { rows: SubscriptionRow[] }).rows[0];
+  } else {
+    if (branchScope.length === 0) return null;
+    const ids = branchScope.map((n) => Number(n)).filter((n) => Number.isInteger(n) && n > 0);
+    if (ids.length === 0) return null;
+    const arrLit = `{${ids.join(",")}}`;
+    const r = await db.execute(sql`
+      UPDATE webhook_subscriptions SET ${setClause}
+      WHERE id = ${id} AND org_id = ${orgId} AND branch_id = ANY(${arrLit}::int[])
+      RETURNING id, branch_id, url, event_types, active, created_at
+    `);
+    row = (r as unknown as { rows: SubscriptionRow[] }).rows[0];
+  }
+  if (!row) return null;
+
+  // Push the change onto the realtime channel so peer admins on the
+  // Webhook Subscriptions page refetch within seconds (Task #374).
+  // Best-effort, mirroring createSubscription/deactivateSubscription —
+  // the row is already updated above, so a misbehaving emitter handler
+  // must not affect the HTTP response.
+  await emitWebhookSubscriptionChange({
+    orgId,
+    subscriptionId: Number(row.id),
+    branchId: row.branch_id,
+    url: row.url,
+    action: "updated",
+    actorUserId: actorUserId ?? null,
+  }).catch((e) => console.error("[Webhooks] subscription push (updated) failed:", e));
+
+  return row;
 }
 
 /**
