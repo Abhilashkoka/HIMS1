@@ -51,6 +51,7 @@ import {
   getSharedViewAuthor,
   setSharedViewPref,
   listSharedViewHiders,
+  setSharedViewNotifyOnHide,
   reorderPinnedSharedViews,
   replaceSavedViews,
   DuplicateSavedViewNameError,
@@ -546,6 +547,53 @@ router.get(
   }
 );
 
+// Per-chip "notify me when admins hide this" toggle (Task #404).
+// Restricted to the chip's original author so a peer admin can't
+// flip another author's notification settings on their behalf — the
+// author check mirrors the DELETE endpoint's "only the author or an
+// org admin may remove a shared view" pattern, but tightened: even
+// an org admin cannot opt the author out, since it's a personal
+// preference (the org admin can still remove the chip outright if
+// they want it gone). Returns the refreshed saved-views payload so
+// the caller can render the new state without an extra round-trip.
+router.put(
+  "/public-api/webhooks/saved-views/notify-on-hide/:name",
+  requireAuth,
+  requireRole("org_admin", "super_admin", "branch_admin"),
+  async (req, res) => {
+    const userId = userIdOf(req);
+    if (userId == null) { res.status(401).json({ error: "no_user" }); return; }
+    const name = String(req.params.name || "").trim();
+    if (!name) { res.status(400).json({ error: "name_required" }); return; }
+    const body = req.body ?? {};
+    if (typeof body.notifyOnHide !== "boolean") {
+      res.status(400).json({ error: "notifyOnHide_required" });
+      return;
+    }
+    // Author-only gate. We check ahead of the UPDATE so we can return
+    // a clean 403 rather than relying on the UPDATE's WHERE clause to
+    // silently no-op (which would surface as a confusing 200-with-
+    // unchanged-state from the client's point of view).
+    const author = await getSharedViewAuthor(orgIdOf(req), name);
+    if (author === null) {
+      res.status(404).json({ error: "not_found" });
+      return;
+    }
+    if (author !== userId) {
+      res.status(403).json({ error: "forbidden" });
+      return;
+    }
+    const ok = await setSharedViewNotifyOnHide({
+      orgId: orgIdOf(req),
+      userId,
+      name,
+      notifyOnHide: body.notifyOnHide,
+    });
+    if (!ok) { res.status(404).json({ error: "not_found" }); return; }
+    res.json({ rows: await listSavedViews(orgIdOf(req), userId) });
+  }
+);
+
 // Bulk reorder for the caller's pinned shared chips (Task #319). The
 // body is the desired final order (`{ names: [...] }`); the server
 // renumbers `pin_sort_order` accordingly. Only currently-pinned shared
@@ -710,6 +758,21 @@ router.get(
       // poll paths agree on which events a given client should see.
       if (evtOrgId !== callerOrgId) return;
       if (evtActorId === callerUserId) return;
+      // Targeted-event scoping (Task #404). Events with a non-null
+      // `targetUserId` are private notifications addressed to one
+      // specific user — currently only the chip-author "your shared
+      // chip was hidden by <admin>" heads-up. Drop the event for
+      // every subscriber whose user id doesn't match the addressee
+      // so the heads-up only reaches the chip's author. Broadcast
+      // events (targetUserId == null) keep going to every subscriber
+      // in the org so the existing edit/delete toast behaviour is
+      // preserved exactly.
+      const evtTargetRaw = payload.targetUserId;
+      const evtTarget =
+        typeof evtTargetRaw === "number" && Number.isFinite(evtTargetRaw)
+          ? evtTargetRaw
+          : null;
+      if (evtTarget !== null && evtTarget !== callerUserId) return;
       send("shared_view_event", payload);
     };
     emitter.on(SHARED_VIEW_EVENTS_CHANNEL, handler);
@@ -915,9 +978,12 @@ router.get(
       ? viewNameRaw.slice(0, 200)
       : undefined;
     const actionRaw = String(req.query.action ?? "").toLowerCase();
-    const action = actionRaw === "updated" || actionRaw === "deleted"
-      ? (actionRaw as "updated" | "deleted")
-      : undefined;
+    const action =
+      actionRaw === "updated"
+      || actionRaw === "deleted"
+      || actionRaw === "hidden_by"
+        ? (actionRaw as "updated" | "deleted" | "hidden_by")
+        : undefined;
     const { events, nextCursor, oldestId } = await listSharedViewEvents({
       orgId: orgIdOf(req),
       ...(includeSelf ? {} : { excludeUserId: userId }),
@@ -927,6 +993,14 @@ router.get(
       ...(actorUserId !== undefined ? { actorUserId } : {}),
       ...(viewName !== undefined ? { viewName } : {}),
       ...(action !== undefined ? { action } : {}),
+      // Task #404 — the toast pipeline (includeSelf=false) ALSO
+      // surfaces targeted "hidden_by" heads-ups addressed to the
+      // caller. The audit history panel (includeSelf=true) leaves
+      // this off so the org-wide log keeps returning broadcast
+      // edit/delete events only — per-author hide notifications
+      // would otherwise show up as "Updated" rows in the panel
+      // and confuse the unrelated org-wide change log.
+      ...(includeSelf ? {} : { targetedFor: userId }),
     });
     res.json({ events, nextCursor, oldestId });
   }

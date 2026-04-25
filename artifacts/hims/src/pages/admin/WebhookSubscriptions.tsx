@@ -21,7 +21,7 @@ import {
   AlertDialogHeader,
   AlertDialogTitle,
 } from "@/components/ui/alert-dialog";
-import { Webhook, Plus, Trash2, GitBranch, Globe, Send, RotateCw, RotateCcw, ChevronRight, Copy, Tags, Database, Info, AlertTriangle, LineChart as LineChartIcon, ArrowDown, ArrowUp, ArrowUpDown, Bookmark, X, GripVertical, Users, Pin, PinOff, EyeOff, Eye, Share2, Bell } from "lucide-react";
+import { Webhook, Plus, Trash2, GitBranch, Globe, Send, RotateCw, RotateCcw, ChevronRight, Copy, Tags, Database, Info, AlertTriangle, LineChart as LineChartIcon, ArrowDown, ArrowUp, ArrowUpDown, Bookmark, X, GripVertical, Users, Pin, PinOff, EyeOff, Eye, Share2, Bell, BellOff } from "lucide-react";
 import {
   ComposedChart, Bar, Line, XAxis, YAxis, Tooltip, ResponsiveContainer,
   CartesianGrid, ReferenceLine, Cell, Legend,
@@ -548,6 +548,13 @@ export default function WebhookSubscriptions() {
     // written before this task don't carry it; the per-row merge
     // naturally backfills from the next server response.
     hiddenByCount?: number;
+    // Per-chip "notify me when admins hide this" toggle (Task #404).
+    // Only meaningful for org-shared chips authored by the caller —
+    // for every other row this defaults to true (the column default
+    // on the server) and the UI hides the toggle. Omitted from the
+    // chip payload pre-#404; the per-row merge naturally backfills
+    // from the next server response.
+    notifyOnHide?: boolean;
     // Server-assigned last-modified watermark (Task #307). Returned
     // by every read of the saved-views endpoint and round-tripped
     // back on the next single-view upsert as `expectedUpdatedAt` so
@@ -615,6 +622,11 @@ export default function WebhookSubscriptions() {
             typeof v.hiddenByCount === "number" && v.hiddenByCount >= 0
               ? v.hiddenByCount
               : undefined,
+          // Pass through the per-chip notify-on-hide preference
+          // (Task #404). Only meaningful for org-shared chips
+          // authored by the caller; absent on every other row.
+          notifyOnHide:
+            typeof v.notifyOnHide === "boolean" ? v.notifyOnHide : undefined,
           // Pass through the OCC watermark when present (Task #307).
           // Legacy LS payloads written before this task don't carry
           // one — that's fine, the upsert path treats undefined as
@@ -1127,9 +1139,16 @@ export default function WebhookSubscriptions() {
     actorUserId: number;
     actorName: string | null;
     viewName: string;
-    action: "updated" | "deleted";
+    // Task #404: "hidden_by" is a targeted heads-up to the chip's
+    // author when a peer admin hides their shared chip. Only the
+    // author receives it (the server filters by `targetUserId`); the
+    // org-wide audit history panel never sees it.
+    action: "updated" | "deleted" | "hidden_by";
     createdAt: string;
     snapshot?: SharedViewEventSnapshotDTO | null;
+    // Optional addressee echo (Task #404). Non-null on targeted
+    // events; null on the existing broadcast edit/delete log entries.
+    targetUserId?: number | null;
   }
   const SUB_SHARED_VIEW_EVENTS_SINCE_KEY = "hims.webhookSubs.sharedViewEvents.sinceId";
   const readSharedSince = (): number => {
@@ -1315,6 +1334,21 @@ export default function WebhookSubscriptions() {
       if (sharedEventToastIds.current.has(ev.id)) continue;
       sharedEventToastIds.current.add(ev.id);
       const who = ev.actorName?.trim() || "Another admin";
+      // Task #404 — targeted "your shared chip was hidden by <admin>"
+      // heads-up. Only the chip's author receives this on the wire
+      // (server filters by `targetUserId`), so the toast just renders
+      // the heads-up plainly: there's nothing to Apply (the actor's
+      // hide is a per-user pref change on their own row, not an edit
+      // to the shared chip itself), and we explicitly skip the
+      // saved-views invalidation below to avoid a needless refetch
+      // for an event that doesn't change the author's chip list.
+      if (ev.action === "hidden_by") {
+        toast({
+          title: "Heads-up: shared view hidden",
+          description: `${who} hid your shared view "${ev.viewName}" from their chip row.`,
+        });
+        continue;
+      }
       // Task #434: when the SSE event carries a post-edit filter
       // snapshot, surface it inside the toast so admins can decide
       // whether the change is worth applying without first opening
@@ -2774,6 +2808,72 @@ export default function WebhookSubscriptions() {
         name: vars.name,
         pinned: vars.pinned,
         hidden: vars.hidden,
+      });
+    },
+  });
+
+  // Per-chip "notify me when admins hide this" toggle (Task #404).
+  // Author-only — the chip controls only render the button when the
+  // caller is the chip's original author, and the route layer
+  // re-enforces that on the server. We deliberately do NOT enrol
+  // this in the offline sync queue: it's an opt-out preference for a
+  // best-effort notification, so a transient failure on toggle is
+  // fine to surface as a one-shot toast and let the admin retry —
+  // queueing it would risk re-firing a stale toggle long after the
+  // admin has left the page, which would be more confusing than a
+  // missed toast. The optimistic update keeps the chip controls
+  // responsive; the onError rollback puts the previous value back if
+  // the server rejects.
+  const notifyOnHideMut = useMutation({
+    mutationFn: ({ name, notifyOnHide }: {
+      name: string; notifyOnHide: boolean;
+    }) =>
+      jsonFetch<{ rows: SavedView[] }>(
+        `/public-api/webhooks/saved-views/notify-on-hide/${encodeURIComponent(name)}`,
+        {
+          method: "PUT",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ notifyOnHide }),
+        },
+      ),
+    onMutate: ({ name, notifyOnHide }) => {
+      // Optimistic flip on the matching org-shared row so the icon
+      // updates instantly. Snapshot the prior value so onError can
+      // restore it without a refetch round-trip.
+      let prior: boolean | undefined;
+      setSavedViews((prev) =>
+        prev.map((row) => {
+          if (row.name !== name || (row.scope ?? "user") !== "org") return row;
+          prior = row.notifyOnHide;
+          return { ...row, notifyOnHide };
+        }),
+      );
+      return { prior };
+    },
+    onSuccess: (data) => {
+      setSavedViews((prev) => mergeSavedViews(prev, data.rows));
+      qc.invalidateQueries({ queryKey: ["public-api-webhooks-saved-views"] });
+    },
+    onError: (
+      _e: Error,
+      vars,
+      ctx: { prior?: boolean } | undefined,
+    ) => {
+      // Restore the previous value on the optimistic row so the icon
+      // doesn't lie about server state. We re-apply the snapshot
+      // rather than refetching to avoid a flash of stale chip data.
+      const prior = ctx?.prior;
+      setSavedViews((prev) =>
+        prev.map((row) =>
+          row.name === vars.name && (row.scope ?? "user") === "org"
+            ? { ...row, notifyOnHide: prior }
+            : row,
+        ),
+      );
+      toast({
+        title: "Couldn't update notification preference",
+        description: `We couldn't save your "notify on hide" change for "${vars.name}". Please try again.`,
+        variant: "destructive",
       });
     },
   });
@@ -7294,6 +7394,47 @@ export default function WebhookSubscriptions() {
                         <EyeOff className="h-3 w-3" />
                       </button>
                     )}
+                    {isShared && isAuthor && (() => {
+                      // Per-chip "notify me when admins hide this"
+                      // toggle (Task #404). Author-only — the chip
+                      // controls only render the button when the
+                      // caller is the chip's original author so a
+                      // peer admin can't see (or click) a control
+                      // that does nothing for them. Defaults to "on"
+                      // when the server hasn't returned the flag
+                      // yet (legacy LS payload mid-hydrate) so the
+                      // first click correctly opts the author out.
+                      const notifyOn = v.notifyOnHide !== false;
+                      return (
+                        <button
+                          type="button"
+                          onClick={() =>
+                            notifyOnHideMut.mutate({
+                              name: v.name,
+                              notifyOnHide: !notifyOn,
+                            })
+                          }
+                          disabled={notifyOnHideMut.isPending}
+                          className="px-1.5 py-1 text-muted-foreground hover:text-foreground border-l border-inherit"
+                          title={
+                            notifyOn
+                              ? `Stop being notified when other admins hide "${v.name}".`
+                              : `Get a heads-up when other admins hide "${v.name}".`
+                          }
+                          data-testid={`button-${notifyOn ? "mute" : "unmute"}-hide-notify-${v.name}`}
+                          aria-label={
+                            notifyOn
+                              ? `Mute hide notifications for shared view ${v.name}`
+                              : `Enable hide notifications for shared view ${v.name}`
+                          }
+                          aria-pressed={!notifyOn}
+                        >
+                          {notifyOn
+                            ? <Bell className="h-3 w-3" />
+                            : <BellOff className="h-3 w-3" />}
+                        </button>
+                      );
+                    })()}
                     {canDelete && (
                       <button
                         type="button"

@@ -129,6 +129,39 @@ default for a specific environment.
   behaviour change and the in-process fast path the existing
   presence tests assert on is preserved verbatim.
 
+### Notify-on-hide for shared chips (Task #404)
+
+When an admin newly hides a peer's org-shared saved-view chip (the
+chips on the Webhook Subscriptions page), a targeted `hidden_by`
+event is enqueued for the chip's author and surfaced as an in-app
+toast on the author's next poll. The pipeline reuses the existing
+`webhook_shared_view_events` feed:
+
+- Schema: `webhook_shared_view_events.target_user_id` (nullable)
+  scopes an event to a single recipient. Broadcast events
+  (`updated`, `deleted`) leave it NULL; per-author heads-ups set it
+  to the author's user id. `webhook_saved_views.notify_on_hide`
+  (BOOLEAN, default `true`) is the per-chip opt-out the author
+  controls. Both columns are added idempotently in
+  `bootstrapSavedViews()` via `ALTER TABLE ... ADD COLUMN IF NOT
+  EXISTS`.
+- Trigger: `setSharedViewPref` only emits when the actor is NOT the
+  author, the chip's `notify_on_hide` is true, and the prior pref
+  was unhidden (the false→true edge). Re-PUTting `hidden=true` on
+  an already-hidden chip is silent so duplicate UI clicks don't
+  spam the author. Unhide → re-hide DOES re-notify.
+- Read paths: the toast poll (`GET /events?includeSelf=0`) returns
+  broadcast events PLUS targeted events whose `target_user_id`
+  matches the caller. The audit history panel
+  (`?includeSelf=1`) keeps returning broadcast-only rows so the
+  org-wide log stays uncluttered. The SSE handler applies the same
+  filter on the live stream.
+- Opt-out: `PUT /api/public-api/webhooks/saved-views/notify-on-hide/:name`
+  accepts `{ notifyOnHide: boolean }` and is gated to the chip's
+  author (403 otherwise; 404 if missing). The Webhook
+  Subscriptions chip row exposes a Bell / BellOff toggle next to
+  the EyeOff button on shared chips the caller authored.
+
 ### One-shot backfills
 
 - **`webhook_shared_view_events.filters_snapshot` backfill** (Task #435):

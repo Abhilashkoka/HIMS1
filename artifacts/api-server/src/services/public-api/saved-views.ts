@@ -55,8 +55,22 @@ export async function bootstrapSavedViews(): Promise<void> {
     -- case so older audit entries still work.
     ALTER TABLE webhook_shared_view_events
       ADD COLUMN IF NOT EXISTS filters_snapshot JSONB;
+    -- Optional addressee for an event (Task #404). When NULL the event
+    -- is broadcast — the toast/SSE pipeline forwards it to every admin
+    -- in the org (modulo the existing exclude-self rule), and it shows
+    -- up in the org-wide audit history. When set, the event is a
+    -- targeted heads-up for one specific user (currently used to
+    -- notify a shared chip's author when a peer hides their chip):
+    -- only that user sees it in their toast feed, and it is excluded
+    -- from the audit history panel so the org-wide log stays focused
+    -- on edits/deletes rather than per-author hide notifications.
+    ALTER TABLE webhook_shared_view_events
+      ADD COLUMN IF NOT EXISTS target_user_id INTEGER;
     CREATE INDEX IF NOT EXISTS webhook_shared_view_events_org_idx
       ON webhook_shared_view_events (org_id, created_at DESC);
+    CREATE INDEX IF NOT EXISTS webhook_shared_view_events_target_idx
+      ON webhook_shared_view_events (org_id, target_user_id, id DESC)
+      WHERE target_user_id IS NOT NULL;
     -- Singleton state row for the shared-view events purger (Task #320).
     -- Mirrors webhook_purge_state on the delivery-body side: persists
     -- the most recent prune tick so the admin Webhooks UI can render a
@@ -104,6 +118,15 @@ export async function bootstrapSavedViews(): Promise<void> {
       ADD COLUMN IF NOT EXISTS sort_order INTEGER NOT NULL DEFAULT 0;
     ALTER TABLE ${TABLE}
       ADD COLUMN IF NOT EXISTS scope TEXT NOT NULL DEFAULT 'user';
+    -- Per-shared-chip "let me know when admins hide this" toggle
+    -- (Task #404). Only meaningful for org-shared rows; defaults to
+    -- TRUE so existing chips opt in by default — authors can opt out
+    -- per chip from the chip controls if they don't care about a
+    -- specific view's reception. Stored on the chip row (rather than
+    -- per-user-per-chip) because the preference belongs to the
+    -- author and the chip is the natural unit of opt-out.
+    ALTER TABLE ${TABLE}
+      ADD COLUMN IF NOT EXISTS notify_on_hide BOOLEAN NOT NULL DEFAULT true;
     CREATE INDEX IF NOT EXISTS ${TABLE}_owner_idx
       ON ${TABLE} (org_id, user_id);
     CREATE UNIQUE INDEX IF NOT EXISTS ${TABLE}_org_shared_uidx
@@ -273,6 +296,15 @@ export interface SavedViewWithAuthor extends SavedView {
   // without an extra round-trip; the frontend gates visibility to the
   // author or any org admin.
   hiddenByCount: number;
+  // Per-chip "notify me when admins hide this" toggle (Task #404).
+  // Only meaningful for org-shared chips authored by the caller — for
+  // every other row this is the column default (true) and the UI
+  // hides the toggle. When false, the chip's author opts out of the
+  // hide heads-up event the next time a peer admin hides this chip
+  // from their own chip row. Echoed back on every saved-views read so
+  // the chip controls can render the toggle without a separate round-
+  // trip.
+  notifyOnHide: boolean;
 }
 
 const VALID_SORTS = new Set([
@@ -345,6 +377,7 @@ export async function listSavedViews(
            v.scope, v.user_id AS author_user_id,
            u.full_name AS author_name,
            v.sort_order, v.created_at, v.updated_at,
+           v.notify_on_hide,
            p.pinned_at, p.pin_sort_order,
            COALESCE(p.hidden, false) AS hidden,
            CASE WHEN v.scope = 'org' THEN COALESCE((
@@ -387,6 +420,7 @@ export async function listSavedViews(
     pinned_at: string | null; hidden: boolean | null;
     updated_at: string | Date | null;
     hidden_by_count: number | string | null;
+    notify_on_hide: boolean | null;
   }> }).rows;
   return list.map((r) => ({
     name: r.name,
@@ -405,6 +439,11 @@ export async function listSavedViews(
     // personal chips since the SELECT's CASE already short-circuits
     // them, but the Number() cast keeps the wire shape uniform.
     hiddenByCount: r.scope === "org" ? Number(r.hidden_by_count ?? 0) : 0,
+    // Default to true for legacy rows where the column was added by
+    // ALTER TABLE (the column default covers fresh inserts; this
+    // coalesce handles drivers that surface a missing column as null
+    // on cached metadata).
+    notifyOnHide: r.notify_on_hide !== false,
   }));
 }
 
@@ -468,16 +507,50 @@ export async function setSharedViewPref(opts: {
   await bootstrapSavedViews();
   const { orgId, userId, name, pinned, hidden } = opts;
   if (pinned === undefined && hidden === undefined) return true;
-  // Verify the shared view exists — otherwise a typo would silently
-  // create an orphan prefs row that never matches any chip.
-  const exists = await db.execute(sql`
-    SELECT 1 FROM ${tableExpr()}
-    WHERE org_id = ${orgId} AND name = ${name} AND scope = 'org'
+  // Look up the shared chip and the caller's existing pref row in
+  // the same round-trip so we can both:
+  //   1. Verify the chip exists (a typo would otherwise create an
+  //      orphan prefs row that never matches any chip), and
+  //   2. Detect a hidden transition (false→true) for the heads-up
+  //      notification (Task #404). We need both the prior `hidden`
+  //      state AND the chip's author + opt-out flag to decide whether
+  //      to emit; doing it pre-upsert keeps the trigger out of the
+  //      ON CONFLICT path, which can't easily distinguish "newly
+  //      hidden" from "re-hidden".
+  const probe = await db.execute(sql`
+    SELECT v.user_id AS author_user_id,
+           v.notify_on_hide,
+           COALESCE(p.hidden, false) AS prior_hidden
+    FROM ${tableExpr()} v
+    LEFT JOIN webhook_shared_view_prefs p
+      ON p.org_id = v.org_id
+     AND p.user_id = ${userId}
+     AND p.name = v.name
+    WHERE v.org_id = ${orgId} AND v.name = ${name} AND v.scope = 'org'
     LIMIT 1
   `);
-  if (((exists as unknown as { rows: unknown[] }).rows.length ?? 0) === 0) {
-    return false;
-  }
+  const probeRows = (probe as unknown as { rows: Array<{
+    author_user_id: number;
+    notify_on_hide: boolean | null;
+    prior_hidden: boolean | null;
+  }> }).rows;
+  if (probeRows.length === 0) return false;
+  const probeRow = probeRows[0]!;
+  const authorUserId = Number(probeRow.author_user_id);
+  const notifyOnHide = probeRow.notify_on_hide !== false;
+  const wasHidden = probeRow.prior_hidden === true;
+  // A "new hide" — fires the heads-up exactly once per false→true
+  // edge and only when:
+  //   - the actor is NOT the chip's author (no self-notify), and
+  //   - the author has not opted out of this chip's notifications.
+  // Re-hiding an already-hidden chip is silent so a refetch-driven
+  // re-PUT (or a deliberate re-toggle in the UI) doesn't double-toast
+  // the author.
+  const shouldNotifyHide =
+    hidden === true
+    && !wasHidden
+    && userId !== authorUserId
+    && notifyOnHide;
   // Pinning a previously-unpinned chip (or a brand-new prefs row) gets
   // a fresh `pin_sort_order` at the end of the caller's pinned list,
   // so newly pinned chips slot in after existing pins instead of
@@ -546,7 +619,63 @@ export async function setSharedViewPref(opts: {
       hidden_at      = ${hiddenAtSql},
       updated_at     = NOW()
   `);
+  // Hide-heads-up event (Task #404). Recorded AFTER the upsert
+  // commits so a failure to record the event can't roll back the
+  // user-facing pref change. The event flows through the existing
+  // shared-view-events SSE/poll pipeline but carries `targetUserId`
+  // so the wire-level filtering directs it only to the chip's
+  // author. We do this best-effort — if the event insert fails the
+  // hide already applied and the author missing one heads-up is far
+  // less bad than the hide silently failing with a 500.
+  if (shouldNotifyHide) {
+    try {
+      await recordSharedViewEvent({
+        orgId,
+        actorUserId: userId,
+        viewName: name,
+        action: "hidden_by",
+        targetUserId: authorUserId,
+      });
+    } catch (e) {
+      console.error(
+        "[PublicAPI] failed to record hidden_by shared-view event:",
+        e,
+      );
+    }
+  }
   return true;
+}
+
+/**
+ * Update a shared chip's "notify me when admins hide this" preference
+ * (Task #404). Authors-only — the route layer enforces that the
+ * caller is the chip's original author so a peer admin can't toggle
+ * the author's notification settings on their behalf. Returns false
+ * if the named view doesn't exist as an org-shared row in the
+ * caller's org so the route can map it to a 404; throws no errors
+ * otherwise.
+ */
+export async function setSharedViewNotifyOnHide(opts: {
+  orgId: number; userId: number; name: string; notifyOnHide: boolean;
+}): Promise<boolean> {
+  await bootstrapSavedViews();
+  const { orgId, userId, name, notifyOnHide } = opts;
+  // Author-scoped UPDATE so a non-author caller silently no-ops at
+  // the SQL layer too — defence in depth in case the route check is
+  // ever loosened. RETURNING surfaces whether a row was actually
+  // updated so the caller can distinguish "wrong author" from
+  // "chip doesn't exist".
+  const r = await db.execute(sql`
+    UPDATE ${tableExpr()}
+    SET notify_on_hide = ${notifyOnHide},
+        updated_at = NOW()
+    WHERE org_id = ${orgId}
+      AND user_id = ${userId}
+      AND name = ${name}
+      AND scope = 'org'
+    RETURNING name
+  `);
+  return ((r as unknown as { rows: unknown[] }).rows.length ?? 0) > 0;
 }
 
 /**
@@ -810,6 +939,11 @@ export async function upsertSavedView(opts: {
           // shared row is missing — no prefs row can outlive the chip
           // it points at.
           hiddenByCount: 0,
+          // Synthetic fallback for the deleted-row branch (Task #404).
+          // True is the column default and the chip is gone anyway,
+          // so this value never round-trips through any real opt-out
+          // logic — it just keeps the wire shape uniform.
+          notifyOnHide: true,
         },
       );
     }
@@ -1057,7 +1191,7 @@ export class DuplicateSavedViewNameError extends Error {
  * Looks up the actor's display name once at write-time so the read
  * path doesn't have to re-join auth_users every poll.
  */
-export type SharedViewEventAction = "updated" | "deleted";
+export type SharedViewEventAction = "updated" | "deleted" | "hidden_by";
 
 // Compact post-event snapshot of the four filter fields a shared view
 // carries (Task #359). Persisted alongside the event so the audit
@@ -1085,6 +1219,13 @@ export interface SharedViewEvent {
   // future event that genuinely has no filter state to record) come
   // back as null so the client can degrade gracefully.
   snapshot: SharedViewEventSnapshot | null;
+  // Optional addressee (Task #404). Non-null events are private
+  // notifications routed to a single user — currently only the
+  // chip-author "your shared chip was hidden by <admin>" heads-up.
+  // Broadcast events (the existing edit/delete log entries) leave
+  // this null so the audit history panel and the per-user toast
+  // pipeline keep behaving exactly as before.
+  targetUserId: number | null;
 }
 
 // ─── Shared-view event retention ─────────────────────────────────────
@@ -1397,10 +1538,21 @@ export async function recordSharedViewEvent(opts: {
   // about the actor/view metadata) keep compiling — when omitted, the
   // event row stores NULL and the UI falls back to the live chip.
   snapshot?: SharedViewEventSnapshot | null;
+  // Optional addressee (Task #404). When set, the event is a
+  // targeted notification routed only to this user — the SSE
+  // dispatch and the REST poll both filter on this so other admins
+  // never see it. Used today by the "your shared chip was hidden"
+  // heads-up so a peer admin's hide quietly notifies the chip's
+  // author without spamming the rest of the org.
+  targetUserId?: number | null;
 }): Promise<void> {
   await bootstrapSavedViews();
   const { orgId, actorUserId, viewName, action } = opts;
   const snapshot = opts.snapshot ?? null;
+  const targetUserId =
+    typeof opts.targetUserId === "number" && Number.isFinite(opts.targetUserId)
+      ? opts.targetUserId
+      : null;
   const nameRow = await db.execute(sql`
     SELECT full_name FROM auth_users WHERE id = ${actorUserId} LIMIT 1
   `);
@@ -1414,10 +1566,11 @@ export async function recordSharedViewEvent(opts: {
   const snapshotJson = snapshot ? JSON.stringify(snapshot) : null;
   const inserted = await db.execute(sql`
     INSERT INTO webhook_shared_view_events
-      (org_id, actor_user_id, actor_name, view_name, action, filters_snapshot)
+      (org_id, actor_user_id, actor_name, view_name, action, filters_snapshot,
+       target_user_id)
     VALUES
       (${orgId}, ${actorUserId}, ${actorName}, ${viewName}, ${action},
-       ${snapshotJson}::jsonb)
+       ${snapshotJson}::jsonb, ${targetUserId})
     RETURNING id
   `);
   const eventId = Number(
@@ -1429,7 +1582,9 @@ export async function recordSharedViewEvent(opts: {
   // before forwarding to subscribed clients. The snapshot rides along
   // so the audit panel could in principle apply directly off the SSE
   // payload too; the current frontend re-fetches the events feed
-  // first so this is purely informational on the wire.
+  // first so this is purely informational on the wire. `targetUserId`
+  // also rides along so the SSE handler can drop the event for every
+  // subscriber except the addressee (Task #404).
   emitter.emitChange(SHARED_VIEW_EVENTS_CHANNEL, {
     orgId,
     actorUserId,
@@ -1438,6 +1593,7 @@ export async function recordSharedViewEvent(opts: {
     action,
     eventId,
     snapshot,
+    targetUserId,
   });
 }
 
@@ -1489,6 +1645,13 @@ export async function listSharedViewEvents(opts: {
   actorUserId?: number;
   viewName?: string;
   action?: SharedViewEventAction;
+  // Task #404 — addressee filter. By default ONLY broadcast events
+  // (target_user_id IS NULL) are returned, so the org-wide audit
+  // history panel never sees the per-author "hidden_by" heads-ups.
+  // The toast pipeline passes the caller's user id here so the
+  // caller ALSO receives any heads-ups addressed specifically to
+  // them. Other admins continue to be excluded from those rows.
+  targetedFor?: number;
 }): Promise<{
   events: SharedViewEvent[];
   nextCursor: number;
@@ -1513,6 +1676,15 @@ export async function listSharedViewEvents(opts: {
   const beforeSql = beforeId !== null
     ? sql`AND id < ${beforeId}`
     : sql``;
+  // Targeted-event scoping (Task #404). Default: only broadcast rows
+  // (target_user_id IS NULL). When `targetedFor` is set we OR-in
+  // rows addressed to that exact user — so the toast poll for user U
+  // returns broadcasts + U's heads-ups, while the org-wide history
+  // panel (no targetedFor) keeps returning broadcasts only.
+  const targetSql =
+    opts.targetedFor !== undefined && Number.isFinite(opts.targetedFor)
+      ? sql`AND (target_user_id IS NULL OR target_user_id = ${opts.targetedFor})`
+      : sql`AND target_user_id IS NULL`;
   // Task #358 filter clauses. `actorUserId` is an exact id match (the
   // dropdown is populated from `listSharedViewEventActors` which
   // already returns the canonical id); `viewName` does a
@@ -1533,17 +1705,21 @@ export async function listSharedViewEvents(opts: {
         + "%"
       } ESCAPE '\\'`
     : sql``;
-  const actionFilterSql = opts.action === "updated" || opts.action === "deleted"
-    ? sql`AND action = ${opts.action}`
-    : sql``;
+  const actionFilterSql =
+    opts.action === "updated"
+    || opts.action === "deleted"
+    || opts.action === "hidden_by"
+      ? sql`AND action = ${opts.action}`
+      : sql``;
   const rows = await db.execute(sql`
     SELECT id, actor_user_id, actor_name, view_name, action, created_at,
-           filters_snapshot
+           filters_snapshot, target_user_id
     FROM webhook_shared_view_events
     WHERE org_id = ${orgId}
       ${excludeSql}
       AND id > ${sinceId}
       ${beforeSql}
+      ${targetSql}
       ${actorFilterSql}
       ${viewFilterSql}
       ${actionFilterSql}
@@ -1554,6 +1730,7 @@ export async function listSharedViewEvents(opts: {
     id: number; actor_user_id: number; actor_name: string | null;
     view_name: string; action: string; created_at: string | Date;
     filters_snapshot: SharedViewEventSnapshot | string | null;
+    target_user_id: number | null;
   }> }).rows;
   const events = list
     .map((r) => ({
@@ -1561,7 +1738,13 @@ export async function listSharedViewEvents(opts: {
       actorUserId: Number(r.actor_user_id),
       actorName: r.actor_name,
       viewName: r.view_name,
-      action: (r.action === "deleted" ? "deleted" : "updated") as SharedViewEventAction,
+      action: (
+        r.action === "deleted"
+          ? "deleted"
+          : r.action === "hidden_by"
+            ? "hidden_by"
+            : "updated"
+      ) as SharedViewEventAction,
       createdAt: r.created_at instanceof Date
         ? r.created_at.toISOString()
         : String(r.created_at),
@@ -1570,6 +1753,7 @@ export async function listSharedViewEvents(opts: {
       // so wire shape is stable. Anything that doesn't parse cleanly
       // collapses to null — same fallback contract as legacy rows.
       snapshot: parseSnapshot(r.filters_snapshot),
+      targetUserId: r.target_user_id != null ? Number(r.target_user_id) : null,
     }))
     .sort((a, b) => a.id - b.id);
   const nextCursor = events.length > 0
