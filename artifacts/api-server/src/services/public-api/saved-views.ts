@@ -158,6 +158,16 @@ export interface SavedViewWithAuthor extends SavedView {
   // optimistic concurrency control via `expectedUpdatedAt` and surface
   // a 409 instead of silently clobbering a teammate's concurrent save.
   updatedAt: string;
+  // Number of OTHER admins in the same org who have hidden this shared
+  // chip from their own chip row (Task #352). Aggregated over
+  // `webhook_shared_view_prefs.hidden = true` and excludes the caller
+  // themselves so an author who has also hidden their own chip doesn't
+  // inflate the count. Always 0 for personal chips (no shared-prefs row
+  // can exist for them). Returned alongside the rest of the saved-views
+  // payload so the chip tooltip can render "N admins have hidden this"
+  // without an extra round-trip; the frontend gates visibility to the
+  // author or any org admin.
+  hiddenByCount: number;
 }
 
 const VALID_SORTS = new Set([
@@ -216,13 +226,30 @@ export async function listSavedViews(
   // Hidden chips stay in the response (with `hidden=true`) so the
   // Manage-views dialog can offer an "unhide" affordance; the chip
   // row in the UI filters them out.
+  // `hidden_by_count` (Task #352) aggregates how many OTHER admins have
+  // soft-suppressed this shared chip via `webhook_shared_view_prefs`.
+  // We exclude the calling admin so an author who also hid their own
+  // chip doesn't inflate the count they see in the tooltip. Computed
+  // inside the SELECT (rather than via a GROUP BY join) so the row's
+  // existing per-caller `hidden` column from the LEFT JOIN above is
+  // unaffected. Personal chips never have shared-prefs rows, so the
+  // CASE short-circuits to 0 to keep the subquery cost off the hot
+  // path for orgs with mostly personal chips.
   const rows = await db.execute(sql`
     SELECT v.name, v.sub_sort, v.min_mb, v.min_rows, v.sub_url_query,
            v.scope, v.user_id AS author_user_id,
            u.full_name AS author_name,
            v.sort_order, v.created_at, v.updated_at,
            p.pinned_at, p.pin_sort_order,
-           COALESCE(p.hidden, false) AS hidden
+           COALESCE(p.hidden, false) AS hidden,
+           CASE WHEN v.scope = 'org' THEN COALESCE((
+             SELECT COUNT(*)::int
+             FROM webhook_shared_view_prefs hp
+             WHERE hp.org_id = v.org_id
+               AND hp.name = v.name
+               AND hp.hidden = true
+               AND hp.user_id <> ${userId}
+           ), 0) ELSE 0 END AS hidden_by_count
     FROM ${tableExpr()} v
     LEFT JOIN auth_users u ON u.id = v.user_id
     LEFT JOIN webhook_shared_view_prefs p
@@ -254,6 +281,7 @@ export async function listSavedViews(
     scope: string; author_user_id: number; author_name: string | null;
     pinned_at: string | null; hidden: boolean | null;
     updated_at: string | Date | null;
+    hidden_by_count: number | string | null;
   }> }).rows;
   return list.map((r) => ({
     name: r.name,
@@ -267,6 +295,11 @@ export async function listSavedViews(
     pinned: r.scope === "org" && r.pinned_at != null,
     hidden: r.scope === "org" && r.hidden === true,
     updatedAt: toIsoString(r.updated_at),
+    // Coerce defensively in case the driver hands back the COUNT as a
+    // string for very large orgs (bigint promotion). Always 0 for
+    // personal chips since the SELECT's CASE already short-circuits
+    // them, but the Number() cast keeps the wire shape uniform.
+    hiddenByCount: r.scope === "org" ? Number(r.hidden_by_count ?? 0) : 0,
   }));
 }
 
@@ -527,6 +560,11 @@ export async function upsertSavedView(opts: {
           // updatedAt to report. Distinct from any real timestamp the
           // server would ever produce.
           updatedAt: new Date(0).toISOString(),
+          // Synthetic fallback for the "row is gone" branch (Task #352).
+          // The aggregate would always be 0 anyway since the underlying
+          // shared row is missing — no prefs row can outlive the chip
+          // it points at.
+          hiddenByCount: 0,
         },
       );
     }

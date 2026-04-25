@@ -2466,4 +2466,81 @@ describe("WebhookSubscriptions retention staleness", () => {
     expect(warning).toHaveTextContent("(30 minutes)");
     expect(warning).toHaveAttribute("role", "status");
   });
+
+  it("Task #352: shows the hidden-by-N hint to the chip's author, hides it for peer admins, and quietly omits it when the count is 0", async () => {
+    retentionStats = baseRetention();
+    // Three shared chips render in one go so we can read all three
+    // gating outcomes from a single render:
+    //   - "Authored": caller (id=1) is the author, count=3 → hint visible.
+    //   - "Quiet"   : caller is the author but count=0       → hint hidden.
+    //   - "Peer"    : caller is neither author nor org admin → hint hidden
+    //                 even though count=2.
+    // The mocked auth context puts the user at id=1 with role
+    // branch_admin and hasRole() returning false, so isOrgAdmin is
+    // always false here — that's exactly the "peer admin" surface
+    // we need to lock down.
+    const seededRows: Array<Record<string, unknown>> = [
+      {
+        name: "Authored", subSort: null, minMb: "", minRows: "", subUrlQuery: "",
+        scope: "org", authorUserId: 1, authorName: "Branch Admin",
+        pinned: false, hidden: false,
+        updatedAt: new Date(NOW - 60_000).toISOString(),
+        hiddenByCount: 3,
+      },
+      {
+        name: "Quiet", subSort: null, minMb: "", minRows: "", subUrlQuery: "",
+        scope: "org", authorUserId: 1, authorName: "Branch Admin",
+        pinned: false, hidden: false,
+        updatedAt: new Date(NOW - 60_000).toISOString(),
+        hiddenByCount: 0,
+      },
+      {
+        name: "Peer", subSort: null, minMb: "", minRows: "", subUrlQuery: "",
+        scope: "org", authorUserId: 99, authorName: "Other Admin",
+        pinned: false, hidden: false,
+        updatedAt: new Date(NOW - 60_000).toISOString(),
+        hiddenByCount: 2,
+      },
+    ];
+    window.localStorage.setItem(
+      "hims.webhookSubs.savedViews",
+      JSON.stringify(seededRows),
+    );
+    sharedViewsRows = seededRows;
+
+    renderPage();
+
+    const authoredChip = await screen.findByTestId("chip-saved-view-Authored");
+    const quietChip = screen.getByTestId("chip-saved-view-Quiet");
+    const peerChip = screen.getByTestId("chip-saved-view-Peer");
+
+    // Author of a chip with peers hiding it gets the hint, both on
+    // the chip's data attribute and appended to the Apply button's
+    // hover tooltip with correctly pluralised copy.
+    expect(authoredChip).toHaveAttribute("data-hidden-by-count", "3");
+    expect(authoredChip).toHaveAttribute("data-hidden-by-visible", "1");
+    expect(
+      within(authoredChip).getByTestId("button-apply-saved-view-Authored"),
+    ).toHaveAttribute(
+      "title",
+      expect.stringContaining("3 admins have hidden this"),
+    );
+
+    // Author of a chip nobody has hidden sees no hint at all — the
+    // tooltip falls back to the plain shared-chip blurb.
+    expect(quietChip).toHaveAttribute("data-hidden-by-count", "0");
+    expect(quietChip).toHaveAttribute("data-hidden-by-visible", "0");
+    expect(
+      within(quietChip).getByTestId("button-apply-saved-view-Quiet"),
+    ).toHaveAttribute("title", expect.not.stringContaining("hidden this"));
+
+    // Peer admin viewing someone else's chip never sees the hint
+    // even though the server told them the count, so a busy chip
+    // row stays uncluttered for non-stakeholders.
+    expect(peerChip).toHaveAttribute("data-hidden-by-count", "2");
+    expect(peerChip).toHaveAttribute("data-hidden-by-visible", "0");
+    expect(
+      within(peerChip).getByTestId("button-apply-saved-view-Peer"),
+    ).toHaveAttribute("title", expect.not.stringContaining("hidden this"));
+  });
 });

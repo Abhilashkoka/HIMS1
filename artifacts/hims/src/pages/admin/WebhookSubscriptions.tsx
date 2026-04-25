@@ -361,6 +361,16 @@ export default function WebhookSubscriptions() {
     // keep working until the server response replaces them.
     pinned?: boolean;
     hidden?: boolean;
+    // Number of OTHER admins who have hidden this shared chip from
+    // their own chip row (Task #352). Authors and org admins see
+    // "N admins have hidden this" appended to the chip's hover
+    // tooltip so they can tell whether a published view is actually
+    // useful. Always 0 (or undefined) for personal chips and for
+    // shared chips nobody has hidden — the hint quietly disappears
+    // in those cases. Optional because legacy localStorage entries
+    // written before this task don't carry it; the per-row merge
+    // naturally backfills from the next server response.
+    hiddenByCount?: number;
     // Server-assigned last-modified watermark (Task #307). Returned
     // by every read of the saved-views endpoint and round-tripped
     // back on the next single-view upsert as `expectedUpdatedAt` so
@@ -419,6 +429,15 @@ export default function WebhookSubscriptions() {
           authorName: typeof v.authorName === "string" ? v.authorName : null,
           pinned: v.pinned === true,
           hidden: v.hidden === true,
+          // Pass through the "how many admins have hidden this"
+          // aggregate (Task #352). Defaults to undefined when absent
+          // from a legacy LS payload — the per-row merge backfills
+          // from the next server response, and the chip tooltip
+          // treats undefined the same as 0 (no hint shown).
+          hiddenByCount:
+            typeof v.hiddenByCount === "number" && v.hiddenByCount >= 0
+              ? v.hiddenByCount
+              : undefined,
           // Pass through the OCC watermark when present (Task #307).
           // Legacy LS payloads written before this task don't carry
           // one — that's fine, the upsert path treats undefined as
@@ -5849,6 +5868,25 @@ export default function WebhookSubscriptions() {
                     ? `Shared with org by ${v.authorName}`
                     : "Shared with org"
                   : "";
+                // Task #352: an author or org admin hovering a shared
+                // chip sees how many OTHER admins have soft-hidden it,
+                // so they can tell whether the published view is
+                // actually useful or worth retiring/renaming. The
+                // count is fetched alongside the saved-views payload
+                // (no extra round-trip) and the hint quietly
+                // disappears when nobody has hidden the chip. We
+                // gate visibility on (author || org admin) so a
+                // peer admin's chip row stays uncluttered.
+                const hiddenByCount = isShared
+                  ? Number(v.hiddenByCount ?? 0)
+                  : 0;
+                const showHiddenByHint =
+                  hiddenByCount > 0 && (isAuthor || isOrgAdmin);
+                const hiddenByHint = showHiddenByHint
+                  ? `${hiddenByCount} ${
+                      hiddenByCount === 1 ? "admin has" : "admins have"
+                    } hidden this`
+                  : "";
                 // Task #324: subtle "someone else is editing this shared
                 // view right now" hint on the chip itself, so an admin
                 // can wait a beat before clicking Apply / Save instead
@@ -6137,6 +6175,15 @@ export default function WebhookSubscriptions() {
                     data-active={isActive ? "1" : "0"}
                     data-scope={v.scope ?? "user"}
                     data-pinned={isPinned ? "1" : "0"}
+                    data-hidden-by-count={
+                      // Task #352: surface the aggregate on the chip's
+                      // root for tests and so external tooling can read
+                      // it without scraping the title attribute. Always
+                      // emitted (even when 0) so the absence of the hint
+                      // is observable too.
+                      String(hiddenByCount)
+                    }
+                    data-hidden-by-visible={showHiddenByHint ? "1" : "0"}
                     data-draggable={isChipDraggable ? "1" : "0"}
                     data-chip-drag-kind={chipDragKind ?? ""}
                     data-chip-dragging={isChipDragging ? "1" : "0"}
@@ -6172,7 +6219,17 @@ export default function WebhookSubscriptions() {
                         liveEditors.length > 0
                           ? `${liveEditorNames} ${liveEditors.length === 1 ? "is" : "are"} currently editing this shared view. Save again in a moment to avoid overwriting their change.`
                           : isShared
-                            ? `${sharedTitle}. Apply view "${v.name}".`
+                            ? showHiddenByHint
+                              // Task #352: append the "N admins have
+                              // hidden this" hint to the existing
+                              // shared-chip tooltip so authors / org
+                              // admins can spot disengagement at a
+                              // glance. Quietly omitted when nobody
+                              // has hidden the chip, or when the
+                              // caller is neither the author nor an
+                              // org admin (peers don't need this).
+                              ? `${sharedTitle}. ${hiddenByHint}. Apply view "${v.name}".`
+                              : `${sharedTitle}. Apply view "${v.name}".`
                             : `Apply view "${v.name}"`
                       }
                       data-testid={`button-apply-saved-view-${v.name}`}
