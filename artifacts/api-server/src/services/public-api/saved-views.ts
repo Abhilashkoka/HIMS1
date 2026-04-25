@@ -96,6 +96,19 @@ export async function bootstrapSavedViews(): Promise<void> {
       cleared      INTEGER NOT NULL DEFAULT 0,
       duration_ms  INTEGER NOT NULL DEFAULT 0
     );
+    -- Outcome of the tick (Task #428). success=false means the prune
+    -- DELETE (or its accompanying state-row write) threw -- recorded
+    -- alongside successful ticks so the chart shows a red bar instead
+    -- of a silent gap, and so the existing "purger may be stale"
+    -- alert can escalate to a hard-error tone when the most recent
+    -- tick failed. Mirrors webhook_purge_runs on the delivery-body
+    -- side. The error column is the message (truncated server-side);
+    -- NULL on successful ticks and on legacy rows recorded before the
+    -- columns existed.
+    ALTER TABLE webhook_shared_view_events_purge_history
+      ADD COLUMN IF NOT EXISTS success BOOLEAN NOT NULL DEFAULT true;
+    ALTER TABLE webhook_shared_view_events_purge_history
+      ADD COLUMN IF NOT EXISTS error TEXT;
     CREATE INDEX IF NOT EXISTS webhook_shared_view_events_purge_history_ran_at_idx
       ON webhook_shared_view_events_purge_history (ran_at DESC);
   `));
@@ -1388,18 +1401,29 @@ export async function pruneOldSharedViewEvents(
     ? clampRetentionDays(opts.retentionDays)
     : readSharedViewEventsRetentionDays();
   const startedAt = Date.now();
-  const r = await db.execute(sql`
-    DELETE FROM webhook_shared_view_events
-    WHERE created_at < NOW() - (${retentionDays} || ' days')::interval
-    RETURNING id
-  `);
-  const deleted = ((r as unknown as { rows: unknown[] }).rows.length ?? 0);
-  const durationMs = Date.now() - startedAt;
-  // Persist the tick so the admin Webhooks UI can show "last ran X ago,
-  // removed N rows" and surface a stall warning. Best-effort: a write
-  // failure here mustn't shadow a successful prune, since the row
-  // delete already succeeded and reverting it would leak storage.
+  let deleted = 0;
+  let success = true;
+  let errorMsg: string | null = null;
+  // Wrap the DELETE + state-row update in a single try so a
+  // transient DB failure (lock timeout, transient error, …) is
+  // surfaced as a failed tick in the rolling history rather than
+  // silently swallowed (Task #428). Without this the chart would
+  // simply skip a tick and admins wouldn't notice the prune had
+  // stopped running until the table grew large enough to bite. The
+  // state row is intentionally NOT updated on failure so
+  // `last_purge_at` continues to reflect the last *successful*
+  // prune (matches the delivery-body purger's behaviour).
   try {
+    const r = await db.execute(sql`
+      DELETE FROM webhook_shared_view_events
+      WHERE created_at < NOW() - (${retentionDays} || ' days')::interval
+      RETURNING id
+    `);
+    deleted = ((r as unknown as { rows: unknown[] }).rows.length ?? 0);
+    // Persist the tick so the admin Webhooks UI can show "last ran X ago,
+    // removed N rows" and surface a stall warning. Singleton row keyed
+    // on id=1; updated only on a successful tick so the freshness
+    // indicator survives restarts and reflects real progress.
     await db.execute(sql`
       INSERT INTO webhook_shared_view_events_purge_state
         (id, last_purge_at, last_purge_cleared, updated_at)
@@ -1410,20 +1434,27 @@ export async function pruneOldSharedViewEvents(
             updated_at         = EXCLUDED.updated_at
     `);
   } catch (e) {
-    console.error("[PublicAPI] failed to record shared-view events purge state:", e);
+    success = false;
+    errorMsg = e instanceof Error ? e.message : String(e);
+    // Long Postgres errors (full SQL, hints, etc) blow up the chart
+    // tooltip and the history table without adding signal — keep the
+    // first 500 chars, which is plenty for the message + line/column.
+    if (errorMsg.length > 500) errorMsg = errorMsg.slice(0, 500) + "…";
+    console.error("[PublicAPI] shared-view events prune failed:", e);
   }
-  // Append to the rolling tick history (Task #365) so the admin
-  // Webhooks UI can render a multi-tick trend chart and spot a slowly-
-  // growing backlog or repeated stalls — not just the most recent
-  // snapshot. Wrapped in its own try/catch so a history insert failure
-  // can't shadow the successful prune (the row deletes have already
-  // committed). After insert we trim anything past the cap so the
-  // history table stays bounded across long-running deployments.
+  const durationMs = Date.now() - startedAt;
+  // Append to the rolling tick history (Task #365) — including failed
+  // ticks (Task #428) so admins can see a red bar in the chart and
+  // the existing stale-purger alert can escalate when the most
+  // recent tick errored. Wrapped in its own try/catch so a history
+  // insert failure can't shadow the underlying prune outcome.
+  // After insert we trim anything past the cap so the history table
+  // stays bounded across long-running deployments.
   try {
     await db.execute(sql`
       INSERT INTO webhook_shared_view_events_purge_history
-        (ran_at, cleared, duration_ms)
-      VALUES (NOW(), ${deleted}, ${durationMs})
+        (ran_at, cleared, duration_ms, success, error)
+      VALUES (NOW(), ${deleted}, ${durationMs}, ${success}, ${errorMsg})
     `);
     await db.execute(sql`
       DELETE FROM webhook_shared_view_events_purge_history
@@ -1435,6 +1466,12 @@ export async function pruneOldSharedViewEvents(
     `);
   } catch (e) {
     console.error("[PublicAPI] failed to record shared-view events purge tick history:", e);
+  }
+  if (!success) {
+    // Re-throw so the scheduler's `.catch` logs the failure and any
+    // direct caller sees the real error. The history row has already
+    // been written, so admins get the red bar even on this tick.
+    throw new Error(errorMsg ?? "shared-view events prune failed");
   }
   return { deleted, retentionDays };
 }
@@ -1465,6 +1502,13 @@ export async function getSharedViewEventsPurgeHistory(
     ranAt: string;
     cleared: number;
     durationMs: number;
+    // Outcome of the tick (Task #428). "ok" for a successful prune,
+    // "error" when the DELETE / state-row write threw. The
+    // accompanying `error` carries the truncated message; null on
+    // successful ticks and on legacy rows recorded before the
+    // success/error columns were added.
+    status: "ok" | "error";
+    error: string | null;
   }>;
   cap: number;
   batchCap: number;
@@ -1475,7 +1519,7 @@ export async function getSharedViewEventsPurgeHistory(
     SHARED_VIEW_EVENTS_PURGE_HISTORY_CAP,
   );
   const r = await db.execute(sql`
-    SELECT ran_at, cleared, duration_ms
+    SELECT ran_at, cleared, duration_ms, success, error
     FROM webhook_shared_view_events_purge_history
     ORDER BY id DESC
     LIMIT ${lim}
@@ -1485,6 +1529,8 @@ export async function getSharedViewEventsPurgeHistory(
       ran_at: string | Date;
       cleared: number | string;
       duration_ms: number | string;
+      success: boolean | null;
+      error: string | null;
     }>;
   }).rows;
   return {
@@ -1501,6 +1547,10 @@ export async function getSharedViewEventsPurgeHistory(
         : new Date(row.ran_at).toISOString(),
       cleared: Number(row.cleared ?? 0),
       durationMs: Number(row.duration_ms ?? 0),
+      // Treat unknown/null as success so legacy rows recorded before
+      // the success column was added don't render as a sea of red.
+      status: row.success === false ? "error" : "ok",
+      error: row.error ?? null,
     })),
   };
 }
@@ -1541,6 +1591,18 @@ export async function getSharedViewEventsRetentionStats(orgId: number): Promise<
   // every tab navigation and so used to silently swallow the warning
   // for any admin who opened the page right after a server restart.
   processUptimeMs: number;
+  // Outcome of the most recent prune tick (Task #428). Pulled from
+  // the rolling history table, which records BOTH successful and
+  // failed ticks (the singleton state row only advances on success
+  // so `lastPurgeAt` alone can't distinguish a stalled purger from
+  // a freshly errored one). When the latest tick errored, the admin
+  // UI escalates the existing "purger may be stale" alert from amber
+  // to red and surfaces the captured error message so admins can act
+  // without diving into server logs. Null when no ticks have been
+  // recorded yet.
+  lastTickStatus: "ok" | "error" | null;
+  lastTickAt: string | null;
+  lastTickError: string | null;
 }> {
   await bootstrapSavedViews();
   const retentionDays = readSharedViewEventsRetentionDays();
@@ -1588,6 +1650,39 @@ export async function getSharedViewEventsRetentionStats(orgId: number): Promise<
   }
   const lastPurgeCleared = Number(stateRow?.last_purge_cleared ?? 0);
 
+  // Task #428: read the most recent tick from the rolling history so
+  // the UI can distinguish "purger ran, succeeded" from "purger ran,
+  // errored" — the singleton state row only advances on a successful
+  // tick, so a freshly-errored prune would otherwise look identical
+  // to a stalled one. Treat unknown success as "ok" so legacy rows
+  // recorded before the success column was added don't masquerade
+  // as errors.
+  const lastTickRes = await db.execute(sql`
+    SELECT ran_at, success, error
+    FROM webhook_shared_view_events_purge_history
+    ORDER BY id DESC
+    LIMIT 1
+  `);
+  const lastTickRow = (lastTickRes as unknown as {
+    rows: Array<{
+      ran_at: string | Date | null;
+      success: boolean | null;
+      error: string | null;
+    }>;
+  }).rows[0];
+  let lastTickStatus: "ok" | "error" | null = null;
+  let lastTickAt: string | null = null;
+  let lastTickError: string | null = null;
+  if (lastTickRow) {
+    lastTickStatus = lastTickRow.success === false ? "error" : "ok";
+    if (lastTickRow.ran_at) {
+      lastTickAt = lastTickRow.ran_at instanceof Date
+        ? lastTickRow.ran_at.toISOString()
+        : new Date(lastTickRow.ran_at).toISOString();
+    }
+    lastTickError = lastTickRow.error ?? null;
+  }
+
   return {
     retentionDays,
     purgeIntervalMs,
@@ -1599,6 +1694,9 @@ export async function getSharedViewEventsRetentionStats(orgId: number): Promise<
     // "no tick recorded" stall banner on the API replica's lifetime
     // rather than the browser tab's. process.uptime() is in seconds.
     processUptimeMs: Math.round(process.uptime() * 1000),
+    lastTickStatus,
+    lastTickAt,
+    lastTickError,
   };
 }
 

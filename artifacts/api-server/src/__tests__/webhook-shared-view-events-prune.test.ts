@@ -23,16 +23,27 @@ let purgeStateRow: { last_purge_at: string; last_purge_cleared: number } | null 
 // Mirrors the production `webhook_shared_view_events_purge_history`
 // table: each tick appends a row with the timestamp, rows cleared,
 // and duration so the admin Webhooks UI can render a multi-tick
-// trend chart. Reset in beforeEach so tests start from a clean slate.
+// trend chart. `success`/`error` were added in Task #428 so failed
+// ticks are captured here too — the chart renders them as red bars
+// and the stale-purger alert escalates when the most recent tick
+// errored. Reset in beforeEach so tests start from a clean slate.
 type PurgeHistoryRow = {
   id: number;
   ran_at: Date;
   cleared: number;
   duration_ms: number;
+  success: boolean;
+  error: string | null;
 };
 const purgeHistory: PurgeHistoryRow[] = [];
 let nextPurgeHistoryId = 1;
 const PURGE_HISTORY_CAP = 200;
+
+// Optional injected failure for the DELETE statement (Task #428).
+// When set, the mock throws this error the next time the prune
+// helper runs its DELETE so we can assert the failed-tick path
+// records a row with success=false and the captured error.
+let nextDeleteError: Error | null = null;
 
 function flatten(q: unknown, text: string[], params: unknown[]): void {
   if (q === null || q === undefined) { text.push("?"); params.push(q); return; }
@@ -83,7 +94,20 @@ vi.mock("@workspace/db", () => ({
       // value is interpolated into the SQL chunks (not a $param), so
       // we recover it by sniffing the params list (Drizzle binds the
       // raw number passed to `sql`...`)`.
-      if (text.includes("delete from webhook_shared_view_events")) {
+      // Skip the history-table DELETE (it has its own handler below)
+      // — we only want to intercept the events DELETE here.
+      if (
+        text.includes("delete from webhook_shared_view_events") &&
+        !text.includes("delete from webhook_shared_view_events_purge_history")
+      ) {
+        // Task #428: optional injected failure so the test can
+        // assert the failed-tick path records the error in history
+        // and re-throws.
+        if (nextDeleteError) {
+          const e = nextDeleteError;
+          nextDeleteError = null;
+          throw e;
+        }
         const retentionDays = Number(params.find(p => typeof p === "number")) || 30;
         const cutoff = Date.now() - retentionDays * 24 * 60 * 60 * 1000;
         const victims = events.filter(e => new Date(e.created_at).getTime() < cutoff);
@@ -116,18 +140,33 @@ vi.mock("@workspace/db", () => ({
 
       // INSERT into the rolling purge-history table issued by the
       // prune helper after each tick (Task #365). We capture each
-      // tick's `cleared` and `duration_ms` so the test can assert
-      // the history grows in lockstep with successive prunes. The
-      // params order matches the SQL: (cleared, duration_ms).
+      // tick's `cleared`, `duration_ms`, `success`, and `error` so
+      // the test can assert the history grows in lockstep with
+      // successive prunes and that failed ticks record the captured
+      // error (Task #428). The SQL bind order is
+      // (cleared, durationMs, success, errorMsg) — we pick numerics
+      // and the boolean / string explicitly rather than positionally
+      // so a future column reorder doesn't silently mis-map values.
       if (text.includes("insert into webhook_shared_view_events_purge_history")) {
         const numericParams = params.filter((p) => typeof p === "number") as number[];
         const cleared = numericParams[0] ?? 0;
         const durationMs = numericParams[1] ?? 0;
+        const success = params.find((p) => typeof p === "boolean") as
+          | boolean
+          | undefined;
+        // The only string param the INSERT binds is the error
+        // message; on a successful tick it's `null`, which doesn't
+        // match the type guard, so we default to null.
+        const errorMsg = (params.find((p) => typeof p === "string") as
+          | string
+          | undefined) ?? null;
         purgeHistory.push({
           id: nextPurgeHistoryId++,
           ran_at: new Date(),
           cleared,
           duration_ms: durationMs,
+          success: success ?? true,
+          error: errorMsg,
         });
         return { rows: [] };
       }
@@ -149,8 +188,11 @@ vi.mock("@workspace/db", () => ({
       // SELECT for the history endpoint helper. Newest-first by id,
       // with the LIMIT supplied as a positional param. Returned rows
       // mirror the production column shape (`ran_at`, `cleared`,
-      // `duration_ms`) so the helper's mapping logic exercises the
-      // same code path as production.
+      // `duration_ms`, plus `success`/`error` as of Task #428) so
+      // the helper's mapping logic exercises the same code path as
+      // production. The same SELECT also services the "latest tick"
+      // probe in `getSharedViewEventsRetentionStats`, which calls
+      // with limit=1.
       if (text.includes("from webhook_shared_view_events_purge_history")) {
         const limit = Number(params.find((p) => typeof p === "number")) || purgeHistory.length;
         const rows = [...purgeHistory]
@@ -160,6 +202,8 @@ vi.mock("@workspace/db", () => ({
             ran_at: r.ran_at,
             cleared: r.cleared,
             duration_ms: r.duration_ms,
+            success: r.success,
+            error: r.error,
           }));
         return { rows };
       }
@@ -211,6 +255,11 @@ beforeEach(() => {
   purgeStateRow = null;
   purgeHistory.length = 0;
   nextPurgeHistoryId = 1;
+  // Task #428: clear any pending injected DELETE failure so a test
+  // that throws mid-tick doesn't poison the next test (the helper
+  // clears it on consumption, but we belt-and-brace here for the
+  // failure-path tests that bail out before consumption).
+  nextDeleteError = null;
   delete process.env["WEBHOOK_SHARED_VIEW_EVENTS_RETENTION_DAYS"];
   delete process.env["WEBHOOK_SHARED_VIEW_EVENTS_PURGE_INTERVAL_MS"];
 });
@@ -431,6 +480,10 @@ describe("getSharedViewEventsPurgeHistory", () => {
     for (const run of history.runs) {
       expect(typeof run.ranAt).toBe("string");
       expect(run.durationMs).toBeGreaterThanOrEqual(0);
+      // Task #428: every successful tick is reported as status "ok"
+      // with a null error so the chart can colour it blue.
+      expect(run.status).toBe("ok");
+      expect(run.error).toBeNull();
     }
   });
 
@@ -441,5 +494,62 @@ describe("getSharedViewEventsPurgeHistory", () => {
     }
     const history = await getSharedViewEventsPurgeHistory({ limit: 3 });
     expect(history.runs).toHaveLength(3);
+  });
+
+  // Task #428: when the DELETE throws, the prune helper must
+  // still record a history row tagged as a failure (with the
+  // captured error message) and re-throw so the scheduler logs
+  // the exception. Subsequent successful ticks must continue to
+  // append "ok" rows so the chart shows recovery.
+  it("Task #428: records a failed tick with status=error and the captured message, then re-throws", async () => {
+    seed(45);
+    nextDeleteError = new Error("boom: relation does not exist");
+
+    await expect(pruneOldSharedViewEvents()).rejects.toThrow(/boom/);
+
+    const history = await getSharedViewEventsPurgeHistory();
+    expect(history.runs).toHaveLength(1);
+    expect(history.runs[0]?.status).toBe("error");
+    expect(history.runs[0]?.error).toMatch(/boom/);
+    // The failed tick must NOT advance the singleton last-purge
+    // marker — it only moves on successful ticks so the staleness
+    // heuristic doesn't get reset by a failing prune.
+    const stats = await getSharedViewEventsRetentionStats(1);
+    expect(stats.lastPurgeAt).toBeNull();
+    // The events row remains because the DELETE was aborted.
+    expect(stats.totalEvents).toBe(1);
+  });
+
+  it("Task #428: surfaces lastTickStatus=\"error\" + lastTickError on the retention-stats payload after a failed tick", async () => {
+    seed(45);
+    nextDeleteError = new Error("transient lock timeout");
+    await expect(pruneOldSharedViewEvents()).rejects.toThrow();
+
+    const stats = await getSharedViewEventsRetentionStats(1);
+    expect(stats.lastTickStatus).toBe("error");
+    expect(stats.lastTickError).toMatch(/transient lock timeout/);
+    expect(stats.lastTickAt).not.toBeNull();
+  });
+
+  it("Task #428: a successful tick after a failure is recorded as status=ok and resets lastTickStatus", async () => {
+    seed(45);
+    nextDeleteError = new Error("boom");
+    await expect(pruneOldSharedViewEvents()).rejects.toThrow();
+
+    // Recovery: next tick succeeds and clears the still-present row.
+    await pruneOldSharedViewEvents();
+
+    const history = await getSharedViewEventsPurgeHistory();
+    expect(history.runs).toHaveLength(2);
+    // Newest first.
+    expect(history.runs[0]?.status).toBe("ok");
+    expect(history.runs[0]?.error).toBeNull();
+    expect(history.runs[1]?.status).toBe("error");
+
+    const stats = await getSharedViewEventsRetentionStats(1);
+    expect(stats.lastTickStatus).toBe("ok");
+    expect(stats.lastTickError).toBeNull();
+    expect(stats.lastPurgeAt).not.toBeNull();
+    expect(stats.lastPurgeCleared).toBe(1);
   });
 });
