@@ -3853,6 +3853,20 @@ export default function WebhookSubscriptions() {
     );
   }, [defaultView, subSort, minMb, minRows, subUrlQuery, subPageSize]);
 
+  // Task #420 — one-shot sentinel that flips to `true` the first time
+  // the URL-parse effect below successfully resolves the current
+  // `?view=<name>` (or any raw filter params) into local state. The
+  // URL-mirror effect uses it to gate ONLY the initial hydration
+  // window: while the gate is closed (`false`) we hold off on
+  // mutating the URL so the saved-view name isn't stripped before
+  // the saved-views API has had a chance to make the name
+  // resolvable. Once the parse has run, the mirror is free to do
+  // its normal job — including legitimately clearing `?view=` when
+  // the user edits a filter and the state stops matching the saved
+  // combo. Using a ref instead of state on purpose: we don't want
+  // flipping the sentinel to re-trigger the mirror effect itself.
+  const urlHydratedRef = useRef(false);
+
   // Re-sync state from the URL whenever it changes post-mount (back/forward,
   // or a sibling component navigating). URL wins when any of our params are
   // present; bare URL leaves the existing in-memory state alone so we don't
@@ -3863,6 +3877,16 @@ export default function WebhookSubscriptions() {
   useEffect(() => {
     const fromUrl = readUrlParams(search, savedViews);
     if (!fromUrl) return;
+    // Successful resolve — the URL has either supplied raw params
+    // we just applied, or a `?view=<name>` that just got matched
+    // against the now-loaded `savedViews`. Either way, hydration is
+    // done from the URL's perspective; the mirror is free to take
+    // over. Truly-unknown `?view=` names (no row to match, no raw
+    // params to fall back on) leave the ref `false` on purpose: the
+    // mirror's own "name not in latest rows" check inside the gate
+    // is what cleans them up, and it's still gated by `isFetched`
+    // so we don't wipe the param before the API has answered.
+    urlHydratedRef.current = true;
     setSubSort((prev) => (prev === fromUrl.subSort ? prev : fromUrl.subSort));
     setMinMb((prev) => (prev === fromUrl.minMb ? prev : fromUrl.minMb));
     setMinRows((prev) => (prev === fromUrl.minRows ? prev : fromUrl.minRows));
@@ -3878,6 +3902,37 @@ export default function WebhookSubscriptions() {
   useEffect(() => {
     if (typeof window === "undefined") return;
     const params = new URLSearchParams(window.location.search);
+    // Task #420 — a freshly opened tab whose localStorage has no
+    // saved-views cache starts with `savedViews = []`, so the
+    // `activeView` memo above can't resolve the `?view=<name>` in the
+    // URL until the saved-views API responds. Without a gate the
+    // mirror-to-URL effect runs on first paint, finds no `activeView`,
+    // and immediately strips `?view=` from the address bar — by the
+    // time the API hydrates the list there's nothing left for the
+    // URL-parse effect (which also depends on `savedViews`) to apply,
+    // so the shared link silently does nothing.
+    //
+    // Gate scope is intentionally narrow: it ONLY covers the initial
+    // hydration window, signalled by `urlHydratedRef`. Once the
+    // URL-parse effect has run with the resolved saved-views list
+    // (success or unresolvable), `urlHydratedRef.current` flips to
+    // true and the mirror is free to do its normal job — including
+    // legitimately stripping `?view=` when the user later edits a
+    // filter and the toolbar state diverges from the saved combo.
+    // Without this scoping, the gate would fire forever once the
+    // saved-views payload contained the named view, and any
+    // post-load filter edit would leave a stale `?view=<name>` in
+    // the URL contradicting the actual filter state.
+    const currentViewParam = params.get("view");
+    if (
+      currentViewParam &&
+      !activeView &&
+      !urlHydratedRef.current &&
+      (!savedViewsQuery.isFetched
+        || savedViewsQuery.data?.rows?.some((v) => v.name === currentViewParam))
+    ) {
+      return;
+    }
     if (activeView) {
       // The view name carries the full filter combo (sort + thresholds
       // + URL filter), so the raw param soup is redundant.
@@ -3902,7 +3957,23 @@ export default function WebhookSubscriptions() {
     if (next !== current) {
       window.history.replaceState(window.history.state, "", next);
     }
-  }, [subSort, minMb, minRows, subUrlQuery, activeView]);
+    // `savedViewsQuery.isFetched` and `savedViewsQuery.data` are in
+    // the dep list so the effect re-runs exactly once the saved-views
+    // query resolves — that's what releases the gate above for an
+    // unresolvable `?view=<name>` and lets the unknown name finally
+    // get cleaned up. For a resolvable name the gate keeps the param
+    // alive while the merge effect copies the row into `savedViews`
+    // and the URL-parse effect applies the view's filters; once
+    // `activeView` derives, the next run takes the truthy branch.
+  }, [
+    subSort,
+    minMb,
+    minRows,
+    subUrlQuery,
+    activeView,
+    savedViewsQuery.isFetched,
+    savedViewsQuery.data,
+  ]);
 
   // Apply a saved view to the live filter state. Pulled out so the
   // chip click handler and any future "load view" entry point share

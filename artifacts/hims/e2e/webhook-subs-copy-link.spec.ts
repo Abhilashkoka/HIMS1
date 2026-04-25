@@ -81,6 +81,39 @@ test.beforeAll(async () => {
       created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(), created_by INTEGER
     );
   `);
+  // Same pre-create dance for `webhook_saved_views` — the saved-views
+  // route bootstraps it on first call, but the `?view=<name>` tests at
+  // the bottom of this file pre-INSERT a row so the browser has the
+  // saved view available the moment the saved-views API responds.
+  // Without an explicit CREATE we'd race the bootstrap.
+  // Mirrors the canonical schema in
+  // artifacts/api-server/src/services/public-api/saved-views.ts
+  // (`bootstrapSavedViews`) — most importantly the composite
+  // PRIMARY KEY (org_id, user_id, name) which the API's upsert
+  // path uses as the ON CONFLICT target. Replacing it with a
+  // surrogate `id BIGSERIAL` would make every saved-view upsert
+  // performed by the page silently fail with "no unique or exclusion
+  // constraint matching the ON CONFLICT specification".
+  await q(`
+    CREATE TABLE IF NOT EXISTS webhook_saved_views (
+      org_id        INTEGER     NOT NULL,
+      user_id       INTEGER     NOT NULL,
+      name          TEXT        NOT NULL,
+      sub_sort      TEXT,
+      min_mb        TEXT        NOT NULL DEFAULT '',
+      min_rows      TEXT        NOT NULL DEFAULT '',
+      sub_url_query TEXT        NOT NULL DEFAULT '',
+      sort_order    INTEGER     NOT NULL DEFAULT 0,
+      scope         TEXT        NOT NULL DEFAULT 'user',
+      created_at    TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+      updated_at    TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+      PRIMARY KEY (org_id, user_id, name)
+    );
+    CREATE INDEX IF NOT EXISTS webhook_saved_views_owner_idx
+      ON webhook_saved_views (org_id, user_id);
+    CREATE UNIQUE INDEX IF NOT EXISTS webhook_saved_views_org_shared_uidx
+      ON webhook_saved_views (org_id, name) WHERE scope = 'org';
+  `);
   const [{ id: userId }] = await q<{ id: number }>(
     `INSERT INTO auth_users (org_id, username, password_hash, full_name, role, branch_id, is_active)
      VALUES ($1, $2, $3, $4, 'org_admin', $5, true) RETURNING id`,
@@ -98,6 +131,32 @@ test.beforeAll(async () => {
   );
   fixtures.subscriptionId = subscriptionId;
 
+  // Pre-seed the saved view used by the `?view=<known name>` test on
+  // the SERVER side (Task #420). Originally that test seeded the chip
+  // via `addInitScript` into localStorage so the in-memory list was
+  // populated synchronously on first paint — a workaround for the URL-
+  // mirror effect stripping `?view=` before the saved-views API
+  // resolved. Now that the mirror effect waits for `savedViewsQuery`
+  // to finish before touching an unresolved view name, the LS hack is
+  // no longer needed and seeding via the same channel a real shared
+  // link would use (the per-user server table) is the more honest
+  // setup. The other two `?view=` tests deliberately use *unknown*
+  // names, so they don't need this row at all.
+  await q(
+    `INSERT INTO webhook_saved_views
+       (org_id, user_id, name, sub_sort, min_mb, min_rows, sub_url_query, scope)
+     VALUES ($1, $2, $3, $4, $5, $6, $7, 'user')`,
+    [
+      orgId,
+      userId,
+      SAVED_VIEW_NAME,
+      SAVED_VIEW_SORT,
+      SAVED_VIEW_MIN_MB,
+      SAVED_VIEW_MIN_ROWS,
+      SAVED_VIEW_URL_QUERY,
+    ],
+  );
+
 });
 
 test.afterAll(async () => {
@@ -106,6 +165,13 @@ test.afterAll(async () => {
       await q(`DELETE FROM webhook_subscriptions WHERE id = $1`, [fixtures.subscriptionId]);
     }
     if (fixtures.userId) {
+      // Clear the per-user saved-views row we pre-seeded for the
+      // `?view=<known name>` test so a re-run for this same username
+      // (if any) starts from a clean slate.
+      await q(
+        `DELETE FROM webhook_saved_views WHERE user_id = $1`,
+        [fixtures.userId],
+      ).catch(() => undefined);
       await q(`DELETE FROM auth_sessions WHERE user_id = $1`, [fixtures.userId]).catch(() => undefined);
       await q(`DELETE FROM auth_refresh_tokens WHERE user_id = $1`, [fixtures.userId]).catch(() => undefined);
       await q(`DELETE FROM auth_users WHERE id = $1`, [fixtures.userId]);
@@ -399,57 +465,36 @@ test("URL with malformed params (subSort=bogus, minMb=-5) falls back to defaults
 // full filter combo. Unknown names are supposed to fall back to the
 // raw subSort/minMb/minRows params, then to "no URL state".
 //
-// We seed the saved view via localStorage (addInitScript before
-// goto) — Task #357 explicitly allows either LS or the saved-views
-// API as the seed source. LS is the right channel here because the
-// WebhookSubscriptions page's `savedViews` useState initializer
-// reads `hims.webhookSubs.savedViews` synchronously on mount, which
-// guarantees the chip list is populated before the URL parser runs.
-// Seeding only via the server-side saved-views API would race the
-// mirror-to-URL effect (which strips `?view=` whenever no
-// `activeView` is derived) against the network round-trip and
-// turn this assertion flaky. Each test runs in its own page so
-// LS seeded for the first case can't leak into the unknown-view
-// fallback cases below.
+// The saved view is seeded server-side in `beforeAll` (per-user row
+// in `webhook_saved_views`). Earlier revisions of this file pre-seeded
+// the `hims.webhookSubs.savedViews` localStorage cache via
+// `addInitScript` instead, because the URL-mirror effect used to
+// strip `?view=` from the address bar before the saved-views API
+// resolved (the in-memory list was empty on first render, no
+// `activeView` could derive, the `view=` param was deleted, and the
+// late URL-parse re-run had nothing to recover from). Task #420
+// fixed that race — the mirror effect now waits for
+// `savedViewsQuery.isFetched` before touching an unresolved view name
+// — so seeding via the same channel a real shared link would use is
+// the more honest setup. Each test runs in its own page so the
+// seeded view can't smuggle anything into the unknown-view fallback
+// cases below (those use deliberately different names).
 
 test("URL with ?view=<known name> applies the seeded saved view's full filter combo", async ({ page }) => {
   const pageErrors: Error[] = [];
   page.on("pageerror", (err) => pageErrors.push(err));
-
-  // Seed the saved-views localStorage cache BEFORE the page loads
-  // so the in-memory chip list is populated synchronously on first
-  // render. The shape mirrors what `readSavedViewsLS` accepts: a
-  // JSON array of {name, subSort, minMb, minRows, subUrlQuery,
-  // scope}. Other optional fields (pinned, hidden, updatedAt,
-  // authorUserId, authorName) are deliberately omitted — the LS
-  // reader treats them as defaulted.
-  await page.addInitScript(
-    ({ key, view }) => {
-      try { window.localStorage.setItem(key, JSON.stringify([view])); }
-      catch { /* private-mode or quota — test will fail loudly downstream */ }
-    },
-    {
-      key: "hims.webhookSubs.savedViews",
-      view: {
-        name: SAVED_VIEW_NAME,
-        subSort: SAVED_VIEW_SORT,
-        minMb: SAVED_VIEW_MIN_MB,
-        minRows: SAVED_VIEW_MIN_ROWS,
-        subUrlQuery: SAVED_VIEW_URL_QUERY,
-        scope: "user",
-      },
-    },
-  );
 
   await login(page);
   await page.goto(
     `/admin/webhooks?view=${encodeURIComponent(SAVED_VIEW_NAME)}`,
   );
 
-  // Wait until the toolbar paints. With the saved-views LS cache
-  // pre-seeded, the chip list is in memory from the very first
-  // render — no API round-trip race — so `?view=Heavy webhooks`
-  // resolves on the initial URL parse.
+  // Wait until the toolbar paints. The saved view is on the server
+  // (seeded in beforeAll), and the URL-mirror effect now holds off
+  // on stripping `?view=<name>` until `savedViewsQuery.isFetched` is
+  // true (Task #420), so the param survives the API round-trip and
+  // the URL-parse effect re-runs once the list arrives — no LS
+  // pre-seeding needed.
   const minMbInput = page.getByTestId("input-filter-min-mb");
   await expect(minMbInput).toBeVisible({ timeout: 15_000 });
 

@@ -83,6 +83,45 @@ test.beforeAll(async () => {
     [orgId, branchId, `https://example.invalid/${URL_NEEDLE}/hook`, `whsec_${TAG}`, `{patient.created}`, userId],
   );
   fixtures.subscriptionId = subscriptionId;
+
+  // Bootstrap webhook_deliveries (the API also creates this on first
+  // request, but we need it now so we can pre-seed enough rows for
+  // the seeded subscription to clear the saved view's `min storage
+  // 1.5 MB` and `min 5 rows` thresholds — otherwise the row gets
+  // filtered out and the table (with the sort header we assert on)
+  // is replaced by the "no matches" banner.
+  await q(`
+    CREATE TABLE IF NOT EXISTS webhook_deliveries (
+      id BIGSERIAL PRIMARY KEY,
+      subscription_id BIGINT NOT NULL REFERENCES webhook_subscriptions(id) ON DELETE CASCADE,
+      event_id TEXT NOT NULL, event_type TEXT NOT NULL, payload JSONB NOT NULL,
+      status TEXT NOT NULL DEFAULT 'pending', attempts INTEGER NOT NULL DEFAULT 0,
+      last_error TEXT, response_code INTEGER,
+      next_attempt_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+      delivered_at TIMESTAMPTZ, created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+      request_body TEXT, response_body TEXT, response_headers JSONB
+    );
+  `);
+  // 8 deliveries × ~350 KB response_body each ≈ 2.73 MB total, which
+  // beats every threshold the test exercises with a small safety
+  // margin: the saved view uses min storage 1.5 MB / min 5 rows, and
+  // the unknown-view-with-raw-params scenario lower in this file
+  // bumps both to 2.5 MB / 7 rows. Bytes-held in the API is
+  // `SUM(octet_length(response_body)) +
+  // SUM(octet_length(response_headers::text))` (see
+  // services/public-api/webhooks.ts), so a fat response_body alone
+  // suffices; we don't need to inflate response_headers too.
+  const RESPONSE_BODY = "x".repeat(350 * 1024);
+  for (let i = 0; i < 8; i++) {
+    await q(
+      `INSERT INTO webhook_deliveries
+         (subscription_id, event_id, event_type, payload, status,
+          attempts, response_code, delivered_at, response_body, response_headers)
+       VALUES ($1, $2, 'patient.created', '{}'::jsonb, 'delivered',
+               1, 200, NOW(), $3, '{"content-type":"application/json"}'::jsonb)`,
+      [subscriptionId, `${TAG}-evt-${i}`, RESPONSE_BODY],
+    );
+  }
 });
 
 test.afterAll(async () => {
@@ -274,6 +313,48 @@ test("saved subscription views also restore on reload via the URL", async ({ pag
   await reloadPage.waitForLoadState("networkidle").catch(() => undefined);
   const idsAfter = await visibleSubIds(reloadPage);
   expect(idsAfter).toEqual(idsBefore);
+
+  // ── Edit a filter after `?view=` hydration → URL exits canonical form ─
+  // Once the saved view has hydrated from `?view=<known>`, the user
+  // tweaking any filter should drop the toolbar out of "matches a
+  // saved view" state, which means the URL-mirror must STOP using
+  // `?view=` and switch to raw `subSort/minMb/minRows/url` params.
+  // Regression guard for #420 follow-up: an over-broad URL-mirror gate
+  // would leave the canonical `?view=<name>` in the address bar even
+  // though the toolbar no longer matches it, contradicting the
+  // documented "shorter `?view=` form only when state matches a saved
+  // view exactly" contract.
+  await reloadPage.getByTestId("input-filter-min-mb").fill("9.5");
+  // Tab out so the controlled-input commit fires, mirroring real-user
+  // intent (debounced state change → URL mirror runs).
+  await reloadPage.getByTestId("input-filter-min-mb").press("Tab");
+
+  await expect
+    .poll(() => new URL(reloadPage.url()).searchParams.get("view"), {
+      timeout: 5_000,
+    })
+    .toBeNull();
+  await expect
+    .poll(() => new URL(reloadPage.url()).searchParams.get("minMb"), {
+      timeout: 5_000,
+    })
+    .toBe("9.5");
+  // Other filters from the saved view are still echoed into raw params
+  // (the mirror flushes the full toolbar state, not just the diff).
+  await expect
+    .poll(() => new URL(reloadPage.url()).searchParams.get("minRows"), {
+      timeout: 2_000,
+    })
+    .toBe(MIN_ROWS);
+  await expect
+    .poll(() => new URL(reloadPage.url()).searchParams.get("url"), {
+      timeout: 2_000,
+    })
+    .toBe(URL_NEEDLE);
+  // Chip de-activates: state no longer matches the saved view's combo.
+  await expect(
+    reloadPage.getByTestId(`chip-saved-view-${VIEW_NAME}`),
+  ).toHaveAttribute("data-active", "0", { timeout: 5_000 });
 
   await reloadCtx.close();
 
