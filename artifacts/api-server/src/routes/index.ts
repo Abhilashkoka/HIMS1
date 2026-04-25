@@ -95,6 +95,7 @@ import vendorPortalRouter from "./vendor-portal";
 import inventoryAiRouter from "./inventory-ai";
 import rbacRouter from "./rbac";
 import brandingRouter from "./branding";
+import crmRouter from "./crm";
 
 const router: IRouter = Router();
 
@@ -194,5 +195,6 @@ router.use("/dashboards", dashboardMgmtRouter);
 router.use(vendorPortalRouter);
 router.use(inventoryAiRouter);
 router.use(rbacRouter);
+router.use(crmRouter);
 
 export default router;

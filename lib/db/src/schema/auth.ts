@@ -268,7 +268,7 @@ export type UserRole = (typeof ROLES)[number];
 export const ROLE_PERMISSIONS: Record<UserRole, string[]> = {
   org_admin: ["*"],
   super_admin: ["*"],
-  branch_admin: ["dashboard", "patients", "opd", "ipd", "appointments", "pathology", "radiology", "lab_reports", "doctors", "inventory", "pharmacy", "hr", "settings", "billing", "ot", "tpa_master", "tpa_preauth", "tpa_claims", "tpa_billing", "tpa_reconciliation", "tpa_reports", "tpa_fraud", "tpa_registration", "fleet", "fleet_dispatch", "fleet_admin", "fleet_billing", "fleet_maintenance", "fleet_fuel", "fleet_analytics", "radiology_admin", "duty_roster"],
+  branch_admin: ["dashboard", "patients", "opd", "ipd", "appointments", "pathology", "radiology", "lab_reports", "doctors", "inventory", "pharmacy", "hr", "settings", "billing", "ot", "tpa_master", "tpa_preauth", "tpa_claims", "tpa_billing", "tpa_reconciliation", "tpa_reports", "tpa_fraud", "tpa_registration", "fleet", "fleet_dispatch", "fleet_admin", "fleet_billing", "fleet_maintenance", "fleet_fuel", "fleet_analytics", "radiology_admin", "duty_roster", "crm"],
   branch_manager: ["dashboard", "patients", "opd", "ipd", "appointments", "inventory", "pharmacy", "hr", "billing", "ot", "fleet", "fleet_analytics", "duty_roster"],
   billing_manager: ["dashboard", "billing", "patients", "ipd", "tpa_billing", "tpa_claims", "tpa_reconciliation", "tpa_reports", "tpa_preauth", "tpa_fraud", "fleet_billing"],
   compliance_officer: ["dashboard", "inventory", "pharmacy", "settings"],

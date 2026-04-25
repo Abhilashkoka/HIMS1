@@ -41,6 +41,7 @@ import { bootstrapOtRoomBranchColumn } from "./services/ot-branch-bootstrap";
 import { bootstrapGovFraudBranchColumns } from "./services/gov-fraud-branch-bootstrap";
 import { bootstrapFinancialEntityIdColumns } from "./services/entity-id-bootstrap";
 import { bootstrapNarcoticTables } from "./services/narcotic-bootstrap";
+import { bootstrapCrmSeed } from "./services/crm-seed";
 import { startAdminAlertDigestScheduler } from "./services/admin-alert-digest";
 import { startFinanceOverrideDigestScheduler } from "./services/finance-override-digest";
 import { startPurgerDigestScheduler } from "./services/webhook-purger-digest";
@@ -71,6 +72,7 @@ backfillHrBranches().catch(e => console.error("[HR Branch Backfill] Failed:", e)
 bootstrapOtRoomBranchColumn().catch(e => console.error("[OT Room Branch Bootstrap] Failed:", e));
 bootstrapFinancialEntityIdColumns().catch(e => console.error("[Financial Entity-Id Bootstrap] Failed:", e));
 bootstrapNarcoticTables().catch(e => console.error("[Narcotic Bootstrap] Failed:", e));
+bootstrapCrmSeed();
 startAdminAlertDigestScheduler();
 startFinanceOverrideDigestScheduler();
 startPurgerDigestScheduler();
