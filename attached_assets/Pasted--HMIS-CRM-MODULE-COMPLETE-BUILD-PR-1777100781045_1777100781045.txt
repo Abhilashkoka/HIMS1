@@ -1,0 +1,2842 @@
+════════════════════════════════════════════════════════════════
+HMIS CRM MODULE — COMPLETE BUILD PROMPT v2.0
+Multi-Branch | AI-Powered | Rule-Compliant | Production-Ready
+Node.js + React + Sequelize + PostgreSQL + Gemma 4 (Ollama)
+════════════════════════════════════════════════════════════════
+
+READ THIS ENTIRE PROMPT BEFORE WRITING ANY CODE.
+Build in the EXACT ORDER specified — Part 0 → Part 9.
+Do not skip any section. Do not reorder.
+After completing each part, confirm before proceeding.
+
+════════════════════════════════════════════════════════════════
+PART 0: ARCHITECTURAL RULES — NEVER VIOLATE
+════════════════════════════════════════════════════════════════
+
+━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+RULE 1: ALL CRM DATA IN OWN TABLES
+━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+✅ Every CRM table prefixed: crm_
+✅ Models in /src/models/crm/
+✅ Never add CRM columns to HMIS tables
+✅ Only 3 allowed FK refs to HMIS:
+     org_id    → organisations.id
+     branch_id → branches.id
+     user refs → users.id
+❌ NEVER: ALTER TABLE patients ADD crm_*
+❌ NEVER: INSERT INTO appointments (crm_*)
+❌ NEVER: SELECT * FROM billing JOIN crm_*
+
+━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+RULE 2: CRM READS HMIS ONLY VIA ADAPTER
+━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+✅ ALL HMIS reads go through:
+   /src/services/crm/hmisAdapter.js ONLY
+✅ Dual-mode: CRM_HMIS_MODE=embedded|api
+❌ CRM controllers NEVER import HMIS models
+❌ NEVER: require('../../models/billing/Invoice')
+          inside any CRM file except hmisAdapter
+
+━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+RULE 3: EVERY FUNCTION = REST ENDPOINT
+━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+✅ All endpoints under /api/crm/
+✅ Every route: requirePermission()
+✅ Branch filtered automatically
+✅ Standard response shape:
+   { success, data,
+     meta:{ org_id, branch_id,
+            total, page, per_page }}
+✅ Error shape:
+   { success:false, error, code }
+
+━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+RULE 4: AI IS OPTIONAL — NEVER BLOCKS CORE
+━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+✅ ALL AI calls via crmAiService.js ONLY
+✅ Every AI call wrapped in try/catch
+✅ Every AI call has fallback default
+✅ Core save/create NEVER waits for AI
+✅ AI enriches AFTER record is saved
+✅ AI disabled? Core still works 100%
+❌ NEVER: const deal = await saveAfterAI()
+
+════════════════════════════════════════════════════════════════
+PART 1: ENVIRONMENT & PACKAGE SETUP
+════════════════════════════════════════════════════════════════
+
+── 1.1 Install Packages ─────────────────────────────────────
+
+Run in terminal:
+  npm install axios node-cron date-fns puppeteer
+  npm install @dnd-kit/core @dnd-kit/sortable
+  npm install @dnd-kit/utilities
+
+── 1.2 Environment Variables ────────────────────────────────
+
+Add to .env:
+
+  # ── CRM Configuration ──────────────────
+  CRM_HMIS_MODE=embedded
+  # embedded = direct DB | api = REST calls
+
+  # ── AI Configuration ───────────────────
+  AI_BASE_URL=http://localhost:11434
+  CRM_AI_MODEL=gemma4:26b
+  AI_TIMEOUT_MS=30000
+  CRM_AI_ENABLED=true
+
+  # ── Messaging / WhatsApp ───────────────
+  WHATSAPP_PROVIDER=wati
+  WATI_API_KEY=your_wati_key
+  WATI_API_URL=https://live-server.wati.io
+  SMS_PROVIDER=msg91
+  MSG91_AUTH_KEY=your_msg91_key
+  MSG91_SENDER_ID=HMISCRM
+
+  # ── HMIS API (used when MODE=api) ──────
+  HMIS_API_BASE_URL=http://localhost:3000
+  HMIS_API_KEY=internal_api_key_here
+
+  # ── PDF ────────────────────────────────
+  PDF_STORAGE_PATH=./uploads/crm/proposals
+  APP_BASE_URL=http://localhost:5000
+
+════════════════════════════════════════════════════════════════
+PART 2: DATABASE SCHEMA — 28 TABLES COMPLETE
+════════════════════════════════════════════════════════════════
+
+Create migration files in: /src/migrations/crm/
+Run in this exact order (foreign key dependencies).
+
+━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+GROUP M: MASTER / CONFIG TABLES (run first)
+━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+
+CREATE TABLE crm_lead_sources (
+  id              SERIAL PRIMARY KEY,
+  org_id          INTEGER NOT NULL,
+  source_key      VARCHAR(50) NOT NULL,
+  source_name     VARCHAR(100) NOT NULL,
+  source_category VARCHAR(30),
+  is_active       BOOLEAN DEFAULT true,
+  display_order   INTEGER DEFAULT 99,
+  created_at      TIMESTAMP DEFAULT NOW(),
+  UNIQUE(org_id, source_key)
+);
+
+CREATE TABLE crm_teams (
+  id            SERIAL PRIMARY KEY,
+  org_id        INTEGER NOT NULL,
+  branch_id     INTEGER,
+  team_name     VARCHAR(100) NOT NULL,
+  team_type     VARCHAR(50),
+  team_lead_id  INTEGER,
+  description   TEXT,
+  is_active     BOOLEAN DEFAULT true,
+  created_at    TIMESTAMP DEFAULT NOW(),
+  updated_at    TIMESTAMP DEFAULT NOW()
+);
+
+CREATE TABLE crm_team_members (
+  id          SERIAL PRIMARY KEY,
+  team_id     INTEGER NOT NULL
+              REFERENCES crm_teams(id),
+  user_id     INTEGER NOT NULL,
+  org_id      INTEGER NOT NULL,
+  role        VARCHAR(50) DEFAULT 'member',
+  joined_at   TIMESTAMP DEFAULT NOW(),
+  UNIQUE(team_id, user_id)
+);
+
+CREATE TABLE crm_email_templates (
+  id                SERIAL PRIMARY KEY,
+  org_id            INTEGER NOT NULL,
+  branch_id         INTEGER,
+  template_name     VARCHAR(200) NOT NULL,
+  template_category VARCHAR(50),
+  subject           VARCHAR(300),
+  body_html         TEXT,
+  body_text         TEXT,
+  variables         JSONB DEFAULT '[]',
+  is_shared         BOOLEAN DEFAULT false,
+  ai_generated      BOOLEAN DEFAULT false,
+  ai_prompt_used    TEXT,
+  created_by        INTEGER,
+  created_at        TIMESTAMP DEFAULT NOW(),
+  updated_at        TIMESTAMP DEFAULT NOW()
+);
+
+CREATE TABLE crm_pipelines (
+  id            SERIAL PRIMARY KEY,
+  org_id        INTEGER NOT NULL,
+  branch_id     INTEGER,
+  pipeline_name VARCHAR(100) NOT NULL,
+  pipeline_type VARCHAR(50),
+  description   TEXT,
+  currency      VARCHAR(10) DEFAULT 'INR',
+  is_default    BOOLEAN DEFAULT false,
+  display_order INTEGER DEFAULT 1,
+  is_active     BOOLEAN DEFAULT true,
+  created_by    INTEGER,
+  created_at    TIMESTAMP DEFAULT NOW(),
+  updated_at    TIMESTAMP DEFAULT NOW()
+);
+
+CREATE TABLE crm_pipeline_stages (
+  id                     SERIAL PRIMARY KEY,
+  pipeline_id            INTEGER NOT NULL
+                         REFERENCES crm_pipelines(id),
+  org_id                 INTEGER NOT NULL,
+  stage_name             VARCHAR(100) NOT NULL,
+  stage_key              VARCHAR(50) NOT NULL,
+  stage_type             VARCHAR(30) DEFAULT 'open',
+  probability_pct        INTEGER DEFAULT 0,
+  display_order          INTEGER NOT NULL,
+  color                  VARCHAR(20) DEFAULT '#6B7280',
+  expected_duration_days INTEGER,
+  is_active              BOOLEAN DEFAULT true,
+  auto_create_task       BOOLEAN DEFAULT false,
+  auto_task_title        VARCHAR(200),
+  auto_task_due_days     INTEGER,
+  auto_send_email        BOOLEAN DEFAULT false,
+  auto_email_template_id INTEGER,
+  created_at             TIMESTAMP DEFAULT NOW(),
+  UNIQUE(pipeline_id, stage_key)
+);
+
+CREATE TABLE crm_segments (
+  id            SERIAL PRIMARY KEY,
+  org_id        INTEGER NOT NULL,
+  branch_id     INTEGER,
+  segment_name  VARCHAR(200) NOT NULL,
+  segment_type  VARCHAR(30) DEFAULT 'dynamic',
+  entity_type   VARCHAR(30),
+  filter_rules  JSONB NOT NULL DEFAULT '[]',
+  member_count  INTEGER DEFAULT 0,
+  last_computed TIMESTAMP,
+  is_active     BOOLEAN DEFAULT true,
+  created_by    INTEGER,
+  created_at    TIMESTAMP DEFAULT NOW(),
+  updated_at    TIMESTAMP DEFAULT NOW()
+);
+
+━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+GROUP E: CORE ENTITY TABLES
+━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+
+CREATE TABLE crm_accounts (
+  id                   SERIAL PRIMARY KEY,
+  org_id               INTEGER NOT NULL,
+  branch_id            INTEGER,
+  visibility           VARCHAR(20) DEFAULT 'branch',
+  account_name         VARCHAR(200) NOT NULL,
+  account_code         VARCHAR(50) UNIQUE,
+  account_type         VARCHAR(50),
+  account_category     VARCHAR(50) DEFAULT 'prospect',
+  industry             VARCHAR(100),
+  sub_industry         VARCHAR(100),
+  no_of_beds           INTEGER,
+  no_of_employees      INTEGER,
+  annual_revenue       DECIMAL(15,2),
+  organisation_size    VARCHAR(20),
+  address_line1        VARCHAR(300),
+  address_line2        VARCHAR(300),
+  city                 VARCHAR(100),
+  state                VARCHAR(100),
+  pincode              VARCHAR(10),
+  country              VARCHAR(100) DEFAULT 'India',
+  latitude             DECIMAL(10,8),
+  longitude            DECIMAL(11,8),
+  primary_phone        VARCHAR(20),
+  secondary_phone      VARCHAR(20),
+  primary_email        VARCHAR(200),
+  website              VARCHAR(300),
+  whatsapp_number      VARCHAR(20),
+  gstin                VARCHAR(20),
+  pan_number           VARCHAR(20),
+  cin_number           VARCHAR(30),
+  registration_number  VARCHAR(50),
+  account_status       VARCHAR(30) DEFAULT 'active',
+  account_rating       VARCHAR(20),
+  assigned_to          INTEGER,
+  assigned_team        INTEGER
+                       REFERENCES crm_teams(id),
+  hmis_org_id          INTEGER,
+  lead_source          VARCHAR(50),
+  source_detail        VARCHAR(200),
+  linkedin_url         VARCHAR(300),
+  facebook_url         VARCHAR(300),
+  is_key_account       BOOLEAN DEFAULT false,
+  do_not_contact       BOOLEAN DEFAULT false,
+  do_not_email         BOOLEAN DEFAULT false,
+  duplicate_of         INTEGER
+                       REFERENCES crm_accounts(id),
+  -- AI COLUMNS
+  ai_health_score      INTEGER,
+  ai_health_grade      VARCHAR(5),
+  ai_churn_risk        VARCHAR(20),
+  ai_upsell_flag       BOOLEAN DEFAULT false,
+  ai_suggested_modules JSONB DEFAULT '[]',
+  ai_duplicate_checked BOOLEAN DEFAULT false,
+  ai_enriched_at       TIMESTAMP,
+  ai_last_computed     TIMESTAMP,
+  ai_insights          TEXT,
+  -- AUDIT
+  created_by           INTEGER,
+  updated_by           INTEGER,
+  created_at           TIMESTAMP DEFAULT NOW(),
+  updated_at           TIMESTAMP DEFAULT NOW(),
+  deleted_at           TIMESTAMP
+);
+
+CREATE INDEX idx_crm_accounts_org_branch
+  ON crm_accounts(org_id, branch_id);
+CREATE INDEX idx_crm_accounts_status
+  ON crm_accounts(org_id, account_status);
+CREATE INDEX idx_crm_accounts_assigned
+  ON crm_accounts(assigned_to);
+CREATE INDEX idx_crm_accounts_hmis
+  ON crm_accounts(hmis_org_id);
+CREATE INDEX idx_crm_accounts_type
+  ON crm_accounts(org_id, account_type);
+
+CREATE TABLE crm_contacts (
+  id                       SERIAL PRIMARY KEY,
+  org_id                   INTEGER NOT NULL,
+  branch_id                INTEGER,
+  visibility               VARCHAR(20) DEFAULT 'branch',
+  account_id               INTEGER
+                           REFERENCES crm_accounts(id),
+  salutation               VARCHAR(10),
+  first_name               VARCHAR(100) NOT NULL,
+  last_name                VARCHAR(100),
+  full_name                VARCHAR(200),
+  profile_photo_url        VARCHAR(500),
+  designation              VARCHAR(200),
+  department               VARCHAR(100),
+  role_in_deal             VARCHAR(50),
+  seniority_level          VARCHAR(50),
+  primary_phone            VARCHAR(20),
+  secondary_phone          VARCHAR(20),
+  primary_email            VARCHAR(200),
+  work_email               VARCHAR(200),
+  whatsapp_number          VARCHAR(20),
+  linkedin_url             VARCHAR(300),
+  preferred_contact_method VARCHAR(20),
+  best_time_to_call        VARCHAR(50),
+  do_not_contact           BOOLEAN DEFAULT false,
+  do_not_email             BOOLEAN DEFAULT false,
+  email_opt_in             BOOLEAN DEFAULT true,
+  sms_opt_in               BOOLEAN DEFAULT true,
+  whatsapp_opt_in          BOOLEAN DEFAULT true,
+  contact_status           VARCHAR(30) DEFAULT 'active',
+  assigned_to              INTEGER,
+  is_primary_contact       BOOLEAN DEFAULT false,
+  birthday                 DATE,
+  anniversary              DATE,
+  personal_interests       TEXT,
+  lead_source              VARCHAR(50),
+  source_detail            VARCHAR(200),
+  -- AI COLUMNS
+  ai_sentiment             VARCHAR(20),
+  ai_last_interaction_summary TEXT,
+  ai_engagement_score      INTEGER,
+  ai_best_outreach_time    VARCHAR(50),
+  -- AUDIT
+  created_by               INTEGER,
+  updated_by               INTEGER,
+  created_at               TIMESTAMP DEFAULT NOW(),
+  updated_at               TIMESTAMP DEFAULT NOW(),
+  deleted_at               TIMESTAMP
+);
+
+CREATE INDEX idx_crm_contacts_account
+  ON crm_contacts(account_id);
+CREATE INDEX idx_crm_contacts_org
+  ON crm_contacts(org_id, branch_id);
+
+CREATE TABLE crm_leads (
+  id                   SERIAL PRIMARY KEY,
+  org_id               INTEGER NOT NULL,
+  branch_id            INTEGER,
+  visibility           VARCHAR(20) DEFAULT 'branch',
+  lead_number          VARCHAR(50) UNIQUE,
+  lead_name            VARCHAR(200) NOT NULL,
+  company_name         VARCHAR(200),
+  designation          VARCHAR(200),
+  lead_type            VARCHAR(30) DEFAULT 'company',
+  phone                VARCHAR(20),
+  email                VARCHAR(200),
+  whatsapp             VARCHAR(20),
+  city                 VARCHAR(100),
+  state                VARCHAR(100),
+  lead_source          VARCHAR(50),
+  source_detail        VARCHAR(200),
+  lead_status          VARCHAR(30) DEFAULT 'new',
+  lead_rating          VARCHAR(20),
+  product_interest     VARCHAR(100),
+  estimated_value      DECIMAL(15,2),
+  assigned_to          INTEGER,
+  assigned_at          TIMESTAMP,
+  is_qualified         BOOLEAN DEFAULT false,
+  qualified_by         INTEGER,
+  qualified_at         TIMESTAMP,
+  disqualify_reason    VARCHAR(200),
+  converted_at         TIMESTAMP,
+  converted_account_id INTEGER
+                       REFERENCES crm_accounts(id),
+  converted_deal_id    INTEGER,
+  converted_by         INTEGER,
+  next_followup_at     TIMESTAMP,
+  last_contacted_at    TIMESTAMP,
+  campaign_id          INTEGER,
+  description          TEXT,
+  internal_notes       TEXT,
+  -- AI COLUMNS
+  ai_score             INTEGER,
+  ai_score_grade       VARCHAR(5),
+  ai_score_reason      TEXT,
+  ai_next_action       VARCHAR(300),
+  ai_predicted_value   DECIMAL(15,2),
+  ai_qualification_reason TEXT,
+  ai_scored_at         TIMESTAMP,
+  -- AUDIT
+  created_by           INTEGER,
+  updated_by           INTEGER,
+  created_at           TIMESTAMP DEFAULT NOW(),
+  updated_at           TIMESTAMP DEFAULT NOW(),
+  deleted_at           TIMESTAMP
+);
+
+CREATE INDEX idx_crm_leads_org_branch
+  ON crm_leads(org_id, branch_id);
+CREATE INDEX idx_crm_leads_status
+  ON crm_leads(org_id, lead_status);
+CREATE INDEX idx_crm_leads_assigned
+  ON crm_leads(assigned_to);
+CREATE INDEX idx_crm_leads_followup
+  ON crm_leads(next_followup_at)
+  WHERE lead_status NOT IN
+    ('converted','lost','unqualified');
+
+━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+GROUP P: PIPELINE & DEALS
+━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+
+CREATE TABLE crm_deals (
+  id                     SERIAL PRIMARY KEY,
+  org_id                 INTEGER NOT NULL,
+  branch_id              INTEGER,
+  visibility             VARCHAR(20) DEFAULT 'branch',
+  deal_number            VARCHAR(50) UNIQUE,
+  account_id             INTEGER NOT NULL
+                         REFERENCES crm_accounts(id),
+  pipeline_id            INTEGER NOT NULL
+                         REFERENCES crm_pipelines(id),
+  stage_id               INTEGER NOT NULL
+                         REFERENCES crm_pipeline_stages(id),
+  primary_contact_id     INTEGER
+                         REFERENCES crm_contacts(id),
+  converted_from_lead    INTEGER
+                         REFERENCES crm_leads(id),
+  deal_name              VARCHAR(300) NOT NULL,
+  deal_type              VARCHAR(50),
+  product_interest       VARCHAR(100),
+  modules_interested     JSONB DEFAULT '[]',
+  deal_value             DECIMAL(15,2),
+  recurring_value        DECIMAL(15,2),
+  one_time_value         DECIMAL(15,2),
+  weighted_value         DECIMAL(15,2),
+  -- AUTO-COMPUTED: deal_value * probability_pct / 100
+  -- Always recompute on save:
+  -- weighted_value = deal_value * probability_pct / 100
+  currency               VARCHAR(10) DEFAULT 'INR',
+  billing_frequency      VARCHAR(20),
+  contract_duration_months INTEGER,
+  probability_pct        INTEGER,
+  forecast_category      VARCHAR(30),
+  expected_close_date    DATE,
+  actual_close_date      DATE,
+  next_step_date         DATE,
+  last_activity_date     TIMESTAMP,
+  deal_status            VARCHAR(30) DEFAULT 'open',
+  won_reason             TEXT,
+  lost_reason            VARCHAR(100),
+  lost_to_competitor     VARCHAR(100),
+  assigned_to            INTEGER NOT NULL,
+  team_id                INTEGER
+                         REFERENCES crm_teams(id),
+  onboarding_triggered   BOOLEAN DEFAULT false,
+  onboarding_id          INTEGER,
+  -- AI COLUMNS
+  ai_win_probability     INTEGER,
+  ai_risk_flags          JSONB DEFAULT '[]',
+  ai_next_action         VARCHAR(300),
+  ai_next_step_date      DATE,
+  ai_competitive_intel   TEXT,
+  ai_insights            TEXT,
+  ai_predicted_close_date DATE,
+  ai_analysed_at         TIMESTAMP,
+  -- AUDIT
+  created_by             INTEGER,
+  updated_by             INTEGER,
+  created_at             TIMESTAMP DEFAULT NOW(),
+  updated_at             TIMESTAMP DEFAULT NOW(),
+  deleted_at             TIMESTAMP
+);
+
+CREATE INDEX idx_crm_deals_org_branch
+  ON crm_deals(org_id, branch_id);
+CREATE INDEX idx_crm_deals_stage
+  ON crm_deals(stage_id, deal_status);
+CREATE INDEX idx_crm_deals_account
+  ON crm_deals(account_id);
+CREATE INDEX idx_crm_deals_assigned
+  ON crm_deals(assigned_to);
+CREATE INDEX idx_crm_deals_close_date
+  ON crm_deals(expected_close_date)
+  WHERE deal_status = 'open';
+
+CREATE TABLE crm_deal_stage_history (
+  id                 SERIAL PRIMARY KEY,
+  deal_id            INTEGER NOT NULL
+                     REFERENCES crm_deals(id),
+  org_id             INTEGER NOT NULL,
+  from_stage_id      INTEGER,
+  to_stage_id        INTEGER NOT NULL,
+  changed_by         INTEGER,
+  changed_at         TIMESTAMP DEFAULT NOW(),
+  days_in_prev_stage INTEGER,
+  reason             TEXT,
+  ai_stage_comment   TEXT
+);
+
+CREATE INDEX idx_crm_stage_history_deal
+  ON crm_deal_stage_history(deal_id);
+
+━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+GROUP A: ACTIVITIES & TASKS
+━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+
+CREATE TABLE crm_activities (
+  id                  SERIAL PRIMARY KEY,
+  org_id              INTEGER NOT NULL,
+  branch_id           INTEGER,
+  lead_id             INTEGER
+                      REFERENCES crm_leads(id),
+  account_id          INTEGER
+                      REFERENCES crm_accounts(id),
+  contact_id          INTEGER
+                      REFERENCES crm_contacts(id),
+  deal_id             INTEGER
+                      REFERENCES crm_deals(id),
+  activity_type       VARCHAR(50) NOT NULL,
+  activity_status     VARCHAR(30) DEFAULT 'completed',
+  subject             VARCHAR(300),
+  description         TEXT,
+  outcome             VARCHAR(100),
+  next_step           TEXT,
+  due_date            TIMESTAMP,
+  reminder_at         TIMESTAMP,
+  is_task             BOOLEAN DEFAULT false,
+  task_priority       VARCHAR(20),
+  completed_at        TIMESTAMP,
+  call_duration_mins  INTEGER,
+  call_direction      VARCHAR(20),
+  call_recording_url  VARCHAR(500),
+  meeting_location    VARCHAR(300),
+  meeting_link        VARCHAR(500),
+  attendees           JSONB DEFAULT '[]',
+  meeting_notes       TEXT,
+  email_subject       VARCHAR(300),
+  email_template_id   INTEGER
+                      REFERENCES crm_email_templates(id),
+  email_opened        BOOLEAN DEFAULT false,
+  email_opened_at     TIMESTAMP,
+  email_clicked       BOOLEAN DEFAULT false,
+  -- AI COLUMNS
+  ai_meeting_summary  TEXT,
+  ai_call_transcript  TEXT,
+  ai_action_items     JSONB DEFAULT '[]',
+  ai_sentiment        VARCHAR(20),
+  ai_follow_up_email  TEXT,
+  ai_processed        BOOLEAN DEFAULT false,
+  -- AUDIT
+  assigned_to         INTEGER NOT NULL,
+  created_by          INTEGER,
+  created_at          TIMESTAMP DEFAULT NOW(),
+  updated_at          TIMESTAMP DEFAULT NOW()
+);
+
+CREATE INDEX idx_crm_activities_deal
+  ON crm_activities(deal_id);
+CREATE INDEX idx_crm_activities_account
+  ON crm_activities(account_id);
+CREATE INDEX idx_crm_activities_assigned
+  ON crm_activities(assigned_to);
+CREATE INDEX idx_crm_activities_due
+  ON crm_activities(due_date)
+  WHERE is_task = true
+  AND activity_status = 'planned';
+
+CREATE TABLE crm_tasks (
+  id               SERIAL PRIMARY KEY,
+  org_id           INTEGER NOT NULL,
+  branch_id        INTEGER,
+  activity_id      INTEGER
+                   REFERENCES crm_activities(id),
+  lead_id          INTEGER,
+  account_id       INTEGER,
+  deal_id          INTEGER,
+  contact_id       INTEGER,
+  task_title       VARCHAR(300) NOT NULL,
+  task_description TEXT,
+  task_type        VARCHAR(50),
+  priority         VARCHAR(20) DEFAULT 'medium',
+  status           VARCHAR(30) DEFAULT 'pending',
+  due_date         TIMESTAMP,
+  reminder_minutes INTEGER DEFAULT 30,
+  completed_at     TIMESTAMP,
+  completed_notes  TEXT,
+  ai_suggested     BOOLEAN DEFAULT false,
+  assigned_to      INTEGER NOT NULL,
+  created_by       INTEGER,
+  created_at       TIMESTAMP DEFAULT NOW(),
+  updated_at       TIMESTAMP DEFAULT NOW()
+);
+
+CREATE INDEX idx_crm_tasks_assigned_due
+  ON crm_tasks(assigned_to, due_date)
+  WHERE status IN ('pending','in_progress');
+
+━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+GROUP C: CAMPAIGNS & COMMUNICATION
+━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+
+CREATE TABLE crm_campaigns (
+  id                     SERIAL PRIMARY KEY,
+  org_id                 INTEGER NOT NULL,
+  branch_id              INTEGER,
+  campaign_name          VARCHAR(200) NOT NULL,
+  campaign_type          VARCHAR(50),
+  status                 VARCHAR(30) DEFAULT 'draft',
+  target_segment_id      INTEGER
+                         REFERENCES crm_segments(id),
+  start_date             TIMESTAMP,
+  end_date               TIMESTAMP,
+  scheduled_at           TIMESTAMP,
+  budget                 DECIMAL(12,2),
+  actual_spend           DECIMAL(12,2),
+  email_template_id      INTEGER
+                         REFERENCES crm_email_templates(id),
+  whatsapp_template      TEXT,
+  sms_template           TEXT,
+  subject_line           VARCHAR(300),
+  total_sent             INTEGER DEFAULT 0,
+  total_delivered        INTEGER DEFAULT 0,
+  total_opened           INTEGER DEFAULT 0,
+  total_clicked          INTEGER DEFAULT 0,
+  total_replied          INTEGER DEFAULT 0,
+  total_unsubscribed     INTEGER DEFAULT 0,
+  total_bounced          INTEGER DEFAULT 0,
+  leads_generated        INTEGER DEFAULT 0,
+  deals_generated        INTEGER DEFAULT 0,
+  revenue_attributed     DECIMAL(15,2) DEFAULT 0,
+  -- AI COLUMNS
+  ai_copy_generated      BOOLEAN DEFAULT false,
+  ai_subject_line        VARCHAR(300),
+  ai_best_send_time      VARCHAR(50),
+  ai_segment_suggestion  TEXT,
+  ai_performance_summary TEXT,
+  -- AUDIT
+  created_by             INTEGER,
+  created_at             TIMESTAMP DEFAULT NOW(),
+  updated_at             TIMESTAMP DEFAULT NOW()
+);
+
+CREATE TABLE crm_campaign_recipients (
+  id           SERIAL PRIMARY KEY,
+  campaign_id  INTEGER NOT NULL
+               REFERENCES crm_campaigns(id),
+  org_id       INTEGER NOT NULL,
+  lead_id      INTEGER,
+  contact_id   INTEGER,
+  account_id   INTEGER,
+  email        VARCHAR(200),
+  phone        VARCHAR(20),
+  status       VARCHAR(30) DEFAULT 'pending',
+  sent_at      TIMESTAMP,
+  delivered_at TIMESTAMP,
+  opened_at    TIMESTAMP,
+  clicked_at   TIMESTAMP,
+  reply_content TEXT,
+  bounce_reason VARCHAR(200),
+  created_at   TIMESTAMP DEFAULT NOW()
+);
+
+CREATE INDEX idx_crm_campaign_recipients
+  ON crm_campaign_recipients(campaign_id,
+    status);
+
+━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+GROUP PR: PROPOSALS & CONTRACTS
+━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+
+CREATE TABLE crm_proposals (
+  id                        SERIAL PRIMARY KEY,
+  org_id                    INTEGER NOT NULL,
+  branch_id                 INTEGER,
+  proposal_number           VARCHAR(50) UNIQUE,
+  deal_id                   INTEGER
+                            REFERENCES crm_deals(id),
+  account_id                INTEGER NOT NULL
+                            REFERENCES crm_accounts(id),
+  contact_id                INTEGER
+                            REFERENCES crm_contacts(id),
+  proposal_title            VARCHAR(300),
+  proposal_status           VARCHAR(30) DEFAULT 'draft',
+  version_number            INTEGER DEFAULT 1,
+  parent_proposal_id        INTEGER
+                            REFERENCES crm_proposals(id),
+  executive_summary         TEXT,
+  scope_of_work             TEXT,
+  modules_included          JSONB DEFAULT '[]',
+  implementation_plan       TEXT,
+  terms_conditions          TEXT,
+  validity_days             INTEGER DEFAULT 30,
+  subtotal                  DECIMAL(15,2),
+  discount_pct              DECIMAL(5,2),
+  discount_amount           DECIMAL(15,2),
+  tax_amount                DECIMAL(15,2),
+  total_amount              DECIMAL(15,2),
+  monthly_recurring         DECIMAL(15,2),
+  annual_recurring          DECIMAL(15,2),
+  setup_fee                 DECIMAL(15,2),
+  valid_until               DATE,
+  sent_at                   TIMESTAMP,
+  viewed_at                 TIMESTAMP,
+  accepted_at               TIMESTAMP,
+  rejected_at               TIMESTAMP,
+  view_count                INTEGER DEFAULT 0,
+  pdf_url                   VARCHAR(500),
+  public_link               VARCHAR(500),
+  public_link_token         VARCHAR(100) UNIQUE,
+  signature_required        BOOLEAN DEFAULT false,
+  signed_by_name            VARCHAR(200),
+  signed_at                 TIMESTAMP,
+  signature_ip              VARCHAR(45),
+  -- AI COLUMNS
+  ai_summary_generated      BOOLEAN DEFAULT false,
+  ai_pricing_suggestion     JSONB,
+  ai_modules_recommendation JSONB DEFAULT '[]',
+  ai_rejection_analysis     TEXT,
+  -- AUDIT
+  created_by                INTEGER,
+  updated_by                INTEGER,
+  created_at                TIMESTAMP DEFAULT NOW(),
+  updated_at                TIMESTAMP DEFAULT NOW()
+);
+
+CREATE TABLE crm_proposal_line_items (
+  id                SERIAL PRIMARY KEY,
+  proposal_id       INTEGER NOT NULL
+                    REFERENCES crm_proposals(id)
+                    ON DELETE CASCADE,
+  org_id            INTEGER NOT NULL,
+  line_type         VARCHAR(30),
+  item_name         VARCHAR(200) NOT NULL,
+  description       TEXT,
+  quantity          DECIMAL(10,2) DEFAULT 1,
+  unit              VARCHAR(50),
+  unit_price        DECIMAL(15,2),
+  discount_pct      DECIMAL(5,2) DEFAULT 0,
+  total_price       DECIMAL(15,2),
+  is_recurring      BOOLEAN DEFAULT false,
+  billing_frequency VARCHAR(20),
+  display_order     INTEGER DEFAULT 1
+);
+
+CREATE TABLE crm_contracts (
+  id                    SERIAL PRIMARY KEY,
+  org_id                INTEGER NOT NULL,
+  branch_id             INTEGER,
+  contract_number       VARCHAR(50) UNIQUE,
+  account_id            INTEGER NOT NULL
+                        REFERENCES crm_accounts(id),
+  deal_id               INTEGER
+                        REFERENCES crm_deals(id),
+  proposal_id           INTEGER
+                        REFERENCES crm_proposals(id),
+  contract_name         VARCHAR(300),
+  contract_type         VARCHAR(50),
+  contract_status       VARCHAR(30) DEFAULT 'active',
+  contract_value        DECIMAL(15,2),
+  monthly_value         DECIMAL(15,2),
+  payment_terms         VARCHAR(100),
+  start_date            DATE,
+  end_date              DATE,
+  renewal_reminder_days INTEGER DEFAULT 60,
+  renewal_status        VARCHAR(30) DEFAULT 'not_due',
+  auto_renew            BOOLEAN DEFAULT false,
+  contract_pdf_url      VARCHAR(500),
+  signed_copy_url       VARCHAR(500),
+  modules_covered       JSONB DEFAULT '[]',
+  -- AI COLUMNS
+  ai_renewal_probability INTEGER,
+  ai_churn_signals       JSONB DEFAULT '[]',
+  -- AUDIT
+  created_by             INTEGER,
+  created_at             TIMESTAMP DEFAULT NOW(),
+  updated_at             TIMESTAMP DEFAULT NOW()
+);
+
+CREATE INDEX idx_crm_contracts_account
+  ON crm_contracts(account_id);
+CREATE INDEX idx_crm_contracts_renewal
+  ON crm_contracts(end_date, contract_status)
+  WHERE contract_status = 'active';
+
+━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+GROUP O: ONBOARDING
+━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+
+CREATE TABLE crm_onboardings (
+  id                   SERIAL PRIMARY KEY,
+  org_id               INTEGER NOT NULL,
+  branch_id            INTEGER,
+  onboarding_number    VARCHAR(50) UNIQUE,
+  deal_id              INTEGER
+                       REFERENCES crm_deals(id),
+  account_id           INTEGER NOT NULL
+                       REFERENCES crm_accounts(id),
+  primary_contact_id   INTEGER
+                       REFERENCES crm_contacts(id),
+  hmis_org_id          INTEGER,
+  hmis_org_created     BOOLEAN DEFAULT false,
+  hmis_org_created_at  TIMESTAMP,
+  onboarding_status    VARCHAR(30)
+                       DEFAULT 'not_started',
+  current_phase        VARCHAR(50),
+  overall_progress_pct INTEGER DEFAULT 0,
+  kickoff_date         DATE,
+  target_golive_date   DATE,
+  actual_golive_date   DATE,
+  handover_date        DATE,
+  assigned_to          INTEGER,
+  client_poc_id        INTEGER
+                       REFERENCES crm_contacts(id),
+  sla_days             INTEGER DEFAULT 30,
+  is_delayed           BOOLEAN DEFAULT false,
+  delay_reason         TEXT,
+  -- AI COLUMNS
+  ai_delay_risk        VARCHAR(20),
+  ai_delay_prediction  TEXT,
+  ai_suggested_tasks   JSONB DEFAULT '[]',
+  -- AUDIT
+  notes                TEXT,
+  created_by           INTEGER,
+  created_at           TIMESTAMP DEFAULT NOW(),
+  updated_at           TIMESTAMP DEFAULT NOW()
+);
+
+CREATE TABLE crm_onboarding_tasks (
+  id                     SERIAL PRIMARY KEY,
+  onboarding_id          INTEGER NOT NULL
+                         REFERENCES crm_onboardings(id),
+  org_id                 INTEGER NOT NULL,
+  phase                  VARCHAR(50),
+  task_title             VARCHAR(300) NOT NULL,
+  task_description       TEXT,
+  is_mandatory           BOOLEAN DEFAULT true,
+  display_order          INTEGER DEFAULT 1,
+  status                 VARCHAR(30) DEFAULT 'pending',
+  assigned_to            INTEGER,
+  due_date               DATE,
+  completed_at           TIMESTAMP,
+  completed_by           INTEGER,
+  client_action_required BOOLEAN DEFAULT false,
+  notes                  TEXT,
+  ai_suggested           BOOLEAN DEFAULT false,
+  created_at             TIMESTAMP DEFAULT NOW()
+);
+
+━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+GROUP H: HEALTH & PARTNERS
+━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+
+CREATE TABLE crm_account_health_scores (
+  id                SERIAL PRIMARY KEY,
+  org_id            INTEGER NOT NULL,
+  account_id        INTEGER NOT NULL
+                    REFERENCES crm_accounts(id),
+  hmis_org_id       INTEGER,
+  usage_score       INTEGER,
+  payment_score     INTEGER,
+  support_score     INTEGER,
+  engagement_score  INTEGER,
+  nps_score         INTEGER,
+  composite_score   INTEGER,
+  score_grade       VARCHAR(5),
+  churn_risk        VARCHAR(20),
+  upsell_opportunity BOOLEAN DEFAULT false,
+  upsell_modules    JSONB DEFAULT '[]',
+  ai_summary        TEXT,
+  trend             VARCHAR(20),
+  sessions_last_30d INTEGER,
+  open_tickets      INTEGER,
+  overdue_invoices  INTEGER,
+  last_login        TIMESTAMP,
+  active_modules    JSONB DEFAULT '[]',
+  user_count        INTEGER,
+  computed_at       TIMESTAMP DEFAULT NOW()
+);
+
+CREATE INDEX idx_crm_health_account
+  ON crm_account_health_scores(account_id);
+CREATE INDEX idx_crm_health_computed
+  ON crm_account_health_scores(computed_at);
+
+CREATE TABLE crm_partners (
+  id                       SERIAL PRIMARY KEY,
+  org_id                   INTEGER NOT NULL,
+  branch_id                INTEGER,
+  visibility               VARCHAR(20) DEFAULT 'shared',
+  partner_number           VARCHAR(50) UNIQUE,
+  partner_name             VARCHAR(200) NOT NULL,
+  partner_type             VARCHAR(50),
+  partner_status           VARCHAR(30) DEFAULT 'active',
+  contact_name             VARCHAR(200),
+  phone                    VARCHAR(20),
+  email                    VARCHAR(200),
+  whatsapp                 VARCHAR(20),
+  city                     VARCHAR(100),
+  state                    VARCHAR(100),
+  commission_type          VARCHAR(30),
+  commission_pct           DECIMAL(5,2),
+  commission_fixed         DECIMAL(12,2),
+  commission_on            VARCHAR(30),
+  bank_name                VARCHAR(100),
+  account_number           VARCHAR(50),
+  ifsc_code                VARCHAR(20),
+  pan_number               VARCHAR(20),
+  total_referrals          INTEGER DEFAULT 0,
+  total_conversions        INTEGER DEFAULT 0,
+  total_commission_earned  DECIMAL(15,2) DEFAULT 0,
+  total_commission_paid    DECIMAL(15,2) DEFAULT 0,
+  created_by               INTEGER,
+  created_at               TIMESTAMP DEFAULT NOW(),
+  updated_at               TIMESTAMP DEFAULT NOW()
+);
+
+CREATE TABLE crm_partner_referrals (
+  id                 SERIAL PRIMARY KEY,
+  org_id             INTEGER NOT NULL,
+  branch_id          INTEGER,
+  partner_id         INTEGER NOT NULL
+                     REFERENCES crm_partners(id),
+  lead_id            INTEGER
+                     REFERENCES crm_leads(id),
+  deal_id            INTEGER
+                     REFERENCES crm_deals(id),
+  account_id         INTEGER
+                     REFERENCES crm_accounts(id),
+  referral_date      DATE,
+  referral_status    VARCHAR(30) DEFAULT 'pending',
+  deal_value         DECIMAL(15,2),
+  commission_amount  DECIMAL(15,2),
+  commission_status  VARCHAR(30) DEFAULT 'pending',
+  commission_paid_at TIMESTAMP,
+  payment_reference  VARCHAR(100),
+  notes              TEXT,
+  created_at         TIMESTAMP DEFAULT NOW()
+);
+
+━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+GROUP U: UTILITY TABLES
+━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+
+CREATE TABLE crm_documents (
+  id            SERIAL PRIMARY KEY,
+  org_id        INTEGER NOT NULL,
+  branch_id     INTEGER,
+  entity_type   VARCHAR(30),
+  entity_id     INTEGER,
+  document_name VARCHAR(300),
+  document_type VARCHAR(50),
+  file_url      VARCHAR(500),
+  file_size_kb  INTEGER,
+  mime_type     VARCHAR(100),
+  uploaded_by   INTEGER,
+  uploaded_at   TIMESTAMP DEFAULT NOW()
+);
+
+CREATE TABLE crm_notes (
+  id          SERIAL PRIMARY KEY,
+  org_id      INTEGER NOT NULL,
+  branch_id   INTEGER,
+  entity_type VARCHAR(30),
+  entity_id   INTEGER NOT NULL,
+  note_text   TEXT NOT NULL,
+  note_type   VARCHAR(30) DEFAULT 'general',
+  is_pinned   BOOLEAN DEFAULT false,
+  created_by  INTEGER NOT NULL,
+  created_at  TIMESTAMP DEFAULT NOW(),
+  updated_at  TIMESTAMP DEFAULT NOW()
+);
+
+CREATE TABLE crm_notifications (
+  id                SERIAL PRIMARY KEY,
+  org_id            INTEGER NOT NULL,
+  branch_id         INTEGER,
+  user_id           INTEGER NOT NULL,
+  notification_type VARCHAR(50),
+  title             VARCHAR(300),
+  message           TEXT,
+  entity_type       VARCHAR(30),
+  entity_id         INTEGER,
+  priority          VARCHAR(20) DEFAULT 'normal',
+  is_read           BOOLEAN DEFAULT false,
+  read_at           TIMESTAMP,
+  action_url        VARCHAR(300),
+  ai_generated      BOOLEAN DEFAULT false,
+  created_at        TIMESTAMP DEFAULT NOW()
+);
+
+CREATE INDEX idx_crm_notifications_user
+  ON crm_notifications(user_id, is_read);
+CREATE INDEX idx_crm_notifications_org
+  ON crm_notifications(org_id, created_at);
+
+CREATE TABLE crm_ai_logs (
+  id               BIGSERIAL PRIMARY KEY,
+  org_id           INTEGER NOT NULL,
+  user_id          INTEGER,
+  function_name    VARCHAR(100),
+  entity_type      VARCHAR(30),
+  entity_id        INTEGER,
+  prompt_tokens    INTEGER,
+  response_tokens  INTEGER,
+  latency_ms       INTEGER,
+  model_used       VARCHAR(100),
+  success          BOOLEAN,
+  error_message    TEXT,
+  response_preview TEXT,
+  created_at       TIMESTAMP DEFAULT NOW()
+);
+
+CREATE INDEX idx_crm_ai_logs_org
+  ON crm_ai_logs(org_id, created_at);
+CREATE INDEX idx_crm_ai_logs_function
+  ON crm_ai_logs(function_name, success);
+
+════════════════════════════════════════════════════════════════
+PART 3: SEED DATA
+════════════════════════════════════════════════════════════════
+
+File: /src/seeders/crm/crmSeedData.js
+Run after all migrations complete.
+
+const { addDays } = require('date-fns');
+
+const crmSeedData = async (db, orgId) => {
+
+  // ── LEAD SOURCES ─────────────────────────
+  await db.CrmLeadSource.bulkCreate([
+    { org_id:orgId, source_key:'website_form',
+      source_name:'Website Form',
+      source_category:'digital',
+      display_order:1 },
+    { org_id:orgId, source_key:'google_ads',
+      source_name:'Google Ads',
+      source_category:'digital',
+      display_order:2 },
+    { org_id:orgId, source_key:'referral_doctor',
+      source_name:'Doctor Referral',
+      source_category:'referral',
+      display_order:3 },
+    { org_id:orgId, source_key:'referral_hospital',
+      source_name:'Hospital Referral',
+      source_category:'referral',
+      display_order:4 },
+    { org_id:orgId, source_key:'cold_call',
+      source_name:'Cold Call',
+      source_category:'outbound',
+      display_order:5 },
+    { org_id:orgId, source_key:'exhibition',
+      source_name:'Exhibition / Conference',
+      source_category:'offline',
+      display_order:6 },
+    { org_id:orgId, source_key:'whatsapp',
+      source_name:'WhatsApp',
+      source_category:'digital',
+      display_order:7 },
+    { org_id:orgId, source_key:'email_campaign',
+      source_name:'Email Campaign',
+      source_category:'digital',
+      display_order:8 },
+    { org_id:orgId, source_key:'linkedin',
+      source_name:'LinkedIn',
+      source_category:'digital',
+      display_order:9 },
+    { org_id:orgId, source_key:'partner',
+      source_name:'Channel Partner',
+      source_category:'referral',
+      display_order:10 },
+    { org_id:orgId, source_key:'walk_in',
+      source_name:'Walk-in',
+      source_category:'offline',
+      display_order:11 },
+    { org_id:orgId, source_key:'inbound_call',
+      source_name:'Inbound Call',
+      source_category:'offline',
+      display_order:12 },
+  ], { ignoreDuplicates: true });
+
+  // ── PIPELINES ─────────────────────────────
+  const [hmisPipeline] =
+    await db.CrmPipeline.findOrCreate({
+      where: { org_id:orgId,
+               pipeline_name:'HMIS Sales' },
+      defaults: {
+        pipeline_type:'sales', currency:'INR',
+        is_default:true, display_order:1,
+        created_by:1
+      }
+    });
+
+  const [renewalPipeline] =
+    await db.CrmPipeline.findOrCreate({
+      where: { org_id:orgId,
+               pipeline_name:'Renewals' },
+      defaults: {
+        pipeline_type:'renewal',
+        currency:'INR',
+        is_default:false, display_order:2,
+        created_by:1
+      }
+    });
+
+  const [lmsPipeline] =
+    await db.CrmPipeline.findOrCreate({
+      where: { org_id:orgId,
+               pipeline_name:'LMS Sales' },
+      defaults: {
+        pipeline_type:'sales', currency:'INR',
+        is_default:false, display_order:3,
+        created_by:1
+      }
+    });
+
+  // ── HMIS PIPELINE STAGES ──────────────────
+  const hmisStages = [
+    { stage_key:'new_lead',
+      stage_name:'New Lead',
+      stage_type:'open',
+      probability_pct:10,
+      display_order:1,
+      color:'#94A3B8',
+      expected_duration_days:2 },
+    { stage_key:'contacted',
+      stage_name:'Contacted',
+      stage_type:'open',
+      probability_pct:20,
+      display_order:2,
+      color:'#60A5FA',
+      expected_duration_days:3,
+      auto_create_task:true,
+      auto_task_title:'Send introduction email',
+      auto_task_due_days:1 },
+    { stage_key:'demo_scheduled',
+      stage_name:'Demo Scheduled',
+      stage_type:'open',
+      probability_pct:40,
+      display_order:3,
+      color:'#818CF8',
+      expected_duration_days:7 },
+    { stage_key:'demo_done',
+      stage_name:'Demo Done',
+      stage_type:'open',
+      probability_pct:55,
+      display_order:4,
+      color:'#A78BFA',
+      expected_duration_days:5,
+      auto_create_task:true,
+      auto_task_title:'Send proposal within 48hrs',
+      auto_task_due_days:2 },
+    { stage_key:'proposal_sent',
+      stage_name:'Proposal Sent',
+      stage_type:'open',
+      probability_pct:65,
+      display_order:5,
+      color:'#F59E0B',
+      expected_duration_days:7 },
+    { stage_key:'negotiation',
+      stage_name:'Negotiation',
+      stage_type:'open',
+      probability_pct:80,
+      display_order:6,
+      color:'#F97316',
+      expected_duration_days:10 },
+    { stage_key:'closed_won',
+      stage_name:'Closed Won',
+      stage_type:'won',
+      probability_pct:100,
+      display_order:7,
+      color:'#22C55E' },
+    { stage_key:'closed_lost',
+      stage_name:'Closed Lost',
+      stage_type:'lost',
+      probability_pct:0,
+      display_order:8,
+      color:'#EF4444' },
+    { stage_key:'on_hold',
+      stage_name:'On Hold',
+      stage_type:'on_hold',
+      probability_pct:20,
+      display_order:9,
+      color:'#6B7280' },
+  ];
+
+  for (const s of hmisStages) {
+    await db.CrmPipelineStage.findOrCreate({
+      where: { pipeline_id:hmisPipeline.id,
+               stage_key:s.stage_key },
+      defaults: { ...s,
+                  pipeline_id:hmisPipeline.id,
+                  org_id:orgId }
+    });
+  }
+
+  // ── RENEWAL PIPELINE STAGES ───────────────
+  const renewalStages = [
+    { stage_key:'renewal_due',
+      stage_name:'Due for Renewal',
+      stage_type:'open', probability_pct:50,
+      display_order:1, color:'#F59E0B' },
+    { stage_key:'renewal_contacted',
+      stage_name:'Renewal Contacted',
+      stage_type:'open', probability_pct:60,
+      display_order:2, color:'#60A5FA' },
+    { stage_key:'renewal_sent',
+      stage_name:'Renewal Proposal Sent',
+      stage_type:'open', probability_pct:70,
+      display_order:3, color:'#818CF8' },
+    { stage_key:'in_discussion',
+      stage_name:'In Discussion',
+      stage_type:'open', probability_pct:80,
+      display_order:4, color:'#F97316' },
+    { stage_key:'renewed',
+      stage_name:'Renewed',
+      stage_type:'won', probability_pct:100,
+      display_order:5, color:'#22C55E' },
+    { stage_key:'churned',
+      stage_name:'Churned',
+      stage_type:'lost', probability_pct:0,
+      display_order:6, color:'#EF4444' },
+  ];
+
+  for (const s of renewalStages) {
+    await db.CrmPipelineStage.findOrCreate({
+      where: { pipeline_id:renewalPipeline.id,
+               stage_key:s.stage_key },
+      defaults: { ...s,
+                  pipeline_id:renewalPipeline.id,
+                  org_id:orgId }
+    });
+  }
+
+  // ── EMAIL TEMPLATES ───────────────────────
+  await db.CrmEmailTemplate.bulkCreate([
+    {
+      org_id:orgId, is_shared:true,
+      template_name:'Initial Introduction',
+      template_category:'intro',
+      subject:
+        'Transform {{hospital_name}} with HMIS',
+      body_html:`<p>Dear {{contact_name}},</p>
+<p>We help hospitals across India manage
+their operations with our complete HMIS
+platform — OPD, IPD, Pharmacy, Lab,
+Radiology, Finance and more, integrated
+with AI.</p>
+<p>Can we schedule a 30-minute demo?</p>
+<p>Best regards,<br>{{sender_name}}</p>`,
+      variables:JSON.stringify([
+        '{{hospital_name}}',
+        '{{contact_name}}',
+        '{{sender_name}}'
+      ])
+    },
+    {
+      org_id:orgId, is_shared:true,
+      template_name:'Post Demo Follow-up',
+      template_category:'follow_up',
+      subject:
+        'Following up on HMIS demo — {{hospital_name}}',
+      body_html:`<p>Dear {{contact_name}},</p>
+<p>Thank you for your time during our demo.
+I am attaching the proposal as discussed.
+Happy to answer any questions.</p>
+<p>Best regards,<br>{{sender_name}}</p>`,
+      variables:JSON.stringify([
+        '{{hospital_name}}',
+        '{{contact_name}}',
+        '{{sender_name}}'
+      ])
+    },
+    {
+      org_id:orgId, is_shared:true,
+      template_name:'Contract Renewal — 60 Days',
+      template_category:'renewal',
+      subject:
+        'Your HMIS contract renewal — Action needed',
+      body_html:`<p>Dear {{contact_name}},</p>
+<p>Your HMIS subscription for
+{{hospital_name}} renews on {{renewal_date}}.
+We have prepared a renewal proposal with
+new modules. Can we connect this week?</p>
+<p>Best regards,<br>{{sender_name}}</p>`,
+      variables:JSON.stringify([
+        '{{hospital_name}}',
+        '{{contact_name}}',
+        '{{renewal_date}}',
+        '{{sender_name}}'
+      ])
+    },
+    {
+      org_id:orgId, is_shared:true,
+      template_name:'Onboarding Welcome',
+      template_category:'onboarding',
+      subject:
+        'Welcome to HMIS — {{hospital_name}}',
+      body_html:`<p>Dear {{contact_name}},</p>
+<p>Welcome aboard! Your implementation
+manager {{manager_name}} will contact you
+within 24 hours. Expected go-live:
+{{golive_date}}.</p>
+<p>Best regards,<br>{{sender_name}}</p>`,
+      variables:JSON.stringify([
+        '{{hospital_name}}',
+        '{{contact_name}}',
+        '{{manager_name}}',
+        '{{golive_date}}',
+        '{{sender_name}}'
+      ])
+    },
+  ], { ignoreDuplicates: true });
+
+  // ── DEFAULT SEGMENTS ──────────────────────
+  await db.CrmSegment.bulkCreate([
+    {
+      org_id:orgId,
+      segment_name:'All Hot Leads',
+      segment_type:'dynamic',
+      entity_type:'lead',
+      filter_rules:JSON.stringify([
+        { field:'lead_rating',
+          operator:'equals', value:'hot' }
+      ])
+    },
+    {
+      org_id:orgId,
+      segment_name:'Hospitals 100+ Beds',
+      segment_type:'dynamic',
+      entity_type:'account',
+      filter_rules:JSON.stringify([
+        { field:'account_type',
+          operator:'equals',
+          value:'hospital' },
+        { field:'no_of_beds',
+          operator:'gte', value:100 }
+      ])
+    },
+    {
+      org_id:orgId,
+      segment_name:'At-Risk Customers',
+      segment_type:'dynamic',
+      entity_type:'account',
+      filter_rules:JSON.stringify([
+        { field:'ai_churn_risk',
+          operator:'in',
+          value:['high','critical'] }
+      ])
+    },
+    {
+      org_id:orgId,
+      segment_name:'Renewal Due 60 Days',
+      segment_type:'dynamic',
+      entity_type:'account',
+      filter_rules:JSON.stringify([
+        { field:'renewal_status',
+          operator:'equals',
+          value:'due_soon' }
+      ])
+    },
+  ], { ignoreDuplicates: true });
+
+  console.log('[CRM SEED] Complete ✅');
+};
+
+module.exports = crmSeedData;
+
+════════════════════════════════════════════════════════════════
+PART 4: SERVICE LAYER — ALL FILES
+════════════════════════════════════════════════════════════════
+
+━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+4.1 crmUtils.js — Number Generators
+    (BUILD THIS FIRST)
+━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+
+File: /src/services/crm/crmUtils.js
+
+const {
+  CrmLead, CrmDeal, CrmProposal,
+  CrmContract, CrmOnboarding, CrmPartner
+} = require('../../models/crm');
+const { addDays } = require('date-fns');
+
+const pad = (n) => String(n).padStart(5,'0');
+const year = () => new Date().getFullYear();
+
+const generateLeadNumber = async (orgId) => {
+  const count = await CrmLead.count(
+    { where:{ org_id:orgId } });
+  return `LEAD-${year()}-${pad(count+1)}`;
+};
+
+const generateDealNumber = async (orgId) => {
+  const count = await CrmDeal.count(
+    { where:{ org_id:orgId } });
+  return `DEAL-${year()}-${pad(count+1)}`;
+};
+
+const generateProposalNumber = async (orgId) => {
+  const count = await CrmProposal.count(
+    { where:{ org_id:orgId } });
+  return `PROP-${year()}-${pad(count+1)}`;
+};
+
+const generateContractNumber = async (orgId) => {
+  const count = await CrmContract.count(
+    { where:{ org_id:orgId } });
+  return `CNT-${year()}-${pad(count+1)}`;
+};
+
+const generateOnboardingNumber = async (orgId) => {
+  const count = await CrmOnboarding.count(
+    { where:{ org_id:orgId } });
+  return `ONB-${year()}-${pad(count+1)}`;
+};
+
+const generatePartnerNumber = async (orgId) => {
+  const count = await CrmPartner.count(
+    { where:{ org_id:orgId } });
+  return `PART-${year()}-${pad(count+1)}`;
+};
+
+const computeWeightedValue = (dealValue,
+  probabilityPct) => {
+  if (!dealValue || !probabilityPct) return 0;
+  return parseFloat(
+    ((dealValue * probabilityPct) / 100)
+    .toFixed(2)
+  );
+};
+
+const createNotification = async (
+  userId, orgId, branchId, type,
+  title, message, entityType,
+  entityId, actionUrl = null) => {
+  try {
+    const { CrmNotification } =
+      require('../../models/crm');
+    await CrmNotification.create({
+      user_id:           userId,
+      org_id:            orgId,
+      branch_id:         branchId,
+      notification_type: type,
+      title,
+      message,
+      entity_type:  entityType,
+      entity_id:    entityId,
+      action_url:   actionUrl,
+      ai_generated: false
+    });
+  } catch (err) {
+    console.error('[CRM] Notification failed:',
+      err.message);
+    // Never throw — notifications are
+    // non-critical
+  }
+};
+
+const generatePublicToken = () => {
+  return require('crypto')
+    .randomBytes(32).toString('hex');
+};
+
+module.exports = {
+  generateLeadNumber,
+  generateDealNumber,
+  generateProposalNumber,
+  generateContractNumber,
+  generateOnboardingNumber,
+  generatePartnerNumber,
+  computeWeightedValue,
+  createNotification,
+  generatePublicToken,
+  addDays
+};
+
+━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+4.2 hmisAdapter.js (Rule 2 — HMIS Bridge)
+━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+
+File: /src/services/crm/hmisAdapter.js
+
+const axios = require('axios');
+const { Op } = require('sequelize');
+
+const MODE = () => process.env.CRM_HMIS_MODE
+  || 'embedded';
+
+const hmisApi = axios.create({
+  baseURL: process.env.HMIS_API_BASE_URL,
+  headers: {
+    'Authorization':
+      `Bearer ${process.env.HMIS_API_KEY}`,
+    'Content-Type': 'application/json'
+  }
+});
+
+const getHmisModels = () => ({
+  Organisation:
+    require('../models/Organisation'),
+  UserSession:
+    require('../models/UserSession'),
+  Invoice:
+    require('../models/billing/Invoice'),
+  SupportTicket:
+    require('../models/SupportTicket'),
+  User:
+    require('../models/User'),
+});
+
+const safe = async (fn) => {
+  try { return await fn(); }
+  catch (e) {
+    console.error('[hmisAdapter]', e.message);
+    return null;
+  }
+};
+
+const getOrgUsage = (hmisOrgId) => safe(
+  async () => {
+    if (MODE() === 'api') {
+      const r = await hmisApi.get(
+        `/api/internal/orgs/${hmisOrgId}/usage`);
+      return r.data;
+    }
+    const { UserSession } = getHmisModels();
+    const since = new Date(
+      Date.now() - 30*24*60*60*1000);
+    const sessions = await UserSession.count({
+      where: { org_id:hmisOrgId,
+               created_at:{ [Op.gte]:since }}
+    });
+    return { sessions_last_30d:sessions };
+  }
+);
+
+const getOrgBillingHealth = (hmisOrgId) =>
+  safe(async () => {
+    if (MODE() === 'api') {
+      const r = await hmisApi.get(
+        `/api/internal/orgs/${hmisOrgId}/billing-health`);
+      return r.data;
+    }
+    const { Invoice } = getHmisModels();
+    const overdue = await Invoice.count({
+      where: { org_id:hmisOrgId,
+               status:'overdue' }
+    });
+    return { overdue_invoices:overdue };
+  }
+);
+
+const getOrgModulesActive = (hmisOrgId) =>
+  safe(async () => {
+    if (MODE() === 'api') {
+      const r = await hmisApi.get(
+        `/api/internal/orgs/${hmisOrgId}/modules`);
+      return r.data;
+    }
+    const { Organisation } = getHmisModels();
+    const org = await Organisation.findByPk(
+      hmisOrgId,
+      { attributes:['active_modules'] });
+    return { modules: org?.active_modules || [] };
+  }
+);
+
+const getOrgLastLogin = (hmisOrgId) =>
+  safe(async () => {
+    if (MODE() === 'api') {
+      const r = await hmisApi.get(
+        `/api/internal/orgs/${hmisOrgId}/last-login`);
+      return r.data;
+    }
+    const { UserSession } = getHmisModels();
+    const last = await UserSession.findOne({
+      where: { org_id:hmisOrgId },
+      order: [['created_at','DESC']],
+      attributes: ['created_at']
+    });
+    return { last_login: last?.created_at };
+  }
+);
+
+const getOrgSupportTickets = (hmisOrgId) =>
+  safe(async () => {
+    if (MODE() === 'api') {
+      const r = await hmisApi.get(
+        `/api/internal/orgs/${hmisOrgId}/tickets`);
+      return r.data;
+    }
+    const { SupportTicket } = getHmisModels();
+    const open = await SupportTicket.count({
+      where: {
+        org_id: hmisOrgId,
+        status: { [Op.in]:
+          ['open','in_progress'] }
+      }
+    });
+    return { open_tickets:open };
+  }
+);
+
+const createHmisOrg = (data) =>
+  safe(async () => {
+    if (MODE() === 'api') {
+      const r = await hmisApi.post(
+        '/api/internal/orgs', data);
+      return r.data;
+    }
+    const { Organisation } = getHmisModels();
+    const org = await Organisation.create({
+      name:      data.account_name,
+      email:     data.primary_email,
+      phone:     data.primary_phone,
+      address:   data.address_line1,
+      city:      data.city,
+      state:     data.state,
+      gstin:     data.gstin,
+      is_active: true,
+      created_by:data.created_by
+    });
+    return { hmis_org_id: org.id };
+  }
+);
+
+const getOrgUserCount = (hmisOrgId) =>
+  safe(async () => {
+    if (MODE() === 'api') {
+      const r = await hmisApi.get(
+        `/api/internal/orgs/${hmisOrgId}/user-count`);
+      return r.data;
+    }
+    const { User } = getHmisModels();
+    const count = await User.count({
+      where: { org_id:hmisOrgId,
+               is_active:true }
+    });
+    return { user_count:count };
+  }
+);
+
+module.exports = {
+  getOrgUsage,
+  getOrgBillingHealth,
+  getOrgModulesActive,
+  getOrgLastLogin,
+  getOrgSupportTickets,
+  createHmisOrg,
+  getOrgUserCount
+};
+
+━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+4.3 crmAiService.js (Rule 4 — AI Layer)
+━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+
+File: /src/services/crm/crmAiService.js
+
+const axios = require('axios');
+
+const AI_URL  = () =>
+  process.env.AI_BASE_URL
+  || 'http://localhost:11434';
+const AI_MODEL = () =>
+  process.env.CRM_AI_MODEL || 'gemma4:26b';
+const AI_ON = () =>
+  process.env.CRM_AI_ENABLED === 'true';
+
+// Log AI call to DB (non-blocking)
+const logAiCall = async (orgId, funcName,
+  entityType, entityId, start,
+  success, result, error) => {
+  try {
+    const { CrmAiLog } =
+      require('../../models/crm');
+    await CrmAiLog.create({
+      org_id:           orgId || 0,
+      function_name:    funcName,
+      entity_type:      entityType,
+      entity_id:        entityId,
+      latency_ms:       Date.now() - start,
+      model_used:       AI_MODEL(),
+      success:          success,
+      error_message:    error || null,
+      response_preview: result
+        ? String(result).substring(0, 200)
+        : null
+    });
+  } catch (e) {
+    // Never block on log failure
+  }
+};
+
+const callAI = async (prompt, opts = {}) => {
+  const start = Date.now();
+  try {
+    const r = await axios.post(
+      `${AI_URL()}/api/generate`,
+      {
+        model:  AI_MODEL(),
+        prompt: prompt,
+        stream: false,
+        options: {
+          temperature: opts.temperature || 0.3,
+          top_p:       opts.top_p || 0.95,
+          num_predict: opts.max_tokens || 500
+        }
+      },
+      { timeout: parseInt(
+          process.env.AI_TIMEOUT_MS) || 30000 }
+    );
+    return r.data.response?.trim() || '';
+  } catch (err) {
+    console.error('[CRM AI]', err.message);
+    return null;
+  }
+};
+
+const parseJson = (text) => {
+  try {
+    const m =
+      text?.match(/\{[\s\S]*\}|\[[\s\S]*\]/);
+    if (m) return JSON.parse(m[0]);
+  } catch(e) {}
+  return null;
+};
+
+// ── LEAD SCORING ──────────────────────────
+const scoreLeadAI = async (
+  lead, orgId) => {
+  if (!AI_ON()) return {
+    score:50, grade:'C',
+    reason:'AI disabled',
+    next_action:'Follow up with a call'
+  };
+  const start = Date.now();
+  const prompt = `
+You are a B2B sales AI for a healthcare IT
+company in India. Score this lead 0-100.
+
+Lead:
+  Company: ${lead.company_name || 'Unknown'}
+  Type: ${lead.lead_type}
+  Designation: ${lead.designation || 'Unknown'}
+  City: ${lead.city || 'Unknown'}
+  Product Interest: ${
+    lead.product_interest || 'hmis'}
+  Source: ${lead.lead_source || 'Unknown'}
+  Estimated Value: ₹${
+    lead.estimated_value || 0}
+
+Score criteria:
+  - Decision maker = higher score
+  - Hospital > clinic > individual
+  - Higher estimated value = higher
+  - Referral source = higher than cold call
+
+Respond ONLY in JSON:
+{
+  "score": 75,
+  "grade": "B",
+  "reason": "brief explanation",
+  "next_action": "suggested next step"
+}`;
+
+  const raw = await callAI(prompt,
+    { temperature:0.2, max_tokens:200 });
+  const result = parseJson(raw);
+  const ok = !!result;
+  await logAiCall(orgId, 'scoreLeadAI',
+    'lead', lead.id, start, ok, raw, null);
+  return result || {
+    score:50, grade:'C',
+    reason:'AI scoring unavailable',
+    next_action:'Follow up with a call'
+  };
+};
+
+// ── DEAL WIN PROBABILITY ──────────────────
+const predictDealWinProbability = async (
+  deal, orgId) => {
+  if (!AI_ON()) return {
+    win_probability: deal.probability_pct || 50,
+    risk_flags: [],
+    next_action: 'Review deal',
+    insight: 'AI disabled'
+  };
+  const start = Date.now();
+  const prompt = `
+Sales forecasting AI for healthcare IT.
+Predict win probability for this deal.
+
+Deal:
+  Name: ${deal.deal_name}
+  Stage: ${deal.stage_name || 'Unknown'}
+  Value: ₹${deal.deal_value}
+  Days in current stage: ${
+    deal.days_in_stage || 0}
+  Days since last activity: ${
+    deal.days_since_activity || 0}
+  Modules interested: ${JSON.stringify(
+    deal.modules_interested || [])}
+  Account type: ${deal.account_type || 'Unknown'}
+
+Respond ONLY in JSON:
+{
+  "win_probability": 65,
+  "risk_flags": ["no_activity_5d"],
+  "next_action": "Schedule CMO meeting",
+  "insight": "one sentence insight"
+}`;
+
+  const raw = await callAI(prompt,
+    { temperature:0.2, max_tokens:250 });
+  const result = parseJson(raw);
+  await logAiCall(orgId,
+    'predictDealWinProbability',
+    'deal', deal.id, start, !!result, raw, null);
+  return result || {
+    win_probability: deal.probability_pct || 50,
+    risk_flags: [],
+    next_action: 'Review deal status',
+    insight: 'AI analysis unavailable'
+  };
+};
+
+// ── MEETING SUMMARY ───────────────────────
+const summariseMeetingNotes = async (
+  notes, orgId) => {
+  if (!AI_ON()) return {
+    summary: notes?.substring(0,200) || '',
+    key_decisions: [], objections: [],
+    next_steps: ['Review notes manually'],
+    follow_up_date_suggested: null
+  };
+  const start = Date.now();
+  const prompt = `
+Summarise these sales meeting notes.
+Extract key decisions, objections,
+next steps, and follow-up actions.
+
+Notes:
+${notes}
+
+Respond ONLY in JSON:
+{
+  "summary": "2-3 sentence summary",
+  "key_decisions": ["..."],
+  "objections": ["..."],
+  "next_steps": ["..."],
+  "follow_up_date_suggested": "YYYY-MM-DD"
+}`;
+
+  const raw = await callAI(prompt,
+    { temperature:0.3, max_tokens:400 });
+  const result = parseJson(raw);
+  await logAiCall(orgId,
+    'summariseMeetingNotes',
+    'activity', null, start,
+    !!result, raw, null);
+  return result || {
+    summary: notes?.substring(0,200) || '',
+    key_decisions: [], objections: [],
+    next_steps: ['Review notes manually'],
+    follow_up_date_suggested: null
+  };
+};
+
+// ── FOLLOW-UP EMAIL ───────────────────────
+const generateFollowUpEmail = async (
+  context, orgId) => {
+  if (!AI_ON())
+    return 'Please write this email manually.';
+  const start = Date.now();
+  const prompt = `
+Write a professional B2B follow-up email
+for a healthcare IT sales executive in India.
+
+Context:
+  Contact: ${context.contact_name}
+  Hospital: ${context.account_name}
+  Last meeting: ${context.last_meeting_summary}
+  Product: ${context.product_interest}
+  Next step: ${context.next_step}
+  Tone: Professional, warm, concise
+
+Write ONLY the email body. Max 150 words.`;
+
+  const raw = await callAI(prompt,
+    { temperature:0.5, max_tokens:300 });
+  await logAiCall(orgId,
+    'generateFollowUpEmail',
+    'activity', null, start,
+    !!raw, raw, null);
+  return raw ||
+    'Please write this email manually.';
+};
+
+// ── PROPOSAL SUMMARY ──────────────────────
+const draftProposalSummary = async (
+  proposal, orgId) => {
+  if (!AI_ON())
+    return 'Executive summary to be written.';
+  const start = Date.now();
+  const prompt = `
+Write an executive summary for a software
+proposal for a hospital in India.
+
+Hospital: ${proposal.account_name}
+Type: ${proposal.account_type || 'hospital'}
+Beds: ${proposal.no_of_beds || 'unknown'}
+Modules: ${JSON.stringify(
+  proposal.modules_included || [])}
+Total value: ₹${proposal.total_amount || 0}
+Timeline: ${proposal.timeline || '30 days'}
+
+Write 3 professional paragraphs.
+Max 200 words. Healthcare IT specific.`;
+
+  const raw = await callAI(prompt,
+    { temperature:0.4, max_tokens:400 });
+  await logAiCall(orgId,
+    'draftProposalSummary',
+    'proposal', proposal.id, start,
+    !!raw, raw, null);
+  return raw ||
+    'Executive summary to be written.';
+};
+
+// ── ACCOUNT HEALTH SCORE ──────────────────
+const computeAccountHealthScore = async (
+  metrics, orgId) => {
+  if (!AI_ON()) return {
+    composite_score:50, grade:'C',
+    usage_score:50, payment_score:50,
+    support_score:50, engagement_score:50,
+    churn_risk:'medium',
+    upsell_opportunity:false,
+    upsell_modules:[], trend:'stable',
+    ai_summary:'AI health scoring disabled'
+  };
+  const start = Date.now();
+  const prompt = `
+Compute a health score for a hospital
+software customer.
+
+Metrics (last 30 days):
+  Login sessions: ${
+    metrics.sessions_last_30d || 0}
+  Modules active: ${
+    metrics.modules_active || 0}
+  Open support tickets: ${
+    metrics.open_tickets || 0}
+  Overdue invoices: ${
+    metrics.overdue_invoices || 0}
+  Last login: ${metrics.last_login || 'unknown'}
+  User count: ${metrics.user_count || 0}
+
+Score each 0-100. Respond ONLY in JSON:
+{
+  "composite_score": 72,
+  "grade": "B",
+  "usage_score": 80,
+  "payment_score": 90,
+  "support_score": 60,
+  "engagement_score": 70,
+  "churn_risk": "low",
+  "upsell_opportunity": true,
+  "upsell_modules": ["radiology"],
+  "trend": "stable",
+  "ai_summary": "one sentence summary"
+}`;
+
+  const raw = await callAI(prompt,
+    { temperature:0.1, max_tokens:300 });
+  const result = parseJson(raw);
+  await logAiCall(orgId,
+    'computeAccountHealthScore',
+    'account', null, start,
+    !!result, raw, null);
+  return result || {
+    composite_score:50, grade:'C',
+    churn_risk:'medium',
+    upsell_opportunity:false,
+    upsell_modules:[], trend:'stable',
+    ai_summary:'Health computation unavailable'
+  };
+};
+
+// ── DAILY BRIEFING ────────────────────────
+const generateDailyBriefing = async (
+  data, orgId) => {
+  if (!AI_ON())
+    return 'Daily briefing unavailable.';
+  const start = Date.now();
+  const prompt = `
+CRM analytics AI for a healthcare IT company
+in India. Write a daily sales briefing.
+
+Data:
+  New leads today: ${data.new_leads}
+  Deals closing this week: ${
+    data.deals_closing_this_week}
+  Overdue tasks: ${data.overdue_tasks}
+  Pipeline value: ₹${data.pipeline_value}
+  Won this month: ${data.won_this_month}
+  At-risk accounts: ${data.at_risk_accounts}
+  Follow-ups due today: ${data.followups_due}
+
+Write 3 paragraphs:
+  1. Key highlights from yesterday
+  2. Priority actions for today
+  3. Positive signals to watch
+
+Max 200 words. Direct and actionable.`;
+
+  const raw = await callAI(prompt,
+    { temperature:0.4, max_tokens:400 });
+  await logAiCall(orgId,
+    'generateDailyBriefing',
+    null, null, start, !!raw, raw, null);
+  return raw || 'Daily briefing unavailable.';
+};
+
+// ── CAMPAIGN EMAIL ────────────────────────
+const generateCampaignEmail = async (
+  campaign, orgId) => {
+  if (!AI_ON()) return {
+    subject:'', body:'' };
+  const start = Date.now();
+  const prompt = `
+Write a marketing email for a healthcare IT
+company targeting hospitals in India.
+
+Goal: ${campaign.goal}
+Audience: ${campaign.audience}
+Promote: ${campaign.product}
+CTA: ${campaign.cta || 'Book a free demo'}
+
+Respond ONLY in JSON:
+{
+  "subject": "max 60 chars",
+  "body": "max 200 words"
+}`;
+
+  const raw = await callAI(prompt,
+    { temperature:0.6, max_tokens:500 });
+  const result = parseJson(raw);
+  await logAiCall(orgId,
+    'generateCampaignEmail',
+    'campaign', campaign.id, start,
+    !!result, raw, null);
+  return result || { subject:'', body:'' };
+};
+
+// ── DUPLICATE DETECTION ───────────────────
+const checkDuplicateAccount = async (
+  newAccount, existing, orgId) => {
+  if (!AI_ON() || !existing.length)
+    return { is_duplicate:false };
+  const start = Date.now();
+  const prompt = `
+Is this new hospital a duplicate of an
+existing account?
+
+New:
+  Name: ${newAccount.account_name}
+  City: ${newAccount.city || 'unknown'}
+  Phone: ${newAccount.primary_phone || 'unknown'}
+
+Existing (top 5):
+${existing.map((a,i) =>
+  `${i+1}. ID:${a.id} | ${a.account_name} | ${
+    a.city} | ${a.primary_phone}`
+).join('\n')}
+
+Respond ONLY in JSON:
+{
+  "is_duplicate": true,
+  "duplicate_of_id": 42,
+  "confidence": "high",
+  "reason": "same name and phone"
+}`;
+
+  const raw = await callAI(prompt,
+    { temperature:0.1, max_tokens:150 });
+  const result = parseJson(raw);
+  await logAiCall(orgId,
+    'checkDuplicateAccount',
+    'account', null, start,
+    !!result, raw, null);
+  return result || { is_duplicate:false };
+};
+
+module.exports = {
+  scoreLeadAI,
+  predictDealWinProbability,
+  summariseMeetingNotes,
+  generateFollowUpEmail,
+  draftProposalSummary,
+  computeAccountHealthScore,
+  generateDailyBriefing,
+  generateCampaignEmail,
+  checkDuplicateAccount
+};
+
+━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+4.4 branchFilter.js
+━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+
+File: /src/services/crm/branchFilter.js
+
+const { Op } = require('sequelize');
+
+const HQ_ROLES = [
+  'super_admin','org_admin','hq_manager'
+];
+
+const isHQUser = (user) =>
+  user.roles?.some(r => HQ_ROLES.includes(r));
+
+const getBranchFilter = (user) => {
+  const filter = { org_id: user.org_id };
+  if (isHQUser(user)) return filter;
+  filter[Op.or] = [
+    { branch_id: user.branch_id },
+    { visibility: 'org' },
+    { visibility: 'shared' },
+    { branch_id: null }
+  ];
+  return filter;
+};
+
+const canAccessRecord = (user, record) => {
+  if (!record) return false;
+  if (record.org_id !== user.org_id)
+    return false;
+  if (isHQUser(user)) return true;
+  if (['org','shared'].includes(
+      record.visibility)) return true;
+  if (record.branch_id === null) return true;
+  return record.branch_id === user.branch_id;
+};
+
+module.exports = {
+  getBranchFilter,
+  canAccessRecord,
+  isHQUser
+};
+
+━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+4.5 messagingService.js (WhatsApp + SMS)
+━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+
+File: /src/services/crm/messagingService.js
+
+const axios = require('axios');
+
+const sendWhatsApp = async (phone, message,
+  templateName = null) => {
+  try {
+    const provider =
+      process.env.WHATSAPP_PROVIDER || 'wati';
+    if (provider === 'wati') {
+      await axios.post(
+        `${process.env.WATI_API_URL}/api/v1/sendSessionMessage/${phone}`,
+        { messageText: message },
+        { headers:{
+            Authorization:
+              `Bearer ${process.env.WATI_API_KEY}`
+          }
+        }
+      );
+    }
+    return { success:true };
+  } catch (err) {
+    console.error('[Messaging] WhatsApp:',
+      err.message);
+    return { success:false,
+             error:err.message };
+  }
+};
+
+const sendSms = async (phone, message) => {
+  try {
+    const provider =
+      process.env.SMS_PROVIDER || 'msg91';
+    if (provider === 'msg91') {
+      await axios.post(
+        'https://api.msg91.com/api/v5/flow/',
+        {
+          template_id: 'your_template_id',
+          recipients: [{
+            mobiles: `91${phone}`,
+            message: message
+          }]
+        },
+        { headers:{
+            authkey:
+              process.env.MSG91_AUTH_KEY,
+            'Content-Type':'application/json'
+          }
+        }
+      );
+    }
+    return { success:true };
+  } catch (err) {
+    console.error('[Messaging] SMS:',
+      err.message);
+    return { success:false,
+             error:err.message };
+  }
+};
+
+module.exports = { sendWhatsApp, sendSms };
+
+━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+4.6 pdfService.js (Proposal PDF)
+━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+
+File: /src/services/crm/pdfService.js
+
+const puppeteer = require('puppeteer');
+const path = require('path');
+const fs = require('fs');
+
+const PDF_DIR =
+  process.env.PDF_STORAGE_PATH
+  || './uploads/crm/proposals';
+
+// Ensure dir exists
+if (!fs.existsSync(PDF_DIR)) {
+  fs.mkdirSync(PDF_DIR, { recursive:true });
+}
+
+const generateProposalPdf = async (proposal,
+  lineItems, account) => {
+  const browser = await puppeteer.launch({
+    headless:true,
+    args:['--no-sandbox',
+          '--disable-setuid-sandbox']
+  });
+  const page = await browser.newPage();
+
+  const html = buildProposalHtml(
+    proposal, lineItems, account);
+  await page.setContent(html,
+    { waitUntil:'networkidle0' });
+
+  const fileName =
+    `proposal_${proposal.proposal_number}_v${
+      proposal.version_number}.pdf`;
+  const filePath =
+    path.join(PDF_DIR, fileName);
+
+  await page.pdf({
+    path: filePath,
+    format: 'A4',
+    printBackground: true,
+    margin: { top:'20mm', right:'15mm',
+              bottom:'20mm', left:'15mm' }
+  });
+
+  await browser.close();
+
+  const publicUrl =
+    `${process.env.APP_BASE_URL}/uploads/crm/proposals/${fileName}`;
+  return publicUrl;
+};
+
+const buildProposalHtml = (proposal,
+  lineItems, account) => `
+<!DOCTYPE html>
+<html>
+<head>
+<style>
+  body { font-family: Arial, sans-serif;
+         color: #1f2937; }
+  .header { background: #1e40af;
+            color: white; padding: 20px;
+            margin-bottom: 20px; }
+  .section { margin-bottom: 20px; }
+  table { width:100%; border-collapse:collapse; }
+  th { background:#f3f4f6; padding:8px;
+       text-align:left; }
+  td { padding:8px; border-bottom:
+       1px solid #e5e7eb; }
+  .total { font-weight:bold;
+           background:#f0fdf4; }
+</style>
+</head>
+<body>
+<div class="header">
+  <h1>HMIS Proposal</h1>
+  <p>${proposal.proposal_number} |
+     v${proposal.version_number}</p>
+</div>
+<div class="section">
+  <h2>Prepared For</h2>
+  <p>${account.account_name}</p>
+  <p>${account.city}, ${account.state}</p>
+</div>
+<div class="section">
+  <h2>Executive Summary</h2>
+  <p>${proposal.executive_summary || ''}</p>
+</div>
+<div class="section">
+  <h2>Scope of Work</h2>
+  <p>${proposal.scope_of_work || ''}</p>
+</div>
+<div class="section">
+  <h2>Pricing</h2>
+  <table>
+    <tr><th>Item</th><th>Qty</th>
+        <th>Unit Price</th>
+        <th>Total</th></tr>
+    ${lineItems.map(i => `
+    <tr>
+      <td>${i.item_name}</td>
+      <td>${i.quantity}</td>
+      <td>₹${i.unit_price}</td>
+      <td>₹${i.total_price}</td>
+    </tr>`).join('')}
+    <tr class="total">
+      <td colspan="3">Total</td>
+      <td>₹${proposal.total_amount}</td>
+    </tr>
+  </table>
+</div>
+<div class="section">
+  <p>Valid until: ${proposal.valid_until}</p>
+  <p>${proposal.terms_conditions || ''}</p>
+</div>
+</body>
+</html>`;
+
+module.exports = { generateProposalPdf };
+
+━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+4.7 crmSchedulers.js (Cron Jobs)
+━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+
+File: /src/services/crm/crmSchedulers.js
+
+const cron = require('node-cron');
+const { Op } = require('sequelize');
+const { addDays } = require('date-fns');
+const hmisAdapter =
+  require('./hmisAdapter');
+const crmAiService =
+  require('./crmAiService');
+const { createNotification } =
+  require('./crmUtils');
+const {
+  CrmAccount, CrmAccountHealthScore,
+  CrmContract, CrmTask, CrmDeal
+} = require('../../models/crm');
+
+// ── JOB 1: Health Scores — Daily 2 AM ─────
+cron.schedule('0 2 * * *', async () => {
+  console.log('[CRM] Health score job start');
+  const accounts = await CrmAccount.findAll({
+    where: {
+      account_category: 'customer',
+      deleted_at: null,
+      hmis_org_id: { [Op.not]: null }
+    }
+  });
+
+  for (const acc of accounts) {
+    try {
+      const [usage, billing, modules,
+             lastLogin, tickets, users] =
+        await Promise.all([
+          hmisAdapter.getOrgUsage(
+            acc.hmis_org_id),
+          hmisAdapter.getOrgBillingHealth(
+            acc.hmis_org_id),
+          hmisAdapter.getOrgModulesActive(
+            acc.hmis_org_id),
+          hmisAdapter.getOrgLastLogin(
+            acc.hmis_org_id),
+          hmisAdapter.getOrgSupportTickets(
+            acc.hmis_org_id),
+          hmisAdapter.getOrgUserCount(
+            acc.hmis_org_id),
+        ]);
+
+      const metrics = {
+        sessions_last_30d:
+          usage?.sessions_last_30d || 0,
+        overdue_invoices:
+          billing?.overdue_invoices || 0,
+        modules_active:
+          modules?.modules?.length || 0,
+        last_login: lastLogin?.last_login,
+        open_tickets:
+          tickets?.open_tickets || 0,
+        user_count: users?.user_count || 0,
+      };
+
+      const hs =
+        await crmAiService
+          .computeAccountHealthScore(
+            metrics, acc.org_id)
+          .catch(() => null);
+
+      if (!hs) continue;
+
+      await CrmAccountHealthScore.create({
+        org_id:      acc.org_id,
+        account_id:  acc.id,
+        hmis_org_id: acc.hmis_org_id,
+        ...metrics,
+        active_modules: modules?.modules || [],
+        ...hs,
+        computed_at: new Date()
+      });
+
+      await acc.update({
+        ai_health_score:     hs.composite_score,
+        ai_health_grade:     hs.grade,
+        ai_churn_risk:       hs.churn_risk,
+        ai_upsell_flag:      hs.upsell_opportunity,
+        ai_suggested_modules:hs.upsell_modules,
+        ai_last_computed:    new Date()
+      });
+
+      if (['high','critical']
+          .includes(hs.churn_risk)) {
+        await createNotification(
+          acc.assigned_to,
+          acc.org_id,
+          acc.branch_id,
+          'health_score_drop',
+          `⚠️ Churn Risk: ${acc.account_name}`,
+          `Health score dropped to ${
+            hs.composite_score}. Risk: ${
+            hs.churn_risk}`,
+          'account', acc.id,
+          `/crm/accounts/${acc.id}/health`
+        );
+      }
+    } catch (err) {
+      console.error(
+        `[CRM] Health failed acc ${acc.id}:`,
+        err.message);
+    }
+  }
+  console.log('[CRM] Health score job done ✅');
+});
+
+// ── JOB 2: Renewal Alerts — Daily 3 AM ────
+cron.schedule('0 3 * * *', async () => {
+  console.log('[CRM] Renewal check start');
+  const in60Days = addDays(new Date(), 60);
+  const contracts = await CrmContract.findAll({
+    where: {
+      contract_status: 'active',
+      end_date: { [Op.lte]: in60Days },
+      renewal_status: 'not_due'
+    }
+  });
+
+  for (const c of contracts) {
+    await c.update({
+      renewal_status: 'due_soon' });
+    await createNotification(
+      c.created_by,
+      c.org_id,
+      c.branch_id,
+      'renewal_due',
+      `🔄 Contract Renewal Due`,
+      `Contract ${c.contract_number} for account #${c.account_id} renews in 60 days`,
+      'contract', c.id,
+      `/crm/contracts/${c.id}`
+    );
+  }
+  console.log('[CRM] Renewal check done ✅');
+});
+
+// ── JOB 3: Stale Deal Alerts — Daily 4 AM ─
+cron.schedule('0 4 * * *', async () => {
+  console.log('[CRM] Stale deal check start');
+  const sevenDaysAgo =
+    addDays(new Date(), -7);
+  const stalDeals = await CrmDeal.findAll({
+    where: {
+      deal_status: 'open',
+      last_activity_date: {
+        [Op.lt]: sevenDaysAgo
+      }
+    }
+  });
+
+  for (const d of stalDeals) {
+    await d.update({
+      ai_risk_flags: [
+        ...(d.ai_risk_flags || []),
+        'no_activity_7d'
+      ]
+    });
+    await createNotification(
+      d.assigned_to,
+      d.org_id,
+      d.branch_id,
+      'deal_stale',
+      `⏰ Stale Deal: ${d.deal_name}`,
+      `No activity for 7+ days on deal worth ₹${d.deal_value}`,
+      'deal', d.id,
+      `/crm/pipeline/deals/${d.id}`
+    );
+  }
+  console.log('[CRM] Stale deal check done ✅');
+});
+
+// ── JOB 4: Overdue Tasks — Daily 8 AM ─────
+cron.schedule('0 8 * * *', async () => {
+  const overdue = await CrmTask.findAll({
+    where: {
+      status: { [Op.in]:
+        ['pending','in_progress'] },
+      due_date: { [Op.lt]: new Date() }
+    }
+  });
+
+  for (const t of overdue) {
+    await t.update({ status:'overdue' });
+    await createNotification(
+      t.assigned_to,
+      t.org_id,
+      t.branch_id,
+      'task_due',
+      `📋 Overdue Task`,
+      `Task "${t.task_title}" is overdue`,
+      'task', t.id,
+      `/crm/activities/tasks`
+    );
+  }
+});
+
+console.log('[CRM] Schedulers registered ✅');
+
+════════════════════════════════════════════════════════════════
+PART 5: SEQUELIZE MODELS
+════════════════════════════════════════════════════════════════
+
+Create one model file per table in:
+  /src/models/crm/
+
+ALL 28 files to create:
+  CrmLeadSource.js
+  CrmTeam.js
+  CrmTeamMember.js
+  CrmEmailTemplate.js
+  CrmPipeline.js
+  CrmPipelineStage.js
+  CrmSegment.js
+  CrmAccount.js
+  CrmContact.js
+  CrmLead.js
+  CrmDeal.js
+  CrmDealStageHistory.js
+  CrmActivity.js
+  CrmTask.js
+  CrmCampaign.js
+  CrmCampaignRecipient.js
+  CrmProposal.js
+  CrmProposalLineItem.js
+  CrmContract.js
+  CrmOnboarding.js
+  CrmOnboardingTask.js
+  CrmAccountHealthScore.js
+  CrmPartner.js
+  CrmPartnerReferral.js
+  CrmDocument.js
+  CrmNote.js
+  CrmNotification.js
+  CrmAiLog.js
+
+Each model must map ALL columns from
+the schema in Part 2 exactly.
+Use DataTypes matching column types.
+Add tableName: 'crm_[name]' explicitly.
+
+Create /src/models/crm/index.js:
+  Export all 28 models.
+  Set all associations:
+
+  CrmAccount.hasMany(CrmContact,
+    { foreignKey:'account_id',
+      as:'contacts' })
+  CrmAccount.hasMany(CrmDeal,
+    { foreignKey:'account_id',
+      as:'deals' })
+  CrmAccount.hasMany(CrmActivity,
+    { foreignKey:'account_id',
+      as:'activities' })
+  CrmAccount.hasOne(CrmAccountHealthScore,
+    { foreignKey:'account_id',
+      as:'healthScore' })
+  CrmLead.belongsTo(CrmAccount,
+    { foreignKey:'converted_account_id',
+      as:'convertedAccount' })
+  CrmLead.belongsTo(CrmCampaign,
+    { foreignKey:'campaign_id',
+      as:'campaign' })
+  CrmDeal.belongsTo(CrmAccount,
+    { foreignKey:'account_id',
+      as:'account' })
+  CrmDeal.belongsTo(CrmPipelineStage,
+    { foreignKey:'stage_id', as:'stage' })
+  CrmDeal.belongsTo(CrmPipeline,
+    { foreignKey:'pipeline_id',
+      as:'pipeline' })
+  CrmDeal.belongsTo(CrmContact,
+    { foreignKey:'primary_contact_id',
+      as:'primaryContact' })
+  CrmDeal.hasMany(CrmActivity,
+    { foreignKey:'deal_id',
+      as:'activities' })
+  CrmDeal.hasMany(CrmProposal,
+    { foreignKey:'deal_id',
+      as:'proposals' })
+  CrmDeal.hasMany(CrmDealStageHistory,
+    { foreignKey:'deal_id',
+      as:'stageHistory' })
+  CrmPipeline.hasMany(CrmPipelineStage,
+    { foreignKey:'pipeline_id',
+      as:'stages' })
+  CrmProposal.hasMany(CrmProposalLineItem,
+    { foreignKey:'proposal_id',
+      as:'lineItems' })
+  CrmProposal.belongsTo(CrmAccount,
+    { foreignKey:'account_id',
+      as:'account' })
+  CrmOnboarding.hasMany(CrmOnboardingTask,
+    { foreignKey:'onboarding_id',
+      as:'tasks' })
+  CrmCampaign.hasMany(CrmCampaignRecipient,
+    { foreignKey:'campaign_id',
+      as:'recipients' })
+  CrmPartner.hasMany(CrmPartnerReferral,
+    { foreignKey:'partner_id',
+      as:'referrals' })
+  CrmContract.belongsTo(CrmAccount,
+    { foreignKey:'account_id',
+      as:'account' })
+
+════════════════════════════════════════════════════════════════
+PART 6: ROUTES, CONTROLLERS & API
+════════════════════════════════════════════════════════════════
+
+━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+6.1 Register in app.js
+━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+
+Add these lines to app.js EXACTLY:
+
+  // ── CRM Module ──────────────────────────
+  // Public proposal route (no auth required)
+  const proposalCtrl =
+    require('./controllers/crm/proposals.controller');
+  app.get('/api/crm/proposals/public/:token',
+    proposalCtrl.viewPublic);
+
+  // All other CRM routes (auth required)
+  app.use('/api/crm',
+    require('./routes/crm/index'));
+
+  // CRM Schedulers (starts all cron jobs)
+  require('./services/crm/crmSchedulers');
+
+━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+6.2 Route Index
+━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+
+File: /src/routes/crm/index.js
+
+const router = require('express').Router();
+const auth =
+  require('../../middleware/authenticateToken');
+router.use(auth);
+router.use('/leads',
+  require('./leads.routes'));
+router.use('/accounts',
+  require('./accounts.routes'));
+router.use('/contacts',
+  require('./contacts.routes'));
+router.use('/deals',
+  require('./deals.routes'));
+router.use('/pipelines',
+  require('./pipelines.routes'));
+router.use('/activities',
+  require('./activities.routes'));
+router.use('/tasks',
+  require('./tasks.routes'));
+router.use('/campaigns',
+  require('./campaigns.routes'));
+router.use('/proposals',
+  require('./proposals.routes'));
+router.use('/onboardings',
+  require('./onboardings.routes'));
+router.use('/contracts',
+  require('./contracts.routes'));
+router.use('/partners',
+  require('./partners.routes'));
+router.use('/health-scores',
+  require('./healthScores.routes'));
+router.use('/reports',
+  require('./reports.routes'));
+router.use('/notifications',
+  require('./notifications.routes'));
+router.use('/ai',
+  require('./ai.routes'));
+module.exports = router;
+
+━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+6.3 All Routes — Build These 16 Files
+━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+
+Use this pattern for every route file.
+Replace MODULE, SCREEN, TAB, and ctrl
+appropriately for each.
+
+LEADS (/src/routes/crm/leads.routes.js):
+  GET    /          → crm_leads/lead_list/view
+  POST   /          → crm_leads/create_lead/create
+  GET    /:id        → crm_leads/lead_list/view
+  PUT    /:id        → crm_leads/create_lead/edit
+  DELETE /:id        → crm_leads/lead_list/delete
+  POST   /:id/convert → crm_leads/lead_list/create
+  POST   /:id/assign  → crm_leads/lead_list/assign
+  GET    /:id/activities → crm_leads/lead_list/view
+  POST   /import      → crm_leads/lead_import/import
+
+ACCOUNTS (/src/routes/crm/accounts.routes.js):
+  GET    /              → crm_accounts/account_list/view
+  POST   /              → crm_accounts/create_account/create
+  GET    /:id            → crm_accounts/account_list/view
+  PUT    /:id            → crm_accounts/create_account/edit
+  DELETE /:id            → crm_accounts/account_list/delete
+  GET    /:id/deals      → crm_accounts/account_list/view
+  GET    /:id/contacts   → crm_accounts/account_list/view
+  GET    /:id/activities → crm_accounts/account_list/view
+  GET    /:id/health     → crm_accounts/account_health/view
+  GET    /:id/hmis-usage → crm_accounts/account_health/view
+  POST   /:id/assign     → crm_accounts/account_list/assign
+
+CONTACTS (/src/routes/crm/contacts.routes.js):
+  GET    /     → crm_contacts/contact_list/view
+  POST   /     → crm_contacts/create_contact/create
+  GET    /:id   → crm_contacts/contact_list/view
+  PUT    /:id   → crm_contacts/create_contact/edit
+  DELETE /:id   → crm_contacts/contact_list/delete
+  GET    /:id/activities
+               → crm_contacts/contact_list/view
+
+DEALS (/src/routes/crm/deals.routes.js):
+  GET    /         → crm_pipeline/deal_list/view
+  POST   /         → crm_pipeline/create_deal/create
+  GET    /:id       → crm_pipeline/deal_list/view
+  PUT    /:id       → crm_pipeline/create_deal/edit
+  DELETE /:id       → crm_pipeline/deal_list/delete
+  PUT    /:id/stage → crm_pipeline/kanban_board/edit
+  POST   /:id/won   → crm_pipeline/deal_list/edit
+  POST   /:id/lost  → crm_pipeline/deal_list/edit
+  GET    /:id/activities → crm_pipeline/deal_list/view
+  GET    /:id/proposals  → crm_pipeline/deal_list/view
+  GET    /:id/timeline   → crm_pipeline/deal_list/view
+  POST   /:id/assign     → crm_pipeline/deal_list/assign
+
+PIPELINES (/src/routes/crm/pipelines.routes.js):
+  GET    /            → crm_pipeline/kanban_board/view
+  POST   /            → crm_pipeline/kanban_board/create
+  GET    /:id          → crm_pipeline/kanban_board/view
+  PUT    /:id          → crm_pipeline/kanban_board/edit
+  GET    /:id/deals    → crm_pipeline/deal_list/view
+  GET    /:id/kanban   → crm_pipeline/kanban_board/view
+  GET    /:id/stages   → crm_pipeline/kanban_board/view
+  POST   /:id/stages   → crm_pipeline/kanban_board/create
+
+ACTIVITIES:
+  GET    /           → crm_activities/activity_feed/view
+  POST   /           → crm_activities/log_activity/create
+  GET    /:id         → crm_activities/activity_feed/view
+  PUT    /:id         → crm_activities/log_activity/edit
+  DELETE /:id         → crm_activities/activity_feed/delete
+
+TASKS:
+  GET    /            → crm_activities/tasks_list/view
+  POST   /            → crm_activities/tasks_list/create
+  PUT    /:id          → crm_activities/tasks_list/edit
+  POST   /:id/complete → crm_activities/tasks_list/edit
+  DELETE /:id          → crm_activities/tasks_list/delete
+
+CAMPAIGNS:
+  GET    /              → crm_campaigns/campaign_list/view
+  POST   /              → crm_campaigns/create_campaign/create
+  GET    /:id            → crm_campaigns/campaign_list/view
+  PUT    /:id            → crm_campaigns/create_campaign/edit
+  POST   /:id/launch     → crm_campaigns/campaign_list/create
+  POST   /:id/pause      → crm_campaigns/campaign_list/edit
+  GET    /:id/stats      → crm_campaigns/campaign_stats/view
+  GET    /:id/recipients → crm_campaigns/campaign_stats/view
+
+PROPOSALS:
+  GET    /              → crm_proposals/proposal_list/view
+  POST   /              → crm_proposals/create_proposal/create
+  GET    /:id            → crm_proposals/proposal_list/view
+  PUT    /:id            → crm_proposals/proposal_builder/edit
+  POST   /:id/send       → crm_proposals/proposal_list/create
+  POST   /:id/accept     → crm_proposals/proposal_list/edit
+  POST   /:id/reject     → crm_proposals/proposal_list/edit
+  GET    /:id/pdf        → crm_proposals/proposal_list/view
+  POST   /:id/sign       → crm_proposals/proposal_list/edit
+
+ONBOARDINGS:
+  GET    /              → crm_onboarding/onboarding_list/view
+  POST   /              → crm_onboarding/onboarding_list/create
+  GET    /:id            → crm_onboarding/onboarding_list/view
+  PUT    /:id            → crm_onboarding/onboarding_list/edit
+  GET    /:id/tasks      → crm_onboarding/task_checklist/view
+  PUT    /:id/tasks/:tid → crm_onboarding/task_checklist/edit
+  POST   /:id/create-hmis-org
+                        → crm_onboarding/
