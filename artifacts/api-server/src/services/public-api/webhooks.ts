@@ -3,6 +3,54 @@ import { sql } from "drizzle-orm";
 import { createHash, createHmac, randomBytes, timingSafeEqual } from "crypto";
 import { validateEgressUrl } from "../abdm/gateway";
 import { upsertAdminAlert, resolveAdminAlert } from "../admin-alerts";
+import emitter from "../../realtime/realtimeEmitter";
+
+// Realtime channel for "another admin in this org just created/disabled
+// a webhook subscription" pushes (Task #323). Mirrors the saved-views
+// SHARED_VIEW_EVENTS_CHANNEL pattern: the SSE endpoint subscribes to
+// this channel, filters by the caller's org_id, and skips events the
+// caller themselves authored so admins don't toast their own clicks.
+// The Active subscriptions table on the WebhookSubscriptions page
+// listens and refetches within seconds instead of waiting for the
+// next REST poll.
+export const WEBHOOK_SUBSCRIPTIONS_CHANNEL = "webhook_subscriptions";
+
+export type WebhookSubscriptionAction = "created" | "deleted";
+
+async function emitWebhookSubscriptionChange(opts: {
+  orgId: number;
+  subscriptionId: number;
+  branchId: number | null;
+  url: string;
+  action: WebhookSubscriptionAction;
+  actorUserId: number | null;
+}): Promise<void> {
+  let actorName: string | null = null;
+  if (opts.actorUserId != null) {
+    try {
+      const r = await db.execute(sql`
+        SELECT full_name FROM auth_users WHERE id = ${opts.actorUserId} LIMIT 1
+      `);
+      actorName =
+        (r as unknown as { rows: Array<{ full_name: string | null }> }).rows[0]?.full_name
+          ?? null;
+    } catch {
+      // The realtime push is best-effort; if the actor name lookup
+      // fails we still emit so the SSE refetch fires — the toast just
+      // falls back to "Another admin".
+      actorName = null;
+    }
+  }
+  emitter.emitChange(WEBHOOK_SUBSCRIPTIONS_CHANNEL, {
+    orgId: opts.orgId,
+    subscriptionId: opts.subscriptionId,
+    branchId: opts.branchId,
+    url: opts.url,
+    action: opts.action,
+    actorUserId: opts.actorUserId,
+    actorName,
+  });
+}
 
 let bootstrapped = false;
 
@@ -230,6 +278,19 @@ export async function createSubscription(opts: {
     RETURNING id
   `);
   const id = (ins as unknown as { rows: { id: number }[] }).rows[0]!.id;
+  // Push the change onto the realtime channel so peer admins on the
+  // Webhook Subscriptions page refetch within seconds (Task #323).
+  // Best-effort: a misbehaving emitter handler must not block the
+  // creation HTTP response, so the await above already persisted the
+  // row — any throw here would only affect the toast.
+  await emitWebhookSubscriptionChange({
+    orgId: opts.orgId,
+    subscriptionId: Number(id),
+    branchId,
+    url: opts.url,
+    action: "created",
+    actorUserId: opts.createdBy ?? null,
+  }).catch((e) => console.error("[Webhooks] subscription push (created) failed:", e));
   return { id, secret, branchId };
 }
 
@@ -645,28 +706,49 @@ export async function redeliverDelivery(
  * Deactivate a subscription. When `branchScope` is provided the row must
  * additionally belong to one of the caller's branches; org-wide (NULL)
  * subscriptions can only be deactivated by org/super admins.
+ *
+ * `actorUserId` (optional) is the admin clicking Delete in the UI; it
+ * propagates onto the realtime push so peer admins' SSE handlers can
+ * filter out the actor's own click and the toast can read "X removed
+ * the subscription Y" instead of just "Another admin".
  */
 export async function deactivateSubscription(
   orgId: number, id: number, branchScope?: number[] | null,
+  actorUserId?: number | null,
 ): Promise<boolean> {
+  let row: { id: number; url: string; branch_id: number | null } | undefined;
   if (branchScope === undefined || branchScope === null) {
     const r = await db.execute(sql`
       UPDATE webhook_subscriptions SET active = false
       WHERE id = ${id} AND org_id = ${orgId}
-      RETURNING id
+      RETURNING id, url, branch_id
     `);
-    return ((r as unknown as { rows: unknown[] }).rows.length) > 0;
+    row = (r as unknown as { rows: Array<{ id: number; url: string; branch_id: number | null }> }).rows[0];
+  } else {
+    if (branchScope.length === 0) return false;
+    const ids = branchScope.map(n => Number(n)).filter(n => Number.isInteger(n) && n > 0);
+    if (ids.length === 0) return false;
+    const arrLit = `{${ids.join(",")}}`;
+    const r = await db.execute(sql`
+      UPDATE webhook_subscriptions SET active = false
+      WHERE id = ${id} AND org_id = ${orgId} AND branch_id = ANY(${arrLit}::int[])
+      RETURNING id, url, branch_id
+    `);
+    row = (r as unknown as { rows: Array<{ id: number; url: string; branch_id: number | null }> }).rows[0];
   }
-  if (branchScope.length === 0) return false;
-  const ids = branchScope.map(n => Number(n)).filter(n => Number.isInteger(n) && n > 0);
-  if (ids.length === 0) return false;
-  const arrLit = `{${ids.join(",")}}`;
-  const r = await db.execute(sql`
-    UPDATE webhook_subscriptions SET active = false
-    WHERE id = ${id} AND org_id = ${orgId} AND branch_id = ANY(${arrLit}::int[])
-    RETURNING id
-  `);
-  return ((r as unknown as { rows: unknown[] }).rows.length) > 0;
+  if (!row) return false;
+  // Push the change onto the realtime channel so peer admins on the
+  // Webhook Subscriptions page refetch within seconds (Task #323). The
+  // row is already updated above — best-effort, see createSubscription.
+  await emitWebhookSubscriptionChange({
+    orgId,
+    subscriptionId: Number(row.id),
+    branchId: row.branch_id,
+    url: row.url,
+    action: "deleted",
+    actorUserId: actorUserId ?? null,
+  }).catch((e) => console.error("[Webhooks] subscription push (deleted) failed:", e));
+  return true;
 }
 
 /**

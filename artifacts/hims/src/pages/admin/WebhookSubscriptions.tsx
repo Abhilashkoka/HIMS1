@@ -1216,6 +1216,142 @@ export default function WebhookSubscriptions() {
     });
   }, [sharedSseConnected, userIdForMigration, qc]);
 
+  // ── Active-subscriptions realtime change feed (Task #323) ─────────────
+  //
+  // Push channel for create/disable on the subscriptions table — same
+  // SSE pattern as the shared-views events stream above. When another
+  // admin in the org creates or removes a partner subscription the
+  // server pushes a `webhook_subscription_changed` frame on the open
+  // EventSource and we:
+  //   1. Refetch the Active subscriptions list immediately so the row
+  //      appears/disappears within a second of the peer's click,
+  //   2. Surface a toast naming the actor + URL so admins know what
+  //      changed (and why it just appeared/vanished from the table),
+  //   3. Briefly mark the row id in `recentlyChangedSubs` so the table
+  //      can apply a transient highlight class — admins triaging a busy
+  //      list can see at a glance which row is the new arrival.
+  //
+  // Skip-self filtering happens server-side (see the SSE handler in
+  // routes/public-api.ts) so the deleter doesn't toast their own click;
+  // we don't repeat that filter here. Toast IDs are de-duped by
+  // (action + subscriptionId + actorUserId) — a duplicate frame from a
+  // brief reconnect race shouldn't double-toast.
+  type SubscriptionChangeAction = "created" | "deleted";
+  const [recentlyChangedSubs, setRecentlyChangedSubs] = useState<
+    Map<number, SubscriptionChangeAction>
+  >(() => new Map());
+  const subsToastSeenRef = useRef<Set<string>>(new Set());
+  // Reset the seen-toast dedupe and any in-flight highlight when the
+  // active admin changes (shared browser / user switch) so the next
+  // admin's first peer change still toasts.
+  useEffect(() => {
+    subsToastSeenRef.current = new Set();
+    setRecentlyChangedSubs(new Map());
+  }, [userIdForMigration]);
+  useEffect(() => {
+    if (userIdForMigration == null) return;
+    if (!accessToken) return;
+    let es: EventSource | null = null;
+    let retryTimer: number | null = null;
+    let retries = 0;
+    let cancelled = false;
+    const SSE_RETRY_BASE_MS = 5_000;
+    const SSE_RETRY_MAX_MS = 60_000;
+
+    const connect = () => {
+      if (cancelled) return;
+      try {
+        const url = `${API}/public-api/webhooks/subscriptions/stream?token=${encodeURIComponent(
+          accessToken,
+        )}`;
+        es = new EventSource(url);
+      } catch {
+        return;
+      }
+      es.addEventListener("ready", () => {
+        retries = 0;
+      });
+      es.addEventListener("webhook_subscription_changed", (msg: MessageEvent) => {
+        let data: {
+          subscriptionId?: number;
+          branchId?: number | null;
+          url?: string;
+          action?: string;
+          actorUserId?: number | null;
+          actorName?: string | null;
+        } = {};
+        try {
+          data = JSON.parse(msg.data) as typeof data;
+        } catch {
+          // Refetch even on malformed payloads — the server-side state
+          // changed regardless, and the rest of the UI ignores the
+          // missing fields safely.
+          qc.invalidateQueries({ queryKey: ["public-api-webhooks"] });
+          return;
+        }
+        const subscriptionId = Number(data.subscriptionId ?? 0) || 0;
+        const action: SubscriptionChangeAction =
+          data.action === "deleted" ? "deleted" : "created";
+        const dedupeKey = `${action}:${subscriptionId}:${
+          data.actorUserId ?? "anon"
+        }`;
+        // Refetch the page-scoped subs query so the table updates
+        // even when the toast itself is suppressed by dedupe.
+        qc.invalidateQueries({ queryKey: ["public-api-webhooks"] });
+        if (subsToastSeenRef.current.has(dedupeKey)) return;
+        subsToastSeenRef.current.add(dedupeKey);
+        const who = (data.actorName ?? "").trim() || "Another admin";
+        const url = (data.url ?? "").trim();
+        const urlSnippet = url.length > 80 ? url.slice(0, 77) + "…" : url;
+        toast({
+          title:
+            action === "deleted"
+              ? "Subscription removed"
+              : "New subscription added",
+          description:
+            action === "deleted"
+              ? `${who} disabled the subscription${urlSnippet ? ` for ${urlSnippet}` : ""}.`
+              : `${who} added a new subscription${urlSnippet ? ` for ${urlSnippet}` : ""}.`,
+        });
+        if (subscriptionId > 0) {
+          setRecentlyChangedSubs((prev) => {
+            const next = new Map(prev);
+            next.set(subscriptionId, action);
+            return next;
+          });
+          // Drop the highlight after a few seconds so a long-lived tab
+          // doesn't accumulate stale row tints.
+          window.setTimeout(() => {
+            setRecentlyChangedSubs((prev) => {
+              if (!prev.has(subscriptionId)) return prev;
+              const next = new Map(prev);
+              next.delete(subscriptionId);
+              return next;
+            });
+          }, 6_000);
+        }
+      });
+      es.onerror = () => {
+        es?.close();
+        es = null;
+        if (cancelled) return;
+        retries += 1;
+        const delay = Math.min(
+          SSE_RETRY_BASE_MS * Math.pow(2, retries - 1),
+          SSE_RETRY_MAX_MS,
+        );
+        retryTimer = window.setTimeout(connect, delay);
+      };
+    };
+    connect();
+    return () => {
+      cancelled = true;
+      if (retryTimer !== null) window.clearTimeout(retryTimer);
+      es?.close();
+      es = null;
+    };
+  }, [userIdForMigration, accessToken, qc, toast]);
+
   // Heartbeat (declared further down once the Save dialog state exists
   // — `presencePingTarget` is computed there because it depends on the
   // dialog's open + name + scope inputs declared after this block).
@@ -5168,8 +5304,23 @@ export default function WebhookSubscriptions() {
                 <tbody>
                   {subs.map((s) => {
                     const events = s.event_types ?? s.eventTypes ?? [];
+                    // Transient highlight when a peer admin just touched
+                    // this row (Task #323). Cleared automatically by the
+                    // setTimeout in the SSE handler so the tint doesn't
+                    // linger on a long-lived tab.
+                    const recentChange = recentlyChangedSubs.get(s.id);
+                    const rowHighlight = recentChange === "deleted"
+                      ? "bg-red-50 dark:bg-red-950/40 transition-colors"
+                      : recentChange === "created"
+                      ? "bg-emerald-50 dark:bg-emerald-950/40 transition-colors"
+                      : "";
                     return (
-                      <tr key={s.id} className="border-t" data-testid={`row-webhook-${s.id}`}>
+                      <tr
+                        key={s.id}
+                        className={`border-t ${rowHighlight}`}
+                        data-testid={`row-webhook-${s.id}`}
+                        data-recent-change={recentChange ?? undefined}
+                      >
                         <td className="px-4 py-2 font-mono text-xs break-all">{s.url}</td>
                         <td className="px-4 py-2" data-testid={`cell-webhook-branch-${s.id}`}>
                           <BranchCell branchId={s.branch_id} branches={branches} />

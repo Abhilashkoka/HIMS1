@@ -38,6 +38,7 @@ import {
   getDeliveryBodyRetentionStats,
   getDeliveryBodyPurgeHistory,
   listDeliveryAudit,
+  WEBHOOK_SUBSCRIPTIONS_CHANNEL,
 } from "../services/public-api/webhooks";
 import { WebhookEvents } from "../services/public-api/webhook-events";
 import {
@@ -907,10 +908,137 @@ router.delete(
     // by this handler if a future refactor reorders the registrations.
     if (!/^\d+$/.test(String(req.params.id))) { next(); return; }
     const scope = resolveRequestBranchScope(req);
-    const ok = await deactivateSubscription(orgIdOf(req), Number(req.params.id), scope);
+    // Pass the actor through so the realtime push (Task #323) can carry
+    // the deleter's user id — peer admins' SSE handlers filter the
+    // actor out so the deleter doesn't toast their own click.
+    const ok = await deactivateSubscription(
+      orgIdOf(req), Number(req.params.id), scope, userIdOf(req),
+    );
     if (!ok) { res.status(404).json({ error: "not_found" }); return; }
     res.json({ ok: true });
   }
+);
+
+// ── Admin: webhook subscriptions change feed (realtime SSE) ───────────────
+//
+// Push channel for create/disable on the Active subscriptions table
+// (Task #323). Re-uses the saved-views SSE pattern (token query auth +
+// org filter + skip-self) so all admin tabs on the Webhook Subscriptions
+// page learn about peer changes within seconds instead of waiting for
+// the next REST poll.
+//
+// Registered before the `/webhooks/:id` routes — those routes do guard
+// against non-numeric ids (`/^\d+$/`), so order is for clarity rather
+// than correctness. Auth comes via `?token=` since EventSource cannot
+// send headers, mirroring `/saved-views/events/stream`.
+router.get(
+  "/public-api/webhooks/subscriptions/stream",
+  async (req, res) => {
+    const token =
+      (req.query.token as string) ||
+      req.headers.authorization?.replace("Bearer ", "");
+    if (!token) {
+      res.status(401).json({ error: "Auth required" });
+      return;
+    }
+    const auth = await authenticateToken(token);
+    if (!auth.ok) {
+      const body: { error: string; code?: string } = { error: auth.error };
+      if (auth.code) body.code = auth.code;
+      res.status(auth.status).json(body);
+      return;
+    }
+    const role = auth.payload.role;
+    if (
+      role !== "org_admin" &&
+      role !== "super_admin" &&
+      role !== "branch_admin"
+    ) {
+      res.status(403).json({ error: "Insufficient permissions" });
+      return;
+    }
+    const callerOrgId = Number(
+      (auth.payload as { orgId?: number; org_id?: number }).orgId ??
+        (auth.payload as { orgId?: number; org_id?: number }).org_id ??
+        0,
+    );
+    const callerUserId = Number(
+      (auth.payload as { userId?: number; id?: number }).userId ??
+        (auth.payload as { userId?: number; id?: number }).id ??
+        0,
+    );
+    if (!callerOrgId || !callerUserId) {
+      res.status(401).json({ error: "Token missing organization assignment" });
+      return;
+    }
+    // Branch-scope filter so a branch_admin only ever sees events for
+    // subscriptions in their branch — matches `listSubscriptions`'
+    // behaviour where org-wide (NULL branch_id) subscriptions are
+    // hidden from branch admins. org_admin / super_admin see all rows
+    // in the org. Without this filter the SSE stream would leak
+    // peer-branch URLs and actor names to a branch admin (cross-branch
+    // information disclosure).
+    const callerBranchId = Number(
+      (auth.payload as { branchId?: number; branch_id?: number }).branchId ??
+        (auth.payload as { branchId?: number; branch_id?: number }).branch_id ??
+        0,
+    );
+    const callerBranchScope: number[] | null =
+      role === "org_admin" || role === "super_admin"
+        ? null
+        : callerBranchId > 0
+        ? [callerBranchId]
+        : [];
+
+    res.setHeader("Content-Type", "text/event-stream");
+    res.setHeader("Cache-Control", "no-cache");
+    res.setHeader("Connection", "keep-alive");
+    res.setHeader("X-Accel-Buffering", "no");
+    res.flushHeaders();
+
+    const send = (eventName: string, data: unknown) => {
+      if (res.writableEnded) return;
+      res.write(`event: ${eventName}\n`);
+      res.write(`data: ${JSON.stringify(data)}\n\n`);
+    };
+    send("ready", { ts: Date.now() });
+
+    const handler = (payload: Record<string, unknown>) => {
+      const evtOrgId = Number(payload.orgId ?? 0);
+      const evtActorId = Number(payload.actorUserId ?? 0);
+      // Tenant + skip-self filtering so an admin doesn't toast their
+      // own click and other tenants' activity never leaks across.
+      if (evtOrgId !== callerOrgId) return;
+      if (evtActorId === callerUserId) return;
+      // Branch-scope filter (see callerBranchScope above). For
+      // branch admins:
+      //   - Org-wide subscriptions (branchId === null) are hidden
+      //     because they're hidden from the REST list too.
+      //   - Other-branch subscriptions are hidden because the admin
+      //     has no permission to see them.
+      if (callerBranchScope !== null) {
+        const evtBranchId = payload.branchId;
+        if (evtBranchId == null) return;
+        if (!callerBranchScope.includes(Number(evtBranchId))) return;
+      }
+      send("webhook_subscription_changed", payload);
+    };
+    emitter.on(WEBHOOK_SUBSCRIPTIONS_CHANNEL, handler);
+
+    const heartbeat = setInterval(() => {
+      if (res.writableEnded) {
+        clearInterval(heartbeat);
+        return;
+      }
+      res.write(`: heartbeat ${Date.now()}\n\n`);
+    }, 30000);
+
+    req.on("close", () => {
+      clearInterval(heartbeat);
+      emitter.off(WEBHOOK_SUBSCRIPTIONS_CHANNEL, handler);
+      if (!res.writableEnded) res.end();
+    });
+  },
 );
 
 router.get(
