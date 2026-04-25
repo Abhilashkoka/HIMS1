@@ -72,6 +72,11 @@ interface Subscription {
   branch_id: number | null;
   event_types?: string[];
   eventTypes?: string[];
+  // The DB column is `active` (see listSubscriptions in
+  // artifacts/api-server/src/services/public-api/webhooks.ts) so the
+  // wire format mirrors that. `is_active`/`isActive` are kept for
+  // back-compat with any older callers/tests reading the same shape.
+  active?: boolean;
   is_active?: boolean;
   isActive?: boolean;
   created_at?: string;
@@ -8143,14 +8148,49 @@ export default function WebhookSubscriptions() {
                       // just happened in a busy table.
                       ? "bg-amber-50 dark:bg-amber-950/40 transition-colors"
                       : "";
+                    // Soft-deleted subscriptions stay in the table (so
+                    // admins can see what was recently disabled and so
+                    // the realtime "deleted" tint has somewhere to land
+                    // — see the e2e in webhook-subs-realtime-two-admins
+                    // .spec.ts) but they aren't actually delivering any
+                    // events. Without a clear visual signal admins can
+                    // mistake a disabled row for an active one and
+                    // wonder why their "test" never fires. We tag the
+                    // row with a "Disabled" badge, mute the row text,
+                    // and disable the per-row "Send test" / "Delete"
+                    // buttons so a click can't no-op against a row
+                    // that's already gone (Task #412). The DB column
+                    // is `active`; older shapes used is_active/isActive,
+                    // both are accepted. Default true so any row that
+                    // omits the field (defensive) is treated as live.
+                    const isDisabled =
+                      (s.active ?? s.is_active ?? s.isActive ?? true) === false;
+                    const disabledRowClass = isDisabled
+                      ? "opacity-60 text-muted-foreground"
+                      : "";
                     return (
                       <tr
                         key={s.id}
-                        className={`border-t ${rowHighlight}`}
+                        className={`border-t ${rowHighlight} ${disabledRowClass}`}
                         data-testid={`row-webhook-${s.id}`}
                         data-recent-change={recentChange ?? undefined}
+                        data-active={isDisabled ? "false" : "true"}
                       >
-                        <td className="px-4 py-2 font-mono text-xs break-all">{s.url}</td>
+                        <td className="px-4 py-2 font-mono text-xs break-all">
+                          <div className="flex flex-wrap items-center gap-2">
+                            <span>{s.url}</span>
+                            {isDisabled ? (
+                              <Badge
+                                variant="secondary"
+                                className="text-[10px] uppercase tracking-wide font-semibold border border-muted-foreground/30 bg-muted text-muted-foreground"
+                                data-testid={`badge-webhook-disabled-${s.id}`}
+                                title="This subscription is disabled and is not delivering events."
+                              >
+                                Disabled
+                              </Badge>
+                            ) : null}
+                          </div>
+                        </td>
                         <td className="px-4 py-2" data-testid={`cell-webhook-branch-${s.id}`}>
                           <BranchCell branchId={s.branch_id} branches={branches} />
                         </td>
@@ -8188,7 +8228,13 @@ export default function WebhookSubscriptions() {
                               size="sm"
                               variant="outline"
                               onClick={() => onClickSendTest(s)}
-                              disabled={sendTest.isPending && sendTest.variables?.sub.id === s.id}
+                              disabled={
+                                isDisabled
+                                || (sendTest.isPending && sendTest.variables?.sub.id === s.id)
+                              }
+                              title={isDisabled
+                                ? "This subscription is disabled and won't deliver test events."
+                                : undefined}
                               data-testid={`button-test-webhook-${s.id}`}
                             >
                               <Send className="h-4 w-4 mr-1" />
@@ -8198,7 +8244,10 @@ export default function WebhookSubscriptions() {
                               size="sm"
                               variant="ghost"
                               onClick={() => remove.mutate(s.id)}
-                              disabled={remove.isPending}
+                              disabled={isDisabled || remove.isPending}
+                              title={isDisabled
+                                ? "This subscription is already disabled."
+                                : undefined}
                               data-testid={`button-delete-webhook-${s.id}`}
                             >
                               <Trash2 className="h-4 w-4" />

@@ -745,6 +745,75 @@ describe("WebhookSubscriptions retention staleness", () => {
     }
   });
 
+  it("Task #412: marks soft-deleted subscriptions with a 'Disabled' badge + muted row, and disables Send test / Delete on those rows", async () => {
+    retentionStats = {
+      ...baseRetentionStats,
+      retentionDays: 30,
+      lastPurgeAt: new Date(NOW - 5 * 60_000).toISOString(),
+      lastPurgeCleared: 0,
+      purgeIntervalMs: 30 * 60_000,
+      purgedCount: 0,
+      totalDeliveries: 0,
+    };
+    // listSubscriptions returns both active and inactive rows so an
+    // admin can see what was recently disabled (and so the realtime
+    // "deleted" tint has somewhere to land — see the e2e in
+    // webhook-subs-realtime-two-admins.spec.ts). Without a clear
+    // visual signal a disabled row looks identical to an active one.
+    // The new behaviour: muted row + "Disabled" badge near the URL,
+    // and the per-row Send test / Delete buttons are disabled so a
+    // click can't no-op against an already-disabled row.
+    subsListResponse = {
+      rows: [
+        {
+          id: 101,
+          url: "https://hooks.example.com/active",
+          branch_id: null,
+          event_types: ["billing.created"],
+          active: true,
+          created_at: new Date(NOW).toISOString(),
+          bytes_held: 0,
+          delivery_rows: 0,
+        },
+        {
+          id: 202,
+          url: "https://hooks.example.com/disabled",
+          branch_id: null,
+          event_types: ["billing.created"],
+          active: false,
+          created_at: new Date(NOW).toISOString(),
+          bytes_held: 0,
+          delivery_rows: 0,
+        },
+      ],
+      total: 2,
+      filteredTotal: 2,
+      limit: 25,
+      offset: 0,
+    };
+
+    renderPage();
+
+    const activeRow = await screen.findByTestId("row-webhook-101");
+    const disabledRow = await screen.findByTestId("row-webhook-202");
+
+    // Active row: no badge, data-active="true", action buttons enabled.
+    expect(activeRow).toHaveAttribute("data-active", "true");
+    expect(screen.queryByTestId("badge-webhook-disabled-101")).toBeNull();
+    expect(screen.getByTestId("button-test-webhook-101")).not.toBeDisabled();
+    expect(screen.getByTestId("button-delete-webhook-101")).not.toBeDisabled();
+
+    // Disabled row: visible "Disabled" badge, data-active="false",
+    // muted styling on the row, and the action buttons are disabled
+    // so an admin can't accidentally fire a test or "delete" again.
+    expect(disabledRow).toHaveAttribute("data-active", "false");
+    expect(disabledRow.className).toMatch(/opacity-60/);
+    expect(disabledRow.className).toMatch(/text-muted-foreground/);
+    expect(screen.getByTestId("badge-webhook-disabled-202")).toBeVisible();
+    expect(screen.getByTestId("button-test-webhook-202")).toBeDisabled();
+    expect(screen.getByTestId("button-delete-webhook-202")).toBeDisabled();
+  });
+
   it("reorders saved views by drag-and-drop in the Manage views dialog", async () => {
     retentionStats = {
       ...baseRetentionStats,
