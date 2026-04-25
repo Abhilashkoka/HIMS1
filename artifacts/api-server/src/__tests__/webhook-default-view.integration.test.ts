@@ -911,7 +911,13 @@ describe("Task #328: webhook default view history", () => {
         .delete("/api/public-api/webhooks/default-view/history")
         .set("Authorization", `Bearer ${token}`);
       expect(del.status).toBe(200);
-      expect(del.body).toEqual({ ok: true, cleared: 1 });
+      // Task #422: a successful wipe also returns a one-shot undo
+      // token. The exact value is opaque (random), so just assert
+      // the shape — `undoToken` is a non-empty string.
+      expect(del.body.ok).toBe(true);
+      expect(del.body.cleared).toBe(1);
+      expect(typeof del.body.undoToken).toBe("string");
+      expect(del.body.undoToken.length).toBeGreaterThan(0);
 
       // History list goes back to empty for the calling user.
       const hist = await request()
@@ -1062,13 +1068,222 @@ describe("Task #328: webhook default view history", () => {
         .delete("/api/public-api/webhooks/default-view/history")
         .set("Authorization", `Bearer ${token}`);
       expect(del.status).toBe(200);
-      expect(del.body).toEqual({ ok: true, cleared: 0 });
+      // Task #422: an empty wipe has nothing to bring back, so
+      // `undoToken` is null and the UI suppresses the Undo button.
+      expect(del.body).toEqual({ ok: true, cleared: 0, undoToken: null });
     });
 
     it("rejects unauthenticated DELETE requests with 401 or 403", async () => {
       const r = await request().delete(
         "/api/public-api/webhooks/default-view/history",
       );
+      expect([401, 403]).toContain(r.status);
+    });
+  });
+
+  // ── Task #422: POST /default-view/history/undo (Undo Clear) ──────────
+  // The Manage views dialog now shows a toast with "Undo" after a
+  // successful wipe so admins who confirmed reflexively can rescue
+  // their breadcrumb trail. The route MUST:
+  //   - re-insert exactly the rows that were just cleared (preserving
+  //     set_at / archived_at so the history list looks identical)
+  //   - reject tokens that have expired or never existed (HTTP 410)
+  //   - reject tokens that belong to a different admin (HTTP 410)
+  //   - be single-use (a doubled click can't double-restore)
+  describe("POST /default-view/history/undo — Task #422", () => {
+    it("restores the archived rows when called with a fresh token", async () => {
+      const { token, userId } = await makeUserAndToken("undo-restore");
+      // Two PUTs → one archive row to wipe.
+      for (const ms of ["1", "2"]) {
+        await request()
+          .put("/api/public-api/webhooks/default-view")
+          .set("Authorization", `Bearer ${token}`)
+          .send({
+            subSort: "bytes_desc",
+            minMb: ms,
+            minRows: "",
+            subUrlQuery: "",
+            pageSize: 25,
+          });
+      }
+      const histBefore = await request()
+        .get("/api/public-api/webhooks/default-view/history")
+        .set("Authorization", `Bearer ${token}`);
+      expect(histBefore.body.rows).toHaveLength(1);
+      const archivedSnapshot = histBefore.body.rows[0];
+
+      const del = await request()
+        .delete("/api/public-api/webhooks/default-view/history")
+        .set("Authorization", `Bearer ${token}`);
+      expect(del.body.cleared).toBe(1);
+      const undoToken: string = del.body.undoToken;
+      expect(undoToken).toBeTruthy();
+
+      // Undo brings the row back.
+      const undo = await request()
+        .post("/api/public-api/webhooks/default-view/history/undo")
+        .set("Authorization", `Bearer ${token}`)
+        .send({ token: undoToken });
+      expect(undo.status).toBe(200);
+      expect(undo.body).toEqual({ ok: true, restored: 1 });
+
+      // History list shows the same archived snapshot again, with
+      // the same `setAt`, `view`, and `deviceLabel` — only the
+      // synthetic `id` may change because BIGSERIAL allocates a
+      // new one on the re-INSERT.
+      const histAfter = await request()
+        .get("/api/public-api/webhooks/default-view/history")
+        .set("Authorization", `Bearer ${token}`);
+      expect(histAfter.body.rows).toHaveLength(1);
+      expect(histAfter.body.rows[0].view).toEqual(archivedSnapshot.view);
+      expect(histAfter.body.rows[0].setAt).toEqual(archivedSnapshot.setAt);
+      expect(histAfter.body.rows[0].deviceLabel).toEqual(
+        archivedSnapshot.deviceLabel,
+      );
+
+      // And the underlying row count for the user is back to 1.
+      const after = await exec(sql`
+        SELECT COUNT(*)::int AS n FROM webhook_default_view_history
+        WHERE org_id = ${ORG_ID} AND user_id = ${userId}
+      `);
+      expect(Number((after.rows[0] as any).n)).toBe(1);
+    });
+
+    it("is single-use — a second undo with the same token returns 410", async () => {
+      const { token } = await makeUserAndToken("undo-once");
+      for (const ms of ["1", "2"]) {
+        await request()
+          .put("/api/public-api/webhooks/default-view")
+          .set("Authorization", `Bearer ${token}`)
+          .send({
+            subSort: "bytes_desc",
+            minMb: ms,
+            minRows: "",
+            subUrlQuery: "",
+            pageSize: 25,
+          });
+      }
+      const del = await request()
+        .delete("/api/public-api/webhooks/default-view/history")
+        .set("Authorization", `Bearer ${token}`);
+      const undoToken: string = del.body.undoToken;
+
+      const first = await request()
+        .post("/api/public-api/webhooks/default-view/history/undo")
+        .set("Authorization", `Bearer ${token}`)
+        .send({ token: undoToken });
+      expect(first.status).toBe(200);
+
+      const second = await request()
+        .post("/api/public-api/webhooks/default-view/history/undo")
+        .set("Authorization", `Bearer ${token}`)
+        .send({ token: undoToken });
+      expect(second.status).toBe(410);
+      expect(second.body.error).toBe("undo_expired");
+    });
+
+    it("rejects undo with a token that belongs to a different admin", async () => {
+      const a = await makeUserAndToken("undo-iso-a");
+      const b = await makeUserAndToken("undo-iso-b");
+      for (const ms of ["1", "2"]) {
+        await request()
+          .put("/api/public-api/webhooks/default-view")
+          .set("Authorization", `Bearer ${a.token}`)
+          .send({
+            subSort: "bytes_desc",
+            minMb: ms,
+            minRows: "",
+            subUrlQuery: "",
+            pageSize: 25,
+          });
+      }
+      const del = await request()
+        .delete("/api/public-api/webhooks/default-view/history")
+        .set("Authorization", `Bearer ${a.token}`);
+      const undoToken: string = del.body.undoToken;
+
+      // User B tries to claim user A's wipe — the per-user gate on
+      // the service refuses, returning 410. User A's history stays
+      // empty (the undo never ran).
+      const replay = await request()
+        .post("/api/public-api/webhooks/default-view/history/undo")
+        .set("Authorization", `Bearer ${b.token}`)
+        .send({ token: undoToken });
+      expect(replay.status).toBe(410);
+
+      const histA = await request()
+        .get("/api/public-api/webhooks/default-view/history")
+        .set("Authorization", `Bearer ${a.token}`);
+      expect(histA.body.rows).toEqual([]);
+
+      // User A can still consume their own token after the failed
+      // cross-user replay (the bad attempt didn't burn the token).
+      const ownUndo = await request()
+        .post("/api/public-api/webhooks/default-view/history/undo")
+        .set("Authorization", `Bearer ${a.token}`)
+        .send({ token: undoToken });
+      expect(ownUndo.status).toBe(200);
+      expect(ownUndo.body.restored).toBe(1);
+    });
+
+    it("returns 410 once the undo window has expired", async () => {
+      const { token } = await makeUserAndToken("undo-expired");
+      for (const ms of ["1", "2"]) {
+        await request()
+          .put("/api/public-api/webhooks/default-view")
+          .set("Authorization", `Bearer ${token}`)
+          .send({
+            subSort: "bytes_desc",
+            minMb: ms,
+            minRows: "",
+            subUrlQuery: "",
+            pageSize: 25,
+          });
+      }
+      const del = await request()
+        .delete("/api/public-api/webhooks/default-view/history")
+        .set("Authorization", `Bearer ${token}`);
+      const undoToken: string = del.body.undoToken;
+
+      // Force the staged entry past its expiry without sleeping the
+      // real 15-second window.
+      const { _expireAllUndoEntriesForTest } = await import(
+        "../services/public-api/default-view"
+      );
+      _expireAllUndoEntriesForTest();
+
+      const undo = await request()
+        .post("/api/public-api/webhooks/default-view/history/undo")
+        .set("Authorization", `Bearer ${token}`)
+        .send({ token: undoToken });
+      expect(undo.status).toBe(410);
+      expect(undo.body.error).toBe("undo_expired");
+    });
+
+    it("returns 400 when no token is supplied", async () => {
+      const { token } = await makeUserAndToken("undo-no-token");
+      const undo = await request()
+        .post("/api/public-api/webhooks/default-view/history/undo")
+        .set("Authorization", `Bearer ${token}`)
+        .send({});
+      expect(undo.status).toBe(400);
+      expect(undo.body.error).toBe("token_required");
+    });
+
+    it("returns 410 for a token that never existed", async () => {
+      const { token } = await makeUserAndToken("undo-bogus");
+      const undo = await request()
+        .post("/api/public-api/webhooks/default-view/history/undo")
+        .set("Authorization", `Bearer ${token}`)
+        .send({ token: "this-token-was-never-issued" });
+      expect(undo.status).toBe(410);
+      expect(undo.body.error).toBe("undo_expired");
+    });
+
+    it("rejects unauthenticated undo POSTs with 401 or 403", async () => {
+      const r = await request()
+        .post("/api/public-api/webhooks/default-view/history/undo")
+        .send({ token: "x" });
       expect([401, 403]).toContain(r.status);
     });
   });

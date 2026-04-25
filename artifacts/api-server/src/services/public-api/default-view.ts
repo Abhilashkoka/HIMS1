@@ -30,6 +30,7 @@
  */
 import { db } from "@workspace/db";
 import { sql } from "drizzle-orm";
+import { randomBytes } from "crypto";
 
 let bootstrapped = false;
 
@@ -475,22 +476,171 @@ export interface DefaultViewHistoryList {
  * Idempotent: clearing an already-empty history returns 0 and is a
  * no-op, so a misclick → confirm → confirm-again can't error.
  *
- * Returns the number of archived rows that were deleted, mostly so
- * tests can assert the no-op vs the wipe path. The route doesn't
- * surface this to the client because the UI just refetches the list.
+ * Task #422: a successful wipe (cleared > 0) ALSO stages the deleted
+ * archive rows in an in-memory map keyed by a one-shot undo token
+ * with a short TTL so the UI can show a "Clear → Undo" toast and
+ * rescue admins who confirmed reflexively. The token is per-user
+ * (we re-validate orgId+userId on undo) and single-use (consumed on
+ * the first successful undo, regardless of how many archive rows
+ * were actually re-inserted), so a doubled click can't double-restore.
+ *
+ * Returns the deleted-row count plus the undo token. An empty wipe
+ * (cleared=0) returns a null token because there's nothing to bring
+ * back — the UI suppresses the Undo button in that case.
  */
+// Task #422: how long the undo window stays open server-side. The
+// toast UI surfaces a ~10s undo button; we add a small buffer to
+// cover the round-trip latency on the undo POST itself so a click
+// at 9.9s doesn't race the sweeper. Kept intentionally short to
+// bound the in-memory map size (one entry per (admin, clear) pair).
+const UNDO_WINDOW_MS = 15_000;
+
+interface ArchiveRowSnapshot {
+  sub_sort: string | null;
+  min_mb: string;
+  min_rows: string;
+  sub_url_query: string;
+  page_size: number;
+  device_label: string | null;
+  set_at: unknown;
+  archived_at: unknown;
+}
+
+interface UndoEntry {
+  orgId: number;
+  userId: number;
+  rows: ArchiveRowSnapshot[];
+  expiresAt: number;
+}
+
+// Module-scoped staging map. Single-process (no replication across
+// API instances), which is fine: the undo button is best-effort
+// recovery for a 10-second window, and the same admin's clear+undo
+// will land on the same instance via the existing sticky session.
+// If they don't, the undo POST returns 410 and the destructive-action
+// toast already warned the admin the wipe is permanent.
+const undoStaging = new Map<string, UndoEntry>();
+
+function sweepExpiredUndoEntries(now: number): void {
+  for (const [token, entry] of undoStaging) {
+    if (entry.expiresAt <= now) undoStaging.delete(token);
+  }
+}
+
+// 18 random bytes → 24-char base64url token. Enough entropy to be
+// unguessable for the short window it lives, short enough to fit
+// comfortably in a JSON body without ceremony.
+function generateUndoToken(): string {
+  return randomBytes(18).toString("base64url");
+}
+
+export interface ClearDefaultViewHistoryResult {
+  cleared: number;
+  undoToken: string | null;
+}
+
 export async function clearDefaultViewHistory(
   orgId: number, userId: number,
-): Promise<number> {
+): Promise<ClearDefaultViewHistoryResult> {
   await bootstrapDefaultView();
+  // RETURNING the deleted rows lets us stage them for undo in the
+  // same atomic step as the wipe itself — no SELECT-then-DELETE
+  // window where a concurrent prune could disagree with what the
+  // undo would restore.
   const r = await db.execute(sql`
     DELETE FROM webhook_default_view_history
     WHERE org_id = ${orgId} AND user_id = ${userId}
+    RETURNING sub_sort, min_mb, min_rows, sub_url_query, page_size,
+              device_label, set_at, archived_at
   `);
-  // pg's DELETE returns rowCount on the result object; drizzle's
-  // execute wraps it in `rowCount` too. Fall back to 0 on drivers
-  // that don't expose it so the caller still gets a sensible number.
-  return Number((r as unknown as { rowCount?: number }).rowCount ?? 0);
+  const rows = (r as unknown as { rows: ArchiveRowSnapshot[] }).rows ?? [];
+  if (rows.length === 0) {
+    return { cleared: 0, undoToken: null };
+  }
+  const now = Date.now();
+  // Cheap opportunistic sweep on every successful clear keeps the
+  // map bounded — entries expire after UNDO_WINDOW_MS regardless.
+  sweepExpiredUndoEntries(now);
+  const undoToken = generateUndoToken();
+  undoStaging.set(undoToken, {
+    orgId,
+    userId,
+    rows,
+    expiresAt: now + UNDO_WINDOW_MS,
+  });
+  return { cleared: rows.length, undoToken };
+}
+
+/**
+ * Task #422: companion to `clearDefaultViewHistory`. Reverses a
+ * recent wipe by re-inserting the staged archive rows for the
+ * matching (orgId, userId, token) triple. Returns null when:
+ *   - the token never existed, OR
+ *   - the token has expired (past the UNDO_WINDOW_MS), OR
+ *   - the token belongs to a different admin (cross-user replay)
+ *
+ * The route maps a null return to HTTP 410 so the toast can tell the
+ * admin "the undo window has passed". The token is consumed on first
+ * successful undo so a double-click can't double-insert.
+ *
+ * Re-insertion preserves the original `set_at` (when the admin
+ * actually set that default) and `archived_at` (when the overwrite/
+ * clear archived it) so the restored rows look byte-identical to
+ * what the admin would have seen pre-clear in the history list. The
+ * row IDs do change (BIGSERIAL allocates new ones on INSERT), but
+ * the client refetches the list from scratch after undo so old IDs
+ * are irrelevant.
+ */
+export interface UndoClearDefaultViewHistoryResult {
+  restored: number;
+}
+
+export async function undoClearDefaultViewHistory(
+  orgId: number, userId: number, token: string,
+): Promise<UndoClearDefaultViewHistoryResult | null> {
+  await bootstrapDefaultView();
+  const now = Date.now();
+  sweepExpiredUndoEntries(now);
+  const entry = undoStaging.get(token);
+  if (!entry) return null;
+  // Per-user gate: the token is opaque to the client but we still
+  // refuse to restore one user's wipe under another user's session.
+  if (entry.orgId !== orgId || entry.userId !== userId) return null;
+  if (entry.expiresAt <= now) {
+    undoStaging.delete(token);
+    return null;
+  }
+  // Consume the token BEFORE the INSERTs so a doubled click that
+  // arrives mid-transaction can't double-restore. If the INSERTs
+  // throw we still consider the undo "spent" (the admin can re-run
+  // the clear if they want; we don't want to leave a half-restored
+  // state and a still-valid token).
+  undoStaging.delete(token);
+  if (entry.rows.length === 0) return { restored: 0 };
+  await db.transaction(async (tx) => {
+    for (const row of entry.rows) {
+      await tx.execute(sql`
+        INSERT INTO webhook_default_view_history
+          (org_id, user_id, sub_sort, min_mb, min_rows, sub_url_query,
+           page_size, device_label, set_at, archived_at)
+        VALUES
+          (${orgId}, ${userId}, ${row.sub_sort}, ${row.min_mb},
+           ${row.min_rows}, ${row.sub_url_query}, ${row.page_size},
+           ${row.device_label}, ${toIso(row.set_at)}::timestamptz,
+           ${toIso(row.archived_at)}::timestamptz)
+      `);
+    }
+  });
+  return { restored: entry.rows.length };
+}
+
+// Test-only hook for forcing the undo window closed without sleeping
+// 15 seconds. Not part of the public service surface; the integration
+// tests import it via the same module path.
+export function _expireAllUndoEntriesForTest(): void {
+  for (const [token, entry] of undoStaging) {
+    undoStaging.set(token, { ...entry, expiresAt: 0 });
+  }
 }
 
 export async function listDefaultViewHistory(

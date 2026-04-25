@@ -82,6 +82,7 @@ import {
   parseDeviceLabel,
   listDefaultViewHistory,
   clearDefaultViewHistory,
+  undoClearDefaultViewHistory,
   StaleDefaultViewError,
 } from "../services/public-api/default-view";
 import {
@@ -1306,8 +1307,47 @@ router.delete(
   async (req, res) => {
     const userId = userIdOf(req);
     if (userId == null) { res.status(401).json({ error: "no_user" }); return; }
-    const cleared = await clearDefaultViewHistory(orgIdOf(req), userId);
-    res.json({ ok: true, cleared });
+    // Task #422: a successful wipe also returns a short-lived undo
+    // token so the client can render a "Clear → Undo" toast and
+    // rescue admins who confirmed reflexively. The token is null
+    // when there was nothing to wipe — the UI suppresses the Undo
+    // button in that case so admins don't see a button that no-ops.
+    const result = await clearDefaultViewHistory(orgIdOf(req), userId);
+    res.json({
+      ok: true,
+      cleared: result.cleared,
+      undoToken: result.undoToken,
+    });
+  }
+);
+
+// Task #422 — companion to the DELETE above. Re-inserts the archive
+// rows that were just cleared, keyed by the one-shot `token` the
+// DELETE handed back. Per-user gate is enforced server-side
+// (token + JWT must agree on orgId+userId) so a leaked token can't
+// be replayed under another admin's session. Returns 410 once the
+// undo window has passed (~15s) so the toast can tell the admin
+// "the undo window has expired" rather than silently no-op.
+router.post(
+  "/public-api/webhooks/default-view/history/undo",
+  requireAuth,
+  requireRole("org_admin", "super_admin", "branch_admin"),
+  async (req, res) => {
+    const userId = userIdOf(req);
+    if (userId == null) { res.status(401).json({ error: "no_user" }); return; }
+    const token = String(req.body?.token ?? "").trim();
+    if (!token) {
+      res.status(400).json({ error: "token_required" });
+      return;
+    }
+    const result = await undoClearDefaultViewHistory(
+      orgIdOf(req), userId, token,
+    );
+    if (!result) {
+      res.status(410).json({ error: "undo_expired" });
+      return;
+    }
+    res.json({ ok: true, restored: result.restored });
   }
 );
 

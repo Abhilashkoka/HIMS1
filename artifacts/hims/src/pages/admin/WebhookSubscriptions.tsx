@@ -4326,9 +4326,51 @@ export default function WebhookSubscriptions() {
   // are deliberately untouched (the admin is clearing breadcrumbs,
   // not their current default).
   const [clearHistoryConfirmOpen, setClearHistoryConfirmOpen] = useState(false);
+  // Task #422 — companion mutation: posts a one-shot undo token to
+  // restore the archive rows that the most recent successful clear
+  // staged server-side. Surfaced from a "Clear → Undo" toast (below)
+  // so admins who confirmed reflexively can rescue the breadcrumb
+  // trail without leaving the dialog. Returns 410 once the server-
+  // side ~15s window has elapsed; we render that as a friendly
+  // "undo window has expired" toast rather than a raw error string.
+  const undoClearDefaultViewHistoryMut = useMutation({
+    mutationFn: (undoToken: string) =>
+      jsonFetch<{ ok: true; restored: number }>(
+        "/public-api/webhooks/default-view/history/undo",
+        {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ token: undoToken }),
+        },
+      ),
+    onSuccess: (data) => {
+      qc.invalidateQueries({
+        queryKey: ["public-api-webhooks-default-view-history"],
+      });
+      toast({
+        title: "Default view history restored",
+        description:
+          data.restored === 1
+            ? "Brought back 1 archived default."
+            : `Brought back ${data.restored} archived defaults.`,
+      });
+    },
+    onError: (e: Error) => {
+      // The most common failure here is the 15s window slipping past
+      // — show a graceful message instead of "undo_expired" in red.
+      const expired = /undo_expired/.test(e.message);
+      toast({
+        title: "Couldn't undo the clear",
+        description: expired
+          ? "The undo window has expired — those entries are gone for good."
+          : e.message,
+        variant: "destructive",
+      });
+    },
+  });
   const clearDefaultViewHistoryMut = useMutation({
     mutationFn: () =>
-      jsonFetch<{ ok: true; cleared: number }>(
+      jsonFetch<{ ok: true; cleared: number; undoToken: string | null }>(
         "/public-api/webhooks/default-view/history",
         { method: "DELETE" },
       ),
@@ -4337,13 +4379,51 @@ export default function WebhookSubscriptions() {
         queryKey: ["public-api-webhooks-default-view-history"],
       });
       setClearHistoryConfirmOpen(false);
-      toast({
-        title: "Default view history cleared",
-        description:
-          data.cleared > 0
-            ? `Removed ${data.cleared} archived default${data.cleared === 1 ? "" : "s"}.`
-            : "No archived defaults to remove.",
-      });
+      // Task #422 — wrap the success toast around an "Undo" action
+      // when the wipe actually removed something AND the server
+      // staged an undo token. The button mirrors the affordance the
+      // saved-views chip already uses (ToastAction → mutation), so
+      // both recovery flows on this page read consistently. We also
+      // schedule a self-dismiss right after the server-side window
+      // (~15s + small buffer for network jitter) so an admin doesn't
+      // see a stale Undo button minutes later that would just 410.
+      if (data.cleared > 0 && data.undoToken) {
+        const undoToken = data.undoToken;
+        const t = toast({
+          title: "Default view history cleared",
+          description: `Removed ${data.cleared} archived default${data.cleared === 1 ? "" : "s"}.`,
+          action: (
+            <ToastAction
+              altText="Undo clearing the Default view history"
+              onClick={() => {
+                t.dismiss();
+                undoClearDefaultViewHistoryMut.mutate(undoToken);
+              }}
+              data-testid="button-undo-clear-default-view-history"
+            >
+              Undo
+            </ToastAction>
+          ),
+        });
+        // Auto-dismiss once the server-side window closes — leaving
+        // the toast around past then would dangle a button that can
+        // only return 410.
+        window.setTimeout(() => t.dismiss(), 12_000);
+      } else if (data.cleared === 0) {
+        toast({
+          title: "Default view history cleared",
+          description: "No archived defaults to remove.",
+        });
+      } else {
+        // cleared > 0 but the server didn't hand back an undoToken
+        // (shouldn't happen against the current backend, but guards
+        // against a future contract regression). Confirm the wipe
+        // honestly without dangling a "Undo" button we can't honour.
+        toast({
+          title: "Default view history cleared",
+          description: `Removed ${data.cleared} archived default${data.cleared === 1 ? "" : "s"}. Undo is unavailable for this clear.`,
+        });
+      }
     },
     onError: (e: Error) => {
       toast({
