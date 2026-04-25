@@ -1406,15 +1406,131 @@ export default function WebhookSubscriptions() {
   // ourselves on every refetch — the merge happens in a memo.
   const HISTORY_PAGE_SIZE = 50;
   interface HistoryEventDTO extends SharedViewEventDTO {}
+  // Task #358 — admin-scoped filter state for the audit panel.
+  // Persisted to localStorage so a refresh of the page survives the
+  // admin's filter selection (the task spec calls for "filters …
+  // survive a refresh"). Each admin's filters are namespaced under
+  // their user id so a shared browser doesn't leak filter state
+  // across logins. The filters compose with the `Load older` cursor:
+  // changing a filter clears the older-pages buffer so paging picks
+  // back up from the freshest server slice for the new filter set,
+  // rather than mixing pre-filter rows into a post-filter list.
+  type HistoryActionFilter = "all" | "updated" | "deleted";
+  interface HistoryFilters {
+    actorUserId: number | null;
+    viewName: string;
+    action: HistoryActionFilter;
+  }
+  const HISTORY_FILTERS_LS_KEY = "hims.webhookSubs.sharedViewHistory.filters";
+  const readHistoryFilters = (): HistoryFilters => {
+    const blank: HistoryFilters = { actorUserId: null, viewName: "", action: "all" };
+    if (userIdForMigration == null) return blank;
+    const raw = readLS(HISTORY_FILTERS_LS_KEY);
+    if (!raw) return blank;
+    try {
+      const parsed = JSON.parse(raw);
+      if (!parsed || typeof parsed !== "object") return blank;
+      const slot = (parsed as Record<string, unknown>)[String(userIdForMigration)];
+      if (!slot || typeof slot !== "object") return blank;
+      const s = slot as Record<string, unknown>;
+      const actorRaw = Number(s.actorUserId);
+      const actorUserId = Number.isFinite(actorRaw) && actorRaw > 0
+        ? Math.floor(actorRaw)
+        : null;
+      const viewName = typeof s.viewName === "string" ? s.viewName.slice(0, 200) : "";
+      const action: HistoryActionFilter =
+        s.action === "updated" || s.action === "deleted" ? s.action : "all";
+      return { actorUserId, viewName, action };
+    } catch { return blank; }
+  };
+  const writeHistoryFilters = (next: HistoryFilters) => {
+    if (userIdForMigration == null) return;
+    const raw = readLS(HISTORY_FILTERS_LS_KEY);
+    let obj: Record<string, HistoryFilters> = {};
+    try {
+      const parsed = raw ? JSON.parse(raw) : {};
+      if (parsed && typeof parsed === "object") obj = parsed as Record<string, HistoryFilters>;
+    } catch { /* corrupt — start fresh */ }
+    obj[String(userIdForMigration)] = next;
+    writeLS(HISTORY_FILTERS_LS_KEY, JSON.stringify(obj));
+  };
+  const [historyFilters, setHistoryFiltersState] = useState<HistoryFilters>(
+    () => ({ actorUserId: null, viewName: "", action: "all" }),
+  );
+  // Hydrate persisted filters when the active admin id resolves. We
+  // can't read from localStorage in the initial state (the lazy
+  // initializer runs once before `userIdForMigration` is known) so
+  // hydration happens here. Subsequent admin switches reset to the
+  // new admin's stored filters (or blank if none).
+  useEffect(() => {
+    setHistoryFiltersState(readHistoryFilters());
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [userIdForMigration]);
+  const setHistoryFilters = (updater: (prev: HistoryFilters) => HistoryFilters) => {
+    setHistoryFiltersState((prev) => {
+      const next = updater(prev);
+      writeHistoryFilters(next);
+      return next;
+    });
+  };
+  // Debounce the view-name input so each keystroke doesn't fire its
+  // own request — the dropdown and action toggle apply immediately
+  // (they're discrete picks) but the substring match would otherwise
+  // hit the API on every character.
+  const [debouncedViewName, setDebouncedViewName] = useState(historyFilters.viewName);
+  useEffect(() => {
+    const id = window.setTimeout(() => {
+      setDebouncedViewName(historyFilters.viewName);
+    }, 250);
+    return () => window.clearTimeout(id);
+  }, [historyFilters.viewName]);
+  const activeHistoryFilters = useMemo(
+    () => ({
+      actorUserId: historyFilters.actorUserId,
+      viewName: debouncedViewName.trim(),
+      action: historyFilters.action,
+    }),
+    [historyFilters.actorUserId, historyFilters.action, debouncedViewName],
+  );
+  const hasAnyHistoryFilter =
+    activeHistoryFilters.actorUserId !== null
+    || activeHistoryFilters.viewName.length > 0
+    || activeHistoryFilters.action !== "all";
+  // Build the filtered query string once per filter set so both the
+  // initial fetch and `loadOlderHistory` walk the same slice.
+  const buildHistoryQuery = (extra?: { beforeId?: number }): string => {
+    const params = new URLSearchParams();
+    params.set("includeSelf", "1");
+    params.set("limit", String(HISTORY_PAGE_SIZE));
+    if (activeHistoryFilters.actorUserId !== null) {
+      params.set("actorUserId", String(activeHistoryFilters.actorUserId));
+    }
+    if (activeHistoryFilters.viewName.length > 0) {
+      params.set("viewName", activeHistoryFilters.viewName);
+    }
+    if (activeHistoryFilters.action !== "all") {
+      params.set("action", activeHistoryFilters.action);
+    }
+    if (extra?.beforeId !== undefined) {
+      params.set("beforeId", String(extra.beforeId));
+    }
+    return `/public-api/webhooks/saved-views/events?${params.toString()}`;
+  };
   const auditHistoryQuery = useQuery<{
     events: HistoryEventDTO[];
     nextCursor: number;
     oldestId: number | null;
   }>({
-    queryKey: ["public-api-webhooks-shared-view-events-history", userIdForMigration],
+    queryKey: [
+      "public-api-webhooks-shared-view-events-history",
+      userIdForMigration,
+      activeHistoryFilters.actorUserId,
+      activeHistoryFilters.viewName,
+      activeHistoryFilters.action,
+    ],
     queryFn: () =>
       jsonFetch<{ events: HistoryEventDTO[]; nextCursor: number; oldestId: number | null }>(
-        `/public-api/webhooks/saved-views/events?includeSelf=1&limit=${HISTORY_PAGE_SIZE}`,
+        buildHistoryQuery(),
       ),
     enabled: userIdForMigration != null,
     refetchOnWindowFocus: true,
@@ -1422,6 +1538,22 @@ export default function WebhookSubscriptions() {
     // primary freshness mechanism so this can stay relaxed.
     refetchInterval: 60_000,
     staleTime: 30_000,
+  });
+  // Distinct actors who appear in the org's audit log, used to
+  // populate the editor dropdown. Refetched on focus so an admin who
+  // just performed their first shared-view edit sees their own name
+  // become a filter option without a hard reload.
+  const historyActorsQuery = useQuery<{
+    actors: Array<{ actorUserId: number; actorName: string | null }>;
+  }>({
+    queryKey: ["public-api-webhooks-shared-view-events-actors", userIdForMigration],
+    queryFn: () =>
+      jsonFetch<{ actors: Array<{ actorUserId: number; actorName: string | null }> }>(
+        "/public-api/webhooks/saved-views/events/actors",
+      ),
+    enabled: userIdForMigration != null,
+    refetchOnWindowFocus: true,
+    staleTime: 60_000,
   });
   const [historyOlderPages, setHistoryOlderPages] = useState<HistoryEventDTO[]>([]);
   const [historyHasMoreOlder, setHistoryHasMoreOlder] = useState(true);
@@ -1436,6 +1568,20 @@ export default function WebhookSubscriptions() {
     setHistoryError(null);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [userIdForMigration]);
+  // Filter changes also invalidate the older-pages buffer: the
+  // accumulated tail was pulled under the previous filter set and
+  // would mix unrelated rows into the new view. Resetting here keeps
+  // the panel honest — Load older starts walking from the new
+  // filtered head.
+  useEffect(() => {
+    setHistoryOlderPages([]);
+    setHistoryHasMoreOlder(true);
+    setHistoryError(null);
+  }, [
+    activeHistoryFilters.actorUserId,
+    activeHistoryFilters.viewName,
+    activeHistoryFilters.action,
+  ]);
   // When the first page's `oldestId` shifts we re-derive whether more
   // older rows might exist. If the head batch is short of the cap, the
   // server has nothing older to give us. Guard on `data !== undefined`
@@ -1487,7 +1633,11 @@ export default function WebhookSubscriptions() {
       const res = await jsonFetch<{
         events: HistoryEventDTO[]; nextCursor: number; oldestId: number | null;
       }>(
-        `/public-api/webhooks/saved-views/events?includeSelf=1&limit=${HISTORY_PAGE_SIZE}&beforeId=${cursor}`,
+        // Re-pass active filters so paging walks the same filtered
+        // slice (Task #358). Without this, "Load older" would
+        // broaden the result set and a row that the active filter
+        // had hidden could reappear in the older block.
+        buildHistoryQuery({ beforeId: cursor }),
       );
       const next = res.events ?? [];
       setHistoryOlderPages((prev) => [...prev, ...next]);
@@ -6796,8 +6946,10 @@ export default function WebhookSubscriptions() {
               {auditHistoryQuery.isLoading
                 ? "Loading recent changes…"
                 : combinedAuditEvents.length === 0
-                ? "No shared-view changes yet."
-                : `Showing the ${combinedAuditEvents.length} most recent change${combinedAuditEvents.length === 1 ? "" : "s"} across your org.`}
+                ? (hasAnyHistoryFilter
+                  ? "No shared-view changes match your filters."
+                  : "No shared-view changes yet.")
+                : `Showing the ${combinedAuditEvents.length} most recent change${combinedAuditEvents.length === 1 ? "" : "s"}${hasAnyHistoryFilter ? " matching your filters" : " across your org"}.`}
             </CardDescription>
           </div>
           <Button
@@ -6813,6 +6965,12 @@ export default function WebhookSubscriptions() {
                   userIdForMigration,
                 ],
               });
+              void qc.invalidateQueries({
+                queryKey: [
+                  "public-api-webhooks-shared-view-events-actors",
+                  userIdForMigration,
+                ],
+              });
             }}
             disabled={auditHistoryQuery.isFetching}
             data-testid="button-shared-view-history-refresh"
@@ -6822,6 +6980,125 @@ export default function WebhookSubscriptions() {
           </Button>
         </CardHeader>
         <CardContent className="space-y-2">
+          {/* Task #358 — filter controls. Editor dropdown sources its
+              options from the org's distinct event actors so admins
+              who haven't logged any shared-view events don't appear.
+              View-name input is a debounced substring match. The
+              action toggle lets admins narrow to "only deletes" when
+              auditing accidental removals or "only updates" when
+              chasing churn on a specific shared chip. */}
+          <div
+            className="flex flex-wrap items-end gap-2 pb-1"
+            data-testid="row-shared-view-history-filters"
+          >
+            <div className="flex flex-col gap-1 min-w-[10rem]">
+              <Label htmlFor="shared-view-history-actor-filter" className="text-xs text-muted-foreground">
+                Editor
+              </Label>
+              <Select
+                value={historyFilters.actorUserId === null
+                  ? "__all__"
+                  : String(historyFilters.actorUserId)}
+                onValueChange={(value) => {
+                  setHistoryFilters((prev) => ({
+                    ...prev,
+                    actorUserId: value === "__all__" ? null : Number(value),
+                  }));
+                }}
+                disabled={historyActorsQuery.isLoading}
+              >
+                <SelectTrigger
+                  id="shared-view-history-actor-filter"
+                  className="h-8 w-[12rem]"
+                  data-testid="select-shared-view-history-actor"
+                >
+                  <SelectValue placeholder="All editors" />
+                </SelectTrigger>
+                <SelectContent>
+                  <SelectItem value="__all__" data-testid="option-shared-view-history-actor-all">
+                    All editors
+                  </SelectItem>
+                  {(historyActorsQuery.data?.actors ?? []).map((a) => {
+                    const label = a.actorName?.trim()
+                      || (a.actorUserId === userIdForMigration ? "You" : "Unknown");
+                    return (
+                      <SelectItem
+                        key={a.actorUserId}
+                        value={String(a.actorUserId)}
+                        data-testid={`option-shared-view-history-actor-${a.actorUserId}`}
+                      >
+                        {label}
+                      </SelectItem>
+                    );
+                  })}
+                </SelectContent>
+              </Select>
+            </div>
+            <div className="flex flex-col gap-1 min-w-[10rem] flex-1">
+              <Label htmlFor="shared-view-history-name-filter" className="text-xs text-muted-foreground">
+                View name contains
+              </Label>
+              <Input
+                id="shared-view-history-name-filter"
+                value={historyFilters.viewName}
+                onChange={(e) => {
+                  const v = e.target.value;
+                  setHistoryFilters((prev) => ({ ...prev, viewName: v }));
+                }}
+                placeholder="e.g. Storage rollup"
+                className="h-8"
+                data-testid="input-shared-view-history-name"
+              />
+            </div>
+            <div className="flex flex-col gap-1">
+              <Label htmlFor="shared-view-history-action-filter" className="text-xs text-muted-foreground">
+                Action
+              </Label>
+              <Select
+                value={historyFilters.action}
+                onValueChange={(value) => {
+                  const v: HistoryActionFilter =
+                    value === "updated" || value === "deleted" ? value : "all";
+                  setHistoryFilters((prev) => ({ ...prev, action: v }));
+                }}
+              >
+                <SelectTrigger
+                  id="shared-view-history-action-filter"
+                  className="h-8 w-[8rem]"
+                  data-testid="select-shared-view-history-action"
+                >
+                  <SelectValue />
+                </SelectTrigger>
+                <SelectContent>
+                  <SelectItem value="all" data-testid="option-shared-view-history-action-all">
+                    All actions
+                  </SelectItem>
+                  <SelectItem value="updated" data-testid="option-shared-view-history-action-updated">
+                    Updated
+                  </SelectItem>
+                  <SelectItem value="deleted" data-testid="option-shared-view-history-action-deleted">
+                    Deleted
+                  </SelectItem>
+                </SelectContent>
+              </Select>
+            </div>
+            {hasAnyHistoryFilter && (
+              <Button
+                size="sm"
+                variant="ghost"
+                onClick={() => {
+                  setHistoryFilters(() => ({
+                    actorUserId: null,
+                    viewName: "",
+                    action: "all",
+                  }));
+                }}
+                data-testid="button-shared-view-history-clear-filters"
+              >
+                Clear filters
+              </Button>
+            )}
+          </div>
           {auditHistoryQuery.isError && (
             <div
               className="text-sm text-destructive"
@@ -6836,7 +7113,9 @@ export default function WebhookSubscriptions() {
               className="text-sm text-muted-foreground"
               data-testid="text-shared-view-history-empty"
             >
-              When teammates edit or delete a shared view, the change will appear here.
+              {hasAnyHistoryFilter
+                ? "No matching changes. Try clearing a filter to broaden the list."
+                : "When teammates edit or delete a shared view, the change will appear here."}
             </div>
           )}
           {combinedAuditEvents.length > 0 && (

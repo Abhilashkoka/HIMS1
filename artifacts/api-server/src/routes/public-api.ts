@@ -58,6 +58,7 @@ import {
   normalizeView,
   recordSharedViewEvent,
   listSharedViewEvents,
+  listSharedViewEventActors,
   getSharedViewEventsRetentionStats,
   SHARED_VIEW_EVENTS_CHANNEL,
   SHARED_VIEW_PRESENCE_CHANNEL,
@@ -814,14 +815,57 @@ router.get(
     const limit = Number.isFinite(limitRaw) && limitRaw > 0
       ? Math.min(Math.floor(limitRaw), 100)
       : undefined;
+    // Task #358 — optional history-panel filters. Only applied to the
+    // `includeSelf=1` audit panel use case in practice; the toast
+    // pipeline never sends them so the existing per-actor exclude
+    // path is unaffected. We parse defensively here so the service
+    // layer always receives sanitised values: `actorUserId` must be a
+    // positive integer, `viewName` is a substring (caller-bounded
+    // length to keep ILIKE patterns from going unbounded), and
+    // `action` must be one of the two known values — anything else
+    // is dropped silently so a malformed query string degrades to
+    // "no extra filter" rather than 400ing the panel.
+    const actorRaw = Number(req.query.actorUserId);
+    const actorUserId = Number.isFinite(actorRaw) && actorRaw > 0
+      ? Math.floor(actorRaw)
+      : undefined;
+    const viewNameRaw = req.query.viewName;
+    const viewName = typeof viewNameRaw === "string" && viewNameRaw.trim().length > 0
+      ? viewNameRaw.slice(0, 200)
+      : undefined;
+    const actionRaw = String(req.query.action ?? "").toLowerCase();
+    const action = actionRaw === "updated" || actionRaw === "deleted"
+      ? (actionRaw as "updated" | "deleted")
+      : undefined;
     const { events, nextCursor, oldestId } = await listSharedViewEvents({
       orgId: orgIdOf(req),
       ...(includeSelf ? {} : { excludeUserId: userId }),
       sinceId,
       ...(beforeId !== undefined ? { beforeId } : {}),
       ...(limit !== undefined ? { limit } : {}),
+      ...(actorUserId !== undefined ? { actorUserId } : {}),
+      ...(viewName !== undefined ? { viewName } : {}),
+      ...(action !== undefined ? { action } : {}),
     });
     res.json({ events, nextCursor, oldestId });
+  }
+);
+
+// Task #358 — distinct actors who have appeared in the org's
+// shared-view event log, used to populate the editor dropdown in the
+// audit panel. Separate endpoint (rather than embedding in the events
+// payload) so the dropdown stays stable across paginated/filtered
+// queries — otherwise narrowing by actor would also narrow the
+// dropdown to that one actor and lock the admin in.
+router.get(
+  "/public-api/webhooks/saved-views/events/actors",
+  requireAuth,
+  requireRole("org_admin", "super_admin", "branch_admin"),
+  async (req, res) => {
+    const userId = userIdOf(req);
+    if (userId == null) { res.status(401).json({ error: "no_user" }); return; }
+    const actors = await listSharedViewEventActors({ orgId: orgIdOf(req) });
+    res.json({ actors });
   }
 );
 

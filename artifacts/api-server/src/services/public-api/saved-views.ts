@@ -1034,6 +1034,16 @@ export async function listSharedViewEvents(opts: {
   sinceId?: number;
   beforeId?: number;
   limit?: number;
+  // Task #358 — optional filters for the audit history panel. The
+  // toast/SSE pipeline omits all three so the existing exclude-actor +
+  // sinceId-only behaviour is preserved; the panel adds them so admins
+  // can scope a noisy list (e.g. "only Alex's deletes of 'Storage
+  // rollup'"). All three compose with `beforeId` paging — the route
+  // re-passes whichever filters were active so "Load older" walks the
+  // same filtered slice rather than re-broadening the result set.
+  actorUserId?: number;
+  viewName?: string;
+  action?: SharedViewEventAction;
 }): Promise<{
   events: SharedViewEvent[];
   nextCursor: number;
@@ -1058,6 +1068,29 @@ export async function listSharedViewEvents(opts: {
   const beforeSql = beforeId !== null
     ? sql`AND id < ${beforeId}`
     : sql``;
+  // Task #358 filter clauses. `actorUserId` is an exact id match (the
+  // dropdown is populated from `listSharedViewEventActors` which
+  // already returns the canonical id); `viewName` does a
+  // case-insensitive substring match — admins type the chip name from
+  // memory and shouldn't have to remember capitalisation. `%` and `_`
+  // are escaped so a view literally named `100%_storage` doesn't act as
+  // a LIKE wildcard. `action` is constrained to the two known values
+  // so a spoofed `?action=DROP` query string can't widen the scope.
+  const actorFilterSql =
+    opts.actorUserId !== undefined && Number.isFinite(opts.actorUserId)
+      ? sql`AND actor_user_id = ${opts.actorUserId}`
+      : sql``;
+  const trimmedViewName = (opts.viewName ?? "").trim();
+  const viewFilterSql = trimmedViewName.length > 0
+    ? sql`AND view_name ILIKE ${
+        "%"
+        + trimmedViewName.replace(/\\/g, "\\\\").replace(/%/g, "\\%").replace(/_/g, "\\_")
+        + "%"
+      } ESCAPE '\\'`
+    : sql``;
+  const actionFilterSql = opts.action === "updated" || opts.action === "deleted"
+    ? sql`AND action = ${opts.action}`
+    : sql``;
   const rows = await db.execute(sql`
     SELECT id, actor_user_id, actor_name, view_name, action, created_at
     FROM webhook_shared_view_events
@@ -1065,6 +1098,9 @@ export async function listSharedViewEvents(opts: {
       ${excludeSql}
       AND id > ${sinceId}
       ${beforeSql}
+      ${actorFilterSql}
+      ${viewFilterSql}
+      ${actionFilterSql}
     ORDER BY id DESC
     LIMIT ${limit}
   `);
@@ -1089,6 +1125,62 @@ export async function listSharedViewEvents(opts: {
     : sinceId;
   const oldestId = events.length > 0 ? events[0]!.id : null;
   return { events, nextCursor, oldestId };
+}
+
+/**
+ * Distinct (actorUserId, actorName) pairs that appear in the org's
+ * shared-view event log, used to populate the "editor" filter
+ * dropdown in the audit panel (Task #358). Reads from the same
+ * append-only table as `listSharedViewEvents` so the dropdown
+ * naturally tracks the retention window — actors whose events have
+ * been pruned drop off the list automatically. Sorted by name (case
+ * insensitive) so the dropdown is scannable; null/blank actor names
+ * sink to the bottom and render as "Unknown" client-side.
+ */
+export async function listSharedViewEventActors(opts: {
+  orgId: number;
+}): Promise<Array<{ actorUserId: number; actorName: string | null }>> {
+  await bootstrapSavedViews();
+  const { orgId } = opts;
+  // One row per distinct actor_user_id. The dropdown is keyed on the
+  // id, so a rename history (the same admin appearing under "Alex" and
+  // later "Alexandra") would otherwise produce two SelectItems with
+  // the same React key — visually duplicated and unstable across
+  // renders. We prefer the most-recently-observed non-null display
+  // name (DISTINCT ON + ORDER BY) so the dropdown surfaces what the
+  // admin is currently called; falls back to the latest seen value
+  // (possibly null) when no named row exists.
+  const rows = await db.execute(sql`
+    SELECT DISTINCT ON (actor_user_id)
+      actor_user_id,
+      actor_name
+    FROM webhook_shared_view_events
+    WHERE org_id = ${orgId}
+    ORDER BY
+      actor_user_id,
+      -- Prefer non-null names so a single anonymised event doesn't
+      -- mask the admin's actual display name on the dropdown.
+      (actor_name IS NULL) ASC,
+      created_at DESC,
+      id DESC
+  `);
+  const list = (rows as unknown as { rows: Array<{
+    actor_user_id: number; actor_name: string | null;
+  }> }).rows;
+  return list
+    .map((r) => ({
+      actorUserId: Number(r.actor_user_id),
+      actorName: r.actor_name,
+    }))
+    .sort((a, b) => {
+      const an = (a.actorName ?? "").trim();
+      const bn = (b.actorName ?? "").trim();
+      // Blanks last so the dropdown opens with named admins.
+      if (!an && bn) return 1;
+      if (an && !bn) return -1;
+      return an.localeCompare(bn, undefined, { sensitivity: "base" })
+        || a.actorUserId - b.actorUserId;
+    });
 }
 
 export async function replaceSavedViews(opts: {
