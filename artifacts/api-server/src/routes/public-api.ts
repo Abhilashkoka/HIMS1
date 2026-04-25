@@ -60,6 +60,7 @@ import {
   listSharedViewEvents,
   listSharedViewEventActors,
   getSharedViewEventsRetentionStats,
+  getSharedViewEventsPurgeHistory,
   SHARED_VIEW_EVENTS_CHANNEL,
   SHARED_VIEW_PRESENCE_CHANNEL,
   pingSharedViewPresence,
@@ -1610,6 +1611,25 @@ router.get(
   async (req, res) => {
     const limit = Number(req.query["limit"]);
     res.json(await getDeliveryBodyPurgeHistory(
+      Number.isFinite(limit) && limit > 0 ? { limit } : {},
+    ));
+  }
+);
+
+// Shared-view-events prune tick history (Task #365). Mirrors the
+// delivery-body `/purge-history` route above so the admin Webhooks
+// page can render the same multi-tick trend chart on the shared-view
+// sub-card. Same role gate (org/super only — branch admins don't see
+// the chart) and same `?limit=` query handling. Global, not
+// org-scoped: the prune itself is a process-wide background job so
+// every replica's ticks appear in the same history table.
+router.get(
+  "/public-api/webhooks/shared-view-events/purge-history",
+  requireAuth,
+  requireRole("org_admin", "super_admin"),
+  async (req, res) => {
+    const limit = Number(req.query["limit"]);
+    res.json(await getSharedViewEventsPurgeHistory(
       Number.isFinite(limit) && limit > 0 ? { limit } : {},
     ));
   }

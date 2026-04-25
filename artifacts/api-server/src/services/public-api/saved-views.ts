@@ -52,6 +52,21 @@ export async function bootstrapSavedViews(): Promise<void> {
       updated_at         TIMESTAMPTZ NOT NULL DEFAULT NOW(),
       CONSTRAINT webhook_shared_view_events_purge_state_singleton CHECK (id = 1)
     );
+    -- Rolling history of recent shared-view-events prune ticks (Task #365).
+    -- Mirrors webhook_purge_runs on the delivery-body side: each tick
+    -- appends a row carrying the timestamp, rows cleared, and how long
+    -- the DELETE took, so the admin Webhooks UI can render a multi-tick
+    -- trend chart instead of just the most-recent snapshot. A short
+    -- cap (200 rows) keeps the table tiny -- at the default 24h tick
+    -- interval that is ~6 months of trend data per replica.
+    CREATE TABLE IF NOT EXISTS webhook_shared_view_events_purge_history (
+      id           BIGSERIAL PRIMARY KEY,
+      ran_at       TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+      cleared      INTEGER NOT NULL DEFAULT 0,
+      duration_ms  INTEGER NOT NULL DEFAULT 0
+    );
+    CREATE INDEX IF NOT EXISTS webhook_shared_view_events_purge_history_ran_at_idx
+      ON webhook_shared_view_events_purge_history (ran_at DESC);
   `));
   await db.execute(sql.raw(`
     CREATE TABLE IF NOT EXISTS ${TABLE} (
@@ -845,12 +860,14 @@ export async function pruneOldSharedViewEvents(
   const retentionDays = opts.retentionDays !== undefined
     ? clampRetentionDays(opts.retentionDays)
     : readSharedViewEventsRetentionDays();
+  const startedAt = Date.now();
   const r = await db.execute(sql`
     DELETE FROM webhook_shared_view_events
     WHERE created_at < NOW() - (${retentionDays} || ' days')::interval
     RETURNING id
   `);
   const deleted = ((r as unknown as { rows: unknown[] }).rows.length ?? 0);
+  const durationMs = Date.now() - startedAt;
   // Persist the tick so the admin Webhooks UI can show "last ran X ago,
   // removed N rows" and surface a stall warning. Best-effort: a write
   // failure here mustn't shadow a successful prune, since the row
@@ -868,7 +885,97 @@ export async function pruneOldSharedViewEvents(
   } catch (e) {
     console.error("[PublicAPI] failed to record shared-view events purge state:", e);
   }
+  // Append to the rolling tick history (Task #365) so the admin
+  // Webhooks UI can render a multi-tick trend chart and spot a slowly-
+  // growing backlog or repeated stalls — not just the most recent
+  // snapshot. Wrapped in its own try/catch so a history insert failure
+  // can't shadow the successful prune (the row deletes have already
+  // committed). After insert we trim anything past the cap so the
+  // history table stays bounded across long-running deployments.
+  try {
+    await db.execute(sql`
+      INSERT INTO webhook_shared_view_events_purge_history
+        (ran_at, cleared, duration_ms)
+      VALUES (NOW(), ${deleted}, ${durationMs})
+    `);
+    await db.execute(sql`
+      DELETE FROM webhook_shared_view_events_purge_history
+      WHERE id IN (
+        SELECT id FROM webhook_shared_view_events_purge_history
+        ORDER BY id DESC
+        OFFSET ${SHARED_VIEW_EVENTS_PURGE_HISTORY_CAP}
+      )
+    `);
+  } catch (e) {
+    console.error("[PublicAPI] failed to record shared-view events purge tick history:", e);
+  }
   return { deleted, retentionDays };
+}
+
+// How many recent shared-view-events prune ticks to retain. 200 ticks
+// at the default 24h interval ≈ 6 months of trend history; matches
+// `PURGE_RUNS_HISTORY_CAP` on the delivery-body side so the two
+// trend charts in the admin UI keep a comparable window.
+const SHARED_VIEW_EVENTS_PURGE_HISTORY_CAP = 200;
+
+/**
+ * Recent shared-view-events prune ticks for the admin Webhooks UI.
+ * Ordered newest-first; the React side reverses so the time axis flows
+ * left→right. Not org-scoped — the purger is a process-wide background
+ * job, so the history reflects platform behaviour. Mirrors
+ * `getDeliveryBodyPurgeHistory` so the two trend cards on the page
+ * consume the same shape. `cap` is the configured retention ceiling
+ * for this history table so the UI can show "showing N of cap" if it
+ * ever wants to. There is no batch cap to surface (unlike the
+ * delivery-body purger): the shared-view DELETE is unbounded, so any
+ * "near cap" highlight on the frontend will simply be Infinity-gated
+ * out — kept symmetrical so the chart component doesn't fork.
+ */
+export async function getSharedViewEventsPurgeHistory(
+  opts: { limit?: number } = {},
+): Promise<{
+  runs: Array<{
+    ranAt: string;
+    cleared: number;
+    durationMs: number;
+  }>;
+  cap: number;
+  batchCap: number;
+}> {
+  await bootstrapSavedViews();
+  const lim = Math.min(
+    Math.max(Number(opts.limit) || SHARED_VIEW_EVENTS_PURGE_HISTORY_CAP, 1),
+    SHARED_VIEW_EVENTS_PURGE_HISTORY_CAP,
+  );
+  const r = await db.execute(sql`
+    SELECT ran_at, cleared, duration_ms
+    FROM webhook_shared_view_events_purge_history
+    ORDER BY id DESC
+    LIMIT ${lim}
+  `);
+  const rows = (r as unknown as {
+    rows: Array<{
+      ran_at: string | Date;
+      cleared: number | string;
+      duration_ms: number | string;
+    }>;
+  }).rows;
+  return {
+    cap: SHARED_VIEW_EVENTS_PURGE_HISTORY_CAP,
+    // No batch cap on the shared-view-events DELETE (it's unbounded
+    // — there's no LIMIT on the prune SQL). Reported as 0 so the
+    // frontend "near cap" gate (which compares against `batchCap > 0`)
+    // simply never fires. Keeping the field present matches the
+    // delivery-body history payload shape.
+    batchCap: 0,
+    runs: rows.map((row) => ({
+      ranAt: row.ran_at instanceof Date
+        ? row.ran_at.toISOString()
+        : new Date(row.ran_at).toISOString(),
+      cleared: Number(row.cleared ?? 0),
+      durationMs: Number(row.duration_ms ?? 0),
+    })),
+  };
 }
 
 /**

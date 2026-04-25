@@ -4996,6 +4996,58 @@ export default function WebhookSubscriptions() {
     [purgeChartData],
   );
 
+  // Recent shared-view-events prune ticks (Task #365). Mirrors the
+  // delivery-body purgeHistoryQuery above so the shared-view sub-card
+  // can render the same multi-tick trend chart and admins can spot a
+  // slowly-growing backlog or repeated stalls — not just the most
+  // recent snapshot. Org/super admins only; matches the route's role
+  // gate. The shared-view-events DELETE has no per-tick batch cap so
+  // `batchCap` will always be 0 and the near-cap highlight collapses
+  // to a no-op (kept for shape parity with the delivery-body chart).
+  const sharedViewEventsPurgeHistoryQuery = useQuery<{
+    runs: Array<{ ranAt: string; cleared: number; durationMs: number }>;
+    cap: number;
+    batchCap: number;
+  }>({
+    queryKey: ["public-api-shared-view-events-purge-history"],
+    queryFn: () =>
+      jsonFetch("/public-api/webhooks/shared-view-events/purge-history?limit=60"),
+    enabled: isOrgAdmin,
+    refetchInterval: 60_000,
+  });
+
+  // Same shape as `purgeChartData` so the same Recharts ComposedChart
+  // renders the shared-view-events trend without duplicating the JSX.
+  // batchCap is always 0 here (the DELETE is unbounded), which sets
+  // nearCapThreshold to Infinity so no bar ever lights up amber. If
+  // we ever introduce a per-tick batch cap on the prune, the existing
+  // mechanics will pick it up automatically.
+  const sharedViewEventsPurgeChartData = useMemo(() => {
+    const runs = sharedViewEventsPurgeHistoryQuery.data?.runs ?? [];
+    const batchCap = sharedViewEventsPurgeHistoryQuery.data?.batchCap ?? 0;
+    const nearCapThreshold = batchCap > 0 ? Math.floor(batchCap * 0.9) : Infinity;
+    return runs
+      .slice()
+      .reverse()
+      .map((r) => ({
+        ranAt: r.ranAt,
+        label: new Date(r.ranAt).toLocaleString(undefined, {
+          month: "short",
+          day: "numeric",
+          hour: "numeric",
+          minute: "2-digit",
+        }),
+        cleared: r.cleared,
+        durationMs: r.durationMs,
+        nearCap: r.cleared >= nearCapThreshold,
+      }));
+  }, [sharedViewEventsPurgeHistoryQuery.data]);
+
+  const sharedViewEventsPurgeAtCapCount = useMemo(
+    () => sharedViewEventsPurgeChartData.filter((d) => d.nearCap).length,
+    [sharedViewEventsPurgeChartData],
+  );
+
   return (
     <div className="p-8 max-w-6xl space-y-6">
       <div className="flex items-start justify-between gap-4">
@@ -5301,6 +5353,148 @@ export default function WebhookSubscriptions() {
                   >
                     <AlertTriangle className="h-4 w-4 mt-0.5 shrink-0" />
                     <span>{sharedViewEventsStaleness}</span>
+                  </div>
+                ) : null}
+                {/*
+                  Task #365 — multi-tick trend chart for the shared-view
+                  events purger. Mirrors the delivery-body "Purger trend"
+                  card below so admins can spot a slowly-growing backlog
+                  or repeated stalls instead of relying on the single
+                  "last tick" snapshot above. Org/super admins only —
+                  branch admins don't get the chart (matches the route
+                  role gate). The shared-view DELETE has no per-tick
+                  batch cap so the near-cap badge never fires; the gate
+                  is kept for shape parity with the delivery-body chart.
+                */}
+                {isOrgAdmin ? (
+                  <div
+                    className="space-y-3 pt-2"
+                    data-testid="block-shared-view-events-purge-history"
+                  >
+                    <div className="flex items-center gap-2 text-xs font-medium uppercase tracking-wide text-muted-foreground">
+                      <LineChartIcon className="h-3.5 w-3.5" /> Recent prune ticks
+                    </div>
+                    {sharedViewEventsPurgeHistoryQuery.isLoading ? (
+                      <p
+                        className="text-sm text-muted-foreground"
+                        data-testid="text-shared-view-events-purge-history-loading"
+                      >
+                        Loading prune history...
+                      </p>
+                    ) : sharedViewEventsPurgeHistoryQuery.isError ? (
+                      <p
+                        className="text-sm text-destructive"
+                        data-testid="text-shared-view-events-purge-history-error"
+                      >
+                        Failed to load shared-view events prune history.
+                      </p>
+                    ) : sharedViewEventsPurgeChartData.length === 0 ? (
+                      <p
+                        className="text-sm text-muted-foreground"
+                        data-testid="text-shared-view-events-purge-history-empty"
+                      >
+                        No prune ticks have run yet — the chart will populate once the background prune runs at least once.
+                      </p>
+                    ) : (
+                      <>
+                        {sharedViewEventsPurgeAtCapCount > 0 ? (
+                          <div
+                            className="text-xs rounded-md border border-amber-300 bg-amber-50 text-amber-900 dark:border-amber-700 dark:bg-amber-950 dark:text-amber-200 px-3 py-2 flex items-start gap-2"
+                            data-testid="alert-shared-view-events-purge-near-cap"
+                          >
+                            <Info className="h-3.5 w-3.5 mt-0.5 shrink-0" />
+                            <span>
+                              <strong>{sharedViewEventsPurgeAtCapCount}</strong> of the last{" "}
+                              {sharedViewEventsPurgeChartData.length} ticks cleared at or near the per-tick cap.
+                            </span>
+                          </div>
+                        ) : null}
+                        <div
+                          className="h-56 w-full"
+                          data-testid="chart-shared-view-events-purge-history"
+                        >
+                          <ResponsiveContainer width="100%" height="100%">
+                            <ComposedChart
+                              data={sharedViewEventsPurgeChartData}
+                              margin={{ top: 10, right: 16, left: 0, bottom: 0 }}
+                            >
+                              <CartesianGrid strokeDasharray="3 3" className="stroke-muted" />
+                              <XAxis
+                                dataKey="label"
+                                tick={{ fontSize: 10 }}
+                                interval="preserveStartEnd"
+                                minTickGap={32}
+                              />
+                              <YAxis
+                                yAxisId="left"
+                                tick={{ fontSize: 10 }}
+                                allowDecimals={false}
+                                label={{
+                                  value: "Cleared",
+                                  angle: -90,
+                                  position: "insideLeft",
+                                  style: { fontSize: 10 },
+                                }}
+                              />
+                              <YAxis
+                                yAxisId="right"
+                                orientation="right"
+                                tick={{ fontSize: 10 }}
+                                label={{
+                                  value: "ms",
+                                  angle: 90,
+                                  position: "insideRight",
+                                  style: { fontSize: 10 },
+                                }}
+                              />
+                              <Tooltip
+                                formatter={(value: number, name: string) => {
+                                  if (name === "Duration (ms)") return [`${value.toLocaleString()} ms`, name];
+                                  return [value.toLocaleString(), name];
+                                }}
+                              />
+                              <Legend wrapperStyle={{ fontSize: 11 }} />
+                              {sharedViewEventsPurgeHistoryQuery.data?.batchCap ? (
+                                <ReferenceLine
+                                  yAxisId="left"
+                                  y={sharedViewEventsPurgeHistoryQuery.data.batchCap}
+                                  stroke="#f59e0b"
+                                  strokeDasharray="4 4"
+                                  label={{
+                                    value: `batch cap (${sharedViewEventsPurgeHistoryQuery.data.batchCap.toLocaleString()})`,
+                                    fill: "#b45309",
+                                    fontSize: 10,
+                                    position: "insideTopRight",
+                                  }}
+                                />
+                              ) : null}
+                              <Bar
+                                yAxisId="left"
+                                dataKey="cleared"
+                                name="Rows cleared"
+                                fill="#3b82f6"
+                              >
+                                {sharedViewEventsPurgeChartData.map((entry, idx) => (
+                                  <Cell
+                                    key={idx}
+                                    fill={entry.nearCap ? "#f59e0b" : "#3b82f6"}
+                                  />
+                                ))}
+                              </Bar>
+                              <Line
+                                yAxisId="right"
+                                type="monotone"
+                                dataKey="durationMs"
+                                name="Duration (ms)"
+                                stroke="#10b981"
+                                strokeWidth={2}
+                                dot={false}
+                              />
+                            </ComposedChart>
+                          </ResponsiveContainer>
+                        </div>
+                      </>
+                    )}
                   </div>
                 ) : null}
               </>

@@ -19,6 +19,21 @@ const inserts: Array<{ kind: "create" | "alter" | "index" }> = [];
 // runs returns the right value as the test seeds rows.
 let purgeStateRow: { last_purge_at: string; last_purge_cleared: number } | null = null;
 
+// Rolling tick history written by the prune helper (Task #365).
+// Mirrors the production `webhook_shared_view_events_purge_history`
+// table: each tick appends a row with the timestamp, rows cleared,
+// and duration so the admin Webhooks UI can render a multi-tick
+// trend chart. Reset in beforeEach so tests start from a clean slate.
+type PurgeHistoryRow = {
+  id: number;
+  ran_at: Date;
+  cleared: number;
+  duration_ms: number;
+};
+const purgeHistory: PurgeHistoryRow[] = [];
+let nextPurgeHistoryId = 1;
+const PURGE_HISTORY_CAP = 200;
+
 function flatten(q: unknown, text: string[], params: unknown[]): void {
   if (q === null || q === undefined) { text.push("?"); params.push(q); return; }
   if (typeof q === "string" || typeof q === "number" || typeof q === "boolean") {
@@ -99,6 +114,56 @@ vi.mock("@workspace/db", () => ({
         return { rows: [purgeStateRow] };
       }
 
+      // INSERT into the rolling purge-history table issued by the
+      // prune helper after each tick (Task #365). We capture each
+      // tick's `cleared` and `duration_ms` so the test can assert
+      // the history grows in lockstep with successive prunes. The
+      // params order matches the SQL: (cleared, duration_ms).
+      if (text.includes("insert into webhook_shared_view_events_purge_history")) {
+        const numericParams = params.filter((p) => typeof p === "number") as number[];
+        const cleared = numericParams[0] ?? 0;
+        const durationMs = numericParams[1] ?? 0;
+        purgeHistory.push({
+          id: nextPurgeHistoryId++,
+          ran_at: new Date(),
+          cleared,
+          duration_ms: durationMs,
+        });
+        return { rows: [] };
+      }
+
+      // Trim history beyond the cap. The OFFSET param is the cap
+      // (200); rows older than that are dropped so the table stays
+      // bounded across long-running deployments. Production uses
+      // `DELETE ... WHERE id IN (SELECT id ... ORDER BY id DESC OFFSET cap)`.
+      if (text.includes("delete from webhook_shared_view_events_purge_history")) {
+        const offset = Number(params.find((p) => typeof p === "number")) || PURGE_HISTORY_CAP;
+        const sorted = [...purgeHistory].sort((a, b) => b.id - a.id);
+        const toDelete = new Set(sorted.slice(offset).map((r) => r.id));
+        for (let i = purgeHistory.length - 1; i >= 0; i--) {
+          if (toDelete.has(purgeHistory[i]!.id)) purgeHistory.splice(i, 1);
+        }
+        return { rows: [] };
+      }
+
+      // SELECT for the history endpoint helper. Newest-first by id,
+      // with the LIMIT supplied as a positional param. Returned rows
+      // mirror the production column shape (`ran_at`, `cleared`,
+      // `duration_ms`) so the helper's mapping logic exercises the
+      // same code path as production.
+      if (text.includes("from webhook_shared_view_events_purge_history")) {
+        const limit = Number(params.find((p) => typeof p === "number")) || purgeHistory.length;
+        const rows = [...purgeHistory]
+          .sort((a, b) => b.id - a.id)
+          .slice(0, limit)
+          .map((r) => ({
+            ran_at: r.ran_at,
+            cleared: r.cleared,
+            duration_ms: r.duration_ms,
+          }));
+        return { rows };
+      }
+
       // Org-scoped row count + oldest-row probe issued by the stats
       // helper. Computed against the in-memory `events` so the
       // numbers stay consistent with whatever the test has seeded.
@@ -125,6 +190,7 @@ import {
   startSharedViewEventsPurger,
   stopSharedViewEventsPurger,
   getSharedViewEventsRetentionStats,
+  getSharedViewEventsPurgeHistory,
   DEFAULT_SHARED_VIEW_EVENTS_RETENTION_DAYS,
   DEFAULT_SHARED_VIEW_EVENTS_PURGE_INTERVAL_MS,
 } from "../services/public-api/saved-views";
@@ -143,6 +209,8 @@ beforeEach(() => {
   nextId = 1;
   inserts.length = 0;
   purgeStateRow = null;
+  purgeHistory.length = 0;
+  nextPurgeHistoryId = 1;
   delete process.env["WEBHOOK_SHARED_VIEW_EVENTS_RETENTION_DAYS"];
   delete process.env["WEBHOOK_SHARED_VIEW_EVENTS_PURGE_INTERVAL_MS"];
 });
@@ -314,5 +382,49 @@ describe("getSharedViewEventsRetentionStats", () => {
     const stats = await getSharedViewEventsRetentionStats(1);
     expect(stats.totalEvents).toBe(0);
     expect(stats.oldestEventAt).toBeNull();
+  });
+});
+
+// Task #365: each prune tick appends a row to the rolling history
+// table so the admin Webhooks UI can render a multi-tick trend
+// chart. These tests verify the helper that drives that endpoint
+// returns rows in the right shape and order, honors the LIMIT,
+// and exposes the configured cap.
+describe("getSharedViewEventsPurgeHistory", () => {
+  it("returns an empty runs array and exposes the cap when no ticks have run", async () => {
+    const history = await getSharedViewEventsPurgeHistory();
+    expect(history.runs).toEqual([]);
+    expect(history.cap).toBe(PURGE_HISTORY_CAP);
+    // batchCap is always 0 for shared-view events because the prune
+    // DELETE is unbounded (one statement per tick), so the UI hides
+    // the per-batch cap badge that the delivery-body purger surfaces.
+    expect(history.batchCap).toBe(0);
+  });
+
+  it("returns each tick newest-first after successive prunes", async () => {
+    seed(45);
+    seed(60);
+    await pruneOldSharedViewEvents();
+    seed(40);
+    await pruneOldSharedViewEvents();
+
+    const history = await getSharedViewEventsPurgeHistory();
+    expect(history.runs).toHaveLength(2);
+    // Newest tick first: the second prune cleared 1 row, the first cleared 2.
+    expect(history.runs[0]?.cleared).toBe(1);
+    expect(history.runs[1]?.cleared).toBe(2);
+    for (const run of history.runs) {
+      expect(typeof run.ranAt).toBe("string");
+      expect(run.durationMs).toBeGreaterThanOrEqual(0);
+    }
+  });
+
+  it("honors the limit option", async () => {
+    for (let i = 0; i < 5; i++) {
+      seed(45);
+      await pruneOldSharedViewEvents();
+    }
+    const history = await getSharedViewEventsPurgeHistory({ limit: 3 });
+    expect(history.runs).toHaveLength(3);
   });
 });
