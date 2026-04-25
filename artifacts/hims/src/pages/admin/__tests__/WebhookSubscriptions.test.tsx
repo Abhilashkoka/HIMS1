@@ -147,6 +147,21 @@ let pinnedReorderHandler:
   | ((names: string[]) => Promise<Response>)
   | null = null;
 
+// Task #415: stable server-side snapshot of shared (org-scope) rows
+// the POST /saved-views replace handler joins back into its response.
+// The real server reads these from a separate table that the page's
+// LS write-through cache cannot mutate, so the POST always echoes
+// shared chips in their authoritative pin_sort_order — even when an
+// in-flight optimistic reshuffle has temporarily reordered the
+// page's local copy. Mirroring that here is what lets the
+// rollback-on-PUT-failure path actually settle on the original
+// order: without this snapshot the mock reads the LS-current
+// (optimistic) order and clobbers the rollback whenever POST
+// resolves AFTER the PUT 500. Defaults to `null` so unrelated tests
+// fall through to the legacy LS-driven branch and keep their
+// pre-Task #415 behaviour.
+let replaceMutSharedSnapshot: Array<Record<string, unknown>> | null = null;
+
 // Task #356: per-test fixture for the GET /public-api/webhooks
 // listSubscriptions response. Defaults to `{ rows: [] }` so the
 // pre-#356 tests keep seeing the same "empty list, no banner"
@@ -232,28 +247,43 @@ vi.mock("@/lib/authFetch", () => ({
           // Task #331: the real /saved-views replace endpoint only owns
           // personal (user-scope) rows but joins shared/org rows back
           // into its response from a separate table. Mirror that here
-          // by appending any org rows currently in localStorage so the
-          // page's onSuccess `writeLS(data.rows)` doesn't clobber
-          // shared chips that the caller didn't (and can't) include
-          // in the replace payload — otherwise the pinned-reorder
-          // rollback assertion finds an empty shared list.
-          const lsRaw = window.localStorage.getItem(
-            "hims.webhookSubs.savedViews",
-          );
+          // by appending any org rows from a stable server-side
+          // snapshot (Task #415) when the test set one, otherwise
+          // fall back to the LS write-through cache for tests that
+          // don't care about the pinned-reorder rollback race.
+          //
+          // The snapshot path is what lets the rollback assertion
+          // settle deterministically: the LS-driven path reads the
+          // page's optimistic write and would echo shared chips back
+          // in the new (unsaved) order, clobbering the rollback
+          // whenever this POST resolves AFTER the failing
+          // shared-prefs-order PUT.
           let sharedRows: unknown[] = [];
-          if (lsRaw) {
-            try {
-              const parsed = JSON.parse(lsRaw);
-              if (Array.isArray(parsed)) {
-                sharedRows = parsed.filter(
-                  (r) =>
-                    r &&
-                    typeof r === "object" &&
-                    (r as { scope?: string }).scope === "org",
-                );
+          if (replaceMutSharedSnapshot != null) {
+            sharedRows = replaceMutSharedSnapshot.filter(
+              (r) =>
+                r &&
+                typeof r === "object" &&
+                (r as { scope?: string }).scope === "org",
+            );
+          } else {
+            const lsRaw = window.localStorage.getItem(
+              "hims.webhookSubs.savedViews",
+            );
+            if (lsRaw) {
+              try {
+                const parsed = JSON.parse(lsRaw);
+                if (Array.isArray(parsed)) {
+                  sharedRows = parsed.filter(
+                    (r) =>
+                      r &&
+                      typeof r === "object" &&
+                      (r as { scope?: string }).scope === "org",
+                  );
+                }
+              } catch {
+                sharedRows = [];
               }
-            } catch {
-              sharedRows = [];
             }
           }
           return json({ rows: [...(body.views ?? []), ...sharedRows] });
@@ -364,6 +394,29 @@ vi.mock("@/lib/authFetch", () => ({
           rows = [];
         }
       }
+      // Task #415: when a stable shared-rows snapshot is pinned,
+      // substitute the org-scope rows from LS with the snapshot's
+      // copy in the snapshot's authoritative pin order. Personal
+      // (user-scope) rows continue to come from LS so the page's
+      // optimistic personal renames/reorders survive a refetch.
+      // This mirrors the real server, where shared rows live in a
+      // separate table the page's LS write-through can't mutate, and
+      // is what stops a stale background refetch (kicked off by the
+      // replace mutation's invalidate) from re-applying the
+      // optimistic pinned order on top of the failure-path rollback.
+      if (replaceMutSharedSnapshot != null) {
+        const personal = rows.filter(
+          (r) =>
+            !(r && typeof r === "object" &&
+              (r as { scope?: string }).scope === "org"),
+        );
+        const sharedFromSnapshot = replaceMutSharedSnapshot.filter(
+          (r) =>
+            r && typeof r === "object" &&
+            (r as { scope?: string }).scope === "org",
+        );
+        rows = [...personal, ...sharedFromSnapshot];
+      }
       return json({ rows });
     }
     if (/\/public-api\/webhooks(\?|$)/.test(url)) return json(subsListResponse);
@@ -459,6 +512,10 @@ describe("WebhookSubscriptions retention staleness", () => {
     // Task #432: clear the per-test DELETE delay so unrelated tests
     // don't inherit a slow mock.
     savedViewsDeleteDelayMs = 0;
+    // Task #415: clear the stable shared-rows snapshot so the next
+    // test falls back to the legacy LS-driven branch in the POST
+    // /saved-views replace handler.
+    replaceMutSharedSnapshot = null;
   });
 
   it("shows a relative time alongside the absolute timestamp when the purger is healthy", async () => {
@@ -3297,6 +3354,15 @@ describe("WebhookSubscriptions retention staleness", () => {
       "hims.webhookSubs.savedViews",
       JSON.stringify(seededRows),
     );
+    // Task #415: pin a stable server-side snapshot of the shared
+    // rows so the POST /saved-views replace handler echoes them
+    // back in their authoritative pre-failure pin order, rather
+    // than re-reading the page's optimistic LS write-through.
+    // Without this, the POST resolving AFTER the failing PUT 500
+    // would clobber the rollback by handing the page back the
+    // optimistic order via mergeSavedViews (which iterates the
+    // server payload's order verbatim for non-optimistic rows).
+    replaceMutSharedSnapshot = seededRows;
     pinnedReorderHandler = async () =>
       new Response(JSON.stringify({ error: "boom" }), {
         status: 500,
