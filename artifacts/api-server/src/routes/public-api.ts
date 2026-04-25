@@ -81,6 +81,7 @@ import {
   snoozePurgerAlert,
   unsnoozePurgerAlert,
 } from "../services/public-api/purger-failure-alerts";
+import { getApiReplicaUptime } from "../services/public-api/system-status";
 import { authenticateToken } from "../middleware/auth";
 import emitter from "../realtime/realtimeEmitter";
 import {
@@ -2225,6 +2226,27 @@ router.post(
       orgId, branchScope: scope, ids, filters,
     });
     res.json({ ok: true, ...result });
+  }
+);
+
+// Tiny "how long has this API replica been up?" payload (Task #493).
+// Split off from /webhooks/retention-stats so admin chrome (the layout
+// header indicator, a future /admin/system page) can show the same
+// uptime badge on EVERY admin screen without taking a dependency on
+// the much heavier retention-stats payload (which fans out into a
+// COUNT(*)/SUM(octet_length(...)) over webhook_deliveries plus the
+// last-50 tick history). The Webhooks page still surfaces the same
+// signal via its retention payload's `processUptimeMs`; both sources
+// derive from `process.uptime()` so the two indicators agree to
+// within sub-second clock skew. Read-only and safe for any admin
+// role — it deliberately exposes only the API process's own uptime
+// + an optional opt-in replica id, no tenant data.
+router.get(
+  "/public-api/system/uptime",
+  requireAuth,
+  requireRole("org_admin", "super_admin", "branch_admin"),
+  async (_req, res) => {
+    res.json(getApiReplicaUptime());
   }
 );
 

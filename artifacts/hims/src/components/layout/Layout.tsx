@@ -4,6 +4,7 @@ import { Menu, Building2 } from "lucide-react";
 import { NotificationBell } from "@/components/NotificationBell";
 import { BranchSwitcher } from "@/components/layout/BranchSwitcher";
 import { EntitySwitcher } from "@/components/layout/EntitySwitcher";
+import { ApiReplicaUptime } from "@/components/ApiReplicaUptime";
 import { useAuth } from "@/contexts/AuthContext";
 import { useBranch } from "@/contexts/BranchContext";
 
@@ -18,6 +19,13 @@ export function Layout({ children }: LayoutProps) {
   const { canSwitch, selectedBranchName } = useBranch();
   const showAdminBell = isAuthenticated && hasRole("org_admin", "super_admin");
   const isAdmin = !!user && (user.role === "org_admin" || user.role === "super_admin");
+  // Task #493 — the API replica uptime indicator is gated to all admin
+  // roles the underlying /public-api/system/uptime endpoint allows
+  // (org/super/branch admin), not just the entity-switcher set
+  // (`isAdmin`), so a branch admin triaging an incident on their
+  // own branch's pages still sees "did this just restart?".
+  const showApiReplicaUptime =
+    isAuthenticated && hasRole("org_admin", "super_admin", "branch_admin");
   const branchLabel = isAdmin
     ? selectedBranchName
     : (user?.branchName || (user?.branchId ? `Branch #${user.branchId}` : "All branches"));
@@ -92,6 +100,20 @@ export function Layout({ children }: LayoutProps) {
             </div>
           )}
           <div className="ml-auto flex items-center gap-2">
+            {/*
+              Task #493 — surface the API replica's uptime in the
+              shared admin chrome so admins can spot a recently
+              restarted replica from any admin screen, not just the
+              Webhooks page where the badge originally shipped (Task
+              #425). Gated to admin roles since the underlying
+              endpoint is admin-only; the `enabled` prop keeps staff
+              tabs from issuing a guaranteed 401/403 round-trip on
+              every page load.
+            */}
+            <ApiReplicaUptime
+              enabled={showApiReplicaUptime}
+              className="hidden sm:inline-flex"
+            />
             <EntitySwitcher />
             {canSwitch && <BranchSwitcher />}
             {showAdminBell && <NotificationBell />}
