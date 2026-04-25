@@ -1136,6 +1136,178 @@ describe("WebhookSubscriptions retention staleness", () => {
     }
   });
 
+  it("Task #485: initialises every deliveries-log filter from the URL and ignores localStorage when both are present", async () => {
+    retentionStats = {
+      ...baseRetentionStats,
+      retentionDays: 30,
+      lastPurgeAt: new Date(NOW - 5 * 60_000).toISOString(),
+      lastPurgeCleared: 0,
+      purgeIntervalMs: 30 * 60_000,
+      purgedCount: 0,
+      totalDeliveries: 0,
+    };
+
+    // Pre-populate localStorage with values for all five deliveries-log
+    // knobs (DEL_STATUS_KEY / DEL_EVENT_KEY / DEL_URL_KEY /
+    // DEL_BRANCH_KEY / DEL_PAGE_SIZE_KEY). They MUST be ignored
+    // whenever the URL carries any deliveries param — otherwise the
+    // Task #414 rescue banner is fighting a fire that LS-wins-over-URL
+    // would silently re-light. The values picked here are deliberately
+    // distinct from the URL ones below so a regression that flips the
+    // precedence shows up clearly in the assertions.
+    window.localStorage.setItem("hims.webhookDeliveries.status", "failed");
+    window.localStorage.setItem("hims.webhookDeliveries.event", "patient");
+    window.localStorage.setItem("hims.webhookDeliveries.url", "hooks");
+    window.localStorage.setItem("hims.webhookDeliveries.branch", "42");
+    window.localStorage.setItem("hims.webhookDeliveries.pageSize", "250");
+
+    // URL carries a different value for each of the same five keys.
+    // Note: branch_admin (the test's mocked role) doesn't see the
+    // branch dropdown, but the underlying state still initialises from
+    // the URL — and the URL-mirror effect echoes it back, which is
+    // what the assertions below pin.
+    window.history.replaceState(
+      null,
+      "",
+      "/?delStatus=delivered&delEvent=invoice&delUrl=stripe&delBranch=__all__&delPageSize=150",
+    );
+
+    try {
+      renderPage();
+
+      // Wait for the page to settle so the toolbar/inputs are mounted
+      // and the URL-mirror effect has had a chance to run.
+      await screen.findByTestId("input-delivery-event");
+
+      // Visible inputs reflect the URL values, not the LS values.
+      const eventInput = screen.getByTestId(
+        "input-delivery-event",
+      ) as HTMLInputElement;
+      expect(eventInput.value).toBe("invoice");
+      expect(eventInput.value).not.toBe("patient");
+
+      const urlInput = screen.getByTestId(
+        "input-delivery-url",
+      ) as HTMLInputElement;
+      expect(urlInput.value).toBe("stripe");
+      expect(urlInput.value).not.toBe("hooks");
+
+      // The status SelectTrigger renders the chosen option's label
+      // ("Delivered" for `delivered`); confirm it picked up the URL
+      // value rather than the LS-saved "Failed".
+      const statusTrigger = screen.getByTestId("select-delivery-status");
+      expect(statusTrigger.textContent).toMatch(/Delivered/);
+      expect(statusTrigger.textContent).not.toMatch(/Failed/);
+
+      // The branch dropdown is hidden for non-org admins, but the
+      // page also mirrors active filter state back into the URL —
+      // so a regression that lets LS win would have replaced the
+      // URL's `delBranch=__all__` and `delPageSize=150` with the
+      // LS-derived `delBranch=42` and `delPageSize=250`. Pin both.
+      await waitFor(() => {
+        const search = window.location.search;
+        expect(search).toContain("delStatus=delivered");
+        expect(search).toContain("delEvent=invoice");
+        expect(search).toContain("delUrl=stripe");
+        expect(search).toContain("delBranch=__all__");
+        expect(search).toContain("delPageSize=150");
+        // And none of the LS-derived values leaked into the URL.
+        expect(search).not.toContain("delStatus=failed");
+        expect(search).not.toContain("delEvent=patient");
+        expect(search).not.toContain("delUrl=hooks");
+        expect(search).not.toContain("delBranch=42");
+        expect(search).not.toContain("delPageSize=250");
+      });
+    } finally {
+      window.localStorage.clear();
+      window.history.replaceState(null, "", "/");
+    }
+  });
+
+  it("Task #485: rescue banner depends only on row count, not on whether the filter came from the URL or localStorage", async () => {
+    retentionStats = {
+      ...baseRetentionStats,
+      retentionDays: 30,
+      lastPurgeAt: new Date(NOW - 5 * 60_000).toISOString(),
+      lastPurgeCleared: 0,
+      purgeIntervalMs: 30 * 60_000,
+      purgedCount: 0,
+      totalDeliveries: 0,
+    };
+
+    // Sub-case A: URL carries the URL-substring filter (no LS at all).
+    // The org has 7 deliveries on record but the filter eliminates
+    // every one of them, so the banner MUST surface — the empty
+    // state is filter-driven, not genuine — even though the filter
+    // came from a deep link rather than an LS rehydration. This is
+    // the half of the assertion that pins "banner suppressed iff
+    // genuine empty" on the URL-source path; the LS-source positive
+    // case is already covered by the Task #414 banner test above.
+    window.history.replaceState(null, "", "/?delUrl=stripe");
+    deliveriesListResponse = {
+      rows: [],
+      total: 0,
+      unfilteredTotal: 7,
+      limit: 50,
+      offset: 0,
+    };
+
+    const first = renderPage();
+
+    const banner = await screen.findByTestId(
+      "block-deliveries-filter-hidden-banner",
+    );
+    expect(
+      within(banner).getByTestId("text-deliveries-filter-hidden-summary")
+        .textContent,
+    ).toMatch(/7 deliveries hidden by your saved filter:.*URL contains "stripe"/);
+
+    // Pre-flight: the URL-substring input mirrors the URL value, so we
+    // know the filter source for this sub-case really is the URL.
+    expect(
+      (screen.getByTestId("input-delivery-url") as HTMLInputElement).value,
+    ).toBe("stripe");
+
+    first.unmount();
+    cleanup();
+
+    // Sub-case B: URL still carries the same delUrl=stripe filter but
+    // the server reports `unfilteredTotal === 0` — the org genuinely
+    // has zero deliveries on record. The banner MUST stay suppressed
+    // and the plain empty-state copy renders instead, otherwise we'd
+    // lie to a brand-new admin about hidden rows that don't exist.
+    // Note `delUrl=stripe` is still in the URL when this sub-case
+    // mounts, so any regression that surfaced the banner solely on
+    // "filter is active" would trip here.
+    deliveriesListResponse = {
+      rows: [],
+      total: 0,
+      unfilteredTotal: 0,
+      limit: 50,
+      offset: 0,
+    };
+
+    try {
+      renderPage();
+
+      const empty = await screen.findByTestId("text-no-deliveries");
+      expect(empty.textContent).toMatch(/No deliveries/);
+      expect(
+        screen.queryByTestId("block-deliveries-filter-hidden-banner"),
+      ).toBeNull();
+      // Sanity: the filter really is still active for this sub-case
+      // — without that, the suppression assertion above would be
+      // testing the no-filter branch, not the "filter active +
+      // genuine empty" branch the task spec calls out.
+      expect(
+        (screen.getByTestId("input-delivery-url") as HTMLInputElement).value,
+      ).toBe("stripe");
+    } finally {
+      window.localStorage.clear();
+      window.history.replaceState(null, "", "/");
+    }
+  });
+
   it("reorders saved views by drag-and-drop in the Manage views dialog", async () => {
     retentionStats = {
       ...baseRetentionStats,
