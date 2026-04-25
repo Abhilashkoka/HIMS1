@@ -105,6 +105,30 @@ default for a specific environment.
   it on quiet environments to reduce background work. Non-positive
   or non-numeric values fall back to the default.
 
+### Multi-replica presence
+
+- **`REDIS_URL`** also gates the cross-process fanout for the
+  shared-view "someone is editing" indicator (Task #405). The
+  in-memory `presenceMap` in `services/public-api/saved-views.ts`
+  is per-process: without a cross-process bus, an admin connected
+  to replica A would never see an admin editing on replica B and
+  the indicator would silently disagree across tabs depending on
+  which replica the SSE happened to land on. When `REDIS_URL` is
+  set, every `pingSharedViewPresence` / `clearSharedViewPresence`
+  call also publishes a presence op on the
+  `hims:shared_view_presence_ops` Redis pub/sub channel; every
+  other API process subscribes to that channel and applies
+  inbound ops to its OWN local `presenceMap` (fresh `lastSeenAt`).
+  The local emit-on-change path then drives the existing SSE
+  forwarder so connected admins on any replica see other
+  replicas' editors join/leave within ~1s. The 12s TTL sweeper
+  still runs locally on every replica, so a crashed publisher's
+  editors drop out within (TTL + sweep tick) ≈ 17s without any
+  replica-to-replica handshake. Without `REDIS_URL` the bus is a
+  deliberate no-op — single-process deployments see zero
+  behaviour change and the in-process fast path the existing
+  presence tests assert on is preserved verbatim.
+
 ### One-shot backfills
 
 - **`webhook_shared_view_events.filters_snapshot` backfill** (Task #435):

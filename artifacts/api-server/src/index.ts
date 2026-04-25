@@ -13,6 +13,7 @@ import { initJobHandlers } from "./services/jobs";
 import { startBackupScheduler, stopBackupScheduler } from "./services/backup-scheduler";
 import { startWebhookFlusher, startWebhookDeliveryBodyPurger } from "./services/public-api/webhooks";
 import { startSharedViewEventsPurger, startSharedViewPresenceSweeper } from "./services/public-api/saved-views";
+import { shutdownPresenceBus } from "./realtime/presenceBus";
 
 assertSessionSecret();
 // Initialise the cache adapter early so the [Cache] line shows in boot logs.
@@ -104,6 +105,7 @@ async function shutdown(signal: string) {
     httpServer.close();
     stopBackupScheduler();
     await shutdownQueue();
+    await shutdownPresenceBus();
     await getCacheAdapter().close();
     await shutdownTelemetry();
   } finally {

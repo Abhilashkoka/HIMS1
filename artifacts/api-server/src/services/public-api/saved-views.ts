@@ -1,6 +1,11 @@
 import { db } from "@workspace/db";
 import { sql } from "drizzle-orm";
 import emitter from "../../realtime/realtimeEmitter";
+import {
+  initPresenceBus,
+  publishPresenceOp,
+  type PresenceOp,
+} from "../../realtime/presenceBus";
 
 // Realtime channel name used to push shared-view edit/delete notifications
 // to the WebhookSubscriptions page so the toast appears within seconds of
@@ -1555,6 +1560,18 @@ export async function replaceSavedViews(opts: {
 // indicator clear once more on the next ping. We deliberately don't
 // persist this to Postgres because the row would churn on every
 // heartbeat and contribute nothing of long-term value.
+//
+// Multi-replica fanout (Task #405): when REDIS_URL is set, every
+// `pingSharedViewPresence` and `clearSharedViewPresence` call also
+// publishes the op via the `presenceBus`, and an inbound subscriber
+// applies ops from OTHER replicas to this process's `presenceMap` (with
+// a fresh `lastSeenAt`). The local emit-on-change path then drives the
+// existing SSE forwarder so connected admins on any replica see other
+// replicas' editors join/leave within ~1s. The 12s TTL sweeper keeps
+// running locally on every replica, so a crashed publisher's editors
+// drop out within (TTL + sweep tick) ≈ 17s without any replica-to-
+// replica handshake. Without REDIS_URL the bus is a deliberate no-op —
+// the in-process fast path the unit tests assert on is preserved verbatim.
 
 type PresenceEntry = {
   userId: number;
@@ -1628,6 +1645,67 @@ export function listSharedViewPresenceForOrg(
 }
 
 /**
+ * Apply a presence ping to THIS replica's local map only. Shared
+ * between the route entry-point (which also publishes the op to the
+ * cross-replica bus) and the bus subscriber (which must NOT republish
+ * — that would loop forever). Returns whether the editor set changed
+ * on this replica, so the caller can decide whether to emit the
+ * SSE-facing presence-change event.
+ *
+ * `actorName` is taken from the argument when provided so a bus
+ * receiver can apply an op without re-resolving the name from
+ * `auth_users` on every replica. On a same-process re-ping we keep
+ * the previously-resolved name so heartbeats stay pure in-memory
+ * bumps, matching the original single-process semantics.
+ */
+function applyLocalPresencePing(opts: {
+  orgId: number;
+  userId: number;
+  viewName: string;
+  actorName: string | null;
+}): boolean {
+  const { orgId, userId, viewName, actorName } = opts;
+  const key = presenceKey(orgId, viewName);
+  let m = presenceMap.get(key);
+  if (!m) {
+    m = new Map();
+    presenceMap.set(key, m);
+  }
+  const existing = m.get(userId);
+  // Prefer a freshly-resolved name (first ping / cross-replica op
+  // carrying a name); fall back to whatever this replica already had
+  // for the same user across heartbeats (so we don't blank out a name
+  // when a future op arrives without one).
+  m.set(userId, {
+    userId,
+    actorName: actorName ?? existing?.actorName ?? null,
+    lastSeenAt: Date.now(),
+  });
+  return !existing;
+}
+
+/**
+ * Apply a presence clear to THIS replica's local map only. Returns
+ * whether the entry actually existed (and therefore whether the SSE
+ * forwarder should fire a change event). Shared with the bus
+ * subscriber so a cross-replica clear is a silent no-op when the entry
+ * was already swept.
+ */
+function applyLocalPresenceClear(opts: {
+  orgId: number;
+  userId: number;
+  viewName: string;
+}): boolean {
+  const { orgId, userId, viewName } = opts;
+  const key = presenceKey(orgId, viewName);
+  const m = presenceMap.get(key);
+  if (!m) return false;
+  if (!m.delete(userId)) return false;
+  if (m.size === 0) presenceMap.delete(key);
+  return true;
+}
+
+/**
  * Record a "this user is currently editing" ping. Called on Save dialog
  * open and then once per heartbeat interval while it stays open.
  *
@@ -1641,6 +1719,12 @@ export function listSharedViewPresenceForOrg(
  * changed (first-time join, or first heartbeat after a sweep expired
  * the entry). Pure heartbeats are silent — otherwise every connected
  * tab would receive a presence event every few seconds for nothing.
+ *
+ * Multi-replica (Task #405): after applying locally we publish the op
+ * to the presence bus so every other replica's `presenceMap` sees the
+ * same editor and can drive its own SSE forwarder. The publish is
+ * fire-and-forget and a no-op when REDIS_URL is unset, so the
+ * single-process unit tests' fast path is unchanged.
  */
 export async function pingSharedViewPresence(opts: {
   orgId: number;
@@ -1648,13 +1732,11 @@ export async function pingSharedViewPresence(opts: {
   viewName: string;
 }): Promise<void> {
   const { orgId, userId, viewName } = opts;
-  const key = presenceKey(orgId, viewName);
-  let m = presenceMap.get(key);
-  if (!m) {
-    m = new Map();
-    presenceMap.set(key, m);
-  }
-  const existing = m.get(userId);
+  // Snapshot whether we already had this user before any apply, so we
+  // can decide whether to do the (DB-touching) name resolution and
+  // whether to emit. The actual mutation happens inside
+  // applyLocalPresencePing so the bus-subscribe path can reuse it.
+  const existing = presenceMap.get(presenceKey(orgId, viewName))?.get(userId);
   let actorName: string | null = existing?.actorName ?? null;
   if (!existing) {
     const nameRow = await db.execute(sql`
@@ -1664,14 +1746,28 @@ export async function pingSharedViewPresence(opts: {
       (nameRow as unknown as { rows: Array<{ full_name: string | null }> }).rows[0]
         ?.full_name ?? null;
   }
-  m.set(userId, { userId, actorName, lastSeenAt: Date.now() });
-  if (!existing) emitPresenceChange(orgId, viewName);
+  const changed = applyLocalPresencePing({ orgId, userId, viewName, actorName });
+  if (changed) emitPresenceChange(orgId, viewName);
+  // Publish unconditionally (including silent heartbeats): every
+  // replica needs the lastSeenAt bump so its own TTL sweeper doesn't
+  // evict an editor that's still actively pinging on the publishing
+  // replica. Receivers themselves only emit when their local editor
+  // set actually changed — silent heartbeats stay silent end-to-end.
+  publishPresenceOp({
+    kind: "ping",
+    orgId,
+    userId,
+    viewName,
+    actorName,
+  });
 }
 
 /**
  * Clear this user's presence for a shared view (Save dialog closed).
  * Best-effort — if the entry is already gone (e.g. the sweep beat the
- * client to it), this is a silent no-op.
+ * client to it), this is a silent no-op locally. We still publish the
+ * clear op to the bus when it removed something locally so other
+ * replicas drop the editor without waiting for their own TTL sweep.
  */
 export function clearSharedViewPresence(opts: {
   orgId: number;
@@ -1679,12 +1775,40 @@ export function clearSharedViewPresence(opts: {
   viewName: string;
 }): void {
   const { orgId, userId, viewName } = opts;
-  const key = presenceKey(orgId, viewName);
-  const m = presenceMap.get(key);
-  if (!m) return;
-  if (!m.delete(userId)) return;
-  if (m.size === 0) presenceMap.delete(key);
+  const removed = applyLocalPresenceClear({ orgId, userId, viewName });
+  if (!removed) return;
   emitPresenceChange(orgId, viewName);
+  publishPresenceOp({ kind: "clear", orgId, userId, viewName });
+}
+
+/**
+ * Apply an inbound presence op published by ANOTHER replica via the
+ * cross-process bus (Task #405). Mirrors the local apply paths above
+ * but never republishes (would loop) and emits only when the editor
+ * set actually changed on this replica, so silent heartbeats stay
+ * silent. Exposed so the bus subscriber can be wired up at boot and
+ * so a test harness can drive the apply path without spinning up a
+ * Redis connection.
+ */
+export function applyRemotePresenceOp(op: PresenceOp): void {
+  if (op.kind === "ping") {
+    const changed = applyLocalPresencePing({
+      orgId: op.orgId,
+      userId: op.userId,
+      viewName: op.viewName,
+      actorName: op.actorName,
+    });
+    if (changed) emitPresenceChange(op.orgId, op.viewName);
+    return;
+  }
+  if (op.kind === "clear") {
+    const removed = applyLocalPresenceClear({
+      orgId: op.orgId,
+      userId: op.userId,
+      viewName: op.viewName,
+    });
+    if (removed) emitPresenceChange(op.orgId, op.viewName);
+  }
 }
 
 let presenceSweepTimer: NodeJS.Timeout | null = null;
@@ -1693,8 +1817,15 @@ let presenceSweepTimer: NodeJS.Timeout | null = null;
  * Start a periodic sweep that evicts presence entries whose last
  * heartbeat is older than PRESENCE_TTL_MS. Idempotent — calling twice
  * is a no-op. The timer is `unref`'d so it doesn't block process exit.
+ *
+ * Also wires up the cross-replica presence bus (Task #405) on first
+ * call so inbound ops from other API processes apply to this replica's
+ * `presenceMap` exactly as if a local route had received them. The bus
+ * itself is a no-op without REDIS_URL, so single-process deployments
+ * see zero behaviour change.
  */
 export function startSharedViewPresenceSweeper(): void {
+  initPresenceBus(applyRemotePresenceOp);
   if (presenceSweepTimer) return;
   presenceSweepTimer = setInterval(() => {
     const now = Date.now();
