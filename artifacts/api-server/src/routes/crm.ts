@@ -1,6 +1,38 @@
 import { Router, type IRouter, type Request, type Response } from "express";
-import { db, authBranchesTable, crmAccountsTable } from "@workspace/db";
-import { and, eq, isNull } from "drizzle-orm";
+import {
+  db,
+  authBranchesTable,
+  authUsersTable,
+  crmLeadsTable,
+  crmAccountsTable,
+  crmContactsTable,
+  crmDealsTable,
+  crmDealStageHistoryTable,
+  crmPipelinesTable,
+  crmPipelineStagesTable,
+  crmActivitiesTable,
+  crmTasksTable,
+  crmCampaignsTable,
+  crmCampaignRecipientsTable,
+  crmProposalsTable,
+  crmProposalLineItemsTable,
+  crmOnboardingsTable,
+  crmOnboardingTasksTable,
+  crmPartnersTable,
+  crmPartnerReferralsTable,
+} from "@workspace/db";
+import {
+  and,
+  eq,
+  or,
+  sql,
+  desc,
+  asc,
+  inArray,
+  count,
+  isNull,
+  type SQL,
+} from "drizzle-orm";
 import { requireAuth, requirePermission } from "../middleware/auth";
 import { crmAutoSeed } from "../middleware/crm-auto-seed";
 import { crmHealthRecomputeLimiter } from "../middleware/rate-limit";
@@ -15,21 +47,198 @@ import { logger } from "../lib/logger";
 
 const router: IRouter = Router();
 
-/**
- * Every CRM route is auto-seeded on first touch (per org, per process).
- * `requireAuth` runs first so we have a JWT-derived orgId to scope to.
- */
 router.use("/crm", requireAuth, crmAutoSeed);
 
+// ---------------------------------------------------------------------------
+// Drizzle insert/update payload aliases. Using $inferInsert keeps the
+// `.set()` calls type-checked against each table's exact column shape so we
+// don't fall back to `any`-typed payloads.
+// ---------------------------------------------------------------------------
+type LeadInsert         = typeof crmLeadsTable.$inferInsert;
+type AccountInsert      = typeof crmAccountsTable.$inferInsert;
+type ContactInsert      = typeof crmContactsTable.$inferInsert;
+type DealInsert         = typeof crmDealsTable.$inferInsert;
+type PipelineInsert     = typeof crmPipelinesTable.$inferInsert;
+type StageInsert        = typeof crmPipelineStagesTable.$inferInsert;
+type CampaignInsert     = typeof crmCampaignsTable.$inferInsert;
+type ProposalInsert     = typeof crmProposalsTable.$inferInsert;
+type ProposalLineInsert = typeof crmProposalLineItemsTable.$inferInsert;
+type OnboardingInsert   = typeof crmOnboardingsTable.$inferInsert;
+type OnboardingTaskInsert = typeof crmOnboardingTasksTable.$inferInsert;
+type PartnerInsert      = typeof crmPartnersTable.$inferInsert;
+
+type ProposalLineItemInput = {
+  itemName?: unknown;
+  description?: unknown;
+  quantity?: unknown;
+  unitPrice?: unknown;
+  discountPercent?: unknown;
+  total?: unknown;
+};
+
+// ---------------------------------------------------------------------------
+// Helpers
+// ---------------------------------------------------------------------------
+
+const MAX_LIMIT = 200;
+const DEFAULT_LIMIT = 50;
+
+function parseLimitOffset(req: Request): { limit: number; offset: number } {
+  const rawLimit = Number(req.query.limit);
+  const rawOffset = Number(req.query.offset);
+  const limit = Number.isFinite(rawLimit) && rawLimit > 0 ? Math.min(Math.floor(rawLimit), MAX_LIMIT) : DEFAULT_LIMIT;
+  const offset = Number.isFinite(rawOffset) && rawOffset >= 0 ? Math.floor(rawOffset) : 0;
+  return { limit, offset };
+}
+
+function parseId(raw: unknown): number | null {
+  const n = Number(raw);
+  return Number.isInteger(n) && n > 0 ? n : null;
+}
+
+function badId(res: Response, label = "id"): void {
+  res.status(400).json({ error: `Invalid ${label}` });
+}
+
+function notFound(res: Response, label = "Resource"): void {
+  res.status(404).json({ error: `${label} not found` });
+}
+
+function generateNumber(prefix: string): string {
+  const t = Date.now().toString(36).toUpperCase();
+  const r = Math.random().toString(36).slice(2, 6).toUpperCase();
+  return `${prefix}-${t}-${r}`;
+}
+
+function nowIso(): Date {
+  return new Date();
+}
+
+function num(v: unknown): number | null | undefined {
+  if (v === undefined) return undefined;
+  if (v === null || v === "") return null;
+  const n = Number(v);
+  return Number.isFinite(n) ? n : undefined;
+}
+
+function decimal(v: unknown): string | null | undefined {
+  const n = num(v);
+  if (n === undefined) return undefined;
+  if (n === null) return null;
+  return String(n);
+}
+
+function str(v: unknown): string | null | undefined {
+  if (v === undefined) return undefined;
+  if (v === null) return null;
+  const s = String(v).trim();
+  return s.length === 0 ? null : s;
+}
+
+function bool(v: unknown): boolean | null | undefined {
+  if (v === undefined) return undefined;
+  if (v === null) return null;
+  if (typeof v === "boolean") return v;
+  if (v === "true" || v === 1 || v === "1") return true;
+  if (v === "false" || v === 0 || v === "0") return false;
+  return undefined;
+}
+
+function dateStr(v: unknown): string | null | undefined {
+  if (v === undefined) return undefined;
+  if (v === null || v === "") return null;
+  const d = new Date(String(v));
+  if (Number.isNaN(d.getTime())) return undefined;
+  return d.toISOString().slice(0, 10);
+}
+
+function tsValue(v: unknown): Date | null | undefined {
+  if (v === undefined) return undefined;
+  if (v === null || v === "") return null;
+  const d = new Date(String(v));
+  return Number.isNaN(d.getTime()) ? undefined : d;
+}
+
+function searchClause(q: string, cols: SQL[]): SQL | undefined {
+  const term = `%${q.replace(/[%_]/g, m => `\\${m}`)}%`;
+  const parts = cols.map(c => sql`${c} ILIKE ${term}`);
+  if (parts.length === 0) return undefined;
+  return parts.length === 1 ? parts[0] : (or(...parts) as SQL);
+}
+
+// ---------------------------------------------------------------------------
+// Foreign-key validators. Every CRM resource is org-scoped; FKs that come
+// from the request body must be confirmed to belong to the caller's org
+// before being persisted. Otherwise a malicious or buggy client could link
+// records across organisations and either leak metadata via subsequent
+// joins or stash data behind another tenant's permissions.
+// ---------------------------------------------------------------------------
+
+async function isAccountInOrg(orgId: number, id: number): Promise<boolean> {
+  const [r] = await db.select({ id: crmAccountsTable.id }).from(crmAccountsTable)
+    .where(and(eq(crmAccountsTable.id, id), eq(crmAccountsTable.orgId, orgId), isNull(crmAccountsTable.deletedAt)))
+    .limit(1);
+  return !!r;
+}
+async function isContactInOrg(orgId: number, id: number): Promise<boolean> {
+  const [r] = await db.select({ id: crmContactsTable.id }).from(crmContactsTable)
+    .where(and(eq(crmContactsTable.id, id), eq(crmContactsTable.orgId, orgId), isNull(crmContactsTable.deletedAt)))
+    .limit(1);
+  return !!r;
+}
+async function isDealInOrg(orgId: number, id: number): Promise<boolean> {
+  const [r] = await db.select({ id: crmDealsTable.id }).from(crmDealsTable)
+    .where(and(eq(crmDealsTable.id, id), eq(crmDealsTable.orgId, orgId), isNull(crmDealsTable.deletedAt)))
+    .limit(1);
+  return !!r;
+}
+async function isPipelineInOrg(orgId: number, id: number): Promise<boolean> {
+  const [r] = await db.select({ id: crmPipelinesTable.id }).from(crmPipelinesTable)
+    .where(and(eq(crmPipelinesTable.id, id), eq(crmPipelinesTable.orgId, orgId)))
+    .limit(1);
+  return !!r;
+}
+async function isCampaignInOrg(orgId: number, id: number): Promise<boolean> {
+  const [r] = await db.select({ id: crmCampaignsTable.id }).from(crmCampaignsTable)
+    .where(and(eq(crmCampaignsTable.id, id), eq(crmCampaignsTable.orgId, orgId)))
+    .limit(1);
+  return !!r;
+}
+async function isLeadInOrg(orgId: number, id: number): Promise<boolean> {
+  const [r] = await db.select({ id: crmLeadsTable.id }).from(crmLeadsTable)
+    .where(and(eq(crmLeadsTable.id, id), eq(crmLeadsTable.orgId, orgId), isNull(crmLeadsTable.deletedAt)))
+    .limit(1);
+  return !!r;
+}
 /**
- * POST /api/crm/bootstrap
- *
- * Admin-only re-trigger of the CRM seed. Idempotent — safe to call any
- * number of times. Defaults to the caller's org, but org_admin / super_admin
- * may target a different org via `?orgId=` (handy for ops re-runs after a
- * partial migration). The `branchId` body field is optional and only
- * affects the default sales team's `branch_id`.
+ * A "user is in org" check that also accepts users with no orgId (super
+ * admins). The caller's user already passed `requireAuth`; here we're only
+ * gating FK assignments to *other* users.
  */
+async function isUserInOrg(orgId: number, id: number): Promise<boolean> {
+  const [r] = await db.select({ id: authUsersTable.id, orgId: authUsersTable.orgId })
+    .from(authUsersTable).where(eq(authUsersTable.id, id)).limit(1);
+  if (!r) return false;
+  return r.orgId === null || r.orgId === orgId;
+}
+
+/** Helper to validate an optional FK and short-circuit with 400 if invalid. */
+async function validateOptionalFk(
+  res: Response,
+  field: string,
+  value: number | null | undefined,
+  check: (id: number) => Promise<boolean>,
+): Promise<boolean> {
+  if (value == null) return true;
+  if (await check(value)) return true;
+  res.status(400).json({ error: `Invalid ${field}: not found in this organisation`, fields: { [field]: "Invalid" } });
+  return false;
+}
+
+// ===========================================================================
+// POST /api/crm/bootstrap (existing manual reseed)
+// ===========================================================================
+
 router.post(
   "/crm/bootstrap",
   requirePermission("crm"),
@@ -63,9 +272,6 @@ router.post(
         res.status(400).json({ error: "Invalid branchId" });
         return;
       }
-      // Tenancy guard: the branch must belong to the org we're seeding —
-      // otherwise we'd plant a default sales team that links a branch from
-      // a different tenant, violating multi-tenant integrity.
       const [branch] = await db
         .select({ id: authBranchesTable.id, orgId: authBranchesTable.orgId })
         .from(authBranchesTable)
@@ -82,10 +288,6 @@ router.post(
     }
 
     try {
-      // Force a re-run by clearing only this org's cache entry. We re-use
-      // the test helper because it's the cheapest correct option (clearing
-      // the whole map does no harm — it just means other orgs will re-run
-      // their cheap idempotent seed on the next first-touch call).
       _resetCrmSeedCache();
       const result = await seedCrmForOrg(
         targetOrgId,
@@ -99,6 +301,12 @@ router.post(
     }
   },
 );
+
+// ---------------------------------------------------------------------------
+// All other CRM routes share the same auth/permission posture.
+// ---------------------------------------------------------------------------
+
+router.use("/crm", requirePermission("crm"));
 
 /**
  * GET /api/crm/accounts/:id/health
@@ -118,10 +326,15 @@ router.post(
  *     ids exist in another org.
  *   - 400 when the id parameter is not a positive integer.
  *   - 401 / 403 when auth or RBAC fails (handled by upstream middleware).
+ *
+ * NOTE: This handler must remain registered ahead of the generic CRM CRUD
+ * routes added in Task #559 so it wins the route-matching race over the
+ * fallback `/crm/accounts/:id/health` endpoint that reads from the
+ * `crmAccountHealthScores` table directly. The Account 360 card depends
+ * on the richer snapshot shape this service returns.
  */
 router.get(
   "/crm/accounts/:id/health",
-  requirePermission("crm"),
   async (req: Request, res: Response) => {
     const callerOrgId = requireUserOrgId(req, res);
     if (callerOrgId === null) return;
@@ -227,5 +440,2538 @@ router.post(
     }
   },
 );
+
+// ===========================================================================
+// LEADS
+// ===========================================================================
+
+router.get("/crm/leads", async (req, res) => {
+  const orgId = requireUserOrgId(req, res); if (orgId === null) return;
+  const { limit, offset } = parseLimitOffset(req);
+  const search = String(req.query.search ?? "").trim();
+  const status = String(req.query.status ?? "").trim();
+  const source = String(req.query.source ?? "").trim();
+
+  const filters: SQL[] = [eq(crmLeadsTable.orgId, orgId), isNull(crmLeadsTable.deletedAt)];
+  if (status) filters.push(eq(crmLeadsTable.leadStatus, status));
+  if (source) filters.push(eq(crmLeadsTable.leadSource, source));
+  if (search) {
+    const cl = searchClause(search, [
+      sql`${crmLeadsTable.leadName}`,
+      sql`${crmLeadsTable.companyName}`,
+      sql`${crmLeadsTable.email}`,
+      sql`${crmLeadsTable.phone}`,
+    ]);
+    if (cl) filters.push(cl);
+  }
+  const where = and(...filters);
+
+  const rows = await db
+    .select({
+      id: crmLeadsTable.id,
+      leadNumber: crmLeadsTable.leadNumber,
+      leadName: crmLeadsTable.leadName,
+      companyName: crmLeadsTable.companyName,
+      designation: crmLeadsTable.designation,
+      phone: crmLeadsTable.phone,
+      email: crmLeadsTable.email,
+      city: crmLeadsTable.city,
+      state: crmLeadsTable.state,
+      leadSource: crmLeadsTable.leadSource,
+      leadStatus: crmLeadsTable.leadStatus,
+      leadRating: crmLeadsTable.leadRating,
+      productInterest: crmLeadsTable.productInterest,
+      estimatedValue: crmLeadsTable.estimatedValue,
+      assignedTo: crmLeadsTable.assignedTo,
+      assignedToName: authUsersTable.fullName,
+      isQualified: crmLeadsTable.isQualified,
+      convertedAt: crmLeadsTable.convertedAt,
+      convertedAccountId: crmLeadsTable.convertedAccountId,
+      convertedDealId: crmLeadsTable.convertedDealId,
+      aiScore: crmLeadsTable.aiScore,
+      aiScoreGrade: crmLeadsTable.aiScoreGrade,
+      aiScoreReason: crmLeadsTable.aiScoreReason,
+      aiNextAction: crmLeadsTable.aiNextAction,
+      description: crmLeadsTable.description,
+      campaignId: crmLeadsTable.campaignId,
+      visibility: crmLeadsTable.visibility,
+      createdAt: crmLeadsTable.createdAt,
+      updatedAt: crmLeadsTable.updatedAt,
+    })
+    .from(crmLeadsTable)
+    .leftJoin(authUsersTable, and(
+      eq(authUsersTable.id, crmLeadsTable.assignedTo),
+      // Belt-and-braces — the assignedTo FK was validated on write, but the
+      // join is also constrained so a stale cross-org id cannot leak names.
+      or(eq(authUsersTable.orgId, orgId), isNull(authUsersTable.orgId)),
+    ))
+    .where(where)
+    .orderBy(desc(crmLeadsTable.createdAt))
+    .limit(limit)
+    .offset(offset);
+
+  const [{ value: total }] = await db
+    .select({ value: count() })
+    .from(crmLeadsTable)
+    .where(where);
+
+  res.json({ rows, total: Number(total ?? 0), limit, offset });
+});
+
+router.get("/crm/leads/:id", async (req, res) => {
+  const orgId = requireUserOrgId(req, res); if (orgId === null) return;
+  const id = parseId(req.params.id); if (!id) return badId(res);
+  const [row] = await db
+    .select({
+      id: crmLeadsTable.id,
+      leadNumber: crmLeadsTable.leadNumber,
+      leadName: crmLeadsTable.leadName,
+      companyName: crmLeadsTable.companyName,
+      designation: crmLeadsTable.designation,
+      phone: crmLeadsTable.phone,
+      email: crmLeadsTable.email,
+      city: crmLeadsTable.city,
+      state: crmLeadsTable.state,
+      leadSource: crmLeadsTable.leadSource,
+      leadStatus: crmLeadsTable.leadStatus,
+      leadRating: crmLeadsTable.leadRating,
+      productInterest: crmLeadsTable.productInterest,
+      estimatedValue: crmLeadsTable.estimatedValue,
+      assignedTo: crmLeadsTable.assignedTo,
+      assignedToName: authUsersTable.fullName,
+      isQualified: crmLeadsTable.isQualified,
+      convertedAt: crmLeadsTable.convertedAt,
+      convertedAccountId: crmLeadsTable.convertedAccountId,
+      convertedDealId: crmLeadsTable.convertedDealId,
+      aiScore: crmLeadsTable.aiScore,
+      aiScoreGrade: crmLeadsTable.aiScoreGrade,
+      aiScoreReason: crmLeadsTable.aiScoreReason,
+      aiNextAction: crmLeadsTable.aiNextAction,
+      description: crmLeadsTable.description,
+      campaignId: crmLeadsTable.campaignId,
+      visibility: crmLeadsTable.visibility,
+      createdAt: crmLeadsTable.createdAt,
+      updatedAt: crmLeadsTable.updatedAt,
+    })
+    .from(crmLeadsTable)
+    .leftJoin(authUsersTable, and(
+      eq(authUsersTable.id, crmLeadsTable.assignedTo),
+      or(eq(authUsersTable.orgId, orgId), isNull(authUsersTable.orgId)),
+    ))
+    .where(and(eq(crmLeadsTable.id, id), eq(crmLeadsTable.orgId, orgId), isNull(crmLeadsTable.deletedAt)))
+    .limit(1);
+  if (!row) return notFound(res, "Lead");
+  res.json(row);
+});
+
+router.post("/crm/leads", async (req, res) => {
+  const orgId = requireUserOrgId(req, res); if (orgId === null) return;
+  const body = req.body ?? {};
+  const leadName = str(body.leadName);
+  if (!leadName) {
+    res.status(400).json({ error: "leadName is required", fields: { leadName: "Required" } });
+    return;
+  }
+  const assignedTo = num(body.assignedTo) ?? null;
+  const campaignId = num(body.campaignId) ?? null;
+  if (!(await validateOptionalFk(res, "assignedTo", assignedTo, id => isUserInOrg(orgId, id)))) return;
+  if (!(await validateOptionalFk(res, "campaignId", campaignId, id => isCampaignInOrg(orgId, id)))) return;
+
+  const userId = req.user?.userId ?? null;
+  const branchId = req.user?.branchId ?? null;
+  const insert: LeadInsert = {
+    orgId,
+    branchId,
+    visibility: str(body.visibility) ?? "branch",
+    leadNumber: str(body.leadNumber) ?? generateNumber("LD"),
+    leadName,
+    companyName: str(body.companyName) ?? null,
+    designation: str(body.designation) ?? null,
+    phone: str(body.phone) ?? null,
+    email: str(body.email) ?? null,
+    city: str(body.city) ?? null,
+    state: str(body.state) ?? null,
+    leadSource: str(body.leadSource) ?? null,
+    leadStatus: str(body.leadStatus) ?? "new",
+    leadRating: str(body.leadRating) ?? null,
+    productInterest: str(body.productInterest) ?? null,
+    estimatedValue: decimal(body.estimatedValue) ?? null,
+    assignedTo,
+    description: str(body.description) ?? null,
+    campaignId,
+    createdBy: userId,
+    updatedBy: userId,
+  };
+  const [inserted] = await db.insert(crmLeadsTable).values(insert).returning();
+  res.status(201).json(inserted);
+});
+
+router.put("/crm/leads/:id", async (req, res) => {
+  const orgId = requireUserOrgId(req, res); if (orgId === null) return;
+  const id = parseId(req.params.id); if (!id) return badId(res);
+  const body = req.body ?? {};
+  const userId = req.user?.userId ?? null;
+
+  const assignedTo = num(body.assignedTo);
+  if (assignedTo !== undefined && assignedTo !== null) {
+    if (!(await isUserInOrg(orgId, assignedTo))) {
+      res.status(400).json({ error: "Invalid assignedTo: user not in this organisation", fields: { assignedTo: "Invalid" } });
+      return;
+    }
+  }
+
+  const updates: Partial<LeadInsert> = { updatedBy: userId, updatedAt: nowIso() };
+  const ln = str(body.leadName); if (ln) updates.leadName = ln;
+  const cn = str(body.companyName); if (cn !== undefined) updates.companyName = cn;
+  const ds = str(body.designation); if (ds !== undefined) updates.designation = ds;
+  const ph = str(body.phone); if (ph !== undefined) updates.phone = ph;
+  const em = str(body.email); if (em !== undefined) updates.email = em;
+  const ct = str(body.city); if (ct !== undefined) updates.city = ct;
+  const st = str(body.state); if (st !== undefined) updates.state = st;
+  const ls = str(body.leadSource); if (ls !== undefined) updates.leadSource = ls;
+  const lst = str(body.leadStatus); if (lst) updates.leadStatus = lst;
+  const lr = str(body.leadRating); if (lr !== undefined) updates.leadRating = lr;
+  const pi = str(body.productInterest); if (pi !== undefined) updates.productInterest = pi;
+  const ev = decimal(body.estimatedValue); if (ev !== undefined) updates.estimatedValue = ev;
+  if (assignedTo !== undefined) updates.assignedTo = assignedTo;
+  const desc_ = str(body.description); if (desc_ !== undefined) updates.description = desc_;
+  const iq = bool(body.isQualified); if (iq !== undefined && iq !== null) updates.isQualified = iq;
+  const vis = str(body.visibility); if (vis) updates.visibility = vis;
+
+  const [updated] = await db.update(crmLeadsTable).set(updates)
+    .where(and(eq(crmLeadsTable.id, id), eq(crmLeadsTable.orgId, orgId), isNull(crmLeadsTable.deletedAt)))
+    .returning();
+  if (!updated) return notFound(res, "Lead");
+  res.json(updated);
+});
+
+router.delete("/crm/leads/:id", async (req, res) => {
+  const orgId = requireUserOrgId(req, res); if (orgId === null) return;
+  const id = parseId(req.params.id); if (!id) return badId(res);
+  const [deleted] = await db.update(crmLeadsTable)
+    .set({ deletedAt: nowIso() })
+    .where(and(eq(crmLeadsTable.id, id), eq(crmLeadsTable.orgId, orgId), isNull(crmLeadsTable.deletedAt)))
+    .returning({ id: crmLeadsTable.id });
+  if (!deleted) return notFound(res, "Lead");
+  res.json({ ok: true });
+});
+
+router.post("/crm/leads/:id/assign", async (req, res) => {
+  const orgId = requireUserOrgId(req, res); if (orgId === null) return;
+  const id = parseId(req.params.id); if (!id) return badId(res);
+  const userId = parseId(req.body?.userId);
+  if (!userId) {
+    res.status(400).json({ error: "userId is required", fields: { userId: "Required" } });
+    return;
+  }
+  if (!(await isUserInOrg(orgId, userId))) {
+    res.status(400).json({ error: "userId does not belong to this organisation", fields: { userId: "Invalid" } });
+    return;
+  }
+  const [updated] = await db.update(crmLeadsTable)
+    .set({ assignedTo: userId, assignedAt: nowIso(), updatedBy: req.user?.userId ?? null, updatedAt: nowIso() })
+    .where(and(eq(crmLeadsTable.id, id), eq(crmLeadsTable.orgId, orgId), isNull(crmLeadsTable.deletedAt)))
+    .returning();
+  if (!updated) return notFound(res, "Lead");
+  res.json(updated);
+});
+
+router.get("/crm/leads/:id/activities", async (req, res) => {
+  const orgId = requireUserOrgId(req, res); if (orgId === null) return;
+  const id = parseId(req.params.id); if (!id) return badId(res);
+  const { limit, offset } = parseLimitOffset(req);
+  const where = and(eq(crmActivitiesTable.orgId, orgId), eq(crmActivitiesTable.leadId, id));
+  const rows = await db
+    .select({
+      id: crmActivitiesTable.id,
+      activityType: crmActivitiesTable.activityType,
+      subject: crmActivitiesTable.subject,
+      description: crmActivitiesTable.description,
+      accountId: crmActivitiesTable.accountId,
+      contactId: crmActivitiesTable.contactId,
+      dealId: crmActivitiesTable.dealId,
+      leadId: crmActivitiesTable.leadId,
+      performedBy: crmActivitiesTable.assignedTo,
+      performedByName: authUsersTable.fullName,
+      performedAt: crmActivitiesTable.completedAt,
+      createdAt: crmActivitiesTable.createdAt,
+    })
+    .from(crmActivitiesTable)
+    .leftJoin(authUsersTable, and(
+      eq(authUsersTable.id, crmActivitiesTable.assignedTo),
+      or(eq(authUsersTable.orgId, orgId), isNull(authUsersTable.orgId)),
+    ))
+    .where(where)
+    .orderBy(desc(crmActivitiesTable.createdAt))
+    .limit(limit).offset(offset);
+  const [{ value: total }] = await db.select({ value: count() }).from(crmActivitiesTable).where(where);
+  res.json({ rows, total: Number(total ?? 0), limit, offset });
+});
+
+router.post("/crm/leads/:id/convert", async (req, res) => {
+  const orgId = requireUserOrgId(req, res); if (orgId === null) return;
+  const id = parseId(req.params.id); if (!id) return badId(res);
+  const body = req.body ?? {};
+  const userId = req.user?.userId ?? null;
+  const branchId = req.user?.branchId ?? null;
+
+  const [lead] = await db.select().from(crmLeadsTable)
+    .where(and(eq(crmLeadsTable.id, id), eq(crmLeadsTable.orgId, orgId), isNull(crmLeadsTable.deletedAt)))
+    .limit(1);
+  if (!lead) return notFound(res, "Lead");
+  if (lead.convertedAt && lead.convertedAccountId && lead.convertedDealId) {
+    res.json({ accountId: lead.convertedAccountId, dealId: lead.convertedDealId });
+    return;
+  }
+
+  const [pipeline] = await db.select().from(crmPipelinesTable)
+    .where(and(eq(crmPipelinesTable.orgId, orgId), eq(crmPipelinesTable.isActive, true)))
+    .orderBy(desc(crmPipelinesTable.isDefault), asc(crmPipelinesTable.id))
+    .limit(1);
+  if (!pipeline) {
+    res.status(400).json({ error: "No active CRM pipeline configured" });
+    return;
+  }
+  const [firstStage] = await db.select().from(crmPipelineStagesTable)
+    .where(and(
+      eq(crmPipelineStagesTable.pipelineId, pipeline.id),
+      eq(crmPipelineStagesTable.isActive, true),
+    ))
+    .orderBy(asc(crmPipelineStagesTable.displayOrder))
+    .limit(1);
+  if (!firstStage) {
+    res.status(400).json({ error: "Pipeline has no stages configured" });
+    return;
+  }
+
+  const accountName = str(body.accountName) ?? lead.companyName ?? lead.leadName;
+  const accountInsert: AccountInsert = {
+    orgId,
+    branchId,
+    accountName,
+    industry: null,
+    primaryPhone: lead.phone,
+    primaryEmail: lead.email,
+    city: lead.city,
+    state: lead.state,
+    accountStatus: "active",
+    leadSource: lead.leadSource,
+    assignedTo: lead.assignedTo,
+    createdBy: userId,
+    updatedBy: userId,
+  };
+  const [account] = await db.insert(crmAccountsTable).values(accountInsert).returning();
+
+  const dealValue = decimal(body.estimatedValue) ?? (lead.estimatedValue ? String(lead.estimatedValue) : null);
+  const dealName = str(body.dealName) ?? `${accountName} – ${lead.productInterest ?? "Opportunity"}`;
+  const probabilityPct = firstStage.probabilityPct ?? 0;
+  const weighted = dealValue ? String((Number(dealValue) * probabilityPct) / 100) : null;
+  const ownerId = lead.assignedTo ?? userId ?? 0;
+  const dealInsert: DealInsert = {
+    orgId,
+    branchId,
+    dealNumber: generateNumber("DL"),
+    accountId: account.id,
+    pipelineId: pipeline.id,
+    stageId: firstStage.id,
+    convertedFromLead: lead.id,
+    dealName,
+    productInterest: lead.productInterest ?? null,
+    dealValue: dealValue ?? null,
+    probabilityPct,
+    weightedValue: weighted,
+    dealStatus: "open",
+    assignedTo: ownerId,
+    createdBy: userId,
+    updatedBy: userId,
+  };
+  const [deal] = await db.insert(crmDealsTable).values(dealInsert).returning();
+
+  await db.update(crmLeadsTable).set({
+    convertedAt: nowIso(),
+    convertedAccountId: account.id,
+    convertedDealId: deal.id,
+    convertedBy: userId,
+    leadStatus: "converted",
+    isQualified: true,
+    updatedBy: userId,
+    updatedAt: nowIso(),
+  }).where(eq(crmLeadsTable.id, lead.id));
+
+  res.status(201).json({ accountId: account.id, dealId: deal.id });
+});
+
+// ===========================================================================
+// ACCOUNTS
+// ===========================================================================
+
+const accountSelect = {
+  id: crmAccountsTable.id,
+  accountNumber: crmAccountsTable.accountCode,
+  accountName: crmAccountsTable.accountName,
+  accountType: crmAccountsTable.accountType,
+  industry: crmAccountsTable.industry,
+  website: crmAccountsTable.website,
+  phone: crmAccountsTable.primaryPhone,
+  email: crmAccountsTable.primaryEmail,
+  billingCity: crmAccountsTable.city,
+  billingState: crmAccountsTable.state,
+  annualRevenue: crmAccountsTable.annualRevenue,
+  employeeCount: crmAccountsTable.noOfEmployees,
+  ownerId: crmAccountsTable.assignedTo,
+  ownerName: authUsersTable.fullName,
+  status: crmAccountsTable.accountStatus,
+  visibility: crmAccountsTable.visibility,
+  createdAt: crmAccountsTable.createdAt,
+  updatedAt: crmAccountsTable.updatedAt,
+} as const;
+
+router.get("/crm/accounts", async (req, res) => {
+  const orgId = requireUserOrgId(req, res); if (orgId === null) return;
+  const { limit, offset } = parseLimitOffset(req);
+  const search = String(req.query.search ?? "").trim();
+  const status = String(req.query.status ?? "").trim();
+
+  const filters: SQL[] = [eq(crmAccountsTable.orgId, orgId), isNull(crmAccountsTable.deletedAt)];
+  if (status) filters.push(eq(crmAccountsTable.accountStatus, status));
+  if (search) {
+    const cl = searchClause(search, [
+      sql`${crmAccountsTable.accountName}`,
+      sql`${crmAccountsTable.primaryEmail}`,
+      sql`${crmAccountsTable.primaryPhone}`,
+      sql`${crmAccountsTable.city}`,
+    ]);
+    if (cl) filters.push(cl);
+  }
+  const where = and(...filters);
+
+  const rows = await db.select(accountSelect)
+    .from(crmAccountsTable)
+    .leftJoin(authUsersTable, and(
+      eq(authUsersTable.id, crmAccountsTable.assignedTo),
+      or(eq(authUsersTable.orgId, orgId), isNull(authUsersTable.orgId)),
+    ))
+    .where(where)
+    .orderBy(desc(crmAccountsTable.createdAt))
+    .limit(limit).offset(offset);
+  const [{ value: total }] = await db.select({ value: count() }).from(crmAccountsTable).where(where);
+  res.json({ rows, total: Number(total ?? 0), limit, offset });
+});
+
+router.get("/crm/accounts/:id", async (req, res) => {
+  const orgId = requireUserOrgId(req, res); if (orgId === null) return;
+  const id = parseId(req.params.id); if (!id) return badId(res);
+  const [row] = await db.select(accountSelect)
+    .from(crmAccountsTable)
+    .leftJoin(authUsersTable, and(
+      eq(authUsersTable.id, crmAccountsTable.assignedTo),
+      or(eq(authUsersTable.orgId, orgId), isNull(authUsersTable.orgId)),
+    ))
+    .where(and(eq(crmAccountsTable.id, id), eq(crmAccountsTable.orgId, orgId), isNull(crmAccountsTable.deletedAt)))
+    .limit(1);
+  if (!row) return notFound(res, "Account");
+  res.json(row);
+});
+
+router.post("/crm/accounts", async (req, res) => {
+  const orgId = requireUserOrgId(req, res); if (orgId === null) return;
+  const body = req.body ?? {};
+  const accountName = str(body.accountName);
+  if (!accountName) {
+    res.status(400).json({ error: "accountName is required", fields: { accountName: "Required" } });
+    return;
+  }
+  const ownerId = num(body.ownerId) ?? null;
+  if (!(await validateOptionalFk(res, "ownerId", ownerId, id => isUserInOrg(orgId, id)))) return;
+
+  const userId = req.user?.userId ?? null;
+  const branchId = req.user?.branchId ?? null;
+  const insert: AccountInsert = {
+    orgId,
+    branchId,
+    accountName,
+    accountCode: str(body.accountNumber) ?? generateNumber("AC"),
+    accountType: str(body.accountType) ?? null,
+    industry: str(body.industry) ?? null,
+    website: str(body.website) ?? null,
+    primaryPhone: str(body.phone) ?? null,
+    primaryEmail: str(body.email) ?? null,
+    city: str(body.billingCity) ?? null,
+    state: str(body.billingState) ?? null,
+    annualRevenue: decimal(body.annualRevenue) ?? null,
+    noOfEmployees: num(body.employeeCount) ?? null,
+    assignedTo: ownerId,
+    accountStatus: str(body.status) ?? "active",
+    visibility: str(body.visibility) ?? "branch",
+    createdBy: userId,
+    updatedBy: userId,
+  };
+  const [inserted] = await db.insert(crmAccountsTable).values(insert).returning();
+  res.status(201).json(inserted);
+});
+
+router.put("/crm/accounts/:id", async (req, res) => {
+  const orgId = requireUserOrgId(req, res); if (orgId === null) return;
+  const id = parseId(req.params.id); if (!id) return badId(res);
+  const body = req.body ?? {};
+  const userId = req.user?.userId ?? null;
+
+  const ownerId = num(body.ownerId);
+  if (ownerId !== undefined && ownerId !== null) {
+    if (!(await isUserInOrg(orgId, ownerId))) {
+      res.status(400).json({ error: "Invalid ownerId: user not in this organisation", fields: { ownerId: "Invalid" } });
+      return;
+    }
+  }
+
+  const updates: Partial<AccountInsert> = { updatedBy: userId, updatedAt: nowIso() };
+  const an = str(body.accountName); if (an) updates.accountName = an;
+  const at = str(body.accountType); if (at !== undefined) updates.accountType = at;
+  const ind = str(body.industry); if (ind !== undefined) updates.industry = ind;
+  const wb = str(body.website); if (wb !== undefined) updates.website = wb;
+  const ph = str(body.phone); if (ph !== undefined) updates.primaryPhone = ph;
+  const em = str(body.email); if (em !== undefined) updates.primaryEmail = em;
+  const ct = str(body.billingCity); if (ct !== undefined) updates.city = ct;
+  const st = str(body.billingState); if (st !== undefined) updates.state = st;
+  const ar = decimal(body.annualRevenue); if (ar !== undefined) updates.annualRevenue = ar;
+  const ec = num(body.employeeCount); if (ec !== undefined) updates.noOfEmployees = ec;
+  if (ownerId !== undefined) updates.assignedTo = ownerId;
+  const stt = str(body.status); if (stt) updates.accountStatus = stt;
+  const vis = str(body.visibility); if (vis) updates.visibility = vis;
+
+  const [updated] = await db.update(crmAccountsTable).set(updates)
+    .where(and(eq(crmAccountsTable.id, id), eq(crmAccountsTable.orgId, orgId), isNull(crmAccountsTable.deletedAt)))
+    .returning();
+  if (!updated) return notFound(res, "Account");
+  res.json(updated);
+});
+
+router.delete("/crm/accounts/:id", async (req, res) => {
+  const orgId = requireUserOrgId(req, res); if (orgId === null) return;
+  const id = parseId(req.params.id); if (!id) return badId(res);
+  const [deleted] = await db.update(crmAccountsTable)
+    .set({ deletedAt: nowIso() })
+    .where(and(eq(crmAccountsTable.id, id), eq(crmAccountsTable.orgId, orgId), isNull(crmAccountsTable.deletedAt)))
+    .returning({ id: crmAccountsTable.id });
+  if (!deleted) return notFound(res, "Account");
+  res.json({ ok: true });
+});
+
+router.post("/crm/accounts/:id/assign", async (req, res) => {
+  const orgId = requireUserOrgId(req, res); if (orgId === null) return;
+  const id = parseId(req.params.id); if (!id) return badId(res);
+  const userId = parseId(req.body?.userId);
+  if (!userId) {
+    res.status(400).json({ error: "userId is required", fields: { userId: "Required" } });
+    return;
+  }
+  if (!(await isUserInOrg(orgId, userId))) {
+    res.status(400).json({ error: "userId does not belong to this organisation", fields: { userId: "Invalid" } });
+    return;
+  }
+  const [updated] = await db.update(crmAccountsTable)
+    .set({ assignedTo: userId, updatedBy: req.user?.userId ?? null, updatedAt: nowIso() })
+    .where(and(eq(crmAccountsTable.id, id), eq(crmAccountsTable.orgId, orgId), isNull(crmAccountsTable.deletedAt)))
+    .returning();
+  if (!updated) return notFound(res, "Account");
+  res.json(updated);
+});
+
+router.get("/crm/accounts/:id/contacts", async (req, res) => {
+  const orgId = requireUserOrgId(req, res); if (orgId === null) return;
+  const id = parseId(req.params.id); if (!id) return badId(res);
+  const where = and(
+    eq(crmContactsTable.orgId, orgId),
+    eq(crmContactsTable.accountId, id),
+    isNull(crmContactsTable.deletedAt),
+  );
+  const rows = await db.select({
+    id: crmContactsTable.id,
+    accountId: crmContactsTable.accountId,
+    firstName: crmContactsTable.firstName,
+    lastName: crmContactsTable.lastName,
+    fullName: crmContactsTable.fullName,
+    designation: crmContactsTable.designation,
+    email: crmContactsTable.primaryEmail,
+    phone: crmContactsTable.primaryPhone,
+    mobile: crmContactsTable.secondaryPhone,
+    isPrimary: crmContactsTable.isPrimaryContact,
+    doNotContact: crmContactsTable.doNotContact,
+    createdAt: crmContactsTable.createdAt,
+  }).from(crmContactsTable).where(where).orderBy(desc(crmContactsTable.createdAt));
+  res.json({ rows, total: rows.length });
+});
+
+router.get("/crm/accounts/:id/deals", async (req, res) => {
+  const orgId = requireUserOrgId(req, res); if (orgId === null) return;
+  const id = parseId(req.params.id); if (!id) return badId(res);
+  const where = and(
+    eq(crmDealsTable.orgId, orgId),
+    eq(crmDealsTable.accountId, id),
+    isNull(crmDealsTable.deletedAt),
+  );
+  const rows = await db.select({
+    id: crmDealsTable.id,
+    dealNumber: crmDealsTable.dealNumber,
+    dealName: crmDealsTable.dealName,
+    accountId: crmDealsTable.accountId,
+    pipelineId: crmDealsTable.pipelineId,
+    stageId: crmDealsTable.stageId,
+    stageName: crmPipelineStagesTable.stageName,
+    stageColor: crmPipelineStagesTable.color,
+    stageProbability: crmPipelineStagesTable.probabilityPct,
+    probabilityPct: crmDealsTable.probabilityPct,
+    primaryContactId: crmDealsTable.primaryContactId,
+    dealValue: crmDealsTable.dealValue,
+    weightedValue: crmDealsTable.weightedValue,
+    recurringValue: crmDealsTable.recurringValue,
+    oneTimeValue: crmDealsTable.oneTimeValue,
+    currency: crmDealsTable.currency,
+    expectedCloseDate: crmDealsTable.expectedCloseDate,
+    actualCloseDate: crmDealsTable.actualCloseDate,
+    dealStatus: crmDealsTable.dealStatus,
+    forecastCategory: crmDealsTable.forecastCategory,
+    ownerId: crmDealsTable.assignedTo,
+    aiWinProbability: crmDealsTable.aiWinProbability,
+    aiNextBestAction: crmDealsTable.aiNextAction,
+    createdAt: crmDealsTable.createdAt,
+    updatedAt: crmDealsTable.updatedAt,
+  })
+    .from(crmDealsTable)
+    .leftJoin(crmPipelineStagesTable, and(
+      eq(crmPipelineStagesTable.id, crmDealsTable.stageId),
+      eq(crmPipelineStagesTable.orgId, orgId),
+    ))
+    .where(where).orderBy(desc(crmDealsTable.createdAt));
+  res.json({ rows, total: rows.length });
+});
+
+router.get("/crm/accounts/:id/activities", async (req, res) => {
+  const orgId = requireUserOrgId(req, res); if (orgId === null) return;
+  const id = parseId(req.params.id); if (!id) return badId(res);
+  const { limit, offset } = parseLimitOffset(req);
+  const where = and(eq(crmActivitiesTable.orgId, orgId), eq(crmActivitiesTable.accountId, id));
+  const rows = await db.select({
+    id: crmActivitiesTable.id,
+    activityType: crmActivitiesTable.activityType,
+    subject: crmActivitiesTable.subject,
+    description: crmActivitiesTable.description,
+    accountId: crmActivitiesTable.accountId,
+    contactId: crmActivitiesTable.contactId,
+    dealId: crmActivitiesTable.dealId,
+    leadId: crmActivitiesTable.leadId,
+    performedBy: crmActivitiesTable.assignedTo,
+    performedByName: authUsersTable.fullName,
+    performedAt: crmActivitiesTable.completedAt,
+    createdAt: crmActivitiesTable.createdAt,
+  })
+    .from(crmActivitiesTable)
+    .leftJoin(authUsersTable, and(
+      eq(authUsersTable.id, crmActivitiesTable.assignedTo),
+      or(eq(authUsersTable.orgId, orgId), isNull(authUsersTable.orgId)),
+    ))
+    .where(where).orderBy(desc(crmActivitiesTable.createdAt))
+    .limit(limit).offset(offset);
+  const [{ value: total }] = await db.select({ value: count() }).from(crmActivitiesTable).where(where);
+  res.json({ rows, total: Number(total ?? 0), limit, offset });
+});
+
+// NOTE: GET /crm/accounts/:id/health is registered earlier in this file (above
+// the LEADS section) using the richer `getAccountHealthSnapshot` service from
+// Task #560. The duplicate fallback handler that previously lived here has
+// been removed during the rebase to avoid two competing routes on the same
+// path.
+
+// ===========================================================================
+// CONTACTS
+// ===========================================================================
+
+const contactSelect = {
+  id: crmContactsTable.id,
+  accountId: crmContactsTable.accountId,
+  firstName: crmContactsTable.firstName,
+  lastName: crmContactsTable.lastName,
+  fullName: crmContactsTable.fullName,
+  designation: crmContactsTable.designation,
+  email: crmContactsTable.primaryEmail,
+  phone: crmContactsTable.primaryPhone,
+  mobile: crmContactsTable.secondaryPhone,
+  isPrimary: crmContactsTable.isPrimaryContact,
+  doNotContact: crmContactsTable.doNotContact,
+  createdAt: crmContactsTable.createdAt,
+} as const;
+
+router.get("/crm/contacts", async (req, res) => {
+  const orgId = requireUserOrgId(req, res); if (orgId === null) return;
+  const { limit, offset } = parseLimitOffset(req);
+  const search = String(req.query.search ?? "").trim();
+  const accountId = parseId(req.query.accountId);
+
+  const filters: SQL[] = [eq(crmContactsTable.orgId, orgId), isNull(crmContactsTable.deletedAt)];
+  if (accountId) filters.push(eq(crmContactsTable.accountId, accountId));
+  if (search) {
+    const cl = searchClause(search, [
+      sql`${crmContactsTable.firstName}`,
+      sql`${crmContactsTable.lastName}`,
+      sql`${crmContactsTable.fullName}`,
+      sql`${crmContactsTable.primaryEmail}`,
+      sql`${crmContactsTable.primaryPhone}`,
+    ]);
+    if (cl) filters.push(cl);
+  }
+  const where = and(...filters);
+  const rows = await db.select(contactSelect).from(crmContactsTable)
+    .where(where).orderBy(desc(crmContactsTable.createdAt))
+    .limit(limit).offset(offset);
+  const [{ value: total }] = await db.select({ value: count() }).from(crmContactsTable).where(where);
+  res.json({ rows, total: Number(total ?? 0), limit, offset });
+});
+
+router.get("/crm/contacts/:id", async (req, res) => {
+  const orgId = requireUserOrgId(req, res); if (orgId === null) return;
+  const id = parseId(req.params.id); if (!id) return badId(res);
+  const [row] = await db.select(contactSelect).from(crmContactsTable)
+    .where(and(
+      eq(crmContactsTable.id, id),
+      eq(crmContactsTable.orgId, orgId),
+      isNull(crmContactsTable.deletedAt),
+    )).limit(1);
+  if (!row) return notFound(res, "Contact");
+  res.json(row);
+});
+
+router.post("/crm/contacts", async (req, res) => {
+  const orgId = requireUserOrgId(req, res); if (orgId === null) return;
+  const body = req.body ?? {};
+  const firstName = str(body.firstName);
+  if (!firstName) {
+    res.status(400).json({ error: "firstName is required", fields: { firstName: "Required" } });
+    return;
+  }
+  const accountId = num(body.accountId) ?? null;
+  if (!(await validateOptionalFk(res, "accountId", accountId, id => isAccountInOrg(orgId, id)))) return;
+
+  const lastName = str(body.lastName) ?? null;
+  const fullName = str(body.fullName) ?? `${firstName}${lastName ? " " + lastName : ""}`;
+  const userId = req.user?.userId ?? null;
+  const branchId = req.user?.branchId ?? null;
+  const insert: ContactInsert = {
+    orgId, branchId,
+    accountId,
+    firstName,
+    lastName,
+    fullName,
+    designation: str(body.designation) ?? null,
+    primaryEmail: str(body.email) ?? null,
+    primaryPhone: str(body.phone) ?? null,
+    secondaryPhone: str(body.mobile) ?? null,
+    isPrimaryContact: bool(body.isPrimary) ?? false,
+    doNotContact: bool(body.doNotContact) ?? false,
+    createdBy: userId,
+    updatedBy: userId,
+  };
+  const [inserted] = await db.insert(crmContactsTable).values(insert).returning();
+  res.status(201).json(inserted);
+});
+
+router.put("/crm/contacts/:id", async (req, res) => {
+  const orgId = requireUserOrgId(req, res); if (orgId === null) return;
+  const id = parseId(req.params.id); if (!id) return badId(res);
+  const body = req.body ?? {};
+  const userId = req.user?.userId ?? null;
+
+  const accountId = num(body.accountId);
+  if (accountId !== undefined && accountId !== null) {
+    if (!(await isAccountInOrg(orgId, accountId))) {
+      res.status(400).json({ error: "Invalid accountId: account not in this organisation", fields: { accountId: "Invalid" } });
+      return;
+    }
+  }
+
+  const updates: Partial<ContactInsert> = { updatedBy: userId, updatedAt: nowIso() };
+  if (accountId !== undefined) updates.accountId = accountId;
+  const fn = str(body.firstName); if (fn) updates.firstName = fn;
+  const ln = str(body.lastName); if (ln !== undefined) updates.lastName = ln;
+  const fln = str(body.fullName); if (fln) updates.fullName = fln;
+  const ds = str(body.designation); if (ds !== undefined) updates.designation = ds;
+  const em = str(body.email); if (em !== undefined) updates.primaryEmail = em;
+  const ph = str(body.phone); if (ph !== undefined) updates.primaryPhone = ph;
+  const mb = str(body.mobile); if (mb !== undefined) updates.secondaryPhone = mb;
+  const ip = bool(body.isPrimary); if (ip !== undefined && ip !== null) updates.isPrimaryContact = ip;
+  const dnc = bool(body.doNotContact); if (dnc !== undefined && dnc !== null) updates.doNotContact = dnc;
+
+  const [updated] = await db.update(crmContactsTable).set(updates)
+    .where(and(eq(crmContactsTable.id, id), eq(crmContactsTable.orgId, orgId), isNull(crmContactsTable.deletedAt)))
+    .returning();
+  if (!updated) return notFound(res, "Contact");
+  res.json(updated);
+});
+
+router.delete("/crm/contacts/:id", async (req, res) => {
+  const orgId = requireUserOrgId(req, res); if (orgId === null) return;
+  const id = parseId(req.params.id); if (!id) return badId(res);
+  const [deleted] = await db.update(crmContactsTable)
+    .set({ deletedAt: nowIso() })
+    .where(and(eq(crmContactsTable.id, id), eq(crmContactsTable.orgId, orgId), isNull(crmContactsTable.deletedAt)))
+    .returning({ id: crmContactsTable.id });
+  if (!deleted) return notFound(res, "Contact");
+  res.json({ ok: true });
+});
+
+// ===========================================================================
+// DEALS
+// ===========================================================================
+
+const dealSelect = {
+  id: crmDealsTable.id,
+  dealNumber: crmDealsTable.dealNumber,
+  dealName: crmDealsTable.dealName,
+  accountId: crmDealsTable.accountId,
+  accountName: crmAccountsTable.accountName,
+  pipelineId: crmDealsTable.pipelineId,
+  stageId: crmDealsTable.stageId,
+  stageName: crmPipelineStagesTable.stageName,
+  stageColor: crmPipelineStagesTable.color,
+  stageProbability: crmPipelineStagesTable.probabilityPct,
+  probabilityPct: crmDealsTable.probabilityPct,
+  primaryContactId: crmDealsTable.primaryContactId,
+  dealValue: crmDealsTable.dealValue,
+  weightedValue: crmDealsTable.weightedValue,
+  recurringValue: crmDealsTable.recurringValue,
+  oneTimeValue: crmDealsTable.oneTimeValue,
+  currency: crmDealsTable.currency,
+  expectedCloseDate: crmDealsTable.expectedCloseDate,
+  actualCloseDate: crmDealsTable.actualCloseDate,
+  dealStatus: crmDealsTable.dealStatus,
+  forecastCategory: crmDealsTable.forecastCategory,
+  ownerId: crmDealsTable.assignedTo,
+  ownerName: authUsersTable.fullName,
+  aiWinProbability: crmDealsTable.aiWinProbability,
+  aiNextBestAction: crmDealsTable.aiNextAction,
+  createdAt: crmDealsTable.createdAt,
+  updatedAt: crmDealsTable.updatedAt,
+} as const;
+
+router.get("/crm/deals", async (req, res) => {
+  const orgId = requireUserOrgId(req, res); if (orgId === null) return;
+  const { limit, offset } = parseLimitOffset(req);
+  const search = String(req.query.search ?? "").trim();
+  const status = String(req.query.status ?? "").trim();
+  const pipelineId = parseId(req.query.pipelineId);
+  const stageId = parseId(req.query.stageId);
+  const ownerId = parseId(req.query.ownerId);
+
+  const filters: SQL[] = [eq(crmDealsTable.orgId, orgId), isNull(crmDealsTable.deletedAt)];
+  if (status) filters.push(eq(crmDealsTable.dealStatus, status));
+  if (pipelineId) filters.push(eq(crmDealsTable.pipelineId, pipelineId));
+  if (stageId) filters.push(eq(crmDealsTable.stageId, stageId));
+  if (ownerId) filters.push(eq(crmDealsTable.assignedTo, ownerId));
+  if (search) {
+    const cl = searchClause(search, [
+      sql`${crmDealsTable.dealName}`,
+      sql`${crmDealsTable.dealNumber}`,
+      sql`${crmAccountsTable.accountName}`,
+    ]);
+    if (cl) filters.push(cl);
+  }
+  const where = and(...filters);
+
+  const rows = await db.select(dealSelect)
+    .from(crmDealsTable)
+    .leftJoin(crmAccountsTable, and(
+      eq(crmAccountsTable.id, crmDealsTable.accountId),
+      eq(crmAccountsTable.orgId, orgId),
+    ))
+    .leftJoin(crmPipelineStagesTable, and(
+      eq(crmPipelineStagesTable.id, crmDealsTable.stageId),
+      eq(crmPipelineStagesTable.orgId, orgId),
+    ))
+    .leftJoin(authUsersTable, and(
+      eq(authUsersTable.id, crmDealsTable.assignedTo),
+      or(eq(authUsersTable.orgId, orgId), isNull(authUsersTable.orgId)),
+    ))
+    .where(where).orderBy(desc(crmDealsTable.createdAt))
+    .limit(limit).offset(offset);
+  const [{ value: total }] = await db.select({ value: count() })
+    .from(crmDealsTable)
+    .leftJoin(crmAccountsTable, and(
+      eq(crmAccountsTable.id, crmDealsTable.accountId),
+      eq(crmAccountsTable.orgId, orgId),
+    ))
+    .where(where);
+  res.json({ rows, total: Number(total ?? 0), limit, offset });
+});
+
+router.get("/crm/deals/:id", async (req, res) => {
+  const orgId = requireUserOrgId(req, res); if (orgId === null) return;
+  const id = parseId(req.params.id); if (!id) return badId(res);
+  const [row] = await db.select(dealSelect)
+    .from(crmDealsTable)
+    .leftJoin(crmAccountsTable, and(
+      eq(crmAccountsTable.id, crmDealsTable.accountId),
+      eq(crmAccountsTable.orgId, orgId),
+    ))
+    .leftJoin(crmPipelineStagesTable, and(
+      eq(crmPipelineStagesTable.id, crmDealsTable.stageId),
+      eq(crmPipelineStagesTable.orgId, orgId),
+    ))
+    .leftJoin(authUsersTable, and(
+      eq(authUsersTable.id, crmDealsTable.assignedTo),
+      or(eq(authUsersTable.orgId, orgId), isNull(authUsersTable.orgId)),
+    ))
+    .where(and(eq(crmDealsTable.id, id), eq(crmDealsTable.orgId, orgId), isNull(crmDealsTable.deletedAt)))
+    .limit(1);
+  if (!row) return notFound(res, "Deal");
+  res.json(row);
+});
+
+router.post("/crm/deals", async (req, res) => {
+  const orgId = requireUserOrgId(req, res); if (orgId === null) return;
+  const body = req.body ?? {};
+  const dealName = str(body.dealName);
+  const accountId = parseId(body.accountId);
+  let pipelineId = parseId(body.pipelineId);
+  let stageId = parseId(body.stageId);
+  if (!dealName) { res.status(400).json({ error: "dealName is required", fields: { dealName: "Required" } }); return; }
+  if (!accountId) { res.status(400).json({ error: "accountId is required", fields: { accountId: "Required" } }); return; }
+
+  if (!(await isAccountInOrg(orgId, accountId))) {
+    res.status(400).json({ error: "Invalid accountId: account not in this organisation", fields: { accountId: "Invalid" } });
+    return;
+  }
+  const primaryContactId = num(body.primaryContactId) ?? null;
+  if (!(await validateOptionalFk(res, "primaryContactId", primaryContactId, id => isContactInOrg(orgId, id)))) return;
+
+  const ownerId = num(body.ownerId) ?? num(body.assignedTo) ?? null;
+  if (!(await validateOptionalFk(res, "ownerId", ownerId, id => isUserInOrg(orgId, id)))) return;
+
+  if (!pipelineId) {
+    const [p] = await db.select({ id: crmPipelinesTable.id }).from(crmPipelinesTable)
+      .where(and(eq(crmPipelinesTable.orgId, orgId), eq(crmPipelinesTable.isActive, true)))
+      .orderBy(desc(crmPipelinesTable.isDefault), asc(crmPipelinesTable.id)).limit(1);
+    if (!p) { res.status(400).json({ error: "No active pipeline configured" }); return; }
+    pipelineId = p.id;
+  } else if (!(await isPipelineInOrg(orgId, pipelineId))) {
+    res.status(400).json({ error: "Invalid pipelineId: pipeline not in this organisation", fields: { pipelineId: "Invalid" } });
+    return;
+  }
+  if (!stageId) {
+    const [s] = await db.select({ id: crmPipelineStagesTable.id }).from(crmPipelineStagesTable)
+      .where(and(
+        eq(crmPipelineStagesTable.pipelineId, pipelineId),
+        eq(crmPipelineStagesTable.orgId, orgId),
+        eq(crmPipelineStagesTable.isActive, true),
+      ))
+      .orderBy(asc(crmPipelineStagesTable.displayOrder)).limit(1);
+    if (!s) { res.status(400).json({ error: "Pipeline has no stages configured" }); return; }
+    stageId = s.id;
+  }
+
+  const [stage] = await db.select().from(crmPipelineStagesTable)
+    .where(and(
+      eq(crmPipelineStagesTable.id, stageId),
+      eq(crmPipelineStagesTable.pipelineId, pipelineId),
+      eq(crmPipelineStagesTable.orgId, orgId),
+    )).limit(1);
+  if (!stage) { res.status(400).json({ error: "stageId does not belong to the given pipeline" }); return; }
+
+  const userId = req.user?.userId ?? null;
+  const branchId = req.user?.branchId ?? null;
+  const dv = decimal(body.dealValue) ?? decimal(body.estimatedValue) ?? null;
+  const probabilityPct = num(body.probabilityPct) ?? stage.probabilityPct ?? 0;
+  const weighted = dv ? String((Number(dv) * (probabilityPct ?? 0)) / 100) : null;
+
+  const insert: DealInsert = {
+    orgId, branchId,
+    dealNumber: str(body.dealNumber) ?? generateNumber("DL"),
+    accountId,
+    pipelineId,
+    stageId,
+    primaryContactId,
+    dealName,
+    dealValue: dv,
+    recurringValue: decimal(body.recurringValue) ?? null,
+    oneTimeValue: decimal(body.oneTimeValue) ?? null,
+    currency: str(body.currency) ?? "INR",
+    probabilityPct: probabilityPct ?? null,
+    weightedValue: weighted,
+    expectedCloseDate: dateStr(body.expectedCloseDate) ?? null,
+    dealStatus: str(body.dealStatus) ?? str(body.status) ?? "open",
+    forecastCategory: str(body.forecastCategory) ?? null,
+    assignedTo: ownerId ?? userId ?? 0,
+    createdBy: userId,
+    updatedBy: userId,
+  };
+  const [inserted] = await db.insert(crmDealsTable).values(insert).returning();
+  res.status(201).json(inserted);
+});
+
+router.put("/crm/deals/:id", async (req, res) => {
+  const orgId = requireUserOrgId(req, res); if (orgId === null) return;
+  const id = parseId(req.params.id); if (!id) return badId(res);
+  const body = req.body ?? {};
+  const userId = req.user?.userId ?? null;
+
+  const accountId = num(body.accountId);
+  if (accountId !== undefined && accountId !== null) {
+    if (!(await isAccountInOrg(orgId, accountId))) {
+      res.status(400).json({ error: "Invalid accountId: account not in this organisation", fields: { accountId: "Invalid" } });
+      return;
+    }
+  }
+  const primaryContactId = num(body.primaryContactId);
+  if (primaryContactId !== undefined && primaryContactId !== null) {
+    if (!(await isContactInOrg(orgId, primaryContactId))) {
+      res.status(400).json({ error: "Invalid primaryContactId", fields: { primaryContactId: "Invalid" } });
+      return;
+    }
+  }
+  const ownerId = num(body.ownerId) ?? num(body.assignedTo);
+  if (ownerId !== undefined && ownerId !== null) {
+    if (!(await isUserInOrg(orgId, ownerId))) {
+      res.status(400).json({ error: "Invalid ownerId: user not in this organisation", fields: { ownerId: "Invalid" } });
+      return;
+    }
+  }
+
+  const updates: Partial<DealInsert> = { updatedBy: userId, updatedAt: nowIso() };
+  const dn = str(body.dealName); if (dn) updates.dealName = dn;
+  if (accountId !== undefined && accountId !== null) updates.accountId = accountId;
+  if (primaryContactId !== undefined) updates.primaryContactId = primaryContactId;
+  const dv = decimal(body.dealValue) ?? decimal(body.estimatedValue);
+  if (dv !== undefined) updates.dealValue = dv;
+  const rv = decimal(body.recurringValue); if (rv !== undefined) updates.recurringValue = rv;
+  const ov = decimal(body.oneTimeValue); if (ov !== undefined) updates.oneTimeValue = ov;
+  const cur = str(body.currency); if (cur) updates.currency = cur;
+  const pp = num(body.probabilityPct); if (pp !== undefined) updates.probabilityPct = pp;
+  const ec = dateStr(body.expectedCloseDate); if (ec !== undefined) updates.expectedCloseDate = ec;
+  const ds = str(body.dealStatus) ?? str(body.status); if (ds) updates.dealStatus = ds;
+  const fc = str(body.forecastCategory); if (fc !== undefined) updates.forecastCategory = fc;
+  if (ownerId !== undefined && ownerId !== null) updates.assignedTo = ownerId;
+
+  if (dv !== undefined || pp !== undefined) {
+    const [existing] = await db.select({
+      dealValue: crmDealsTable.dealValue,
+      probabilityPct: crmDealsTable.probabilityPct,
+    }).from(crmDealsTable)
+      .where(and(eq(crmDealsTable.id, id), eq(crmDealsTable.orgId, orgId)))
+      .limit(1);
+    if (existing) {
+      const v = (dv === undefined || dv === null) ? existing.dealValue : dv;
+      const p = pp ?? existing.probabilityPct ?? 0;
+      const numericV = v == null ? null : Number(v);
+      updates.weightedValue = numericV == null ? null : String((numericV * (p ?? 0)) / 100);
+    }
+  }
+
+  const [updated] = await db.update(crmDealsTable).set(updates)
+    .where(and(eq(crmDealsTable.id, id), eq(crmDealsTable.orgId, orgId), isNull(crmDealsTable.deletedAt)))
+    .returning();
+  if (!updated) return notFound(res, "Deal");
+  res.json(updated);
+});
+
+router.delete("/crm/deals/:id", async (req, res) => {
+  const orgId = requireUserOrgId(req, res); if (orgId === null) return;
+  const id = parseId(req.params.id); if (!id) return badId(res);
+  const [deleted] = await db.update(crmDealsTable)
+    .set({ deletedAt: nowIso() })
+    .where(and(eq(crmDealsTable.id, id), eq(crmDealsTable.orgId, orgId), isNull(crmDealsTable.deletedAt)))
+    .returning({ id: crmDealsTable.id });
+  if (!deleted) return notFound(res, "Deal");
+  res.json({ ok: true });
+});
+
+router.put("/crm/deals/:id/stage", async (req, res) => {
+  const orgId = requireUserOrgId(req, res); if (orgId === null) return;
+  const id = parseId(req.params.id); if (!id) return badId(res);
+  const stageId = parseId(req.body?.stageId);
+  if (!stageId) { res.status(400).json({ error: "stageId is required", fields: { stageId: "Required" } }); return; }
+  const reason = str(req.body?.reason);
+
+  const [deal] = await db.select().from(crmDealsTable)
+    .where(and(eq(crmDealsTable.id, id), eq(crmDealsTable.orgId, orgId), isNull(crmDealsTable.deletedAt)))
+    .limit(1);
+  if (!deal) return notFound(res, "Deal");
+
+  const [stage] = await db.select().from(crmPipelineStagesTable)
+    .where(and(
+      eq(crmPipelineStagesTable.id, stageId),
+      eq(crmPipelineStagesTable.pipelineId, deal.pipelineId),
+      eq(crmPipelineStagesTable.orgId, orgId),
+    )).limit(1);
+  if (!stage) { res.status(400).json({ error: "stageId does not belong to this deal's pipeline" }); return; }
+
+  const userId = req.user?.userId ?? null;
+  const probabilityPct = stage.probabilityPct ?? 0;
+  const dvNum = deal.dealValue == null ? null : Number(deal.dealValue);
+  const weighted = dvNum == null ? null : String((dvNum * probabilityPct) / 100);
+
+  const newStatus =
+    stage.stageType === "won"  ? "won" :
+    stage.stageType === "lost" ? "lost" :
+    deal.dealStatus ?? "open";
+
+  const updateSet: Partial<DealInsert> = {
+    stageId: stage.id,
+    probabilityPct,
+    weightedValue: weighted,
+    dealStatus: newStatus,
+    updatedBy: userId,
+    updatedAt: nowIso(),
+    lastActivityDate: nowIso(),
+  };
+  if (stage.stageType === "won" || stage.stageType === "lost") {
+    updateSet.actualCloseDate = new Date().toISOString().slice(0, 10);
+  }
+
+  const [updated] = await db.update(crmDealsTable).set(updateSet)
+    .where(eq(crmDealsTable.id, deal.id)).returning();
+
+  try {
+    let daysInPrev: number | null = null;
+    if (deal.lastActivityDate) {
+      const ms = Date.now() - new Date(deal.lastActivityDate).getTime();
+      daysInPrev = Math.max(0, Math.round(ms / (1000 * 60 * 60 * 24)));
+    }
+    await db.insert(crmDealStageHistoryTable).values({
+      dealId: deal.id,
+      orgId,
+      fromStageId: deal.stageId,
+      toStageId: stage.id,
+      changedBy: userId,
+      daysInPrevStage: daysInPrev,
+      reason: reason ?? null,
+    });
+  } catch (err) {
+    logger.warn({ err, dealId: deal.id }, "[CRM] Stage history insert failed");
+  }
+
+  if (stage.autoCreateTask && stage.autoTaskTitle) {
+    try {
+      const due = new Date();
+      due.setDate(due.getDate() + (stage.autoTaskDueDays ?? 1));
+      await db.insert(crmTasksTable).values({
+        orgId,
+        branchId: deal.branchId,
+        dealId: deal.id,
+        accountId: deal.accountId,
+        taskTitle: stage.autoTaskTitle,
+        taskType: "auto",
+        priority: "medium",
+        status: "pending",
+        dueDate: due,
+        assignedTo: deal.assignedTo,
+        createdBy: userId,
+      });
+    } catch (err) {
+      logger.warn({ err, dealId: deal.id }, "[CRM] Auto-task insert failed");
+    }
+  }
+
+  res.json(updated);
+});
+
+async function markDealWon(req: Request, res: Response): Promise<void> {
+  const orgId = requireUserOrgId(req, res); if (orgId === null) return;
+  const id = parseId(req.params.id); if (!id) { badId(res); return; }
+  const body = req.body ?? {};
+  const userId = req.user?.userId ?? null;
+
+  const [deal] = await db.select().from(crmDealsTable)
+    .where(and(eq(crmDealsTable.id, id), eq(crmDealsTable.orgId, orgId), isNull(crmDealsTable.deletedAt)))
+    .limit(1);
+  if (!deal) return notFound(res, "Deal");
+
+  const [wonStage] = await db.select().from(crmPipelineStagesTable)
+    .where(and(
+      eq(crmPipelineStagesTable.pipelineId, deal.pipelineId),
+      eq(crmPipelineStagesTable.stageType, "won"),
+      eq(crmPipelineStagesTable.orgId, orgId),
+    ))
+    .orderBy(asc(crmPipelineStagesTable.displayOrder)).limit(1);
+
+  const closeDate = dateStr(body.closeDate) ?? new Date().toISOString().slice(0, 10);
+  const dvNum = deal.dealValue == null ? null : Number(deal.dealValue);
+  const updateSet: Partial<DealInsert> = {
+    dealStatus: "won",
+    actualCloseDate: closeDate,
+    probabilityPct: 100,
+    weightedValue: dvNum == null ? null : String(dvNum),
+    wonReason: str(body.note) ?? null,
+    updatedBy: userId,
+    updatedAt: nowIso(),
+  };
+  if (wonStage) updateSet.stageId = wonStage.id;
+  const [updated] = await db.update(crmDealsTable).set(updateSet)
+    .where(eq(crmDealsTable.id, deal.id)).returning();
+
+  if (wonStage && wonStage.id !== deal.stageId) {
+    try {
+      await db.insert(crmDealStageHistoryTable).values({
+        dealId: deal.id, orgId,
+        fromStageId: deal.stageId, toStageId: wonStage.id,
+        changedBy: userId, reason: str(body.note) ?? "Marked won",
+      });
+    } catch (err) {
+      logger.warn({ err, dealId: deal.id }, "[CRM] Won stage history insert failed");
+    }
+  }
+  res.json(updated);
+}
+
+// Both `/won` (used by the hims client) and `/mark-won` (canonical
+// REST verb) route to the same handler.
+router.post("/crm/deals/:id/won", markDealWon);
+router.post("/crm/deals/:id/mark-won", markDealWon);
+
+async function markDealLost(req: Request, res: Response): Promise<void> {
+  const orgId = requireUserOrgId(req, res); if (orgId === null) return;
+  const id = parseId(req.params.id); if (!id) { badId(res); return; }
+  const body = req.body ?? {};
+  const userId = req.user?.userId ?? null;
+
+  const [deal] = await db.select().from(crmDealsTable)
+    .where(and(eq(crmDealsTable.id, id), eq(crmDealsTable.orgId, orgId), isNull(crmDealsTable.deletedAt)))
+    .limit(1);
+  if (!deal) return notFound(res, "Deal");
+
+  const [lostStage] = await db.select().from(crmPipelineStagesTable)
+    .where(and(
+      eq(crmPipelineStagesTable.pipelineId, deal.pipelineId),
+      eq(crmPipelineStagesTable.stageType, "lost"),
+      eq(crmPipelineStagesTable.orgId, orgId),
+    ))
+    .orderBy(asc(crmPipelineStagesTable.displayOrder)).limit(1);
+
+  const updateSet: Partial<DealInsert> = {
+    dealStatus: "lost",
+    actualCloseDate: new Date().toISOString().slice(0, 10),
+    probabilityPct: 0,
+    weightedValue: "0",
+    lostReason: str(body.reason) ?? null,
+    updatedBy: userId,
+    updatedAt: nowIso(),
+  };
+  if (lostStage) updateSet.stageId = lostStage.id;
+  const [updated] = await db.update(crmDealsTable).set(updateSet)
+    .where(eq(crmDealsTable.id, deal.id)).returning();
+
+  if (lostStage && lostStage.id !== deal.stageId) {
+    try {
+      await db.insert(crmDealStageHistoryTable).values({
+        dealId: deal.id, orgId,
+        fromStageId: deal.stageId, toStageId: lostStage.id,
+        changedBy: userId, reason: str(body.reason) ?? "Marked lost",
+      });
+    } catch (err) {
+      logger.warn({ err, dealId: deal.id }, "[CRM] Lost stage history insert failed");
+    }
+  }
+  res.json(updated);
+}
+
+router.post("/crm/deals/:id/lost", markDealLost);
+router.post("/crm/deals/:id/mark-lost", markDealLost);
+
+router.get("/crm/deals/:id/activities", async (req, res) => {
+  const orgId = requireUserOrgId(req, res); if (orgId === null) return;
+  const id = parseId(req.params.id); if (!id) return badId(res);
+  const { limit, offset } = parseLimitOffset(req);
+  const where = and(eq(crmActivitiesTable.orgId, orgId), eq(crmActivitiesTable.dealId, id));
+  const rows = await db.select({
+    id: crmActivitiesTable.id,
+    activityType: crmActivitiesTable.activityType,
+    subject: crmActivitiesTable.subject,
+    description: crmActivitiesTable.description,
+    accountId: crmActivitiesTable.accountId,
+    contactId: crmActivitiesTable.contactId,
+    dealId: crmActivitiesTable.dealId,
+    leadId: crmActivitiesTable.leadId,
+    performedBy: crmActivitiesTable.assignedTo,
+    performedByName: authUsersTable.fullName,
+    performedAt: crmActivitiesTable.completedAt,
+    createdAt: crmActivitiesTable.createdAt,
+  })
+    .from(crmActivitiesTable)
+    .leftJoin(authUsersTable, and(
+      eq(authUsersTable.id, crmActivitiesTable.assignedTo),
+      or(eq(authUsersTable.orgId, orgId), isNull(authUsersTable.orgId)),
+    ))
+    .where(where).orderBy(desc(crmActivitiesTable.createdAt))
+    .limit(limit).offset(offset);
+  const [{ value: total }] = await db.select({ value: count() }).from(crmActivitiesTable).where(where);
+  res.json({ rows, total: Number(total ?? 0), limit, offset });
+});
+
+router.get("/crm/deals/:id/proposals", async (req, res) => {
+  const orgId = requireUserOrgId(req, res); if (orgId === null) return;
+  const id = parseId(req.params.id); if (!id) return badId(res);
+  const where = and(eq(crmProposalsTable.orgId, orgId), eq(crmProposalsTable.dealId, id));
+  const rows = await db.select({
+    id: crmProposalsTable.id,
+    proposalNumber: crmProposalsTable.proposalNumber,
+    proposalTitle: crmProposalsTable.proposalTitle,
+    accountId: crmProposalsTable.accountId,
+    dealId: crmProposalsTable.dealId,
+    proposalStatus: crmProposalsTable.proposalStatus,
+    versionNumber: crmProposalsTable.versionNumber,
+    validUntil: crmProposalsTable.validUntil,
+    subtotal: crmProposalsTable.subtotal,
+    taxAmount: crmProposalsTable.taxAmount,
+    discountAmount: crmProposalsTable.discountAmount,
+    discountPct: crmProposalsTable.discountPct,
+    totalAmount: crmProposalsTable.totalAmount,
+    monthlyRecurring: crmProposalsTable.monthlyRecurring,
+    annualRecurring: crmProposalsTable.annualRecurring,
+    setupFee: crmProposalsTable.setupFee,
+    publicToken: crmProposalsTable.publicLinkToken,
+    publicLink: crmProposalsTable.publicLink,
+    pdfUrl: crmProposalsTable.pdfUrl,
+    sentAt: crmProposalsTable.sentAt,
+    viewedAt: crmProposalsTable.viewedAt,
+    acceptedAt: crmProposalsTable.acceptedAt,
+    rejectedAt: crmProposalsTable.rejectedAt,
+    createdAt: crmProposalsTable.createdAt,
+  }).from(crmProposalsTable).where(where).orderBy(desc(crmProposalsTable.createdAt));
+  res.json({ rows, total: rows.length });
+});
+
+// ===========================================================================
+// PIPELINES
+// ===========================================================================
+
+router.get("/crm/pipelines", async (req, res) => {
+  const orgId = requireUserOrgId(req, res); if (orgId === null) return;
+  const pipelines = await db.select().from(crmPipelinesTable)
+    .where(eq(crmPipelinesTable.orgId, orgId))
+    .orderBy(desc(crmPipelinesTable.isDefault), asc(crmPipelinesTable.id));
+  if (pipelines.length === 0) { res.json({ rows: [] }); return; }
+  const ids = pipelines.map(p => p.id);
+  const stages = await db.select().from(crmPipelineStagesTable)
+    .where(and(eq(crmPipelineStagesTable.orgId, orgId), inArray(crmPipelineStagesTable.pipelineId, ids)))
+    .orderBy(asc(crmPipelineStagesTable.displayOrder));
+  const stagesByPipeline = new Map<number, typeof stages>();
+  for (const s of stages) {
+    const arr = stagesByPipeline.get(s.pipelineId) ?? [];
+    arr.push(s);
+    stagesByPipeline.set(s.pipelineId, arr);
+  }
+  const rows = pipelines.map(p => ({
+    ...p,
+    stages: (stagesByPipeline.get(p.id) ?? []).map(s => ({
+      ...s,
+      isWon: s.stageType === "won",
+      isLost: s.stageType === "lost",
+    })),
+  }));
+  res.json({ rows });
+});
+
+router.get("/crm/pipelines/:id", async (req, res) => {
+  const orgId = requireUserOrgId(req, res); if (orgId === null) return;
+  const id = parseId(req.params.id); if (!id) return badId(res);
+  const [pipeline] = await db.select().from(crmPipelinesTable)
+    .where(and(eq(crmPipelinesTable.id, id), eq(crmPipelinesTable.orgId, orgId)))
+    .limit(1);
+  if (!pipeline) return notFound(res, "Pipeline");
+  const stages = await db.select().from(crmPipelineStagesTable)
+    .where(and(eq(crmPipelineStagesTable.pipelineId, id), eq(crmPipelineStagesTable.orgId, orgId)))
+    .orderBy(asc(crmPipelineStagesTable.displayOrder));
+  res.json({
+    ...pipeline,
+    stages: stages.map(s => ({ ...s, isWon: s.stageType === "won", isLost: s.stageType === "lost" })),
+  });
+});
+
+router.post("/crm/pipelines", async (req, res) => {
+  const orgId = requireUserOrgId(req, res); if (orgId === null) return;
+  const body = req.body ?? {};
+  const pipelineName = str(body.pipelineName);
+  if (!pipelineName) { res.status(400).json({ error: "pipelineName is required", fields: { pipelineName: "Required" } }); return; }
+  const userId = req.user?.userId ?? null;
+  const branchId = req.user?.branchId ?? null;
+  const insert: PipelineInsert = {
+    orgId, branchId,
+    pipelineName,
+    pipelineType: str(body.pipelineType) ?? null,
+    isDefault: bool(body.isDefault) ?? false,
+    isActive: bool(body.isActive) ?? true,
+    createdBy: userId,
+  };
+  const [inserted] = await db.insert(crmPipelinesTable).values(insert).returning();
+  res.status(201).json(inserted);
+});
+
+router.put("/crm/pipelines/:id", async (req, res) => {
+  const orgId = requireUserOrgId(req, res); if (orgId === null) return;
+  const id = parseId(req.params.id); if (!id) return badId(res);
+  const body = req.body ?? {};
+  const updates: Partial<PipelineInsert> = { updatedAt: nowIso() };
+  const pn = str(body.pipelineName); if (pn) updates.pipelineName = pn;
+  const pt = str(body.pipelineType); if (pt !== undefined) updates.pipelineType = pt;
+  const isd = bool(body.isDefault); if (isd !== undefined && isd !== null) updates.isDefault = isd;
+  const isa = bool(body.isActive); if (isa !== undefined && isa !== null) updates.isActive = isa;
+  const [updated] = await db.update(crmPipelinesTable).set(updates)
+    .where(and(eq(crmPipelinesTable.id, id), eq(crmPipelinesTable.orgId, orgId)))
+    .returning();
+  if (!updated) return notFound(res, "Pipeline");
+  res.json(updated);
+});
+
+router.delete("/crm/pipelines/:id", async (req, res) => {
+  const orgId = requireUserOrgId(req, res); if (orgId === null) return;
+  const id = parseId(req.params.id); if (!id) return badId(res);
+  // Pipelines have referencing deals/stages, so we deactivate rather than
+  // hard-delete. Same shape as a soft-delete from the client's perspective.
+  const [updated] = await db.update(crmPipelinesTable)
+    .set({ isActive: false, updatedAt: nowIso() })
+    .where(and(eq(crmPipelinesTable.id, id), eq(crmPipelinesTable.orgId, orgId)))
+    .returning({ id: crmPipelinesTable.id });
+  if (!updated) return notFound(res, "Pipeline");
+  res.json({ ok: true });
+});
+
+router.get("/crm/pipelines/:id/kanban", async (req, res) => {
+  const orgId = requireUserOrgId(req, res); if (orgId === null) return;
+  const id = parseId(req.params.id); if (!id) return badId(res);
+  const [pipeline] = await db.select().from(crmPipelinesTable)
+    .where(and(eq(crmPipelinesTable.id, id), eq(crmPipelinesTable.orgId, orgId))).limit(1);
+  if (!pipeline) return notFound(res, "Pipeline");
+
+  const stages = await db.select().from(crmPipelineStagesTable)
+    .where(and(eq(crmPipelineStagesTable.pipelineId, id), eq(crmPipelineStagesTable.orgId, orgId)))
+    .orderBy(asc(crmPipelineStagesTable.displayOrder));
+
+  const deals = await db.select(dealSelect)
+    .from(crmDealsTable)
+    .leftJoin(crmAccountsTable, and(
+      eq(crmAccountsTable.id, crmDealsTable.accountId),
+      eq(crmAccountsTable.orgId, orgId),
+    ))
+    .leftJoin(crmPipelineStagesTable, and(
+      eq(crmPipelineStagesTable.id, crmDealsTable.stageId),
+      eq(crmPipelineStagesTable.orgId, orgId),
+    ))
+    .leftJoin(authUsersTable, and(
+      eq(authUsersTable.id, crmDealsTable.assignedTo),
+      or(eq(authUsersTable.orgId, orgId), isNull(authUsersTable.orgId)),
+    ))
+    .where(and(
+      eq(crmDealsTable.orgId, orgId),
+      eq(crmDealsTable.pipelineId, id),
+      isNull(crmDealsTable.deletedAt),
+    ))
+    .orderBy(desc(crmDealsTable.updatedAt));
+
+  const dealsByStage = new Map<number, typeof deals>();
+  for (const d of deals) {
+    const arr = dealsByStage.get(d.stageId) ?? [];
+    arr.push(d);
+    dealsByStage.set(d.stageId, arr);
+  }
+
+  res.json({
+    pipeline,
+    stages: stages.map(s => ({
+      ...s,
+      isWon: s.stageType === "won",
+      isLost: s.stageType === "lost",
+      deals: dealsByStage.get(s.id) ?? [],
+    })),
+  });
+});
+
+router.get("/crm/pipelines/:id/stages", async (req, res) => {
+  const orgId = requireUserOrgId(req, res); if (orgId === null) return;
+  const id = parseId(req.params.id); if (!id) return badId(res);
+  const rows = await db.select().from(crmPipelineStagesTable)
+    .where(and(eq(crmPipelineStagesTable.pipelineId, id), eq(crmPipelineStagesTable.orgId, orgId)))
+    .orderBy(asc(crmPipelineStagesTable.displayOrder));
+  res.json({
+    rows: rows.map(s => ({ ...s, isWon: s.stageType === "won", isLost: s.stageType === "lost" })),
+  });
+});
+
+router.post("/crm/pipelines/:id/stages", async (req, res) => {
+  const orgId = requireUserOrgId(req, res); if (orgId === null) return;
+  const id = parseId(req.params.id); if (!id) return badId(res);
+  const body = req.body ?? {};
+  const stageName = str(body.stageName);
+  if (!stageName) { res.status(400).json({ error: "stageName is required", fields: { stageName: "Required" } }); return; }
+  if (!(await isPipelineInOrg(orgId, id))) return notFound(res, "Pipeline");
+
+  const stageKey = str(body.stageKey) ?? stageName.toLowerCase().replace(/[^a-z0-9]+/g, "_").slice(0, 50);
+  const displayOrder = num(body.displayOrder) ?? num(body.stageOrder) ?? 99;
+  const insert: StageInsert = {
+    pipelineId: id,
+    orgId,
+    stageName,
+    stageKey,
+    stageType: str(body.stageType) ?? "open",
+    probabilityPct: num(body.probabilityPct) ?? num(body.probability) ?? 0,
+    displayOrder: displayOrder ?? 99,
+    color: str(body.color) ?? "#6B7280",
+    expectedDurationDays: num(body.expectedDurationDays) ?? null,
+    isActive: bool(body.isActive) ?? true,
+    autoCreateTask: bool(body.autoCreateTask) ?? false,
+  };
+  const [inserted] = await db.insert(crmPipelineStagesTable).values(insert).returning();
+  res.status(201).json({
+    ...inserted,
+    isWon: inserted.stageType === "won",
+    isLost: inserted.stageType === "lost",
+  });
+});
+
+// ===========================================================================
+// CAMPAIGNS
+// ===========================================================================
+
+router.get("/crm/campaigns", async (req, res) => {
+  const orgId = requireUserOrgId(req, res); if (orgId === null) return;
+  const { limit, offset } = parseLimitOffset(req);
+  const search = String(req.query.search ?? "").trim();
+  const status = String(req.query.status ?? "").trim();
+  const filters: SQL[] = [eq(crmCampaignsTable.orgId, orgId)];
+  if (status) filters.push(eq(crmCampaignsTable.status, status));
+  if (search) {
+    const cl = searchClause(search, [sql`${crmCampaignsTable.campaignName}`]);
+    if (cl) filters.push(cl);
+  }
+  const where = and(...filters);
+  const rows = await db.select().from(crmCampaignsTable).where(where)
+    .orderBy(desc(crmCampaignsTable.createdAt)).limit(limit).offset(offset);
+  const [{ value: total }] = await db.select({ value: count() }).from(crmCampaignsTable).where(where);
+  res.json({ rows, total: Number(total ?? 0), limit, offset });
+});
+
+router.get("/crm/campaigns/:id", async (req, res) => {
+  const orgId = requireUserOrgId(req, res); if (orgId === null) return;
+  const id = parseId(req.params.id); if (!id) return badId(res);
+  const [row] = await db.select().from(crmCampaignsTable)
+    .where(and(eq(crmCampaignsTable.id, id), eq(crmCampaignsTable.orgId, orgId))).limit(1);
+  if (!row) return notFound(res, "Campaign");
+  res.json(row);
+});
+
+router.post("/crm/campaigns", async (req, res) => {
+  const orgId = requireUserOrgId(req, res); if (orgId === null) return;
+  const body = req.body ?? {};
+  const campaignName = str(body.campaignName);
+  if (!campaignName) { res.status(400).json({ error: "campaignName is required", fields: { campaignName: "Required" } }); return; }
+  const userId = req.user?.userId ?? null;
+  const branchId = req.user?.branchId ?? null;
+  const insert: CampaignInsert = {
+    orgId, branchId,
+    campaignName,
+    campaignType: str(body.campaignType) ?? str(body.channel) ?? null,
+    status: str(body.status) ?? "draft",
+    targetAudience: str(body.targetAudience) ?? null,
+    targetSegmentId: num(body.targetSegmentId) ?? null,
+    startDate: tsValue(body.startDate) ?? null,
+    endDate: tsValue(body.endDate) ?? null,
+    scheduledAt: tsValue(body.scheduledAt) ?? null,
+    budget: decimal(body.budget) ?? null,
+    actualSpend: decimal(body.actualSpend) ?? null,
+    subjectLine: str(body.subjectLine) ?? str(body.subject) ?? null,
+    createdBy: userId,
+  };
+  const [inserted] = await db.insert(crmCampaignsTable).values(insert).returning();
+  res.status(201).json(inserted);
+});
+
+router.put("/crm/campaigns/:id", async (req, res) => {
+  const orgId = requireUserOrgId(req, res); if (orgId === null) return;
+  const id = parseId(req.params.id); if (!id) return badId(res);
+  const body = req.body ?? {};
+  const updates: Partial<CampaignInsert> = { updatedAt: nowIso() };
+  const cn = str(body.campaignName); if (cn) updates.campaignName = cn;
+  const ct = str(body.campaignType) ?? str(body.channel); if (ct !== undefined) updates.campaignType = ct;
+  const st = str(body.status); if (st) updates.status = st;
+  const ta = str(body.targetAudience); if (ta !== undefined) updates.targetAudience = ta;
+  const tsId = num(body.targetSegmentId); if (tsId !== undefined) updates.targetSegmentId = tsId;
+  const sd = tsValue(body.startDate); if (sd !== undefined) updates.startDate = sd;
+  const ed = tsValue(body.endDate); if (ed !== undefined) updates.endDate = ed;
+  const sa = tsValue(body.scheduledAt); if (sa !== undefined) updates.scheduledAt = sa;
+  const bg = decimal(body.budget); if (bg !== undefined) updates.budget = bg;
+  const ac = decimal(body.actualSpend); if (ac !== undefined) updates.actualSpend = ac;
+  const sub = str(body.subjectLine) ?? str(body.subject); if (sub !== undefined) updates.subjectLine = sub;
+  const [updated] = await db.update(crmCampaignsTable).set(updates)
+    .where(and(eq(crmCampaignsTable.id, id), eq(crmCampaignsTable.orgId, orgId))).returning();
+  if (!updated) return notFound(res, "Campaign");
+  res.json(updated);
+});
+
+router.delete("/crm/campaigns/:id", async (req, res) => {
+  const orgId = requireUserOrgId(req, res); if (orgId === null) return;
+  const id = parseId(req.params.id); if (!id) return badId(res);
+  // Campaigns may have already-sent recipient rows referencing them, so we
+  // soft-delete via status change rather than hard-deleting history.
+  const [updated] = await db.update(crmCampaignsTable)
+    .set({ status: "cancelled", updatedAt: nowIso() })
+    .where(and(eq(crmCampaignsTable.id, id), eq(crmCampaignsTable.orgId, orgId)))
+    .returning({ id: crmCampaignsTable.id });
+  if (!updated) return notFound(res, "Campaign");
+  res.json({ ok: true });
+});
+
+router.post("/crm/campaigns/:id/launch", async (req, res) => {
+  const orgId = requireUserOrgId(req, res); if (orgId === null) return;
+  const id = parseId(req.params.id); if (!id) return badId(res);
+  const [updated] = await db.update(crmCampaignsTable)
+    .set({ status: "active", scheduledAt: nowIso(), updatedAt: nowIso() })
+    .where(and(eq(crmCampaignsTable.id, id), eq(crmCampaignsTable.orgId, orgId))).returning();
+  if (!updated) return notFound(res, "Campaign");
+  res.json(updated);
+});
+
+router.post("/crm/campaigns/:id/pause", async (req, res) => {
+  const orgId = requireUserOrgId(req, res); if (orgId === null) return;
+  const id = parseId(req.params.id); if (!id) return badId(res);
+  const [updated] = await db.update(crmCampaignsTable)
+    .set({ status: "paused", updatedAt: nowIso() })
+    .where(and(eq(crmCampaignsTable.id, id), eq(crmCampaignsTable.orgId, orgId))).returning();
+  if (!updated) return notFound(res, "Campaign");
+  res.json(updated);
+});
+
+router.get("/crm/campaigns/:id/stats", async (req, res) => {
+  const orgId = requireUserOrgId(req, res); if (orgId === null) return;
+  const id = parseId(req.params.id); if (!id) return badId(res);
+  const [row] = await db.select().from(crmCampaignsTable)
+    .where(and(eq(crmCampaignsTable.id, id), eq(crmCampaignsTable.orgId, orgId))).limit(1);
+  if (!row) return notFound(res, "Campaign");
+  res.json(row);
+});
+
+router.get("/crm/campaigns/:id/recipients", async (req, res) => {
+  const orgId = requireUserOrgId(req, res); if (orgId === null) return;
+  const id = parseId(req.params.id); if (!id) return badId(res);
+  const { limit, offset } = parseLimitOffset(req);
+  const where = and(eq(crmCampaignRecipientsTable.orgId, orgId), eq(crmCampaignRecipientsTable.campaignId, id));
+  const rows = await db.select({
+    id: crmCampaignRecipientsTable.id,
+    campaignId: crmCampaignRecipientsTable.campaignId,
+    leadId: crmCampaignRecipientsTable.leadId,
+    contactId: crmCampaignRecipientsTable.contactId,
+    recipientName: sql<string | null>`COALESCE(${crmContactsTable.fullName}, ${crmLeadsTable.leadName})`,
+    email: crmCampaignRecipientsTable.email,
+    phone: crmCampaignRecipientsTable.phone,
+    deliveryStatus: crmCampaignRecipientsTable.status,
+    sentAt: crmCampaignRecipientsTable.sentAt,
+    openedAt: crmCampaignRecipientsTable.openedAt,
+    clickedAt: crmCampaignRecipientsTable.clickedAt,
+    bouncedAt: sql<Date | null>`NULL`,
+    errorMessage: crmCampaignRecipientsTable.bounceReason,
+  })
+    .from(crmCampaignRecipientsTable)
+    .leftJoin(crmContactsTable, and(
+      eq(crmContactsTable.id, crmCampaignRecipientsTable.contactId),
+      eq(crmContactsTable.orgId, orgId),
+    ))
+    .leftJoin(crmLeadsTable, and(
+      eq(crmLeadsTable.id, crmCampaignRecipientsTable.leadId),
+      eq(crmLeadsTable.orgId, orgId),
+    ))
+    .where(where).orderBy(desc(crmCampaignRecipientsTable.createdAt))
+    .limit(limit).offset(offset);
+  const [{ value: total }] = await db.select({ value: count() })
+    .from(crmCampaignRecipientsTable).where(where);
+  res.json({ rows, total: Number(total ?? 0), limit, offset });
+});
+
+// ===========================================================================
+// PROPOSALS
+// ===========================================================================
+
+const proposalSelect = {
+  id: crmProposalsTable.id,
+  proposalNumber: crmProposalsTable.proposalNumber,
+  proposalTitle: crmProposalsTable.proposalTitle,
+  accountId: crmProposalsTable.accountId,
+  accountName: crmAccountsTable.accountName,
+  dealId: crmProposalsTable.dealId,
+  dealName: crmDealsTable.dealName,
+  proposalStatus: crmProposalsTable.proposalStatus,
+  versionNumber: crmProposalsTable.versionNumber,
+  validUntil: crmProposalsTable.validUntil,
+  subtotal: crmProposalsTable.subtotal,
+  taxAmount: crmProposalsTable.taxAmount,
+  discountAmount: crmProposalsTable.discountAmount,
+  discountPct: crmProposalsTable.discountPct,
+  totalAmount: crmProposalsTable.totalAmount,
+  monthlyRecurring: crmProposalsTable.monthlyRecurring,
+  annualRecurring: crmProposalsTable.annualRecurring,
+  setupFee: crmProposalsTable.setupFee,
+  publicToken: crmProposalsTable.publicLinkToken,
+  publicLink: crmProposalsTable.publicLink,
+  pdfUrl: crmProposalsTable.pdfUrl,
+  sentAt: crmProposalsTable.sentAt,
+  viewedAt: crmProposalsTable.viewedAt,
+  acceptedAt: crmProposalsTable.acceptedAt,
+  rejectedAt: crmProposalsTable.rejectedAt,
+  createdAt: crmProposalsTable.createdAt,
+} as const;
+
+router.get("/crm/proposals", async (req, res) => {
+  const orgId = requireUserOrgId(req, res); if (orgId === null) return;
+  const { limit, offset } = parseLimitOffset(req);
+  const search = String(req.query.search ?? "").trim();
+  const status = String(req.query.status ?? "").trim();
+  const filters: SQL[] = [eq(crmProposalsTable.orgId, orgId)];
+  if (status) filters.push(eq(crmProposalsTable.proposalStatus, status));
+  if (search) {
+    const cl = searchClause(search, [
+      sql`${crmProposalsTable.proposalTitle}`,
+      sql`${crmProposalsTable.proposalNumber}`,
+      sql`${crmAccountsTable.accountName}`,
+    ]);
+    if (cl) filters.push(cl);
+  }
+  const where = and(...filters);
+  const rows = await db.select(proposalSelect)
+    .from(crmProposalsTable)
+    .leftJoin(crmAccountsTable, and(
+      eq(crmAccountsTable.id, crmProposalsTable.accountId),
+      eq(crmAccountsTable.orgId, orgId),
+    ))
+    .leftJoin(crmDealsTable, and(
+      eq(crmDealsTable.id, crmProposalsTable.dealId),
+      eq(crmDealsTable.orgId, orgId),
+    ))
+    .where(where).orderBy(desc(crmProposalsTable.createdAt))
+    .limit(limit).offset(offset);
+  const [{ value: total }] = await db.select({ value: count() })
+    .from(crmProposalsTable)
+    .leftJoin(crmAccountsTable, and(
+      eq(crmAccountsTable.id, crmProposalsTable.accountId),
+      eq(crmAccountsTable.orgId, orgId),
+    ))
+    .where(where);
+  res.json({ rows, total: Number(total ?? 0), limit, offset });
+});
+
+router.get("/crm/proposals/:id", async (req, res) => {
+  const orgId = requireUserOrgId(req, res); if (orgId === null) return;
+  const id = parseId(req.params.id); if (!id) return badId(res);
+  const [row] = await db.select(proposalSelect)
+    .from(crmProposalsTable)
+    .leftJoin(crmAccountsTable, and(
+      eq(crmAccountsTable.id, crmProposalsTable.accountId),
+      eq(crmAccountsTable.orgId, orgId),
+    ))
+    .leftJoin(crmDealsTable, and(
+      eq(crmDealsTable.id, crmProposalsTable.dealId),
+      eq(crmDealsTable.orgId, orgId),
+    ))
+    .where(and(eq(crmProposalsTable.id, id), eq(crmProposalsTable.orgId, orgId)))
+    .limit(1);
+  if (!row) return notFound(res, "Proposal");
+  const lineItems = await db.select({
+    id: crmProposalLineItemsTable.id,
+    itemName: crmProposalLineItemsTable.itemName,
+    description: crmProposalLineItemsTable.description,
+    quantity: crmProposalLineItemsTable.quantity,
+    unitPrice: crmProposalLineItemsTable.unitPrice,
+    discountPercent: crmProposalLineItemsTable.discountPct,
+    total: crmProposalLineItemsTable.totalPrice,
+  })
+    .from(crmProposalLineItemsTable)
+    .where(and(eq(crmProposalLineItemsTable.proposalId, id), eq(crmProposalLineItemsTable.orgId, orgId)))
+    .orderBy(asc(crmProposalLineItemsTable.displayOrder), asc(crmProposalLineItemsTable.id));
+  res.json({ ...row, lineItems });
+});
+
+function buildLineItemRow(
+  proposalId: number,
+  orgId: number,
+  li: ProposalLineItemInput,
+  idx: number,
+): ProposalLineInsert {
+  return {
+    proposalId,
+    orgId,
+    itemName: String(li.itemName ?? `Item ${idx + 1}`),
+    description: str(li.description) ?? null,
+    quantity: decimal(li.quantity) ?? "1",
+    unitPrice: decimal(li.unitPrice) ?? null,
+    discountPct: decimal(li.discountPercent) ?? "0",
+    totalPrice: decimal(li.total) ?? null,
+    displayOrder: idx + 1,
+  };
+}
+
+router.post("/crm/proposals", async (req, res) => {
+  const orgId = requireUserOrgId(req, res); if (orgId === null) return;
+  const body = req.body ?? {};
+  const accountId = parseId(body.accountId);
+  if (!accountId) { res.status(400).json({ error: "accountId is required", fields: { accountId: "Required" } }); return; }
+  if (!(await isAccountInOrg(orgId, accountId))) {
+    res.status(400).json({ error: "Invalid accountId: account not in this organisation", fields: { accountId: "Invalid" } });
+    return;
+  }
+  const dealId = num(body.dealId) ?? null;
+  if (!(await validateOptionalFk(res, "dealId", dealId, id => isDealInOrg(orgId, id)))) return;
+
+  const userId = req.user?.userId ?? null;
+  const branchId = req.user?.branchId ?? null;
+
+  const insert: ProposalInsert = {
+    orgId, branchId,
+    proposalNumber: str(body.proposalNumber) ?? generateNumber("PR"),
+    accountId,
+    dealId,
+    proposalTitle: str(body.proposalTitle) ?? str(body.title) ?? null,
+    proposalStatus: str(body.proposalStatus) ?? str(body.status) ?? "draft",
+    versionNumber: num(body.versionNumber) ?? 1,
+    validUntil: dateStr(body.validUntil) ?? null,
+    subtotal: decimal(body.subtotal) ?? null,
+    discountPct: decimal(body.discountPct) ?? null,
+    discountAmount: decimal(body.discountAmount) ?? null,
+    taxAmount: decimal(body.taxAmount) ?? null,
+    totalAmount: decimal(body.totalAmount) ?? null,
+    monthlyRecurring: decimal(body.monthlyRecurring) ?? null,
+    annualRecurring: decimal(body.annualRecurring) ?? null,
+    setupFee: decimal(body.setupFee) ?? null,
+    createdBy: userId,
+    updatedBy: userId,
+  };
+  const [inserted] = await db.insert(crmProposalsTable).values(insert).returning();
+
+  if (Array.isArray(body.lineItems) && body.lineItems.length > 0) {
+    await db.insert(crmProposalLineItemsTable).values(
+      (body.lineItems as ProposalLineItemInput[]).map((li, idx) =>
+        buildLineItemRow(inserted.id, orgId, li, idx),
+      ),
+    );
+  }
+  res.status(201).json(inserted);
+});
+
+router.put("/crm/proposals/:id", async (req, res) => {
+  const orgId = requireUserOrgId(req, res); if (orgId === null) return;
+  const id = parseId(req.params.id); if (!id) return badId(res);
+  const body = req.body ?? {};
+  const userId = req.user?.userId ?? null;
+
+  const dealId = num(body.dealId);
+  if (dealId !== undefined && dealId !== null) {
+    if (!(await isDealInOrg(orgId, dealId))) {
+      res.status(400).json({ error: "Invalid dealId: deal not in this organisation", fields: { dealId: "Invalid" } });
+      return;
+    }
+  }
+
+  const updates: Partial<ProposalInsert> = { updatedBy: userId, updatedAt: nowIso() };
+  const pt = str(body.proposalTitle) ?? str(body.title); if (pt !== undefined) updates.proposalTitle = pt;
+  const ps = str(body.proposalStatus) ?? str(body.status); if (ps) updates.proposalStatus = ps;
+  if (dealId !== undefined) updates.dealId = dealId;
+  const vu = dateStr(body.validUntil); if (vu !== undefined) updates.validUntil = vu;
+  const sub = decimal(body.subtotal); if (sub !== undefined) updates.subtotal = sub;
+  const dpc = decimal(body.discountPct); if (dpc !== undefined) updates.discountPct = dpc;
+  const da = decimal(body.discountAmount); if (da !== undefined) updates.discountAmount = da;
+  const ta = decimal(body.taxAmount); if (ta !== undefined) updates.taxAmount = ta;
+  const tot = decimal(body.totalAmount); if (tot !== undefined) updates.totalAmount = tot;
+  const mr = decimal(body.monthlyRecurring); if (mr !== undefined) updates.monthlyRecurring = mr;
+  const ar = decimal(body.annualRecurring); if (ar !== undefined) updates.annualRecurring = ar;
+  const sf = decimal(body.setupFee); if (sf !== undefined) updates.setupFee = sf;
+  const [updated] = await db.update(crmProposalsTable).set(updates)
+    .where(and(eq(crmProposalsTable.id, id), eq(crmProposalsTable.orgId, orgId))).returning();
+  if (!updated) return notFound(res, "Proposal");
+
+  if (Array.isArray(body.lineItems)) {
+    await db.delete(crmProposalLineItemsTable)
+      .where(and(eq(crmProposalLineItemsTable.proposalId, id), eq(crmProposalLineItemsTable.orgId, orgId)));
+    if (body.lineItems.length > 0) {
+      await db.insert(crmProposalLineItemsTable).values(
+        (body.lineItems as ProposalLineItemInput[]).map((li, idx) =>
+          buildLineItemRow(id, orgId, li, idx),
+        ),
+      );
+    }
+  }
+  res.json(updated);
+});
+
+router.delete("/crm/proposals/:id", async (req, res) => {
+  const orgId = requireUserOrgId(req, res); if (orgId === null) return;
+  const id = parseId(req.params.id); if (!id) return badId(res);
+  const [updated] = await db.update(crmProposalsTable)
+    .set({ proposalStatus: "cancelled", updatedAt: nowIso() })
+    .where(and(eq(crmProposalsTable.id, id), eq(crmProposalsTable.orgId, orgId)))
+    .returning({ id: crmProposalsTable.id });
+  if (!updated) return notFound(res, "Proposal");
+  res.json({ ok: true });
+});
+
+router.post("/crm/proposals/:id/send", async (req, res) => {
+  const orgId = requireUserOrgId(req, res); if (orgId === null) return;
+  const id = parseId(req.params.id); if (!id) return badId(res);
+  const [updated] = await db.update(crmProposalsTable)
+    .set({ proposalStatus: "sent", sentAt: nowIso(), updatedAt: nowIso() })
+    .where(and(eq(crmProposalsTable.id, id), eq(crmProposalsTable.orgId, orgId))).returning();
+  if (!updated) return notFound(res, "Proposal");
+  res.json(updated);
+});
+
+router.post("/crm/proposals/:id/accept", async (req, res) => {
+  const orgId = requireUserOrgId(req, res); if (orgId === null) return;
+  const id = parseId(req.params.id); if (!id) return badId(res);
+  const [updated] = await db.update(crmProposalsTable)
+    .set({ proposalStatus: "accepted", acceptedAt: nowIso(), updatedAt: nowIso() })
+    .where(and(eq(crmProposalsTable.id, id), eq(crmProposalsTable.orgId, orgId))).returning();
+  if (!updated) return notFound(res, "Proposal");
+  res.json(updated);
+});
+
+router.post("/crm/proposals/:id/reject", async (req, res) => {
+  const orgId = requireUserOrgId(req, res); if (orgId === null) return;
+  const id = parseId(req.params.id); if (!id) return badId(res);
+  const [updated] = await db.update(crmProposalsTable)
+    .set({ proposalStatus: "rejected", rejectedAt: nowIso(), updatedAt: nowIso() })
+    .where(and(eq(crmProposalsTable.id, id), eq(crmProposalsTable.orgId, orgId))).returning();
+  if (!updated) return notFound(res, "Proposal");
+  res.json(updated);
+});
+
+// ===========================================================================
+// ONBOARDINGS
+// ===========================================================================
+
+router.get("/crm/onboardings", async (req, res) => {
+  const orgId = requireUserOrgId(req, res); if (orgId === null) return;
+  const { limit, offset } = parseLimitOffset(req);
+  const search = String(req.query.search ?? "").trim();
+  const status = String(req.query.status ?? "").trim();
+  const filters: SQL[] = [eq(crmOnboardingsTable.orgId, orgId)];
+  if (status) filters.push(eq(crmOnboardingsTable.onboardingStatus, status));
+  if (search) {
+    const cl = searchClause(search, [
+      sql`${crmOnboardingsTable.onboardingNumber}`,
+      sql`${crmAccountsTable.accountName}`,
+    ]);
+    if (cl) filters.push(cl);
+  }
+  const where = and(...filters);
+  const rows = await db.select({
+    id: crmOnboardingsTable.id,
+    onboardingNumber: crmOnboardingsTable.onboardingNumber,
+    dealId: crmOnboardingsTable.dealId,
+    accountId: crmOnboardingsTable.accountId,
+    accountName: crmAccountsTable.accountName,
+    primaryContactId: crmOnboardingsTable.primaryContactId,
+    onboardingStatus: crmOnboardingsTable.onboardingStatus,
+    currentPhase: crmOnboardingsTable.currentPhase,
+    overallProgressPct: crmOnboardingsTable.overallProgressPct,
+    kickoffDate: crmOnboardingsTable.kickoffDate,
+    targetGoliveDate: crmOnboardingsTable.targetGoliveDate,
+    actualGoliveDate: crmOnboardingsTable.actualGoliveDate,
+    handoverDate: crmOnboardingsTable.handoverDate,
+    assignedTo: crmOnboardingsTable.assignedTo,
+    assignedToName: authUsersTable.fullName,
+    slaDays: crmOnboardingsTable.slaDays,
+    isDelayed: crmOnboardingsTable.isDelayed,
+    delayReason: crmOnboardingsTable.delayReason,
+    notes: crmOnboardingsTable.notes,
+    createdAt: crmOnboardingsTable.createdAt,
+  })
+    .from(crmOnboardingsTable)
+    .leftJoin(crmAccountsTable, and(
+      eq(crmAccountsTable.id, crmOnboardingsTable.accountId),
+      eq(crmAccountsTable.orgId, orgId),
+    ))
+    .leftJoin(authUsersTable, and(
+      eq(authUsersTable.id, crmOnboardingsTable.assignedTo),
+      or(eq(authUsersTable.orgId, orgId), isNull(authUsersTable.orgId)),
+    ))
+    .where(where).orderBy(desc(crmOnboardingsTable.createdAt))
+    .limit(limit).offset(offset);
+  const [{ value: total }] = await db.select({ value: count() })
+    .from(crmOnboardingsTable)
+    .leftJoin(crmAccountsTable, and(
+      eq(crmAccountsTable.id, crmOnboardingsTable.accountId),
+      eq(crmAccountsTable.orgId, orgId),
+    ))
+    .where(where);
+  res.json({ rows, total: Number(total ?? 0), limit, offset });
+});
+
+router.get("/crm/onboardings/:id", async (req, res) => {
+  const orgId = requireUserOrgId(req, res); if (orgId === null) return;
+  const id = parseId(req.params.id); if (!id) return badId(res);
+  const [row] = await db.select({
+    id: crmOnboardingsTable.id,
+    onboardingNumber: crmOnboardingsTable.onboardingNumber,
+    dealId: crmOnboardingsTable.dealId,
+    accountId: crmOnboardingsTable.accountId,
+    accountName: crmAccountsTable.accountName,
+    primaryContactId: crmOnboardingsTable.primaryContactId,
+    onboardingStatus: crmOnboardingsTable.onboardingStatus,
+    currentPhase: crmOnboardingsTable.currentPhase,
+    overallProgressPct: crmOnboardingsTable.overallProgressPct,
+    kickoffDate: crmOnboardingsTable.kickoffDate,
+    targetGoliveDate: crmOnboardingsTable.targetGoliveDate,
+    actualGoliveDate: crmOnboardingsTable.actualGoliveDate,
+    handoverDate: crmOnboardingsTable.handoverDate,
+    assignedTo: crmOnboardingsTable.assignedTo,
+    assignedToName: authUsersTable.fullName,
+    slaDays: crmOnboardingsTable.slaDays,
+    isDelayed: crmOnboardingsTable.isDelayed,
+    delayReason: crmOnboardingsTable.delayReason,
+    notes: crmOnboardingsTable.notes,
+    createdAt: crmOnboardingsTable.createdAt,
+  })
+    .from(crmOnboardingsTable)
+    .leftJoin(crmAccountsTable, and(
+      eq(crmAccountsTable.id, crmOnboardingsTable.accountId),
+      eq(crmAccountsTable.orgId, orgId),
+    ))
+    .leftJoin(authUsersTable, and(
+      eq(authUsersTable.id, crmOnboardingsTable.assignedTo),
+      or(eq(authUsersTable.orgId, orgId), isNull(authUsersTable.orgId)),
+    ))
+    .where(and(eq(crmOnboardingsTable.id, id), eq(crmOnboardingsTable.orgId, orgId))).limit(1);
+  if (!row) return notFound(res, "Onboarding");
+  res.json(row);
+});
+
+router.post("/crm/onboardings", async (req, res) => {
+  const orgId = requireUserOrgId(req, res); if (orgId === null) return;
+  const body = req.body ?? {};
+  const accountId = parseId(body.accountId);
+  if (!accountId) { res.status(400).json({ error: "accountId is required", fields: { accountId: "Required" } }); return; }
+  if (!(await isAccountInOrg(orgId, accountId))) {
+    res.status(400).json({ error: "Invalid accountId: account not in this organisation", fields: { accountId: "Invalid" } });
+    return;
+  }
+  const dealId = num(body.dealId) ?? null;
+  if (!(await validateOptionalFk(res, "dealId", dealId, id => isDealInOrg(orgId, id)))) return;
+  const primaryContactId = num(body.primaryContactId) ?? null;
+  if (!(await validateOptionalFk(res, "primaryContactId", primaryContactId, id => isContactInOrg(orgId, id)))) return;
+  const assignedTo = num(body.assignedTo) ?? num(body.ownerId) ?? null;
+  if (!(await validateOptionalFk(res, "assignedTo", assignedTo, id => isUserInOrg(orgId, id)))) return;
+
+  const userId = req.user?.userId ?? null;
+  const branchId = req.user?.branchId ?? null;
+  const insert: OnboardingInsert = {
+    orgId, branchId,
+    onboardingNumber: str(body.onboardingNumber) ?? generateNumber("OB"),
+    dealId,
+    accountId,
+    primaryContactId,
+    onboardingStatus: str(body.onboardingStatus) ?? str(body.status) ?? "not_started",
+    currentPhase: str(body.currentPhase) ?? null,
+    overallProgressPct: num(body.overallProgressPct) ?? num(body.progressPercent) ?? 0,
+    kickoffDate: dateStr(body.kickoffDate) ?? null,
+    targetGoliveDate: dateStr(body.targetGoliveDate) ?? dateStr(body.targetGoLive) ?? null,
+    assignedTo,
+    slaDays: num(body.slaDays) ?? 30,
+    notes: str(body.notes) ?? null,
+    createdBy: userId,
+  };
+  const [inserted] = await db.insert(crmOnboardingsTable).values(insert).returning();
+  res.status(201).json(inserted);
+});
+
+router.put("/crm/onboardings/:id", async (req, res) => {
+  const orgId = requireUserOrgId(req, res); if (orgId === null) return;
+  const id = parseId(req.params.id); if (!id) return badId(res);
+  const body = req.body ?? {};
+
+  const assignedTo = num(body.assignedTo) ?? num(body.ownerId);
+  if (assignedTo !== undefined && assignedTo !== null) {
+    if (!(await isUserInOrg(orgId, assignedTo))) {
+      res.status(400).json({ error: "Invalid assignedTo: user not in this organisation", fields: { assignedTo: "Invalid" } });
+      return;
+    }
+  }
+  const primaryContactId = num(body.primaryContactId);
+  if (primaryContactId !== undefined && primaryContactId !== null) {
+    if (!(await isContactInOrg(orgId, primaryContactId))) {
+      res.status(400).json({ error: "Invalid primaryContactId", fields: { primaryContactId: "Invalid" } });
+      return;
+    }
+  }
+
+  const updates: Partial<OnboardingInsert> = { updatedAt: nowIso() };
+  const ost = str(body.onboardingStatus) ?? str(body.status); if (ost) updates.onboardingStatus = ost;
+  const cp = str(body.currentPhase); if (cp !== undefined) updates.currentPhase = cp;
+  const op = num(body.overallProgressPct) ?? num(body.progressPercent); if (op !== undefined) updates.overallProgressPct = op;
+  const kd = dateStr(body.kickoffDate); if (kd !== undefined) updates.kickoffDate = kd;
+  const tg = dateStr(body.targetGoliveDate) ?? dateStr(body.targetGoLive); if (tg !== undefined) updates.targetGoliveDate = tg;
+  const ag = dateStr(body.actualGoliveDate) ?? dateStr(body.actualGoLive); if (ag !== undefined) updates.actualGoliveDate = ag;
+  const hd = dateStr(body.handoverDate); if (hd !== undefined) updates.handoverDate = hd;
+  if (assignedTo !== undefined) updates.assignedTo = assignedTo;
+  const sl = num(body.slaDays); if (sl !== undefined) updates.slaDays = sl;
+  const isd = bool(body.isDelayed); if (isd !== undefined && isd !== null) updates.isDelayed = isd;
+  const dr = str(body.delayReason); if (dr !== undefined) updates.delayReason = dr;
+  const nt = str(body.notes); if (nt !== undefined) updates.notes = nt;
+  if (primaryContactId !== undefined) updates.primaryContactId = primaryContactId;
+
+  const [updated] = await db.update(crmOnboardingsTable).set(updates)
+    .where(and(eq(crmOnboardingsTable.id, id), eq(crmOnboardingsTable.orgId, orgId))).returning();
+  if (!updated) return notFound(res, "Onboarding");
+  res.json(updated);
+});
+
+router.delete("/crm/onboardings/:id", async (req, res) => {
+  const orgId = requireUserOrgId(req, res); if (orgId === null) return;
+  const id = parseId(req.params.id); if (!id) return badId(res);
+  const [updated] = await db.update(crmOnboardingsTable)
+    .set({ onboardingStatus: "cancelled", updatedAt: nowIso() })
+    .where(and(eq(crmOnboardingsTable.id, id), eq(crmOnboardingsTable.orgId, orgId)))
+    .returning({ id: crmOnboardingsTable.id });
+  if (!updated) return notFound(res, "Onboarding");
+  res.json({ ok: true });
+});
+
+router.get("/crm/onboardings/:id/tasks", async (req, res) => {
+  const orgId = requireUserOrgId(req, res); if (orgId === null) return;
+  const id = parseId(req.params.id); if (!id) return badId(res);
+  const rows = await db.select({
+    id: crmOnboardingTasksTable.id,
+    onboardingId: crmOnboardingTasksTable.onboardingId,
+    taskTitle: crmOnboardingTasksTable.taskTitle,
+    description: crmOnboardingTasksTable.taskDescription,
+    phase: crmOnboardingTasksTable.phase,
+    displayOrder: crmOnboardingTasksTable.displayOrder,
+    isMandatory: crmOnboardingTasksTable.isMandatory,
+    clientActionRequired: crmOnboardingTasksTable.clientActionRequired,
+    status: crmOnboardingTasksTable.status,
+    assignedTo: crmOnboardingTasksTable.assignedTo,
+    assignedToName: authUsersTable.fullName,
+    dueDate: crmOnboardingTasksTable.dueDate,
+    completedAt: crmOnboardingTasksTable.completedAt,
+  })
+    .from(crmOnboardingTasksTable)
+    .leftJoin(authUsersTable, and(
+      eq(authUsersTable.id, crmOnboardingTasksTable.assignedTo),
+      or(eq(authUsersTable.orgId, orgId), isNull(authUsersTable.orgId)),
+    ))
+    .where(and(eq(crmOnboardingTasksTable.orgId, orgId), eq(crmOnboardingTasksTable.onboardingId, id)))
+    .orderBy(asc(crmOnboardingTasksTable.displayOrder), asc(crmOnboardingTasksTable.id));
+  res.json({ rows });
+});
+
+router.post("/crm/onboardings/:id/tasks", async (req, res) => {
+  const orgId = requireUserOrgId(req, res); if (orgId === null) return;
+  const id = parseId(req.params.id); if (!id) return badId(res);
+  const body = req.body ?? {};
+  const taskTitle = str(body.taskTitle) ?? str(body.taskName);
+  if (!taskTitle) {
+    res.status(400).json({ error: "taskTitle is required", fields: { taskTitle: "Required" } });
+    return;
+  }
+  const [parent] = await db.select({ id: crmOnboardingsTable.id })
+    .from(crmOnboardingsTable)
+    .where(and(eq(crmOnboardingsTable.id, id), eq(crmOnboardingsTable.orgId, orgId)))
+    .limit(1);
+  if (!parent) return notFound(res, "Onboarding");
+
+  const assignedTo = num(body.assignedTo) ?? null;
+  if (!(await validateOptionalFk(res, "assignedTo", assignedTo, uid => isUserInOrg(orgId, uid)))) return;
+
+  const insert: OnboardingTaskInsert = {
+    orgId,
+    onboardingId: id,
+    taskTitle,
+    taskDescription: str(body.description) ?? null,
+    phase: str(body.phase) ?? null,
+    isMandatory: bool(body.isMandatory) ?? true,
+    displayOrder: num(body.displayOrder) ?? num(body.taskOrder) ?? 99,
+    status: str(body.status) ?? "pending",
+    assignedTo,
+    dueDate: dateStr(body.dueDate) ?? null,
+    clientActionRequired: bool(body.clientActionRequired) ?? false,
+    notes: str(body.notes) ?? null,
+  };
+  const [inserted] = await db.insert(crmOnboardingTasksTable).values(insert).returning();
+  res.status(201).json(inserted);
+});
+
+router.delete("/crm/onboardings/:id/tasks/:taskId", async (req, res) => {
+  const orgId = requireUserOrgId(req, res); if (orgId === null) return;
+  const id = parseId(req.params.id); if (!id) return badId(res);
+  const taskId = parseId(req.params.taskId); if (!taskId) return badId(res, "taskId");
+  const [deleted] = await db.delete(crmOnboardingTasksTable)
+    .where(and(
+      eq(crmOnboardingTasksTable.id, taskId),
+      eq(crmOnboardingTasksTable.onboardingId, id),
+      eq(crmOnboardingTasksTable.orgId, orgId),
+    ))
+    .returning({ id: crmOnboardingTasksTable.id });
+  if (!deleted) return notFound(res, "Task");
+  // Recompute progress after deletion so the parent onboarding stays in sync.
+  try {
+    const tasks = await db.select({
+      total: count(),
+      done: sql<number>`SUM(CASE WHEN ${crmOnboardingTasksTable.status} = 'completed' THEN 1 ELSE 0 END)::int`,
+    })
+      .from(crmOnboardingTasksTable)
+      .where(and(eq(crmOnboardingTasksTable.onboardingId, id), eq(crmOnboardingTasksTable.orgId, orgId)));
+    const totalT = Number(tasks[0]?.total ?? 0);
+    const doneT = Number(tasks[0]?.done ?? 0);
+    const pct = totalT === 0 ? 0 : Math.round((doneT / totalT) * 100);
+    const newStatus = totalT === 0 ? "not_started" : (pct === 100 ? "completed" : (pct > 0 ? "in_progress" : "not_started"));
+    await db.update(crmOnboardingsTable)
+      .set({ overallProgressPct: pct, onboardingStatus: newStatus, updatedAt: nowIso() })
+      .where(and(eq(crmOnboardingsTable.id, id), eq(crmOnboardingsTable.orgId, orgId)));
+  } catch (err) {
+    logger.warn({ err, onboardingId: id }, "[CRM] Onboarding progress recompute failed after task delete");
+  }
+  res.json({ ok: true });
+});
+
+router.put("/crm/onboardings/:id/tasks/:taskId", async (req, res) => {
+  const orgId = requireUserOrgId(req, res); if (orgId === null) return;
+  const id = parseId(req.params.id); if (!id) return badId(res);
+  const taskId = parseId(req.params.taskId); if (!taskId) return badId(res, "taskId");
+  const body = req.body ?? {};
+  const userId = req.user?.userId ?? null;
+
+  const assignedTo = num(body.assignedTo);
+  if (assignedTo !== undefined && assignedTo !== null) {
+    if (!(await isUserInOrg(orgId, assignedTo))) {
+      res.status(400).json({ error: "Invalid assignedTo: user not in this organisation", fields: { assignedTo: "Invalid" } });
+      return;
+    }
+  }
+
+  const updates: Partial<OnboardingTaskInsert> = {};
+  const tt = str(body.taskTitle) ?? str(body.taskName); if (tt) updates.taskTitle = tt;
+  const td = str(body.description); if (td !== undefined) updates.taskDescription = td;
+  const ph = str(body.phase); if (ph !== undefined) updates.phase = ph;
+  const ord = num(body.displayOrder) ?? num(body.taskOrder); if (ord !== undefined && ord !== null) updates.displayOrder = ord;
+  const im = bool(body.isMandatory); if (im !== undefined && im !== null) updates.isMandatory = im;
+  const ca = bool(body.clientActionRequired); if (ca !== undefined && ca !== null) updates.clientActionRequired = ca;
+  const stt = str(body.status); if (stt) updates.status = stt;
+  if (assignedTo !== undefined) updates.assignedTo = assignedTo;
+  const dd = dateStr(body.dueDate); if (dd !== undefined) updates.dueDate = dd;
+  if (str(body.status) === "completed") {
+    updates.completedAt = nowIso();
+    updates.completedBy = userId;
+  }
+
+  const [updated] = await db.update(crmOnboardingTasksTable).set(updates)
+    .where(and(
+      eq(crmOnboardingTasksTable.id, taskId),
+      eq(crmOnboardingTasksTable.onboardingId, id),
+      eq(crmOnboardingTasksTable.orgId, orgId),
+    )).returning();
+  if (!updated) return notFound(res, "Task");
+
+  try {
+    const tasks = await db.select({
+      total: count(),
+      done: sql<number>`SUM(CASE WHEN ${crmOnboardingTasksTable.status} = 'completed' THEN 1 ELSE 0 END)::int`,
+    })
+      .from(crmOnboardingTasksTable)
+      .where(and(eq(crmOnboardingTasksTable.onboardingId, id), eq(crmOnboardingTasksTable.orgId, orgId)));
+    const totalT = Number(tasks[0]?.total ?? 0);
+    const doneT = Number(tasks[0]?.done ?? 0);
+    if (totalT > 0) {
+      const pct = Math.round((doneT / totalT) * 100);
+      const newStatus = pct === 100 ? "completed" : (pct > 0 ? "in_progress" : "not_started");
+      await db.update(crmOnboardingsTable)
+        .set({ overallProgressPct: pct, onboardingStatus: newStatus, updatedAt: nowIso() })
+        .where(and(eq(crmOnboardingsTable.id, id), eq(crmOnboardingsTable.orgId, orgId)));
+    }
+  } catch (err) {
+    logger.warn({ err, onboardingId: id }, "[CRM] Onboarding progress recompute failed");
+  }
+  res.json(updated);
+});
+
+// ===========================================================================
+// PARTNERS
+// ===========================================================================
+
+router.get("/crm/partners", async (req, res) => {
+  const orgId = requireUserOrgId(req, res); if (orgId === null) return;
+  const { limit, offset } = parseLimitOffset(req);
+  const search = String(req.query.search ?? "").trim();
+  const status = String(req.query.status ?? "").trim();
+  const filters: SQL[] = [eq(crmPartnersTable.orgId, orgId)];
+  if (status) filters.push(eq(crmPartnersTable.partnerStatus, status));
+  if (search) {
+    const cl = searchClause(search, [
+      sql`${crmPartnersTable.partnerName}`,
+      sql`${crmPartnersTable.contactName}`,
+      sql`${crmPartnersTable.email}`,
+    ]);
+    if (cl) filters.push(cl);
+  }
+  const where = and(...filters);
+  const rows = await db.select().from(crmPartnersTable)
+    .where(where).orderBy(desc(crmPartnersTable.createdAt))
+    .limit(limit).offset(offset);
+  const [{ value: total }] = await db.select({ value: count() }).from(crmPartnersTable).where(where);
+  res.json({ rows, total: Number(total ?? 0), limit, offset });
+});
+
+router.get("/crm/partners/:id", async (req, res) => {
+  const orgId = requireUserOrgId(req, res); if (orgId === null) return;
+  const id = parseId(req.params.id); if (!id) return badId(res);
+  const [row] = await db.select().from(crmPartnersTable)
+    .where(and(eq(crmPartnersTable.id, id), eq(crmPartnersTable.orgId, orgId))).limit(1);
+  if (!row) return notFound(res, "Partner");
+  res.json(row);
+});
+
+router.post("/crm/partners", async (req, res) => {
+  const orgId = requireUserOrgId(req, res); if (orgId === null) return;
+  const body = req.body ?? {};
+  const partnerName = str(body.partnerName);
+  if (!partnerName) { res.status(400).json({ error: "partnerName is required", fields: { partnerName: "Required" } }); return; }
+  const userId = req.user?.userId ?? null;
+  const branchId = req.user?.branchId ?? null;
+  const insert: PartnerInsert = {
+    orgId, branchId,
+    partnerNumber: str(body.partnerNumber) ?? generateNumber("PT"),
+    partnerName,
+    partnerType: str(body.partnerType) ?? null,
+    partnerStatus: str(body.partnerStatus) ?? str(body.status) ?? "active",
+    contactName: str(body.contactName) ?? null,
+    email: str(body.email) ?? null,
+    phone: str(body.phone) ?? null,
+    whatsapp: str(body.whatsapp) ?? null,
+    city: str(body.city) ?? null,
+    state: str(body.state) ?? null,
+    commissionType: str(body.commissionType) ?? null,
+    commissionPct: decimal(body.commissionPct) ?? decimal(body.commissionPercent) ?? null,
+    commissionFixed: decimal(body.commissionFixed) ?? null,
+    commissionOn: str(body.commissionOn) ?? null,
+    createdBy: userId,
+  };
+  const [inserted] = await db.insert(crmPartnersTable).values(insert).returning();
+  res.status(201).json(inserted);
+});
+
+router.put("/crm/partners/:id", async (req, res) => {
+  const orgId = requireUserOrgId(req, res); if (orgId === null) return;
+  const id = parseId(req.params.id); if (!id) return badId(res);
+  const body = req.body ?? {};
+  const updates: Partial<PartnerInsert> = { updatedAt: nowIso() };
+  const pn = str(body.partnerName); if (pn) updates.partnerName = pn;
+  const pt = str(body.partnerType); if (pt !== undefined) updates.partnerType = pt;
+  const ps = str(body.partnerStatus) ?? str(body.status); if (ps) updates.partnerStatus = ps;
+  const cn = str(body.contactName); if (cn !== undefined) updates.contactName = cn;
+  const em = str(body.email); if (em !== undefined) updates.email = em;
+  const ph = str(body.phone); if (ph !== undefined) updates.phone = ph;
+  const wa = str(body.whatsapp); if (wa !== undefined) updates.whatsapp = wa;
+  const ct = str(body.city); if (ct !== undefined) updates.city = ct;
+  const st = str(body.state); if (st !== undefined) updates.state = st;
+  const cmt = str(body.commissionType); if (cmt !== undefined) updates.commissionType = cmt;
+  const cp = decimal(body.commissionPct) ?? decimal(body.commissionPercent); if (cp !== undefined) updates.commissionPct = cp;
+  const cf = decimal(body.commissionFixed); if (cf !== undefined) updates.commissionFixed = cf;
+  const co = str(body.commissionOn); if (co !== undefined) updates.commissionOn = co;
+  const [updated] = await db.update(crmPartnersTable).set(updates)
+    .where(and(eq(crmPartnersTable.id, id), eq(crmPartnersTable.orgId, orgId))).returning();
+  if (!updated) return notFound(res, "Partner");
+  res.json(updated);
+});
+
+router.delete("/crm/partners/:id", async (req, res) => {
+  const orgId = requireUserOrgId(req, res); if (orgId === null) return;
+  const id = parseId(req.params.id); if (!id) return badId(res);
+  const [updated] = await db.update(crmPartnersTable)
+    .set({ partnerStatus: "inactive", updatedAt: nowIso() })
+    .where(and(eq(crmPartnersTable.id, id), eq(crmPartnersTable.orgId, orgId)))
+    .returning({ id: crmPartnersTable.id });
+  if (!updated) return notFound(res, "Partner");
+  res.json({ ok: true });
+});
+
+router.get("/crm/partners/:id/referrals", async (req, res) => {
+  const orgId = requireUserOrgId(req, res); if (orgId === null) return;
+  const id = parseId(req.params.id); if (!id) return badId(res);
+  const { limit, offset } = parseLimitOffset(req);
+  const where = and(eq(crmPartnerReferralsTable.orgId, orgId), eq(crmPartnerReferralsTable.partnerId, id));
+  const rows = await db.select({
+    id: crmPartnerReferralsTable.id,
+    partnerId: crmPartnerReferralsTable.partnerId,
+    leadId: crmPartnerReferralsTable.leadId,
+    leadName: crmLeadsTable.leadName,
+    accountId: crmPartnerReferralsTable.accountId,
+    accountName: crmAccountsTable.accountName,
+    dealId: crmPartnerReferralsTable.dealId,
+    dealName: crmDealsTable.dealName,
+    referralName: sql<string | null>`COALESCE(${crmLeadsTable.leadName}, ${crmAccountsTable.accountName})`,
+    contactName: crmLeadsTable.leadName,
+    companyName: sql<string | null>`COALESCE(${crmLeadsTable.companyName}, ${crmAccountsTable.accountName})`,
+    referralDate: crmPartnerReferralsTable.referralDate,
+    referralStatus: crmPartnerReferralsTable.referralStatus,
+    notes: crmPartnerReferralsTable.notes,
+    commissionAmount: crmPartnerReferralsTable.commissionAmount,
+    commissionPaid: sql<boolean>`(${crmPartnerReferralsTable.commissionStatus} = 'paid')`,
+    createdAt: crmPartnerReferralsTable.createdAt,
+  })
+    .from(crmPartnerReferralsTable)
+    .leftJoin(crmLeadsTable, and(
+      eq(crmLeadsTable.id, crmPartnerReferralsTable.leadId),
+      eq(crmLeadsTable.orgId, orgId),
+    ))
+    .leftJoin(crmAccountsTable, and(
+      eq(crmAccountsTable.id, crmPartnerReferralsTable.accountId),
+      eq(crmAccountsTable.orgId, orgId),
+    ))
+    .leftJoin(crmDealsTable, and(
+      eq(crmDealsTable.id, crmPartnerReferralsTable.dealId),
+      eq(crmDealsTable.orgId, orgId),
+    ))
+    .where(where).orderBy(desc(crmPartnerReferralsTable.createdAt))
+    .limit(limit).offset(offset);
+  const [{ value: total }] = await db.select({ value: count() })
+    .from(crmPartnerReferralsTable).where(where);
+  res.json({ rows, total: Number(total ?? 0), limit, offset });
+});
+
+router.post("/crm/partners/:id/referrals", async (req, res) => {
+  const orgId = requireUserOrgId(req, res); if (orgId === null) return;
+  const id = parseId(req.params.id); if (!id) return badId(res);
+  const body = req.body ?? {};
+
+  const [partner] = await db.select({ id: crmPartnersTable.id })
+    .from(crmPartnersTable)
+    .where(and(eq(crmPartnersTable.id, id), eq(crmPartnersTable.orgId, orgId)))
+    .limit(1);
+  if (!partner) return notFound(res, "Partner");
+
+  const leadId = num(body.leadId) ?? null;
+  const accountId = num(body.accountId) ?? null;
+  const dealId = num(body.dealId) ?? null;
+  if (!(await validateOptionalFk(res, "leadId", leadId, lid => isLeadInOrg(orgId, lid)))) return;
+  if (!(await validateOptionalFk(res, "accountId", accountId, aid => isAccountInOrg(orgId, aid)))) return;
+  if (!(await validateOptionalFk(res, "dealId", dealId, did => isDealInOrg(orgId, did)))) return;
+
+  const userId = req.user?.userId ?? null;
+  const branchId = req.user?.branchId ?? null;
+  const insert: typeof crmPartnerReferralsTable.$inferInsert = {
+    orgId,
+    branchId,
+    partnerId: id,
+    leadId,
+    accountId,
+    dealId,
+    referralDate: dateStr(body.referralDate) ?? new Date().toISOString().slice(0, 10),
+    referralStatus: str(body.referralStatus) ?? str(body.status) ?? "pending",
+    dealValue: decimal(body.dealValue) ?? null,
+    commissionAmount: decimal(body.commissionAmount) ?? null,
+    commissionStatus: str(body.commissionStatus) ?? "pending",
+    notes: str(body.notes) ?? null,
+  };
+  const [inserted] = await db.insert(crmPartnerReferralsTable).values(insert).returning();
+  res.status(201).json(inserted);
+});
+
+router.delete("/crm/partners/:id/referrals/:refId", async (req, res) => {
+  const orgId = requireUserOrgId(req, res); if (orgId === null) return;
+  const id = parseId(req.params.id); if (!id) return badId(res);
+  const refId = parseId(req.params.refId); if (!refId) return badId(res, "refId");
+  const [deleted] = await db.delete(crmPartnerReferralsTable)
+    .where(and(
+      eq(crmPartnerReferralsTable.id, refId),
+      eq(crmPartnerReferralsTable.partnerId, id),
+      eq(crmPartnerReferralsTable.orgId, orgId),
+    ))
+    .returning({ id: crmPartnerReferralsTable.id });
+  if (!deleted) return notFound(res, "Referral");
+  res.json({ ok: true });
+});
+
+// ===========================================================================
+// REPORTS
+// ===========================================================================
+
+const STATIC_REPORT_CATALOG = [
+  { key: "pipeline", label: "Pipeline value", path: "/reports/pipeline", description: "Open deals weighted by stage probability." },
+  { key: "win-loss", label: "Win/loss analysis", path: "/reports/win-loss", description: "Closed-won vs closed-lost over the last 90 days." },
+  { key: "sales-velocity", label: "Sales velocity", path: "/reports/sales-velocity", description: "Average days from creation to close per stage." },
+  { key: "campaign-roi", label: "Campaign ROI", path: "/reports/campaign-roi", description: "Revenue attributed to each campaign." },
+  { key: "lead-source", label: "Lead source performance", path: "/reports/lead-source", description: "Conversion rate by lead source." },
+  { key: "owner-leaderboard", label: "Owner leaderboard", path: "/reports/owner-leaderboard", description: "Top closers by weighted value won." },
+  { key: "onboarding", label: "Onboarding throughput", path: "/reports/onboarding", description: "Avg time-to-go-live across active onboardings." },
+  { key: "partner", label: "Partner contribution", path: "/reports/partner", description: "Referrals and commission by partner." },
+];
+
+router.get("/crm/reports", async (req, res) => {
+  const orgId = requireUserOrgId(req, res); if (orgId === null) return;
+
+  const [pipelineAgg] = await db.select({
+    sum: sql<string>`COALESCE(SUM(${crmDealsTable.weightedValue}),0)::text`,
+  }).from(crmDealsTable)
+    .where(and(
+      eq(crmDealsTable.orgId, orgId),
+      eq(crmDealsTable.dealStatus, "open"),
+      isNull(crmDealsTable.deletedAt),
+    ));
+
+  const [winLossAgg] = await db.select({
+    won: sql<number>`SUM(CASE WHEN ${crmDealsTable.dealStatus} = 'won' THEN 1 ELSE 0 END)::int`,
+    lost: sql<number>`SUM(CASE WHEN ${crmDealsTable.dealStatus} = 'lost' THEN 1 ELSE 0 END)::int`,
+  }).from(crmDealsTable)
+    .where(and(eq(crmDealsTable.orgId, orgId), isNull(crmDealsTable.deletedAt)));
+
+  const [campaignAgg] = await db.select({
+    revenue: sql<string>`COALESCE(SUM(${crmCampaignsTable.revenueAttributed}),0)::text`,
+  }).from(crmCampaignsTable).where(eq(crmCampaignsTable.orgId, orgId));
+
+  const [partnerAgg] = await db.select({
+    referrals: sql<number>`COALESCE(SUM(${crmPartnersTable.totalReferrals}),0)::int`,
+  }).from(crmPartnersTable).where(eq(crmPartnersTable.orgId, orgId));
+
+  const [onboardingAgg] = await db.select({
+    active: sql<number>`SUM(CASE WHEN ${crmOnboardingsTable.onboardingStatus} <> 'completed' THEN 1 ELSE 0 END)::int`,
+  }).from(crmOnboardingsTable).where(eq(crmOnboardingsTable.orgId, orgId));
+
+  const metrics: Record<string, number | string | null> = {
+    pipeline: Number(pipelineAgg?.sum ?? 0),
+    "win-loss": (winLossAgg?.won ?? 0) + (winLossAgg?.lost ?? 0) > 0
+      ? `${winLossAgg?.won ?? 0}W / ${winLossAgg?.lost ?? 0}L`
+      : null,
+    "campaign-roi": Number(campaignAgg?.revenue ?? 0),
+    "owner-leaderboard": null,
+    "lead-source": null,
+    "sales-velocity": null,
+    onboarding: onboardingAgg?.active ?? 0,
+    partner: partnerAgg?.referrals ?? 0,
+  };
+
+  res.json({
+    rows: STATIC_REPORT_CATALOG.map(r => ({ ...r, metric: metrics[r.key] ?? null })),
+  });
+});
+
+router.get("/crm/reports/forecast", async (req, res) => {
+  const orgId = requireUserOrgId(req, res); if (orgId === null) return;
+  const period = String(req.query.period ?? "this_quarter");
+
+  const [agg] = await db.select({
+    pipeline: sql<string>`COALESCE(SUM(${crmDealsTable.dealValue}),0)::text`,
+    weighted: sql<string>`COALESCE(SUM(${crmDealsTable.weightedValue}),0)::text`,
+    commit:   sql<string>`COALESCE(SUM(CASE WHEN ${crmDealsTable.forecastCategory} = 'commit' THEN ${crmDealsTable.dealValue} ELSE 0 END),0)::text`,
+    bestCase: sql<string>`COALESCE(SUM(CASE WHEN ${crmDealsTable.forecastCategory} IN ('commit','best_case') THEN ${crmDealsTable.dealValue} ELSE 0 END),0)::text`,
+  }).from(crmDealsTable)
+    .where(and(
+      eq(crmDealsTable.orgId, orgId),
+      eq(crmDealsTable.dealStatus, "open"),
+      isNull(crmDealsTable.deletedAt),
+    ));
+
+  const pipelineValue = Number(agg?.pipeline ?? 0);
+  const weighted = Number(agg?.weighted ?? 0);
+  res.json({
+    period,
+    pipelineValue,
+    weightedForecast: weighted,
+    aiForecast: weighted,
+    commitForecast: Number(agg?.commit ?? 0),
+    bestCaseForecast: Number(agg?.bestCase ?? 0),
+    aiInsight: pipelineValue > 0
+      ? `Pipeline of ₹${pipelineValue.toLocaleString("en-IN")} with weighted forecast of ₹${weighted.toLocaleString("en-IN")} for ${period.replace(/_/g, " ")}.`
+      : `No open deals for ${period.replace(/_/g, " ")}.`,
+  });
+});
 
 export default router;
