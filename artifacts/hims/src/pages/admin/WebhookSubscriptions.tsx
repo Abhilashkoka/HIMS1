@@ -1378,6 +1378,19 @@ export default function WebhookSubscriptions() {
     if (user?.id == null) return editors;
     return editors.filter((e) => e.userId !== user.id);
   };
+  // Task #349: derive scannable initials for the chip-row presence
+  // bubbles. Mirrors the dialog banner's "Another admin" fallback so a
+  // missing actorName still renders a stable, readable chip ("?").
+  const editorInitials = (name: string | null): string => {
+    const trimmed = (name ?? "").trim();
+    if (!trimmed) return "?";
+    const parts = trimmed.split(/\s+/).filter(Boolean);
+    if (parts.length === 0) return "?";
+    if (parts.length === 1) {
+      return parts[0].slice(0, 2).toUpperCase();
+    }
+    return (parts[0][0] + parts[parts.length - 1][0]).toUpperCase();
+  };
 
   // ── Shared-view audit history panel (Task #315) ───────────────────────
   // Same `/saved-views/events` endpoint as the toast pipeline, but we
@@ -5788,15 +5801,42 @@ export default function WebhookSubscriptions() {
                       )}
                       {v.name}
                       {liveEditors.length > 0 && (
-                        // Pulsing amber dot — small enough to not clutter
-                        // the chip row, prominent enough to catch the
-                        // eye before the admin clicks Save.
+                        // Task #349: replaced the single pulsing dot
+                        // with a small avatar stack (initials bubbles)
+                        // so admins can identify *who* is editing
+                        // straight from the chip row instead of having
+                        // to hover for the tooltip. Up to 2 bubbles +
+                        // a "+N" overflow keep the chip from growing
+                        // unbounded when many teammates pile on. The
+                        // tooltip + Save dialog banner still carry the
+                        // full names, so this is purely a scannability
+                        // upgrade on top of the same presence data.
                         <span
-                          className="ml-1 inline-flex h-2 w-2 rounded-full bg-amber-500 animate-pulse"
+                          className="ml-1 inline-flex items-center -space-x-1"
                           aria-label={`${liveEditorNames} ${liveEditors.length === 1 ? "is" : "are"} currently editing this shared view`}
                           data-testid={`indicator-editing-saved-view-${v.name}`}
                           data-editor-count={liveEditors.length}
-                        />
+                        >
+                          {liveEditors.slice(0, 2).map((editor) => (
+                            <span
+                              key={editor.userId}
+                              aria-hidden="true"
+                              className="inline-flex h-4 w-4 items-center justify-center rounded-full bg-amber-500 text-[9px] font-semibold leading-none text-white ring-2 ring-background dark:bg-amber-400 dark:text-amber-950"
+                              data-testid={`avatar-editing-saved-view-${v.name}-${editor.userId}`}
+                            >
+                              {editorInitials(editor.actorName)}
+                            </span>
+                          ))}
+                          {liveEditors.length > 2 && (
+                            <span
+                              aria-hidden="true"
+                              className="inline-flex h-4 min-w-4 items-center justify-center rounded-full bg-amber-100 px-1 text-[9px] font-semibold leading-none text-amber-900 ring-2 ring-background dark:bg-amber-900/70 dark:text-amber-100"
+                              data-testid={`avatar-overflow-editing-saved-view-${v.name}`}
+                            >
+                              +{liveEditors.length - 2}
+                            </span>
+                          )}
+                        </span>
                       )}
                     </button>
                     {isShared && (
