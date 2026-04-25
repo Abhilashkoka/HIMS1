@@ -456,17 +456,63 @@ export default function WebhookSubscriptions() {
   // the merge is purely structural.
   const SAVED_VIEW_KEY_OF = (v: SavedView): string =>
     `${v.name}|${v.scope ?? "user"}`;
-  // Short-lived tombstones for saved-view rows whose DELETE is still in
-  // flight (Task #335). Without this, a background polling refetch that
-  // was issued *just before* the admin clicked Delete can complete a
-  // moment after — its payload still carries the now-deleted row, and
-  // the per-row merge below would happily re-add the chip until the
-  // next refetch corrected it. We add the key in `deleteViewMut`'s
-  // `onMutate` (synchronous, fires before the request goes out) and
-  // clear it in `onSettled` once the round-trip resolves; while the
-  // tombstone is live, `mergeSavedViews` treats the row as if the
-  // server had already dropped it.
+  // Short-lived tombstones for saved-view rows whose DELETE has been
+  // dispatched (Task #335 / extended in Task #339). Without this, a
+  // background polling refetch that was issued *just before* the admin
+  // clicked Delete can complete a moment after — its payload still
+  // carries the now-deleted row, and the per-row merge below would
+  // happily re-add the chip until the next refetch corrected it.
+  //
+  // The original Task #335 fix added the key in `onMutate` and cleared
+  // it in `onSettled`, but that left a small window between the DELETE
+  // confirming and the post-invalidate refetch landing: a *different*
+  // in-flight refetch (started before the delete but slower than the
+  // delete itself) could complete inside that window and re-add the
+  // chip until the post-invalidate refetch overwrote it.
+  //
+  // Task #339 closes the gap by holding the tombstone until a refetch
+  // with the deleted row absent has actually been observed (or a short
+  // safety-net timeout, whichever comes first), instead of releasing
+  // it the moment the DELETE round-trip ends. The release plumbing
+  // lives in the effect watching `savedViewsQuery.dataUpdatedAt` below.
   const pendingDeleteKeysRef = useRef<Set<string>>(new Set());
+  // Per-key safety-net timer ids. Keyed identically to
+  // `pendingDeleteKeysRef` so we can cancel an in-flight timer if the
+  // refetch beats it, and so that re-issuing a delete for the same key
+  // resets the budget instead of letting an old timer prematurely
+  // release a fresh tombstone.
+  const pendingDeleteTimersRef = useRef<
+    Map<string, ReturnType<typeof setTimeout>>
+  >(new Map());
+  const PENDING_DELETE_TOMBSTONE_MAX_MS = 10_000;
+  const addPendingDeleteTombstone = (key: string) => {
+    pendingDeleteKeysRef.current.add(key);
+    const prev = pendingDeleteTimersRef.current.get(key);
+    if (prev) clearTimeout(prev);
+    const t = setTimeout(() => {
+      pendingDeleteKeysRef.current.delete(key);
+      pendingDeleteTimersRef.current.delete(key);
+    }, PENDING_DELETE_TOMBSTONE_MAX_MS);
+    pendingDeleteTimersRef.current.set(key, t);
+  };
+  const releasePendingDeleteTombstone = (key: string) => {
+    pendingDeleteKeysRef.current.delete(key);
+    const t = pendingDeleteTimersRef.current.get(key);
+    if (t) {
+      clearTimeout(t);
+      pendingDeleteTimersRef.current.delete(key);
+    }
+  };
+  // Cancel any outstanding safety-net timers if the page unmounts mid-
+  // delete, otherwise they'd fire against a stale ref after the
+  // component is gone.
+  useEffect(() => {
+    const timers = pendingDeleteTimersRef.current;
+    return () => {
+      for (const t of timers.values()) clearTimeout(t);
+      timers.clear();
+    };
+  }, []);
   // (Task #326 dropped the previously-defined `stripOptimistic` helper
   // that used to live here — the centralized savedViews→LS write-
   // through effect now mirrors in-memory state including __optimistic
@@ -1606,9 +1652,13 @@ export default function WebhookSubscriptions() {
     // goes out, so any saved-views refetch that *was already in flight*
     // and lands while we're waiting on the server will be filtered by
     // `mergeSavedViews` instead of resurrecting the chip we just told
-    // the server to remove.
+    // the server to remove. The tombstone is now released by the
+    // refetch-observation effect (Task #339) — not on `onSettled` —
+    // so a slow background refetch that lands in the gap between the
+    // DELETE confirming and the post-invalidate refetch arriving can
+    // no longer momentarily resurrect the chip.
     onMutate: (vars) => {
-      pendingDeleteKeysRef.current.add(`${vars.name}|${vars.scope}`);
+      addPendingDeleteTombstone(`${vars.name}|${vars.scope}`);
     },
     onSuccess: (_data, vars) => {
       // Optimistic local trim; the invalidate below re-syncs the truth.
@@ -1626,22 +1676,38 @@ export default function WebhookSubscriptions() {
       clearSyncOp({ type: "delete", name: vars.name, scope: vars.scope });
     },
     onError: (_e: Error, vars) => {
-      // Task #301: queue a backoff retry instead of toasting. The
-      // chip stays on screen (delete is non-optimistic) until the
-      // retry actually lands, which is the right UX — the admin can
-      // see what's still pending.
+      // The DELETE failed, so the row is still alive on the server.
+      // Release the tombstone immediately (Task #339) — keeping it set
+      // would silently filter the chip out of the next refetch even
+      // though the server still has it. Task #301 then queues a
+      // backoff retry instead of toasting; the chip stays on screen
+      // (delete is non-optimistic) until that retry actually lands,
+      // which is the right UX — the admin can see what's still pending.
+      releasePendingDeleteTombstone(`${vars.name}|${vars.scope}`);
       noteSyncFailure({ type: "delete", name: vars.name, scope: vars.scope });
     },
-    // Clear the tombstone once the round-trip resolves (Task #335),
-    // success or error. On success the row is gone from local state
-    // and the invalidate above will refetch authoritative server
-    // truth; on error the chip is still on screen and the next
-    // refetch should reflect that the row was never deleted, so we
-    // want the merge to start trusting the server again.
-    onSettled: (_data, _err, vars) => {
-      pendingDeleteKeysRef.current.delete(`${vars.name}|${vars.scope}`);
-    },
   });
+  // Release pending-delete tombstones once a saved-views refetch
+  // actually lands without the deleted row (Task #339). `dataUpdatedAt`
+  // bumps every time the query resolves with fresh server data, so it
+  // is the right signal to look at — `data` itself is referentially
+  // stable when the new payload deep-equals the previous one. Until a
+  // refetch's payload omits the row, the tombstone stays set, which is
+  // the whole point: a stale in-flight refetch that still carries the
+  // row keeps getting filtered by `mergeSavedViews`. The safety-net
+  // timer registered in `addPendingDeleteTombstone` bounds how long a
+  // tombstone can linger if that refetch never arrives (e.g. the
+  // invalidate was suppressed, or the post-invalidate refetch errors).
+  useEffect(() => {
+    const data = savedViewsQuery.data?.rows;
+    if (!data) return;
+    if (pendingDeleteKeysRef.current.size === 0) return;
+    const presentKeys = new Set(data.map(SAVED_VIEW_KEY_OF));
+    for (const k of [...pendingDeleteKeysRef.current]) {
+      if (!presentKeys.has(k)) releasePendingDeleteTombstone(k);
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [savedViewsQuery.dataUpdatedAt]);
 
   // Bulk reorder for the caller's pinned shared chips (Task #319).
   // The body is the desired final order of pinned chip names; the
