@@ -28,6 +28,7 @@ import {
   updatePurgerDigestSettings,
   runPurgerDigest,
   listPurgerDigestLog,
+  collectPurgerActivity,
 } from "../services/webhook-purger-digest";
 import { isEmailConfigured } from "../services/email";
 import { getQueueAdapter } from "../lib/queue";
@@ -883,6 +884,21 @@ router.post("/admin/webhook-purger-digest-settings/send-now", ...adminOnly, asyn
   try {
     const r = await runPurgerDigest({ force: true });
     res.json(r);
+  } catch (err) { dbError(res, err); }
+});
+
+// Task #506: surface the same 24h activity totals the daily purger digest
+// email summarises so admins clicking the email's "open the Webhooks page"
+// link land on a card whose numbers agree with what they just read. We
+// reuse `collectPurgerActivity` (the same helper the digest uses) over a
+// `now - 24h` window so the two views can never drift. No idempotency
+// state is touched here — the route is read-only.
+router.get("/admin/webhook-purger-digest-activity", ...adminOnly, async (_req, res) => {
+  try {
+    const windowTo = new Date();
+    const windowFrom = new Date(windowTo.getTime() - 24 * 60 * 60 * 1000);
+    const activity = await collectPurgerActivity(windowFrom, windowTo);
+    res.json(activity);
   } catch (err) { dbError(res, err); }
 });
 

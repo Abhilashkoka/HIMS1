@@ -6629,6 +6629,53 @@ export default function WebhookSubscriptions() {
     [sharedViewEventsPurgeChartData],
   );
 
+  // Task #506: 24h purger activity summary card. Backed by the same
+  // `collectPurgerActivity` helper the daily email digest uses so the
+  // card and the email can never disagree. Org/super admins only — the
+  // route is `adminOnly` server-side and the data summarises infra-
+  // wide purger ticks (not branch-scoped). Refetches naturally on a
+  // page reload (the digest links recipients here from their inbox);
+  // we keep it on the page-wide 60s polling cadence so an admin who
+  // leaves the tab open still sees fresh totals.
+  const purgerDigestActivityQuery = useQuery<{
+    windowFrom: string;
+    windowTo: string;
+    deliveryBody: {
+      ticks: number;
+      cleared: number;
+      avgDurationMs: number;
+      failures: number;
+      nearCap: number;
+      lastRanAt: string | null;
+      batchCap: number;
+    };
+    sharedViewEvents: {
+      ticks: number;
+      cleared: number;
+      avgDurationMs: number;
+      failures: number;
+      nearCap: number;
+      lastRanAt: string | null;
+      batchCap: number;
+    };
+  }>({
+    queryKey: ["admin-webhook-purger-digest-activity"],
+    queryFn: () => jsonFetch("/admin/webhook-purger-digest-activity"),
+    enabled: isOrgAdmin,
+    refetchInterval: 60_000,
+  });
+
+  // Compact "1.2 s" / "340 ms" formatter that matches what the digest
+  // email's `fmtMs` helper produces (server-side renderPurgerDigest).
+  // Keeping the rounding rules aligned guards against the card and the
+  // email reading slightly different numbers when avgDurationMs lands
+  // exactly on the 1000ms boundary.
+  const formatPurgerMs = (ms: number): string => {
+    if (!Number.isFinite(ms) || ms <= 0) return "0 ms";
+    if (ms < 1000) return `${Math.round(ms)} ms`;
+    return `${(ms / 1000).toFixed(2)} s`;
+  };
+
   return (
     <div className="p-8 max-w-6xl space-y-6">
       <div className="flex items-start justify-between gap-4">
@@ -6648,6 +6695,120 @@ export default function WebhookSubscriptions() {
           </Link>
         ) : null}
       </div>
+
+      {/*
+        Task #506 — "Last 24h purger activity" card. The daily digest
+        email links recipients here, so this card sits at the top of the
+        page so the totals admins just read in their inbox are the first
+        thing they see. The numbers are produced by the same
+        `collectPurgerActivity` helper the digest uses (see
+        /admin/webhook-purger-digest-activity), so the card and the
+        email can never disagree.
+      */}
+      {isOrgAdmin ? (
+        <Card data-testid="card-webhook-purger-digest-activity">
+          <CardHeader>
+            <CardTitle className="flex items-center gap-2">
+              <Clock className="h-5 w-5" /> Last 24h purger activity
+            </CardTitle>
+            <CardDescription>
+              Same totals the daily purger digest email summarises, for
+              the previous 24&nbsp;hours. Use this to confirm a digest's
+              numbers without re-running the calculation.
+            </CardDescription>
+          </CardHeader>
+          <CardContent>
+            {purgerDigestActivityQuery.isLoading ? (
+              <p
+                className="text-sm text-muted-foreground"
+                data-testid="text-purger-digest-activity-loading"
+              >
+                Loading 24h purger activity…
+              </p>
+            ) : purgerDigestActivityQuery.isError ? (
+              <p
+                className="text-sm text-destructive"
+                data-testid="text-purger-digest-activity-error"
+              >
+                Failed to load 24h purger activity.
+              </p>
+            ) : purgerDigestActivityQuery.data ? (
+              <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+                {([
+                  {
+                    key: "delivery-body" as const,
+                    label: "Delivery-body purger",
+                    activity: purgerDigestActivityQuery.data.deliveryBody,
+                  },
+                  {
+                    key: "shared-view-events" as const,
+                    label: "Shared-view-events purger",
+                    activity: purgerDigestActivityQuery.data.sharedViewEvents,
+                  },
+                ]).map(({ key, label, activity }) => (
+                  <div
+                    key={key}
+                    className="rounded-md border bg-muted/20 p-3 space-y-2"
+                    data-testid={`block-purger-digest-activity-${key}`}
+                  >
+                    <div className="flex items-center justify-between gap-2">
+                      <div className="text-sm font-medium">{label}</div>
+                      <Badge variant="secondary" className="font-normal">
+                        {activity.ticks} tick{activity.ticks === 1 ? "" : "s"}
+                      </Badge>
+                    </div>
+                    <dl className="grid grid-cols-2 gap-x-3 gap-y-1.5 text-sm">
+                      <dt className="text-muted-foreground">Rows cleared</dt>
+                      <dd
+                        className="text-right font-semibold tabular-nums"
+                        data-testid={`text-purger-digest-cleared-${key}`}
+                      >
+                        {activity.cleared.toLocaleString()}
+                      </dd>
+                      <dt className="text-muted-foreground">Avg duration</dt>
+                      <dd
+                        className="text-right tabular-nums"
+                        data-testid={`text-purger-digest-avg-duration-${key}`}
+                      >
+                        {formatPurgerMs(activity.avgDurationMs)}
+                      </dd>
+                      <dt className="text-muted-foreground">Failed ticks</dt>
+                      <dd
+                        className={`text-right font-semibold tabular-nums ${
+                          activity.failures > 0
+                            ? "text-red-600 dark:text-red-400"
+                            : ""
+                        }`}
+                        data-testid={`text-purger-digest-failures-${key}`}
+                      >
+                        {activity.failures.toLocaleString()}
+                      </dd>
+                      <dt className="text-muted-foreground">
+                        Near-cap stalls
+                        {activity.batchCap > 0 ? (
+                          <span className="text-muted-foreground/70 ml-1">
+                            (cap {activity.batchCap.toLocaleString()})
+                          </span>
+                        ) : null}
+                      </dt>
+                      <dd
+                        className={`text-right font-semibold tabular-nums ${
+                          activity.nearCap > 0
+                            ? "text-amber-600 dark:text-amber-400"
+                            : ""
+                        }`}
+                        data-testid={`text-purger-digest-near-cap-${key}`}
+                      >
+                        {activity.nearCap.toLocaleString()}
+                      </dd>
+                    </dl>
+                  </div>
+                ))}
+              </div>
+            ) : null}
+          </CardContent>
+        </Card>
+      ) : null}
 
       <Card data-testid="card-webhook-retention">
         <CardHeader>
