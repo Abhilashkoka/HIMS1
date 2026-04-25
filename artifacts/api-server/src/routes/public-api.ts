@@ -1611,6 +1611,35 @@ router.get(
     `);
     const total = Number(((countRows as unknown as { rows: { total: number }[] }).rows[0]?.total) ?? 0);
 
+    // Pre-filter total within the caller's RBAC scope (org + branch
+    // restriction), ignoring the user-supplied status/event/url/branch
+    // filters above. Lets the UI distinguish "your filter is hiding
+    // every row" (unfilteredTotal > 0, total === 0) from "you have no
+    // deliveries on record yet" (unfilteredTotal === 0) so we can
+    // surface the same "filter is hiding rows" rescue banner the
+    // Active subscriptions table already shows (Task #356/#414).
+    // Skipped when no filters are active — total IS the unfiltered
+    // count in that case, so the extra COUNT(*) round-trip is wasted.
+    let unfilteredTotal = total;
+    const hasFilter =
+      statusRaw !== "" ||
+      eventQ !== "" ||
+      urlQ !== "" ||
+      branchRaw !== "";
+    if (hasFilter) {
+      const unfilteredRows = await db.execute(sql`
+        SELECT COUNT(*)::int AS total
+        FROM webhook_deliveries d
+        JOIN webhook_subscriptions s ON s.id = d.subscription_id
+        WHERE s.org_id = ${orgId}
+        ${branchScopeClause}
+      `);
+      unfilteredTotal = Number(
+        ((unfilteredRows as unknown as { rows: { total: number }[] }).rows[0]
+          ?.total) ?? 0,
+      );
+    }
+
     const rows = await db.execute(sql`
       SELECT d.id, d.subscription_id, d.event_id, d.event_type, d.status,
              d.attempts, d.response_code, d.last_error,
@@ -1630,6 +1659,7 @@ router.get(
     res.json({
       rows: (rows as unknown as { rows: unknown[] }).rows,
       total,
+      unfilteredTotal,
       limit,
       offset,
     });

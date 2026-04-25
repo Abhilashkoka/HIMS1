@@ -171,6 +171,21 @@ let replaceMutSharedSnapshot: Array<Record<string, unknown>> | null = null;
 // row from the page.
 let subsListResponse: Record<string, unknown> = { rows: [] };
 
+// Task #414: per-test fixture for the GET
+// /public-api/webhooks/deliveries response. Defaults to the same
+// "empty list, no banner" shape (unfilteredTotal === 0) the mock
+// has always returned so existing tests don't see a new banner.
+// The filter-hidden banner test sets `unfilteredTotal > 0` with an
+// empty `rows` slice to simulate a localStorage-rehydrated filter
+// eliminating every delivery from the page.
+let deliveriesListResponse: Record<string, unknown> = {
+  rows: [],
+  total: 0,
+  unfilteredTotal: 0,
+  limit: 50,
+  offset: 0,
+};
+
 // Task #364: when set, GET /public-api/webhooks/saved-views returns
 // this payload instead of falling through to the localStorage-backed
 // default. Lets the pending-delete-tombstone tests replay a "stale"
@@ -303,7 +318,7 @@ vi.mock("@/lib/authFetch", () => ({
       return json(sharedViewEventsStats);
     }
     if (url.includes("/retention-stats")) return json(retentionStats);
-    if (url.includes("/deliveries")) return json({ rows: [], total: 0, limit: 50, offset: 0 });
+    if (url.includes("/deliveries")) return json(deliveriesListResponse);
     if (url.includes("/default-view")) return json(defaultViewResponse);
     // Task #331: shared-pin reorder PUT — must be matched BEFORE the
     // generic /saved-views CRUD block below since its URL also
@@ -502,6 +517,16 @@ describe("WebhookSubscriptions retention staleness", () => {
     // test that simulated "rows hidden by filter" doesn't leak its
     // override into unrelated cases.
     subsListResponse = { rows: [] };
+    // Task #414: reset the deliveries-list fixture so the deliveries
+    // banner test (or any other test that overrides it) doesn't leak
+    // its `unfilteredTotal > 0` shape into unrelated cases.
+    deliveriesListResponse = {
+      rows: [],
+      total: 0,
+      unfilteredTotal: 0,
+      limit: 50,
+      offset: 0,
+    };
     // Task #331: reset the pinned-reorder PUT handler so unrelated
     // tests fall back through to the catch-all `{}` response again.
     pinnedReorderHandler = null;
@@ -812,6 +837,154 @@ describe("WebhookSubscriptions retention staleness", () => {
     expect(screen.getByTestId("badge-webhook-disabled-202")).toBeVisible();
     expect(screen.getByTestId("button-test-webhook-202")).toBeDisabled();
     expect(screen.getByTestId("button-delete-webhook-202")).toBeDisabled();
+  });
+
+  it("Task #414: surfaces a 'filter is hiding rows' banner with a one-click Show all on the Recent deliveries log when a localStorage-rehydrated filter empties the table", async () => {
+    retentionStats = {
+      ...baseRetentionStats,
+      retentionDays: 30,
+      lastPurgeAt: new Date(NOW - 5 * 60_000).toISOString(),
+      lastPurgeCleared: 0,
+      purgeIntervalMs: 30 * 60_000,
+      purgedCount: 0,
+      totalDeliveries: 0,
+    };
+
+    // Mirror the #356 foot-gun on the Recent deliveries log: the
+    // admin previously saved a heavy URL-substring filter on this
+    // device and bookmarked the bare /admin/webhooks URL. The URL
+    // has no `delUrl` param, so the localStorage value silently
+    // rehydrates the input and the server returns 0 of 7 deliveries.
+    window.localStorage.setItem("hims.webhookDeliveries.url", "stripe");
+    deliveriesListResponse = {
+      rows: [],
+      total: 0,
+      unfilteredTotal: 7,
+      limit: 50,
+      offset: 0,
+    };
+
+    try {
+      vi.useRealTimers();
+      const user = userEvent.setup();
+      renderPage();
+
+      // Banner appears with the active filter named explicitly so the
+      // admin can see why the deliveries table looks empty, alongside
+      // the count of deliveries that actually exist.
+      const banner = await screen.findByTestId(
+        "block-deliveries-filter-hidden-banner",
+      );
+      expect(
+        within(banner).getByTestId("text-deliveries-filter-hidden-summary")
+          .textContent,
+      ).toMatch(/7 deliveries hidden by your saved filter:.*URL contains "stripe"/);
+
+      // The empty-state copy still renders below the banner so the
+      // table cell isn't blank — but the banner is the actionable bit.
+      expect(
+        within(banner).getByTestId("text-no-deliveries").textContent,
+      ).toMatch(/No deliveries match the current filters/);
+
+      // Pre-flight: the URL-filter input is what localStorage seeded.
+      const urlInput = screen.getByTestId(
+        "input-delivery-url",
+      ) as HTMLInputElement;
+      expect(urlInput.value).toBe("stripe");
+
+      // Now flip the server fixture so the post-reset refetch can
+      // actually surface the rows that were being hidden, and click
+      // Show all. It must call the SAME setter as the toolbar's
+      // Reset filters button — i.e. blank every filter input in one
+      // shot (Status / Event / URL / Branch / Page-size).
+      deliveriesListResponse = {
+        rows: [
+          {
+            id: 1,
+            subscription_id: 1,
+            event_id: 1,
+            event_type: "patient.created",
+            status: "delivered",
+            attempts: 1,
+            response_code: 200,
+            last_error: null,
+            next_attempt_at: null,
+            delivered_at: new Date(NOW).toISOString(),
+            created_at: new Date(NOW).toISOString(),
+            url: "https://hooks.example.com/a",
+            branch_id: null,
+          },
+        ],
+        total: 7,
+        unfilteredTotal: 7,
+        limit: 50,
+        offset: 0,
+      };
+
+      await user.click(
+        within(banner).getByTestId("button-deliveries-filter-show-all"),
+      );
+
+      // After Show all the banner unmounts (no active filters remain
+      // to hide rows) and the URL-substring filter input is blank.
+      await waitFor(() => {
+        expect(
+          screen.queryByTestId("block-deliveries-filter-hidden-banner"),
+        ).toBeNull();
+      });
+      expect(
+        (
+          screen.getByTestId("input-delivery-url") as HTMLInputElement
+        ).value,
+      ).toBe("");
+
+      // Sanity: the URL doesn't carry the stale `delUrl=stripe` param
+      // anymore — the existing URL-sync effect drops it on reset.
+      expect(window.location.search).not.toContain("delUrl=stripe");
+    } finally {
+      window.localStorage.clear();
+      window.history.replaceState(null, "", "/");
+    }
+  });
+
+  it("Task #414: keeps the deliveries empty-state copy plain (no banner) when there are genuinely no deliveries yet", async () => {
+    retentionStats = {
+      ...baseRetentionStats,
+      retentionDays: 30,
+      lastPurgeAt: new Date(NOW - 5 * 60_000).toISOString(),
+      lastPurgeCleared: 0,
+      purgeIntervalMs: 30 * 60_000,
+      purgedCount: 0,
+      totalDeliveries: 0,
+    };
+    // Even with a stale filter sitting in localStorage, when the org
+    // has zero deliveries overall (unfilteredTotal === 0) the banner
+    // must stay suppressed — otherwise we'd lie to a brand-new admin
+    // about hidden rows that don't exist.
+    window.localStorage.setItem("hims.webhookDeliveries.url", "stripe");
+    deliveriesListResponse = {
+      rows: [],
+      total: 0,
+      unfilteredTotal: 0,
+      limit: 50,
+      offset: 0,
+    };
+
+    try {
+      renderPage();
+
+      const empty = await screen.findByTestId("text-no-deliveries");
+      // With a filter active but no deliveries on record, fall back
+      // to "No deliveries match the current filters." instead of
+      // promising hidden rows we don't have.
+      expect(empty.textContent).toMatch(/No deliveries/);
+      expect(
+        screen.queryByTestId("block-deliveries-filter-hidden-banner"),
+      ).toBeNull();
+    } finally {
+      window.localStorage.clear();
+      window.history.replaceState(null, "", "/");
+    }
   });
 
   it("reorders saved views by drag-and-drop in the Manage views dialog", async () => {

@@ -5417,7 +5417,7 @@ export default function WebhookSubscriptions() {
     }
   }, [statusFilter, eventFilter, urlFilter, branchFilter, pageSize]);
 
-  const deliveriesQuery = useQuery<{ rows: Delivery[]; total: number; limit: number; offset: number }>({
+  const deliveriesQuery = useQuery<{ rows: Delivery[]; total: number; unfilteredTotal?: number; limit: number; offset: number }>({
     queryKey: ["public-api-webhook-deliveries", statusFilter, eventFilter, urlFilter, branchFilter, pageSize],
     queryFn: () => {
       const qs = new URLSearchParams();
@@ -5427,11 +5427,27 @@ export default function WebhookSubscriptions() {
       if (eventFilter.trim()) qs.set("eventType", eventFilter.trim());
       if (urlFilter.trim()) qs.set("url", urlFilter.trim());
       if (branchFilter !== "any") qs.set("branchId", branchFilter);
-      return jsonFetch<{ rows: Delivery[]; total: number; limit: number; offset: number }>(
+      return jsonFetch<{ rows: Delivery[]; total: number; unfilteredTotal?: number; limit: number; offset: number }>(
         `/public-api/webhooks/deliveries?${qs.toString()}`,
       );
     },
   });
+
+  // Wipe every Recent-deliveries filter back to defaults in one click
+  // (Task #414, mirroring Task #356 on the Active subscriptions table).
+  // Extracted so the toolbar's "Reset filters" button and the empty-
+  // state "Show all" rescue banner share a single implementation —
+  // the banner exists specifically to rescue admins whose
+  // localStorage-rehydrated filter is silently hiding rows after they
+  // dropped the URL params, so it must call the exact same setters and
+  // not drift from the toolbar reset.
+  function resetDeliveryFilters() {
+    setStatusFilter("all");
+    setEventFilter("");
+    setUrlFilter("");
+    setBranchFilter("any");
+    setPageSize(50);
+  }
 
   // Org admins need the branch list to choose a target. Branch admins do not.
   const branchesQuery = useQuery<Branch[]>({
@@ -8845,13 +8861,7 @@ export default function WebhookSubscriptions() {
               <Button
                 size="sm"
                 variant="outline"
-                onClick={() => {
-                  setStatusFilter("all");
-                  setEventFilter("");
-                  setUrlFilter("");
-                  setBranchFilter("any");
-                  setPageSize(50);
-                }}
+                onClick={resetDeliveryFilters}
                 data-testid="button-reset-delivery-filters"
               >
                 <X className="h-4 w-4 mr-1" />
@@ -8935,11 +8945,105 @@ export default function WebhookSubscriptions() {
           </div>
 
           {deliveries.length === 0 && !deliveriesQuery.isLoading ? (
-            <p className="text-sm text-muted-foreground text-center py-8" data-testid="text-no-deliveries">
-              {statusFilter !== "all" || eventFilter || urlFilter || branchFilter !== "any"
-                ? "No deliveries match the current filters."
-                : "No deliveries recorded yet."}
-            </p>
+            (() => {
+              // Task #414: mirror the Active subscriptions table's
+              // "filter is hiding rows" rescue banner (Task #356) on
+              // the Recent deliveries log. The Status / Event / URL /
+              // Branch / Page-size filters are persisted in
+              // localStorage too (DEL_*_KEY), so an admin who
+              // bookmarks the bare URL after a heavy device-local
+              // filter sees an empty table with no clue why. When the
+              // empty state is filter-driven (unfilteredTotal > 0,
+              // i.e. the org actually has deliveries on record within
+              // this admin's RBAC scope), surface a one-line banner
+              // naming the active filter pieces and offer a one-click
+              // "Show all" that reuses the same resetDeliveryFilters()
+              // the toolbar's Reset button calls so the two reset
+              // paths can't drift. When unfilteredTotal === 0 the
+              // table is genuinely empty (no deliveries yet) and we
+              // fall back to the plain copy so we don't lie about
+              // hidden rows that don't exist.
+              const trimmedEvent = eventFilter.trim();
+              const trimmedUrl = urlFilter.trim();
+              const hasFilter =
+                statusFilter !== "all" ||
+                trimmedEvent !== "" ||
+                trimmedUrl !== "" ||
+                branchFilter !== "any";
+              // Default to the post-filter total when the older
+              // server response shape (no `unfilteredTotal`) is in
+              // play — that's the same number we'd compare against
+              // to suppress the banner, so the banner stays hidden
+              // until a server with the new field replies.
+              const unfilteredTotal = Number(
+                deliveriesQuery.data?.unfilteredTotal
+                  ?? deliveriesQuery.data?.total
+                  ?? 0,
+              );
+              const filterDriven = hasFilter && unfilteredTotal > 0;
+              if (!filterDriven) {
+                return (
+                  <p
+                    className="text-sm text-muted-foreground text-center py-8"
+                    data-testid="text-no-deliveries"
+                  >
+                    {hasFilter
+                      ? "No deliveries match the current filters."
+                      : "No deliveries recorded yet."}
+                  </p>
+                );
+              }
+              const parts: string[] = [];
+              if (statusFilter !== "all") parts.push(`Status ${statusFilter}`);
+              if (trimmedEvent !== "") parts.push(`event contains "${trimmedEvent}"`);
+              if (trimmedUrl !== "") parts.push(`URL contains "${trimmedUrl}"`);
+              if (branchFilter !== "any") {
+                if (branchFilter === "__all__") {
+                  parts.push("Branch: org-wide subs only");
+                } else {
+                  const n = Number(branchFilter);
+                  const name =
+                    branches.find((b) => b.id === n)?.name ?? `Branch #${branchFilter}`;
+                  parts.push(`Branch ${name}`);
+                }
+              }
+              const filterSummary = parts.join(", ");
+              return (
+                <div
+                  className="flex flex-col items-center gap-3 py-8 px-4"
+                  data-testid="block-deliveries-filter-hidden-banner"
+                >
+                  <div
+                    className="flex flex-wrap items-center justify-center gap-x-3 gap-y-2 rounded-md border border-amber-300 bg-amber-50 px-3 py-2 text-sm text-amber-900 dark:border-amber-700 dark:bg-amber-950 dark:text-amber-200"
+                    role="status"
+                  >
+                    <AlertTriangle
+                      className="h-4 w-4 flex-shrink-0"
+                      aria-hidden="true"
+                    />
+                    <span data-testid="text-deliveries-filter-hidden-summary">
+                      {`${unfilteredTotal} deliver${unfilteredTotal === 1 ? "y" : "ies"} hidden by your saved filter: ${filterSummary}.`}
+                    </span>
+                    <Button
+                      type="button"
+                      size="sm"
+                      variant="outline"
+                      className="h-7"
+                      onClick={resetDeliveryFilters}
+                      data-testid="button-deliveries-filter-show-all"
+                    >
+                      Show all
+                    </Button>
+                  </div>
+                  <p
+                    className="text-sm text-muted-foreground text-center"
+                    data-testid="text-no-deliveries"
+                  >
+                    No deliveries match the current filters.
+                  </p>
+                </div>
+              );
+            })()
           ) : (
             <div className="overflow-x-auto">
               <table className="w-full text-sm">
