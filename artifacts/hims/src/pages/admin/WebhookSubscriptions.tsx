@@ -6266,8 +6266,12 @@ export default function WebhookSubscriptions() {
                     // Transient highlight when a peer admin just touched
                     // this row (Task #323). Cleared automatically by the
                     // setTimeout in the SSE handler so the tint doesn't
-                    // linger on a long-lived tab.
-                    const recentChange = recentlyChangedSubs.get(s.id);
+                    // linger on a long-lived tab. Coerce s.id to Number
+                    // because pg returns BIGSERIAL as a string while the
+                    // SSE handler stores number keys — without the
+                    // coercion the Map lookup silently misses and the
+                    // highlight never paints (Task #375 e2e caught this).
+                    const recentChange = recentlyChangedSubs.get(Number(s.id));
                     const rowHighlight = recentChange === "deleted"
                       ? "bg-red-50 dark:bg-red-950/40 transition-colors"
                       : recentChange === "created"
