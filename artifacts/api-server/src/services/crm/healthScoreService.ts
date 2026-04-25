@@ -6,7 +6,7 @@
  * crm_account_health_scores, and stamps the rolling fields on
  * crm_accounts. Used by the nightly scheduler and by manual recompute UI.
  */
-import { and, eq, isNull, sql } from "drizzle-orm";
+import { and, desc, eq, isNull, sql } from "drizzle-orm";
 import {
   db,
   crmAccountsTable,
@@ -22,6 +22,8 @@ import {
 } from "./hmisAdapter";
 import { computeAccountHealth } from "./crmAiService";
 import { createNotification } from "./crmUtils";
+import { getAccount } from "./accountService";
+import type { CrmActor } from "./types";
 
 export interface RecomputeResult {
   accountId: number;
@@ -152,6 +154,93 @@ export async function recomputeAccountHealthScore(
     scoreGrade: result.scoreGrade,
     churnRisk: result.churnRisk,
     source: result.source,
+  };
+}
+
+/**
+ * Snapshot returned to the Account 360 customer-health card.  Mirrors the
+ * `CrmAccountHealth` shape declared in `artifacts/hims/src/lib/crm/api.ts`
+ * — keep the two in sync.
+ */
+export interface AccountHealthSnapshot {
+  id: number;
+  accountId: number;
+  compositeScore: number | null;
+  scoreGrade: string | null;
+  churnRisk: string | null;
+  trend: string | null;
+  usageScore: number | null;
+  paymentScore: number | null;
+  supportScore: number | null;
+  engagementScore: number | null;
+  npsScore: number | null;
+  upsellOpportunity: boolean | null;
+  upsellModules: string[] | null;
+  aiSummary: string | null;
+  computedAt: string | null;
+}
+
+/**
+ * Load the latest health-score snapshot for a single account, scoped to the
+ * caller's org and branch visibility.  Returns null when:
+ *   - the account does not exist or is outside the actor's scope, OR
+ *   - the account has never had a snapshot computed (customer-success
+ *     module disabled / not yet run).
+ *
+ * The frontend's `useAccountHealth` hook hides the slot on a null body, so
+ * a null return is the canonical "no card to render" signal.
+ */
+export async function getAccountHealthSnapshot(
+  actor: CrmActor,
+  accountId: number,
+): Promise<AccountHealthSnapshot | null> {
+  // Reuse the org+branch-scoped getter so we get the same isolation rules
+  // every other Account 360 widget uses.  A row from another org (or one
+  // the actor cannot see) returns null here, which the caller surfaces
+  // as a 200 + null body — the UI hides the card silently.
+  const account = await getAccount(actor, accountId);
+  if (!account) return null;
+
+  const rows = await db
+    .select()
+    .from(crmAccountHealthScoresTable)
+    .where(
+      and(
+        eq(crmAccountHealthScoresTable.accountId, accountId),
+        eq(crmAccountHealthScoresTable.orgId, actor.orgId),
+      ),
+    )
+    .orderBy(desc(crmAccountHealthScoresTable.computedAt))
+    .limit(1);
+
+  const row = rows[0];
+  if (!row) return null;
+
+  const upsellModules = Array.isArray(row.upsellModules)
+    ? (row.upsellModules as unknown[]).filter(
+        (x: unknown): x is string => typeof x === "string",
+      )
+    : null;
+
+  return {
+    id: row.id,
+    accountId: row.accountId,
+    compositeScore: row.compositeScore ?? null,
+    scoreGrade: row.scoreGrade ?? null,
+    churnRisk: row.churnRisk ?? null,
+    trend: row.trend ?? null,
+    usageScore: row.usageScore ?? null,
+    paymentScore: row.paymentScore ?? null,
+    supportScore: row.supportScore ?? null,
+    engagementScore: row.engagementScore ?? null,
+    npsScore: row.npsScore ?? null,
+    upsellOpportunity: row.upsellOpportunity ?? null,
+    upsellModules,
+    aiSummary: row.aiSummary ?? null,
+    computedAt:
+      row.computedAt instanceof Date
+        ? row.computedAt.toISOString()
+        : (row.computedAt as string | null) ?? null,
   };
 }
 

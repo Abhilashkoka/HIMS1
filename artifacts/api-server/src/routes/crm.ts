@@ -6,6 +6,8 @@ import { crmAutoSeed } from "../middleware/crm-auto-seed";
 import { seedCrmForOrg, _resetCrmSeedCache } from "../services/crm-seed";
 import { requireUserOrgId } from "../lib/tenant-scope";
 import { logger } from "../lib/logger";
+import { getAccountHealthSnapshot } from "../services/crm/healthScoreService";
+import type { CrmActor } from "../services/crm/types";
 
 const router: IRouter = Router();
 
@@ -90,6 +92,58 @@ router.post(
     } catch (err) {
       logger.error({ err, targetOrgId }, "[CRM Seed] Manual bootstrap failed");
       res.status(500).json({ error: "CRM bootstrap failed" });
+    }
+  },
+);
+
+/**
+ * GET /api/crm/accounts/:id/health
+ *
+ * Latest customer-health snapshot for a single account, scoped to the
+ * caller's org and branch visibility. Powers the Account 360 customer-
+ * health card (see `artifacts/hims/src/pages/crm/components/HealthSlot.tsx`).
+ *
+ * Response contract:
+ *   - 200 with the snapshot object when one exists.
+ *   - 200 with `null` body when the account is in scope but has no snapshot
+ *     yet (customer-success module not deployed / never run). The UI hides
+ *     the card silently in this case — never raises a toast.
+ *   - 200 with `null` body when the account does not exist or is outside
+ *     the actor's scope. We deliberately conflate "not found" with "no
+ *     snapshot" so the endpoint cannot be used to probe for which account
+ *     ids exist in another org.
+ *   - 400 when the id parameter is not a positive integer.
+ *   - 401 / 403 when auth or RBAC fails (handled by upstream middleware).
+ */
+router.get(
+  "/crm/accounts/:id/health",
+  requirePermission("crm"),
+  async (req: Request, res: Response) => {
+    const callerOrgId = requireUserOrgId(req, res);
+    if (callerOrgId === null) return;
+
+    const id = Number(req.params.id);
+    if (!Number.isInteger(id) || id <= 0) {
+      res.status(400).json({ error: "Invalid account id" });
+      return;
+    }
+
+    const actor: CrmActor = {
+      userId: req.user!.userId,
+      orgId: callerOrgId,
+      branchId: req.user!.branchId ?? null,
+      role: req.user!.role ?? null,
+    };
+
+    try {
+      const snapshot = await getAccountHealthSnapshot(actor, id);
+      res.json(snapshot);
+    } catch (err) {
+      logger.error(
+        { err, accountId: id, orgId: callerOrgId },
+        "[CRM] account health fetch failed",
+      );
+      res.status(500).json({ error: "Failed to load account health" });
     }
   },
 );
