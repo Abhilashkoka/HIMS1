@@ -23,6 +23,13 @@ import {
   runAdminAlertDigest,
   type DigestFrequency,
 } from "../services/admin-alert-digest";
+import {
+  getPurgerDigestSettings,
+  updatePurgerDigestSettings,
+  runPurgerDigest,
+  listPurgerDigestLog,
+} from "../services/webhook-purger-digest";
+import { isEmailConfigured } from "../services/email";
 import { getQueueAdapter } from "../lib/queue";
 import { runDatabaseBackup, listRecentBackups } from "../services/backup";
 
@@ -834,6 +841,57 @@ router.post("/admin/alert-digest-settings/send-now", ...adminOnly, async (_req, 
   try {
     const r = await runAdminAlertDigest({ force: true });
     res.json(r);
+  } catch (err) { dbError(res, err); }
+});
+
+// ── Webhook Purger Daily Digest Settings ──
+// Restricted to org/super admins. The purgers are process-global background
+// jobs so the digest is org-wide infra configuration, mirroring the alert
+// digest above.
+
+router.get("/admin/webhook-purger-digest-settings", ...adminOnly, async (_req, res) => {
+  try {
+    const s = await getPurgerDigestSettings();
+    res.json({ ...s, smtpConfigured: isEmailConfigured() });
+  } catch (err) { dbError(res, err); }
+});
+
+const purgerDigestUpdateSchema = z.object({
+  enabled: z.boolean().optional(),
+  hourOfDay: z.number().int().min(0).max(23).optional(),
+  minuteOfHour: z.number().int().min(0).max(59).optional(),
+  timezone: z.string().min(1).max(64).optional(),
+  // Operator-configured global recipient list. Capped to discourage misuse
+  // as a distribution list — for large groups, route through a mailing list
+  // alias.
+  extraRecipients: z.array(z.string().email().max(254)).max(50).optional(),
+}).strict();
+
+router.patch("/admin/webhook-purger-digest-settings", ...adminOnly, async (req, res) => {
+  const parsed = purgerDigestUpdateSchema.safeParse(req.body);
+  if (!parsed.success) { res.status(400).json({ error: parsed.error.message }); return; }
+  try {
+    const updated = await updatePurgerDigestSettings(parsed.data);
+    res.json(updated);
+  } catch (err: unknown) {
+    const msg = err instanceof Error ? err.message : "Update failed";
+    res.status(400).json({ error: msg });
+  }
+});
+
+router.post("/admin/webhook-purger-digest-settings/send-now", ...adminOnly, async (_req, res) => {
+  try {
+    const r = await runPurgerDigest({ force: true });
+    res.json(r);
+  } catch (err) { dbError(res, err); }
+});
+
+router.get("/admin/webhook-purger-digest-log", ...adminOnly, async (req, res) => {
+  try {
+    const limitRaw = Number(req.query.limit);
+    const limit = Number.isFinite(limitRaw) && limitRaw > 0 ? limitRaw : 20;
+    const entries = await listPurgerDigestLog(limit);
+    res.json({ smtpConfigured: isEmailConfigured(), entries });
   } catch (err) { dbError(res, err); }
 });
 

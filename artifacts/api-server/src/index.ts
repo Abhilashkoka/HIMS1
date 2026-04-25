@@ -43,6 +43,7 @@ import { bootstrapFinancialEntityIdColumns } from "./services/entity-id-bootstra
 import { bootstrapNarcoticTables } from "./services/narcotic-bootstrap";
 import { startAdminAlertDigestScheduler } from "./services/admin-alert-digest";
 import { startFinanceOverrideDigestScheduler } from "./services/finance-override-digest";
+import { startPurgerDigestScheduler } from "./services/webhook-purger-digest";
 import { initSocketServer } from "./realtime/socketServer";
 import sseRouter from "./realtime/sseRouter";
 
@@ -72,6 +73,7 @@ bootstrapFinancialEntityIdColumns().catch(e => console.error("[Financial Entity-
 bootstrapNarcoticTables().catch(e => console.error("[Narcotic Bootstrap] Failed:", e));
 startAdminAlertDigestScheduler();
 startFinanceOverrideDigestScheduler();
+startPurgerDigestScheduler();
 
 const rawPort = process.env["PORT"];
 

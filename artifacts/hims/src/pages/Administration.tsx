@@ -36,6 +36,7 @@ const tabs = [
   { value: "users", label: "Users", icon: <Users className="h-3.5 w-3.5 mr-1.5" /> },
   { value: "departments", label: "Departments", icon: <Layers className="h-3.5 w-3.5 mr-1.5" /> },
   { value: "alert-digest", label: "Alert Digest", icon: <Mail className="h-3.5 w-3.5 mr-1.5" /> },
+  { value: "purger-digest", label: "Purger Digest", icon: <Mail className="h-3.5 w-3.5 mr-1.5" /> },
 ];
 
 interface DigestLogEntry {
@@ -1259,6 +1260,338 @@ export default function Administration() {
           <AlertDigestLogTab />
         </div>
       )}
+      {activeTab === "purger-digest" && (
+        <div className="space-y-6">
+          <PurgerDigestTab />
+          <PurgerDigestLogTab />
+        </div>
+      )}
     </div>
+  );
+}
+
+interface PurgerDigestSettings {
+  enabled: boolean;
+  frequency: "daily";
+  hourOfDay: number;
+  minuteOfHour: number;
+  dayOfWeek: number;
+  timezone: string;
+  lastSentAt: string | null;
+  lastPeriodId: string | null;
+  updatedAt: string | null;
+  extraRecipients: string[];
+  smtpConfigured?: boolean;
+}
+
+interface PurgerDigestLogEntry {
+  digestDate: string;
+  periodId: string;
+  status: string;
+  recipients: number;
+  deliveryRuns: number;
+  deliveryCleared: number;
+  deliveryFailures: number;
+  deliveryNearCap: number;
+  sharedRuns: number;
+  sharedCleared: number;
+  sharedFailures: number;
+  sentAt: string;
+}
+
+interface PurgerDigestLogResponse {
+  smtpConfigured: boolean;
+  entries: PurgerDigestLogEntry[];
+}
+
+function PurgerDigestTab() {
+  const { data, isLoading, error } = useQuery<PurgerDigestSettings>({
+    queryKey: ["admin-purger-digest-settings"],
+    queryFn: async () => {
+      const r = await authFetch(`${API}/admin/webhook-purger-digest-settings`);
+      if (r.status === 401 || r.status === 403) {
+        throw new Error("You don't have permission to view purger digest settings. Sign in as an org or super admin.");
+      }
+      if (!r.ok) {
+        const body = await r.json().catch(() => ({}));
+        throw new Error(body?.error || `Failed to load settings (HTTP ${r.status}).`);
+      }
+      return r.json();
+    },
+    retry: false,
+  });
+  const qc = useQueryClient();
+  const { toast } = useToast();
+  const [form, setForm] = useState<Partial<PurgerDigestSettings>>({});
+  const [recipientsText, setRecipientsText] = useState<string>("");
+  const [recipientsTouched, setRecipientsTouched] = useState(false);
+
+  useEffect(() => {
+    if (data) {
+      setForm({});
+      setRecipientsText((data.extraRecipients ?? []).join(", "));
+      setRecipientsTouched(false);
+    }
+  }, [data]);
+
+  const merged: PurgerDigestSettings | null = useMemo(() => {
+    if (!data) return null;
+    return { ...data, ...form };
+  }, [data, form]);
+
+  const save = useMutation({
+    mutationFn: async (patch: Partial<PurgerDigestSettings>) => {
+      const r = await authFetch(`${API}/admin/webhook-purger-digest-settings`, {
+        method: "PATCH",
+        headers: getAuthHeaders(),
+        body: JSON.stringify(patch),
+      });
+      if (!r.ok) throw new Error((await r.json().catch(() => ({}))).error || "Failed to save");
+      return r.json();
+    },
+    onSuccess: () => {
+      qc.invalidateQueries({ queryKey: ["admin-purger-digest-settings"] });
+      setForm({});
+      setRecipientsTouched(false);
+      toast({ title: "Saved", description: "Purger digest settings updated." });
+    },
+    onError: (e: Error) => toast({ title: "Error", description: e.message, variant: "destructive" }),
+  });
+
+  const sendNow = useMutation({
+    mutationFn: async () => {
+      const r = await authFetch(`${API}/admin/webhook-purger-digest-settings/send-now`, {
+        method: "POST",
+        headers: getAuthHeaders(),
+      });
+      if (!r.ok) throw new Error((await r.json().catch(() => ({}))).error || "Send failed");
+      return r.json() as Promise<{ status: string; recipientCount: number }>;
+    },
+    onSuccess: (r) => {
+      qc.invalidateQueries({ queryKey: ["admin-purger-digest-log"] });
+      let title = "Digest not sent";
+      let desc = `Skipped: ${r.status.replace(/^skipped_/, "").replace(/_/g, " ")}.`;
+      if (r.status === "sent") {
+        title = "Digest sent";
+        desc = `Sent to ${r.recipientCount} recipient(s).`;
+      } else if (r.status === "sent_partial") {
+        title = "Digest partially sent";
+        desc = `Delivered to ${r.recipientCount} recipient(s); some sends failed. Check the digest log and SMTP logs for details.`;
+      } else if (r.status === "send_failed") {
+        title = "Digest failed";
+        desc = "All sends failed. Check SMTP configuration and server logs.";
+      }
+      toast({
+        title,
+        description: desc,
+        variant: r.status === "send_failed" ? "destructive" : undefined,
+      });
+    },
+    onError: (e: Error) => toast({ title: "Error", description: e.message, variant: "destructive" }),
+  });
+
+  if (isLoading) {
+    return <div className="h-48 bg-muted animate-pulse rounded-lg" />;
+  }
+  if (error || !merged) {
+    return (
+      <Card data-testid="card-purger-digest-error">
+        <CardHeader>
+          <CardTitle>Webhook Purger Daily Digest</CardTitle>
+          <CardDescription className="text-destructive">
+            {error instanceof Error ? error.message : "Could not load purger digest settings."}
+          </CardDescription>
+        </CardHeader>
+      </Card>
+    );
+  }
+
+  const parseRecipients = (text: string): string[] => {
+    return text
+      .split(/[\n,;]+/)
+      .map(s => s.trim())
+      .filter(Boolean);
+  };
+
+  const handleSave = () => {
+    const patch: Partial<PurgerDigestSettings> = { ...form };
+    if (recipientsTouched) {
+      patch.extraRecipients = parseRecipients(recipientsText);
+    }
+    if (Object.keys(patch).length === 0) {
+      toast({ title: "No changes", description: "Nothing to save." });
+      return;
+    }
+    save.mutate(patch);
+  };
+
+  return (
+    <Card data-testid="card-purger-digest-settings">
+      <CardHeader>
+        <CardTitle>Webhook Purger Daily Digest</CardTitle>
+        <CardDescription>
+          Sends a once-a-day email summary of the previous 24 hours of webhook delivery-body purges and shared-view-events prune ticks. Use this to catch slowly-growing backlogs without opening the Webhooks page. Changes take effect within a minute without an API restart.
+        </CardDescription>
+      </CardHeader>
+      <CardContent className="space-y-6">
+        {merged.smtpConfigured === false && (
+          <div className="flex items-start gap-2 text-sm text-amber-800 bg-amber-50 border border-amber-200 rounded-md px-3 py-2">
+            <AlertTriangle className="h-4 w-4 mt-0.5 flex-shrink-0" />
+            <div>
+              <div className="font-medium">SMTP is not configured.</div>
+              <div className="text-xs mt-0.5">
+                The digest will only be delivered once <code>SMTP_HOST</code>, <code>SMTP_PORT</code>, and <code>SMTP_FROM</code> are set on the server.
+              </div>
+            </div>
+          </div>
+        )}
+
+        <div className="flex items-center justify-between" data-testid="toggle-purger-digest-enabled">
+          <div>
+            <p className="font-medium">Enable daily digest</p>
+            <p className="text-sm text-muted-foreground">When off, no scheduled digests are sent. You can still send a test below.</p>
+          </div>
+          <Switch
+            checked={merged.enabled}
+            onCheckedChange={(v) => setForm((p) => ({ ...p, enabled: v }))}
+            data-testid="switch-purger-digest-enabled"
+          />
+        </div>
+
+        <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+          <div className="space-y-2">
+            <Label>Hour of day (0–23)</Label>
+            <Input
+              type="number" min={0} max={23}
+              value={merged.hourOfDay}
+              onChange={(e) => setForm((p) => ({ ...p, hourOfDay: parseInt(e.target.value || "0", 10) }))}
+              data-testid="input-purger-digest-hour"
+            />
+            <p className="text-xs text-muted-foreground">Hour at which the digest is sent (in the configured timezone).</p>
+          </div>
+          <div className="space-y-2">
+            <Label>Minute (0–59)</Label>
+            <Input
+              type="number" min={0} max={59}
+              value={merged.minuteOfHour}
+              onChange={(e) => setForm((p) => ({ ...p, minuteOfHour: parseInt(e.target.value || "0", 10) }))}
+              data-testid="input-purger-digest-minute"
+            />
+          </div>
+          <div className="space-y-2 md:col-span-2">
+            <Label>Timezone</Label>
+            <Select
+              value={merged.timezone}
+              onValueChange={(v) => setForm((p) => ({ ...p, timezone: v }))}
+            >
+              <SelectTrigger data-testid="select-purger-digest-timezone"><SelectValue /></SelectTrigger>
+              <SelectContent>
+                {TIMEZONES.map((tz) => <SelectItem key={tz} value={tz}>{tz}</SelectItem>)}
+              </SelectContent>
+            </Select>
+          </div>
+        </div>
+
+        <div className="space-y-2">
+          <Label>Recipients</Label>
+          <Textarea
+            value={recipientsText}
+            onChange={(e) => { setRecipientsText(e.target.value); setRecipientsTouched(true); }}
+            placeholder="ops@example.com, finance-watch@example.com"
+            rows={3}
+            data-testid="textarea-purger-digest-recipients"
+          />
+          <p className="text-xs text-muted-foreground">
+            Comma-, semicolon- or newline-separated email addresses. These are added to the role-derived recipient list (org/super admins and finance leads).
+          </p>
+        </div>
+
+        <div className="flex flex-wrap gap-2 pt-2">
+          <Button
+            onClick={handleSave}
+            disabled={save.isPending || (Object.keys(form).length === 0 && !recipientsTouched)}
+            data-testid="button-save-purger-digest"
+          >
+            {save.isPending ? "Saving..." : "Save settings"}
+          </Button>
+          <Button
+            variant="outline"
+            onClick={() => sendNow.mutate()}
+            disabled={sendNow.isPending}
+            data-testid="button-send-purger-digest-now"
+          >
+            <Send className="h-3.5 w-3.5 mr-1.5" />
+            {sendNow.isPending ? "Sending..." : "Send test now"}
+          </Button>
+        </div>
+      </CardContent>
+    </Card>
+  );
+}
+
+function PurgerDigestLogTab() {
+  const { data, isLoading, error } = useFetch<PurgerDigestLogResponse>(
+    ["admin-purger-digest-log"],
+    "/admin/webhook-purger-digest-log",
+  );
+
+  if (isLoading) {
+    return <div className="h-48 bg-muted animate-pulse rounded-lg" />;
+  }
+  if (error) {
+    return (
+      <Card>
+        <CardContent className="p-6 text-sm text-muted-foreground">
+          Failed to load digest log.
+        </CardContent>
+      </Card>
+    );
+  }
+  const entries = data?.entries ?? [];
+  return (
+    <Card data-testid="card-purger-digest-log">
+      <CardHeader>
+        <CardTitle>Recent Purger Digest Sends</CardTitle>
+        <CardDescription>
+          The last {entries.length === 0 ? "" : entries.length + " "}digest{entries.length === 1 ? "" : "s"} recorded by the server.
+        </CardDescription>
+      </CardHeader>
+      <CardContent className="p-0">
+        {entries.length === 0 ? (
+          <p className="text-sm text-muted-foreground text-center py-8">
+            No purger digests have been sent yet.
+          </p>
+        ) : (
+          <div className="overflow-x-auto">
+            <table className="w-full text-sm">
+              <thead className="bg-muted/50 text-xs uppercase text-muted-foreground">
+                <tr>
+                  <th className="text-left font-medium px-4 py-2">Sent At</th>
+                  <th className="text-left font-medium px-4 py-2">Status</th>
+                  <th className="text-right font-medium px-4 py-2">Recipients</th>
+                  <th className="text-right font-medium px-4 py-2">Delivery (cleared / fails / near-cap)</th>
+                  <th className="text-right font-medium px-4 py-2">Shared-view (cleared / fails)</th>
+                </tr>
+              </thead>
+              <tbody>
+                {entries.map(e => (
+                  <tr key={`${e.digestDate}-${e.periodId}-${e.sentAt}`} className="border-t">
+                    <td className="px-4 py-2">{new Date(e.sentAt).toLocaleString()}</td>
+                    <td className="px-4 py-2">{e.status}</td>
+                    <td className="px-4 py-2 text-right">{e.recipients}</td>
+                    <td className="px-4 py-2 text-right">
+                      {e.deliveryCleared} / <span className={e.deliveryFailures > 0 ? "text-destructive" : ""}>{e.deliveryFailures}</span> / <span className={e.deliveryNearCap > 0 ? "text-amber-600" : ""}>{e.deliveryNearCap}</span>
+                    </td>
+                    <td className="px-4 py-2 text-right">
+                      {e.sharedCleared} / <span className={e.sharedFailures > 0 ? "text-destructive" : ""}>{e.sharedFailures}</span>
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        )}
+      </CardContent>
+    </Card>
   );
 }
