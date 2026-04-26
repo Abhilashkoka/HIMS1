@@ -178,6 +178,8 @@ export function Sidebar({ collapsed, onToggle, mobileOpen, onMobileClose }: Side
   const [openGroups, setOpenGroups] = useState<Record<string, boolean>>(() => ({
     // Auto-open the RBAC group when the user is currently inside it.
     RBAC: location.startsWith("/admin/rbac"),
+    // Auto-open the CRM group when the user is currently inside any CRM page.
+    CRM: location.startsWith("/crm"),
   }));
 
   const toggleGroup = (name: string) =>
