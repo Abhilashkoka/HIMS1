@@ -22,6 +22,7 @@ import {
   EmptyState, ErrorState, FieldError, Loading, PageBody, PageHeader, StatusBadge,
   formatMoney, formatDate, apiErrorMessage, apiFieldErrors,
 } from "./components/shared";
+import { CrmSubNav } from "./components/CrmSubNav";
 
 const TYPE_OPTIONS = ["", "reseller", "referral", "implementation", "technology", "service"];
 const STATUS_OPTIONS = ["", "prospect", "active", "inactive", "terminated"];
@@ -60,6 +61,7 @@ export default function CrmPartners() {
           </>
         }
       />
+      <CrmSubNav />
       <PageBody>
         <Card className="mb-4">
           <CardContent className="flex flex-wrap gap-3 p-3">

@@ -20,6 +20,7 @@ import {
   EmptyState, ErrorState, Loading, PageBody, PageHeader, StatusBadge,
   formatMoney, FieldError, apiErrorMessage, apiFieldErrors,
 } from "./components/shared";
+import { CrmSubNav } from "./components/CrmSubNav";
 
 const TYPE_OPTIONS = ["", "customer", "prospect", "partner", "vendor"];
 
@@ -54,6 +55,7 @@ export default function CrmAccounts() {
           </>
         }
       />
+      <CrmSubNav />
       <PageBody>
         <Card className="mb-4">
           <CardContent className="flex flex-wrap gap-3 p-3">

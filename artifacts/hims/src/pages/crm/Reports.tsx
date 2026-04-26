@@ -8,6 +8,7 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@
 import { useForecast } from "@/lib/crm/hooks";
 import { STATIC_REPORT_CATALOG } from "@/lib/crm/api";
 import { Loading, PageBody, PageHeader, formatMoney, apiErrorMessage } from "./components/shared";
+import { CrmSubNav } from "./components/CrmSubNav";
 
 const PERIODS = ["this_quarter", "next_quarter", "this_year"];
 
@@ -21,6 +22,7 @@ export default function CrmReports() {
         title="Reports"
         description="Sales analytics and AI-powered revenue forecasting."
       />
+      <CrmSubNav />
       <PageBody>
         <div className="grid grid-cols-1 lg:grid-cols-3 gap-4">
           <div className="lg:col-span-2 grid grid-cols-1 sm:grid-cols-2 gap-3">

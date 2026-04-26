@@ -22,6 +22,7 @@ import {
   EmptyState, ErrorState, Loading, PageBody, PageHeader, StatusBadge,
   formatDate, formatDateTime, formatMoney, apiErrorMessage,
 } from "./components/shared";
+import { CrmSubNav } from "./components/CrmSubNav";
 import { LeadDialog } from "./components/LeadDialog";
 import { ConvertLeadDialog } from "./components/ConvertLeadDialog";
 
@@ -99,6 +100,7 @@ export default function CrmLeads() {
           </>
         }
       />
+      <CrmSubNav />
       <PageBody>
         <Card className="mb-4">
           <CardContent className="flex flex-wrap gap-3 p-3">

@@ -27,6 +27,7 @@ import {
   EmptyState, ErrorState, FieldError, Loading, PageBody, PageHeader, StatusBadge,
   formatDate, apiErrorMessage, apiFieldErrors,
 } from "./components/shared";
+import { CrmSubNav } from "./components/CrmSubNav";
 
 const STATUS_OPTIONS = ["", "not_started", "in_progress", "on_hold", "completed", "cancelled"];
 
@@ -62,6 +63,7 @@ export default function CrmOnboarding() {
           </>
         }
       />
+      <CrmSubNav />
       <PageBody>
         <Card className="mb-4">
           <CardContent className="flex flex-wrap gap-3 p-3">

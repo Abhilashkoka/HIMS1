@@ -24,6 +24,7 @@ import {
   EmptyState, ErrorState, FieldError, Loading, PageBody, PageHeader, StatusBadge,
   formatDate, formatMoney, apiErrorMessage, apiFieldErrors,
 } from "./components/shared";
+import { CrmSubNav } from "./components/CrmSubNav";
 
 const STATUS_OPTIONS = ["", "draft", "sent", "viewed", "accepted", "rejected", "expired"];
 
@@ -62,6 +63,7 @@ export default function CrmProposals() {
           </>
         }
       />
+      <CrmSubNav />
       <PageBody>
         <Card className="mb-4">
           <CardContent className="flex flex-wrap gap-3 p-3">

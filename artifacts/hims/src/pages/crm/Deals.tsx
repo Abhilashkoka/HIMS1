@@ -22,6 +22,7 @@ import {
   EmptyState, ErrorState, Loading, PageBody, PageHeader, StatusBadge,
   formatDate, formatMoney,
 } from "./components/shared";
+import { CrmSubNav } from "./components/CrmSubNav";
 import { KanbanBoard } from "./components/KanbanBoard";
 import { DealDialog } from "./components/DealDialog";
 import { MarkDealOutcomeDialog } from "./components/MarkDealOutcomeDialog";
@@ -77,6 +78,7 @@ export default function CrmDeals() {
           </>
         }
       />
+      <CrmSubNav />
       <PageBody>
         <Card className="mb-4">
           <CardContent className="flex flex-wrap items-center gap-3 p-3">

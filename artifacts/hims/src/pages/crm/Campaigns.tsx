@@ -26,6 +26,7 @@ import {
   EmptyState, ErrorState, FieldError, Loading, PageBody, PageHeader, StatusBadge,
   formatDate, formatDateTime, formatMoney, apiErrorMessage, apiFieldErrors,
 } from "./components/shared";
+import { CrmSubNav } from "./components/CrmSubNav";
 
 const STATUS_OPTIONS = ["", "draft", "scheduled", "active", "paused", "completed", "cancelled"];
 const CHANNEL_OPTIONS = ["", "email", "sms", "social", "events", "partner", "ads", "webinar"];
@@ -67,6 +68,7 @@ export default function CrmCampaigns() {
           </>
         }
       />
+      <CrmSubNav />
       <PageBody>
         <Card className="mb-4">
           <CardContent className="flex flex-wrap gap-3 p-3">

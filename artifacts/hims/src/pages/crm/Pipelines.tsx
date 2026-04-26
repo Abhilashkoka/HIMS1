@@ -21,6 +21,7 @@ import {
   EmptyState, ErrorState, FieldError, Loading, PageBody, PageHeader,
   apiErrorMessage, apiFieldErrors,
 } from "./components/shared";
+import { CrmSubNav } from "./components/CrmSubNav";
 import type { CrmPipeline } from "@/lib/crm/api";
 
 export default function CrmPipelines() {
@@ -40,6 +41,7 @@ export default function CrmPipelines() {
           </Button>
         }
       />
+      <CrmSubNav />
       <PageBody>
         {query.isLoading ? <Loading /> :
          query.isError ? <ErrorState error={query.error} onRetry={() => query.refetch()} /> :

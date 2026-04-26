@@ -16,6 +16,7 @@ import {
   ErrorState, Loading, PageBody, PageHeader, StatusBadge,
   formatDate, formatDateTime, formatMoney,
 } from "./components/shared";
+import { CrmSubNav } from "./components/CrmSubNav";
 import { HealthSlot, useAccountHealthSlot } from "./components/HealthSlot";
 
 export default function CrmAccountDetail() {
@@ -53,6 +54,7 @@ export default function CrmAccountDetail() {
           </Button>
         }
       />
+      <CrmSubNav />
       <PageBody>
         <div className={`grid grid-cols-1 gap-4 mb-4 ${showHealth ? "lg:grid-cols-3" : ""}`}>
           <Card className={showHealth ? "lg:col-span-2" : ""}>
