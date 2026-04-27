@@ -319,7 +319,7 @@ function BranchCell({ branchId, branches }: { branchId: number | null; branches:
 // undo window stay in lock-step (see UNDO_TOAST_DISMISS_MS below).
 const UNDO_COUNTDOWN_SECONDS = 11;
 const UNDO_TOAST_DISMISS_MS = 12_000;
-function UndoCountdownAction({
+export function UndoCountdownAction({
   seconds,
   onUndo,
   testId,
