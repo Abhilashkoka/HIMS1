@@ -451,7 +451,13 @@ router.post(
     }
 
     try {
-      const result = await recomputeAccountHealthScore(account);
+      // Tag the recompute with the rep's user id so the Account 360
+      // health card can show "Refreshed 2 min ago by Priya" — preventing
+      // two reps from clicking Refresh in quick succession (Task #569).
+      const result = await recomputeAccountHealthScore(account, {
+        source: "manual",
+        triggeredBy: userId ?? null,
+      });
       res.json({ ok: true, ...result });
     } catch (err) {
       logger.error(

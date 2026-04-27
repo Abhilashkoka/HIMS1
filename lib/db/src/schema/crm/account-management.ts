@@ -61,25 +61,45 @@ export const crmContractsTable = pgTable(
   }),
 );
 
-export const crmAccountHealthScoresTable = pgTable("crm_account_health_scores", {
-  id: serial("id").primaryKey(),
-  orgId: integer("org_id").notNull().references(() => authOrganizationsTable.id),
-  accountId: integer("account_id").notNull().references(() => crmAccountsTable.id),
-  hmisOrgId: integer("hmis_org_id").references(() => authOrganizationsTable.id),
+export const crmAccountHealthScoresTable = pgTable(
+  "crm_account_health_scores",
+  {
+    id: serial("id").primaryKey(),
+    orgId: integer("org_id").notNull().references(() => authOrganizationsTable.id),
+    accountId: integer("account_id").notNull().references(() => crmAccountsTable.id),
+    hmisOrgId: integer("hmis_org_id").references(() => authOrganizationsTable.id),
 
-  usageScore: integer("usage_score"),
-  paymentScore: integer("payment_score"),
-  supportScore: integer("support_score"),
-  engagementScore: integer("engagement_score"),
-  npsScore: integer("nps_score"),
+    usageScore: integer("usage_score"),
+    paymentScore: integer("payment_score"),
+    supportScore: integer("support_score"),
+    engagementScore: integer("engagement_score"),
+    npsScore: integer("nps_score"),
 
-  compositeScore: integer("composite_score"),
-  scoreGrade: varchar("score_grade", { length: 5 }),
-  churnRisk: varchar("churn_risk", { length: 20 }),
-  upsellOpportunity: boolean("upsell_opportunity").default(false),
-  upsellModules: jsonb("upsell_modules"),
+    compositeScore: integer("composite_score"),
+    scoreGrade: varchar("score_grade", { length: 5 }),
+    churnRisk: varchar("churn_risk", { length: 20 }),
+    upsellOpportunity: boolean("upsell_opportunity").default(false),
+    upsellModules: jsonb("upsell_modules"),
 
-  aiSummary: text("ai_summary"),
-  trend: varchar("trend", { length: 20 }),
-  computedAt: timestamp("computed_at", { withTimezone: true }).defaultNow(),
-});
+    aiSummary: text("ai_summary"),
+    trend: varchar("trend", { length: 20 }),
+    computedAt: timestamp("computed_at", { withTimezone: true }).defaultNow(),
+
+    // Task #569 — provenance for the recompute that produced this row.
+    //   triggerSource = "scheduled" → nightly bulk job (recomputeAll).
+    //   triggerSource = "manual"    → on-demand click from the Account 360
+    //                                  health card; triggeredBy is the rep.
+    // The pair lets reps see "Refreshed 2 min ago by Priya" so they don't
+    // double-click after a colleague just refreshed.
+    triggerSource: varchar("trigger_source", { length: 20 })
+      .notNull()
+      .default("scheduled"),
+    triggeredBy: integer("triggered_by").references(() => authUsersTable.id),
+  },
+  (t) => ({
+    // Powers the "latest manual refresh" lookup the health card surfaces.
+    accountTriggerComputedIdx: index(
+      "idx_crm_account_health_scores_account_trigger",
+    ).on(t.accountId, t.triggerSource, t.computedAt),
+  }),
+);

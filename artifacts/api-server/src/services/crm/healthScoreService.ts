@@ -12,6 +12,7 @@ import {
   crmAccountsTable,
   crmAccountHealthScoresTable,
   crmContractsTable,
+  authUsersTable,
 } from "@workspace/db";
 import {
   getOrgUsage,
@@ -35,8 +36,28 @@ export interface RecomputeResult {
   source: "ai_service" | "fallback" | "skipped";
 }
 
+/**
+ * Identifies who/what triggered a recompute. Persisted on the
+ * `crm_account_health_scores` row so the Account 360 health card can show
+ * "Refreshed 2 min ago by Priya" when a rep clicks Refresh, and
+ * distinguish that from the nightly scheduler's overwrite.
+ *
+ * - `source: "manual"` ⇒ a rep clicked Refresh. `triggeredBy` MUST be
+ *   their auth_users.id so the card can render their name.
+ * - `source: "scheduled"` ⇒ the nightly job. `triggeredBy` stays null.
+ *
+ * Defaulting to `scheduled` keeps the contract safe for any future caller
+ * that forgets to thread the actor through — the row is recorded as a
+ * scheduled run rather than being silently attributed to no one.
+ */
+export interface RecomputeTrigger {
+  source: "manual" | "scheduled";
+  triggeredBy?: number | null;
+}
+
 export async function recomputeAccountHealthScore(
   account: typeof crmAccountsTable.$inferSelect,
+  trigger: RecomputeTrigger = { source: "scheduled", triggeredBy: null },
 ): Promise<RecomputeResult> {
   if (!account.hmisOrgId) {
     return {
@@ -114,6 +135,11 @@ export async function recomputeAccountHealthScore(
     upsellModules: result.upsellModules,
     aiSummary: result.aiSummary,
     trend: result.trend,
+    // Provenance — see RecomputeTrigger doc above. Manual rows carry the
+    // rep's user id; scheduled rows leave triggeredBy null.
+    triggerSource: trigger.source,
+    triggeredBy:
+      trigger.source === "manual" ? trigger.triggeredBy ?? null : null,
   });
 
   await db
@@ -186,6 +212,16 @@ export interface AccountHealthSnapshot {
    */
   renewalDate: string | null;
   renewalStatus: string | null;
+  /**
+   * The most recent *manual* recompute for this account, if any. Surfaced
+   * so the Account 360 health card can render "Refreshed 2 min ago by
+   * Priya" — letting two reps sharing an account see whether a fresh
+   * click would even help. Null when no manual refresh has ever happened
+   * (only the nightly scheduler has run).
+   */
+  lastManualRefreshAt: string | null;
+  lastManualRefreshByUserId: number | null;
+  lastManualRefreshByName: string | null;
 }
 
 /**
@@ -253,6 +289,58 @@ export async function getAccountHealthSnapshot(
 
   const contract = contractRows[0] ?? null;
 
+  // Find the most recent *manual* recompute so the card can show
+  // "Refreshed 2 min ago by Priya" even when the nightly scheduler has
+  // since overwritten the latest snapshot. Done as a separate query
+  // (rather than a join) so the existing health-snapshot select remains
+  // untouched and the empty-snapshot early-return above still avoids
+  // any extra DB work.
+  const manualRows = await db
+    .select()
+    .from(crmAccountHealthScoresTable)
+    .where(
+      and(
+        eq(crmAccountHealthScoresTable.accountId, accountId),
+        eq(crmAccountHealthScoresTable.orgId, actor.orgId),
+        eq(crmAccountHealthScoresTable.triggerSource, "manual"),
+      ),
+    )
+    .orderBy(desc(crmAccountHealthScoresTable.computedAt))
+    .limit(1);
+
+  const manualRow = manualRows[0] ?? null;
+  let lastManualRefreshAt: string | null = null;
+  let lastManualRefreshByUserId: number | null = null;
+  let lastManualRefreshByName: string | null = null;
+  if (manualRow) {
+    lastManualRefreshAt =
+      manualRow.computedAt instanceof Date
+        ? manualRow.computedAt.toISOString()
+        : (manualRow.computedAt as string | null) ?? null;
+    lastManualRefreshByUserId = manualRow.triggeredBy ?? null;
+
+    if (lastManualRefreshByUserId !== null) {
+      // Org-scope the user lookup so cross-tenant ID collisions (or a
+      // future org-merger) cannot leak a name from another tenant into
+      // this card. The actor.orgId guard is the single source of truth
+      // for tenant isolation throughout this service.
+      const userRows = await db
+        .select({
+          id: authUsersTable.id,
+          fullName: authUsersTable.fullName,
+        })
+        .from(authUsersTable)
+        .where(
+          and(
+            eq(authUsersTable.id, lastManualRefreshByUserId),
+            eq(authUsersTable.orgId, actor.orgId),
+          ),
+        )
+        .limit(1);
+      lastManualRefreshByName = userRows[0]?.fullName ?? null;
+    }
+  }
+
   return {
     id: row.id,
     accountId: row.accountId,
@@ -274,6 +362,9 @@ export async function getAccountHealthSnapshot(
         : (row.computedAt as string | null) ?? null,
     renewalDate: contract?.endDate ?? null,
     renewalStatus: contract?.renewalStatus ?? null,
+    lastManualRefreshAt,
+    lastManualRefreshByUserId,
+    lastManualRefreshByName,
   };
 }
 
@@ -312,7 +403,11 @@ export async function recomputeAll(orgId?: number): Promise<{
   let failed = 0;
   for (const acc of accounts) {
     try {
-      await recomputeAccountHealthScore(acc);
+      // Explicit scheduler attribution — see RecomputeTrigger doc.
+      await recomputeAccountHealthScore(acc, {
+        source: "scheduled",
+        triggeredBy: null,
+      });
       ok++;
     } catch (err) {
       failed++;

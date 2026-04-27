@@ -487,6 +487,16 @@ export interface CrmAccountHealth {
   /** Short natural-language summary from the AI service. */
   aiSummary?: string | null;
   computedAt?: string | null;
+  /**
+   * Provenance of the most recent *manual* recompute (Task #569). Lets the
+   * Account 360 health card show "Refreshed 2 min ago by Priya" so two
+   * reps sharing an account don't click Refresh on top of each other.
+   * Null when no manual refresh has ever happened (only the nightly
+   * scheduler has run).
+   */
+  lastManualRefreshAt?: string | null;
+  lastManualRefreshByUserId?: number | null;
+  lastManualRefreshByName?: string | null;
   /** Legacy aliases retained for back-compat with the original placeholder. */
   healthScore?: number | null;
   healthGrade?: string | null;

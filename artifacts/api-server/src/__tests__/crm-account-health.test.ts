@@ -30,9 +30,29 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 // The accountService visibility check happens in JS on the returned row,
 // so we don't need real WHERE evaluation in the mock.
 // ---------------------------------------------------------------------------
+// NOTE: this `vi.mock` factory is hoisted above the `hoisted` constant
+// declaration below, BUT the inner callbacks (eq, etc.) only run at test
+// time, by which point `hoisted` is fully initialised — the closure
+// reads state at call time, not at module-load time.
 vi.mock("drizzle-orm", () => ({
   and: (...args: unknown[]) => ({ kind: "and", args }),
-  eq: (a: unknown, b: unknown) => ({ kind: "eq", a, b }),
+  eq: (a: unknown, b: unknown) => {
+    // The "latest manual refresh" select adds an
+    // eq(triggerSource, 'manual') predicate. Capture it on the shared
+    // hoisted state so the @workspace/db mock can dispatch the
+    // resulting select() call to its own bucket. Identifying the
+    // column by its sentinel `_` name keeps this loose-coupled — we
+    // don't need to import the real schema.
+    if (
+      typeof a === "object" &&
+      a !== null &&
+      (a as { _?: unknown })._ === "triggerSource" &&
+      typeof b === "string"
+    ) {
+      hoisted.state.pendingTriggerFilter = b;
+    }
+    return { kind: "eq", a, b };
+  },
   desc: (c: unknown) => ({ kind: "desc", c }),
   isNull: (c: unknown) => ({ kind: "isNull", c }),
   ilike: (a: unknown, b: unknown) => ({ kind: "ilike", a, b }),
@@ -62,6 +82,7 @@ const hoisted = vi.hoisted(() => {
     accountId: { _: "accountId" },
     orgId: { _: "orgId" },
     computedAt: { _: "computedAt" },
+    triggerSource: { _: "triggerSource" },
   };
   const contractsTable = {
     _: { name: "crm_contracts" },
@@ -73,23 +94,38 @@ const hoisted = vi.hoisted(() => {
     renewalStatus: { _: "renewalStatus" },
   };
   const notificationsTable = { _: { name: "crm_notifications" } };
+  const usersTable = {
+    _: { name: "auth_users" },
+    id: { _: "id" },
+    fullName: { _: "fullName" },
+  };
   const state = {
     accounts: [] as Record<string, unknown>[],
+    // Health rows split by trigger so the test mock can dispatch the
+    // "latest manual refresh" select to its own bucket — production
+    // applies this filter via a SQL WHERE clause that the mock
+    // intentionally collapses to a no-op.
     healthScores: [] as Record<string, unknown>[],
     contracts: [] as Record<string, unknown>[],
+    manualHealthScores: [] as Record<string, unknown>[],
+    users: [] as Record<string, unknown>[],
     healthSelectCalls: 0,
     contractSelectCalls: 0,
+    healthSelectsByTriggerFilter: [] as Array<string | null>,
+    pendingTriggerFilter: null as string | null,
   };
   return {
     accountsTable,
     healthScoresTable,
     contractsTable,
     notificationsTable,
+    usersTable,
     state,
   };
 });
 
-const { accountsTable, healthScoresTable, contractsTable, state } = hoisted;
+const { accountsTable, healthScoresTable, contractsTable, usersTable, state } =
+  hoisted;
 
 vi.mock("@workspace/db", () => {
   const {
@@ -97,6 +133,7 @@ vi.mock("@workspace/db", () => {
     healthScoresTable,
     contractsTable,
     notificationsTable,
+    usersTable,
     state,
   } = hoisted;
   const db = {
@@ -116,7 +153,21 @@ vi.mock("@workspace/db", () => {
           return Promise.resolve(state.accounts.map((r) => ({ ...r })));
         }
         if (activeTable === healthScoresTable) {
-          return Promise.resolve(state.healthScores.map((r) => ({ ...r })));
+          // Drizzle evaluates the WHERE expression *after* `.from()`, so
+          // the eq() mock has populated `pendingTriggerFilter` by the
+          // time `.limit()` runs. A 'manual' filter on this select ⇒
+          // dispatch to the manual bucket; otherwise the general
+          // latest-snapshot bucket. Reset the captured filter so the
+          // next select on this builder starts fresh.
+          const filter = state.pendingTriggerFilter;
+          state.pendingTriggerFilter = null;
+          state.healthSelectsByTriggerFilter.push(filter);
+          const rows =
+            filter === "manual" ? state.manualHealthScores : state.healthScores;
+          return Promise.resolve(rows.map((r) => ({ ...r })));
+        }
+        if (activeTable === usersTable) {
+          return Promise.resolve(state.users.map((r) => ({ ...r })));
         }
         if (activeTable === contractsTable) {
           return Promise.resolve(state.contracts.map((r) => ({ ...r })));
@@ -140,6 +191,7 @@ vi.mock("@workspace/db", () => {
     crmAccountHealthScoresTable: healthScoresTable,
     crmContractsTable: contractsTable,
     crmNotificationsTable: notificationsTable,
+    authUsersTable: usersTable,
   };
 });
 
@@ -212,8 +264,12 @@ beforeEach(() => {
   state.accounts = [];
   state.healthScores = [];
   state.contracts = [];
+  state.manualHealthScores = [];
+  state.users = [];
   state.healthSelectCalls = 0;
   state.contractSelectCalls = 0;
+  state.healthSelectsByTriggerFilter = [];
+  state.pendingTriggerFilter = null;
 });
 
 describe("getAccountHealthSnapshot — org isolation", () => {
@@ -283,6 +339,56 @@ describe("getAccountHealthSnapshot — happy path", () => {
       // is a string, not a serialised Date object.
       computedAt: "2026-04-20T10:00:00.000Z",
     });
+  });
+
+  it("surfaces the most recent manual refresh (timestamp + user name) — Task #569", async () => {
+    state.accounts = [makeAccount()];
+    state.healthScores = [
+      // Latest snapshot in the table is from the nightly scheduler — its
+      // own row carries triggerSource='scheduled' and no triggeredBy.
+      makeHealthRow({
+        triggerSource: "scheduled",
+        triggeredBy: null,
+        computedAt: new Date("2026-04-21T03:00:00.000Z"),
+      }),
+    ];
+    state.manualHealthScores = [
+      // Earlier on the same day a rep clicked Refresh. The card must
+      // still show this attribution even though the scheduler has since
+      // overwritten the latest snapshot.
+      makeHealthRow({
+        id: 1002,
+        triggerSource: "manual",
+        triggeredBy: 7,
+        computedAt: new Date("2026-04-21T02:55:00.000Z"),
+      }),
+    ];
+    state.users = [{ id: 7, fullName: "Priya Rao" }];
+
+    const result = await getAccountHealthSnapshot(baseActor, 42);
+
+    expect(result).not.toBeNull();
+    expect(result).toMatchObject({
+      lastManualRefreshAt: "2026-04-21T02:55:00.000Z",
+      lastManualRefreshByUserId: 7,
+      lastManualRefreshByName: "Priya Rao",
+    });
+  });
+
+  it("returns null manual-refresh fields when no manual recompute has ever happened", async () => {
+    state.accounts = [makeAccount()];
+    state.healthScores = [
+      makeHealthRow({ triggerSource: "scheduled", triggeredBy: null }),
+    ];
+    // No manual rows at all — nightly scheduler is the only writer.
+    state.manualHealthScores = [];
+
+    const result = await getAccountHealthSnapshot(baseActor, 42);
+
+    expect(result).not.toBeNull();
+    expect(result!.lastManualRefreshAt).toBeNull();
+    expect(result!.lastManualRefreshByUserId).toBeNull();
+    expect(result!.lastManualRefreshByName).toBeNull();
   });
 
   it("coerces non-array upsellModules to null and tolerates missing sub-scores", async () => {

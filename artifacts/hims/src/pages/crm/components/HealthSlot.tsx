@@ -49,6 +49,7 @@ import { useToast } from "@/hooks/use-toast";
 import { useAccountHealth, useRecomputeAccountHealth } from "@/lib/crm/hooks";
 import type { CrmAccountHealth } from "@/lib/crm/api";
 import { formatDate } from "./shared";
+import { formatDistanceToNowStrict } from "date-fns";
 
 // ---------------------------------------------------------------------------
 // Visibility gate (shared by the slot itself and Account 360's grid).
@@ -198,6 +199,22 @@ export function HealthSlot({ accountId }: { accountId: number }) {
         {h.computedAt && (
           <CardDescription className="text-xs" data-testid="health-slot-computed-at">
             Updated {formatDate(h.computedAt)}
+          </CardDescription>
+        )}
+        {/*
+          Manual-refresh attribution (Task #569) — when one rep on a
+          shared account just clicked Refresh, this lets the next rep see
+          who did it and how long ago, so they don't redundantly burn
+          another AI recompute on top.
+        */}
+        {h.lastManualRefreshAt && (
+          <CardDescription
+            className="text-xs"
+            data-testid="health-slot-last-manual-refresh"
+            title={new Date(h.lastManualRefreshAt).toLocaleString()}
+          >
+            Refreshed {formatRelativeAgo(h.lastManualRefreshAt)}
+            {h.lastManualRefreshByName ? ` by ${h.lastManualRefreshByName}` : ""}
           </CardDescription>
         )}
       </CardHeader>
@@ -391,4 +408,23 @@ function TrendBadge({ trend }: { trend: string }) {
 
 function capitalize(s: string): string {
   return s ? s[0].toUpperCase() + s.slice(1) : s;
+}
+
+/**
+ * "2 min ago" / "12 hr ago" — strict (single-unit) so the line stays
+ * compact in the card header. Falls back to a localised date string when
+ * the timestamp can't be parsed, and to "just now" for ages under five
+ * seconds (where date-fns would otherwise return "0 seconds").
+ */
+function formatRelativeAgo(value: string | null | undefined): string {
+  if (!value) return "—";
+  try {
+    const d = new Date(value);
+    if (Number.isNaN(d.getTime())) return value;
+    const ageMs = Date.now() - d.getTime();
+    if (ageMs < 5_000) return "just now";
+    return `${formatDistanceToNowStrict(d)} ago`;
+  } catch {
+    return value;
+  }
 }
