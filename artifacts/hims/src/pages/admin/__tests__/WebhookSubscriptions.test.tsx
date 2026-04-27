@@ -2467,6 +2467,332 @@ describe("WebhookSubscriptions retention staleness", () => {
     }
   });
 
+  it("Task #544: Escape during a pinned-shared chip-row keyboard drag restores the original index, fires no PUT, and narrates the cancel into the shared-bucket SR region only", async () => {
+    // Mirror of the Task #491 happy-path test but exercises the
+    // CANCEL branch (Escape mid-grab):
+    //   1. After ArrowRight the chip is locally reshuffled, but
+    //      Escape must restore it to the pickup index from the
+    //      snapshot the pickup stored.
+    //   2. The pinned-reorder PUT (`/saved-views/shared-prefs-order`)
+    //      MUST NOT fire — every move during the grab was local-only,
+    //      so cancel just rewinds the local state without touching
+    //      the server.
+    //   3. The cancel narration ("Cancelled. <name> returned to
+    //      position N of M.") lands in the SHARED bucket's polite
+    //      live region (`sr-chip-row-pinned-shared-announcement`)
+    //      ONLY — the personal bucket's region must stay silent so
+    //      the two buckets never compete for the same SR buffer
+    //      (regression guard for the bucket-scoped routing the
+    //      keydown handler does in WebhookSubscriptions.tsx
+    //      Escape branch ~line 9799).
+    //   4. The keyboard-grabbed flag clears and the insertion-line
+    //      cue (`chip-drop-line-<neighbour>`) is gone — same
+    //      cleanup the drop branch performs.
+    retentionStats = {
+      ...baseRetentionStats,
+      retentionDays: 30,
+      lastPurgeAt: new Date(NOW - 5 * 60_000).toISOString(),
+      lastPurgeCleared: 0,
+      purgeIntervalMs: 30 * 60_000,
+      purgedCount: 0,
+      totalDeliveries: 0,
+    };
+
+    // Same seed as the Task #491 happy-path test: three pinned-shared
+    // chips so we have room to reshuffle, plus a personal chip so the
+    // chip row genuinely mixes both buckets — the personal-region
+    // silence assertion is only meaningful when a personal chip is
+    // actually rendered.
+    const seeded: Array<Record<string, unknown>> = [
+      { name: "Mine", subSort: null, minMb: "", minRows: "", subUrlQuery: "", scope: "user" },
+      { name: "OrgAlpha", subSort: null, minMb: "", minRows: "", subUrlQuery: "", scope: "org", pinned: true, authorUserId: 2, authorName: "Other" },
+      { name: "OrgBravo", subSort: null, minMb: "", minRows: "", subUrlQuery: "", scope: "org", pinned: true, authorUserId: 2, authorName: "Other" },
+      { name: "OrgCharlie", subSort: null, minMb: "", minRows: "", subUrlQuery: "", scope: "org", pinned: true, authorUserId: 2, authorName: "Other" },
+    ];
+    window.localStorage.setItem(
+      "hims.webhookSubs.savedViews",
+      JSON.stringify(seeded),
+    );
+
+    // Pinned-shared keyboard drag is gated on `isOrgAdmin`, which the
+    // suite-wide auth mock leaves false by default. Opt this single
+    // test in via the hoisted `mockedRoles` slot (Task #484), then
+    // clear it in finally so the next test starts from the
+    // branch-admin shape again.
+    mockedRoles.push("org_admin");
+
+    // Capture the PUT body so we can assert that NO commit fires
+    // along the cancel path. If the handler is ever called we want
+    // a loud failure rather than a silent fall-through to the
+    // catch-all `{}` reply.
+    const reorderCalls: string[][] = [];
+    pinnedReorderHandler = async (names) => {
+      reorderCalls.push(names);
+      return new Response(
+        JSON.stringify({
+          rows: seeded.map((r) => {
+            if ((r.scope as string | undefined) !== "org") return r;
+            const idx = names.indexOf(r.name as string);
+            return { ...r, pinned: idx >= 0 };
+          }),
+        }),
+        { status: 200, headers: { "Content-Type": "application/json" } },
+      );
+    };
+
+    try {
+      vi.useRealTimers();
+      const user = userEvent.setup();
+      renderPage();
+
+      await screen.findByTestId("text-retention-last-purge-relative");
+
+      const block = await screen.findByTestId("block-saved-views");
+
+      const personalSr = within(block).getByTestId(
+        "sr-chip-row-personal-announcement",
+      );
+      const sharedSr = within(block).getByTestId(
+        "sr-chip-row-pinned-shared-announcement",
+      );
+      expect(personalSr).toHaveTextContent("");
+      expect(sharedSr).toHaveTextContent("");
+
+      // Confirm the initial pinned-shared order in the chip row.
+      const readSharedOrder = () =>
+        within(block)
+          .queryAllByTestId(/^chip-saved-view-/)
+          .filter((el) => el.getAttribute("data-scope") === "org")
+          .map(
+            (el) =>
+              el.getAttribute("data-testid")?.replace("chip-saved-view-", "") ?? "",
+          );
+      expect(readSharedOrder()).toEqual([
+        "OrgAlpha",
+        "OrgBravo",
+        "OrgCharlie",
+      ]);
+
+      // Focus OrgAlpha and pick it up with Space.
+      const orgAlphaChip = within(block).getByTestId(
+        "chip-saved-view-OrgAlpha",
+      ) as HTMLElement;
+      orgAlphaChip.focus();
+      expect(document.activeElement).toBe(orgAlphaChip);
+
+      await user.keyboard(" ");
+      expect(orgAlphaChip).toHaveAttribute("data-chip-keyboard-grabbed", "1");
+      expect(sharedSr).toHaveTextContent(
+        /Picked up pinned shared view OrgAlpha\. Position 1 of 3\./,
+      );
+      expect(personalSr).toHaveTextContent("");
+
+      // ArrowRight: OrgAlpha moves from idx 0 to idx 1 — same shape
+      // as the Task #491 happy-path, just so the eventual cancel has
+      // something non-trivial to undo. The PUT still must NOT fire
+      // (local-only swap until drop or cancel).
+      await user.keyboard("{ArrowRight}");
+      expect(readSharedOrder()).toEqual([
+        "OrgBravo",
+        "OrgAlpha",
+        "OrgCharlie",
+      ]);
+      expect(within(block).getByTestId("chip-drop-line-OrgBravo")).toHaveAttribute(
+        "data-side",
+        "right",
+      );
+      expect(sharedSr).toHaveTextContent(/OrgAlpha, position 2 of 3\./);
+      expect(personalSr).toHaveTextContent("");
+      expect(reorderCalls).toEqual([]);
+
+      // Escape: pure local restore from the snapshot the pickup took.
+      // No server PUT, grabbed flag clears, insertion-line cue clears,
+      // narration lands in the SHARED region only.
+      await user.keyboard("{Escape}");
+
+      expect(readSharedOrder()).toEqual([
+        "OrgAlpha",
+        "OrgBravo",
+        "OrgCharlie",
+      ]);
+      expect(orgAlphaChip).toHaveAttribute("data-chip-keyboard-grabbed", "0");
+      expect(
+        within(block).queryByTestId("chip-drop-line-OrgBravo"),
+      ).not.toBeInTheDocument();
+      expect(sharedSr).toHaveTextContent(
+        /Cancelled\. OrgAlpha returned to position 1 of 3\./,
+      );
+      expect(personalSr).toHaveTextContent("");
+
+      // Give any in-flight microtask a chance to land before we
+      // assert "no PUT fired" — if the cancel branch ever started
+      // committing through the pinned-reorder PUT this would be
+      // where the regression surfaced.
+      await Promise.resolve();
+      await Promise.resolve();
+      expect(reorderCalls).toEqual([]);
+    } finally {
+      mockedRoles.length = 0;
+      pinnedReorderHandler = null;
+      window.localStorage.clear();
+      window.history.replaceState(null, "", "/");
+    }
+  });
+
+  it("Task #544: blur-cancel during a pinned-shared chip-row keyboard drag restores the original index, fires no PUT, and narrates the cancel into the shared-bucket SR region only", async () => {
+    // Companion to the Escape-cancel test above — covers the
+    // `onBlur` branch on the chip span (focus moves OUTSIDE the
+    // chip mid-grab → the handler restores the snapshot, clears
+    // the insertion-line cue, and emits the cancel narration into
+    // the shared-bucket polite live region). The branch lives in
+    // WebhookSubscriptions.tsx near the chip's onBlur handler
+    // (~line 9833) and the Task #491 routing change made the SR
+    // narration bucket-scoped, so a regression in either the
+    // snapshot/restore plumbing or the live-region routing would
+    // slip through the existing happy-path test alone.
+    retentionStats = {
+      ...baseRetentionStats,
+      retentionDays: 30,
+      lastPurgeAt: new Date(NOW - 5 * 60_000).toISOString(),
+      lastPurgeCleared: 0,
+      purgeIntervalMs: 30 * 60_000,
+      purgedCount: 0,
+      totalDeliveries: 0,
+    };
+
+    const seeded: Array<Record<string, unknown>> = [
+      { name: "Mine", subSort: null, minMb: "", minRows: "", subUrlQuery: "", scope: "user" },
+      { name: "OrgAlpha", subSort: null, minMb: "", minRows: "", subUrlQuery: "", scope: "org", pinned: true, authorUserId: 2, authorName: "Other" },
+      { name: "OrgBravo", subSort: null, minMb: "", minRows: "", subUrlQuery: "", scope: "org", pinned: true, authorUserId: 2, authorName: "Other" },
+      { name: "OrgCharlie", subSort: null, minMb: "", minRows: "", subUrlQuery: "", scope: "org", pinned: true, authorUserId: 2, authorName: "Other" },
+    ];
+    window.localStorage.setItem(
+      "hims.webhookSubs.savedViews",
+      JSON.stringify(seeded),
+    );
+
+    mockedRoles.push("org_admin");
+
+    const reorderCalls: string[][] = [];
+    pinnedReorderHandler = async (names) => {
+      reorderCalls.push(names);
+      return new Response(
+        JSON.stringify({
+          rows: seeded.map((r) => {
+            if ((r.scope as string | undefined) !== "org") return r;
+            const idx = names.indexOf(r.name as string);
+            return { ...r, pinned: idx >= 0 };
+          }),
+        }),
+        { status: 200, headers: { "Content-Type": "application/json" } },
+      );
+    };
+
+    try {
+      vi.useRealTimers();
+      const user = userEvent.setup();
+      renderPage();
+
+      await screen.findByTestId("text-retention-last-purge-relative");
+
+      const block = await screen.findByTestId("block-saved-views");
+
+      const personalSr = within(block).getByTestId(
+        "sr-chip-row-personal-announcement",
+      );
+      const sharedSr = within(block).getByTestId(
+        "sr-chip-row-pinned-shared-announcement",
+      );
+      expect(personalSr).toHaveTextContent("");
+      expect(sharedSr).toHaveTextContent("");
+
+      const readSharedOrder = () =>
+        within(block)
+          .queryAllByTestId(/^chip-saved-view-/)
+          .filter((el) => el.getAttribute("data-scope") === "org")
+          .map(
+            (el) =>
+              el.getAttribute("data-testid")?.replace("chip-saved-view-", "") ?? "",
+          );
+      expect(readSharedOrder()).toEqual([
+        "OrgAlpha",
+        "OrgBravo",
+        "OrgCharlie",
+      ]);
+
+      const orgAlphaChip = within(block).getByTestId(
+        "chip-saved-view-OrgAlpha",
+      ) as HTMLElement;
+      orgAlphaChip.focus();
+      expect(document.activeElement).toBe(orgAlphaChip);
+
+      await user.keyboard(" ");
+      expect(orgAlphaChip).toHaveAttribute("data-chip-keyboard-grabbed", "1");
+      expect(sharedSr).toHaveTextContent(
+        /Picked up pinned shared view OrgAlpha\. Position 1 of 3\./,
+      );
+
+      await user.keyboard("{ArrowRight}");
+      expect(readSharedOrder()).toEqual([
+        "OrgBravo",
+        "OrgAlpha",
+        "OrgCharlie",
+      ]);
+      expect(within(block).getByTestId("chip-drop-line-OrgBravo")).toHaveAttribute(
+        "data-side",
+        "right",
+      );
+      expect(reorderCalls).toEqual([]);
+
+      // Move focus OUTSIDE the chip. The onBlur handler bails when
+      // `e.currentTarget.contains(e.relatedTarget)` is true (so
+      // intra-chip focus moves to the inner Apply/Pin/Hide/Delete
+      // buttons stay grabbed for SR exploration), but ANY relatedTarget
+      // that isn't a descendant of the chip cancels. We pick a sibling
+      // chip (`Mine`) as a deterministic "outside the OrgAlpha chip"
+      // target — it's focusable (also `tabIndex=0` because it's a
+      // keyboard-draggable personal chip) and lives elsewhere in the
+      // chip row, so the handler sees a non-null relatedTarget that
+      // isn't contained by OrgAlpha.
+      const mineChip = within(block).getByTestId(
+        "chip-saved-view-Mine",
+      ) as HTMLElement;
+      fireEvent.blur(orgAlphaChip, { relatedTarget: mineChip });
+
+      // Order restored.
+      expect(readSharedOrder()).toEqual([
+        "OrgAlpha",
+        "OrgBravo",
+        "OrgCharlie",
+      ]);
+      // Grabbed flag + insertion-line cue cleared (same shape as
+      // Escape's cleanup so the next pickup starts from a clean
+      // slate).
+      expect(orgAlphaChip).toHaveAttribute("data-chip-keyboard-grabbed", "0");
+      expect(
+        within(block).queryByTestId("chip-drop-line-OrgBravo"),
+      ).not.toBeInTheDocument();
+      // Cancel narration lands in the SHARED region only — note the
+      // blur-cancel branch uses the shorter "returned to its original
+      // position." copy (it doesn't recompute N of M because the
+      // grabbed name's index in the bucket is no longer meaningful
+      // after the snapshot restore).
+      expect(sharedSr).toHaveTextContent(
+        /Cancelled\. OrgAlpha returned to its original position\./,
+      );
+      expect(personalSr).toHaveTextContent("");
+
+      await Promise.resolve();
+      await Promise.resolve();
+      expect(reorderCalls).toEqual([]);
+    } finally {
+      mockedRoles.length = 0;
+      pinnedReorderHandler = null;
+      window.localStorage.clear();
+      window.history.replaceState(null, "", "/");
+    }
+  });
+
   it("Task #368: keyboard-grabbed row shows an insertion line in place of the perimeter ring, flipping above/below as the row moves past its pickup index", async () => {
     retentionStats = {
       ...baseRetentionStats,
