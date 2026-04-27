@@ -527,6 +527,17 @@ export interface DefaultViewHistoryList {
 // bound the staging table size (one entry per (admin, clear) pair).
 const UNDO_WINDOW_MS = 15_000;
 
+// Task #539: scheduled sweep cadence for `webhook_default_view_undo_staging`.
+// The opportunistic sweep below (inside clearDefaultViewHistory) keeps
+// the table tiny when clears happen regularly, but a quiet org or an
+// outage that suppresses the route would let dead rows linger
+// indefinitely until the next clear lands. A periodic background
+// sweep closes that gap. ~1 minute is short enough that expired rows
+// (UNDO_WINDOW_MS = 15s) never linger meaningfully but doesn't hammer
+// Postgres on an idle deployment — the DELETE is bounded by the
+// existing `expires_at` index and is a no-op when no rows match.
+export const DEFAULT_UNDO_STAGING_SWEEP_INTERVAL_MS = 60_000;
+
 interface ArchiveRowSnapshot {
   sub_sort: string | null;
   min_mb: string;
@@ -582,7 +593,12 @@ export async function clearDefaultViewHistory(
     }
     // Cheap opportunistic sweep keeps the staging table bounded —
     // entries expire after UNDO_WINDOW_MS regardless of whether the
-    // admin ever POSTs the undo.
+    // admin ever POSTs the undo. Task #539 added a scheduled
+    // background sweeper that handles the quiet-org case (no clears
+    // for a while), so this inline sweep is technically redundant on
+    // an active deployment — kept here so that a clear request
+    // landing in the same connection sees a clean staging table even
+    // if the periodic sweeper is between ticks.
     await tx.execute(sql`
       DELETE FROM webhook_default_view_undo_staging WHERE expires_at <= NOW()
     `);
@@ -698,6 +714,77 @@ export async function _expireAllUndoEntriesForTest(): Promise<void> {
     UPDATE webhook_default_view_undo_staging
     SET expires_at = NOW() - interval '1 second'
   `);
+}
+
+/**
+ * Task #539: delete every staging row whose `expires_at` is in the
+ * past. Used by the scheduled background sweeper below; the
+ * opportunistic in-line sweep inside `clearDefaultViewHistory`
+ * issues the same DELETE on its transaction handle directly so it
+ * stays atomic with the wipe. Returns the number of rows actually
+ * deleted so the scheduler can log non-empty ticks; on an idle
+ * deployment this is almost always 0.
+ *
+ * Bounded by the existing `webhook_default_view_undo_staging_expires_idx`,
+ * so the cost stays flat even if a burst of clears briefly inflates
+ * the table.
+ */
+export async function sweepExpiredUndoEntries(): Promise<number> {
+  await bootstrapDefaultView();
+  const r = await db.execute(sql`
+    DELETE FROM webhook_default_view_undo_staging
+    WHERE expires_at <= NOW()
+    RETURNING token
+  `);
+  return (r as unknown as { rows: unknown[] }).rows.length ?? 0;
+}
+
+let undoStagingSweepTimer: NodeJS.Timeout | null = null;
+
+/**
+ * Task #539: arm a periodic background sweep that deletes expired
+ * `webhook_default_view_undo_staging` rows independently of any
+ * clear request landing. Default cadence is 1 minute; override via
+ * `WEBHOOK_DEFAULT_VIEW_UNDO_SWEEP_INTERVAL_MS` for tests or local
+ * tweaking. No-op if already armed (matches the saved-views
+ * purger's `if (timer) return` guard so a double-call from boot
+ * doesn't double-schedule).
+ *
+ * The timer is `unref`ed so it never holds the process open during
+ * shutdown — graceful exit doesn't need to wait for the next tick,
+ * the table will just be re-swept on the next replica's first
+ * minute of uptime.
+ */
+export function startUndoStagingSweeper(intervalMs?: number): void {
+  if (undoStagingSweepTimer) return;
+  const envIv = Number(process.env["WEBHOOK_DEFAULT_VIEW_UNDO_SWEEP_INTERVAL_MS"]);
+  const iv = intervalMs ?? (Number.isFinite(envIv) && envIv > 0
+    ? Math.floor(envIv)
+    : DEFAULT_UNDO_STAGING_SWEEP_INTERVAL_MS);
+  undoStagingSweepTimer = setInterval(() => {
+    void sweepExpiredUndoEntries()
+      .then((deleted) => {
+        if (deleted > 0) {
+          console.log(
+            `[PublicAPI] default-view undo staging sweep deleted ${deleted} expired row(s)`,
+          );
+        }
+      })
+      .catch((e) =>
+        console.error("[PublicAPI] default-view undo staging sweep error:", e),
+      );
+  }, iv);
+  if (typeof undoStagingSweepTimer.unref === "function") undoStagingSweepTimer.unref();
+  console.log(
+    `[PublicAPI] default-view undo staging sweeper armed (every ${iv}ms)`,
+  );
+}
+
+export function stopUndoStagingSweeper(): void {
+  if (undoStagingSweepTimer) {
+    clearInterval(undoStagingSweepTimer);
+    undoStagingSweepTimer = null;
+  }
 }
 
 export async function listDefaultViewHistory(

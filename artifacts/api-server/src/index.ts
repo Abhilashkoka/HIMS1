@@ -13,6 +13,7 @@ import { initJobHandlers } from "./services/jobs";
 import { startBackupScheduler, stopBackupScheduler } from "./services/backup-scheduler";
 import { startWebhookFlusher, startWebhookDeliveryBodyPurger } from "./services/public-api/webhooks";
 import { startSharedViewEventsPurger, startSharedViewPresenceSweeper } from "./services/public-api/saved-views";
+import { startUndoStagingSweeper } from "./services/public-api/default-view";
 import { shutdownPresenceBus } from "./realtime/presenceBus";
 
 assertSessionSecret();
@@ -24,6 +25,7 @@ startWebhookFlusher();
 startWebhookDeliveryBodyPurger();
 startSharedViewEventsPurger();
 startSharedViewPresenceSweeper();
+startUndoStagingSweeper();
 import { bootstrapAiTables, bootstrapVendorPortalTables } from "./services/ai-bootstrap";
 import { bootstrapMfaColumns } from "./services/mfa-bootstrap";
 import { bootstrapRbac } from "./services/rbac/seed-runner";
