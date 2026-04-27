@@ -1186,8 +1186,13 @@ describe("Task #328: webhook default view history", () => {
         .post("/api/public-api/webhooks/default-view/history/undo")
         .set("Authorization", `Bearer ${token}`)
         .send({ token: undoToken });
+      // Task #540: a second undo with a token whose staging row was
+      // claimed by the first call surfaces as `undo_consumed`, not
+      // `undo_expired` — the wall-clock window hasn't moved, the
+      // row is just gone. Distinct error code lets the toast tell
+      // the admin what really happened.
       expect(second.status).toBe(410);
-      expect(second.body.error).toBe("undo_expired");
+      expect(second.body.error).toBe("undo_consumed");
     });
 
     it("rejects undo with a token that belongs to a different admin", async () => {
@@ -1212,12 +1217,16 @@ describe("Task #328: webhook default view history", () => {
 
       // User B tries to claim user A's wipe — the per-user gate on
       // the service refuses, returning 410. User A's history stays
-      // empty (the undo never ran).
+      // empty (the undo never ran). Task #540: the cross-user case
+      // gets its own error code (`undo_not_yours`) so the toast
+      // doesn't tell user B "expired" when the row is actually
+      // sitting there ready to go for someone else.
       const replay = await request()
         .post("/api/public-api/webhooks/default-view/history/undo")
         .set("Authorization", `Bearer ${b.token}`)
         .send({ token: undoToken });
       expect(replay.status).toBe(410);
+      expect(replay.body.error).toBe("undo_not_yours");
 
       const histA = await request()
         .get("/api/public-api/webhooks/default-view/history")
@@ -1284,8 +1293,13 @@ describe("Task #328: webhook default view history", () => {
         .post("/api/public-api/webhooks/default-view/history/undo")
         .set("Authorization", `Bearer ${token}`)
         .send({ token: "this-token-was-never-issued" });
+      // Task #540: a token that was never staged surfaces as
+      // `undo_consumed` (the staging row is "really gone"). The
+      // client can't tell "never existed" from "already used"
+      // apart and shouldn't need to — both mean the same thing
+      // to the toast copy.
       expect(undo.status).toBe(410);
-      expect(undo.body.error).toBe("undo_expired");
+      expect(undo.body.error).toBe("undo_consumed");
     });
 
     it("rejects unauthenticated undo POSTs with 401 or 403", async () => {
@@ -1355,12 +1369,15 @@ describe("Task #328: webhook default view history", () => {
 
       // The staged row was claimed-and-deleted, not just consumed
       // from memory — a second undo attempt with the same token
-      // returns 410 because the staging row is gone.
+      // returns 410 because the staging row is gone. Task #540:
+      // that surfaces as `undo_consumed` (not `undo_expired`),
+      // matching the behaviour of the same-process single-use case.
       const replay = await request()
         .post("/api/public-api/webhooks/default-view/history/undo")
         .set("Authorization", `Bearer ${token}`)
         .send({ token: externalToken });
       expect(replay.status).toBe(410);
+      expect(replay.body.error).toBe("undo_consumed");
 
       // And the archive row is back in the history table.
       const after = await exec(sql`

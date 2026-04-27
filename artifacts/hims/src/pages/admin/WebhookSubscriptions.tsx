@@ -5541,9 +5541,19 @@ export default function WebhookSubscriptions() {
   // restore the archive rows that the most recent successful clear
   // staged server-side. Surfaced from a "Clear → Undo" toast (below)
   // so admins who confirmed reflexively can rescue the breadcrumb
-  // trail without leaving the dialog. Returns 410 once the server-
-  // side ~15s window has elapsed; we render that as a friendly
-  // "undo window has expired" toast rather than a raw error string.
+  // trail without leaving the dialog. Returns 410 in three cases
+  // (Task #540), each with a distinct error code so we can render
+  // copy that matches what actually happened instead of telling the
+  // admin "expired" when the real reason is different:
+  //   - undo_expired   → the wall-clock window slipped past (the only
+  //                      failure an honest admin will hit now that
+  //                      staging is persisted, Task #495)
+  //   - undo_consumed  → the staging row is gone (already used in
+  //                      another tab, or the admin replayed an old
+  //                      token by hand)
+  //   - undo_not_yours → the token belongs to a different admin
+  //                      (cross-user replay; the rightful owner can
+  //                      still claim it)
   const undoClearDefaultViewHistoryMut = useMutation({
     mutationFn: (undoToken: string) =>
       jsonFetch<{ ok: true; restored: number }>(
@@ -5567,14 +5577,28 @@ export default function WebhookSubscriptions() {
       });
     },
     onError: (e: Error) => {
-      // The most common failure here is the 15s window slipping past
-      // — show a graceful message instead of "undo_expired" in red.
-      const expired = /undo_expired/.test(e.message);
+      // jsonFetch surfaces the server's `error` code as the Error
+      // message, so we exact-match each known 410 code to a tailored
+      // line and fall back to the raw message for anything else
+      // (network blip, 5xx, etc).
+      let description = e.message;
+      if (e.message === "undo_expired") {
+        description =
+          "The undo window has expired — those entries are gone for good.";
+      } else if (e.message === "undo_consumed") {
+        // Covers both "already restored" (likely from a second tab)
+        // and "this token was never staged" (typo / stale link).
+        // Either way the staging row is gone, and "expired" would be
+        // misleading — call out what really happened.
+        description =
+          "That undo has already been used (or the link is no longer valid). The history is up to date.";
+      } else if (e.message === "undo_not_yours") {
+        description =
+          "That undo link belongs to a different admin and can't be used from this account.";
+      }
       toast({
         title: "Couldn't undo the clear",
-        description: expired
-          ? "The undo window has expired — those entries are gone for good."
-          : e.message,
+        description,
         variant: "destructive",
       });
     },

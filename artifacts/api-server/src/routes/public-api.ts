@@ -1449,9 +1449,18 @@ router.delete(
 // rows that were just cleared, keyed by the one-shot `token` the
 // DELETE handed back. Per-user gate is enforced server-side
 // (token + JWT must agree on orgId+userId) so a leaked token can't
-// be replayed under another admin's session. Returns 410 once the
-// undo window has passed (~15s) so the toast can tell the admin
-// "the undo window has expired" rather than silently no-op.
+// be replayed under another admin's session.
+//
+// Task #540 — three distinct "this won't work" cases collapse to
+// HTTP 410, but each carries a different `error` code so the toast
+// can render copy that matches what actually happened:
+//   - undo_expired  → row existed for this admin but past expires_at
+//                     (the only failure an honest admin will hit)
+//   - undo_consumed → no row matches the token at all (already used,
+//                     or bogus / stale from a second tab)
+//   - undo_not_yours → row exists but belongs to a different admin
+//                     (cross-user replay; the row stays in place so
+//                     the rightful owner can still claim it)
 router.post(
   "/public-api/webhooks/default-view/history/undo",
   requireAuth,
@@ -1467,8 +1476,12 @@ router.post(
     const result = await undoClearDefaultViewHistory(
       orgIdOf(req), userId, token,
     );
-    if (!result) {
-      res.status(410).json({ error: "undo_expired" });
+    if (!result.ok) {
+      const errorCode =
+        result.reason === "expired" ? "undo_expired"
+        : result.reason === "not_yours" ? "undo_not_yours"
+        : "undo_consumed";
+      res.status(410).json({ error: errorCode });
       return;
     }
     res.json({ ok: true, restored: result.restored });

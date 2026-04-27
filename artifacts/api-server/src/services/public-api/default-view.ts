@@ -625,14 +625,7 @@ export async function clearDefaultViewHistory(
 /**
  * Task #422: companion to `clearDefaultViewHistory`. Reverses a
  * recent wipe by re-inserting the staged archive rows for the
- * matching (orgId, userId, token) triple. Returns null when:
- *   - the token never existed, OR
- *   - the token has expired (past the UNDO_WINDOW_MS), OR
- *   - the token belongs to a different admin (cross-user replay)
- *
- * The route maps a null return to HTTP 410 so the toast can tell the
- * admin "the undo window has passed". The token is consumed on first
- * successful undo so a double-click can't double-insert.
+ * matching (orgId, userId, token) triple.
  *
  * Re-insertion preserves the original `set_at` (when the admin
  * actually set that default) and `archived_at` (when the overwrite/
@@ -641,32 +634,65 @@ export async function clearDefaultViewHistory(
  * row IDs do change (BIGSERIAL allocates new ones on INSERT), but
  * the client refetches the list from scratch after undo so old IDs
  * are irrelevant.
+ *
+ * Task #540: previously the failure path collapsed all three "this
+ * won't work" cases to a single null return that the route mapped to
+ * `undo_expired`. With staging now persisted (Task #495), expiry is
+ * the only realistic failure an honest admin will hit — but on the
+ * rare debug path (an admin who left two tabs open and replayed an
+ * already-consumed token, a cross-user replay, a bogus token typed
+ * by hand) "expired" is misleading. We now return a discriminated
+ * failure so the route can surface a distinct error code per case
+ * and the toast can render copy that matches what actually happened.
+ *
+ * Failure reasons:
+ *   - "expired"   — a row for this token existed for the same admin
+ *                   but its `expires_at` has passed
+ *   - "consumed"  — no row matches the token at all (bogus token, or
+ *                   already consumed by a previous successful undo —
+ *                   the client can't tell these apart, and neither
+ *                   should it: both mean "the staging row is gone")
+ *   - "not_yours" — a row matches the token but its `org_id`/`user_id`
+ *                   don't match the caller (cross-user replay). We
+ *                   deliberately do NOT consume the row in this case
+ *                   so the rightful owner can still claim it
+ *                   afterwards (preserves the behaviour the existing
+ *                   integration test for cross-user replay asserts).
  */
-export interface UndoClearDefaultViewHistoryResult {
+export interface UndoClearDefaultViewHistorySuccess {
+  ok: true;
   restored: number;
 }
+export type UndoClearDefaultViewHistoryFailureReason =
+  | "expired"
+  | "consumed"
+  | "not_yours";
+export interface UndoClearDefaultViewHistoryFailure {
+  ok: false;
+  reason: UndoClearDefaultViewHistoryFailureReason;
+}
+export type UndoClearDefaultViewHistoryResult =
+  | UndoClearDefaultViewHistorySuccess
+  | UndoClearDefaultViewHistoryFailure;
 
 export async function undoClearDefaultViewHistory(
   orgId: number, userId: number, token: string,
-): Promise<UndoClearDefaultViewHistoryResult | null> {
+): Promise<UndoClearDefaultViewHistoryResult> {
   await bootstrapDefaultView();
   // Task #495: claim-and-delete the staging row in a single atomic
-  // statement. This collapses the previous lookup → expiry-check →
-  // delete sequence into one round-trip and gives us free
-  // single-use semantics: a second concurrent undo with the same
-  // token finds zero rows to delete and returns null. The same
-  // WHERE clause enforces the per-user gate (org_id + user_id must
-  // match the JWT) and the expiry check (expires_at > NOW()), so
-  // each of the three ways the token can be unusable — never
-  // existed, expired, belongs to another admin — collapses to the
-  // same null return path that the route maps to HTTP 410.
+  // statement. This collapses the lookup → expiry-check → delete
+  // sequence into one round-trip and gives us free single-use
+  // semantics: a second concurrent undo with the same token finds
+  // zero rows to delete and falls through to the disambiguation
+  // SELECT below.
   //
+  // The WHERE clause enforces the per-user gate (org_id + user_id
+  // must match the JWT) and the expiry check (expires_at > NOW())
+  // so cross-user replays and expired tokens both miss the DELETE.
   // Cross-user replay deliberately does NOT consume the row: a
   // user-B replay against user-A's token leaves the org_id/user_id
   // mismatch in place, so user A can still consume their own
-  // token afterwards. That preserves the behaviour the existing
-  // integration test ("rejects undo with a token that belongs to
-  // a different admin") asserts.
+  // token afterwards.
   const r = await db.execute(sql`
     DELETE FROM webhook_default_view_undo_staging
     WHERE token = ${token}
@@ -676,7 +702,44 @@ export async function undoClearDefaultViewHistory(
     RETURNING payload
   `);
   const claimed = (r as unknown as { rows: Array<{ payload: unknown }> }).rows[0];
-  if (!claimed) return null;
+  if (!claimed) {
+    // Task #540: disambiguate why the atomic claim missed so the
+    // route can return a distinguishable error code. One extra
+    // round-trip on the failure path is acceptable — the success
+    // path (the only one an honest admin hits) is still a single
+    // statement. Look up the row by token alone (no org/user
+    // filter) so we can tell "row exists but isn't yours" apart
+    // from "row exists but past its expires_at" apart from "no
+    // row at all".
+    const probe = await db.execute(sql`
+      SELECT org_id, user_id, expires_at <= NOW() AS is_expired
+      FROM webhook_default_view_undo_staging
+      WHERE token = ${token}
+      LIMIT 1
+    `);
+    const probeRow = (probe as unknown as { rows: Array<{
+      org_id: number;
+      user_id: number;
+      is_expired: boolean;
+    }> }).rows[0];
+    if (!probeRow) {
+      // Token is not in the staging table at all — either never
+      // existed, or was already consumed by a previous successful
+      // undo. The client can't tell those apart and shouldn't
+      // need to: both mean "the staging row is really gone".
+      return { ok: false, reason: "consumed" };
+    }
+    if (probeRow.org_id !== orgId || probeRow.user_id !== userId) {
+      // Ownership check runs before the expiry check: leaking
+      // "this token belongs to someone else AND has expired"
+      // would be marginally noisier than necessary, and the only
+      // honest debug signal here is "you can't claim someone
+      // else's token".
+      return { ok: false, reason: "not_yours" };
+    }
+    // Same admin, same org, just past the wall-clock window.
+    return { ok: false, reason: "expired" };
+  }
   // payload is a JSONB column — node-postgres parses it back into a
   // plain JS array of snapshot objects. Timestamps round-tripped
   // through JSONB come back as ISO strings, which `toIso` already
@@ -685,7 +748,7 @@ export async function undoClearDefaultViewHistory(
   const snapshots = (Array.isArray(claimed.payload)
     ? claimed.payload
     : []) as ArchiveRowSnapshot[];
-  if (snapshots.length === 0) return { restored: 0 };
+  if (snapshots.length === 0) return { ok: true, restored: 0 };
   await db.transaction(async (tx) => {
     for (const row of snapshots) {
       await tx.execute(sql`
@@ -700,7 +763,7 @@ export async function undoClearDefaultViewHistory(
       `);
     }
   });
-  return { restored: snapshots.length };
+  return { ok: true, restored: snapshots.length };
 }
 
 // Test-only hook for forcing the undo window closed without sleeping
