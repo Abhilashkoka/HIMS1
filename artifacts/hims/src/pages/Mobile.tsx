@@ -16,6 +16,7 @@ import {
   Stethoscope, FilePlus, MessageSquare, DollarSign, BarChart3, CreditCard, Camera,
 } from "lucide-react";
 import { addToQueue, getQueue, syncQueue, isOnline } from "@/lib/offlineQueue";
+import { ApiReplicaUptime } from "@/components/ApiReplicaUptime";
 import { PrescriptionQueue, QuickDispense, PharmStockLookup, NearExpiryAlerts, NarcoticLogEntry, CounsellingChecklist, PharmTempLog, MyPharmTasks } from "./MobilePharmacy";
 import { PreAuthQueue, QuickPreAuthSubmit, QueryAlerts, ClaimStatusLookup, OutstandingSnapshot, SettlementEntry, MobileDocScannerScreen } from "./MobileTPA";
 
@@ -33,10 +34,16 @@ function useMobileFetch<T>(key: string[], url: string, enabled = true) {
 type MobileView = "home" | "grn-scan" | "stock-issue" | "stock-count" | "temp-log" | "approvals" | "stock-lookup" | "notifications" | "rx-queue" | "quick-dispense" | "pharm-stock" | "near-expiry" | "narcotic-log" | "counsel-checklist" | "pharm-temp" | "my-tasks" | "preauth-queue" | "quick-preauth" | "query-alerts" | "claim-lookup" | "outstanding-snapshot" | "settlement-entry" | "doc-scanner";
 
 export default function Mobile() {
-  const { user } = useAuth();
+  const { user, isAuthenticated, hasRole } = useAuth();
   const [view, setView] = useState<MobileView>("home");
   const [online, setOnline] = useState(navigator.onLine);
   const [offlineCount, setOfflineCount] = useState(getQueue().length);
+  // Task #542 — same role gate as the desktop admin chrome (Task #493) so
+  // admins triaging from the PWA see the "did this just restart?" tell
+  // too. Disabled for staff so we don't issue a guaranteed 401/403 on
+  // every page load against the admin-only /public-api/system/uptime.
+  const showApiReplicaUptime =
+    isAuthenticated && hasRole("org_admin", "super_admin", "branch_admin");
 
   useEffect(() => {
     const hash = window.location.hash.replace("#", "") as MobileView;
@@ -70,7 +77,7 @@ export default function Mobile() {
   };
 
   if (view === "home") {
-    return <HomeScreen setView={setView} online={online} offlineCount={offlineCount} syncOffline={syncOffline} user={user} />;
+    return <HomeScreen setView={setView} online={online} offlineCount={offlineCount} syncOffline={syncOffline} user={user} showApiReplicaUptime={showApiReplicaUptime} />;
   }
 
   const views: Record<MobileView, React.ReactNode> = {
@@ -118,7 +125,14 @@ export default function Mobile() {
     <div className="min-h-screen bg-gray-50">
       <div className="bg-slate-900 text-white px-4 py-3 flex items-center gap-3 sticky top-0 z-50">
         <button onClick={() => setView("home")} className="p-1"><ArrowLeft className="h-5 w-5" /></button>
-        <span className="font-semibold text-sm flex-1">{titles[view]}</span>
+        <span className="font-semibold text-sm flex-1 truncate">{titles[view]}</span>
+        {/*
+          Task #542 — mirror the desktop admin chrome's API replica
+          uptime badge in the PWA shell so on-call admins triaging
+          from a phone get the same "did this just restart?" tell.
+          Same role gate + hidden-on-error fallback as desktop.
+        */}
+        <ApiReplicaUptime enabled={showApiReplicaUptime} />
         {!online && <WifiOff className="h-4 w-4 text-amber-400" />}
       </div>
       <div className="p-4 max-w-lg mx-auto">{views[view]}</div>
@@ -126,7 +140,7 @@ export default function Mobile() {
   );
 }
 
-function HomeScreen({ setView, online, offlineCount, syncOffline, user }: any) {
+function HomeScreen({ setView, online, offlineCount, syncOffline, user, showApiReplicaUptime }: any) {
   const inventoryItems: { id: MobileView; label: string; icon: React.ReactNode; color: string; desc: string }[] = [
     { id: "grn-scan", label: "Quick GRN Scan", icon: <ScanLine className="h-6 w-6" />, color: "bg-blue-500", desc: "Scan and receive items" },
     { id: "stock-issue", label: "Stock Issue", icon: <Package className="h-6 w-6" />, color: "bg-green-500", desc: "Issue items to departments" },
@@ -165,12 +179,20 @@ function HomeScreen({ setView, online, offlineCount, syncOffline, user }: any) {
     <div className="min-h-screen bg-gray-50">
       <div className="bg-slate-900 text-white px-4 py-4">
         <div className="max-w-lg mx-auto">
-          <div className="flex items-center justify-between mb-1">
-            <div>
+          <div className="flex items-center justify-between gap-2 mb-1">
+            <div className="min-w-0">
               <div className="text-lg font-bold">MedCore HIMS</div>
-              <div className="text-xs text-slate-300">{user?.name || "User"} -- {user?.role || ""}</div>
+              <div className="text-xs text-slate-300 truncate">{user?.name || "User"} -- {user?.role || ""}</div>
             </div>
-            <div className="flex items-center gap-2">
+            <div className="flex items-center gap-2 shrink-0">
+              {/*
+                Task #542 — mirror the desktop admin chrome's API
+                replica uptime badge on the PWA home screen too so
+                admins triaging from a phone get the same "did this
+                just restart?" tell. Same role gate + hidden-on-error
+                fallback as the desktop indicator (Task #493).
+              */}
+              <ApiReplicaUptime enabled={showApiReplicaUptime} />
               {online ? <Wifi className="h-4 w-4 text-green-400" /> : <WifiOff className="h-4 w-4 text-amber-400" />}
             </div>
           </div>
