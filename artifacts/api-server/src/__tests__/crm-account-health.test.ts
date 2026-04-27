@@ -63,20 +63,42 @@ const hoisted = vi.hoisted(() => {
     orgId: { _: "orgId" },
     computedAt: { _: "computedAt" },
   };
+  const contractsTable = {
+    _: { name: "crm_contracts" },
+    accountId: { _: "accountId" },
+    orgId: { _: "orgId" },
+    contractStatus: { _: "contractStatus" },
+    createdAt: { _: "createdAt" },
+    endDate: { _: "endDate" },
+    renewalStatus: { _: "renewalStatus" },
+  };
   const notificationsTable = { _: { name: "crm_notifications" } };
   const state = {
     accounts: [] as Record<string, unknown>[],
     healthScores: [] as Record<string, unknown>[],
+    contracts: [] as Record<string, unknown>[],
     healthSelectCalls: 0,
+    contractSelectCalls: 0,
   };
-  return { accountsTable, healthScoresTable, notificationsTable, state };
+  return {
+    accountsTable,
+    healthScoresTable,
+    contractsTable,
+    notificationsTable,
+    state,
+  };
 });
 
-const { accountsTable, healthScoresTable, state } = hoisted;
+const { accountsTable, healthScoresTable, contractsTable, state } = hoisted;
 
 vi.mock("@workspace/db", () => {
-  const { accountsTable, healthScoresTable, notificationsTable, state } =
-    hoisted;
+  const {
+    accountsTable,
+    healthScoresTable,
+    contractsTable,
+    notificationsTable,
+    state,
+  } = hoisted;
   const db = {
     select: (_fields?: unknown) => {
       let activeTable: unknown = null;
@@ -84,6 +106,7 @@ vi.mock("@workspace/db", () => {
       builder.from = (t: unknown) => {
         activeTable = t;
         if (t === healthScoresTable) state.healthSelectCalls++;
+        if (t === contractsTable) state.contractSelectCalls++;
         return builder;
       };
       builder.where = () => builder;
@@ -94,6 +117,9 @@ vi.mock("@workspace/db", () => {
         }
         if (activeTable === healthScoresTable) {
           return Promise.resolve(state.healthScores.map((r) => ({ ...r })));
+        }
+        if (activeTable === contractsTable) {
+          return Promise.resolve(state.contracts.map((r) => ({ ...r })));
         }
         return Promise.resolve([]);
       };
@@ -112,6 +138,7 @@ vi.mock("@workspace/db", () => {
     db,
     crmAccountsTable: accountsTable,
     crmAccountHealthScoresTable: healthScoresTable,
+    crmContractsTable: contractsTable,
     crmNotificationsTable: notificationsTable,
   };
 });
@@ -168,10 +195,25 @@ function makeHealthRow(overrides: Partial<Row> = {}): Row {
   };
 }
 
+function makeContractRow(overrides: Partial<Row> = {}): Row {
+  return {
+    id: 5001,
+    accountId: 42,
+    orgId: 1,
+    contractStatus: "active",
+    endDate: "2026-05-25",
+    renewalStatus: "due_soon",
+    createdAt: new Date("2025-05-25T00:00:00.000Z"),
+    ...overrides,
+  };
+}
+
 beforeEach(() => {
   state.accounts = [];
   state.healthScores = [];
+  state.contracts = [];
   state.healthSelectCalls = 0;
+  state.contractSelectCalls = 0;
 });
 
 describe("getAccountHealthSnapshot — org isolation", () => {
@@ -261,5 +303,43 @@ describe("getAccountHealthSnapshot — happy path", () => {
     expect(result!.npsScore).toBeNull();
     expect(result!.aiSummary).toBeNull();
     expect(result!.computedAt).toBeNull();
+  });
+});
+
+describe("getAccountHealthSnapshot — renewal join", () => {
+  // Happy path: when an active contract exists, the snapshot surfaces its
+  // endDate as `renewalDate` and copies `renewalStatus`. This is what the
+  // HealthSlot card uses to render the "renews 2026-05-25 / due_soon"
+  // pill without opening the contract drawer.
+  it("includes renewalDate and renewalStatus from the latest active contract", async () => {
+    state.accounts = [makeAccount()];
+    state.healthScores = [makeHealthRow()];
+    state.contracts = [makeContractRow()];
+
+    const result = await getAccountHealthSnapshot(baseActor, 42);
+
+    expect(result).not.toBeNull();
+    expect(state.contractSelectCalls).toBe(1);
+    expect(result!.renewalDate).toBe("2026-05-25");
+    expect(result!.renewalStatus).toBe("due_soon");
+  });
+
+  // No-contract case: when the account is in scope and has a snapshot but
+  // no active contract, both renewal fields are null. The frontend hides
+  // the renewal pill in that case (it only renders when at least one of
+  // the two fields is truthy), so the card stays uncluttered.
+  it("returns null renewal fields when the account has no active contract", async () => {
+    state.accounts = [makeAccount()];
+    state.healthScores = [makeHealthRow()];
+    state.contracts = [];
+
+    const result = await getAccountHealthSnapshot(baseActor, 42);
+
+    expect(result).not.toBeNull();
+    // We DO query the contract table — that's how we discover there's
+    // nothing to surface. The mock counter proves the join ran.
+    expect(state.contractSelectCalls).toBe(1);
+    expect(result!.renewalDate).toBeNull();
+    expect(result!.renewalStatus).toBeNull();
   });
 });

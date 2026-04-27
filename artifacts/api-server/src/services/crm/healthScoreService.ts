@@ -11,6 +11,7 @@ import {
   db,
   crmAccountsTable,
   crmAccountHealthScoresTable,
+  crmContractsTable,
 } from "@workspace/db";
 import {
   getOrgUsage,
@@ -178,6 +179,13 @@ export interface AccountHealthSnapshot {
   upsellModules: string[] | null;
   aiSummary: string | null;
   computedAt: string | null;
+  /**
+   * Renewal info pulled from the latest active row in `crm_contracts`.
+   * Null when the account has no active contract — the UI hides the
+   * renewal pill in that case.
+   */
+  renewalDate: string | null;
+  renewalStatus: string | null;
 }
 
 /**
@@ -222,6 +230,29 @@ export async function getAccountHealthSnapshot(
       )
     : null;
 
+  // Surface renewal info from the latest active contract on the account so
+  // the customer-health card can show "renews in 28 days, due_soon" without
+  // a second round-trip to the contract drawer. The CRM convention is that
+  // the most recently created active contract is the current one — when an
+  // older contract is renewed, a new active row supersedes it.
+  const contractRows = await db
+    .select({
+      endDate: crmContractsTable.endDate,
+      renewalStatus: crmContractsTable.renewalStatus,
+    })
+    .from(crmContractsTable)
+    .where(
+      and(
+        eq(crmContractsTable.accountId, accountId),
+        eq(crmContractsTable.orgId, actor.orgId),
+        eq(crmContractsTable.contractStatus, "active"),
+      ),
+    )
+    .orderBy(desc(crmContractsTable.createdAt))
+    .limit(1);
+
+  const contract = contractRows[0] ?? null;
+
   return {
     id: row.id,
     accountId: row.accountId,
@@ -241,6 +272,8 @@ export async function getAccountHealthSnapshot(
       row.computedAt instanceof Date
         ? row.computedAt.toISOString()
         : (row.computedAt as string | null) ?? null,
+    renewalDate: contract?.endDate ?? null,
+    renewalStatus: contract?.renewalStatus ?? null,
   };
 }
 
