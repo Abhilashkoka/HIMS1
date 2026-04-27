@@ -16,6 +16,7 @@ import {
   accountsApi,
   campaignsApi,
   contactsApi,
+  customerHealthApi,
   dealsApi,
   leadsApi,
   onboardingApi,
@@ -23,13 +24,16 @@ import {
   pipelinesApi,
   proposalsApi,
   reportsApi,
+  tasksApi,
   type CrmAccount,
   type CrmAccountHealth,
   type CrmActivity,
   type CrmCampaign,
   type CrmCampaignRecipient,
   type CrmContact,
+  type CrmCustomerHealthRow,
   type CrmDeal,
+  type CrmFollowupTask,
   type CrmLead,
   type CrmListParams,
   type CrmOnboarding,
@@ -74,6 +78,10 @@ const k = {
   partner: (id: number) => ["crm", "partner", id] as const,
   partnerReferrals: (id: number) => ["crm", "partner", id, "referrals"] as const,
   reports: () => ["crm", "reports"] as const,
+  customerHealth: (params?: Record<string, unknown>) =>
+    ["crm", "customer-health", params ?? {}] as const,
+  myFollowups: (params?: Record<string, unknown>) =>
+    ["crm", "tasks", "my-followups", params ?? {}] as const,
 };
 
 /**
@@ -792,5 +800,83 @@ export function useForecast(params?: { period?: string }) {
     queryFn: () => reportsApi.forecast(params),
     /** Forecast endpoint may not yet be wired — never raise a toast. */
     retry: false,
+  });
+}
+
+// ---------------------------------------------------------------------------
+// Customer health & follow-ups (Task #557)
+// ---------------------------------------------------------------------------
+
+/**
+ * Paginated feed of accounts with their latest health snapshot and a
+ * trailing history series for the inline sparkline. The server applies
+ * branch scoping, so the same hook is safe for HQ admins and branch
+ * users alike.
+ */
+export function useCustomerHealth(
+  params?: {
+    search?: string;
+    risk?: string;
+    grade?: string;
+    limit?: number;
+    offset?: number;
+    historyLimit?: number;
+  },
+) {
+  return useQuery<Paginated<CrmCustomerHealthRow>>({
+    queryKey: k.customerHealth(params),
+    queryFn: () => customerHealthApi.list(params),
+    /** Snapshots may not yet exist on a fresh org — fail soft. */
+    retry: false,
+  });
+}
+
+/**
+ * Surfaces the current user's overdue follow-ups (and optionally
+ * upcoming pending tasks) for the dashboard widget. Refetches on focus
+ * so the badge stays fresh after the daily scheduler runs.
+ */
+export function useMyFollowups(params?: {
+  include?: "overdue" | "upcoming" | "all";
+  lookaheadDays?: number;
+  limit?: number;
+  offset?: number;
+}) {
+  return useQuery<Paginated<CrmFollowupTask>>({
+    queryKey: k.myFollowups(params),
+    queryFn: () => tasksApi.myFollowups(params),
+    refetchOnWindowFocus: true,
+    /** Tasks endpoint may be empty for fresh orgs — never raise a toast. */
+    retry: false,
+  });
+}
+
+/**
+ * Mark a follow-up complete from the widget. Invalidates every cached
+ * variant of the follow-ups list so the row disappears immediately, and
+ * any open Account 360 / pipeline views that show the task refresh on
+ * their next render.
+ */
+export function useCompleteTask(
+  opts?: UseMutationOptions<
+    { ok: true; id: number; status: string },
+    ApiError,
+    { id: number; notes?: string }
+  >,
+) {
+  const qc = useQueryClient();
+  return useMutation<
+    { ok: true; id: number; status: string },
+    ApiError,
+    { id: number; notes?: string }
+  >({
+    mutationFn: ({ id, notes }) => tasksApi.complete(id, notes ? { notes } : undefined),
+    ...opts,
+    onSuccess: (data, vars, m, c) => {
+      qc.invalidateQueries({ queryKey: ["crm", "tasks"] });
+      qc.invalidateQueries({ queryKey: ["crm", "account"] });
+      qc.invalidateQueries({ queryKey: ["crm", "deal"] });
+      opts?.onSuccess?.(data, vars, m, c);
+    },
   });
 }

@@ -2,15 +2,16 @@ import { Link, useLocation } from "wouter";
 import { cn } from "@/lib/utils";
 
 const TABS: { href: string; label: string }[] = [
-  { href: "/crm/leads",      label: "Leads" },
-  { href: "/crm/accounts",   label: "Accounts" },
-  { href: "/crm/pipelines",  label: "Pipelines" },
-  { href: "/crm/deals",      label: "Deals" },
-  { href: "/crm/campaigns",  label: "Campaigns" },
-  { href: "/crm/proposals",  label: "Proposals" },
-  { href: "/crm/onboarding", label: "Onboarding" },
-  { href: "/crm/partners",   label: "Partners" },
-  { href: "/crm/reports",    label: "Reports" },
+  { href: "/crm/leads",            label: "Leads" },
+  { href: "/crm/accounts",         label: "Accounts" },
+  { href: "/crm/pipelines",        label: "Pipelines" },
+  { href: "/crm/deals",            label: "Deals" },
+  { href: "/crm/campaigns",        label: "Campaigns" },
+  { href: "/crm/proposals",        label: "Proposals" },
+  { href: "/crm/onboarding",       label: "Onboarding" },
+  { href: "/crm/customer-health",  label: "Customer Health" },
+  { href: "/crm/partners",         label: "Partners" },
+  { href: "/crm/reports",          label: "Reports" },
 ];
 
 export function CrmSubNav() {

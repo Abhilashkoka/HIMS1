@@ -557,6 +557,384 @@ router.post(
   },
 );
 
+/**
+ * GET /api/crm/customer-health
+ *
+ * Customer-success dashboard feed: every account that has at least one
+ * row in `crm_account_health_scores`, with the latest snapshot stitched
+ * onto the account header. Powers the "Customer Health" page added in
+ * Task #557.
+ *
+ * Query params (all optional):
+ *   - search: ILIKE on accountName / accountCode
+ *   - risk:   exact match on the latest snapshot's churnRisk
+ *   - grade:  exact match on the latest snapshot's scoreGrade
+ *   - limit / offset (paginated)
+ *   - historyLimit: number of trailing snapshots to surface (default 12,
+ *     max 60). Used by the inline sparkline in the table.
+ *
+ * Branch scoping mirrors the rest of CRM: HQ roles see every account in
+ * the org; branch users see rows where the account belongs to their
+ * branch, is org-visible, or is assigned to them. (See
+ * `branchVisibilityClause` for the canonical predicate.)
+ *
+ * Response shape:
+ *   {
+ *     rows: Array<{
+ *       accountId, accountName, accountNumber, industry,
+ *       branchId, ownerId, ownerName,
+ *       compositeScore, scoreGrade, churnRisk, trend,
+ *       upsellOpportunity, computedAt,
+ *       history: Array<{ score: number; computedAt: string }>,
+ *     }>,
+ *     total, limit, offset,
+ *   }
+ */
+router.get("/crm/customer-health", async (req, res) => {
+  const orgId = requireUserOrgId(req, res); if (orgId === null) return;
+  const { limit, offset } = parseLimitOffset(req);
+  const search = String(req.query.search ?? "").trim();
+  const risk = String(req.query.risk ?? "").trim();
+  const grade = String(req.query.grade ?? "").trim();
+  const rawHistory = Number(req.query.historyLimit);
+  const historyLimit = Number.isFinite(rawHistory) && rawHistory > 0
+    ? Math.min(Math.floor(rawHistory), 60)
+    : 12;
+
+  const actor: CrmActor = {
+    userId: req.user!.userId,
+    orgId,
+    branchId: req.user?.branchId ?? null,
+    role: req.user?.role ?? null,
+  };
+  const visibility = branchVisibilityClause(actor, {
+    branchId: crmAccountsTable.branchId,
+    visibility: crmAccountsTable.visibility,
+    assignedTo: crmAccountsTable.assignedTo,
+  });
+
+  // Latest snapshot per account: select rows whose computedAt equals the
+  // MAX(computedAt) for that account_id within the same org. Done as a
+  // correlated subquery to keep the query plan friendly even on large
+  // history tables.
+  const latestSubq = sql`(
+    select max(${crmAccountHealthScoresTable.computedAt})
+    from ${crmAccountHealthScoresTable} h2
+    where h2.account_id = ${crmAccountHealthScoresTable.accountId}
+      and h2.org_id = ${crmAccountHealthScoresTable.orgId}
+  )`;
+
+  const filters: SQL[] = [
+    eq(crmAccountsTable.orgId, orgId),
+    isNull(crmAccountsTable.deletedAt),
+    eq(crmAccountHealthScoresTable.orgId, orgId),
+    sql`${crmAccountHealthScoresTable.computedAt} = ${latestSubq}`,
+  ];
+  if (visibility) filters.push(visibility);
+  if (risk) filters.push(eq(crmAccountHealthScoresTable.churnRisk, risk));
+  if (grade) filters.push(eq(crmAccountHealthScoresTable.scoreGrade, grade));
+  if (search) {
+    const cl = searchClause(search, [
+      sql`${crmAccountsTable.accountName}`,
+      sql`${crmAccountsTable.accountCode}`,
+    ]);
+    if (cl) filters.push(cl);
+  }
+  const where = and(...filters);
+
+  // Order: critical/high-risk first (so the dashboard surfaces them at
+  // the top), then by the lowest composite score, then most recently
+  // computed. Postgres NULLs LAST is implicit for ascending columns.
+  const riskOrder = sql`case ${crmAccountHealthScoresTable.churnRisk}
+    when 'critical' then 0
+    when 'high' then 1
+    when 'medium' then 2
+    when 'low' then 3
+    else 4 end`;
+
+  const rows = await db
+    .select({
+      accountId: crmAccountsTable.id,
+      accountName: crmAccountsTable.accountName,
+      accountNumber: crmAccountsTable.accountCode,
+      industry: crmAccountsTable.industry,
+      branchId: crmAccountsTable.branchId,
+      ownerId: crmAccountsTable.assignedTo,
+      ownerName: authUsersTable.fullName,
+      snapshotId: crmAccountHealthScoresTable.id,
+      compositeScore: crmAccountHealthScoresTable.compositeScore,
+      scoreGrade: crmAccountHealthScoresTable.scoreGrade,
+      churnRisk: crmAccountHealthScoresTable.churnRisk,
+      trend: crmAccountHealthScoresTable.trend,
+      upsellOpportunity: crmAccountHealthScoresTable.upsellOpportunity,
+      computedAt: crmAccountHealthScoresTable.computedAt,
+    })
+    .from(crmAccountsTable)
+    .innerJoin(
+      crmAccountHealthScoresTable,
+      eq(crmAccountHealthScoresTable.accountId, crmAccountsTable.id),
+    )
+    .leftJoin(authUsersTable, and(
+      eq(authUsersTable.id, crmAccountsTable.assignedTo),
+      or(eq(authUsersTable.orgId, orgId), isNull(authUsersTable.orgId)),
+    ))
+    .where(where)
+    .orderBy(
+      asc(riskOrder),
+      asc(crmAccountHealthScoresTable.compositeScore),
+      desc(crmAccountHealthScoresTable.computedAt),
+    )
+    .limit(limit)
+    .offset(offset);
+
+  const [{ value: total }] = await db
+    .select({ value: count() })
+    .from(crmAccountsTable)
+    .innerJoin(
+      crmAccountHealthScoresTable,
+      eq(crmAccountHealthScoresTable.accountId, crmAccountsTable.id),
+    )
+    .where(where);
+
+  // History sparklines — one extra round-trip to fetch the trailing N
+  // snapshots for each account on the page. Loaded only when the page
+  // actually returned rows (so the empty state stays cheap).
+  let history: Map<number, Array<{ score: number; computedAt: string }>> = new Map();
+  if (rows.length > 0) {
+    const accountIds = rows.map(r => r.accountId);
+    const allSnapshots = await db
+      .select({
+        accountId: crmAccountHealthScoresTable.accountId,
+        score: crmAccountHealthScoresTable.compositeScore,
+        computedAt: crmAccountHealthScoresTable.computedAt,
+      })
+      .from(crmAccountHealthScoresTable)
+      .where(and(
+        eq(crmAccountHealthScoresTable.orgId, orgId),
+        inArray(crmAccountHealthScoresTable.accountId, accountIds),
+      ))
+      .orderBy(desc(crmAccountHealthScoresTable.computedAt));
+
+    // Group by account, cap each list to historyLimit, then reverse so
+    // sparklines plot oldest → newest left-to-right.
+    const byAccount = new Map<number, Array<{ score: number; computedAt: string }>>();
+    for (const snap of allSnapshots) {
+      if (snap.score === null || snap.score === undefined) continue;
+      const list = byAccount.get(snap.accountId) ?? [];
+      if (list.length >= historyLimit) continue;
+      const computedAt = snap.computedAt instanceof Date
+        ? snap.computedAt.toISOString()
+        : (snap.computedAt as string | null) ?? "";
+      list.push({ score: snap.score, computedAt });
+      byAccount.set(snap.accountId, list);
+    }
+    for (const [accId, list] of byAccount) {
+      byAccount.set(accId, list.slice().reverse());
+    }
+    history = byAccount;
+  }
+
+  res.json({
+    rows: rows.map(r => ({
+      ...r,
+      computedAt: r.computedAt instanceof Date
+        ? r.computedAt.toISOString()
+        : (r.computedAt as string | null),
+      history: history.get(r.accountId) ?? [],
+    })),
+    total: Number(total ?? 0),
+    limit,
+    offset,
+  });
+});
+
+/**
+ * GET /api/crm/tasks/my-followups
+ *
+ * Lists the current user's pending follow-ups. By default returns tasks
+ * the daily scheduler has already flipped to `overdue`; pass
+ * `include=upcoming` to also include `pending` / `in_progress` tasks
+ * with a due date in the next `lookaheadDays` (default 7) so the widget
+ * can also surface "due soon" rows.
+ *
+ * Each row is enriched with the related lead/account/deal name when
+ * present so the widget can deep-link without an extra fetch. Branch
+ * scoping is applied to the underlying task row (HQ roles see all,
+ * branch users see their own assignments + their branch's tasks).
+ */
+router.get("/crm/tasks/my-followups", async (req, res) => {
+  const orgId = requireUserOrgId(req, res); if (orgId === null) return;
+  const userId = req.user?.userId;
+  if (!userId) {
+    res.status(401).json({ error: "Authentication required" });
+    return;
+  }
+  const { limit, offset } = parseLimitOffset(req);
+  const include = String(req.query.include ?? "overdue").trim().toLowerCase();
+  const includeUpcoming = include === "upcoming" || include === "all";
+  const rawLookahead = Number(req.query.lookaheadDays);
+  const lookaheadDays = Number.isFinite(rawLookahead) && rawLookahead > 0
+    ? Math.min(Math.floor(rawLookahead), 60)
+    : 7;
+
+  const actor: CrmActor = {
+    userId,
+    orgId,
+    branchId: req.user?.branchId ?? null,
+    role: req.user?.role ?? null,
+  };
+  const visibility = branchVisibilityClause(actor, {
+    branchId: crmTasksTable.branchId,
+    assignedTo: crmTasksTable.assignedTo,
+  });
+
+  // We always restrict to the caller's own assignments. The branch
+  // visibility clause above is a defence-in-depth — even an HQ user
+  // viewing this widget should only see their own follow-ups.
+  const baseFilters: SQL[] = [
+    eq(crmTasksTable.orgId, orgId),
+    eq(crmTasksTable.assignedTo, userId),
+  ];
+  if (visibility) baseFilters.push(visibility);
+
+  // Status / due-date predicate. Always include explicit `overdue`
+  // rows; optionally also include pending/in-progress rows whose due
+  // date falls within the lookahead window.
+  const statusClauses: SQL[] = [eq(crmTasksTable.status, "overdue")];
+  if (includeUpcoming) {
+    const lookahead = new Date(Date.now() + lookaheadDays * 24 * 60 * 60 * 1000);
+    statusClauses.push(
+      and(
+        inArray(crmTasksTable.status, ["pending", "in_progress"]),
+        sql`${crmTasksTable.dueDate} is not null`,
+        sql`${crmTasksTable.dueDate} <= ${lookahead.toISOString()}`,
+      ) as SQL,
+    );
+  }
+  baseFilters.push(or(...statusClauses) as SQL);
+
+  const where = and(...baseFilters);
+
+  const rows = await db
+    .select({
+      id: crmTasksTable.id,
+      taskTitle: crmTasksTable.taskTitle,
+      taskDescription: crmTasksTable.taskDescription,
+      taskType: crmTasksTable.taskType,
+      priority: crmTasksTable.priority,
+      status: crmTasksTable.status,
+      dueDate: crmTasksTable.dueDate,
+      reminderMinutes: crmTasksTable.reminderMinutes,
+      branchId: crmTasksTable.branchId,
+      leadId: crmTasksTable.leadId,
+      accountId: crmTasksTable.accountId,
+      dealId: crmTasksTable.dealId,
+      contactId: crmTasksTable.contactId,
+      accountName: crmAccountsTable.accountName,
+      leadName: crmLeadsTable.leadName,
+      dealName: crmDealsTable.dealName,
+      createdAt: crmTasksTable.createdAt,
+      updatedAt: crmTasksTable.updatedAt,
+    })
+    .from(crmTasksTable)
+    .leftJoin(crmAccountsTable, and(
+      eq(crmAccountsTable.id, crmTasksTable.accountId),
+      eq(crmAccountsTable.orgId, orgId),
+    ))
+    .leftJoin(crmLeadsTable, and(
+      eq(crmLeadsTable.id, crmTasksTable.leadId),
+      eq(crmLeadsTable.orgId, orgId),
+    ))
+    .leftJoin(crmDealsTable, and(
+      eq(crmDealsTable.id, crmTasksTable.dealId),
+      eq(crmDealsTable.orgId, orgId),
+    ))
+    .where(where)
+    .orderBy(
+      // Overdue first (status='overdue' sorts ahead of pending/in_progress
+      // by treating it as priority 0).
+      sql`case when ${crmTasksTable.status} = 'overdue' then 0 else 1 end`,
+      asc(crmTasksTable.dueDate),
+    )
+    .limit(limit)
+    .offset(offset);
+
+  const [{ value: total }] = await db
+    .select({ value: count() })
+    .from(crmTasksTable)
+    .where(where);
+
+  res.json({
+    rows: rows.map(r => ({
+      ...r,
+      dueDate: r.dueDate instanceof Date
+        ? r.dueDate.toISOString()
+        : (r.dueDate as string | null),
+      createdAt: r.createdAt instanceof Date
+        ? r.createdAt.toISOString()
+        : (r.createdAt as string | null),
+      updatedAt: r.updatedAt instanceof Date
+        ? r.updatedAt.toISOString()
+        : (r.updatedAt as string | null),
+    })),
+    total: Number(total ?? 0),
+    limit,
+    offset,
+  });
+});
+
+/**
+ * POST /api/crm/tasks/:id/complete
+ *
+ * Mark a follow-up task complete from the "My Follow-ups" widget.
+ *
+ * Authorization
+ * -------------
+ * This endpoint is intentionally **assignee-only**: the WHERE clause
+ * matches on `assignedTo == currentUser`, so even an HQ admin or a
+ * teammate inside the same branch cannot complete somebody else's
+ * follow-up here. Branch / role-based completion is out of scope for
+ * the dashboard widget — admins who need to forcibly close a task
+ * should go through the normal task-management surfaces. (The previous
+ * draft of this route delegated to `branchVisibilityClause`, which
+ * silently allowed any branch peer to complete each other's tasks
+ * because the predicate is a `branchId == actor.branchId OR
+ * assignedTo == actor.userId` disjunction. That was a broken-access
+ * regression — keep this endpoint strictly self-scoped.)
+ *
+ * The org-id filter is still applied as a defence-in-depth so a stolen
+ * task id from a different tenant can't be acted on.
+ */
+router.post("/crm/tasks/:id/complete", async (req, res) => {
+  const orgId = requireUserOrgId(req, res); if (orgId === null) return;
+  const userId = req.user?.userId;
+  if (!userId) {
+    res.status(401).json({ error: "Authentication required" });
+    return;
+  }
+  const id = parseId(req.params.id); if (!id) return badId(res);
+
+  const notes = str(req.body?.notes) ?? null;
+
+  const [updated] = await db
+    .update(crmTasksTable)
+    .set({
+      status: "completed",
+      completedAt: nowIso(),
+      completedNotes: notes,
+      updatedAt: nowIso(),
+    })
+    .where(and(
+      eq(crmTasksTable.id, id),
+      eq(crmTasksTable.orgId, orgId),
+      eq(crmTasksTable.assignedTo, userId),
+    ))
+    .returning({ id: crmTasksTable.id, status: crmTasksTable.status });
+
+  if (!updated) return notFound(res, "Task");
+  res.json({ ok: true, id: updated.id, status: updated.status });
+});
+
 // ===========================================================================
 // LEADS
 // ===========================================================================

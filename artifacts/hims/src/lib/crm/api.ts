@@ -627,6 +627,69 @@ export const onboardingApi = {
     put<CrmOnboardingTask>(`/onboardings/${id}/tasks/${taskId}`, body),
 };
 
+/**
+ * Customer-success dashboard row returned by `GET /api/crm/customer-health`.
+ * Combines the account header with the latest snapshot from
+ * `crm_account_health_scores` plus a trailing history series for the
+ * inline sparkline.
+ */
+export interface CrmCustomerHealthRow {
+  accountId: number;
+  accountName: string;
+  accountNumber?: string | null;
+  industry?: string | null;
+  branchId?: number | null;
+  ownerId?: number | null;
+  ownerName?: string | null;
+  snapshotId?: number | null;
+  compositeScore?: number | null;
+  scoreGrade?: string | null;
+  churnRisk?: string | null;
+  trend?: string | null;
+  upsellOpportunity?: boolean | null;
+  computedAt?: string | null;
+  /** Oldest → newest. Empty when the account has no snapshots yet. */
+  history: Array<{ score: number; computedAt: string }>;
+}
+
+/**
+ * A single follow-up task surfaced by `GET /api/crm/tasks/my-followups`.
+ * Includes the related lead/account/deal name (server-projected) so the
+ * widget can deep-link without an extra fetch.
+ */
+export interface CrmFollowupTask {
+  id: number;
+  taskTitle: string;
+  taskDescription?: string | null;
+  taskType?: string | null;
+  priority?: string | null;
+  status?: string | null;
+  dueDate?: string | null;
+  reminderMinutes?: number | null;
+  branchId?: number | null;
+  leadId?: number | null;
+  accountId?: number | null;
+  dealId?: number | null;
+  contactId?: number | null;
+  accountName?: string | null;
+  leadName?: string | null;
+  dealName?: string | null;
+  createdAt?: string | null;
+  updatedAt?: string | null;
+}
+
+export const customerHealthApi = {
+  list: (params?: Record<string, unknown>) =>
+    get<Paginated<CrmCustomerHealthRow>>("/customer-health", params),
+};
+
+export const tasksApi = {
+  myFollowups: (params?: Record<string, unknown>) =>
+    get<Paginated<CrmFollowupTask>>("/tasks/my-followups", params),
+  complete: (id: number, body?: { notes?: string }) =>
+    post<{ ok: true; id: number; status: string }>(`/tasks/${id}/complete`, body),
+};
+
 export const partnersApi = {
   list: (params?: Record<string, unknown>) => get<Paginated<CrmPartner>>("/partners", params),
   get: (id: number) => get<CrmPartner>(`/partners/${id}`),

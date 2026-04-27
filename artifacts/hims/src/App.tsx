@@ -61,6 +61,7 @@ import CrmDeals from "@/pages/crm/Deals";
 import CrmCampaigns from "@/pages/crm/Campaigns";
 import CrmProposals from "@/pages/crm/Proposals";
 import CrmOnboarding from "@/pages/crm/Onboarding";
+import CrmCustomerHealth from "@/pages/crm/CustomerHealth";
 import CrmPartners from "@/pages/crm/Partners";
 import CrmReports from "@/pages/crm/Reports";
 
@@ -141,6 +142,7 @@ function ProtectedRoutes() {
             <Route path="/crm/campaigns" component={CrmCampaigns} />
             <Route path="/crm/proposals" component={CrmProposals} />
             <Route path="/crm/onboarding" component={CrmOnboarding} />
+            <Route path="/crm/customer-health" component={CrmCustomerHealth} />
             <Route path="/crm/partners" component={CrmPartners} />
             <Route path="/crm/reports" component={CrmReports} />
             <Route path="/crm" component={CrmLeads} />
