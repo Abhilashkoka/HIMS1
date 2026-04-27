@@ -22,6 +22,22 @@ import { pool } from "@workspace/db";
 //      the inputs hydrate to the empty defaults and the Clear
 //      button retires.
 //
+// Task #535 added a second test in this file for the third
+// persisted slot — the editor (`actorUserId`) dropdown — which is
+// otherwise untested at the e2e layer. The actor-id round-trip has
+// its own normalization quirks (number vs null on the wire,
+// dropdown population gated on a separate `events/actors` query)
+// that the view-name + action coverage above can't catch on its
+// own. The "From / To" date pickers (Task #481) live alongside
+// these inputs in the panel UI but are deliberately NOT persisted
+// in the per-user server bundle (see WebhookSubscriptions.tsx
+// near `historyDateRange` for the rationale: a "since yesterday"
+// choice loses meaning the next day, so date filters stay
+// device-local). If the schema ever grows date-range columns in
+// audit-history-filters.ts, add a third test here in the same
+// pattern; until then there is intentionally nothing to round-trip
+// for that slot.
+//
 // Why this can't be a component / API test:
 //   * The hydration effect in WebhookSubscriptions.tsx (Server-wins
 //     branch in the auditFiltersHydrated useEffect) only runs on a
@@ -115,6 +131,36 @@ test.beforeAll(async () => {
       created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(), created_by INTEGER
     );
   `);
+  // Task #535 — the actor dropdown in the audit panel is populated
+  // from the org's distinct shared-view event actors (see
+  // listSharedViewEventActors in services/public-api/saved-views.ts),
+  // not the org's user list. A brand-new org has zero events and
+  // therefore zero options — the actor dropdown would only offer
+  // "All editors" and there'd be nothing for session A to pick. Seed
+  // one event so the admin appears as a selectable editor; the row
+  // also unblocks the dropdown's `disabled` state once the
+  // mount-time `events/actors` query resolves.
+  await q(`
+    CREATE TABLE IF NOT EXISTS webhook_shared_view_events (
+      id              SERIAL PRIMARY KEY,
+      org_id          INTEGER NOT NULL,
+      actor_user_id   INTEGER NOT NULL,
+      actor_name      TEXT,
+      view_name       TEXT NOT NULL,
+      action          TEXT NOT NULL,
+      created_at      TIMESTAMPTZ NOT NULL DEFAULT NOW()
+    );
+  `);
+  // The columns the API's bootstrap also adds — guarded so a table
+  // that already carries them on the shared dev DB is a no-op.
+  await q(
+    `ALTER TABLE webhook_shared_view_events
+       ADD COLUMN IF NOT EXISTS filters_snapshot JSONB`,
+  );
+  await q(
+    `ALTER TABLE webhook_shared_view_events
+       ADD COLUMN IF NOT EXISTS target_user_id INTEGER`,
+  );
 
   const [{ id: adminId }] = await q<{ id: number }>(
     `INSERT INTO auth_users (org_id, username, password_hash, full_name, role, branch_id, is_active)
@@ -122,6 +168,18 @@ test.beforeAll(async () => {
     [orgId, ADMIN_USERNAME, PASSWORD_HASH, ADMIN_FULL_NAME, branchId],
   );
   fixtures.adminId = adminId;
+
+  // Seed exactly one shared-view event so the admin appears in the
+  // actor dropdown the second test exercises. View name carries the
+  // per-run TAG so a stale row from a prior failed run on the
+  // shared dev DB can't accidentally surface a different actor with
+  // the same id.
+  await q(
+    `INSERT INTO webhook_shared_view_events
+       (org_id, actor_user_id, actor_name, view_name, action)
+     VALUES ($1, $2, $3, $4, 'updated')`,
+    [orgId, adminId, ADMIN_FULL_NAME, `${TAG}-seed-view`],
+  );
 });
 
 test.afterAll(async () => {
@@ -142,6 +200,12 @@ test.afterAll(async () => {
       ).catch(() => undefined);
       await q(
         `DELETE FROM webhook_subscriptions WHERE org_id = $1`,
+        [fixtures.orgId],
+      ).catch(() => undefined);
+      // Task #535 — clean up the seed event row we inserted so the
+      // admin would appear in the actor dropdown.
+      await q(
+        `DELETE FROM webhook_shared_view_events WHERE org_id = $1`,
         [fixtures.orgId],
       ).catch(() => undefined);
     }
@@ -361,6 +425,158 @@ test("session B hydrates the audit-panel filters session A set, and clearing on 
       .toHaveValue("");
     await expect(pageB.getByTestId("select-shared-view-history-action"))
       .toContainText(/All actions/i);
+    await expect(
+      pageB.getByTestId("button-shared-view-history-clear-filters"),
+    ).toHaveCount(0);
+  } finally {
+    await ctxA.close();
+    await ctxB.close();
+  }
+});
+
+// Task #535 — same cross-device round-trip but for the editor
+// (`actorUserId`) dropdown. Lives as its own test rather than being
+// folded into the view-name + action test so a regression localised
+// to the actor slot (e.g. the route silently dropping the field, or
+// the client hydration effect normalising the id to null) names
+// itself loudly in the report instead of hiding behind a multi-field
+// failure. The previous test ends with an explicit DELETE so this
+// one starts from the same blank-server baseline; both tests share
+// the same admin (per beforeAll) and therefore the same per-user
+// row keying.
+test("session B hydrates the editor filter session A picks, and a clear on A blanks it on B too", async ({
+  browser,
+}) => {
+  const ctxA: BrowserContext = await browser.newContext();
+  const ctxB: BrowserContext = await browser.newContext();
+  const pageA = await ctxA.newPage();
+  const pageB = await ctxB.newPage();
+
+  try {
+    // Self-reset before login so this test stands on its own when run
+    // in isolation (`-g "editor filter"`) or after the first test
+    // failed mid-flight and skipped its terminal DELETE. Wiping by
+    // user_id is the same primary-key path the route's DELETE walks,
+    // and it's safe even when no row exists.
+    if (fixtures.adminId) {
+      await q(
+        `DELETE FROM webhook_audit_history_filters WHERE user_id = $1`,
+        [fixtures.adminId],
+      );
+    }
+
+    await Promise.all([login(pageA), login(pageB)]);
+
+    // Baseline: both sessions land on the page with a blank server
+    // bundle (the self-reset above guarantees this regardless of
+    // whether the previous test ran or cleaned up).
+    const seedA = await openSubscriptionsPageAndReadServerFilters(pageA);
+    expect(seedA).toEqual({ actorUserId: null, viewName: "", action: "all" });
+    const seedB = await openSubscriptionsPageAndReadServerFilters(pageB);
+    expect(seedB).toEqual({ actorUserId: null, viewName: "", action: "all" });
+
+    // The actor dropdown is `disabled` until the events/actors query
+    // resolves. Wait for it to be enabled BEFORE clicking, otherwise
+    // the click would land on a disabled trigger and silently fail
+    // to open the menu.
+    await expect(pageA.getByTestId("select-shared-view-history-actor"))
+      .toBeEnabled({ timeout: 15_000 });
+
+    // Pin the PUT predicate before touching the dropdown. The actor
+    // pick fires its PUT after the 400 ms debounce in the push
+    // effect; we match on the request body containing the admin's
+    // numeric id so a transient blank PUT (none expected here, but
+    // future debouncing changes could introduce one) is not the
+    // request we assert against.
+    const expectedActorIdJson = `"actorUserId":${fixtures.adminId}`;
+    const settledPut = pageA.waitForResponse(
+      (r) => {
+        if (!r.url().includes("/api/public-api/webhooks/audit-history/filters"))
+          return false;
+        if (r.request().method() !== "PUT") return false;
+        const body = r.request().postData() ?? "";
+        return body.includes(expectedActorIdJson);
+      },
+      { timeout: 20_000 },
+    );
+
+    // Open the dropdown and pick our seeded admin. Test ids are
+    // stable across the dropdown — `option-shared-view-history-actor-${id}`.
+    await pageA.getByTestId("select-shared-view-history-actor").click();
+    await pageA
+      .getByTestId(`option-shared-view-history-actor-${fixtures.adminId}`)
+      .click();
+
+    const putResp = await settledPut;
+    expect(putResp.status()).toBe(200);
+    // The route echoes back its normalised view of the bundle —
+    // viewName / action stay at their blanks because we only touched
+    // the editor dropdown. A regression where the route silently
+    // coerced actorUserId back to null would still return 200 but
+    // the assertion below would catch it.
+    const putBody = await putResp.json();
+    expect(putBody.filters).toEqual({
+      actorUserId: fixtures.adminId,
+      viewName: "",
+      action: "all",
+    });
+
+    // Session B reloads → mount-time GET returns A's bundle. The
+    // actor id rides over the wire as a number; if a future change
+    // ever serialised it as a string, the equality assertion below
+    // would catch it before any UI-level breakage.
+    const hydratedB = await openSubscriptionsPageAndReadServerFilters(pageB);
+    expect(hydratedB).toEqual({
+      actorUserId: fixtures.adminId,
+      viewName: "",
+      action: "all",
+    });
+    // The dropdown trigger renders the actor's display name (the
+    // `actor_name` column we seeded with ADMIN_FULL_NAME). Asserting
+    // the visible label — not just the underlying id — proves the
+    // hydration effect actually wrote the id into component state
+    // and that the dropdown reconciled it against the actors query
+    // to render the matching SelectItem.
+    await expect(pageB.getByTestId("select-shared-view-history-actor"))
+      .toContainText(ADMIN_FULL_NAME, { timeout: 15_000 });
+    await expect(
+      pageB.getByTestId("button-shared-view-history-clear-filters"),
+    ).toBeVisible({ timeout: 5_000 });
+
+    // Session A clears filters → DELETE wipes the server row.
+    const deleteResp = pageA.waitForResponse(
+      (r) =>
+        r.url().includes("/api/public-api/webhooks/audit-history/filters")
+        && r.request().method() === "DELETE",
+      { timeout: 15_000 },
+    );
+    await pageA
+      .getByTestId("button-shared-view-history-clear-filters")
+      .click();
+    const delResp = await deleteResp;
+    expect(delResp.status()).toBe(200);
+    expect(await delResp.json()).toEqual({ ok: true });
+    // Session A's dropdown should snap back to "All editors" right
+    // away, and the Clear button should retire because nothing is
+    // narrowing any more.
+    await expect(pageA.getByTestId("select-shared-view-history-actor"))
+      .toContainText(/All editors/i);
+    await expect(
+      pageA.getByTestId("button-shared-view-history-clear-filters"),
+    ).toHaveCount(0);
+
+    // Session B reloads → blank everywhere again. This is the half
+    // of the round-trip that catches a regression where DELETE
+    // succeeded for the writer but a stale row was left behind for
+    // peer devices to re-hydrate from.
+    const blankedB = await openSubscriptionsPageAndReadServerFilters(pageB);
+    expect(blankedB).toEqual({
+      actorUserId: null,
+      viewName: "",
+      action: "all",
+    });
+    await expect(pageB.getByTestId("select-shared-view-history-actor"))
+      .toContainText(/All editors/i);
     await expect(
       pageB.getByTestId("button-shared-view-history-clear-filters"),
     ).toHaveCount(0);
