@@ -19,7 +19,17 @@
  * No HMIS tables are touched here. No AI calls are made here.
  */
 import crypto from "crypto";
-import { and, eq, like, or, sql, desc, type AnyColumn, type SQL } from "drizzle-orm";
+import {
+  and,
+  eq,
+  like,
+  or,
+  sql,
+  desc,
+  getTableName,
+  type AnyColumn,
+  type SQL,
+} from "drizzle-orm";
 import {
   db,
   crmNotificationsTable,
@@ -48,7 +58,12 @@ export async function generateNumber(
   orgIdColumn: PgColumn,
 ): Promise<string> {
   const year = new Date().getUTCFullYear();
-  const tableName = (table as unknown as { _: { name: string } })._.name;
+  // `getTableName` is the only Drizzle-exported helper that is guaranteed to
+  // return the runtime table name across all driver versions. Earlier code
+  // tried `(table)._.name`, which is a TYPE-only accessor — it does not
+  // exist on the runtime table object and crashed at runtime the moment a
+  // real Drizzle table (rather than the in-memory test mock) was passed in.
+  const tableName = getTableName(table);
   // Stable 32-bit hash of the table name so different tables don't share locks.
   let hash = 0;
   for (let i = 0; i < tableName.length; i++) {
