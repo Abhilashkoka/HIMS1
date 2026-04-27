@@ -1705,10 +1705,104 @@ describe("WebhookSubscriptions retention staleness", () => {
         "Subscriptions",
       );
       expect(within(rows[1]!).getByTestId("text-filter-rescue-total-1").textContent).toBe("5");
+
+      // Task #537 — the categorical filter pieces are rendered as
+      // labelled chips, not raw JSON, so an admin can pattern-match
+      // the foot-gun at a glance. Row 0 (deliveries shape:
+      // {status:"failed", event:false, url:false, branch:"any"})
+      // surfaces only the active lever — Status — because the other
+      // pieces are at their defaults. Row 1 (subscriptions shape:
+      // {url:true, minMb:false, minRows:false}) surfaces only the
+      // URL chip for the same reason.
+      const deliveriesChips = within(rows[0]!).getByTestId(
+        "chips-filter-rescue-shape-0",
+      );
+      const deliveriesChipLabels = within(deliveriesChips)
+        .getAllByTestId(/^chip-filter-rescue-shape-0-/)
+        .map(el => el.textContent);
+      expect(deliveriesChipLabels).toEqual(["Status: failed"]);
+      const subsChips = within(rows[1]!).getByTestId(
+        "chips-filter-rescue-shape-1",
+      );
+      const subsChipLabels = within(subsChips)
+        .getAllByTestId(/^chip-filter-rescue-shape-1-/)
+        .map(el => el.textContent);
+      expect(subsChipLabels).toEqual(["URL filter set"]);
+      // The raw JSON shape must no longer be rendered — the panel
+      // shows chips instead, so neither the literal `false` flags
+      // nor JSON braces leak into the visible text.
+      expect(panel.textContent).not.toMatch(/\{.*"status".*\}/);
+      expect(panel.textContent).not.toMatch(/\{.*"url":\s*true.*\}/);
       // PII guard at the panel level too.
       expect(panel.textContent).not.toContain("stripe");
     } finally {
       window.localStorage.clear();
+      window.history.replaceState(null, "", "/");
+    }
+  });
+
+  it("Task #537: renders branch=org-wide and branch=specific deliveries shapes as their own chips without leaking branch names", async () => {
+    // Lock in the branch chip vocabulary independently — the
+    // primary Task #484 panel test exercises status + url chips,
+    // so a focused test on branch is the cheapest way to keep
+    // future label drift from sneaking past CI. Both branch
+    // buckets must render a categorical label only — never the
+    // numeric branch id and never the branch's display name —
+    // because the panel summarises events across the whole org.
+    mockedRoles.push("org_admin");
+    retentionStats = {
+      ...baseRetentionStats,
+      retentionDays: 30,
+      lastPurgeAt: new Date(NOW - 5 * 60_000).toISOString(),
+      lastPurgeCleared: 0,
+      purgeIntervalMs: 30 * 60_000,
+      purgedCount: 0,
+      totalDeliveries: 0,
+    };
+    filterRescueTopResponse = {
+      windowDays: 30,
+      totals: { deliveries: 9, subscriptions: 0 },
+      combos: [
+        {
+          surface: "deliveries",
+          filterShape: { status: "all", event: false, url: false, branch: "org-wide" },
+          filterSignature: "deliveries:{branch:org-wide,event:false,status:all,url:false}",
+          shownCount: 4,
+          resetCount: 2,
+          totalCount: 6,
+          lastSeenAt: new Date(NOW - 60_000).toISOString(),
+        },
+        {
+          surface: "deliveries",
+          filterShape: { status: "all", event: false, url: false, branch: "specific" },
+          filterSignature: "deliveries:{branch:specific,event:false,status:all,url:false}",
+          shownCount: 2,
+          resetCount: 1,
+          totalCount: 3,
+          lastSeenAt: new Date(NOW - 2 * 60_000).toISOString(),
+        },
+      ],
+    };
+    try {
+      renderPage();
+      const panel = await screen.findByTestId("card-webhook-filter-rescue-top");
+      const list = within(panel).getByTestId("list-filter-rescue-top");
+      const rows = within(list).getAllByTestId(/row-filter-rescue-top-/);
+      expect(rows).toHaveLength(2);
+      const orgWideChips = within(rows[0]!)
+        .getAllByTestId(/^chip-filter-rescue-shape-0-/)
+        .map(el => el.textContent);
+      expect(orgWideChips).toEqual(["Branch: org-wide"]);
+      const specificChips = within(rows[1]!)
+        .getAllByTestId(/^chip-filter-rescue-shape-1-/)
+        .map(el => el.textContent);
+      expect(specificChips).toEqual(["Branch: specific"]);
+      // Defence in depth: the "specific" bucket must never be
+      // expanded into a real branch name or numeric id at the
+      // panel level.
+      expect(panel.textContent).not.toMatch(/Branch:\s*\d/);
+      expect(panel.textContent).not.toMatch(/Branch #\d/);
+    } finally {
       window.history.replaceState(null, "", "/");
     }
   });

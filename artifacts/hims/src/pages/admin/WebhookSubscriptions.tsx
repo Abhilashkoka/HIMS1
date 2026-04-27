@@ -221,6 +221,55 @@ function buildRescueFilterSignature(
   return `${surface}:${JSON.stringify(norm)}`;
 }
 
+// Task #537 — render the categorical filter shape captured by
+// postRescueEvent() as labelled chips for the org-admin top-3
+// dead-end panel. The raw shape is accurate but a wall of JSON
+// (`{"status":"failed","event":false,"url":false,"branch":"any"}`)
+// is hard to scan; chips like "Status: failed" / "Branch: org-wide"
+// let an admin pattern-match the foot-gun at a glance. Critically
+// this only ever inspects the categorical flags the server stored
+// (status bucket, url-set/not, branch bucket) — it has no access
+// to the literal URL substring, event-name substring, or branch
+// name, so the PII guarantee from Task #484 is preserved by
+// construction. Filter pieces that are at their default ("any" /
+// false) are omitted so the chip list shows only the levers the
+// admin actually pulled, which is the whole point of the panel.
+function buildRescueShapeChips(
+  surface: RescueSurface,
+  shape: RescueFilterShape,
+): Array<{ key: string; label: string }> {
+  const chips: Array<{ key: string; label: string }> = [];
+  if (surface === "deliveries") {
+    const status = typeof shape.status === "string" ? shape.status : "all";
+    if (status && status !== "all") {
+      chips.push({ key: "status", label: `Status: ${status}` });
+    }
+    if (shape.event === true) {
+      chips.push({ key: "event", label: "Event filter set" });
+    }
+    if (shape.url === true) {
+      chips.push({ key: "url", label: "URL filter set" });
+    }
+    const branch = typeof shape.branch === "string" ? shape.branch : "any";
+    if (branch === "org-wide") {
+      chips.push({ key: "branch", label: "Branch: org-wide" });
+    } else if (branch === "specific") {
+      chips.push({ key: "branch", label: "Branch: specific" });
+    }
+  } else {
+    if (shape.url === true) {
+      chips.push({ key: "url", label: "URL filter set" });
+    }
+    if (shape.minMb === true) {
+      chips.push({ key: "minMb", label: "Min storage set" });
+    }
+    if (shape.minRows === true) {
+      chips.push({ key: "minRows", label: "Min rows set" });
+    }
+  }
+  return chips;
+}
+
 // Fire-and-forget POST. Any error is swallowed because the
 // instrumentation must NEVER break the rescue UX itself — a server
 // blip that toasts a red error on top of the admin's "Show all"
@@ -8649,23 +8698,58 @@ export default function WebhookSubscriptions() {
                   className="space-y-2"
                   data-testid="list-filter-rescue-top"
                 >
-                  {filterRescueTopQuery.data.combos.map((combo, idx) => (
+                  {filterRescueTopQuery.data.combos.map((combo, idx) => {
+                    // Task #537 — render the categorical filter pieces
+                    // as labelled chips ("Status: failed", "Branch:
+                    // org-wide", …) instead of the raw JSON shape so
+                    // an admin can pattern-match the foot-gun at a
+                    // glance. PII guarantee from Task #484 still holds:
+                    // the helper only ever inspects the categorical
+                    // flags the server stored, never URL substrings,
+                    // event names, or branch names. Combos whose
+                    // active levers are all defaults (very rare —
+                    // would mean the banner fired with no filter)
+                    // fall back to a neutral label so the row never
+                    // collapses to an empty space.
+                    const chips = buildRescueShapeChips(
+                      combo.surface,
+                      combo.filterShape,
+                    );
+                    return (
                     <li
                       key={`${combo.surface}:${combo.filterSignature}`}
                       className="flex items-start justify-between gap-3 rounded-md border border-border bg-muted/30 px-3 py-2"
                       data-testid={`row-filter-rescue-top-${idx}`}
                     >
                       <div className="min-w-0 space-y-1">
-                        <div className="flex items-center gap-2 text-sm font-medium">
+                        <div className="flex flex-wrap items-center gap-2 text-sm font-medium">
                           <Badge variant="outline" data-testid={`badge-filter-rescue-surface-${idx}`}>
                             {combo.surface === "deliveries" ? "Deliveries" : "Subscriptions"}
                           </Badge>
-                          <code
-                            className="truncate text-xs text-muted-foreground"
-                            data-testid={`text-filter-rescue-shape-${idx}`}
-                          >
-                            {JSON.stringify(combo.filterShape)}
-                          </code>
+                          {chips.length > 0 ? (
+                            <div
+                              className="flex flex-wrap items-center gap-1"
+                              data-testid={`chips-filter-rescue-shape-${idx}`}
+                            >
+                              {chips.map((chip, ci) => (
+                                <Badge
+                                  key={chip.key}
+                                  variant="secondary"
+                                  className="font-normal"
+                                  data-testid={`chip-filter-rescue-shape-${idx}-${ci}`}
+                                >
+                                  {chip.label}
+                                </Badge>
+                              ))}
+                            </div>
+                          ) : (
+                            <span
+                              className="text-xs text-muted-foreground"
+                              data-testid={`text-filter-rescue-shape-empty-${idx}`}
+                            >
+                              No filter pieces recorded
+                            </span>
+                          )}
                         </div>
                         <p className="text-xs text-muted-foreground">
                           Last hit {new Date(combo.lastSeenAt).toLocaleString()}
@@ -8684,7 +8768,8 @@ export default function WebhookSubscriptions() {
                         </div>
                       </div>
                     </li>
-                  ))}
+                    );
+                  })}
                 </ol>
               </div>
             ) : (
