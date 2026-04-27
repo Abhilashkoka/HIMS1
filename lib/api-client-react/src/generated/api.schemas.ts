@@ -5,6 +5,831 @@
  * Hospital Information Management System API
  * OpenAPI spec version: 0.1.0
  */
+/**
+ * Loose typed representation of a CRM domain row. Concrete shape varies per entity; consult the entity table in lib/db/src/schema/crm for exact columns.
+ */
+export interface CrmResource {
+  [key: string]: unknown;
+}
+
+export interface CrmListResponse {
+  rows: CrmResource[];
+  total: number;
+  limit?: number;
+  offset?: number;
+}
+
+/**
+ * Loose action-result envelope returned by side-effect endpoints (convert / launch / accept / etc.). Common shapes: {ok:true} | {accountId, dealId} | full updated row.
+ */
+export interface CrmActionResult {
+  [key: string]: unknown;
+}
+
+/**
+ * @nullable
+ */
+export type CreateCrmLeadBodyVisibility =
+  | (typeof CreateCrmLeadBodyVisibility)[keyof typeof CreateCrmLeadBodyVisibility]
+  | null;
+
+export const CreateCrmLeadBodyVisibility = {
+  branch: "branch",
+  org: "org",
+  shared: "shared",
+} as const;
+
+/**
+ * Body for POST /crm/leads. Mirrors the columns the route accepts.
+ */
+export interface CreateCrmLeadBody {
+  leadName: string;
+  /** @nullable */
+  leadNumber?: string | null;
+  /** @nullable */
+  companyName?: string | null;
+  /** @nullable */
+  designation?: string | null;
+  /** @nullable */
+  phone?: string | null;
+  /** @nullable */
+  email?: string | null;
+  /** @nullable */
+  city?: string | null;
+  /** @nullable */
+  state?: string | null;
+  /** @nullable */
+  leadSource?: string | null;
+  /** @nullable */
+  leadStatus?: string | null;
+  /** @nullable */
+  leadRating?: string | null;
+  /** @nullable */
+  productInterest?: string | null;
+  /** @nullable */
+  estimatedValue?: number | null;
+  /** @nullable */
+  assignedTo?: number | null;
+  /** @nullable */
+  description?: string | null;
+  /** @nullable */
+  campaignId?: number | null;
+  /** @nullable */
+  visibility?: CreateCrmLeadBodyVisibility;
+}
+
+/**
+ * @nullable
+ */
+export type UpdateCrmLeadBodyVisibility =
+  | (typeof UpdateCrmLeadBodyVisibility)[keyof typeof UpdateCrmLeadBodyVisibility]
+  | null;
+
+export const UpdateCrmLeadBodyVisibility = {
+  branch: "branch",
+  org: "org",
+  shared: "shared",
+} as const;
+
+/**
+ * Body for PUT /crm/leads/:id. All fields optional.
+ */
+export interface UpdateCrmLeadBody {
+  leadName?: string;
+  /** @nullable */
+  leadNumber?: string | null;
+  /** @nullable */
+  companyName?: string | null;
+  /** @nullable */
+  designation?: string | null;
+  /** @nullable */
+  phone?: string | null;
+  /** @nullable */
+  email?: string | null;
+  /** @nullable */
+  city?: string | null;
+  /** @nullable */
+  state?: string | null;
+  /** @nullable */
+  leadSource?: string | null;
+  /** @nullable */
+  leadStatus?: string | null;
+  /** @nullable */
+  leadRating?: string | null;
+  /** @nullable */
+  productInterest?: string | null;
+  /** @nullable */
+  estimatedValue?: number | null;
+  /** @nullable */
+  assignedTo?: number | null;
+  /** @nullable */
+  description?: string | null;
+  /** @nullable */
+  campaignId?: number | null;
+  /** @nullable */
+  visibility?: UpdateCrmLeadBodyVisibility;
+  /** @nullable */
+  isQualified?: boolean | null;
+}
+
+/**
+ * Body for POST /crm/leads/:id/convert. All fields optional; defaults are derived from the lead row.
+ */
+export interface ConvertCrmLeadBody {
+  /** @nullable */
+  accountName?: string | null;
+  /** @nullable */
+  dealName?: string | null;
+  /** @nullable */
+  estimatedValue?: number | null;
+}
+
+/**
+ * @nullable
+ */
+export type CreateCrmAccountBodyVisibility =
+  | (typeof CreateCrmAccountBodyVisibility)[keyof typeof CreateCrmAccountBodyVisibility]
+  | null;
+
+export const CreateCrmAccountBodyVisibility = {
+  branch: "branch",
+  org: "org",
+  shared: "shared",
+} as const;
+
+export interface CreateCrmAccountBody {
+  accountName: string;
+  /** @nullable */
+  accountNumber?: string | null;
+  /** @nullable */
+  accountType?: string | null;
+  /** @nullable */
+  industry?: string | null;
+  /** @nullable */
+  website?: string | null;
+  /** @nullable */
+  phone?: string | null;
+  /** @nullable */
+  email?: string | null;
+  /** @nullable */
+  billingCity?: string | null;
+  /** @nullable */
+  billingState?: string | null;
+  /** @nullable */
+  annualRevenue?: number | null;
+  /** @nullable */
+  employeeCount?: number | null;
+  /** @nullable */
+  ownerId?: number | null;
+  /** @nullable */
+  status?: string | null;
+  /** @nullable */
+  visibility?: CreateCrmAccountBodyVisibility;
+}
+
+/**
+ * @nullable
+ */
+export type UpdateCrmAccountBodyVisibility =
+  | (typeof UpdateCrmAccountBodyVisibility)[keyof typeof UpdateCrmAccountBodyVisibility]
+  | null;
+
+export const UpdateCrmAccountBodyVisibility = {
+  branch: "branch",
+  org: "org",
+  shared: "shared",
+} as const;
+
+export interface UpdateCrmAccountBody {
+  accountName?: string;
+  /** @nullable */
+  accountNumber?: string | null;
+  /** @nullable */
+  accountType?: string | null;
+  /** @nullable */
+  industry?: string | null;
+  /** @nullable */
+  website?: string | null;
+  /** @nullable */
+  phone?: string | null;
+  /** @nullable */
+  email?: string | null;
+  /** @nullable */
+  billingCity?: string | null;
+  /** @nullable */
+  billingState?: string | null;
+  /** @nullable */
+  annualRevenue?: number | null;
+  /** @nullable */
+  employeeCount?: number | null;
+  /** @nullable */
+  ownerId?: number | null;
+  /** @nullable */
+  status?: string | null;
+  /** @nullable */
+  visibility?: UpdateCrmAccountBodyVisibility;
+}
+
+/**
+ * Body for POST /crm/accounts/:id/health/recompute. No fields required; pass an empty object.
+ */
+export interface RecomputeCrmAccountHealthBody {
+  [key: string]: unknown;
+}
+
+export interface CreateCrmContactBody {
+  firstName: string;
+  /** @nullable */
+  lastName?: string | null;
+  /** @nullable */
+  fullName?: string | null;
+  /** @nullable */
+  accountId?: number | null;
+  /** @nullable */
+  designation?: string | null;
+  /** @nullable */
+  email?: string | null;
+  /** @nullable */
+  phone?: string | null;
+  /** @nullable */
+  mobile?: string | null;
+  /** @nullable */
+  isPrimary?: boolean | null;
+  /** @nullable */
+  doNotContact?: boolean | null;
+}
+
+export interface UpdateCrmContactBody {
+  firstName?: string;
+  /** @nullable */
+  lastName?: string | null;
+  /** @nullable */
+  fullName?: string | null;
+  /** @nullable */
+  accountId?: number | null;
+  /** @nullable */
+  designation?: string | null;
+  /** @nullable */
+  email?: string | null;
+  /** @nullable */
+  phone?: string | null;
+  /** @nullable */
+  mobile?: string | null;
+  /** @nullable */
+  isPrimary?: boolean | null;
+  /** @nullable */
+  doNotContact?: boolean | null;
+}
+
+export interface CreateCrmDealBody {
+  dealName: string;
+  accountId: number;
+  /** @nullable */
+  dealNumber?: string | null;
+  /** @nullable */
+  pipelineId?: number | null;
+  /** @nullable */
+  stageId?: number | null;
+  /** @nullable */
+  primaryContactId?: number | null;
+  /** @nullable */
+  ownerId?: number | null;
+  /** @nullable */
+  assignedTo?: number | null;
+  /** @nullable */
+  dealValue?: number | null;
+  /** @nullable */
+  estimatedValue?: number | null;
+  /** @nullable */
+  recurringValue?: number | null;
+  /** @nullable */
+  oneTimeValue?: number | null;
+  /** @nullable */
+  currency?: string | null;
+  /** @nullable */
+  probabilityPct?: number | null;
+  /** @nullable */
+  expectedCloseDate?: string | null;
+  /** @nullable */
+  dealStatus?: string | null;
+  /** @nullable */
+  status?: string | null;
+  /** @nullable */
+  forecastCategory?: string | null;
+}
+
+export interface UpdateCrmDealBody {
+  dealName?: string;
+  accountId?: number;
+  /** @nullable */
+  dealNumber?: string | null;
+  /** @nullable */
+  pipelineId?: number | null;
+  /** @nullable */
+  stageId?: number | null;
+  /** @nullable */
+  primaryContactId?: number | null;
+  /** @nullable */
+  ownerId?: number | null;
+  /** @nullable */
+  assignedTo?: number | null;
+  /** @nullable */
+  dealValue?: number | null;
+  /** @nullable */
+  estimatedValue?: number | null;
+  /** @nullable */
+  recurringValue?: number | null;
+  /** @nullable */
+  oneTimeValue?: number | null;
+  /** @nullable */
+  currency?: string | null;
+  /** @nullable */
+  probabilityPct?: number | null;
+  /** @nullable */
+  expectedCloseDate?: string | null;
+  /** @nullable */
+  dealStatus?: string | null;
+  /** @nullable */
+  status?: string | null;
+  /** @nullable */
+  forecastCategory?: string | null;
+}
+
+export interface ChangeCrmDealStageBody {
+  stageId: number;
+  /** @nullable */
+  reason?: string | null;
+}
+
+export interface MarkCrmDealWonBody {
+  /** @nullable */
+  closeDate?: string | null;
+  /** @nullable */
+  note?: string | null;
+}
+
+export interface MarkCrmDealLostBody {
+  /** @nullable */
+  reason?: string | null;
+}
+
+export interface CreateCrmActivityBody {
+  activityType: string;
+  /** @nullable */
+  subject?: string | null;
+  /** @nullable */
+  description?: string | null;
+  /** @nullable */
+  outcome?: string | null;
+  /** @nullable */
+  nextStep?: string | null;
+  /** @nullable */
+  leadId?: number | null;
+  /** @nullable */
+  accountId?: number | null;
+  /** @nullable */
+  contactId?: number | null;
+  /** @nullable */
+  dealId?: number | null;
+  /** @nullable */
+  dueDate?: string | null;
+  /** @nullable */
+  isTask?: boolean | null;
+  /** @nullable */
+  taskPriority?: string | null;
+  /** @nullable */
+  callDurationMins?: number | null;
+  /** @nullable */
+  callDirection?: string | null;
+  /** @nullable */
+  meetingNotes?: string | null;
+  /** @nullable */
+  emailSubject?: string | null;
+  /** @nullable */
+  assignedTo?: number | null;
+}
+
+/**
+ * Narrow PUT body. The service only allows updating these fields; everything else is append-only.
+ */
+export interface UpdateCrmActivityBody {
+  /** @nullable */
+  subject?: string | null;
+  /** @nullable */
+  description?: string | null;
+  /** @nullable */
+  outcome?: string | null;
+  /** @nullable */
+  nextStep?: string | null;
+  /** @nullable */
+  meetingNotes?: string | null;
+  /** @nullable */
+  dueDate?: string | null;
+  /** @nullable */
+  completedAt?: string | null;
+  /** @nullable */
+  activityStatus?: string | null;
+}
+
+/**
+ * @nullable
+ */
+export type CreateCrmTaskBodyPriority =
+  | (typeof CreateCrmTaskBodyPriority)[keyof typeof CreateCrmTaskBodyPriority]
+  | null;
+
+export const CreateCrmTaskBodyPriority = {
+  low: "low",
+  medium: "medium",
+  high: "high",
+  urgent: "urgent",
+} as const;
+
+export interface CreateCrmTaskBody {
+  taskTitle: string;
+  /** @nullable */
+  taskDescription?: string | null;
+  /** @nullable */
+  taskType?: string | null;
+  /** @nullable */
+  priority?: CreateCrmTaskBodyPriority;
+  /** @nullable */
+  dueDate?: string | null;
+  /** @nullable */
+  reminderMinutes?: number | null;
+  /** @nullable */
+  assignedTo?: number | null;
+  /** @nullable */
+  leadId?: number | null;
+  /** @nullable */
+  accountId?: number | null;
+  /** @nullable */
+  dealId?: number | null;
+  /** @nullable */
+  contactId?: number | null;
+  /** @nullable */
+  activityId?: number | null;
+}
+
+export interface UpdateCrmTaskBody {
+  /** @nullable */
+  taskTitle?: string | null;
+  /** @nullable */
+  taskDescription?: string | null;
+  /** @nullable */
+  taskType?: string | null;
+  /** @nullable */
+  priority?: string | null;
+  /** @nullable */
+  status?: string | null;
+  /** @nullable */
+  dueDate?: string | null;
+  /** @nullable */
+  reminderMinutes?: number | null;
+  /** @nullable */
+  assignedTo?: number | null;
+}
+
+export interface CompleteCrmTaskBody {
+  /** @nullable */
+  notes?: string | null;
+}
+
+export interface CreateCrmCampaignBody {
+  campaignName: string;
+  /** @nullable */
+  campaignType?: string | null;
+  /** @nullable */
+  channel?: string | null;
+  /** @nullable */
+  status?: string | null;
+  /** @nullable */
+  targetAudience?: string | null;
+  /** @nullable */
+  targetSegmentId?: number | null;
+  /** @nullable */
+  startDate?: string | null;
+  /** @nullable */
+  endDate?: string | null;
+  /** @nullable */
+  scheduledAt?: string | null;
+  /** @nullable */
+  budget?: number | null;
+  /** @nullable */
+  actualSpend?: number | null;
+  /** @nullable */
+  subjectLine?: string | null;
+  /** @nullable */
+  subject?: string | null;
+}
+
+export interface UpdateCrmCampaignBody {
+  campaignName?: string;
+  /** @nullable */
+  campaignType?: string | null;
+  /** @nullable */
+  channel?: string | null;
+  /** @nullable */
+  status?: string | null;
+  /** @nullable */
+  targetAudience?: string | null;
+  /** @nullable */
+  targetSegmentId?: number | null;
+  /** @nullable */
+  startDate?: string | null;
+  /** @nullable */
+  endDate?: string | null;
+  /** @nullable */
+  scheduledAt?: string | null;
+  /** @nullable */
+  budget?: number | null;
+  /** @nullable */
+  actualSpend?: number | null;
+  /** @nullable */
+  subjectLine?: string | null;
+  /** @nullable */
+  subject?: string | null;
+}
+
+export interface LaunchCrmCampaignBody {
+  [key: string]: unknown;
+}
+
+/**
+ * Single line item on a proposal.
+ */
+export type CreateCrmProposalBodyLineItemsItem = { [key: string]: unknown };
+
+export interface CreateCrmProposalBody {
+  accountId: number;
+  /** @nullable */
+  dealId?: number | null;
+  /** @nullable */
+  proposalNumber?: string | null;
+  /** @nullable */
+  proposalTitle?: string | null;
+  /** @nullable */
+  title?: string | null;
+  /** @nullable */
+  proposalStatus?: string | null;
+  /** @nullable */
+  status?: string | null;
+  /** @nullable */
+  versionNumber?: number | null;
+  /** @nullable */
+  validUntil?: string | null;
+  /** @nullable */
+  subtotal?: number | null;
+  /** @nullable */
+  discountPct?: number | null;
+  /** @nullable */
+  discountAmount?: number | null;
+  /** @nullable */
+  taxAmount?: number | null;
+  /** @nullable */
+  totalAmount?: number | null;
+  /** @nullable */
+  monthlyRecurring?: number | null;
+  /** @nullable */
+  annualRecurring?: number | null;
+  /** @nullable */
+  setupFee?: number | null;
+  lineItems?: CreateCrmProposalBodyLineItemsItem[];
+}
+
+/**
+ * Single line item on a proposal.
+ */
+export type UpdateCrmProposalBodyLineItemsItem = { [key: string]: unknown };
+
+export interface UpdateCrmProposalBody {
+  accountId?: number;
+  /** @nullable */
+  dealId?: number | null;
+  /** @nullable */
+  proposalNumber?: string | null;
+  /** @nullable */
+  proposalTitle?: string | null;
+  /** @nullable */
+  title?: string | null;
+  /** @nullable */
+  proposalStatus?: string | null;
+  /** @nullable */
+  status?: string | null;
+  /** @nullable */
+  versionNumber?: number | null;
+  /** @nullable */
+  validUntil?: string | null;
+  /** @nullable */
+  subtotal?: number | null;
+  /** @nullable */
+  discountPct?: number | null;
+  /** @nullable */
+  discountAmount?: number | null;
+  /** @nullable */
+  taxAmount?: number | null;
+  /** @nullable */
+  totalAmount?: number | null;
+  /** @nullable */
+  monthlyRecurring?: number | null;
+  /** @nullable */
+  annualRecurring?: number | null;
+  /** @nullable */
+  setupFee?: number | null;
+  lineItems?: UpdateCrmProposalBodyLineItemsItem[];
+}
+
+export interface AcceptCrmProposalBody {
+  [key: string]: unknown;
+}
+
+export interface CreateCrmContractBody {
+  accountId: number;
+  /** @nullable */
+  dealId?: number | null;
+  /** @nullable */
+  proposalId?: number | null;
+  /** @nullable */
+  contractName?: string | null;
+  /** @nullable */
+  contractType?: string | null;
+  /** @nullable */
+  contractValue?: number | null;
+  /** @nullable */
+  monthlyValue?: number | null;
+  /** @nullable */
+  paymentTerms?: string | null;
+  /** @nullable */
+  startDate?: string | null;
+  /** @nullable */
+  endDate?: string | null;
+  /** @nullable */
+  renewalReminderDays?: number | null;
+  /** @nullable */
+  autoRenew?: boolean | null;
+}
+
+export interface UpdateCrmContractBody {
+  /** @nullable */
+  contractStatus?: string | null;
+  /** @nullable */
+  status?: string | null;
+  /** @nullable */
+  contractName?: string | null;
+  /** @nullable */
+  contractType?: string | null;
+  /** @nullable */
+  contractValue?: number | null;
+  /** @nullable */
+  monthlyValue?: number | null;
+  /** @nullable */
+  paymentTerms?: string | null;
+  /** @nullable */
+  startDate?: string | null;
+  /** @nullable */
+  endDate?: string | null;
+  /** @nullable */
+  renewalReminderDays?: number | null;
+  /** @nullable */
+  autoRenew?: boolean | null;
+}
+
+export interface CreateCrmOnboardingBody {
+  accountId: number;
+  /** @nullable */
+  dealId?: number | null;
+  /** @nullable */
+  onboardingNumber?: string | null;
+  /** @nullable */
+  primaryContactId?: number | null;
+  /** @nullable */
+  onboardingStatus?: string | null;
+  /** @nullable */
+  status?: string | null;
+  /** @nullable */
+  currentPhase?: string | null;
+  /** @nullable */
+  overallProgressPct?: number | null;
+  /** @nullable */
+  progressPercent?: number | null;
+  /** @nullable */
+  kickoffDate?: string | null;
+  /** @nullable */
+  targetGoliveDate?: string | null;
+  /** @nullable */
+  targetGoLive?: string | null;
+  /** @nullable */
+  assignedTo?: number | null;
+  /** @nullable */
+  ownerId?: number | null;
+  /** @nullable */
+  slaDays?: number | null;
+  /** @nullable */
+  notes?: string | null;
+}
+
+export interface UpdateCrmOnboardingBody {
+  accountId?: number;
+  /** @nullable */
+  dealId?: number | null;
+  /** @nullable */
+  onboardingNumber?: string | null;
+  /** @nullable */
+  primaryContactId?: number | null;
+  /** @nullable */
+  onboardingStatus?: string | null;
+  /** @nullable */
+  status?: string | null;
+  /** @nullable */
+  currentPhase?: string | null;
+  /** @nullable */
+  overallProgressPct?: number | null;
+  /** @nullable */
+  progressPercent?: number | null;
+  /** @nullable */
+  kickoffDate?: string | null;
+  /** @nullable */
+  targetGoliveDate?: string | null;
+  /** @nullable */
+  targetGoLive?: string | null;
+  /** @nullable */
+  assignedTo?: number | null;
+  /** @nullable */
+  ownerId?: number | null;
+  /** @nullable */
+  slaDays?: number | null;
+  /** @nullable */
+  notes?: string | null;
+}
+
+export interface CreateCrmPartnerBody {
+  partnerName: string;
+  /** @nullable */
+  partnerNumber?: string | null;
+  /** @nullable */
+  partnerType?: string | null;
+  /** @nullable */
+  partnerStatus?: string | null;
+  /** @nullable */
+  status?: string | null;
+  /** @nullable */
+  contactName?: string | null;
+  /** @nullable */
+  email?: string | null;
+  /** @nullable */
+  phone?: string | null;
+  /** @nullable */
+  whatsapp?: string | null;
+  /** @nullable */
+  city?: string | null;
+  /** @nullable */
+  state?: string | null;
+  /** @nullable */
+  commissionType?: string | null;
+  /** @nullable */
+  commissionPct?: number | null;
+  /** @nullable */
+  commissionPercent?: number | null;
+  /** @nullable */
+  commissionFixed?: number | null;
+  /** @nullable */
+  commissionOn?: string | null;
+}
+
+export interface UpdateCrmPartnerBody {
+  partnerName?: string;
+  /** @nullable */
+  partnerNumber?: string | null;
+  /** @nullable */
+  partnerType?: string | null;
+  /** @nullable */
+  partnerStatus?: string | null;
+  /** @nullable */
+  status?: string | null;
+  /** @nullable */
+  contactName?: string | null;
+  /** @nullable */
+  email?: string | null;
+  /** @nullable */
+  phone?: string | null;
+  /** @nullable */
+  whatsapp?: string | null;
+  /** @nullable */
+  city?: string | null;
+  /** @nullable */
+  state?: string | null;
+  /** @nullable */
+  commissionType?: string | null;
+  /** @nullable */
+  commissionPct?: number | null;
+  /** @nullable */
+  commissionPercent?: number | null;
+  /** @nullable */
+  commissionFixed?: number | null;
+  /** @nullable */
+  commissionOn?: string | null;
+}
+
 export interface ErrorResponse {
   error: string;
 }
@@ -2830,4 +3655,86 @@ export const GetClaimTrackerSchemeType = {
 
 export type RejectBillAmendmentBody = {
   rejection_reason: string;
+};
+
+export type ListCrmLeadsParams = {
+  status?: string;
+  ownerId?: number;
+  limit?: number;
+  offset?: number;
+};
+
+export type ListCrmAccountsParams = {
+  limit?: number;
+  offset?: number;
+};
+
+export type ListCrmContactsParams = {
+  limit?: number;
+  offset?: number;
+};
+
+export type ListCrmDealsParams = {
+  pipelineId?: number;
+  stageId?: number;
+  limit?: number;
+  offset?: number;
+};
+
+export type ListCrmActivitysParams = {
+  dealId?: number;
+  accountId?: number;
+  leadId?: number;
+  limit?: number;
+  offset?: number;
+};
+
+export type ListCrmTasksParams = {
+  /**
+   * Comma-separated statuses
+   */
+  status?: string;
+  dealId?: number;
+  accountId?: number;
+  mine?: boolean;
+  limit?: number;
+  offset?: number;
+};
+
+export type ListMyCrmTasksParams = {
+  status?: string;
+  limit?: number;
+};
+
+export type ListCrmCampaignsParams = {
+  limit?: number;
+  offset?: number;
+};
+
+export type ListCrmProposalsParams = {
+  limit?: number;
+  offset?: number;
+};
+
+export type ListCrmContractsParams = {
+  accountId?: number;
+  limit?: number;
+  offset?: number;
+};
+
+export type ListCrmOnboardingsParams = {
+  limit?: number;
+  offset?: number;
+};
+
+export type ListCrmPartnersParams = {
+  limit?: number;
+  offset?: number;
+};
+
+export type ListCrmAccountHealthScoresParams = {
+  grade?: string;
+  churnRisk?: string;
+  limit?: number;
+  offset?: number;
 };

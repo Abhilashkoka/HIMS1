@@ -86,7 +86,7 @@ export async function createActivity(
 
 export async function listActivities(
   actor: CrmActor,
-  opts: { dealId?: number; accountId?: number; leadId?: number; limit?: number } = {},
+  opts: { dealId?: number; accountId?: number; leadId?: number; limit?: number; offset?: number } = {},
 ): Promise<Array<typeof crmActivitiesTable.$inferSelect>> {
   const conds = [eq(crmActivitiesTable.orgId, actor.orgId)];
   if (opts.dealId) conds.push(eq(crmActivitiesTable.dealId, opts.dealId));
@@ -101,7 +101,8 @@ export async function listActivities(
     .select()
     .from(crmActivitiesTable)
     .where(and(...conds))
-    .limit(opts.limit ?? 100);
+    .limit(opts.limit ?? 100)
+    .offset(opts.offset ?? 0);
 }
 
 export async function getActivity(

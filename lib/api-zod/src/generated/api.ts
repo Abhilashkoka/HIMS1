@@ -3515,3 +3515,1221 @@ export const RejectBillAmendmentParams = zod.object({
 export const RejectBillAmendmentBody = zod.object({
   rejection_reason: zod.string(),
 });
+
+export const listCrmLeadsQueryLimitDefault = 50;
+export const listCrmLeadsQueryOffsetDefault = 0;
+
+export const ListCrmLeadsQueryParams = zod.object({
+  status: zod.coerce.string().optional(),
+  ownerId: zod.coerce.number().optional(),
+  limit: zod.coerce.number().default(listCrmLeadsQueryLimitDefault),
+  offset: zod.coerce.number().default(listCrmLeadsQueryOffsetDefault),
+});
+
+export const ListCrmLeadsResponse = zod.object({
+  rows: zod.array(
+    zod
+      .record(zod.string(), zod.unknown())
+      .describe(
+        "Loose typed representation of a CRM domain row. Concrete shape varies per entity; consult the entity table in lib\/db\/src\/schema\/crm for exact columns.",
+      ),
+  ),
+  total: zod.number(),
+  limit: zod.number().optional(),
+  offset: zod.number().optional(),
+});
+
+export const CreateCrmLeadBody = zod
+  .object({
+    leadName: zod.string(),
+    leadNumber: zod.string().nullish(),
+    companyName: zod.string().nullish(),
+    designation: zod.string().nullish(),
+    phone: zod.string().nullish(),
+    email: zod.string().nullish(),
+    city: zod.string().nullish(),
+    state: zod.string().nullish(),
+    leadSource: zod.string().nullish(),
+    leadStatus: zod.string().nullish(),
+    leadRating: zod.string().nullish(),
+    productInterest: zod.string().nullish(),
+    estimatedValue: zod.number().nullish(),
+    assignedTo: zod.number().nullish(),
+    description: zod.string().nullish(),
+    campaignId: zod.number().nullish(),
+    visibility: zod
+      .union([
+        zod.literal("branch"),
+        zod.literal("org"),
+        zod.literal("shared"),
+        zod.literal(null),
+      ])
+      .nullish(),
+  })
+  .describe(
+    "Body for POST \/crm\/leads. Mirrors the columns the route accepts.",
+  );
+
+export const GetCrmLeadParams = zod.object({
+  id: zod.coerce.number(),
+});
+
+export const GetCrmLeadResponse = zod
+  .record(zod.string(), zod.unknown())
+  .describe(
+    "Loose typed representation of a CRM domain row. Concrete shape varies per entity; consult the entity table in lib\/db\/src\/schema\/crm for exact columns.",
+  );
+
+export const UpdateCrmLeadParams = zod.object({
+  id: zod.coerce.number(),
+});
+
+export const UpdateCrmLeadBody = zod
+  .object({
+    leadName: zod.string().optional(),
+    leadNumber: zod.string().nullish(),
+    companyName: zod.string().nullish(),
+    designation: zod.string().nullish(),
+    phone: zod.string().nullish(),
+    email: zod.string().nullish(),
+    city: zod.string().nullish(),
+    state: zod.string().nullish(),
+    leadSource: zod.string().nullish(),
+    leadStatus: zod.string().nullish(),
+    leadRating: zod.string().nullish(),
+    productInterest: zod.string().nullish(),
+    estimatedValue: zod.number().nullish(),
+    assignedTo: zod.number().nullish(),
+    description: zod.string().nullish(),
+    campaignId: zod.number().nullish(),
+    visibility: zod
+      .union([
+        zod.literal("branch"),
+        zod.literal("org"),
+        zod.literal("shared"),
+        zod.literal(null),
+      ])
+      .nullish(),
+    isQualified: zod.boolean().nullish(),
+  })
+  .describe("Body for PUT \/crm\/leads\/:id. All fields optional.");
+
+export const UpdateCrmLeadResponse = zod
+  .record(zod.string(), zod.unknown())
+  .describe(
+    "Loose typed representation of a CRM domain row. Concrete shape varies per entity; consult the entity table in lib\/db\/src\/schema\/crm for exact columns.",
+  );
+
+export const DeleteCrmLeadParams = zod.object({
+  id: zod.coerce.number(),
+});
+
+export const DeleteCrmLeadResponse = zod
+  .record(zod.string(), zod.unknown())
+  .describe(
+    "Loose action-result envelope returned by side-effect endpoints (convert \/ launch \/ accept \/ etc.). Common shapes: {ok:true} | {accountId, dealId} | full updated row.",
+  );
+
+/**
+ * @summary Convert a lead
+ */
+export const ConvertCrmLeadParams = zod.object({
+  id: zod.coerce.number(),
+});
+
+export const ConvertCrmLeadBody = zod
+  .object({
+    accountName: zod.string().nullish(),
+    dealName: zod.string().nullish(),
+    estimatedValue: zod.number().nullish(),
+  })
+  .describe(
+    "Body for POST \/crm\/leads\/:id\/convert. All fields optional; defaults are derived from the lead row.",
+  );
+
+export const ConvertCrmLeadResponse = zod
+  .record(zod.string(), zod.unknown())
+  .describe(
+    "Loose action-result envelope returned by side-effect endpoints (convert \/ launch \/ accept \/ etc.). Common shapes: {ok:true} | {accountId, dealId} | full updated row.",
+  );
+
+export const listCrmAccountsQueryLimitDefault = 50;
+export const listCrmAccountsQueryOffsetDefault = 0;
+
+export const ListCrmAccountsQueryParams = zod.object({
+  limit: zod.coerce.number().default(listCrmAccountsQueryLimitDefault),
+  offset: zod.coerce.number().default(listCrmAccountsQueryOffsetDefault),
+});
+
+export const ListCrmAccountsResponse = zod.object({
+  rows: zod.array(
+    zod
+      .record(zod.string(), zod.unknown())
+      .describe(
+        "Loose typed representation of a CRM domain row. Concrete shape varies per entity; consult the entity table in lib\/db\/src\/schema\/crm for exact columns.",
+      ),
+  ),
+  total: zod.number(),
+  limit: zod.number().optional(),
+  offset: zod.number().optional(),
+});
+
+export const CreateCrmAccountBody = zod.object({
+  accountName: zod.string(),
+  accountNumber: zod.string().nullish(),
+  accountType: zod.string().nullish(),
+  industry: zod.string().nullish(),
+  website: zod.string().nullish(),
+  phone: zod.string().nullish(),
+  email: zod.string().nullish(),
+  billingCity: zod.string().nullish(),
+  billingState: zod.string().nullish(),
+  annualRevenue: zod.number().nullish(),
+  employeeCount: zod.number().nullish(),
+  ownerId: zod.number().nullish(),
+  status: zod.string().nullish(),
+  visibility: zod
+    .union([
+      zod.literal("branch"),
+      zod.literal("org"),
+      zod.literal("shared"),
+      zod.literal(null),
+    ])
+    .nullish(),
+});
+
+export const GetCrmAccountParams = zod.object({
+  id: zod.coerce.number(),
+});
+
+export const GetCrmAccountResponse = zod
+  .record(zod.string(), zod.unknown())
+  .describe(
+    "Loose typed representation of a CRM domain row. Concrete shape varies per entity; consult the entity table in lib\/db\/src\/schema\/crm for exact columns.",
+  );
+
+export const UpdateCrmAccountParams = zod.object({
+  id: zod.coerce.number(),
+});
+
+export const UpdateCrmAccountBody = zod.object({
+  accountName: zod.string().optional(),
+  accountNumber: zod.string().nullish(),
+  accountType: zod.string().nullish(),
+  industry: zod.string().nullish(),
+  website: zod.string().nullish(),
+  phone: zod.string().nullish(),
+  email: zod.string().nullish(),
+  billingCity: zod.string().nullish(),
+  billingState: zod.string().nullish(),
+  annualRevenue: zod.number().nullish(),
+  employeeCount: zod.number().nullish(),
+  ownerId: zod.number().nullish(),
+  status: zod.string().nullish(),
+  visibility: zod
+    .union([
+      zod.literal("branch"),
+      zod.literal("org"),
+      zod.literal("shared"),
+      zod.literal(null),
+    ])
+    .nullish(),
+});
+
+export const UpdateCrmAccountResponse = zod
+  .record(zod.string(), zod.unknown())
+  .describe(
+    "Loose typed representation of a CRM domain row. Concrete shape varies per entity; consult the entity table in lib\/db\/src\/schema\/crm for exact columns.",
+  );
+
+export const DeleteCrmAccountParams = zod.object({
+  id: zod.coerce.number(),
+});
+
+export const DeleteCrmAccountResponse = zod
+  .record(zod.string(), zod.unknown())
+  .describe(
+    "Loose action-result envelope returned by side-effect endpoints (convert \/ launch \/ accept \/ etc.). Common shapes: {ok:true} | {accountId, dealId} | full updated row.",
+  );
+
+/**
+ * @summary Latest health snapshot for the account
+ */
+export const GetCrmAccountHealthParams = zod.object({
+  id: zod.coerce.number(),
+});
+
+export const GetCrmAccountHealthResponse = zod
+  .record(zod.string(), zod.unknown())
+  .describe(
+    "Loose typed representation of a CRM domain row. Concrete shape varies per entity; consult the entity table in lib\/db\/src\/schema\/crm for exact columns.",
+  );
+
+/**
+ * @summary Force a health-score recompute
+ */
+export const RecomputeCrmAccountHealthParams = zod.object({
+  id: zod.coerce.number(),
+});
+
+export const RecomputeCrmAccountHealthBody = zod
+  .record(zod.string(), zod.unknown())
+  .describe(
+    "Body for POST \/crm\/accounts\/:id\/health\/recompute. No fields required; pass an empty object.",
+  );
+
+export const RecomputeCrmAccountHealthResponse = zod
+  .record(zod.string(), zod.unknown())
+  .describe(
+    "Loose action-result envelope returned by side-effect endpoints (convert \/ launch \/ accept \/ etc.). Common shapes: {ok:true} | {accountId, dealId} | full updated row.",
+  );
+
+export const listCrmContactsQueryLimitDefault = 50;
+export const listCrmContactsQueryOffsetDefault = 0;
+
+export const ListCrmContactsQueryParams = zod.object({
+  limit: zod.coerce.number().default(listCrmContactsQueryLimitDefault),
+  offset: zod.coerce.number().default(listCrmContactsQueryOffsetDefault),
+});
+
+export const ListCrmContactsResponse = zod.object({
+  rows: zod.array(
+    zod
+      .record(zod.string(), zod.unknown())
+      .describe(
+        "Loose typed representation of a CRM domain row. Concrete shape varies per entity; consult the entity table in lib\/db\/src\/schema\/crm for exact columns.",
+      ),
+  ),
+  total: zod.number(),
+  limit: zod.number().optional(),
+  offset: zod.number().optional(),
+});
+
+export const CreateCrmContactBody = zod.object({
+  firstName: zod.string(),
+  lastName: zod.string().nullish(),
+  fullName: zod.string().nullish(),
+  accountId: zod.number().nullish(),
+  designation: zod.string().nullish(),
+  email: zod.string().nullish(),
+  phone: zod.string().nullish(),
+  mobile: zod.string().nullish(),
+  isPrimary: zod.boolean().nullish(),
+  doNotContact: zod.boolean().nullish(),
+});
+
+export const GetCrmContactParams = zod.object({
+  id: zod.coerce.number(),
+});
+
+export const GetCrmContactResponse = zod
+  .record(zod.string(), zod.unknown())
+  .describe(
+    "Loose typed representation of a CRM domain row. Concrete shape varies per entity; consult the entity table in lib\/db\/src\/schema\/crm for exact columns.",
+  );
+
+export const UpdateCrmContactParams = zod.object({
+  id: zod.coerce.number(),
+});
+
+export const UpdateCrmContactBody = zod.object({
+  firstName: zod.string().optional(),
+  lastName: zod.string().nullish(),
+  fullName: zod.string().nullish(),
+  accountId: zod.number().nullish(),
+  designation: zod.string().nullish(),
+  email: zod.string().nullish(),
+  phone: zod.string().nullish(),
+  mobile: zod.string().nullish(),
+  isPrimary: zod.boolean().nullish(),
+  doNotContact: zod.boolean().nullish(),
+});
+
+export const UpdateCrmContactResponse = zod
+  .record(zod.string(), zod.unknown())
+  .describe(
+    "Loose typed representation of a CRM domain row. Concrete shape varies per entity; consult the entity table in lib\/db\/src\/schema\/crm for exact columns.",
+  );
+
+export const DeleteCrmContactParams = zod.object({
+  id: zod.coerce.number(),
+});
+
+export const DeleteCrmContactResponse = zod
+  .record(zod.string(), zod.unknown())
+  .describe(
+    "Loose action-result envelope returned by side-effect endpoints (convert \/ launch \/ accept \/ etc.). Common shapes: {ok:true} | {accountId, dealId} | full updated row.",
+  );
+
+export const listCrmDealsQueryLimitDefault = 50;
+export const listCrmDealsQueryOffsetDefault = 0;
+
+export const ListCrmDealsQueryParams = zod.object({
+  pipelineId: zod.coerce.number().optional(),
+  stageId: zod.coerce.number().optional(),
+  limit: zod.coerce.number().default(listCrmDealsQueryLimitDefault),
+  offset: zod.coerce.number().default(listCrmDealsQueryOffsetDefault),
+});
+
+export const ListCrmDealsResponse = zod.object({
+  rows: zod.array(
+    zod
+      .record(zod.string(), zod.unknown())
+      .describe(
+        "Loose typed representation of a CRM domain row. Concrete shape varies per entity; consult the entity table in lib\/db\/src\/schema\/crm for exact columns.",
+      ),
+  ),
+  total: zod.number(),
+  limit: zod.number().optional(),
+  offset: zod.number().optional(),
+});
+
+export const CreateCrmDealBody = zod.object({
+  dealName: zod.string(),
+  accountId: zod.number(),
+  dealNumber: zod.string().nullish(),
+  pipelineId: zod.number().nullish(),
+  stageId: zod.number().nullish(),
+  primaryContactId: zod.number().nullish(),
+  ownerId: zod.number().nullish(),
+  assignedTo: zod.number().nullish(),
+  dealValue: zod.number().nullish(),
+  estimatedValue: zod.number().nullish(),
+  recurringValue: zod.number().nullish(),
+  oneTimeValue: zod.number().nullish(),
+  currency: zod.string().nullish(),
+  probabilityPct: zod.number().nullish(),
+  expectedCloseDate: zod.string().nullish(),
+  dealStatus: zod.string().nullish(),
+  status: zod.string().nullish(),
+  forecastCategory: zod.string().nullish(),
+});
+
+export const GetCrmDealParams = zod.object({
+  id: zod.coerce.number(),
+});
+
+export const GetCrmDealResponse = zod
+  .record(zod.string(), zod.unknown())
+  .describe(
+    "Loose typed representation of a CRM domain row. Concrete shape varies per entity; consult the entity table in lib\/db\/src\/schema\/crm for exact columns.",
+  );
+
+export const UpdateCrmDealParams = zod.object({
+  id: zod.coerce.number(),
+});
+
+export const UpdateCrmDealBody = zod.object({
+  dealName: zod.string().optional(),
+  accountId: zod.number().optional(),
+  dealNumber: zod.string().nullish(),
+  pipelineId: zod.number().nullish(),
+  stageId: zod.number().nullish(),
+  primaryContactId: zod.number().nullish(),
+  ownerId: zod.number().nullish(),
+  assignedTo: zod.number().nullish(),
+  dealValue: zod.number().nullish(),
+  estimatedValue: zod.number().nullish(),
+  recurringValue: zod.number().nullish(),
+  oneTimeValue: zod.number().nullish(),
+  currency: zod.string().nullish(),
+  probabilityPct: zod.number().nullish(),
+  expectedCloseDate: zod.string().nullish(),
+  dealStatus: zod.string().nullish(),
+  status: zod.string().nullish(),
+  forecastCategory: zod.string().nullish(),
+});
+
+export const UpdateCrmDealResponse = zod
+  .record(zod.string(), zod.unknown())
+  .describe(
+    "Loose typed representation of a CRM domain row. Concrete shape varies per entity; consult the entity table in lib\/db\/src\/schema\/crm for exact columns.",
+  );
+
+export const DeleteCrmDealParams = zod.object({
+  id: zod.coerce.number(),
+});
+
+export const DeleteCrmDealResponse = zod
+  .record(zod.string(), zod.unknown())
+  .describe(
+    "Loose action-result envelope returned by side-effect endpoints (convert \/ launch \/ accept \/ etc.). Common shapes: {ok:true} | {accountId, dealId} | full updated row.",
+  );
+
+/**
+ * @summary Change a deal pipeline stage
+ */
+export const ChangeCrmDealStageParams = zod.object({
+  id: zod.coerce.number(),
+});
+
+export const ChangeCrmDealStageBody = zod.object({
+  stageId: zod.number(),
+  reason: zod.string().nullish(),
+});
+
+export const ChangeCrmDealStageResponse = zod
+  .record(zod.string(), zod.unknown())
+  .describe(
+    "Loose action-result envelope returned by side-effect endpoints (convert \/ launch \/ accept \/ etc.). Common shapes: {ok:true} | {accountId, dealId} | full updated row.",
+  );
+
+/**
+ * @summary Mark a deal won
+ */
+export const MarkCrmDealWonParams = zod.object({
+  id: zod.coerce.number(),
+});
+
+export const MarkCrmDealWonBody = zod.object({
+  closeDate: zod.string().nullish(),
+  note: zod.string().nullish(),
+});
+
+export const MarkCrmDealWonResponse = zod
+  .record(zod.string(), zod.unknown())
+  .describe(
+    "Loose action-result envelope returned by side-effect endpoints (convert \/ launch \/ accept \/ etc.). Common shapes: {ok:true} | {accountId, dealId} | full updated row.",
+  );
+
+/**
+ * @summary Mark a deal lost
+ */
+export const MarkCrmDealLostParams = zod.object({
+  id: zod.coerce.number(),
+});
+
+export const MarkCrmDealLostBody = zod.object({
+  reason: zod.string().nullish(),
+});
+
+export const MarkCrmDealLostResponse = zod
+  .record(zod.string(), zod.unknown())
+  .describe(
+    "Loose action-result envelope returned by side-effect endpoints (convert \/ launch \/ accept \/ etc.). Common shapes: {ok:true} | {accountId, dealId} | full updated row.",
+  );
+
+export const listCrmActivitysQueryLimitDefault = 50;
+export const listCrmActivitysQueryOffsetDefault = 0;
+
+export const ListCrmActivitysQueryParams = zod.object({
+  dealId: zod.coerce.number().optional(),
+  accountId: zod.coerce.number().optional(),
+  leadId: zod.coerce.number().optional(),
+  limit: zod.coerce.number().default(listCrmActivitysQueryLimitDefault),
+  offset: zod.coerce.number().default(listCrmActivitysQueryOffsetDefault),
+});
+
+export const ListCrmActivitysResponse = zod.object({
+  rows: zod.array(
+    zod
+      .record(zod.string(), zod.unknown())
+      .describe(
+        "Loose typed representation of a CRM domain row. Concrete shape varies per entity; consult the entity table in lib\/db\/src\/schema\/crm for exact columns.",
+      ),
+  ),
+  total: zod.number(),
+  limit: zod.number().optional(),
+  offset: zod.number().optional(),
+});
+
+export const CreateCrmActivityBody = zod.object({
+  activityType: zod.string(),
+  subject: zod.string().nullish(),
+  description: zod.string().nullish(),
+  outcome: zod.string().nullish(),
+  nextStep: zod.string().nullish(),
+  leadId: zod.number().nullish(),
+  accountId: zod.number().nullish(),
+  contactId: zod.number().nullish(),
+  dealId: zod.number().nullish(),
+  dueDate: zod.string().nullish(),
+  isTask: zod.boolean().nullish(),
+  taskPriority: zod.string().nullish(),
+  callDurationMins: zod.number().nullish(),
+  callDirection: zod.string().nullish(),
+  meetingNotes: zod.string().nullish(),
+  emailSubject: zod.string().nullish(),
+  assignedTo: zod.number().nullish(),
+});
+
+export const GetCrmActivityParams = zod.object({
+  id: zod.coerce.number(),
+});
+
+export const GetCrmActivityResponse = zod
+  .record(zod.string(), zod.unknown())
+  .describe(
+    "Loose typed representation of a CRM domain row. Concrete shape varies per entity; consult the entity table in lib\/db\/src\/schema\/crm for exact columns.",
+  );
+
+export const UpdateCrmActivityParams = zod.object({
+  id: zod.coerce.number(),
+});
+
+export const UpdateCrmActivityBody = zod
+  .object({
+    subject: zod.string().nullish(),
+    description: zod.string().nullish(),
+    outcome: zod.string().nullish(),
+    nextStep: zod.string().nullish(),
+    meetingNotes: zod.string().nullish(),
+    dueDate: zod.string().nullish(),
+    completedAt: zod.string().nullish(),
+    activityStatus: zod.string().nullish(),
+  })
+  .describe(
+    "Narrow PUT body. The service only allows updating these fields; everything else is append-only.",
+  );
+
+export const UpdateCrmActivityResponse = zod
+  .record(zod.string(), zod.unknown())
+  .describe(
+    "Loose typed representation of a CRM domain row. Concrete shape varies per entity; consult the entity table in lib\/db\/src\/schema\/crm for exact columns.",
+  );
+
+export const DeleteCrmActivityParams = zod.object({
+  id: zod.coerce.number(),
+});
+
+export const DeleteCrmActivityResponse = zod
+  .record(zod.string(), zod.unknown())
+  .describe(
+    "Loose action-result envelope returned by side-effect endpoints (convert \/ launch \/ accept \/ etc.). Common shapes: {ok:true} | {accountId, dealId} | full updated row.",
+  );
+
+export const listCrmTasksQueryLimitDefault = 50;
+export const listCrmTasksQueryOffsetDefault = 0;
+
+export const ListCrmTasksQueryParams = zod.object({
+  status: zod.coerce.string().optional().describe("Comma-separated statuses"),
+  dealId: zod.coerce.number().optional(),
+  accountId: zod.coerce.number().optional(),
+  mine: zod.coerce.boolean().optional(),
+  limit: zod.coerce.number().default(listCrmTasksQueryLimitDefault),
+  offset: zod.coerce.number().default(listCrmTasksQueryOffsetDefault),
+});
+
+export const ListCrmTasksResponse = zod.object({
+  rows: zod.array(
+    zod
+      .record(zod.string(), zod.unknown())
+      .describe(
+        "Loose typed representation of a CRM domain row. Concrete shape varies per entity; consult the entity table in lib\/db\/src\/schema\/crm for exact columns.",
+      ),
+  ),
+  total: zod.number(),
+  limit: zod.number().optional(),
+  offset: zod.number().optional(),
+});
+
+export const CreateCrmTaskBody = zod.object({
+  taskTitle: zod.string(),
+  taskDescription: zod.string().nullish(),
+  taskType: zod.string().nullish(),
+  priority: zod
+    .union([
+      zod.literal("low"),
+      zod.literal("medium"),
+      zod.literal("high"),
+      zod.literal("urgent"),
+      zod.literal(null),
+    ])
+    .nullish(),
+  dueDate: zod.string().nullish(),
+  reminderMinutes: zod.number().nullish(),
+  assignedTo: zod.number().nullish(),
+  leadId: zod.number().nullish(),
+  accountId: zod.number().nullish(),
+  dealId: zod.number().nullish(),
+  contactId: zod.number().nullish(),
+  activityId: zod.number().nullish(),
+});
+
+export const GetCrmTaskParams = zod.object({
+  id: zod.coerce.number(),
+});
+
+export const GetCrmTaskResponse = zod
+  .record(zod.string(), zod.unknown())
+  .describe(
+    "Loose typed representation of a CRM domain row. Concrete shape varies per entity; consult the entity table in lib\/db\/src\/schema\/crm for exact columns.",
+  );
+
+export const UpdateCrmTaskParams = zod.object({
+  id: zod.coerce.number(),
+});
+
+export const UpdateCrmTaskBody = zod.object({
+  taskTitle: zod.string().nullish(),
+  taskDescription: zod.string().nullish(),
+  taskType: zod.string().nullish(),
+  priority: zod.string().nullish(),
+  status: zod.string().nullish(),
+  dueDate: zod.string().nullish(),
+  reminderMinutes: zod.number().nullish(),
+  assignedTo: zod.number().nullish(),
+});
+
+export const UpdateCrmTaskResponse = zod
+  .record(zod.string(), zod.unknown())
+  .describe(
+    "Loose typed representation of a CRM domain row. Concrete shape varies per entity; consult the entity table in lib\/db\/src\/schema\/crm for exact columns.",
+  );
+
+export const DeleteCrmTaskParams = zod.object({
+  id: zod.coerce.number(),
+});
+
+export const DeleteCrmTaskResponse = zod
+  .record(zod.string(), zod.unknown())
+  .describe(
+    "Loose action-result envelope returned by side-effect endpoints (convert \/ launch \/ accept \/ etc.). Common shapes: {ok:true} | {accountId, dealId} | full updated row.",
+  );
+
+/**
+ * @summary List tasks assigned to the caller
+ */
+export const listMyCrmTasksQueryLimitDefault = 50;
+
+export const ListMyCrmTasksQueryParams = zod.object({
+  status: zod.coerce.string().optional(),
+  limit: zod.coerce.number().default(listMyCrmTasksQueryLimitDefault),
+});
+
+export const ListMyCrmTasksResponse = zod.object({
+  rows: zod.array(
+    zod
+      .record(zod.string(), zod.unknown())
+      .describe(
+        "Loose typed representation of a CRM domain row. Concrete shape varies per entity; consult the entity table in lib\/db\/src\/schema\/crm for exact columns.",
+      ),
+  ),
+  total: zod.number(),
+  limit: zod.number().optional(),
+  offset: zod.number().optional(),
+});
+
+/**
+ * @summary Mark a task complete
+ */
+export const CompleteCrmTaskParams = zod.object({
+  id: zod.coerce.number(),
+});
+
+export const CompleteCrmTaskBody = zod.object({
+  notes: zod.string().nullish(),
+});
+
+export const CompleteCrmTaskResponse = zod
+  .record(zod.string(), zod.unknown())
+  .describe(
+    "Loose action-result envelope returned by side-effect endpoints (convert \/ launch \/ accept \/ etc.). Common shapes: {ok:true} | {accountId, dealId} | full updated row.",
+  );
+
+export const listCrmCampaignsQueryLimitDefault = 50;
+export const listCrmCampaignsQueryOffsetDefault = 0;
+
+export const ListCrmCampaignsQueryParams = zod.object({
+  limit: zod.coerce.number().default(listCrmCampaignsQueryLimitDefault),
+  offset: zod.coerce.number().default(listCrmCampaignsQueryOffsetDefault),
+});
+
+export const ListCrmCampaignsResponse = zod.object({
+  rows: zod.array(
+    zod
+      .record(zod.string(), zod.unknown())
+      .describe(
+        "Loose typed representation of a CRM domain row. Concrete shape varies per entity; consult the entity table in lib\/db\/src\/schema\/crm for exact columns.",
+      ),
+  ),
+  total: zod.number(),
+  limit: zod.number().optional(),
+  offset: zod.number().optional(),
+});
+
+export const CreateCrmCampaignBody = zod.object({
+  campaignName: zod.string(),
+  campaignType: zod.string().nullish(),
+  channel: zod.string().nullish(),
+  status: zod.string().nullish(),
+  targetAudience: zod.string().nullish(),
+  targetSegmentId: zod.number().nullish(),
+  startDate: zod.string().nullish(),
+  endDate: zod.string().nullish(),
+  scheduledAt: zod.string().nullish(),
+  budget: zod.number().nullish(),
+  actualSpend: zod.number().nullish(),
+  subjectLine: zod.string().nullish(),
+  subject: zod.string().nullish(),
+});
+
+export const GetCrmCampaignParams = zod.object({
+  id: zod.coerce.number(),
+});
+
+export const GetCrmCampaignResponse = zod
+  .record(zod.string(), zod.unknown())
+  .describe(
+    "Loose typed representation of a CRM domain row. Concrete shape varies per entity; consult the entity table in lib\/db\/src\/schema\/crm for exact columns.",
+  );
+
+export const UpdateCrmCampaignParams = zod.object({
+  id: zod.coerce.number(),
+});
+
+export const UpdateCrmCampaignBody = zod.object({
+  campaignName: zod.string().optional(),
+  campaignType: zod.string().nullish(),
+  channel: zod.string().nullish(),
+  status: zod.string().nullish(),
+  targetAudience: zod.string().nullish(),
+  targetSegmentId: zod.number().nullish(),
+  startDate: zod.string().nullish(),
+  endDate: zod.string().nullish(),
+  scheduledAt: zod.string().nullish(),
+  budget: zod.number().nullish(),
+  actualSpend: zod.number().nullish(),
+  subjectLine: zod.string().nullish(),
+  subject: zod.string().nullish(),
+});
+
+export const UpdateCrmCampaignResponse = zod
+  .record(zod.string(), zod.unknown())
+  .describe(
+    "Loose typed representation of a CRM domain row. Concrete shape varies per entity; consult the entity table in lib\/db\/src\/schema\/crm for exact columns.",
+  );
+
+export const DeleteCrmCampaignParams = zod.object({
+  id: zod.coerce.number(),
+});
+
+export const DeleteCrmCampaignResponse = zod
+  .record(zod.string(), zod.unknown())
+  .describe(
+    "Loose action-result envelope returned by side-effect endpoints (convert \/ launch \/ accept \/ etc.). Common shapes: {ok:true} | {accountId, dealId} | full updated row.",
+  );
+
+/**
+ * @summary Launch a campaign
+ */
+export const LaunchCrmCampaignParams = zod.object({
+  id: zod.coerce.number(),
+});
+
+export const LaunchCrmCampaignBody = zod.record(zod.string(), zod.unknown());
+
+export const LaunchCrmCampaignResponse = zod
+  .record(zod.string(), zod.unknown())
+  .describe(
+    "Loose action-result envelope returned by side-effect endpoints (convert \/ launch \/ accept \/ etc.). Common shapes: {ok:true} | {accountId, dealId} | full updated row.",
+  );
+
+export const listCrmProposalsQueryLimitDefault = 50;
+export const listCrmProposalsQueryOffsetDefault = 0;
+
+export const ListCrmProposalsQueryParams = zod.object({
+  limit: zod.coerce.number().default(listCrmProposalsQueryLimitDefault),
+  offset: zod.coerce.number().default(listCrmProposalsQueryOffsetDefault),
+});
+
+export const ListCrmProposalsResponse = zod.object({
+  rows: zod.array(
+    zod
+      .record(zod.string(), zod.unknown())
+      .describe(
+        "Loose typed representation of a CRM domain row. Concrete shape varies per entity; consult the entity table in lib\/db\/src\/schema\/crm for exact columns.",
+      ),
+  ),
+  total: zod.number(),
+  limit: zod.number().optional(),
+  offset: zod.number().optional(),
+});
+
+export const CreateCrmProposalBody = zod.object({
+  accountId: zod.number(),
+  dealId: zod.number().nullish(),
+  proposalNumber: zod.string().nullish(),
+  proposalTitle: zod.string().nullish(),
+  title: zod.string().nullish(),
+  proposalStatus: zod.string().nullish(),
+  status: zod.string().nullish(),
+  versionNumber: zod.number().nullish(),
+  validUntil: zod.string().nullish(),
+  subtotal: zod.number().nullish(),
+  discountPct: zod.number().nullish(),
+  discountAmount: zod.number().nullish(),
+  taxAmount: zod.number().nullish(),
+  totalAmount: zod.number().nullish(),
+  monthlyRecurring: zod.number().nullish(),
+  annualRecurring: zod.number().nullish(),
+  setupFee: zod.number().nullish(),
+  lineItems: zod
+    .array(
+      zod
+        .record(zod.string(), zod.unknown())
+        .describe("Single line item on a proposal."),
+    )
+    .optional(),
+});
+
+export const GetCrmProposalParams = zod.object({
+  id: zod.coerce.number(),
+});
+
+export const GetCrmProposalResponse = zod
+  .record(zod.string(), zod.unknown())
+  .describe(
+    "Loose typed representation of a CRM domain row. Concrete shape varies per entity; consult the entity table in lib\/db\/src\/schema\/crm for exact columns.",
+  );
+
+export const UpdateCrmProposalParams = zod.object({
+  id: zod.coerce.number(),
+});
+
+export const UpdateCrmProposalBody = zod.object({
+  accountId: zod.number().optional(),
+  dealId: zod.number().nullish(),
+  proposalNumber: zod.string().nullish(),
+  proposalTitle: zod.string().nullish(),
+  title: zod.string().nullish(),
+  proposalStatus: zod.string().nullish(),
+  status: zod.string().nullish(),
+  versionNumber: zod.number().nullish(),
+  validUntil: zod.string().nullish(),
+  subtotal: zod.number().nullish(),
+  discountPct: zod.number().nullish(),
+  discountAmount: zod.number().nullish(),
+  taxAmount: zod.number().nullish(),
+  totalAmount: zod.number().nullish(),
+  monthlyRecurring: zod.number().nullish(),
+  annualRecurring: zod.number().nullish(),
+  setupFee: zod.number().nullish(),
+  lineItems: zod
+    .array(
+      zod
+        .record(zod.string(), zod.unknown())
+        .describe("Single line item on a proposal."),
+    )
+    .optional(),
+});
+
+export const UpdateCrmProposalResponse = zod
+  .record(zod.string(), zod.unknown())
+  .describe(
+    "Loose typed representation of a CRM domain row. Concrete shape varies per entity; consult the entity table in lib\/db\/src\/schema\/crm for exact columns.",
+  );
+
+export const DeleteCrmProposalParams = zod.object({
+  id: zod.coerce.number(),
+});
+
+export const DeleteCrmProposalResponse = zod
+  .record(zod.string(), zod.unknown())
+  .describe(
+    "Loose action-result envelope returned by side-effect endpoints (convert \/ launch \/ accept \/ etc.). Common shapes: {ok:true} | {accountId, dealId} | full updated row.",
+  );
+
+/**
+ * @summary Accept a proposal
+ */
+export const AcceptCrmProposalParams = zod.object({
+  id: zod.coerce.number(),
+});
+
+export const AcceptCrmProposalBody = zod.record(zod.string(), zod.unknown());
+
+export const AcceptCrmProposalResponse = zod
+  .record(zod.string(), zod.unknown())
+  .describe(
+    "Loose action-result envelope returned by side-effect endpoints (convert \/ launch \/ accept \/ etc.). Common shapes: {ok:true} | {accountId, dealId} | full updated row.",
+  );
+
+export const listCrmContractsQueryLimitDefault = 50;
+export const listCrmContractsQueryOffsetDefault = 0;
+
+export const ListCrmContractsQueryParams = zod.object({
+  accountId: zod.coerce.number().optional(),
+  limit: zod.coerce.number().default(listCrmContractsQueryLimitDefault),
+  offset: zod.coerce.number().default(listCrmContractsQueryOffsetDefault),
+});
+
+export const ListCrmContractsResponse = zod.object({
+  rows: zod.array(
+    zod
+      .record(zod.string(), zod.unknown())
+      .describe(
+        "Loose typed representation of a CRM domain row. Concrete shape varies per entity; consult the entity table in lib\/db\/src\/schema\/crm for exact columns.",
+      ),
+  ),
+  total: zod.number(),
+  limit: zod.number().optional(),
+  offset: zod.number().optional(),
+});
+
+export const CreateCrmContractBody = zod.object({
+  accountId: zod.number(),
+  dealId: zod.number().nullish(),
+  proposalId: zod.number().nullish(),
+  contractName: zod.string().nullish(),
+  contractType: zod.string().nullish(),
+  contractValue: zod.number().nullish(),
+  monthlyValue: zod.number().nullish(),
+  paymentTerms: zod.string().nullish(),
+  startDate: zod.string().nullish(),
+  endDate: zod.string().nullish(),
+  renewalReminderDays: zod.number().nullish(),
+  autoRenew: zod.boolean().nullish(),
+});
+
+export const GetCrmContractParams = zod.object({
+  id: zod.coerce.number(),
+});
+
+export const GetCrmContractResponse = zod
+  .record(zod.string(), zod.unknown())
+  .describe(
+    "Loose typed representation of a CRM domain row. Concrete shape varies per entity; consult the entity table in lib\/db\/src\/schema\/crm for exact columns.",
+  );
+
+export const UpdateCrmContractParams = zod.object({
+  id: zod.coerce.number(),
+});
+
+export const UpdateCrmContractBody = zod.object({
+  contractStatus: zod.string().nullish(),
+  status: zod.string().nullish(),
+  contractName: zod.string().nullish(),
+  contractType: zod.string().nullish(),
+  contractValue: zod.number().nullish(),
+  monthlyValue: zod.number().nullish(),
+  paymentTerms: zod.string().nullish(),
+  startDate: zod.string().nullish(),
+  endDate: zod.string().nullish(),
+  renewalReminderDays: zod.number().nullish(),
+  autoRenew: zod.boolean().nullish(),
+});
+
+export const UpdateCrmContractResponse = zod
+  .record(zod.string(), zod.unknown())
+  .describe(
+    "Loose typed representation of a CRM domain row. Concrete shape varies per entity; consult the entity table in lib\/db\/src\/schema\/crm for exact columns.",
+  );
+
+export const DeleteCrmContractParams = zod.object({
+  id: zod.coerce.number(),
+});
+
+export const DeleteCrmContractResponse = zod
+  .record(zod.string(), zod.unknown())
+  .describe(
+    "Loose action-result envelope returned by side-effect endpoints (convert \/ launch \/ accept \/ etc.). Common shapes: {ok:true} | {accountId, dealId} | full updated row.",
+  );
+
+export const listCrmOnboardingsQueryLimitDefault = 50;
+export const listCrmOnboardingsQueryOffsetDefault = 0;
+
+export const ListCrmOnboardingsQueryParams = zod.object({
+  limit: zod.coerce.number().default(listCrmOnboardingsQueryLimitDefault),
+  offset: zod.coerce.number().default(listCrmOnboardingsQueryOffsetDefault),
+});
+
+export const ListCrmOnboardingsResponse = zod.object({
+  rows: zod.array(
+    zod
+      .record(zod.string(), zod.unknown())
+      .describe(
+        "Loose typed representation of a CRM domain row. Concrete shape varies per entity; consult the entity table in lib\/db\/src\/schema\/crm for exact columns.",
+      ),
+  ),
+  total: zod.number(),
+  limit: zod.number().optional(),
+  offset: zod.number().optional(),
+});
+
+export const CreateCrmOnboardingBody = zod.object({
+  accountId: zod.number(),
+  dealId: zod.number().nullish(),
+  onboardingNumber: zod.string().nullish(),
+  primaryContactId: zod.number().nullish(),
+  onboardingStatus: zod.string().nullish(),
+  status: zod.string().nullish(),
+  currentPhase: zod.string().nullish(),
+  overallProgressPct: zod.number().nullish(),
+  progressPercent: zod.number().nullish(),
+  kickoffDate: zod.string().nullish(),
+  targetGoliveDate: zod.string().nullish(),
+  targetGoLive: zod.string().nullish(),
+  assignedTo: zod.number().nullish(),
+  ownerId: zod.number().nullish(),
+  slaDays: zod.number().nullish(),
+  notes: zod.string().nullish(),
+});
+
+export const GetCrmOnboardingParams = zod.object({
+  id: zod.coerce.number(),
+});
+
+export const GetCrmOnboardingResponse = zod
+  .record(zod.string(), zod.unknown())
+  .describe(
+    "Loose typed representation of a CRM domain row. Concrete shape varies per entity; consult the entity table in lib\/db\/src\/schema\/crm for exact columns.",
+  );
+
+export const UpdateCrmOnboardingParams = zod.object({
+  id: zod.coerce.number(),
+});
+
+export const UpdateCrmOnboardingBody = zod.object({
+  accountId: zod.number().optional(),
+  dealId: zod.number().nullish(),
+  onboardingNumber: zod.string().nullish(),
+  primaryContactId: zod.number().nullish(),
+  onboardingStatus: zod.string().nullish(),
+  status: zod.string().nullish(),
+  currentPhase: zod.string().nullish(),
+  overallProgressPct: zod.number().nullish(),
+  progressPercent: zod.number().nullish(),
+  kickoffDate: zod.string().nullish(),
+  targetGoliveDate: zod.string().nullish(),
+  targetGoLive: zod.string().nullish(),
+  assignedTo: zod.number().nullish(),
+  ownerId: zod.number().nullish(),
+  slaDays: zod.number().nullish(),
+  notes: zod.string().nullish(),
+});
+
+export const UpdateCrmOnboardingResponse = zod
+  .record(zod.string(), zod.unknown())
+  .describe(
+    "Loose typed representation of a CRM domain row. Concrete shape varies per entity; consult the entity table in lib\/db\/src\/schema\/crm for exact columns.",
+  );
+
+export const DeleteCrmOnboardingParams = zod.object({
+  id: zod.coerce.number(),
+});
+
+export const DeleteCrmOnboardingResponse = zod
+  .record(zod.string(), zod.unknown())
+  .describe(
+    "Loose action-result envelope returned by side-effect endpoints (convert \/ launch \/ accept \/ etc.). Common shapes: {ok:true} | {accountId, dealId} | full updated row.",
+  );
+
+export const listCrmPartnersQueryLimitDefault = 50;
+export const listCrmPartnersQueryOffsetDefault = 0;
+
+export const ListCrmPartnersQueryParams = zod.object({
+  limit: zod.coerce.number().default(listCrmPartnersQueryLimitDefault),
+  offset: zod.coerce.number().default(listCrmPartnersQueryOffsetDefault),
+});
+
+export const ListCrmPartnersResponse = zod.object({
+  rows: zod.array(
+    zod
+      .record(zod.string(), zod.unknown())
+      .describe(
+        "Loose typed representation of a CRM domain row. Concrete shape varies per entity; consult the entity table in lib\/db\/src\/schema\/crm for exact columns.",
+      ),
+  ),
+  total: zod.number(),
+  limit: zod.number().optional(),
+  offset: zod.number().optional(),
+});
+
+export const CreateCrmPartnerBody = zod.object({
+  partnerName: zod.string(),
+  partnerNumber: zod.string().nullish(),
+  partnerType: zod.string().nullish(),
+  partnerStatus: zod.string().nullish(),
+  status: zod.string().nullish(),
+  contactName: zod.string().nullish(),
+  email: zod.string().nullish(),
+  phone: zod.string().nullish(),
+  whatsapp: zod.string().nullish(),
+  city: zod.string().nullish(),
+  state: zod.string().nullish(),
+  commissionType: zod.string().nullish(),
+  commissionPct: zod.number().nullish(),
+  commissionPercent: zod.number().nullish(),
+  commissionFixed: zod.number().nullish(),
+  commissionOn: zod.string().nullish(),
+});
+
+export const GetCrmPartnerParams = zod.object({
+  id: zod.coerce.number(),
+});
+
+export const GetCrmPartnerResponse = zod
+  .record(zod.string(), zod.unknown())
+  .describe(
+    "Loose typed representation of a CRM domain row. Concrete shape varies per entity; consult the entity table in lib\/db\/src\/schema\/crm for exact columns.",
+  );
+
+export const UpdateCrmPartnerParams = zod.object({
+  id: zod.coerce.number(),
+});
+
+export const UpdateCrmPartnerBody = zod.object({
+  partnerName: zod.string().optional(),
+  partnerNumber: zod.string().nullish(),
+  partnerType: zod.string().nullish(),
+  partnerStatus: zod.string().nullish(),
+  status: zod.string().nullish(),
+  contactName: zod.string().nullish(),
+  email: zod.string().nullish(),
+  phone: zod.string().nullish(),
+  whatsapp: zod.string().nullish(),
+  city: zod.string().nullish(),
+  state: zod.string().nullish(),
+  commissionType: zod.string().nullish(),
+  commissionPct: zod.number().nullish(),
+  commissionPercent: zod.number().nullish(),
+  commissionFixed: zod.number().nullish(),
+  commissionOn: zod.string().nullish(),
+});
+
+export const UpdateCrmPartnerResponse = zod
+  .record(zod.string(), zod.unknown())
+  .describe(
+    "Loose typed representation of a CRM domain row. Concrete shape varies per entity; consult the entity table in lib\/db\/src\/schema\/crm for exact columns.",
+  );
+
+export const DeleteCrmPartnerParams = zod.object({
+  id: zod.coerce.number(),
+});
+
+export const DeleteCrmPartnerResponse = zod
+  .record(zod.string(), zod.unknown())
+  .describe(
+    "Loose action-result envelope returned by side-effect endpoints (convert \/ launch \/ accept \/ etc.). Common shapes: {ok:true} | {accountId, dealId} | full updated row.",
+  );
+
+/**
+ * @summary Latest health snapshot per visible account
+ */
+export const listCrmAccountHealthScoresQueryLimitDefault = 50;
+export const listCrmAccountHealthScoresQueryOffsetDefault = 0;
+
+export const ListCrmAccountHealthScoresQueryParams = zod.object({
+  grade: zod.coerce.string().optional(),
+  churnRisk: zod.coerce.string().optional(),
+  limit: zod.coerce
+    .number()
+    .default(listCrmAccountHealthScoresQueryLimitDefault),
+  offset: zod.coerce
+    .number()
+    .default(listCrmAccountHealthScoresQueryOffsetDefault),
+});
+
+export const ListCrmAccountHealthScoresResponse = zod.object({
+  rows: zod.array(
+    zod
+      .record(zod.string(), zod.unknown())
+      .describe(
+        "Loose typed representation of a CRM domain row. Concrete shape varies per entity; consult the entity table in lib\/db\/src\/schema\/crm for exact columns.",
+      ),
+  ),
+  total: zod.number(),
+  limit: zod.number().optional(),
+  offset: zod.number().optional(),
+});

@@ -3692,8 +3692,2827 @@ paths:
       responses:
         '200':
           description: List of insurance bills
+  /crm/leads:
+    get:
+      operationId: listCrmLeads
+      tags:
+        - crm-leads
+      parameters:
+        - name: status
+          in: query
+          schema:
+            type: string
+        - name: ownerId
+          in: query
+          schema:
+            type: integer
+        - name: limit
+          in: query
+          schema:
+            type: integer
+            default: 50
+        - name: offset
+          in: query
+          schema:
+            type: integer
+            default: 0
+      responses:
+        "200":
+          description: Page
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/CrmListResponse"
+    post:
+      operationId: createCrmLead
+      tags:
+        - crm-leads
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/CreateCrmLeadBody"
+      responses:
+        "201":
+          description: Created
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/CrmResource"
+  /crm/leads/{id}:
+    get:
+      operationId: getCrmLead
+      tags:
+        - crm-leads
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: integer
+      responses:
+        "200":
+          description: Detail
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/CrmResource"
+    put:
+      operationId: updateCrmLead
+      tags:
+        - crm-leads
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: integer
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/UpdateCrmLeadBody"
+      responses:
+        "200":
+          description: Updated
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/CrmResource"
+    delete:
+      operationId: deleteCrmLead
+      tags:
+        - crm-leads
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: integer
+      responses:
+        "200":
+          description: CrmLead soft-deleted
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/CrmActionResult"
+  /crm/leads/{id}/convert:
+    post:
+      operationId: convertCrmLead
+      tags:
+        - crm-leads
+      summary: Convert a lead
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: integer
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/ConvertCrmLeadBody"
+      responses:
+        "200":
+          description: Conversion result
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/CrmActionResult"
+  /crm/accounts:
+    get:
+      operationId: listCrmAccounts
+      tags:
+        - crm-accounts
+      parameters:
+        - name: limit
+          in: query
+          schema:
+            type: integer
+            default: 50
+        - name: offset
+          in: query
+          schema:
+            type: integer
+            default: 0
+      responses:
+        "200":
+          description: Page
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/CrmListResponse"
+    post:
+      operationId: createCrmAccount
+      tags:
+        - crm-accounts
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/CreateCrmAccountBody"
+      responses:
+        "201":
+          description: Created
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/CrmResource"
+  /crm/accounts/{id}:
+    get:
+      operationId: getCrmAccount
+      tags:
+        - crm-accounts
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: integer
+      responses:
+        "200":
+          description: Detail
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/CrmResource"
+    put:
+      operationId: updateCrmAccount
+      tags:
+        - crm-accounts
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: integer
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/UpdateCrmAccountBody"
+      responses:
+        "200":
+          description: Updated
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/CrmResource"
+    delete:
+      operationId: deleteCrmAccount
+      tags:
+        - crm-accounts
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: integer
+      responses:
+        "200":
+          description: CrmAccount soft-deleted
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/CrmActionResult"
+  /crm/accounts/{id}/health:
+    get:
+      operationId: getCrmAccountHealth
+      tags:
+        - crm-health
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: integer
+      responses:
+        "200":
+          description: Detail
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/CrmResource"
+      summary: Latest health snapshot for the account
+  /crm/accounts/{id}/health/recompute:
+    post:
+      operationId: recomputeCrmAccountHealth
+      tags:
+        - crm-health
+      summary: Force a health-score recompute
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: integer
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/RecomputeCrmAccountHealthBody"
+      responses:
+        "200":
+          description: Recomputed snapshot
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/CrmActionResult"
+  /crm/contacts:
+    get:
+      operationId: listCrmContacts
+      tags:
+        - crm-contacts
+      parameters:
+        - name: limit
+          in: query
+          schema:
+            type: integer
+            default: 50
+        - name: offset
+          in: query
+          schema:
+            type: integer
+            default: 0
+      responses:
+        "200":
+          description: Page
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/CrmListResponse"
+    post:
+      operationId: createCrmContact
+      tags:
+        - crm-contacts
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/CreateCrmContactBody"
+      responses:
+        "201":
+          description: Created
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/CrmResource"
+  /crm/contacts/{id}:
+    get:
+      operationId: getCrmContact
+      tags:
+        - crm-contacts
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: integer
+      responses:
+        "200":
+          description: Detail
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/CrmResource"
+    put:
+      operationId: updateCrmContact
+      tags:
+        - crm-contacts
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: integer
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/UpdateCrmContactBody"
+      responses:
+        "200":
+          description: Updated
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/CrmResource"
+    delete:
+      operationId: deleteCrmContact
+      tags:
+        - crm-contacts
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: integer
+      responses:
+        "200":
+          description: CrmContact soft-deleted
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/CrmActionResult"
+  /crm/deals:
+    get:
+      operationId: listCrmDeals
+      tags:
+        - crm-deals
+      parameters:
+        - name: pipelineId
+          in: query
+          schema:
+            type: integer
+        - name: stageId
+          in: query
+          schema:
+            type: integer
+        - name: limit
+          in: query
+          schema:
+            type: integer
+            default: 50
+        - name: offset
+          in: query
+          schema:
+            type: integer
+            default: 0
+      responses:
+        "200":
+          description: Page
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/CrmListResponse"
+    post:
+      operationId: createCrmDeal
+      tags:
+        - crm-deals
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/CreateCrmDealBody"
+      responses:
+        "201":
+          description: Created
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/CrmResource"
+  /crm/deals/{id}:
+    get:
+      operationId: getCrmDeal
+      tags:
+        - crm-deals
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: integer
+      responses:
+        "200":
+          description: Detail
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/CrmResource"
+    put:
+      operationId: updateCrmDeal
+      tags:
+        - crm-deals
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: integer
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/UpdateCrmDealBody"
+      responses:
+        "200":
+          description: Updated
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/CrmResource"
+    delete:
+      operationId: deleteCrmDeal
+      tags:
+        - crm-deals
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: integer
+      responses:
+        "200":
+          description: CrmDeal soft-deleted
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/CrmActionResult"
+  /crm/deals/{id}/stage:
+    post:
+      operationId: changeCrmDealStage
+      tags:
+        - crm-deals
+      summary: Change a deal pipeline stage
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: integer
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/ChangeCrmDealStageBody"
+      responses:
+        "200":
+          description: Action result
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/CrmActionResult"
+  /crm/deals/{id}/won:
+    post:
+      operationId: markCrmDealWon
+      tags:
+        - crm-deals
+      summary: Mark a deal won
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: integer
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/MarkCrmDealWonBody"
+      responses:
+        "200":
+          description: Action result
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/CrmActionResult"
+  /crm/deals/{id}/lost:
+    post:
+      operationId: markCrmDealLost
+      tags:
+        - crm-deals
+      summary: Mark a deal lost
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: integer
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/MarkCrmDealLostBody"
+      responses:
+        "200":
+          description: Action result
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/CrmActionResult"
+  /crm/activities:
+    get:
+      operationId: listCrmActivitys
+      tags:
+        - crm-activities
+      parameters:
+        - name: dealId
+          in: query
+          schema:
+            type: integer
+        - name: accountId
+          in: query
+          schema:
+            type: integer
+        - name: leadId
+          in: query
+          schema:
+            type: integer
+        - name: limit
+          in: query
+          schema:
+            type: integer
+            default: 50
+        - name: offset
+          in: query
+          schema:
+            type: integer
+            default: 0
+      responses:
+        "200":
+          description: Page
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/CrmListResponse"
+    post:
+      operationId: createCrmActivity
+      tags:
+        - crm-activities
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/CreateCrmActivityBody"
+      responses:
+        "201":
+          description: Created
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/CrmResource"
+  /crm/activities/{id}:
+    get:
+      operationId: getCrmActivity
+      tags:
+        - crm-activities
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: integer
+      responses:
+        "200":
+          description: Detail
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/CrmResource"
+    put:
+      operationId: updateCrmActivity
+      tags:
+        - crm-activities
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: integer
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/UpdateCrmActivityBody"
+      responses:
+        "200":
+          description: Updated
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/CrmResource"
+    delete:
+      operationId: deleteCrmActivity
+      tags:
+        - crm-activities
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: integer
+      responses:
+        "200":
+          description: CrmActivity cancelled
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/CrmActionResult"
+  /crm/tasks:
+    get:
+      operationId: listCrmTasks
+      tags:
+        - crm-tasks
+      parameters:
+        - name: status
+          in: query
+          description: Comma-separated statuses
+          schema:
+            type: string
+        - name: dealId
+          in: query
+          schema:
+            type: integer
+        - name: accountId
+          in: query
+          schema:
+            type: integer
+        - name: mine
+          in: query
+          schema:
+            type: boolean
+        - name: limit
+          in: query
+          schema:
+            type: integer
+            default: 50
+        - name: offset
+          in: query
+          schema:
+            type: integer
+            default: 0
+      responses:
+        "200":
+          description: Page
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/CrmListResponse"
+    post:
+      operationId: createCrmTask
+      tags:
+        - crm-tasks
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/CreateCrmTaskBody"
+      responses:
+        "201":
+          description: Created
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/CrmResource"
+  /crm/tasks/{id}:
+    get:
+      operationId: getCrmTask
+      tags:
+        - crm-tasks
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: integer
+      responses:
+        "200":
+          description: Detail
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/CrmResource"
+    put:
+      operationId: updateCrmTask
+      tags:
+        - crm-tasks
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: integer
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/UpdateCrmTaskBody"
+      responses:
+        "200":
+          description: Updated
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/CrmResource"
+    delete:
+      operationId: deleteCrmTask
+      tags:
+        - crm-tasks
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: integer
+      responses:
+        "200":
+          description: CrmTask cancelled
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/CrmActionResult"
+  /crm/tasks/mine:
+    get:
+      operationId: listMyCrmTasks
+      tags:
+        - crm-tasks
+      parameters:
+        - name: status
+          in: query
+          schema:
+            type: string
+        - name: limit
+          in: query
+          schema:
+            type: integer
+            default: 50
+      responses:
+        "200":
+          description: Page
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/CrmListResponse"
+      summary: List tasks assigned to the caller
+  /crm/tasks/{id}/complete:
+    post:
+      operationId: completeCrmTask
+      tags:
+        - crm-tasks
+      summary: Mark a task complete
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: integer
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/CompleteCrmTaskBody"
+      responses:
+        "200":
+          description: Task completed
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/CrmActionResult"
+  /crm/campaigns:
+    get:
+      operationId: listCrmCampaigns
+      tags:
+        - crm-campaigns
+      parameters:
+        - name: limit
+          in: query
+          schema:
+            type: integer
+            default: 50
+        - name: offset
+          in: query
+          schema:
+            type: integer
+            default: 0
+      responses:
+        "200":
+          description: Page
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/CrmListResponse"
+    post:
+      operationId: createCrmCampaign
+      tags:
+        - crm-campaigns
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/CreateCrmCampaignBody"
+      responses:
+        "201":
+          description: Created
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/CrmResource"
+  /crm/campaigns/{id}:
+    get:
+      operationId: getCrmCampaign
+      tags:
+        - crm-campaigns
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: integer
+      responses:
+        "200":
+          description: Detail
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/CrmResource"
+    put:
+      operationId: updateCrmCampaign
+      tags:
+        - crm-campaigns
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: integer
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/UpdateCrmCampaignBody"
+      responses:
+        "200":
+          description: Updated
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/CrmResource"
+    delete:
+      operationId: deleteCrmCampaign
+      tags:
+        - crm-campaigns
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: integer
+      responses:
+        "200":
+          description: CrmCampaign soft-deleted
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/CrmActionResult"
+  /crm/campaigns/{id}/launch:
+    post:
+      operationId: launchCrmCampaign
+      tags:
+        - crm-campaigns
+      summary: Launch a campaign
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: integer
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/LaunchCrmCampaignBody"
+      responses:
+        "200":
+          description: Campaign launched
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/CrmActionResult"
+  /crm/proposals:
+    get:
+      operationId: listCrmProposals
+      tags:
+        - crm-proposals
+      parameters:
+        - name: limit
+          in: query
+          schema:
+            type: integer
+            default: 50
+        - name: offset
+          in: query
+          schema:
+            type: integer
+            default: 0
+      responses:
+        "200":
+          description: Page
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/CrmListResponse"
+    post:
+      operationId: createCrmProposal
+      tags:
+        - crm-proposals
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/CreateCrmProposalBody"
+      responses:
+        "201":
+          description: Created
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/CrmResource"
+  /crm/proposals/{id}:
+    get:
+      operationId: getCrmProposal
+      tags:
+        - crm-proposals
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: integer
+      responses:
+        "200":
+          description: Detail
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/CrmResource"
+    put:
+      operationId: updateCrmProposal
+      tags:
+        - crm-proposals
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: integer
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/UpdateCrmProposalBody"
+      responses:
+        "200":
+          description: Updated
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/CrmResource"
+    delete:
+      operationId: deleteCrmProposal
+      tags:
+        - crm-proposals
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: integer
+      responses:
+        "200":
+          description: CrmProposal soft-deleted
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/CrmActionResult"
+  /crm/proposals/{id}/accept:
+    post:
+      operationId: acceptCrmProposal
+      tags:
+        - crm-proposals
+      summary: Accept a proposal
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: integer
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/AcceptCrmProposalBody"
+      responses:
+        "200":
+          description: Proposal accepted
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/CrmActionResult"
+  /crm/contracts:
+    get:
+      operationId: listCrmContracts
+      tags:
+        - crm-contracts
+      parameters:
+        - name: accountId
+          in: query
+          schema:
+            type: integer
+        - name: limit
+          in: query
+          schema:
+            type: integer
+            default: 50
+        - name: offset
+          in: query
+          schema:
+            type: integer
+            default: 0
+      responses:
+        "200":
+          description: Page
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/CrmListResponse"
+    post:
+      operationId: createCrmContract
+      tags:
+        - crm-contracts
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/CreateCrmContractBody"
+      responses:
+        "201":
+          description: Created
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/CrmResource"
+  /crm/contracts/{id}:
+    get:
+      operationId: getCrmContract
+      tags:
+        - crm-contracts
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: integer
+      responses:
+        "200":
+          description: Detail
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/CrmResource"
+    put:
+      operationId: updateCrmContract
+      tags:
+        - crm-contracts
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: integer
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/UpdateCrmContractBody"
+      responses:
+        "200":
+          description: Updated
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/CrmResource"
+    delete:
+      operationId: deleteCrmContract
+      tags:
+        - crm-contracts
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: integer
+      responses:
+        "200":
+          description: CrmContract cancelled
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/CrmActionResult"
+  /crm/onboardings:
+    get:
+      operationId: listCrmOnboardings
+      tags:
+        - crm-onboardings
+      parameters:
+        - name: limit
+          in: query
+          schema:
+            type: integer
+            default: 50
+        - name: offset
+          in: query
+          schema:
+            type: integer
+            default: 0
+      responses:
+        "200":
+          description: Page
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/CrmListResponse"
+    post:
+      operationId: createCrmOnboarding
+      tags:
+        - crm-onboardings
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/CreateCrmOnboardingBody"
+      responses:
+        "201":
+          description: Created
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/CrmResource"
+  /crm/onboardings/{id}:
+    get:
+      operationId: getCrmOnboarding
+      tags:
+        - crm-onboardings
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: integer
+      responses:
+        "200":
+          description: Detail
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/CrmResource"
+    put:
+      operationId: updateCrmOnboarding
+      tags:
+        - crm-onboardings
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: integer
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/UpdateCrmOnboardingBody"
+      responses:
+        "200":
+          description: Updated
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/CrmResource"
+    delete:
+      operationId: deleteCrmOnboarding
+      tags:
+        - crm-onboardings
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: integer
+      responses:
+        "200":
+          description: CrmOnboarding soft-deleted
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/CrmActionResult"
+  /crm/partners:
+    get:
+      operationId: listCrmPartners
+      tags:
+        - crm-partners
+      parameters:
+        - name: limit
+          in: query
+          schema:
+            type: integer
+            default: 50
+        - name: offset
+          in: query
+          schema:
+            type: integer
+            default: 0
+      responses:
+        "200":
+          description: Page
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/CrmListResponse"
+    post:
+      operationId: createCrmPartner
+      tags:
+        - crm-partners
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/CreateCrmPartnerBody"
+      responses:
+        "201":
+          description: Created
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/CrmResource"
+  /crm/partners/{id}:
+    get:
+      operationId: getCrmPartner
+      tags:
+        - crm-partners
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: integer
+      responses:
+        "200":
+          description: Detail
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/CrmResource"
+    put:
+      operationId: updateCrmPartner
+      tags:
+        - crm-partners
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: integer
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/UpdateCrmPartnerBody"
+      responses:
+        "200":
+          description: Updated
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/CrmResource"
+    delete:
+      operationId: deleteCrmPartner
+      tags:
+        - crm-partners
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: integer
+      responses:
+        "200":
+          description: CrmPartner soft-deleted
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/CrmActionResult"
+  /crm/health:
+    get:
+      operationId: listCrmAccountHealthScores
+      tags:
+        - crm-health
+      parameters:
+        - name: grade
+          in: query
+          schema:
+            type: string
+        - name: churnRisk
+          in: query
+          schema:
+            type: string
+        - name: limit
+          in: query
+          schema:
+            type: integer
+            default: 50
+        - name: offset
+          in: query
+          schema:
+            type: integer
+            default: 0
+      responses:
+        "200":
+          description: Page
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/CrmListResponse"
+      summary: Latest health snapshot per visible account
 components:
   schemas:
+    CrmResource:
+      type: object
+      description: Loose typed representation of a CRM domain row. Concrete shape varies per entity; consult the entity table in lib/db/src/schema/crm for exact columns.
+      additionalProperties: true
+    CrmListResponse:
+      type: object
+      required:
+        - rows
+        - total
+      properties:
+        rows:
+          type: array
+          items:
+            $ref: "#/components/schemas/CrmResource"
+        total:
+          type: integer
+        limit:
+          type: integer
+        offset:
+          type: integer
+    CrmActionResult:
+      type: object
+      description: "Loose action-result envelope returned by side-effect endpoints (convert / launch / accept / etc.). Common shapes: {ok:true} | {accountId, dealId} | full updated row."
+      additionalProperties: true
+    CreateCrmLeadBody:
+      type: object
+      required:
+        - leadName
+      description: Body for POST /crm/leads. Mirrors the columns the route accepts.
+      properties:
+        leadName:
+          type: string
+        leadNumber:
+          type:
+            - string
+            - "null"
+        companyName:
+          type:
+            - string
+            - "null"
+        designation:
+          type:
+            - string
+            - "null"
+        phone:
+          type:
+            - string
+            - "null"
+        email:
+          type:
+            - string
+            - "null"
+        city:
+          type:
+            - string
+            - "null"
+        state:
+          type:
+            - string
+            - "null"
+        leadSource:
+          type:
+            - string
+            - "null"
+        leadStatus:
+          type:
+            - string
+            - "null"
+        leadRating:
+          type:
+            - string
+            - "null"
+        productInterest:
+          type:
+            - string
+            - "null"
+        estimatedValue:
+          type:
+            - number
+            - "null"
+        assignedTo:
+          type:
+            - integer
+            - "null"
+        description:
+          type:
+            - string
+            - "null"
+        campaignId:
+          type:
+            - integer
+            - "null"
+        visibility:
+          type:
+            - string
+            - "null"
+          enum:
+            - branch
+            - org
+            - shared
+            - null
+    UpdateCrmLeadBody:
+      type: object
+      description: Body for PUT /crm/leads/:id. All fields optional.
+      properties:
+        leadName:
+          type: string
+        leadNumber:
+          type:
+            - string
+            - "null"
+        companyName:
+          type:
+            - string
+            - "null"
+        designation:
+          type:
+            - string
+            - "null"
+        phone:
+          type:
+            - string
+            - "null"
+        email:
+          type:
+            - string
+            - "null"
+        city:
+          type:
+            - string
+            - "null"
+        state:
+          type:
+            - string
+            - "null"
+        leadSource:
+          type:
+            - string
+            - "null"
+        leadStatus:
+          type:
+            - string
+            - "null"
+        leadRating:
+          type:
+            - string
+            - "null"
+        productInterest:
+          type:
+            - string
+            - "null"
+        estimatedValue:
+          type:
+            - number
+            - "null"
+        assignedTo:
+          type:
+            - integer
+            - "null"
+        description:
+          type:
+            - string
+            - "null"
+        campaignId:
+          type:
+            - integer
+            - "null"
+        visibility:
+          type:
+            - string
+            - "null"
+          enum:
+            - branch
+            - org
+            - shared
+            - null
+        isQualified:
+          type:
+            - boolean
+            - "null"
+    ConvertCrmLeadBody:
+      type: object
+      description: Body for POST /crm/leads/:id/convert. All fields optional; defaults are derived from the lead row.
+      properties:
+        accountName:
+          type:
+            - string
+            - "null"
+        dealName:
+          type:
+            - string
+            - "null"
+        estimatedValue:
+          type:
+            - number
+            - "null"
+    CreateCrmAccountBody:
+      type: object
+      required:
+        - accountName
+      properties:
+        accountName:
+          type: string
+        accountNumber:
+          type:
+            - string
+            - "null"
+        accountType:
+          type:
+            - string
+            - "null"
+        industry:
+          type:
+            - string
+            - "null"
+        website:
+          type:
+            - string
+            - "null"
+        phone:
+          type:
+            - string
+            - "null"
+        email:
+          type:
+            - string
+            - "null"
+        billingCity:
+          type:
+            - string
+            - "null"
+        billingState:
+          type:
+            - string
+            - "null"
+        annualRevenue:
+          type:
+            - number
+            - "null"
+        employeeCount:
+          type:
+            - integer
+            - "null"
+        ownerId:
+          type:
+            - integer
+            - "null"
+        status:
+          type:
+            - string
+            - "null"
+        visibility:
+          type:
+            - string
+            - "null"
+          enum:
+            - branch
+            - org
+            - shared
+            - null
+    UpdateCrmAccountBody:
+      type: object
+      properties:
+        accountName:
+          type: string
+        accountNumber:
+          type:
+            - string
+            - "null"
+        accountType:
+          type:
+            - string
+            - "null"
+        industry:
+          type:
+            - string
+            - "null"
+        website:
+          type:
+            - string
+            - "null"
+        phone:
+          type:
+            - string
+            - "null"
+        email:
+          type:
+            - string
+            - "null"
+        billingCity:
+          type:
+            - string
+            - "null"
+        billingState:
+          type:
+            - string
+            - "null"
+        annualRevenue:
+          type:
+            - number
+            - "null"
+        employeeCount:
+          type:
+            - integer
+            - "null"
+        ownerId:
+          type:
+            - integer
+            - "null"
+        status:
+          type:
+            - string
+            - "null"
+        visibility:
+          type:
+            - string
+            - "null"
+          enum:
+            - branch
+            - org
+            - shared
+            - null
+    RecomputeCrmAccountHealthBody:
+      type: object
+      description: Body for POST /crm/accounts/:id/health/recompute. No fields required; pass an empty object.
+      additionalProperties: true
+    CreateCrmContactBody:
+      type: object
+      required:
+        - firstName
+      properties:
+        firstName:
+          type: string
+        lastName:
+          type:
+            - string
+            - "null"
+        fullName:
+          type:
+            - string
+            - "null"
+        accountId:
+          type:
+            - integer
+            - "null"
+        designation:
+          type:
+            - string
+            - "null"
+        email:
+          type:
+            - string
+            - "null"
+        phone:
+          type:
+            - string
+            - "null"
+        mobile:
+          type:
+            - string
+            - "null"
+        isPrimary:
+          type:
+            - boolean
+            - "null"
+        doNotContact:
+          type:
+            - boolean
+            - "null"
+    UpdateCrmContactBody:
+      type: object
+      properties:
+        firstName:
+          type: string
+        lastName:
+          type:
+            - string
+            - "null"
+        fullName:
+          type:
+            - string
+            - "null"
+        accountId:
+          type:
+            - integer
+            - "null"
+        designation:
+          type:
+            - string
+            - "null"
+        email:
+          type:
+            - string
+            - "null"
+        phone:
+          type:
+            - string
+            - "null"
+        mobile:
+          type:
+            - string
+            - "null"
+        isPrimary:
+          type:
+            - boolean
+            - "null"
+        doNotContact:
+          type:
+            - boolean
+            - "null"
+    CreateCrmDealBody:
+      type: object
+      required:
+        - dealName
+        - accountId
+      properties:
+        dealName:
+          type: string
+        accountId:
+          type: integer
+        dealNumber:
+          type:
+            - string
+            - "null"
+        pipelineId:
+          type:
+            - integer
+            - "null"
+        stageId:
+          type:
+            - integer
+            - "null"
+        primaryContactId:
+          type:
+            - integer
+            - "null"
+        ownerId:
+          type:
+            - integer
+            - "null"
+        assignedTo:
+          type:
+            - integer
+            - "null"
+        dealValue:
+          type:
+            - number
+            - "null"
+        estimatedValue:
+          type:
+            - number
+            - "null"
+        recurringValue:
+          type:
+            - number
+            - "null"
+        oneTimeValue:
+          type:
+            - number
+            - "null"
+        currency:
+          type:
+            - string
+            - "null"
+        probabilityPct:
+          type:
+            - number
+            - "null"
+        expectedCloseDate:
+          type:
+            - string
+            - "null"
+        dealStatus:
+          type:
+            - string
+            - "null"
+        status:
+          type:
+            - string
+            - "null"
+        forecastCategory:
+          type:
+            - string
+            - "null"
+    UpdateCrmDealBody:
+      type: object
+      properties:
+        dealName:
+          type: string
+        accountId:
+          type: integer
+        dealNumber:
+          type:
+            - string
+            - "null"
+        pipelineId:
+          type:
+            - integer
+            - "null"
+        stageId:
+          type:
+            - integer
+            - "null"
+        primaryContactId:
+          type:
+            - integer
+            - "null"
+        ownerId:
+          type:
+            - integer
+            - "null"
+        assignedTo:
+          type:
+            - integer
+            - "null"
+        dealValue:
+          type:
+            - number
+            - "null"
+        estimatedValue:
+          type:
+            - number
+            - "null"
+        recurringValue:
+          type:
+            - number
+            - "null"
+        oneTimeValue:
+          type:
+            - number
+            - "null"
+        currency:
+          type:
+            - string
+            - "null"
+        probabilityPct:
+          type:
+            - number
+            - "null"
+        expectedCloseDate:
+          type:
+            - string
+            - "null"
+        dealStatus:
+          type:
+            - string
+            - "null"
+        status:
+          type:
+            - string
+            - "null"
+        forecastCategory:
+          type:
+            - string
+            - "null"
+    ChangeCrmDealStageBody:
+      type: object
+      required:
+        - stageId
+      properties:
+        stageId:
+          type: integer
+        reason:
+          type:
+            - string
+            - "null"
+    MarkCrmDealWonBody:
+      type: object
+      properties:
+        closeDate:
+          type:
+            - string
+            - "null"
+        note:
+          type:
+            - string
+            - "null"
+    MarkCrmDealLostBody:
+      type: object
+      properties:
+        reason:
+          type:
+            - string
+            - "null"
+    CreateCrmActivityBody:
+      type: object
+      required:
+        - activityType
+      properties:
+        activityType:
+          type: string
+        subject:
+          type:
+            - string
+            - "null"
+        description:
+          type:
+            - string
+            - "null"
+        outcome:
+          type:
+            - string
+            - "null"
+        nextStep:
+          type:
+            - string
+            - "null"
+        leadId:
+          type:
+            - integer
+            - "null"
+        accountId:
+          type:
+            - integer
+            - "null"
+        contactId:
+          type:
+            - integer
+            - "null"
+        dealId:
+          type:
+            - integer
+            - "null"
+        dueDate:
+          type:
+            - string
+            - "null"
+        isTask:
+          type:
+            - boolean
+            - "null"
+        taskPriority:
+          type:
+            - string
+            - "null"
+        callDurationMins:
+          type:
+            - integer
+            - "null"
+        callDirection:
+          type:
+            - string
+            - "null"
+        meetingNotes:
+          type:
+            - string
+            - "null"
+        emailSubject:
+          type:
+            - string
+            - "null"
+        assignedTo:
+          type:
+            - integer
+            - "null"
+    UpdateCrmActivityBody:
+      type: object
+      description: Narrow PUT body. The service only allows updating these fields; everything else is append-only.
+      properties:
+        subject:
+          type:
+            - string
+            - "null"
+        description:
+          type:
+            - string
+            - "null"
+        outcome:
+          type:
+            - string
+            - "null"
+        nextStep:
+          type:
+            - string
+            - "null"
+        meetingNotes:
+          type:
+            - string
+            - "null"
+        dueDate:
+          type:
+            - string
+            - "null"
+        completedAt:
+          type:
+            - string
+            - "null"
+        activityStatus:
+          type:
+            - string
+            - "null"
+    CreateCrmTaskBody:
+      type: object
+      required:
+        - taskTitle
+      properties:
+        taskTitle:
+          type: string
+        taskDescription:
+          type:
+            - string
+            - "null"
+        taskType:
+          type:
+            - string
+            - "null"
+        priority:
+          type:
+            - string
+            - "null"
+          enum:
+            - low
+            - medium
+            - high
+            - urgent
+            - null
+        dueDate:
+          type:
+            - string
+            - "null"
+        reminderMinutes:
+          type:
+            - integer
+            - "null"
+        assignedTo:
+          type:
+            - integer
+            - "null"
+        leadId:
+          type:
+            - integer
+            - "null"
+        accountId:
+          type:
+            - integer
+            - "null"
+        dealId:
+          type:
+            - integer
+            - "null"
+        contactId:
+          type:
+            - integer
+            - "null"
+        activityId:
+          type:
+            - integer
+            - "null"
+    UpdateCrmTaskBody:
+      type: object
+      properties:
+        taskTitle:
+          type:
+            - string
+            - "null"
+        taskDescription:
+          type:
+            - string
+            - "null"
+        taskType:
+          type:
+            - string
+            - "null"
+        priority:
+          type:
+            - string
+            - "null"
+        status:
+          type:
+            - string
+            - "null"
+        dueDate:
+          type:
+            - string
+            - "null"
+        reminderMinutes:
+          type:
+            - integer
+            - "null"
+        assignedTo:
+          type:
+            - integer
+            - "null"
+    CompleteCrmTaskBody:
+      type: object
+      properties:
+        notes:
+          type:
+            - string
+            - "null"
+    CreateCrmCampaignBody:
+      type: object
+      required:
+        - campaignName
+      properties:
+        campaignName:
+          type: string
+        campaignType:
+          type:
+            - string
+            - "null"
+        channel:
+          type:
+            - string
+            - "null"
+        status:
+          type:
+            - string
+            - "null"
+        targetAudience:
+          type:
+            - string
+            - "null"
+        targetSegmentId:
+          type:
+            - integer
+            - "null"
+        startDate:
+          type:
+            - string
+            - "null"
+        endDate:
+          type:
+            - string
+            - "null"
+        scheduledAt:
+          type:
+            - string
+            - "null"
+        budget:
+          type:
+            - number
+            - "null"
+        actualSpend:
+          type:
+            - number
+            - "null"
+        subjectLine:
+          type:
+            - string
+            - "null"
+        subject:
+          type:
+            - string
+            - "null"
+    UpdateCrmCampaignBody:
+      type: object
+      properties:
+        campaignName:
+          type: string
+        campaignType:
+          type:
+            - string
+            - "null"
+        channel:
+          type:
+            - string
+            - "null"
+        status:
+          type:
+            - string
+            - "null"
+        targetAudience:
+          type:
+            - string
+            - "null"
+        targetSegmentId:
+          type:
+            - integer
+            - "null"
+        startDate:
+          type:
+            - string
+            - "null"
+        endDate:
+          type:
+            - string
+            - "null"
+        scheduledAt:
+          type:
+            - string
+            - "null"
+        budget:
+          type:
+            - number
+            - "null"
+        actualSpend:
+          type:
+            - number
+            - "null"
+        subjectLine:
+          type:
+            - string
+            - "null"
+        subject:
+          type:
+            - string
+            - "null"
+    LaunchCrmCampaignBody:
+      type: object
+      additionalProperties: true
+    CreateCrmProposalBody:
+      type: object
+      required:
+        - accountId
+      properties:
+        accountId:
+          type: integer
+        dealId:
+          type:
+            - integer
+            - "null"
+        proposalNumber:
+          type:
+            - string
+            - "null"
+        proposalTitle:
+          type:
+            - string
+            - "null"
+        title:
+          type:
+            - string
+            - "null"
+        proposalStatus:
+          type:
+            - string
+            - "null"
+        status:
+          type:
+            - string
+            - "null"
+        versionNumber:
+          type:
+            - integer
+            - "null"
+        validUntil:
+          type:
+            - string
+            - "null"
+        subtotal:
+          type:
+            - number
+            - "null"
+        discountPct:
+          type:
+            - number
+            - "null"
+        discountAmount:
+          type:
+            - number
+            - "null"
+        taxAmount:
+          type:
+            - number
+            - "null"
+        totalAmount:
+          type:
+            - number
+            - "null"
+        monthlyRecurring:
+          type:
+            - number
+            - "null"
+        annualRecurring:
+          type:
+            - number
+            - "null"
+        setupFee:
+          type:
+            - number
+            - "null"
+        lineItems:
+          type: array
+          items:
+            type: object
+            description: Single line item on a proposal.
+            additionalProperties: true
+    UpdateCrmProposalBody:
+      type: object
+      properties:
+        accountId:
+          type: integer
+        dealId:
+          type:
+            - integer
+            - "null"
+        proposalNumber:
+          type:
+            - string
+            - "null"
+        proposalTitle:
+          type:
+            - string
+            - "null"
+        title:
+          type:
+            - string
+            - "null"
+        proposalStatus:
+          type:
+            - string
+            - "null"
+        status:
+          type:
+            - string
+            - "null"
+        versionNumber:
+          type:
+            - integer
+            - "null"
+        validUntil:
+          type:
+            - string
+            - "null"
+        subtotal:
+          type:
+            - number
+            - "null"
+        discountPct:
+          type:
+            - number
+            - "null"
+        discountAmount:
+          type:
+            - number
+            - "null"
+        taxAmount:
+          type:
+            - number
+            - "null"
+        totalAmount:
+          type:
+            - number
+            - "null"
+        monthlyRecurring:
+          type:
+            - number
+            - "null"
+        annualRecurring:
+          type:
+            - number
+            - "null"
+        setupFee:
+          type:
+            - number
+            - "null"
+        lineItems:
+          type: array
+          items:
+            type: object
+            description: Single line item on a proposal.
+            additionalProperties: true
+    AcceptCrmProposalBody:
+      type: object
+      additionalProperties: true
+    CreateCrmContractBody:
+      type: object
+      required:
+        - accountId
+      properties:
+        accountId:
+          type: integer
+        dealId:
+          type:
+            - integer
+            - "null"
+        proposalId:
+          type:
+            - integer
+            - "null"
+        contractName:
+          type:
+            - string
+            - "null"
+        contractType:
+          type:
+            - string
+            - "null"
+        contractValue:
+          type:
+            - number
+            - "null"
+        monthlyValue:
+          type:
+            - number
+            - "null"
+        paymentTerms:
+          type:
+            - string
+            - "null"
+        startDate:
+          type:
+            - string
+            - "null"
+        endDate:
+          type:
+            - string
+            - "null"
+        renewalReminderDays:
+          type:
+            - integer
+            - "null"
+        autoRenew:
+          type:
+            - boolean
+            - "null"
+    UpdateCrmContractBody:
+      type: object
+      properties:
+        contractStatus:
+          type:
+            - string
+            - "null"
+        status:
+          type:
+            - string
+            - "null"
+        contractName:
+          type:
+            - string
+            - "null"
+        contractType:
+          type:
+            - string
+            - "null"
+        contractValue:
+          type:
+            - number
+            - "null"
+        monthlyValue:
+          type:
+            - number
+            - "null"
+        paymentTerms:
+          type:
+            - string
+            - "null"
+        startDate:
+          type:
+            - string
+            - "null"
+        endDate:
+          type:
+            - string
+            - "null"
+        renewalReminderDays:
+          type:
+            - integer
+            - "null"
+        autoRenew:
+          type:
+            - boolean
+            - "null"
+    CreateCrmOnboardingBody:
+      type: object
+      required:
+        - accountId
+      properties:
+        accountId:
+          type: integer
+        dealId:
+          type:
+            - integer
+            - "null"
+        onboardingNumber:
+          type:
+            - string
+            - "null"
+        primaryContactId:
+          type:
+            - integer
+            - "null"
+        onboardingStatus:
+          type:
+            - string
+            - "null"
+        status:
+          type:
+            - string
+            - "null"
+        currentPhase:
+          type:
+            - string
+            - "null"
+        overallProgressPct:
+          type:
+            - number
+            - "null"
+        progressPercent:
+          type:
+            - number
+            - "null"
+        kickoffDate:
+          type:
+            - string
+            - "null"
+        targetGoliveDate:
+          type:
+            - string
+            - "null"
+        targetGoLive:
+          type:
+            - string
+            - "null"
+        assignedTo:
+          type:
+            - integer
+            - "null"
+        ownerId:
+          type:
+            - integer
+            - "null"
+        slaDays:
+          type:
+            - integer
+            - "null"
+        notes:
+          type:
+            - string
+            - "null"
+    UpdateCrmOnboardingBody:
+      type: object
+      properties:
+        accountId:
+          type: integer
+        dealId:
+          type:
+            - integer
+            - "null"
+        onboardingNumber:
+          type:
+            - string
+            - "null"
+        primaryContactId:
+          type:
+            - integer
+            - "null"
+        onboardingStatus:
+          type:
+            - string
+            - "null"
+        status:
+          type:
+            - string
+            - "null"
+        currentPhase:
+          type:
+            - string
+            - "null"
+        overallProgressPct:
+          type:
+            - number
+            - "null"
+        progressPercent:
+          type:
+            - number
+            - "null"
+        kickoffDate:
+          type:
+            - string
+            - "null"
+        targetGoliveDate:
+          type:
+            - string
+            - "null"
+        targetGoLive:
+          type:
+            - string
+            - "null"
+        assignedTo:
+          type:
+            - integer
+            - "null"
+        ownerId:
+          type:
+            - integer
+            - "null"
+        slaDays:
+          type:
+            - integer
+            - "null"
+        notes:
+          type:
+            - string
+            - "null"
+    CreateCrmPartnerBody:
+      type: object
+      required:
+        - partnerName
+      properties:
+        partnerName:
+          type: string
+        partnerNumber:
+          type:
+            - string
+            - "null"
+        partnerType:
+          type:
+            - string
+            - "null"
+        partnerStatus:
+          type:
+            - string
+            - "null"
+        status:
+          type:
+            - string
+            - "null"
+        contactName:
+          type:
+            - string
+            - "null"
+        email:
+          type:
+            - string
+            - "null"
+        phone:
+          type:
+            - string
+            - "null"
+        whatsapp:
+          type:
+            - string
+            - "null"
+        city:
+          type:
+            - string
+            - "null"
+        state:
+          type:
+            - string
+            - "null"
+        commissionType:
+          type:
+            - string
+            - "null"
+        commissionPct:
+          type:
+            - number
+            - "null"
+        commissionPercent:
+          type:
+            - number
+            - "null"
+        commissionFixed:
+          type:
+            - number
+            - "null"
+        commissionOn:
+          type:
+            - string
+            - "null"
+    UpdateCrmPartnerBody:
+      type: object
+      properties:
+        partnerName:
+          type: string
+        partnerNumber:
+          type:
+            - string
+            - "null"
+        partnerType:
+          type:
+            - string
+            - "null"
+        partnerStatus:
+          type:
+            - string
+            - "null"
+        status:
+          type:
+            - string
+            - "null"
+        contactName:
+          type:
+            - string
+            - "null"
+        email:
+          type:
+            - string
+            - "null"
+        phone:
+          type:
+            - string
+            - "null"
+        whatsapp:
+          type:
+            - string
+            - "null"
+        city:
+          type:
+            - string
+            - "null"
+        state:
+          type:
+            - string
+            - "null"
+        commissionType:
+          type:
+            - string
+            - "null"
+        commissionPct:
+          type:
+            - number
+            - "null"
+        commissionPercent:
+          type:
+            - number
+            - "null"
+        commissionFixed:
+          type:
+            - number
+            - "null"
+        commissionOn:
+          type:
+            - string
+            - "null"
     ErrorResponse:
       type: object
       properties:

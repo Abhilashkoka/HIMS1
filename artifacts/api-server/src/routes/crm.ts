@@ -20,6 +20,8 @@ import {
   crmOnboardingTasksTable,
   crmPartnersTable,
   crmPartnerReferralsTable,
+  crmContractsTable,
+  crmAccountHealthScoresTable,
 } from "@workspace/db";
 import {
   and,
@@ -45,6 +47,10 @@ import {
   recomputeAccountHealthScore,
   recomputeAll as recomputeAllAccountHealthScores,
 } from "../services/crm/healthScoreService";
+import * as activityService from "../services/crm/activityService";
+import * as taskService from "../services/crm/taskService";
+import * as contractService from "../services/crm/contractService";
+import { branchVisibilityClause } from "../services/crm/crmUtils";
 import type { CrmActor } from "../services/crm/types";
 import { requireUserOrgId } from "../lib/tenant-scope";
 import { logger } from "../lib/logger";
@@ -211,6 +217,18 @@ async function isCampaignInOrg(orgId: number, id: number): Promise<boolean> {
 async function isLeadInOrg(orgId: number, id: number): Promise<boolean> {
   const [r] = await db.select({ id: crmLeadsTable.id }).from(crmLeadsTable)
     .where(and(eq(crmLeadsTable.id, id), eq(crmLeadsTable.orgId, orgId), isNull(crmLeadsTable.deletedAt)))
+    .limit(1);
+  return !!r;
+}
+async function isProposalInOrg(orgId: number, id: number): Promise<boolean> {
+  const [r] = await db.select({ id: crmProposalsTable.id }).from(crmProposalsTable)
+    .where(and(eq(crmProposalsTable.id, id), eq(crmProposalsTable.orgId, orgId)))
+    .limit(1);
+  return !!r;
+}
+async function isActivityInOrg(orgId: number, id: number): Promise<boolean> {
+  const [r] = await db.select({ id: crmActivitiesTable.id }).from(crmActivitiesTable)
+    .where(and(eq(crmActivitiesTable.id, id), eq(crmActivitiesTable.orgId, orgId)))
     .limit(1);
   return !!r;
 }
@@ -2970,6 +2988,548 @@ router.delete("/crm/partners/:id/referrals/:refId", async (req, res) => {
     .returning({ id: crmPartnerReferralsTable.id });
   if (!deleted) return notFound(res, "Referral");
   res.json({ ok: true });
+});
+
+// ===========================================================================
+// ACTIVITIES (calls, meetings, emails, notes)
+//
+// Wraps `services/crm/activityService` so callers get the same branch-scope
+// rules used by the schedulers and other services. Soft-delete here is a
+// hard delete because `crm_activities` does not carry a `deleted_at`
+// column — the service intentionally keeps the cleanup permanent so the
+// stale-deal scheduler does not keep counting removed touches.
+// ===========================================================================
+
+function buildActor(req: Request, orgId: number): CrmActor {
+  return {
+    userId: req.user!.userId,
+    orgId,
+    branchId: req.user?.branchId ?? null,
+    role: req.user?.role ?? null,
+  };
+}
+
+router.get("/crm/activities", async (req, res) => {
+  const orgId = requireUserOrgId(req, res); if (orgId === null) return;
+  const dealId = num(req.query.dealId) ?? undefined;
+  const accountId = num(req.query.accountId) ?? undefined;
+  const leadId = num(req.query.leadId) ?? undefined;
+  const { limit, offset } = parseLimitOffset(req);
+  const actor = buildActor(req, orgId);
+  const rows = await activityService.listActivities(actor, {
+    dealId: dealId ?? undefined,
+    accountId: accountId ?? undefined,
+    leadId: leadId ?? undefined,
+    limit,
+    offset,
+  });
+  // Mirror the same predicate set the service applies so the total count
+  // reflects the visibility-filtered result set, not the raw table.
+  const visibility = branchVisibilityClause(actor, {
+    branchId: crmActivitiesTable.branchId,
+    assignedTo: crmActivitiesTable.assignedTo,
+  });
+  const countConds = [eq(crmActivitiesTable.orgId, orgId)];
+  if (dealId) countConds.push(eq(crmActivitiesTable.dealId, dealId));
+  if (accountId) countConds.push(eq(crmActivitiesTable.accountId, accountId));
+  if (leadId) countConds.push(eq(crmActivitiesTable.leadId, leadId));
+  if (visibility) countConds.push(visibility);
+  const [{ value: total }] = await db.select({ value: count() })
+    .from(crmActivitiesTable).where(and(...countConds));
+  res.json({ rows, total: Number(total ?? 0), limit, offset });
+});
+
+router.get("/crm/activities/:id", async (req, res) => {
+  const orgId = requireUserOrgId(req, res); if (orgId === null) return;
+  const id = parseId(req.params.id); if (!id) return badId(res);
+  const row = await activityService.getActivity(buildActor(req, orgId), id);
+  if (!row) return notFound(res, "Activity");
+  res.json(row);
+});
+
+router.post("/crm/activities", async (req, res) => {
+  const orgId = requireUserOrgId(req, res); if (orgId === null) return;
+  const body = req.body ?? {};
+  const activityType = str(body.activityType);
+  if (!activityType) {
+    res.status(400).json({ error: "activityType is required", fields: { activityType: "Required" } });
+    return;
+  }
+
+  // Validate FKs against the caller's org. The service trusts its caller,
+  // so all cross-tenant checks live here at the route boundary.
+  const leadId = num(body.leadId) ?? null;
+  const accountId = num(body.accountId) ?? null;
+  const contactId = num(body.contactId) ?? null;
+  const dealId = num(body.dealId) ?? null;
+  const assignedTo = num(body.assignedTo) ?? null;
+  if (!(await validateOptionalFk(res, "leadId", leadId, id => isLeadInOrg(orgId, id)))) return;
+  if (!(await validateOptionalFk(res, "accountId", accountId, id => isAccountInOrg(orgId, id)))) return;
+  if (!(await validateOptionalFk(res, "contactId", contactId, id => isContactInOrg(orgId, id)))) return;
+  if (!(await validateOptionalFk(res, "dealId", dealId, id => isDealInOrg(orgId, id)))) return;
+  if (!(await validateOptionalFk(res, "assignedTo", assignedTo, id => isUserInOrg(orgId, id)))) return;
+
+  try {
+    const result = await activityService.createActivity(buildActor(req, orgId), {
+      activityType,
+      subject: str(body.subject) ?? null,
+      description: str(body.description) ?? null,
+      outcome: str(body.outcome) ?? null,
+      nextStep: str(body.nextStep) ?? null,
+      leadId,
+      accountId,
+      contactId,
+      dealId,
+      dueDate: tsValue(body.dueDate) ?? null,
+      isTask: bool(body.isTask) ?? false,
+      taskPriority: str(body.taskPriority) ?? null,
+      callDurationMins: num(body.callDurationMins) ?? null,
+      callDirection: str(body.callDirection) ?? null,
+      meetingNotes: str(body.meetingNotes) ?? null,
+      emailSubject: str(body.emailSubject) ?? null,
+      assignedTo,
+    });
+    res.status(201).json(result);
+  } catch (err) {
+    logger.error({ err, orgId }, "[CRM] activity create failed");
+    res.status(500).json({ error: "Failed to create activity" });
+  }
+});
+
+router.put("/crm/activities/:id", async (req, res) => {
+  const orgId = requireUserOrgId(req, res); if (orgId === null) return;
+  const id = parseId(req.params.id); if (!id) return badId(res);
+  const existing = await activityService.getActivity(buildActor(req, orgId), id);
+  if (!existing) return notFound(res, "Activity");
+
+  // The service layer does not expose update — activities are normally
+  // append-only. Allow narrow field updates (subject/description/outcome/
+  // nextStep/meetingNotes/dueDate/completedAt) here for the UI's edit-note
+  // affordance, scoped by the same tenant filters.
+  const body = req.body ?? {};
+  const updates: Partial<typeof crmActivitiesTable.$inferInsert> = {
+    updatedAt: nowIso(),
+  };
+  const sub = str(body.subject); if (sub !== undefined) updates.subject = sub;
+  const desc = str(body.description); if (desc !== undefined) updates.description = desc;
+  const out = str(body.outcome); if (out !== undefined) updates.outcome = out;
+  const ns = str(body.nextStep); if (ns !== undefined) updates.nextStep = ns;
+  const mn = str(body.meetingNotes); if (mn !== undefined) updates.meetingNotes = mn;
+  const dd = tsValue(body.dueDate); if (dd !== undefined) updates.dueDate = dd;
+  const ca = tsValue(body.completedAt); if (ca !== undefined) updates.completedAt = ca;
+  const status = str(body.activityStatus); if (status) updates.activityStatus = status;
+
+  const [updated] = await db.update(crmActivitiesTable).set(updates)
+    .where(and(
+      eq(crmActivitiesTable.id, id),
+      eq(crmActivitiesTable.orgId, orgId),
+    ))
+    .returning();
+  if (!updated) return notFound(res, "Activity");
+  res.json(updated);
+});
+
+router.delete("/crm/activities/:id", async (req, res) => {
+  const orgId = requireUserOrgId(req, res); if (orgId === null) return;
+  const id = parseId(req.params.id); if (!id) return badId(res);
+  const result = await activityService.softDeleteActivity(buildActor(req, orgId), id);
+  if (!result.updated) return notFound(res, "Activity");
+  res.json({ ok: true });
+});
+
+// ===========================================================================
+// TASKS
+//
+// Wraps `services/crm/taskService`. The `crm_tasks` row has a `status`
+// column rather than `deleted_at`, so DELETE flips the status to
+// "cancelled" — the closest soft-delete the schema supports without a
+// migration.
+// ===========================================================================
+
+router.get("/crm/tasks", async (req, res) => {
+  const orgId = requireUserOrgId(req, res); if (orgId === null) return;
+  const { limit, offset } = parseLimitOffset(req);
+  const statusRaw = String(req.query.status ?? "").trim();
+  const status = statusRaw ? statusRaw.split(",").map(s => s.trim()).filter(Boolean) : undefined;
+  const dealId = num(req.query.dealId) ?? undefined;
+  const accountId = num(req.query.accountId) ?? undefined;
+  const actor = buildActor(req, orgId);
+
+  // ?mine=1 narrows to the caller's own tasks. listMyTasks already pins
+  // assignedTo = actor.userId, so it bypasses the branch visibility join.
+  if (bool(req.query.mine)) {
+    const rows = await taskService.listMyTasks(actor, { status, limit, offset });
+    const mineConds = [eq(crmTasksTable.orgId, orgId), eq(crmTasksTable.assignedTo, actor.userId)];
+    if (status?.length) mineConds.push(inArray(crmTasksTable.status, status));
+    const [{ value: total }] = await db.select({ value: count() })
+      .from(crmTasksTable).where(and(...mineConds));
+    res.json({ rows, total: Number(total ?? 0), limit, offset });
+    return;
+  }
+  const rows = await taskService.listTasks(actor, {
+    status,
+    dealId: dealId ?? undefined,
+    accountId: accountId ?? undefined,
+    limit,
+    offset,
+  });
+  // Mirror taskService.listTasks predicates for an accurate total.
+  const visibility = branchVisibilityClause(actor, {
+    branchId: crmTasksTable.branchId,
+    assignedTo: crmTasksTable.assignedTo,
+  });
+  const countConds = [eq(crmTasksTable.orgId, orgId)];
+  if (status?.length) countConds.push(inArray(crmTasksTable.status, status));
+  if (dealId) countConds.push(eq(crmTasksTable.dealId, dealId));
+  if (accountId) countConds.push(eq(crmTasksTable.accountId, accountId));
+  if (visibility) countConds.push(visibility);
+  const [{ value: total }] = await db.select({ value: count() })
+    .from(crmTasksTable).where(and(...countConds));
+  res.json({ rows, total: Number(total ?? 0), limit, offset });
+});
+
+router.get("/crm/tasks/mine", async (req, res) => {
+  const orgId = requireUserOrgId(req, res); if (orgId === null) return;
+  const { limit, offset } = parseLimitOffset(req);
+  const statusRaw = String(req.query.status ?? "").trim();
+  const status = statusRaw ? statusRaw.split(",").map(s => s.trim()).filter(Boolean) : undefined;
+  const actor = buildActor(req, orgId);
+  const rows = await taskService.listMyTasks(actor, { status, limit, offset });
+  const mineConds = [eq(crmTasksTable.orgId, orgId), eq(crmTasksTable.assignedTo, actor.userId)];
+  if (status?.length) mineConds.push(inArray(crmTasksTable.status, status));
+  const [{ value: total }] = await db.select({ value: count() })
+    .from(crmTasksTable).where(and(...mineConds));
+  res.json({ rows, total: Number(total ?? 0), limit, offset });
+});
+
+router.get("/crm/tasks/:id", async (req, res) => {
+  const orgId = requireUserOrgId(req, res); if (orgId === null) return;
+  const id = parseId(req.params.id); if (!id) return badId(res);
+  const row = await taskService.getTask(buildActor(req, orgId), id);
+  if (!row) return notFound(res, "Task");
+  res.json(row);
+});
+
+router.post("/crm/tasks", async (req, res) => {
+  const orgId = requireUserOrgId(req, res); if (orgId === null) return;
+  const body = req.body ?? {};
+  const taskTitle = str(body.taskTitle);
+  if (!taskTitle) {
+    res.status(400).json({ error: "taskTitle is required", fields: { taskTitle: "Required" } });
+    return;
+  }
+  const leadId = num(body.leadId) ?? null;
+  const accountId = num(body.accountId) ?? null;
+  const dealId = num(body.dealId) ?? null;
+  const contactId = num(body.contactId) ?? null;
+  const assignedTo = num(body.assignedTo) ?? null;
+  const activityId = num(body.activityId) ?? null;
+  if (!(await validateOptionalFk(res, "leadId", leadId, id => isLeadInOrg(orgId, id)))) return;
+  if (!(await validateOptionalFk(res, "accountId", accountId, id => isAccountInOrg(orgId, id)))) return;
+  if (!(await validateOptionalFk(res, "dealId", dealId, id => isDealInOrg(orgId, id)))) return;
+  if (!(await validateOptionalFk(res, "contactId", contactId, id => isContactInOrg(orgId, id)))) return;
+  if (!(await validateOptionalFk(res, "assignedTo", assignedTo, id => isUserInOrg(orgId, id)))) return;
+  // activityId is an optional cross-link; the DB FK guarantees existence
+  // but not tenant. isActivityInOrg closes that gap.
+  if (!(await validateOptionalFk(res, "activityId", activityId, id => isActivityInOrg(orgId, id)))) return;
+
+  const priorityRaw = str(body.priority);
+  const priority = priorityRaw && ["low", "medium", "high", "urgent"].includes(priorityRaw)
+    ? (priorityRaw as "low" | "medium" | "high" | "urgent")
+    : undefined;
+
+  try {
+    const result = await taskService.createTask(buildActor(req, orgId), {
+      taskTitle,
+      taskDescription: str(body.taskDescription) ?? null,
+      taskType: str(body.taskType) ?? null,
+      priority,
+      dueDate: tsValue(body.dueDate) ?? null,
+      reminderMinutes: num(body.reminderMinutes) ?? null,
+      assignedTo,
+      leadId,
+      accountId,
+      dealId,
+      contactId,
+      activityId,
+    });
+    res.status(201).json(result);
+  } catch (err) {
+    logger.error({ err, orgId }, "[CRM] task create failed");
+    res.status(500).json({ error: "Failed to create task" });
+  }
+});
+
+router.put("/crm/tasks/:id", async (req, res) => {
+  const orgId = requireUserOrgId(req, res); if (orgId === null) return;
+  const id = parseId(req.params.id); if (!id) return badId(res);
+  const existing = await taskService.getTask(buildActor(req, orgId), id);
+  if (!existing) return notFound(res, "Task");
+
+  const body = req.body ?? {};
+  const updates: Partial<typeof crmTasksTable.$inferInsert> = {
+    updatedAt: nowIso(),
+  };
+  const tt = str(body.taskTitle); if (tt) updates.taskTitle = tt;
+  const td = str(body.taskDescription); if (td !== undefined) updates.taskDescription = td;
+  const ty = str(body.taskType); if (ty !== undefined) updates.taskType = ty;
+  const pr = str(body.priority); if (pr) updates.priority = pr;
+  const st = str(body.status); if (st) updates.status = st;
+  const dd = tsValue(body.dueDate); if (dd !== undefined) updates.dueDate = dd;
+  const rm = num(body.reminderMinutes); if (rm !== undefined) updates.reminderMinutes = rm;
+  const at = num(body.assignedTo);
+  if (at !== undefined && at !== null) {
+    if (!(await isUserInOrg(orgId, at))) {
+      res.status(400).json({ error: "Invalid assignedTo: user not in this organisation", fields: { assignedTo: "Invalid" } });
+      return;
+    }
+    updates.assignedTo = at;
+  }
+
+  const [updated] = await db.update(crmTasksTable).set(updates)
+    .where(and(
+      eq(crmTasksTable.id, id),
+      eq(crmTasksTable.orgId, orgId),
+    ))
+    .returning();
+  if (!updated) return notFound(res, "Task");
+  res.json(updated);
+});
+
+router.post("/crm/tasks/:id/complete", async (req, res) => {
+  const orgId = requireUserOrgId(req, res); if (orgId === null) return;
+  const id = parseId(req.params.id); if (!id) return badId(res);
+  const notes = str(req.body?.notes) ?? undefined;
+  const result = await taskService.completeTask(buildActor(req, orgId), id, notes ?? undefined);
+  if (!result.updated) return notFound(res, "Task");
+  res.json({ ok: true });
+});
+
+router.delete("/crm/tasks/:id", async (req, res) => {
+  const orgId = requireUserOrgId(req, res); if (orgId === null) return;
+  const id = parseId(req.params.id); if (!id) return badId(res);
+  // No `deleted_at` column on crm_tasks — flip status to "cancelled" as a
+  // soft-delete equivalent. Scoped by orgId; branch visibility is enforced
+  // by the prior getTask call.
+  const existing = await taskService.getTask(buildActor(req, orgId), id);
+  if (!existing) return notFound(res, "Task");
+  await db.update(crmTasksTable)
+    .set({ status: "cancelled", updatedAt: nowIso() })
+    .where(and(eq(crmTasksTable.id, id), eq(crmTasksTable.orgId, orgId)));
+  res.json({ ok: true });
+});
+
+// ===========================================================================
+// CONTRACTS
+//
+// Wraps `services/crm/contractService`. Most contracts are spawned by
+// `acceptProposal`; this exposes the standalone CRUD plus the renewal
+// helpers used by the daily scheduler. Soft-delete here flips the
+// contract status to "cancelled" via the service.
+// ===========================================================================
+
+router.get("/crm/contracts", async (req, res) => {
+  const orgId = requireUserOrgId(req, res); if (orgId === null) return;
+  const { limit, offset } = parseLimitOffset(req);
+  const accountId = num(req.query.accountId) ?? undefined;
+  const actor = buildActor(req, orgId);
+  const rows = await contractService.listContracts(actor, {
+    accountId: accountId ?? undefined,
+    limit,
+    offset,
+  });
+  // Mirror contractService.listContracts predicates so total reflects the
+  // visibility-filtered set rather than just this page.
+  const visibility = branchVisibilityClause(actor, {
+    branchId: crmContractsTable.branchId,
+  });
+  const countConds = [eq(crmContractsTable.orgId, orgId)];
+  if (accountId) countConds.push(eq(crmContractsTable.accountId, accountId));
+  if (visibility) countConds.push(visibility);
+  const [{ value: total }] = await db.select({ value: count() })
+    .from(crmContractsTable).where(and(...countConds));
+  res.json({ rows, total: Number(total ?? 0), limit, offset });
+});
+
+router.get("/crm/contracts/:id", async (req, res) => {
+  const orgId = requireUserOrgId(req, res); if (orgId === null) return;
+  const id = parseId(req.params.id); if (!id) return badId(res);
+  const row = await contractService.getContract(buildActor(req, orgId), id);
+  if (!row) return notFound(res, "Contract");
+  res.json(row);
+});
+
+router.post("/crm/contracts", async (req, res) => {
+  const orgId = requireUserOrgId(req, res); if (orgId === null) return;
+  const body = req.body ?? {};
+  const accountId = parseId(body.accountId);
+  if (!accountId) {
+    res.status(400).json({ error: "accountId is required", fields: { accountId: "Required" } });
+    return;
+  }
+  if (!(await isAccountInOrg(orgId, accountId))) {
+    res.status(400).json({ error: "Invalid accountId: account not in this organisation", fields: { accountId: "Invalid" } });
+    return;
+  }
+  const dealId = num(body.dealId) ?? null;
+  const proposalId = num(body.proposalId) ?? null;
+  if (!(await validateOptionalFk(res, "dealId", dealId, id => isDealInOrg(orgId, id)))) return;
+  // Tenant-isolation: never trust an externally supplied proposalId.
+  // The DB FK guarantees the row exists but not that it belongs to the
+  // caller's org; isProposalInOrg closes that gap.
+  if (!(await validateOptionalFk(res, "proposalId", proposalId, id => isProposalInOrg(orgId, id)))) return;
+
+  try {
+    const result = await contractService.createContract(buildActor(req, orgId), {
+      accountId,
+      dealId: dealId ?? null,
+      proposalId,
+      contractName: str(body.contractName) ?? null,
+      contractType: str(body.contractType) ?? null,
+      contractValue: num(body.contractValue) ?? null,
+      monthlyValue: num(body.monthlyValue) ?? null,
+      paymentTerms: str(body.paymentTerms) ?? null,
+      startDate: dateStr(body.startDate) ?? null,
+      endDate: dateStr(body.endDate) ?? null,
+      renewalReminderDays: num(body.renewalReminderDays) ?? undefined,
+      autoRenew: bool(body.autoRenew) ?? undefined,
+    });
+    res.status(201).json(result);
+  } catch (err) {
+    logger.error({ err, orgId }, "[CRM] contract create failed");
+    res.status(500).json({ error: "Failed to create contract" });
+  }
+});
+
+router.put("/crm/contracts/:id", async (req, res) => {
+  const orgId = requireUserOrgId(req, res); if (orgId === null) return;
+  const id = parseId(req.params.id); if (!id) return badId(res);
+  const existing = await contractService.getContract(buildActor(req, orgId), id);
+  if (!existing) return notFound(res, "Contract");
+
+  const body = req.body ?? {};
+  const status = str(body.contractStatus) ?? str(body.status);
+  if (status) {
+    const r = await contractService.updateContractStatus(buildActor(req, orgId), id, status);
+    if (!r.updated) return notFound(res, "Contract");
+  }
+
+  // Service only exposes status updates; allow narrow field edits here for
+  // the renewals UI. Anything not in this allowlist is ignored.
+  const updates: Partial<typeof crmContractsTable.$inferInsert> = {
+    updatedAt: nowIso(),
+  };
+  const cn = str(body.contractName); if (cn !== undefined) updates.contractName = cn;
+  const ct = str(body.contractType); if (ct !== undefined) updates.contractType = ct;
+  const pt = str(body.paymentTerms); if (pt !== undefined) updates.paymentTerms = pt;
+  const cv = decimal(body.contractValue); if (cv !== undefined) updates.contractValue = cv;
+  const mv = decimal(body.monthlyValue); if (mv !== undefined) updates.monthlyValue = mv;
+  const sd = dateStr(body.startDate); if (sd !== undefined) updates.startDate = sd;
+  const ed = dateStr(body.endDate); if (ed !== undefined) updates.endDate = ed;
+  const rrd = num(body.renewalReminderDays); if (rrd !== undefined) updates.renewalReminderDays = rrd;
+  const ar = bool(body.autoRenew); if (ar !== undefined) updates.autoRenew = ar;
+
+  await db.update(crmContractsTable).set(updates)
+    .where(and(eq(crmContractsTable.id, id), eq(crmContractsTable.orgId, orgId)));
+  const fresh = await contractService.getContract(buildActor(req, orgId), id);
+  res.json(fresh);
+});
+
+router.delete("/crm/contracts/:id", async (req, res) => {
+  const orgId = requireUserOrgId(req, res); if (orgId === null) return;
+  const id = parseId(req.params.id); if (!id) return badId(res);
+  // No `deleted_at` column on crm_contracts — soft-delete is "cancelled"
+  // via the service so the renewal scheduler stops surfacing it.
+  const existing = await contractService.getContract(buildActor(req, orgId), id);
+  if (!existing) return notFound(res, "Contract");
+  const r = await contractService.updateContractStatus(buildActor(req, orgId), id, "cancelled");
+  if (!r.updated) return notFound(res, "Contract");
+  res.json({ ok: true });
+});
+
+// ===========================================================================
+// HEALTH SCORES (account-level)
+//
+// Per-account snapshot/recompute already live near the top of this router
+// (see `/crm/accounts/:id/health` and `/crm/accounts/:id/health/recompute`).
+// This list endpoint surfaces the latest scores across all in-scope
+// accounts so the customer-success dashboard can render its leaderboard
+// without N+1 round-trips.
+// ===========================================================================
+
+router.get("/crm/health", async (req, res) => {
+  const orgId = requireUserOrgId(req, res); if (orgId === null) return;
+  const { limit, offset } = parseLimitOffset(req);
+  const grade = str(req.query.grade);
+  const churnRisk = str(req.query.churnRisk);
+  const actor = buildActor(req, orgId);
+
+  // Apply the same branch visibility rules every CRM list honours. The
+  // helper returns `undefined` for HQ-roles (full org visibility) and a
+  // branch-or-shared OR clause otherwise.
+  const visibility = branchVisibilityClause(actor, {
+    branchId: crmAccountsTable.branchId,
+    visibility: crmAccountsTable.visibility,
+  });
+
+  // `crm_account_health_scores` is append-only — every recompute inserts a
+  // new row. `DISTINCT ON (account_id)` collapses the table to the most
+  // recent snapshot per account before we paginate, so callers see one row
+  // per account instead of every historical sample.
+  //
+  // The query intentionally does NOT alias the tables: the `visibility`
+  // SQL produced by `branchVisibilityClause` references the underlying
+  // `crm_accounts` columns directly, so an alias would surface as an
+  // "invalid reference to FROM-clause entry" at runtime for branch-scoped
+  // users. All filters use parameter binding to stay injection-safe.
+  const conds: SQL[] = [
+    sql`crm_account_health_scores.org_id = ${orgId}`,
+    sql`crm_accounts.org_id = ${orgId}`,
+    sql`crm_accounts.deleted_at is null`,
+  ];
+  if (visibility) conds.push(sql`(${visibility})`);
+  if (grade) conds.push(sql`crm_account_health_scores.score_grade = ${grade}`);
+  if (churnRisk) conds.push(sql`crm_account_health_scores.churn_risk = ${churnRisk}`);
+  const whereSql = sql.join(conds, sql` and `);
+
+  // Real total = number of distinct visible accounts that have at least
+  // one health snapshot matching the filters. Counting on the same join
+  // and predicate set keeps it consistent with the page query.
+  const [pageResult, totalResult] = await Promise.all([
+    db.execute(sql`
+      select latest.* from (
+        select distinct on (crm_account_health_scores.account_id)
+          crm_account_health_scores.id,
+          crm_account_health_scores.account_id        as "accountId",
+          crm_accounts.account_name                   as "accountName",
+          crm_account_health_scores.composite_score   as "compositeScore",
+          crm_account_health_scores.score_grade       as "scoreGrade",
+          crm_account_health_scores.churn_risk        as "churnRisk",
+          crm_account_health_scores.upsell_opportunity as "upsellOpportunity",
+          crm_account_health_scores.trend,
+          crm_account_health_scores.computed_at       as "computedAt"
+        from crm_account_health_scores
+        inner join crm_accounts
+          on crm_accounts.id = crm_account_health_scores.account_id
+        where ${whereSql}
+        order by crm_account_health_scores.account_id,
+                 crm_account_health_scores.computed_at desc
+      ) as latest
+      order by latest."computedAt" desc
+      limit ${limit} offset ${offset}
+    `),
+    db.execute(sql`
+      select count(distinct crm_account_health_scores.account_id)::int as "total"
+      from crm_account_health_scores
+      inner join crm_accounts
+        on crm_accounts.id = crm_account_health_scores.account_id
+      where ${whereSql}
+    `),
+  ]);
+  const rows = (pageResult as unknown as { rows: Array<Record<string, unknown>> }).rows ?? [];
+  const totalRows = (totalResult as unknown as { rows: Array<{ total: number }> }).rows ?? [];
+  const total = Number(totalRows[0]?.total ?? 0);
+  res.json({ rows, total, limit, offset });
 });
 
 // ===========================================================================

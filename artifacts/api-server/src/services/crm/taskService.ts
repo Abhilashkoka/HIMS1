@@ -104,7 +104,7 @@ export async function getTask(
 
 export async function listMyTasks(
   actor: CrmActor,
-  opts: { status?: string[]; limit?: number } = {},
+  opts: { status?: string[]; limit?: number; offset?: number } = {},
 ): Promise<Array<typeof crmTasksTable.$inferSelect>> {
   const conds = [
     eq(crmTasksTable.orgId, actor.orgId),
@@ -115,12 +115,13 @@ export async function listMyTasks(
     .select()
     .from(crmTasksTable)
     .where(and(...conds))
-    .limit(opts.limit ?? 50);
+    .limit(opts.limit ?? 50)
+    .offset(opts.offset ?? 0);
 }
 
 export async function listTasks(
   actor: CrmActor,
-  opts: { status?: string[]; dealId?: number; accountId?: number; limit?: number } = {},
+  opts: { status?: string[]; dealId?: number; accountId?: number; limit?: number; offset?: number } = {},
 ): Promise<Array<typeof crmTasksTable.$inferSelect>> {
   const conds = [eq(crmTasksTable.orgId, actor.orgId)];
   if (opts.status?.length) conds.push(inArray(crmTasksTable.status, opts.status));
@@ -135,7 +136,8 @@ export async function listTasks(
     .select()
     .from(crmTasksTable)
     .where(and(...conds))
-    .limit(opts.limit ?? 50);
+    .limit(opts.limit ?? 50)
+    .offset(opts.offset ?? 0);
 }
 
 /** Used by the daily overdue scheduler. */

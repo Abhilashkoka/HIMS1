@@ -101,7 +101,7 @@ export async function markContractRenewalDue(
 
 export async function listContracts(
   actor: CrmActor,
-  opts: { accountId?: number; limit?: number } = {},
+  opts: { accountId?: number; limit?: number; offset?: number } = {},
 ): Promise<Array<typeof crmContractsTable.$inferSelect>> {
   const visibility = branchVisibilityClause(actor, {
     branchId: crmContractsTable.branchId,
@@ -113,7 +113,8 @@ export async function listContracts(
     .select()
     .from(crmContractsTable)
     .where(and(...conds))
-    .limit(opts.limit ?? 50);
+    .limit(opts.limit ?? 50)
+    .offset(opts.offset ?? 0);
 }
 
 export async function getContract(
