@@ -46,6 +46,22 @@ const baseRetentionStats: Omit<
 
 let retentionStats: RetentionStats;
 
+// Task #543: the API-replica uptime badge that used to live inline on
+// this page now comes from the shared <ApiReplicaUptime /> component
+// (Task #493), which fetches its own dedicated
+// /public-api/system/uptime endpoint instead of reading
+// `processUptimeMs` off the retention-stats payload. This fixture
+// drives that endpoint so the existing Task #425 badge tests can keep
+// asserting on the rendered badge. Defaults to `null` so tests that
+// don't opt in get no badge (the catch-all stub returns this as a 404
+// equivalent — an empty payload — which the component treats as
+// "hide the badge").
+let systemUptime: {
+  processUptimeMs: number;
+  startedAt: string;
+  replicaId: string | null;
+} | null = null;
+
 // Task #484 — captured POST bodies sent to the filter-rescue
 // instrumentation endpoint, plus the canned response served for the
 // top-3 GET. Tests reset both in afterEach via the global cleanup.
@@ -374,6 +390,16 @@ vi.mock("@/lib/authFetch", () => ({
         filters: { actorUserId: null, viewName: "", action: "all" },
       });
     }
+    // Task #543: the shared <ApiReplicaUptime /> badge that the
+    // Webhooks page now renders fetches from this dedicated endpoint
+    // instead of pulling `processUptimeMs` off the retention-stats
+    // payload. Tests opt in by assigning `systemUptime`; the default
+    // `null` returns an empty payload so the badge stays hidden,
+    // matching the original "no inline badge" behaviour for cases
+    // that don't care about the chrome here.
+    if (url.includes("/public-api/system/uptime")) {
+      return systemUptime ? json(systemUptime) : json({});
+    }
     if (url.includes("/retention-stats")) return json(retentionStats);
     if (url.includes("/deliveries")) return json(deliveriesListResponse);
     if (url.includes("/default-view")) return json(defaultViewResponse);
@@ -689,6 +715,10 @@ describe("WebhookSubscriptions retention staleness", () => {
     // initializer re-reads org-scope rows from that test's own LS
     // setup on the first /saved-views access.
     mockSharedRows = null;
+    // Task #543: reset the system-uptime fixture so tests that opt
+    // in to the badge don't bleed their payload into unrelated cases
+    // (which expect the badge to stay hidden by default).
+    systemUptime = null;
   });
 
   it("shows a relative time alongside the absolute timestamp when the purger is healthy", async () => {
@@ -734,6 +764,18 @@ describe("WebhookSubscriptions retention staleness", () => {
       purgedCount: 1,
       totalDeliveries: 1,
       processUptimeMs: uptimeMs,
+    };
+    // Task #543: the badge now reads from the shared
+    // <ApiReplicaUptime /> component's dedicated endpoint instead of
+    // pulling `processUptimeMs` off the retention payload, so seed
+    // the matching fixture. `startedAt` is the wall-clock value the
+    // shared component renders in its hover tooltip — keep it
+    // aligned with `Date.now() - uptimeMs` so this test's
+    // `expectedStart` assertion below still matches.
+    systemUptime = {
+      processUptimeMs: uptimeMs,
+      startedAt: new Date(NOW - uptimeMs).toISOString(),
+      replicaId: null,
     };
 
     try {
@@ -781,6 +823,18 @@ describe("WebhookSubscriptions retention staleness", () => {
       // Cast to satisfy the fixture type while exercising the
       // defensive `typeof === 'number'` guard in the component.
       processUptimeMs: undefined as unknown as number,
+    };
+    // Task #543: the badge now reads from the shared
+    // <ApiReplicaUptime /> component's dedicated endpoint, so
+    // exercise the same "non-numeric processUptimeMs" malformed-
+    // payload contract there too — relying on the default null
+    // fixture would only test the "endpoint returned `{}`" path
+    // and miss the explicit invalid-uptime branch this test was
+    // originally written to cover.
+    systemUptime = {
+      processUptimeMs: undefined as unknown as number,
+      startedAt: new Date(NOW - 60_000).toISOString(),
+      replicaId: null,
     };
 
     renderPage();
