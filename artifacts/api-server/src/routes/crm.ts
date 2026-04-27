@@ -35,11 +35,15 @@ import {
 } from "drizzle-orm";
 import { requireAuth, requirePermission } from "../middleware/auth";
 import { crmAutoSeed } from "../middleware/crm-auto-seed";
-import { crmHealthRecomputeLimiter } from "../middleware/rate-limit";
+import {
+  crmHealthRecomputeLimiter,
+  crmHealthRecomputeAllLimiter,
+} from "../middleware/rate-limit";
 import { seedCrmForOrg, _resetCrmSeedCache } from "../services/crm-seed";
 import {
   getAccountHealthSnapshot,
   recomputeAccountHealthScore,
+  recomputeAll as recomputeAllAccountHealthScores,
 } from "../services/crm/healthScoreService";
 import type { CrmActor } from "../services/crm/types";
 import { requireUserOrgId } from "../lib/tenant-scope";
@@ -437,6 +441,94 @@ router.post(
         "[CRM HealthScore] Manual recompute failed",
       );
       res.status(500).json({ error: "Health score recompute failed" });
+    }
+  },
+);
+
+/**
+ * Gate `POST /crm/health/recompute-all` to org-wide admins. Runs *before*
+ * the bulk limiter so a non-admin in the same org cannot exhaust the
+ * 30-minute-per-org quota and lock real admins out — earlier we ran the
+ * role check inside the handler, which let any authenticated user consume
+ * a limiter slot on their way to the 403, effectively a denial-of-service
+ * on the admin control plane.
+ */
+function requireOrgAdminForBulkRecompute(
+  req: Request,
+  res: Response,
+  next: () => void,
+): void {
+  if (!req.user) {
+    res.status(401).json({ error: "Authentication required" });
+    return;
+  }
+  const role = req.user.role;
+  if (role !== "org_admin" && role !== "super_admin") {
+    res.status(403).json({
+      error: "Only org admins can recompute every account's health score",
+    });
+    return;
+  }
+  next();
+}
+
+/**
+ * POST /api/crm/health/recompute-all
+ *
+ * Admin-triggered bulk health-score refresh. Walks every customer account in
+ * the caller's org that has an `hmis_org_id` and recomputes the AI score for
+ * each one, exactly like the nightly scheduler — but on demand.
+ *
+ * Why this exists
+ * ---------------
+ * The per-account "Refresh" affordance on Account 360 covers the rep
+ * workflow. Ops / customer-success leaders occasionally need to force a
+ * fresh recompute across the whole book (e.g. after the AI service was
+ * down all night and the scheduler skipped a window, or after a pricing
+ * change that invalidates the engagement signals). Without this, the only
+ * options were waiting for the 02:00 UTC tick or shelling in to call
+ * `recomputeAll` directly.
+ *
+ * Middleware order matters
+ * ------------------------
+ * `requireAuth` (router-level) → `requireOrgAdminForBulkRecompute` →
+ * `crmHealthRecomputeAllLimiter` → handler. The admin gate has to run
+ * before the limiter so a non-admin's rejected request never burns a
+ * limiter slot for the org. The limiter still sits after auth so it can
+ * key off `req.user.orgId`.
+ *
+ * Authorization
+ * -------------
+ * Restricted to `org_admin` / `super_admin` and scoped to the caller's
+ * `orgId`. An admin from one tenant cannot trigger work in another. We do
+ * NOT honour any body-level org override — the caller's JWT is the only
+ * source of truth for which org gets recomputed.
+ *
+ * Rate limiting
+ * -------------
+ * One run per 30 minutes per org via `crmHealthRecomputeAllLimiter`.
+ */
+router.post(
+  "/crm/health/recompute-all",
+  requireOrgAdminForBulkRecompute,
+  crmHealthRecomputeAllLimiter,
+  async (req: Request, res: Response) => {
+    const orgId = requireUserOrgId(req, res);
+    if (orgId === null) return;
+
+    try {
+      const tally = await recomputeAllAccountHealthScores(orgId);
+      logger.info(
+        { orgId, ...tally, userId: req.user?.userId },
+        "[CRM HealthScore] Bulk recompute completed",
+      );
+      res.json({ ...tally });
+    } catch (err) {
+      logger.error(
+        { err, orgId },
+        "[CRM HealthScore] Bulk recompute failed",
+      );
+      res.status(500).json({ error: "Bulk health score recompute failed" });
     }
   },
 );

@@ -256,6 +256,35 @@ export function useRecomputeAccountHealth(
   });
 }
 
+/**
+ * Admin-triggered bulk health-score recompute. Runs the same job as the
+ * nightly scheduler but for the caller's org only, returning a tally of how
+ * many accounts succeeded vs. failed. The endpoint is gated to org admins
+ * and rate-limited to one run per 30 minutes per org server-side; the hook
+ * just surfaces the result and invalidates every cached account/health
+ * query so the rest of the CRM picks up fresh numbers.
+ */
+export type RecomputeAllAccountHealthResult = Awaited<
+  ReturnType<typeof accountsApi.recomputeAllHealth>
+>;
+
+export function useRecomputeAllAccountHealth(
+  opts?: UseMutationOptions<RecomputeAllAccountHealthResult, ApiError, void>,
+) {
+  const qc = useQueryClient();
+  return useMutation<RecomputeAllAccountHealthResult, ApiError, void>({
+    mutationFn: () => accountsApi.recomputeAllHealth(),
+    ...opts,
+    onSuccess: (data, vars, m, c) => {
+      // Every account's health snapshot may have changed — invalidate the
+      // whole CRM namespace rather than enumerate per-account keys we don't
+      // know about on the client.
+      invalidateAllCrm(qc);
+      opts?.onSuccess?.(data, vars, m, c);
+    },
+  });
+}
+
 export function useCreateAccount(opts?: UseMutationOptions<CrmAccount, ApiError, Partial<CrmAccount>>) {
   const qc = useQueryClient();
   return useMutation<CrmAccount, ApiError, Partial<CrmAccount>>({

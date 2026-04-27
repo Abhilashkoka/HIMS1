@@ -54,3 +54,39 @@ export const crmHealthRecomputeLimiter = rateLimit({
     error: "Too many health-score refreshes for this account. Please wait a few minutes before trying again.",
   },
 });
+
+/**
+ * Bulk health-score recomputes (POST /api/crm/health/recompute-all) walk
+ * every customer account in the caller's org and call the AI scoring service
+ * for each one. The nightly scheduler already covers the common case; this
+ * endpoint is the manual escape hatch for ops/CS leaders after an outage or
+ * pricing change.
+ *
+ * We cap it at one run per 30 minutes per org so that:
+ *   - two admins clicking the button in quick succession can't double-bill
+ *     the AI provider,
+ *   - the rate is keyed off the org (not the user) — switching admins does
+ *     not unlock a fresh budget,
+ *   - org_admins from different tenants don't share a quota.
+ *
+ * The handler still requires the caller to be an org_admin / super_admin and
+ * scopes the recompute to their orgId — the limiter is the abuse guard, not
+ * the authorization boundary.
+ */
+export const crmHealthRecomputeAllLimiter = rateLimit({
+  windowMs: 30 * 60 * 1000,
+  limit: 1,
+  standardHeaders: "draft-7",
+  legacyHeaders: false,
+  keyGenerator: (req: Request) => {
+    const orgId = (req as any).user?.orgId;
+    if (typeof orgId === "number") return `org:${orgId}`;
+    // Fall back to IP for unauthenticated / legacy tokens so we still enforce
+    // some ceiling. The handler will reject these before doing real work.
+    return `ip:${ipKeyGenerator(req.ip ?? "")}`;
+  },
+  message: {
+    error:
+      "A bulk health-score recompute was already triggered for your organisation recently. Please wait before running it again.",
+  },
+});

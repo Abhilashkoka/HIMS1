@@ -1,12 +1,16 @@
 // /crm/reports — lists the canonical CRM report endpoints and runs a
-// /forecast query in a side panel for the selected period.
+// /forecast query in a side panel for the selected period. Org admins
+// also see a small "Customer success admin" panel that can force a
+// fresh AI health-score recompute across every account in the org.
 import { useState } from "react";
-import { BarChart3, Brain, ExternalLink, RefreshCw } from "lucide-react";
+import { BarChart3, Brain, ExternalLink, HeartPulse, RefreshCw } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
-import { useForecast } from "@/lib/crm/hooks";
+import { useForecast, useRecomputeAllAccountHealth } from "@/lib/crm/hooks";
 import { STATIC_REPORT_CATALOG } from "@/lib/crm/api";
+import { usePermission } from "@/hooks/usePermission";
+import { useToast } from "@/hooks/use-toast";
 import { Loading, PageBody, PageHeader, formatMoney, apiErrorMessage } from "./components/shared";
 import { CrmSubNav } from "./components/CrmSubNav";
 
@@ -15,6 +19,31 @@ const PERIODS = ["this_quarter", "next_quarter", "this_year"];
 export default function CrmReports() {
   const [period, setPeriod] = useState("this_quarter");
   const forecast = useForecast({ period });
+  const { isAdmin } = usePermission();
+  const { toast } = useToast();
+  // Admin-only bulk recompute: server enforces role + a 30-min-per-org rate
+  // limit, so the UI just surfaces the tally / error and lets the rest of
+  // the app re-fetch via the hook's invalidations.
+  const recomputeAll = useRecomputeAllAccountHealth({
+    onSuccess: (data) => {
+      toast({
+        title: "Health scores refreshed",
+        description:
+          data.total === 0
+            ? "No customer accounts are linked to an HMIS org yet — nothing to recompute."
+            : data.failed === 0
+            ? `Recomputed ${data.ok} of ${data.total} account${data.total === 1 ? "" : "s"}.`
+            : `Recomputed ${data.ok} of ${data.total} account${data.total === 1 ? "" : "s"} — ${data.failed} failed.`,
+      });
+    },
+    onError: (err) => {
+      toast({
+        variant: "destructive",
+        title: "Couldn't recompute health scores",
+        description: err.body?.error ?? err.message,
+      });
+    },
+  });
 
   return (
     <div className="flex h-full flex-col">
@@ -59,6 +88,7 @@ export default function CrmReports() {
             })}
           </div>
 
+          <div className="space-y-4">
           <Card>
             <CardHeader className="pb-3">
               <CardTitle className="text-base flex items-center gap-2">
@@ -112,6 +142,41 @@ export default function CrmReports() {
               })()}
             </CardContent>
           </Card>
+
+          {isAdmin && (
+            <Card data-testid="card-health-recompute-all">
+              <CardHeader className="pb-3">
+                <CardTitle className="text-base flex items-center gap-2">
+                  <HeartPulse className="h-4 w-4 text-rose-500" />
+                  Customer success admin
+                </CardTitle>
+                <CardDescription>
+                  Force a fresh AI health-score recompute for every customer
+                  account in your org. Limited to once every 30 minutes.
+                </CardDescription>
+              </CardHeader>
+              <CardContent className="space-y-2">
+                <Button
+                  size="sm"
+                  variant="outline"
+                  onClick={() => recomputeAll.mutate()}
+                  disabled={recomputeAll.isPending}
+                  data-testid="button-recompute-all-health"
+                  title="Trigger the same job the nightly scheduler runs"
+                >
+                  <RefreshCw
+                    className={`h-3.5 w-3.5 mr-2 ${recomputeAll.isPending ? "animate-spin" : ""}`}
+                  />
+                  {recomputeAll.isPending ? "Recomputing…" : "Recompute all health scores"}
+                </Button>
+                <p className="text-xs text-muted-foreground">
+                  Use after an AI service outage or a pricing change that
+                  invalidates engagement signals.
+                </p>
+              </CardContent>
+            </Card>
+          )}
+          </div>
         </div>
       </PageBody>
     </div>

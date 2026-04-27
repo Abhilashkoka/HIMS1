@@ -530,6 +530,18 @@ export const accountsApi = {
       churnRisk: string | null;
       source: "ai_service" | "fallback" | "skipped";
     }>(`/accounts/${id}/health/recompute`),
+  /**
+   * Admin-only bulk health-score recompute. Walks every customer account in
+   * the caller's org, exactly like the nightly scheduler. Server enforces
+   * org_admin / super_admin role and a 30-minute-per-org rate limit; the UI
+   * surfaces the resulting tally as a toast.
+   */
+  recomputeAllHealth: () =>
+    post<{
+      ok: number;
+      failed: number;
+      total: number;
+    }>(`/health/recompute-all`),
   assign: (id: number, body: { userId: number }) => post<CrmAccount>(`/accounts/${id}/assign`, body),
 };
 

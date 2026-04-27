@@ -246,23 +246,35 @@ export async function getAccountHealthSnapshot(
 
 /**
  * Recompute health scores for every customer account that has an hmis_org_id.
- * Called by the nightly scheduler. Returns a {ok, failed, total} tally.
+ *
+ * Called by the nightly scheduler (no `orgId` arg → every customer account
+ * across every org) and by the admin-triggered bulk refresh in
+ * `POST /api/crm/health/recompute-all` (with `orgId` set → scoped to the
+ * caller's org so an admin can never trigger work in another tenant).
+ *
+ * Returns a `{ok, failed, total}` tally — `total` is the number of accounts
+ * the run picked up before any AI calls; `ok + failed` may be less than
+ * `total` only if `recomputeAccountHealthScore` itself throws synchronously,
+ * but in practice every per-account error is caught here so the two sides
+ * match.
  */
-export async function recomputeAll(): Promise<{
+export async function recomputeAll(orgId?: number): Promise<{
   ok: number;
   failed: number;
   total: number;
 }> {
+  const filters = [
+    eq(crmAccountsTable.accountCategory, "customer"),
+    isNull(crmAccountsTable.deletedAt),
+    sql`${crmAccountsTable.hmisOrgId} is not null`,
+  ];
+  if (typeof orgId === "number") {
+    filters.push(eq(crmAccountsTable.orgId, orgId));
+  }
   const accounts = await db
     .select()
     .from(crmAccountsTable)
-    .where(
-      and(
-        eq(crmAccountsTable.accountCategory, "customer"),
-        isNull(crmAccountsTable.deletedAt),
-        sql`${crmAccountsTable.hmisOrgId} is not null`,
-      ),
-    );
+    .where(and(...filters));
   let ok = 0;
   let failed = 0;
   for (const acc of accounts) {
