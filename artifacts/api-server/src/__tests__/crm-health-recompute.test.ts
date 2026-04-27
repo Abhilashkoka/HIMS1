@@ -48,6 +48,24 @@ vi.mock("@workspace/db", () => {
     orgId: { name: "org_id" },
     deletedAt: { name: "deleted_at" },
   } as any;
+  // The CRM routes module references many tables at import time (the list
+  // selectors build column maps eagerly). The recompute route itself only
+  // touches `crmAccountsTable`, but we still need every name the module
+  // dereferences, otherwise import fails before any test runs. Use a
+  // Proxy that vivifies any column access on demand.
+  const tableProxy = (name: string) =>
+    new Proxy(
+      { _: { name } },
+      {
+        get: (target, prop: string | symbol) => {
+          const cache = target as any;
+          if (prop in cache) return cache[prop as any];
+          const stub = { name: String(prop) };
+          cache[prop as any] = stub;
+          return stub;
+        },
+      },
+    );
   return {
     db: {
       select: () => ({
@@ -66,7 +84,24 @@ vi.mock("@workspace/db", () => {
       }),
     },
     crmAccountsTable,
-    authBranchesTable: { id: { name: "id" } } as any,
+    authBranchesTable: tableProxy("auth_branches"),
+    authUsersTable: tableProxy("auth_users"),
+    crmLeadsTable: tableProxy("crm_leads"),
+    crmContactsTable: tableProxy("crm_contacts"),
+    crmDealsTable: tableProxy("crm_deals"),
+    crmDealStageHistoryTable: tableProxy("crm_deal_stage_history"),
+    crmPipelinesTable: tableProxy("crm_pipelines"),
+    crmPipelineStagesTable: tableProxy("crm_pipeline_stages"),
+    crmActivitiesTable: tableProxy("crm_activities"),
+    crmTasksTable: tableProxy("crm_tasks"),
+    crmCampaignsTable: tableProxy("crm_campaigns"),
+    crmCampaignRecipientsTable: tableProxy("crm_campaign_recipients"),
+    crmProposalsTable: tableProxy("crm_proposals"),
+    crmProposalLineItemsTable: tableProxy("crm_proposal_line_items"),
+    crmOnboardingsTable: tableProxy("crm_onboardings"),
+    crmOnboardingTasksTable: tableProxy("crm_onboarding_tasks"),
+    crmPartnersTable: tableProxy("crm_partners"),
+    crmPartnerReferralsTable: tableProxy("crm_partner_referrals"),
   };
 });
 

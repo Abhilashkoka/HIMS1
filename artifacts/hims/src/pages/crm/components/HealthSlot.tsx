@@ -61,6 +61,12 @@ export interface AccountHealthSlot {
   isLoading: boolean;
   /** True when the user has permission to see customer-success data. */
   hasPermission: boolean;
+  /**
+   * True when the user has the write permission required to manually
+   * recompute the snapshot (the in-card "Refresh" button). View-only
+   * users see the snapshot but not the button.
+   */
+  canRecompute: boolean;
   /** The snapshot, when one is available. */
   data: CrmAccountHealth | null | undefined;
 }
@@ -69,10 +75,17 @@ export interface AccountHealthSlot {
  * Resolves whether the customer-health slot should appear for the current
  * user + account.  React-Query dedupes calls under the same key, so it's
  * safe for both the parent layout and the slot itself to subscribe.
+ *
+ * The slot exposes `canRecompute` separately so the in-card "Refresh"
+ * button can be hidden from view-only users without affecting visibility
+ * of the snapshot itself. The recompute endpoint additionally enforces
+ * owner / org-admin gating server-side, so this is a pure UX hint — the
+ * server is still the authority.
  */
 export function useAccountHealthSlot(accountId: number): AccountHealthSlot {
   const { can } = usePermission();
   const hasPermission = can("crm", "view", "crm_accounts", "health");
+  const canRecompute = can("crm", "edit", "crm_accounts", "health");
   const query = useAccountHealth(hasPermission ? accountId : null);
 
   const data = query.data ?? null;
@@ -83,6 +96,7 @@ export function useAccountHealthSlot(accountId: number): AccountHealthSlot {
     visible,
     isLoading: hasPermission && query.isLoading,
     hasPermission,
+    canRecompute,
     data,
   };
 }
@@ -161,22 +175,24 @@ export function HealthSlot({ accountId }: { accountId: number }) {
           </span>
           <span className="flex items-center gap-2">
             {risk && <RiskBadge risk={risk} />}
-            <Button
-              type="button"
-              variant="ghost"
-              size="sm"
-              className="h-7 gap-1 px-2 text-xs font-medium"
-              onClick={() => recompute.mutate(accountId)}
-              disabled={recompute.isPending}
-              data-testid="health-slot-refresh"
-              title="Recompute the health score for this account"
-              aria-label="Refresh health score"
-            >
-              <RefreshCw
-                className={`h-3.5 w-3.5 ${recompute.isPending ? "animate-spin" : ""}`}
-              />
-              {recompute.isPending ? "Refreshing…" : "Refresh"}
-            </Button>
+            {slot.canRecompute && (
+              <Button
+                type="button"
+                variant="ghost"
+                size="sm"
+                className="h-7 gap-1 px-2 text-xs font-medium"
+                onClick={() => recompute.mutate(accountId)}
+                disabled={recompute.isPending}
+                data-testid="health-slot-refresh"
+                title="Recompute the health score for this account"
+                aria-label="Refresh health score"
+              >
+                <RefreshCw
+                  className={`h-3.5 w-3.5 ${recompute.isPending ? "animate-spin" : ""}`}
+                />
+                {recompute.isPending ? "Refreshing…" : "Refresh"}
+              </Button>
+            )}
           </span>
         </CardTitle>
         {h.computedAt && (
