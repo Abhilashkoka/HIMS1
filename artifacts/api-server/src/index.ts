@@ -11,7 +11,11 @@ import { getCacheAdapter } from "./lib/cache";
 import { shutdownQueue } from "./lib/queue";
 import { initJobHandlers } from "./services/jobs";
 import { startBackupScheduler, stopBackupScheduler } from "./services/backup-scheduler";
-import { startWebhookFlusher, startWebhookDeliveryBodyPurger } from "./services/public-api/webhooks";
+import {
+  startWebhookFlusher,
+  startWebhookDeliveryBodyPurger,
+  startFilterRescueEventsPurger,
+} from "./services/public-api/webhooks";
 import { startSharedViewEventsPurger, startSharedViewPresenceSweeper } from "./services/public-api/saved-views";
 import { startUndoStagingSweeper } from "./services/public-api/default-view";
 import { shutdownPresenceBus } from "./realtime/presenceBus";
@@ -26,6 +30,11 @@ startWebhookDeliveryBodyPurger();
 startSharedViewEventsPurger();
 startSharedViewPresenceSweeper();
 startUndoStagingSweeper();
+// Task #538: prune `webhook_filter_rescue_events` rows older than the
+// configured window (default 90d) on a daily cadence so the table
+// can't grow unboundedly. The summary panel only ever queries the
+// last 30 days, so anything older is dead weight.
+startFilterRescueEventsPurger();
 import { bootstrapAiTables, bootstrapVendorPortalTables } from "./services/ai-bootstrap";
 import { bootstrapMfaColumns } from "./services/mfa-bootstrap";
 import { bootstrapRbac } from "./services/rbac/seed-runner";

@@ -7339,6 +7339,48 @@ export default function WebhookSubscriptions() {
     refetchInterval: 60_000,
   });
 
+  // Task #538 — filter-rescue events retention stats. The
+  // `webhook_filter_rescue_events` table is append-only and the top-
+  // combos panel only ever queries the last 30 days, so a separate
+  // background purger trims rows older than the configured window
+  // (default 90d). Org-scoped on the row count so branch admins see
+  // their own slice.
+  const filterRescueRetentionQuery = useQuery<{
+    retentionDays: number;
+    purgeIntervalMs: number;
+    lastPurgeAt: string | null;
+    lastPurgeCleared: number;
+    totalEvents: number;
+    oldestEventAt: string | null;
+  }>({
+    queryKey: ["public-api-webhook-filter-rescue-retention-stats"],
+    queryFn: () => jsonFetch("/public-api/webhooks/filter-rescue-events/retention-stats"),
+    refetchInterval: 60_000,
+  });
+
+  // "X minutes ago" relative-time formatting for the filter-rescue
+  // events purger's last tick. Re-derived on every render so the
+  // indicator stays fresh; the underlying query also refetches every
+  // 60s. Mirrors `sharedViewEventsLastPurgeRelative` so the two
+  // sub-cards present the same affordance.
+  const filterRescueLastPurgeRelative = useMemo(() => {
+    const iso = filterRescueRetentionQuery.data?.lastPurgeAt;
+    if (!iso) return null;
+    const ms = Date.now() - new Date(iso).getTime();
+    if (!Number.isFinite(ms) || ms < 0) return "just now";
+    const sec = Math.floor(ms / 1000);
+    if (sec < 60) return `${sec}s ago`;
+    const min = Math.floor(sec / 60);
+    if (min < 60) return `${min} minute${min === 1 ? "" : "s"} ago`;
+    const hr = Math.floor(min / 60);
+    if (hr < 24) return `${hr} hour${hr === 1 ? "" : "s"} ago`;
+    const d = Math.floor(hr / 24);
+    return `${d} day${d === 1 ? "" : "s"} ago`;
+  }, [
+    filterRescueRetentionQuery.data?.lastPurgeAt,
+    filterRescueRetentionQuery.dataUpdatedAt,
+  ]);
+
   // Task #484 — top-3 filter combos that triggered the "filter is
   // hiding rows" rescue banner over the last 30 days. Org-admin only
   // (matches the route role gate); branch admins see the banner but
@@ -8639,6 +8681,130 @@ export default function WebhookSubscriptions() {
                   </div>
                 ) : null}
               </>
+            ) : null}
+          </div>
+          {/* Task #538 — filter-rescue events purger sub-card. The
+              `webhook_filter_rescue_events` table is append-only and
+              the top-combos panel only ever queries the last 30
+              days, so a separate background purger trims rows older
+              than the configured window (default 90d). Surfaces the
+              last-tick timestamp + cleared count so admins can
+              confirm the job is healthy. Mirrors the shared-view-
+              events sub-card above; kept slim because the summary
+              panel only needs the last-tick signal, not a full
+              multi-tick chart. */}
+          <div
+            className="mt-4 pt-4 border-t border-border space-y-3"
+            data-testid="text-filter-rescue-retention"
+          >
+            <div className="flex items-center gap-2 text-sm font-medium">
+              <Filter className="h-4 w-4" /> Filter dead-end events
+            </div>
+            <p className="text-xs text-muted-foreground">
+              Filter dead-end rescue events (one row per banner show
+              and per Show-all click) are pruned on a separate cycle
+              from delivery bodies. The summary panel only ever
+              queries the last 30 days, so older rows are removed to
+              keep the table small. Tune via the{" "}
+              <code>WEBHOOK_FILTER_RESCUE_RETENTION_DAYS</code>{" "}
+              and{" "}
+              <code>WEBHOOK_FILTER_RESCUE_PURGE_INTERVAL_MS</code>{" "}
+              env vars.
+            </p>
+            {filterRescueRetentionQuery.isLoading ? (
+              <p className="text-xs text-muted-foreground">
+                Loading filter rescue retention stats...
+              </p>
+            ) : filterRescueRetentionQuery.isError ? (
+              <p
+                className="text-xs text-destructive"
+                data-testid="text-filter-rescue-retention-error"
+              >
+                Failed to load filter rescue retention stats.
+              </p>
+            ) : filterRescueRetentionQuery.data ? (
+              <div className="grid grid-cols-2 md:grid-cols-4 gap-4">
+                <div>
+                  <div className="text-xs text-muted-foreground uppercase tracking-wide">
+                    Retention window
+                  </div>
+                  <div
+                    className="text-2xl font-semibold tabular-nums"
+                    data-testid="text-filter-rescue-retention-days"
+                  >
+                    {filterRescueRetentionQuery.data.retentionDays}d
+                  </div>
+                </div>
+                <div>
+                  <div className="text-xs text-muted-foreground uppercase tracking-wide">
+                    Events held
+                  </div>
+                  <div
+                    className="text-2xl font-semibold tabular-nums"
+                    data-testid="text-filter-rescue-total"
+                  >
+                    {filterRescueRetentionQuery.data.totalEvents.toLocaleString()}
+                  </div>
+                  <div className="text-xs text-muted-foreground">
+                    rows in this org
+                    {filterRescueRetentionQuery.data.oldestEventAt ? (
+                      <>
+                        {" "}· oldest{" "}
+                        {new Date(
+                          filterRescueRetentionQuery.data.oldestEventAt,
+                        ).toLocaleString()}
+                      </>
+                    ) : null}
+                  </div>
+                </div>
+                <div>
+                  <div className="text-xs text-muted-foreground uppercase tracking-wide">
+                    Last prune
+                  </div>
+                  {filterRescueRetentionQuery.data.lastPurgeAt ? (
+                    <>
+                      <div
+                        className="text-sm font-medium"
+                        data-testid="text-filter-rescue-last-purge-relative"
+                        title={new Date(
+                          filterRescueRetentionQuery.data.lastPurgeAt,
+                        ).toLocaleString()}
+                      >
+                        {filterRescueLastPurgeRelative ?? "just now"}
+                      </div>
+                      <div
+                        className="text-xs text-muted-foreground"
+                        data-testid="text-filter-rescue-last-purge"
+                      >
+                        {new Date(
+                          filterRescueRetentionQuery.data.lastPurgeAt,
+                        ).toLocaleString()}
+                      </div>
+                    </>
+                  ) : (
+                    <div
+                      className="text-sm font-medium"
+                      data-testid="text-filter-rescue-last-purge"
+                    >
+                      Not yet run since startup
+                    </div>
+                  )}
+                </div>
+                <div>
+                  <div className="text-xs text-muted-foreground uppercase tracking-wide">
+                    Cleared on last tick
+                  </div>
+                  <div
+                    className="text-2xl font-semibold tabular-nums"
+                    data-testid="text-filter-rescue-last-cleared"
+                  >
+                    {filterRescueRetentionQuery.data.lastPurgeCleared.toLocaleString()}
+                  </div>
+                  <div className="text-xs text-muted-foreground">
+                    rows removed (server-wide)
+                  </div>
+                </div>
+              </div>
             ) : null}
           </div>
         </CardContent>

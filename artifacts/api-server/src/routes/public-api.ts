@@ -42,6 +42,7 @@ import {
   listDeliveryAudit,
   recordFilterRescueEvent,
   getTopFilterRescueCombos,
+  getFilterRescueRetentionStats,
   WEBHOOK_SUBSCRIPTIONS_CHANNEL,
 } from "../services/public-api/webhooks";
 import { WebhookEvents } from "../services/public-api/webhook-events";
@@ -2365,6 +2366,23 @@ router.get(
   requireRole("org_admin", "super_admin", "branch_admin"),
   async (req, res) => {
     res.json(await getSharedViewEventsRetentionStats(orgIdOf(req)));
+  }
+);
+
+// Task #538 — retention stats for the filter-rescue events table.
+// Mirrors /webhooks/shared-view-events/retention-stats but for the
+// background purger that trims `webhook_filter_rescue_events` (the
+// instrumentation table behind the "filter is hiding rows" rescue
+// banners). Surfaces the configured retention window, the last
+// prune tick, and the org's current row count so admins can
+// confirm the job is healthy. Read-only and org-scoped on the
+// row count, so safe for branch_admin.
+router.get(
+  "/public-api/webhooks/filter-rescue-events/retention-stats",
+  requireAuth,
+  requireRole("org_admin", "super_admin", "branch_admin"),
+  async (req, res) => {
+    res.json(await getFilterRescueRetentionStats(orgIdOf(req)));
   }
 );
 

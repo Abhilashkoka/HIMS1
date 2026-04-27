@@ -274,6 +274,23 @@ export async function bootstrapWebhooks(): Promise<void> {
       ON webhook_filter_rescue_events (org_id, created_at DESC);
     CREATE INDEX IF NOT EXISTS webhook_filter_rescue_surface_idx
       ON webhook_filter_rescue_events (org_id, surface, created_at DESC);
+
+    -- Task #538: singleton state row written by the filter-rescue
+    -- events purger after each tick. The summary panel only ever
+    -- reads the last 30 days from webhook_filter_rescue_events,
+    -- so anything older is dead weight that bloats backups and
+    -- slows the GROUP BY query. A small periodic job deletes rows
+    -- older than the configured retention window (default 90d) and
+    -- records the timestamp + cleared count here so the existing
+    -- retention card can confirm the job is healthy. Mirrors
+    -- webhook_shared_view_events_purge_state.
+    CREATE TABLE IF NOT EXISTS webhook_filter_rescue_purge_state (
+      id                 INTEGER PRIMARY KEY DEFAULT 1,
+      last_purge_at      TIMESTAMPTZ,
+      last_purge_cleared INTEGER NOT NULL DEFAULT 0,
+      updated_at         TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+      CONSTRAINT webhook_filter_rescue_purge_state_singleton CHECK (id = 1)
+    );
   `);
 
   // Functional index on auth_branches(lower(name)) — companion to the
@@ -2530,4 +2547,201 @@ export async function getTopFilterRescueCombos(
   });
 
   return { windowDays: days, totals, combos };
+}
+
+// ─── Filter-rescue events retention ─────────────────────────────────
+//
+// Task #538 — `webhook_filter_rescue_events` is append-only and the
+// summary panel only ever queries the last 30 days, so anything older
+// is dead weight that bloats backups and slows the GROUP BY query.
+// Mirrors the delivery-body + shared-view-events purger pattern: a
+// small periodic background job deletes rows older than the
+// configured window (default 90 days), with both the retention
+// window and the scheduler interval tunable via env vars.
+//
+// Tunables (env):
+//   WEBHOOK_FILTER_RESCUE_RETENTION_DAYS     — default 90
+//   WEBHOOK_FILTER_RESCUE_PURGE_INTERVAL_MS  — default 86_400_000 (24h)
+export const DEFAULT_WEBHOOK_FILTER_RESCUE_RETENTION_DAYS = 90;
+export const DEFAULT_WEBHOOK_FILTER_RESCUE_PURGE_INTERVAL_MS = 24 * 60 * 60 * 1000;
+
+function clampFilterRescueRetentionDays(n: unknown): number {
+  // Accept finite positive numbers only; everything else (NaN, 0,
+  // negative, non-numeric strings) collapses to the default. Floored
+  // because the SQL interval expects an integer-like value. A bare
+  // `0` would otherwise wipe the entire table — defending against
+  // a typo in the env var.
+  const num = typeof n === "number" ? n : Number(n);
+  if (!Number.isFinite(num) || num <= 0) return DEFAULT_WEBHOOK_FILTER_RESCUE_RETENTION_DAYS;
+  return Math.floor(num);
+}
+
+function readFilterRescueRetentionDays(): number {
+  const raw = process.env["WEBHOOK_FILTER_RESCUE_RETENTION_DAYS"];
+  if (raw === undefined || raw === "") return DEFAULT_WEBHOOK_FILTER_RESCUE_RETENTION_DAYS;
+  return clampFilterRescueRetentionDays(raw);
+}
+
+function readFilterRescuePurgeIntervalMs(): number {
+  const envIv = Number(process.env["WEBHOOK_FILTER_RESCUE_PURGE_INTERVAL_MS"]);
+  return Number.isFinite(envIv) && envIv > 0
+    ? Math.floor(envIv)
+    : DEFAULT_WEBHOOK_FILTER_RESCUE_PURGE_INTERVAL_MS;
+}
+
+/**
+ * Delete `webhook_filter_rescue_events` rows older than `retentionDays`
+ * (default 90). Returns the number of rows removed and the resolved
+ * retention window so callers and the scheduler log can report what
+ * was reclaimed.
+ *
+ * An explicit `retentionDays` argument is defensively clamped: zero,
+ * negative, or non-finite values fall back to the default rather
+ * than being interpolated into the SQL interval (which would either
+ * no-op or, with `0`, wipe the entire table).
+ *
+ * The singleton state row is updated atomically after the DELETE so
+ * the admin retention card sees the most recent tick across replicas
+ * and survives restarts. Mirrors the slimmer of the two existing
+ * purger patterns (shared-view-events) — the summary panel only
+ * needs the last-tick signal, not the full multi-tick chart, so we
+ * deliberately don't carry a per-tick history table here.
+ */
+export async function pruneOldFilterRescueEvents(
+  opts: { retentionDays?: number } = {},
+): Promise<{ deleted: number; retentionDays: number }> {
+  await bootstrapWebhooks();
+  const retentionDays = opts.retentionDays !== undefined
+    ? clampFilterRescueRetentionDays(opts.retentionDays)
+    : readFilterRescueRetentionDays();
+  const r = await db.execute(sql`
+    DELETE FROM webhook_filter_rescue_events
+    WHERE created_at < NOW() - (${retentionDays} || ' days')::interval
+    RETURNING id
+  `);
+  const deleted = ((r as unknown as { rows: unknown[] }).rows.length ?? 0);
+  // Persist the tick so the admin Webhooks UI can show "last ran X
+  // ago, removed N rows". Singleton row keyed on id=1; updated only
+  // on a successful DELETE so the freshness indicator survives
+  // restarts and reflects real progress (matches the shared-view
+  // events purger's behaviour).
+  await db.execute(sql`
+    INSERT INTO webhook_filter_rescue_purge_state
+      (id, last_purge_at, last_purge_cleared, updated_at)
+    VALUES (1, NOW(), ${deleted}, NOW())
+    ON CONFLICT (id) DO UPDATE
+      SET last_purge_at      = EXCLUDED.last_purge_at,
+          last_purge_cleared = EXCLUDED.last_purge_cleared,
+          updated_at         = EXCLUDED.updated_at
+  `);
+  return { deleted, retentionDays };
+}
+
+/**
+ * Stats surface for the admin Webhooks retention card: the configured
+ * retention window for `webhook_filter_rescue_events`, when the purger
+ * last ran (and how many rows it cleared that tick), the resolved
+ * scheduler interval, and how many rescue rows are currently held for
+ * the caller's org. Org-scoped on the row count so branch-admin
+ * tenants see their own slice; the policy + last-tick fields are
+ * server-wide since the purger itself is process-global. Mirrors
+ * `getSharedViewEventsRetentionStats`.
+ */
+export async function getFilterRescueRetentionStats(orgId: number): Promise<{
+  retentionDays: number;
+  purgeIntervalMs: number;
+  lastPurgeAt: string | null;
+  lastPurgeCleared: number;
+  totalEvents: number;
+  oldestEventAt: string | null;
+}> {
+  await bootstrapWebhooks();
+  const retentionDays = readFilterRescueRetentionDays();
+  const purgeIntervalMs = readFilterRescuePurgeIntervalMs();
+
+  // Org-scoped row count + oldest row so admins can spot when the
+  // table is unexpectedly large or the oldest row is past the
+  // configured retention window — both indicators that the purger
+  // has stalled or isn't armed on this replica.
+  const orgRes = await db.execute(sql`
+    SELECT COUNT(*)::bigint AS total,
+           MIN(created_at)  AS oldest
+    FROM webhook_filter_rescue_events
+    WHERE org_id = ${orgId}
+  `);
+  const orgRow = (orgRes as unknown as {
+    rows: Array<{ total: string | number | null; oldest: string | Date | null }>;
+  }).rows[0];
+  const totalEvents = Number(orgRow?.total ?? 0);
+  let oldestEventAt: string | null = null;
+  if (orgRow?.oldest) {
+    oldestEventAt = orgRow.oldest instanceof Date
+      ? orgRow.oldest.toISOString()
+      : new Date(orgRow.oldest).toISOString();
+  }
+
+  // Read the most recent purge tick from the singleton state row so
+  // the figure survives restarts and is consistent across replicas.
+  const stateRes = await db.execute(sql`
+    SELECT last_purge_at, last_purge_cleared
+    FROM webhook_filter_rescue_purge_state
+    WHERE id = 1
+  `);
+  const stateRow = (stateRes as unknown as {
+    rows: Array<{
+      last_purge_at: string | Date | null;
+      last_purge_cleared: number | string | null;
+    }>;
+  }).rows[0];
+  let lastPurgeAt: string | null = null;
+  if (stateRow?.last_purge_at) {
+    lastPurgeAt = stateRow.last_purge_at instanceof Date
+      ? stateRow.last_purge_at.toISOString()
+      : new Date(stateRow.last_purge_at).toISOString();
+  }
+  const lastPurgeCleared = Number(stateRow?.last_purge_cleared ?? 0);
+
+  return {
+    retentionDays,
+    purgeIntervalMs,
+    lastPurgeAt,
+    lastPurgeCleared,
+    totalEvents,
+    oldestEventAt,
+  };
+}
+
+let filterRescuePurgeTimer: NodeJS.Timeout | null = null;
+
+/**
+ * Start a periodic prune of `webhook_filter_rescue_events`. Runs once
+ * a day by default; override via `WEBHOOK_FILTER_RESCUE_PURGE_INTERVAL_MS`.
+ * No-op if already running.
+ */
+export function startFilterRescueEventsPurger(intervalMs?: number): void {
+  if (filterRescuePurgeTimer) return;
+  const iv = intervalMs ?? readFilterRescuePurgeIntervalMs();
+  const retentionDays = readFilterRescueRetentionDays();
+  filterRescuePurgeTimer = setInterval(() => {
+    void pruneOldFilterRescueEvents()
+      .then((res) => {
+        if (res.deleted > 0) {
+          console.log(
+            `[Webhooks] filter-rescue events prune deleted ${res.deleted} rows older than ${res.retentionDays}d`,
+          );
+        }
+      })
+      .catch((e) => console.error("[Webhooks] filter-rescue events prune error:", e));
+  }, iv);
+  if (typeof filterRescuePurgeTimer.unref === "function") filterRescuePurgeTimer.unref();
+  console.log(
+    `[Webhooks] filter-rescue events purger armed (every ${iv}ms, retention ${retentionDays}d)`,
+  );
+}
+
+export function stopFilterRescueEventsPurger(): void {
+  if (filterRescuePurgeTimer) {
+    clearInterval(filterRescuePurgeTimer);
+    filterRescuePurgeTimer = null;
+  }
 }
