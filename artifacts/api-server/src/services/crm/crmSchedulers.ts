@@ -34,6 +34,10 @@ import {
   findContractsDueForRenewal,
   markContractRenewalDue,
 } from "./contractService";
+import {
+  recordBulkRecomputeAudit,
+  SCHEDULER_ACTOR,
+} from "../../lib/crm-health-audit";
 
 const TICK_INTERVAL_MS = 60 * 1000; // every minute
 const HEALTH_HOUR_UTC = Number(process.env.CRM_HEALTH_HOUR_UTC ?? "2");
@@ -69,11 +73,33 @@ function weekId(d: Date): string {
 async function runHealthRecompute(): Promise<void> {
   // eslint-disable-next-line no-console
   console.log("[CRM Scheduler] Health recompute: starting");
-  const r = await recomputeAllHealthScores();
-  // eslint-disable-next-line no-console
-  console.log(
-    `[CRM Scheduler] Health recompute: done (ok=${r.ok} failed=${r.failed} total=${r.total})`,
-  );
+  try {
+    const r = await recomputeAllHealthScores();
+    // eslint-disable-next-line no-console
+    console.log(
+      `[CRM Scheduler] Health recompute: done (ok=${r.ok} failed=${r.failed} total=${r.total})`,
+    );
+    // Mirror the manual-run audit so admins can correlate scheduled
+    // activity against their AI bill on the same inspector page. Org
+    // is intentionally null because this run walks every tenant in a
+    // single pass; the global admin audit feed surfaces null-org rows,
+    // and per-tenant fan-out is tracked as a follow-up rather than
+    // forced into this task's scope.
+    await recordBulkRecomputeAudit({
+      source: "scheduler",
+      outcome: "ok",
+      actor: SCHEDULER_ACTOR,
+      tally: r,
+    });
+  } catch (err) {
+    await recordBulkRecomputeAudit({
+      source: "scheduler",
+      outcome: "error",
+      actor: SCHEDULER_ACTOR,
+      errorMessage: err instanceof Error ? err.message : String(err),
+    });
+    throw err;
+  }
 }
 
 async function runChurnScan(): Promise<void> {

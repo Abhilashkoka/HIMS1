@@ -40,12 +40,23 @@ function fakeTable(name: string) {
   ) as any;
 }
 
+// Captures every `db.insert(rbacAuditLogsTable).values({...})` payload so
+// the audit-trail tests can assert on actor / outcome / tally without
+// touching the real DB.
+const auditInsertMock = vi.fn();
+
 vi.mock("@workspace/db", () => ({
   db: {
     select: () => ({
       from: () => ({
         where: () => ({ limit: () => [] }),
       }),
+    }),
+    insert: (_table: any) => ({
+      values: (row: any) => {
+        auditInsertMock(row);
+        return Promise.resolve();
+      },
     }),
   },
   crmAccountsTable: fakeTable("crm_accounts"),
@@ -65,6 +76,8 @@ vi.mock("@workspace/db", () => ({
   crmOnboardingTasksTable: fakeTable("crm_onboarding_tasks"),
   crmPartnersTable: fakeTable("crm_partners"),
   crmPartnerReferralsTable: fakeTable("crm_partner_referrals"),
+  crmAccountHealthScoresTable: fakeTable("crm_account_health_scores"),
+  rbacAuditLogsTable: fakeTable("rbac_audit_logs"),
   authBranchesTable: fakeTable("auth_branches"),
   authUsersTable: fakeTable("auth_users"),
 }));
@@ -140,6 +153,7 @@ beforeEach(async () => {
   vi.resetModules();
   recomputeAllMock.mockReset();
   recomputeAllMock.mockResolvedValue({ ok: 12, failed: 1, total: 13 });
+  auditInsertMock.mockReset();
 
   const crmRouter = (await import("../routes/crm")).default;
   app = express();
@@ -253,5 +267,157 @@ describe("POST /api/crm/health/recompute-all", () => {
     expect(second.status).toBe(200);
     expect(recomputeAllMock).toHaveBeenNthCalledWith(1, 7);
     expect(recomputeAllMock).toHaveBeenNthCalledWith(2, 8);
+  });
+});
+
+// ---- Audit-trail behaviour ----------------------------------------------
+//
+// Task #587: every successful, errored, and rate-limit-blocked call
+// must drop a row into rbac_audit_logs with the actor's userId / orgId /
+// ip, the resulting tally, and the trigger source. Without these rows
+// an org admin reviewing a usage spike can't tell who pressed the
+// button or whether further attempts were absorbed by the limiter.
+describe("POST /api/crm/health/recompute-all — audit trail", () => {
+  it("writes a single 'allowed' audit row on success with the tally", async () => {
+    const admin = {
+      userId: 11,
+      username: "admin@acme.test",
+      role: "org_admin",
+      orgId: 7,
+      branchId: 3,
+    };
+    const res = await call(admin);
+    expect(res.status).toBe(200);
+    expect(auditInsertMock).toHaveBeenCalledTimes(1);
+    const row = auditInsertMock.mock.calls[0][0];
+    expect(row).toMatchObject({
+      moduleKey: "crm_health",
+      actionKey: "recompute_all",
+      result: "allowed",
+      orgId: 7,
+      userId: 11,
+      userName: "admin@acme.test",
+      branchId: 3,
+      httpMethod: "POST",
+    });
+    expect(row.denyReason).toBe("[manual] ok=12 failed=1 total=13");
+    expect(row.apiEndpoint).toContain("/api/crm/health/recompute-all");
+    expect(typeof row.ipAddress === "string" || row.ipAddress === null).toBe(
+      true,
+    );
+  });
+
+  it("writes a 'denied' audit row when the service throws", async () => {
+    recomputeAllMock.mockRejectedValueOnce(new Error("AI down"));
+    const admin = { userId: 11, role: "org_admin", orgId: 7 };
+    const res = await call(admin);
+    expect(res.status).toBe(500);
+    expect(auditInsertMock).toHaveBeenCalledTimes(1);
+    const row = auditInsertMock.mock.calls[0][0];
+    expect(row).toMatchObject({
+      moduleKey: "crm_health",
+      actionKey: "recompute_all",
+      result: "denied",
+      orgId: 7,
+      userId: 11,
+    });
+    expect(row.denyReason).toBe("[manual] error=AI down");
+  });
+
+  it("writes a 'denied' audit row when the limiter blocks the second call", async () => {
+    const admin = { userId: 11, role: "org_admin", orgId: 7 };
+    const first = await call(admin);
+    expect(first.status).toBe(200);
+    const second = await call(admin);
+    expect(second.status).toBe(429);
+
+    // First insert is the success row, second is the rate-limited block.
+    expect(auditInsertMock).toHaveBeenCalledTimes(2);
+    const blocked = auditInsertMock.mock.calls[1][0];
+    expect(blocked).toMatchObject({
+      moduleKey: "crm_health",
+      actionKey: "recompute_all",
+      result: "denied",
+      orgId: 7,
+      userId: 11,
+      httpMethod: "POST",
+    });
+    expect(blocked.denyReason).toBe("[manual] rate_limited");
+  });
+
+  it("does not write an audit row when the admin gate denies the request", async () => {
+    // Non-admins must be rejected before the audit / limiter layers run —
+    // otherwise a sales rep accidentally clicking refresh would litter
+    // the inspector with denied rows that have nothing to do with bulk
+    // recompute and obscure the real admin actions.
+    const rep = { userId: 5, role: "sales_rep", orgId: 7 };
+    const res = await call(rep);
+    expect(res.status).toBe(403);
+    expect(auditInsertMock).not.toHaveBeenCalled();
+  });
+
+  it("does not write an audit row when authentication is missing", async () => {
+    const res = await call(null);
+    expect(res.status).toBe(401);
+    expect(auditInsertMock).not.toHaveBeenCalled();
+  });
+});
+
+// ---- Scheduler audit-trail behaviour ------------------------------------
+//
+// The nightly scheduler must drop a row tagged source=scheduler so that
+// admins reviewing the inspector can distinguish an AI usage spike
+// caused by automation from one caused by a human pressing the button.
+// We exercise the scheduler's `runHealthRecompute` directly via the
+// `__testing` hook so the test does not have to wait for a real tick.
+describe("CRM scheduler — bulk health-score recompute audit", () => {
+  it("writes an [scheduler] audit row with the tally on a successful nightly run", async () => {
+    vi.resetModules();
+    auditInsertMock.mockReset();
+    recomputeAllMock.mockReset();
+    recomputeAllMock.mockResolvedValueOnce({ ok: 120, failed: 2, total: 122 });
+
+    const { __testing } = await import("../services/crm/crmSchedulers");
+    await __testing.runHealthRecompute();
+
+    expect(recomputeAllMock).toHaveBeenCalledTimes(1);
+    // No orgId arg → the scheduler walks every tenant in one pass.
+    // (The mock wrapper forwards the positional arg, which is undefined.)
+    expect(recomputeAllMock).toHaveBeenCalledWith(undefined);
+    expect(auditInsertMock).toHaveBeenCalledTimes(1);
+    const row = auditInsertMock.mock.calls[0][0];
+    expect(row).toMatchObject({
+      moduleKey: "crm_health",
+      actionKey: "recompute_all",
+      result: "allowed",
+      // Global system actor — orgId null because the run is org-wide.
+      orgId: null,
+      userId: null,
+      userName: "system:crm-scheduler",
+    });
+    expect(row.denyReason).toBe("[scheduler] ok=120 failed=2 total=122");
+  });
+
+  it("writes a denied [scheduler] audit row when the nightly run throws", async () => {
+    vi.resetModules();
+    auditInsertMock.mockReset();
+    recomputeAllMock.mockReset();
+    recomputeAllMock.mockRejectedValueOnce(new Error("provider 503"));
+
+    const { __testing } = await import("../services/crm/crmSchedulers");
+    await expect(__testing.runHealthRecompute()).rejects.toThrow(
+      "provider 503",
+    );
+
+    expect(auditInsertMock).toHaveBeenCalledTimes(1);
+    const row = auditInsertMock.mock.calls[0][0];
+    expect(row).toMatchObject({
+      moduleKey: "crm_health",
+      actionKey: "recompute_all",
+      result: "denied",
+      orgId: null,
+      userName: "system:crm-scheduler",
+    });
+    expect(row.denyReason).toBe("[scheduler] error=provider 503");
   });
 });

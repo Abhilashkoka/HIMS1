@@ -55,6 +55,10 @@ import { branchVisibilityClause } from "../services/crm/crmUtils";
 import type { CrmActor } from "../services/crm/types";
 import { requireUserOrgId } from "../lib/tenant-scope";
 import { logger } from "../lib/logger";
+import {
+  recordBulkRecomputeAudit,
+  actorFromRequest,
+} from "../lib/crm-health-audit";
 
 const router: IRouter = Router();
 
@@ -547,12 +551,32 @@ router.post(
         { orgId, ...tally, userId: req.user?.userId },
         "[CRM HealthScore] Bulk recompute completed",
       );
+      // Audit on success: who fired it, from where, and what the AI
+      // service produced. Awaited so a failed insert is at least visible
+      // in the response timing, but the writer itself never throws — it
+      // logs and swallows so the recompute result still reaches the admin.
+      await recordBulkRecomputeAudit({
+        source: "manual",
+        outcome: "ok",
+        actor: actorFromRequest(req),
+        tally,
+      });
       res.json({ ...tally });
     } catch (err) {
       logger.error(
         { err, orgId },
         "[CRM HealthScore] Bulk recompute failed",
       );
+      // Failures from the service still consume admin attention and are
+      // worth recording — without this, an admin who repeatedly clicks
+      // the button during an AI outage would see no trail of their
+      // attempts in the inspector.
+      await recordBulkRecomputeAudit({
+        source: "manual",
+        outcome: "error",
+        actor: actorFromRequest(req),
+        errorMessage: err instanceof Error ? err.message : String(err),
+      });
       res.status(500).json({ error: "Bulk health score recompute failed" });
     }
   },

@@ -1,5 +1,9 @@
 import rateLimit, { ipKeyGenerator } from "express-rate-limit";
-import type { Request } from "express";
+import type { Request, Response } from "express";
+import {
+  recordBulkRecomputeAudit,
+  actorFromRequest,
+} from "../lib/crm-health-audit";
 
 export const globalApiLimiter = rateLimit({
   windowMs: 60 * 1000,
@@ -73,6 +77,9 @@ export const crmHealthRecomputeLimiter = rateLimit({
  * scopes the recompute to their orgId — the limiter is the abuse guard, not
  * the authorization boundary.
  */
+const BULK_RECOMPUTE_BLOCKED_MESSAGE =
+  "A bulk health-score recompute was already triggered for your organisation recently. Please wait before running it again.";
+
 export const crmHealthRecomputeAllLimiter = rateLimit({
   windowMs: 30 * 60 * 1000,
   limit: 1,
@@ -85,8 +92,19 @@ export const crmHealthRecomputeAllLimiter = rateLimit({
     // some ceiling. The handler will reject these before doing real work.
     return `ip:${ipKeyGenerator(req.ip ?? "")}`;
   },
-  message: {
-    error:
-      "A bulk health-score recompute was already triggered for your organisation recently. Please wait before running it again.",
+  // Custom handler so we can write an audit-trail row before sending the
+  // 429. Admins reviewing usage spikes need to see *blocked* attempts as
+  // much as successful ones — without this entry a click-storm would
+  // leave only a single "ok" row in the log even though five admins all
+  // tried to fire the recompute at once.
+  handler: (req: Request, res: Response, _next, options) => {
+    void recordBulkRecomputeAudit({
+      source: "manual",
+      outcome: "rate_limited",
+      actor: actorFromRequest(req),
+    });
+    res
+      .status(options.statusCode)
+      .json({ error: BULK_RECOMPUTE_BLOCKED_MESSAGE });
   },
 });
