@@ -29,6 +29,7 @@
 import { recomputeAll as recomputeAllHealthScores } from "./healthScoreService";
 import { runChurnScan as runAccountChurnScan } from "./accountService";
 import { sendDailyReminders } from "./taskService";
+import { runFollowupDigest } from "./followupDigestService";
 import { createNotification } from "./crmUtils";
 import {
   findContractsDueForRenewal,
@@ -140,6 +141,21 @@ async function runFollowupReminders(): Promise<void> {
   console.log(
     `[CRM Scheduler] Daily follow-up reminders: done (overdue=${r.processed} failed=${r.failed})`,
   );
+  // After flipping the overdue flags, fan out a single email per
+  // assignee summarising their overdue + upcoming follow-ups so reps
+  // who don't open HIMS that morning still close the loop. Wrapped
+  // separately so a digest failure doesn't mask the reminder counts
+  // in the log line above.
+  try {
+    const d = await runFollowupDigest();
+    // eslint-disable-next-line no-console
+    console.log(
+      `[CRM Scheduler] Daily follow-up digest: done (sent=${d.sent} skipped=${d.skipped} failed=${d.failed} attempted=${d.attempted})`,
+    );
+  } catch (err) {
+    // eslint-disable-next-line no-console
+    console.error("[CRM Scheduler] Follow-up digest error:", err);
+  }
 }
 
 async function tick(): Promise<void> {
