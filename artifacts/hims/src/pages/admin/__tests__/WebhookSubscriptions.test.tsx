@@ -2941,6 +2941,191 @@ describe("WebhookSubscriptions retention staleness", () => {
     }
   });
 
+  it("Task #545: ArrowLeft during a pinned-shared chip-row keyboard drag shifts the order leftward, lights the insertion-line cue on the just-passed neighbour with data-side='left', and narrates the position change into the shared-bucket SR region only", async () => {
+    // Companion to the Task #491 happy-path test (which only exercises
+    // ArrowRight on the LEFTmost pinned-shared chip) and a pinned-shared
+    // mirror of the Task #436 personal-chip ArrowLeft assertion. The
+    // ArrowLeft branch in the chip's keydown handler in
+    // WebhookSubscriptions.tsx (~line 9754) computes the just-passed
+    // neighbour as `currentOrder[currentIdx - 1]` and lights the
+    // `chip-drop-line-<name>` indicator on that neighbour with
+    // `data-side="left"` — same rule the mouse-drag uses when
+    // `draggedChipIdx > idx → dropLeft`. Without this test the
+    // pinned-shared bucket only has direct keyboard coverage for the
+    // ArrowRight branch, so a regression that broke the ArrowLeft
+    // side / position math (or accidentally narrated into the personal
+    // bucket's polite live region) would slip through.
+    retentionStats = {
+      ...baseRetentionStats,
+      retentionDays: 30,
+      lastPurgeAt: new Date(NOW - 5 * 60_000).toISOString(),
+      lastPurgeCleared: 0,
+      purgeIntervalMs: 30 * 60_000,
+      purgedCount: 0,
+      totalDeliveries: 0,
+    };
+
+    // Same seed shape as the Task #491 / Task #544 pinned-shared
+    // chip-row tests: three pinned-shared chips so we have room to
+    // move leftward, plus a personal chip so the chip row genuinely
+    // mixes both buckets — the personal-region silence assertion is
+    // only meaningful when a personal chip is actually rendered.
+    const seeded: Array<Record<string, unknown>> = [
+      { name: "Mine", subSort: null, minMb: "", minRows: "", subUrlQuery: "", scope: "user" },
+      { name: "OrgAlpha", subSort: null, minMb: "", minRows: "", subUrlQuery: "", scope: "org", pinned: true, authorUserId: 2, authorName: "Other" },
+      { name: "OrgBravo", subSort: null, minMb: "", minRows: "", subUrlQuery: "", scope: "org", pinned: true, authorUserId: 2, authorName: "Other" },
+      { name: "OrgCharlie", subSort: null, minMb: "", minRows: "", subUrlQuery: "", scope: "org", pinned: true, authorUserId: 2, authorName: "Other" },
+    ];
+    window.localStorage.setItem(
+      "hims.webhookSubs.savedViews",
+      JSON.stringify(seeded),
+    );
+
+    // Pinned-shared keyboard drag is gated on `isOrgAdmin`, which the
+    // suite-wide auth mock leaves false by default. Opt this single
+    // test in via the hoisted `mockedRoles` slot (Task #484), then
+    // clear it in finally so the next test starts from the
+    // branch-admin shape again.
+    mockedRoles.push("org_admin");
+
+    // Capture the PUT body so we can assert that NO commit fires
+    // along the ArrowLeft local-swap path. If the handler is ever
+    // called we want a loud failure rather than a silent fall-through
+    // to the catch-all `{}` reply — local-only swaps until drop is the
+    // headline contract the Task #491 happy-path test also locks in.
+    const reorderCalls: string[][] = [];
+    pinnedReorderHandler = async (names) => {
+      reorderCalls.push(names);
+      return new Response(
+        JSON.stringify({
+          rows: seeded.map((r) => {
+            if ((r.scope as string | undefined) !== "org") return r;
+            const idx = names.indexOf(r.name as string);
+            return { ...r, pinned: idx >= 0 };
+          }),
+        }),
+        { status: 200, headers: { "Content-Type": "application/json" } },
+      );
+    };
+
+    try {
+      vi.useRealTimers();
+      const user = userEvent.setup();
+      renderPage();
+
+      await screen.findByTestId("text-retention-last-purge-relative");
+
+      const block = await screen.findByTestId("block-saved-views");
+
+      const personalSr = within(block).getByTestId(
+        "sr-chip-row-personal-announcement",
+      );
+      const sharedSr = within(block).getByTestId(
+        "sr-chip-row-pinned-shared-announcement",
+      );
+      expect(personalSr).toHaveTextContent("");
+      expect(sharedSr).toHaveTextContent("");
+
+      // Confirm the initial pinned-shared order in the chip row.
+      const readSharedOrder = () =>
+        within(block)
+          .queryAllByTestId(/^chip-saved-view-/)
+          .filter((el) => el.getAttribute("data-scope") === "org")
+          .map(
+            (el) =>
+              el.getAttribute("data-testid")?.replace("chip-saved-view-", "") ?? "",
+          );
+      expect(readSharedOrder()).toEqual([
+        "OrgAlpha",
+        "OrgBravo",
+        "OrgCharlie",
+      ]);
+
+      // Focus the RIGHTMOST pinned-shared chip (OrgCharlie at idx 2)
+      // and pick it up with Space — the inverse of the Task #491
+      // happy-path test which picks up the leftmost. Picking up the
+      // rightmost is what gives ArrowLeft genuine room to move.
+      const orgCharlieChip = within(block).getByTestId(
+        "chip-saved-view-OrgCharlie",
+      ) as HTMLElement;
+      orgCharlieChip.focus();
+      expect(document.activeElement).toBe(orgCharlieChip);
+
+      await user.keyboard(" ");
+      expect(orgCharlieChip).toHaveAttribute(
+        "data-chip-keyboard-grabbed",
+        "1",
+      );
+      // Pickup narration lands in the SHARED region only — the
+      // personal region must stay silent even though the chip row
+      // also contains a personal chip.
+      expect(sharedSr).toHaveTextContent(
+        /Picked up pinned shared view OrgCharlie\. Position 3 of 3\./,
+      );
+      expect(personalSr).toHaveTextContent("");
+
+      // ── ArrowLeft: OrgCharlie moves from idx 2 to idx 1. The chip
+      // that was at idx 1 (OrgBravo) is now at idx 2, so OrgBravo
+      // sits to the RIGHT of grabbed OrgCharlie — the gap (where
+      // grabbed would land on Space) is on OrgBravo's LEFT edge.
+      // Same rule the mouse-drag uses when `draggedChipIdx > idx →
+      // dropLeft`, and the same shape the Task #436 personal-chip
+      // ArrowLeft assertion locks in for the personal bucket.
+      // The pinned-reorder PUT must NOT have fired yet — local-only
+      // swaps until drop.
+      await user.keyboard("{ArrowLeft}");
+
+      expect(readSharedOrder()).toEqual([
+        "OrgAlpha",
+        "OrgCharlie",
+        "OrgBravo",
+      ]);
+      const orgBravoChip = within(block).getByTestId(
+        "chip-saved-view-OrgBravo",
+      ) as HTMLElement;
+      const lineBravo = within(block).getByTestId("chip-drop-line-OrgBravo");
+      expect(lineBravo).toHaveAttribute("data-side", "left");
+      expect(orgBravoChip).toHaveAttribute(
+        "data-chip-keyboard-drop-side",
+        "left",
+      );
+      // The grabbed chip itself never carries the cue — only the
+      // neighbour it slid past does. Asserting the negative catches
+      // a regression where the cue accidentally fires on the source
+      // chip. OrgAlpha wasn't passed, so it stays line-free too.
+      expect(
+        within(block).queryByTestId("chip-drop-line-OrgCharlie"),
+      ).not.toBeInTheDocument();
+      expect(orgCharlieChip).toHaveAttribute(
+        "data-chip-keyboard-drop-side",
+        "",
+      );
+      expect(
+        within(block).queryByTestId("chip-drop-line-OrgAlpha"),
+      ).not.toBeInTheDocument();
+
+      // Position-change narration lands in the SHARED region only;
+      // the personal region must stay silent so the two buckets
+      // never compete for the same SR buffer (mirrors the Task #491
+      // bucket-scoped routing).
+      expect(sharedSr).toHaveTextContent(/OrgCharlie, position 2 of 3\./);
+      expect(personalSr).toHaveTextContent("");
+
+      // Local-only swap until drop — the pinned-reorder PUT must NOT
+      // have fired on the ArrowLeft press. If it ever starts to,
+      // rapid arrow presses could stack out-of-order in-flight
+      // reorders on the server.
+      await Promise.resolve();
+      await Promise.resolve();
+      expect(reorderCalls).toEqual([]);
+    } finally {
+      mockedRoles.length = 0;
+      pinnedReorderHandler = null;
+      window.localStorage.clear();
+      window.history.replaceState(null, "", "/");
+    }
+  });
+
   it("Task #368: keyboard-grabbed row shows an insertion line in place of the perimeter ring, flipping above/below as the row moves past its pickup index", async () => {
     retentionStats = {
       ...baseRetentionStats,
