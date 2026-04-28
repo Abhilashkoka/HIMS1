@@ -16,6 +16,34 @@ import { describe, it, expect, beforeEach, afterEach, vi } from "vitest";
 type StagingRow = { token: string; expires_at: Date };
 const rows: StagingRow[] = [];
 
+// Task #593 — singleton state row written by `sweepExpiredUndoEntries`
+// after every tick (success OR failure) so the admin Webhooks UI can
+// render a "last ran X ago" indicator + stall warning that survives
+// API restarts. Mirrors the production
+// `webhook_default_view_undo_sweep_state` table; reset in `beforeEach`
+// so each test starts with "no prior tick on record".
+//
+// Storing it in the test fixture (rather than letting the mock keep
+// returning empty rows) lets the new tests assert that the helper
+// actually writes the row, that `getDefaultViewUndoSweepStats` reads
+// it back, and — crucially — that a failed tick is recorded with
+// `last_success=false` and the captured error message instead of
+// being silently dropped on the floor.
+type SweepStateRow = {
+  last_ran_at: Date;
+  last_success: boolean;
+  last_cleared: number;
+  last_duration_ms: number;
+  last_error: string | null;
+};
+let sweepStateRow: SweepStateRow | null = null;
+
+// Optional injected failure for the DELETE statement. When set, the
+// mock throws this error the next time the sweep helper runs its
+// DELETE so we can assert the failed-tick path records the error
+// on the state row and re-throws.
+let nextDeleteError: Error | null = null;
+
 function flatten(q: unknown, text: string[], params: unknown[]): void {
   if (q === null || q === undefined) { text.push("?"); params.push(q); return; }
   if (typeof q === "string" || typeof q === "number" || typeof q === "boolean") {
@@ -43,7 +71,7 @@ function compile(q: unknown): { text: string; params: unknown[] } {
 vi.mock("@workspace/db", () => ({
   db: {
     execute: vi.fn(async (q: unknown) => {
-      const { text } = compile(q);
+      const { text, params } = compile(q);
 
       // All bootstrap DDL is a no-op in the mock.
       if (
@@ -55,6 +83,14 @@ vi.mock("@workspace/db", () => ({
 
       // The DELETE issued by sweepExpiredUndoEntries.
       if (text.startsWith("delete from webhook_default_view_undo_staging")) {
+        // Optional injected failure so the test can assert the
+        // failed-tick path records the error on the state row and
+        // re-throws (Task #593).
+        if (nextDeleteError) {
+          const e = nextDeleteError;
+          nextDeleteError = null;
+          throw e;
+        }
         const now = Date.now();
         const victims = rows.filter(r => r.expires_at.getTime() <= now);
         for (const v of victims) {
@@ -62,6 +98,65 @@ vi.mock("@workspace/db", () => ({
           if (idx >= 0) rows.splice(idx, 1);
         }
         return { rows: victims.map(v => ({ token: v.token })) };
+      }
+
+      // Task #593 — UPSERT into the singleton sweep-state table that
+      // `sweepExpiredUndoEntries` writes after every tick. We capture
+      // the bound values positionally rather than by index so a
+      // future column reorder doesn't silently mis-map them: the
+      // INSERT binds (success, cleared, durationMs, errorMsg) so we
+      // pick the boolean / numerics / string out by type.
+      if (text.includes("insert into webhook_default_view_undo_sweep_state")) {
+        const success = params.find((p) => typeof p === "boolean") as
+          | boolean
+          | undefined;
+        const numericParams = params.filter(
+          (p) => typeof p === "number",
+        ) as number[];
+        const cleared = numericParams[0] ?? 0;
+        const durationMs = numericParams[1] ?? 0;
+        // The only string param is the error message; on a successful
+        // tick it's null, which doesn't match the type guard, so we
+        // default to null rather than risk picking up a stray param.
+        const errorMsg = (params.find((p) => typeof p === "string") as
+          | string
+          | undefined) ?? null;
+        sweepStateRow = {
+          last_ran_at: new Date(),
+          last_success: success ?? true,
+          last_cleared: cleared,
+          last_duration_ms: durationMs,
+          last_error: errorMsg,
+        };
+        return { rows: [] };
+      }
+
+      // SELECT for the stats helper — returns the captured row, or
+      // an empty result if the sweep hasn't run yet.
+      if (text.includes("from webhook_default_view_undo_sweep_state")) {
+        if (!sweepStateRow) return { rows: [] };
+        return { rows: [sweepStateRow] };
+      }
+
+      // Org-scoped row count + oldest expires_at probe issued by
+      // `getDefaultViewUndoSweepStats`. Computed against the in-memory
+      // `rows` array; tests treat all seeded rows as belonging to the
+      // single org under test (org_id is checked in the SQL but the
+      // mock doesn't model multi-tenancy here).
+      if (
+        text.includes("from webhook_default_view_undo_staging") &&
+        text.includes("count(*)")
+      ) {
+        const total = rows.length;
+        const oldest = rows
+          .map((r) => r.expires_at.getTime())
+          .reduce((a, b) => Math.min(a, b), Number.POSITIVE_INFINITY);
+        return {
+          rows: [{
+            total,
+            oldest: rows.length > 0 ? new Date(oldest).toISOString() : null,
+          }],
+        };
       }
 
       return { rows: [] };
@@ -73,6 +168,7 @@ import {
   sweepExpiredUndoEntries,
   startUndoStagingSweeper,
   stopUndoStagingSweeper,
+  getDefaultViewUndoSweepStats,
   DEFAULT_UNDO_STAGING_SWEEP_INTERVAL_MS,
 } from "../services/public-api/default-view";
 
@@ -82,6 +178,8 @@ function seed(token: string, expiresInMs: number): void {
 
 beforeEach(() => {
   rows.length = 0;
+  sweepStateRow = null;
+  nextDeleteError = null;
   delete process.env["WEBHOOK_DEFAULT_VIEW_UNDO_SWEEP_INTERVAL_MS"];
 });
 
@@ -215,5 +313,172 @@ describe("startUndoStagingSweeper", () => {
     expect(rows).toHaveLength(0);
 
     (dbModule.db as unknown as { execute: typeof original }).execute = original;
+  });
+});
+
+// Task #593 — every tick now persists its outcome to a singleton
+// state row so the admin Webhooks UI can render a "last ran X ago"
+// indicator and a stall warning that survive API restarts. The stats
+// helper reads that row plus an org-scoped staging-row count and
+// surfaces the sweep cadence + process uptime so the no-tick stall
+// banner can be gated on the API replica's lifetime rather than the
+// browser tab's `performance.now()`.
+describe("sweepExpiredUndoEntries — state row persistence (Task #593)", () => {
+  it("records the most recent successful tick on the singleton state row", async () => {
+    seed("dead-1", -10_000);
+    seed("dead-2", -1);
+    seed("alive", 5_000);
+    const deleted = await sweepExpiredUndoEntries();
+    expect(deleted).toBe(2);
+    expect(sweepStateRow).not.toBeNull();
+    expect(sweepStateRow!.last_success).toBe(true);
+    expect(sweepStateRow!.last_cleared).toBe(2);
+    expect(sweepStateRow!.last_error).toBeNull();
+    // Duration is wall-clock (Date.now() delta) so it's almost
+    // always 0 in this fast in-memory mock; we just assert it's a
+    // non-negative integer rather than pinning it to a specific value.
+    expect(sweepStateRow!.last_duration_ms).toBeGreaterThanOrEqual(0);
+    expect(Number.isInteger(sweepStateRow!.last_duration_ms)).toBe(true);
+  });
+
+  it("records a successful zero-cleared tick on an empty staging table", async () => {
+    const deleted = await sweepExpiredUndoEntries();
+    expect(deleted).toBe(0);
+    expect(sweepStateRow).not.toBeNull();
+    expect(sweepStateRow!.last_success).toBe(true);
+    expect(sweepStateRow!.last_cleared).toBe(0);
+    expect(sweepStateRow!.last_error).toBeNull();
+  });
+
+  it("advances last_ran_at on each subsequent tick", async () => {
+    await sweepExpiredUndoEntries();
+    const firstAt = sweepStateRow!.last_ran_at.getTime();
+    // Tiny wait so the second tick lands on a strictly later timestamp.
+    await new Promise((r) => setTimeout(r, 5));
+    await sweepExpiredUndoEntries();
+    const secondAt = sweepStateRow!.last_ran_at.getTime();
+    expect(secondAt).toBeGreaterThan(firstAt);
+  });
+
+  it("records a failed tick with last_success=false + the captured error and re-throws", async () => {
+    seed("dead", -1);
+    nextDeleteError = new Error("boom: lock timeout on undo staging");
+    await expect(sweepExpiredUndoEntries()).rejects.toThrow(/boom/);
+    expect(sweepStateRow).not.toBeNull();
+    expect(sweepStateRow!.last_success).toBe(false);
+    expect(sweepStateRow!.last_cleared).toBe(0);
+    expect(sweepStateRow!.last_error).toMatch(/boom/);
+    // The DELETE was aborted, so the staging row must remain.
+    expect(rows).toHaveLength(1);
+  });
+
+  it("truncates very long error messages on the state row", async () => {
+    seed("dead", -1);
+    const long = "x".repeat(2000);
+    nextDeleteError = new Error(long);
+    await expect(sweepExpiredUndoEntries()).rejects.toThrow();
+    expect(sweepStateRow).not.toBeNull();
+    expect(sweepStateRow!.last_error).not.toBeNull();
+    // Cap is 500 chars + ellipsis suffix; assert we landed under
+    // the cap rather than hard-coding the exact length so a future
+    // tweak to the suffix doesn't break the test.
+    expect(sweepStateRow!.last_error!.length).toBeLessThan(550);
+    expect(sweepStateRow!.last_error!.endsWith("…")).toBe(true);
+  });
+
+  it("a successful tick after a failure resets last_success and clears last_error", async () => {
+    seed("dead", -1);
+    nextDeleteError = new Error("boom");
+    await expect(sweepExpiredUndoEntries()).rejects.toThrow();
+    expect(sweepStateRow!.last_success).toBe(false);
+
+    // Recovery: next tick succeeds and clears the still-present row.
+    const deleted = await sweepExpiredUndoEntries();
+    expect(deleted).toBe(1);
+    expect(sweepStateRow!.last_success).toBe(true);
+    expect(sweepStateRow!.last_error).toBeNull();
+    expect(sweepStateRow!.last_cleared).toBe(1);
+  });
+});
+
+describe("getDefaultViewUndoSweepStats", () => {
+  it("returns the most recent tick's outcome from the state row", async () => {
+    seed("dead-1", -10_000);
+    seed("dead-2", -5_000);
+    seed("alive", 10_000);
+    await sweepExpiredUndoEntries();
+
+    const stats = await getDefaultViewUndoSweepStats(1);
+    expect(stats.lastRanAt).not.toBeNull();
+    expect(stats.lastSuccess).toBe(true);
+    expect(stats.lastCleared).toBe(2);
+    expect(stats.lastError).toBeNull();
+    expect(stats.lastDurationMs).toBeGreaterThanOrEqual(0);
+  });
+
+  it("reports nulls + zeros before any tick has run", async () => {
+    const stats = await getDefaultViewUndoSweepStats(1);
+    expect(stats.lastRanAt).toBeNull();
+    expect(stats.lastSuccess).toBeNull();
+    expect(stats.lastCleared).toBe(0);
+    expect(stats.lastDurationMs).toBe(0);
+    expect(stats.lastError).toBeNull();
+  });
+
+  it("returns the org-scoped staging-row count + soonest expires_at", async () => {
+    seed("a", 5_000);
+    seed("b", 60_000);
+    const stats = await getDefaultViewUndoSweepStats(1);
+    expect(stats.totalStagingRows).toBe(2);
+    expect(stats.oldestExpiresAt).not.toBeNull();
+  });
+
+  it("returns the configured default sweep cadence + undo window", async () => {
+    const stats = await getDefaultViewUndoSweepStats(1);
+    expect(stats.sweepIntervalMs).toBe(DEFAULT_UNDO_STAGING_SWEEP_INTERVAL_MS);
+    // Undo window is process-wide and exposed so the UI can label
+    // the staging table; we assert it's a positive finite number
+    // rather than pinning it to a specific value so tightening it
+    // in a follow-up doesn't false-fail the test.
+    expect(typeof stats.undoWindowMs).toBe("number");
+    expect(stats.undoWindowMs).toBeGreaterThan(0);
+  });
+
+  it("honours WEBHOOK_DEFAULT_VIEW_UNDO_SWEEP_INTERVAL_MS for sweepIntervalMs", async () => {
+    process.env["WEBHOOK_DEFAULT_VIEW_UNDO_SWEEP_INTERVAL_MS"] = "5000";
+    const stats = await getDefaultViewUndoSweepStats(1);
+    expect(stats.sweepIntervalMs).toBe(5_000);
+  });
+
+  it("falls back to the default cadence when the env value is invalid", async () => {
+    process.env["WEBHOOK_DEFAULT_VIEW_UNDO_SWEEP_INTERVAL_MS"] = "not-a-number";
+    const stats = await getDefaultViewUndoSweepStats(1);
+    expect(stats.sweepIntervalMs).toBe(DEFAULT_UNDO_STAGING_SWEEP_INTERVAL_MS);
+  });
+
+  it("surfaces lastSuccess=false + lastError after a failed tick", async () => {
+    seed("dead", -1);
+    nextDeleteError = new Error("transient lock timeout");
+    await expect(sweepExpiredUndoEntries()).rejects.toThrow();
+
+    const stats = await getDefaultViewUndoSweepStats(1);
+    expect(stats.lastSuccess).toBe(false);
+    expect(stats.lastError).toMatch(/transient lock timeout/);
+    expect(stats.lastRanAt).not.toBeNull();
+  });
+
+  // Mirrors the shared-view-events stats helper's `processUptimeMs`
+  // contract (Task #366): the admin UI gates the no-tick stall
+  // banner on the API replica's lifetime rather than the browser
+  // tab's `performance.now()`, which silently swallows the warning
+  // right after a server restart.
+  it("exposes processUptimeMs as a non-negative integer derived from process.uptime()", async () => {
+    const stats = await getDefaultViewUndoSweepStats(1);
+    expect(typeof stats.processUptimeMs).toBe("number");
+    expect(Number.isFinite(stats.processUptimeMs)).toBe(true);
+    expect(Number.isInteger(stats.processUptimeMs)).toBe(true);
+    expect(stats.processUptimeMs).toBeGreaterThanOrEqual(0);
+    const expected = Math.round(process.uptime() * 1000);
+    expect(Math.abs(stats.processUptimeMs - expected)).toBeLessThan(5_000);
   });
 });

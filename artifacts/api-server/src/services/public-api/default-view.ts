@@ -125,6 +125,35 @@ export async function bootstrapDefaultView(): Promise<void> {
     CREATE INDEX IF NOT EXISTS webhook_default_view_undo_staging_expires_idx
       ON webhook_default_view_undo_staging (expires_at)
   `);
+  // Task #593: singleton state row for the undo-staging sweeper.
+  // Mirrors `webhook_shared_view_events_purge_state` on the saved-views
+  // side and `webhook_filter_rescue_purge_state` on the webhooks side.
+  // Without this, the 1-minute background sweep added in Task #539
+  // leaves no breadcrumb anywhere — if it silently dies on a deployment
+  // (DB outage at boot, unhandled rejection before `startUndoStagingSweeper`
+  // runs, mis-armed timer on a second replica) the admin Webhooks UI
+  // has no way to notice. The state row is the smallest thing that
+  // lets the UI render a "last ran X ago" indicator and a stall warning
+  // that survives API restarts and is consistent across replicas.
+  //
+  // Every tick (success OR failure) updates this row. `last_success`
+  // distinguishes a freshly-errored sweep from a stalled one, and
+  // `last_error` carries the captured message so admins can act
+  // without diving into server logs. The singleton CHECK constraint
+  // matches the analogous purger state tables so a stray INSERT with
+  // id != 1 fails loudly rather than silently fragmenting the row.
+  await db.execute(sql`
+    CREATE TABLE IF NOT EXISTS webhook_default_view_undo_sweep_state (
+      id                INTEGER PRIMARY KEY DEFAULT 1,
+      last_ran_at       TIMESTAMPTZ,
+      last_success      BOOLEAN,
+      last_cleared      INTEGER NOT NULL DEFAULT 0,
+      last_duration_ms  INTEGER NOT NULL DEFAULT 0,
+      last_error        TEXT,
+      updated_at        TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+      CONSTRAINT webhook_default_view_undo_sweep_state_singleton CHECK (id = 1)
+    );
+  `);
   bootstrapped = true;
   console.log("[PublicAPI] webhook_default_views table ready");
 }
@@ -791,15 +820,195 @@ export async function _expireAllUndoEntriesForTest(): Promise<void> {
  * Bounded by the existing `webhook_default_view_undo_staging_expires_idx`,
  * so the cost stays flat even if a burst of clears briefly inflates
  * the table.
+ *
+ * Task #593: every tick (success or failure) is now recorded to the
+ * singleton `webhook_default_view_undo_sweep_state` row so the admin
+ * Webhooks UI can render a "last ran X ago" indicator and a stall
+ * warning that survive API restarts. The DELETE is wrapped in a
+ * try/catch so a transient DB failure (lock timeout, transient error)
+ * is captured on the state row as `last_success=false` with the
+ * error message, then re-thrown so the scheduler's `.catch` logs
+ * it the same way it always has. Without recording failed ticks the
+ * UI can't distinguish a stalled sweeper from a freshly-errored one
+ * — the singleton would simply hold the last *successful* tick if
+ * we only updated on success. Mirrors the shared-view-events purger
+ * pattern (Task #428).
  */
 export async function sweepExpiredUndoEntries(): Promise<number> {
   await bootstrapDefaultView();
-  const r = await db.execute(sql`
-    DELETE FROM webhook_default_view_undo_staging
-    WHERE expires_at <= NOW()
-    RETURNING token
+  const startedAt = Date.now();
+  let deleted = 0;
+  let success = true;
+  let errorMsg: string | null = null;
+  try {
+    const r = await db.execute(sql`
+      DELETE FROM webhook_default_view_undo_staging
+      WHERE expires_at <= NOW()
+      RETURNING token
+    `);
+    deleted = (r as unknown as { rows: unknown[] }).rows.length ?? 0;
+  } catch (e) {
+    success = false;
+    errorMsg = e instanceof Error ? e.message : String(e);
+    // Long Postgres errors blow up the UI tooltip + log lines without
+    // adding signal — keep the first 500 chars, plenty for a message
+    // plus line/column hint. Same cap as the saved-views purger.
+    if (errorMsg.length > 500) errorMsg = errorMsg.slice(0, 500) + "…";
+    console.error(
+      "[PublicAPI] default-view undo staging sweep failed:",
+      e,
+    );
+  }
+  const durationMs = Date.now() - startedAt;
+  // Record EVERY tick, success or failure — the UI uses `last_success`
+  // to distinguish a fresh failure from a stalled sweeper, since both
+  // would otherwise present as "no recent successful tick". Wrapped
+  // in its own try/catch so a state-row write failure can never
+  // mask the underlying DELETE outcome (success or error). Awaited
+  // so test fakes can observe the call without race conditions.
+  try {
+    await db.execute(sql`
+      INSERT INTO webhook_default_view_undo_sweep_state
+        (id, last_ran_at, last_success, last_cleared, last_duration_ms,
+         last_error, updated_at)
+      VALUES
+        (1, NOW(), ${success}, ${deleted}, ${durationMs}, ${errorMsg}, NOW())
+      ON CONFLICT (id) DO UPDATE
+        SET last_ran_at      = EXCLUDED.last_ran_at,
+            last_success     = EXCLUDED.last_success,
+            last_cleared     = EXCLUDED.last_cleared,
+            last_duration_ms = EXCLUDED.last_duration_ms,
+            last_error       = EXCLUDED.last_error,
+            updated_at       = EXCLUDED.updated_at
+    `);
+  } catch (e) {
+    console.error(
+      "[PublicAPI] failed to record default-view undo sweep state:",
+      e,
+    );
+  }
+  if (!success) {
+    // Re-throw so the scheduler's existing `.catch` logs the failure
+    // and any direct caller sees the real error. The state row above
+    // has already been written, so admins get the red banner even
+    // on this tick.
+    throw new Error(errorMsg ?? "default-view undo staging sweep failed");
+  }
+  return deleted;
+}
+
+/**
+ * Task #593: stats surface for the admin Webhooks UI. Returns the
+ * configured sweep cadence + undo window, the most recent tick's
+ * outcome (timestamp, rows cleared, duration, success/error), the
+ * caller's currently-staged row count, and the API process uptime.
+ *
+ * Org-scoped on the staging-row count so a branch-admin tenant sees
+ * its own slice; the cadence + last-tick fields are server-wide
+ * since the sweeper itself is process-global. Mirrors
+ * `getSharedViewEventsRetentionStats` and `getFilterRescueRetentionStats`
+ * so the three retention/sweep cards on the admin Webhooks page
+ * present consistent shapes.
+ *
+ * `processUptimeMs` is exposed for the same reason as on the
+ * shared-view-events stats payload (Task #366): the no-tick stall
+ * banner should be gated on the API replica's lifetime rather than
+ * `performance.now()` on the browser, which resets on every tab
+ * navigation and silently swallows the warning right after a
+ * server restart.
+ */
+export async function getDefaultViewUndoSweepStats(orgId: number): Promise<{
+  sweepIntervalMs: number;
+  undoWindowMs: number;
+  lastRanAt: string | null;
+  lastSuccess: boolean | null;
+  lastCleared: number;
+  lastDurationMs: number;
+  lastError: string | null;
+  totalStagingRows: number;
+  oldestExpiresAt: string | null;
+  processUptimeMs: number;
+}> {
+  await bootstrapDefaultView();
+  const sweepIntervalMs = readUndoStagingSweepIntervalMs();
+
+  // Org-scoped staging-row count + the soonest expires_at so admins
+  // can spot when the staging table is unexpectedly large or has
+  // long-expired rows still sitting in it (a strong signal the
+  // sweep isn't running on this replica).
+  const orgRes = await db.execute(sql`
+    SELECT COUNT(*)::bigint AS total,
+           MIN(expires_at)  AS oldest
+    FROM webhook_default_view_undo_staging
+    WHERE org_id = ${orgId}
   `);
-  return (r as unknown as { rows: unknown[] }).rows.length ?? 0;
+  const orgRow = (orgRes as unknown as {
+    rows: Array<{
+      total: string | number | null;
+      oldest: string | Date | null;
+    }>;
+  }).rows[0];
+  const totalStagingRows = Number(orgRow?.total ?? 0);
+  let oldestExpiresAt: string | null = null;
+  if (orgRow?.oldest) {
+    oldestExpiresAt = orgRow.oldest instanceof Date
+      ? orgRow.oldest.toISOString()
+      : new Date(orgRow.oldest).toISOString();
+  }
+
+  // Read the most recent tick from the singleton state row so the
+  // figure survives restarts and is consistent across replicas.
+  const stateRes = await db.execute(sql`
+    SELECT last_ran_at, last_success, last_cleared, last_duration_ms, last_error
+    FROM webhook_default_view_undo_sweep_state
+    WHERE id = 1
+  `);
+  const stateRow = (stateRes as unknown as {
+    rows: Array<{
+      last_ran_at: string | Date | null;
+      last_success: boolean | null;
+      last_cleared: number | string | null;
+      last_duration_ms: number | string | null;
+      last_error: string | null;
+    }>;
+  }).rows[0];
+  let lastRanAt: string | null = null;
+  if (stateRow?.last_ran_at) {
+    lastRanAt = stateRow.last_ran_at instanceof Date
+      ? stateRow.last_ran_at.toISOString()
+      : new Date(stateRow.last_ran_at).toISOString();
+  }
+  const lastSuccess = stateRow?.last_success ?? null;
+  const lastCleared = Number(stateRow?.last_cleared ?? 0);
+  const lastDurationMs = Number(stateRow?.last_duration_ms ?? 0);
+  const lastError = stateRow?.last_error ?? null;
+
+  return {
+    sweepIntervalMs,
+    undoWindowMs: UNDO_WINDOW_MS,
+    lastRanAt,
+    lastSuccess,
+    lastCleared,
+    lastDurationMs,
+    lastError,
+    totalStagingRows,
+    oldestExpiresAt,
+    processUptimeMs: Math.round(process.uptime() * 1000),
+  };
+}
+
+/**
+ * Resolve the configured sweep interval the same way
+ * `startUndoStagingSweeper` does, so the stats endpoint can expose
+ * it for the admin UI's "ran X ago" / staleness warning.
+ */
+function readUndoStagingSweepIntervalMs(): number {
+  const envIv = Number(
+    process.env["WEBHOOK_DEFAULT_VIEW_UNDO_SWEEP_INTERVAL_MS"],
+  );
+  return Number.isFinite(envIv) && envIv > 0
+    ? Math.floor(envIv)
+    : DEFAULT_UNDO_STAGING_SWEEP_INTERVAL_MS;
 }
 
 let undoStagingSweepTimer: NodeJS.Timeout | null = null;

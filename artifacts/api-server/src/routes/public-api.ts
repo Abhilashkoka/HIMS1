@@ -100,6 +100,7 @@ import {
   clearDefaultViewHistory,
   undoClearDefaultViewHistory,
   StaleDefaultViewError,
+  getDefaultViewUndoSweepStats,
 } from "../services/public-api/default-view";
 import {
   bootstrapAuditHistoryFilters,
@@ -2424,6 +2425,22 @@ router.get(
   requireRole("org_admin", "super_admin", "branch_admin"),
   async (req, res) => {
     res.json(await getFilterRescueRetentionStats(orgIdOf(req)));
+  }
+);
+
+// Task #593: stats for the undo-staging sweeper added in Task #539.
+// Mirrors the shared-view-events / filter-rescue retention-stats
+// endpoints above so the admin Webhooks UI can render a unified
+// "last ran X ago" + stall warning card alongside the existing two.
+// Org-scoped on the staging-row count (a branch-admin tenant sees
+// its own slice); cadence + last-tick fields are server-wide because
+// the sweeper is a process-global background job.
+router.get(
+  "/public-api/webhooks/default-view-undo/sweep-stats",
+  requireAuth,
+  requireRole("org_admin", "super_admin", "branch_admin"),
+  async (req, res) => {
+    res.json(await getDefaultViewUndoSweepStats(orgIdOf(req)));
   }
 );
 
