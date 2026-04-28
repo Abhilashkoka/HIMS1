@@ -382,6 +382,80 @@ export async function getAccountHealthSnapshot(
  * but in practice every per-account error is caught here so the two sides
  * match.
  */
+/**
+ * Shape of a single snapshot row as fed to {@link buildPreviousSnapshotMap}.
+ * Mirrors the columns selected by the customer-health list endpoint's
+ * trailing-snapshots query — kept loose (`Date | string | null`) on
+ * `computedAt` so callers don't have to normalise before invoking.
+ */
+export interface PreviousSnapshotInput {
+  accountId: number;
+  score: number | null;
+  computedAt: Date | string | null;
+  usageScore: number | null;
+  paymentScore: number | null;
+  supportScore: number | null;
+  engagementScore: number | null;
+  npsScore: number | null;
+}
+
+export interface PreviousSnapshotEntry {
+  computedAt: string;
+  compositeScore: number | null;
+  usageScore: number | null;
+  paymentScore: number | null;
+  supportScore: number | null;
+  engagementScore: number | null;
+  npsScore: number | null;
+}
+
+/**
+ * Pick the *second-most-recent* snapshot per account from a flat list of
+ * snapshots already ordered newest→oldest by the caller. Powers the
+ * "Payments dropped 22 pts since last week" delta callout on the CRM
+ * Customer Health dashboard — the latest snapshot is rendered alongside
+ * the row's main columns, and this entry is the comparison baseline.
+ *
+ * Behaviour:
+ *   - Accounts with only one snapshot are skipped (nothing to compare to).
+ *   - "Second" is chosen rather than "yesterday" so accounts on weekly /
+ *     monthly recompute cadences still get a meaningful baseline instead
+ *     of a perpetually-empty delta.
+ *   - `computedAt` is normalised to an ISO string so the response is
+ *     JSON-stable regardless of whether the driver returned a Date.
+ *
+ * @param snapshotsNewestFirst Bulk-fetched snapshots, already ordered by
+ *   `computedAt DESC`. Must be sorted — this helper does not re-sort.
+ */
+export function buildPreviousSnapshotMap(
+  snapshotsNewestFirst: readonly PreviousSnapshotInput[],
+): Map<number, PreviousSnapshotEntry> {
+  const orderedByAccount = new Map<number, PreviousSnapshotInput[]>();
+  for (const snap of snapshotsNewestFirst) {
+    const ordered = orderedByAccount.get(snap.accountId) ?? [];
+    ordered.push(snap);
+    orderedByAccount.set(snap.accountId, ordered);
+  }
+  const result = new Map<number, PreviousSnapshotEntry>();
+  for (const [accId, ordered] of orderedByAccount) {
+    if (ordered.length < 2) continue;
+    const prev = ordered[1];
+    result.set(accId, {
+      computedAt:
+        prev.computedAt instanceof Date
+          ? prev.computedAt.toISOString()
+          : (prev.computedAt as string | null) ?? "",
+      compositeScore: prev.score ?? null,
+      usageScore: prev.usageScore ?? null,
+      paymentScore: prev.paymentScore ?? null,
+      supportScore: prev.supportScore ?? null,
+      engagementScore: prev.engagementScore ?? null,
+      npsScore: prev.npsScore ?? null,
+    });
+  }
+  return result;
+}
+
 export async function recomputeAll(orgId?: number): Promise<{
   ok: number;
   failed: number;

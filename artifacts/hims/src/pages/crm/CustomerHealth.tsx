@@ -20,12 +20,14 @@
  * that permission the page renders an EmptyState rather than a 403 so
  * the surrounding nav stays consistent.
  */
-import { useMemo, useState, type SVGProps } from "react";
+import { Fragment, useMemo, useState, type SVGProps } from "react";
 import { Link } from "wouter";
 import {
   AlertTriangle,
   ArrowUpRight,
   CheckCircle2,
+  ChevronDown,
+  ChevronRight,
   ClipboardList,
   HeartPulse,
   Minus,
@@ -353,6 +355,11 @@ function CustomerHealthTable() {
   const [search, setSearch] = useState("");
   const [risk, setRisk] = useState("any");
   const [grade, setGrade] = useState("any");
+  // Track which row is currently expanded so users can drill into the
+  // sub-score breakdown inline without leaving the dashboard. Single-
+  // open accordion behaviour keeps the table compact when CSMs are
+  // scanning many accounts.
+  const [expandedId, setExpandedId] = useState<number | null>(null);
 
   const params = useMemo(() => {
     const p: Record<string, unknown> = { limit: 50, historyLimit: 12 };
@@ -445,6 +452,7 @@ function CustomerHealthTable() {
             <Table>
               <TableHeader>
                 <TableRow>
+                  <TableHead className="w-6" />
                   <TableHead>Account</TableHead>
                   <TableHead className="text-right">Score</TableHead>
                   <TableHead>Grade</TableHead>
@@ -457,7 +465,14 @@ function CustomerHealthTable() {
               </TableHeader>
               <TableBody>
                 {rows.map((row) => (
-                  <HealthRow key={row.accountId} row={row} />
+                  <HealthRow
+                    key={row.accountId}
+                    row={row}
+                    expanded={expandedId === row.accountId}
+                    onToggle={() =>
+                      setExpandedId((cur) => (cur === row.accountId ? null : row.accountId))
+                    }
+                  />
                 ))}
               </TableBody>
             </Table>
@@ -468,57 +483,298 @@ function CustomerHealthTable() {
   );
 }
 
-function HealthRow({ row }: { row: CrmCustomerHealthRow }) {
+function HealthRow({
+  row,
+  expanded,
+  onToggle,
+}: {
+  row: CrmCustomerHealthRow;
+  expanded: boolean;
+  onToggle: () => void;
+}) {
   const score = typeof row.compositeScore === "number" ? row.compositeScore : null;
+  const Chevron = expanded ? ChevronDown : ChevronRight;
   return (
-    <TableRow data-testid={`health-row-${row.accountId}`}>
-      <TableCell>
-        <Link
-          href={`/crm/accounts/${row.accountId}`}
-          className="text-sm font-medium text-primary hover:underline"
-          data-testid={`health-link-${row.accountId}`}
-        >
-          {row.accountName}
-        </Link>
-        <div className="text-[11px] text-muted-foreground">
-          {row.accountNumber || `#${row.accountId}`}
-          {row.industry ? ` · ${row.industry}` : ""}
-        </div>
-      </TableCell>
-      <TableCell className={`text-right text-sm font-semibold tabular-nums ${scoreClass(score)}`}>
-        {score === null ? "—" : score}
-      </TableCell>
-      <TableCell>
-        {row.scoreGrade ? (
-          <Badge variant="outline" className="font-medium">
-            {row.scoreGrade}
-          </Badge>
-        ) : (
-          <span className="text-muted-foreground">—</span>
-        )}
-      </TableCell>
-      <TableCell>
-        <RiskBadge risk={row.churnRisk ?? null} />
-      </TableCell>
-      <TableCell>
-        <TrendIndicator trend={row.trend ?? null} />
-      </TableCell>
-      <TableCell className="hidden md:table-cell">
-        <Sparkline series={row.history} />
-      </TableCell>
-      <TableCell className="hidden text-sm text-muted-foreground lg:table-cell">
-        {row.ownerName || (row.ownerId ? `User #${row.ownerId}` : "—")}
-      </TableCell>
-      <TableCell className="hidden text-xs text-muted-foreground lg:table-cell">
-        <div>{formatDate(row.computedAt)}</div>
-        {row.upsellOpportunity && (
-          <div className="mt-0.5 inline-flex items-center gap-1 text-emerald-700 dark:text-emerald-300">
-            <Sparkles className="h-3 w-3" />
-            Upsell
+    <Fragment>
+      <TableRow
+        data-testid={`health-row-${row.accountId}`}
+        aria-expanded={expanded}
+        className="cursor-pointer hover:bg-muted/40"
+        onClick={onToggle}
+      >
+        <TableCell className="w-6 pr-0">
+          <button
+            type="button"
+            onClick={(e) => {
+              // The whole row is clickable, but a focusable button keeps
+              // the affordance accessible to keyboard / screen-reader users.
+              e.stopPropagation();
+              onToggle();
+            }}
+            className="inline-flex h-6 w-6 items-center justify-center rounded text-muted-foreground hover:bg-muted hover:text-foreground"
+            aria-label={expanded ? "Hide score breakdown" : "Show score breakdown"}
+            data-testid={`health-toggle-${row.accountId}`}
+          >
+            <Chevron className="h-4 w-4" />
+          </button>
+        </TableCell>
+        <TableCell>
+          <Link
+            href={`/crm/accounts/${row.accountId}`}
+            className="text-sm font-medium text-primary hover:underline"
+            data-testid={`health-link-${row.accountId}`}
+            // Don't toggle the row when the user is opening the account.
+            onClick={(e) => e.stopPropagation()}
+          >
+            {row.accountName}
+          </Link>
+          <div className="text-[11px] text-muted-foreground">
+            {row.accountNumber || `#${row.accountId}`}
+            {row.industry ? ` · ${row.industry}` : ""}
           </div>
+        </TableCell>
+        <TableCell className={`text-right text-sm font-semibold tabular-nums ${scoreClass(score)}`}>
+          {score === null ? "—" : score}
+        </TableCell>
+        <TableCell>
+          {row.scoreGrade ? (
+            <Badge variant="outline" className="font-medium">
+              {row.scoreGrade}
+            </Badge>
+          ) : (
+            <span className="text-muted-foreground">—</span>
+          )}
+        </TableCell>
+        <TableCell>
+          <RiskBadge risk={row.churnRisk ?? null} />
+        </TableCell>
+        <TableCell>
+          <TrendIndicator trend={row.trend ?? null} />
+        </TableCell>
+        <TableCell className="hidden md:table-cell">
+          <Sparkline series={row.history} />
+        </TableCell>
+        <TableCell className="hidden text-sm text-muted-foreground lg:table-cell">
+          {row.ownerName || (row.ownerId ? `User #${row.ownerId}` : "—")}
+        </TableCell>
+        <TableCell className="hidden text-xs text-muted-foreground lg:table-cell">
+          <div>{formatDate(row.computedAt)}</div>
+          {row.upsellOpportunity && (
+            <div className="mt-0.5 inline-flex items-center gap-1 text-emerald-700 dark:text-emerald-300">
+              <Sparkles className="h-3 w-3" />
+              Upsell
+            </div>
+          )}
+        </TableCell>
+      </TableRow>
+      {expanded && (
+        <TableRow
+          data-testid={`health-detail-${row.accountId}`}
+          className="bg-muted/30 hover:bg-muted/30"
+        >
+          <TableCell colSpan={9} className="p-0">
+            <HealthDetailPanel row={row} />
+          </TableCell>
+        </TableRow>
+      )}
+    </Fragment>
+  );
+}
+
+// ---------------------------------------------------------------------------
+// Detail panel — shown inline when a row is expanded
+// ---------------------------------------------------------------------------
+
+/** Sub-score dimensions, in display order. */
+const SUBSCORE_FIELDS: Array<{
+  key: "usage" | "payment" | "support" | "engagement" | "nps";
+  label: string;
+  current: keyof Pick<
+    CrmCustomerHealthRow,
+    "usageScore" | "paymentScore" | "supportScore" | "engagementScore" | "npsScore"
+  >;
+  previous: keyof NonNullable<CrmCustomerHealthRow["previousSnapshot"]>;
+}> = [
+  { key: "usage", label: "Usage", current: "usageScore", previous: "usageScore" },
+  { key: "payment", label: "Payments", current: "paymentScore", previous: "paymentScore" },
+  { key: "support", label: "Support", current: "supportScore", previous: "supportScore" },
+  { key: "engagement", label: "Engagement", current: "engagementScore", previous: "engagementScore" },
+  { key: "nps", label: "NPS", current: "npsScore", previous: "npsScore" },
+];
+
+// Exported for unit-test coverage — see CustomerHealth.delta.test.ts.
+export interface SubScoreDelta {
+  key: string;
+  label: string;
+  current: number | null;
+  previous: number | null;
+  delta: number | null;
+}
+
+export function buildSubScores(row: CrmCustomerHealthRow): SubScoreDelta[] {
+  const prev = row.previousSnapshot;
+  return SUBSCORE_FIELDS.map((f) => {
+    const current = (row[f.current] ?? null) as number | null;
+    const previous = prev ? ((prev[f.previous] ?? null) as number | null) : null;
+    const delta =
+      current !== null && previous !== null ? current - previous : null;
+    return { key: f.key, label: f.label, current, previous, delta };
+  });
+}
+
+/**
+ * Pick the sub-score with the largest absolute movement since the prior
+ * snapshot — this is the "Payments dropped 22 pts since last week" line
+ * that lets CSMs glance at why a composite shifted. Returns null when no
+ * sub-score has a comparable delta (single-snapshot accounts, or every
+ * dimension stayed flat).
+ */
+export function biggestDelta(subs: SubScoreDelta[]): SubScoreDelta | null {
+  let best: SubScoreDelta | null = null;
+  for (const s of subs) {
+    if (s.delta === null || s.delta === 0) continue;
+    if (best === null || Math.abs(s.delta) > Math.abs(best.delta!)) {
+      best = s;
+    }
+  }
+  return best;
+}
+
+function HealthDetailPanel({ row }: { row: CrmCustomerHealthRow }) {
+  const subs = useMemo(() => buildSubScores(row), [row]);
+  const top = useMemo(() => biggestDelta(subs), [subs]);
+
+  return (
+    <div className="space-y-3 px-4 py-3">
+      {top ? (
+        <DeltaCallout delta={top} previousAt={row.previousSnapshot?.computedAt ?? null} />
+      ) : (
+        <p
+          className="text-xs text-muted-foreground"
+          data-testid={`health-delta-empty-${row.accountId}`}
+        >
+          {row.previousSnapshot
+            ? "No sub-score moved since the previous snapshot."
+            : "First snapshot — nothing to compare against yet."}
+        </p>
+      )}
+
+      <div
+        className="grid grid-cols-2 gap-2 sm:grid-cols-3 md:grid-cols-5"
+        data-testid={`health-subscores-${row.accountId}`}
+      >
+        {subs.map((s) => (
+          <SubScoreCard
+            key={s.key}
+            sub={s}
+            highlighted={top?.key === s.key}
+            testId={`health-subscore-${row.accountId}-${s.key}`}
+          />
+        ))}
+      </div>
+
+      {row.aiSummary && (
+        <div
+          className="flex gap-2 rounded-md border bg-background/60 p-3 text-xs"
+          data-testid={`health-summary-${row.accountId}`}
+        >
+          <Sparkles className="mt-0.5 h-3.5 w-3.5 shrink-0 text-amber-500" />
+          <div>
+            <div className="mb-0.5 font-medium text-foreground">AI summary</div>
+            <p className="leading-relaxed text-muted-foreground">{row.aiSummary}</p>
+          </div>
+        </div>
+      )}
+    </div>
+  );
+}
+
+function DeltaCallout({
+  delta,
+  previousAt,
+}: {
+  delta: SubScoreDelta;
+  previousAt: string | null;
+}) {
+  // Composing the natural-language summary here keeps the test/data
+  // contract clear: copy is "<Label> <verb> <abs> pts since <when>".
+  const dropped = (delta.delta ?? 0) < 0;
+  const verb = dropped ? "dropped" : "rose";
+  const Icon = dropped ? TrendingDown : TrendingUp;
+  const cls = dropped
+    ? "border-rose-300 bg-rose-50 text-rose-900 dark:border-rose-900/50 dark:bg-rose-950/40 dark:text-rose-100"
+    : "border-emerald-300 bg-emerald-50 text-emerald-900 dark:border-emerald-900/50 dark:bg-emerald-950/40 dark:text-emerald-100";
+  const when = previousAt ? `since ${formatDate(previousAt)}` : "since the previous snapshot";
+  return (
+    <div
+      className={`flex items-center gap-2 rounded-md border px-3 py-2 text-xs font-medium ${cls}`}
+      data-testid="health-biggest-delta"
+    >
+      <Icon className="h-4 w-4 shrink-0" />
+      <span>
+        {delta.label} {verb} {Math.abs(delta.delta!)} pts {when}
+        {delta.previous !== null && delta.current !== null && (
+          <span className="ml-1 font-normal opacity-80">
+            ({delta.previous} → {delta.current})
+          </span>
         )}
-      </TableCell>
-    </TableRow>
+      </span>
+    </div>
+  );
+}
+
+function SubScoreCard({
+  sub,
+  highlighted,
+  testId,
+}: {
+  sub: SubScoreDelta;
+  highlighted: boolean;
+  testId: string;
+}) {
+  const ringCls = highlighted
+    ? "ring-2 ring-primary/60"
+    : "ring-1 ring-border";
+  return (
+    <div
+      className={`rounded-md bg-background/60 p-2 ${ringCls}`}
+      data-testid={testId}
+    >
+      <div className="text-[10px] font-medium uppercase tracking-wide text-muted-foreground">
+        {sub.label}
+      </div>
+      <div className="mt-0.5 flex items-baseline justify-between gap-1">
+        <span className={`text-sm font-semibold tabular-nums ${scoreClass(sub.current)}`}>
+          {sub.current === null ? "—" : sub.current}
+        </span>
+        <DeltaPill delta={sub.delta} />
+      </div>
+    </div>
+  );
+}
+
+function DeltaPill({ delta }: { delta: number | null }) {
+  if (delta === null) {
+    return <span className="text-[10px] text-muted-foreground">no prior</span>;
+  }
+  if (delta === 0) {
+    return (
+      <span className="inline-flex items-center gap-0.5 text-[10px] text-muted-foreground">
+        <Minus className="h-3 w-3" />0
+      </span>
+    );
+  }
+  const isUp = delta > 0;
+  const Icon = isUp ? TrendingUp : TrendingDown;
+  const cls = isUp
+    ? "text-emerald-600 dark:text-emerald-400"
+    : "text-rose-600 dark:text-rose-400";
+  return (
+    <span className={`inline-flex items-center gap-0.5 text-[10px] font-medium ${cls}`}>
+      <Icon className="h-3 w-3" />
+      {isUp ? "+" : ""}
+      {delta}
+    </span>
   );
 }
 

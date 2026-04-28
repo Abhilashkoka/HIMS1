@@ -43,6 +43,7 @@ import {
 } from "../middleware/rate-limit";
 import { seedCrmForOrg, _resetCrmSeedCache } from "../services/crm-seed";
 import {
+  buildPreviousSnapshotMap,
   getAccountHealthSnapshot,
   recomputeAccountHealthScore,
   recomputeAll as recomputeAllAccountHealthScores,
@@ -585,6 +586,18 @@ router.post(
  *       branchId, ownerId, ownerName,
  *       compositeScore, scoreGrade, churnRisk, trend,
  *       upsellOpportunity, computedAt,
+ *       // Sub-scores from the latest snapshot — feed the inline
+ *       // "what drove this change?" expander on the dashboard. Each
+ *       // is 0-100 (or null when the AI service couldn't score that
+ *       // dimension for the account).
+ *       usageScore, paymentScore, supportScore, engagementScore, npsScore,
+ *       aiSummary,
+ *       // Second-most-recent snapshot for delta highlighting. Null
+ *       // when the account only has a single snapshot.
+ *       previousSnapshot: null | {
+ *         computedAt, compositeScore,
+ *         usageScore, paymentScore, supportScore, engagementScore, npsScore,
+ *       },
  *       history: Array<{ score: number; computedAt: string }>,
  *     }>,
  *     total, limit, offset,
@@ -668,6 +681,14 @@ router.get("/crm/customer-health", async (req, res) => {
       trend: crmAccountHealthScoresTable.trend,
       upsellOpportunity: crmAccountHealthScoresTable.upsellOpportunity,
       computedAt: crmAccountHealthScoresTable.computedAt,
+      // Sub-scores + AI summary feed the inline "why is this changing?"
+      // expander on the dashboard so CSMs don't have to open Account 360.
+      usageScore: crmAccountHealthScoresTable.usageScore,
+      paymentScore: crmAccountHealthScoresTable.paymentScore,
+      supportScore: crmAccountHealthScoresTable.supportScore,
+      engagementScore: crmAccountHealthScoresTable.engagementScore,
+      npsScore: crmAccountHealthScoresTable.npsScore,
+      aiSummary: crmAccountHealthScoresTable.aiSummary,
     })
     .from(crmAccountsTable)
     .innerJoin(
@@ -696,10 +717,14 @@ router.get("/crm/customer-health", async (req, res) => {
     )
     .where(where);
 
-  // History sparklines — one extra round-trip to fetch the trailing N
-  // snapshots for each account on the page. Loaded only when the page
-  // actually returned rows (so the empty state stays cheap).
+  // History sparklines + previous-snapshot delta — one extra round-trip
+  // to fetch the trailing snapshots for each account on the page. Also
+  // pulls sub-scores so the dashboard can highlight which dimension
+  // moved the most since the prior snapshot without a second query.
+  // Loaded only when the page actually returned rows (so the empty
+  // state stays cheap).
   let history: Map<number, Array<{ score: number; computedAt: string }>> = new Map();
+  let previousByAccount: ReturnType<typeof buildPreviousSnapshotMap> = new Map();
   if (rows.length > 0) {
     const accountIds = rows.map(r => r.accountId);
     const allSnapshots = await db
@@ -707,6 +732,11 @@ router.get("/crm/customer-health", async (req, res) => {
         accountId: crmAccountHealthScoresTable.accountId,
         score: crmAccountHealthScoresTable.compositeScore,
         computedAt: crmAccountHealthScoresTable.computedAt,
+        usageScore: crmAccountHealthScoresTable.usageScore,
+        paymentScore: crmAccountHealthScoresTable.paymentScore,
+        supportScore: crmAccountHealthScoresTable.supportScore,
+        engagementScore: crmAccountHealthScoresTable.engagementScore,
+        npsScore: crmAccountHealthScoresTable.npsScore,
       })
       .from(crmAccountHealthScoresTable)
       .where(and(
@@ -715,23 +745,29 @@ router.get("/crm/customer-health", async (req, res) => {
       ))
       .orderBy(desc(crmAccountHealthScoresTable.computedAt));
 
-    // Group by account, cap each list to historyLimit, then reverse so
-    // sparklines plot oldest → newest left-to-right.
-    const byAccount = new Map<number, Array<{ score: number; computedAt: string }>>();
+    // Group snapshots into per-account sparklines in newest→oldest order,
+    // then reverse for left-to-right plotting. We cap to historyLimit and
+    // skip null composite scores so the chart never has to render gaps.
+    const sparklineByAccount = new Map<number, Array<{ score: number; computedAt: string }>>();
     for (const snap of allSnapshots) {
       if (snap.score === null || snap.score === undefined) continue;
-      const list = byAccount.get(snap.accountId) ?? [];
+      const list = sparklineByAccount.get(snap.accountId) ?? [];
       if (list.length >= historyLimit) continue;
       const computedAt = snap.computedAt instanceof Date
         ? snap.computedAt.toISOString()
         : (snap.computedAt as string | null) ?? "";
       list.push({ score: snap.score, computedAt });
-      byAccount.set(snap.accountId, list);
+      sparklineByAccount.set(snap.accountId, list);
     }
-    for (const [accId, list] of byAccount) {
-      byAccount.set(accId, list.slice().reverse());
+    for (const [accId, list] of sparklineByAccount) {
+      sparklineByAccount.set(accId, list.slice().reverse());
     }
-    history = byAccount;
+    history = sparklineByAccount;
+
+    // Second-most-recent snapshot per account = the delta callout's
+    // baseline. Extracted to a pure helper so the contract is unit-tested
+    // independently of the route plumbing.
+    previousByAccount = buildPreviousSnapshotMap(allSnapshots);
   }
 
   res.json({
@@ -740,6 +776,7 @@ router.get("/crm/customer-health", async (req, res) => {
       computedAt: r.computedAt instanceof Date
         ? r.computedAt.toISOString()
         : (r.computedAt as string | null),
+      previousSnapshot: previousByAccount.get(r.accountId) ?? null,
       history: history.get(r.accountId) ?? [],
     })),
     total: Number(total ?? 0),

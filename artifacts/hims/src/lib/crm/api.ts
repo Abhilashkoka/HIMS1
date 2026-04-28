@@ -648,6 +648,33 @@ export interface CrmCustomerHealthRow {
   trend?: string | null;
   upsellOpportunity?: boolean | null;
   computedAt?: string | null;
+  /**
+   * Sub-scores from the latest snapshot. Each is 0-100 (or null when the
+   * AI service couldn't score that dimension). Used by the inline expander
+   * on the Customer Health page so CSMs can see *why* a composite moved
+   * without leaving the dashboard.
+   */
+  usageScore?: number | null;
+  paymentScore?: number | null;
+  supportScore?: number | null;
+  engagementScore?: number | null;
+  npsScore?: number | null;
+  /** Short natural-language summary from the AI service. */
+  aiSummary?: string | null;
+  /**
+   * Second-most-recent snapshot — used to compute and highlight the
+   * biggest sub-score delta in the inline expander. Null when the
+   * account only has a single snapshot (nothing to compare against).
+   */
+  previousSnapshot?: {
+    computedAt: string;
+    compositeScore: number | null;
+    usageScore: number | null;
+    paymentScore: number | null;
+    supportScore: number | null;
+    engagementScore: number | null;
+    npsScore: number | null;
+  } | null;
   /** Oldest → newest. Empty when the account has no snapshots yet. */
   history: Array<{ score: number; computedAt: string }>;
 }
