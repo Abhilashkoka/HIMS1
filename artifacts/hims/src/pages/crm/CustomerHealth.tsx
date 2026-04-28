@@ -20,13 +20,14 @@
  * that permission the page renders an EmptyState rather than a 403 so
  * the surrounding nav stays consistent.
  */
-import { Fragment, useMemo, useState, type SVGProps } from "react";
+import { Fragment, useEffect, useMemo, useState, type SVGProps } from "react";
 import { Link } from "wouter";
 import {
   AlertTriangle,
   ArrowUpRight,
   CheckCircle2,
   ChevronDown,
+  ChevronLeft,
   ChevronRight,
   ClipboardList,
   HeartPulse,
@@ -351,27 +352,52 @@ function formatRelativeDue(due: Date): string {
 // Customer health table
 // ---------------------------------------------------------------------------
 
+// Page size for the customer-health table. Matches the historical hard-coded
+// `limit: 50` so existing snapshots / tests aren't disturbed.
+const HEALTH_PAGE_SIZE = 50;
+
 function CustomerHealthTable() {
   const [search, setSearch] = useState("");
   const [risk, setRisk] = useState("any");
   const [grade, setGrade] = useState("any");
+  // Offset-based pager — `total` from the API tells us how many rows exist
+  // overall so we can render a Prev/Next pair and a "Showing X–Y of Z" hint.
+  const [offset, setOffset] = useState(0);
   // Track which row is currently expanded so users can drill into the
   // sub-score breakdown inline without leaving the dashboard. Single-
   // open accordion behaviour keeps the table compact when CSMs are
   // scanning many accounts.
   const [expandedId, setExpandedId] = useState<number | null>(null);
 
+  // Whenever a filter narrows / widens the result set, the existing offset
+  // is no longer meaningful (e.g. page 3 of "all" usually doesn't exist when
+  // the user types into search). Reset to the first page so they see results
+  // instead of a confusing empty state.
+  useEffect(() => {
+    setOffset(0);
+    setExpandedId(null);
+  }, [search, risk, grade]);
+
   const params = useMemo(() => {
-    const p: Record<string, unknown> = { limit: 50, historyLimit: 12 };
+    const p: Record<string, unknown> = {
+      limit: HEALTH_PAGE_SIZE,
+      offset,
+      historyLimit: 12,
+    };
     if (search) p.search = search;
     if (risk !== "any") p.risk = risk;
     if (grade !== "any") p.grade = grade;
     return p;
-  }, [search, risk, grade]);
+  }, [search, risk, grade, offset]);
 
   const query = useCustomerHealth(params);
   const rows = query.data?.rows ?? [];
   const total = query.data?.total ?? 0;
+  const startIdx = total === 0 ? 0 : offset + 1;
+  const endIdx = offset + rows.length;
+  const hasPrev = offset > 0;
+  const hasNext = endIdx < total;
+  const showPager = total > HEALTH_PAGE_SIZE;
 
   return (
     <Card data-testid="customer-health-card">
@@ -476,6 +502,47 @@ function CustomerHealthTable() {
                 ))}
               </TableBody>
             </Table>
+          </div>
+        )}
+        {showPager && !query.isLoading && !query.isError && (
+          <div
+            className="mt-3 flex flex-col items-start justify-between gap-2 border-t pt-3 sm:flex-row sm:items-center"
+            data-testid="health-pagination"
+          >
+            <div
+              className="text-xs text-muted-foreground"
+              data-testid="health-pagination-summary"
+            >
+              Showing {startIdx}–{endIdx} of {total} accounts
+            </div>
+            <div className="flex items-center gap-2">
+              <Button
+                variant="outline"
+                size="sm"
+                disabled={!hasPrev || query.isFetching}
+                onClick={() => {
+                  setOffset((o) => Math.max(0, o - HEALTH_PAGE_SIZE));
+                  setExpandedId(null);
+                }}
+                data-testid="button-health-prev"
+              >
+                <ChevronLeft className="mr-1 h-3.5 w-3.5" />
+                Previous
+              </Button>
+              <Button
+                variant="outline"
+                size="sm"
+                disabled={!hasNext || query.isFetching}
+                onClick={() => {
+                  setOffset((o) => o + HEALTH_PAGE_SIZE);
+                  setExpandedId(null);
+                }}
+                data-testid="button-health-next"
+              >
+                Next
+                <ChevronRight className="ml-1 h-3.5 w-3.5" />
+              </Button>
+            </div>
           </div>
         )}
       </CardContent>
