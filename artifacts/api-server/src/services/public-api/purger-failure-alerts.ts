@@ -31,11 +31,16 @@ import { getDigestExtraRecipients } from "../admin-alert-digest";
 // itself cause the purge tick to abort, otherwise we'd lose the rolling
 // history that a future tick needs to recover.
 
-export type PurgerKey = "shared_view_events" | "delivery_body";
+export type PurgerKey = "shared_view_events" | "delivery_body" | "filter_rescue";
 
 const PURGER_KEYS: readonly PurgerKey[] = [
   "shared_view_events",
   "delivery_body",
+  // Task #604 — the filter-rescue events purger (Task #538) joins the
+  // alerting pipeline. Unlike the other two purgers it doesn't carry a
+  // per-tick history table; we synthesize the streak from the singleton
+  // state row in `loadFilterRescueStreak` below.
+  "filter_rescue",
 ];
 
 export function isPurgerKey(v: unknown): v is PurgerKey {
@@ -48,6 +53,7 @@ export function isPurgerKey(v: unknown): v is PurgerKey {
 const PURGER_LABELS: Record<PurgerKey, string> = {
   shared_view_events: "Shared-view events purger",
   delivery_body: "Webhook delivery body purger",
+  filter_rescue: "Filter-rescue events purger",
 };
 
 // Stable admin-alert codes so repeat upserts hit the same row (and so the
@@ -56,6 +62,7 @@ const PURGER_LABELS: Record<PurgerKey, string> = {
 const ADMIN_ALERT_CODES: Record<PurgerKey, string> = {
   shared_view_events: "webhooks.shared_view_events_purger.repeated_failures",
   delivery_body: "webhooks.delivery_body_purger.repeated_failures",
+  filter_rescue: "webhooks.filter_rescue_purger.repeated_failures",
 };
 
 // Defaults match the wording in the task spec ("e.g. 3 consecutive failures
@@ -252,9 +259,15 @@ interface HistoryRow {
 }
 
 // Pull the most recent N ticks from the appropriate per-purger history
-// table. Both purgers store a structurally-identical (`ran_at`, `success`,
-// `error`) row so we can reuse the same coercion logic; only the table
-// name differs.
+// table. The shared-view-events + delivery-body purgers store
+// structurally-identical (`ran_at`, `success`, `error`) rows so we can
+// reuse the same coercion logic; only the table name differs.
+//
+// The filter-rescue purger (Task #604) deliberately doesn't carry a
+// per-tick history table — it only needs the last-tick signal for the
+// retention card — so we synthesize its streak directly from the
+// singleton state row in `loadFilterRescueStreak` below; this helper
+// is not called for that purger.
 async function loadRecentHistory(key: PurgerKey, limit: number): Promise<HistoryRow[]> {
   // The two history tables are functionally identical but live in
   // separate per-feature schemas. Switching on `key` is clearer than
@@ -284,6 +297,59 @@ async function loadRecentHistory(key: PurgerKey, limit: number): Promise<History
     success: row.success !== false,
     error: row.error ?? null,
   }));
+}
+
+// Task #604: synthesize a `FailureStreak` for the filter-rescue purger
+// from its singleton state row. The columns were added by the
+// webhooks bootstrap (consecutive_failures, streak_started_at,
+// last_error) precisely so the alerter can reuse the same threshold
+// logic without needing a per-tick history table for this purger.
+//
+// Behaviour mirrors `summarizeStreak`:
+//   - count           = consecutive_failures (0 ⇒ no active streak)
+//   - startedAt       = streak_started_at  (NULL when count == 0)
+//   - latestError     = last_error
+//   - consideredRows  = 1 if any tick has been recorded, else 0
+//
+// Defensive: if the row hasn't been written yet (e.g. fresh install,
+// purger hasn't ticked once) we return an empty streak so the
+// evaluator falls into the "no_failure" recovery branch rather than
+// pretending an alert has fired.
+async function loadFilterRescueStreak(): Promise<FailureStreak> {
+  // The state-table-bootstrap path inside webhooks.ts is idempotent;
+  // if the row hasn't been written yet the SELECT just returns an
+  // empty result and we report "no failure". We don't bootstrap here
+  // ourselves because the alerter is called *from* the purger, which
+  // already invoked `bootstrapWebhooks()` before the DELETE.
+  const r = await db.execute(sql`
+    SELECT consecutive_failures, streak_started_at, last_error, last_attempt_at
+      FROM webhook_filter_rescue_purge_state
+     WHERE id = 1
+  `);
+  const row = (r as unknown as {
+    rows: Array<{
+      consecutive_failures: number | string | null;
+      streak_started_at: string | Date | null;
+      last_error: string | null;
+      last_attempt_at: string | Date | null;
+    }>;
+  }).rows[0];
+  if (!row) {
+    return { count: 0, startedAt: null, latestError: null, consideredRows: 0 };
+  }
+  const count = Number(row.consecutive_failures ?? 0);
+  let startedAt: Date | null = null;
+  if (count > 0 && row.streak_started_at) {
+    startedAt = row.streak_started_at instanceof Date
+      ? row.streak_started_at
+      : new Date(row.streak_started_at);
+  }
+  return {
+    count,
+    startedAt,
+    latestError: count > 0 ? (row.last_error ?? null) : null,
+    consideredRows: row.last_attempt_at ? 1 : 0,
+  };
 }
 
 export interface FailureStreak {
@@ -569,9 +635,19 @@ export async function evaluatePurgerFailureAlert(opts: {
   // really only ever see a handful of rows, but cap at 200 (the table's
   // own retention cap) so a misconfigured short-interval purger can't
   // make the SELECT pathological.
-  const limit = Math.min(Math.max(consecThreshold + 1, 50), 200);
-  const history = await loadRecentHistory(opts.purgerKey, limit);
-  const streak = summarizeStreak(history);
+  //
+  // Task #604: the filter-rescue purger doesn't carry a per-tick history
+  // table — it only needs the last-tick signal for the retention card —
+  // so we synthesize the streak directly from its singleton state row
+  // instead of going through the history-aggregation path.
+  const streak = opts.purgerKey === "filter_rescue"
+    ? await loadFilterRescueStreak()
+    : summarizeStreak(
+        await loadRecentHistory(
+          opts.purgerKey,
+          Math.min(Math.max(consecThreshold + 1, 50), 200),
+        ),
+      );
 
   // Recovery / no failures: clear the in-app alert (if any) and bail.
   if (streak.count === 0) {

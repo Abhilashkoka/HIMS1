@@ -521,7 +521,10 @@ function HiddenBySharedChipPopover({
 // `onSnooze`/`onUnsnooze` callbacks so the parent owns the React Query
 // cache invalidation.
 type PurgerAlertStateDTO = {
-  purgerKey: "shared_view_events" | "delivery_body";
+  // Task #604: filter_rescue joins shared_view_events + delivery_body
+  // so the same snooze control + channel-readiness chips render under
+  // the filter-rescue retention sub-card too.
+  purgerKey: "shared_view_events" | "delivery_body" | "filter_rescue";
   label: string;
   lastAlertAt: string | null;
   lastAlertStreak: number;
@@ -7182,6 +7185,14 @@ export default function WebhookSubscriptions() {
     lastPurgeCleared: number;
     totalEvents: number;
     oldestEventAt: string | null;
+    // Task #604 — last-tick + uptime fields powering the same
+    // "purger may have stalled / errored" stale-warning banner that
+    // the shared-view-events sub-card already shows.
+    processUptimeMs: number;
+    lastTickStatus: "ok" | "error" | null;
+    lastTickAt: string | null;
+    lastTickError: string | null;
+    consecutiveFailures: number;
   }>({
     queryKey: ["public-api-webhook-filter-rescue-retention-stats"],
     queryFn: () => jsonFetch("/public-api/webhooks/filter-rescue-events/retention-stats"),
@@ -7209,6 +7220,73 @@ export default function WebhookSubscriptions() {
   }, [
     filterRescueRetentionQuery.data?.lastPurgeAt,
     filterRescueRetentionQuery.dataUpdatedAt,
+  ]);
+
+  // Task #604 — staleness/error banner for the filter-rescue purger.
+  // Mirrors `sharedViewEventsStaleness` above so the two retention
+  // sub-cards present the same on-call surface. An errored most-
+  // recent tick takes precedence (escalates the amber stall warning
+  // to a red error with the captured message); otherwise we fall
+  // back to the "no tick in >2× the configured interval" heuristic
+  // gated on the API replica's uptime so a fresh restart doesn't
+  // false-fire the banner before the first tick has had time to land.
+  const filterRescueStaleness = useMemo<
+    | { severity: "warning" | "error"; message: string }
+    | null
+  >(() => {
+    const data = filterRescueRetentionQuery.data;
+    if (!data) return null;
+    if (data.lastTickStatus === "error") {
+      const errSuffix = data.lastTickError
+        ? ` Error: ${data.lastTickError}`
+        : "";
+      return {
+        severity: "error",
+        message:
+          `The filter-rescue events purger errored on its most recent tick. ` +
+          `Subsequent ticks may continue to fail until the underlying issue is resolved.${errSuffix}`,
+      };
+    }
+    const interval = data.purgeIntervalMs;
+    if (!Number.isFinite(interval) || interval <= 0) return null;
+    const threshold = interval * 2;
+    if (!data.lastPurgeAt) {
+      const uptimeMs = Number.isFinite(data.processUptimeMs)
+        ? data.processUptimeMs
+        : 0;
+      const noTickThreshold = Math.max(threshold, NO_TICK_MIN_THRESHOLD_MS);
+      if (uptimeMs > noTickThreshold) {
+        return {
+          severity: "warning",
+          message:
+            "The filter-rescue events purger hasn't run since startup. It may be misconfigured or not armed on this replica.",
+        };
+      }
+      return null;
+    }
+    const age = Date.now() - new Date(data.lastPurgeAt).getTime();
+    if (age > threshold) {
+      const ONE_HOUR_MS = 60 * 60_000;
+      const window = interval >= ONE_HOUR_MS
+        ? (() => {
+            const hrs = Math.round(interval / ONE_HOUR_MS);
+            return `${hrs} hour${hrs === 1 ? "" : "s"}`;
+          })()
+        : (() => {
+            const mins = Math.round(interval / 60_000);
+            return `${mins} minute${mins === 1 ? "" : "s"}`;
+          })();
+      return {
+        severity: "warning",
+        message:
+          `Last filter-rescue events prune was ${filterRescueLastPurgeRelative}, which is more than 2× the configured interval (${window}). The purger may have stalled.`,
+      };
+    }
+    return null;
+  }, [
+    filterRescueRetentionQuery.data,
+    filterRescueRetentionQuery.dataUpdatedAt,
+    filterRescueLastPurgeRelative,
   ]);
 
   // Task #484 — top-3 filter combos that triggered the "filter is
@@ -7257,9 +7335,16 @@ export default function WebhookSubscriptions() {
     () => purgerAlertsQuery.data?.states.find(s => s.purgerKey === "delivery_body") ?? null,
     [purgerAlertsQuery.data],
   );
+  // Task #604 — alert state for the filter-rescue events purger.
+  // Mirrors the two memos above so the same snooze control + channel-
+  // readiness chips render under the filter-rescue retention sub-card.
+  const filterRescueAlertState = useMemo(
+    () => purgerAlertsQuery.data?.states.find(s => s.purgerKey === "filter_rescue") ?? null,
+    [purgerAlertsQuery.data],
+  );
 
   const snoozePurgerAlertMutation = useMutation({
-    mutationFn: async (vars: { purgerKey: "shared_view_events" | "delivery_body"; hours: number }) =>
+    mutationFn: async (vars: { purgerKey: "shared_view_events" | "delivery_body" | "filter_rescue"; hours: number }) =>
       jsonFetch<{ state: PurgerAlertStateDTO }>(
         `/public-api/webhooks/purger-alerts/${vars.purgerKey}/snooze`,
         {
@@ -7285,7 +7370,7 @@ export default function WebhookSubscriptions() {
   });
 
   const unsnoozePurgerAlertMutation = useMutation({
-    mutationFn: async (vars: { purgerKey: "shared_view_events" | "delivery_body" }) =>
+    mutationFn: async (vars: { purgerKey: "shared_view_events" | "delivery_body" | "filter_rescue" }) =>
       jsonFetch<{ state: PurgerAlertStateDTO }>(
         `/public-api/webhooks/purger-alerts/${vars.purgerKey}/unsnooze`,
         {
@@ -8635,6 +8720,49 @@ export default function WebhookSubscriptions() {
                   </div>
                 </div>
               </div>
+            ) : null}
+            {/* Task #604: stall/error banner for the filter-rescue
+                purger. Surfaces both a "no recent successful tick"
+                warning and a freshly-errored tick (with the captured
+                error message) so admins notice silent failures
+                without having to wait for the table to bloat.
+                Mirrors the shared-view-events sub-card's banner. */}
+            {filterRescueStaleness ? (
+              <div
+                className={
+                  filterRescueStaleness.severity === "error"
+                    ? "flex items-start gap-2 rounded-md border border-red-300 bg-red-50 p-3 text-sm text-red-900 dark:border-red-700 dark:bg-red-950 dark:text-red-200"
+                    : "flex items-start gap-2 rounded-md border border-amber-300 bg-amber-50 p-3 text-sm text-amber-900 dark:border-amber-700 dark:bg-amber-950 dark:text-amber-200"
+                }
+                data-testid="text-filter-rescue-stale-warning"
+                data-severity={filterRescueStaleness.severity}
+                role={filterRescueStaleness.severity === "error" ? "alert" : "status"}
+              >
+                <AlertTriangle className="h-4 w-4 mt-0.5 shrink-0" />
+                <span>{filterRescueStaleness.message}</span>
+              </div>
+            ) : null}
+            {/* Task #604: snooze/mute control for the filter-rescue
+                purger out-of-band alert. Mirrors the two retention
+                sub-cards above so all three present the same on-call
+                surface. The in-app admin alert (bell + digest) still
+                surfaces the active failure when snoozed — snoozing
+                only mutes the page on email/Slack/webhook so on-call
+                isn't paged while the operator investigates. */}
+            {isOrgAdmin && filterRescueAlertState ? (
+              <PurgerAlertSnoozeControl
+                state={filterRescueAlertState}
+                onSnooze={(hours) =>
+                  snoozePurgerAlertMutation.mutate({ purgerKey: "filter_rescue", hours })
+                }
+                onUnsnooze={() =>
+                  unsnoozePurgerAlertMutation.mutate({ purgerKey: "filter_rescue" })
+                }
+                isMutating={
+                  snoozePurgerAlertMutation.isPending ||
+                  unsnoozePurgerAlertMutation.isPending
+                }
+              />
             ) : null}
           </div>
         </CardContent>

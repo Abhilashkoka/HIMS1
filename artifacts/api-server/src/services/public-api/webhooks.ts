@@ -291,6 +291,42 @@ export async function bootstrapWebhooks(): Promise<void> {
       updated_at         TIMESTAMPTZ NOT NULL DEFAULT NOW(),
       CONSTRAINT webhook_filter_rescue_purge_state_singleton CHECK (id = 1)
     );
+
+    -- Task #604: failure tracking for the filter-rescue events purger so
+    -- the existing out-of-band failure-alert pipeline (Task #500) can
+    -- consider this purger too. The shared-view-events + delivery-body
+    -- purgers both keep a per-tick history table; here we deliberately
+    -- don't (the summary panel only needs the last-tick signal — see
+    -- Task #538), so we instead carry enough state on the singleton row
+    -- for the alert evaluator to synthesize a streak:
+    --   last_attempt_at       — wall-clock of the most recent tick,
+    --                           regardless of outcome (so admins can
+    --                           tell a stalled purger from a freshly-
+    --                           errored one -- last_purge_at only
+    --                           advances on success)
+    --   last_attempt_success  — outcome of that most recent tick
+    --   last_error            — captured error message of the most
+    --                           recent failure (cleared on the next
+    --                           successful tick)
+    --   consecutive_failures  — count of failures since last success;
+    --                           resets to 0 on success. Maps directly
+    --                           to FailureStreak.count so the alerter
+    --                           can reuse the same threshold logic.
+    --   streak_started_at     — timestamp of the first failure in the
+    --                           current streak; NULL when the latest
+    --                           tick succeeded. Maps to
+    --                           FailureStreak.startedAt for the
+    --                           "failing for >Xh" threshold.
+    ALTER TABLE webhook_filter_rescue_purge_state
+      ADD COLUMN IF NOT EXISTS last_attempt_at      TIMESTAMPTZ;
+    ALTER TABLE webhook_filter_rescue_purge_state
+      ADD COLUMN IF NOT EXISTS last_attempt_success BOOLEAN;
+    ALTER TABLE webhook_filter_rescue_purge_state
+      ADD COLUMN IF NOT EXISTS last_error           TEXT;
+    ALTER TABLE webhook_filter_rescue_purge_state
+      ADD COLUMN IF NOT EXISTS consecutive_failures INTEGER NOT NULL DEFAULT 0;
+    ALTER TABLE webhook_filter_rescue_purge_state
+      ADD COLUMN IF NOT EXISTS streak_started_at    TIMESTAMPTZ;
   `);
 
   // Functional index on auth_branches(lower(name)) — companion to the
@@ -2614,26 +2650,102 @@ export async function pruneOldFilterRescueEvents(
   const retentionDays = opts.retentionDays !== undefined
     ? clampFilterRescueRetentionDays(opts.retentionDays)
     : readFilterRescueRetentionDays();
-  const r = await db.execute(sql`
-    DELETE FROM webhook_filter_rescue_events
-    WHERE created_at < NOW() - (${retentionDays} || ' days')::interval
-    RETURNING id
-  `);
-  const deleted = ((r as unknown as { rows: unknown[] }).rows.length ?? 0);
-  // Persist the tick so the admin Webhooks UI can show "last ran X
-  // ago, removed N rows". Singleton row keyed on id=1; updated only
-  // on a successful DELETE so the freshness indicator survives
-  // restarts and reflects real progress (matches the shared-view
-  // events purger's behaviour).
-  await db.execute(sql`
-    INSERT INTO webhook_filter_rescue_purge_state
-      (id, last_purge_at, last_purge_cleared, updated_at)
-    VALUES (1, NOW(), ${deleted}, NOW())
-    ON CONFLICT (id) DO UPDATE
-      SET last_purge_at      = EXCLUDED.last_purge_at,
-          last_purge_cleared = EXCLUDED.last_purge_cleared,
-          updated_at         = EXCLUDED.updated_at
-  `);
+  // Wrap the DELETE so a failed tick still records its outcome on the
+  // singleton state row (Task #604). The shared-view-events + delivery-
+  // body purgers both append a per-tick history row in this branch so
+  // the existing failure-alert evaluator can see a streak; here we
+  // deliberately don't carry a per-tick history table (Task #538), so
+  // we instead record `last_attempt_at` / `last_attempt_success` /
+  // `last_error` / `consecutive_failures` / `streak_started_at` on the
+  // singleton row and re-throw — the alerter (called by the scheduler
+  // wrapper below) reads those fields to synthesize the streak.
+  let deleted = 0;
+  let success = true;
+  let errorMsg: string | null = null;
+  try {
+    const r = await db.execute(sql`
+      DELETE FROM webhook_filter_rescue_events
+      WHERE created_at < NOW() - (${retentionDays} || ' days')::interval
+      RETURNING id
+    `);
+    deleted = ((r as unknown as { rows: unknown[] }).rows.length ?? 0);
+  } catch (e) {
+    success = false;
+    errorMsg = e instanceof Error ? e.message : String(e);
+    // Long Postgres errors blow up the admin retention card without
+    // adding signal — keep the first 500 chars (matches the
+    // shared-view-events purger's truncation).
+    if (errorMsg.length > 500) errorMsg = errorMsg.slice(0, 500) + "…";
+    console.error("[Webhooks] filter-rescue events prune failed:", e);
+  }
+
+  // Persist the tick. Singleton row keyed on id=1. On a SUCCESS we
+  // advance `last_purge_at`, reset the failure streak, and clear
+  // `last_error`. On a FAILURE we leave `last_purge_at` /
+  // `last_purge_cleared` untouched (they reflect the last *successful*
+  // tick, matching the shared-view-events purger's behaviour) and
+  // bump `consecutive_failures` while pinning `streak_started_at` to
+  // the first failure in the streak. Wrapped in its own try so a
+  // state-write failure can't shadow the underlying prune outcome.
+  try {
+    if (success) {
+      await db.execute(sql`
+        INSERT INTO webhook_filter_rescue_purge_state
+          (id, last_purge_at, last_purge_cleared,
+           last_attempt_at, last_attempt_success, last_error,
+           consecutive_failures, streak_started_at, updated_at)
+        VALUES (1, NOW(), ${deleted},
+                NOW(), true, NULL,
+                0, NULL, NOW())
+        ON CONFLICT (id) DO UPDATE
+          SET last_purge_at        = EXCLUDED.last_purge_at,
+              last_purge_cleared   = EXCLUDED.last_purge_cleared,
+              last_attempt_at      = EXCLUDED.last_attempt_at,
+              last_attempt_success = EXCLUDED.last_attempt_success,
+              last_error           = EXCLUDED.last_error,
+              consecutive_failures = 0,
+              streak_started_at    = NULL,
+              updated_at           = EXCLUDED.updated_at
+      `);
+    } else {
+      await db.execute(sql`
+        INSERT INTO webhook_filter_rescue_purge_state
+          (id, last_purge_at, last_purge_cleared,
+           last_attempt_at, last_attempt_success, last_error,
+           consecutive_failures, streak_started_at, updated_at)
+        VALUES (1, NULL, 0,
+                NOW(), false, ${errorMsg},
+                1, NOW(), NOW())
+        ON CONFLICT (id) DO UPDATE
+          SET last_attempt_at      = EXCLUDED.last_attempt_at,
+              last_attempt_success = EXCLUDED.last_attempt_success,
+              last_error           = EXCLUDED.last_error,
+              consecutive_failures = webhook_filter_rescue_purge_state.consecutive_failures + 1,
+              streak_started_at    = COALESCE(webhook_filter_rescue_purge_state.streak_started_at, EXCLUDED.streak_started_at),
+              updated_at           = EXCLUDED.updated_at
+      `);
+    }
+  } catch (e) {
+    console.error("[Webhooks] filter-rescue events purge state write failed:", e);
+  }
+
+  // Task #604: out-of-band failure-alert evaluation. Wrapped in its
+  // own try/catch so an alerting hiccup (DB blip, slow Slack endpoint)
+  // can never propagate back to the prune tick — the tick outcome
+  // above is the authoritative result. Awaited so test fakes can
+  // observe the call without race conditions.
+  try {
+    await evaluatePurgerFailureAlert({ purgerKey: "filter_rescue" });
+  } catch (e) {
+    console.error("[Webhooks] filter-rescue purger failure-alert evaluation failed:", e);
+  }
+
+  if (!success) {
+    // Re-throw so the scheduler's `.catch` logs the failure and any
+    // direct caller sees the real error. The state row has already
+    // been written, so admins get the streak even on this tick.
+    throw new Error(errorMsg ?? "filter-rescue events prune failed");
+  }
   return { deleted, retentionDays };
 }
 
@@ -2654,6 +2766,17 @@ export async function getFilterRescueRetentionStats(orgId: number): Promise<{
   lastPurgeCleared: number;
   totalEvents: number;
   oldestEventAt: string | null;
+  // Task #604: process uptime + last-tick outcome so the admin
+  // retention card can distinguish a stalled purger from a freshly-
+  // errored one and gate its "no tick recorded" stall warning on the
+  // API replica's lifetime rather than the browser tab's. Mirrors the
+  // shape exposed by `getSharedViewEventsRetentionStats` so the UI
+  // can reuse the same staleness/error banners.
+  processUptimeMs: number;
+  lastTickStatus: "ok" | "error" | null;
+  lastTickAt: string | null;
+  lastTickError: string | null;
+  consecutiveFailures: number;
 }> {
   await bootstrapWebhooks();
   const retentionDays = readFilterRescueRetentionDays();
@@ -2682,8 +2805,15 @@ export async function getFilterRescueRetentionStats(orgId: number): Promise<{
 
   // Read the most recent purge tick from the singleton state row so
   // the figure survives restarts and is consistent across replicas.
+  // Task #604: also pull `last_attempt_*` / `consecutive_failures` so
+  // the admin retention card can distinguish a stalled purger (no
+  // recent attempt) from a freshly-errored one (recent attempt that
+  // failed) and so the failure-alert evaluator can synthesize a
+  // streak from the same row.
   const stateRes = await db.execute(sql`
-    SELECT last_purge_at, last_purge_cleared
+    SELECT last_purge_at, last_purge_cleared,
+           last_attempt_at, last_attempt_success, last_error,
+           consecutive_failures
     FROM webhook_filter_rescue_purge_state
     WHERE id = 1
   `);
@@ -2691,6 +2821,10 @@ export async function getFilterRescueRetentionStats(orgId: number): Promise<{
     rows: Array<{
       last_purge_at: string | Date | null;
       last_purge_cleared: number | string | null;
+      last_attempt_at: string | Date | null;
+      last_attempt_success: boolean | null;
+      last_error: string | null;
+      consecutive_failures: number | string | null;
     }>;
   }).rows[0];
   let lastPurgeAt: string | null = null;
@@ -2701,6 +2835,22 @@ export async function getFilterRescueRetentionStats(orgId: number): Promise<{
   }
   const lastPurgeCleared = Number(stateRow?.last_purge_cleared ?? 0);
 
+  let lastTickAt: string | null = null;
+  if (stateRow?.last_attempt_at) {
+    lastTickAt = stateRow.last_attempt_at instanceof Date
+      ? stateRow.last_attempt_at.toISOString()
+      : new Date(stateRow.last_attempt_at).toISOString();
+  }
+  // Treat unknown success as "ok" — matches the legacy-row coercion
+  // applied by the shared-view-events purger so existing rows
+  // recorded before the success column was added don't masquerade
+  // as errors.
+  const lastTickStatus: "ok" | "error" | null = stateRow?.last_attempt_at
+    ? (stateRow.last_attempt_success === false ? "error" : "ok")
+    : null;
+  const lastTickError = stateRow?.last_error ?? null;
+  const consecutiveFailures = Number(stateRow?.consecutive_failures ?? 0);
+
   return {
     retentionDays,
     purgeIntervalMs,
@@ -2708,6 +2858,11 @@ export async function getFilterRescueRetentionStats(orgId: number): Promise<{
     lastPurgeCleared,
     totalEvents,
     oldestEventAt,
+    processUptimeMs: Math.round(process.uptime() * 1000),
+    lastTickStatus,
+    lastTickAt,
+    lastTickError,
+    consecutiveFailures,
   };
 }
 

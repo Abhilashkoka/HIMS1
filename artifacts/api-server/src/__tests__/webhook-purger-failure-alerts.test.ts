@@ -21,6 +21,19 @@ type HistoryRow = {
 const sharedViewHistory: HistoryRow[] = [];
 const deliveryBodyHistory: HistoryRow[] = [];
 
+// Task #604 — the filter-rescue purger doesn't carry a per-tick history
+// table (the summary panel only needs the last-tick signal — see Task
+// #538), so the alerter synthesizes the streak directly from a singleton
+// row keyed on id=1. The test sets these fields directly to reproduce
+// the various streak states without having to go through the prune path.
+type FilterRescueStateRow = {
+  consecutive_failures: number;
+  streak_started_at: Date | null;
+  last_error: string | null;
+  last_attempt_at: Date | null;
+};
+let filterRescueStateRow: FilterRescueStateRow | null = null;
+
 type StateRow = {
   purger_key: string;
   last_alert_at: Date | null;
@@ -115,6 +128,22 @@ vi.mock("@workspace/db", () => ({
           .sort((a, b) => b.id - a.id)
           .slice(0, limit);
         return { rows };
+      }
+
+      // Task #604 — SELECT from webhook_filter_rescue_purge_state.
+      // The filter-rescue purger records its streak directly on the
+      // singleton state row (no per-tick history table); the alerter's
+      // `loadFilterRescueStreak` helper reads only id=1. We mirror
+      // that contract here so tests that exercise the filter-rescue
+      // branch can set `filterRescueStateRow` and have the evaluator
+      // see the same fields production would.
+      if (
+        text.includes("from webhook_filter_rescue_purge_state") &&
+        text.startsWith("select")
+      ) {
+        return {
+          rows: filterRescueStateRow ? [filterRescueStateRow] : [],
+        };
       }
 
       // SELECT from purger_failure_alert_state. Two callers:
@@ -266,6 +295,7 @@ function pushTick(
 beforeEach(() => {
   sharedViewHistory.length = 0;
   deliveryBodyHistory.length = 0;
+  filterRescueStateRow = null;
   stateRows.clear();
   adminAlertUpserts.length = 0;
   adminAlertResolves.length = 0;
@@ -611,6 +641,89 @@ describe("evaluatePurgerFailureAlert — env overrides", () => {
   });
 });
 
+describe("evaluatePurgerFailureAlert — filter_rescue (Task #604)", () => {
+  // The filter-rescue purger doesn't have a per-tick history table —
+  // its streak is materialized on the singleton state row by the
+  // pruner itself (consecutive_failures + streak_started_at +
+  // last_error). The alerter's `loadFilterRescueStreak` helper reads
+  // those fields directly. These tests exercise the synthesized-streak
+  // path so a regression that, say, swaps the column names or forgets
+  // to read `streak_started_at` is caught here rather than only in
+  // production.
+  it("decides 'no_failure' when the singleton row reports a successful streak", async () => {
+    filterRescueStateRow = {
+      consecutive_failures: 0,
+      streak_started_at: null,
+      last_error: null,
+      last_attempt_at: new Date(),
+    };
+    const r = await evaluatePurgerFailureAlert({ purgerKey: "filter_rescue" });
+    expect(r.decision).toBe("no_failure");
+    expect(adminAlertResolves).toEqual([
+      "webhooks.filter_rescue_purger.repeated_failures",
+    ]);
+    expect(adminAlertUpserts).toHaveLength(0);
+  });
+
+  it("decides 'no_failure' when the row has never been written (fresh install)", async () => {
+    // No row ⇒ streak count 0 ⇒ no alert. Important so the very
+    // first tick on a brand-new replica doesn't false-fire.
+    filterRescueStateRow = null;
+    const r = await evaluatePurgerFailureAlert({ purgerKey: "filter_rescue" });
+    expect(r.decision).toBe("no_failure");
+    expect(adminAlertUpserts).toHaveLength(0);
+  });
+
+  it("decides 'alerted' once the consecutive-failures threshold is crossed", async () => {
+    process.env["PURGER_ALERT_SLACK_WEBHOOK_URL"] = "https://slack.example/hook";
+    filterRescueStateRow = {
+      consecutive_failures: DEFAULT_CONSEC_FAILURES,
+      streak_started_at: new Date(Date.now() - 5 * 60_000),
+      last_error: "boom",
+      last_attempt_at: new Date(),
+    };
+    const r = await evaluatePurgerFailureAlert({ purgerKey: "filter_rescue" });
+    expect(r.decision).toBe("alerted");
+    expect(r.streak.count).toBe(DEFAULT_CONSEC_FAILURES);
+    expect(adminAlertUpserts).toHaveLength(1);
+    expect(adminAlertUpserts[0]?.code).toBe(
+      "webhooks.filter_rescue_purger.repeated_failures",
+    );
+    // Out-of-band channel fired (warning severity since the streak
+    // just started — same gate logic as the other two purgers).
+    expect(adminAlertUpserts[0]?.severity).toBe("warning");
+    expect(fetchCalls.map(c => c.url)).toContain("https://slack.example/hook");
+  });
+
+  it("decides 'alerted' with critical severity once the elapsed-hours threshold is crossed", async () => {
+    filterRescueStateRow = {
+      consecutive_failures: 1,
+      streak_started_at: new Date(Date.now() - (DEFAULT_FAILURE_HOURS + 1) * 60 * 60_000),
+      last_error: "stuck",
+      last_attempt_at: new Date(),
+    };
+    const r = await evaluatePurgerFailureAlert({ purgerKey: "filter_rescue" });
+    expect(r.decision).toBe("alerted");
+    expect(adminAlertUpserts[0]?.severity).toBe("critical");
+  });
+
+  it("respects an admin snooze: in-app alert raised, no out-of-band dispatch", async () => {
+    process.env["PURGER_ALERT_SLACK_WEBHOOK_URL"] = "https://slack.example/hook";
+    await snoozePurgerAlert({ purgerKey: "filter_rescue", hours: 2, userId: 11 });
+    filterRescueStateRow = {
+      consecutive_failures: DEFAULT_CONSEC_FAILURES,
+      streak_started_at: new Date(Date.now() - 5 * 60_000),
+      last_error: "boom",
+      last_attempt_at: new Date(),
+    };
+    const r = await evaluatePurgerFailureAlert({ purgerKey: "filter_rescue" });
+    expect(r.decision).toBe("snoozed");
+    expect(adminAlertUpserts).toHaveLength(1);
+    expect(fetchCalls).toHaveLength(0);
+    expect(mailCalls).toHaveLength(0);
+  });
+});
+
 describe("snoozePurgerAlert / unsnoozePurgerAlert", () => {
   it("rejects a non-positive hours value", async () => {
     await expect(
@@ -645,6 +758,10 @@ describe("snoozePurgerAlert / unsnoozePurgerAlert", () => {
     const list = await listPurgerAlertStates();
     expect(list.map(s => s.purgerKey).sort()).toEqual([
       "delivery_body",
+      // Task #604 — the filter-rescue events purger joined the
+      // alerting pipeline; the dashboard renders the same snooze
+      // control + channel-readiness chips for it as the other two.
+      "filter_rescue",
       "shared_view_events",
     ]);
     for (const s of list) {
