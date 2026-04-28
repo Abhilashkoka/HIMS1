@@ -552,8 +552,41 @@ export const accountsApi = {
       failed: number;
       total: number;
     }>(`/health/recompute-all`),
+  /**
+   * Last bulk recompute for the caller's org — the customer-success admin
+   * card on /crm/reports renders the timestamp + tally and uses
+   * `nextAvailableAt` to disable the Recompute button while the rate-limit
+   * window is still in effect.
+   */
+  lastBulkRecompute: () =>
+    get<LastBulkRecompute>(`/health/recompute-all/last-run`),
   assign: (id: number, body: { userId: number }) => post<CrmAccount>(`/accounts/${id}/assign`, body),
 };
+
+/**
+ * Server-side shape returned by `GET /api/crm/health/recompute-all/last-run`.
+ *
+ * `lastRun` is null when the org has never had a bulk recompute. The UI
+ * shows a "never run" placeholder in that case.
+ *
+ * `nextAvailableAt` is non-null only when the most recent *manual* run is
+ * still inside the rate-limit cooldown — the button is disabled until then.
+ */
+export interface LastBulkRecompute {
+  lastRun: {
+    id: number;
+    completedAt: string;
+    startedAt: string;
+    triggerSource: "manual" | "scheduled";
+    triggeredBy: number | null;
+    triggeredByName: string | null;
+    ok: number;
+    failed: number;
+    total: number;
+  } | null;
+  nextAvailableAt: string | null;
+  cooldownMs: number;
+}
 
 export const contactsApi = {
   list: (params?: Record<string, unknown>) => get<Paginated<CrmContact>>("/contacts", params),

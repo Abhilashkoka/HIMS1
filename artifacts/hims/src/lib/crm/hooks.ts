@@ -27,6 +27,7 @@ import {
   tasksApi,
   type CrmAccount,
   type CrmAccountHealth,
+  type LastBulkRecompute,
   type CrmActivity,
   type CrmCampaign,
   type CrmCampaignRecipient,
@@ -80,6 +81,7 @@ const k = {
   reports: () => ["crm", "reports"] as const,
   customerHealth: (params?: Record<string, unknown>) =>
     ["crm", "customer-health", params ?? {}] as const,
+  lastBulkRecompute: () => ["crm", "health", "last-bulk-recompute"] as const,
   myFollowups: (params?: Record<string, unknown>) =>
     ["crm", "tasks", "my-followups", params ?? {}] as const,
 };
@@ -286,10 +288,31 @@ export function useRecomputeAllAccountHealth(
     onSuccess: (data, vars, m, c) => {
       // Every account's health snapshot may have changed — invalidate the
       // whole CRM namespace rather than enumerate per-account keys we don't
-      // know about on the client.
+      // know about on the client. The "last bulk recompute" summary is in
+      // the same namespace so it picks up the fresh row automatically.
       invalidateAllCrm(qc);
       opts?.onSuccess?.(data, vars, m, c);
     },
+  });
+}
+
+/**
+ * Latest bulk health-score recompute summary for the caller's org. Drives
+ * the "Last bulk recompute: <timestamp>, <ok>/<total> succeeded" line and
+ * the disabled-until-next-window tooltip on the customer-success admin
+ * card on /crm/reports (Task #586).
+ *
+ * Refetched once a minute while mounted so the lockout countdown stays
+ * roughly accurate without the page needing to manage its own timer.
+ */
+export function useLastBulkAccountHealth(
+  opts?: Partial<UseQueryOptions<LastBulkRecompute, ApiError>>,
+) {
+  return useQuery<LastBulkRecompute, ApiError>({
+    queryKey: k.lastBulkRecompute(),
+    queryFn: () => accountsApi.lastBulkRecompute(),
+    refetchInterval: 60_000,
+    ...opts,
   });
 }
 

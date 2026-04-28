@@ -45,6 +45,7 @@ import { seedCrmForOrg, _resetCrmSeedCache } from "../services/crm-seed";
 import {
   buildPreviousSnapshotMap,
   getAccountHealthSnapshot,
+  getLastBulkRecompute,
   recomputeAccountHealthScore,
   recomputeAll as recomputeAllAccountHealthScores,
 } from "../services/crm/healthScoreService";
@@ -546,7 +547,14 @@ router.post(
     if (orgId === null) return;
 
     try {
-      const tally = await recomputeAllAccountHealthScores(orgId);
+      // Tag the run with the admin who clicked so /crm/reports can show
+      // "Manually triggered by Priya 5 min ago" — and so the per-org
+      // run record persists the lockout window the UI uses to disable
+      // the button until the next 30-min slot opens up (Task #586).
+      const tally = await recomputeAllAccountHealthScores(orgId, {
+        source: "manual",
+        triggeredBy: req.user?.userId ?? null,
+      });
       logger.info(
         { orgId, ...tally, userId: req.user?.userId },
         "[CRM HealthScore] Bulk recompute completed",
@@ -578,6 +586,46 @@ router.post(
         errorMessage: err instanceof Error ? err.message : String(err),
       });
       res.status(500).json({ error: "Bulk health score recompute failed" });
+    }
+  },
+);
+
+/**
+ * GET /api/crm/health/recompute-all/last-run
+ *
+ * Powers the "Last bulk recompute: <timestamp>, <ok>/<total> succeeded"
+ * line and the disabled-until-next-window tooltip on the customer-success
+ * admin card on /crm/reports (Task #586).
+ *
+ * Same admin gate as the POST route — non-admins never see the card on
+ * the page so we don't need to surface this datapoint to them, and
+ * keeping the gate aligned avoids leaking who clicked Recompute most
+ * recently to non-admins in the same org.
+ *
+ * Response:
+ *   {
+ *     lastRun: { ... } | null,
+ *     nextAvailableAt: ISO-string | null,
+ *     cooldownMs: number,
+ *   }
+ */
+router.get(
+  "/crm/health/recompute-all/last-run",
+  requireOrgAdminForBulkRecompute,
+  async (req: Request, res: Response) => {
+    const orgId = requireUserOrgId(req, res);
+    if (orgId === null) return;
+    try {
+      const summary = await getLastBulkRecompute(orgId);
+      res.json(summary);
+    } catch (err) {
+      logger.error(
+        { err, orgId },
+        "[CRM HealthScore] last bulk recompute fetch failed",
+      );
+      res
+        .status(500)
+        .json({ error: "Failed to load last bulk recompute summary" });
     }
   },
 );

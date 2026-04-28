@@ -103,3 +103,55 @@ export const crmAccountHealthScoresTable = pgTable(
     ).on(t.accountId, t.triggerSource, t.computedAt),
   }),
 );
+
+/**
+ * Task #586 — Per-org log of every bulk health-score recompute.
+ *
+ * The service-level `recomputeAll` (manual button + nightly scheduler)
+ * walks every customer account in an org and writes one row to this
+ * table when it finishes. The row carries:
+ *   - `triggerSource`      — "manual" (admin clicked Recompute on
+ *                             /crm/reports) or "scheduled" (nightly job).
+ *   - `triggeredBy`        — auth_users.id of the admin who clicked,
+ *                             or NULL for scheduler runs.
+ *   - `okCount`/`failedCount`/`totalCount` — tally returned by the run.
+ *   - `startedAt`/`completedAt` — wall-clock window of the run.
+ *
+ * The Customer-Success admin card on /crm/reports reads the most recent
+ * row to render "Last bulk recompute: <timestamp>, <ok>/<total> succeeded"
+ * and to derive the rate-limit lockout window so admins don't keep
+ * pressing the button into a 429.
+ */
+export const crmHealthRecomputeRunsTable = pgTable(
+  "crm_health_recompute_runs",
+  {
+    id: serial("id").primaryKey(),
+    orgId: integer("org_id")
+      .notNull()
+      .references(() => authOrganizationsTable.id),
+    triggerSource: varchar("trigger_source", { length: 20 }).notNull(),
+    triggeredBy: integer("triggered_by").references(() => authUsersTable.id),
+    okCount: integer("ok_count").notNull().default(0),
+    failedCount: integer("failed_count").notNull().default(0),
+    totalCount: integer("total_count").notNull().default(0),
+    startedAt: timestamp("started_at", { withTimezone: true })
+      .notNull()
+      .defaultNow(),
+    completedAt: timestamp("completed_at", { withTimezone: true })
+      .notNull()
+      .defaultNow(),
+  },
+  (t) => ({
+    // "Latest run for this org" is the dominant access pattern (one read
+    // every time the admin opens /crm/reports).  Covers both "any source"
+    // and "filter by source" because we want to derive the rate-limit
+    // lockout from the latest manual run specifically.
+    orgCompletedIdx: index("idx_crm_health_recompute_runs_org_completed").on(
+      t.orgId,
+      t.completedAt,
+    ),
+    orgTriggerCompletedIdx: index(
+      "idx_crm_health_recompute_runs_org_trigger_completed",
+    ).on(t.orgId, t.triggerSource, t.completedAt),
+  }),
+);

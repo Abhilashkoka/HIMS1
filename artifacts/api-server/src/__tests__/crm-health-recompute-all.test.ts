@@ -60,6 +60,9 @@ vi.mock("@workspace/db", () => ({
     }),
   },
   crmAccountsTable: fakeTable("crm_accounts"),
+  crmAccountHealthScoresTable: fakeTable("crm_account_health_scores"),
+  crmContractsTable: fakeTable("crm_contracts"),
+  crmHealthRecomputeRunsTable: fakeTable("crm_health_recompute_runs"),
   crmLeadsTable: fakeTable("crm_leads"),
   crmContactsTable: fakeTable("crm_contacts"),
   crmDealsTable: fakeTable("crm_deals"),
@@ -76,7 +79,6 @@ vi.mock("@workspace/db", () => ({
   crmOnboardingTasksTable: fakeTable("crm_onboarding_tasks"),
   crmPartnersTable: fakeTable("crm_partners"),
   crmPartnerReferralsTable: fakeTable("crm_partner_referrals"),
-  crmAccountHealthScoresTable: fakeTable("crm_account_health_scores"),
   rbacAuditLogsTable: fakeTable("rbac_audit_logs"),
   authBranchesTable: fakeTable("auth_branches"),
   authUsersTable: fakeTable("auth_users"),
@@ -104,10 +106,13 @@ vi.mock("../services/crm-seed", () => ({
 
 const recomputeAllMock = vi.fn();
 const recomputeAccountMock = vi.fn();
+const getLastBulkRecomputeMock = vi.fn();
 vi.mock("../services/crm/healthScoreService", () => ({
   recomputeAccountHealthScore: (acc: any) => recomputeAccountMock(acc),
-  recomputeAll: (orgId?: number) => recomputeAllMock(orgId),
+  recomputeAll: (orgId?: number, trigger?: any) =>
+    recomputeAllMock(orgId, trigger),
   getAccountHealthSnapshot: vi.fn(async () => null),
+  getLastBulkRecompute: (orgId: number) => getLastBulkRecomputeMock(orgId),
 }));
 
 vi.mock("../lib/tenant-scope", () => ({
@@ -154,6 +159,12 @@ beforeEach(async () => {
   recomputeAllMock.mockReset();
   recomputeAllMock.mockResolvedValue({ ok: 12, failed: 1, total: 13 });
   auditInsertMock.mockReset();
+  getLastBulkRecomputeMock.mockReset();
+  getLastBulkRecomputeMock.mockResolvedValue({
+    lastRun: null,
+    nextAvailableAt: null,
+    cooldownMs: 30 * 60 * 1000,
+  });
 
   const crmRouter = (await import("../routes/crm")).default;
   app = express();
@@ -163,6 +174,14 @@ beforeEach(async () => {
 
 function call(user: { userId: number; role: string; orgId?: number } | null) {
   const req = request(app).post(`/api/crm/health/recompute-all`);
+  if (user) req.set("x-test-user", JSON.stringify(user));
+  return req;
+}
+
+function callLastRun(
+  user: { userId: number; role: string; orgId?: number } | null,
+) {
+  const req = request(app).get(`/api/crm/health/recompute-all/last-run`);
   if (user) req.set("x-test-user", JSON.stringify(user));
   return req;
 }
@@ -202,13 +221,22 @@ describe("POST /api/crm/health/recompute-all", () => {
     expect(res.status).toBe(200);
     expect(res.body).toMatchObject({ ok: 12, failed: 1, total: 13 });
     expect(recomputeAllMock).toHaveBeenCalledTimes(1);
-    expect(recomputeAllMock).toHaveBeenCalledWith(7);
+    // The route now tags the manual click with the admin's user id so the
+    // /crm/reports admin card can render "Manually triggered by Priya"
+    // and so the per-org run record carries the right provenance.
+    expect(recomputeAllMock).toHaveBeenCalledWith(7, {
+      source: "manual",
+      triggeredBy: 1,
+    });
   });
 
   it("allows super_admin", async () => {
     const res = await call({ userId: 9, role: "super_admin", orgId: 4 });
     expect(res.status).toBe(200);
-    expect(recomputeAllMock).toHaveBeenCalledWith(4);
+    expect(recomputeAllMock).toHaveBeenCalledWith(4, {
+      source: "manual",
+      triggeredBy: 9,
+    });
   });
 
   it("returns 500 when the service throws", async () => {
@@ -265,8 +293,104 @@ describe("POST /api/crm/health/recompute-all", () => {
     const second = await call(adminOrg8);
     // Different org → different limiter bucket → still allowed.
     expect(second.status).toBe(200);
-    expect(recomputeAllMock).toHaveBeenNthCalledWith(1, 7);
-    expect(recomputeAllMock).toHaveBeenNthCalledWith(2, 8);
+    expect(recomputeAllMock).toHaveBeenNthCalledWith(1, 7, {
+      source: "manual",
+      triggeredBy: 1,
+    });
+    expect(recomputeAllMock).toHaveBeenNthCalledWith(2, 8, {
+      source: "manual",
+      triggeredBy: 2,
+    });
+  });
+});
+
+describe("GET /api/crm/health/recompute-all/last-run", () => {
+  it("rejects unauthenticated callers", async () => {
+    const res = await callLastRun(null);
+    expect(res.status).toBe(401);
+    expect(getLastBulkRecomputeMock).not.toHaveBeenCalled();
+  });
+
+  it("rejects sales reps even with a valid orgId", async () => {
+    const res = await callLastRun({ userId: 1, role: "sales_rep", orgId: 7 });
+    expect(res.status).toBe(403);
+    expect(getLastBulkRecomputeMock).not.toHaveBeenCalled();
+  });
+
+  it("rejects branch admins", async () => {
+    const res = await callLastRun({
+      userId: 1,
+      role: "branch_admin",
+      orgId: 7,
+    });
+    expect(res.status).toBe(403);
+    expect(getLastBulkRecomputeMock).not.toHaveBeenCalled();
+  });
+
+  it("rejects tokens missing an orgId", async () => {
+    const res = await callLastRun({ userId: 1, role: "org_admin" });
+    expect(res.status).toBe(403);
+    expect(getLastBulkRecomputeMock).not.toHaveBeenCalled();
+  });
+
+  it("returns the summary scoped to the caller's org for org_admin", async () => {
+    getLastBulkRecomputeMock.mockResolvedValueOnce({
+      lastRun: {
+        id: 42,
+        completedAt: "2026-04-27T12:00:00.000Z",
+        startedAt: "2026-04-27T11:59:30.000Z",
+        triggerSource: "manual",
+        triggeredBy: 1,
+        triggeredByName: "Priya",
+        ok: 9,
+        failed: 1,
+        total: 10,
+      },
+      nextAvailableAt: "2026-04-27T12:30:00.000Z",
+      cooldownMs: 30 * 60 * 1000,
+    });
+    const res = await callLastRun({ userId: 1, role: "org_admin", orgId: 7 });
+    expect(res.status).toBe(200);
+    expect(res.body).toMatchObject({
+      lastRun: {
+        id: 42,
+        triggerSource: "manual",
+        triggeredByName: "Priya",
+        ok: 9,
+        failed: 1,
+        total: 10,
+      },
+      nextAvailableAt: "2026-04-27T12:30:00.000Z",
+      cooldownMs: 30 * 60 * 1000,
+    });
+    // The handler must scope the lookup to the caller's orgId — never an
+    // org id from the body or query string.
+    expect(getLastBulkRecomputeMock).toHaveBeenCalledWith(7);
+  });
+
+  it("returns the null-shape when the org has no runs yet", async () => {
+    getLastBulkRecomputeMock.mockResolvedValueOnce({
+      lastRun: null,
+      nextAvailableAt: null,
+      cooldownMs: 30 * 60 * 1000,
+    });
+    const res = await callLastRun({ userId: 9, role: "super_admin", orgId: 4 });
+    expect(res.status).toBe(200);
+    expect(res.body).toEqual({
+      lastRun: null,
+      nextAvailableAt: null,
+      cooldownMs: 30 * 60 * 1000,
+    });
+    expect(getLastBulkRecomputeMock).toHaveBeenCalledWith(4);
+  });
+
+  it("returns 500 when the service throws", async () => {
+    getLastBulkRecomputeMock.mockRejectedValueOnce(new Error("db down"));
+    const res = await callLastRun({ userId: 1, role: "org_admin", orgId: 7 });
+    expect(res.status).toBe(500);
+    expect(res.body).toMatchObject({
+      error: "Failed to load last bulk recompute summary",
+    });
   });
 });
 

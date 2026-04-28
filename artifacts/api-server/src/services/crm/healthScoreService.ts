@@ -12,6 +12,7 @@ import {
   crmAccountsTable,
   crmAccountHealthScoresTable,
   crmContractsTable,
+  crmHealthRecomputeRunsTable,
   authUsersTable,
 } from "@workspace/db";
 import {
@@ -369,20 +370,6 @@ export async function getAccountHealthSnapshot(
 }
 
 /**
- * Recompute health scores for every customer account that has an hmis_org_id.
- *
- * Called by the nightly scheduler (no `orgId` arg → every customer account
- * across every org) and by the admin-triggered bulk refresh in
- * `POST /api/crm/health/recompute-all` (with `orgId` set → scoped to the
- * caller's org so an admin can never trigger work in another tenant).
- *
- * Returns a `{ok, failed, total}` tally — `total` is the number of accounts
- * the run picked up before any AI calls; `ok + failed` may be less than
- * `total` only if `recomputeAccountHealthScore` itself throws synchronously,
- * but in practice every per-account error is caught here so the two sides
- * match.
- */
-/**
  * Shape of a single snapshot row as fed to {@link buildPreviousSnapshotMap}.
  * Mirrors the columns selected by the customer-health list endpoint's
  * trailing-snapshots query — kept loose (`Date | string | null`) on
@@ -456,32 +443,83 @@ export function buildPreviousSnapshotMap(
   return result;
 }
 
-export async function recomputeAll(orgId?: number): Promise<{
+/**
+ * Recompute health scores for every customer account that has an hmis_org_id.
+ *
+ * Called by the nightly scheduler (no `orgId` arg → every customer account
+ * across every org) and by the admin-triggered bulk refresh in
+ * `POST /api/crm/health/recompute-all` (with `orgId` set → scoped to the
+ * caller's org so an admin can never trigger work in another tenant).
+ *
+ * When called for a specific org, persists a row in
+ * `crm_health_recompute_runs` with the resulting tally so the
+ * customer-success admin card on /crm/reports can show "Last bulk
+ * recompute: <timestamp>, <ok>/<total> succeeded" and derive the
+ * rate-limit lockout window. When called without an `orgId` (nightly
+ * scheduler), splits the work per-org and writes one run row for each so
+ * every tenant sees its own freshness datapoint — a single global row
+ * would conflate every org's tally and be useless to admins.
+ *
+ * Returns a `{ok, failed, total}` tally — `total` is the number of accounts
+ * the run picked up before any AI calls; `ok + failed` may be less than
+ * `total` only if `recomputeAccountHealthScore` itself throws synchronously,
+ * but in practice every per-account error is caught here so the two sides
+ * match.
+ */
+export async function recomputeAll(
+  orgId?: number,
+  trigger: RecomputeTrigger = { source: "scheduled", triggeredBy: null },
+): Promise<{
   ok: number;
   failed: number;
   total: number;
 }> {
-  const filters = [
-    eq(crmAccountsTable.accountCategory, "customer"),
-    isNull(crmAccountsTable.deletedAt),
-    sql`${crmAccountsTable.hmisOrgId} is not null`,
-  ];
-  if (typeof orgId === "number") {
-    filters.push(eq(crmAccountsTable.orgId, orgId));
+  // No-orgId path: walk distinct orgs that have any matching customer
+  // accounts and recurse per-org. We persist one run row per org so the
+  // admin card on /crm/reports has a meaningful "last run" datapoint
+  // even when the tally came from the nightly scheduler rather than a
+  // manual click.
+  if (typeof orgId !== "number") {
+    const orgRows = await db
+      .selectDistinct({ orgId: crmAccountsTable.orgId })
+      .from(crmAccountsTable)
+      .where(
+        and(
+          eq(crmAccountsTable.accountCategory, "customer"),
+          isNull(crmAccountsTable.deletedAt),
+          sql`${crmAccountsTable.hmisOrgId} is not null`,
+        ),
+      );
+    let ok = 0;
+    let failed = 0;
+    let total = 0;
+    for (const r of orgRows) {
+      const t = await recomputeAll(r.orgId, trigger);
+      ok += t.ok;
+      failed += t.failed;
+      total += t.total;
+    }
+    return { ok, failed, total };
   }
+
+  const startedAt = new Date();
   const accounts = await db
     .select()
     .from(crmAccountsTable)
-    .where(and(...filters));
+    .where(
+      and(
+        eq(crmAccountsTable.accountCategory, "customer"),
+        isNull(crmAccountsTable.deletedAt),
+        sql`${crmAccountsTable.hmisOrgId} is not null`,
+        eq(crmAccountsTable.orgId, orgId),
+      ),
+    );
+
   let ok = 0;
   let failed = 0;
   for (const acc of accounts) {
     try {
-      // Explicit scheduler attribution — see RecomputeTrigger doc.
-      await recomputeAccountHealthScore(acc, {
-        source: "scheduled",
-        triggeredBy: null,
-      });
+      await recomputeAccountHealthScore(acc, trigger);
       ok++;
     } catch (err) {
       failed++;
@@ -492,5 +530,169 @@ export async function recomputeAll(orgId?: number): Promise<{
       );
     }
   }
+
+  const completedAt = new Date();
+  // Persist the tally so /crm/reports can render "Last bulk recompute:
+  // <timestamp>, <ok>/<total> succeeded" without re-walking the
+  // health-score table. Manual runs carry the admin's user id;
+  // scheduled runs leave triggeredBy null. Failures here must not
+  // mask the real result — log and continue.
+  try {
+    await db.insert(crmHealthRecomputeRunsTable).values({
+      orgId,
+      triggerSource: trigger.source,
+      triggeredBy:
+        trigger.source === "manual" ? trigger.triggeredBy ?? null : null,
+      okCount: ok,
+      failedCount: failed,
+      totalCount: accounts.length,
+      startedAt,
+      completedAt,
+    });
+  } catch (err) {
+    // eslint-disable-next-line no-console
+    console.error(
+      `[CRM HealthScore] failed to record recompute run for org ${orgId}:`,
+      err instanceof Error ? err.message : String(err),
+    );
+  }
+
   return { ok, failed, total: accounts.length };
+}
+
+/**
+ * Cooldown between consecutive *manual* bulk recomputes for the same org.
+ * Mirrors `crmHealthRecomputeAllLimiter`'s 30-minute window so the UI can
+ * show admins exactly when the button will be available again. Source of
+ * truth for the lockout lives on the rate-limiter; this constant is the
+ * UX-side duplicate so that when the limiter window changes, both must be
+ * updated together (the comment on the limiter cross-references this).
+ */
+export const BULK_RECOMPUTE_COOLDOWN_MS = 30 * 60 * 1000;
+
+/**
+ * Snapshot of the most recent bulk recompute for an org, surfaced to the
+ * customer-success admin card on /crm/reports. `lastRun` is null when
+ * the org has never had a bulk recompute (e.g. customer-success module
+ * was disabled before the nightly scheduler ever ticked); the UI shows
+ * a "never run" placeholder in that case.
+ *
+ * `nextAvailableAt` is derived from the most recent *manual* run only —
+ * scheduled runs do not consume the rate-limiter budget because the
+ * scheduler bypasses the route and calls the service directly. We
+ * anchor on `startedAt` (not `completedAt`) so the surfaced lockout
+ * matches the route-level rate limiter, which starts its 30-min window
+ * the moment the request is accepted. Anchoring on `completedAt` would
+ * overstate the lockout by however long the recompute took to finish
+ * (often a few minutes) and confuse admins who see "Available again
+ * in 32 min" while the API is already willing to accept a click.
+ */
+export interface LastBulkRecomputeSummary {
+  lastRun: {
+    id: number;
+    completedAt: string;
+    startedAt: string;
+    triggerSource: "manual" | "scheduled";
+    triggeredBy: number | null;
+    triggeredByName: string | null;
+    ok: number;
+    failed: number;
+    total: number;
+  } | null;
+  nextAvailableAt: string | null;
+  cooldownMs: number;
+}
+
+/**
+ * Read the latest bulk recompute summary for an org. Two reads:
+ *   1. The most recent run of any kind — drives the timestamp + tally.
+ *   2. The most recent *manual* run — drives the lockout window.
+ * They're often the same row; we fetch both so a recent scheduled run
+ * doesn't fool the UI into disabling the manual button.
+ */
+export async function getLastBulkRecompute(
+  orgId: number,
+): Promise<LastBulkRecomputeSummary> {
+  const latestRows = await db
+    .select()
+    .from(crmHealthRecomputeRunsTable)
+    .where(eq(crmHealthRecomputeRunsTable.orgId, orgId))
+    .orderBy(desc(crmHealthRecomputeRunsTable.completedAt))
+    .limit(1);
+
+  const latestManualRows = await db
+    .select()
+    .from(crmHealthRecomputeRunsTable)
+    .where(
+      and(
+        eq(crmHealthRecomputeRunsTable.orgId, orgId),
+        eq(crmHealthRecomputeRunsTable.triggerSource, "manual"),
+      ),
+    )
+    .orderBy(desc(crmHealthRecomputeRunsTable.completedAt))
+    .limit(1);
+
+  const latest = latestRows[0] ?? null;
+  const latestManual = latestManualRows[0] ?? null;
+
+  let triggeredByName: string | null = null;
+  if (latest && latest.triggeredBy != null) {
+    // Org-scope the user lookup so a future cross-tenant ID collision
+    // can never leak a name from another org into this card.
+    const userRows = await db
+      .select({
+        id: authUsersTable.id,
+        fullName: authUsersTable.fullName,
+      })
+      .from(authUsersTable)
+      .where(
+        and(
+          eq(authUsersTable.id, latest.triggeredBy),
+          eq(authUsersTable.orgId, orgId),
+        ),
+      )
+      .limit(1);
+    triggeredByName = userRows[0]?.fullName ?? null;
+  }
+
+  let nextAvailableAt: string | null = null;
+  if (latestManual) {
+    // Anchor on startedAt to match the route-level rate limiter, which
+    // marks the bucket as spent the instant it accepts the request (not
+    // when the recompute finishes). See the doc comment on
+    // LastBulkRecomputeSummary for the full rationale.
+    const startedAt =
+      latestManual.startedAt instanceof Date
+        ? latestManual.startedAt
+        : new Date(latestManual.startedAt as unknown as string);
+    const next = new Date(startedAt.getTime() + BULK_RECOMPUTE_COOLDOWN_MS);
+    if (next.getTime() > Date.now()) {
+      nextAvailableAt = next.toISOString();
+    }
+  }
+
+  return {
+    lastRun: latest
+      ? {
+          id: latest.id,
+          completedAt:
+            latest.completedAt instanceof Date
+              ? latest.completedAt.toISOString()
+              : new Date(latest.completedAt as unknown as string).toISOString(),
+          startedAt:
+            latest.startedAt instanceof Date
+              ? latest.startedAt.toISOString()
+              : new Date(latest.startedAt as unknown as string).toISOString(),
+          triggerSource:
+            latest.triggerSource === "manual" ? "manual" : "scheduled",
+          triggeredBy: latest.triggeredBy ?? null,
+          triggeredByName,
+          ok: latest.okCount,
+          failed: latest.failedCount,
+          total: latest.totalCount,
+        }
+      : null,
+    nextAvailableAt,
+    cooldownMs: BULK_RECOMPUTE_COOLDOWN_MS,
+  };
 }

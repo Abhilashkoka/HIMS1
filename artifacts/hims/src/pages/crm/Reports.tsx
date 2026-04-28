@@ -2,12 +2,16 @@
 // /forecast query in a side panel for the selected period. Org admins
 // also see a small "Customer success admin" panel that can force a
 // fresh AI health-score recompute across every account in the org.
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { BarChart3, Brain, ExternalLink, HeartPulse, RefreshCw } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
-import { useForecast, useRecomputeAllAccountHealth } from "@/lib/crm/hooks";
+import {
+  useForecast,
+  useLastBulkAccountHealth,
+  useRecomputeAllAccountHealth,
+} from "@/lib/crm/hooks";
 import { STATIC_REPORT_CATALOG } from "@/lib/crm/api";
 import { usePermission } from "@/hooks/usePermission";
 import { useToast } from "@/hooks/use-toast";
@@ -143,39 +147,7 @@ export default function CrmReports() {
             </CardContent>
           </Card>
 
-          {isAdmin && (
-            <Card data-testid="card-health-recompute-all">
-              <CardHeader className="pb-3">
-                <CardTitle className="text-base flex items-center gap-2">
-                  <HeartPulse className="h-4 w-4 text-rose-500" />
-                  Customer success admin
-                </CardTitle>
-                <CardDescription>
-                  Force a fresh AI health-score recompute for every customer
-                  account in your org. Limited to once every 30 minutes.
-                </CardDescription>
-              </CardHeader>
-              <CardContent className="space-y-2">
-                <Button
-                  size="sm"
-                  variant="outline"
-                  onClick={() => recomputeAll.mutate()}
-                  disabled={recomputeAll.isPending}
-                  data-testid="button-recompute-all-health"
-                  title="Trigger the same job the nightly scheduler runs"
-                >
-                  <RefreshCw
-                    className={`h-3.5 w-3.5 mr-2 ${recomputeAll.isPending ? "animate-spin" : ""}`}
-                  />
-                  {recomputeAll.isPending ? "Recomputing…" : "Recompute all health scores"}
-                </Button>
-                <p className="text-xs text-muted-foreground">
-                  Use after an AI service outage or a pricing change that
-                  invalidates engagement signals.
-                </p>
-              </CardContent>
-            </Card>
-          )}
+          {isAdmin && <HealthRecomputeAdminCard recomputeAll={recomputeAll} />}
           </div>
         </div>
       </PageBody>
@@ -190,4 +162,164 @@ function Stat({ label, value }: { label: string; value: string }) {
       <span className="text-sm font-semibold tabular-nums">{value}</span>
     </div>
   );
+}
+
+interface RecomputeMutation {
+  mutate: () => void;
+  isPending: boolean;
+}
+
+/**
+ * Customer-success admin card. Renders the bulk-recompute trigger plus a
+ * small "last run" line so admins can see freshness without clicking
+ * (Task #586).
+ *
+ * Three pieces of state to surface:
+ *   - The most recent run (manual OR scheduled) — drives the timestamp +
+ *     ok/total tally underneath the button.
+ *   - `nextAvailableAt` — when the rate-limit window will permit another
+ *     manual run. While in cooldown the button is disabled and the
+ *     tooltip explains when it'll come back.
+ *   - The "in progress" pending state from the mutation, which wins over
+ *     the cooldown copy so the user sees their click reflected.
+ */
+function HealthRecomputeAdminCard({ recomputeAll }: { recomputeAll: RecomputeMutation }) {
+  const lastRun = useLastBulkAccountHealth();
+  // Local clock so the "available in N minutes" copy ticks down without
+  // waiting for the next refetch. We re-render every 30 seconds, which is
+  // plenty of resolution for a 30-minute window.
+  const [now, setNow] = useState(() => Date.now());
+  useEffect(() => {
+    const interval = setInterval(() => setNow(Date.now()), 30_000);
+    return () => clearInterval(interval);
+  }, []);
+
+  const nextAvailableAt = lastRun.data?.nextAvailableAt
+    ? new Date(lastRun.data.nextAvailableAt).getTime()
+    : null;
+  const isLockedOut = nextAvailableAt !== null && nextAvailableAt > now;
+  const lockoutCopy = isLockedOut && nextAvailableAt !== null
+    ? `Available again in ${formatDurationShort(nextAvailableAt - now)} (${new Date(nextAvailableAt).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })})`
+    : null;
+  const buttonDisabled = recomputeAll.isPending || isLockedOut;
+  const buttonTitle = recomputeAll.isPending
+    ? "Recomputing…"
+    : isLockedOut && lockoutCopy
+    ? lockoutCopy
+    : "Trigger the same job the nightly scheduler runs";
+
+  return (
+    <Card data-testid="card-health-recompute-all">
+      <CardHeader className="pb-3">
+        <CardTitle className="text-base flex items-center gap-2">
+          <HeartPulse className="h-4 w-4 text-rose-500" />
+          Customer success admin
+        </CardTitle>
+        <CardDescription>
+          Force a fresh AI health-score recompute for every customer
+          account in your org. Limited to once every 30 minutes.
+        </CardDescription>
+      </CardHeader>
+      <CardContent className="space-y-2">
+        <Button
+          size="sm"
+          variant="outline"
+          onClick={() => recomputeAll.mutate()}
+          disabled={buttonDisabled}
+          data-testid="button-recompute-all-health"
+          title={buttonTitle}
+        >
+          <RefreshCw
+            className={`h-3.5 w-3.5 mr-2 ${recomputeAll.isPending ? "animate-spin" : ""}`}
+          />
+          {recomputeAll.isPending ? "Recomputing…" : "Recompute all health scores"}
+        </Button>
+        <LastRunLine
+          loading={lastRun.isLoading}
+          data={lastRun.data}
+          lockoutCopy={lockoutCopy}
+        />
+        <p className="text-xs text-muted-foreground">
+          Use after an AI service outage or a pricing change that
+          invalidates engagement signals.
+        </p>
+      </CardContent>
+    </Card>
+  );
+}
+
+/**
+ * Renders the "Last bulk recompute: <when>, <ok>/<total> succeeded" line
+ * (plus the lockout countdown when applicable). Kept as its own
+ * component so the admin card stays a flat grid of widgets.
+ */
+function LastRunLine({
+  loading,
+  data,
+  lockoutCopy,
+}: {
+  loading: boolean;
+  data: { lastRun: NonNullable<ReturnType<typeof useLastBulkAccountHealth>["data"]>["lastRun"] } | undefined;
+  lockoutCopy: string | null;
+}) {
+  if (loading) {
+    return (
+      <p className="text-xs text-muted-foreground" data-testid="text-last-bulk-recompute-loading">
+        Loading last run…
+      </p>
+    );
+  }
+  const lastRun = data?.lastRun ?? null;
+  if (!lastRun) {
+    return (
+      <p className="text-xs text-muted-foreground" data-testid="text-last-bulk-recompute-never">
+        Last bulk recompute: never run yet.
+        {lockoutCopy ? ` ${lockoutCopy}.` : ""}
+      </p>
+    );
+  }
+  const completed = new Date(lastRun.completedAt);
+  const relative = formatRelativeAgo(completed.getTime());
+  const sourceLabel =
+    lastRun.triggerSource === "manual"
+      ? lastRun.triggeredByName
+        ? `manually by ${lastRun.triggeredByName}`
+        : "manually"
+      : "by the nightly scheduler";
+  const failedFragment = lastRun.failed > 0 ? `, ${lastRun.failed} failed` : "";
+  return (
+    <p className="text-xs text-muted-foreground" data-testid="text-last-bulk-recompute">
+      Last bulk recompute: {relative} ({sourceLabel}) — {lastRun.ok}/{lastRun.total} succeeded
+      {failedFragment}.
+      {lockoutCopy ? ` ${lockoutCopy}.` : ""}
+    </p>
+  );
+}
+
+/** Compact "5 min", "1 h 20 min", "2 d" relative-past renderer. */
+function formatRelativeAgo(timestampMs: number): string {
+  const diffMs = Date.now() - timestampMs;
+  if (diffMs < 0) return "just now";
+  const seconds = Math.floor(diffMs / 1000);
+  if (seconds < 60) return "just now";
+  const minutes = Math.floor(seconds / 60);
+  if (minutes < 60) return `${minutes} min ago`;
+  const hours = Math.floor(minutes / 60);
+  if (hours < 24) {
+    const remMins = minutes % 60;
+    return remMins > 0 ? `${hours} h ${remMins} min ago` : `${hours} h ago`;
+  }
+  const days = Math.floor(hours / 24);
+  return days === 1 ? "1 day ago" : `${days} days ago`;
+}
+
+/** Compact "27 min", "1 h 5 min" forward-duration renderer. */
+function formatDurationShort(ms: number): string {
+  const totalSeconds = Math.max(0, Math.ceil(ms / 1000));
+  if (totalSeconds < 60) return `${totalSeconds} sec`;
+  const totalMinutes = Math.ceil(totalSeconds / 60);
+  if (totalMinutes < 60) return `${totalMinutes} min`;
+  const hours = Math.floor(totalMinutes / 60);
+  const mins = totalMinutes % 60;
+  return mins > 0 ? `${hours} h ${mins} min` : `${hours} h`;
 }
