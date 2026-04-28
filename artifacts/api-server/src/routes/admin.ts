@@ -811,7 +811,7 @@ router.get("/admin/alert-digest-settings", ...adminOnly, async (_req, res) => {
   } catch (err) { dbError(res, err); }
 });
 
-const digestUpdateSchema = z.object({
+export const digestUpdateSchema = z.object({
   enabled: z.boolean().optional(),
   frequency: z.enum(["off", "hourly", "daily", "weekly"]).optional(),
   hourOfDay: z.number().int().min(0).max(23).optional(),
@@ -822,6 +822,11 @@ const digestUpdateSchema = z.object({
   // finance override digest. Kept small to discourage misuse as a
   // distribution list.
   extraRecipients: z.array(z.string().email().max(254)).max(50).optional(),
+  // Centralized cross-digest opt-out list. Email addresses placed
+  // here are dropped from EVERY digest's recipient list before send
+  // (admin alert, finance override, webhook purger, weekly filter
+  // dead-end). Same envelope shape as `extraRecipients` for consistency.
+  excludedRecipients: z.array(z.string().email().max(254)).max(200).optional(),
 }).strict();
 
 router.patch("/admin/alert-digest-settings", ...adminOnly, async (req, res) => {
@@ -836,6 +841,7 @@ router.patch("/admin/alert-digest-settings", ...adminOnly, async (req, res) => {
       dayOfWeek?: number;
       timezone?: string;
       extraRecipients?: string[];
+      excludedRecipients?: string[];
     });
     res.json(updated);
   } catch (err: unknown) {

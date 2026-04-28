@@ -57,6 +57,7 @@ import { startCrmSchedulers } from "./services/crm";
 import { startAdminAlertDigestScheduler } from "./services/admin-alert-digest";
 import { startFinanceOverrideDigestScheduler } from "./services/finance-override-digest";
 import { startPurgerDigestScheduler } from "./services/webhook-purger-digest";
+import { startFilterRescueDigestScheduler } from "./services/webhook-filter-rescue-digest";
 import { initSocketServer } from "./realtime/socketServer";
 import sseRouter from "./realtime/sseRouter";
 
@@ -89,6 +90,7 @@ startCrmSchedulers();
 startAdminAlertDigestScheduler();
 startFinanceOverrideDigestScheduler();
 startPurgerDigestScheduler();
+startFilterRescueDigestScheduler();
 
 const rawPort = process.env["PORT"];
 

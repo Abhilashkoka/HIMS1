@@ -59,6 +59,14 @@ export interface DigestSettings {
    * singleton — intended for ops mailing lists like `ops@company.com`.
    */
   extraRecipients: string[];
+  /**
+   * Centralized digest opt-out list. Email addresses placed here are
+   * dropped from EVERY digest's recipient list before send (admin alert,
+   * finance override, webhook purger, weekly filter dead-end). Used to
+   * unsubscribe a specific address that flows in via role-based
+   * resolution without disabling the digest globally.
+   */
+  excludedRecipients: string[];
 }
 
 let logTableReady: Promise<void> | null = null;
@@ -158,6 +166,19 @@ function ensureSettingsTable(): Promise<void> {
         ALTER TABLE admin_alert_digest_settings
           ADD COLUMN IF NOT EXISTS extra_recipients TEXT[] NOT NULL DEFAULT '{}'
       `);
+      // Centralized digest opt-out list. Email addresses placed here are
+      // dropped from EVERY digest's recipient list before send (admin
+      // alert digest, finance override digest, webhook purger digest,
+      // weekly filter dead-end digest). This is the cross-digest
+      // notification-preference surface admins use to unsubscribe a
+      // specific recipient (e.g. an admin who left the team but whose
+      // address still flows in via legacy `auth_users.role`, or an
+      // address that's a shared inbox the org wants to silence) without
+      // having to disable a digest globally.
+      await db.execute(sql`
+        ALTER TABLE admin_alert_digest_settings
+          ADD COLUMN IF NOT EXISTS excluded_recipients TEXT[] NOT NULL DEFAULT '{}'
+      `);
       const seedHour = defaultHourFromEnv();
       await db.execute(sql`
         INSERT INTO admin_alert_digest_settings
@@ -184,6 +205,7 @@ interface SettingsRow {
   last_period_id: string | null;
   updated_at: string | Date | null;
   extra_recipients: string[] | null;
+  excluded_recipients: string[] | null;
 }
 
 function normalizeRecipients(input: unknown): string[] {
@@ -223,6 +245,7 @@ function rowToSettings(row: SettingsRow): DigestSettings {
       ? new Date(row.updated_at as string).toISOString()
       : null,
     extraRecipients: normalizeRecipients(row.extra_recipients),
+    excludedRecipients: normalizeRecipients(row.excluded_recipients),
   };
 }
 
@@ -231,7 +254,7 @@ export async function getDigestSettings(): Promise<DigestSettings> {
   const r = await db.execute(sql`
     SELECT enabled, frequency, hour_of_day, minute_of_hour, day_of_week,
            timezone, last_sent_at, last_period_id, updated_at,
-           extra_recipients
+           extra_recipients, excluded_recipients
       FROM admin_alert_digest_settings WHERE id = 1
   `);
   const row = r.rows[0] as unknown as SettingsRow | undefined;
@@ -247,6 +270,7 @@ export async function getDigestSettings(): Promise<DigestSettings> {
       lastPeriodId: null,
       updatedAt: null,
       extraRecipients: [],
+      excludedRecipients: [],
     };
   }
   return rowToSettings(row);
@@ -263,6 +287,18 @@ export async function getDigestExtraRecipients(): Promise<string[]> {
   return s.extraRecipients;
 }
 
+/**
+ * Returns the centralized digest opt-out list. Exported so that every
+ * digest service (admin alert, finance override, webhook purger, weekly
+ * filter dead-end) can drop these addresses from its recipient list
+ * before sending. Empty by default; admins manage this list through the
+ * admin alert digest settings panel.
+ */
+export async function getDigestExcludedRecipients(): Promise<string[]> {
+  const s = await getDigestSettings();
+  return s.excludedRecipients;
+}
+
 export interface DigestSettingsUpdate {
   enabled?: boolean;
   frequency?: DigestFrequency;
@@ -271,6 +307,7 @@ export interface DigestSettingsUpdate {
   dayOfWeek?: number;
   timezone?: string;
   extraRecipients?: string[];
+  excludedRecipients?: string[];
 }
 
 export async function updateDigestSettings(
@@ -291,6 +328,9 @@ export async function updateDigestSettings(
     ...(patch.timezone !== undefined ? { timezone: patch.timezone } : {}),
     ...(patch.extraRecipients !== undefined
       ? { extraRecipients: normalizeRecipients(patch.extraRecipients) }
+      : {}),
+    ...(patch.excludedRecipients !== undefined
+      ? { excludedRecipients: normalizeRecipients(patch.excludedRecipients) }
       : {}),
   };
 
@@ -333,6 +373,7 @@ export async function updateDigestSettings(
            day_of_week = $5,
            timezone = $6,
            extra_recipients = $7::text[],
+           excluded_recipients = $8::text[],
            updated_at = NOW()
      WHERE id = 1`,
     [
@@ -343,6 +384,7 @@ export async function updateDigestSettings(
       next.dayOfWeek,
       next.timezone,
       next.extraRecipients,
+      next.excludedRecipients,
     ],
   );
   return await getDigestSettings();
