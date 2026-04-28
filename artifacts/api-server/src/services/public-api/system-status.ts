@@ -9,7 +9,31 @@
  * already surfaces the same signal via the retention payload's
  * `processUptimeMs`; this endpoint mirrors that source so the two
  * indicators agree to within sub-second clock skew.
+ *
+ * Task #541 — the dedicated /admin/system page also surfaces:
+ *   - getApiSystemInfo() — light, env-derived build/version metadata
+ *     (NODE_ENV, git SHA, build time, package version, node version,
+ *     replica id, platform, pid). All values come from env vars or
+ *     the `process` global so the call is essentially free and never
+ *     touches the DB.
+ *   - checkSystemHealth() — "is this thing on?" probes for the DB
+ *     (always run), the cache backend (always run via a probe-key
+ *     round trip — exercises Redis when configured), and the AI
+ *     service (only when AI_SERVICE_URL is set so we don't spam a
+ *     stale localhost:8000 default in deployments that don't run the
+ *     Python service). Each check has its own short timeout so a
+ *     dead dep can't tie up the whole page.
+ *
+ * Both helpers are deliberately scoped to "no DB joins, no per-tenant
+ * data" so the page is safe to call on every admin screen and stays
+ * cheap under load.
  */
+import { db } from "@workspace/db";
+import { sql } from "drizzle-orm";
+import { promises as fs } from "fs";
+import path from "path";
+import { getCacheAdapter } from "../../lib/cache";
+
 const API_PROCESS_STARTED_AT_MS = Date.now();
 
 function readReplicaId(): string | null {
@@ -55,4 +79,298 @@ export function getApiReplicaUptime(): ApiReplicaUptime {
     startedAt: new Date(API_PROCESS_STARTED_AT_MS).toISOString(),
     replicaId: readReplicaId(),
   };
+}
+
+// ── Build / version metadata ────────────────────────────────────────
+
+// Resolve the API server's package.json once at module load so the
+// info endpoint doesn't re-read the disk on every hit. Bundled output
+// in dist/ shims __dirname via the esbuild banner; in dev/test the
+// source path resolves against the repo. Either way we look one level
+// up to find package.json.
+// Three-state cache: `undefined` = not yet attempted; `null` = looked
+// and found nothing (don't re-scan disk on every request); `string` =
+// resolved version. Using `null` as the sentinel for "missing" keeps
+// the function's `string | null` return type honest — an earlier
+// version cached `""` here, which leaked an empty-string "version"
+// into the API payload and rendered as a blank cell in the UI.
+let CACHED_PACKAGE_VERSION: string | null | undefined = undefined;
+async function readPackageVersion(): Promise<string | null> {
+  if (CACHED_PACKAGE_VERSION !== undefined) return CACHED_PACKAGE_VERSION;
+  // Try a few candidate locations so this works in `dist/` (bundled)
+  // and from the source tree under vitest. We don't want to throw if
+  // none resolve — the version field on /system/info is optional and
+  // a missing value just means "unknown".
+  const candidates = [
+    path.resolve(__dirname, "..", "..", "..", "package.json"),
+    path.resolve(__dirname, "..", "..", "package.json"),
+    path.resolve(__dirname, "..", "package.json"),
+    path.resolve(process.cwd(), "package.json"),
+  ];
+  for (const p of candidates) {
+    try {
+      const raw = await fs.readFile(p, "utf8");
+      const json = JSON.parse(raw) as { name?: unknown; version?: unknown };
+      // Only accept this package.json if the name matches — defends
+      // against picking up a sibling artifact's version when running
+      // from an unexpected CWD.
+      if (typeof json.name === "string" && json.name === "@workspace/api-server"
+          && typeof json.version === "string") {
+        CACHED_PACKAGE_VERSION = json.version;
+        return CACHED_PACKAGE_VERSION;
+      }
+    } catch {
+      /* try next candidate */
+    }
+  }
+  CACHED_PACKAGE_VERSION = null;
+  return null;
+}
+
+function readEnvString(name: string, maxLen = 80): string | null {
+  const raw = process.env[name];
+  if (typeof raw !== "string") return null;
+  const trimmed = raw.trim();
+  if (!trimmed) return null;
+  return trimmed.length > maxLen ? trimmed.slice(0, maxLen) : trimmed;
+}
+
+function readGitSha(): string | null {
+  // Common env vars that CI/CD systems set with the deploy commit.
+  // First match wins. We accept a short prefix (7 chars) of any value
+  // longer than that so the UI can display "abc1234" without the UI
+  // having to slice it.
+  const candidates = [
+    "GIT_SHA",
+    "GIT_COMMIT",
+    "BUILD_GIT_SHA",
+    "SOURCE_VERSION", // Heroku-style
+    "VERCEL_GIT_COMMIT_SHA",
+    "REPLIT_DEPLOYMENT_ID",
+  ];
+  for (const k of candidates) {
+    const v = readEnvString(k, 80);
+    if (v) return v;
+  }
+  return null;
+}
+
+function readBuildTime(): string | null {
+  // Optional ISO timestamp set at build/deploy time. Validated as a
+  // parseable date so an obviously malformed value doesn't show up
+  // verbatim on the page.
+  const raw = readEnvString("BUILD_TIME", 40) ?? readEnvString("BUILD_TIMESTAMP", 40);
+  if (!raw) return null;
+  const ms = Date.parse(raw);
+  if (!Number.isFinite(ms)) return null;
+  return new Date(ms).toISOString();
+}
+
+export interface ApiSystemInfo {
+  nodeEnv: string;
+  packageVersion: string | null;
+  gitSha: string | null;
+  buildTime: string | null;
+  nodeVersion: string;
+  platform: NodeJS.Platform;
+  pid: number;
+  startedAt: string;
+  replicaId: string | null;
+}
+
+export async function getApiSystemInfo(): Promise<ApiSystemInfo> {
+  const nodeEnv = readEnvString("NODE_ENV", 24) ?? "development";
+  const packageVersion = await readPackageVersion();
+  return {
+    nodeEnv,
+    packageVersion,
+    gitSha: readGitSha(),
+    buildTime: readBuildTime(),
+    nodeVersion: process.version,
+    platform: process.platform,
+    pid: process.pid,
+    startedAt: new Date(API_PROCESS_STARTED_AT_MS).toISOString(),
+    replicaId: readReplicaId(),
+  };
+}
+
+// ── Health probes ───────────────────────────────────────────────────
+
+/**
+ * Promise.race wrapper that rejects with a labelled timeout error.
+ * Mirrors the helper used in routes/health.ts so the two surfaces
+ * report timeouts in the same shape ("<label> timeout after Nms").
+ */
+async function withTimeout<T>(p: Promise<T>, ms: number, label: string): Promise<T> {
+  let timer: NodeJS.Timeout | undefined;
+  try {
+    return await Promise.race([
+      p,
+      new Promise<T>((_, rej) => {
+        timer = setTimeout(() => rej(new Error(`${label} timeout after ${ms}ms`)), ms);
+      }),
+    ]);
+  } finally {
+    if (timer) clearTimeout(timer);
+  }
+}
+
+export interface SystemDependencyCheck {
+  ok: boolean;
+  // Wall-clock latency of the probe in ms. Useful as a "this is
+  // alive but slow" signal even when ok=true.
+  latencyMs: number;
+  // Captured failure reason — only set when ok=false. We deliberately
+  // don't include stack traces; the page is for triage, not deep
+  // debugging.
+  error?: string;
+}
+
+export interface SystemCacheCheck extends SystemDependencyCheck {
+  // Backend kind so the UI can label the row "Redis" vs "in-memory"
+  // — see lib/cache.ts. "redis" implies REDIS_URL is set; "memory"
+  // means single-process fallback.
+  kind: "memory" | "redis";
+  configured: boolean;
+}
+
+export interface SystemAiServiceCheck extends SystemDependencyCheck {
+  // True when AI_SERVICE_URL was explicitly set in the env. When
+  // false the URL fell back to the localhost default and the check
+  // was skipped (ok=false would be a false alarm in deployments
+  // that simply don't run the Python AI service).
+  configured: boolean;
+  // The URL the probe targeted. Only included when configured=true
+  // so we don't dox the localhost default to operators who don't run
+  // the service. Capped to a reasonable length.
+  url?: string;
+}
+
+export interface SystemHealth {
+  db: SystemDependencyCheck;
+  cache: SystemCacheCheck;
+  aiService: SystemAiServiceCheck;
+  // Aggregate: true when every *applicable* check passed. Skipped
+  // checks (e.g. AI service when not configured) don't fail the
+  // aggregate.
+  ok: boolean;
+}
+
+async function checkDb(): Promise<SystemDependencyCheck> {
+  const s = Date.now();
+  try {
+    await withTimeout(db.execute(sql`SELECT 1`), 1500, "db");
+    return { ok: true, latencyMs: Date.now() - s };
+  } catch (e) {
+    return {
+      ok: false,
+      latencyMs: Date.now() - s,
+      error: (e as Error).message,
+    };
+  }
+}
+
+async function checkCache(): Promise<SystemCacheCheck> {
+  const s = Date.now();
+  const configured = !!process.env["REDIS_URL"];
+  try {
+    const cache = getCacheAdapter();
+    // Round-trip a probe key through the adapter so a Redis backend
+    // gets actually exercised (the readyz endpoint uses the same
+    // technique). The adapter swallows Redis errors and degrades to
+    // a no-op, so we have to verify the value made it back rather
+    // than relying on set() to throw.
+    const probeKey = `__system_status_${process.pid}_${s}`;
+    await withTimeout(cache.set(probeKey, "1", 5_000), 1000, "cache.set");
+    const v = await withTimeout(cache.get<string>(probeKey), 1000, "cache.get");
+    // Best-effort cleanup of the probe key. Failure here is fine —
+    // the 5s TTL will reap it shortly.
+    cache.del(probeKey).catch(() => {});
+    if (v !== "1") {
+      return {
+        ok: false,
+        latencyMs: Date.now() - s,
+        kind: cache.kind,
+        configured,
+        error: "set/get round-trip mismatch",
+      };
+    }
+    return {
+      ok: true,
+      latencyMs: Date.now() - s,
+      kind: cache.kind,
+      configured,
+    };
+  } catch (e) {
+    // If we couldn't even instantiate the adapter, fall back to
+    // reporting "memory" since that's the no-config default, and
+    // surface the failure.
+    return {
+      ok: false,
+      latencyMs: Date.now() - s,
+      kind: configured ? "redis" : "memory",
+      configured,
+      error: (e as Error).message,
+    };
+  }
+}
+
+async function checkAiService(): Promise<SystemAiServiceCheck> {
+  const s = Date.now();
+  const rawUrl = process.env["AI_SERVICE_URL"];
+  const configured = typeof rawUrl === "string" && rawUrl.trim().length > 0;
+  if (!configured) {
+    // Skipped — not a failure. The page renders this as "not
+    // configured" so admins know the indicator is intentionally
+    // absent rather than red.
+    return { ok: true, latencyMs: 0, configured: false };
+  }
+  const base = rawUrl!.trim().replace(/\/+$/, "");
+  // Cap the URL we echo back so a runaway env value can't blow up
+  // the page's table cell width.
+  const safeUrl = base.length > 200 ? base.slice(0, 200) : base;
+  try {
+    const ctrl = new AbortController();
+    const timer = setTimeout(() => ctrl.abort(), 1500);
+    try {
+      const res = await fetch(`${base}/health`, { signal: ctrl.signal });
+      const ok = res.ok;
+      return ok
+        ? { ok: true, latencyMs: Date.now() - s, configured: true, url: safeUrl }
+        : {
+            ok: false,
+            latencyMs: Date.now() - s,
+            configured: true,
+            url: safeUrl,
+            error: `HTTP ${res.status}`,
+          };
+    } finally {
+      clearTimeout(timer);
+    }
+  } catch (e) {
+    const msg = (e as Error).name === "AbortError"
+      ? "ai timeout after 1500ms"
+      : (e as Error).message;
+    return {
+      ok: false,
+      latencyMs: Date.now() - s,
+      configured: true,
+      url: safeUrl,
+      error: msg,
+    };
+  }
+}
+
+export async function checkSystemHealth(): Promise<SystemHealth> {
+  // Run probes in parallel — total wall time is max(check), not sum.
+  const [dbR, cacheR, aiR] = await Promise.all([
+    checkDb(),
+    checkCache(),
+    checkAiService(),
+  ]);
+  // Aggregate ok: AI service skipped (not configured) does not fail
+  // the aggregate; cache `ok=true` always counts even on memory
+  // backend (single-process is a valid configuration).
+  const ok = dbR.ok && cacheR.ok && (aiR.configured ? aiR.ok : true);
+  return { db: dbR, cache: cacheR, aiService: aiR, ok };
 }

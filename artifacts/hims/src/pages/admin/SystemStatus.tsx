@@ -1,0 +1,505 @@
+import { useMemo, type ReactNode } from "react";
+import { useQuery } from "@tanstack/react-query";
+import {
+  Card,
+  CardContent,
+  CardDescription,
+  CardHeader,
+  CardTitle,
+} from "@/components/ui/card";
+import { Badge } from "@/components/ui/badge";
+import { Button } from "@/components/ui/button";
+import {
+  Activity,
+  CheckCircle2,
+  XCircle,
+  MinusCircle,
+  RefreshCw,
+  Server,
+  GitCommit,
+  Database,
+  Cpu,
+  Sparkles,
+  HardDrive,
+} from "lucide-react";
+import { authFetch } from "@/lib/authFetch";
+import { ApiReplicaUptime } from "@/components/ApiReplicaUptime";
+import { useAuth } from "@/contexts/AuthContext";
+
+const API = import.meta.env.VITE_API_URL || "/api";
+
+// Wire payloads — kept in sync with the matching shapes in
+// artifacts/api-server/src/services/public-api/system-status.ts.
+// Defined inline (rather than imported across the workspace boundary)
+// so the page can render against partial shapes if the backend ever
+// adds optional fields without coordinating a UI deploy.
+interface SystemInfoPayload {
+  nodeEnv: string;
+  packageVersion: string | null;
+  gitSha: string | null;
+  buildTime: string | null;
+  nodeVersion: string;
+  platform: string;
+  pid: number;
+  startedAt: string;
+  replicaId: string | null;
+}
+
+interface DependencyCheck {
+  ok: boolean;
+  latencyMs: number;
+  error?: string;
+}
+interface CacheCheck extends DependencyCheck {
+  kind: "memory" | "redis";
+  configured: boolean;
+}
+interface AiServiceCheck extends DependencyCheck {
+  configured: boolean;
+  url?: string;
+}
+interface SystemHealthPayload {
+  db: DependencyCheck;
+  cache: CacheCheck;
+  aiService: AiServiceCheck;
+  ok: boolean;
+}
+
+async function jsonFetch<T>(url: string): Promise<T> {
+  const res = await authFetch(`${API}${url}`);
+  if (!res.ok) throw new Error(`Request failed (${res.status})`);
+  return res.json() as Promise<T>;
+}
+
+// Format milliseconds as a "1.23s" / "123ms" string. The latency
+// values from the health endpoint are integers (Date.now() diffs),
+// so the precision below is enough — sub-millisecond durations would
+// always round to 0ms anyway.
+function formatLatency(ms: number): string {
+  if (!Number.isFinite(ms) || ms < 0) return "—";
+  if (ms < 1000) return `${ms}ms`;
+  return `${(ms / 1000).toFixed(2)}s`;
+}
+
+function formatAbsoluteTime(iso: string | null | undefined): string {
+  if (!iso) return "—";
+  const d = new Date(iso);
+  if (Number.isNaN(d.getTime())) return "—";
+  return d.toLocaleString();
+}
+
+function NodeEnvBadge({ env }: { env: string }) {
+  // Production deployments deserve a louder colour so admins triaging
+  // a real incident notice they're looking at prod data; staging /
+  // development get muted variants so screenshots from those envs are
+  // visually distinct.
+  const lower = env.toLowerCase();
+  if (lower === "production") {
+    return (
+      <Badge
+        className="bg-emerald-100 text-emerald-800 border border-emerald-300 dark:bg-emerald-900/30 dark:text-emerald-300 dark:border-emerald-800"
+        data-testid="badge-node-env"
+      >
+        {env}
+      </Badge>
+    );
+  }
+  if (lower === "staging") {
+    return (
+      <Badge
+        className="bg-amber-100 text-amber-800 border border-amber-300 dark:bg-amber-900/30 dark:text-amber-300 dark:border-amber-800"
+        data-testid="badge-node-env"
+      >
+        {env}
+      </Badge>
+    );
+  }
+  return (
+    <Badge variant="outline" data-testid="badge-node-env">
+      {env}
+    </Badge>
+  );
+}
+
+interface CheckRowProps {
+  label: string;
+  icon: ReactNode;
+  state: "ok" | "down" | "skipped";
+  latencyMs?: number;
+  meta?: string;
+  error?: string;
+  testId: string;
+}
+
+function CheckRow({ label, icon, state, latencyMs, meta, error, testId }: CheckRowProps) {
+  const statusBadge = (() => {
+    if (state === "ok") {
+      return (
+        <Badge
+          className="bg-emerald-100 text-emerald-800 border border-emerald-300 dark:bg-emerald-900/30 dark:text-emerald-300 dark:border-emerald-800 inline-flex items-center gap-1"
+          data-testid={`${testId}-status`}
+        >
+          <CheckCircle2 className="h-3 w-3" /> Reachable
+        </Badge>
+      );
+    }
+    if (state === "down") {
+      return (
+        <Badge
+          variant="destructive"
+          className="inline-flex items-center gap-1"
+          data-testid={`${testId}-status`}
+        >
+          <XCircle className="h-3 w-3" /> Unreachable
+        </Badge>
+      );
+    }
+    return (
+      <Badge
+        variant="outline"
+        className="inline-flex items-center gap-1 text-muted-foreground"
+        data-testid={`${testId}-status`}
+      >
+        <MinusCircle className="h-3 w-3" /> Not configured
+      </Badge>
+    );
+  })();
+
+  return (
+    <div
+      className="flex items-start justify-between gap-3 py-3 border-b border-border last:border-b-0"
+      data-testid={testId}
+    >
+      <div className="flex items-start gap-2 min-w-0">
+        <div className="mt-0.5 text-muted-foreground shrink-0">{icon}</div>
+        <div className="min-w-0">
+          <div className="text-sm font-medium text-foreground">{label}</div>
+          {meta && (
+            <div
+              className="text-xs text-muted-foreground truncate"
+              data-testid={`${testId}-meta`}
+            >
+              {meta}
+            </div>
+          )}
+          {state === "down" && error && (
+            <div
+              className="text-xs text-destructive mt-1 break-words"
+              data-testid={`${testId}-error`}
+            >
+              {error}
+            </div>
+          )}
+        </div>
+      </div>
+      <div className="flex flex-col items-end gap-1 shrink-0">
+        {statusBadge}
+        {state !== "skipped" && typeof latencyMs === "number" && (
+          <span
+            className="text-[11px] text-muted-foreground tabular-nums"
+            data-testid={`${testId}-latency`}
+          >
+            {formatLatency(latencyMs)}
+          </span>
+        )}
+      </div>
+    </div>
+  );
+}
+
+export default function SystemStatus() {
+  const { hasRole } = useAuth();
+  // Defence-in-depth: the underlying endpoints are admin-gated server
+  // side, but rendering an explicit "not authorised" card avoids
+  // confusing a non-admin operator who navigates here directly with
+  // an empty page that just spins forever on 401/403.
+  const isAdmin = hasRole("org_admin", "super_admin", "branch_admin");
+
+  const infoQuery = useQuery<SystemInfoPayload>({
+    queryKey: ["public-api-system-info"],
+    queryFn: () => jsonFetch<SystemInfoPayload>("/public-api/system/info"),
+    enabled: isAdmin,
+    // Build/version data essentially never changes within a process
+    // lifetime — refresh on mount, then leave alone unless the user
+    // hits the refresh button or navigates away and back.
+    staleTime: 60_000,
+    retry: 1,
+  });
+
+  const healthQuery = useQuery<SystemHealthPayload>({
+    queryKey: ["public-api-system-health"],
+    queryFn: () => jsonFetch<SystemHealthPayload>("/public-api/system/health"),
+    enabled: isAdmin,
+    // Periodic refetch so an admin who leaves the page open during
+    // an incident sees recovery without hitting refresh manually.
+    // 30s mirrors the staleTime on the uptime badge.
+    refetchInterval: 30_000,
+    staleTime: 15_000,
+    retry: 1,
+  });
+
+  const refresh = () => {
+    void infoQuery.refetch();
+    void healthQuery.refetch();
+  };
+
+  const aggregate = useMemo<"ok" | "degraded" | "loading">(() => {
+    if (healthQuery.isLoading) return "loading";
+    if (healthQuery.isError || !healthQuery.data) return "degraded";
+    return healthQuery.data.ok ? "ok" : "degraded";
+  }, [healthQuery.isLoading, healthQuery.isError, healthQuery.data]);
+
+  if (!isAdmin) {
+    return (
+      <div className="p-6">
+        <Card>
+          <CardContent className="p-6 text-sm text-muted-foreground">
+            You don't have permission to view the system status page.
+          </CardContent>
+        </Card>
+      </div>
+    );
+  }
+
+  const info = infoQuery.data;
+  const health = healthQuery.data;
+
+  return (
+    <div className="p-4 lg:p-6 space-y-4 max-w-5xl">
+      {/* Header */}
+      <div className="flex items-start justify-between gap-3 flex-wrap">
+        <div>
+          <h1 className="text-xl font-semibold text-foreground flex items-center gap-2">
+            <Activity className="h-5 w-5" aria-hidden="true" />
+            System status
+          </h1>
+          <p className="text-sm text-muted-foreground mt-1">
+            Build, environment, and dependency reachability for the API
+            replica that handled this request. Use this page when triaging —
+            other replicas may report different uptime or version.
+          </p>
+        </div>
+        <div className="flex items-center gap-2">
+          {aggregate === "ok" && (
+            <Badge
+              className="bg-emerald-100 text-emerald-800 border border-emerald-300 dark:bg-emerald-900/30 dark:text-emerald-300 dark:border-emerald-800 inline-flex items-center gap-1"
+              data-testid="badge-aggregate-status"
+            >
+              <CheckCircle2 className="h-3 w-3" /> All systems normal
+            </Badge>
+          )}
+          {aggregate === "degraded" && (
+            <Badge
+              variant="destructive"
+              className="inline-flex items-center gap-1"
+              data-testid="badge-aggregate-status"
+            >
+              <XCircle className="h-3 w-3" /> Degraded
+            </Badge>
+          )}
+          {aggregate === "loading" && (
+            <Badge
+              variant="outline"
+              className="text-muted-foreground"
+              data-testid="badge-aggregate-status"
+            >
+              Checking…
+            </Badge>
+          )}
+          <ApiReplicaUptime />
+          <Button
+            variant="outline"
+            size="sm"
+            onClick={refresh}
+            disabled={infoQuery.isFetching || healthQuery.isFetching}
+            data-testid="button-refresh-system-status"
+          >
+            <RefreshCw
+              className={
+                "h-3.5 w-3.5 mr-1.5" +
+                (infoQuery.isFetching || healthQuery.isFetching ? " animate-spin" : "")
+              }
+            />
+            Refresh
+          </Button>
+        </div>
+      </div>
+
+      {/* Build / version card */}
+      <Card data-testid="card-system-info">
+        <CardHeader>
+          <CardTitle className="text-base flex items-center gap-2">
+            <GitCommit className="h-4 w-4 text-muted-foreground" />
+            Build & environment
+          </CardTitle>
+          <CardDescription>
+            Where this code came from and how this process is running.
+          </CardDescription>
+        </CardHeader>
+        <CardContent className="space-y-3 text-sm">
+          {infoQuery.isLoading && (
+            <div className="text-muted-foreground" data-testid="text-info-loading">
+              Loading build info…
+            </div>
+          )}
+          {infoQuery.isError && (
+            <div className="text-destructive text-sm" data-testid="text-info-error">
+              Failed to load build info: {(infoQuery.error as Error).message}
+            </div>
+          )}
+          {info && (
+            <dl
+              className="grid grid-cols-1 sm:grid-cols-2 gap-x-6 gap-y-3"
+              data-testid="grid-system-info"
+            >
+              <InfoRow label="Environment" testId="row-env">
+                <NodeEnvBadge env={info.nodeEnv} />
+              </InfoRow>
+              <InfoRow label="API version" testId="row-version">
+                <span className="font-mono text-xs" data-testid="text-package-version">
+                  {info.packageVersion ?? "—"}
+                </span>
+              </InfoRow>
+              <InfoRow label="Git SHA" testId="row-git-sha">
+                <span className="font-mono text-xs" data-testid="text-git-sha">
+                  {info.gitSha ?? "—"}
+                </span>
+              </InfoRow>
+              <InfoRow label="Build time" testId="row-build-time">
+                <span className="text-xs" data-testid="text-build-time">
+                  {formatAbsoluteTime(info.buildTime)}
+                </span>
+              </InfoRow>
+              <InfoRow label="Replica id" testId="row-replica-id">
+                <span className="font-mono text-xs" data-testid="text-replica-id">
+                  {info.replicaId ?? "—"}
+                </span>
+              </InfoRow>
+              <InfoRow label="Process started" testId="row-started-at">
+                <span className="text-xs" data-testid="text-started-at">
+                  {formatAbsoluteTime(info.startedAt)}
+                </span>
+              </InfoRow>
+              <InfoRow label="Node.js" testId="row-node-version">
+                <span className="font-mono text-xs" data-testid="text-node-version">
+                  {info.nodeVersion}
+                </span>
+              </InfoRow>
+              <InfoRow label="Platform / PID" testId="row-platform">
+                <span className="font-mono text-xs" data-testid="text-platform">
+                  {info.platform} · {info.pid}
+                </span>
+              </InfoRow>
+            </dl>
+          )}
+        </CardContent>
+      </Card>
+
+      {/* Dependency reachability card */}
+      <Card data-testid="card-system-health">
+        <CardHeader>
+          <CardTitle className="text-base flex items-center gap-2">
+            <Server className="h-4 w-4 text-muted-foreground" />
+            Dependencies
+          </CardTitle>
+          <CardDescription>
+            Each probe runs in parallel with a short timeout, so a slow or
+            unreachable dependency can't slow this page down. Latency is the
+            wall-clock time of the last probe.
+          </CardDescription>
+        </CardHeader>
+        <CardContent className="text-sm">
+          {healthQuery.isLoading && (
+            <div className="text-muted-foreground" data-testid="text-health-loading">
+              Running checks…
+            </div>
+          )}
+          {healthQuery.isError && (
+            <div className="text-destructive text-sm" data-testid="text-health-error">
+              Failed to run health checks: {(healthQuery.error as Error).message}
+            </div>
+          )}
+          {health && (
+            <div data-testid="list-checks">
+              <CheckRow
+                label="Database"
+                icon={<Database className="h-4 w-4" />}
+                state={health.db.ok ? "ok" : "down"}
+                latencyMs={health.db.latencyMs}
+                error={health.db.error}
+                meta="PostgreSQL — SELECT 1 round-trip"
+                testId="check-db"
+              />
+              <CheckRow
+                label={
+                  health.cache.kind === "redis"
+                    ? "Cache (Redis)"
+                    : "Cache (in-memory)"
+                }
+                icon={<HardDrive className="h-4 w-4" />}
+                state={health.cache.ok ? "ok" : "down"}
+                latencyMs={health.cache.latencyMs}
+                error={health.cache.error}
+                meta={
+                  health.cache.kind === "redis"
+                    ? "Redis backend — set/get probe round-trip"
+                    : "In-process fallback — REDIS_URL not set"
+                }
+                testId="check-cache"
+              />
+              <CheckRow
+                label="AI service"
+                icon={<Sparkles className="h-4 w-4" />}
+                state={
+                  !health.aiService.configured
+                    ? "skipped"
+                    : health.aiService.ok
+                      ? "ok"
+                      : "down"
+                }
+                latencyMs={health.aiService.latencyMs}
+                error={health.aiService.error}
+                meta={
+                  health.aiService.configured && health.aiService.url
+                    ? `${health.aiService.url}/health`
+                    : "AI_SERVICE_URL not set — probe skipped"
+                }
+                testId="check-ai-service"
+              />
+            </div>
+          )}
+        </CardContent>
+      </Card>
+
+      {/* Footnote */}
+      <p
+        className="text-xs text-muted-foreground flex items-center gap-1.5"
+        data-testid="text-replica-footnote"
+      >
+        <Cpu className="h-3 w-3" />
+        These signals reflect the single API replica that served this page.
+        Other replicas in a multi-replica deployment may report different
+        uptime, version, or dependency status.
+      </p>
+    </div>
+  );
+}
+
+function InfoRow({
+  label,
+  children,
+  testId,
+}: {
+  label: string;
+  children: React.ReactNode;
+  testId: string;
+}) {
+  return (
+    <div className="flex items-start justify-between gap-3" data-testid={testId}>
+      <dt className="text-xs uppercase tracking-wide text-muted-foreground shrink-0">
+        {label}
+      </dt>
+      <dd className="text-right min-w-0">{children}</dd>
+    </div>
+  );
+}

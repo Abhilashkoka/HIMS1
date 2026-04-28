@@ -82,7 +82,11 @@ import {
   snoozePurgerAlert,
   unsnoozePurgerAlert,
 } from "../services/public-api/purger-failure-alerts";
-import { getApiReplicaUptime } from "../services/public-api/system-status";
+import {
+  getApiReplicaUptime,
+  getApiSystemInfo,
+  checkSystemHealth,
+} from "../services/public-api/system-status";
 import { authenticateToken } from "../middleware/auth";
 import emitter from "../realtime/realtimeEmitter";
 import {
@@ -2261,6 +2265,43 @@ router.get(
   requireRole("org_admin", "super_admin", "branch_admin"),
   async (_req, res) => {
     res.json(getApiReplicaUptime());
+  }
+);
+
+// Task #541 — build/version metadata for the dedicated /admin/system
+// page. Sibling to /uptime above; intentionally tiny and DB-free so
+// admins can hit the system page on every triage call without paying
+// the cost of a full health probe. Values come from env vars
+// (NODE_ENV, GIT_SHA / REPLIT_DEPLOYMENT_ID / VERCEL_GIT_COMMIT_SHA,
+// BUILD_TIME, API_REPLICA_ID) plus the Node `process` global, and
+// the API server's own package.json version (cached after first
+// read). Admin-only since the response leaks process details
+// (pid, node version, platform) that aren't relevant to staff.
+router.get(
+  "/public-api/system/info",
+  requireAuth,
+  requireRole("org_admin", "super_admin", "branch_admin"),
+  async (_req, res) => {
+    res.json(await getApiSystemInfo());
+  }
+);
+
+// Task #541 — "is this thing on?" probes for the /admin/system page.
+// Runs DB, cache (always — the round-trip exercises Redis when
+// REDIS_URL is set), and AI service (only when AI_SERVICE_URL is
+// set so we don't false-alarm in deployments that don't run the
+// Python service) in parallel with their own short timeouts.
+// Aggregate `ok` is true when every applicable check passed; the
+// response also exposes per-dependency latency so the page can show
+// "alive but slow" cases. Always returns 200 so a downed dep never
+// looks like the system status page itself is down — the body is
+// the source of truth.
+router.get(
+  "/public-api/system/health",
+  requireAuth,
+  requireRole("org_admin", "super_admin", "branch_admin"),
+  async (_req, res) => {
+    res.json(await checkSystemHealth());
   }
 );
 

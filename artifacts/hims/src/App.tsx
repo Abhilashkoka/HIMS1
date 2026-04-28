@@ -38,6 +38,7 @@ import RbacModule from "@/pages/admin/RbacModule";
 import WebhookSubscriptions from "@/pages/admin/WebhookSubscriptions";
 import WebhookSubscriptionDetail from "@/pages/admin/WebhookSubscriptionDetail";
 import CancellationMappings from "@/pages/admin/CancellationMappings";
+import SystemStatus from "@/pages/admin/SystemStatus";
 import Pharmacy from "@/pages/Pharmacy";
 import TpaInsurance from "@/pages/TpaInsurance";
 import Billing from "@/pages/Billing";
@@ -133,6 +134,7 @@ function ProtectedRoutes() {
             <Route path="/admin/webhooks" component={WebhookSubscriptions} />
             <Route path="/admin/webhooks/cancellation-mappings" component={CancellationMappings} />
             <Route path="/admin/webhooks/:id" component={WebhookSubscriptionDetail} />
+            <Route path="/admin/system" component={SystemStatus} />
             <Route path="/admin" component={Administration} />
             <Route path="/crm/leads" component={CrmLeads} />
             <Route path="/crm/accounts" component={CrmAccounts} />
