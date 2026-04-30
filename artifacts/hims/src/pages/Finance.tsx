@@ -1641,9 +1641,24 @@ function DigestHistoryTab() {
   const { data: payments, reload } = useFetch<any[]>("/api/finance/vendor-payments");
   const [viewId, setViewId] = useState<number | null>(null);
   const { data: detail, reload: reloadDetail } = useFetch<any>(viewId ? `/api/finance/vendor-payments/${viewId}` : "", [viewId]);
+  const { data: suppliers } = useFetch<any[]>("/api/finance/suppliers");
+  const { data: accounts } = useFetch<any[]>("/api/finance/accounts");
+  const { data: openInvoices } = useFetch<any[]>(viewId && detail?.is_advance && detail?.status === "approved" ? `/api/finance/purchase-invoices?supplier_id=${detail.supplier_id}&status=approved` : "", [viewId, detail?.id, detail?.status]);
   const { accessToken } = useAuth();
   const [busy, setBusy] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
+
+  // Task #158: advance-payment creation form (no invoice allocations).
+  const todayIso = new Date().toISOString().slice(0, 10);
+  const [showAdvForm, setShowAdvForm] = useState(false);
+  const [advForm, setAdvForm] = useState({
+    supplier_id: "", payment_date: todayIso, payment_mode: "neft",
+    bank_account_id: "", gross_amount: "", tds_amount: "0",
+    utr_number: "", cheque_number: "", cheque_date: "", notes: "",
+  });
+  const bankCashAccounts = (accounts || []).filter((a: any) =>
+    ["cash", "bank"].includes(String(a.account_subtype || "").toLowerCase()),
+  );
 
   const approve = async (id: number) => {
     setBusy(true); setErrorMsg(null);
@@ -1678,15 +1693,147 @@ function DigestHistoryTab() {
     reload(); reloadDetail();
   };
 
+  const createAdvance = async () => {
+    setBusy(true); setErrorMsg(null);
+    const gross = parseFloat(advForm.gross_amount);
+    const tds = parseFloat(advForm.tds_amount || "0");
+    if (!advForm.supplier_id) { setErrorMsg("Pick a supplier"); setBusy(false); return; }
+    if (!advForm.bank_account_id) { setErrorMsg("Pick a bank/cash account"); setBusy(false); return; }
+    if (!Number.isFinite(gross) || gross <= 0) { setErrorMsg("Enter a positive gross amount"); setBusy(false); return; }
+    if (!Number.isFinite(tds) || tds < 0 || tds > gross) { setErrorMsg("TDS must be between 0 and the gross amount"); setBusy(false); return; }
+    const r = await authFetch(`${API}/api/finance/vendor-payments`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json", Authorization: `Bearer ${accessToken}` },
+      body: JSON.stringify({
+        supplier_id: parseInt(advForm.supplier_id),
+        payment_date: advForm.payment_date,
+        payment_mode: advForm.payment_mode,
+        bank_account_id: parseInt(advForm.bank_account_id),
+        gross_amount: gross,
+        tds_amount: tds,
+        utr_number: advForm.utr_number || null,
+        cheque_number: advForm.cheque_number || null,
+        cheque_date: advForm.cheque_date || null,
+        notes: advForm.notes || null,
+        is_advance: true,
+      }),
+    });
+    setBusy(false);
+    if (!r.ok) {
+      try { const j = await r.json(); setErrorMsg(j.error || "Failed to create advance"); }
+      catch { setErrorMsg("Failed to create advance"); }
+      return;
+    }
+    setShowAdvForm(false);
+    setAdvForm({ supplier_id: "", payment_date: todayIso, payment_mode: "neft", bank_account_id: "", gross_amount: "", tds_amount: "0", utr_number: "", cheque_number: "", cheque_date: "", notes: "" });
+    reload();
+  };
+
+  // Task #158: settle an approved advance against one or more invoices.
+  const [settleRows, setSettleRows] = useState<{ invoice_id: string; amount: string }[]>([{ invoice_id: "", amount: "" }]);
+  const settleAdvance = async (id: number) => {
+    setBusy(true); setErrorMsg(null);
+    const allocations = settleRows
+      .map(r => ({ invoice_id: parseInt(r.invoice_id), amount: parseFloat(r.amount) }))
+      .filter(r => Number.isFinite(r.invoice_id) && r.invoice_id > 0 && Number.isFinite(r.amount) && r.amount > 0);
+    if (allocations.length === 0) { setErrorMsg("Add at least one invoice with a positive amount"); setBusy(false); return; }
+    const r = await authFetch(`${API}/api/finance/vendor-payments/${id}/settle`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json", Authorization: `Bearer ${accessToken}` },
+      body: JSON.stringify({ allocations }),
+    });
+    setBusy(false);
+    if (!r.ok) {
+      try { const j = await r.json(); setErrorMsg(`${j.error || "Settlement failed"}${j.details ? ": " + j.details.join("; ") : ""}`); }
+      catch { setErrorMsg("Settlement failed"); }
+      return;
+    }
+    setSettleRows([{ invoice_id: "", amount: "" }]);
+    reload(); reloadDetail();
+  };
+
   return (
     <div className="space-y-4">
-      <h2 className="font-semibold">Vendor Payments</h2>
+      <div className="flex justify-between items-center">
+        <h2 className="font-semibold">Vendor Payments</h2>
+        <button
+          onClick={() => setShowAdvForm(v => !v)}
+          className="px-3 py-1.5 text-sm bg-primary text-white rounded">
+          {showAdvForm ? "Cancel" : "+ Record Advance Payment"}
+        </button>
+      </div>
       {errorMsg && <div className="bg-red-50 border border-red-200 text-red-700 text-sm rounded p-2">{errorMsg}</div>}
+
+      {showAdvForm && (
+        <div className="bg-white border rounded-lg p-4 space-y-3">
+          <div className="flex items-center gap-2 text-sm">
+            <span className="px-2 py-0.5 text-xs rounded bg-indigo-100 text-indigo-700 font-semibold">ADVANCE</span>
+            <span className="text-gray-500">Pays a supplier before any invoice arrives. Posts Dr Advance to Suppliers / Cr Bank (+ optional TDS) on approval; match against an invoice later to settle.</span>
+          </div>
+          <div className="grid grid-cols-3 gap-3">
+            <div>
+              <label className="block text-xs text-gray-500 mb-1">Supplier *</label>
+              <select value={advForm.supplier_id} onChange={e => setAdvForm({ ...advForm, supplier_id: e.target.value })} className="w-full border rounded px-3 py-1.5 text-sm">
+                <option value="">— Select supplier —</option>
+                {(suppliers || []).map((s: any) => <option key={s.id} value={s.id}>{s.supplier_name}</option>)}
+              </select>
+            </div>
+            <div>
+              <label className="block text-xs text-gray-500 mb-1">Payment Date *</label>
+              <input type="date" value={advForm.payment_date} onChange={e => setAdvForm({ ...advForm, payment_date: e.target.value })} className="w-full border rounded px-3 py-1.5 text-sm" />
+            </div>
+            <div>
+              <label className="block text-xs text-gray-500 mb-1">Mode</label>
+              <select value={advForm.payment_mode} onChange={e => setAdvForm({ ...advForm, payment_mode: e.target.value })} className="w-full border rounded px-3 py-1.5 text-sm">
+                <option value="neft">NEFT</option><option value="rtgs">RTGS</option><option value="imps">IMPS</option><option value="upi">UPI</option><option value="cheque">Cheque</option><option value="cash">Cash</option>
+              </select>
+            </div>
+            <div>
+              <label className="block text-xs text-gray-500 mb-1">Bank/Cash Account *</label>
+              <select value={advForm.bank_account_id} onChange={e => setAdvForm({ ...advForm, bank_account_id: e.target.value })} className="w-full border rounded px-3 py-1.5 text-sm">
+                <option value="">— Select account —</option>
+                {bankCashAccounts.map((a: any) => <option key={a.id} value={a.id}>{a.account_code} — {a.account_name}</option>)}
+              </select>
+            </div>
+            <div>
+              <label className="block text-xs text-gray-500 mb-1">Gross Amount *</label>
+              <input type="number" step="0.01" min="0" value={advForm.gross_amount} onChange={e => setAdvForm({ ...advForm, gross_amount: e.target.value })} className="w-full border rounded px-3 py-1.5 text-sm" />
+            </div>
+            <div>
+              <label className="block text-xs text-gray-500 mb-1">TDS Amount</label>
+              <input type="number" step="0.01" min="0" value={advForm.tds_amount} onChange={e => setAdvForm({ ...advForm, tds_amount: e.target.value })} className="w-full border rounded px-3 py-1.5 text-sm" />
+            </div>
+            <div>
+              <label className="block text-xs text-gray-500 mb-1">UTR / Reference</label>
+              <input value={advForm.utr_number} onChange={e => setAdvForm({ ...advForm, utr_number: e.target.value })} className="w-full border rounded px-3 py-1.5 text-sm" />
+            </div>
+            <div>
+              <label className="block text-xs text-gray-500 mb-1">Cheque #</label>
+              <input value={advForm.cheque_number} onChange={e => setAdvForm({ ...advForm, cheque_number: e.target.value })} className="w-full border rounded px-3 py-1.5 text-sm" />
+            </div>
+            <div>
+              <label className="block text-xs text-gray-500 mb-1">Cheque Date</label>
+              <input type="date" value={advForm.cheque_date} onChange={e => setAdvForm({ ...advForm, cheque_date: e.target.value })} className="w-full border rounded px-3 py-1.5 text-sm" />
+            </div>
+            <div className="col-span-3">
+              <label className="block text-xs text-gray-500 mb-1">Notes</label>
+              <input value={advForm.notes} onChange={e => setAdvForm({ ...advForm, notes: e.target.value })} className="w-full border rounded px-3 py-1.5 text-sm" placeholder="e.g. PO/2026-27/000123 advance against medicine order" />
+            </div>
+          </div>
+          <div className="text-xs text-gray-500">
+            Net cash out: <span className="font-medium text-gray-700">{formatINR(Math.max(0, (parseFloat(advForm.gross_amount) || 0) - (parseFloat(advForm.tds_amount) || 0)))}</span>
+          </div>
+          <button disabled={busy} onClick={createAdvance} className="px-4 py-1.5 text-sm bg-primary text-white rounded disabled:opacity-40">Save Advance (draft)</button>
+        </div>
+      )}
       {viewId && detail && (
         <div className="bg-white border rounded-lg p-4 space-y-3">
           <div className="flex justify-between">
             <div>
-              <p className="font-semibold font-mono">{detail.payment_number}</p>
+              <p className="font-semibold font-mono">
+                {detail.payment_number}
+                {detail.is_advance && <span className="ml-2 px-2 py-0.5 text-xs rounded bg-indigo-100 text-indigo-700">ADVANCE</span>}
+              </p>
               <p className="text-sm text-gray-500">{detail.supplier_name} | {formatDate(detail.payment_date)} | {detail.payment_mode?.toUpperCase()} | <span className={`capitalize ${detail.status === 'approved' ? 'text-green-700' : detail.status === 'voided' ? 'text-red-700' : 'text-amber-600'}`}>{detail.status}</span></p>
             </div>
             <button onClick={() => setViewId(null)} className="text-sm text-gray-400 hover:text-gray-600">Close</button>
@@ -1698,26 +1845,123 @@ function DigestHistoryTab() {
             <div><p className="text-xs text-gray-500">Bank/Cash</p><p className="font-medium">{detail.bank_account_code ? `${detail.bank_account_code} - ${detail.bank_account_name}` : "—"}</p></div>
             <div><p className="text-xs text-gray-500">UTR</p><p className="font-medium">{detail.utr_number || "—"}</p></div>
             <div><p className="text-xs text-gray-500">Approved</p><p className="font-medium">{detail.approved_at ? formatDateTime(detail.approved_at) : "—"}</p></div>
+            {detail.is_advance && (
+              <div className="md:col-span-3 bg-indigo-50 border border-indigo-200 rounded p-2 text-xs text-indigo-900">
+                Advance balance remaining: <span className="font-semibold">{formatINR(detail.advance_outstanding ?? detail.gross_amount)}</span>
+                {" "}of {formatINR(detail.gross_amount)} (settled {formatINR(Number(detail.gross_amount || 0) - Number(detail.advance_outstanding ?? detail.gross_amount ?? 0))})
+              </div>
+            )}
           </div>
 
-          <div>
-            <h4 className="text-sm font-semibold mb-1">Invoice Allocations</h4>
-            <table className="w-full text-sm">
-              <thead><tr className="text-xs text-gray-500 border-b"><th className="py-1 text-left">Invoice</th><th className="py-1 text-right">Allocated</th><th className="py-1 text-right">Outstanding</th><th className="py-1 text-right">Paid</th><th className="py-1 text-left">Status</th></tr></thead>
-              <tbody>
-                {(detail.allocations || []).map((a: any, i: number) => (
-                  <tr key={i} className="border-b">
-                    <td className="py-1 font-mono text-xs">{a.invoice?.invoice_number || a.invoice?.system_reference || `#${a.invoice_id}`}</td>
-                    <td className="py-1 text-right">{formatINR(a.amount)}</td>
-                    <td className="py-1 text-right">{a.invoice ? formatINR(a.invoice.amount_outstanding) : "—"}</td>
-                    <td className="py-1 text-right">{a.invoice ? formatINR(a.invoice.amount_paid) : "—"}</td>
-                    <td className="py-1 capitalize">{a.invoice?.status || "—"}</td>
-                  </tr>
-                ))}
-                {(!detail.allocations || detail.allocations.length === 0) && <tr><td colSpan={5} className="py-2 text-center text-gray-400 text-xs">No allocations</td></tr>}
-              </tbody>
-            </table>
-          </div>
+          {!detail.is_advance && (
+            <div>
+              <h4 className="text-sm font-semibold mb-1">Invoice Allocations</h4>
+              <table className="w-full text-sm">
+                <thead><tr className="text-xs text-gray-500 border-b"><th className="py-1 text-left">Invoice</th><th className="py-1 text-right">Allocated</th><th className="py-1 text-right">Outstanding</th><th className="py-1 text-right">Paid</th><th className="py-1 text-left">Status</th></tr></thead>
+                <tbody>
+                  {(detail.allocations || []).map((a: any, i: number) => (
+                    <tr key={i} className="border-b">
+                      <td className="py-1 font-mono text-xs">{a.invoice?.invoice_number || a.invoice?.system_reference || `#${a.invoice_id}`}</td>
+                      <td className="py-1 text-right">{formatINR(a.amount)}</td>
+                      <td className="py-1 text-right">{a.invoice ? formatINR(a.invoice.amount_outstanding) : "—"}</td>
+                      <td className="py-1 text-right">{a.invoice ? formatINR(a.invoice.amount_paid) : "—"}</td>
+                      <td className="py-1 capitalize">{a.invoice?.status || "—"}</td>
+                    </tr>
+                  ))}
+                  {(!detail.allocations || detail.allocations.length === 0) && <tr><td colSpan={5} className="py-2 text-center text-gray-400 text-xs">No allocations</td></tr>}
+                </tbody>
+              </table>
+            </div>
+          )}
+
+          {detail.is_advance && (
+            <div>
+              <h4 className="text-sm font-semibold mb-1">Advance Settlement History</h4>
+              <table className="w-full text-sm">
+                <thead><tr className="text-xs text-gray-500 border-b"><th className="py-1 text-left">When</th><th className="py-1 text-left">Invoice</th><th className="py-1 text-right">Amount</th><th className="py-1 text-left">Journal</th></tr></thead>
+                <tbody>
+                  {(detail.advance_settlements_detail || []).map((s: any, i: number) => (
+                    <tr key={i} className="border-b">
+                      <td className="py-1 text-xs">{s.settled_at ? formatDateTime(s.settled_at) : "—"}</td>
+                      <td className="py-1 font-mono text-xs">{s.invoice?.invoice_number || s.invoice?.system_reference || `#${s.invoice_id}`}</td>
+                      <td className="py-1 text-right">{formatINR(s.amount)}</td>
+                      <td className="py-1 text-xs text-gray-500">{s.journal_entry_id ? `JE #${s.journal_entry_id}` : "—"}</td>
+                    </tr>
+                  ))}
+                  {(!detail.advance_settlements_detail || detail.advance_settlements_detail.length === 0) && (
+                    <tr><td colSpan={4} className="py-2 text-center text-gray-400 text-xs">No settlements yet — match this advance against an invoice below.</td></tr>
+                  )}
+                </tbody>
+              </table>
+            </div>
+          )}
+
+          {detail.is_advance && detail.status === "approved" && Number(detail.advance_outstanding ?? 0) > 0.01 && (
+            <div className="border border-indigo-200 bg-indigo-50/40 rounded-lg p-3 space-y-2">
+              <h4 className="text-sm font-semibold text-indigo-900">Settle Advance Against Invoice(s)</h4>
+              <p className="text-xs text-indigo-800">
+                Posts Dr Accounts Payable / Cr Advance to Suppliers for the chosen amount(s) and reduces the matched invoice's outstanding balance.
+              </p>
+              {settleRows.map((row, idx) => (
+                <div key={idx} className="grid grid-cols-12 gap-2 items-end">
+                  <div className="col-span-7">
+                    <label className="block text-xs text-gray-500 mb-1">Invoice (same supplier, approved)</label>
+                    <select
+                      value={row.invoice_id}
+                      onChange={e => {
+                        const next = [...settleRows];
+                        next[idx] = { ...next[idx], invoice_id: e.target.value };
+                        setSettleRows(next);
+                      }}
+                      className="w-full border rounded px-2 py-1.5 text-sm">
+                      <option value="">— Select invoice —</option>
+                      {(openInvoices || []).filter((inv: any) => Number(inv.amount_outstanding) > 0.01).map((inv: any) => (
+                        <option key={inv.id} value={inv.id}>
+                          {inv.invoice_number || inv.system_reference} — outstanding {formatINR(inv.amount_outstanding)}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+                  <div className="col-span-3">
+                    <label className="block text-xs text-gray-500 mb-1">Amount</label>
+                    <input
+                      type="number"
+                      step="0.01"
+                      min="0"
+                      value={row.amount}
+                      onChange={e => {
+                        const next = [...settleRows];
+                        next[idx] = { ...next[idx], amount: e.target.value };
+                        setSettleRows(next);
+                      }}
+                      className="w-full border rounded px-2 py-1.5 text-sm" />
+                  </div>
+                  <div className="col-span-2">
+                    {settleRows.length > 1 && (
+                      <button
+                        onClick={() => setSettleRows(settleRows.filter((_, i) => i !== idx))}
+                        className="text-xs text-red-600 underline">Remove</button>
+                    )}
+                  </div>
+                </div>
+              ))}
+              <div className="flex gap-2 items-center">
+                <button
+                  onClick={() => setSettleRows([...settleRows, { invoice_id: "", amount: "" }])}
+                  className="text-xs text-indigo-700 underline">+ Another invoice</button>
+                <span className="text-xs text-gray-500">
+                  Allocating: <span className="font-medium">{formatINR(settleRows.reduce((s, r) => s + (parseFloat(r.amount) || 0), 0))}</span>
+                  {" / available "}<span className="font-medium">{formatINR(detail.advance_outstanding ?? 0)}</span>
+                </span>
+                <button
+                  disabled={busy}
+                  onClick={() => settleAdvance(detail.id)}
+                  className="ml-auto px-3 py-1.5 text-sm bg-indigo-600 text-white rounded disabled:opacity-40">
+                  Settle Advance
+                </button>
+              </div>
+            </div>
+          )}
 
           {detail.journal_entry ? (
             <div>
@@ -1752,7 +1996,10 @@ function DigestHistoryTab() {
           <tbody>
             {payments?.map((p: any) => (
               <tr key={p.id} className="border-b hover:bg-gray-50 cursor-pointer" onClick={() => setViewId(p.id)}>
-                <td className="px-3 py-2 font-mono text-xs">{p.payment_number}</td>
+                <td className="px-3 py-2 font-mono text-xs">
+                  {p.payment_number}
+                  {p.is_advance && <span className="ml-2 px-1.5 py-0.5 text-[10px] rounded bg-indigo-100 text-indigo-700 font-semibold">ADV</span>}
+                </td>
                 <td className="px-3 py-2">{p.supplier_name}</td>
                 <td className="px-3 py-2">{formatDate(p.payment_date)}</td>
                 <td className="px-3 py-2 uppercase">{p.payment_mode}</td>

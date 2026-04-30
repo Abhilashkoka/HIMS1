@@ -596,6 +596,18 @@ async function bootstrapFinanceTables() {
       ALTER TABLE fin_corporate_invoices   ALTER COLUMN branch_id DROP DEFAULT;
     `);
 
+    // Task #158: advance vendor payments — supports paying a supplier
+    // before any invoice arrives. is_advance=true skips invoice allocation
+    // and posts to the "Advance to Suppliers" asset account (1150).
+    // advance_outstanding tracks the remaining gross balance available to
+    // settle against future invoices; advance_settlements records each
+    // match as { invoice_id, amount, settled_at, journal_entry_id }.
+    await client.query(`
+      ALTER TABLE fin_vendor_payments ADD COLUMN IF NOT EXISTS is_advance BOOLEAN DEFAULT false;
+      ALTER TABLE fin_vendor_payments ADD COLUMN IF NOT EXISTS advance_outstanding NUMERIC(15,2);
+      ALTER TABLE fin_vendor_payments ADD COLUMN IF NOT EXISTS advance_settlements JSONB DEFAULT '[]';
+    `);
+
     // Three-way-match additions on fin_purchase_invoices
     await client.query(`
       ALTER TABLE fin_purchase_invoices ADD COLUMN IF NOT EXISTS po_id INTEGER;
@@ -2954,16 +2966,24 @@ router.post("/finance/vendor-payments", requireAuth, requireRbac("finance",null,
   try {
     const { orgId, branchId, userId } = getUser(req);
     const b = req.body;
+    const isAdvance = b.is_advance === true || b.is_advance === "true" || b.is_advance === 1;
     const now = new Date();
     const fy = now.getMonth() >= 3 ? `${now.getFullYear()}-${String(now.getFullYear() + 1).slice(2)}` : `${now.getFullYear() - 1}-${String(now.getFullYear()).slice(2)}`;
     const countRes = await pool.query(`SELECT COUNT(*) FROM fin_vendor_payments WHERE org_id = $1`, [orgId]);
     const num = parseInt(countRes.rows[0].count) + 1;
-    const payNum = `VP/${fy}/${String(num).padStart(6, '0')}`;
+    // Task #158: distinct numbering for advances so they're easy to spot in
+    // ledgers and reports.
+    const prefix = isAdvance ? "VPA" : "VP";
+    const payNum = `${prefix}/${fy}/${String(num).padStart(6, '0')}`;
+
+    // Advance payments cannot carry invoice allocations at creation time; the
+    // upcoming invoice is matched later via the /settle endpoint.
+    const allocations = isAdvance ? [] : (b.invoice_allocations || []);
 
     const result = await pool.query(
-      `INSERT INTO fin_vendor_payments (org_id, branch_id, payment_number, payment_date, supplier_id, payment_mode, bank_account_id, gross_amount, tds_amount, net_amount, utr_number, cheque_number, cheque_date, status, invoice_allocations, prepared_by, created_by, notes)
-       VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,'draft',$14,$15,$15,$16) RETURNING *`,
-      [orgId, branchId, payNum, b.payment_date, b.supplier_id, b.payment_mode || 'neft', b.bank_account_id, b.gross_amount, b.tds_amount || 0, (b.gross_amount || 0) - (b.tds_amount || 0), b.utr_number, b.cheque_number, b.cheque_date, JSON.stringify(b.invoice_allocations || []), userId, b.notes]
+      `INSERT INTO fin_vendor_payments (org_id, branch_id, payment_number, payment_date, supplier_id, payment_mode, bank_account_id, gross_amount, tds_amount, net_amount, utr_number, cheque_number, cheque_date, status, invoice_allocations, prepared_by, created_by, notes, is_advance)
+       VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,'draft',$14,$15,$15,$16,$17) RETURNING *`,
+      [orgId, branchId, payNum, b.payment_date, b.supplier_id, b.payment_mode || 'neft', b.bank_account_id, b.gross_amount, b.tds_amount || 0, (b.gross_amount || 0) - (b.tds_amount || 0), b.utr_number, b.cheque_number, b.cheque_date, JSON.stringify(allocations), userId, b.notes, isAdvance]
     );
     res.json(result.rows[0]);
   } catch (e: any) {
@@ -3038,7 +3058,42 @@ async function loadPaymentJournalDetail(paymentId: number, orgId: number) {
     }));
   }
 
-  return { ...payment, allocations: enriched, journal_entry: journal };
+  // Task #158: enrich advance settlements with invoice info for the UI.
+  let settlements: any[] = [];
+  if (payment.is_advance === true) {
+    let raw: any[] = [];
+    try {
+      raw = Array.isArray(payment.advance_settlements)
+        ? payment.advance_settlements
+        : (typeof payment.advance_settlements === "string"
+            ? JSON.parse(payment.advance_settlements)
+            : []);
+    } catch { raw = []; }
+    if (raw.length > 0) {
+      const settleInvoiceIds = Array.from(new Set(raw.map((s: any) => Number(s.invoice_id)).filter(Boolean)));
+      let invMap = new Map<number, any>();
+      if (settleInvoiceIds.length > 0) {
+        const inv = await pool.query(
+          `SELECT id, invoice_number, system_reference, total_amount, net_payable,
+                  amount_paid, amount_outstanding, status, invoice_date, due_date
+             FROM fin_purchase_invoices
+            WHERE id = ANY($1::int[]) AND org_id = $2`,
+          [settleInvoiceIds, orgId],
+        );
+        invMap = new Map(inv.rows.map((r: any) => [r.id, r]));
+      }
+      settlements = raw.map((s: any) => ({
+        invoice_id: Number(s.invoice_id),
+        amount: Number(s.amount || 0),
+        journal_entry_id: s.journal_entry_id ?? null,
+        settled_at: s.settled_at ?? null,
+        settled_by: s.settled_by ?? null,
+        invoice: invMap.get(Number(s.invoice_id)) || null,
+      }));
+    }
+  }
+
+  return { ...payment, allocations: enriched, advance_settlements_detail: settlements, journal_entry: journal };
 }
 
 async function postVendorPaymentJournal(
@@ -3049,6 +3104,7 @@ async function postVendorPaymentJournal(
   userId: number,
 ): Promise<number> {
   const errors: string[] = [];
+  const isAdvance = payment.is_advance === true;
 
   // Bank/Cash account validation
   if (!payment.bank_account_id) errors.push("Bank/Cash account is required on the payment");
@@ -3066,15 +3122,18 @@ async function postVendorPaymentJournal(
     }
   }
 
-  // Vendor Payable account (AP) — code 2101
-  const apRes = await client.query(
+  // Debit account: AP (2101) for invoice-allocated payments,
+  // Advance to Suppliers (1150) for advance payments. (Task #158)
+  const debitCode = isAdvance ? "1150" : "2101";
+  const debitLabel = isAdvance ? "Advance to Suppliers" : "Accounts Payable";
+  const debitRes = await client.query(
     `SELECT * FROM fin_account_master
-      WHERE org_id = $1 AND account_code = '2101' AND deleted_at IS NULL
+      WHERE org_id = $1 AND account_code = $2 AND deleted_at IS NULL
       LIMIT 1`,
-    [orgId],
+    [orgId, debitCode],
   );
-  const apAcct = apRes.rows[0];
-  if (!apAcct) errors.push("Accounts Payable account (code 2101) not configured");
+  const debitAcct = debitRes.rows[0];
+  if (!debitAcct) errors.push(`${debitLabel} account (code ${debitCode}) not configured`);
 
   const tdsAmount = Number(payment.tds_amount || 0);
   let tdsAcct: any = null;
@@ -3089,15 +3148,20 @@ async function postVendorPaymentJournal(
     if (!tdsAcct) errors.push("TDS Payable account (code 2106) not configured");
   }
 
-  // Allocations: aggregate by invoice_id so duplicate entries for the same
-  // invoice combine cumulatively before validation/posting.
-  const allocs = aggregateAllocations(payment.invoice_allocations);
-  if (allocs.length === 0) errors.push("At least one invoice allocation is required");
-
   const netAmount = Number(payment.net_amount || 0);
-  const allocSum = allocs.reduce((s, a) => s + a.amount, 0);
-  if (Math.abs(allocSum - netAmount) > 0.01) {
-    errors.push(`Allocations total ${allocSum.toFixed(2)} does not equal payment net amount ${netAmount.toFixed(2)}`);
+  const grossAmount = Number(payment.gross_amount || 0);
+
+  // Allocations: aggregate by invoice_id so duplicate entries for the same
+  // invoice combine cumulatively before validation/posting. Advances skip
+  // this entirely — they are not yet linked to any invoice.
+  const allocs = isAdvance ? [] : aggregateAllocations(payment.invoice_allocations);
+  if (!isAdvance && allocs.length === 0) errors.push("At least one invoice allocation is required");
+
+  if (!isAdvance) {
+    const allocSum = allocs.reduce((s, a) => s + a.amount, 0);
+    if (Math.abs(allocSum - netAmount) > 0.01) {
+      errors.push(`Allocations total ${allocSum.toFixed(2)} does not equal payment net amount ${netAmount.toFixed(2)}`);
+    }
   }
 
   // Per-invoice validation (lock rows). Branch isolation: invoices MUST be
@@ -3139,10 +3203,13 @@ async function postVendorPaymentJournal(
     throw err;
   }
 
-  // Build journal lines: Dr AP (gross = net + tds), Cr Bank (net), Cr TDS Payable (tds)
-  const grossAmount = Number(payment.gross_amount || 0);
+  // Build journal lines: Dr <debit account> (gross = net + tds),
+  //                     Cr Bank (net), Cr TDS Payable (tds)
+  const debitNarration = isAdvance
+    ? `Advance to vendor ${payment.supplier_id} via ${payment.payment_number}`
+    : `Settle vendor ${payment.supplier_id} via ${payment.payment_number}`;
   const lines: { account_id: number; debit: number; credit: number; narration: string }[] = [
-    { account_id: apAcct.id, debit: grossAmount, credit: 0, narration: `Settle vendor ${payment.supplier_id} via ${payment.payment_number}` },
+    { account_id: debitAcct.id, debit: grossAmount, credit: 0, narration: debitNarration },
     { account_id: bankAcct.id, debit: 0, credit: netAmount, narration: `Payment ${payment.payment_number} to vendor` },
   ];
   if (tdsAmount > 0 && tdsAcct) {
@@ -3198,7 +3265,7 @@ async function postVendorPaymentJournal(
     );
   }
 
-  // Update each invoice
+  // Update each invoice (only when payment is allocated; advances skip this)
   for (const { row, alloc } of invoiceRows) {
     const newPaid = Number(row.amount_paid || 0) + alloc;
     const newOutstanding = Number(row.amount_outstanding || 0) - alloc;
@@ -3211,13 +3278,23 @@ async function postVendorPaymentJournal(
     );
   }
 
-  // Update supplier outstanding (best-effort, non-fatal)
-  try {
+  if (isAdvance) {
+    // Seed advance_outstanding to the gross paid; future settlements
+    // (POST /vendor-payments/:id/settle) decrement this balance.
     await client.query(
-      `UPDATE fin_suppliers SET current_outstanding = GREATEST(0, COALESCE(current_outstanding,0) - $1), updated_at = NOW() WHERE id = $2`,
-      [netAmount, payment.supplier_id],
+      `UPDATE fin_vendor_payments SET advance_outstanding = $1 WHERE id = $2`,
+      [grossAmount, payment.id],
     );
-  } catch {}
+  } else {
+    // Update supplier outstanding (best-effort, non-fatal). Advances do not
+    // reduce supplier outstanding because no AP entry was settled.
+    try {
+      await client.query(
+        `UPDATE fin_suppliers SET current_outstanding = GREATEST(0, COALESCE(current_outstanding,0) - $1), updated_at = NOW() WHERE id = $2`,
+        [netAmount, payment.supplier_id],
+      );
+    } catch {}
+  }
 
   return entryId;
 }
@@ -3323,6 +3400,19 @@ router.post("/finance/vendor-payments/:id/void", requireAuth, requireRbac("finan
     if (payment.status !== "approved") { await client.query("ROLLBACK"); return res.status(400).json({ error: "Only approved payments can be voided" }); }
     if (!payment.journal_entry_id) { await client.query("ROLLBACK"); return res.status(400).json({ error: "Payment has no linked journal entry" }); }
 
+    // Task #158: refuse to void an advance once it has been (partially)
+    // settled. The settlement journal would also need reversal; making the
+    // operator unwind those individually keeps the audit trail clean.
+    if (payment.is_advance === true) {
+      const settled = Number(payment.gross_amount || 0) - Number(payment.advance_outstanding ?? payment.gross_amount ?? 0);
+      if (settled > 0.01) {
+        await client.query("ROLLBACK");
+        return res.status(400).json({
+          error: `Cannot void: ${settled.toFixed(2)} of this advance has already been settled. Reverse the settlements first.`,
+        });
+      }
+    }
+
     const orig = await client.query(`SELECT * FROM fin_journal_entries WHERE id = $1`, [payment.journal_entry_id]);
     if (orig.rows.length === 0 || orig.rows[0].status !== 'posted') {
       await client.query("ROLLBACK");
@@ -3400,16 +3490,21 @@ router.post("/finance/vendor-payments/:id/void", requireAuth, requireRbac("finan
       );
     }
 
-    try {
-      await client.query(
-        `UPDATE fin_suppliers SET current_outstanding = COALESCE(current_outstanding,0) + $1, updated_at = NOW() WHERE id = $2`,
-        [Number(payment.net_amount || 0), payment.supplier_id],
-      );
-    } catch {}
+    // Advance payments never decremented supplier outstanding on approval, so
+    // they must not be incremented on void either. (Task #158)
+    if (payment.is_advance !== true) {
+      try {
+        await client.query(
+          `UPDATE fin_suppliers SET current_outstanding = COALESCE(current_outstanding,0) + $1, updated_at = NOW() WHERE id = $2`,
+          [Number(payment.net_amount || 0), payment.supplier_id],
+        );
+      } catch {}
+    }
 
     const updated = await client.query(
       `UPDATE fin_vendor_payments
           SET status = 'voided', updated_by = $1, updated_at = NOW(),
+              advance_outstanding = CASE WHEN is_advance THEN 0 ELSE advance_outstanding END,
               notes = COALESCE(notes,'') || E'\nVoided: ' || $2
         WHERE id = $3
         RETURNING *`,
@@ -3428,6 +3523,193 @@ router.post("/finance/vendor-payments/:id/void", requireAuth, requireRbac("finan
 
     const detail = await loadPaymentJournalDetail(id, orgId);
     res.json({ ...updated.rows[0], reversal_journal_entry_id: revId, detail });
+  } catch (e: any) {
+    try { await client.query("ROLLBACK"); } catch {}
+    const status = e?.statusCode || 500;
+    res.status(status).json({ error: e.message, details: e.details });
+  } finally {
+    client.release();
+  }
+});
+
+// ─── Task #158: settle an approved advance against one or more invoices ────
+//
+// Posts a single journal entry: Dr Accounts Payable (sum) /
+// Cr Advance to Suppliers (sum). Decrements the payment's
+// `advance_outstanding`, applies each amount against the invoice's
+// outstanding balance, and records the settlement in `advance_settlements`.
+router.post("/finance/vendor-payments/:id/settle", requireAuth, requireRbac("finance",null,null,"approve"), async (req, res) => {
+  const client = await pool.connect();
+  try {
+    const { orgId, branchId, userId } = getUser(req);
+    const id = parseInt(String(req.params.id));
+    if (!Number.isFinite(id)) return res.status(400).json({ error: "Invalid id" });
+    if (!(await ensureFinanceBranchAllowed(req, res, "fin_vendor_payments", id))) return;
+
+    const rawAllocs: any[] = Array.isArray(req.body?.allocations) ? req.body.allocations : [];
+    const allocs = rawAllocs
+      .map((a: any) => ({ invoice_id: Number(a.invoice_id), amount: Number(a.amount || 0) }))
+      .filter((a) => Number.isFinite(a.invoice_id) && a.invoice_id > 0 && a.amount > 0);
+    if (allocs.length === 0) return res.status(400).json({ error: "At least one positive allocation is required" });
+
+    // Aggregate duplicate invoice rows (same UX as parent payment allocations)
+    const aggMap = new Map<number, number>();
+    for (const a of allocs) aggMap.set(a.invoice_id, (aggMap.get(a.invoice_id) || 0) + a.amount);
+    const aggAllocs = Array.from(aggMap.entries()).map(([invoice_id, amount]) => ({ invoice_id, amount }));
+    const sumAlloc = aggAllocs.reduce((s, a) => s + a.amount, 0);
+
+    await client.query("BEGIN");
+
+    const lockRes = await client.query(
+      `SELECT * FROM fin_vendor_payments WHERE id = $1 AND org_id = $2 FOR UPDATE`,
+      [id, orgId],
+    );
+    if (lockRes.rows.length === 0) { await client.query("ROLLBACK"); return res.status(404).json({ error: "Not found" }); }
+    const payment = lockRes.rows[0];
+    if (payment.is_advance !== true) { await client.query("ROLLBACK"); return res.status(400).json({ error: "Only advance payments can be settled" }); }
+    if (payment.status !== "approved") { await client.query("ROLLBACK"); return res.status(400).json({ error: `Cannot settle: payment is ${payment.status}` }); }
+
+    const advOutstanding = Number(payment.advance_outstanding ?? 0);
+    if (advOutstanding <= 0.01) { await client.query("ROLLBACK"); return res.status(400).json({ error: "Advance is already fully settled" }); }
+    if (sumAlloc - advOutstanding > 0.01) {
+      await client.query("ROLLBACK");
+      return res.status(400).json({ error: `Settlement total ${sumAlloc.toFixed(2)} exceeds remaining advance ${advOutstanding.toFixed(2)}` });
+    }
+
+    // Resolve accounts: Dr AP (2101), Cr Advance (1150)
+    const apRes = await client.query(
+      `SELECT * FROM fin_account_master WHERE org_id = $1 AND account_code = '2101' AND deleted_at IS NULL LIMIT 1`,
+      [orgId],
+    );
+    const advRes = await client.query(
+      `SELECT * FROM fin_account_master WHERE org_id = $1 AND account_code = '1150' AND deleted_at IS NULL LIMIT 1`,
+      [orgId],
+    );
+    const apAcct = apRes.rows[0];
+    const advAcct = advRes.rows[0];
+    const errors: string[] = [];
+    if (!apAcct) errors.push("Accounts Payable account (code 2101) not configured");
+    if (!advAcct) errors.push("Advance to Suppliers account (code 1150) not configured");
+
+    // Lock + validate each invoice (same supplier, same branch, sufficient outstanding)
+    const invoiceRows: { row: any; amount: number }[] = [];
+    for (const a of aggAllocs) {
+      const inv = await client.query(
+        `SELECT id, invoice_number, system_reference, supplier_id, branch_id,
+                total_amount, net_payable, amount_paid, amount_outstanding, status
+           FROM fin_purchase_invoices
+          WHERE id = $1 AND org_id = $2 AND deleted_at IS NULL
+            AND branch_id IS NOT DISTINCT FROM $3
+          FOR UPDATE`,
+        [a.invoice_id, orgId, payment.branch_id],
+      );
+      if (inv.rows.length === 0) { errors.push(`Invoice ${a.invoice_id} not found in this branch`); continue; }
+      const row = inv.rows[0];
+      if (Number(row.supplier_id) !== Number(payment.supplier_id)) {
+        errors.push(`Invoice ${row.invoice_number || a.invoice_id} belongs to a different supplier`);
+      }
+      const out = Number(row.amount_outstanding || 0);
+      if (a.amount - out > 0.01) {
+        errors.push(`Settlement ${a.amount.toFixed(2)} exceeds outstanding ${out.toFixed(2)} on invoice ${row.invoice_number || a.invoice_id}`);
+      }
+      invoiceRows.push({ row, amount: a.amount });
+    }
+
+    if (errors.length > 0) {
+      await client.query("ROLLBACK");
+      return res.status(400).json({ error: "Advance settlement validation failed", details: errors });
+    }
+
+    // Build journal entry
+    const period = await getCurrentPeriod(orgId);
+    if (!period) { await client.query("ROLLBACK"); return res.status(400).json({ error: "No open financial period to post settlement journal" }); }
+    const entryBranchId = payment.branch_id ?? branchId;
+    const entryNumber = await getNextEntryNumber(orgId, entryBranchId);
+    const narration = `Settle advance ${payment.payment_number} against ${aggAllocs.length} invoice(s)`;
+    const entryRes = await client.query(
+      `INSERT INTO fin_journal_entries
+         (org_id, branch_id, entry_number, entry_date, period_id, entry_type,
+          narration, total_debit, total_credit, status, source_module, source_id,
+          prepared_by, approved_by, posted_at, created_by)
+       VALUES ($1,$2,$3,CURRENT_DATE,$4,'payment',$5,$6,$6,'posted','vendor_advance_settle',$7,$8,$8,NOW(),$8)
+       RETURNING id`,
+      [orgId, entryBranchId, entryNumber, period.id, narration, sumAlloc, payment.id, userId],
+    );
+    const entryId = entryRes.rows[0].id;
+
+    await client.query(
+      `INSERT INTO fin_journal_lines (journal_entry_id, line_number, account_id, debit_amount, credit_amount, narration)
+       VALUES ($1,1,$2,$3,0,$4)`,
+      [entryId, apAcct.id, sumAlloc, `Settle AP via advance ${payment.payment_number}`],
+    );
+    await client.query(
+      `INSERT INTO fin_journal_lines (journal_entry_id, line_number, account_id, debit_amount, credit_amount, narration)
+       VALUES ($1,2,$2,0,$3,$4)`,
+      [entryId, advAcct.id, sumAlloc, `Apply advance ${payment.payment_number} to invoices`],
+    );
+
+    // Update account balances (Dr AP credit-balance liability → balance falls;
+    // Cr Advance debit-balance asset → balance falls)
+    await client.query(
+      `UPDATE fin_account_master SET current_balance = current_balance + $1, updated_at = NOW() WHERE id = $2`,
+      [-sumAlloc, apAcct.id],
+    );
+    await client.query(
+      `UPDATE fin_account_master SET current_balance = current_balance + $1, updated_at = NOW() WHERE id = $2`,
+      [-sumAlloc, advAcct.id],
+    );
+
+    // Update each invoice
+    for (const { row, amount } of invoiceRows) {
+      const newPaid = Number(row.amount_paid || 0) + amount;
+      const newOutstanding = Math.max(0, Number(row.amount_outstanding || 0) - amount);
+      const newStatus = newOutstanding <= 0.01 ? 'paid' : 'partially_paid';
+      await client.query(
+        `UPDATE fin_purchase_invoices
+            SET amount_paid = $1, amount_outstanding = $2, status = $3, updated_by = $4, updated_at = NOW()
+          WHERE id = $5`,
+        [newPaid, newOutstanding, newStatus, userId, row.id],
+      );
+    }
+
+    // Append settlement records and decrement advance_outstanding
+    const settledAt = new Date().toISOString();
+    const settlementRecords = aggAllocs.map((a) => ({
+      invoice_id: a.invoice_id,
+      amount: a.amount,
+      journal_entry_id: entryId,
+      settled_at: settledAt,
+      settled_by: userId,
+    }));
+    await client.query(
+      `UPDATE fin_vendor_payments
+          SET advance_outstanding = GREATEST(0, COALESCE(advance_outstanding, 0) - $1),
+              advance_settlements = COALESCE(advance_settlements, '[]'::jsonb) || $2::jsonb,
+              updated_by = $3, updated_at = NOW()
+        WHERE id = $4`,
+      [sumAlloc, JSON.stringify(settlementRecords), userId, id],
+    );
+
+    // Reduce supplier outstanding (the AP credit being settled)
+    try {
+      await client.query(
+        `UPDATE fin_suppliers SET current_outstanding = GREATEST(0, COALESCE(current_outstanding,0) - $1), updated_at = NOW() WHERE id = $2`,
+        [sumAlloc, payment.supplier_id],
+      );
+    } catch {}
+
+    await client.query("COMMIT");
+
+    await logAuditTrail(req, {
+      entityType: "vendor_payment",
+      entityId: id,
+      action: "settle_advance",
+      changeReason: `Advance ${payment.payment_number} settled ${sumAlloc.toFixed(2)} against ${aggAllocs.length} invoice(s)`,
+      metadata: { journal_entry_id: entryId, allocations: aggAllocs },
+    }).catch(() => {});
+
+    const detail = await loadPaymentJournalDetail(id, orgId);
+    res.json({ ...detail, settlement_journal_entry_id: entryId });
   } catch (e: any) {
     try { await client.query("ROLLBACK"); } catch {}
     const status = e?.statusCode || 500;
