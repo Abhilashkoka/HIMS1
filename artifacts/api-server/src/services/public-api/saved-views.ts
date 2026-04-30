@@ -3516,6 +3516,40 @@ export function clearSharedViewPresence(opts: {
 }
 
 /**
+ * Clear every shared-view presence row owned by `userId` in `orgId`,
+ * regardless of which view names they're attached to. Used by the SSE
+ * stream handler's `req.on("close")` hook (Task #623) so a closed
+ * editor tab releases its presence rows within ~1s instead of waiting
+ * up to ~17s for the TTL sweeper. The sweeper remains as a safety net.
+ *
+ * The route only invokes this once it has verified via the
+ * presence bus's per-user stream lease (`releaseStreamLease`) that
+ * no other live SSE streams from the same user remain anywhere in
+ * the fleet — so each per-view `clear` op published here is
+ * unambiguously correct on every replica that receives it.
+ * Iteration is snapshot-then-apply so we don't mutate `presenceMap`
+ * mid-iteration.
+ */
+export function clearAllSharedViewPresenceForUser(opts: {
+  orgId: number;
+  userId: number;
+}): void {
+  const { orgId, userId } = opts;
+  const prefix = `${orgId}::`;
+  const viewNames: string[] = [];
+  for (const [k, m] of presenceMap.entries()) {
+    if (!k.startsWith(prefix)) continue;
+    if (m.has(userId)) viewNames.push(k.slice(prefix.length));
+  }
+  for (const viewName of viewNames) {
+    const removed = applyLocalPresenceClear({ orgId, userId, viewName });
+    if (!removed) continue;
+    emitPresenceChange(orgId, viewName);
+    publishPresenceOp({ kind: "clear", orgId, userId, viewName });
+  }
+}
+
+/**
  * Apply an inbound presence op published by ANOTHER replica via the
  * cross-process bus (Task #405). Mirrors the local apply paths above
  * but never republishes (would loop) and emits only when the editor
@@ -3551,6 +3585,7 @@ export function applyRemotePresenceOp(op: PresenceOp): void {
       viewName: op.viewName,
     });
     if (removed) emitPresenceChange(op.orgId, op.viewName);
+    return;
   }
 }
 

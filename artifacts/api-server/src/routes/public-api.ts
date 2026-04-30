@@ -76,8 +76,14 @@ import {
   SHARED_VIEW_PRESENCE_CHANNEL,
   pingSharedViewPresence,
   clearSharedViewPresence,
+  clearAllSharedViewPresenceForUser,
   listSharedViewPresenceForOrg,
 } from "../services/public-api/saved-views";
+import {
+  acquireStreamLease,
+  refreshStreamLease,
+  releaseStreamLease,
+} from "../realtime/presenceBus";
 import {
   isPurgerKey,
   listPurgerAlertStates,
@@ -969,6 +975,7 @@ router.post(
 // tenants never reach this connection, and skip events authored by
 // the caller so they don't toast their own click — same rules the
 // REST poll already enforces in `listSharedViewEvents`.
+
 router.get(
   "/public-api/webhooks/saved-views/events/stream",
   async (req, res) => {
@@ -1021,7 +1028,6 @@ router.get(
       res.write(`event: ${eventName}\n`);
       res.write(`data: ${JSON.stringify(data)}\n\n`);
     };
-    send("ready", { ts: Date.now() });
 
     const handler = (payload: Record<string, unknown>) => {
       const evtOrgId = Number(payload.orgId ?? 0);
@@ -1064,20 +1070,114 @@ router.get(
     };
     emitter.on(SHARED_VIEW_PRESENCE_CHANNEL, presenceHandler);
 
-    const heartbeat = setInterval(() => {
+    // Cross-replica live-stream lease for the tab-crash fast clear
+    // (Task #623). Acquire BEFORE sending `ready` so a tab that
+    // dies the instant after stream establishment is still covered
+    // by the fast path. If acquire fails, end the stream — keeping
+    // an unleased SSE alive would create an "untracked" live
+    // stream that another counted close could falsely claim was
+    // last, evicting presence rows belonging to this very tab.
+    let leaseStreamId: string | null = null;
+    let closed = false;
+    let heartbeat: NodeJS.Timeout | null = null;
+
+    const teardownListeners = (): void => {
+      if (heartbeat) clearInterval(heartbeat);
+      emitter.off(SHARED_VIEW_EVENTS_CHANNEL, handler);
+      emitter.off(SHARED_VIEW_PRESENCE_CHANNEL, presenceHandler);
+    };
+
+    const fireFastClearIfLast = (wasLast: boolean): void => {
+      if (wasLast) {
+        clearAllSharedViewPresenceForUser({
+          orgId: callerOrgId,
+          userId: callerUserId,
+        });
+      }
+    };
+
+    const releaseAndMaybeClear = (id: string, label: string): void => {
+      releaseStreamLease({
+        orgId: callerOrgId,
+        userId: callerUserId,
+        streamId: id,
+      })
+        .then(fireFastClearIfLast)
+        .catch((err) => {
+          req.log?.error(
+            { err },
+            `[PublicAPI] saved-views stream lease release failed (${label}); TTL sweeper still applies`,
+          );
+        });
+    };
+
+    req.on("close", () => {
+      closed = true;
+      teardownListeners();
+      if (!res.writableEnded) res.end();
+      const id = leaseStreamId;
+      if (id !== null) releaseAndMaybeClear(id, "close");
+    });
+
+    try {
+      const acquired = await acquireStreamLease({
+        orgId: callerOrgId,
+        userId: callerUserId,
+      });
+      if (closed) {
+        // Client dropped while we were awaiting Redis; the close
+        // handler already ran with leaseStreamId === null and did
+        // not release. Release now so we don't leak the lease.
+        releaseAndMaybeClear(acquired, "release-after-close");
+        return;
+      }
+      leaseStreamId = acquired;
+    } catch (err) {
+      req.log?.error(
+        { err },
+        "[PublicAPI] saved-views stream lease acquire failed; closing SSE so an untracked stream cannot trigger false fast-clear (TTL sweeper still applies)",
+      );
+      // Tear down listeners and end the stream. The client's
+      // EventSource will auto-reconnect; the next attempt either
+      // acquires successfully (Redis recovered) or hits this same
+      // path again. Both keep the fail-closed invariant intact:
+      // there is never a live SSE for this user that isn't counted
+      // in the global lease hash.
+      teardownListeners();
+      if (!res.writableEnded) res.end();
+      return;
+    }
+
+    // Send `ready` only after the lease is held. The client treats
+    // `ready` as the signal that the SSE socket is fully wired up;
+    // that contract is unchanged — only its timing shifts by one
+    // Redis round trip.
+    send("ready", { ts: Date.now() });
+
+    heartbeat = setInterval(() => {
       if (res.writableEnded) {
-        clearInterval(heartbeat);
+        if (heartbeat) clearInterval(heartbeat);
         return;
       }
       res.write(`: heartbeat ${Date.now()}\n\n`);
+      const id = leaseStreamId;
+      if (id !== null) {
+        // Bump the Redis hash TTL so a long-lived SSE never expires
+        // its lease under the user. Errors are logged and swallowed:
+        // a missed refresh can at worst expire the lease early, and
+        // the next heartbeat will recreate it.
+        refreshStreamLease({
+          orgId: callerOrgId,
+          userId: callerUserId,
+          streamId: id,
+        }).catch((err) => {
+          req.log?.warn(
+            { err },
+            "[PublicAPI] saved-views stream lease refresh failed",
+          );
+        });
+      }
     }, 30000);
-
-    req.on("close", () => {
-      clearInterval(heartbeat);
-      emitter.off(SHARED_VIEW_EVENTS_CHANNEL, handler);
-      emitter.off(SHARED_VIEW_PRESENCE_CHANNEL, presenceHandler);
-      if (!res.writableEnded) res.end();
-    });
   },
 );
 

@@ -37,6 +37,7 @@ const JWT_SECRET = process.env.SESSION_SECRET || "fallback-dev-secret";
 describe("Task #351: shared-view presence over the SSE stream", () => {
   let app: Express;
   let svc: typeof import("../services/public-api/saved-views");
+  let bus: typeof import("../realtime/presenceBus");
   let server: Server;
   let port = 0;
 
@@ -84,6 +85,7 @@ describe("Task #351: shared-view presence over the SSE stream", () => {
 
   beforeAll(async () => {
     svc = await import("../services/public-api/saved-views");
+    bus = await import("../realtime/presenceBus");
     await svc.bootstrapSavedViews();
     savedViewsTable = svc.getSavedViewsTable();
 
@@ -258,6 +260,197 @@ describe("Task #351: shared-view presence over the SSE stream", () => {
     // Defence in depth: outsider's user id never lands in Bob's stream.
     expect(body).not.toContain(`"userId":${outsiderId}`);
   });
+
+  // Helper for Task #623: open an SSE stream as `token`, return the
+  // `http.ClientRequest` so the caller can `req.destroy()` to simulate
+  // a tab crash. Resolves once the `event: ready` frame has been
+  // observed so the SSE handler is fully subscribed before the caller
+  // does anything that would emit. The collected body is held in the
+  // returned object so the caller can also inspect what reached the
+  // wire AFTER the destroy (when relevant — usually only nothing).
+  const openSseStream = (
+    token: string,
+  ): Promise<{
+    req: import("node:http").ClientRequest;
+    body: { text: string };
+  }> => {
+    return new Promise((resolve, reject) => {
+      void (async () => {
+        const http = await import("node:http");
+        const body = { text: "" };
+        const req = http.request(
+          {
+            hostname: "127.0.0.1",
+            port,
+            path: `/api/public-api/webhooks/saved-views/events/stream?token=${encodeURIComponent(token)}`,
+            method: "GET",
+          },
+          (res) => {
+            res.setEncoding("utf8");
+            res.on("data", (chunk: string) => { body.text += chunk; });
+            const readyPoll = setInterval(() => {
+              if (!body.text.includes("event: ready")) return;
+              clearInterval(readyPoll);
+              resolve({ req, body });
+            }, 25);
+            // Hard ceiling so a bug in the route never hangs the test.
+            setTimeout(() => {
+              clearInterval(readyPoll);
+              reject(new Error("SSE ready frame never observed"));
+            }, 10_000);
+          },
+        );
+        // The destroy() in tests will trigger an error event; swallow
+        // it so it doesn't surface as an unhandled rejection.
+        req.on("error", () => undefined);
+        req.end();
+      })();
+    });
+  };
+
+  it("releases the user's presence rows when the SSE stream closes (Task #623 fast path)", async () => {
+    svc.__resetSharedViewPresenceForTests();
+    bus.__resetPresenceBusForTests();
+    svc.stopSharedViewPresenceSweeper();
+
+    // Killing Alice's SSE stream (no DELETE) must release her
+    // presence row well under the 12s TTL — Bob sees editors:[]
+    // within ~1.5s.
+    const aliceStream = await openSseStream(aliceToken);
+
+    const bodyP = collectSseFor(bobToken, 2_500, async () => {
+      const ping = await supertest(app)
+        .post("/api/public-api/webhooks/saved-views/presence")
+        .set("Authorization", `Bearer ${aliceToken}`)
+        .send({ viewName: "Edited By Alice" });
+      expect(ping.status).toBe(200);
+      // Pause so Bob's stream receives the join frame before the
+      // clear, otherwise the two writes can merge into one read.
+      await new Promise((r) => setTimeout(r, 100));
+      aliceStream.req.destroy();
+    });
+
+    const body = await bodyP;
+    expect(body).toContain("event: shared_view_presence");
+    expect(body).toContain('"viewName":"Edited By Alice"');
+    expect(body).toContain(`"userId":${aliceId}`);
+    expect(body).toContain('"editors":[]');
+    expect(svc.listSharedViewPresenceForOrg(ORG_A)).toEqual([]);
+  });
+
+  it("does NOT release presence when another live SSE stream from the same user remains (Task #623 multi-tab gating)", async () => {
+    svc.__resetSharedViewPresenceForTests();
+    bus.__resetPresenceBusForTests();
+    svc.stopSharedViewPresenceSweeper();
+
+    // Two tabs from Alice; closing one must keep her presence row
+    // because the other stream is still live.
+    const tabOne = await openSseStream(aliceToken);
+    const tabTwo = await openSseStream(aliceToken);
+
+    const body = await collectSseFor(bobToken, 2_500, async () => {
+      const ping = await supertest(app)
+        .post("/api/public-api/webhooks/saved-views/presence")
+        .set("Authorization", `Bearer ${aliceToken}`)
+        .send({ viewName: "Edited By Alice" });
+      expect(ping.status).toBe(200);
+      await new Promise((r) => setTimeout(r, 100));
+      tabOne.req.destroy();
+    });
+
+    try {
+      expect(body).toContain('"viewName":"Edited By Alice"');
+      expect(body).toContain(`"userId":${aliceId}`);
+      // No empty-editors frame — gating prevented the fast-clear.
+      expect(body).not.toContain('"editors":[]');
+      const snap = svc.listSharedViewPresenceForOrg(ORG_A);
+      const row = snap.find((r) => r.viewName === "Edited By Alice");
+      expect(row?.editors.map((e) => e.userId)).toEqual([aliceId]);
+    } finally {
+      tabTwo.req.destroy();
+      await new Promise((r) => setTimeout(r, 200));
+    }
+  });
+
+  it("closes the SSE stream when the lease acquire fails — must not leave an untracked live stream that could trigger a false fast-clear later (Round 5 review)", async () => {
+    svc.__resetSharedViewPresenceForTests();
+    bus.__resetPresenceBusForTests();
+    svc.stopSharedViewPresenceSweeper();
+
+    // Seed a presence row for Alice BEFORE installing the failing
+    // stub — the presence ping uses the same bus publisher to fan
+    // out, so we want the seed write to land cleanly.
+    const ping = await supertest(app)
+      .post("/api/public-api/webhooks/saved-views/presence")
+      .set("Authorization", `Bearer ${aliceToken}`)
+      .send({ viewName: "Edited By Alice" });
+    expect(ping.status).toBe(200);
+
+    // Now inject a stub Redis publisher that throws on every
+    // pipeline exec — simulates a transient Redis failure during
+    // the SSE handshake. `publish` is a no-op so any unrelated
+    // bus traffic during the test doesn't 500. The route MUST end
+    // the response (no `ready` frame) instead of keeping an
+    // unleased SSE alive.
+    const stub = {
+      multi: () => {
+        const pipe: Record<string, unknown> = {};
+        pipe.hset = () => pipe;
+        pipe.expire = () => pipe;
+        pipe.hdel = () => pipe;
+        pipe.hlen = () => pipe;
+        pipe.exec = async () => {
+          throw new Error("simulated redis blip");
+        };
+        return pipe;
+      },
+      publish: async () => 0,
+      del: async () => 1,
+    };
+    bus.__setPresenceBusPublisherForTests(stub as never);
+
+    try {
+      // Open the SSE — expect it to end quickly without ever
+      // sending a `ready` frame.
+      const http = await import("node:http");
+      const got = await new Promise<{ body: string; ended: boolean }>(
+        (resolve) => {
+          const req = http.request(
+            {
+              hostname: "127.0.0.1",
+              port,
+              path: `/api/public-api/webhooks/saved-views/events/stream?token=${encodeURIComponent(aliceToken)}`,
+              method: "GET",
+            },
+            (res) => {
+              let body = "";
+              res.setEncoding("utf8");
+              res.on("data", (c: string) => { body += c; });
+              res.on("end", () => resolve({ body, ended: true }));
+              setTimeout(() => {
+                req.destroy();
+                resolve({ body, ended: false });
+              }, 5_000);
+            },
+          );
+          req.on("error", () => undefined);
+          req.end();
+        },
+      );
+
+      expect(got.ended).toBe(true);
+      expect(got.body).not.toContain("event: ready");
+
+      // Alice's presence row is untouched — the failed-acquire path
+      // never fast-clears, and there's no untracked SSE that could
+      // later cause a peer's release to falsely evict her.
+      const snap = svc.listSharedViewPresenceForOrg(ORG_A);
+      const row = snap.find((r) => r.viewName === "Edited By Alice");
+      expect(row?.editors.map((e) => e.userId)).toEqual([aliceId]);
+    } finally {
+      bus.__setPresenceBusPublisherForTests(null);
+    }
+  }, 15_000);
 
   it("forwards a shared_view_presence event when the sweeper evicts an expired entry", async () => {
     svc.__resetSharedViewPresenceForTests();

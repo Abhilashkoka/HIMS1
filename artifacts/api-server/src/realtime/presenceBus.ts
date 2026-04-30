@@ -220,6 +220,169 @@ export function publishPresenceOp(op: PresenceOp): void {
   );
 }
 
+/**
+ * Cross-replica live-stream lease tracker for the saved-views SSE
+ * route (Task #623). Used to gate the tab-close fast-clear: the route
+ * only invokes `clearAllSharedViewPresenceForUser` after `release`
+ * confirms no other live SSE streams from the same user remain
+ * anywhere in the fleet.
+ *
+ * Bus-enabled (REDIS_URL set): each open stream owns a unique field
+ * inside a Redis HASH keyed per-(orgId,userId). `acquire` HSETs the
+ * field and EXPIREs the whole hash; `refresh` (called from the SSE
+ * heartbeat) re-HSETs and EXPIREs idempotently so a long-lived stream
+ * is always reflected even if the key briefly disappears (Redis
+ * eviction, restart, transient blip); `release` HDELs the field and
+ * returns true iff the resulting HLEN is zero. Pipelined for
+ * atomicity. ALL Redis errors throw — the route fails closed and
+ * lets the TTL sweeper handle eviction rather than risk a false
+ * fast-clear from stale local state.
+ *
+ * Bus-disabled (REDIS_URL unset, single-process dev/tests): per-key
+ * Set<streamId> in-process. Globally correct because there's only
+ * one process; mirrors the Redis HASH semantics so tests cover both
+ * paths through the same surface.
+ *
+ * The hash TTL is generous and is refreshed on every heartbeat
+ * (every 30s today). As long as heartbeats keep flowing the key
+ * cannot expire under a live stream; if heartbeats stop for
+ * STREAM_HASH_TTL_S we deliberately let the key drop so a wedged or
+ * crashed replica can't keep the slot held forever — the surviving
+ * replicas will simply not see it as a "blocking" lease anymore,
+ * and the worst case degrades to TTL-sweeper eviction.
+ */
+const STREAM_HASH_TTL_S = 300;
+const localStreamLeases = new Map<string, Set<string>>();
+const streamHashKey = (orgId: number, userId: number) =>
+  `hims:saved_view_streams:${orgId}:${userId}`;
+
+function leaseKey(orgId: number, userId: number): string {
+  return `${orgId}::${userId}`;
+}
+
+function makeStreamId(): string {
+  return randomUUID();
+}
+
+/**
+ * Acquire a per-stream lease and return its opaque id, which the
+ * caller must thread through `refreshStreamLease` and
+ * `releaseStreamLease`. Throws on Redis failure when the bus is
+ * enabled — callers MUST treat a thrown error as "fast-clear
+ * unavailable for this stream" and not fall back to any local state.
+ */
+export async function acquireStreamLease(opts: {
+  orgId: number;
+  userId: number;
+}): Promise<string> {
+  const streamId = makeStreamId();
+  if (publisher) {
+    const key = streamHashKey(opts.orgId, opts.userId);
+    const pipeline = publisher.multi();
+    pipeline.hset(key, streamId, "1");
+    pipeline.expire(key, STREAM_HASH_TTL_S);
+    const results = await pipeline.exec();
+    if (!results) throw new Error("redis pipeline returned no results");
+    for (const [err] of results) {
+      if (err) throw err;
+    }
+    return streamId;
+  }
+  const k = leaseKey(opts.orgId, opts.userId);
+  let set = localStreamLeases.get(k);
+  if (!set) {
+    set = new Set();
+    localStreamLeases.set(k, set);
+  }
+  set.add(streamId);
+  return streamId;
+}
+
+/**
+ * Re-HSET the field and bump the hash TTL so a long-lived stream
+ * stays counted even if the key was evicted between heartbeats.
+ * Throws on Redis failure when bus-enabled. No-op (in-process leases
+ * have no TTL) when bus-disabled.
+ */
+export async function refreshStreamLease(opts: {
+  orgId: number;
+  userId: number;
+  streamId: string;
+}): Promise<void> {
+  if (publisher) {
+    const key = streamHashKey(opts.orgId, opts.userId);
+    const pipeline = publisher.multi();
+    pipeline.hset(key, opts.streamId, "1");
+    pipeline.expire(key, STREAM_HASH_TTL_S);
+    const results = await pipeline.exec();
+    if (!results) throw new Error("redis pipeline returned no results");
+    for (const [err] of results) {
+      if (err) throw err;
+    }
+  }
+}
+
+/**
+ * Release the lease and report whether this was the last live stream
+ * for the user across the fleet. Throws on Redis failure when
+ * bus-enabled — callers MUST treat a thrown error as "do not fast
+ * clear" and let the TTL sweeper recover, never fall back to local
+ * state for a global-liveness decision.
+ */
+export async function releaseStreamLease(opts: {
+  orgId: number;
+  userId: number;
+  streamId: string;
+}): Promise<boolean> {
+  if (publisher) {
+    const key = streamHashKey(opts.orgId, opts.userId);
+    const pipeline = publisher.multi();
+    pipeline.hdel(key, opts.streamId);
+    pipeline.hlen(key);
+    const results = await pipeline.exec();
+    if (!results) throw new Error("redis pipeline returned no results");
+    for (const [err] of results) {
+      if (err) throw err;
+    }
+    // wasLast = true ONLY when this call actually removed THIS
+    // stream's field AND the resulting hash is empty. If HDEL
+    // returned 0 the field was already gone (Redis restart, key
+    // eviction, missed refresh, or a duplicate release race) — in
+    // that case we have NOT proven we removed the last live stream
+    // and must fail closed (return false), letting the TTL sweeper
+    // handle eviction. We deliberately do NOT issue an extra DEL
+    // when HLEN reaches 0: Redis already removes empty hashes
+    // automatically, and a follow-up DEL would race with a brand
+    // new stream that just acquired the same per-user key, wiping
+    // its lease and letting the next close falsely report wasLast.
+    const hdelRaw = results[0]?.[1];
+    const removed = typeof hdelRaw === "number" ? hdelRaw : Number(hdelRaw ?? 0);
+    const lenRaw = results[1]?.[1];
+    const remaining = typeof lenRaw === "number" ? lenRaw : Number(lenRaw ?? 0);
+    return removed === 1 && remaining === 0;
+  }
+  const k = leaseKey(opts.orgId, opts.userId);
+  const set = localStreamLeases.get(k);
+  // Same fail-closed contract as the Redis path: only report wasLast
+  // when this call actually removed THIS stream's id AND the user
+  // now has no live streams. A missing Set or unknown stream id
+  // means we cannot prove anything about other live tabs and must
+  // fall back to the TTL sweeper.
+  if (!set) return false;
+  const removed = set.delete(opts.streamId);
+  if (set.size === 0) localStreamLeases.delete(k);
+  return removed && set.size === 0;
+}
+
+/**
+ * Test-only: swap the underlying Redis client so a unit test can
+ * exercise the Redis-failure code path without spinning up Redis.
+ * Pass `null` to reset back to the no-Redis local fallback.
+ */
+export function __setPresenceBusPublisherForTests(stub: Redis | null): void {
+  publisher = stub;
+}
+
 /** Graceful shutdown. Safe to call when the bus was never initialised. */
 export async function shutdownPresenceBus(): Promise<void> {
   initialized = false;
@@ -238,4 +401,5 @@ export async function shutdownPresenceBus(): Promise<void> {
 export function __resetPresenceBusForTests(): void {
   initialized = false;
   applyHandler = null;
+  localStreamLeases.clear();
 }

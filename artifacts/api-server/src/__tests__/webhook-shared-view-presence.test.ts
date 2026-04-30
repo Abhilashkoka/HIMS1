@@ -451,6 +451,69 @@ describe("Task #351: shared-view presence service", () => {
     expect(snap.find((r) => r.viewName === "Within TTL")?.editors).toHaveLength(1);
   });
 
+  it("clearAllSharedViewPresenceForUser drops every view the user holds, leaves other users alone, and emits per-view (Task #623)", async () => {
+    await svc.pingSharedViewPresence({
+      orgId: ORG_A, userId: userAId, viewName: "Tab Crash A",
+    });
+    await svc.pingSharedViewPresence({
+      orgId: ORG_A, userId: userAId, viewName: "Tab Crash B",
+    });
+    await svc.pingSharedViewPresence({
+      orgId: ORG_A, userId: userBId, viewName: "Tab Crash A",
+    });
+    await svc.pingSharedViewPresence({
+      orgId: ORG_B, userId: userCId, viewName: "Tab Crash A",
+    });
+
+    const events = await collectPresence(
+      ["Tab Crash A", "Tab Crash B"],
+      async () => {
+        svc.clearAllSharedViewPresenceForUser({
+          orgId: ORG_A, userId: userAId,
+        });
+      },
+    );
+
+    expect(events).toHaveLength(2);
+    const byView = new Map<string, PresencePayload>();
+    for (const e of events) {
+      expect(e.orgId).toBe(ORG_A);
+      byView.set(e.viewName, e);
+    }
+    expect(byView.get("Tab Crash A")?.editors.map((ed) => ed.userId))
+      .toEqual([userBId]);
+    expect(byView.get("Tab Crash B")?.editors).toEqual([]);
+
+    // Cross-org and cross-user isolation.
+    const snapA = svc.listSharedViewPresenceForOrg(ORG_A);
+    const tabCrashARow = snapA.find((r) => r.viewName === "Tab Crash A");
+    expect(tabCrashARow?.editors.map((e) => e.userId)).toEqual([userBId]);
+    expect(snapA.find((r) => r.viewName === "Tab Crash B")).toBeUndefined();
+    const snapB = svc.listSharedViewPresenceForOrg(ORG_B);
+    expect(
+      snapB.find((r) => r.viewName === "Tab Crash A")?.editors
+        .map((e) => e.userId),
+    ).toEqual([userCId]);
+  });
+
+  it("clearAllSharedViewPresenceForUser is a silent no-op when the user has no presence rows (Task #623)", async () => {
+    await svc.pingSharedViewPresence({
+      orgId: ORG_A, userId: userBId, viewName: "Bob's View",
+    });
+    const events = await collectPresence(["Bob's View"], async () => {
+      svc.clearAllSharedViewPresenceForUser({
+        orgId: ORG_A, userId: userAId,
+      });
+    });
+    expect(events).toEqual([]);
+    expect(
+      svc
+        .listSharedViewPresenceForOrg(ORG_A)
+        .find((r) => r.viewName === "Bob's View")
+        ?.editors.map((e) => e.userId),
+    ).toEqual([userBId]);
+  });
+
   it("startSharedViewPresenceSweeper is idempotent — calling twice does not double-sweep", async () => {
     await svc.pingSharedViewPresence({
       orgId: ORG_A, userId: userAId, viewName: "Idempotent Sweep",

@@ -279,4 +279,5 @@ describe("Task #405: cross-replica shared-view presence fanout", () => {
     expect(b).toHaveLength(1);
     expect(b[0]!.editors.map((e) => e.userId)).toEqual([userBId]);
   });
+
 });
