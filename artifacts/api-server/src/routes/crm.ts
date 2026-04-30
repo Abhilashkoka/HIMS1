@@ -837,6 +837,17 @@ router.get("/crm/customer-health", async (req, res) => {
     ? Math.min(Math.floor(rawMinDrop), 100)
     : 0;
   const wantsBiggestDrop = sortByBiggestDrop || minDrop > 0;
+  // Optional `accountId` filter: used by the weekly health-drop
+  // digest deep links (`/crm/customer-health?accountId=N`) so that
+  // the target row is guaranteed to be in the response regardless of
+  // the user's current pagination / filter state. Coerced to an int
+  // and silently ignored if invalid so a malformed deep link still
+  // renders the regular list rather than an error.
+  const rawAccountId = Number(req.query.accountId);
+  const filterAccountId =
+    Number.isFinite(rawAccountId) && rawAccountId > 0
+      ? Math.floor(rawAccountId)
+      : null;
 
   const actor: CrmActor = {
     userId: req.user!.userId,
@@ -922,6 +933,9 @@ router.get("/crm/customer-health", async (req, res) => {
     // least N AND it is greater than or equal to the largest rise.
     filters.push(gte(biggestDropPts, minDrop));
     filters.push(gte(biggestDropPts, biggestRisePts));
+  }
+  if (filterAccountId !== null) {
+    filters.push(eq(crmAccountsTable.id, filterAccountId));
   }
   const where = and(...filters);
 

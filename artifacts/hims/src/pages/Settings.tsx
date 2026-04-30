@@ -38,11 +38,21 @@ const SettingsEntities = lazy(() => import("./SettingsEntities"));
 
 const API = import.meta.env.VITE_API_URL || "/api";
 
-function MyFollowupDigestToggle() {
+interface NotificationPrefs {
+  followupDigestEmail: boolean;
+  healthDropDigestEmail: boolean;
+  healthDropThreshold: number | null;
+  healthDropThresholdDefault: number;
+}
+
+function MyNotificationPreferences() {
   const { isAuthenticated } = useAuth();
   const { toast } = useToast();
-  const [enabled, setEnabled] = useState<boolean | null>(null);
-  const [saving, setSaving] = useState(false);
+  const [prefs, setPrefs] = useState<NotificationPrefs | null>(null);
+  const [savingFollowup, setSavingFollowup] = useState(false);
+  const [savingHealthDrop, setSavingHealthDrop] = useState(false);
+  const [savingThreshold, setSavingThreshold] = useState(false);
+  const [thresholdInput, setThresholdInput] = useState<string>("");
 
   useEffect(() => {
     if (!isAuthenticated) return;
@@ -51,13 +61,44 @@ function MyFollowupDigestToggle() {
       try {
         const r = await authFetch(`${API}/auth/me/notification-prefs`);
         if (!r.ok) {
-          if (!cancelled) setEnabled(true);
+          if (!cancelled) {
+            setPrefs({
+              followupDigestEmail: true,
+              healthDropDigestEmail: true,
+              healthDropThreshold: null,
+              healthDropThresholdDefault: 5,
+            });
+          }
           return;
         }
-        const data = await r.json();
-        if (!cancelled) setEnabled(data.followupDigestEmail !== false);
+        const data = (await r.json()) as Partial<NotificationPrefs>;
+        if (!cancelled) {
+          const next: NotificationPrefs = {
+            followupDigestEmail: data.followupDigestEmail !== false,
+            healthDropDigestEmail: data.healthDropDigestEmail !== false,
+            healthDropThreshold:
+              data.healthDropThreshold == null
+                ? null
+                : Number(data.healthDropThreshold),
+            healthDropThresholdDefault:
+              data.healthDropThresholdDefault ?? 5,
+          };
+          setPrefs(next);
+          setThresholdInput(
+            next.healthDropThreshold == null
+              ? ""
+              : String(next.healthDropThreshold),
+          );
+        }
       } catch {
-        if (!cancelled) setEnabled(true);
+        if (!cancelled) {
+          setPrefs({
+            followupDigestEmail: true,
+            healthDropDigestEmail: true,
+            healthDropThreshold: null,
+            healthDropThresholdDefault: 5,
+          });
+        }
       }
     })();
     return () => {
@@ -65,16 +106,34 @@ function MyFollowupDigestToggle() {
     };
   }, [isAuthenticated]);
 
-  const onChange = async (next: boolean) => {
-    const prev = enabled;
-    setEnabled(next);
-    setSaving(true);
+  const patch = async (
+    body: Record<string, unknown>,
+  ): Promise<NotificationPrefs | null> => {
+    const r = await authFetch(`${API}/auth/me/notification-prefs`, {
+      method: "PATCH",
+      body: JSON.stringify(body),
+    });
+    if (!r.ok) throw new Error("save failed");
+    const data = (await r.json()) as Partial<NotificationPrefs>;
+    return {
+      followupDigestEmail: data.followupDigestEmail !== false,
+      healthDropDigestEmail: data.healthDropDigestEmail !== false,
+      healthDropThreshold:
+        data.healthDropThreshold == null
+          ? null
+          : Number(data.healthDropThreshold),
+      healthDropThresholdDefault: data.healthDropThresholdDefault ?? 5,
+    };
+  };
+
+  const onFollowupChange = async (next: boolean) => {
+    if (!prefs) return;
+    const prev = prefs;
+    setPrefs({ ...prefs, followupDigestEmail: next });
+    setSavingFollowup(true);
     try {
-      const r = await authFetch(`${API}/auth/me/notification-prefs`, {
-        method: "PATCH",
-        body: JSON.stringify({ followupDigestEmail: next }),
-      });
-      if (!r.ok) throw new Error("save failed");
+      const updated = await patch({ followupDigestEmail: next });
+      if (updated) setPrefs(updated);
       toast({
         title: "Saved",
         description: next
@@ -82,36 +141,173 @@ function MyFollowupDigestToggle() {
           : "You'll no longer receive the daily follow-up email digest.",
       });
     } catch {
-      setEnabled(prev);
+      setPrefs(prev);
       toast({
         title: "Error",
         description: "Failed to save your preference.",
         variant: "destructive",
       });
     } finally {
-      setSaving(false);
+      setSavingFollowup(false);
     }
   };
 
+  const onHealthDropChange = async (next: boolean) => {
+    if (!prefs) return;
+    const prev = prefs;
+    setPrefs({ ...prefs, healthDropDigestEmail: next });
+    setSavingHealthDrop(true);
+    try {
+      const updated = await patch({ healthDropDigestEmail: next });
+      if (updated) setPrefs(updated);
+      toast({
+        title: "Saved",
+        description: next
+          ? "You'll receive the weekly health-drop email digest."
+          : "You'll no longer receive the weekly health-drop email digest.",
+      });
+    } catch {
+      setPrefs(prev);
+      toast({
+        title: "Error",
+        description: "Failed to save your preference.",
+        variant: "destructive",
+      });
+    } finally {
+      setSavingHealthDrop(false);
+    }
+  };
+
+  const onThresholdSave = async () => {
+    if (!prefs) return;
+    const trimmed = thresholdInput.trim();
+    let value: number | null;
+    if (trimmed === "") {
+      value = null;
+    } else {
+      const n = Number(trimmed);
+      if (!Number.isInteger(n) || n < 1 || n > 100) {
+        toast({
+          title: "Invalid threshold",
+          description: "Enter a whole number between 1 and 100, or leave blank for the default.",
+          variant: "destructive",
+        });
+        return;
+      }
+      value = n;
+    }
+    const prev = prefs;
+    setPrefs({ ...prefs, healthDropThreshold: value });
+    setSavingThreshold(true);
+    try {
+      const updated = await patch({ healthDropThreshold: value });
+      if (updated) {
+        setPrefs(updated);
+        setThresholdInput(
+          updated.healthDropThreshold == null
+            ? ""
+            : String(updated.healthDropThreshold),
+        );
+      }
+      toast({
+        title: "Saved",
+        description:
+          value == null
+            ? `Using the default health-drop threshold (${prefs.healthDropThresholdDefault} pts).`
+            : `Health-drop threshold set to ${value} pts.`,
+      });
+    } catch {
+      setPrefs(prev);
+      toast({
+        title: "Error",
+        description: "Failed to save your threshold.",
+        variant: "destructive",
+      });
+    } finally {
+      setSavingThreshold(false);
+    }
+  };
+
+  const loading = prefs === null;
+
   return (
-    <div
-      className="flex items-center justify-between"
-      data-testid="toggle-followup-digest-email"
-    >
-      <div>
-        <p className="font-medium">Daily Follow-up Email Digest</p>
-        <p className="text-sm text-muted-foreground">
-          Send me the daily follow-up email digest summarising my overdue
-          and upcoming CRM tasks. Turning this off does not affect the in-app
-          "My Follow-ups" widget.
-        </p>
+    <div className="space-y-5">
+      <div
+        className="flex items-center justify-between"
+        data-testid="toggle-followup-digest-email"
+      >
+        <div>
+          <p className="font-medium">Daily Follow-up Email Digest</p>
+          <p className="text-sm text-muted-foreground">
+            Send me the daily follow-up email digest summarising my overdue
+            and upcoming CRM tasks. Turning this off does not affect the in-app
+            "My Follow-ups" widget.
+          </p>
+        </div>
+        <Switch
+          checked={prefs?.followupDigestEmail ?? true}
+          disabled={loading || savingFollowup}
+          onCheckedChange={onFollowupChange}
+          data-testid="switch-followup-digest-email"
+        />
       </div>
-      <Switch
-        checked={enabled ?? true}
-        disabled={enabled === null || saving}
-        onCheckedChange={onChange}
-        data-testid="switch-followup-digest-email"
-      />
+
+      <div
+        className="flex items-center justify-between"
+        data-testid="toggle-health-drop-digest-email"
+      >
+        <div>
+          <p className="font-medium">Weekly Health-Drop Email Digest</p>
+          <p className="text-sm text-muted-foreground">
+            Send me a Monday-morning email listing my customer accounts whose
+            biggest sub-score health drop crossed my threshold this week.
+          </p>
+        </div>
+        <Switch
+          checked={prefs?.healthDropDigestEmail ?? true}
+          disabled={loading || savingHealthDrop}
+          onCheckedChange={onHealthDropChange}
+          data-testid="switch-health-drop-digest-email"
+        />
+      </div>
+
+      <div
+        className="flex items-end justify-between gap-4"
+        data-testid="field-health-drop-threshold"
+      >
+        <div className="flex-1">
+          <Label htmlFor="health-drop-threshold-input" className="font-medium">
+            Health-Drop Threshold (points)
+          </Label>
+          <p className="text-sm text-muted-foreground mb-2">
+            Only include accounts whose biggest sub-score drop is at least this
+            many points. Leave blank to use the default
+            ({prefs?.healthDropThresholdDefault ?? 5} pts).
+          </p>
+          <Input
+            id="health-drop-threshold-input"
+            type="number"
+            min={1}
+            max={100}
+            step={1}
+            value={thresholdInput}
+            placeholder={`${prefs?.healthDropThresholdDefault ?? 5}`}
+            onChange={(e) => setThresholdInput(e.target.value)}
+            disabled={loading || savingThreshold}
+            className="max-w-[120px]"
+            data-testid="input-health-drop-threshold"
+          />
+        </div>
+        <Button
+          type="button"
+          variant="secondary"
+          onClick={onThresholdSave}
+          disabled={loading || savingThreshold}
+          data-testid="button-save-health-drop-threshold"
+        >
+          {savingThreshold ? "Saving…" : "Save threshold"}
+        </Button>
+      </div>
     </div>
   );
 }
@@ -387,7 +583,7 @@ export default function Settings() {
 
               <div className="pt-4 border-t">
                 <p className="text-sm font-medium mb-3">My Notifications</p>
-                <MyFollowupDigestToggle />
+                <MyNotificationPreferences />
               </div>
             </CardContent>
           </Card>

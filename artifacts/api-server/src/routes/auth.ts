@@ -315,16 +315,34 @@ router.get("/auth/me/notification-prefs", requireAuth, async (req, res) => {
   if (!req.user) { res.status(401).json({ error: "Not authenticated" }); return; }
   try {
     const { ensureNotificationPrefsTable } = await import("../services/crm/followupDigestService");
+    const { ensureHealthDropPrefsColumns, DEFAULT_DROP_THRESHOLD } = await import(
+      "../services/crm/healthDropDigestService"
+    );
     await ensureNotificationPrefsTable();
+    // Make sure the Task #678 columns exist before we SELECT them, so
+    // a deployment that has never opened the health-drop digest
+    // settings still gets a clean read.
+    await ensureHealthDropPrefsColumns();
     const r = await db.execute(sql`
-      SELECT followup_digest_email
+      SELECT followup_digest_email,
+             health_drop_digest_email,
+             health_drop_threshold
         FROM user_notification_prefs
        WHERE user_id = ${req.user.userId}
        LIMIT 1
     `);
-    const row = r.rows[0] as { followup_digest_email?: boolean } | undefined;
+    const row = r.rows[0] as {
+      followup_digest_email?: boolean;
+      health_drop_digest_email?: boolean;
+      health_drop_threshold?: number | null;
+    } | undefined;
+    const rawThreshold = row?.health_drop_threshold;
     res.json({
       followupDigestEmail: row ? row.followup_digest_email !== false : true,
+      healthDropDigestEmail: row ? row.health_drop_digest_email !== false : true,
+      healthDropThreshold:
+        rawThreshold == null ? null : Number(rawThreshold),
+      healthDropThresholdDefault: DEFAULT_DROP_THRESHOLD,
     });
   } catch (err) {
     console.error(err);
@@ -336,23 +354,83 @@ router.patch("/auth/me/notification-prefs", requireAuth, async (req, res) => {
   if (!req.user) { res.status(401).json({ error: "Not authenticated" }); return; }
   const body = z.object({
     followupDigestEmail: z.boolean().optional(),
+    healthDropDigestEmail: z.boolean().optional(),
+    // `null` clears the override (use the system default). A positive
+    // integer 1–100 sets a per-CSM threshold.
+    healthDropThreshold: z
+      .union([z.number().int().min(1).max(100), z.null()])
+      .optional(),
   }).safeParse(req.body);
-  if (!body.success || body.data.followupDigestEmail === undefined) {
+  if (
+    !body.success ||
+    (body.data.followupDigestEmail === undefined &&
+      body.data.healthDropDigestEmail === undefined &&
+      body.data.healthDropThreshold === undefined)
+  ) {
     res.status(400).json({ error: "No supported preference fields supplied" });
     return;
   }
   try {
     const { ensureNotificationPrefsTable } = await import("../services/crm/followupDigestService");
+    const { ensureHealthDropPrefsColumns, DEFAULT_DROP_THRESHOLD } = await import(
+      "../services/crm/healthDropDigestService"
+    );
     await ensureNotificationPrefsTable();
-    const enabled = body.data.followupDigestEmail;
+    await ensureHealthDropPrefsColumns();
+
+    // Read existing row (if any) so partial updates preserve the
+    // other field values rather than resetting them to defaults.
+    const existing = await db.execute(sql`
+      SELECT followup_digest_email,
+             health_drop_digest_email,
+             health_drop_threshold
+        FROM user_notification_prefs
+       WHERE user_id = ${req.user.userId}
+       LIMIT 1
+    `);
+    const cur = existing.rows[0] as {
+      followup_digest_email?: boolean;
+      health_drop_digest_email?: boolean;
+      health_drop_threshold?: number | null;
+    } | undefined;
+
+    const followupEnabled =
+      body.data.followupDigestEmail !== undefined
+        ? body.data.followupDigestEmail
+        : cur
+          ? cur.followup_digest_email !== false
+          : true;
+    const healthDropEnabled =
+      body.data.healthDropDigestEmail !== undefined
+        ? body.data.healthDropDigestEmail
+        : cur
+          ? cur.health_drop_digest_email !== false
+          : true;
+    const healthDropThreshold: number | null =
+      body.data.healthDropThreshold !== undefined
+        ? body.data.healthDropThreshold
+        : cur && cur.health_drop_threshold != null
+          ? Number(cur.health_drop_threshold)
+          : null;
+
     await db.execute(sql`
-      INSERT INTO user_notification_prefs (user_id, followup_digest_email, updated_at)
-      VALUES (${req.user.userId}, ${enabled}, NOW())
+      INSERT INTO user_notification_prefs
+        (user_id, followup_digest_email, health_drop_digest_email,
+         health_drop_threshold, updated_at)
+      VALUES (${req.user.userId}, ${followupEnabled}, ${healthDropEnabled},
+              ${healthDropThreshold}, NOW())
       ON CONFLICT (user_id) DO UPDATE
          SET followup_digest_email = EXCLUDED.followup_digest_email,
+             health_drop_digest_email = EXCLUDED.health_drop_digest_email,
+             health_drop_threshold = EXCLUDED.health_drop_threshold,
              updated_at = NOW()
     `);
-    res.json({ followupDigestEmail: enabled });
+    res.json({
+      followupDigestEmail: followupEnabled,
+      healthDropDigestEmail: healthDropEnabled,
+      healthDropThreshold,
+      healthDropThresholdDefault: DEFAULT_DROP_THRESHOLD,
+    });
   } catch (err) {
     console.error(err);
     res.status(500).json({ error: "Failed to update notification preferences" });

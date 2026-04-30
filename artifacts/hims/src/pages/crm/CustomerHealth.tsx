@@ -425,17 +425,37 @@ function CustomerHealthTable() {
   const offset = (page - 1) * HEALTH_PAGE_SIZE;
 
 
+  // `accountId` URL param: weekly health-drop digest emails deep-link
+  // to `/crm/customer-health?accountId=N`. We use it to auto-expand
+  // the matching row on first load. It's a one-shot hint (consumed
+  // when the row is first auto-expanded) so the user can collapse it
+  // afterwards without it springing back open.
+  const deepLinkAccountId = useMemo(() => {
+    const p = new URLSearchParams(searchString);
+    const n = Number(p.get("accountId"));
+    return Number.isFinite(n) && n > 0 ? Math.floor(n) : null;
+  }, [searchString]);
+
   // Track which row is currently expanded so users can drill into the
   // sub-score breakdown inline without leaving the dashboard. Single-
   // open accordion behaviour keeps the table compact when CSMs are
   // scanning many accounts. This is purely UI state, not URL state.
-  const [expandedId, setExpandedId] = useState<number | null>(null);
+  const [expandedId, setExpandedId] = useState<number | null>(
+    deepLinkAccountId,
+  );
+  const deepLinkConsumed = useRef(false);
 
   // Any change to the visible result set (filters or page) closes the
   // expanded row so a stale breakdown doesn't linger over fresh rows.
+  // We skip this on the very first render when a deep-link accountId
+  // is present, so the digest's link reliably opens the drawer.
   useEffect(() => {
+    if (!deepLinkConsumed.current && deepLinkAccountId !== null) {
+      deepLinkConsumed.current = true;
+      return;
+    }
     setExpandedId(null);
-  }, [search, risk, grade, page, sortByDrop, dropOrder, minDrop]);
+  }, [search, risk, grade, page, sortByDrop, dropOrder, minDrop, deepLinkAccountId]);
 
   // Centralised URL writer: only the keys present in `next` are touched,
   // and "default" values (empty search, "any" filter, page 1, sort off,
@@ -563,8 +583,14 @@ function CustomerHealthTable() {
       p.order = dropOrder;
     }
     if (minDrop !== null && minDrop > 0) p.minDrop = minDrop;
+    // Deep links from the weekly health-drop digest carry an
+    // `accountId` query param. Pass it through so the API guarantees
+    // the target row is in the response (otherwise pagination/filters
+    // could leave the deep-linked drawer pointing at a row that isn't
+    // on the current page).
+    if (deepLinkAccountId !== null) p.accountId = deepLinkAccountId;
     return p;
-  }, [search, risk, grade, sortByDrop, dropOrder, minDrop, offset]);
+  }, [search, risk, grade, sortByDrop, dropOrder, minDrop, offset, deepLinkAccountId]);
 
   const query = useCustomerHealth(params);
   const rows = query.data?.rows ?? [];

@@ -35,6 +35,7 @@ import {
 import { runChurnScan as runAccountChurnScan } from "./accountService";
 import { sendDailyReminders } from "./taskService";
 import { runFollowupDigest } from "./followupDigestService";
+import { runHealthDropDigest } from "./healthDropDigestService";
 import { createNotification } from "./crmUtils";
 import {
   findContractsDueForRenewal,
@@ -65,6 +66,13 @@ const HEALTH_ALERT_HOUR_UTC = Number(
 const HEALTH_CLEANUP_HOUR_UTC = Number(
   process.env.CRM_HEALTH_CLEANUP_HOUR_UTC ?? "5",
 );
+// Weekly health-drop digest (Task #678). Runs Monday morning UTC, a
+// few hours after the nightly recompute + alert sweep so the latest
+// snapshots driving "biggest weekly drop" calculations are already in
+// place. Configurable via CRM_HEALTH_DROP_DIGEST_HOUR_UTC.
+const HEALTH_DROP_DIGEST_HOUR_UTC = Number(
+  process.env.CRM_HEALTH_DROP_DIGEST_HOUR_UTC ?? "7",
+);
 
 let schedulerStarted = false;
 let lastHealthPeriod: string | null = null;
@@ -72,6 +80,7 @@ let lastChurnPeriod: string | null = null;
 let lastFollowupPeriod: string | null = null;
 let lastHealthAlertPeriod: string | null = null;
 let lastHealthCleanupPeriod: string | null = null;
+let lastHealthDropDigestPeriod: string | null = null;
 
 function dayId(d: Date): string {
   return d.toISOString().slice(0, 10); // YYYY-MM-DD
@@ -238,6 +247,24 @@ async function runChurnScan(): Promise<void> {
   );
 }
 
+async function runWeeklyHealthDropDigest(): Promise<void> {
+  // eslint-disable-next-line no-console
+  console.log("[CRM Scheduler] Weekly health-drop digest: starting");
+  try {
+    const r = await runHealthDropDigest();
+    // eslint-disable-next-line no-console
+    console.log(
+      `[CRM Scheduler] Weekly health-drop digest: done (sent=${r.sent} skipped=${r.skipped} failed=${r.failed} attempted=${r.attempted})`,
+    );
+  } catch (err) {
+    // Never crash the scheduler tick — log and let next Monday's tick
+    // try again. Idempotency is by ISO week, so a manual replay the
+    // same week would short-circuit until force=true is passed.
+    // eslint-disable-next-line no-console
+    console.error("[CRM Scheduler] Weekly health-drop digest error:", err);
+  }
+}
+
 async function runFollowupReminders(): Promise<void> {
   // eslint-disable-next-line no-console
   console.log("[CRM Scheduler] Daily follow-up reminders: starting");
@@ -318,6 +345,19 @@ async function tick(): Promise<void> {
     lastHealthCleanupPeriod = today;
     await runHealthRecomputeRunsCleanup();
   }
+
+  // Weekly: Mondays (UTC) at the configured hour. Mirrors the
+  // weekly churn-scan gate above. Owner-keyed digest of accounts
+  // whose biggest sub-score drop crossed each owner's configured
+  // threshold since the previous snapshot (Task #678).
+  if (
+    now.getUTCDay() === 1 &&
+    hour === HEALTH_DROP_DIGEST_HOUR_UTC &&
+    lastHealthDropDigestPeriod !== week
+  ) {
+    lastHealthDropDigestPeriod = week;
+    await runWeeklyHealthDropDigest();
+  }
 }
 
 export function startCrmSchedulers(): void {
@@ -338,7 +378,7 @@ export function startCrmSchedulers(): void {
 
   // eslint-disable-next-line no-console
   console.log(
-    `[CRM Scheduler] Armed (health=${HEALTH_HOUR_UTC}:00Z daily, churn=Mon ${CHURN_HOUR_UTC}:00Z, follow-ups=${FOLLOWUP_HOUR_UTC}:00Z daily, health-alert=${HEALTH_ALERT_HOUR_UTC}:00Z daily, health-cleanup=${HEALTH_CLEANUP_HOUR_UTC}:00Z daily, tick=${TICK_INTERVAL_MS}ms)`,
+    `[CRM Scheduler] Armed (health=${HEALTH_HOUR_UTC}:00Z daily, churn=Mon ${CHURN_HOUR_UTC}:00Z, follow-ups=${FOLLOWUP_HOUR_UTC}:00Z daily, health-alert=${HEALTH_ALERT_HOUR_UTC}:00Z daily, health-cleanup=${HEALTH_CLEANUP_HOUR_UTC}:00Z daily, health-drop-digest=Mon ${HEALTH_DROP_DIGEST_HOUR_UTC}:00Z, tick=${TICK_INTERVAL_MS}ms)`,
   );
 }
 
@@ -349,5 +389,6 @@ export const __testing = {
   runFollowupReminders,
   runHealthRecomputeAlertSweep,
   runHealthRecomputeRunsCleanup,
+  runWeeklyHealthDropDigest,
   tick,
 };
