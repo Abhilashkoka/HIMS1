@@ -19,7 +19,7 @@
 // `scope: "org"` are rejected with 403, preserving per-branch isolation.
 import { requireAuth } from "../middleware/auth";
 import { requireRbac } from "../middleware/require-permission";
-import { resolveRequestBranchScope, resolveScopeWithQuery, branchScopeWhere, branchScopeWhereNullable, requireUserBranchId, requireSharedCatalogBranchId } from "../lib/branch-scope";
+import { resolveRequestBranchScope, resolveScopeWithQuery, branchScopeWhere, branchScopeWhereNullable, requireUserBranchId, requireSharedCatalogBranchId, assertHrConfigInScope } from "../lib/branch-scope";
 import { qStr, qInt, paramId, InvalidQueryParamError } from "../lib/query";
 import { Router } from "express";
 import { z } from "zod";
@@ -373,6 +373,7 @@ router.post("/hr/employees", requireAuth, requireRbac("hr",null,null,"create"), 
   try {
     const branchId = requireUserBranchId(req, res, req.body.branchId);
     if (branchId === null) return;
+    if (!(await assertHrConfigInScope(req, res, "hr_designations", body.data.designationId))) return;
     const [maxCode] = await db.select({ max: sql<string>`MAX(employee_code)` }).from(hrEmployeesTable);
     const nextNum = maxCode?.max ? parseInt(maxCode.max.replace("EMP-", "")) + 1 : 1;
     const employeeCode = `EMP-${String(nextNum).padStart(5, "0")}`;
@@ -388,6 +389,9 @@ router.patch("/hr/employees/:id", requireAuth, requireRbac("hr",null,null,"edit"
     const scope = resolveRequestBranchScope(req);
     const allowedFields = ["firstName","lastName","email","phone","gender","dateOfBirth","dateOfJoining","dateOfLeaving","departmentId","designationId","specialization","employmentType","reportingTo","aadhaarNumber","panNumber","bankAccountNumber","bankName","ifscCode","pfNumber","esiNumber","uanNumber","baseSalary","address","emergencyContact","emergencyPhone","bloodGroup","status","photo"];
     const updates = Object.fromEntries(Object.entries(req.body).filter(([k]) => allowedFields.includes(k)));
+    if ("designationId" in updates) {
+      if (!(await assertHrConfigInScope(req, res, "hr_designations", updates.designationId))) return;
+    }
     const [row] = await db.update(hrEmployeesTable).set(updates)
       .where(and(eq(hrEmployeesTable.id, id), branchScopeWhere(hrEmployeesTable.branchId, scope))).returning();
     if (!row) { res.status(404).json({ error: "Employee not found" }); return; }
@@ -565,6 +569,7 @@ router.post("/hr/leaves", requireAuth, requireRbac("hr",null,null,"create"), asy
   try {
     const branchId = requireUserBranchId(req, res, req.body.branchId);
     if (branchId === null) return;
+    if (!(await assertHrConfigInScope(req, res, "hr_leave_types", body.data.leaveTypeId))) return;
     const [row] = await db.insert(hrLeavesTable).values({ ...body.data, branchId }).returning();
     res.status(201).json(row);
   } catch (err) { dbError(res, err); }
@@ -644,6 +649,7 @@ router.post("/hr/duty-roster", requireAuth, requireRbac("hr",null,null,"create")
   try {
     const branchId = requireUserBranchId(req, res, req.body.branchId);
     if (branchId === null) return;
+    if (!(await assertHrConfigInScope(req, res, "hr_shifts", body.data.shiftId))) return;
     const [row] = await db.insert(hrDutyRosterTable).values({ ...body.data, branchId }).returning();
     res.status(201).json(row);
   } catch (err) { dbError(res, err); }

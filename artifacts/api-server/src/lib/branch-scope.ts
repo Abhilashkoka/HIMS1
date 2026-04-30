@@ -325,6 +325,53 @@ export async function admissionInScope(req: Request, res: Response, admissionId:
 }
 
 /**
+ * Verify that a referenced HR config row (designations / leave types / shifts)
+ * is in scope for the caller. These three masters are org-wide shared catalogs
+ * (task #115): a NULL `branch_id` means visible to every branch, a concrete
+ * `branch_id` means owned by that branch and visible only to that branch (and
+ * to org/super admins). On a write that takes one of these as a foreign key,
+ * we must reject ids that point at another branch's row — otherwise a
+ * branch-A user could submit a branch-B-owned `shiftId` / `leaveTypeId` /
+ * `designationId` and the resulting row would be created (then invisible to
+ * the branch-A UI).
+ *
+ * - `id` null/undefined → returns true (caller chose not to set the FK)
+ * - row missing → 404 + false
+ * - row branch is NULL → true (org-wide)
+ * - org/super admin → true
+ * - row branch in caller scope → true
+ * - else → 404 + false (deny existence to other branches, matching what they
+ *   would see in their own list endpoints)
+ *
+ * Sends the response on failure, so callers MUST early-return when result is
+ * false.
+ */
+export async function assertHrConfigInScope(
+  req: Request,
+  res: Response,
+  table: "hr_designations" | "hr_leave_types" | "hr_shifts",
+  id: unknown,
+): Promise<boolean> {
+  if (id === null || id === undefined) return true;
+  const numId = typeof id === "number" ? id : Number(id);
+  if (!Number.isFinite(numId) || numId <= 0 || !Number.isInteger(numId)) {
+    res.status(400).json({ error: "Invalid HR config id" });
+    return false;
+  }
+  const r = await db.execute(sql`SELECT branch_id FROM ${sql.identifier(table)} WHERE id = ${numId}`);
+  if (!r.rows[0]) { res.status(404).json({ error: "Referenced HR config not found" }); return false; }
+  const rowBranch = (r.rows[0] as any).branch_id as number | null;
+  if (rowBranch == null) return true;
+  const scope = resolveRequestBranchScope(req);
+  if (scope === null) return true;
+  if (!isBranchAllowed(scope, rowBranch)) {
+    res.status(404).json({ error: "Referenced HR config not found" });
+    return false;
+  }
+  return true;
+}
+
+/**
  * Load `branch_id` for a record by primary key from `table` and apply
  * `assertBranchAllowed`. Returns true if the caller may operate on it,
  * otherwise sends a 403/404 response and returns false.

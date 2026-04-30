@@ -596,3 +596,161 @@ describe("HR shared catalogs — admin-only org-wide create (task #121)", () => 
     });
   });
 });
+
+describe("HR org-wide config FK in scope (task #122)", () => {
+  // hr_designations / hr_leave_types / hr_shifts are org-wide shared catalogs
+  // (task #115). On writes that consume these as foreign keys, the API must
+  // reject ids that point at another branch's row — otherwise a branch-A user
+  // could submit a branch-B-owned id and the resulting row would be created
+  // (then invisible to the branch-A UI, since the list endpoints filter by
+  // branchScopeWhereNullable).
+  //
+  // Branch-B-owned config rows (no equivalents seeded for B in beforeAll, so
+  // we craft them here once per describe block).
+  let leaveTypeBranchBId = 0;
+  let designationBranchBId = 0;
+  let shiftBranchBId = 0;
+
+  beforeAll(async () => {
+    const lt = await exec(sql`
+      INSERT INTO hr_leave_types (branch_id, name, code, annual_quota)
+      VALUES (${branchBId}, ${TAG + "-CLB"}, ${SHORT.slice(0,7) + "B"}, 7) RETURNING id
+    `);
+    leaveTypeBranchBId = Number((lt.rows[0] as any).id);
+    const dB = await exec(sql`
+      INSERT INTO hr_designations (branch_id, title, category, level)
+      VALUES (${branchBId}, ${TAG + "-desigB"}, 'general', 3) RETURNING id
+    `);
+    designationBranchBId = Number((dB.rows[0] as any).id);
+    const shB = await exec(sql`
+      INSERT INTO hr_shifts (branch_id, name, start_time, end_time)
+      VALUES (${branchBId}, ${TAG + "-shiftB"}, '11:00', '19:00') RETURNING id
+    `);
+    shiftBranchBId = Number((shB.rows[0] as any).id);
+  });
+
+  afterAll(async () => {
+    // PATCH tests below leave designation_id pointing at branch-A / org-wide
+    // designations on empAId/empBId; null them out so the outer afterAll can
+    // delete the designation rows without violating the FK.
+    await exec(sql`UPDATE hr_employees SET designation_id = NULL WHERE id IN (${empAId}, ${empBId})`);
+    if (leaveTypeBranchBId) await exec(sql`DELETE FROM hr_leave_types WHERE id = ${leaveTypeBranchBId}`);
+    if (designationBranchBId) await exec(sql`DELETE FROM hr_designations WHERE id = ${designationBranchBId}`);
+    if (shiftBranchBId) await exec(sql`DELETE FROM hr_shifts WHERE id = ${shiftBranchBId}`);
+  });
+
+  describe("POST /api/hr/leaves leaveTypeId", () => {
+    it("rejects a leaveTypeId owned by another branch (404) and does not insert", async () => {
+      const before = await exec(sql`SELECT count(*)::int AS c FROM hr_leaves WHERE branch_id = ${branchAId} AND leave_type_id = ${leaveTypeBranchBId}`);
+      await request().post("/api/hr/leaves").set("Authorization", `Bearer ${tokenA}`).send({
+        employeeId: empAId, leaveTypeId: leaveTypeBranchBId,
+        fromDate: "2099-01-01", toDate: "2099-01-01", days: "1", reason: "cross-branch fk",
+      }).expect(404);
+      const after = await exec(sql`SELECT count(*)::int AS c FROM hr_leaves WHERE branch_id = ${branchAId} AND leave_type_id = ${leaveTypeBranchBId}`);
+      expect(Number((after.rows[0] as any).c)).toBe(Number((before.rows[0] as any).c));
+    });
+    it("accepts an org-wide leaveTypeId (NULL branch)", async () => {
+      const r = await request().post("/api/hr/leaves").set("Authorization", `Bearer ${tokenA}`).send({
+        employeeId: empAId, leaveTypeId,
+        fromDate: "2099-02-01", toDate: "2099-02-01", days: "1", reason: "org-wide ok",
+      }).expect(201);
+      const newId = Number(r.body.id);
+      await exec(sql`DELETE FROM hr_leaves WHERE id = ${newId}`);
+    });
+    it("accepts the caller's own-branch leaveTypeId", async () => {
+      const r = await request().post("/api/hr/leaves").set("Authorization", `Bearer ${tokenA}`).send({
+        employeeId: empAId, leaveTypeId: leaveTypeBranchAId,
+        fromDate: "2099-03-01", toDate: "2099-03-01", days: "1", reason: "own branch ok",
+      }).expect(201);
+      const newId = Number(r.body.id);
+      await exec(sql`DELETE FROM hr_leaves WHERE id = ${newId}`);
+    });
+    it("404 for a non-existent leaveTypeId", async () => {
+      await request().post("/api/hr/leaves").set("Authorization", `Bearer ${tokenA}`).send({
+        employeeId: empAId, leaveTypeId: 99999999,
+        fromDate: "2099-04-01", toDate: "2099-04-01", days: "1", reason: "missing fk",
+      }).expect(404);
+    });
+  });
+
+  describe("POST /api/hr/duty-roster shiftId", () => {
+    it("rejects a shiftId owned by another branch (404) and does not insert", async () => {
+      const before = await exec(sql`SELECT count(*)::int AS c FROM hr_duty_roster WHERE branch_id = ${branchAId} AND shift_id = ${shiftBranchBId}`);
+      await request().post("/api/hr/duty-roster").set("Authorization", `Bearer ${tokenA}`).send({
+        employeeId: empAId, shiftId: shiftBranchBId, date: "2099-01-01",
+      }).expect(404);
+      const after = await exec(sql`SELECT count(*)::int AS c FROM hr_duty_roster WHERE branch_id = ${branchAId} AND shift_id = ${shiftBranchBId}`);
+      expect(Number((after.rows[0] as any).c)).toBe(Number((before.rows[0] as any).c));
+    });
+    it("accepts an org-wide shiftId (NULL branch)", async () => {
+      const r = await request().post("/api/hr/duty-roster").set("Authorization", `Bearer ${tokenA}`).send({
+        employeeId: empAId, shiftId: shiftOrgWideId, date: "2099-02-01",
+      }).expect(201);
+      const newId = Number(r.body.id);
+      await exec(sql`DELETE FROM hr_duty_roster WHERE id = ${newId}`);
+    });
+    it("accepts the caller's own-branch shiftId", async () => {
+      const r = await request().post("/api/hr/duty-roster").set("Authorization", `Bearer ${tokenA}`).send({
+        employeeId: empAId, shiftId: shiftBranchAId, date: "2099-03-01",
+      }).expect(201);
+      const newId = Number(r.body.id);
+      await exec(sql`DELETE FROM hr_duty_roster WHERE id = ${newId}`);
+    });
+  });
+
+  describe("POST /api/hr/employees designationId", () => {
+    let createdId = 0;
+    afterAll(async () => { if (createdId) await exec(sql`DELETE FROM hr_employees WHERE id = ${createdId}`); });
+
+    it("rejects a designationId owned by another branch (404) and does not insert", async () => {
+      const code = SHORT + "-fkA";
+      const before = await exec(sql`SELECT count(*)::int AS c FROM hr_employees WHERE first_name = ${code}`);
+      await request().post("/api/hr/employees").set("Authorization", `Bearer ${tokenA}`).send({
+        firstName: code, lastName: "X", dateOfJoining: "2099-01-01",
+        designationId: designationBranchBId,
+      }).expect(404);
+      const after = await exec(sql`SELECT count(*)::int AS c FROM hr_employees WHERE first_name = ${code}`);
+      expect(Number((after.rows[0] as any).c)).toBe(Number((before.rows[0] as any).c));
+    });
+    it("accepts an org-wide designationId (NULL branch)", async () => {
+      const code = SHORT + "-fkOk";
+      const r = await request().post("/api/hr/employees").set("Authorization", `Bearer ${tokenA}`).send({
+        firstName: code, lastName: "Y", dateOfJoining: "2099-01-01",
+        designationId: designationOrgWideId,
+      }).expect(201);
+      createdId = Number(r.body.id);
+    });
+  });
+
+  describe("PATCH /api/hr/employees/:id designationId", () => {
+    it("rejects re-pointing to another branch's designationId (404) and does not update", async () => {
+      const before = await exec(sql`SELECT designation_id FROM hr_employees WHERE id = ${empAId}`);
+      await request().patch(`/api/hr/employees/${empAId}`).set("Authorization", `Bearer ${tokenA}`).send({
+        designationId: designationBranchBId,
+      }).expect(404);
+      const after = await exec(sql`SELECT designation_id FROM hr_employees WHERE id = ${empAId}`);
+      expect((after.rows[0] as any).designation_id).toEqual((before.rows[0] as any).designation_id);
+    });
+    it("accepts an org-wide designationId on update", async () => {
+      await request().patch(`/api/hr/employees/${empAId}`).set("Authorization", `Bearer ${tokenA}`).send({
+        designationId: designationOrgWideId,
+      }).expect(200);
+      const after = await exec(sql`SELECT designation_id FROM hr_employees WHERE id = ${empAId}`);
+      expect(Number((after.rows[0] as any).designation_id)).toBe(designationOrgWideId);
+    });
+    it("accepts the caller's own-branch designationId on update", async () => {
+      await request().patch(`/api/hr/employees/${empAId}`).set("Authorization", `Bearer ${tokenA}`).send({
+        designationId: designationBranchAId,
+      }).expect(200);
+      const after = await exec(sql`SELECT designation_id FROM hr_employees WHERE id = ${empAId}`);
+      expect(Number((after.rows[0] as any).designation_id)).toBe(designationBranchAId);
+    });
+    it("org_admin may patch employee with a branch-owned designationId from any branch", async () => {
+      await request().patch(`/api/hr/employees/${empBId}`).set("Authorization", `Bearer ${tokenAdmin}`).send({
+        designationId: designationBranchAId,
+      }).expect(200);
+      const after = await exec(sql`SELECT designation_id FROM hr_employees WHERE id = ${empBId}`);
+      expect(Number((after.rows[0] as any).designation_id)).toBe(designationBranchAId);
+    });
+  });
+});
