@@ -86,6 +86,7 @@ import {
   getApiReplicaUptime,
   getApiSystemInfo,
   checkSystemHealth,
+  getRecentErrorCounts,
 } from "../services/public-api/system-status";
 import { authenticateToken } from "../middleware/auth";
 import emitter from "../realtime/realtimeEmitter";
@@ -2303,6 +2304,17 @@ router.get(
   requireRole("org_admin", "super_admin", "branch_admin"),
   async (_req, res) => {
     res.json(await checkSystemHealth());
+  }
+);
+
+// Recent 5xx counts on this replica over rolling 5/15 minute windows,
+// derived from an in-memory tracker (see middleware/request-log.ts).
+router.get(
+  "/public-api/system/recent-errors",
+  requireAuth,
+  requireRole("org_admin", "super_admin", "branch_admin"),
+  async (_req, res) => {
+    res.json(getRecentErrorCounts());
   }
 );
 

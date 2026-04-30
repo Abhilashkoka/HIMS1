@@ -6,6 +6,7 @@ import router from "./routes";
 import { logger } from "./lib/logger";
 import { globalApiLimiter } from "./middleware/rate-limit";
 import { rejectDuplicateQueryParams } from "./middleware/no-duplicate-query";
+import { recordResponseOutcomes } from "./middleware/request-log";
 import { InvalidQueryParamError } from "./lib/query";
 
 const app: Express = express();
@@ -65,6 +66,8 @@ app.use(
 );
 app.use(express.json());
 app.use(express.urlencoded({ extended: true }));
+
+app.use(recordResponseOutcomes());
 
 app.use("/api", globalApiLimiter, rejectDuplicateQueryParams(), router);
 

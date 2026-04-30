@@ -11,6 +11,7 @@ import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import {
   Activity,
+  AlertTriangle,
   CheckCircle2,
   XCircle,
   MinusCircle,
@@ -30,9 +31,6 @@ const API = import.meta.env.VITE_API_URL || "/api";
 
 // Wire payloads — kept in sync with the matching shapes in
 // artifacts/api-server/src/services/public-api/system-status.ts.
-// Defined inline (rather than imported across the workspace boundary)
-// so the page can render against partial shapes if the backend ever
-// adds optional fields without coordinating a UI deploy.
 interface SystemInfoPayload {
   nodeEnv: string;
   packageVersion: string | null;
@@ -65,6 +63,17 @@ interface SystemHealthPayload {
   ok: boolean;
 }
 
+interface RecentErrorsPayload {
+  last5mCount: number;
+  last15mCount: number;
+  windowShortMs: number;
+  windowLongMs: number;
+  alertThreshold: number;
+  observedSinceMs: number;
+  capacityReached: boolean;
+  replicaId: string | null;
+}
+
 async function jsonFetch<T>(url: string): Promise<T> {
   const res = await authFetch(`${API}${url}`);
   if (!res.ok) throw new Error(`Request failed (${res.status})`);
@@ -86,6 +95,24 @@ function formatAbsoluteTime(iso: string | null | undefined): string {
   const d = new Date(iso);
   if (Number.isNaN(d.getTime())) return "—";
   return d.toLocaleString();
+}
+
+function formatWindowLabel(ms: number): string {
+  if (!Number.isFinite(ms) || ms <= 0) return "—";
+  const minutes = Math.round(ms / 60_000);
+  if (minutes >= 60) return `${Math.round(minutes / 60)}h`;
+  return `${minutes}m`;
+}
+
+function formatObservedFor(ms: number): string {
+  if (!Number.isFinite(ms) || ms < 0) return "0s";
+  const totalSeconds = Math.floor(ms / 1000);
+  if (totalSeconds < 60) return `${totalSeconds}s`;
+  const totalMinutes = Math.floor(totalSeconds / 60);
+  if (totalMinutes < 60) return `${totalMinutes}m`;
+  const hours = Math.floor(totalMinutes / 60);
+  const mins = totalMinutes % 60;
+  return mins > 0 ? `${hours}h ${mins}m` : `${hours}h`;
 }
 
 function NodeEnvBadge({ env }: { env: string }) {
@@ -238,9 +265,19 @@ export default function SystemStatus() {
     retry: 1,
   });
 
+  const recentErrorsQuery = useQuery<RecentErrorsPayload>({
+    queryKey: ["public-api-system-recent-errors"],
+    queryFn: () => jsonFetch<RecentErrorsPayload>("/public-api/system/recent-errors"),
+    enabled: isAdmin,
+    refetchInterval: 30_000,
+    staleTime: 15_000,
+    retry: 1,
+  });
+
   const refresh = () => {
     void infoQuery.refetch();
     void healthQuery.refetch();
+    void recentErrorsQuery.refetch();
   };
 
   const aggregate = useMemo<"ok" | "degraded" | "loading">(() => {
@@ -263,6 +300,9 @@ export default function SystemStatus() {
 
   const info = infoQuery.data;
   const health = healthQuery.data;
+  const recentErrors = recentErrorsQuery.data;
+  const isErrorBudgetExceeded =
+    !!recentErrors && recentErrors.last5mCount >= recentErrors.alertThreshold && recentErrors.last5mCount > 0;
 
   return (
     <div className="p-4 lg:p-6 space-y-4 max-w-5xl">
@@ -311,13 +351,13 @@ export default function SystemStatus() {
             variant="outline"
             size="sm"
             onClick={refresh}
-            disabled={infoQuery.isFetching || healthQuery.isFetching}
+            disabled={infoQuery.isFetching || healthQuery.isFetching || recentErrorsQuery.isFetching}
             data-testid="button-refresh-system-status"
           >
             <RefreshCw
               className={
                 "h-3.5 w-3.5 mr-1.5" +
-                (infoQuery.isFetching || healthQuery.isFetching ? " animate-spin" : "")
+                (infoQuery.isFetching || healthQuery.isFetching || recentErrorsQuery.isFetching ? " animate-spin" : "")
               }
             />
             Refresh
@@ -466,6 +506,111 @@ export default function SystemStatus() {
                 }
                 testId="check-ai-service"
               />
+            </div>
+          )}
+        </CardContent>
+      </Card>
+
+      {/* Recent 5xx volume on this replica over the last 5/15 minutes. */}
+      <Card data-testid="card-recent-errors">
+        <CardHeader>
+          <CardTitle className="text-base flex items-center gap-2">
+            <AlertTriangle className="h-4 w-4 text-muted-foreground" />
+            Recent server errors
+          </CardTitle>
+          <CardDescription>
+            5xx responses served by this replica over the last{" "}
+            {recentErrors ? formatWindowLabel(recentErrors.windowShortMs) : "5m"}{" "}
+            and{" "}
+            {recentErrors ? formatWindowLabel(recentErrors.windowLongMs) : "15m"}.
+          </CardDescription>
+        </CardHeader>
+        <CardContent className="text-sm">
+          {recentErrorsQuery.isLoading && (
+            <div className="text-muted-foreground" data-testid="text-recent-errors-loading">
+              Loading recent error counts…
+            </div>
+          )}
+          {recentErrorsQuery.isError && (
+            <div className="text-destructive text-sm" data-testid="text-recent-errors-error">
+              Failed to load recent errors: {(recentErrorsQuery.error as Error).message}
+            </div>
+          )}
+          {recentErrors && (
+            <div className="space-y-3" data-testid="recent-errors-body">
+              <div className="flex flex-wrap items-end gap-x-8 gap-y-3">
+                <div data-testid="recent-errors-short">
+                  <div className="text-xs uppercase tracking-wide text-muted-foreground">
+                    Last {formatWindowLabel(recentErrors.windowShortMs)}
+                  </div>
+                  <div className="flex items-center gap-2 mt-1">
+                    <span
+                      className="text-2xl font-semibold tabular-nums"
+                      data-testid="text-last-5m-count"
+                    >
+                      {recentErrors.last5mCount}
+                    </span>
+                    {isErrorBudgetExceeded ? (
+                      <Badge
+                        variant="destructive"
+                        className="inline-flex items-center gap-1"
+                        data-testid="badge-recent-errors-status"
+                      >
+                        <AlertTriangle className="h-3 w-3" /> At/above threshold
+                      </Badge>
+                    ) : (
+                      <Badge
+                        variant="outline"
+                        className="text-muted-foreground inline-flex items-center gap-1"
+                        data-testid="badge-recent-errors-status"
+                      >
+                        <CheckCircle2 className="h-3 w-3" /> Within threshold
+                      </Badge>
+                    )}
+                  </div>
+                  <div className="text-xs text-muted-foreground mt-1">
+                    Threshold:{" "}
+                    <span className="tabular-nums" data-testid="text-alert-threshold">
+                      {recentErrors.alertThreshold}
+                    </span>{" "}
+                    in {formatWindowLabel(recentErrors.windowShortMs)}
+                  </div>
+                </div>
+                <div data-testid="recent-errors-long">
+                  <div className="text-xs uppercase tracking-wide text-muted-foreground">
+                    Last {formatWindowLabel(recentErrors.windowLongMs)}
+                  </div>
+                  <div className="flex items-center gap-2 mt-1">
+                    <span
+                      className="text-2xl font-semibold tabular-nums"
+                      data-testid="text-last-15m-count"
+                    >
+                      {recentErrors.last15mCount}
+                    </span>
+                  </div>
+                </div>
+              </div>
+              {recentErrors.observedSinceMs < recentErrors.windowLongMs && (
+                <div
+                  className="text-xs text-muted-foreground"
+                  data-testid="text-recent-errors-warmup"
+                >
+                  This replica has only been observing for{" "}
+                  {formatObservedFor(recentErrors.observedSinceMs)} —
+                  counts cover process uptime so far, not a full
+                  {" "}{formatWindowLabel(recentErrors.windowLongMs)} window.
+                </div>
+              )}
+              {recentErrors.capacityReached && (
+                <div
+                  className="text-xs text-muted-foreground"
+                  data-testid="text-recent-errors-capped"
+                >
+                  In-memory buffer reached capacity — the count is a
+                  lower bound. A sustained burst of errors has
+                  pushed older samples out.
+                </div>
+              )}
             </div>
           )}
         </CardContent>

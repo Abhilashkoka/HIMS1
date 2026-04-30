@@ -1,4 +1,4 @@
-import { describe, it, expect, beforeAll, afterAll, vi } from "vitest";
+import { describe, it, expect, beforeAll, beforeEach, afterAll, vi } from "vitest";
 import http from "http";
 
 // Mock auth middleware so the route is reachable without a real JWT.
@@ -23,7 +23,13 @@ import {
   getApiReplicaUptime,
   getApiSystemInfo,
   checkSystemHealth,
+  getRecentErrorCounts,
 } from "../services/public-api/system-status";
+import {
+  recordResponseOutcomes,
+  recordServerError,
+  __resetRecentErrorsTrackerForTests,
+} from "../middleware/request-log";
 
 function makeApp() {
   const app = express();
@@ -356,6 +362,186 @@ describe("Task #541: GET /public-api/system/health", () => {
     } finally {
       if (prev === undefined) delete process.env["REDIS_URL"];
       else process.env["REDIS_URL"] = prev;
+    }
+  });
+});
+
+describe("Task #608: in-memory recent 5xx tracker", () => {
+  beforeEach(() => {
+    __resetRecentErrorsTrackerForTests();
+  });
+
+  it("returns a fixed-shape payload with both windows, threshold, and replica id", () => {
+    const out = getRecentErrorCounts();
+    expect(Object.keys(out).sort()).toEqual([
+      "alertThreshold",
+      "capacityReached",
+      "last15mCount",
+      "last5mCount",
+      "observedSinceMs",
+      "replicaId",
+      "windowLongMs",
+      "windowShortMs",
+    ]);
+    expect(out.windowShortMs).toBe(5 * 60 * 1000);
+    expect(out.windowLongMs).toBe(15 * 60 * 1000);
+    expect(out.last5mCount).toBe(0);
+    expect(out.last15mCount).toBe(0);
+    expect(out.capacityReached).toBe(false);
+    expect(out.observedSinceMs).toBeGreaterThanOrEqual(0);
+    expect(typeof out.alertThreshold).toBe("number");
+    expect(out.alertThreshold).toBeGreaterThanOrEqual(0);
+  });
+
+  it("counts only 5xx responses, skipping 2xx/3xx/4xx", async () => {
+    const app = express();
+    app.use(recordResponseOutcomes());
+    app.get("/ok", (_req, res) => { res.status(200).end(); });
+    app.get("/redirect", (_req, res) => { res.status(302).set("Location", "/ok").end(); });
+    app.get("/notfound", (_req, res) => { res.status(404).end(); });
+    app.get("/boom", (_req, res) => { res.status(500).end(); });
+    app.get("/badgw", (_req, res) => { res.status(502).end(); });
+
+    await request(app).get("/ok").expect(200);
+    await request(app).get("/redirect").expect(302);
+    await request(app).get("/notfound").expect(404);
+    await request(app).get("/boom").expect(500);
+    await request(app).get("/badgw").expect(502);
+    // Flush a microtask so res.on("finish") handlers have settled.
+    await new Promise((r) => setImmediate(r));
+
+    const out = getRecentErrorCounts();
+    expect(out.last5mCount).toBe(2);
+    expect(out.last15mCount).toBe(2);
+  });
+
+  it("drops samples older than 15 minutes from the long window count", () => {
+    const now = 1_700_000_000_000;
+    recordServerError(now - 20 * 60 * 1000); // pruned
+    recordServerError(now - 10 * 60 * 1000); // long window only
+    recordServerError(now - 1 * 60 * 1000);  // both windows
+
+    const out = getRecentErrorCounts(now);
+    expect(out.last5mCount).toBe(1);
+    expect(out.last15mCount).toBe(2);
+  });
+
+  it("respects API_RECENT_ERRORS_ALERT_THRESHOLD env override and falls back when malformed", () => {
+    const prev = process.env["API_RECENT_ERRORS_ALERT_THRESHOLD"];
+    try {
+      delete process.env["API_RECENT_ERRORS_ALERT_THRESHOLD"];
+      const def = getRecentErrorCounts();
+      expect(def.alertThreshold).toBe(5);
+
+      process.env["API_RECENT_ERRORS_ALERT_THRESHOLD"] = "12";
+      expect(getRecentErrorCounts().alertThreshold).toBe(12);
+
+      process.env["API_RECENT_ERRORS_ALERT_THRESHOLD"] = "0";
+      expect(getRecentErrorCounts().alertThreshold).toBe(0);
+
+      process.env["API_RECENT_ERRORS_ALERT_THRESHOLD"] = "not-a-number";
+      expect(getRecentErrorCounts().alertThreshold).toBe(5);
+
+      process.env["API_RECENT_ERRORS_ALERT_THRESHOLD"] = "-3";
+      expect(getRecentErrorCounts().alertThreshold).toBe(5);
+    } finally {
+      if (prev === undefined) delete process.env["API_RECENT_ERRORS_ALERT_THRESHOLD"];
+      else process.env["API_RECENT_ERRORS_ALERT_THRESHOLD"] = prev;
+    }
+  });
+
+  it("flips capacityReached once the buffer overflows", () => {
+    __resetRecentErrorsTrackerForTests(3);
+    expect(getRecentErrorCounts().capacityReached).toBe(false);
+    recordServerError();
+    recordServerError();
+    recordServerError();
+    expect(getRecentErrorCounts().capacityReached).toBe(false);
+    recordServerError();
+    expect(getRecentErrorCounts().capacityReached).toBe(true);
+  });
+
+  it("snapshot is fast — under 50ms even with a near-full buffer", () => {
+    __resetRecentErrorsTrackerForTests(5_000);
+    const now = Date.now();
+    for (let i = 0; i < 5_000; i++) {
+      recordServerError(now - Math.floor((i / 5000) * 14 * 60 * 1000));
+    }
+    const t0 = Date.now();
+    getRecentErrorCounts(now);
+    const elapsed = Date.now() - t0;
+    expect(elapsed).toBeLessThan(50);
+  });
+});
+
+describe("Task #608: GET /public-api/system/recent-errors", () => {
+  let server: http.Server;
+  let baseUrl: string;
+
+  beforeAll(async () => {
+    const app = makeApp();
+    server = http.createServer(app);
+    await new Promise<void>((resolve) => server.listen(0, resolve));
+    const addr = server.address();
+    if (addr && typeof addr === "object") {
+      baseUrl = `http://127.0.0.1:${addr.port}`;
+    }
+  });
+
+  afterAll(async () => {
+    await new Promise<void>((resolve) => server.close(() => resolve()));
+  });
+
+  it("returns 200 with the documented payload shape", async () => {
+    __resetRecentErrorsTrackerForTests();
+    const res = await request(baseUrl).get("/api/public-api/system/recent-errors");
+    expect(res.status).toBe(200);
+    expect(Object.keys(res.body).sort()).toEqual([
+      "alertThreshold",
+      "capacityReached",
+      "last15mCount",
+      "last5mCount",
+      "observedSinceMs",
+      "replicaId",
+      "windowLongMs",
+      "windowShortMs",
+    ]);
+    expect(typeof res.body.last5mCount).toBe("number");
+    expect(typeof res.body.last15mCount).toBe("number");
+    expect(typeof res.body.alertThreshold).toBe("number");
+    expect(typeof res.body.capacityReached).toBe("boolean");
+    expect(typeof res.body.observedSinceMs).toBe("number");
+  });
+
+  it("reflects directly recorded 5xx samples in the response counts", async () => {
+    __resetRecentErrorsTrackerForTests();
+    const before = await request(baseUrl).get("/api/public-api/system/recent-errors");
+    expect(before.body.last5mCount).toBe(0);
+    expect(before.body.last15mCount).toBe(0);
+
+    recordServerError();
+    recordServerError();
+    recordServerError();
+
+    const after = await request(baseUrl).get("/api/public-api/system/recent-errors");
+    expect(after.body.last5mCount).toBe(3);
+    expect(after.body.last15mCount).toBe(3);
+  });
+
+  it("echoes API_REPLICA_ID so the card agrees with /system/info", async () => {
+    __resetRecentErrorsTrackerForTests();
+    const prev = process.env["API_REPLICA_ID"];
+    try {
+      process.env["API_REPLICA_ID"] = "  api-pod-9  ";
+      const res = await request(baseUrl).get("/api/public-api/system/recent-errors");
+      expect(res.body.replicaId).toBe("api-pod-9");
+
+      delete process.env["API_REPLICA_ID"];
+      const res2 = await request(baseUrl).get("/api/public-api/system/recent-errors");
+      expect(res2.body.replicaId).toBeNull();
+    } finally {
+      if (prev === undefined) delete process.env["API_REPLICA_ID"];
+      else process.env["API_REPLICA_ID"] = prev;
     }
   });
 });

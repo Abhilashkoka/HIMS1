@@ -33,6 +33,14 @@ import { sql } from "drizzle-orm";
 import { promises as fs } from "fs";
 import path from "path";
 import { getCacheAdapter } from "../../lib/cache";
+import {
+  getRecentErrorCounts,
+  type RecentErrorCounts,
+} from "../../middleware/request-log";
+
+// Re-exported so callers have a single import surface for system-status helpers.
+export { getRecentErrorCounts };
+export type { RecentErrorCounts };
 
 const API_PROCESS_STARTED_AT_MS = Date.now();
 
