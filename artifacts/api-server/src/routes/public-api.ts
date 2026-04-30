@@ -52,6 +52,7 @@ import {
   upsertSavedView,
   deleteSavedView,
   deleteSharedSavedView,
+  undoDeleteSavedView,
   getSharedViewAuthor,
   setSharedViewPref,
   setSharedViewPrefsBulk,
@@ -869,7 +870,7 @@ router.delete(
         res.status(403).json({ error: "forbidden" });
         return;
       }
-      const removed = await deleteSharedSavedView(orgIdOf(req), name);
+      const removed = await deleteSharedSavedView(orgIdOf(req), name, userId);
       if (removed === null) { res.status(404).json({ error: "not_found" }); return; }
       // Only notify other admins when the deleter is NOT the original
       // author — an admin removing their own published view doesn't
@@ -888,12 +889,70 @@ router.delete(
           snapshot: removed.snapshot,
         });
       }
-      res.json({ ok: true });
+      // Task #614: hand back the one-shot `undoToken` so the chip-row
+      // toast can render an "Undo (Ns) → Expired" affordance just
+      // like the Default-view history clear flow already does. The
+      // token is scoped to the caller (org_id + user_id) and one-
+      // shot — see `undoDeleteSavedView` for the per-failure-mode
+      // copy the toast picks up.
+      res.json({ ok: true, undoToken: removed.undoToken });
       return;
     }
-    const ok = await deleteSavedView(orgIdOf(req), userId, name);
-    if (!ok) { res.status(404).json({ error: "not_found" }); return; }
-    res.json({ ok: true });
+    const result = await deleteSavedView(orgIdOf(req), userId, name);
+    if (!result.ok) { res.status(404).json({ error: "not_found" }); return; }
+    // Task #614: same `undoToken` contract as the shared-view branch
+    // above so the frontend doesn't have to branch on scope.
+    res.json({ ok: true, undoToken: result.undoToken });
+  }
+);
+
+// Task #614 — companion to the chip-row DELETE above. Re-inserts the
+// row that was just deleted, keyed by the one-shot `token` the
+// DELETE handed back. Per-user gate is enforced server-side
+// (token + JWT must agree on orgId+userId) so a leaked token can't
+// be replayed under another admin's session.
+//
+// Three distinct "this won't work" cases collapse to HTTP 410, plus
+// one 409 case for a name conflict, mirroring the Default-view
+// history undo route's discriminated error contract:
+//   - undo_expired   → row existed for this admin but past expires_at
+//                      (the only failure an honest admin will hit)
+//   - undo_consumed  → no row matches the token at all (already used,
+//                      or bogus / stale from a second tab)
+//   - undo_not_yours → row exists but belongs to a different admin
+//                      (cross-user replay; the row stays in place so
+//                      the rightful owner can still claim it)
+//   - undo_name_taken → staging row was valid but a chip with the
+//                       same name has been re-created in the
+//                       meantime, so the re-INSERT would PK-conflict.
+//                       Returned as 409 to distinguish "the window
+//                       hasn't moved" from the 410 expiry codes.
+router.post(
+  "/public-api/webhooks/saved-views/undo",
+  requireAuth,
+  requireRole("org_admin", "super_admin", "branch_admin"),
+  async (req, res) => {
+    const userId = userIdOf(req);
+    if (userId == null) { res.status(401).json({ error: "no_user" }); return; }
+    const token = String(req.body?.token ?? "").trim();
+    if (!token) {
+      res.status(400).json({ error: "token_required" });
+      return;
+    }
+    const result = await undoDeleteSavedView(orgIdOf(req), userId, token);
+    if (!result.ok) {
+      if (result.reason === "name_taken") {
+        res.status(409).json({ error: "undo_name_taken" });
+        return;
+      }
+      const errorCode =
+        result.reason === "expired" ? "undo_expired"
+        : result.reason === "not_yours" ? "undo_not_yours"
+        : "undo_consumed";
+      res.status(410).json({ error: errorCode });
+      return;
+    }
+    res.json({ ok: true, scope: result.scope, name: result.name });
   }
 );
 

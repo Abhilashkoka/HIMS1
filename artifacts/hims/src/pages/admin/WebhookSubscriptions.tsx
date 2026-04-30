@@ -3865,6 +3865,78 @@ export default function WebhookSubscriptions() {
       noteSyncFailure({ type: "replace", views });
     },
   });
+  // Task #614 — companion mutation: posts the one-shot undo token
+  // returned by the chip-row DELETE so the just-deleted saved view
+  // can be restored within the recovery window. Mirrors the
+  // `undoClearDefaultViewHistoryMut` shape so the two recovery
+  // flows on this page read consistently. Failure-mode mapping
+  // (410 expired/consumed/not_yours, 409 name_taken) lines up with
+  // the server's discriminated error contract for
+  // POST /saved-views/undo.
+  const undoDeleteSavedViewMut = useMutation({
+    mutationFn: (undoToken: string) =>
+      jsonFetch<{ ok: true; scope: "user" | "org"; name: string }>(
+        "/public-api/webhooks/saved-views/undo",
+        {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ token: undoToken }),
+        },
+      ),
+    onSuccess: (data) => {
+      // The pending-delete tombstone for this row is normally only
+      // released by the post-DELETE refetch effect once it observes
+      // the row absent (Task #339). On undo we want the restored
+      // chip to appear *immediately* in the next merged refetch — if
+      // we leave the tombstone in place, mergeSavedViews would
+      // filter the just-restored row back out until its 10s safety
+      // timer fires, briefly making it look like the undo failed.
+      // Release first, *then* invalidate so the in-flight refetch
+      // sees a clean slate.
+      releasePendingDeleteTombstone(`${data.name}|${data.scope}`);
+      // Refetch the saved-views list so the restored chip slots
+      // back into its original position (the server preserved
+      // `sort_order` in the staging snapshot).
+      qc.invalidateQueries({ queryKey: ["public-api-webhooks-saved-views"] });
+      toast({
+        title: "Saved view restored",
+        description:
+          data.scope === "org"
+            ? `Brought back the shared chip “${data.name}”.`
+            : `Brought back “${data.name}”.`,
+      });
+    },
+    onError: (e: Error) => {
+      // jsonFetch surfaces the server's `error` code as the Error
+      // message, so we exact-match each known failure code to a
+      // tailored line and fall back to the raw message otherwise
+      // (network blip, 5xx, etc).
+      let description = e.message;
+      if (e.message === "undo_expired") {
+        description =
+          "The undo window has expired — that chip is gone for good.";
+      } else if (e.message === "undo_consumed") {
+        // Covers both "already restored" (likely from a second tab)
+        // and "this token was never staged" (typo / stale link).
+        description =
+          "That undo has already been used (or the link is no longer valid). The chip row is up to date.";
+      } else if (e.message === "undo_not_yours") {
+        description =
+          "That undo link belongs to a different admin and can't be used from this account.";
+      } else if (e.message === "undo_name_taken") {
+        // Edge case: the admin re-saved a chip with the same name
+        // before clicking Undo. The server refuses rather than
+        // silently overwriting the freshly-saved chip.
+        description =
+          "A chip with that name already exists again — rename it first if you still want the original back.";
+      }
+      toast({
+        title: "Couldn't undo the delete",
+        description,
+        variant: "destructive",
+      });
+    },
+  });
   const deleteViewMut = useMutation({
     mutationFn: ({ name, scope }: { name: string; scope: "user" | "org" }) => {
       // Task #373: see upsertViewMut.mutationFn — a fresh delete
@@ -3872,7 +3944,13 @@ export default function WebhookSubscriptions() {
       cancelledOpKeysRef.current.delete(
         syncOpId({ type: "delete", name, scope }),
       );
-      return jsonFetch<{ ok: true }>(
+      // Task #614: the DELETE response now carries an `undoToken`
+      // (or null when the row was already gone). The toast in
+      // onSuccess wires that token into the shared
+      // <UndoCountdownAction /> so admins who reflexively confirmed
+      // the row's X get the same recovery affordance as the
+      // Default-view history clear flow.
+      return jsonFetch<{ ok: true; undoToken: string | null }>(
         `/public-api/webhooks/saved-views/${encodeURIComponent(name)}${
           scope === "org" ? "?scope=org" : ""
         }`,
@@ -3892,7 +3970,7 @@ export default function WebhookSubscriptions() {
     onMutate: (vars) => {
       addPendingDeleteTombstone(`${vars.name}|${vars.scope}`);
     },
-    onSuccess: (_data, vars) => {
+    onSuccess: (data, vars) => {
       // Optimistic local trim; the invalidate below re-syncs the truth.
       // Other rows' __optimistic flags are intentionally preserved so a
       // concurrent in-flight save on a different chip survives this
@@ -3906,6 +3984,38 @@ export default function WebhookSubscriptions() {
       // Task #326: clear ONLY this delete op — earlier failed ops on
       // other views must keep retrying.
       clearSyncOp({ type: "delete", name: vars.name, scope: vars.scope });
+      // Task #614 — wrap a recovery toast around the delete when the
+      // server staged an undo token. Reuses the same shared
+      // <UndoCountdownAction /> the Default-view history clear flow
+      // uses so both destructive admin actions on this page share
+      // one "Undo (Ns) → Expired" affordance. The visible
+      // countdown's auto-dismiss is sized to UNDO_TOAST_DISMISS_MS,
+      // which the server also uses for the staging row's
+      // expires_at — so a click on the Expired second 410s rather
+      // than appearing to half-work.
+      if (data.undoToken) {
+        const undoToken = data.undoToken;
+        const t = toast({
+          title:
+            vars.scope === "org"
+              ? "Shared view deleted"
+              : "Saved view deleted",
+          description: `Removed “${vars.name}”.`,
+          action: (
+            <UndoCountdownAction
+              seconds={UNDO_COUNTDOWN_SECONDS}
+              dismissMs={UNDO_TOAST_DISMISS_MS}
+              altText={`Undo deleting the saved view ${vars.name}`}
+              onUndo={() => {
+                t.dismiss();
+                undoDeleteSavedViewMut.mutate(undoToken);
+              }}
+              onDismiss={() => t.dismiss()}
+              testId={`button-undo-delete-saved-view-${vars.scope}`}
+            />
+          ),
+        });
+      }
     },
     onError: (_e: Error, vars) => {
       // The DELETE failed, so the row is still alive on the server.

@@ -222,7 +222,14 @@ describe("Task #294: per-user webhook saved views", () => {
       .delete(`/api/public-api/webhooks/saved-views/${encodeURIComponent("Acme partner")}`)
       .set("Authorization", `Bearer ${userATokenLaptop}`);
     expect(del.status).toBe(200);
-    expect(del.body).toEqual({ ok: true });
+    // Task #614: DELETE now returns a one-shot `undoToken` alongside
+    // `ok: true`. The exact value is random per request, so we just
+    // assert it's a non-empty string here; dedicated coverage for
+    // the undo round-trip lives in
+    // `webhook-saved-views-undo.integration.test.ts`.
+    expect(del.body.ok).toBe(true);
+    expect(typeof del.body.undoToken).toBe("string");
+    expect((del.body.undoToken as string).length).toBeGreaterThan(0);
 
     const r = await request()
       .get("/api/public-api/webhooks/saved-views")
