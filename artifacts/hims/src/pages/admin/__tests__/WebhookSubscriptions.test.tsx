@@ -1,4 +1,5 @@
 import { describe, it, expect, beforeEach, afterEach, vi } from "vitest";
+import type { ReactElement, ReactNode } from "react";
 import { render, screen, cleanup, fireEvent, within, waitFor, act } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
@@ -191,6 +192,16 @@ let pinnedReorderHandler:
   | ((names: string[]) => Promise<Response>)
   | null = null;
 
+// Per-test handlers for the chip-row "Unhide all" bulk PUT and its
+// matching `/shared-prefs-bulk/undo` POST. Default `null`; the
+// centralized authFetch mock falls back to a benign `{ rows: [] }`.
+let sharedPrefsBulkHandler:
+  | ((body: { names: string[]; hidden: boolean }) => Promise<Response>)
+  | null = null;
+let sharedPrefsBulkUndoHandler:
+  | ((body: { token: string }) => Promise<Response>)
+  | null = null;
+
 // Task #480: mock-owned store of shared (org-scope) saved views,
 // mirroring the real server's separate shared-rows table. The
 // page's localStorage write-through cache only owns personal rows
@@ -371,6 +382,29 @@ vi.mock("@/lib/authFetch", () => ({
     if (url.includes("/public-api/webhooks/filter-rescue-events/top")) {
       return json(filterRescueTopResponse);
     }
+    if (
+      url.includes(
+        "/public-api/webhooks/filter-rescue-events/retention-stats",
+      )
+    ) {
+      return json({
+        retentionDays: 90,
+        purgeIntervalMs: 24 * 60 * 60_000,
+        lastPurgeAt: null,
+        lastPurgeCleared: 0,
+        totalEvents: 0,
+        oldestEventAt: null,
+        processUptimeMs: 0,
+        lastTickStatus: null,
+        lastTickAt: null,
+        lastTickError: null,
+        consecutiveFailures: 0,
+        purgerDisarmed: false,
+      });
+    }
+    if (url.includes("/admin/webhook-filter-rescue-digest-log")) {
+      return json({ entries: [] });
+    }
     if (url.includes("/public-api/webhooks/filter-rescue-events")) {
       if (method === "POST") {
         try {
@@ -390,12 +424,37 @@ vi.mock("@/lib/authFetch", () => ({
     // the page renders cleanly. Tests that need to assert non-blank
     // server-side filters can still override this in future work.
     if (url.includes("/audit-history/filters")) {
+      // `fromDate` / `toDate` keep the page's `activeHistoryFilters`
+      // hydration safe once the audit-filters query has settled.
       return json({
-        filters: { actorUserId: null, viewName: "", action: "all" },
+        filters: {
+          actorUserId: null,
+          viewName: "",
+          action: "all",
+          fromDate: "",
+          toDate: "",
+        },
       });
     }
     if (url.includes("/retention-stats")) return json(retentionStats);
     if (url.includes("/deliveries")) return json(deliveriesListResponse);
+    // Match the more-specific sweep-stats URL BEFORE the catch-all
+    // `/default-view` branch so the undo-staging sub-card receives
+    // a well-typed payload (it reads `data.totalStagingRows`).
+    if (url.includes("/default-view-undo/sweep-stats")) {
+      return json({
+        sweepIntervalMs: 60_000,
+        undoWindowMs: 5 * 60_000,
+        lastRanAt: null,
+        lastSuccess: null,
+        lastCleared: 0,
+        lastDurationMs: 0,
+        lastError: null,
+        totalStagingRows: 0,
+        oldestExpiresAt: null,
+        processUptimeMs: 0,
+      });
+    }
     if (url.includes("/default-view")) return json(defaultViewResponse);
     // Task #331: shared-pin reorder PUT — must be matched BEFORE the
     // generic /saved-views CRUD block below since its URL also
@@ -406,6 +465,24 @@ vi.mock("@/lib/authFetch", () => ({
       const body = init?.body ? JSON.parse(String(init.body)) : {};
       const names: string[] = Array.isArray(body.names) ? body.names : [];
       return pinnedReorderHandler(names);
+    }
+    // /undo first — the suffix also satisfies `/shared-prefs-bulk`.
+    // Default empty replies keep stray hits from crashing the page.
+    if (url.includes("/saved-views/shared-prefs-bulk/undo")) {
+      if (sharedPrefsBulkUndoHandler) {
+        const body = init?.body ? JSON.parse(String(init.body)) : {};
+        return sharedPrefsBulkUndoHandler(body);
+      }
+      return json({ ok: true, restored: 0, rows: [] });
+    }
+    if (url.includes("/saved-views/shared-prefs-bulk")) {
+      if (sharedPrefsBulkHandler) {
+        const body = init?.body ? JSON.parse(String(init.body)) : {};
+        const names: string[] = Array.isArray(body.names) ? body.names : [];
+        const hidden: boolean = body.hidden === true;
+        return sharedPrefsBulkHandler({ names, hidden });
+      }
+      return json({ rows: [] });
     }
     // Task #315: shared-view audit history endpoint. Match before the
     // generic /saved-views handler below so the events sub-path doesn't
@@ -685,6 +762,8 @@ describe("WebhookSubscriptions retention staleness", () => {
     // Task #331: reset the pinned-reorder PUT handler so unrelated
     // tests fall back through to the catch-all `{}` response again.
     pinnedReorderHandler = null;
+    sharedPrefsBulkHandler = null;
+    sharedPrefsBulkUndoHandler = null;
     // Task #484: reset rescue-banner instrumentation captures + the
     // top-3 panel fixture so unrelated tests don't see leftover
     // events or combos in their assertions. Also reset the role
@@ -7141,4 +7220,282 @@ describe("WebhookSubscriptions realtime offline indicator", () => {
       ).toBeInTheDocument();
     });
   });
+});
+
+// RTL coverage for the chip-row "Unhide all" undo toast wired up in
+// WebhookSubscriptions.tsx. The server contract is already pinned by
+// the integration tests in
+// artifacts/api-server/src/__tests__/webhook-saved-views-prefs.integration.test.ts;
+// this suite locks down the matching client wiring.
+describe("Task #676: chip-row Unhide-all undo toast wiring", () => {
+  beforeEach(() => {
+    vi.useRealTimers();
+    vi.setSystemTime(NOW);
+    window.localStorage.clear();
+    mockSharedRows = null;
+    // The success path does `const t = toast({...}); ... t.dismiss()`
+    // when the user clicks Undo, so the spy must return a richer
+    // useToast-shaped object instead of the default `undefined`.
+    toastSpy.mockImplementation(() => ({
+      id: "toast-id",
+      dismiss: vi.fn(),
+      update: vi.fn(),
+    }));
+    // jsdom doesn't implement scrollIntoView or the pointer-capture
+    // APIs Radix's dialog/toast pull from the Pointer Events spec.
+    const protoAny = Element.prototype as unknown as Record<
+      string,
+      unknown
+    >;
+    if (typeof protoAny.scrollIntoView !== "function") {
+      protoAny.scrollIntoView = () => {};
+    }
+    if (typeof protoAny.hasPointerCapture !== "function") {
+      protoAny.hasPointerCapture = () => false;
+    }
+    if (typeof protoAny.releasePointerCapture !== "function") {
+      protoAny.releasePointerCapture = () => {};
+    }
+  });
+
+  afterEach(() => {
+    cleanup();
+    sharedPrefsBulkHandler = null;
+    sharedPrefsBulkUndoHandler = null;
+    mockSharedRows = null;
+    window.localStorage.clear();
+    toastSpy.mockReset();
+    vi.useRealTimers();
+    vi.clearAllMocks();
+  });
+
+  // Two hidden shared rows: above the `hiddenShared.length > 1` gate
+  // that surfaces "Unhide all", below UNHIDE_ALL_CONFIRM_THRESHOLD (5)
+  // so the click goes straight through the bulk mutation.
+  function seedHiddenSharedRows(names: string[]): void {
+    const seeded = names.map((name) => ({
+      name,
+      subSort: null,
+      minMb: "",
+      minRows: "",
+      subUrlQuery: "",
+      scope: "org",
+      pinned: false,
+      hidden: true,
+      authorUserId: 2,
+      authorName: "Other",
+    }));
+    window.localStorage.setItem(
+      "hims.webhookSubs.savedViews",
+      JSON.stringify(seeded),
+    );
+  }
+
+  // The toast `action` element produced by the page is a bare
+  // <UndoCountdownAction />, which renders a Radix ToastAction. Radix
+  // requires a Toast.Root inside a ToastProvider for Action to mount,
+  // so we wrap the captured element here. Mirrors the harness used by
+  // the unit-level test in components/ui/__tests__/undo-countdown-action.test.tsx.
+  async function mountToastAction(action: ReactNode) {
+    const ToastPrimitives = await import("@radix-ui/react-toast");
+    return render(
+      <ToastPrimitives.Provider>
+        <ToastPrimitives.Root open>{action as ReactElement}</ToastPrimitives.Root>
+        <ToastPrimitives.Viewport />
+      </ToastPrimitives.Provider>,
+    );
+  }
+
+  // Stage a successful bulk-PUT response. `undoToken` is parameterised
+  // so the noop-unhide test can null it out and assert suppression.
+  function stageBulkPut(opts: { undoToken: string | null }): void {
+    sharedPrefsBulkHandler = async ({ names }) => {
+      const refreshed = names.map((name) => ({
+        name,
+        subSort: null,
+        minMb: "",
+        minRows: "",
+        subUrlQuery: "",
+        scope: "org",
+        pinned: false,
+        hidden: false,
+        authorUserId: 2,
+        authorName: "Other",
+      }));
+      return new Response(
+        JSON.stringify({ rows: refreshed, undoToken: opts.undoToken }),
+        { status: 200, headers: { "Content-Type": "application/json" } },
+      );
+    };
+  }
+
+  // The "Unhide all" button lives inside the Manage views dialog,
+  // reached from the chip-row "N hidden" entry point.
+  async function openHiddenSharedSection(
+    user: ReturnType<typeof userEvent.setup>,
+  ): Promise<void> {
+    const entryBtn = await screen.findByTestId(
+      "button-show-hidden-shared-views",
+    );
+    await user.click(entryBtn);
+    await screen.findByTestId("block-hidden-shared-views");
+  }
+
+  it("renders the success toast with an Undo button when the bulk PUT returns an undoToken", async () => {
+    seedHiddenSharedRows(["OrgAlpha", "OrgBravo"]);
+    stageBulkPut({ undoToken: "tok-undo-success" });
+
+    const user = userEvent.setup();
+    renderPage();
+
+    await openHiddenSharedSection(user);
+    const unhideAll = await screen.findByTestId(
+      "button-unhide-all-shared-views",
+    );
+    await user.click(unhideAll);
+
+    await waitFor(() => {
+      const restored = toastSpy.mock.calls.find(
+        ([opts]) =>
+          (opts as { title?: string } | undefined)?.title ===
+          "Hidden shared views restored",
+      );
+      expect(restored).toBeTruthy();
+    });
+
+    const restoredCall = toastSpy.mock.calls.find(
+      ([opts]) =>
+        (opts as { title?: string } | undefined)?.title ===
+        "Hidden shared views restored",
+    )!;
+    const restoredOpts = restoredCall[0] as {
+      title?: string;
+      description?: string;
+      action?: ReactNode;
+      variant?: string;
+    };
+    expect(restoredOpts.description).toBe("Repopulated your chip row.");
+    expect(restoredOpts.variant).not.toBe("destructive");
+    expect(restoredOpts.action).toBeTruthy();
+
+    const action = await mountToastAction(restoredOpts.action);
+    const undoBtn = action.getByTestId("button-undo-unhide-all-shared-views");
+    expect(undoBtn).toBeInTheDocument();
+    expect(undoBtn.textContent ?? "").toMatch(/Undo/);
+    action.unmount();
+  });
+
+  it("suppresses the success toast when the bulk PUT returns no undoToken (noop unhide)", async () => {
+    seedHiddenSharedRows(["OrgAlpha", "OrgBravo"]);
+    stageBulkPut({ undoToken: null });
+
+    // Wait on the bulk PUT directly — the no-op refetch leaves no UI
+    // side-effect we could otherwise key on.
+    const { authFetch } = await import("@/lib/authFetch");
+    const authFetchMock = authFetch as unknown as ReturnType<typeof vi.fn>;
+
+    const user = userEvent.setup();
+    renderPage();
+
+    await openHiddenSharedSection(user);
+    const unhideAll = await screen.findByTestId(
+      "button-unhide-all-shared-views",
+    );
+    await user.click(unhideAll);
+
+    await waitFor(() => {
+      const putCall = authFetchMock.mock.calls.find(
+        ([url, init]) =>
+          typeof url === "string" &&
+          url.includes("/saved-views/shared-prefs-bulk") &&
+          !url.includes("/undo") &&
+          (init as RequestInit | undefined)?.method?.toUpperCase() === "PUT",
+      );
+      expect(putCall).toBeTruthy();
+    });
+
+    // Flush React Query's onSuccess so a regression that wired Undo
+    // without the undoToken gate would have fired by now.
+    await Promise.resolve();
+    await Promise.resolve();
+
+    const restored = toastSpy.mock.calls.find(
+      ([opts]) =>
+        (opts as { title?: string } | undefined)?.title ===
+        "Hidden shared views restored",
+    );
+    expect(restored).toBeUndefined();
+  });
+
+  // One case per server error code so a partial regression surfaces
+  // as a single failing case rather than collapsing all three.
+  it.each([
+    [
+      "undo_expired",
+      "The undo window has expired — those chips are visible for good now.",
+    ],
+    [
+      "undo_consumed",
+      "That undo has already been used (or the link is no longer valid). The chip row is up to date.",
+    ],
+    [
+      "undo_not_yours",
+      "That undo link belongs to a different admin and can't be used from this account.",
+    ],
+  ])(
+    "maps the `%s` 410 from the undo POST to its tailored destructive-toast description",
+    async (code, expectedDescription) => {
+      seedHiddenSharedRows(["OrgAlpha", "OrgBravo"]);
+      stageBulkPut({ undoToken: `tok-undo-${code}` });
+      sharedPrefsBulkUndoHandler = async () =>
+        new Response(JSON.stringify({ error: code }), {
+          status: 410,
+          headers: { "Content-Type": "application/json" },
+        });
+
+      const user = userEvent.setup();
+      renderPage();
+
+      await openHiddenSharedSection(user);
+      const unhideAll = await screen.findByTestId(
+        "button-unhide-all-shared-views",
+      );
+      await user.click(unhideAll);
+
+      await waitFor(() => {
+        const restored = toastSpy.mock.calls.find(
+          ([opts]) =>
+            (opts as { title?: string } | undefined)?.title ===
+            "Hidden shared views restored",
+        );
+        expect(restored).toBeTruthy();
+      });
+
+      const restoredOpts = toastSpy.mock.calls.find(
+        ([opts]) =>
+          (opts as { title?: string } | undefined)?.title ===
+          "Hidden shared views restored",
+      )![0] as { action?: ReactNode };
+
+      const action = await mountToastAction(restoredOpts.action);
+      const undoBtn = action.getByTestId("button-undo-unhide-all-shared-views");
+      await user.click(undoBtn);
+
+      await waitFor(() => {
+        const failureCall = toastSpy.mock.calls.find(
+          ([opts]) =>
+            (opts as { title?: string; variant?: string } | undefined)
+              ?.title === "Couldn't undo the bulk unhide" &&
+            (opts as { variant?: string } | undefined)?.variant ===
+              "destructive",
+        );
+        expect(failureCall).toBeTruthy();
+        expect(
+          (failureCall![0] as { description?: string }).description,
+        ).toBe(expectedDescription);
+      });
+
+      action.unmount();
+    },
+  );
 });
