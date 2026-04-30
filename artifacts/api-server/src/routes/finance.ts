@@ -2930,6 +2930,154 @@ router.get("/finance/reports/override-history", requireAuth, requireRbac("financ
       return res.send(Buffer.from(buf));
     }
 
+    if (format === "pdf") {
+      const PDFDocument = (await import("pdfkit")).default;
+      const doc = new PDFDocument({ size: "A4", layout: "landscape", margin: 36, bufferPages: true });
+      const filename = `override-history-${new Date().toISOString().slice(0, 10)}.pdf`;
+      res.setHeader("Content-Type", "application/pdf");
+      res.setHeader("Content-Disposition", `attachment; filename="${filename}"`);
+      doc.pipe(res);
+
+      // pdfkit's bundled fonts (Helvetica, etc.) use WinAnsi which lacks the ₹ glyph.
+      // Use "Rs." in the PDF to avoid rendering broken/blank glyphs.
+      const fmtMoney = (n: any) => {
+        if (n == null || n === "") return "";
+        const v = Number(n);
+        if (!Number.isFinite(v)) return "";
+        return "Rs. " + v.toLocaleString("en-IN", { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+      };
+      const fmtDate = (d: any) => (d ? new Date(d).toISOString().slice(0, 10) : "");
+      const fmtDateTime = (d: any) => {
+        if (!d) return "";
+        const dt = new Date(d);
+        return `${dt.toISOString().slice(0, 10)} ${dt.toISOString().slice(11, 19)}`;
+      };
+
+      doc.font("Helvetica-Bold").fontSize(14).text("Override History Report", { align: "center" });
+      doc.moveDown(0.2);
+      doc.font("Helvetica").fontSize(9).text(`Generated: ${new Date().toISOString().replace("T", " ").slice(0, 19)} UTC`, { align: "center" });
+      doc.moveDown(0.5);
+
+      // Filters summary
+      const supplierName = supplierId != null ? (rows.find(r => r.supplier_id === supplierId)?.supplier_name || `#${supplierId}`) : "All";
+      const branchName = branchIdRaw != null ? (rows.find(r => r.branch_id === branchIdRaw)?.branch_name || `#${branchIdRaw}`) : "All";
+      const approverName = overrideBy != null ? (rows.find(r => r.override_by === overrideBy)?.override_by_name || `User #${overrideBy}`) : "All";
+      doc.font("Helvetica-Bold").fontSize(9).text("Filters", { continued: false });
+      doc.font("Helvetica").fontSize(9).text(
+        `From: ${fromDate || "—"}    To: ${toDate || "—"}    Supplier: ${supplierName}    Branch: ${branchName}    Approver: ${approverName}`,
+      );
+      doc.moveDown(0.4);
+
+      // Totals header
+      doc.font("Helvetica-Bold").fontSize(9).text("Totals");
+      doc.font("Helvetica").fontSize(9).text(
+        `Overrides: ${totals.count}    Total Breach: ${fmtMoney(totals.total_breach)}    Invoice Value: ${fmtMoney(totals.total_invoice_amount)}`,
+      );
+      doc.moveDown(0.5);
+
+      const headers = [
+        "Invoice Ref",
+        "Invoice No",
+        "Sup. Code",
+        "Supplier",
+        "Branch",
+        "Inv Date",
+        "Inv Total",
+        "Breach",
+        "Status",
+        "Approver",
+        "Overridden At",
+        "Reason",
+      ];
+      const colWidths = [62, 62, 46, 90, 56, 52, 64, 58, 48, 70, 78, 84];
+      const rightAlign = new Set([6, 7]);
+      const totalWidth = colWidths.reduce((a, b) => a + b, 0);
+      const startX = 36;
+      const rowHeight = 16;
+      const pageBottom = 555; // landscape A4 height ~595, leave room for footer
+
+      let curY = doc.y;
+
+      const drawRow = (cols: string[], opts?: { bold?: boolean; fill?: string }) => {
+        const font = opts?.bold ? "Helvetica-Bold" : "Helvetica";
+        doc.font(font).fontSize(7);
+        // Compute height needed for the tallest cell to support wrapping
+        let needed = rowHeight;
+        cols.forEach((col, i) => {
+          const h = doc.heightOfString(col || "", { width: colWidths[i] - 4 });
+          if (h + 4 > needed) needed = Math.min(h + 4, 60);
+        });
+        if (curY + needed > pageBottom) {
+          doc.addPage({ size: "A4", layout: "landscape", margin: 36 });
+          curY = 36;
+          drawRow(headers, { bold: true, fill: "#f3f4f6" });
+        }
+        if (opts?.fill) {
+          doc.save().rect(startX, curY, totalWidth, needed).fill(opts.fill).restore();
+        }
+        doc.font(font).fontSize(7).fillColor("#000");
+        let x = startX;
+        cols.forEach((col, i) => {
+          doc.text(col || "", x + 2, curY + 3, {
+            width: colWidths[i] - 4,
+            height: needed - 4,
+            ellipsis: true,
+            align: rightAlign.has(i) ? "right" : "left",
+          });
+          x += colWidths[i];
+        });
+        // Outer + vertical grid
+        doc.lineWidth(0.5).strokeColor("#999");
+        doc.rect(startX, curY, totalWidth, needed).stroke();
+        let cx = startX;
+        for (const w of colWidths) {
+          doc.moveTo(cx, curY).lineTo(cx, curY + needed).stroke();
+          cx += w;
+        }
+        doc.moveTo(cx, curY).lineTo(cx, curY + needed).stroke();
+        curY += needed;
+      };
+
+      drawRow(headers, { bold: true, fill: "#f3f4f6" });
+      if (rows.length === 0) {
+        doc.font("Helvetica-Oblique").fontSize(9).fillColor("#666").text("No overrides match the selected filters.", startX, curY + 6);
+        doc.fillColor("#000");
+      } else {
+        for (const row of rows) {
+          drawRow([
+            row.system_reference || "",
+            row.invoice_number || "",
+            row.supplier_code || "",
+            row.supplier_name || "",
+            row.branch_name || (row.branch_id ? `#${row.branch_id}` : ""),
+            fmtDate(row.invoice_date),
+            fmtMoney(row.total_amount),
+            fmtMoney(row.breach_value),
+            row.match_status || "",
+            row.override_by_name || (row.override_by ? `User #${row.override_by}` : ""),
+            fmtDateTime(row.override_at),
+            row.override_reason || "",
+          ]);
+        }
+      }
+
+      // Footer page numbers
+      const pageRange = doc.bufferedPageRange();
+      for (let i = pageRange.start; i < pageRange.start + pageRange.count; i++) {
+        doc.switchToPage(i);
+        doc.font("Helvetica").fontSize(7).fillColor("#666").text(
+          `Page ${i - pageRange.start + 1} of ${pageRange.count}`,
+          36,
+          565,
+          { width: totalWidth, align: "right" },
+        );
+        doc.fillColor("#000");
+      }
+
+      doc.end();
+      return;
+    }
+
     res.json({
       rows,
       totals,

@@ -1276,7 +1276,7 @@ function OverrideHistoryTab() {
   if (filters.override_by) qs.set("override_by", filters.override_by);
   const { data, loading, error } = useFetch<any>(`/api/finance/reports/override-history?${qs.toString()}`, [qs.toString()]);
 
-  const exportFile = async (format: "csv" | "xlsx") => {
+  const exportFile = async (format: "csv" | "xlsx" | "pdf") => {
     setExporting(true);
     setExportError(null);
     try {
@@ -1375,6 +1375,13 @@ function OverrideHistoryTab() {
           disabled={exporting || loading}
           className="px-3 py-1.5 text-sm bg-emerald-600 text-white rounded disabled:opacity-50">
           {exporting ? "Exporting…" : "Export Excel"}
+        </button>
+        <button
+          onClick={() => exportFile("pdf")}
+          disabled={exporting || loading}
+          data-testid="override-history-export-pdf"
+          className="px-3 py-1.5 text-sm bg-rose-600 text-white rounded disabled:opacity-50">
+          {exporting ? "Exporting…" : "Export PDF"}
         </button>
       </div>
 
