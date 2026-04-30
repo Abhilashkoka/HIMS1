@@ -3442,6 +3442,18 @@ export default function WebhookSubscriptions() {
         transition,
       };
     });
+  // Compact one-line snapshot summary shared by the shared-view edit
+  // toast and the Default-view sync toast.
+  const formatSnapshotSummary = (
+    snapshot: SharedViewEventSnapshotDTO,
+  ): string =>
+    SNAPSHOT_FIELD_DESCRIPTORS.map((d) => d.format(snapshot)).join(" · ");
+  // Returns the keys of fields whose value differs between two snapshots.
+  const diffSnapshotFields = (
+    a: SharedViewEventSnapshotDTO,
+    b: SharedViewEventSnapshotDTO,
+  ): Array<"sort" | "minMb" | "minRows" | "urlQuery"> =>
+    SNAPSHOT_FIELD_DESCRIPTORS.filter((d) => !d.equal(a, b)).map((d) => d.key);
   // Compact "X minutes ago" formatter shared with the audit history
   // rows. Mirrors the bucketing used by `lastPurgeRelative` further
   // down so the two indicators read consistently. Re-derived per
@@ -4954,7 +4966,17 @@ export default function WebhookSubscriptions() {
     // and surface the same compare-and-pick modal the saved-view chip
     // uses.
     mutationFn: async (
-      input: { view: DefaultView; expectedUpdatedAt?: string },
+      input: {
+        view: DefaultView;
+        expectedUpdatedAt?: string;
+        // Snapshot of the previously hydrated Default view captured by
+        // the caller BEFORE its optimistic `setDefaultView(next)` so the
+        // OCC stale_default_view toast can diff "what was on screen"
+        // vs. "what the server now holds" (Task #440). Optional so
+        // older call sites and the very-first save (no prior row) keep
+        // working — the toast just omits the diff line in that case.
+        previousView?: DefaultView | null;
+      },
     ): Promise<DefaultViewResponse> => {
       const r = await authFetch(`${API}/public-api/webhooks/default-view`, {
         method: "PUT",
@@ -5014,16 +5036,10 @@ export default function WebhookSubscriptions() {
       vars,
     ) => {
       if (e.code === "stale_default_view" && e.current) {
-        // OCC collision (Task #346). Another tab/device saved a newer
-        // copy of this admin's Default view after we read it. Surface
-        // the same compare-and-pick affordance the saved-view chip
-        // uses: capture both sides, default the per-field choices to
-        // "mine" (matching Keep mine), and pop the resolver dialog.
-        // We deliberately do NOT invalidate the query here — refetching
-        // would stomp the local optimistic chip state before the admin
-        // has even seen the prompt. The "Use theirs" path triggers the
-        // refetch instead, and "Keep mine" issues a fresh PUT whose
-        // onSuccess does the canonical merge.
+        // OCC collision (Task #346) — surface the compare-and-pick
+        // resolver. We do NOT invalidate the query here; refetching
+        // would stomp the optimistic chip before the admin sees the
+        // prompt.
         setStaleDefaultViewConflict({
           pending: vars.view,
           current: e.current,
@@ -5035,10 +5051,60 @@ export default function WebhookSubscriptions() {
           subUrlQuery: "mine",
           pageSize: "mine",
         });
+        // Task #440: include the same compact filter snapshot the
+        // shared-view toast (Task #434) uses, plus a "(changed: ...)"
+        // diff line when we have a previously hydrated Default to
+        // compare against. The diff is between the prior hydrated
+        // Default (passed in via vars.previousView) and the now-
+        // authoritative server copy — NOT against vars.view, because
+        // vars.view is the pending edit the call site has already
+        // optimistically promoted via setDefaultView(next). pageSize
+        // is part of DefaultView but not the shared-view snapshot
+        // shape; the resolver dialog handles it, the toast stays a
+        // one-glance hint over the four shared-view fields.
+        const toSnapshot = (
+          v: DefaultView | null | undefined,
+        ): SharedViewEventSnapshotDTO | null =>
+          v
+            ? {
+                subSort: v.subSort,
+                minMb: v.minMb,
+                minRows: v.minRows,
+                subUrlQuery: v.subUrlQuery,
+              }
+            : null;
+        const newSnapshot = toSnapshot(e.current.view);
+        const priorSnapshot = toSnapshot(vars.previousView ?? null);
+        const changedFields =
+          newSnapshot && priorSnapshot
+            ? diffSnapshotFields(newSnapshot, priorSnapshot)
+            : [];
+        const baseLine =
+          "Your default changed in another tab — review the differences and pick which version to keep.";
+        const description = newSnapshot ? (
+          <div className="space-y-1">
+            <div>{baseLine}</div>
+            <div
+              className="text-xs"
+              data-testid="text-default-view-toast-summary"
+            >
+              New filters: {formatSnapshotSummary(newSnapshot)}
+            </div>
+            {changedFields.length > 0 && (
+              <div
+                className="text-xs text-amber-600 dark:text-amber-400"
+                data-testid="text-default-view-toast-diff"
+              >
+                (changed: {changedFields.join(", ")})
+              </div>
+            )}
+          </div>
+        ) : (
+          baseLine
+        );
         toast({
           title: "Default view was updated elsewhere",
-          description:
-            "Your default changed in another tab — review the differences and pick which version to keep.",
+          description,
           variant: "destructive",
         });
         return;
@@ -5149,6 +5215,10 @@ export default function WebhookSubscriptions() {
       subUrlQuery: subUrlQuery.trim(),
       pageSize: subPageSize,
     };
+    // Capture the prior hydrated default BEFORE the optimistic write
+    // so the OCC stale_default_view toast can diff "what was on
+    // screen" vs. "what the server now holds" (Task #440).
+    const prior = defaultView;
     // Optimistic local update so the chip flips state immediately;
     // the mutation reconciles with the server's authoritative copy.
     setDefaultView(next);
@@ -5160,6 +5230,7 @@ export default function WebhookSubscriptions() {
     setDefaultViewMut.mutate({
       view: next,
       expectedUpdatedAt: defaultViewMeta.updatedAt ?? undefined,
+      previousView: prior,
     });
     toast({
       title: "Default view saved",
@@ -5285,6 +5356,9 @@ export default function WebhookSubscriptions() {
       subUrlQuery: subUrlQuery.trim(),
       pageSize: subPageSize,
     };
+    // Task #440: capture prior hydrated default before the optimistic
+    // write so the OCC stale_default_view toast can diff correctly.
+    const prior = defaultView;
     setDefaultView(next);
     // Task #346: pass the most recent server watermark so adoption
     // from a shared link races safely with another tab also editing
@@ -5292,6 +5366,7 @@ export default function WebhookSubscriptions() {
     setDefaultViewMut.mutate({
       view: next,
       expectedUpdatedAt: defaultViewMeta.updatedAt ?? undefined,
+      previousView: prior,
     });
     stripAdoptDefaultParam();
     setAdoptBannerVisible(false);
@@ -5962,6 +6037,10 @@ export default function WebhookSubscriptions() {
   // admin sees the restored filters take effect immediately.
   function restoreDefaultViewHistoryEntry(entry: DefaultViewHistoryEntry) {
     const v = entry.view;
+    // Task #440: snapshot the prior hydrated default before the
+    // optimistic write so the OCC stale_default_view toast can diff
+    // correctly if the restore races a concurrent write.
+    const prior = defaultView;
     setDefaultView(v);
     applyDefaultView(v);
     // Mutation expects { view, expectedUpdatedAt? } — passing the
@@ -5971,6 +6050,7 @@ export default function WebhookSubscriptions() {
     setDefaultViewMut.mutate({
       view: v,
       expectedUpdatedAt: defaultViewMeta.updatedAt ?? undefined,
+      previousView: prior,
     });
     toast({
       title: "Default view restored",
@@ -6823,6 +6903,11 @@ export default function WebhookSubscriptions() {
     setDefaultViewMut.mutate({
       view: pending,
       expectedUpdatedAt: current.updatedAt ?? undefined,
+      // Task #440: if this retry races yet another concurrent write,
+      // the diff line should compare what the admin just chose to
+      // overwrite (the resolver's `current`) against the next
+      // server-side snapshot.
+      previousView: current.view,
     });
     setStaleDefaultViewConflict(null);
     setDefaultMergeChoices({});
@@ -6922,6 +7007,9 @@ export default function WebhookSubscriptions() {
     setDefaultViewMut.mutate({
       view: merged,
       expectedUpdatedAt: current.updatedAt ?? undefined,
+      // Task #440: same rationale as the Keep-mine path — diff against
+      // the resolver's `current` if another race fires.
+      previousView: current.view,
     });
     setStaleDefaultViewConflict(null);
     setDefaultMergeChoices({});

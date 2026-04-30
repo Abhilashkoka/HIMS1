@@ -151,6 +151,15 @@ let defaultViewResponse: {
   deviceLabel: string | null;
 } = { view: null, updatedAt: null, deviceLabel: null };
 
+// Task #440: per-test override for the PUT /public-api/webhooks/default-view
+// response so tests can drive the OCC stale_default_view collision
+// branch (HTTP 409 with a `current` payload). Defaults to null so
+// existing tests keep getting the catch-all 200 reply that mirrors
+// the GET shape.
+let defaultViewPutHandler:
+  | ((body: Record<string, unknown>) => Promise<Response>)
+  | null = null;
+
 // Task #327: counter that lets a test fail the next N saved-views POST
 // requests so we can pin the inline-indicator + optimistic-chip
 // behaviour added in Task #301. Reset to 0 in afterEach so unrelated
@@ -468,7 +477,14 @@ vi.mock("@/lib/authFetch", () => ({
         processUptimeMs: 0,
       });
     }
-    if (url.includes("/default-view")) return json(defaultViewResponse);
+    if (url.includes("/default-view")) {
+      const method = (init?.method ?? "GET").toUpperCase();
+      if (method === "PUT" && defaultViewPutHandler) {
+        const body = init?.body ? JSON.parse(String(init.body)) : {};
+        return defaultViewPutHandler(body);
+      }
+      return json(defaultViewResponse);
+    }
     // Task #331: shared-pin reorder PUT — must be matched BEFORE the
     // generic /saved-views CRUD block below since its URL also
     // contains "/saved-views". Tests that exercise the reorder set
@@ -746,6 +762,9 @@ describe("WebhookSubscriptions retention staleness", () => {
     // Reset the per-test default-view fixture so cases that don't set
     // it explicitly start from "no chip" again.
     defaultViewResponse = { view: null, updatedAt: null, deviceLabel: null };
+    // Task #440: clear the per-test PUT override so the next test
+    // starts from the default 200-reply behaviour.
+    defaultViewPutHandler = null;
     // Task #327: clear any saved-views POST-failure quota and the
     // toast call history so the next test starts from a clean slate.
     savedViewsPostFailures = 0;
@@ -2070,6 +2089,271 @@ describe("WebhookSubscriptions retention staleness", () => {
       );
     } finally {
       window.localStorage.clear();
+    }
+  });
+
+  it("Task #440: Default-view sync toast carries a compact filter snapshot and a (changed: ...) diff line when the OCC stale_default_view server reply lands while a previous Default is hydrated", async () => {
+    retentionStats = {
+      ...baseRetentionStats,
+      retentionDays: 30,
+      lastPurgeAt: new Date(NOW - 5 * 60_000).toISOString(),
+      lastPurgeCleared: 0,
+      purgeIntervalMs: 30 * 60_000,
+      purgedCount: 0,
+      totalDeliveries: 0,
+    };
+    // Prior hydrated default (sort=rows_desc, ≥5 rows). The "Update
+    // default" button needs an actively-divergent toolbar to be
+    // enabled, so the URL below pushes a different sort+minMb pair
+    // that becomes vars.view, while `defaultView` state stays at
+    // this hydrated baseline — making it the `previousView` the
+    // mutation captures before its optimistic write.
+    defaultViewResponse = {
+      view: {
+        subSort: "rows_desc",
+        minMb: "",
+        minRows: "5",
+        subUrlQuery: "",
+        pageSize: 25,
+      },
+      updatedAt: new Date(NOW - 60 * 60_000).toISOString(),
+      deviceLabel: "Chrome on macOS",
+    };
+    // Server reports a NEWER concurrent write from another tab/device
+    // with a different sort + minMb, so the toast diff should call out
+    // both fields ("(changed: sort, minMb)") and the snapshot summary
+    // should read in lockstep with the audit-panel descriptors.
+    defaultViewPutHandler = async () =>
+      new Response(
+        JSON.stringify({
+          error: "stale_default_view",
+          current: {
+            view: {
+              subSort: "bytes_desc",
+              minMb: "10",
+              minRows: "5",
+              subUrlQuery: "",
+              pageSize: 25,
+            },
+            updatedAt: new Date(NOW - 30_000).toISOString(),
+            deviceLabel: "Safari on iPad",
+          },
+        }),
+        { status: 409, headers: { "Content-Type": "application/json" } },
+      );
+
+    // Push a divergent toolbar state via the URL so the "Update
+    // default" button is enabled. The page reads subSort+minMb from
+    // the URL on mount.
+    window.history.replaceState(
+      null,
+      "",
+      "/?subSort=bytes_asc&minMb=20",
+    );
+
+    try {
+      vi.useRealTimers();
+      const user = userEvent.setup();
+      renderPage();
+
+      const setBtn = await screen.findByTestId("button-set-default-view");
+      await waitFor(() => expect(setBtn).not.toBeDisabled());
+      await user.click(setBtn);
+
+      // Wait for the destructive collision toast to fire.
+      await waitFor(() => {
+        const collisionCall = toastSpy.mock.calls.find(
+          ([arg]) =>
+            (arg as { title?: string })?.title ===
+            "Default view was updated elsewhere",
+        );
+        expect(collisionCall).toBeDefined();
+      });
+      const collisionCall = toastSpy.mock.calls.find(
+        ([arg]) =>
+          (arg as { title?: string })?.title ===
+          "Default view was updated elsewhere",
+      )!;
+      const arg = collisionCall[0] as {
+        title: string;
+        description: ReactNode;
+        variant?: string;
+      };
+      expect(arg.variant).toBe("destructive");
+
+      // Render the JSX description into a detached container so we
+      // can assert on the snapshot summary + diff line testids.
+      const { getByTestId, queryByTestId } = render(
+        arg.description as ReactElement,
+      );
+      const summary = getByTestId("text-default-view-toast-summary");
+      // Mirrors SNAPSHOT_FIELD_DESCRIPTORS' format() output for the
+      // server's `current` snapshot above.
+      expect(summary).toHaveTextContent(
+        "New filters: sort: bytes_desc · ≥10 MB · ≥5 rows · any url",
+      );
+      const diff = queryByTestId("text-default-view-toast-diff");
+      expect(diff).not.toBeNull();
+      // sort + minMb differ between the prior hydrated default and
+      // the server's current snapshot; minRows + urlQuery match, so
+      // they MUST NOT appear in the diff.
+      expect(diff).toHaveTextContent("(changed: sort, minMb)");
+    } finally {
+      window.history.replaceState(null, "", "/");
+    }
+  });
+
+  it("Task #440: Default-view sync toast omits the (changed: ...) diff line when the prior hydrated Default's four shared-view fields exactly match the server's current snapshot (pageSize differences are deliberately not surfaced)", async () => {
+    retentionStats = {
+      ...baseRetentionStats,
+      retentionDays: 30,
+      lastPurgeAt: new Date(NOW - 5 * 60_000).toISOString(),
+      lastPurgeCleared: 0,
+      purgeIntervalMs: 30 * 60_000,
+      purgedCount: 0,
+      totalDeliveries: 0,
+    };
+    defaultViewResponse = {
+      view: {
+        subSort: "bytes_desc",
+        minMb: "10",
+        minRows: "",
+        subUrlQuery: "",
+        pageSize: 25,
+      },
+      updatedAt: new Date(NOW - 60 * 60_000).toISOString(),
+      deviceLabel: "Chrome on macOS",
+    };
+    defaultViewPutHandler = async () =>
+      new Response(
+        JSON.stringify({
+          error: "stale_default_view",
+          current: {
+            view: {
+              subSort: "bytes_desc",
+              minMb: "10",
+              minRows: "",
+              subUrlQuery: "",
+              // Only pageSize differs — must not appear in the diff.
+              pageSize: 50,
+            },
+            updatedAt: new Date(NOW - 30_000).toISOString(),
+            deviceLabel: "Safari on iPad",
+          },
+        }),
+        { status: 409, headers: { "Content-Type": "application/json" } },
+      );
+
+    window.history.replaceState(
+      null,
+      "",
+      "/?subSort=bytes_asc&minMb=20",
+    );
+
+    try {
+      vi.useRealTimers();
+      const user = userEvent.setup();
+      renderPage();
+
+      const setBtn = await screen.findByTestId("button-set-default-view");
+      await waitFor(() => expect(setBtn).not.toBeDisabled());
+      await user.click(setBtn);
+
+      await waitFor(() => {
+        const c = toastSpy.mock.calls.find(
+          ([arg]) =>
+            (arg as { title?: string })?.title ===
+            "Default view was updated elsewhere",
+        );
+        expect(c).toBeDefined();
+      });
+      const call = toastSpy.mock.calls.find(
+        ([arg]) =>
+          (arg as { title?: string })?.title ===
+          "Default view was updated elsewhere",
+      )!;
+      const arg = call[0] as { description: ReactNode };
+      const { getByTestId, queryByTestId } = render(
+        arg.description as ReactElement,
+      );
+      expect(getByTestId("text-default-view-toast-summary")).toHaveTextContent(
+        "New filters: sort: bytes_desc · ≥10 MB · any rows · any url",
+      );
+      expect(queryByTestId("text-default-view-toast-diff")).toBeNull();
+    } finally {
+      window.history.replaceState(null, "", "/");
+    }
+  });
+
+  it("Task #440: Default-view sync toast falls back to the plain single-line description (no JSX, no snapshot testids) when the 409 stale_default_view reply carries no `current` payload at all", async () => {
+    retentionStats = {
+      ...baseRetentionStats,
+      retentionDays: 30,
+      lastPurgeAt: new Date(NOW - 5 * 60_000).toISOString(),
+      lastPurgeCleared: 0,
+      purgeIntervalMs: 30 * 60_000,
+      purgedCount: 0,
+      totalDeliveries: 0,
+    };
+    defaultViewResponse = {
+      view: {
+        subSort: "bytes_desc",
+        minMb: "",
+        minRows: "",
+        subUrlQuery: "",
+        pageSize: 25,
+      },
+      updatedAt: new Date(NOW - 60 * 60_000).toISOString(),
+      deviceLabel: "Chrome on macOS",
+    };
+    // Server returns 409 with NO `current` payload (older API shape
+    // or the row was deleted out from under us mid-flight). The
+    // error handler's defensive fallback should fire — the toast
+    // description must remain the plain string the page used before
+    // Task #440 was added, with no embedded JSX.
+    defaultViewPutHandler = async () =>
+      new Response(
+        JSON.stringify({ error: "stale_default_view" }),
+        { status: 409, headers: { "Content-Type": "application/json" } },
+      );
+
+    window.history.replaceState(
+      null,
+      "",
+      "/?subSort=bytes_asc&minMb=20",
+    );
+
+    try {
+      vi.useRealTimers();
+      const user = userEvent.setup();
+      renderPage();
+
+      const setBtn = await screen.findByTestId("button-set-default-view");
+      await waitFor(() => expect(setBtn).not.toBeDisabled());
+      await user.click(setBtn);
+
+      await waitFor(() => {
+        const c = toastSpy.mock.calls.find(
+          ([arg]) =>
+            (arg as { title?: string })?.title ===
+            "Default view was updated elsewhere",
+        );
+        expect(c).toBeDefined();
+      });
+      const call = toastSpy.mock.calls.find(
+        ([arg]) =>
+          (arg as { title?: string })?.title ===
+          "Default view was updated elsewhere",
+      )!;
+      const arg = call[0] as { description: ReactNode };
+      // The defensive fallback branch issues a string description,
+      // not a JSX node — and crucially does NOT include the snapshot
+      // summary or the (changed: ...) diff line.
+      expect(typeof arg.description).toBe("string");
+      expect(arg.description as string).not.toContain("New filters:");
+      expect(arg.description as string).not.toContain("changed:");
+    } finally {
+      window.history.replaceState(null, "", "/");
     }
   });
 
