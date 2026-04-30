@@ -1,6 +1,7 @@
 import { authFetch } from "@/lib/authFetch";
-import { useState, useEffect, useCallback } from "react";
+import { useState, useEffect, useCallback, useMemo } from "react";
 import { useAuth } from "@/contexts/AuthContext";
+import { SearchableCombobox } from "@/components/ui/searchable-combobox";
 
 const API = import.meta.env.VITE_API_URL || "";
 
@@ -1249,6 +1250,22 @@ function OverrideHistoryTab() {
   const [exportError, setExportError] = useState<string | null>(null);
   const { data: approvers } = useFetch<{ id: number; name: string }[]>("/api/finance/reports/override-history/approvers");
   const { data: branches } = useFetch<{ id: number; name: string }[]>("/api/finance/reports/override-history/branches");
+  const supplierOptions = useMemo(
+    () => (suppliers || []).map((s: any) => ({
+      value: String(s.id),
+      label: s.supplier_name,
+      hint: s.supplier_code,
+    })),
+    [suppliers],
+  );
+  const branchOptions = useMemo(
+    () => (branches || []).map((b) => ({ value: String(b.id), label: b.name })),
+    [branches],
+  );
+  const approverOptions = useMemo(
+    () => (approvers || []).map((a) => ({ value: String(a.id), label: a.name })),
+    [approvers],
+  );
   const qs = new URLSearchParams();
   if (filters.from_date) qs.set("from_date", filters.from_date);
   if (filters.to_date) qs.set("to_date", filters.to_date);
@@ -1299,25 +1316,46 @@ function OverrideHistoryTab() {
           <input type="date" value={filters.to_date} onChange={e => setFilters({ ...filters, to_date: e.target.value })} className="border rounded px-2 py-1 text-sm" />
         </div>
         <div>
-          <label className="block text-xs text-gray-500">Supplier</label>
-          <select value={filters.supplier_id} onChange={e => setFilters({ ...filters, supplier_id: e.target.value })} className="border rounded px-2 py-1 text-sm min-w-[180px]">
-            <option value="">All suppliers</option>
-            {suppliers?.map((s: any) => <option key={s.id} value={s.id}>{s.supplier_name}</option>)}
-          </select>
+          <label className="block text-xs text-gray-500" id="override-history-supplier-label">Supplier</label>
+          <SearchableCombobox
+            options={supplierOptions}
+            value={filters.supplier_id}
+            onChange={(v) => setFilters({ ...filters, supplier_id: v })}
+            placeholder="All suppliers"
+            allLabel="All suppliers"
+            searchPlaceholder="Search suppliers…"
+            emptyText="No suppliers match."
+            ariaLabelledBy="override-history-supplier-label"
+            testId="override-history-supplier"
+          />
         </div>
         <div>
-          <label className="block text-xs text-gray-500">Branch</label>
-          <select value={filters.branch_id} onChange={e => setFilters({ ...filters, branch_id: e.target.value })} className="border rounded px-2 py-1 text-sm min-w-[180px]">
-            <option value="">All branches</option>
-            {branches?.map((b) => <option key={b.id} value={b.id}>{b.name}</option>)}
-          </select>
+          <label className="block text-xs text-gray-500" id="override-history-branch-label">Branch</label>
+          <SearchableCombobox
+            options={branchOptions}
+            value={filters.branch_id}
+            onChange={(v) => setFilters({ ...filters, branch_id: v })}
+            placeholder="All branches"
+            allLabel="All branches"
+            searchPlaceholder="Search branches…"
+            emptyText="No branches match."
+            ariaLabelledBy="override-history-branch-label"
+            testId="override-history-branch"
+          />
         </div>
         <div>
-          <label className="block text-xs text-gray-500">Approver</label>
-          <select value={filters.override_by} onChange={e => setFilters({ ...filters, override_by: e.target.value })} className="border rounded px-2 py-1 text-sm min-w-[180px]">
-            <option value="">All approvers</option>
-            {approvers?.map((a) => <option key={a.id} value={a.id}>{a.name}</option>)}
-          </select>
+          <label className="block text-xs text-gray-500" id="override-history-approver-label">Approver</label>
+          <SearchableCombobox
+            options={approverOptions}
+            value={filters.override_by}
+            onChange={(v) => setFilters({ ...filters, override_by: v })}
+            placeholder="All approvers"
+            allLabel="All approvers"
+            searchPlaceholder="Search approvers…"
+            emptyText="No approvers match."
+            ariaLabelledBy="override-history-approver-label"
+            testId="override-history-approver"
+          />
         </div>
         <button
           onClick={() => setFilters({ from_date: ninetyAgo, to_date: today, supplier_id: "", branch_id: "", override_by: "" })}
