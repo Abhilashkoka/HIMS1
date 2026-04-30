@@ -234,6 +234,45 @@ export function requireUserBranchId(
   return null;
 }
 
+/**
+ * Resolve the write branch_id for a row that lives in a table treated as an
+ * **org-wide shared catalog** (per task #115: hr_designations, hr_leave_types,
+ * hr_shifts). The caller may pass `scope: "org"` in the request body to opt
+ * into publishing a row with `branch_id = NULL` (visible to every branch),
+ * but only org_admin / super_admin are allowed to do so. Any other role that
+ * passes `scope: "org"` is rejected with 403, preserving the existing
+ * per-branch isolation for branch-scoped users.
+ *
+ * Returns `{ ok: true, branchId }` where `branchId` is either NULL (org-wide)
+ * or a concrete number (branch-owned). On 4xx the response is already sent
+ * and `{ ok: false }` is returned; the caller MUST early-return.
+ */
+export function requireSharedCatalogBranchId(
+  req: Request,
+  res: Response,
+  bodyBranchId?: any,
+  bodyScope?: any,
+): { ok: true; branchId: number | null } | { ok: false } {
+  const u = (req as any).user;
+  if (!u) {
+    res.status(401).json({ error: "Authentication required" });
+    return { ok: false };
+  }
+  if (bodyScope === "org") {
+    if (u.role !== "org_admin" && u.role !== "super_admin") {
+      res.status(403).json({
+        error: "Only org_admin or super_admin may publish org-wide rows",
+      });
+      return { ok: false };
+    }
+    return { ok: true, branchId: null };
+  }
+  // Default behaviour: pin to caller's branch, identical to other HR writes.
+  const bid = requireUserBranchId(req, res, bodyBranchId);
+  if (bid === null) return { ok: false };
+  return { ok: true, branchId: bid };
+}
+
 import { db, patientsTable } from "@workspace/db";
 import { eq } from "drizzle-orm";
 import { assertBranchAllowed } from "../middleware/require-permission";

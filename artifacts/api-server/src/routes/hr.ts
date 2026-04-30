@@ -12,13 +12,14 @@
 // row was created by a single-branch user and is owned by that branch (only
 // visible to that branch and to org/super admins — not to other branches).
 // Reads use `branchScopeWhereNullable` so callers see both shared (NULL)
-// rows and rows owned by branches in their scope. Writes still pin to the
-// caller's branch via `requireUserBranchId`; only org_admins can publish a
-// truly org-wide (NULL) row by writing it directly to the DB or via a
-// future admin path.
+// rows and rows owned by branches in their scope. By default writes pin to
+// the caller's branch, but org_admin / super_admin may publish a truly
+// org-wide (NULL) row by sending `scope: "org"` in the create body — see
+// `requireSharedCatalogBranchId` (task #121). Branch-scoped users that send
+// `scope: "org"` are rejected with 403, preserving per-branch isolation.
 import { requireAuth } from "../middleware/auth";
 import { requireRbac } from "../middleware/require-permission";
-import { resolveRequestBranchScope, resolveScopeWithQuery, branchScopeWhere, branchScopeWhereNullable, requireUserBranchId } from "../lib/branch-scope";
+import { resolveRequestBranchScope, resolveScopeWithQuery, branchScopeWhere, branchScopeWhereNullable, requireUserBranchId, requireSharedCatalogBranchId } from "../lib/branch-scope";
 import { qStr, qInt, paramId, InvalidQueryParamError } from "../lib/query";
 import { Router } from "express";
 import { z } from "zod";
@@ -265,11 +266,15 @@ router.get("/hr/designations", requireAuth, requireRbac("hr",null,null,"view"), 
 
 router.post("/hr/designations", requireAuth, requireRbac("hr",null,null,"create"), async (req, res) => {
   try {
-    const body = z.object({ title: z.string().min(1), category: z.string().optional(), level: z.number().optional() }).safeParse(req.body);
+    const body = z.object({
+      title: z.string().min(1), category: z.string().optional(), level: z.number().optional(),
+      scope: z.enum(["org", "branch"]).optional(),
+    }).safeParse(req.body);
     if (!body.success) { res.status(400).json({ error: body.error.message }); return; }
-    const branchId = requireUserBranchId(req, res, req.body.branchId);
-    if (branchId === null) return;
-    const [row] = await db.insert(hrDesignationsTable).values({ ...body.data, branchId }).returning();
+    const r = requireSharedCatalogBranchId(req, res, req.body.branchId, body.data.scope);
+    if (!r.ok) return;
+    const { scope: _scope, ...values } = body.data;
+    const [row] = await db.insert(hrDesignationsTable).values({ ...values, branchId: r.branchId }).returning();
     res.status(201).json(row);
   } catch (err) { dbError(res, err); }
 });
@@ -427,12 +432,17 @@ router.get("/hr/shifts", requireAuth, requireRbac("hr",null,null,"view"), async 
 });
 
 router.post("/hr/shifts", requireAuth, requireRbac("hr",null,null,"create"), async (req, res) => {
-  const body = z.object({ name: z.string().min(1), startTime: z.string(), endTime: z.string(), breakMinutes: z.number().optional(), isNightShift: z.boolean().optional() }).safeParse(req.body);
+  const body = z.object({
+    name: z.string().min(1), startTime: z.string(), endTime: z.string(),
+    breakMinutes: z.number().optional(), isNightShift: z.boolean().optional(),
+    scope: z.enum(["org", "branch"]).optional(),
+  }).safeParse(req.body);
   if (!body.success) { res.status(400).json({ error: body.error.message }); return; }
   try {
-    const branchId = requireUserBranchId(req, res, req.body.branchId);
-    if (branchId === null) return;
-    const [row] = await db.insert(hrShiftsTable).values({ ...body.data, branchId }).returning();
+    const r = requireSharedCatalogBranchId(req, res, req.body.branchId, body.data.scope);
+    if (!r.ok) return;
+    const { scope: _scope, ...values } = body.data;
+    const [row] = await db.insert(hrShiftsTable).values({ ...values, branchId: r.branchId }).returning();
     res.status(201).json(row);
   } catch (err) { dbError(res, err); }
 });
@@ -494,6 +504,26 @@ router.get("/hr/leave-types", requireAuth, requireRbac("hr",null,null,"view"), a
   try {
     const sr = resolveScopeWithQuery(req, res); if (!sr.ok) return; const scope = sr.scope;
     res.json(await db.select().from(hrLeaveTypesTable).where(branchScopeWhereNullable(hrLeaveTypesTable.branchId, scope)));
+  } catch (err) { dbError(res, err); }
+});
+
+router.post("/hr/leave-types", requireAuth, requireRbac("hr",null,null,"create"), async (req, res) => {
+  const body = z.object({
+    name: z.string().min(1),
+    code: z.string().min(1).max(10),
+    annualQuota: z.number().int().min(0).optional(),
+    carryForward: z.boolean().optional(),
+    isPaid: z.boolean().optional(),
+    isActive: z.boolean().optional(),
+    scope: z.enum(["org", "branch"]).optional(),
+  }).safeParse(req.body);
+  if (!body.success) { res.status(400).json({ error: body.error.message }); return; }
+  try {
+    const r = requireSharedCatalogBranchId(req, res, req.body.branchId, body.data.scope);
+    if (!r.ok) return;
+    const { scope: _scope, ...values } = body.data;
+    const [row] = await db.insert(hrLeaveTypesTable).values({ ...values, branchId: r.branchId }).returning();
+    res.status(201).json(row);
   } catch (err) { dbError(res, err); }
 });
 

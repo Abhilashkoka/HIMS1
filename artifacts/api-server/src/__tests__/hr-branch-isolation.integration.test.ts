@@ -472,3 +472,127 @@ describe("HR cross-branch read/mutate denial", () => {
     expect((after.rows[0] as any).status).toBe(beforeStatus);
   });
 });
+
+// Task #121: only org_admin / super_admin may publish org-wide (NULL
+// branch_id) rows in the shared HR catalogs (designations, leave types,
+// shifts) by passing `scope: "org"` on the create endpoint. Branch-scoped
+// users that try are rejected with 403; default writes continue to pin to
+// the caller's branch.
+describe("HR shared catalogs — admin-only org-wide create (task #121)", () => {
+  const createdIds: { table: string; id: number }[] = [];
+
+  afterAll(async () => {
+    for (const r of createdIds.reverse()) {
+      await exec(sql`DELETE FROM ${sql.identifier(r.table)} WHERE id = ${r.id}`);
+    }
+  });
+
+  // Per-suite uniqueness for hr_leave_types (which has UNIQUE(name, code)).
+  const sfx = () => Math.random().toString(36).slice(2, 8);
+
+  describe("POST /api/hr/designations", () => {
+    it("org_admin can publish org-wide (scope:'org' → branch_id NULL)", async () => {
+      const title = `${TAG}-d-org-${sfx()}`;
+      const r = await request().post("/api/hr/designations")
+        .set("Authorization", `Bearer ${tokenAdmin}`)
+        .send({ title, scope: "org" }).expect(201);
+      expect(r.body.branchId).toBeNull();
+      createdIds.push({ table: "hr_designations", id: Number(r.body.id) });
+    });
+
+    it("branch user is rejected with 403 when sending scope:'org'", async () => {
+      const r = await request().post("/api/hr/designations")
+        .set("Authorization", `Bearer ${tokenA}`)
+        .send({ title: `${TAG}-d-blocked-${sfx()}`, scope: "org" }).expect(403);
+      expect(r.body.error).toMatch(/org_admin|super_admin/i);
+    });
+
+    it("branch user without scope still pins to their own branch", async () => {
+      const title = `${TAG}-d-branchA-${sfx()}`;
+      const r = await request().post("/api/hr/designations")
+        .set("Authorization", `Bearer ${tokenA}`)
+        .send({ title }).expect(201);
+      expect(Number(r.body.branchId)).toBe(branchAId);
+      createdIds.push({ table: "hr_designations", id: Number(r.body.id) });
+    });
+
+    it("org_admin without scope:'org' still requires branchId (not org-wide by default)", async () => {
+      // Admins must be explicit: omitting scope and branchId is a 400.
+      await request().post("/api/hr/designations")
+        .set("Authorization", `Bearer ${tokenAdmin}`)
+        .send({ title: `${TAG}-d-noscope-${sfx()}` }).expect(400);
+    });
+  });
+
+  describe("POST /api/hr/shifts", () => {
+    it("org_admin can publish org-wide (scope:'org' → branch_id NULL)", async () => {
+      const name = `${TAG}-s-org-${sfx()}`;
+      const r = await request().post("/api/hr/shifts")
+        .set("Authorization", `Bearer ${tokenAdmin}`)
+        .send({ name, startTime: "09:00", endTime: "17:00", scope: "org" })
+        .expect(201);
+      expect(r.body.branchId).toBeNull();
+      createdIds.push({ table: "hr_shifts", id: Number(r.body.id) });
+    });
+
+    it("branch user is rejected with 403 when sending scope:'org'", async () => {
+      await request().post("/api/hr/shifts")
+        .set("Authorization", `Bearer ${tokenA}`)
+        .send({ name: `${TAG}-s-blocked-${sfx()}`, startTime: "09:00", endTime: "17:00", scope: "org" })
+        .expect(403);
+    });
+
+    it("branch user without scope still pins to their own branch", async () => {
+      const r = await request().post("/api/hr/shifts")
+        .set("Authorization", `Bearer ${tokenA}`)
+        .send({ name: `${TAG}-s-branchA-${sfx()}`, startTime: "10:00", endTime: "18:00" })
+        .expect(201);
+      expect(Number(r.body.branchId)).toBe(branchAId);
+      createdIds.push({ table: "hr_shifts", id: Number(r.body.id) });
+    });
+  });
+
+  describe("POST /api/hr/leave-types", () => {
+    // hr_leave_types has UNIQUE(name) and UNIQUE(code), so the suite
+    // generates per-test unique values to avoid retry collisions.
+    it("org_admin can publish org-wide (scope:'org' → branch_id NULL)", async () => {
+      const s = sfx();
+      const r = await request().post("/api/hr/leave-types")
+        .set("Authorization", `Bearer ${tokenAdmin}`)
+        .send({ name: `${TAG}-lt-org-${s}`, code: `O${s.slice(0,4)}`, annualQuota: 8, scope: "org" })
+        .expect(201);
+      expect(r.body.branchId).toBeNull();
+      createdIds.push({ table: "hr_leave_types", id: Number(r.body.id) });
+    });
+
+    it("branch user is rejected with 403 when sending scope:'org'", async () => {
+      const s = sfx();
+      await request().post("/api/hr/leave-types")
+        .set("Authorization", `Bearer ${tokenA}`)
+        .send({ name: `${TAG}-lt-blocked-${s}`, code: `B${s.slice(0,4)}`, scope: "org" })
+        .expect(403);
+    });
+
+    it("branch user without scope still pins to their own branch", async () => {
+      const s = sfx();
+      const r = await request().post("/api/hr/leave-types")
+        .set("Authorization", `Bearer ${tokenA}`)
+        .send({ name: `${TAG}-lt-branchA-${s}`, code: `A${s.slice(0,4)}`, annualQuota: 5 })
+        .expect(201);
+      expect(Number(r.body.branchId)).toBe(branchAId);
+      createdIds.push({ table: "hr_leave_types", id: Number(r.body.id) });
+    });
+
+    it("requires authentication", async () => {
+      await request().post("/api/hr/leave-types")
+        .send({ name: `${TAG}-lt-noauth`, code: `X${sfx().slice(0,4)}` })
+        .expect(401);
+    });
+
+    it("rejects malformed body with 400", async () => {
+      await request().post("/api/hr/leave-types")
+        .set("Authorization", `Bearer ${tokenAdmin}`)
+        .send({ name: "" }).expect(400);
+    });
+  });
+});
