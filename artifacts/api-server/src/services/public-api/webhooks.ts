@@ -196,6 +196,30 @@ export async function bootstrapWebhooks(): Promise<void> {
     CREATE UNIQUE INDEX IF NOT EXISTS webhook_deliv_subevent_uq
       ON webhook_deliveries (subscription_id, event_id);
 
+    -- Per-edit audit trail for webhook subscriptions: one row per
+    -- updateSubscription call where url / event_types / active
+    -- actually changed. previous_*/new_* columns store both sides of
+    -- the diff so the History panel renders without reconstruction.
+    CREATE TABLE IF NOT EXISTS webhook_subscription_audit (
+      id                    BIGSERIAL PRIMARY KEY,
+      org_id                INTEGER NOT NULL,
+      branch_id             INTEGER,
+      subscription_id       BIGINT NOT NULL,
+      action                TEXT NOT NULL DEFAULT 'updated',
+      previous_url          TEXT,
+      new_url               TEXT,
+      previous_event_types  TEXT[],
+      new_event_types       TEXT[],
+      previous_active       BOOLEAN,
+      new_active            BOOLEAN,
+      actor_user_id         INTEGER,
+      created_at            TIMESTAMPTZ NOT NULL DEFAULT NOW()
+    );
+    CREATE INDEX IF NOT EXISTS webhook_sub_audit_sub_idx
+      ON webhook_subscription_audit (subscription_id, created_at DESC);
+    CREATE INDEX IF NOT EXISTS webhook_sub_audit_org_idx
+      ON webhook_subscription_audit (org_id, created_at DESC);
+
     CREATE TABLE IF NOT EXISTS webhook_delivery_audit (
       id              BIGSERIAL PRIMARY KEY,
       org_id          INTEGER NOT NULL,
@@ -465,8 +489,7 @@ export async function updateSubscription(
     throw new Error("active must be a boolean");
   }
 
-  // No-op shortcut: if the caller passed nothing, just return the
-  // current row (so a stray empty PATCH doesn't fire a realtime push).
+  // No-op shortcut: a stray empty PATCH must not fire a realtime push.
   if (
     opts.url === undefined &&
     opts.eventTypes === undefined &&
@@ -475,10 +498,9 @@ export async function updateSubscription(
     return getSubscription(orgId, id, branchScope);
   }
 
-  // Build the SET clause from only the provided fields. Drizzle's `sql`
-  // join lets us keep parameter binding throughout — no string concat
-  // of user-controlled input. eventTypes is serialised as a Postgres
-  // array literal (validated above so it can't contain `,` or `}`).
+  // Build the SET clause from only the provided fields, with full
+  // parameter binding throughout (eventTypes is validated above so the
+  // Postgres array literal can't contain `,` or `}`).
   const sets: ReturnType<typeof sql>[] = [];
   if (opts.url !== undefined) sets.push(sql`url = ${opts.url}`);
   if (opts.eventTypes !== undefined) {
@@ -488,43 +510,102 @@ export async function updateSubscription(
   if (opts.active !== undefined) sets.push(sql`active = ${opts.active}`);
   const setClause = sql.join(sets, sql`, `);
 
-  let row: SubscriptionRow | undefined;
+  // Pre-validate the branch-scope clause once, outside the tx, so we
+  // bail early on a malformed scope without opening a transaction.
+  let scopeClause: ReturnType<typeof sql> | null;
   if (branchScope === undefined || branchScope === null) {
-    const r = await db.execute(sql`
-      UPDATE webhook_subscriptions SET ${setClause}
-      WHERE id = ${id} AND org_id = ${orgId}
-      RETURNING id, branch_id, url, event_types, active, created_at
-    `);
-    row = (r as unknown as { rows: SubscriptionRow[] }).rows[0];
+    scopeClause = null;
   } else {
     if (branchScope.length === 0) return null;
-    const ids = branchScope.map((n) => Number(n)).filter((n) => Number.isInteger(n) && n > 0);
+    const ids = branchScope
+      .map((n) => Number(n))
+      .filter((n) => Number.isInteger(n) && n > 0);
     if (ids.length === 0) return null;
     const arrLit = `{${ids.join(",")}}`;
-    const r = await db.execute(sql`
+    scopeClause = sql`AND branch_id = ANY(${arrLit}::int[])`;
+  }
+
+  // Snapshot pre-edit state, write the row, and (when at least one
+  // field actually changed) record the audit row in a single
+  // transaction. SELECT ... FOR UPDATE locks the row so a concurrent
+  // edit can't slip a different actor's diff into our audit entry,
+  // and the audit insert shares the tx so a failed write rolls back
+  // the UPDATE — the audit trail is mandatory, not best-effort.
+  const result = await db.transaction(async (tx) => {
+    const prevQ = await tx.execute(sql`
+      SELECT id, branch_id, url, event_types, active, created_at
+      FROM webhook_subscriptions
+      WHERE id = ${id} AND org_id = ${orgId} ${scopeClause ?? sql``}
+      FOR UPDATE
+    `);
+    const previous = (prevQ as unknown as { rows: SubscriptionRow[] }).rows[0];
+    if (!previous) return null;
+
+    const updQ = await tx.execute(sql`
       UPDATE webhook_subscriptions SET ${setClause}
-      WHERE id = ${id} AND org_id = ${orgId} AND branch_id = ANY(${arrLit}::int[])
+      WHERE id = ${id} AND org_id = ${orgId} ${scopeClause ?? sql``}
       RETURNING id, branch_id, url, event_types, active, created_at
     `);
-    row = (r as unknown as { rows: SubscriptionRow[] }).rows[0];
-  }
-  if (!row) return null;
+    const row = (updQ as unknown as { rows: SubscriptionRow[] }).rows[0];
+    if (!row) return null;
 
-  // Push the change onto the realtime channel so peer admins on the
-  // Webhook Subscriptions page refetch within seconds (Task #374).
-  // Best-effort, mirroring createSubscription/deactivateSubscription —
-  // the row is already updated above, so a misbehaving emitter handler
-  // must not affect the HTTP response.
+    const urlChanged =
+      opts.url !== undefined && opts.url !== previous.url;
+    const eventTypesChanged =
+      opts.eventTypes !== undefined &&
+      !sameStringArray(opts.eventTypes, previous.event_types);
+    const activeChanged =
+      opts.active !== undefined && opts.active !== previous.active;
+
+    if (urlChanged || eventTypesChanged || activeChanged) {
+      // Persist all previous_*/new_* pairs (not just the changed
+      // ones) so the History panel can render full context per row.
+      const prevEventsLit = `{${previous.event_types.join(",")}}`;
+      const newEventsLit = `{${row.event_types.join(",")}}`;
+      await tx.execute(sql`
+        INSERT INTO webhook_subscription_audit
+          (org_id, branch_id, subscription_id, action,
+           previous_url, new_url,
+           previous_event_types, new_event_types,
+           previous_active, new_active,
+           actor_user_id)
+        VALUES
+          (${orgId}, ${row.branch_id}, ${Number(row.id)}, 'updated',
+           ${previous.url}, ${row.url},
+           ${prevEventsLit}::text[], ${newEventsLit}::text[],
+           ${previous.active}, ${row.active},
+           ${actorUserId ?? null})
+      `);
+    }
+
+    return row;
+  });
+
+  if (!result) return null;
+
+  // Realtime push is best-effort — the row is already committed, so a
+  // misbehaving emitter must not affect the HTTP response.
   await emitWebhookSubscriptionChange({
     orgId,
-    subscriptionId: Number(row.id),
-    branchId: row.branch_id,
-    url: row.url,
+    subscriptionId: Number(result.id),
+    branchId: result.branch_id,
+    url: result.url,
     action: "updated",
     actorUserId: actorUserId ?? null,
   }).catch((e) => console.error("[Webhooks] subscription push (updated) failed:", e));
 
-  return row;
+  return result;
+}
+
+// Order-sensitive equality on string arrays. event_types is a
+// Postgres TEXT[] whose order is meaningful to the partner (the
+// dispatcher iterates the array as written), so re-saving the same
+// set in a different order is treated as a real change for audit
+// purposes.
+function sameStringArray(a: readonly string[], b: readonly string[]): boolean {
+  if (a.length !== b.length) return false;
+  for (let i = 0; i < a.length; i++) if (a[i] !== b[i]) return false;
+  return true;
 }
 
 /**
@@ -1473,6 +1554,55 @@ export async function listDeliveryAudit(
     ORDER BY a.created_at ASC, a.id ASC
   `);
   return (r as unknown as { rows: DeliveryAuditRow[] }).rows;
+}
+
+/**
+ * List the per-edit audit trail for a single subscription, newest
+ * first. RBAC mirrors getSubscription; returns `null` when the
+ * subscription is out of scope so callers can distinguish "no rows
+ * yet" (`[]`) from "not allowed" (`null` → 404).
+ */
+export interface SubscriptionAuditRow {
+  id: number;
+  action: string;
+  previous_url: string | null;
+  new_url: string | null;
+  previous_event_types: string[] | null;
+  new_event_types: string[] | null;
+  previous_active: boolean | null;
+  new_active: boolean | null;
+  actor_user_id: number | null;
+  actor_name: string | null;
+  created_at: string;
+}
+
+export async function listSubscriptionAudit(
+  orgId: number,
+  subscriptionId: number,
+  branchScope?: number[] | null,
+): Promise<SubscriptionAuditRow[] | null> {
+  await bootstrapWebhooks();
+  if (!Number.isInteger(subscriptionId) || subscriptionId <= 0) return null;
+  // Reuse the parent-row scope check so this endpoint's RBAC matches
+  // GET /webhooks/:id and out-of-scope probes get the same 404.
+  const sub = await getSubscription(orgId, subscriptionId, branchScope);
+  if (!sub) return null;
+  const r = await db.execute(sql`
+    SELECT a.id, a.action,
+           a.previous_url, a.new_url,
+           a.previous_event_types, a.new_event_types,
+           a.previous_active, a.new_active,
+           a.actor_user_id,
+           COALESCE(u.full_name, u.username) AS actor_name,
+           a.created_at
+    FROM webhook_subscription_audit a
+    LEFT JOIN auth_users u ON u.id = a.actor_user_id
+    WHERE a.subscription_id = ${subscriptionId}
+      AND a.org_id = ${orgId}
+    ORDER BY a.created_at DESC, a.id DESC
+    LIMIT 200
+  `);
+  return (r as unknown as { rows: SubscriptionAuditRow[] }).rows;
 }
 
 /**

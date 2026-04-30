@@ -161,6 +161,23 @@ interface DeliveryAuditRow {
   created_at: string;
 }
 
+// One row per saved edit, surfaced in the per-subscription History
+// dialog. previous_*/new_* are populated by the server even for
+// fields that didn't change so the diff renderer can show context.
+interface SubscriptionAuditRow {
+  id: number;
+  action: string;
+  previous_url: string | null;
+  new_url: string | null;
+  previous_event_types: string[] | null;
+  new_event_types: string[] | null;
+  previous_active: boolean | null;
+  new_active: boolean | null;
+  actor_user_id: number | null;
+  actor_name: string | null;
+  created_at: string;
+}
+
 interface Branch { id: number; name: string }
 
 // Task #481 — convert an HTML <input type="date"> value (YYYY-MM-DD)
@@ -2392,6 +2409,13 @@ export default function WebhookSubscriptions() {
         // Refetch the page-scoped subs query so the table updates
         // even when the toast itself is suppressed by dedupe.
         qc.invalidateQueries({ queryKey: ["public-api-webhooks"] });
+        // Refresh the open History dialog inline so a peer's edit
+        // shows up without requiring close/reopen.
+        if (action === "updated" && subscriptionId > 0) {
+          qc.invalidateQueries({
+            queryKey: ["public-api-webhook-subscription-audit", subscriptionId],
+          });
+        }
         if (subsToastSeenRef.current.has(dedupeKey)) return;
         subsToastSeenRef.current.add(dedupeKey);
         const who = (data.actorName ?? "").trim() || "Another admin";
@@ -7144,6 +7168,16 @@ export default function WebhookSubscriptions() {
       `/public-api/webhooks/deliveries/${detailId}/audit`,
     ),
     enabled: detailId !== null,
+  });
+
+  // History dialog target + its audit-row query.
+  const [historyTarget, setHistoryTarget] = useState<Subscription | null>(null);
+  const historyQuery = useQuery<{ rows: SubscriptionAuditRow[] }>({
+    queryKey: ["public-api-webhook-subscription-audit", historyTarget?.id ?? null],
+    queryFn: () => jsonFetch<{ rows: SubscriptionAuditRow[] }>(
+      `/public-api/webhooks/${historyTarget!.id}/audit`,
+    ),
+    enabled: historyTarget !== null,
   });
 
   // Test-event dialog (org admins). branchSel: "" = org-wide, otherwise stringified id.
@@ -11991,6 +12025,15 @@ export default function WebhookSubscriptions() {
                             <Button
                               size="sm"
                               variant="ghost"
+                              onClick={() => setHistoryTarget(s)}
+                              title="Show recent edits to this subscription's URL, event types, or active flag."
+                              data-testid={`button-history-webhook-${s.id}`}
+                            >
+                              <Clock className="h-4 w-4" />
+                            </Button>
+                            <Button
+                              size="sm"
+                              variant="ghost"
                               onClick={() => remove.mutate(s.id)}
                               disabled={isDisabled || remove.isPending}
                               title={isDisabled
@@ -15198,6 +15241,182 @@ export default function WebhookSubscriptions() {
               data-testid="button-bulk-retry-confirm"
             >
               {bulkRetry.isPending ? "Re-queueing..." : `Yes, retry ${bulkConfirm?.matched ?? 0}`}
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
+
+      {/* Per-subscription edit history (actor + before/after diff). */}
+      <Dialog
+        open={historyTarget !== null}
+        onOpenChange={(open) => {
+          if (!open) setHistoryTarget(null);
+        }}
+      >
+        <DialogContent className="max-w-2xl" data-testid="dialog-subscription-history">
+          <DialogHeader>
+            <DialogTitle>Edit history</DialogTitle>
+            <DialogDescription>
+              Every saved change to this subscription's URL, event types, or active flag.
+              Newest first. Up to the last 200 edits.
+            </DialogDescription>
+          </DialogHeader>
+          {historyTarget ? (
+            <div
+              className="text-xs text-muted-foreground font-mono break-all"
+              data-testid="text-history-subscription-url"
+            >
+              {historyTarget.url}
+            </div>
+          ) : null}
+          <div className="mt-2 max-h-[60vh] overflow-y-auto pr-1">
+            {historyQuery.isLoading ? (
+              <p
+                className="text-xs text-muted-foreground"
+                data-testid="text-subscription-history-loading"
+              >
+                Loading history...
+              </p>
+            ) : historyQuery.error ? (
+              <p
+                className="text-xs text-destructive"
+                data-testid="text-subscription-history-error"
+              >
+                {(historyQuery.error as Error).message}
+              </p>
+            ) : (historyQuery.data?.rows.length ?? 0) === 0 ? (
+              <p
+                className="text-xs text-muted-foreground"
+                data-testid="text-subscription-history-empty"
+              >
+                No edits recorded for this subscription yet.
+              </p>
+            ) : (
+              <ul
+                className="space-y-2"
+                data-testid="list-subscription-history"
+              >
+                {historyQuery.data!.rows.map((a) => {
+                  const actor = a.actor_name
+                    ?? (a.actor_user_id != null
+                      ? `User #${a.actor_user_id}`
+                      : "system");
+                  const urlChanged =
+                    a.previous_url !== null &&
+                    a.new_url !== null &&
+                    a.previous_url !== a.new_url;
+                  const prevEvents = a.previous_event_types ?? [];
+                  const newEvents = a.new_event_types ?? [];
+                  const eventsChanged =
+                    prevEvents.length !== newEvents.length ||
+                    prevEvents.some((e, i) => e !== newEvents[i]);
+                  const activeChanged =
+                    a.previous_active !== null &&
+                    a.new_active !== null &&
+                    a.previous_active !== a.new_active;
+                  return (
+                    <li
+                      key={a.id}
+                      className="rounded-md border bg-muted/30 p-2 text-xs"
+                      data-testid={`row-subscription-history-${a.id}`}
+                    >
+                      <div className="flex items-center justify-between gap-2">
+                        <Badge variant="secondary" className="text-[10px]">
+                          Edited
+                        </Badge>
+                        <span className="text-[10px] text-muted-foreground tabular-nums">
+                          {new Date(a.created_at).toLocaleString()}
+                        </span>
+                      </div>
+                      <div className="mt-1 text-muted-foreground">
+                        by{" "}
+                        <span
+                          className="font-medium text-foreground"
+                          data-testid={`text-subscription-history-actor-${a.id}`}
+                        >
+                          {actor}
+                        </span>
+                      </div>
+                      {urlChanged ? (
+                        <div
+                          className="mt-1.5"
+                          data-testid={`row-subscription-history-url-${a.id}`}
+                        >
+                          <div className="text-[10px] uppercase tracking-wide text-muted-foreground">
+                            URL
+                          </div>
+                          <div className="font-mono break-all line-through text-muted-foreground">
+                            {a.previous_url}
+                          </div>
+                          <div className="font-mono break-all text-foreground">
+                            {a.new_url}
+                          </div>
+                        </div>
+                      ) : null}
+                      {eventsChanged ? (
+                        <div
+                          className="mt-1.5"
+                          data-testid={`row-subscription-history-events-${a.id}`}
+                        >
+                          <div className="text-[10px] uppercase tracking-wide text-muted-foreground">
+                            Event types
+                          </div>
+                          <div className="flex flex-wrap gap-1 mt-0.5">
+                            {prevEvents.map((e) => (
+                              <Badge
+                                key={`p-${e}`}
+                                variant="outline"
+                                className="text-[10px] line-through text-muted-foreground"
+                              >
+                                {e}
+                              </Badge>
+                            ))}
+                          </div>
+                          <div className="flex flex-wrap gap-1 mt-1">
+                            {newEvents.map((e) => (
+                              <Badge
+                                key={`n-${e}`}
+                                variant="outline"
+                                className="text-[10px]"
+                              >
+                                {e}
+                              </Badge>
+                            ))}
+                          </div>
+                        </div>
+                      ) : null}
+                      {activeChanged ? (
+                        <div
+                          className="mt-1.5"
+                          data-testid={`row-subscription-history-active-${a.id}`}
+                        >
+                          <div className="text-[10px] uppercase tracking-wide text-muted-foreground">
+                            Active
+                          </div>
+                          <div className="font-mono">
+                            <span className="line-through text-muted-foreground">
+                              {a.previous_active ? "true" : "false"}
+                            </span>
+                            {" → "}
+                            <span className="text-foreground">
+                              {a.new_active ? "true" : "false"}
+                            </span>
+                          </div>
+                        </div>
+                      ) : null}
+                    </li>
+                  );
+                })}
+              </ul>
+            )}
+          </div>
+          <DialogFooter>
+            <Button
+              variant="ghost"
+              onClick={() => setHistoryTarget(null)}
+              data-testid="button-close-subscription-history"
+            >
+              Close
             </Button>
           </DialogFooter>
         </DialogContent>

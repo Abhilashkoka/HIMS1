@@ -19,6 +19,7 @@ describe("Task #323: webhook subscription realtime emission", () => {
   let createSubscription: typeof import("../services/public-api/webhooks").createSubscription;
   let deactivateSubscription: typeof import("../services/public-api/webhooks").deactivateSubscription;
   let updateSubscription: typeof import("../services/public-api/webhooks").updateSubscription;
+  let listSubscriptionAudit: typeof import("../services/public-api/webhooks").listSubscriptionAudit;
   let WEBHOOK_SUBSCRIPTIONS_CHANNEL: string;
   let emitter: typeof import("../realtime/realtimeEmitter").default;
   let actorId = 0;
@@ -29,6 +30,7 @@ describe("Task #323: webhook subscription realtime emission", () => {
     createSubscription = wh.createSubscription;
     deactivateSubscription = wh.deactivateSubscription;
     updateSubscription = wh.updateSubscription;
+    listSubscriptionAudit = wh.listSubscriptionAudit;
     WEBHOOK_SUBSCRIPTIONS_CHANNEL = wh.WEBHOOK_SUBSCRIPTIONS_CHANNEL;
     emitter = (await import("../realtime/realtimeEmitter")).default;
 
@@ -234,6 +236,118 @@ describe("Task #323: webhook subscription realtime emission", () => {
       emitter.off(WEBHOOK_SUBSCRIPTIONS_CHANNEL, handler);
     }
     expect(received.length).toBe(0);
+  });
+
+  // Subscription edit audit trail: every real change writes one
+  // diff row; no-op edits write nothing.
+  describe("subscription edit audit trail", () => {
+    it("writes one audit row per real edit with before/after diff", async () => {
+      const sub = await createSubscription({
+        orgId: ORG_ID,
+        branchId: null,
+        url: "https://example.test/hooks/audit-before",
+        eventTypes: ["bill.created"],
+        createdBy: actorId,
+      });
+      const subId = Number(sub.id);
+
+      const row = await updateSubscription(
+        ORG_ID,
+        subId,
+        null,
+        {
+          url: "https://example.test/hooks/audit-after",
+          eventTypes: ["bill.created", "bill.cancelled"],
+          active: false,
+        },
+        actorId,
+      );
+      expect(row).not.toBeNull();
+
+      const audit = await listSubscriptionAudit(ORG_ID, subId, null);
+      expect(audit).not.toBeNull();
+      expect(audit!.length).toBe(1);
+      const a = audit![0]!;
+      expect(a.action).toBe("updated");
+      expect(a.previous_url).toBe("https://example.test/hooks/audit-before");
+      expect(a.new_url).toBe("https://example.test/hooks/audit-after");
+      expect(a.previous_event_types).toEqual(["bill.created"]);
+      expect(a.new_event_types).toEqual(["bill.created", "bill.cancelled"]);
+      expect(a.previous_active).toBe(true);
+      expect(a.new_active).toBe(false);
+      expect(a.actor_user_id).toBe(actorId);
+      expect(a.actor_name).toBe("Realtime Subscriber");
+    });
+
+    it("writes no audit row when fields are unchanged", async () => {
+      const sub = await createSubscription({
+        orgId: ORG_ID,
+        branchId: null,
+        url: "https://example.test/hooks/audit-noop",
+        eventTypes: ["bill.created"],
+        createdBy: actorId,
+      });
+      const subId = Number(sub.id);
+
+      // Setting url + eventTypes to the same values must not log an
+      // edit — otherwise a stray PATCH from the UI would pollute the
+      // history with meaningless rows.
+      const row = await updateSubscription(
+        ORG_ID,
+        subId,
+        null,
+        {
+          url: "https://example.test/hooks/audit-noop",
+          eventTypes: ["bill.created"],
+          active: true,
+        },
+        actorId,
+      );
+      expect(row).not.toBeNull();
+
+      const audit = await listSubscriptionAudit(ORG_ID, subId, null);
+      expect(audit).not.toBeNull();
+      expect(audit!.length).toBe(0);
+    });
+
+    it("returns null from listSubscriptionAudit when sub is out of scope", async () => {
+      const audit = await listSubscriptionAudit(ORG_ID, 99_999_999, null);
+      expect(audit).toBeNull();
+    });
+
+    it("orders multiple edits newest first", async () => {
+      const sub = await createSubscription({
+        orgId: ORG_ID,
+        branchId: null,
+        url: "https://example.test/hooks/audit-order-1",
+        eventTypes: ["bill.created"],
+        createdBy: actorId,
+      });
+      const subId = Number(sub.id);
+
+      await updateSubscription(
+        ORG_ID,
+        subId,
+        null,
+        { url: "https://example.test/hooks/audit-order-2" },
+        actorId,
+      );
+      await updateSubscription(
+        ORG_ID,
+        subId,
+        null,
+        { url: "https://example.test/hooks/audit-order-3" },
+        actorId,
+      );
+
+      const audit = await listSubscriptionAudit(ORG_ID, subId, null);
+      expect(audit).not.toBeNull();
+      expect(audit!.length).toBe(2);
+      // Newest first — the History panel shows the most recent
+      // re-point at the top so the admin sees current state context.
+      expect(audit![0]!.new_url).toBe("https://example.test/hooks/audit-order-3");
+      expect(audit![1]!.new_url).toBe("https://example.test/hooks/audit-order-2");
+    });
   });
 
   describe("SSE endpoint auth + branch scope", () => {

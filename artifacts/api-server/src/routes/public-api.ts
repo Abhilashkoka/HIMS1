@@ -40,6 +40,7 @@ import {
   getDeliveryBodyPurgeHistory,
   streamDeliveryBodyPurgeHistory,
   listDeliveryAudit,
+  listSubscriptionAudit,
   recordFilterRescueEvent,
   getTopFilterRescueCombos,
   getFilterRescueRetentionStats,
@@ -2093,6 +2094,24 @@ router.get(
     );
     res.json({ subscription: sub, rows, nextCursor, limit });
   }
+);
+
+// Per-edit audit trail for a single subscription. RBAC matches GET
+// /webhooks/:id; the service returns null when out of scope so we
+// 404 without leaking existence.
+router.get(
+  "/public-api/webhooks/:id/audit",
+  requireAuth,
+  requireRole("org_admin", "super_admin", "branch_admin"),
+  async (req, res, next) => {
+    if (!/^\d+$/.test(String(req.params.id))) { next(); return; }
+    const scope = resolveRequestBranchScope(req);
+    const rows = await listSubscriptionAudit(
+      orgIdOf(req), Number(req.params.id), scope,
+    );
+    if (rows === null) { res.status(404).json({ error: "not_found" }); return; }
+    res.json({ rows });
+  },
 );
 
 router.post(
