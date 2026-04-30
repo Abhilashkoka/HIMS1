@@ -82,6 +82,7 @@ export interface FollowupDigestResult {
     | "skipped_no_overdue"
     | "skipped_already_sent"
     | "skipped_email_disabled_org"
+    | "skipped_user_opted_out"
     | "send_failed";
   userId: number;
   orgId: number;
@@ -122,6 +123,60 @@ function ensureLogTable(): Promise<void> {
     });
   }
   return logTableReady;
+}
+
+let prefsTableReady: Promise<void> | null = null;
+
+/**
+ * Idempotently ensures `user_notification_prefs` exists. Mirrors
+ * `ensureLogTable` so deployments that haven't run drizzle migrations
+ * still get the per-user opt-out behaviour for free.
+ */
+export function ensureNotificationPrefsTable(): Promise<void> {
+  if (!prefsTableReady) {
+    prefsTableReady = (async () => {
+      await db.execute(sql`
+        CREATE TABLE IF NOT EXISTS user_notification_prefs (
+          user_id                INTEGER PRIMARY KEY
+                                  REFERENCES auth_users(id) ON DELETE CASCADE,
+          followup_digest_email  BOOLEAN NOT NULL DEFAULT TRUE,
+          updated_at             TIMESTAMPTZ NOT NULL DEFAULT NOW()
+        )
+      `);
+    })().catch(err => {
+      prefsTableReady = null;
+      throw err;
+    });
+  }
+  return prefsTableReady;
+}
+
+/**
+ * Returns the set of user ids (from the supplied list) that have
+ * **opted out** of the daily follow-up email digest. Users without a
+ * row in `user_notification_prefs` are treated as opted-in (the
+ * column default is TRUE), so existing deployments keep their current
+ * behaviour without a backfill.
+ */
+export async function loadFollowupDigestOptOuts(
+  userIds: number[],
+): Promise<Set<number>> {
+  if (userIds.length === 0) return new Set();
+  // Coerce to numbers up-front and bind the array as a single parameter
+  // (`$1::int[]`) — avoids string interpolation into SQL and lets pg
+  // serialise the array natively.
+  const ids = userIds.map(n => Number(n));
+  const r = await pool.query<{ user_id: number }>(
+    `SELECT user_id FROM user_notification_prefs
+      WHERE followup_digest_email = FALSE
+        AND user_id = ANY($1::int[])`,
+    [ids],
+  );
+  const out = new Set<number>();
+  for (const row of r.rows) {
+    out.add(Number(row.user_id));
+  }
+  return out;
 }
 
 /**
@@ -486,9 +541,18 @@ export async function runFollowupDigest(opts?: {
   }
 
   await ensureLogTable();
+  await ensureNotificationPrefsTable();
   const emailEnabled = await isEmailNotificationsEnabled();
 
   const payloads = await loadDigestPayloads(now);
+
+  // Pre-load per-user opt-outs in a single query so we don't issue N
+  // round-trips inside the send loop. Users with no row are treated as
+  // opted-in (default behaviour preserved).
+  const optedOut = await loadFollowupDigestOptOuts(
+    [...new Set(payloads.map(p => p.userId))],
+  );
+
   const results: FollowupDigestResult[] = [];
 
   for (const p of payloads) {
@@ -522,6 +586,20 @@ export async function runFollowupDigest(opts?: {
       });
       results.push({
         status: "skipped_email_disabled_org",
+        userId: p.userId,
+        orgId: p.orgId,
+        overdueCount: p.overdue.length,
+        upcomingCount: p.upcoming.length,
+      });
+      continue;
+    }
+
+    // Per-user opt-out (Task #629). Honoured even when the org-wide
+    // email flag is on. Checked after the org-wide gate so the run
+    // summary surfaces the more general reason first when both apply.
+    if (optedOut.has(p.userId)) {
+      results.push({
+        status: "skipped_user_opted_out",
         userId: p.userId,
         orgId: p.orgId,
         overdueCount: p.overdue.length,
@@ -632,6 +710,7 @@ export async function runFollowupDigest(opts?: {
 /** Test hook — exposed so the digest log table can be reset between specs. */
 export function __resetLogTableReadyForTests(): void {
   logTableReady = null;
+  prefsTableReady = null;
 }
 
 // ---------------------------------------------------------------------------

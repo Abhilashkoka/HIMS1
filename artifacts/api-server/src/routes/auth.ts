@@ -302,6 +302,63 @@ router.get("/auth/me", requireAuth, async (req, res) => {
   } catch (err) { console.error(err); res.status(500).json({ error: "Failed to fetch user" }); }
 });
 
+/* ------------------------------------------------------------------ */
+/* Per-user notification preferences (Task #629)                       */
+/* ------------------------------------------------------------------ */
+
+/**
+ * Reads the caller's notification opt-out flags. Missing rows fall
+ * back to the column defaults (everything on) so existing users keep
+ * their current behaviour without a backfill.
+ */
+router.get("/auth/me/notification-prefs", requireAuth, async (req, res) => {
+  if (!req.user) { res.status(401).json({ error: "Not authenticated" }); return; }
+  try {
+    const { ensureNotificationPrefsTable } = await import("../services/crm/followupDigestService");
+    await ensureNotificationPrefsTable();
+    const r = await db.execute(sql`
+      SELECT followup_digest_email
+        FROM user_notification_prefs
+       WHERE user_id = ${req.user.userId}
+       LIMIT 1
+    `);
+    const row = r.rows[0] as { followup_digest_email?: boolean } | undefined;
+    res.json({
+      followupDigestEmail: row ? row.followup_digest_email !== false : true,
+    });
+  } catch (err) {
+    console.error(err);
+    res.status(500).json({ error: "Failed to fetch notification preferences" });
+  }
+});
+
+router.patch("/auth/me/notification-prefs", requireAuth, async (req, res) => {
+  if (!req.user) { res.status(401).json({ error: "Not authenticated" }); return; }
+  const body = z.object({
+    followupDigestEmail: z.boolean().optional(),
+  }).safeParse(req.body);
+  if (!body.success || body.data.followupDigestEmail === undefined) {
+    res.status(400).json({ error: "No supported preference fields supplied" });
+    return;
+  }
+  try {
+    const { ensureNotificationPrefsTable } = await import("../services/crm/followupDigestService");
+    await ensureNotificationPrefsTable();
+    const enabled = body.data.followupDigestEmail;
+    await db.execute(sql`
+      INSERT INTO user_notification_prefs (user_id, followup_digest_email, updated_at)
+      VALUES (${req.user.userId}, ${enabled}, NOW())
+      ON CONFLICT (user_id) DO UPDATE
+         SET followup_digest_email = EXCLUDED.followup_digest_email,
+             updated_at = NOW()
+    `);
+    res.json({ followupDigestEmail: enabled });
+  } catch (err) {
+    console.error(err);
+    res.status(500).json({ error: "Failed to update notification preferences" });
+  }
+});
+
 router.get("/auth/sessions", requireAuth, async (req, res) => {
   if (!req.user) { res.status(401).json({ error: "Not authenticated" }); return; }
   try {

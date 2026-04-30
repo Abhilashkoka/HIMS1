@@ -28,11 +28,93 @@ import {
   ShieldCheck,
 } from "lucide-react";
 import SettingsOrganization from "./SettingsOrganization";
-import { lazy, Suspense } from "react";
+import { lazy, Suspense, useEffect } from "react";
+import { useAuth } from "@/contexts/AuthContext";
+import { authFetch } from "@/lib/authFetch";
 const SettingsProcedureMaster = lazy(() => import("./SettingsProcedureMaster"));
 const SettingsAppearance = lazy(() => import("./SettingsAppearance"));
 const SettingsMfa = lazy(() => import("./SettingsMfa"));
 const SettingsEntities = lazy(() => import("./SettingsEntities"));
+
+const API = import.meta.env.VITE_API_URL || "/api";
+
+function MyFollowupDigestToggle() {
+  const { isAuthenticated } = useAuth();
+  const { toast } = useToast();
+  const [enabled, setEnabled] = useState<boolean | null>(null);
+  const [saving, setSaving] = useState(false);
+
+  useEffect(() => {
+    if (!isAuthenticated) return;
+    let cancelled = false;
+    (async () => {
+      try {
+        const r = await authFetch(`${API}/auth/me/notification-prefs`);
+        if (!r.ok) {
+          if (!cancelled) setEnabled(true);
+          return;
+        }
+        const data = await r.json();
+        if (!cancelled) setEnabled(data.followupDigestEmail !== false);
+      } catch {
+        if (!cancelled) setEnabled(true);
+      }
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, [isAuthenticated]);
+
+  const onChange = async (next: boolean) => {
+    const prev = enabled;
+    setEnabled(next);
+    setSaving(true);
+    try {
+      const r = await authFetch(`${API}/auth/me/notification-prefs`, {
+        method: "PATCH",
+        body: JSON.stringify({ followupDigestEmail: next }),
+      });
+      if (!r.ok) throw new Error("save failed");
+      toast({
+        title: "Saved",
+        description: next
+          ? "You'll receive the daily follow-up email digest."
+          : "You'll no longer receive the daily follow-up email digest.",
+      });
+    } catch {
+      setEnabled(prev);
+      toast({
+        title: "Error",
+        description: "Failed to save your preference.",
+        variant: "destructive",
+      });
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  return (
+    <div
+      className="flex items-center justify-between"
+      data-testid="toggle-followup-digest-email"
+    >
+      <div>
+        <p className="font-medium">Daily Follow-up Email Digest</p>
+        <p className="text-sm text-muted-foreground">
+          Send me the daily follow-up email digest summarising my overdue
+          and upcoming CRM tasks. Turning this off does not affect the in-app
+          "My Follow-ups" widget.
+        </p>
+      </div>
+      <Switch
+        checked={enabled ?? true}
+        disabled={enabled === null || saving}
+        onCheckedChange={onChange}
+        data-testid="switch-followup-digest-email"
+      />
+    </div>
+  );
+}
 
 export default function Settings() {
   const { data: settings, isLoading } = useGetSettings();
@@ -301,6 +383,11 @@ export default function Settings() {
                     handleSave({ enableSmsNotifications: checked })
                   }
                 />
+              </div>
+
+              <div className="pt-4 border-t">
+                <p className="text-sm font-medium mb-3">My Notifications</p>
+                <MyFollowupDigestToggle />
               </div>
             </CardContent>
           </Card>

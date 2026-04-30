@@ -298,3 +298,18 @@ export const ROLE_PERMISSIONS: Record<UserRole, string[]> = {
 
 export const insertAuthBranchSchema = createInsertSchema(authBranchesTable).omit({ id: true, createdAt: true });
 export const insertAuthUserSchema = createInsertSchema(authUsersTable).omit({ id: true, createdAt: true, updatedAt: true, lastLoginAt: true });
+
+/**
+ * Per-user notification opt-outs (Task #629).
+ *
+ * One row per user. Columns are explicit booleans for each opt-outable
+ * channel/digest so the digest services can join in a single query.
+ * Missing rows mean "default everything to on" — see
+ * `followupDigestService.loadFollowupDigestOptOuts`, which only returns
+ * rows where the flag has been explicitly set to FALSE.
+ */
+export const userNotificationPrefsTable = pgTable("user_notification_prefs", {
+  userId: integer("user_id").primaryKey().references(() => authUsersTable.id, { onDelete: "cascade" }),
+  followupDigestEmail: boolean("followup_digest_email").notNull().default(true),
+  updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
+});
