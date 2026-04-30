@@ -22,10 +22,16 @@
  *     pending/in_progress tasks with a due date in the next 7 days.
  *
  *   - User notification preferences: we honour the hospital-wide
- *     `settings.enable_email_notifications` flag (the only existing
- *     notification preference surface in this codebase). If it is
- *     disabled (or the row is missing), we skip sending. Users
- *     without an `email` value on `auth_users` are also skipped.
+ *     `settings.enable_email_notifications` flag. If it is disabled
+ *     (or the row is missing), we skip sending for everyone in the
+ *     org. We *also* honour the per-user opt-out stored in
+ *     `user_notification_prefs.followup_digest_email` (Task #629/#636);
+ *     missing rows are treated as opted-in so existing deployments
+ *     keep getting digests without a backfill. The hospital-wide flag
+ *     is checked first, so when both apply the result reads
+ *     `skipped_email_disabled_org` rather than `skipped_user_opted_out`
+ *     — i.e. the org-wide kill-switch wins. Users without an `email`
+ *     value on `auth_users` are also skipped.
  *
  *   - Tenant isolation: payloads are grouped by `(assigned_to, org_id)`
  *     so a user who has assignments across two orgs gets two separate

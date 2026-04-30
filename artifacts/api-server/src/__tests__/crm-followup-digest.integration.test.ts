@@ -24,6 +24,7 @@ import { db, pool } from "@workspace/db";
 import { sql } from "drizzle-orm";
 import {
   runFollowupDigest,
+  ensureNotificationPrefsTable,
   __resetLogTableReadyForTests,
 } from "../services/crm/followupDigestService";
 import { sendMail } from "../services/email";
@@ -46,10 +47,12 @@ let userAId = 0; // org A, has email + overdue task -> should receive digest
 let userBId = 0; // org B, has email + overdue task -> should receive digest
 let userCId = 0; // org A, NO email + overdue task  -> skipped_no_email
 let userDId = 0; // org A, has email but ONLY upcoming -> not in payloads at all
+let userEId = 0; // org A, has email + overdue, opted out -> skipped_user_opted_out
 
 const userAEmail = `${TAG}-userA@example.com`;
 const userBEmail = `${TAG}-userB@example.com`;
 const userDEmail = `${TAG}-userD@example.com`;
+const userEEmail = `${TAG}-userE@example.com`;
 
 let accountAId = 0;
 let accountBId = 0;
@@ -194,6 +197,15 @@ beforeAll(async () => {
   `);
   userDId = pickInsertedId(ud.rows);
 
+  // userE: org A, has email + overdue, but opts out of the digest via
+  // user_notification_prefs.followup_digest_email = false (Task #636).
+  const ue = await exec(sql`
+    INSERT INTO auth_users (org_id, username, password_hash, full_name, email, role, branch_id, is_active)
+    VALUES (${orgAId}, ${`${TAG}-userE`}, 'x', 'Eve Optout', ${userEEmail}, 'sales_rep', ${branchAId}, true)
+    RETURNING id
+  `);
+  userEId = pickInsertedId(ue.rows);
+
   // Account in each org so the renderer has a populated entity name on the
   // overdue rows (also exercises the LEFT JOIN org-scoping).
   const accA = await exec(sql`
@@ -242,17 +254,38 @@ beforeAll(async () => {
     VALUES (${orgAId}, ${branchAId}, ${`${TAG}-D-upcoming`}, 'call', 'medium', 'pending', ${inThreeDays}::timestamptz, ${userDId}, ${userDId})
   `);
 
+  // userE: overdue task — but they are opted out of the digest via
+  // user_notification_prefs (Task #636).
+  await exec(sql`
+    INSERT INTO crm_tasks (org_id, branch_id, task_title, task_type, priority, status, due_date, assigned_to, created_by)
+    VALUES (${orgAId}, ${branchAId}, ${`${TAG}-E-overdue`}, 'follow_up', 'high', 'overdue', ${yesterday}::timestamptz, ${userEId}, ${userEId})
+  `);
+
   // Belt-and-braces: clear the lazy-init cache so that `ensureLogTable`
   // re-issues the CREATE TABLE IF NOT EXISTS in this fork, in case a
   // sibling test imported the module before us.
   __resetLogTableReadyForTests();
+
+  // Make sure the prefs table exists, then opt userE out. ON CONFLICT
+  // keeps this idempotent in case a sibling spec also seeded a row.
+  await ensureNotificationPrefsTable();
+  await exec(sql`
+    INSERT INTO user_notification_prefs (user_id, followup_digest_email, updated_at)
+    VALUES (${userEId}, FALSE, NOW())
+    ON CONFLICT (user_id) DO UPDATE
+       SET followup_digest_email = EXCLUDED.followup_digest_email,
+           updated_at = NOW()
+  `);
 });
 
 afterAll(async () => {
   // Clean up in dependency order. Restrict everything by the seeded TAG /
   // ids so we never touch unrelated data.
   await pool.query(`DELETE FROM crm_followup_digest_log WHERE user_id = ANY($1::int[])`, [
-    [userAId, userBId, userCId, userDId],
+    [userAId, userBId, userCId, userDId, userEId],
+  ]);
+  await pool.query(`DELETE FROM user_notification_prefs WHERE user_id = ANY($1::int[])`, [
+    [userAId, userBId, userCId, userDId, userEId],
   ]);
   await pool.query(`DELETE FROM crm_tasks WHERE org_id = ANY($1::int[])`, [
     [orgAId, orgBId],
@@ -261,7 +294,7 @@ afterAll(async () => {
     [orgAId, orgBId],
   ]);
   await pool.query(`DELETE FROM auth_users WHERE id = ANY($1::int[])`, [
-    [userAId, userBId, userCId, userDId],
+    [userAId, userBId, userCId, userDId, userEId],
   ]);
   await pool.query(`DELETE FROM auth_branches WHERE id = ANY($1::int[])`, [
     [branchAId, branchBId],
@@ -286,7 +319,7 @@ describe("runFollowupDigest end-to-end against real Postgres", () => {
     const summary = await runFollowupDigest({ now });
 
     const ours = summary.results.filter(r =>
-      [userAId, userBId, userCId, userDId].includes(r.userId),
+      [userAId, userBId, userCId, userDId, userEId].includes(r.userId),
     );
     const byUser = new Map(ours.map(r => [`${r.userId}:${r.orgId}`, r]));
 
@@ -310,32 +343,50 @@ describe("runFollowupDigest end-to-end against real Postgres", () => {
     // membership sub-select, so they don't appear in the results at all.
     expect(byUser.has(`${userDId}:${orgAId}`)).toBe(false);
 
-    // Confirm exactly the two valid recipients were emailed.
+    // userE has overdue + email but opted out -> skipped_user_opted_out
+    // (Task #636). The org-wide email-notifications flag is on for this
+    // run, so the per-user opt-out is the reason we skip.
+    const e = byUser.get(`${userEId}:${orgAId}`);
+    expect(e?.status).toBe("skipped_user_opted_out");
+    expect(e?.overdueCount).toBe(1);
+
+    // Confirm exactly the two valid recipients were emailed (and not
+    // the opted-out user).
     const recipients = recipientsOf(sendSpy);
     expect(recipients).toContain(userAEmail);
     expect(recipients).toContain(userBEmail);
     expect(recipients).not.toContain(userDEmail);
+    expect(recipients).not.toContain(userEEmail);
     // We should not have emailed userC (no email on file).
     expect(
       recipients.filter(r => r === userAEmail || r === userBEmail).length,
     ).toBe(2);
 
-    // Idempotency log should now have one row per sent (user, org).
+    // Idempotency log:
+    //   - sent rows for A and B
+    //   - a `skipped_no_email` row for C (so admins can later answer
+    //     "why didn't user X get the email today?")
+    //   - NO row for D (excluded from payloads entirely)
+    //   - NO row for E (opted out — Task #636 — so they can flip the
+    //     toggle back on tomorrow and still receive the next digest)
     const log = await pool.query(
       `SELECT user_id, org_id, status, overdue_count
          FROM crm_followup_digest_log
         WHERE user_id = ANY($1::int[]) AND digest_date = $2::date
         ORDER BY user_id`,
-      [[userAId, userBId, userCId, userDId], now.toISOString().slice(0, 10)],
+      [[userAId, userBId, userCId, userDId, userEId], now.toISOString().slice(0, 10)],
     );
-    expect(log.rows).toHaveLength(2);
     const logged = log.rows.map(r => ({
       userId: Number(r.user_id),
       orgId: Number(r.org_id),
       status: r.status as string,
     }));
+    expect(logged).toHaveLength(3);
     expect(logged).toContainEqual({ userId: userAId, orgId: orgAId, status: "sent" });
     expect(logged).toContainEqual({ userId: userBId, orgId: orgBId, status: "sent" });
+    expect(logged).toContainEqual({ userId: userCId, orgId: orgAId, status: "skipped_no_email" });
+    expect(logged.find(l => l.userId === userDId)).toBeUndefined();
+    expect(logged.find(l => l.userId === userEId)).toBeUndefined();
   });
 
   it("second invocation on the same UTC day is a no-op (skipped_already_sent)", async () => {
@@ -367,7 +418,7 @@ describe("runFollowupDigest end-to-end against real Postgres", () => {
     expect(log.rows[0].c).toBe(2);
   });
 
-  it("when settings.enable_email_notifications is false, no emails are sent", async () => {
+  it("when settings.enable_email_notifications is false, no emails are sent — and the hospital-wide flag trumps per-user opt-outs", async () => {
     const sendSpy = vi.mocked(sendMail);
     sendSpy.mockClear();
 
@@ -378,21 +429,34 @@ describe("runFollowupDigest end-to-end against real Postgres", () => {
       const summary = await runFollowupDigest({ now, force: true });
 
       const ours = summary.results.filter(r =>
-        [userAId, userBId, userCId].includes(r.userId),
+        [userAId, userBId, userCId, userEId].includes(r.userId),
       );
       // Every payload-bearing user should be marked skipped because the
-      // hospital-wide flag is off.
+      // hospital-wide flag is off — including userE who is also
+      // individually opted out. The hospital-wide kill-switch is
+      // checked first in `runFollowupDigest`, so it wins over the
+      // per-user pref and the result reads `skipped_email_disabled_org`
+      // (Task #636 acceptance: "the hospital-wide flag still trumps
+      // individual preferences when disabled").
       for (const r of ours) {
         expect(r.status).toBe("skipped_email_disabled_org");
       }
-      // And specifically userA + userB are skipped, not silently dropped.
-      const ids = new Set(ours.map(r => `${r.userId}:${r.orgId}`));
-      expect(ids.has(`${userAId}:${orgAId}`)).toBe(true);
-      expect(ids.has(`${userBId}:${orgBId}`)).toBe(true);
+      const byUser = new Map(ours.map(r => [`${r.userId}:${r.orgId}`, r]));
+      expect(byUser.get(`${userAId}:${orgAId}`)?.status).toBe(
+        "skipped_email_disabled_org",
+      );
+      expect(byUser.get(`${userBId}:${orgBId}`)?.status).toBe(
+        "skipped_email_disabled_org",
+      );
+      // userE is opted out, but the org-wide gate fires first.
+      expect(byUser.get(`${userEId}:${orgAId}`)?.status).toBe(
+        "skipped_email_disabled_org",
+      );
 
       const recipients = recipientsOf(sendSpy);
       expect(recipients).not.toContain(userAEmail);
       expect(recipients).not.toContain(userBEmail);
+      expect(recipients).not.toContain(userEEmail);
     } finally {
       await setEmailNotificationsEnabled(true);
     }
