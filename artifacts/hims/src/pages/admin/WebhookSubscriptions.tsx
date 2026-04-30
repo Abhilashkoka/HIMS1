@@ -11,6 +11,7 @@ import {
 } from "@/components/ui/undo-countdown-action";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { Input } from "@/components/ui/input";
+import { Textarea } from "@/components/ui/textarea";
 import { Label } from "@/components/ui/label";
 import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
@@ -359,6 +360,223 @@ function formatHiddenAgo(iso: string | null | undefined): string {
   const years = Math.floor(days / 365);
   if (years === 1) return "Hidden 1 year ago";
   return `Hidden ${years} years ago`;
+}
+
+// Per-event default payloads for the "Send test" dialog. Shapes mirror
+// the samples in artifacts/api-server/docs/webhook-events.md. Unknown
+// event names fall back to {hello:"world"}.
+const DEFAULT_TEST_PAYLOADS: Record<string, Record<string, unknown>> = {
+  "ping.test": { hello: "world" },
+  "patient.created": {
+    id: 4821,
+    mrn: "MRN-0004821",
+    first_name: "Asha",
+    last_name: "Rao",
+    date_of_birth: "1992-07-14",
+    gender: "F",
+    phone: "+91XXXXXXXXXX",
+    registration_branch_id: 3,
+    created_at: "2026-04-23T10:15:30.000Z",
+  },
+  "patient.updated": {
+    id: 4821,
+    mrn: "MRN-0004821",
+    first_name: "Asha",
+    last_name: "Rao",
+    date_of_birth: "1992-07-14",
+    gender: "F",
+    phone: "+91XXXXXXXXXX",
+    registration_branch_id: 3,
+    created_at: "2026-04-23T10:15:30.000Z",
+    updated_at: "2026-04-23T11:00:00.000Z",
+  },
+  "visit.created": {
+    id: 99012,
+    patient_id: 4821,
+    doctor_id: 17,
+    case_id: 5520,
+    visit_date: "2026-04-23",
+    chief_complaint: "Fever, 3 days",
+    status: "open",
+    branch_id: 3,
+    created_at: "2026-04-23T10:20:00.000Z",
+  },
+  "visit.updated": {
+    id: 99012,
+    patient_id: 4821,
+    doctor_id: 17,
+    case_id: 5520,
+    visit_date: "2026-04-23",
+    chief_complaint: "Fever, 3 days",
+    status: "in_progress",
+    branch_id: 3,
+    created_at: "2026-04-23T10:20:00.000Z",
+    updated_at: "2026-04-23T10:55:00.000Z",
+  },
+  "visit.cancelled": {
+    id: 99012,
+    patient_id: 4821,
+    doctor_id: 17,
+    case_id: 5520,
+    visit_date: "2026-04-23",
+    chief_complaint: "Fever, 3 days",
+    status: "cancelled",
+    branch_id: 3,
+    created_at: "2026-04-23T10:20:00.000Z",
+    cancelledAt: "2026-04-23T11:30:00.000Z",
+    reason: null,
+  },
+  "bill.created": {
+    id: 73210,
+    billNumber: "BILL/2026/B3/0073",
+    patientId: 4821,
+    billType: "OPD_consultation",
+    branchId: 3,
+    netAmount: "1942.50",
+    amountPaid: "0",
+    balanceDue: "1942.50",
+    paymentStatus: "pending",
+    postedAt: "2026-04-23T10:42:11.000Z",
+  },
+  "bill.updated": {
+    id: 73210,
+    billNumber: "BILL/2026/B3/0073",
+    patientId: 4821,
+    billType: "OPD_consultation",
+    branchId: 3,
+    netAmount: "1942.50",
+    amountPaid: "0",
+    balanceDue: "1942.50",
+    paymentStatus: "pending",
+    postedAt: "2026-04-23T10:42:11.000Z",
+    updated_at: "2026-04-23T11:15:00.000Z",
+  },
+  "bill.paid": {
+    id: 73210,
+    billNumber: "BILL/2026/B3/0073",
+    patientId: 4821,
+    billType: "OPD_consultation",
+    branchId: 3,
+    netAmount: "1942.50",
+    amountPaid: "1942.50",
+    balanceDue: "0",
+    paymentStatus: "paid",
+    paymentMode: "upi",
+    paidAt: "2026-04-23T11:05:42.000Z",
+  },
+  "billing.cancelled": {
+    id: 73210,
+    billNumber: "BILL/2026/B3/0073",
+    patientId: 4821,
+    billType: "OPD_consultation",
+    branchId: 3,
+    netAmount: "1942.50",
+    amountPaid: "0",
+    balanceDue: "0",
+    paymentStatus: "refunded",
+    reason: "Duplicate bill raised in error",
+    cancellationCategory: "duplicate",
+    cancelledBy: 27,
+    cancelledByName: "Dr Asha Rao",
+    cancelledByRole: "billing_manager",
+    cancelledAt: "2026-04-23T16:05:00.000Z",
+  },
+  "billing.payment_received": {
+    receiptId: 9912,
+    receiptNumber: "RCP-2026-0009912",
+    billId: 73210,
+    billNumber: "INV-2026-0073210",
+    patientId: 4821,
+    billType: "OPD_consultation",
+    branchId: 3,
+    paymentMode: "card",
+    amount: "500.00",
+    cardLast4: "4242",
+    isAdvancePayment: false,
+    netAmount: "1942.50",
+    amountPaid: "500.00",
+    balanceDue: "1442.50",
+    paymentStatus: "partial",
+    receivedAt: "2026-04-23T11:01:12.000Z",
+  },
+  "billing.refunded": {
+    originalReceiptId: 9912,
+    originalReceiptNumber: "RCP-2026-0009912",
+    reversalReceiptNumber: "RCP-2026-0009920",
+    billId: 73210,
+    billNumber: "INV-2026-0073210",
+    patientId: 4821,
+    billType: "OPD_consultation",
+    branchId: 3,
+    paymentMode: "card",
+    amount: "500.00",
+    cardLast4: "4242",
+    netAmount: "1942.50",
+    amountPaid: "0",
+    balanceDue: "1942.50",
+    paymentStatus: "pending",
+    reason: "Card chargeback",
+    refundedAt: "2026-04-23T15:22:00.000Z",
+  },
+  "lab.result.finalised": {
+    id: 8821,
+    patientId: 4821,
+    doctorId: 17,
+    testName: "CBC",
+    testCategory: "haematology",
+    branchId: 3,
+    finalisedAt: "2026-04-23T12:40:00.000Z",
+  },
+  "radiology.result.finalised": {
+    id: 442,
+    orderId: 9001,
+    patientId: 4821,
+    modality: "CT",
+    branchId: 3,
+    isCritical: false,
+    finalisedAt: "2026-04-23T13:15:00.000Z",
+  },
+  "admission.created": {
+    id: 312,
+    patientId: 4821,
+    doctorId: 17,
+    caseId: 7720,
+    bedId: 88,
+    branchId: 3,
+    admittedAt: "2026-04-23T09:00:00.000Z",
+  },
+  "admission.discharged": {
+    id: 312,
+    patientId: 4821,
+    doctorId: 17,
+    caseId: 7720,
+    bedId: 88,
+    branchId: 3,
+    admittedAt: "2026-04-23T09:00:00.000Z",
+    dischargedAt: "2026-04-26T11:30:00.000Z",
+  },
+  "admission.transferred": {
+    id: 312,
+    patientId: 4821,
+    doctorId: 17,
+    caseId: 7720,
+    oldBedId: 88,
+    newBedId: 142,
+    oldBranchId: 3,
+    newBranchId: 5,
+    admittedAt: "2026-04-23T09:00:00.000Z",
+    transferredAt: "2026-04-24T14:20:00.000Z",
+  },
+};
+
+const PING_TEST_DEFAULT_PAYLOAD: Record<string, unknown> = { hello: "world" };
+
+function defaultPayloadFor(eventType: string): Record<string, unknown> {
+  return DEFAULT_TEST_PAYLOADS[eventType] ?? PING_TEST_DEFAULT_PAYLOAD;
+}
+
+function defaultPayloadJsonFor(eventType: string): string {
+  return JSON.stringify(defaultPayloadFor(eventType), null, 2);
 }
 
 function BranchCell({ branchId, branches }: { branchId: number | null; branches: Branch[] }) {
@@ -7268,15 +7486,30 @@ export default function WebhookSubscriptions() {
     enabled: historyTarget !== null,
   });
 
-  // Test-event dialog (org admins). branchSel: "" = org-wide, otherwise stringified id.
+  // Test-event dialog. testBranch: "" = org-wide, otherwise stringified
+  // branch id (org-admin-only field).
   const [testTarget, setTestTarget] = useState<Subscription | null>(null);
   const [testBranch, setTestBranch] = useState<string>("");
+  const [testEventType, setTestEventType] = useState<string>("");
+  const [testPayloadText, setTestPayloadText] = useState<string>("");
+  const [testPayloadError, setTestPayloadError] = useState<string | null>(null);
+
+  const subscribedEventTypes = useMemo(
+    () => testTarget?.event_types ?? testTarget?.eventTypes ?? [],
+    [testTarget],
+  );
 
   const sendTest = useMutation({
-    mutationFn: (vars: { sub: Subscription; branchId: number | null }) => {
-      const events = vars.sub.event_types ?? vars.sub.eventTypes ?? [];
-      const body: Record<string, unknown> = {};
-      if (events.length > 0) body.eventType = events[0];
+    mutationFn: (vars: {
+      sub: Subscription;
+      branchId: number | null;
+      eventType: string;
+      payload: Record<string, unknown>;
+    }) => {
+      const body: Record<string, unknown> = {
+        eventType: vars.eventType,
+        payload: vars.payload,
+      };
       // Org admins explicitly choose the source branch (null = org-wide).
       // Branch admins are pinned server-side and must not send branchId.
       if (isOrgAdmin && vars.branchId != null) body.branchId = vars.branchId;
@@ -7299,14 +7532,77 @@ export default function WebhookSubscriptions() {
   });
 
   function onClickSendTest(sub: Subscription) {
-    if (isOrgAdmin) {
-      // Prefill the picker from the subscription's own scope.
-      setTestBranch(sub.branch_id == null ? "" : String(sub.branch_id));
-      setTestTarget(sub);
-    } else {
-      // Branch admins: fire immediately, server pins the branch.
-      sendTest.mutate({ sub, branchId: null });
+    const events = sub.event_types ?? sub.eventTypes ?? [];
+    const firstEvent = events[0] ?? "ping.test";
+    setTestBranch(sub.branch_id == null ? "" : String(sub.branch_id));
+    setTestEventType(firstEvent);
+    setTestPayloadText(defaultPayloadJsonFor(firstEvent));
+    setTestPayloadError(null);
+    setTestTarget(sub);
+  }
+
+  // Replace the textarea with the new event's default only when the
+  // user hasn't customised the body, to avoid clobbering their edits.
+  function onChangeTestEventType(next: string) {
+    const stillDefault = testPayloadText === defaultPayloadJsonFor(testEventType);
+    setTestEventType(next);
+    if (stillDefault) {
+      setTestPayloadText(defaultPayloadJsonFor(next));
+      setTestPayloadError(null);
     }
+  }
+
+  function validatePayloadText(text: string): string | null {
+    const trimmed = text.trim();
+    if (trimmed === "") {
+      return "Payload can't be empty — must be a JSON object.";
+    }
+    try {
+      const parsed = JSON.parse(trimmed);
+      if (parsed === null || typeof parsed !== "object" || Array.isArray(parsed)) {
+        return "Payload must be a JSON object (e.g. { \"key\": \"value\" }).";
+      }
+      return null;
+    } catch (e) {
+      const msg = e instanceof Error ? e.message : "Invalid JSON";
+      return `Invalid JSON: ${msg}`;
+    }
+  }
+
+  function onChangeTestPayload(next: string) {
+    setTestPayloadText(next);
+    setTestPayloadError(validatePayloadText(next));
+  }
+
+  function onClickSendCustomTest() {
+    if (!testTarget) return;
+    const err = validatePayloadText(testPayloadText);
+    if (err !== null) {
+      setTestPayloadError(err);
+      return;
+    }
+    const parsed = JSON.parse(testPayloadText.trim()) as Record<string, unknown>;
+    sendTest.mutate({
+      sub: testTarget,
+      branchId: testBranch === "" ? null : Number(testBranch),
+      eventType: testEventType,
+      payload: parsed,
+    });
+  }
+
+  // Preserves the previous one-click "Send test" behaviour: fires
+  // {hello:"world"} against the subscription's first subscribed event,
+  // ignoring any in-dialog edits.
+  function onClickSendDefaultTest() {
+    if (!testTarget) return;
+    const events = testTarget.event_types ?? testTarget.eventTypes ?? [];
+    const firstEvent = events[0] ?? "ping.test";
+    sendTest.mutate({
+      sub: testTarget,
+      branchId: testBranch === "" ? null : Number(testBranch),
+      eventType: firstEvent,
+      payload: PING_TEST_DEFAULT_PAYLOAD,
+    });
   }
 
   const replay = useMutation({
@@ -15511,42 +15807,138 @@ export default function WebhookSubscriptions() {
       </Dialog>
 
       <Dialog open={testTarget !== null} onOpenChange={(open) => { if (!open) setTestTarget(null); }}>
-        <DialogContent data-testid="dialog-send-test">
+        <DialogContent data-testid="dialog-send-test" className="max-w-2xl">
           <DialogHeader>
             <DialogTitle>Send test event</DialogTitle>
             <DialogDescription>
-              Fires a synthetic <code>{testTarget?.event_types?.[0] ?? testTarget?.eventTypes?.[0] ?? "ping.test"}</code> event.
-              Pick the source branch for the event — only subscriptions whose
-              scope matches will receive the delivery.
+              Pick which subscribed event type to fire and edit the JSON
+              payload before sending. Only subscriptions whose scope matches
+              the source branch will receive the delivery.
             </DialogDescription>
           </DialogHeader>
-          <div className="space-y-2">
-            <Label>Source branch</Label>
-            <Select value={testBranch === "" ? "__all__" : testBranch} onValueChange={(v) => setTestBranch(v === "__all__" ? "" : v)}>
-              <SelectTrigger data-testid="select-test-branch">
-                <SelectValue />
-              </SelectTrigger>
-              <SelectContent>
-                <SelectItem value="__all__">All branches (org-wide)</SelectItem>
-                {(branchesQuery.data ?? []).map((b) => (
-                  <SelectItem key={b.id} value={String(b.id)}>{b.name}</SelectItem>
-                ))}
-              </SelectContent>
-            </Select>
-            <p className="text-xs text-muted-foreground">
-              Defaulted to this subscription's scope. Pick a different branch to verify cross-scope filtering.
-            </p>
+          <div className="space-y-4">
+            <div className="space-y-2">
+              <Label htmlFor="select-test-event-type">Event type</Label>
+              <Select
+                value={testEventType}
+                onValueChange={onChangeTestEventType}
+                disabled={subscribedEventTypes.length === 0}
+              >
+                <SelectTrigger id="select-test-event-type" data-testid="select-test-event-type">
+                  <SelectValue placeholder="Pick an event" />
+                </SelectTrigger>
+                <SelectContent>
+                  {subscribedEventTypes.length === 0 ? (
+                    <SelectItem value="ping.test">ping.test</SelectItem>
+                  ) : (
+                    subscribedEventTypes.map((evt) => (
+                      <SelectItem key={evt} value={evt} data-testid={`select-test-event-option-${evt}`}>
+                        {evt}
+                      </SelectItem>
+                    ))
+                  )}
+                </SelectContent>
+              </Select>
+              <p className="text-xs text-muted-foreground">
+                Constrained to this subscription's subscribed events.
+              </p>
+            </div>
+
+            <div className="space-y-2">
+              <div className="flex items-center justify-between gap-2">
+                <Label htmlFor="textarea-test-payload">Payload (JSON)</Label>
+                <Button
+                  type="button"
+                  variant="ghost"
+                  size="sm"
+                  onClick={() => {
+                    setTestPayloadText(defaultPayloadJsonFor(testEventType));
+                    setTestPayloadError(null);
+                  }}
+                  disabled={sendTest.isPending}
+                  data-testid="button-reset-test-payload"
+                  title="Replace the textarea with the default sample for the selected event."
+                >
+                  Reset to default
+                </Button>
+              </div>
+              <Textarea
+                id="textarea-test-payload"
+                value={testPayloadText}
+                onChange={(e) => onChangeTestPayload(e.target.value)}
+                rows={14}
+                spellCheck={false}
+                className="font-mono text-xs"
+                disabled={sendTest.isPending}
+                data-testid="textarea-test-payload"
+                aria-invalid={testPayloadError !== null}
+                aria-describedby={testPayloadError !== null ? "text-test-payload-error" : undefined}
+              />
+              {testPayloadError !== null ? (
+                <p
+                  id="text-test-payload-error"
+                  className="text-xs text-destructive"
+                  data-testid="text-test-payload-error"
+                  role="alert"
+                >
+                  {testPayloadError}
+                </p>
+              ) : (
+                <p className="text-xs text-muted-foreground">
+                  Edit any field. The shape mirrors the production payload for the selected event.
+                </p>
+              )}
+            </div>
+
+            {isOrgAdmin ? (
+              <div className="space-y-2">
+                <Label>Source branch</Label>
+                <Select value={testBranch === "" ? "__all__" : testBranch} onValueChange={(v) => setTestBranch(v === "__all__" ? "" : v)}>
+                  <SelectTrigger data-testid="select-test-branch">
+                    <SelectValue />
+                  </SelectTrigger>
+                  <SelectContent>
+                    <SelectItem value="__all__">All branches (org-wide)</SelectItem>
+                    {(branchesQuery.data ?? []).map((b) => (
+                      <SelectItem key={b.id} value={String(b.id)}>{b.name}</SelectItem>
+                    ))}
+                  </SelectContent>
+                </Select>
+                <p className="text-xs text-muted-foreground">
+                  Defaulted to this subscription's scope. Pick a different branch to verify cross-scope filtering.
+                </p>
+              </div>
+            ) : null}
           </div>
-          <DialogFooter>
-            <Button variant="ghost" onClick={() => setTestTarget(null)} disabled={sendTest.isPending}>Cancel</Button>
+          <DialogFooter className="flex-wrap gap-2 sm:justify-between">
             <Button
-              onClick={() => testTarget && sendTest.mutate({ sub: testTarget, branchId: testBranch === "" ? null : Number(testBranch) })}
+              variant="ghost"
+              onClick={() => setTestTarget(null)}
               disabled={sendTest.isPending}
-              data-testid="button-confirm-send-test"
+              data-testid="button-cancel-send-test"
             >
-              <Send className="h-4 w-4 mr-1" />
-              {sendTest.isPending ? "Sending..." : "Send test event"}
+              Cancel
             </Button>
+            <div className="flex flex-wrap items-center gap-2">
+              <Button
+                variant="outline"
+                onClick={onClickSendDefaultTest}
+                disabled={sendTest.isPending}
+                data-testid="button-send-default-test"
+                title='Fires the legacy {"hello":"world"} payload against the first subscribed event — same as the previous one-click "Send test" button.'
+              >
+                <Send className="h-4 w-4 mr-1" />
+                {sendTest.isPending ? "Sending..." : "Send default"}
+              </Button>
+              <Button
+                onClick={onClickSendCustomTest}
+                disabled={sendTest.isPending || testPayloadError !== null}
+                data-testid="button-confirm-send-test"
+              >
+                <Send className="h-4 w-4 mr-1" />
+                {sendTest.isPending ? "Sending..." : "Send test event"}
+              </Button>
+            </div>
           </DialogFooter>
         </DialogContent>
       </Dialog>
