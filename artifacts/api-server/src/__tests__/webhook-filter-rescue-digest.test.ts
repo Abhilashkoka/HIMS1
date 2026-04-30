@@ -298,6 +298,73 @@ describe("admin digest settings PATCH schema", () => {
   });
 });
 
+describe("admin resend body schema", () => {
+  // Pins the request shape for /admin/webhook-filter-rescue-digest-log/resend.
+  it("accepts a positive integer orgId with a non-empty periodId", async () => {
+    const { filterRescueDigestResendBodySchema } = await import("../routes/admin");
+    const r = filterRescueDigestResendBodySchema.safeParse({
+      orgId: 42,
+      periodId: "W-2026-W17",
+    });
+    expect(r.success).toBe(true);
+  });
+
+  it("rejects a missing orgId or periodId", async () => {
+    const { filterRescueDigestResendBodySchema } = await import("../routes/admin");
+    expect(
+      filterRescueDigestResendBodySchema.safeParse({ periodId: "W-2026-W17" })
+        .success,
+    ).toBe(false);
+    expect(
+      filterRescueDigestResendBodySchema.safeParse({ orgId: 42 }).success,
+    ).toBe(false);
+    expect(filterRescueDigestResendBodySchema.safeParse({}).success).toBe(false);
+  });
+
+  it("rejects a non-positive or non-integer orgId", async () => {
+    const { filterRescueDigestResendBodySchema } = await import("../routes/admin");
+    for (const orgId of [0, -1, 1.5]) {
+      const r = filterRescueDigestResendBodySchema.safeParse({
+        orgId,
+        periodId: "W-2026-W17",
+      });
+      expect(r.success).toBe(false);
+    }
+  });
+
+  it("rejects an empty or oversized periodId", async () => {
+    const { filterRescueDigestResendBodySchema } = await import("../routes/admin");
+    expect(
+      filterRescueDigestResendBodySchema.safeParse({ orgId: 1, periodId: "" })
+        .success,
+    ).toBe(false);
+    expect(
+      filterRescueDigestResendBodySchema.safeParse({
+        orgId: 1,
+        periodId: "x".repeat(129),
+      }).success,
+    ).toBe(false);
+  });
+
+  it("rejects unknown body fields (strict schema)", async () => {
+    const { filterRescueDigestResendBodySchema } = await import("../routes/admin");
+    const r = filterRescueDigestResendBodySchema.safeParse({
+      orgId: 42,
+      periodId: "W-2026-W17",
+      somethingMadeUp: true,
+    });
+    expect(r.success).toBe(false);
+  });
+});
+
+describe("runFilterRescueDigestForOrg export", () => {
+  it("is exported as a function with the expected arity", async () => {
+    const mod = await import("../services/webhook-filter-rescue-digest");
+    expect(typeof mod.runFilterRescueDigestForOrg).toBe("function");
+    expect(mod.runFilterRescueDigestForOrg.length).toBe(3);
+  });
+});
+
 describe("digest top-combo limit", () => {
   it("matches the live panel: top 3 combos", async () => {
     // The Webhooks admin page renders the top 3 combos

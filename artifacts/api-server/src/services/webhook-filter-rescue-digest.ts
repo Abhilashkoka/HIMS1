@@ -592,6 +592,122 @@ async function runForOrg(
 }
 
 /**
+ * Single-org redelivery wrapper for the admin "Resend" action.
+ *
+ * Validates that there is a recoverable history row matching
+ * (orgId, periodId) — only `send_failed` and `skipped_no_recipients`
+ * are eligible; everything else is rejected so a caller can't use
+ * this entry point to force-send a digest for an arbitrary org.
+ *
+ * On success, runs the same per-org pipeline as the scheduler with
+ * `force: true` and a synthesised `manual-resend-<iso>` periodId.
+ * The manual periodId is required because `recordLog` writes
+ * ON CONFLICT (org_id, period_id) DO NOTHING — reusing the original
+ * periodId would silently preserve the failed/skipped row and the
+ * new outcome would never appear in the history table.
+ *
+ * To make the resend outcome visible in the table even when the
+ * underlying `runForOrg` does not persist the result itself
+ * (it skips logging for `send_failed` and `skipped_email_disabled`),
+ * this wrapper writes a fallback row for those statuses so the
+ * admin always sees a new row land after clicking Resend.
+ */
+export type ResendIneligibleReason =
+  | "org_not_found"
+  | "row_not_found"
+  | "row_not_recoverable";
+
+export type RunForOrgResult =
+  | OrgDigestResult
+  | { status: ResendIneligibleReason; orgId: number };
+
+const RECOVERABLE_STATUSES: ReadonlySet<OrgDigestStatus> = new Set([
+  "send_failed",
+  "skipped_no_recipients",
+]);
+
+export async function runFilterRescueDigestForOrg(
+  orgId: number,
+  periodId: string,
+  opts?: { now?: Date },
+): Promise<RunForOrgResult> {
+  await ensureLogTable();
+
+  const orgsTbl = await db.execute(sql`
+    SELECT 1 FROM information_schema.tables WHERE table_name='auth_organizations'
+  `);
+  if (orgsTbl.rows.length === 0) {
+    return { status: "org_not_found", orgId };
+  }
+  const orgRow = await pool.query(
+    `SELECT id, name FROM auth_organizations
+      WHERE id = $1 AND is_active = true
+      LIMIT 1`,
+    [orgId],
+  );
+  if (orgRow.rows.length === 0) {
+    return { status: "org_not_found", orgId };
+  }
+
+  const logRow = await db.execute(sql`
+    SELECT status FROM webhook_filter_rescue_digest_log
+     WHERE org_id = ${orgId} AND period_id = ${periodId}
+     LIMIT 1
+  `);
+  if (logRow.rows.length === 0) {
+    return { status: "row_not_found", orgId };
+  }
+  const existingStatus = String(
+    (logRow.rows[0] as { status: string }).status,
+  ) as OrgDigestStatus;
+  if (!RECOVERABLE_STATUSES.has(existingStatus)) {
+    return { status: "row_not_recoverable", orgId };
+  }
+
+  const row = orgRow.rows[0] as { id: number; name: string };
+  const org: OrgRow = {
+    id: Number(row.id),
+    name: String(row.name ?? `Org #${row.id}`),
+  };
+
+  const now = opts?.now ?? new Date();
+  const windowTo = now;
+  const windowFrom = new Date(
+    windowTo.getTime() - WINDOW_DAYS * 24 * 60 * 60 * 1000,
+  );
+  const manualPeriodId = `manual-resend-${now.toISOString()}`;
+
+  const result = await runForOrg(org, {
+    periodId: manualPeriodId,
+    windowFrom,
+    windowTo,
+    force: true,
+  });
+
+  // `runForOrg` only persists "sent", "skipped_no_events", and
+  // "skipped_no_recipients". Persist a fallback row for the two
+  // non-logged outcomes so the history table always reflects the
+  // attempted manual resend (the whole point of the audit row).
+  if (
+    result.status === "send_failed" ||
+    result.status === "skipped_email_disabled"
+  ) {
+    await db.execute(sql`
+      INSERT INTO webhook_filter_rescue_digest_log
+        (org_id, period_id, combo_count, deliveries_total,
+         subscriptions_total, recipient_count, status)
+      VALUES
+        (${org.id}, ${manualPeriodId}, ${result.comboCount},
+         ${result.deliveriesTotal}, ${result.subscriptionsTotal},
+         ${result.recipientCount}, ${result.status})
+      ON CONFLICT (org_id, period_id) DO NOTHING
+    `);
+  }
+
+  return result;
+}
+
+/**
  * Run the digest for every org with rescue events in the previous 7 days.
  *
  * Manual invocation: this entry point intentionally does NOT consult

@@ -7832,6 +7832,80 @@ export default function WebhookSubscriptions() {
     refetchInterval: 60_000,
   });
 
+  const [resendConfirm, setResendConfirm] = useState<{
+    orgId: number;
+    periodId: string;
+    status: string;
+  } | null>(null);
+  const resendFilterRescueDigestMutation = useMutation({
+    mutationFn: (vars: { orgId: number; periodId: string }) =>
+      jsonFetch<{
+        result: {
+          orgId: number;
+          orgName: string;
+          status: string;
+          comboCount: number;
+          deliveriesTotal: number;
+          subscriptionsTotal: number;
+          recipientCount: number;
+        };
+      }>("/admin/webhook-filter-rescue-digest-log/resend", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ orgId: vars.orgId, periodId: vars.periodId }),
+      }),
+    onSuccess: (data) => {
+      // Refetch so the admin sees the new manual-resend row land
+      // immediately under the original row they clicked Resend on.
+      void qc.invalidateQueries({
+        queryKey: ["admin-webhook-filter-rescue-digest-log"],
+      });
+      setResendConfirm(null);
+      const r = data.result;
+      if (r.status === "sent") {
+        toast({
+          title: "Digest resent",
+          description: `Delivered to ${r.recipientCount.toLocaleString()} recipient${r.recipientCount === 1 ? "" : "s"} for ${r.orgName}.`,
+        });
+      } else if (r.status === "skipped_no_recipients") {
+        toast({
+          title: "No recipients",
+          description: `${r.orgName} still has no admins on the recipient list — add at least one and try again.`,
+          variant: "destructive",
+        });
+      } else if (r.status === "skipped_no_events") {
+        toast({
+          title: "Nothing to send",
+          description: `${r.orgName} had no filter dead-end events in the last 7 days.`,
+        });
+      } else if (r.status === "skipped_email_disabled") {
+        toast({
+          title: "Email not configured",
+          description: "SMTP isn't configured on the server, so the digest couldn't be sent.",
+          variant: "destructive",
+        });
+      } else if (r.status === "send_failed") {
+        toast({
+          title: "Send failed",
+          description: `The mail server rejected the digest for ${r.orgName}. Try again once SMTP recovers.`,
+          variant: "destructive",
+        });
+      } else {
+        toast({
+          title: "Resend complete",
+          description: `${r.orgName}: ${r.status}`,
+        });
+      }
+    },
+    onError: (e: Error) => {
+      toast({
+        title: "Resend failed",
+        description: e.message,
+        variant: "destructive",
+      });
+    },
+  });
+
   // Task #500 — current snooze/mute state for the two purger failure
   // alerts. Polled at the same cadence as the retention queries so
   // the snooze countdown stays roughly fresh without a separate ticker.
@@ -9673,22 +9747,24 @@ export default function WebhookSubscriptions() {
                       <th className="text-left font-medium px-2 py-2">Status</th>
                       <th className="text-right font-medium px-2 py-2">Recipients</th>
                       <th className="text-right font-medium px-2 py-2">Sent at</th>
+                      <th className="text-right font-medium px-2 py-2">Resend</th>
                     </tr>
                   </thead>
                   <tbody>
                     {filterRescueDigestLogQuery.data.entries.map((row, idx) => {
-                      // The status column is a discriminated set defined
-                      // by `OrgDigestStatus` — render successful sends
-                      // as a neutral default and any "skipped_*" /
-                      // "send_failed" outcome as an outline so admins
-                      // can scan for trouble at a glance without
-                      // colour-coding every individual case.
                       const sentVariant: "default" | "destructive" | "outline" =
                         row.status === "sent"
                           ? "default"
                           : row.status === "send_failed"
                             ? "destructive"
                             : "outline";
+                      const canResend =
+                        row.status === "send_failed" ||
+                        row.status === "skipped_no_recipients";
+                      const isResendingThisRow =
+                        resendFilterRescueDigestMutation.isPending &&
+                        resendConfirm?.orgId === row.orgId &&
+                        resendConfirm?.periodId === row.periodId;
                       return (
                         <tr
                           key={`${row.orgId}:${row.periodId}`}
@@ -9728,6 +9804,44 @@ export default function WebhookSubscriptions() {
                           >
                             {new Date(row.sentAt).toLocaleString()}
                           </td>
+                          <td
+                            className="px-2 py-2 text-right whitespace-nowrap"
+                            data-testid={`cell-filter-rescue-digest-log-resend-${idx}`}
+                          >
+                            {canResend ? (
+                              <Button
+                                type="button"
+                                variant="outline"
+                                size="sm"
+                                disabled={
+                                  resendFilterRescueDigestMutation.isPending
+                                }
+                                onClick={() =>
+                                  setResendConfirm({
+                                    orgId: row.orgId,
+                                    periodId: row.periodId,
+                                    status: row.status,
+                                  })
+                                }
+                                title={
+                                  row.status === "send_failed"
+                                    ? "Re-run the digest for this org now (the original send failed)."
+                                    : "Re-run the digest for this org now (the original send was skipped because the recipient list was empty)."
+                                }
+                                data-testid={`button-filter-rescue-digest-log-resend-${idx}`}
+                              >
+                                <Send className="h-3 w-3 mr-1" />
+                                {isResendingThisRow ? "Resending…" : "Resend"}
+                              </Button>
+                            ) : (
+                              <span
+                                className="text-xs text-muted-foreground"
+                                data-testid={`text-filter-rescue-digest-log-resend-na-${idx}`}
+                              >
+                                —
+                              </span>
+                            )}
+                          </td>
                         </tr>
                       );
                     })}
@@ -9744,6 +9858,52 @@ export default function WebhookSubscriptions() {
               </p>
             )}
           </CardContent>
+          <AlertDialog
+            open={resendConfirm !== null}
+            onOpenChange={(open) => {
+              if (resendFilterRescueDigestMutation.isPending) return;
+              if (!open) setResendConfirm(null);
+            }}
+          >
+            <AlertDialogContent
+              data-testid="dialog-confirm-filter-rescue-digest-resend"
+            >
+              <AlertDialogHeader>
+                <AlertDialogTitle>
+                  Resend filter dead-end digest?
+                </AlertDialogTitle>
+                <AlertDialogDescription>
+                  {resendConfirm
+                    ? `Re-runs the digest pipeline for org #${resendConfirm.orgId} (period ${resendConfirm.periodId}, original status "${resendConfirm.status}"). One email per current admin recipient will be sent if there are events in the last 7 days. A new row will be added to this history table.`
+                    : ""}
+                </AlertDialogDescription>
+              </AlertDialogHeader>
+              <AlertDialogFooter>
+                <AlertDialogCancel
+                  disabled={resendFilterRescueDigestMutation.isPending}
+                  data-testid="button-cancel-filter-rescue-digest-resend"
+                >
+                  Cancel
+                </AlertDialogCancel>
+                <AlertDialogAction
+                  onClick={(e) => {
+                    e.preventDefault();
+                    if (!resendConfirm) return;
+                    resendFilterRescueDigestMutation.mutate({
+                      orgId: resendConfirm.orgId,
+                      periodId: resendConfirm.periodId,
+                    });
+                  }}
+                  disabled={resendFilterRescueDigestMutation.isPending}
+                  data-testid="button-confirm-filter-rescue-digest-resend"
+                >
+                  {resendFilterRescueDigestMutation.isPending
+                    ? "Resending…"
+                    : "Yes, resend"}
+                </AlertDialogAction>
+              </AlertDialogFooter>
+            </AlertDialogContent>
+          </AlertDialog>
         </Card>
       ) : null}
 

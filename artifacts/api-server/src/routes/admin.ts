@@ -38,6 +38,7 @@ import {
 } from "../services/webhook-purger-alert";
 import {
   listFilterRescueDigestLog,
+  runFilterRescueDigestForOrg,
 } from "../services/webhook-filter-rescue-digest";
 import { isEmailConfigured } from "../services/email";
 import { getQueueAdapter } from "../lib/queue";
@@ -944,6 +945,55 @@ router.get("/admin/webhook-filter-rescue-digest-log", ...adminOnly, async (req, 
     res.json({ entries });
   } catch (err) { dbError(res, err); }
 });
+
+// Resend an entry from the Filter dead-end digest history. The
+// caller must identify the exact row to recover from (orgId +
+// periodId); the service-side wrapper validates that the row exists
+// and has a recoverable status (`send_failed` /
+// `skipped_no_recipients`) before sending. org_admin callers may
+// only resend rows scoped to their own org; super_admin can resend
+// any.
+export const filterRescueDigestResendBodySchema = z.object({
+  orgId: z.number().int().positive(),
+  periodId: z.string().min(1).max(128),
+}).strict();
+
+router.post(
+  "/admin/webhook-filter-rescue-digest-log/resend",
+  ...adminOnly,
+  async (req, res) => {
+    const parsed = filterRescueDigestResendBodySchema.safeParse(req.body);
+    if (!parsed.success) {
+      res.status(400).json({ error: parsed.error.message });
+      return;
+    }
+    const { orgId, periodId } = parsed.data;
+    const callerOrgId = req.user?.orgId ?? null;
+    const isSuper = req.user?.role === "super_admin";
+    if (!isSuper && callerOrgId !== orgId) {
+      res.status(403).json({ error: "Forbidden: cross-org resend" });
+      return;
+    }
+    try {
+      const result = await runFilterRescueDigestForOrg(orgId, periodId);
+      if (result.status === "org_not_found") {
+        res.status(404).json({ error: "Org not found" });
+        return;
+      }
+      if (result.status === "row_not_found") {
+        res.status(404).json({ error: "History row not found" });
+        return;
+      }
+      if (result.status === "row_not_recoverable") {
+        res.status(409).json({
+          error: "History row is not recoverable (only send_failed and skipped_no_recipients can be resent)",
+        });
+        return;
+      }
+      res.json({ result });
+    } catch (err) { dbError(res, err); }
+  },
+);
 
 // ── Webhook Purger Real-Time Alerting ──
 // Configurable thresholds + recipients for the near-real-time alert
