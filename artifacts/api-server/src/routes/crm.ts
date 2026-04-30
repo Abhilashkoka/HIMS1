@@ -48,6 +48,7 @@ import {
   buildPreviousSnapshotMap,
   getAccountHealthSnapshot,
   getLastBulkRecompute,
+  getRecentBulkRecomputes,
   recomputeAccountHealthScore,
   recomputeAll as recomputeAllAccountHealthScores,
 } from "../services/crm/healthScoreService";
@@ -628,6 +629,47 @@ router.get(
       res
         .status(500)
         .json({ error: "Failed to load last bulk recompute summary" });
+    }
+  },
+);
+
+/**
+ * GET /api/crm/health/recompute-all/runs?limit=10
+ *
+ * Powers the "Recent recomputes" history list under the customer-success
+ * admin card on /crm/reports (Task #617). The single "last run" line
+ * from `/last-run` only shows the most recent tally; admins triaging a
+ * pattern like "the nightly job has been failing for three nights" or
+ * "we hit a spike of failures last Tuesday afternoon" need the trailing
+ * run history. Defaults to 10 rows, clamped server-side to a max of 50.
+ *
+ * Same admin gate as `/last-run` so the two endpoints stay aligned —
+ * non-admins never see the card so we don't leak any history of
+ * admin-triggered runs to them either.
+ *
+ * Response: `{ runs: BulkRecomputeRunEntry[] }` — newest first.
+ */
+router.get(
+  "/crm/health/recompute-all/runs",
+  requireOrgAdminForBulkRecompute,
+  async (req: Request, res: Response) => {
+    const orgId = requireUserOrgId(req, res);
+    if (orgId === null) return;
+    const rawLimit = Number(req.query.limit);
+    // The service clamps too, but we default here so a missing query
+    // string lands on the same "10" the UI expects.
+    const limit = Number.isFinite(rawLimit) && rawLimit > 0 ? rawLimit : 10;
+    try {
+      const runs = await getRecentBulkRecomputes(orgId, limit);
+      res.json({ runs });
+    } catch (err) {
+      logger.error(
+        { err, orgId },
+        "[CRM HealthScore] recent bulk recompute fetch failed",
+      );
+      res
+        .status(500)
+        .json({ error: "Failed to load recent bulk recomputes" });
     }
   },
 );

@@ -560,6 +560,16 @@ export const accountsApi = {
    */
   lastBulkRecompute: () =>
     get<LastBulkRecompute>(`/health/recompute-all/last-run`),
+  /**
+   * Trailing window of bulk-recompute runs (newest first) for the
+   * caller's org. Powers the "Recent recomputes" history list under the
+   * customer-success admin card on /crm/reports — admins use it to
+   * spot patterns the single "last run" line can't surface (Task #617).
+   * Server clamps the limit to a max of 50 and defaults missing/invalid
+   * limits to 10.
+   */
+  recentBulkRecomputes: (limit = 10) =>
+    get<{ runs: BulkRecomputeRun[] }>(`/health/recompute-all/runs`, { limit }),
   assign: (id: number, body: { userId: number }) => post<CrmAccount>(`/accounts/${id}/assign`, body),
 };
 
@@ -586,6 +596,24 @@ export interface LastBulkRecompute {
   } | null;
   nextAvailableAt: string | null;
   cooldownMs: number;
+}
+
+/**
+ * Server-side shape of a single row returned by
+ * `GET /api/crm/health/recompute-all/runs`. Same fields as
+ * `LastBulkRecompute["lastRun"]` so the "Recent recomputes" history list
+ * on /crm/reports can reuse the same row renderer (Task #617).
+ */
+export interface BulkRecomputeRun {
+  id: number;
+  completedAt: string;
+  startedAt: string;
+  triggerSource: "manual" | "scheduled";
+  triggeredBy: number | null;
+  triggeredByName: string | null;
+  ok: number;
+  failed: number;
+  total: number;
 }
 
 export const contactsApi = {

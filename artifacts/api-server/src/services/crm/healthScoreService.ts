@@ -6,7 +6,7 @@
  * crm_account_health_scores, and stamps the rolling fields on
  * crm_accounts. Used by the nightly scheduler and by manual recompute UI.
  */
-import { and, desc, eq, isNull, sql } from "drizzle-orm";
+import { and, desc, eq, inArray, isNull, sql } from "drizzle-orm";
 import {
   db,
   crmAccountsTable,
@@ -695,4 +695,117 @@ export async function getLastBulkRecompute(
     nextAvailableAt,
     cooldownMs: BULK_RECOMPUTE_COOLDOWN_MS,
   };
+}
+
+/**
+ * One row in the "Recent recomputes" history list rendered under the
+ * customer-success admin card on /crm/reports (Task #617). Same shape
+ * as `LastBulkRecomputeSummary.lastRun` so the UI can reuse the
+ * timestamp / source / tally rendering it already has for the headline
+ * line — the history is just N of these in reverse chronological order.
+ */
+export interface BulkRecomputeRunEntry {
+  id: number;
+  completedAt: string;
+  startedAt: string;
+  triggerSource: "manual" | "scheduled";
+  triggeredBy: number | null;
+  triggeredByName: string | null;
+  ok: number;
+  failed: number;
+  total: number;
+}
+
+/**
+ * Hard ceiling on how many recent runs a single request can ask for.
+ * Customer success only ever needs the last few weeks of nightly runs
+ * plus any ad-hoc manual clicks, so 50 is more than enough headroom for
+ * the UI's default of 10. Capping it server-side keeps a curious caller
+ * from asking for thousands of rows just to render a 10-row list.
+ */
+const MAX_RECENT_BULK_RECOMPUTE_LIMIT = 50;
+
+/**
+ * Read the most recent bulk recompute runs for an org, newest first.
+ * Powers the "Recent recomputes" section of the customer-success admin
+ * card on /crm/reports — admins use it to spot patterns like "the
+ * nightly job has been failing for three nights" or "we hit a spike
+ * of failures last Tuesday afternoon" that the single "last run" line
+ * can't surface (Task #617).
+ *
+ * Triggered-by names are resolved in a single batched lookup org-scoped
+ * to the caller's org so a future cross-tenant ID collision can't leak
+ * a name from another org into the list.
+ *
+ * The `limit` is clamped to `[1, MAX_RECENT_BULK_RECOMPUTE_LIMIT]` —
+ * callers asking for more silently get the cap, not an error, because
+ * the UI never needs the difference and bouncing a 51 would just be
+ * noise in the inspector.
+ */
+export async function getRecentBulkRecomputes(
+  orgId: number,
+  limit: number,
+): Promise<BulkRecomputeRunEntry[]> {
+  const safeLimit = Math.max(
+    1,
+    Math.min(
+      MAX_RECENT_BULK_RECOMPUTE_LIMIT,
+      Number.isFinite(limit) ? Math.floor(limit) : 10,
+    ),
+  );
+
+  const rows = await db
+    .select()
+    .from(crmHealthRecomputeRunsTable)
+    .where(eq(crmHealthRecomputeRunsTable.orgId, orgId))
+    .orderBy(desc(crmHealthRecomputeRunsTable.completedAt))
+    .limit(safeLimit);
+
+  if (rows.length === 0) return [];
+
+  // Batch-resolve triggered-by names so a 10-row list doesn't fan out
+  // into 10 sequential user lookups. Only manual rows can have a
+  // triggeredBy, and we org-scope the lookup so an ID that somehow
+  // belongs to another tenant cannot leak its name into the list.
+  const triggeredByIds = Array.from(
+    new Set(
+      rows
+        .map((r) => r.triggeredBy)
+        .filter((id): id is number => typeof id === "number"),
+    ),
+  );
+  const nameById = new Map<number, string>();
+  if (triggeredByIds.length > 0) {
+    const userRows = await db
+      .select({ id: authUsersTable.id, fullName: authUsersTable.fullName })
+      .from(authUsersTable)
+      .where(
+        and(
+          eq(authUsersTable.orgId, orgId),
+          inArray(authUsersTable.id, triggeredByIds),
+        ),
+      );
+    for (const u of userRows) {
+      if (u.fullName) nameById.set(u.id, u.fullName);
+    }
+  }
+
+  return rows.map((row) => ({
+    id: row.id,
+    completedAt:
+      row.completedAt instanceof Date
+        ? row.completedAt.toISOString()
+        : new Date(row.completedAt as unknown as string).toISOString(),
+    startedAt:
+      row.startedAt instanceof Date
+        ? row.startedAt.toISOString()
+        : new Date(row.startedAt as unknown as string).toISOString(),
+    triggerSource: row.triggerSource === "manual" ? "manual" : "scheduled",
+    triggeredBy: row.triggeredBy ?? null,
+    triggeredByName:
+      row.triggeredBy != null ? nameById.get(row.triggeredBy) ?? null : null,
+    ok: row.okCount,
+    failed: row.failedCount,
+    total: row.totalCount,
+  }));
 }

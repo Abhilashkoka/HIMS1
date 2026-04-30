@@ -27,6 +27,7 @@ import {
   tasksApi,
   type CrmAccount,
   type CrmAccountHealth,
+  type BulkRecomputeRun,
   type LastBulkRecompute,
   type CrmActivity,
   type CrmCampaign,
@@ -82,6 +83,8 @@ const k = {
   customerHealth: (params?: Record<string, unknown>) =>
     ["crm", "customer-health", params ?? {}] as const,
   lastBulkRecompute: () => ["crm", "health", "last-bulk-recompute"] as const,
+  recentBulkRecomputes: (limit: number) =>
+    ["crm", "health", "recent-bulk-recomputes", limit] as const,
   myFollowups: (params?: Record<string, unknown>) =>
     ["crm", "tasks", "my-followups", params ?? {}] as const,
 };
@@ -311,6 +314,31 @@ export function useLastBulkAccountHealth(
   return useQuery<LastBulkRecompute, ApiError>({
     queryKey: k.lastBulkRecompute(),
     queryFn: () => accountsApi.lastBulkRecompute(),
+    refetchInterval: 60_000,
+    ...opts,
+  });
+}
+
+/**
+ * Trailing window of bulk health-score recomputes for the caller's org,
+ * newest first. Drives the "Recent recomputes" history list under the
+ * customer-success admin card on /crm/reports — admins use it to spot
+ * patterns the single "last run" line can't surface, e.g. "the nightly
+ * job has been failing for three nights" (Task #617).
+ *
+ * The mutation hook (`useRecomputeAllAccountHealth`) invalidates the
+ * whole `["crm"]` namespace on success, so a fresh manual recompute
+ * automatically refreshes this list without a manual refetch wire-up.
+ * We also poll once a minute so a nightly run that lands while the
+ * page is open shows up on its own.
+ */
+export function useRecentBulkAccountHealthRuns(
+  limit = 10,
+  opts?: Partial<UseQueryOptions<{ runs: BulkRecomputeRun[] }, ApiError>>,
+) {
+  return useQuery<{ runs: BulkRecomputeRun[] }, ApiError>({
+    queryKey: k.recentBulkRecomputes(limit),
+    queryFn: () => accountsApi.recentBulkRecomputes(limit),
     refetchInterval: 60_000,
     ...opts,
   });

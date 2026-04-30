@@ -107,12 +107,15 @@ vi.mock("../services/crm-seed", () => ({
 const recomputeAllMock = vi.fn();
 const recomputeAccountMock = vi.fn();
 const getLastBulkRecomputeMock = vi.fn();
+const getRecentBulkRecomputesMock = vi.fn();
 vi.mock("../services/crm/healthScoreService", () => ({
   recomputeAccountHealthScore: (acc: any) => recomputeAccountMock(acc),
   recomputeAll: (orgId?: number, trigger?: any) =>
     recomputeAllMock(orgId, trigger),
   getAccountHealthSnapshot: vi.fn(async () => null),
   getLastBulkRecompute: (orgId: number) => getLastBulkRecomputeMock(orgId),
+  getRecentBulkRecomputes: (orgId: number, limit: number) =>
+    getRecentBulkRecomputesMock(orgId, limit),
 }));
 
 vi.mock("../lib/tenant-scope", () => ({
@@ -165,6 +168,8 @@ beforeEach(async () => {
     nextAvailableAt: null,
     cooldownMs: 30 * 60 * 1000,
   });
+  getRecentBulkRecomputesMock.mockReset();
+  getRecentBulkRecomputesMock.mockResolvedValue([]);
 
   const crmRouter = (await import("../routes/crm")).default;
   app = express();
@@ -182,6 +187,16 @@ function callLastRun(
   user: { userId: number; role: string; orgId?: number } | null,
 ) {
   const req = request(app).get(`/api/crm/health/recompute-all/last-run`);
+  if (user) req.set("x-test-user", JSON.stringify(user));
+  return req;
+}
+
+function callRuns(
+  user: { userId: number; role: string; orgId?: number } | null,
+  query?: Record<string, string | number>,
+) {
+  const req = request(app).get(`/api/crm/health/recompute-all/runs`);
+  if (query) req.query(query);
   if (user) req.set("x-test-user", JSON.stringify(user));
   return req;
 }
@@ -390,6 +405,120 @@ describe("GET /api/crm/health/recompute-all/last-run", () => {
     expect(res.status).toBe(500);
     expect(res.body).toMatchObject({
       error: "Failed to load last bulk recompute summary",
+    });
+  });
+});
+
+// ---- Recent runs history endpoint ---------------------------------------
+//
+// Task #617 — admins need a short trailing list of bulk recomputes so
+// they can spot patterns the single "last run" line can't surface
+// (failing nightly job, spike of failures on a specific afternoon).
+// The endpoint reuses the same admin gate as `/last-run`, scopes the
+// lookup to the caller's org, and clamps the limit server-side.
+describe("GET /api/crm/health/recompute-all/runs", () => {
+  it("rejects unauthenticated callers", async () => {
+    const res = await callRuns(null);
+    expect(res.status).toBe(401);
+    expect(getRecentBulkRecomputesMock).not.toHaveBeenCalled();
+  });
+
+  it("rejects sales reps even with a valid orgId", async () => {
+    const res = await callRuns({ userId: 1, role: "sales_rep", orgId: 7 });
+    expect(res.status).toBe(403);
+    expect(getRecentBulkRecomputesMock).not.toHaveBeenCalled();
+  });
+
+  it("rejects branch admins", async () => {
+    const res = await callRuns({
+      userId: 1,
+      role: "branch_admin",
+      orgId: 7,
+    });
+    expect(res.status).toBe(403);
+    expect(getRecentBulkRecomputesMock).not.toHaveBeenCalled();
+  });
+
+  it("rejects tokens missing an orgId", async () => {
+    const res = await callRuns({ userId: 1, role: "org_admin" });
+    expect(res.status).toBe(403);
+    expect(getRecentBulkRecomputesMock).not.toHaveBeenCalled();
+  });
+
+  it("returns the runs scoped to the caller's org for org_admin", async () => {
+    getRecentBulkRecomputesMock.mockResolvedValueOnce([
+      {
+        id: 99,
+        completedAt: "2026-04-27T12:00:00.000Z",
+        startedAt: "2026-04-27T11:59:30.000Z",
+        triggerSource: "manual",
+        triggeredBy: 1,
+        triggeredByName: "Priya",
+        ok: 9,
+        failed: 1,
+        total: 10,
+      },
+      {
+        id: 98,
+        completedAt: "2026-04-26T02:00:00.000Z",
+        startedAt: "2026-04-26T01:59:00.000Z",
+        triggerSource: "scheduled",
+        triggeredBy: null,
+        triggeredByName: null,
+        ok: 10,
+        failed: 0,
+        total: 10,
+      },
+    ]);
+    const res = await callRuns({ userId: 1, role: "org_admin", orgId: 7 });
+    expect(res.status).toBe(200);
+    expect(res.body).toMatchObject({
+      runs: [
+        { id: 99, triggerSource: "manual", triggeredByName: "Priya" },
+        { id: 98, triggerSource: "scheduled", triggeredByName: null },
+      ],
+    });
+    // Default limit is 10 when the query string is absent.
+    expect(getRecentBulkRecomputesMock).toHaveBeenCalledWith(7, 10);
+  });
+
+  it("forwards a valid limit query param to the service", async () => {
+    getRecentBulkRecomputesMock.mockResolvedValueOnce([]);
+    const res = await callRuns(
+      { userId: 9, role: "super_admin", orgId: 4 },
+      { limit: 25 },
+    );
+    expect(res.status).toBe(200);
+    expect(getRecentBulkRecomputesMock).toHaveBeenCalledWith(4, 25);
+  });
+
+  it("falls back to 10 when limit is missing or invalid", async () => {
+    // A non-numeric / negative limit should not 400 the caller — the UI's
+    // default of 10 is a fine answer and bouncing the request would just
+    // produce a worse failure mode for a polling list.
+    getRecentBulkRecomputesMock.mockResolvedValueOnce([]);
+    const res = await callRuns(
+      { userId: 1, role: "org_admin", orgId: 7 },
+      { limit: "banana" as unknown as string },
+    );
+    expect(res.status).toBe(200);
+    expect(getRecentBulkRecomputesMock).toHaveBeenCalledWith(7, 10);
+  });
+
+  it("returns an empty list when the org has no runs yet", async () => {
+    getRecentBulkRecomputesMock.mockResolvedValueOnce([]);
+    const res = await callRuns({ userId: 9, role: "super_admin", orgId: 4 });
+    expect(res.status).toBe(200);
+    expect(res.body).toEqual({ runs: [] });
+    expect(getRecentBulkRecomputesMock).toHaveBeenCalledWith(4, 10);
+  });
+
+  it("returns 500 when the service throws", async () => {
+    getRecentBulkRecomputesMock.mockRejectedValueOnce(new Error("db down"));
+    const res = await callRuns({ userId: 1, role: "org_admin", orgId: 7 });
+    expect(res.status).toBe(500);
+    expect(res.body).toMatchObject({
+      error: "Failed to load recent bulk recomputes",
     });
   });
 });

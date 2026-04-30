@@ -10,8 +10,10 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@
 import {
   useForecast,
   useLastBulkAccountHealth,
+  useRecentBulkAccountHealthRuns,
   useRecomputeAllAccountHealth,
 } from "@/lib/crm/hooks";
+import type { BulkRecomputeRun } from "@/lib/crm/api";
 import { STATIC_REPORT_CATALOG } from "@/lib/crm/api";
 import { usePermission } from "@/hooks/usePermission";
 import { useToast } from "@/hooks/use-toast";
@@ -185,6 +187,11 @@ interface RecomputeMutation {
  */
 function HealthRecomputeAdminCard({ recomputeAll }: { recomputeAll: RecomputeMutation }) {
   const lastRun = useLastBulkAccountHealth();
+  // Trailing 10 runs powering the "Recent recomputes" history list
+  // (Task #617). The mutation invalidates the entire CRM namespace on
+  // success, so a manual recompute completing pushes a new row in
+  // here automatically — no extra wiring needed.
+  const recentRuns = useRecentBulkAccountHealthRuns(10);
   // Local clock so the "available in N minutes" copy ticks down without
   // waiting for the next refetch. We re-render every 30 seconds, which is
   // plenty of resolution for a 30-minute window.
@@ -243,8 +250,107 @@ function HealthRecomputeAdminCard({ recomputeAll }: { recomputeAll: RecomputeMut
           Use after an AI service outage or a pricing change that
           invalidates engagement signals.
         </p>
+        <RecentRecomputesList
+          loading={recentRuns.isLoading}
+          isError={recentRuns.isError}
+          runs={recentRuns.data?.runs ?? []}
+        />
       </CardContent>
     </Card>
+  );
+}
+
+/**
+ * Renders the trailing "Recent recomputes" history under the admin
+ * card. Customer-success leads asked for this so they can spot
+ * patterns like "the nightly job has been failing for three nights" or
+ * "we hit a spike of failures last Tuesday afternoon" that the single
+ * "last run" line can't surface (Task #617).
+ *
+ * The mutation hook invalidates the whole CRM cache namespace on a
+ * successful manual recompute, so the list refreshes itself when the
+ * admin clicks the button — no extra wiring needed here.
+ */
+function RecentRecomputesList({
+  loading,
+  isError,
+  runs,
+}: {
+  loading: boolean;
+  isError: boolean;
+  runs: BulkRecomputeRun[];
+}) {
+  return (
+    <div
+      className="border-t border-border pt-2 mt-2 space-y-1"
+      data-testid="section-recent-bulk-recomputes"
+    >
+      <p className="text-[11px] font-semibold uppercase tracking-wide text-muted-foreground">
+        Recent recomputes
+      </p>
+      {loading ? (
+        <p
+          className="text-xs text-muted-foreground"
+          data-testid="text-recent-bulk-recomputes-loading"
+        >
+          Loading recent runs…
+        </p>
+      ) : isError ? (
+        <p
+          className="text-xs text-muted-foreground"
+          data-testid="text-recent-bulk-recomputes-error"
+        >
+          Couldn't load recent runs.
+        </p>
+      ) : runs.length === 0 ? (
+        <p
+          className="text-xs text-muted-foreground"
+          data-testid="text-recent-bulk-recomputes-empty"
+        >
+          No bulk recomputes yet.
+        </p>
+      ) : (
+        <ul className="space-y-1" data-testid="list-recent-bulk-recomputes">
+          {runs.map((run) => (
+            <RecentRecomputeRow key={run.id} run={run} />
+          ))}
+        </ul>
+      )}
+    </div>
+  );
+}
+
+function RecentRecomputeRow({ run }: { run: BulkRecomputeRun }) {
+  const completed = new Date(run.completedAt);
+  const relative = formatRelativeAgo(completed.getTime());
+  const sourceLabel =
+    run.triggerSource === "manual"
+      ? run.triggeredByName
+        ? `manual · ${run.triggeredByName}`
+        : "manual"
+      : "scheduled";
+  // Always surface ok / failed / total so the list reads consistently
+  // when admins are scanning for a spike — collapsing "0 failed" to
+  // nothing forces them to compare ok and total in their heads to
+  // know whether a row was clean or not.
+  return (
+    <li
+      className="flex items-center justify-between gap-2 text-xs text-muted-foreground"
+      data-testid={`row-recent-bulk-recompute-${run.id}`}
+      title={completed.toLocaleString()}
+    >
+      <span className="truncate">
+        <span className="tabular-nums">{relative}</span>
+        <span className="mx-1">·</span>
+        <span>{sourceLabel}</span>
+      </span>
+      <span
+        className="tabular-nums whitespace-nowrap"
+        data-testid={`tally-recent-bulk-recompute-${run.id}`}
+      >
+        {run.ok} ok · {run.failed} failed · {run.total} total
+      </span>
+    </li>
   );
 }
 
