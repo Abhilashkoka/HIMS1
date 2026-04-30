@@ -81,6 +81,7 @@
     "humanResources": "Human Resources",
     "administration": "Administration",
     "rbac": "Roles & Permissions",
+    "systemStatus": "System Status",
     "dashboardManagement": "Dashboard Management",
     "settings": "Settings"
   },

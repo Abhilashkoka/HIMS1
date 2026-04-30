@@ -26,6 +26,7 @@ import {
   Calendar,
   GitBranch,
   Webhook,
+  Gauge,
   Landmark,
   Briefcase,
   ChevronsLeft,
@@ -159,6 +160,7 @@ const navigation: NavItem[] = [
   { i18nKey: "nav.administration", name: "Administration", href: "/admin", icon: Shield },
   { i18nKey: "nav.rbac", name: "RBAC", href: "/admin/rbac", icon: Shield },
   { i18nKey: "nav.webhooks", name: "Webhooks", href: "/admin/webhooks", icon: Webhook },
+  { i18nKey: "nav.systemStatus", name: "System Status", href: "/admin/system", icon: Gauge },
   { i18nKey: "nav.settings", name: "Settings", href: "/settings", icon: Settings },
 ];
 
@@ -171,7 +173,7 @@ interface SidebarProps {
 
 export function Sidebar({ collapsed, onToggle, mobileOpen, onMobileClose }: SidebarProps) {
   const [location] = useLocation();
-  const { user, logout, hasPermission } = useAuth();
+  const { user, logout, hasPermission, hasRole } = useAuth();
   const appearance = useAppearance();
   const { t } = useTranslation();
   const navLabel = (item: NavItem) => t(item.i18nKey, { defaultValue: item.name });
@@ -209,6 +211,11 @@ export function Sidebar({ collapsed, onToggle, mobileOpen, onMobileClose }: Side
       return { ...item, children: visibleChildren };
     })
     .filter(item => {
+      if (item.href === "/admin/system") {
+        // System Status is gated by role rather than permission module
+        // so it mirrors the page's own hasRole check exactly.
+        return hasRole("org_admin", "super_admin", "branch_admin");
+      }
       if (item.href === "/tpa-insurance") {
         return TPA_PERMISSIONS.some(p => hasPermission(p));
       }
