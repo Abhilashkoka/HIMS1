@@ -1170,16 +1170,20 @@ router.get("/inventory/purchase-orders", requireAuth, attachBranchScope(), async
       vendorEmail: invVendorsTable.email,
       branchName: authBranchesTable.name,
       indentNumber: invIndentsTable.indentNumber,
+      departmentId: invIndentsTable.departmentId,
+      departmentName: departmentsTable.name,
     }).from(invPurchaseOrdersTable)
       .leftJoin(invVendorsTable, eq(invPurchaseOrdersTable.vendorId, invVendorsTable.id))
       .leftJoin(authBranchesTable, eq(invPurchaseOrdersTable.branchId, authBranchesTable.id))
       .leftJoin(invIndentsTable, eq(invPurchaseOrdersTable.indentId, invIndentsTable.id))
+      .leftJoin(departmentsTable, eq(invIndentsTable.departmentId, departmentsTable.id))
       .where(conds.length > 0 ? and(...conds) : undefined)
       .orderBy(desc(invPurchaseOrdersTable.createdAt));
 
     res.json(rows.map(r => ({
       ...r.po, vendorName: r.vendorName, vendorEmail: r.vendorEmail,
       branchName: r.branchName, indentNumber: r.indentNumber,
+      departmentId: r.departmentId, departmentName: r.departmentName,
       requiresHigherApproval: parseFloat(r.po.grandTotal || "0") > PO_APPROVAL_THRESHOLD,
     })));
   } catch (err) { dbError(res, err); }
@@ -1198,14 +1202,17 @@ router.get("/inventory/purchase-orders/:id", async (req, res) => {
       vendorAddress: invVendorsTable.address,
       branchName: authBranchesTable.name,
       indentNumber: invIndentsTable.indentNumber,
+      departmentId: invIndentsTable.departmentId,
+      departmentName: departmentsTable.name,
     }).from(invPurchaseOrdersTable)
       .leftJoin(invVendorsTable, eq(invPurchaseOrdersTable.vendorId, invVendorsTable.id))
       .leftJoin(authBranchesTable, eq(invPurchaseOrdersTable.branchId, authBranchesTable.id))
       .leftJoin(invIndentsTable, eq(invPurchaseOrdersTable.indentId, invIndentsTable.id))
+      .leftJoin(departmentsTable, eq(invIndentsTable.departmentId, departmentsTable.id))
       .where(eq(invPurchaseOrdersTable.id, id));
     if (rows.length === 0) { res.status(404).json({ error: "Not found" }); return; }
     const r = rows[0];
-    res.json({ ...r.po, vendorName: r.vendorName, vendorEmail: r.vendorEmail, vendorPhone: r.vendorPhone, vendorGstin: r.vendorGstin, vendorAddress: r.vendorAddress, branchName: r.branchName, indentNumber: r.indentNumber });
+    res.json({ ...r.po, vendorName: r.vendorName, vendorEmail: r.vendorEmail, vendorPhone: r.vendorPhone, vendorGstin: r.vendorGstin, vendorAddress: r.vendorAddress, branchName: r.branchName, indentNumber: r.indentNumber, departmentId: r.departmentId, departmentName: r.departmentName });
   } catch (err) { dbError(res, err); }
 });
 

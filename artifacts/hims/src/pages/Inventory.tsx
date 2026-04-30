@@ -2295,6 +2295,14 @@ function PurchaseOrdersTab() {
   const [rejectedReason, setRejectedReason] = useState("");
   const [deliveryQtys, setDeliveryQtys] = useState<Record<number, number>>({});
 
+  const approveDeptId = view === "detail" && detailPo?.status === "draft" ? (detailPo?.departmentId ?? null) : null;
+  const approveBranchId = view === "detail" && detailPo?.status === "draft" ? (detailPo?.branchId ?? null) : null;
+  const { data: poBudgetUtil, isLoading: poBudgetLoading, isError: poBudgetError } = useQuery<any>({
+    queryKey: ["inv-po-budget-util", approveDeptId, approveBranchId],
+    queryFn: () => authFetch(`${API}/inventory/budget-utilization?departmentId=${approveDeptId}${approveBranchId ? `&branchId=${approveBranchId}` : ""}`).then(r => { if (!r.ok) throw new Error("Failed"); return r.json(); }),
+    enabled: !!approveDeptId,
+  });
+
   const createMutation = useMutation({
     mutationFn: (data: any) => authFetch(`${API}/inventory/purchase-orders`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(data) }).then(r => { if (!r.ok) throw new Error("Failed"); return r.json(); }),
     onSuccess: () => { qc.invalidateQueries({ queryKey: ["inv-pos"] }); setView("list"); resetForm(); },
@@ -2689,6 +2697,63 @@ function PurchaseOrdersTab() {
             <Button size="sm" onClick={handleUpdateDelivery} disabled={Object.keys(deliveryQtys).length === 0 || deliveryMutation.isPending}>
               {deliveryMutation.isPending ? "Updating..." : "Update Delivery Receipt"}
             </Button>
+          </div>
+        )}
+
+        {detailPo.status === "draft" && (
+          <div className="border rounded-lg p-4 bg-white">
+            <div className="flex items-center justify-between mb-3">
+              <div>
+                <h4 className="text-sm font-semibold flex items-center gap-2">
+                  <IndianRupee className="h-4 w-4 text-muted-foreground" />
+                  Department Budget Utilisation
+                </h4>
+                <p className="text-[11px] text-muted-foreground">
+                  {detailPo.departmentName || (detailPo.departmentId ? "Department" : "No linked department")}{detailPo.branchName ? ` · ${detailPo.branchName}` : ""} · FY {poBudgetUtil?.financialYear || "current"}
+                </p>
+              </div>
+            </div>
+            {!detailPo.departmentId ? (
+              <p className="text-xs text-muted-foreground">This PO is not linked to an indent, so no department budget can be checked.</p>
+            ) : poBudgetLoading ? (
+              <p className="text-xs text-muted-foreground">Loading budget data...</p>
+            ) : poBudgetError ? (
+              <p className="text-xs text-red-600">Failed to load budget utilisation.</p>
+            ) : !poBudgetUtil?.allocations?.length ? (
+              <p className="text-xs text-muted-foreground">No active budget allocation found for this department/branch in the current financial year.</p>
+            ) : (
+              <div className="space-y-2">
+                {poBudgetUtil.allocations.map((a: any) => {
+                  const pct = Number(a.utilizationPct) || 0;
+                  const blocked = pct > 100;
+                  const warn = pct > 90 && pct <= 100;
+                  const tone = blocked
+                    ? { bar: "bg-red-500", chip: "bg-red-100 text-red-700", row: "border-red-200 bg-red-50/40" }
+                    : warn
+                    ? { bar: "bg-amber-500", chip: "bg-amber-100 text-amber-800", row: "border-amber-200 bg-amber-50/40" }
+                    : { bar: "bg-green-500", chip: "bg-green-100 text-green-700", row: "border-gray-200" };
+                  const display = Math.min(pct, 100);
+                  return (
+                    <div key={a.allocationId} className={`border rounded-md p-3 ${tone.row}`}>
+                      <div className="flex items-start justify-between gap-3">
+                        <div className="min-w-0">
+                          <p className="text-xs font-semibold">{a.budgetHead}</p>
+                          <p className="text-[11px] text-muted-foreground">
+                            Allocated Rs {fmtCurrency(a.allocatedAmount)} · Utilised Rs {fmtCurrency(a.utilizedAmount)} · Remaining Rs {fmtCurrency(a.remainingAmount)}
+                          </p>
+                        </div>
+                        <span className={`text-[10px] font-medium px-2 py-0.5 rounded whitespace-nowrap ${tone.chip}`}>
+                          {pct.toFixed(1)}% used{blocked ? " · BLOCKED" : warn ? " · WARNING" : ""}
+                        </span>
+                      </div>
+                      <div className="mt-2 h-2 w-full bg-muted rounded overflow-hidden">
+                        <div className={`h-full ${tone.bar}`} style={{ width: `${display}%` }} />
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+            )}
           </div>
         )}
 
