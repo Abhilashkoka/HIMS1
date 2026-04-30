@@ -33,7 +33,6 @@ import {
 } from "recharts";
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
 import { Link, useLocation, useSearch } from "wouter";
-import { ApiReplicaUptime } from "@/components/ApiReplicaUptime";
 
 const API = import.meta.env.VITE_API_URL || "/api";
 
@@ -8190,27 +8189,25 @@ export default function WebhookSubscriptions() {
 
       <Card data-testid="card-webhook-retention">
         <CardHeader>
-          <div className="flex items-start justify-between gap-3">
-            <div className="space-y-1.5 min-w-0">
-              <CardTitle className="flex items-center gap-2">
-                <Database className="h-5 w-5" /> Delivery body retention
-              </CardTitle>
-              <CardDescription>
-                Response bodies and headers on delivery rows older than the
-                retention window are automatically nulled out to reclaim
-                storage. Row metadata (status, timestamps, errors) is kept
-                for audit. Tune via the <code>WEBHOOK_DELIVERY_BODY_RETENTION_DAYS</code> env var.
-              </CardDescription>
-            </div>
-            {/*
-              Task #543: render the shared <ApiReplicaUptime /> badge
-              (Task #493) instead of the inline copy that originally
-              shipped here as Task #425. The shared component owns its
-              own dedicated /public-api/system/uptime fetch + tooltip
-              copy so the formatting stays in lockstep with the badge
-              the admin chrome already renders on every page.
-            */}
-            <ApiReplicaUptime />
+          {/*
+            Task #606: the API-replica uptime badge is mounted globally
+            by the admin chrome (see Layout.tsx, Task #493) so every
+            admin screen — not just this one — surfaces "did the
+            replica just restart?". Task #543 had also wired it into
+            this card header, which meant admins saw the same pill
+            twice in one viewport on the Webhooks page. Drop the
+            card-level copy and rely on the chrome badge.
+          */}
+          <div className="space-y-1.5 min-w-0">
+            <CardTitle className="flex items-center gap-2">
+              <Database className="h-5 w-5" /> Delivery body retention
+            </CardTitle>
+            <CardDescription>
+              Response bodies and headers on delivery rows older than the
+              retention window are automatically nulled out to reclaim
+              storage. Row metadata (status, timestamps, errors) is kept
+              for audit. Tune via the <code>WEBHOOK_DELIVERY_BODY_RETENTION_DAYS</code> env var.
+            </CardDescription>
           </div>
         </CardHeader>
         <CardContent>

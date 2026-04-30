@@ -66,22 +66,6 @@ const countSavedViewsWriteCalls = (
     return method === "POST" || method === "PUT" || method === "DELETE";
   }).length;
 
-// Task #543: the API-replica uptime badge that used to live inline on
-// this page now comes from the shared <ApiReplicaUptime /> component
-// (Task #493), which fetches its own dedicated
-// /public-api/system/uptime endpoint instead of reading
-// `processUptimeMs` off the retention-stats payload. This fixture
-// drives that endpoint so the existing Task #425 badge tests can keep
-// asserting on the rendered badge. Defaults to `null` so tests that
-// don't opt in get no badge (the catch-all stub returns this as a 404
-// equivalent — an empty payload — which the component treats as
-// "hide the badge").
-let systemUptime: {
-  processUptimeMs: number;
-  startedAt: string;
-  replicaId: string | null;
-} | null = null;
-
 // Task #484 — captured POST bodies sent to the filter-rescue
 // instrumentation endpoint, plus the canned response served for the
 // top-3 GET. Tests reset both in afterEach via the global cleanup.
@@ -410,16 +394,6 @@ vi.mock("@/lib/authFetch", () => ({
         filters: { actorUserId: null, viewName: "", action: "all" },
       });
     }
-    // Task #543: the shared <ApiReplicaUptime /> badge that the
-    // Webhooks page now renders fetches from this dedicated endpoint
-    // instead of pulling `processUptimeMs` off the retention-stats
-    // payload. Tests opt in by assigning `systemUptime`; the default
-    // `null` returns an empty payload so the badge stays hidden,
-    // matching the original "no inline badge" behaviour for cases
-    // that don't care about the chrome here.
-    if (url.includes("/public-api/system/uptime")) {
-      return systemUptime ? json(systemUptime) : json({});
-    }
     if (url.includes("/retention-stats")) return json(retentionStats);
     if (url.includes("/deliveries")) return json(deliveriesListResponse);
     if (url.includes("/default-view")) return json(defaultViewResponse);
@@ -735,10 +709,6 @@ describe("WebhookSubscriptions retention staleness", () => {
     // initializer re-reads org-scope rows from that test's own LS
     // setup on the first /saved-views access.
     mockSharedRows = null;
-    // Task #543: reset the system-uptime fixture so tests that opt
-    // in to the badge don't bleed their payload into unrelated cases
-    // (which expect the badge to stay hidden by default).
-    systemUptime = null;
   });
 
   it("shows a relative time alongside the absolute timestamp when the purger is healthy", async () => {
@@ -764,107 +734,13 @@ describe("WebhookSubscriptions retention staleness", () => {
     expect(screen.queryByTestId("text-retention-stale-warning")).not.toBeInTheDocument();
   });
 
-  it("Task #425: surfaces the API replica's uptime as a relative string with the absolute start timestamp on hover", async () => {
-    // Pin a fixed wall clock so the absolute timestamp the badge shows
-    // on hover is deterministic. The badge derives "started at" from
-    // `Date.now() - processUptimeMs`, so freezing both ends of that
-    // subtraction yields a stable Date we can match in the title attr.
-    vi.useFakeTimers();
-    vi.setSystemTime(new Date(NOW));
-
-    const uptimeMs = 12 * 60_000; // 12 minutes
-    retentionStats = {
-      ...baseRetentionStats,
-      retentionDays: 30,
-      // Keep the purger fixture healthy so this test isolates the
-      // uptime badge from the unrelated stall-warning surface.
-      lastPurgeAt: new Date(NOW - 60_000).toISOString(),
-      lastPurgeCleared: 1,
-      purgeIntervalMs: 30 * 60_000,
-      purgedCount: 1,
-      totalDeliveries: 1,
-      processUptimeMs: uptimeMs,
-    };
-    // Task #543: the badge now reads from the shared
-    // <ApiReplicaUptime /> component's dedicated endpoint instead of
-    // pulling `processUptimeMs` off the retention payload, so seed
-    // the matching fixture. `startedAt` is the wall-clock value the
-    // shared component renders in its hover tooltip — keep it
-    // aligned with `Date.now() - uptimeMs` so this test's
-    // `expectedStart` assertion below still matches.
-    systemUptime = {
-      processUptimeMs: uptimeMs,
-      startedAt: new Date(NOW - uptimeMs).toISOString(),
-      replicaId: null,
-    };
-
-    try {
-      renderPage();
-
-      const badge = await screen.findByTestId("badge-api-replica-uptime");
-      // The relative string should read in human-friendly minutes —
-      // the same formatter the lastPurgeRelative indicator uses, so
-      // admins get a familiar shape across both timestamps on the
-      // card.
-      expect(badge).toHaveTextContent(/API replica started/);
-      expect(badge).toHaveTextContent("12 minutes ago");
-
-      // The hover title carries the absolute start time AND the
-      // disclaimer that this is the replica handling the request,
-      // not the cluster — both required by the task spec.
-      const expectedStart = new Date(NOW - uptimeMs).toLocaleString();
-      const title = badge.getAttribute("title") ?? "";
-      expect(title).toContain(`API replica started ${expectedStart}`);
-      expect(title.toLowerCase()).toContain("not the cluster");
-
-      // The numeric value lives in its own testid so future tests
-      // (and admins inspecting the DOM) can grab the relative string
-      // without scraping the wrapper's combined text.
-      expect(screen.getByTestId("text-api-replica-uptime"))
-        .toHaveTextContent("12 minutes ago");
-    } finally {
-      vi.useRealTimers();
-    }
-  });
-
-  it("Task #425: omits the uptime badge entirely when the server doesn't report a numeric uptime", async () => {
-    // If the server payload happens to omit `processUptimeMs` (older
-    // build, transient deserialisation glitch, etc.) we'd rather hide
-    // the badge than render "started NaNs ago" — admins shouldn't see
-    // garbage in the chrome of the retention card.
-    retentionStats = {
-      ...baseRetentionStats,
-      retentionDays: 30,
-      lastPurgeAt: new Date(NOW - 60_000).toISOString(),
-      lastPurgeCleared: 1,
-      purgeIntervalMs: 30 * 60_000,
-      purgedCount: 1,
-      totalDeliveries: 1,
-      // Cast to satisfy the fixture type while exercising the
-      // defensive `typeof === 'number'` guard in the component.
-      processUptimeMs: undefined as unknown as number,
-    };
-    // Task #543: the badge now reads from the shared
-    // <ApiReplicaUptime /> component's dedicated endpoint, so
-    // exercise the same "non-numeric processUptimeMs" malformed-
-    // payload contract there too — relying on the default null
-    // fixture would only test the "endpoint returned `{}`" path
-    // and miss the explicit invalid-uptime branch this test was
-    // originally written to cover.
-    systemUptime = {
-      processUptimeMs: undefined as unknown as number,
-      startedAt: new Date(NOW - 60_000).toISOString(),
-      replicaId: null,
-    };
-
-    renderPage();
-
-    // Wait for the card to settle so a missing badge is meaningful
-    // (rather than just "we asserted before the query resolved").
-    await screen.findByTestId("text-retention-last-purge-relative");
-    expect(screen.queryByTestId("badge-api-replica-uptime"))
-      .not.toBeInTheDocument();
-  });
+  // Task #606: the API-replica uptime badge (Task #425, later moved to
+  // the shared <ApiReplicaUptime /> in Task #543) is no longer rendered
+  // by this page — the admin chrome (Layout.tsx) mounts it globally so
+  // every admin screen surfaces it once. The dedicated badge tests now
+  // live in `components/__tests__/ApiReplicaUptime.test.tsx`; nothing
+  // about the badge belongs in the WebhookSubscriptions test surface
+  // anymore.
 
   it("renders the amber staleness warning when the last tick is older than 2× the interval", async () => {
     retentionStats = {
