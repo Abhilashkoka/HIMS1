@@ -2072,6 +2072,7 @@ function MatchTolerancesTab() {
         setDrafts(prev => { const next = { ...prev }; delete next[k]; return next; });
         setMsg("Branch override removed; org default will apply");
         reload();
+        reloadHistory();
       } else {
         const e = await r.json().catch(() => ({}));
         setMsg(e.error || `Failed (${r.status})`);
@@ -2315,15 +2316,21 @@ function MatchTolerancesTab() {
             const b = (branches || []).find((x: any) => x.id === id);
             return b?.branch_name || b?.name || `Branch #${id}`;
           };
-          const fmt = (v: any) => v == null ? "—" : Number(v).toString();
+          const fmt = (v: any, suffix: string) => v == null ? "—" : `${Number(v)}${suffix}`;
+          const actionLabel = (a: string) => {
+            if (a === "delete") return "Removed branch override";
+            if (a === "create") return "Create";
+            if (a === "update") return "Update";
+            return a;
+          };
           const diffParts = (h: ToleranceHistory) => {
             const parts: string[] = [];
             for (const f of TOL_FIELDS) {
               const prev = (h as any)[`prev_${f.key}`];
               const next = (h as any)[`new_${f.key}`];
               const same = prev != null && next != null && Number(prev) === Number(next);
-              if (h.action === "create" || !same) {
-                parts.push(`${f.label}: ${fmt(prev)} → ${fmt(next)}${f.suffix}`);
+              if (h.action === "create" || h.action === "delete" || !same) {
+                parts.push(`${f.label}: ${fmt(prev, f.suffix)} → ${fmt(next, f.suffix)}`);
               }
             }
             return parts;
@@ -2348,7 +2355,7 @@ function MatchTolerancesTab() {
                         <td className="py-1.5 px-2 whitespace-nowrap">{new Date(h.changed_at).toLocaleString()}</td>
                         <td className="py-1.5 px-2">{h.changed_by_name || (h.changed_by ? `User #${h.changed_by}` : "System")}</td>
                         <td className="py-1.5 px-2">{branchName(h.branch_id)}</td>
-                        <td className="py-1.5 px-2 capitalize">{h.action}</td>
+                        <td className="py-1.5 px-2">{actionLabel(h.action)}</td>
                         <td className="py-1.5 px-2 text-xs text-gray-700">
                           {parts.length === 0 ? <span className="text-gray-400">No value changes</span> : (
                             <ul className="space-y-0.5">{parts.map((p, i) => <li key={i}>{p}</li>)}</ul>

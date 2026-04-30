@@ -2357,7 +2357,7 @@ router.get("/finance/match-tolerances", requireAuth, requireRbac("finance",null,
 
 router.delete("/finance/match-tolerances", requireAuth, requireRbac("finance",null,null,"edit"), async (req, res) => {
   try {
-    const { orgId } = getUser(req);
+    const { orgId, userId } = getUser(req);
     const branchIdRaw = req.query.branch_id;
     if (branchIdRaw == null || branchIdRaw === "") {
       return res.status(400).json({ error: "branch_id is required to clear an override" });
@@ -2367,11 +2367,48 @@ router.delete("/finance/match-tolerances", requireAuth, requireRbac("finance",nu
     if (!isBranchAllowed(resolveRequestBranchScope(req), branchId)) {
       return res.status(403).json({ error: "Forbidden: out of branch scope" });
     }
-    const r = await pool.query(
-      `DELETE FROM fin_match_tolerances WHERE org_id=$1 AND branch_id=$2 RETURNING id`,
-      [orgId, branchId],
-    );
-    res.json({ deleted: r.rowCount });
+    const client = await pool.connect();
+    let deletedCount = 0;
+    try {
+      await client.query("BEGIN");
+      // Use DELETE ... RETURNING * as a single source of truth so the audit
+      // row matches exactly what was removed, even under concurrent edits.
+      const delQ = await client.query(
+        `DELETE FROM fin_match_tolerances WHERE org_id=$1 AND branch_id=$2 RETURNING *`,
+        [orgId, branchId],
+      );
+      deletedCount = delQ.rowCount ?? 0;
+      const prev = delQ.rows[0] || null;
+      // Only log a history row if there was actually an override to remove,
+      // so a no-op DELETE does not pollute the audit trail.
+      if (prev) {
+        await client.query(
+          `INSERT INTO fin_match_tolerances_history (
+             org_id, branch_id, action,
+             prev_qty_tolerance_pct, prev_price_tolerance_pct, prev_total_tolerance_pct,
+             prev_qty_tolerance_abs, prev_price_tolerance_abs, prev_total_tolerance_abs,
+             new_qty_tolerance_pct, new_price_tolerance_pct, new_total_tolerance_pct,
+             new_qty_tolerance_abs, new_price_tolerance_abs, new_total_tolerance_abs,
+             changed_by
+           ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16)`,
+          [
+            orgId, branchId, "delete",
+            prev.qty_tolerance_pct, prev.price_tolerance_pct, prev.total_tolerance_pct,
+            prev.qty_tolerance_abs, prev.price_tolerance_abs, prev.total_tolerance_abs,
+            null, null, null,
+            null, null, null,
+            userId,
+          ],
+        );
+      }
+      await client.query("COMMIT");
+    } catch (e) {
+      await client.query("ROLLBACK").catch(() => {});
+      throw e;
+    } finally {
+      client.release();
+    }
+    res.json({ deleted: deletedCount });
   } catch (e: any) {
     res.status(500).json({ error: e.message });
   }
