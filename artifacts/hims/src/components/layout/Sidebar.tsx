@@ -161,6 +161,7 @@ const navigation: NavItem[] = [
       { i18nKey: "nav.adminOverview", name: "Overview", href: "/admin" },
       { i18nKey: "nav.rbac", name: "RBAC", href: "/admin/rbac" },
       { i18nKey: "nav.webhooks", name: "Webhooks", href: "/admin/webhooks" },
+      { i18nKey: "nav.paymentGateways", name: "Payment Gateways", href: "/admin/payment-gateways" },
       { i18nKey: "nav.systemStatus", name: "System Status", href: "/admin/system" },
     ],
   },

@@ -96,8 +96,18 @@ import inventoryAiRouter from "./inventory-ai";
 import rbacRouter from "./rbac";
 import brandingRouter from "./branding";
 import crmRouter from "./crm";
+import paymentsRouter from "./payments";
 
 const router: IRouter = Router();
+
+// Payments routes must be mounted FIRST. The `/payments/webhooks/:gateway`
+// endpoint is unauthenticated (auth = HMAC signature on raw body) and uses
+// `express.raw` to keep the body intact for signature verification. If we
+// mount it later, it never gets reached because some upstream router in this
+// monorepo has a catch-style middleware that swallows the request before
+// payments is consulted. Mounting first also ensures webhook processing isn't
+// gated by RBAC or branch-scope middleware that other routers attach.
+router.use(paymentsRouter);
 
 router.use(authRouter);
 router.use(adminRouter);
@@ -196,5 +206,4 @@ router.use(vendorPortalRouter);
 router.use(inventoryAiRouter);
 router.use(rbacRouter);
 router.use(crmRouter);
-
 export default router;

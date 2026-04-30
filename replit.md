@@ -1,6 +1,6 @@
 # Overview
 
-This project is a pnpm monorepo for a TypeScript-based Hospital Information Management System (HIMS). Its primary goal is to automate and optimize hospital operations across various departments, including Outpatient (OPD), Inpatient (IPD), digital prescriptions, lab/radiology reporting, and appointment management. A key feature is the integration of AI for clinical assistance, offering diagnostic suggestions, summarization, drug interaction checks, and semantic search of patient data, aiming to significantly enhance patient care and operational efficiency. The project envisions a comprehensive, AI-powered solution for modern healthcare.
+This project is a pnpm monorepo for a TypeScript-based Hospital Information Management System (HIMS). Its primary goal is to automate and optimize hospital operations across various departments, including Outpatient (OPD), Inpatient (IPD), digital prescriptions, lab/radiology reporting, and appointment management. A key feature is the integration of AI for clinical assistance, offering diagnostic suggestions, summarization, drug interaction checks, and semantic search of patient data, aiming to significantly enhance patient care and operational efficiency. The project envisions a comprehensive, AI-powered solution for modern healthcare, enhancing patient care and operational efficiency.
 
 # User Preferences
 
@@ -26,20 +26,14 @@ The system employs a hybrid architecture, combining a React frontend with an Exp
 BIGINT columns are globally parsed as JavaScript `number`s to ensure consistency across Drizzle, SSE, and JSON payloads, preventing type mismatches. A safety guard prevents values exceeding `Number.MAX_SAFE_INTEGER`.
 
 ## Branch Isolation (Mandatory)
-Branch isolation is a non-negotiable project-wide rule. All new modules, tables, endpoints, jobs, reports, AI features, and webhooks must enforce branch scoping by default.
-- **Schema rule**: All tenant or operational data tables must include a `branch_id` column with an FK to the branches table and an index.
-- **Read endpoints**: Must filter results by the caller's effective branch.
-- **Write endpoints**: Must stamp `branch_id` on created/updated rows from the authenticated session context; client-supplied `branch_id` values are ignored or rejected.
-- **Cross-branch access**: Only permitted for explicitly whitelisted roles via a single documented helper.
-- **Background jobs, exports, reports, AI features, and webhooks**: Must respect the same branch scoping as the originating user.
-- **Exceptions**: Specific system-wide resources (e.g., `auth_users`, `branches`, master reference data, system settings) are exempt from branch scoping.
+All new modules, tables, endpoints, jobs, reports, AI features, and webhooks must enforce branch scoping by default. This includes schema rules (each table must include a `branch_id` column with an FK), read/write endpoint rules, and specific handling for background jobs, exports, reports, AI features, and webhooks. Exceptions are made for system-wide resources like `auth_users` and `branches`.
 
 ## UI/UX and Design
-The frontend features a Swiss minimalist design with a pastel color palette and clear sidebar navigation. It includes a mobile Progressive Web App (PWA) with offline capabilities. Branding and appearance settings are dynamic and customizable at organization, branch, and user levels. All drag-and-drop functionalities must have keyboard equivalents and `aria-live` regions for accessibility.
+The frontend features a Swiss minimalist design with a pastel color palette and clear sidebar navigation. It includes a mobile Progressive Web App (PWA) with offline capabilities. Branding and appearance settings are dynamic and customizable. Accessibility is ensured with keyboard equivalents and `aria-live` regions for drag-and-drop functionalities.
 
 ## Feature Specifications
 - **Comprehensive Modules**: Includes Dashboard, Patient Management, OPD & IPD, Pathology LIS, Radiology, Operation Theater, Appointments, HR, Inventory, Pharmacy, Billing, Finance, Government ID & Case System, Referral Management, Blood Bank Management, Fleet & Ambulance Management, and Duty Roster Management.
-- **Finance Module**: Provides full-featured financial management, including dashboards, Chart of Accounts, Journal Entries (maker-checker), Financial Reports, Supplier/Purchase/Payment management (including invoice-tied and standalone advance vendor payments routed through account 1150 "Advance to Suppliers" and later matched against invoices), Payroll, GST, TDS, Fixed Assets, Budgeting, Bank Reconciliation, Corporate Clients, and AI Insights.
+- **Finance Module**: Full-featured financial management, including dashboards, Chart of Accounts, Journal Entries (maker-checker), Financial Reports, Supplier/Purchase/Payment management, Payroll, GST, TDS, Fixed Assets, Budgeting, Bank Reconciliation, Corporate Clients, and AI Insights.
 - **AI Integration**: A central AI Hub offers access to MedGemma, ML, and Vision services for diagnosis assist, SOAP generation, consent management, drug interaction checks, grievance classification, predictive analytics, and image analysis. All AI suggestions require human confirmation.
 - **Dashboard Management Module**: A standalone module for creating, designing, rendering, and assigning dashboards with a drag-and-drop designer, AI widget suggestions, and a "Widget Builder" for custom widgets. Real-time data integration uses Socket.IO, Server-Sent Events (SSE), and smart polling.
 - **Centralized Billing Policy**: All payments are exclusively processed through the Billing module.
@@ -56,80 +50,19 @@ The frontend features a Swiss minimalist design with a pastel color palette and 
 - **Compliance**: Incorporates an immutable hash-chained consent ledger, ECDH/HKDF/AES-GCM encryption for HIU push, and DPDP processing-notice + ledger admin tools.
 - **i18n**: Supports multiple languages (English + Hindi pilot) with user preferences and a `LanguageSwitcher`, including OpenAI-powered translation for printed documents.
 
-# CRM Module (Database + AI Scoring)
+## CRM Module (Database + AI Scoring)
+The CRM module is integrated within the existing API server and database, with its schema and AI scoring layer implemented. It features 25 Drizzle tables with tenancy following the Org → Entity → Branch model. AI scoring services provide lead scoring, deal win probability, and account health, with deterministic, rule-based endpoints and a TypeScript client with rule-based fallbacks.
 
-The CRM module lives entirely in the existing api-server / db packages and the
-shared Python AI service. Only the schema and AI scoring layer have been built
-so far — services, routes, and UI are intentionally out of scope.
+## Payments Module
+A self-contained, gateway-agnostic payments module that fail-closes when no gateway is configured. It includes 5 tables for gateway settings, payment intents, transactions, refunds, and webhook events, all branch+org scoped. It uses an adapter pattern for gateway integration, with a Razorpay adapter implemented and Stripe pending. All money is stored in the smallest currency unit (paise/cents) as integers to avoid float drift.
 
-- **Schema** (`lib/db/src/schema/crm/`): 25 Drizzle tables, all prefixed
-  `crm_`, organised across 11 files matching the spec's 9 functional groups —
-  accounts, contacts, leads, pipelines (pipelines / stages / deals /
-  deal_stage_history), activities (activities / tasks), campaigns (templates /
-  campaigns / recipients), proposals (with line_items), onboarding (with
-  onboarding_tasks), account-management (contracts / health_scores), partners
-  (with referrals), and support primitives (teams / team_members / segments /
-  documents / notes). Re-exported via `lib/db/src/schema/crm/index.ts` and
-  `lib/db/src/schema/index.ts`. Tenancy follows the existing
-  Org → Entity → Branch model with the same `org_id` / `branch_id` columns
-  used elsewhere in the codebase. FKs to `auth_*` tables and same-file
-  siblings use `.references()`; cross-file CRM relationships are kept as plain
-  `integer()` columns to avoid circular imports.
-- **Migration**: a single initial migration was generated
-  (`lib/db/drizzle/0000_jazzy_prism.sql`) and the CRM-only subset was applied
-  directly to the database (25 CREATE TABLEs, 21 indexes, 125 FKs).
-- **v2.0 schema delta** (Apr 2026): brought the schema up to the v2.0 spec's
-  28-table contract. Added three new tables in `crm/support.ts`
-  (`crm_lead_sources`, `crm_notifications`, `crm_ai_logs`) and topped up the
-  AI columns on `crm_accounts` (`ai_health_grade`, `ai_suggested_modules`,
-  `ai_duplicate_checked`, `ai_enriched_at`, `ai_insights`), `crm_leads`
-  (`ai_score_grade`, `ai_predicted_value`, `ai_qualification_reason`,
-  `ai_scored_at`, plus widened `ai_next_action` to 300 chars), and `crm_deals`
-  (`ai_next_step_date`, `ai_competitive_intel`, `ai_predicted_close_date`,
-  `ai_analysed_at`). Applied via direct SQL (drizzle-kit push hangs in this
-  container).
-- **Configuration knobs**: the v2.0 spec calls for the following env vars,
-  consumed lazily by services as they are built. None are required for the
-  schema itself:
-  - `CRM_HMIS_MODE` (`embedded` | `api`, default `embedded`) — selects the
-    HMIS adapter strategy.
-  - `CRM_AI_ENABLED` (`true` | `false`, default `true`) — global kill-switch
-    for AI enrichment; when `false`, every AI call short-circuits to its
-    rule-based fallback.
-  - `AI_SERVICE_URL` (default `http://localhost:8000`) and
-    `CRM_AI_TIMEOUT_MS` (default `5000`) — already used by `crm-ai.ts`.
-  - Optional messaging knobs (`WHATSAPP_PROVIDER`, `WATI_API_KEY`,
-    `WATI_API_URL`, `SMS_PROVIDER`, `MSG91_AUTH_KEY`, `MSG91_SENDER_ID`),
-    HMIS-API-mode knobs (`HMIS_API_BASE_URL`, `HMIS_API_KEY`), and PDF
-    storage path (`PDF_STORAGE_PATH`, default `./uploads/crm/proposals`).
-    These are referenced only by services / messaging modules that are not
-    yet built.
-- **AI scoring service** (`artifacts/ai-service/app/routes/crm_score.py`):
-  three deterministic, rule-based endpoints registered under `/ai/crm/*` —
-  `lead-score`, `deal-win-probability`, `account-health`, plus a `/health`
-  probe. The service uses no external LLM dependencies.
-- **AI client** (`artifacts/api-server/src/services/crm-ai.ts`): typed
-  TypeScript wrapper around the Python endpoints. Every call has a local
-  rule-based fallback that mirrors the service's logic, so callers always get
-  a result on timeout / network error / malformed response. Configurable via
-  `AI_SERVICE_URL` (default `http://localhost:8000`) and `CRM_AI_TIMEOUT_MS`
-  (default 5s). The returned object's `source` field indicates whether the
-  result came from the AI service or the fallback.
-- **CRM Sales Operator UI** (`artifacts/hims/src/pages/crm/`, Apr 2026): the
-  full Spec Parts 7–9 sales workspace lives under `/crm` in the HIMS web app.
-  Pages: Leads, Deals (kanban + list), Accounts, Account 360, Pipelines,
-  Campaigns, Proposals, Onboarding, Partners, Reports. Sidebar nav is gated
-  on the `crm` permission. Kanban uses `@dnd-kit/core` with the dedicated
-  `PUT /deals/:id/stage` endpoint via `useChangeDealStage`. The customer-
-  success / health view is rendered through a `HealthSlot` placeholder so the
-  sibling task can wire it in without touching this file. The typed React
-  client (`artifacts/hims/src/lib/crm/api.ts`) and React Query hooks
-  (`hooks.ts`) are aligned to the canonical schema column names
-  (`dealValue`, `proposalStatus`, `onboardingNumber`, `partnerNumber`,
-  `probabilityPct`, `displayOrder`, `stageType`, etc.) while accepting legacy
-  aliases for forward compatibility. Backend list/CRUD routes are still TODO
-  (only `POST /api/crm/bootstrap` exists today) — pages render error/empty
-  states gracefully until those routes are added.
+**Secrets contract**: Secret values are NEVER stored in the database or accepted via the admin API. The admin UI only stores the *name* of the env var that holds the secret. Admins must add the actual values via the Replit Secrets manager (no app redeploy needed):
+- `RAZORPAY_KEY_SECRET` — Razorpay API key secret (paired with the Key ID configured in the admin page).
+- `RAZORPAY_WEBHOOK_SECRET` — Razorpay webhook signing secret. Required to accept inbound webhooks; the receiver returns 400 if the secret is missing or signature verification fails.
+
+**Webhooks**: `POST /api/payments/webhooks/:gateway` receives raw bodies (preserved by an Express `verify` hook), iterates enabled gateway rows trying each configured webhook secret for HMAC verification, and attributes the event to the matched org/branch. Events are idempotent on `(gateway, eventId)`. Refund webhooks UPSERT existing refund rows by `gatewayRefundId` so refunds initiated by `issueRefund` correctly transition to `succeeded`/`failed` and release reserved capacity.
+
+**Concurrency**: `issueRefund` uses a two-phase pattern — a transaction with `SELECT … FOR UPDATE` on the parent intent runs the idempotency check + SUM-bound + INSERT of a `requested` row, then the gateway call happens outside the lock. Prevents over-refunding under concurrent requests.
 
 # External Dependencies
 

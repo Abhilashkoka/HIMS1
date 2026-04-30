@@ -31,3 +31,4 @@ export * from "./rbac";
 export * from "./branding";
 export * from "./webhook-default-views";
 export * from "./crm";
+export * from "./payments";

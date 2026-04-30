@@ -64,7 +64,19 @@ app.use(
     },
   }),
 );
-app.use(express.json());
+// Capture raw body bytes for HMAC verification (e.g. payment webhooks).
+// We can't use express.raw() on the webhook route alone because this global
+// JSON parser would already have consumed the stream by the time the route
+// runs. Instead, the verify hook stashes a copy of the raw bytes on the
+// request, and the JSON parser still produces req.body for normal routes.
+app.use(
+  express.json({
+    limit: "1mb",
+    verify: (req, _res, buf) => {
+      (req as unknown as { rawBody?: Buffer }).rawBody = Buffer.from(buf);
+    },
+  }),
+);
 app.use(express.urlencoded({ extended: true }));
 
 app.use(recordResponseOutcomes());

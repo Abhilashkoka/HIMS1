@@ -1,0 +1,630 @@
+/**
+ * High-level payments service: create intents, ingest webhooks, issue refunds.
+ *
+ * The route layer in `routes/payments.ts` is a thin wrapper; all business
+ * logic, idempotency, and DB writes live here so they can be unit-tested
+ * independently of HTTP.
+ *
+ * Money convention: integer minor units (paise/cents) end-to-end. See
+ * `lib/db/src/schema/payments.ts` for the rationale.
+ */
+
+import { and, eq, sql } from "drizzle-orm";
+import {
+  db,
+  paymentIntentsTable,
+  paymentRefundsTable,
+  paymentTransactionsTable,
+  paymentWebhookEventsTable,
+  type PaymentGateway,
+  type PaymentIntent,
+} from "@workspace/db";
+import { resolveGateway } from "./gateway-router";
+import type {
+  GatewayAdapter,
+  GatewayCredentials,
+  LinkedEntityRef,
+  ParsedWebhookEvent,
+} from "./types";
+
+export class PaymentsNotConfiguredError extends Error {
+  readonly code = "PAYMENTS_NOT_CONFIGURED";
+  constructor(public readonly currency: string) {
+    super(
+      `No payment gateway is configured for currency ${currency}. ` +
+        `Ask an admin to set one up under Administration → Payment Gateways.`,
+    );
+    this.name = "PaymentsNotConfiguredError";
+  }
+}
+
+export class RefundExceedsCapturedError extends Error {
+  readonly code = "REFUND_EXCEEDS_CAPTURED";
+  constructor(public readonly attempted: number, public readonly remaining: number) {
+    super(
+      `Refund amount ${attempted} exceeds the remaining refundable balance ${remaining} ` +
+        `(captured minus already-refunded).`,
+    );
+    this.name = "RefundExceedsCapturedError";
+  }
+}
+
+export class InvalidRefundAmountError extends Error {
+  readonly code = "INVALID_REFUND_AMOUNT";
+  constructor(value: unknown) {
+    super(`Refund amount must be a positive integer in minor units. Got: ${String(value)}.`);
+    this.name = "InvalidRefundAmountError";
+  }
+}
+
+export interface CreateIntentInput {
+  orgId: number;
+  branchId: number | null;
+  currency: string;
+  amount: number;                     // integer minor units
+  linkedEntity?: LinkedEntityRef;
+  patientId?: number;
+  description?: string;
+  metadata?: Record<string, unknown>;
+  preferredGateway?: PaymentGateway;
+  createdBy?: number;
+  patient?: {
+    id?: number;
+    name?: string;
+    email?: string;
+    phone?: string;
+  };
+}
+
+export interface CreateIntentResult {
+  intent: PaymentIntent;
+  publicKeyId: string;
+  checkoutUrl?: string;
+  extra?: Record<string, unknown>;
+}
+
+/**
+ * Create a payment intent + register the order with the gateway. The local
+ * row is inserted FIRST (status='created') so we always have an audit
+ * landing pad even if the gateway call fails — in that case we mark the row
+ * 'failed' with the error in `failureReason` and re-throw.
+ */
+export async function createIntent(input: CreateIntentInput): Promise<CreateIntentResult> {
+  if (!Number.isInteger(input.amount) || input.amount <= 0) {
+    throw new Error(`amount must be a positive integer in minor units. Got: ${input.amount}`);
+  }
+  const resolved = await resolveGateway({
+    orgId: input.orgId,
+    branchId: input.branchId,
+    currency: input.currency,
+    preferredGateway: input.preferredGateway,
+  });
+  if (!resolved) throw new PaymentsNotConfiguredError(input.currency);
+
+  const [intent] = await db
+    .insert(paymentIntentsTable)
+    .values({
+      orgId: input.orgId,
+      branchId: input.branchId,
+      gateway: resolved.settings.gateway,
+      currency: input.currency.toUpperCase(),
+      amount: input.amount,
+      status: "created",
+      linkedEntityType: input.linkedEntity?.type,
+      linkedEntityId: input.linkedEntity?.id,
+      patientId: input.patientId,
+      description: input.description,
+      metadata: input.metadata ?? {},
+      createdBy: input.createdBy,
+    })
+    .returning();
+  if (!intent) throw new Error("Failed to insert payment intent row.");
+
+  try {
+    const order = await resolved.adapter.createOrder(
+      {
+        amount: input.amount,
+        currency: input.currency,
+        intentId: intent.id,
+        description: input.description,
+        metadata: input.metadata,
+        patient: input.patient,
+      },
+      resolved.creds,
+    );
+    const [updated] = await db
+      .update(paymentIntentsTable)
+      .set({ gatewayOrderId: order.gatewayOrderId, status: "requires_action" })
+      .where(eq(paymentIntentsTable.id, intent.id))
+      .returning();
+    return {
+      intent: updated ?? intent,
+      publicKeyId: order.publicKeyId,
+      checkoutUrl: order.checkoutUrl,
+      extra: order.extra,
+    };
+  } catch (e: unknown) {
+    const msg = e instanceof Error ? e.message : String(e);
+    await db
+      .update(paymentIntentsTable)
+      .set({ status: "failed", failureReason: msg.slice(0, 1000) })
+      .where(eq(paymentIntentsTable.id, intent.id));
+    throw e;
+  }
+}
+
+/**
+ * Ingest a webhook event. Caller (route handler) MUST have already verified
+ * the signature via `adapter.verifyWebhookSignature` and pass the result in,
+ * along with the org/branch of the settings row whose secret verified it.
+ *
+ * Idempotency is enforced via the unique index on (gateway, event_id) — a
+ * duplicate insert returns `status: "duplicate"`.
+ */
+export async function ingestWebhook(args: {
+  gateway: PaymentGateway;
+  adapter: GatewayAdapter;
+  signatureVerified: boolean;
+  rawJson: unknown;
+  orgId: number | null;
+  branchId: number | null;
+}): Promise<{ status: "stored" | "duplicate" | "ignored"; intentId?: number }> {
+  const event = args.adapter.parseWebhookEvent(args.rawJson);
+
+  // Try to link this event to an existing intent. We scope the lookup by the
+  // settings row's orgId so a spoofed event from one tenant cannot land on
+  // another tenant's intent. When we DO find an intent, we attribute the
+  // webhook event to *its* org/branch — not the settings row's — because an
+  // org-wide gateway config has branch_id NULL but the intent it points at
+  // may belong to a specific branch. Without this, branch-scoped admins
+  // would never see their own webhook events.
+  let intentId: number | undefined;
+  let intentOrgId: number | null = null;
+  let intentBranchId: number | null = null;
+  if (event.gatewayOrderId) {
+    const conds = [
+      eq(paymentIntentsTable.gateway, args.gateway),
+      eq(paymentIntentsTable.gatewayOrderId, event.gatewayOrderId),
+    ];
+    if (args.orgId != null) conds.push(eq(paymentIntentsTable.orgId, args.orgId));
+    const [intent] = await db
+      .select({
+        id: paymentIntentsTable.id,
+        orgId: paymentIntentsTable.orgId,
+        branchId: paymentIntentsTable.branchId,
+      })
+      .from(paymentIntentsTable)
+      .where(and(...conds));
+    if (intent) {
+      intentId = intent.id;
+      intentOrgId = intent.orgId;
+      intentBranchId = intent.branchId;
+    }
+  }
+  // Refund webhooks usually carry a refund id but not the parent order id.
+  // Walk the existing refund row → its intent so refund.* events can also
+  // be attributed correctly to a branch.
+  if (intentId == null && event.gatewayRefundId) {
+    const refundConds = [
+      eq(paymentRefundsTable.gateway, args.gateway),
+      eq(paymentRefundsTable.gatewayRefundId, event.gatewayRefundId),
+    ];
+    const [hit] = await db
+      .select({
+        intentId: paymentRefundsTable.intentId,
+        orgId: paymentRefundsTable.orgId,
+        branchId: paymentRefundsTable.branchId,
+      })
+      .from(paymentRefundsTable)
+      .where(and(...refundConds));
+    if (hit && (args.orgId == null || hit.orgId === args.orgId)) {
+      intentId = hit.intentId;
+      intentOrgId = hit.orgId;
+      intentBranchId = hit.branchId;
+    }
+  }
+
+  // Effective tenant attribution: prefer the matched intent's tenant, fall
+  // back to the verifying settings row's tenant when the event refers to no
+  // local intent (e.g. test events from the gateway dashboard).
+  const effectiveOrgId = intentOrgId ?? args.orgId;
+  const effectiveBranchId = intentId != null ? intentBranchId : args.branchId;
+
+  try {
+    await db.insert(paymentWebhookEventsTable).values({
+      gateway: args.gateway,
+      eventId: event.eventId,
+      eventType: event.eventType,
+      signatureVerified: args.signatureVerified,
+      orgId: effectiveOrgId,
+      branchId: effectiveBranchId,
+      intentId,
+      payload: event.raw,
+      processingStatus: "received",
+    });
+  } catch (e: unknown) {
+    const msg = e instanceof Error ? e.message : String(e);
+    if (msg.includes("payment_webhook_events_uniq_gateway_event")) {
+      return { status: "duplicate", intentId };
+    }
+    throw e;
+  }
+
+  if (!args.signatureVerified) {
+    await markWebhookProcessed(args.gateway, event.eventId, "failed", "Signature did not verify");
+    return { status: "stored", intentId };
+  }
+
+  if (intentId != null) {
+    await applyWebhookToIntent(intentId, args.gateway, event);
+    await markWebhookProcessed(args.gateway, event.eventId, "processed");
+  } else {
+    await markWebhookProcessed(args.gateway, event.eventId, "ignored", "No matching intent");
+  }
+  return { status: "stored", intentId };
+}
+
+async function markWebhookProcessed(
+  gateway: PaymentGateway,
+  eventId: string,
+  status: "processed" | "failed" | "ignored",
+  err?: string,
+) {
+  await db
+    .update(paymentWebhookEventsTable)
+    .set({
+      processingStatus: status,
+      processingError: err,
+      processedAt: new Date(),
+    })
+    .where(
+      and(
+        eq(paymentWebhookEventsTable.gateway, gateway),
+        eq(paymentWebhookEventsTable.eventId, eventId),
+      ),
+    );
+}
+
+async function applyWebhookToIntent(intentId: number, gateway: PaymentGateway, event: ParsedWebhookEvent) {
+  const [intent] = await db.select().from(paymentIntentsTable).where(eq(paymentIntentsTable.id, intentId));
+  if (!intent) return;
+
+  // payment.captured / payment.authorized → record a transaction
+  if (event.gatewayTxnId && (event.eventType.endsWith(".captured") || event.eventType.endsWith(".authorized"))) {
+    try {
+      await db.insert(paymentTransactionsTable).values({
+        intentId,
+        orgId: intent.orgId,
+        branchId: intent.branchId,
+        gateway,
+        gatewayTxnId: event.gatewayTxnId,
+        amount: event.amount ?? intent.amount,
+        currency: event.currency ?? intent.currency,
+        status: event.eventType.endsWith(".captured") ? "captured" : "authorized",
+        method: event.method,
+        rawPayload: event.raw,
+      });
+    } catch (e: unknown) {
+      // Duplicate gateway_txn_id is fine — we've seen this txn before.
+      const msg = e instanceof Error ? e.message : String(e);
+      if (!msg.includes("payment_txns_uniq_gateway_txn")) throw e;
+    }
+  }
+
+  if (event.eventType.endsWith(".captured")) {
+    const newMeta = { ...(intent.metadata ?? {}), razorpayPaymentId: event.gatewayTxnId };
+    await db
+      .update(paymentIntentsTable)
+      .set({ status: "succeeded", capturedAt: new Date(), metadata: newMeta })
+      .where(eq(paymentIntentsTable.id, intentId));
+  } else if (event.eventType.endsWith(".failed")) {
+    await db
+      .update(paymentIntentsTable)
+      .set({ status: "failed", failureReason: event.failureReason ?? "Gateway reported failure" })
+      .where(eq(paymentIntentsTable.id, intentId));
+  } else if (event.eventType.startsWith("refund.") && event.gatewayRefundId) {
+    // Map the webhook event type to the row-level terminal status. The
+    // gateway sends `refund.processed` when funds settled back to the
+    // customer and `refund.failed` when the issuer/network rejected the
+    // refund. `refund.created` is informational (refund accepted but not
+    // yet settled) and we keep the existing pre-issued row in `processing`.
+    const newStatus = event.eventType.endsWith(".processed")
+      ? "succeeded"
+      : event.eventType.endsWith(".failed")
+        ? "failed"
+        : "processing";
+
+    // Upsert by (gateway, gatewayRefundId). If `issueRefund` already created
+    // a row in Phase 2, we MUST update its status here rather than silently
+    // swallowing a unique-violation — otherwise the row stays in 'requested'
+    // forever and the SUM(succeeded) check below excludes it, leaving the
+    // intent permanently `partially_refunded` or holding reserved capacity
+    // that should have been released.
+    const [existingRefund] = await db
+      .select({ id: paymentRefundsTable.id, status: paymentRefundsTable.status })
+      .from(paymentRefundsTable)
+      .where(
+        and(
+          eq(paymentRefundsTable.gateway, gateway),
+          eq(paymentRefundsTable.gatewayRefundId, event.gatewayRefundId),
+        ),
+      );
+
+    if (existingRefund) {
+      // Don't downgrade a terminal row from succeeded/failed back to
+      // processing if a stale/duplicate webhook arrives out of order.
+      const isTerminal = existingRefund.status === "succeeded" || existingRefund.status === "failed";
+      if (!isTerminal || newStatus === existingRefund.status) {
+        await db
+          .update(paymentRefundsTable)
+          .set({
+            status: newStatus,
+            rawPayload: event.raw,
+            ...(event.amount != null ? { amount: event.amount } : {}),
+            ...(event.currency ? { currency: event.currency } : {}),
+          })
+          .where(eq(paymentRefundsTable.id, existingRefund.id));
+      }
+    } else {
+      // Refund originated outside our system (e.g. issued from the gateway
+      // dashboard). Create a fresh row so it shows up in our ledger.
+      try {
+        await db.insert(paymentRefundsTable).values({
+          intentId,
+          orgId: intent.orgId,
+          branchId: intent.branchId,
+          gateway,
+          gatewayRefundId: event.gatewayRefundId,
+          amount: event.amount ?? 0,
+          currency: event.currency ?? intent.currency,
+          status: newStatus,
+          rawPayload: event.raw,
+        });
+      } catch (e: unknown) {
+        // Concurrent webhook race: another delivery just inserted the row.
+        // The next webhook delivery (gateways always retry) will land in
+        // the existingRefund branch above and update correctly.
+        const msg = e instanceof Error ? e.message : String(e);
+        if (!msg.includes("payment_refunds_uniq_gateway_refund")) throw e;
+      }
+    }
+
+    // Recompute the intent's overall status based on succeeded refunds.
+    // `refund.processed` typically advances the intent; `refund.failed`
+    // doesn't, but is harmless to recompute (failed rows are excluded).
+    if (event.eventType === "refund.processed" || event.eventType === "refund.failed") {
+      const [agg] = await db
+        .select({ total: sql<string>`COALESCE(SUM(${paymentRefundsTable.amount}), 0)` })
+        .from(paymentRefundsTable)
+        .where(and(eq(paymentRefundsTable.intentId, intentId), eq(paymentRefundsTable.status, "succeeded")));
+      const refunded = Number(agg?.total ?? 0);
+      const captured = Number(intent.amount);
+      // Only move the intent forward (succeeded → partially_refunded → refunded).
+      // A `refund.failed` event must not flip a previously-fully-refunded
+      // intent back to partially_refunded.
+      let nextStatus = intent.status;
+      if (refunded >= captured && captured > 0) {
+        nextStatus = "refunded";
+      } else if (refunded > 0 && intent.status !== "refunded") {
+        nextStatus = "partially_refunded";
+      }
+      if (nextStatus !== intent.status) {
+        await db.update(paymentIntentsTable).set({ status: nextStatus }).where(eq(paymentIntentsTable.id, intentId));
+      }
+    }
+  }
+}
+
+/**
+ * Issue a refund. Race-safe via a two-phase commit pattern:
+ *
+ *   PHASE 1 (DB transaction, holds row lock):
+ *     - SELECT ... FOR UPDATE on the intent row → serializes concurrent refunds
+ *       for the same intent.
+ *     - If `idempotencyKey` provided, look up an existing refund with that
+ *       key; if found, return it short-circuit (no gateway call).
+ *     - SUM(non-failed refunds) inside the transaction → race-safe bound.
+ *     - INSERT a "requested" refund row carrying the idempotency key. The
+ *       partial unique index `payment_refunds_uniq_intent_idempotency`
+ *       guarantees that two concurrent same-key requests cannot both
+ *       reserve capacity.
+ *     - COMMIT.
+ *
+ *   PHASE 2 (no DB lock, slow HTTP call to gateway):
+ *     - Call the gateway adapter.
+ *     - On success: UPDATE the refund row with gatewayRefundId + new status.
+ *     - On failure: UPDATE the refund row to 'failed' with the error.
+ *
+ * This eliminates the classic check-then-act race that allowed two concurrent
+ * requests (with the same idempotency key, or none) to both pass pre-checks
+ * and both issue gateway refunds.
+ */
+export async function issueRefund(args: {
+  intentId: number;
+  amount?: number;
+  reason?: string;
+  createdBy?: number;
+  idempotencyKey?: string;
+}): Promise<{ refundId: number; gatewayRefundId: string; status: string; idempotent?: boolean }> {
+  // ----- Phase 1: reserve capacity inside a transaction -------------------
+  type Reservation =
+    | { kind: "existing"; refund: { id: number; gatewayRefundId: string | null; status: string } }
+    | { kind: "new"; refundId: number; intent: typeof paymentIntentsTable.$inferSelect; requested: number };
+
+  const reservation: Reservation = await db.transaction(async (tx) => {
+    // Lock the intent row for the duration of this txn. Other concurrent
+    // refund requests targeting the same intent will queue on this row lock,
+    // so the SUM check below is observed atomically with our INSERT.
+    // We use Drizzle's typed `.for('update')` so the returned row keeps
+    // camelCase field names — raw `tx.execute(SELECT *)` would give us
+    // snake_case + a node-postgres QueryResult wrapper.
+    const [intent] = await tx
+      .select()
+      .from(paymentIntentsTable)
+      .where(eq(paymentIntentsTable.id, args.intentId))
+      .for("update");
+    if (!intent) throw new Error("Intent not found");
+    if (intent.status !== "succeeded" && intent.status !== "partially_refunded") {
+      throw new Error(`Cannot refund an intent in status '${intent.status}'.`);
+    }
+
+    // Idempotency short-circuit (inside txn so it sees rows committed by
+    // any concurrent transaction that finished while we waited for the lock).
+    if (args.idempotencyKey) {
+      const [existing] = await tx
+        .select()
+        .from(paymentRefundsTable)
+        .where(
+          and(
+            eq(paymentRefundsTable.intentId, args.intentId),
+            eq(paymentRefundsTable.idempotencyKey, args.idempotencyKey),
+          ),
+        );
+      if (existing) {
+        return {
+          kind: "existing",
+          refund: {
+            id: existing.id,
+            gatewayRefundId: existing.gatewayRefundId,
+            status: existing.status,
+          },
+        };
+      }
+    }
+
+    const captured = Number(intent.amount);
+    const requested = args.amount != null ? Number(args.amount) : captured;
+    if (!Number.isInteger(requested) || requested <= 0) {
+      throw new InvalidRefundAmountError(args.amount);
+    }
+
+    // SUM check inside the txn — held intent lock blocks competing inserters.
+    // 'requested' status is included because we're about to insert one such
+    // row ourselves; counting it prevents successive iterations of this same
+    // call from over-refunding.
+    const [agg] = await tx
+      .select({ total: sql<string>`COALESCE(SUM(${paymentRefundsTable.amount}), 0)` })
+      .from(paymentRefundsTable)
+      .where(
+        and(eq(paymentRefundsTable.intentId, args.intentId), sql`${paymentRefundsTable.status} <> 'failed'`),
+      );
+    const alreadyReserved = Number(agg?.total ?? 0);
+    const remaining = captured - alreadyReserved;
+    if (requested > remaining) {
+      throw new RefundExceedsCapturedError(requested, remaining);
+    }
+
+    // Reserve capacity by inserting a 'requested' row. If two concurrent
+    // calls share an idempotency key and both reach this insert, the second
+    // one violates `payment_refunds_uniq_intent_idempotency` — caught below.
+    try {
+      const [row] = await tx
+        .insert(paymentRefundsTable)
+        .values({
+          intentId: intent.id,
+          orgId: intent.orgId,
+          branchId: intent.branchId,
+          gateway: intent.gateway,
+          idempotencyKey: args.idempotencyKey ?? null,
+          amount: requested,
+          currency: intent.currency,
+          reason: args.reason,
+          status: "requested",
+          createdBy: args.createdBy,
+        })
+        .returning({ id: paymentRefundsTable.id });
+      if (!row) throw new Error("Failed to reserve refund row.");
+      return { kind: "new", refundId: row.id, intent, requested };
+    } catch (e: unknown) {
+      const msg = e instanceof Error ? e.message : String(e);
+      if (args.idempotencyKey && msg.includes("payment_refunds_uniq_intent_idempotency")) {
+        const [existing] = await tx
+          .select()
+          .from(paymentRefundsTable)
+          .where(
+            and(
+              eq(paymentRefundsTable.intentId, args.intentId),
+              eq(paymentRefundsTable.idempotencyKey, args.idempotencyKey),
+            ),
+          );
+        if (existing) {
+          return {
+            kind: "existing",
+            refund: {
+              id: existing.id,
+              gatewayRefundId: existing.gatewayRefundId,
+              status: existing.status,
+            },
+          };
+        }
+      }
+      throw e;
+    }
+  });
+
+  if (reservation.kind === "existing") {
+    return {
+      refundId: reservation.refund.id,
+      gatewayRefundId: reservation.refund.gatewayRefundId ?? "",
+      status: reservation.refund.status,
+      idempotent: true,
+    };
+  }
+
+  // ----- Phase 2: call the gateway (no DB lock held) -----------------------
+  const { intent, requested, refundId } = reservation;
+  const resolved = await resolveGateway({
+    orgId: intent.orgId,
+    branchId: intent.branchId,
+    currency: intent.currency,
+    preferredGateway: intent.gateway as PaymentGateway,
+  });
+  if (!resolved) {
+    await db
+      .update(paymentRefundsTable)
+      .set({ status: "failed", reason: "Gateway not configured at refund time." })
+      .where(eq(paymentRefundsTable.id, refundId));
+    throw new PaymentsNotConfiguredError(intent.currency);
+  }
+
+  try {
+    const gatewayResult = await resolved.adapter.refund(
+      { intent, amount: requested, reason: args.reason },
+      resolved.creds,
+    );
+    const [updated] = await db
+      .update(paymentRefundsTable)
+      .set({
+        gatewayRefundId: gatewayResult.gatewayRefundId,
+        status: gatewayResult.status,
+        rawPayload: gatewayResult.raw,
+      })
+      .where(eq(paymentRefundsTable.id, refundId))
+      .returning();
+    return {
+      refundId,
+      gatewayRefundId: updated?.gatewayRefundId ?? gatewayResult.gatewayRefundId,
+      status: updated?.status ?? gatewayResult.status,
+    };
+  } catch (e: unknown) {
+    const msg = e instanceof Error ? e.message : String(e);
+    await db
+      .update(paymentRefundsTable)
+      .set({ status: "failed", reason: msg.slice(0, 1000) })
+      .where(eq(paymentRefundsTable.id, refundId));
+    throw e;
+  }
+}
+
+/**
+ * Used by the admin "Verify" button to ping the gateway with the configured
+ * credentials and persist the result for display.
+ */
+export async function verifyGatewayCredentials(args: {
+  gateway: PaymentGateway;
+  creds: GatewayCredentials;
+}): Promise<{ ok: boolean; details?: string }> {
+  const adapter = (await import("./gateway-router")).getAdapter(args.gateway);
+  if (!adapter) return { ok: false, details: `Gateway "${args.gateway}" is not implemented yet.` };
+  return adapter.verifyCredentials(args.creds);
+}
