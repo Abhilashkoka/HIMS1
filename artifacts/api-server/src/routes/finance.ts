@@ -1,4 +1,4 @@
-import { requireAuth } from "../middleware/auth";
+import { requireAuth, requireRole } from "../middleware/auth";
 import { requireRbac } from "../middleware/require-permission";
 import { Router, type IRouter } from "express";
 import { pool } from "@workspace/db";
@@ -6,7 +6,11 @@ import { resolveRequestBranchScope, isBranchAllowed } from "../lib/branch-scope"
 import { hasPermission as rbacHasPermission } from "../services/rbac/engine";
 import { logAuditTrail } from "../lib/audit-logger";
 import { upsertAdminAlert } from "../services/admin-alerts";
-import { sendImmediateOverrideEmail } from "../services/finance-override-digest";
+import {
+  listFinanceOverrideDigestLog,
+  runFinanceOverrideDigest,
+  sendImmediateOverrideEmail,
+} from "../services/finance-override-digest";
 
 const router: IRouter = Router();
 
@@ -1760,6 +1764,69 @@ router.get("/finance/reports/match-overrides", requireAuth, requireRbac("finance
     res.status(500).json({ error: e.message });
   }
 });
+
+// Task #148: Show finance leads a history of past weekly override digests.
+// Read-only list of `finance_override_digest_log` rows, newest first.
+// Branch + date-range filterable. Tenant-isolated to the caller's org and
+// branch scope (see `listFinanceOverrideDigestLog`).
+router.get(
+  "/finance/override-digest-log",
+  requireAuth,
+  requireRbac("finance", null, null, "view"),
+  async (req, res) => {
+    try {
+      const { orgId } = getUser(req);
+      const scope = resolveRequestBranchScope(req);
+      const limitRaw = Number(req.query.limit);
+      const limit = Number.isFinite(limitRaw) && limitRaw > 0 ? limitRaw : 50;
+      const fromDate = req.query.from_date ? String(req.query.from_date) : null;
+      const toDate = req.query.to_date ? String(req.query.to_date) : null;
+      const branchIdRaw =
+        req.query.branch_id != null && String(req.query.branch_id) !== ""
+          ? parseInt(String(req.query.branch_id))
+          : null;
+      if (branchIdRaw != null) {
+        if (!Number.isFinite(branchIdRaw)) {
+          return res.status(400).json({ error: "Invalid branch_id" });
+        }
+        if (!isBranchAllowed(scope, branchIdRaw)) {
+          return res
+            .status(403)
+            .json({ error: "Forbidden: out of branch scope" });
+        }
+      }
+      const entries = await listFinanceOverrideDigestLog({
+        orgId: orgId || null,
+        branchScope: scope,
+        branchId: branchIdRaw,
+        fromDate,
+        toDate,
+        limit,
+      });
+      res.json({ entries });
+    } catch (e: any) {
+      res.status(500).json({ error: e.message });
+    }
+  },
+);
+
+// Task #148: Manually trigger the weekly override digest now (admin-only).
+// Bypasses the per-branch idempotency check via `force: true` so finance
+// leads can ask for an immediate refresh after fixing a config issue
+// without waiting until next Monday's scheduled run.
+router.post(
+  "/finance/override-digest-log/send-now",
+  requireAuth,
+  requireRole("org_admin", "super_admin"),
+  async (_req, res) => {
+    try {
+      const results = await runFinanceOverrideDigest({ force: true });
+      res.json({ results });
+    } catch (e: any) {
+      res.status(500).json({ error: e.message });
+    }
+  },
+);
 
 // Task #103: Look up the auto-drafted bill for a GRN (UI fallback / "Create bill from GRN").
 router.get("/finance/grns/:id/draft-bill", requireAuth, requireRbac("finance",null,null,"view"), async (req, res) => {

@@ -623,7 +623,130 @@ export interface BranchDigestResult {
   recipientCount: number;
 }
 
-interface RunBranchOpts {
+
+  /**
+   * Wire shape returned by `listFinanceOverrideDigestLog` and the matching
+   * admin/finance API endpoint. One row per past digest send (or skip)
+   * recorded in `finance_override_digest_log`.
+   */
+  export interface FinanceOverrideDigestLogEntry {
+    branchId: number;
+    branchName: string | null;
+    branchCode: string | null;
+    periodId: string;
+    status: string;
+    overrideCount: number;
+    totalAmount: number;
+    recipientCount: number;
+    sentAt: string;
+  }
+
+  export interface ListFinanceOverrideDigestLogOpts {
+    /** Caller's org_id; rows from other orgs are excluded via branch join. */
+    orgId: number | null;
+    /** Branch ids the caller is allowed to see. `null` means no branch filter. */
+    branchScope: number[] | null;
+    /** Optional explicit branch filter; must already be inside `branchScope`. */
+    branchId?: number | null;
+    /** ISO date strings (inclusive of both ends) on the `sent_at` column. */
+    fromDate?: string | null;
+    toDate?: string | null;
+    /** 1..200, default 50. */
+    limit?: number;
+  }
+
+  /**
+   * Read-only list of past per-branch override digest sends, newest first.
+   *
+   * Tenant isolation:
+   *  - `orgId` (when non-null) constrains the joined `auth_branches` row to
+   *    the caller's org. Hard-deleted branches (LEFT JOIN miss) are still
+   *    surfaced so historical entries do not vanish.
+   *  - `branchScope` (when non-null) further narrows to the caller's allowed
+   *    branches. Empty array → no rows. NULL → unrestricted.
+   *  - `branchId` is an explicit user-chosen filter and must already be
+   *    inside the caller's branch scope (the route validates this before
+   *    calling here).
+   */
+  export async function listFinanceOverrideDigestLog(
+    opts: ListFinanceOverrideDigestLogOpts,
+  ): Promise<FinanceOverrideDigestLogEntry[]> {
+    await ensureLogTable();
+    const safeLimit = Math.min(Math.max(1, Math.floor(opts.limit ?? 50)), 200);
+
+    // Detect whether `auth_branches.org_id` exists so we keep behaving
+    // sensibly on legacy single-tenant installs (mirrors `listActiveBranches`).
+    const tbl = await db.execute(sql`
+      SELECT 1 FROM information_schema.tables WHERE table_name='auth_branches'
+    `);
+    const hasBranches = tbl.rows.length > 0;
+    const orgCol = hasBranches
+      ? await db.execute(sql`
+          SELECT 1 FROM information_schema.columns
+           WHERE table_name='auth_branches' AND column_name='org_id'
+        `)
+      : { rows: [] as unknown[] };
+    const hasOrg = orgCol.rows.length > 0;
+
+    const params: any[] = [];
+    let p = 1;
+    let q = `SELECT l.branch_id, l.period_id, l.override_count, l.total_amount,
+                    l.recipient_count, l.status, l.sent_at,
+                    ${hasBranches ? "b.name AS branch_name, b.code AS branch_code" : "NULL::text AS branch_name, NULL::text AS branch_code"}
+               FROM finance_override_digest_log l`;
+    if (hasBranches) {
+      q += ` LEFT JOIN auth_branches b ON b.id = l.branch_id`;
+    }
+    q += ` WHERE 1=1`;
+    if (hasBranches && hasOrg && opts.orgId != null) {
+      // Allow rows whose branch is in the caller's org, plus rows where the
+      // branch row has been hard-deleted (b.id IS NULL) so historical entries
+      // do not vanish silently after a branch is removed.
+      params.push(opts.orgId);
+      q += ` AND (b.org_id = $${p++} OR b.id IS NULL)`;
+    }
+    if (opts.branchScope !== null) {
+      if (opts.branchScope.length === 0) {
+        // Caller has explicit empty scope → no rows.
+        q += ` AND FALSE`;
+      } else {
+        const placeholders = opts.branchScope.map(() => `$${p++}`);
+        params.push(...opts.branchScope);
+        q += ` AND l.branch_id = ANY(ARRAY[${placeholders.join(",")}]::int[])`;
+      }
+    }
+    if (opts.branchId != null) {
+      params.push(opts.branchId);
+      q += ` AND l.branch_id = $${p++}`;
+    }
+    if (opts.fromDate) {
+      params.push(opts.fromDate);
+      q += ` AND l.sent_at >= $${p++}::date`;
+    }
+    if (opts.toDate) {
+      params.push(opts.toDate);
+      q += ` AND l.sent_at < ($${p++}::date + INTERVAL '1 day')`;
+    }
+    q += ` ORDER BY l.sent_at DESC LIMIT ${safeLimit}`;
+
+    const r = await pool.query(q, params);
+    return r.rows.map((row: any) => ({
+      branchId: Number(row.branch_id),
+      branchName: row.branch_name ?? null,
+      branchCode: row.branch_code ?? null,
+      periodId: String(row.period_id),
+      status: String(row.status),
+      overrideCount: Number(row.override_count) || 0,
+      totalAmount: Number(row.total_amount) || 0,
+      recipientCount: Number(row.recipient_count) || 0,
+      sentAt:
+        row.sent_at instanceof Date
+          ? row.sent_at.toISOString()
+          : String(row.sent_at),
+    }));
+  }
+
+  interface RunBranchOpts {
   periodId: string | null;
   windowFrom: Date;
   windowTo: Date;

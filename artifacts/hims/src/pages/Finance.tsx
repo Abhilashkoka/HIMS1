@@ -79,7 +79,7 @@ function downloadCsv(filename: string, headers: string[], rows: any[][]) {
   setTimeout(() => URL.revokeObjectURL(url), 1000);
 }
 
-type Tab = "dashboard" | "ledger" | "coa" | "journals" | "reports" | "suppliers" | "purchase-inv" | "override-history" | "vendor-pay" | "payroll" | "gst" | "tds" | "assets" | "budget" | "bank-recon" | "corporate" | "ai" | "match-tolerances";
+type Tab = "dashboard" | "ledger" | "coa" | "journals" | "reports" | "suppliers" | "purchase-inv" | "override-history" | "digest-history" | "vendor-pay" | "payroll" | "gst" | "tds" | "assets" | "budget" | "bank-recon" | "corporate" | "ai" | "match-tolerances";
 
 export default function Finance() {
   const [tab, setTab] = useState<Tab>("dashboard");
@@ -92,6 +92,7 @@ export default function Finance() {
     { id: "suppliers", label: "Suppliers" },
     { id: "purchase-inv", label: "Purchase Invoices" },
     { id: "override-history", label: "Override History" },
+    { id: "digest-history", label: "Digest History" },
     { id: "vendor-pay", label: "Vendor Payments" },
     { id: "payroll", label: "Payroll" },
     { id: "gst", label: "GST" },
@@ -122,6 +123,7 @@ export default function Finance() {
       {tab === "suppliers" && <SuppliersTab />}
       {tab === "purchase-inv" && <PurchaseInvoicesTab />}
       {tab === "override-history" && <OverrideHistoryTab />}
+      {tab === "digest-history" && <DigestHistoryTab />}
       {tab === "vendor-pay" && <VendorPaymentsTab />}
       {tab === "payroll" && <PayrollTab />}
       {tab === "gst" && <GstTab />}
@@ -1454,7 +1456,188 @@ function OverrideHistoryTab() {
   );
 }
 
-function VendorPaymentsTab() {
+function DigestHistoryTab() {
+    const today = new Date().toISOString().slice(0, 10);
+    const ninetyAgo = new Date(Date.now() - 90 * 24 * 3600 * 1000).toISOString().slice(0, 10);
+    const [filters, setFilters] = useState({ from_date: ninetyAgo, to_date: today, branch_id: "" });
+    const { data: branches } = useFetch<{ id: number; name: string }[]>(
+      "/api/finance/reports/override-history/branches",
+    );
+    const qs = new URLSearchParams();
+    if (filters.from_date) qs.set("from_date", filters.from_date);
+    if (filters.to_date) qs.set("to_date", filters.to_date);
+    if (filters.branch_id) qs.set("branch_id", filters.branch_id);
+    qs.set("limit", "100");
+    const { data, loading, error, reload } = useFetch<{ entries: any[] }>(
+      `/api/finance/override-digest-log?${qs.toString()}`,
+      [qs.toString()],
+    );
+    const { accessToken, user } = useAuth();
+    const isAdmin = user?.role === "org_admin" || user?.role === "super_admin";
+    const [sending, setSending] = useState(false);
+    const [sendError, setSendError] = useState<string | null>(null);
+    const [sendSummary, setSendSummary] = useState<string | null>(null);
+
+    const sendNow = async () => {
+      if (!confirm("Send the weekly override digest now to every active branch's finance leads?")) return;
+      setSending(true);
+      setSendError(null);
+      setSendSummary(null);
+      try {
+        const r = await authFetch(`${API}/api/finance/override-digest-log/send-now`, {
+          method: "POST",
+          headers: { Authorization: `Bearer ${accessToken}` },
+        });
+        if (!r.ok) {
+          let msg = `Send failed (${r.status})`;
+          try { const j = await r.json(); if (j?.error) msg = j.error; } catch { /* noop */ }
+          throw new Error(msg);
+        }
+        const body = await r.json();
+        const results: any[] = body?.results || [];
+        const sent = results.filter((x) => x.status === "sent").length;
+        const skipped = results.filter((x) => String(x.status).startsWith("skipped")).length;
+        const failed = results.filter((x) => x.status === "send_failed").length;
+        setSendSummary(`Done. Sent ${sent}, skipped ${skipped}, failed ${failed}.`);
+        reload();
+      } catch (e: any) {
+        setSendError(e?.message || "Send failed");
+      } finally {
+        setSending(false);
+      }
+    };
+
+    const statusBadge = (s: string) => {
+      const m: Record<string, string> = {
+        sent: "bg-emerald-100 text-emerald-800",
+        skipped_no_overrides: "bg-gray-100 text-gray-700",
+        skipped_no_recipients: "bg-amber-100 text-amber-800",
+        skipped_already_sent: "bg-blue-100 text-blue-800",
+        skipped_email_disabled: "bg-amber-100 text-amber-800",
+        send_failed: "bg-red-100 text-red-800",
+      };
+      return m[s] || "bg-gray-100 text-gray-700";
+    };
+
+    return (
+      <div className="space-y-4">
+        <div className="flex flex-wrap gap-2 items-end">
+          <div>
+            <label className="block text-xs text-gray-500">From</label>
+            <input
+              type="date"
+              value={filters.from_date}
+              onChange={(e) => setFilters({ ...filters, from_date: e.target.value })}
+              className="border rounded px-2 py-1 text-sm"
+            />
+          </div>
+          <div>
+            <label className="block text-xs text-gray-500">To</label>
+            <input
+              type="date"
+              value={filters.to_date}
+              onChange={(e) => setFilters({ ...filters, to_date: e.target.value })}
+              className="border rounded px-2 py-1 text-sm"
+            />
+          </div>
+          <div>
+            <label className="block text-xs text-gray-500">Branch</label>
+            <select
+              value={filters.branch_id}
+              onChange={(e) => setFilters({ ...filters, branch_id: e.target.value })}
+              className="border rounded px-2 py-1 text-sm min-w-[180px]"
+            >
+              <option value="">All branches</option>
+              {branches?.map((b) => (
+                <option key={b.id} value={b.id}>{b.name}</option>
+              ))}
+            </select>
+          </div>
+          <button
+            onClick={() =>
+              setFilters({ from_date: ninetyAgo, to_date: today, branch_id: "" })
+            }
+            className="px-3 py-1.5 text-sm bg-gray-100 rounded"
+          >
+            Reset
+          </button>
+          <button
+            onClick={() => reload()}
+            disabled={loading}
+            className="px-3 py-1.5 text-sm bg-gray-100 rounded disabled:opacity-50"
+          >
+            Refresh
+          </button>
+          {isAdmin && (
+            <button
+              onClick={sendNow}
+              disabled={sending}
+              className="ml-auto px-3 py-1.5 text-sm bg-blue-600 text-white rounded disabled:opacity-50"
+              title="Send the weekly override digest now (admin only)"
+            >
+              {sending ? "Sending…" : "Send now"}
+            </button>
+          )}
+        </div>
+
+        {sendError && <p className="text-sm text-red-600">{sendError}</p>}
+        {sendSummary && <p className="text-sm text-emerald-700">{sendSummary}</p>}
+        {loading && <p className="text-sm text-gray-400">Loading...</p>}
+        {error && <p className="text-sm text-red-600">{error}</p>}
+
+        {data && (
+          <div className="bg-white border rounded-lg overflow-auto">
+            <table className="w-full text-sm text-left">
+              <thead className="bg-gray-50">
+                <tr className="text-xs text-gray-500 uppercase">
+                  <th className="px-3 py-2">Sent</th>
+                  <th className="px-3 py-2">Branch</th>
+                  <th className="px-3 py-2">Period</th>
+                  <th className="px-3 py-2">Status</th>
+                  <th className="px-3 py-2 text-right">Overrides</th>
+                  <th className="px-3 py-2 text-right">Total Invoice Value</th>
+                  <th className="px-3 py-2 text-right">Recipients</th>
+                </tr>
+              </thead>
+              <tbody>
+                {data.entries?.map((r) => (
+                  <tr key={`${r.branchId}-${r.periodId}`} className="border-b align-top">
+                    <td className="px-3 py-2 whitespace-nowrap">
+                      {r.sentAt ? new Date(r.sentAt).toLocaleString("en-IN") : "—"}
+                    </td>
+                    <td className="px-3 py-2">
+                      {r.branchName || (r.branchId ? `#${r.branchId}` : "—")}
+                      {r.branchCode && (
+                        <div className="text-[11px] text-gray-500">{r.branchCode}</div>
+                      )}
+                    </td>
+                    <td className="px-3 py-2 font-mono text-xs">{r.periodId}</td>
+                    <td className="px-3 py-2">
+                      <span className={`inline-block px-2 py-0.5 rounded text-xs ${statusBadge(r.status)}`}>
+                        {r.status}
+                      </span>
+                    </td>
+                    <td className="px-3 py-2 text-right">{r.overrideCount}</td>
+                    <td className="px-3 py-2 text-right">{formatINR(r.totalAmount)}</td>
+                    <td className="px-3 py-2 text-right">{r.recipientCount}</td>
+                  </tr>
+                ))}
+                {(!data.entries || data.entries.length === 0) && (
+                  <tr>
+                    <td colSpan={7} className="px-3 py-6 text-center text-gray-400">
+                      No digest sends recorded in this window.
+                    </td>
+                  </tr>
+                )}
+              </tbody>
+            </table>
+          </div>
+        )}
+      </div>
+    );
+  }
+
+  function VendorPaymentsTab() {
   const { data: payments, reload } = useFetch<any[]>("/api/finance/vendor-payments");
   const [viewId, setViewId] = useState<number | null>(null);
   const { data: detail, reload: reloadDetail } = useFetch<any>(viewId ? `/api/finance/vendor-payments/${viewId}` : "", [viewId]);
