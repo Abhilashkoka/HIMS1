@@ -13466,12 +13466,33 @@ export default function WebhookSubscriptions() {
                 <Label className="text-xs text-muted-foreground">
                   Request headers {detailQuery.data.replayable ? "(original)" : "(sample)"}
                 </Label>
-                <pre
-                  className="mt-1 rounded-md border bg-muted/40 p-3 text-xs whitespace-pre-wrap break-all max-h-48 overflow-y-auto font-mono"
-                  data-testid="text-detail-headers"
-                >
+                <div className="relative mt-1">
+                  <Button
+                    type="button"
+                    variant="outline"
+                    size="sm"
+                    className="absolute top-2 right-2 h-7 px-2 text-xs"
+                    data-testid="button-copy-request-headers"
+                    onClick={async () => {
+                      const headers = detailQuery.data?.requestHeaders ?? {};
+                      const text = Object.entries(headers).map(([k, v]) => `${k}: ${v}`).join("\n");
+                      try {
+                        await navigator.clipboard.writeText(text);
+                        toast({ title: "Copied", description: "Request headers copied to clipboard." });
+                      } catch (e) {
+                        toast({ title: "Copy failed", description: e instanceof Error ? e.message : "Unable to copy.", variant: "destructive" });
+                      }
+                    }}
+                  >
+                    <Copy className="h-3 w-3 mr-1" /> Copy
+                  </Button>
+                  <pre
+                    className="rounded-md border bg-muted/40 p-3 pr-20 text-xs whitespace-pre-wrap break-all max-h-48 overflow-y-auto font-mono"
+                    data-testid="text-detail-headers"
+                  >
 {Object.entries(detailQuery.data.requestHeaders).map(([k, v]) => `${k}: ${v}`).join("\n")}
-                </pre>
+                  </pre>
+                </div>
                 <p className="text-[10px] text-muted-foreground mt-1" data-testid="text-detail-headers-note">
                   {detailQuery.data.replayable && detailQuery.data.signedAtTs != null
                     ? `Original signature, recomputed from the timestamp used at send time (t=${detailQuery.data.signedAtTs}, ${new Date(detailQuery.data.signedAtTs * 1000).toLocaleString()}). "Send a copy" replays these exact bytes.`
@@ -13485,23 +13506,63 @@ export default function WebhookSubscriptions() {
                 <Label className="text-xs text-muted-foreground">
                   Request body {detailQuery.data.replayable ? "(original)" : "(sample)"}
                 </Label>
-                <pre
-                  className="mt-1 rounded-md border bg-muted/40 p-3 text-xs whitespace-pre-wrap break-all max-h-48 overflow-y-auto font-mono"
-                  data-testid="text-detail-request-body"
-                >
-                  {detailQuery.data.requestBody}
-                </pre>
+                <div className="relative mt-1">
+                  <Button
+                    type="button"
+                    variant="outline"
+                    size="sm"
+                    className="absolute top-2 right-2 h-7 px-2 text-xs"
+                    data-testid="button-copy-request-body"
+                    onClick={async () => {
+                      const text = detailQuery.data?.requestBody ?? "";
+                      try {
+                        await navigator.clipboard.writeText(text);
+                        toast({ title: "Copied", description: "Request body copied to clipboard." });
+                      } catch (e) {
+                        toast({ title: "Copy failed", description: e instanceof Error ? e.message : "Unable to copy.", variant: "destructive" });
+                      }
+                    }}
+                  >
+                    <Copy className="h-3 w-3 mr-1" /> Copy
+                  </Button>
+                  <pre
+                    className="rounded-md border bg-muted/40 p-3 pr-20 text-xs whitespace-pre-wrap break-all max-h-48 overflow-y-auto font-mono"
+                    data-testid="text-detail-request-body"
+                  >
+                    {detailQuery.data.requestBody}
+                  </pre>
+                </div>
               </div>
 
               <div>
                 <Label className="text-xs text-muted-foreground">Last error</Label>
                 {detailQuery.data.row.last_error ? (
-                  <pre
-                    className="mt-1 rounded-md border bg-destructive/10 text-destructive p-3 text-xs whitespace-pre-wrap break-all max-h-48 overflow-y-auto"
-                    data-testid="text-detail-last-error"
-                  >
-                    {detailQuery.data.row.last_error}
-                  </pre>
+                  <div className="relative mt-1">
+                    <Button
+                      type="button"
+                      variant="outline"
+                      size="sm"
+                      className="absolute top-2 right-2 h-7 px-2 text-xs"
+                      data-testid="button-copy-last-error"
+                      onClick={async () => {
+                        const text = detailQuery.data?.row.last_error ?? "";
+                        try {
+                          await navigator.clipboard.writeText(text);
+                          toast({ title: "Copied", description: "Last error copied to clipboard." });
+                        } catch (e) {
+                          toast({ title: "Copy failed", description: e instanceof Error ? e.message : "Unable to copy.", variant: "destructive" });
+                        }
+                      }}
+                    >
+                      <Copy className="h-3 w-3 mr-1" /> Copy
+                    </Button>
+                    <pre
+                      className="rounded-md border bg-destructive/10 text-destructive p-3 pr-20 text-xs whitespace-pre-wrap break-all max-h-48 overflow-y-auto"
+                      data-testid="text-detail-last-error"
+                    >
+                      {detailQuery.data.row.last_error}
+                    </pre>
+                  </div>
                 ) : (
                   <p className="text-xs text-muted-foreground mt-1" data-testid="text-detail-last-error">No error recorded.</p>
                 )}
