@@ -18,11 +18,18 @@ import nodemailer, { type Transporter } from "nodemailer";
 
 let cached: Transporter | null | undefined;
 
+export interface MailAttachment {
+  filename: string;
+  content: string | Buffer;
+  contentType?: string;
+}
+
 export interface MailMessage {
   to: string | string[];
   subject: string;
   text: string;
   html?: string;
+  attachments?: MailAttachment[];
 }
 
 export function isEmailConfigured(): boolean {
@@ -70,6 +77,11 @@ export async function sendMail(msg: MailMessage): Promise<boolean> {
     subject: msg.subject,
     text: msg.text,
     html: msg.html,
+    attachments: msg.attachments?.map(a => ({
+      filename: a.filename,
+      content: a.content,
+      contentType: a.contentType,
+    })),
   });
   return true;
 }

@@ -159,10 +159,45 @@ interface OverrideUserRow {
   total_amount: number;
 }
 
+export interface OverrideInvoiceRow {
+  id: number;
+  system_reference: string | null;
+  invoice_number: string | null;
+  invoice_date: Date | null;
+  supplier_code: string | null;
+  supplier_name: string | null;
+  branch_id: number | null;
+  branch_name: string | null;
+  total_amount: number;
+  breach_value: number;
+  match_status: string | null;
+  override_at: Date | null;
+  override_by_name: string | null;
+  override_reason: string | null;
+}
+
+function deriveBreachValue(matchResult: any): number {
+  const headerBreach = Math.abs(Number(matchResult?.header?.breach || 0));
+  let lineBreachTotal = 0;
+  if (Array.isArray(matchResult?.lines)) {
+    for (const ln of matchResult.lines) {
+      if (Array.isArray(ln?.checks)) {
+        for (const c of ln.checks) {
+          if (c && !c.passed && c.breach != null) {
+            lineBreachTotal += Math.abs(Number(c.breach) || 0);
+          }
+        }
+      }
+    }
+  }
+  return headerBreach > 0 ? headerBreach : lineBreachTotal;
+}
+
 interface BranchOverrideStats {
   totalOverrides: number;
   totalAmount: number;
   byUser: OverrideUserRow[];
+  invoices: OverrideInvoiceRow[];
   windowFrom: Date;
   windowTo: Date;
 }
@@ -206,9 +241,117 @@ export async function collectBranchOverrides(
     override_count: Number(row.override_count) || 0,
     total_amount: Number(row.total_amount) || 0,
   }));
-  const totalOverrides = byUser.reduce((a, u) => a + u.override_count, 0);
-  const totalAmount = byUser.reduce((a, u) => a + u.total_amount, 0);
-  return { totalOverrides, totalAmount, byUser, windowFrom, windowTo };
+  // Pull per-invoice rows for the CSV attachment / detail listing. Same
+  // tenant-isolation rules as the aggregate query above. We pull every
+  // overridden invoice (including ones with `override_by IS NULL`, which the
+  // by-approver aggregate intentionally excludes) so the email summary,
+  // attachment, and the on-demand override-history export agree on what
+  // counts as "an override this week".
+  const invR = await pool.query(
+    `SELECT pi.id,
+            pi.system_reference,
+            pi.invoice_number,
+            pi.invoice_date,
+            pi.total_amount,
+            pi.match_status,
+            pi.match_result,
+            pi.override_at,
+            pi.override_reason,
+            pi.branch_id,
+            s.supplier_name,
+            s.supplier_code,
+            b.name AS branch_name,
+            COALESCE(u.full_name, u.username) AS override_by_name
+       FROM fin_purchase_invoices pi
+       JOIN fin_suppliers s ON s.id = pi.supplier_id
+       LEFT JOIN auth_branches b ON b.id = pi.branch_id
+       LEFT JOIN auth_users u ON u.id = pi.override_by ${orgClauseUsr}
+      WHERE pi.deleted_at IS NULL
+        AND pi.match_overridden = true
+        AND pi.branch_id = $1
+        AND pi.override_at >= $2
+        AND pi.override_at <  $3
+        ${orgClauseInv}
+      ORDER BY pi.override_at ASC`,
+    params,
+  );
+  const invoices: OverrideInvoiceRow[] = invR.rows.map((row: any) => ({
+    id: Number(row.id),
+    system_reference: row.system_reference ?? null,
+    invoice_number: row.invoice_number ?? null,
+    invoice_date: row.invoice_date ? new Date(row.invoice_date) : null,
+    supplier_code: row.supplier_code ?? null,
+    supplier_name: row.supplier_name ?? null,
+    branch_id: row.branch_id == null ? null : Number(row.branch_id),
+    branch_name: row.branch_name ?? null,
+    total_amount: Number(row.total_amount) || 0,
+    breach_value: deriveBreachValue(row.match_result),
+    match_status: row.match_status ?? null,
+    override_at: row.override_at ? new Date(row.override_at) : null,
+    override_by_name: row.override_by_name ?? null,
+    override_reason: row.override_reason ?? null,
+  }));
+  // Derive totals from the invoice list so the email summary, the digest_log
+  // bookkeeping, and the attached CSV always count the same set of rows.
+  const totalOverrides = invoices.length;
+  const totalAmount = invoices.reduce((a, inv) => a + (inv.total_amount || 0), 0);
+  return { totalOverrides, totalAmount, byUser, invoices, windowFrom, windowTo };
+}
+
+/**
+ * Build a CSV (with UTF-8 BOM) of the prior week's overridden invoices for a
+ * branch. Mirrors the column order used by the manual override-history CSV
+ * export so finance can use the same review workflow regardless of source.
+ *
+ * The first column is prefixed with `'` if it begins with a CSV-formula
+ * trigger (`= + - @` or whitespace tabs/CR) to neutralise spreadsheet
+ * formula injection — same posture as the on-demand export endpoint.
+ */
+export function buildOverrideCsv(invoices: OverrideInvoiceRow[]): string {
+  const headers = [
+    "Invoice Reference",
+    "Invoice Number",
+    "Supplier Code",
+    "Supplier",
+    "Branch",
+    "Invoice Date",
+    "Invoice Total",
+    "Breach Value",
+    "Match Status",
+    "Approver",
+    "Overridden At",
+    "Override Reason",
+  ];
+  const escape = (v: unknown): string => {
+    if (v == null) return "";
+    let s = String(v);
+    if (s.length > 0 && /^[=+\-@\t\r]/.test(s)) s = "'" + s;
+    if (/[",\r\n]/.test(s)) return `"${s.replace(/"/g, '""')}"`;
+    return s;
+  };
+  const lines = [headers.join(",")];
+  for (const inv of invoices) {
+    lines.push([
+      inv.system_reference,
+      inv.invoice_number,
+      inv.supplier_code,
+      inv.supplier_name,
+      inv.branch_name || (inv.branch_id ? `#${inv.branch_id}` : ""),
+      inv.invoice_date ? inv.invoice_date.toISOString().slice(0, 10) : "",
+      inv.total_amount != null ? Number(inv.total_amount).toFixed(2) : "",
+      inv.breach_value != null ? Number(inv.breach_value).toFixed(2) : "",
+      inv.match_status,
+      inv.override_by_name,
+      inv.override_at ? inv.override_at.toISOString() : "",
+      inv.override_reason,
+    ].map(escape).join(","));
+  }
+  return "\uFEFF" + lines.join("\r\n") + "\r\n";
+}
+
+export function buildCsvFilename(branch: { code: string | null; id: number }, fromIso: string, toIso: string): string {
+  const tag = (branch.code || `branch-${branch.id}`).replace(/[^A-Za-z0-9_.-]+/g, "-");
+  return `override-audit-${tag}-${fromIso}-to-${toIso}.csv`;
 }
 
 /**
@@ -417,6 +560,9 @@ export function renderBranchDigest(
         )),
     ``,
     `Open the filtered approvals view: ${link}`,
+    ``,
+    `A CSV listing every overridden invoice from the past week is attached to`,
+    `this email for finance/audit review.`,
   ];
 
   const topRows = top
@@ -449,6 +595,7 @@ export function renderBranchDigest(
            </table>`
     }
     <p style="margin-top:16px"><a href="${escapeHtml(link)}" style="color:#2563EB">Open the filtered approvals view &rarr;</a></p>
+    <p style="color:#374151;margin:8px 0 0 0;font-size:12px">A CSV listing every overridden invoice from the past week is attached for finance and audit review.</p>
     <p style="color:#9CA3AF;font-size:11px;margin-top:24px">You are receiving this because you are a finance lead or organisation admin for ${escapeHtml(branch.name)}.</p>
   </div>`;
 
@@ -563,7 +710,19 @@ async function runForBranch(
   }
 
   const { subject, text, html } = renderBranchDigest(branch, stats);
-  const ok = await sendMail({ to: recipients, subject, text, html });
+  const fromIso = fmtDate(stats.windowFrom);
+  const toIso = fmtDate(new Date(stats.windowTo.getTime() - 1));
+  const csv = buildOverrideCsv(stats.invoices);
+  const csvFilename = buildCsvFilename(branch, fromIso, toIso);
+  const ok = await sendMail({
+    to: recipients,
+    subject,
+    text,
+    html,
+    attachments: [
+      { filename: csvFilename, content: csv, contentType: "text/csv; charset=utf-8" },
+    ],
+  });
   if (!ok) {
     return {
       branchId: branch.id,

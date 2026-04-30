@@ -3,11 +3,12 @@ import { describe, it, expect, beforeAll, afterAll, vi } from "vitest";
 
 // Stub the SMTP transport so `runFinanceOverrideDigest` actually reaches the
 // recipient-counting branch instead of short-circuiting on missing email
-// config. We don't assert on outbound email content here — only on which
-// recipients were resolved.
+// config. We capture the most recent message so individual cases can assert
+// on the outbound subject/attachments without going over a real wire.
+const sendMailMock = vi.fn(async (_msg: any) => true);
 vi.mock("../services/email", () => ({
   isEmailConfigured: () => true,
-  sendMail: vi.fn(async () => true),
+  sendMail: (msg: any) => sendMailMock(msg),
   getMailTransport: () => null,
 }));
 
@@ -215,11 +216,31 @@ describe("finance override digest configurable extra recipients", () => {
     process.env["EMAIL_TRANSPORT"] = "log";
     await updateDigestSettings({ extraRecipients: ["ops@example.com"] });
 
+    sendMailMock.mockClear();
     const results = await runFinanceOverrideDigest({ force: true });
     const branchA = results.find(x => x.branchId === branchAId);
     expect(branchA?.status).toBe("sent");
     // user A finance lead + ops extra = 2 unique recipients
     expect(branchA?.recipientCount).toBeGreaterThanOrEqual(2);
+
+    // Outbound message for branch A must include a CSV attachment listing
+    // the seeded override invoice.
+    const branchACall = sendMailMock.mock.calls.find(([msg]) =>
+      String(msg?.subject || "").includes(`${TAG} branch A`),
+    );
+    expect(branchACall).toBeTruthy();
+    const msg = branchACall![0] as any;
+    expect(Array.isArray(msg.attachments)).toBe(true);
+    expect(msg.attachments).toHaveLength(1);
+    const att = msg.attachments[0];
+    expect(att.filename).toMatch(/^override-audit-.*\.csv$/);
+    expect(att.contentType).toMatch(/^text\/csv/);
+    const csv = String(att.content).replace(/^\uFEFF/, "");
+    expect(csv.split("\r\n")[0]).toContain("Invoice Reference");
+    // Seeded invoice reference must appear in CSV body
+    expect(csv).toContain(`${TAG}-INVA`);
+    // Body should mention the attachment exists.
+    expect(String(msg.text).toLowerCase()).toContain("csv");
   });
 
   it("clearing extras leaves only role-derived recipients", async () => {
