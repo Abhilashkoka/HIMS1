@@ -25,8 +25,6 @@ import {
   ClipboardList,
   Calendar,
   GitBranch,
-  Webhook,
-  Gauge,
   Landmark,
   Briefcase,
   ChevronsLeft,
@@ -157,10 +155,15 @@ const navigation: NavItem[] = [
   { i18nKey: "nav.budgetControl", name: "Budget Control", href: "/budget-control", icon: Wallet },
   { i18nKey: "nav.humanResources", name: "Human Resources", href: "/hr", icon: Building2 },
   { i18nKey: "nav.dashboardManagement", name: "Dashboard Mgmt", href: "/dashboard-management", icon: LayoutDashboard },
-  { i18nKey: "nav.administration", name: "Administration", href: "/admin", icon: Shield },
-  { i18nKey: "nav.rbac", name: "RBAC", href: "/admin/rbac", icon: Shield },
-  { i18nKey: "nav.webhooks", name: "Webhooks", href: "/admin/webhooks", icon: Webhook },
-  { i18nKey: "nav.systemStatus", name: "System Status", href: "/admin/system", icon: Gauge },
+  {
+    i18nKey: "nav.administration", name: "Administration", href: "/admin", icon: Shield,
+    children: [
+      { i18nKey: "nav.adminOverview", name: "Overview", href: "/admin" },
+      { i18nKey: "nav.rbac", name: "RBAC", href: "/admin/rbac" },
+      { i18nKey: "nav.webhooks", name: "Webhooks", href: "/admin/webhooks" },
+      { i18nKey: "nav.systemStatus", name: "System Status", href: "/admin/system" },
+    ],
+  },
   { i18nKey: "nav.settings", name: "Settings", href: "/settings", icon: Settings },
 ];
 
@@ -178,8 +181,8 @@ export function Sidebar({ collapsed, onToggle, mobileOpen, onMobileClose }: Side
   const { t } = useTranslation();
   const navLabel = (item: NavItem) => t(item.i18nKey, { defaultValue: item.name });
   const [openGroups, setOpenGroups] = useState<Record<string, boolean>>(() => ({
-    // Auto-open the RBAC group when the user is currently inside it.
-    RBAC: location.startsWith("/admin/rbac"),
+    // Auto-open the Administration group when the user is on any /admin/* route.
+    Administration: location.startsWith("/admin"),
     // Auto-open the CRM group when the user is currently inside any CRM page.
     CRM: location.startsWith("/crm"),
   }));
@@ -192,10 +195,23 @@ export function Sidebar({ collapsed, onToggle, mobileOpen, onMobileClose }: Side
     return location.startsWith(path);
   };
 
+  // For child links inside a group: when a child shares its href with the
+  // parent group (e.g. the Administration "Overview" child at /admin), only
+  // mark it active on an exact match so it doesn't light up alongside its
+  // siblings on /admin/rbac, /admin/webhooks, etc.
+  const isChildActive = (childHref: string, parentHref: string) => {
+    if (childHref === parentHref) return location === childHref;
+    return isActive(childHref);
+  };
+
   const TPA_PERMISSIONS = ["tpa_master", "tpa_reports", "tpa_preauth", "tpa_registration", "tpa_billing", "tpa_claims", "tpa_reconciliation", "tpa_fraud"];
   const CRM_PERMISSIONS = ["crm", "crm_leads", "crm_accounts", "crm_pipelines", "crm_deals", "crm_campaigns", "crm_proposals", "crm_onboarding", "crm_partners", "crm_reports"];
 
   const childIsVisible = (childHref: string) => {
+    // System Status is role-gated, mirroring the page's own hasRole check.
+    if (childHref === "/admin/system") {
+      return hasRole("org_admin", "super_admin", "branch_admin");
+    }
     const mod = MODULE_MAP[childHref];
     if (!mod) return true;
     // CRM children are gated on screen-specific tokens (e.g. crm_leads).
@@ -211,11 +227,6 @@ export function Sidebar({ collapsed, onToggle, mobileOpen, onMobileClose }: Side
       return { ...item, children: visibleChildren };
     })
     .filter(item => {
-      if (item.href === "/admin/system") {
-        // System Status is gated by role rather than permission module
-        // so it mirrors the page's own hasRole check exactly.
-        return hasRole("org_admin", "super_admin", "branch_admin");
-      }
       if (item.href === "/tpa-insurance") {
         return TPA_PERMISSIONS.some(p => hasPermission(p));
       }
@@ -223,6 +234,12 @@ export function Sidebar({ collapsed, onToggle, mobileOpen, onMobileClose }: Side
         // Show the CRM group when the user has any CRM permission AND at
         // least one child screen survived per-item gating.
         return CRM_PERMISSIONS.some(p => hasPermission(p)) && (item.children?.length ?? 0) > 0;
+      }
+      if (item.href === "/admin") {
+        // Show the Administration group whenever any child screen
+        // survived per-item gating (children carry their own role /
+        // permission checks via childIsVisible).
+        return (item.children?.length ?? 0) > 0;
       }
       const mod = MODULE_MAP[item.href];
       // For grouped items, hide the group when no children remain visible
@@ -304,7 +321,7 @@ export function Sidebar({ collapsed, onToggle, mobileOpen, onMobileClose }: Side
                           href={child.href}
                           onClick={onMobileClose}
                           className={cn(
-                            isActive(child.href)
+                            isChildActive(child.href, item.href)
                               ? "bg-sidebar-accent text-sidebar-accent-foreground"
                               : "text-sidebar-foreground/70 hover:bg-sidebar-accent/50 hover:text-sidebar-foreground",
                             "block rounded-md text-sm font-medium transition-colors px-2.5 py-1"
@@ -429,27 +446,83 @@ export function Sidebar({ collapsed, onToggle, mobileOpen, onMobileClose }: Side
                 </div>
                 <div className="flex flex-1 flex-col overflow-y-auto py-3">
                   <nav className="flex-1 space-y-0.5 px-3">
-                    {visibleNav.map((item) => (
-                      <Link
-                        key={item.name}
-                        href={item.href}
-                        onClick={onMobileClose}
-                        className={cn(
-                          isActive(item.href)
-                            ? "bg-sidebar-accent text-sidebar-accent-foreground"
-                            : "text-sidebar-foreground/70 hover:bg-sidebar-accent/50 hover:text-sidebar-foreground",
-                          "group flex items-center rounded-md px-2.5 py-1.5 text-sm font-medium transition-colors"
-                        )}
-                      >
-                        <item.icon
+                    {visibleNav.map((item) => {
+                      const hasChildren = !!item.children?.length;
+                      const groupOpen = !!openGroups[item.name];
+                      const groupActive = isActive(item.href);
+
+                      if (hasChildren) {
+                        return (
+                          <div key={item.name}>
+                            <button
+                              type="button"
+                              onClick={() => toggleGroup(item.name)}
+                              className={cn(
+                                groupActive
+                                  ? "bg-sidebar-accent text-sidebar-accent-foreground"
+                                  : "text-sidebar-foreground/70 hover:bg-sidebar-accent/50 hover:text-sidebar-foreground",
+                                "group w-full flex items-center rounded-md px-2.5 py-1.5 text-sm font-medium transition-colors"
+                              )}
+                              data-testid={`nav-group-mobile-${item.name.toLowerCase()}`}
+                            >
+                              <item.icon
+                                className={cn(
+                                  groupActive ? "text-sidebar-accent-foreground" : "text-sidebar-foreground/70 group-hover:text-sidebar-foreground",
+                                  "mr-2.5 h-4.5 w-4.5 flex-shrink-0"
+                                )}
+                                aria-hidden="true"
+                              />
+                              <span className="truncate flex-1 text-left">{navLabel(item)}</span>
+                              {groupOpen
+                                ? <ChevronDown className="h-3.5 w-3.5 opacity-70" />
+                                : <ChevronRight className="h-3.5 w-3.5 opacity-70" />}
+                            </button>
+                            {groupOpen && (
+                              <div className="mt-0.5 ml-7 space-y-0.5 border-l border-sidebar-border/50 pl-2">
+                                {item.children!.map(child => (
+                                  <Link
+                                    key={child.href}
+                                    href={child.href}
+                                    onClick={onMobileClose}
+                                    className={cn(
+                                      isChildActive(child.href, item.href)
+                                        ? "bg-sidebar-accent text-sidebar-accent-foreground"
+                                        : "text-sidebar-foreground/70 hover:bg-sidebar-accent/50 hover:text-sidebar-foreground",
+                                      "block rounded-md text-sm font-medium transition-colors px-2.5 py-1"
+                                    )}
+                                    data-testid={`nav-mobile-${item.name.toLowerCase()}-${child.name.toLowerCase()}`}
+                                  >
+                                    <span className="truncate">{t(child.i18nKey, { defaultValue: child.name })}</span>
+                                  </Link>
+                                ))}
+                              </div>
+                            )}
+                          </div>
+                        );
+                      }
+
+                      return (
+                        <Link
+                          key={item.name}
+                          href={item.href}
+                          onClick={onMobileClose}
                           className={cn(
-                            isActive(item.href) ? "text-sidebar-accent-foreground" : "text-sidebar-foreground/70",
-                            "mr-2.5 h-4.5 w-4.5 flex-shrink-0"
+                            isActive(item.href)
+                              ? "bg-sidebar-accent text-sidebar-accent-foreground"
+                              : "text-sidebar-foreground/70 hover:bg-sidebar-accent/50 hover:text-sidebar-foreground",
+                            "group flex items-center rounded-md px-2.5 py-1.5 text-sm font-medium transition-colors"
                           )}
-                        />
-                        <span className="truncate">{navLabel(item)}</span>
-                      </Link>
-                    ))}
+                        >
+                          <item.icon
+                            className={cn(
+                              isActive(item.href) ? "text-sidebar-accent-foreground" : "text-sidebar-foreground/70",
+                              "mr-2.5 h-4.5 w-4.5 flex-shrink-0"
+                            )}
+                          />
+                          <span className="truncate">{navLabel(item)}</span>
+                        </Link>
+                      );
+                    })}
                   </nav>
                 </div>
                 {user && (

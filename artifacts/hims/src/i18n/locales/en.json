@@ -80,7 +80,9 @@
     "budgetControl": "Budget Control",
     "humanResources": "Human Resources",
     "administration": "Administration",
+    "adminOverview": "Overview",
     "rbac": "Roles & Permissions",
+    "webhooks": "Webhooks",
     "systemStatus": "System Status",
     "dashboardManagement": "Dashboard Management",
     "settings": "Settings"
