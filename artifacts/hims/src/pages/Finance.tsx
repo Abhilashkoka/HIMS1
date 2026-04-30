@@ -604,6 +604,13 @@ function SuppliersTab() {
   const [form, setForm] = useState({ supplier_name: "", supplier_type: "other", gstin: "", pan: "", contact_person: "", email: "", phone: "", address: "", payment_terms_days: "30", tds_applicable: false, tds_section: "", tds_rate: "0" });
   const [stmtSupplier, setStmtSupplier] = useState<any | null>(null);
 
+  const today = new Date().toISOString().slice(0, 10);
+  const ninetyAgo = new Date(Date.now() - 90 * 24 * 3600 * 1000).toISOString().slice(0, 10);
+  const [showOverrideExport, setShowOverrideExport] = useState(false);
+  const [overrideRange, setOverrideRange] = useState({ from_date: ninetyAgo, to_date: today });
+  const [overrideExporting, setOverrideExporting] = useState(false);
+  const [overrideExportError, setOverrideExportError] = useState<string | null>(null);
+
   const handleSave = async () => {
     const resp = await authFetch(`${API}/api/finance/suppliers`, {
       method: "POST",
@@ -614,12 +621,81 @@ function SuppliersTab() {
     else { try { const e = await resp.json(); alert(e.error || "Failed to save"); } catch { alert("Failed to save supplier"); } }
   };
 
+  const downloadAllOverrides = async () => {
+    setOverrideExportError(null);
+    if (overrideRange.from_date && overrideRange.to_date && overrideRange.from_date > overrideRange.to_date) {
+      setOverrideExportError("'From' date must be on or before 'To' date.");
+      return;
+    }
+    setOverrideExporting(true);
+    try {
+      const qs = new URLSearchParams();
+      if (overrideRange.from_date) qs.set("from_date", overrideRange.from_date);
+      if (overrideRange.to_date) qs.set("to_date", overrideRange.to_date);
+      qs.set("format", "csv");
+      const resp = await authFetch(`${API}/api/finance/reports/override-history?${qs.toString()}`, {
+        headers: { Authorization: `Bearer ${accessToken}` },
+      });
+      if (!resp.ok) {
+        let msg = `Export failed (${resp.status})`;
+        try { const j = await resp.json(); if (j?.error) msg = j.error; } catch {}
+        throw new Error(msg);
+      }
+      const blob = await resp.blob();
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement("a");
+      a.href = url;
+      const fromTag = overrideRange.from_date || "all";
+      const toTag = overrideRange.to_date || "all";
+      a.download = `all-supplier-overrides-${fromTag}-to-${toTag}.csv`;
+      document.body.appendChild(a);
+      a.click();
+      document.body.removeChild(a);
+      setTimeout(() => URL.revokeObjectURL(url), 1000);
+    } catch (e: any) {
+      setOverrideExportError(e?.message || "Export failed");
+    } finally {
+      setOverrideExporting(false);
+    }
+  };
+
   return (
     <div className="space-y-4">
       <div className="flex justify-between items-center">
         <h2 className="font-semibold">Suppliers / Vendors</h2>
-        <button onClick={() => setShowForm(!showForm)} className="px-3 py-1.5 text-sm bg-primary text-white rounded">{showForm ? "Cancel" : "+ Add Supplier"}</button>
+        <div className="flex gap-2">
+          <button
+            onClick={() => setShowOverrideExport(v => !v)}
+            className="px-3 py-1.5 text-sm border border-amber-300 bg-amber-50 text-amber-800 rounded hover:bg-amber-100">
+            {showOverrideExport ? "Hide override export" : "Download all overrides"}
+          </button>
+          <button onClick={() => setShowForm(!showForm)} className="px-3 py-1.5 text-sm bg-primary text-white rounded">{showForm ? "Cancel" : "+ Add Supplier"}</button>
+        </div>
       </div>
+
+      {showOverrideExport && (
+        <div className="bg-amber-50 border border-amber-200 rounded-lg p-4 space-y-2">
+          <p className="text-sm text-amber-900 font-medium">Consolidated override export</p>
+          <p className="text-xs text-amber-800">Downloads one CSV with every three-way-match override across all suppliers in the selected date range. Columns: supplier, invoice reference, amount, approver, reason, timestamp.</p>
+          <div className="flex flex-wrap gap-2 items-end">
+            <div>
+              <label className="block text-xs text-amber-900">From</label>
+              <input type="date" value={overrideRange.from_date} onChange={e => setOverrideRange({ ...overrideRange, from_date: e.target.value })} className="border rounded px-2 py-1 text-sm" />
+            </div>
+            <div>
+              <label className="block text-xs text-amber-900">To</label>
+              <input type="date" value={overrideRange.to_date} onChange={e => setOverrideRange({ ...overrideRange, to_date: e.target.value })} className="border rounded px-2 py-1 text-sm" />
+            </div>
+            <button
+              onClick={downloadAllOverrides}
+              disabled={overrideExporting}
+              className="px-3 py-1.5 text-sm bg-amber-700 text-white rounded disabled:opacity-50">
+              {overrideExporting ? "Exporting…" : "Download CSV"}
+            </button>
+          </div>
+          {overrideExportError && <p className="text-sm text-red-600">{overrideExportError}</p>}
+        </div>
+      )}
       {showForm && (
         <div className="bg-white border rounded-lg p-4 grid grid-cols-3 gap-3">
           <input placeholder="Supplier Name *" value={form.supplier_name} onChange={e => setForm({ ...form, supplier_name: e.target.value })} className="border rounded px-3 py-1.5 text-sm" />
