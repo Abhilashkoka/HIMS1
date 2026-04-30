@@ -7817,6 +7817,8 @@ export default function WebhookSubscriptions() {
   const filterRescueDigestLogQuery = useQuery<{
     entries: Array<{
       orgId: number;
+      // null when the org has been deleted/deactivated.
+      orgName: string | null;
       periodId: string;
       comboCount: number;
       deliveriesTotal: number;
@@ -7834,6 +7836,7 @@ export default function WebhookSubscriptions() {
 
   const [resendConfirm, setResendConfirm] = useState<{
     orgId: number;
+    orgName: string | null;
     periodId: string;
     status: string;
   } | null>(null);
@@ -9772,10 +9775,32 @@ export default function WebhookSubscriptions() {
                           data-testid={`row-filter-rescue-digest-log-${idx}`}
                         >
                           <td
-                            className="px-2 py-2 tabular-nums"
+                            className="px-2 py-2"
                             data-testid={`text-filter-rescue-digest-log-org-${idx}`}
                           >
-                            #{row.orgId}
+                            {row.orgName ? (
+                              <>
+                                <div
+                                  className="font-medium"
+                                  data-testid={`text-filter-rescue-digest-log-org-name-${idx}`}
+                                >
+                                  {row.orgName}
+                                </div>
+                                <div
+                                  className="text-xs text-muted-foreground tabular-nums"
+                                  data-testid={`text-filter-rescue-digest-log-org-id-${idx}`}
+                                >
+                                  #{row.orgId}
+                                </div>
+                              </>
+                            ) : (
+                              <div
+                                className="tabular-nums text-muted-foreground"
+                                data-testid={`text-filter-rescue-digest-log-org-deleted-${idx}`}
+                              >
+                                #{row.orgId} (deleted)
+                              </div>
+                            )}
                           </td>
                           <td
                             className="px-2 py-2 font-mono text-xs"
@@ -9819,6 +9844,7 @@ export default function WebhookSubscriptions() {
                                 onClick={() =>
                                   setResendConfirm({
                                     orgId: row.orgId,
+                                    orgName: row.orgName,
                                     periodId: row.periodId,
                                     status: row.status,
                                   })
@@ -9872,9 +9898,11 @@ export default function WebhookSubscriptions() {
                 <AlertDialogTitle>
                   Resend filter dead-end digest?
                 </AlertDialogTitle>
-                <AlertDialogDescription>
+                <AlertDialogDescription
+                  data-testid="text-confirm-filter-rescue-digest-resend-description"
+                >
                   {resendConfirm
-                    ? `Re-runs the digest pipeline for org #${resendConfirm.orgId} (period ${resendConfirm.periodId}, original status "${resendConfirm.status}"). One email per current admin recipient will be sent if there are events in the last 7 days. A new row will be added to this history table.`
+                    ? `Re-runs the digest pipeline for ${resendConfirm.orgName ?? `#${resendConfirm.orgId} (deleted)`} (period ${resendConfirm.periodId}, original status "${resendConfirm.status}"). One email per current admin recipient will be sent if there are events in the last 7 days. A new row will be added to this history table.`
                     : ""}
                 </AlertDialogDescription>
               </AlertDialogHeader>

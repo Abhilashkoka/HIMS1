@@ -12,8 +12,17 @@ let request: () => ReturnType<typeof supertest>;
 const TAG = `__rescuelog646__${process.pid}`;
 const JWT_SECRET = process.env.SESSION_SECRET || "fallback-dev-secret";
 const ORG_ID = 991_646;
+// No `auth_organizations` row is inserted for this id — used to
+// exercise the hard-deleted-org branch of the LEFT JOIN.
+const ORG_ID_GHOST = 991_697;
+// `auth_organizations` row exists but with is_active=false — used to
+// exercise the soft-deleted branch.
+const ORG_ID_INACTIVE = 991_698;
 const PERIOD_RECENT = `${TAG}-2026-W18`;
 const PERIOD_OLDER = `${TAG}-2026-W17`;
+const PERIOD_GHOST = `${TAG}-2026-W19`;
+const PERIOD_INACTIVE = `${TAG}-2026-W20`;
+const ORG_NAME = `${TAG} Test Hospital`;
 
 let adminUserId = 0;
 let adminToken = "";
@@ -35,6 +44,7 @@ function makeToken(userId: number, sessionId: number, username: string, role: st
 
 interface DigestLogEntry {
   orgId: number;
+  orgName: string | null;
   periodId: string;
   comboCount: number;
   deliveriesTotal: number;
@@ -78,7 +88,30 @@ beforeAll(async () => {
   `);
   viewerToken = makeToken(viewerUserId, Number(sv.rows[0]!.id), `${TAG}-doc`, "doctor");
 
-  await exec(sql`DELETE FROM webhook_filter_rescue_digest_log WHERE org_id = ${ORG_ID}`);
+  await exec(sql`
+    DELETE FROM webhook_filter_rescue_digest_log
+     WHERE org_id IN (${ORG_ID}, ${ORG_ID_GHOST}, ${ORG_ID_INACTIVE})
+  `);
+  // Clean slate for the auth_organizations rows we own (no-op unless
+  // a prior run left them behind).
+  await exec(sql`
+    DELETE FROM auth_organizations WHERE id IN (${ORG_ID}, ${ORG_ID_INACTIVE})
+  `);
+
+  // short_code is varchar(20), so derive it from the numeric id
+  // rather than the PID-bearing TAG.
+  await exec(sql`
+    INSERT INTO auth_organizations (id, name, short_code, is_active)
+    VALUES (${ORG_ID}, ${ORG_NAME}, ${`t696-${ORG_ID}`}, true)
+    ON CONFLICT (id) DO UPDATE
+      SET name = EXCLUDED.name, is_active = true
+  `);
+  await exec(sql`
+    INSERT INTO auth_organizations (id, name, short_code, is_active)
+    VALUES (${ORG_ID_INACTIVE}, ${`${ORG_NAME} (inactive)`}, ${`t696-${ORG_ID_INACTIVE}`}, false)
+    ON CONFLICT (id) DO UPDATE
+      SET is_active = false
+  `);
 
   // Future sent_at values keep these rows globally newest, so limit=1
   // and the default-limit assertions can match them deterministically
@@ -91,13 +124,20 @@ beforeAll(async () => {
       (${ORG_ID}, ${PERIOD_OLDER}, 4, 12, 3, 2, 'sent',
        NOW() + interval '1 hour'),
       (${ORG_ID}, ${PERIOD_RECENT}, 0, 0, 0, 0, 'skipped_no_events',
-       NOW() + interval '2 hours')
+       NOW() + interval '2 hours'),
+      (${ORG_ID_GHOST}, ${PERIOD_GHOST}, 0, 0, 0, 0, 'send_failed',
+       NOW() + interval '3 hours'),
+      (${ORG_ID_INACTIVE}, ${PERIOD_INACTIVE}, 0, 0, 0, 0, 'sent',
+       NOW() + interval '4 hours')
   `);
 });
 
 afterAll(async () => {
   try {
-    await exec(sql`DELETE FROM webhook_filter_rescue_digest_log WHERE org_id = ${ORG_ID}`);
+    await exec(sql`
+      DELETE FROM webhook_filter_rescue_digest_log
+       WHERE org_id IN (${ORG_ID}, ${ORG_ID_GHOST}, ${ORG_ID_INACTIVE})
+    `);
     if (viewerUserId) {
       await exec(sql`DELETE FROM auth_sessions WHERE user_id = ${viewerUserId}`);
       await exec(sql`DELETE FROM auth_users WHERE id = ${viewerUserId}`);
@@ -106,6 +146,11 @@ afterAll(async () => {
       await exec(sql`DELETE FROM auth_sessions WHERE user_id = ${adminUserId}`);
       await exec(sql`DELETE FROM auth_users WHERE id = ${adminUserId}`);
     }
+    // Drop after user/session cleanup so any auth_users.org_id FK
+    // pointing at these rows is already gone.
+    await exec(sql`
+      DELETE FROM auth_organizations WHERE id IN (${ORG_ID}, ${ORG_ID_INACTIVE})
+    `);
   } catch { /* best-effort */ }
 });
 
@@ -138,6 +183,7 @@ describe("GET /api/admin/webhook-filter-rescue-digest-log", () => {
       expect(typeof e.status).toBe("string");
       expect(typeof e.sentAt).toBe("string");
       expect(Number.isFinite(new Date(e.sentAt).getTime())).toBe(true);
+      expect(e.orgName).toBe(ORG_NAME);
     }
 
     const recent = ours.find(e => e.periodId === PERIOD_RECENT)!;
@@ -152,6 +198,29 @@ describe("GET /api/admin/webhook-filter-rescue-digest-log", () => {
     expect(older.deliveriesTotal).toBe(12);
     expect(older.subscriptionsTotal).toBe(3);
     expect(older.recipientCount).toBe(2);
+  });
+
+  it("returns orgName=null for hard-deleted and soft-deleted orgs", async () => {
+    const res = await request()
+      .get("/api/admin/webhook-filter-rescue-digest-log?limit=200")
+      .set("Authorization", `Bearer ${adminToken}`);
+
+    expect(res.status).toBe(200);
+    const entries: DigestLogEntry[] = res.body.entries;
+
+    // Hard delete: no auth_organizations row, LEFT JOIN misses.
+    const ghost = entries.find(
+      e => e.orgId === ORG_ID_GHOST && e.periodId === PERIOD_GHOST,
+    );
+    expect(ghost).toBeDefined();
+    expect(ghost!.orgName).toBeNull();
+
+    // Soft delete: auth_organizations row exists but is_active=false.
+    const inactive = entries.find(
+      e => e.orgId === ORG_ID_INACTIVE && e.periodId === PERIOD_INACTIVE,
+    );
+    expect(inactive).toBeDefined();
+    expect(inactive!.orgName).toBeNull();
   });
 
   it("rejects callers without an admin role with 403", async () => {
@@ -177,9 +246,12 @@ describe("GET /api/admin/webhook-filter-rescue-digest-log", () => {
     expect(res.status).toBe(200);
     const entries: DigestLogEntry[] = res.body.entries;
     expect(entries).toHaveLength(1);
-    expect(entries[0]!.orgId).toBe(ORG_ID);
-    expect(entries[0]!.periodId).toBe(PERIOD_RECENT);
-    expect(entries[0]!.status).toBe("skipped_no_events");
+    // PERIOD_INACTIVE is the globally newest row (NOW + 4h) and its
+    // org is soft-deleted, so orgName is null.
+    expect(entries[0]!.orgId).toBe(ORG_ID_INACTIVE);
+    expect(entries[0]!.periodId).toBe(PERIOD_INACTIVE);
+    expect(entries[0]!.status).toBe("sent");
+    expect(entries[0]!.orgName).toBeNull();
   });
 
   it("falls back to safe defaults when ?limit= is invalid or absurd", async () => {

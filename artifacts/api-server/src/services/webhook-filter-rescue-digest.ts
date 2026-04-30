@@ -762,6 +762,9 @@ export async function runFilterRescueDigest(opts?: {
 
 export interface FilterRescueDigestLogEntry {
   orgId: number;
+  // `null` when the org row is missing or deactivated; callers render
+  // that as a "deleted" fallback alongside the numeric id.
+  orgName: string | null;
   periodId: string;
   comboCount: number;
   deliveriesTotal: number;
@@ -776,16 +779,45 @@ export async function listFilterRescueDigestLog(
 ): Promise<FilterRescueDigestLogEntry[]> {
   await ensureLogTable();
   const safe = Math.min(Math.max(1, Math.floor(limit)), 200);
-  const r = await db.execute(sql`
-    SELECT org_id, period_id, combo_count, deliveries_total,
-           subscriptions_total, recipient_count, status, sent_at
-      FROM webhook_filter_rescue_digest_log
-     ORDER BY sent_at DESC
-     LIMIT ${safe}
+  // LEFT JOIN so rows for orgs that were later deleted or deactivated
+  // still appear in the history (with a null name). Auth-table
+  // existence is guarded the same way as the rest of this service so
+  // a partially-bootstrapped dev DB still returns sensible data.
+  const orgsTbl = await db.execute(sql`
+    SELECT 1 FROM information_schema.tables WHERE table_name='auth_organizations'
   `);
+  const hasOrgs = orgsTbl.rows.length > 0;
+  const r = hasOrgs
+    ? await db.execute(sql`
+        SELECT l.org_id,
+               o.name       AS org_name,
+               o.is_active  AS org_active,
+               l.period_id,
+               l.combo_count,
+               l.deliveries_total,
+               l.subscriptions_total,
+               l.recipient_count,
+               l.status,
+               l.sent_at
+          FROM webhook_filter_rescue_digest_log l
+          LEFT JOIN auth_organizations o ON o.id = l.org_id
+         ORDER BY l.sent_at DESC
+         LIMIT ${safe}
+      `)
+    : await db.execute(sql`
+        SELECT org_id, period_id, combo_count, deliveries_total,
+               subscriptions_total, recipient_count, status, sent_at,
+               NULL::text    AS org_name,
+               NULL::boolean AS org_active
+          FROM webhook_filter_rescue_digest_log
+         ORDER BY sent_at DESC
+         LIMIT ${safe}
+      `);
   return r.rows.map(row => {
     const x = row as {
       org_id: number;
+      org_name: string | null;
+      org_active: boolean | null;
       period_id: string;
       combo_count: number;
       deliveries_total: number;
@@ -794,8 +826,15 @@ export async function listFilterRescueDigestLog(
       status: string;
       sent_at: string | Date;
     };
+    // Hard-deleted (no row) and soft-deleted (is_active=false) orgs
+    // both surface as null so the wire shape is unambiguous.
+    const orgName =
+      x.org_name == null || x.org_active === false
+        ? null
+        : String(x.org_name);
     return {
       orgId: Number(x.org_id),
+      orgName,
       periodId: String(x.period_id),
       comboCount: Number(x.combo_count) || 0,
       deliveriesTotal: Number(x.deliveries_total) || 0,
