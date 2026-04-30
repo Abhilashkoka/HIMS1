@@ -44,7 +44,33 @@ function isAdmin(req: Request): boolean {
 (async () => {
   try {
     await pool.query(`ALTER TABLE opd_appointments ADD COLUMN IF NOT EXISTS referral_partner_id INT`);
-  } catch {}
+    // Null out orphan rows so ADD CONSTRAINT below can succeed, then install
+    // an FK so a direct INSERT cannot bypass the route-handler check.
+    await pool.query(`
+      UPDATE opd_appointments
+         SET referral_partner_id = NULL
+       WHERE referral_partner_id IS NOT NULL
+         AND NOT EXISTS (
+           SELECT 1 FROM referral_partners rp WHERE rp.id = opd_appointments.referral_partner_id
+         )
+    `);
+    await pool.query(`
+      DO $$ BEGIN
+        IF NOT EXISTS (
+          SELECT 1 FROM pg_constraint WHERE conname = 'opd_appointments_referral_partner_fk'
+        ) THEN
+          ALTER TABLE opd_appointments
+            ADD CONSTRAINT opd_appointments_referral_partner_fk
+            FOREIGN KEY (referral_partner_id) REFERENCES referral_partners(id)
+            ON DELETE SET NULL;
+        END IF;
+      END $$
+    `);
+  } catch (err: any) {
+    console.error("[opd-appointments] referral_partner_id FK setup failed:", {
+      code: err?.code, message: err?.message, detail: err?.detail
+    });
+  }
 })();
 
 async function generateAppointmentNumber(branchId: number): Promise<string> {
