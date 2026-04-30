@@ -145,6 +145,26 @@ export async function authenticateToken(token: string): Promise<AuthenticateToke
   return { ok: true, payload };
 }
 
+/**
+ * Task #708: parse the `X-Act-As-Org` header into an orgId override
+ * for super-admin sessions, or `null` to keep the JWT's orgId. The
+ * header is honoured only for `super_admin` and only when the value
+ * is a positive integer; any other input yields `null`.
+ */
+export function resolveActAsOrgId(
+  headerValue: string | string[] | undefined,
+  role: UserRole | string | undefined,
+): number | null {
+  if (!headerValue || role !== "super_admin") return null;
+  const raw = Array.isArray(headerValue) ? headerValue[0] : headerValue;
+  if (typeof raw !== "string") return null;
+  const trimmed = raw.trim();
+  if (!/^\d+$/.test(trimmed)) return null;
+  const n = Number(trimmed);
+  if (!Number.isInteger(n) || n <= 0) return null;
+  return n;
+}
+
 export async function requireAuth(req: Request, res: Response, next: NextFunction) {
   const authHeader = req.headers.authorization;
   if (!authHeader || !authHeader.startsWith("Bearer ")) {
@@ -161,6 +181,15 @@ export async function requireAuth(req: Request, res: Response, next: NextFunctio
     return;
   }
   req.user = result.payload;
+
+  // Task #708: super-admin cross-org act-as via X-Act-As-Org header.
+  const overrideOrgId = resolveActAsOrgId(
+    req.headers["x-act-as-org"],
+    req.user?.role,
+  );
+  if (overrideOrgId != null) {
+    (req.user as { orgId?: number }).orgId = overrideOrgId;
+  }
 
   // Phase 2c fail-closed: any write method (POST/PUT/PATCH/DELETE) requires
   // a token that carries an orgId. Legacy pre-Phase-2b tokens may still read

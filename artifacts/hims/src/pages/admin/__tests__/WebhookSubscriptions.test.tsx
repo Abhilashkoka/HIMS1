@@ -91,6 +91,19 @@ let filterRescueTopResponse: {
   }>;
 } = { windowDays: 30, totals: { deliveries: 0, subscriptions: 0 }, combos: [] };
 
+// Task #708: per-test fixture for the filter-rescue digest log table.
+let filterRescueDigestLogEntries: Array<{
+  orgId: number;
+  orgName: string | null;
+  periodId: string;
+  comboCount: number;
+  deliveriesTotal: number;
+  subscriptionsTotal: number;
+  recipientCount: number;
+  status: string;
+  sentAt: string;
+}> = [];
+
 // Default fixture for the shared-view events retention sub-card (Task
 // #320). The card renders unconditionally inside the Delivery body
 // retention card so every existing test now sees a request to the
@@ -403,7 +416,7 @@ vi.mock("@/lib/authFetch", () => ({
       });
     }
     if (url.includes("/admin/webhook-filter-rescue-digest-log")) {
-      return json({ entries: [] });
+      return json({ entries: filterRescueDigestLogEntries });
     }
     if (url.includes("/public-api/webhooks/filter-rescue-events")) {
       if (method === "POST") {
@@ -775,6 +788,7 @@ describe("WebhookSubscriptions retention staleness", () => {
       totals: { deliveries: 0, subscriptions: 0 },
       combos: [],
     };
+    filterRescueDigestLogEntries = [];
     mockedRoles.length = 0;
     // Task #364: clear the saved-views GET override and DELETE failure
     // quota so the tombstone tests don't bleed into anything else.
@@ -7640,4 +7654,196 @@ describe("Task #676: chip-row Unhide-all undo toast wiring", () => {
       action.unmount();
     },
   );
+});
+
+describe("Task #708: org-name link in filter-rescue digest history", () => {
+  beforeEach(() => {
+    vi.useRealTimers();
+    vi.setSystemTime(NOW);
+    window.localStorage.clear();
+    window.history.replaceState(null, "", "/admin/webhooks");
+    mockedRoles.push("org_admin");
+  });
+
+  afterEach(() => {
+    cleanup();
+    vi.clearAllMocks();
+    mockedRoles.length = 0;
+    filterRescueDigestLogEntries = [];
+    window.history.replaceState(null, "", "/admin/webhooks");
+  });
+
+  it("renders the org name as an accessible anchor to /admin/webhooks?orgId=N for active orgs", async () => {
+    filterRescueDigestLogEntries = [
+      {
+        orgId: 42,
+        orgName: "Acme Hospital",
+        periodId: "2026-W17",
+        comboCount: 3,
+        deliveriesTotal: 9,
+        subscriptionsTotal: 4,
+        recipientCount: 2,
+        status: "send_failed",
+        sentAt: new Date(NOW - 60_000).toISOString(),
+      },
+    ];
+
+    renderPage();
+
+    const link = await screen.findByTestId(
+      "link-filter-rescue-digest-log-org-0",
+    );
+    expect(link.tagName).toBe("A");
+    expect(link.getAttribute("href")).toBe("/admin/webhooks?orgId=42");
+    expect(
+      within(link).getByTestId("text-filter-rescue-digest-log-org-name-0"),
+    ).toHaveTextContent("Acme Hospital");
+    expect(link).toHaveAttribute(
+      "aria-label",
+      "Open Webhooks admin page for Acme Hospital",
+    );
+  });
+
+  it("activating the link navigates to /admin/webhooks with the org scoped via ?orgId", async () => {
+    filterRescueDigestLogEntries = [
+      {
+        orgId: 42,
+        orgName: "Acme Hospital",
+        periodId: "2026-W17",
+        comboCount: 3,
+        deliveriesTotal: 9,
+        subscriptionsTotal: 4,
+        recipientCount: 2,
+        status: "send_failed",
+        sentAt: new Date(NOW - 60_000).toISOString(),
+      },
+    ];
+
+    const pushSpy = vi.spyOn(window.history, "pushState");
+    renderPage();
+
+    const link = await screen.findByTestId(
+      "link-filter-rescue-digest-log-org-0",
+    );
+    fireEvent.click(link);
+
+    // wouter delegates to history.pushState; the recorded URL must
+    // reach /admin/webhooks scoped to the row's org.
+    expect(pushSpy).toHaveBeenCalled();
+    const lastCall = pushSpy.mock.calls.at(-1)!;
+    const target = String(lastCall[2] ?? "");
+    expect(target).toContain("/admin/webhooks");
+    expect(target).toContain("orgId=42");
+    pushSpy.mockRestore();
+  });
+
+  it("suppresses the link for deleted/inactive orgs (orgName === null)", async () => {
+    filterRescueDigestLogEntries = [
+      {
+        orgId: 99,
+        orgName: null,
+        periodId: "2026-W17",
+        comboCount: 1,
+        deliveriesTotal: 2,
+        subscriptionsTotal: 1,
+        recipientCount: 0,
+        status: "send_failed",
+        sentAt: new Date(NOW - 120_000).toISOString(),
+      },
+    ];
+
+    renderPage();
+
+    const fallback = await screen.findByTestId(
+      "text-filter-rescue-digest-log-org-deleted-0",
+    );
+    expect(fallback).toHaveTextContent("#99 (deleted)");
+    expect(
+      screen.queryByTestId("link-filter-rescue-digest-log-org-0"),
+    ).toBeNull();
+  });
+});
+
+describe("Task #708: super-admin act-as banner on Webhooks admin page", () => {
+  beforeEach(() => {
+    vi.useRealTimers();
+    vi.setSystemTime(NOW);
+    window.localStorage.clear();
+    window.history.replaceState(null, "", "/admin/webhooks?orgId=42");
+  });
+
+  afterEach(() => {
+    cleanup();
+    vi.clearAllMocks();
+    mockedRoles.length = 0;
+    window.history.replaceState(null, "", "/admin/webhooks");
+  });
+
+  it("renders the banner and a Clear link when ?orgId=N is set for a super_admin", async () => {
+    mockedRoles.push("super_admin");
+
+    renderPage();
+
+    const banner = await screen.findByTestId("banner-webhooks-act-as-org");
+    expect(banner).toHaveAttribute("role", "status");
+    expect(banner).toHaveAttribute("aria-live", "polite");
+    expect(
+      within(banner).getByTestId("text-webhooks-act-as-org-id"),
+    ).toHaveTextContent("#42");
+
+    const clear = within(banner).getByTestId(
+      "link-clear-webhooks-act-as-org",
+    );
+    expect(clear.tagName).toBe("A");
+    expect(clear.getAttribute("href")).toBe("/admin/webhooks");
+  });
+
+  it("does not render the banner for non-super_admin roles even when ?orgId=N is set", async () => {
+    mockedRoles.push("org_admin");
+
+    renderPage();
+
+    await screen.findByText(/Webhook Subscriptions/i);
+    expect(
+      screen.queryByTestId("banner-webhooks-act-as-org"),
+    ).toBeNull();
+  });
+
+  it("does not render the banner when the URL has no ?orgId, even for super_admin", async () => {
+    mockedRoles.push("super_admin");
+    window.history.replaceState(null, "", "/admin/webhooks");
+
+    renderPage();
+
+    await screen.findByText(/Webhook Subscriptions/i);
+    expect(
+      screen.queryByTestId("banner-webhooks-act-as-org"),
+    ).toBeNull();
+  });
+
+  it("invalidates cached queries when the act-as org changes via in-page navigation", async () => {
+    mockedRoles.push("super_admin");
+    window.history.replaceState(null, "", "/admin/webhooks");
+
+    const { qc } = renderPage();
+    await screen.findByText(/Webhook Subscriptions/i);
+
+    const invalidateSpy = vi.spyOn(qc, "invalidateQueries");
+    expect(invalidateSpy).not.toHaveBeenCalled();
+
+    // Wouter patches history.pushState/replaceState to fan out to its
+    // location subscribers, so updating the URL is enough to flip
+    // `useSearch()` and trigger the page's invalidation effect.
+    await act(async () => {
+      window.history.pushState(null, "", "/admin/webhooks?orgId=42");
+    });
+
+    await waitFor(() => {
+      expect(invalidateSpy).toHaveBeenCalled();
+    });
+    // The banner should now reflect the new act-as scope.
+    expect(
+      await screen.findByTestId("banner-webhooks-act-as-org"),
+    ).toBeInTheDocument();
+  });
 });

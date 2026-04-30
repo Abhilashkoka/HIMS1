@@ -8,6 +8,11 @@ export function authFetch(input: RequestInfo | URL, init: RequestInit = {}): Pro
   const branch = typeof window !== "undefined"
     ? window.localStorage.getItem("hims_selected_branch")
     : null;
+  // Task #708: forward URL ?orgId=N as X-Act-As-Org. Server gates it
+  // to super_admin only; non-privileged requests are silently ignored.
+  const actAsOrg = typeof window !== "undefined"
+    ? new URLSearchParams(window.location.search).get("orgId")
+    : null;
 
   const headers = new Headers(init.headers || {});
   if (token && !headers.has("Authorization")) {
@@ -15,6 +20,9 @@ export function authFetch(input: RequestInfo | URL, init: RequestInit = {}): Pro
   }
   if (branch && branch !== "all" && !headers.has("X-Branch-Id")) {
     headers.set("X-Branch-Id", branch);
+  }
+  if (actAsOrg && /^\d+$/.test(actAsOrg) && !headers.has("X-Act-As-Org")) {
+    headers.set("X-Act-As-Org", actAsOrg);
   }
   // Default Content-Type to application/json when a body is present and the
   // caller has not set one explicitly. Skip for FormData/Blob/URLSearchParams

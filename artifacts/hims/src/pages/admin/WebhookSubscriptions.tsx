@@ -1009,8 +1009,29 @@ function PurgeHistoryCsvExportButton(props: {
 export default function WebhookSubscriptions() {
   const { user, hasRole, accessToken } = useAuth();
   const isOrgAdmin = hasRole("org_admin", "super_admin");
+  const isSuperAdmin = hasRole("super_admin");
   const { toast } = useToast();
   const qc = useQueryClient();
+
+  // Task #708: super-admin cross-org act-as. authFetch sends ?orgId=N
+  // as X-Act-As-Org; the server middleware honours it for super_admin
+  // only. Invalidate on change so an in-page link switch refetches
+  // and never serves the previous org's cache under the new banner.
+  const pageSearch = useSearch();
+  const scopedOrgId = (() => {
+    const raw = new URLSearchParams(pageSearch).get("orgId");
+    if (!raw || !/^\d+$/.test(raw)) return null;
+    const n = Number(raw);
+    return n > 0 && n !== user?.orgId ? n : null;
+  })();
+  const showActAsBanner = isSuperAdmin && scopedOrgId != null;
+  const prevScopedOrgIdRef = useRef<number | null>(scopedOrgId);
+  useEffect(() => {
+    if (prevScopedOrgIdRef.current !== scopedOrgId) {
+      prevScopedOrgIdRef.current = scopedOrgId;
+      qc.invalidateQueries();
+    }
+  }, [scopedOrgId, qc]);
 
   // Sort state for the Active subscriptions table. `null` keeps the
   // server's default newest-first ordering; clicking the Storage header
@@ -8473,6 +8494,33 @@ export default function WebhookSubscriptions() {
 
   return (
     <div className="p-8 max-w-6xl space-y-6">
+      {showActAsBanner ? (
+        <div
+          role="status"
+          aria-live="polite"
+          className="flex items-center justify-between gap-4 rounded-md border border-amber-300 bg-amber-50 px-4 py-2 text-sm text-amber-900 dark:border-amber-700/50 dark:bg-amber-950/30 dark:text-amber-100"
+          data-testid="banner-webhooks-act-as-org"
+        >
+          <span>
+            Acting as super-admin on org{" "}
+            <span
+              className="font-semibold tabular-nums"
+              data-testid="text-webhooks-act-as-org-id"
+            >
+              #{scopedOrgId}
+            </span>
+            . Webhook data shown is scoped to that org.
+          </span>
+          <Link
+            href="/admin/webhooks"
+            className="font-medium underline underline-offset-2 hover:no-underline focus:outline-none focus-visible:ring-2 focus-visible:ring-ring rounded-sm"
+            data-testid="link-clear-webhooks-act-as-org"
+            aria-label="Clear scoped org and view your own org's webhooks"
+          >
+            Clear
+          </Link>
+        </div>
+      ) : null}
       <div className="flex items-start justify-between gap-4">
         <div>
           <h1 className="text-2xl font-bold tracking-tight flex items-center gap-2">
@@ -9807,12 +9855,18 @@ export default function WebhookSubscriptions() {
                           >
                             {row.orgName ? (
                               <>
-                                <div
-                                  className="font-medium"
-                                  data-testid={`text-filter-rescue-digest-log-org-name-${idx}`}
+                                <Link
+                                  href={`/admin/webhooks?orgId=${row.orgId}`}
+                                  className="font-medium text-primary hover:underline focus:underline focus:outline-none focus-visible:ring-2 focus-visible:ring-ring rounded-sm"
+                                  aria-label={`Open Webhooks admin page for ${row.orgName}`}
+                                  data-testid={`link-filter-rescue-digest-log-org-${idx}`}
                                 >
-                                  {row.orgName}
-                                </div>
+                                  <span
+                                    data-testid={`text-filter-rescue-digest-log-org-name-${idx}`}
+                                  >
+                                    {row.orgName}
+                                  </span>
+                                </Link>
                                 <div
                                   className="text-xs text-muted-foreground tabular-nums"
                                   data-testid={`text-filter-rescue-digest-log-org-id-${idx}`}
