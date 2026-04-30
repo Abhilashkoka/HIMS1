@@ -267,11 +267,15 @@ router.patch("/ipd/admissions/:id", requireAuth, requireRbac("ipd",null,null,"ed
   }
 
   // Branch scope: load admission with its branch (via bed -> ward) and gate.
+  // We also pull the OLD ward name so the transfer emit can derive the
+  // pre-transfer care level for partners filtering on acuity changes
+  // (ICU step-up / step-down vs intra-ward bed swaps).
   const [existingAdm] = await db
     .select({
       id: ipdAdmissionsTable.id,
       bedId: ipdAdmissionsTable.bedId,
       branchId: sql<number | null>`COALESCE(${wardsTable.branchId}, ipd_admissions.branch_id)`,
+      wardName: wardsTable.name,
     })
     .from(ipdAdmissionsTable)
     .leftJoin(bedsTable, eq(ipdAdmissionsTable.bedId, bedsTable.id))
@@ -287,6 +291,7 @@ router.patch("/ipd/admissions/:id", requireAuth, requireRbac("ipd",null,null,"ed
   const isBedReassignment =
     parsed.data.bedId !== undefined && parsed.data.bedId !== existingAdm.bedId;
   let newBranchIdForTransfer: number | null = null;
+  let newWardNameForTransfer: string | null = null;
   if (isBedReassignment) {
     if (parsed.data.bedId == null) {
       const isAdmin = req.user?.role === "super_admin" || req.user?.role === "org_admin";
@@ -295,9 +300,10 @@ router.patch("/ipd/admissions/:id", requireAuth, requireRbac("ipd",null,null,"ed
         return;
       }
       newBranchIdForTransfer = null;
+      newWardNameForTransfer = null;
     } else {
       const [newBed] = await db
-        .select({ branchId: wardsTable.branchId })
+        .select({ branchId: wardsTable.branchId, wardName: wardsTable.name })
         .from(bedsTable)
         .innerJoin(wardsTable, eq(bedsTable.wardId, wardsTable.id))
         .where(eq(bedsTable.id, parsed.data.bedId));
@@ -307,6 +313,7 @@ router.patch("/ipd/admissions/:id", requireAuth, requireRbac("ipd",null,null,"ed
       }
       if (!assertBranchAllowed(req, res, newBed.branchId)) return;
       newBranchIdForTransfer = newBed.branchId ?? null;
+      newWardNameForTransfer = newBed.wardName ?? null;
     }
   }
 
@@ -354,6 +361,8 @@ router.patch("/ipd/admissions/:id", requireAuth, requireRbac("ipd",null,null,"ed
       newBedId: admission.bedId ?? null,
       oldBranchId: existingAdm.branchId ?? null,
       newBranchId: newBranchIdForTransfer,
+      oldWardName: existingAdm.wardName ?? null,
+      newWardName: newWardNameForTransfer,
     });
   }
 

@@ -39,6 +39,7 @@ import {
   emitAdmissionCreated,
   emitAdmissionDischarged,
   emitAdmissionTransferred,
+  deriveCareLevel,
 } from "../services/public-api/domain-events";
 
 describe("domain-event emits", () => {
@@ -739,6 +740,11 @@ describe("domain-event emits", () => {
       admittedAt: "2026-04-23T09:00:00.000Z",
       transferredAt: "2026-04-24T14:20:00.000Z",
     });
+    // Without ward names, both care levels are null and the
+    // changed-flag is false (null === null).
+    expect(arg.payload.oldCareLevel).toBeNull();
+    expect(arg.payload.newCareLevel).toBeNull();
+    expect(arg.payload.careLevelChanged).toBe(false);
   });
 
   it("admission.transferred intra-branch bed swap does NOT add an additional branch", async () => {
@@ -783,6 +789,9 @@ describe("domain-event emits", () => {
       newBedId: null,
       oldBranchId: 3,
       newBranchId: null,
+      oldCareLevel: null,
+      newCareLevel: null,
+      careLevelChanged: false,
     });
   });
 
@@ -806,6 +815,155 @@ describe("domain-event emits", () => {
     const arg = emitMock.mock.calls[0]![0]!;
     expect(arg.sourceBranchId).toBeNull();
     expect(arg.additionalBranchIds).toBeNull();
+  });
+
+  it("admission.transferred derives ICU step-down care levels from ward names", async () => {
+    emitAdmissionTransferred({
+      orgId: 7,
+      admission: { id: 320, patient_id: 42 },
+      oldBedId: 88,
+      newBedId: 142,
+      oldBranchId: 3,
+      newBranchId: 3,
+      oldWardName: "Cardiac ICU",
+      newWardName: "General Ward A",
+      transferredAt: new Date("2026-04-24T14:20:00Z"),
+    });
+    await Promise.resolve();
+    const arg = emitMock.mock.calls[0]![0]!;
+    expect(arg.payload).toMatchObject({
+      oldCareLevel: "icu",
+      newCareLevel: "general",
+      careLevelChanged: true,
+    });
+  });
+
+  it("admission.transferred derives ICU step-up care levels from ward names", async () => {
+    emitAdmissionTransferred({
+      orgId: 7,
+      admission: { id: 321, patient_id: 42 },
+      oldBedId: 142,
+      newBedId: 88,
+      oldBranchId: 3,
+      newBranchId: 3,
+      oldWardName: "General Ward B",
+      newWardName: "Medical ICU",
+      transferredAt: new Date("2026-04-24T14:20:00Z"),
+    });
+    await Promise.resolve();
+    const arg = emitMock.mock.calls[0]![0]!;
+    expect(arg.payload).toMatchObject({
+      oldCareLevel: "general",
+      newCareLevel: "icu",
+      careLevelChanged: true,
+    });
+  });
+
+  it("admission.transferred flags intra-ICU bed swaps as careLevelChanged: false", async () => {
+    emitAdmissionTransferred({
+      orgId: 7,
+      admission: { id: 322, patient_id: 42 },
+      oldBedId: 88,
+      newBedId: 89,
+      oldBranchId: 3,
+      newBranchId: 3,
+      oldWardName: "Cardiac ICU",
+      newWardName: "Medical ICU",
+      transferredAt: new Date("2026-04-24T14:20:00Z"),
+    });
+    await Promise.resolve();
+    const arg = emitMock.mock.calls[0]![0]!;
+    expect(arg.payload).toMatchObject({
+      oldCareLevel: "icu",
+      newCareLevel: "icu",
+      careLevelChanged: false,
+    });
+  });
+
+  it("admission.transferred care level is null on the bed-less side of a transfer", async () => {
+    emitAdmissionTransferred({
+      orgId: 7,
+      admission: { id: 323, patient_id: 42 },
+      oldBedId: null,
+      newBedId: 88,
+      oldBranchId: null,
+      newBranchId: 3,
+      oldWardName: null,
+      newWardName: "Cardiac ICU",
+      transferredAt: new Date("2026-04-24T14:20:00Z"),
+    });
+    await Promise.resolve();
+    const arg = emitMock.mock.calls[0]![0]!;
+    expect(arg.payload).toMatchObject({
+      oldCareLevel: null,
+      newCareLevel: "icu",
+      careLevelChanged: true,
+    });
+  });
+});
+
+describe("deriveCareLevel", () => {
+  it("returns null for missing or blank ward names", () => {
+    expect(deriveCareLevel(undefined)).toBeNull();
+    expect(deriveCareLevel(null)).toBeNull();
+    expect(deriveCareLevel("")).toBeNull();
+    expect(deriveCareLevel("   ")).toBeNull();
+  });
+
+  it("maps ICU ward names to 'icu'", () => {
+    expect(deriveCareLevel("ICU")).toBe("icu");
+    expect(deriveCareLevel("Cardiac ICU")).toBe("icu");
+    expect(deriveCareLevel("Medical ICU")).toBe("icu");
+    expect(deriveCareLevel("Surgical Intensive Care")).toBe("icu");
+    // NICU / PICU intentionally collapse to the same acuity tier.
+    expect(deriveCareLevel("NICU")).toBe("icu");
+    expect(deriveCareLevel("PICU")).toBe("icu");
+  });
+
+  it("maps HDU ward names to 'hdu'", () => {
+    expect(deriveCareLevel("HDU")).toBe("hdu");
+    expect(deriveCareLevel("Cardiac HDU")).toBe("hdu");
+    expect(deriveCareLevel("High Dependency Unit")).toBe("hdu");
+  });
+
+  it("maps post-op / recovery ward names to 'recovery'", () => {
+    expect(deriveCareLevel("Post-Op Recovery")).toBe("recovery");
+    expect(deriveCareLevel("Recovery Room")).toBe("recovery");
+    expect(deriveCareLevel("Post Op")).toBe("recovery");
+    expect(deriveCareLevel("Postop Bay")).toBe("recovery");
+  });
+
+  it("maps ER / casualty ward names to 'emergency'", () => {
+    expect(deriveCareLevel("Emergency Department")).toBe("emergency");
+    expect(deriveCareLevel("Casualty")).toBe("emergency");
+  });
+
+  it("falls back to 'general' for any other named ward", () => {
+    expect(deriveCareLevel("General Ward A")).toBe("general");
+    expect(deriveCareLevel("Maternity Ward")).toBe("general");
+    expect(deriveCareLevel("Pediatric Ward")).toBe("general");
+    expect(deriveCareLevel("Orthopedic Ward")).toBe("general");
+    expect(deriveCareLevel("Oncology Ward")).toBe("general");
+  });
+
+  it("matches ICU / HDU on word boundaries to avoid false positives", () => {
+    // 'icu' / 'hdu' embedded in a longer non-ICU word should NOT match.
+    expect(deriveCareLevel("Strategic Wing")).toBe("general");
+    expect(deriveCareLevel("Hindu Cultural Centre")).toBe("general");
+    // But hyphen / slash / parens still count as word boundaries.
+    expect(deriveCareLevel("ICU-1")).toBe("icu");
+    expect(deriveCareLevel("Ward (HDU)")).toBe("hdu");
+  });
+
+  it("is case-insensitive and trims surrounding whitespace", () => {
+    expect(deriveCareLevel("  cardiac icu  ")).toBe("icu");
+    expect(deriveCareLevel("EMERGENCY")).toBe("emergency");
+  });
+});
+
+describe("more domain-event emits", () => {
+  beforeEach(() => {
+    emitMock.mockClear();
   });
 
   it("admission emits with null branch when bed-less (org-wide only)", async () => {

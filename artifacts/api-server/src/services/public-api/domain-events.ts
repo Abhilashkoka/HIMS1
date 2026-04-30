@@ -561,6 +561,63 @@ export function emitAdmissionDischarged(opts: {
   });
 }
 
+/**
+ * Care-level vocabulary surfaced on `admission.transferred` payloads as
+ * `oldCareLevel` / `newCareLevel`. Derived from the bed's ward name with
+ * the keyword heuristics in {@link deriveCareLevel} so partners that only
+ * care about acuity changes (e.g. ICU step-up / step-down) can filter
+ * without diffing bed metadata themselves.
+ *
+ * Intentionally a small, stable set focused on acuity tiers — not a full
+ * ward-type catalogue. New tiers may be added in future releases but
+ * existing values will not be renamed or removed. Treat unknown values as
+ * `"general"`. Unknown / bed-less wards emit `null`.
+ */
+export const CARE_LEVELS = [
+  "icu",
+  "hdu",
+  "recovery",
+  "emergency",
+  "general",
+] as const;
+export type CareLevel = typeof CARE_LEVELS[number];
+
+/**
+ * Map a free-text ward name to a care-level tier using simple keyword
+ * matching. Wards are seeded by org admins with names like
+ * "Cardiac ICU", "Medical ICU", "Post-Op Recovery", "General Ward A" —
+ * there is no formal ward-type column to lean on, so we keyword-match
+ * the name. Returns `null` when the ward name is missing/empty so that
+ * bed-less admissions don't masquerade as `"general"`.
+ *
+ * The short abbreviations (`icu`, `hdu`) are matched on word boundaries
+ * so that an oddly-named ward like "Strategic Wing" doesn't get tagged
+ * as ICU just because the substring is present. Phrase matches
+ * ("intensive care", "high dependency", "post-op", "casualty") are
+ * inherently safer and use plain substring matching.
+ *
+ * NICU / PICU map to `"icu"` — they are intensive-care units with the
+ * same acuity tier; the demographic distinction is not surfaced.
+ */
+const ICU_WORD = /\b(?:n|p)?icu\b/;
+const HDU_WORD = /\bhdu\b/;
+export function deriveCareLevel(wardName?: string | null): CareLevel | null {
+  const text = (wardName ?? "").toLowerCase().trim();
+  if (!text) return null;
+  if (ICU_WORD.test(text) || text.includes("intensive care")) return "icu";
+  if (HDU_WORD.test(text) || text.includes("high dependency")) return "hdu";
+  if (
+    text.includes("recovery") ||
+    text.includes("post-op") ||
+    text.includes("post op") ||
+    text.includes("postop")
+  ) {
+    return "recovery";
+  }
+  if (text.includes("emergency") || text.includes("casualty")) return "emergency";
+  return "general";
+}
+
 export function emitAdmissionTransferred(opts: {
   orgId: number;
   admission: {
@@ -574,6 +631,20 @@ export function emitAdmissionTransferred(opts: {
   newBedId: number | null;
   oldBranchId: number | null;
   newBranchId: number | null;
+  /**
+   * Ward name of the OLD bed (pre-transfer). Used to derive
+   * `oldCareLevel` on the emitted payload. Pass `null` for bed-less
+   * admissions or when the ward name cannot be resolved — the payload
+   * will then carry `oldCareLevel: null`.
+   */
+  oldWardName?: string | null;
+  /**
+   * Ward name of the NEW bed (post-transfer). Used to derive
+   * `newCareLevel` on the emitted payload. Pass `null` when the new
+   * bed is being cleared or the ward name cannot be resolved — the
+   * payload will then carry `newCareLevel: null`.
+   */
+  newWardName?: string | null;
   transferredAt?: string | Date | null;
 }): void {
   const a = opts.admission;
@@ -581,6 +652,8 @@ export function emitAdmissionTransferred(opts: {
   const newBranch = opts.newBranchId == null ? null : Number(opts.newBranchId);
   const oldBed = opts.oldBedId == null ? null : Number(opts.oldBedId);
   const newBed = opts.newBedId == null ? null : Number(opts.newBedId);
+  const oldCareLevel = deriveCareLevel(opts.oldWardName);
+  const newCareLevel = deriveCareLevel(opts.newWardName);
   const transferredAt = opts.transferredAt
     ? new Date(opts.transferredAt).toISOString()
     : new Date().toISOString();
@@ -619,6 +692,9 @@ export function emitAdmissionTransferred(opts: {
       newBedId: newBed,
       oldBranchId: oldBranch,
       newBranchId: newBranch,
+      oldCareLevel,
+      newCareLevel,
+      careLevelChanged: oldCareLevel !== newCareLevel,
       admittedAt: a.admission_date
         ? new Date(a.admission_date).toISOString()
         : null,

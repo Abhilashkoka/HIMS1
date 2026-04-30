@@ -460,10 +460,38 @@ are null).
   "newBedId": 142,
   "oldBranchId": 3,
   "newBranchId": 5,
+  "oldCareLevel": "icu",
+  "newCareLevel": "general",
+  "careLevelChanged": true,
   "admittedAt": "2026-04-23T09:00:00.000Z",
   "transferredAt": "2026-04-24T14:20:00.000Z"
 }
 ```
+
+`oldCareLevel` and `newCareLevel` are a derived acuity-tier vocabulary
+so partners that only care about ICU step-up / step-down (and similar
+acuity changes) can filter without diffing bed metadata themselves.
+The level is derived from the bed's ward name with simple keyword
+matching; ward names are free-text in HIMS so the heuristics are
+deliberately broad.
+
+| Value       | Matched when the ward name contains…                        |
+| ----------- | ----------------------------------------------------------- |
+| `icu`       | `icu` or `intensive care` (NICU / PICU also map to `icu`).  |
+| `hdu`       | `hdu` or `high dependency`.                                 |
+| `recovery`  | `recovery`, `post-op`, `post op`, or `postop`.              |
+| `emergency` | `emergency` or `casualty`.                                  |
+| `general`   | Anything else with a ward name (the default tier).          |
+| `null`      | Bed-less side of the transfer (no ward to derive from).     |
+
+`careLevelChanged` is the boolean shortcut: `true` when
+`oldCareLevel !== newCareLevel`. Use it to short-circuit subscribers
+that only care about ICU step-up / step-down — intra-ward bed swaps
+emit with `careLevelChanged: false` and can be dropped client-side.
+
+The vocabulary is intentionally small and stable — new tiers may be
+added in future releases, but existing values will not be renamed
+or removed. Treat unknown values as `general`.
 
 ### `ping.test`  *(branch or org — caller's choice)*
 
