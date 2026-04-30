@@ -74,29 +74,58 @@ export const crmActivitiesTable = pgTable(
   }),
 );
 
-export const crmTasksTable = pgTable("crm_tasks", {
-  id: serial("id").primaryKey(),
-  orgId: integer("org_id").notNull().references(() => authOrganizationsTable.id),
-  branchId: integer("branch_id").references(() => authBranchesTable.id),
-  activityId: integer("activity_id").references(() => crmActivitiesTable.id),
+export const crmTasksTable = pgTable(
+  "crm_tasks",
+  {
+    id: serial("id").primaryKey(),
+    orgId: integer("org_id").notNull().references(() => authOrganizationsTable.id),
+    branchId: integer("branch_id").references(() => authBranchesTable.id),
+    activityId: integer("activity_id").references(() => crmActivitiesTable.id),
 
-  leadId: integer("lead_id").references(() => crmLeadsTable.id),
-  accountId: integer("account_id").references(() => crmAccountsTable.id),
-  dealId: integer("deal_id").references(() => crmDealsTable.id),
-  contactId: integer("contact_id").references(() => crmContactsTable.id),
+    leadId: integer("lead_id").references(() => crmLeadsTable.id),
+    accountId: integer("account_id").references(() => crmAccountsTable.id),
+    dealId: integer("deal_id").references(() => crmDealsTable.id),
+    contactId: integer("contact_id").references(() => crmContactsTable.id),
 
-  taskTitle: varchar("task_title", { length: 300 }).notNull(),
-  taskDescription: text("task_description"),
-  taskType: varchar("task_type", { length: 50 }),
-  priority: varchar("priority", { length: 20 }).default("medium"),
-  status: varchar("status", { length: 30 }).default("pending"),
-  dueDate: timestamp("due_date", { withTimezone: true }),
-  reminderMinutes: integer("reminder_minutes").default(30),
-  completedAt: timestamp("completed_at", { withTimezone: true }),
-  completedNotes: text("completed_notes"),
+    taskTitle: varchar("task_title", { length: 300 }).notNull(),
+    taskDescription: text("task_description"),
+    taskType: varchar("task_type", { length: 50 }),
+    priority: varchar("priority", { length: 20 }).default("medium"),
+    status: varchar("status", { length: 30 }).default("pending"),
+    dueDate: timestamp("due_date", { withTimezone: true }),
+    reminderMinutes: integer("reminder_minutes").default(30),
+    completedAt: timestamp("completed_at", { withTimezone: true }),
+    completedNotes: text("completed_notes"),
 
-  assignedTo: integer("assigned_to").notNull().references(() => authUsersTable.id),
-  createdBy: integer("created_by").references(() => authUsersTable.id),
-  createdAt: timestamp("created_at", { withTimezone: true }).defaultNow(),
-  updatedAt: timestamp("updated_at", { withTimezone: true }).defaultNow(),
-});
+    assignedTo: integer("assigned_to").notNull().references(() => authUsersTable.id),
+    createdBy: integer("created_by").references(() => authUsersTable.id),
+    createdAt: timestamp("created_at", { withTimezone: true }).defaultNow(),
+    updatedAt: timestamp("updated_at", { withTimezone: true }).defaultNow(),
+  },
+  (t) => ({
+    // Task #637 — backs the `(assigned_to, org_id) IN (... WHERE
+    // status='overdue')` membership sub-select in the daily follow-up
+    // digest (`loadDigestPayloads`). Leading `status` lets Postgres
+    // jump straight to the overdue slice and read the assignee/org
+    // pair index-only.
+    statusAssignedOrgIdx: index("idx_crm_tasks_status_assigned_org").on(
+      t.status,
+      t.assignedTo,
+      t.orgId,
+    ),
+    // Task #637 — covers the WHERE / ORDER BY of the digest's main
+    // pull. For each (assigned_to, org_id) pair that survived the
+    // membership sub-select, Postgres can use this index to find
+    // both the overdue rows and the `status IN ('pending',
+    // 'in_progress') AND due_date <= $1` upcoming rows, and the
+    // trailing `due_date` matches the per-user `ORDER BY ...
+    // due_date ASC NULLS LAST`. Heap fetches are still needed to
+    // return the SELECT columns, so this is not an index-only scan.
+    assignedOrgStatusDueIdx: index("idx_crm_tasks_assigned_org_status_due").on(
+      t.assignedTo,
+      t.orgId,
+      t.status,
+      t.dueDate,
+    ),
+  }),
+);

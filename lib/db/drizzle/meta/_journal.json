@@ -8,6 +8,13 @@
       "when": 1777099063993,
       "tag": "0000_jazzy_prism",
       "breakpoints": true
+    },
+    {
+      "idx": 1,
+      "version": "7",
+      "when": 1777614400000,
+      "tag": "0004_crm_tasks_followup_digest_indexes",
+      "breakpoints": true
     }
   ]
 }
