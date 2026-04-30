@@ -36,6 +36,7 @@ import {
   updateSubscription,
   emitEvent, flushPending, bootstrapWebhooks, retryDelivery, retryDeliveriesBulk, getDelivery,
   getSubscription, listDeliveriesForSubscription, redeliverDelivery, replayDelivery,
+  redactSensitivePayloadFields, redactSensitiveJsonBody, stripDeliveryListBodyFields,
   getDeliveryBodyRetentionStats,
   getDeliveryBodyPurgeHistory,
   streamDeliveryBodyPurgeHistory,
@@ -2102,7 +2103,8 @@ router.get(
       orgIdOf(req), subId,
       { limit, status, eventType, since, until, cursor },
     );
-    res.json({ subscription: sub, rows, nextCursor, limit });
+    const safeRows = stripDeliveryListBodyFields(rows as Array<Record<string, unknown>>);
+    res.json({ subscription: sub, rows: safeRows, nextCursor, limit });
   }
 );
 
@@ -2276,10 +2278,22 @@ router.get(
       res.status(404).json({ error: result.reason });
       return;
     }
+    // Redact sensitive field names from the user-facing payload + the
+    // outbound request body before sending to the admin drawer. The
+    // underlying row in PostgreSQL is unchanged, so replayDelivery
+    // (which calls getDelivery internally without the route in the
+    // middle) still re-signs the original bytes byte-for-byte. See
+    // `redactSensitivePayloadFields` in services/public-api/webhooks.ts
+    // for the field allow-list and rationale.
+    const safePayload = redactSensitivePayloadFields(result.row.payload);
+    const safeRequestBody = redactSensitiveJsonBody(result.requestBody);
+    const safeStoredRequestBody = result.row.request_body == null
+      ? result.row.request_body
+      : redactSensitiveJsonBody(result.row.request_body);
     res.json({
-      row: result.row,
+      row: { ...result.row, payload: safePayload, request_body: safeStoredRequestBody },
       requestHeaders: result.requestHeaders,
-      requestBody: result.requestBody,
+      requestBody: safeRequestBody,
       replayable: result.replayable,
       requestBodyTooLarge: result.requestBodyTooLarge,
       signedAtTs: result.signedAtTs,

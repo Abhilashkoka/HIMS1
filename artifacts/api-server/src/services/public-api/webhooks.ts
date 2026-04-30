@@ -111,6 +111,99 @@ function readRequestBodyMaxBytes(): number {
   return Math.min(Math.floor(n), 4 * 1024 * 1024);
 }
 
+// Field-name allow-list for the inline delivery preview. Mirrors the
+// response-headers allow-list philosophy below: the safest way to
+// avoid leaking a sensitive value into the admin drawer is to not
+// even render it. The drawer's GET /webhooks/deliveries/:id route
+// runs the persisted payload + the outbound JSON envelope through
+// `redactSensitivePayloadFields` before returning, so a partner who
+// happens to subscribe to (say) a hypothetical event whose payload
+// contains an `apiKey` field never sees that value rendered to a
+// branch admin's screen even though the value still exists in the
+// stored row (the row is what `replayDelivery` re-signs from). The
+// list is intentionally generic — none of the canonical webhook
+// payloads in `domain-events.ts` carry these fields today, but
+// custom test events (POST /webhooks/test) and any future event
+// schema additions are covered by default. Match is case-insensitive
+// on the FULL field name; substring matches would be too aggressive
+// (`patientToken` would shadow `patient` etc.) and false-positives
+// here erase debugging signal.
+const REDACTED_PAYLOAD_FIELD_NAMES: ReadonlySet<string> = new Set([
+  "password", "passwd", "pwd",
+  "secret", "token", "apikey", "api_key", "apitoken", "api_token",
+  "accesstoken", "access_token", "refreshtoken", "refresh_token",
+  "bearer", "authorization", "auth", "cookie", "set-cookie",
+  "otp", "pin", "cvv", "ssn",
+]);
+const REDACTED_PLACEHOLDER = "[redacted]";
+
+/**
+ * Recursively walk a JSON-shaped value and replace the values of any
+ * keys that match `REDACTED_PAYLOAD_FIELD_NAMES` with the literal
+ * string `"[redacted]"`. Keys are compared case-insensitively. Used
+ * by the delivery-detail route so admins can debug a failing webhook
+ * inline without the response leaking the actual secret value of any
+ * sensitive field that may have been embedded in the payload.
+ *
+ * Pure / side-effect free; the caller-supplied value is never
+ * mutated. Deeply nested structures and arrays are handled.
+ */
+export function redactSensitivePayloadFields(value: unknown): unknown {
+  if (value === null || value === undefined) return value;
+  if (Array.isArray(value)) return value.map(redactSensitivePayloadFields);
+  if (typeof value === "object") {
+    const out: Record<string, unknown> = {};
+    for (const [k, v] of Object.entries(value as Record<string, unknown>)) {
+      if (REDACTED_PAYLOAD_FIELD_NAMES.has(k.toLowerCase())) {
+        out[k] = REDACTED_PLACEHOLDER;
+      } else {
+        out[k] = redactSensitivePayloadFields(v);
+      }
+    }
+    return out;
+  }
+  return value;
+}
+
+/**
+ * Convenience wrapper for the outbound JSON envelope captured in
+ * `webhook_deliveries.request_body` / returned via getDelivery's
+ * `requestBody`. Parses the bytes as JSON, runs them through
+ * `redactSensitivePayloadFields`, and re-stringifies. If the body
+ * isn't parseable as JSON (legacy rows, partner that never spoke
+ * JSON, etc.) the original string is returned unchanged so the
+ * drawer still surfaces *something* — better to show raw bytes than
+ * to drop them entirely.
+ */
+export function redactSensitiveJsonBody(body: string): string {
+  if (typeof body !== "string" || body.length === 0) return body;
+  try {
+    const parsed = JSON.parse(body);
+    return JSON.stringify(redactSensitivePayloadFields(parsed));
+  } catch {
+    return body;
+  }
+}
+
+// Field names dropped from each row in the delivery list response so
+// the heavy / sensitive bytes never reach the browser. The drawer
+// fetches these on demand from /webhooks/deliveries/:id, where they
+// are first run through the redaction helpers above.
+const DELIVERY_LIST_OMITTED_FIELDS = ["payload", "request_body", "response_body"] as const;
+
+export function stripDeliveryListBodyFields<T extends Record<string, unknown>>(
+  rows: readonly T[],
+): Array<Omit<T, "payload" | "request_body" | "response_body">> {
+  return rows.map((r) => {
+    const out: Record<string, unknown> = {};
+    for (const [k, v] of Object.entries(r)) {
+      if ((DELIVERY_LIST_OMITTED_FIELDS as readonly string[]).includes(k)) continue;
+      out[k] = v;
+    }
+    return out as Omit<T, "payload" | "request_body" | "response_body">;
+  });
+}
+
 // Allow-list of response headers we persist. Deliberately narrow:
 // avoids storing cookies, auth tokens, or anything else the partner
 // might echo back that would be sensitive to keep on disk. These are

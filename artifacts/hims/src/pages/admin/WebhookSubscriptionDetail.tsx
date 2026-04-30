@@ -37,12 +37,23 @@ interface Delivery {
   attempts: number;
   response_code: number | null;
   last_error: string | null;
-  payload: unknown;
-  request_body: string | null;
-  response_body: string | null;
   next_attempt_at: string | null;
   delivered_at: string | null;
   created_at: string;
+}
+
+interface DeliveryDetail {
+  row: Delivery & {
+    payload: unknown;
+    request_body: string | null;
+    response_body: string | null;
+    response_headers: Record<string, string> | null;
+  };
+  requestHeaders: Record<string, string>;
+  requestBody: string;
+  replayable: boolean;
+  requestBodyTooLarge?: boolean;
+  signedAtTs: number | null;
 }
 
 function formatJson(value: unknown): string {
@@ -95,7 +106,9 @@ export default function WebhookSubscriptionDetail() {
   const isOrgAdmin = hasRole("org_admin", "super_admin");
   const { toast } = useToast();
   const qc = useQueryClient();
-  const [payloadFor, setPayloadFor] = useState<Delivery | null>(null);
+  // Holds the list-row context for the inline preview drawer; the
+  // full delivery (headers, payload, response) is lazy-fetched.
+  const [previewFor, setPreviewFor] = useState<Delivery | null>(null);
 
   // Active filter state (what's actually applied to the query)
   const [status, setStatus] = useState<string>("");
@@ -145,6 +158,15 @@ export default function WebhookSubscriptionDetail() {
     if (user?.branchId != null) return [{ id: user.branchId, name: user.branchName ?? `Branch #${user.branchId}` }];
     return [];
   }, [isOrgAdmin, branchesQuery.data, user?.branchId, user?.branchName]);
+
+  // Fetches the heavy per-delivery data on demand when the drawer opens.
+  const detailQuery = useQuery<DeliveryDetail>({
+    queryKey: ["public-api-webhook-delivery", previewFor?.id ?? null],
+    queryFn: () => jsonFetch<DeliveryDetail>(
+      `/public-api/webhooks/deliveries/${previewFor!.id}`,
+    ),
+    enabled: previewFor !== null && Number.isInteger(previewFor.id) && previewFor.id > 0,
+  });
 
   const redeliver = useMutation({
     mutationFn: (deliveryId: number) =>
@@ -375,13 +397,14 @@ export default function WebhookSubscriptionDetail() {
                   </thead>
                   <tbody>
                     {deliveries.map((d) => {
-                      // Only terminal-failed rows can be re-queued. The
-                      // backend enforces this too — re-queueing a 'retry'
-                      // would race the periodic flusher, and re-queueing a
-                      // 'delivered' would double-fire the partner.
                       const canRedeliver = sub.active && d.status === "failed";
                       return (
-                        <tr key={d.id} className="border-t align-top" data-testid={`row-delivery-${d.id}`}>
+                        <tr
+                          key={d.id}
+                          className="border-t align-top cursor-pointer hover:bg-muted/40"
+                          onClick={() => setPreviewFor(d)}
+                          data-testid={`row-delivery-${d.id}`}
+                        >
                           <td className="px-4 py-2 text-xs text-muted-foreground whitespace-nowrap">
                             {fmtTs(d.created_at)}
                           </td>
@@ -403,11 +426,11 @@ export default function WebhookSubscriptionDetail() {
                             {d.last_error ?? "—"}
                           </td>
                           <td className="px-4 py-2 text-right">
-                            <div className="flex items-center justify-end gap-2">
+                            <div className="flex items-center justify-end gap-2" onClick={(e) => e.stopPropagation()}>
                               <Button
                                 size="sm"
                                 variant="ghost"
-                                onClick={() => setPayloadFor(d)}
+                                onClick={() => setPreviewFor(d)}
                                 data-testid={`button-view-payload-${d.id}`}
                               >
                                 <FileJson className="h-3.5 w-3.5 mr-1" />
@@ -466,7 +489,7 @@ export default function WebhookSubscriptionDetail() {
         </CardContent>
       </Card>
 
-      <Sheet open={payloadFor != null} onOpenChange={(open) => { if (!open) setPayloadFor(null); }}>
+      <Sheet open={previewFor != null} onOpenChange={(open) => { if (!open) setPreviewFor(null); }}>
         <SheetContent side="right" className="w-full sm:max-w-2xl overflow-y-auto">
           <SheetHeader>
             <SheetTitle className="flex items-center gap-2">
@@ -474,71 +497,119 @@ export default function WebhookSubscriptionDetail() {
               Delivery payload
             </SheetTitle>
             <SheetDescription>
-              {payloadFor ? (
+              {previewFor ? (
                 <>
-                  <span className="font-mono text-xs break-all">{payloadFor.event_id}</span>
+                  <span className="font-mono text-xs break-all">{previewFor.event_id}</span>
                   {" · "}
-                  <span className="font-mono text-xs">{payloadFor.event_type}</span>
+                  <span className="font-mono text-xs">{previewFor.event_type}</span>
                 </>
               ) : null}
             </SheetDescription>
           </SheetHeader>
-          {payloadFor ? (
+          {previewFor ? (
             <div className="mt-6 space-y-6">
-              <div>
-                <div className="flex items-center justify-between mb-2">
-                  <div className="text-xs uppercase text-muted-foreground">
-                    Request body (sent to partner)
-                  </div>
-                  {payloadFor.request_body ? (
-                    <div className="text-[10px] text-muted-foreground">truncated to 4 KB</div>
-                  ) : null}
-                </div>
-                <pre
-                  className="text-xs bg-muted/50 rounded-md p-3 overflow-auto max-h-[40vh] font-mono whitespace-pre-wrap break-all"
-                  data-testid={`pre-payload-${payloadFor.id}`}
-                >
-                  {formatJson(payloadFor.request_body ?? payloadFor.payload) || "—"}
-                </pre>
-                {payloadFor.request_body == null ? (
-                  <p className="text-[10px] text-muted-foreground mt-1">
-                    Outbound body wasn't captured for this attempt — showing the queued event data instead.
-                  </p>
-                ) : null}
-              </div>
-              <div>
-                <div className="flex items-center justify-between mb-2">
-                  <div className="text-xs uppercase text-muted-foreground">
-                    Response body
-                    {payloadFor.response_code != null ? (
-                      <span className="ml-2 font-mono normal-case text-foreground">
-                        HTTP {payloadFor.response_code}
-                      </span>
-                    ) : null}
-                  </div>
-                  <div className="text-[10px] text-muted-foreground">truncated to 4 KB</div>
-                </div>
-                {payloadFor.response_body && payloadFor.response_body.length > 0 ? (
-                  <pre
-                    className="text-xs bg-muted/50 rounded-md p-3 overflow-auto max-h-[40vh] font-mono whitespace-pre-wrap break-all"
-                    data-testid={`pre-response-${payloadFor.id}`}
-                  >
-                    {formatJson(payloadFor.response_body) || payloadFor.response_body}
-                  </pre>
-                ) : (
-                  <p className="text-xs text-muted-foreground" data-testid={`text-no-response-${payloadFor.id}`}>
-                    No response body recorded for this attempt.
-                  </p>
-                )}
-                {payloadFor.last_error ? (
-                  <div className="mt-3">
-                    <div className="text-xs uppercase text-muted-foreground mb-1">Last error</div>
-                    <p className="text-xs text-destructive break-words" data-testid={`text-drawer-error-${payloadFor.id}`}>
-                      {payloadFor.last_error}
+              {detailQuery.isLoading && !detailQuery.data ? (
+                <p className="text-xs text-muted-foreground" data-testid="text-detail-loading">
+                  Loading delivery…
+                </p>
+              ) : detailQuery.isError && !detailQuery.data ? (
+                <p className="text-xs text-destructive" data-testid="text-detail-error">
+                  Couldn't load this delivery: {(detailQuery.error as Error)?.message ?? "unknown error"}
+                </p>
+              ) : detailQuery.data ? (
+                <>
+                  <div>
+                    <div className="text-xs uppercase text-muted-foreground mb-2">
+                      Event payload
+                    </div>
+                    <pre
+                      className="text-xs bg-muted/50 rounded-md p-3 overflow-auto max-h-[40vh] font-mono whitespace-pre-wrap break-all"
+                      data-testid={`pre-event-payload-${previewFor.id}`}
+                    >
+                      {formatJson(detailQuery.data.row.payload) || "—"}
+                    </pre>
+                    <p className="text-[10px] text-muted-foreground mt-1">
+                      Sensitive field values (e.g. <code>password</code>, <code>token</code>, <code>apiKey</code>) are replaced with <code>[redacted]</code> before display.
                     </p>
                   </div>
-                ) : null}
-              </div>
+
+                  <div>
+                    <div className="text-xs uppercase text-muted-foreground mb-2">
+                      Request headers {detailQuery.data.replayable ? "(original)" : "(sample)"}
+                    </div>
+                    <pre
+                      className="text-xs bg-muted/50 rounded-md p-3 overflow-auto max-h-48 font-mono whitespace-pre-wrap break-all"
+                      data-testid={`pre-request-headers-${previewFor.id}`}
+                    >
+{Object.entries(detailQuery.data.requestHeaders).map(([k, v]) => `${k}: ${v}`).join("\n")}
+                    </pre>
+                    <p className="text-[10px] text-muted-foreground mt-1">
+                      {detailQuery.data.replayable && detailQuery.data.signedAtTs != null
+                        ? `Original signature, recomputed from t=${detailQuery.data.signedAtTs}.`
+                        : detailQuery.data.requestBodyTooLarge
+                          ? "Outbound body exceeded the configured cap and wasn't stored — these headers are a fresh sample."
+                          : "No original signed bytes on file — these headers are a fresh sample."}
+                    </p>
+                  </div>
+
+                  {detailQuery.data.requestBody && detailQuery.data.requestBody.length > 0 ? (
+                    <div>
+                      <div className="text-xs uppercase text-muted-foreground mb-2">
+                        Outbound request body
+                      </div>
+                      <pre
+                        className="text-xs bg-muted/50 rounded-md p-3 overflow-auto max-h-48 font-mono whitespace-pre-wrap break-all"
+                        data-testid={`pre-request-body-${previewFor.id}`}
+                      >
+                        {formatJson(detailQuery.data.requestBody) || "—"}
+                      </pre>
+                    </div>
+                  ) : null}
+
+                  <div>
+                    <div className="text-xs uppercase text-muted-foreground mb-2">
+                      Last response
+                      {detailQuery.data.row.response_code != null ? (
+                        <span className="ml-2 font-mono normal-case text-foreground" data-testid={`text-response-code-${previewFor.id}`}>
+                          HTTP {detailQuery.data.row.response_code}
+                        </span>
+                      ) : null}
+                    </div>
+                    {detailQuery.data.row.response_body && detailQuery.data.row.response_body.length > 0 ? (
+                      <pre
+                        className="text-xs bg-muted/50 rounded-md p-3 overflow-auto max-h-[40vh] font-mono whitespace-pre-wrap break-all"
+                        data-testid={`pre-response-${previewFor.id}`}
+                      >
+                        {formatJson(detailQuery.data.row.response_body) || detailQuery.data.row.response_body}
+                      </pre>
+                    ) : (
+                      <p className="text-xs text-muted-foreground" data-testid={`text-no-response-${previewFor.id}`}>
+                        No response body recorded for this attempt.
+                      </p>
+                    )}
+                    {detailQuery.data.row.response_headers && Object.keys(detailQuery.data.row.response_headers).length > 0 ? (
+                      <details className="mt-2" data-testid={`details-response-headers-${previewFor.id}`}>
+                        <summary className="cursor-pointer text-xs text-muted-foreground hover:text-foreground">
+                          Show {Object.keys(detailQuery.data.row.response_headers).length} response header{Object.keys(detailQuery.data.row.response_headers).length === 1 ? "" : "s"}
+                        </summary>
+                        <pre className="mt-1 text-xs bg-muted/50 rounded-md p-3 overflow-auto max-h-40 font-mono whitespace-pre-wrap break-all">
+                          {Object.entries(detailQuery.data.row.response_headers)
+                            .map(([k, v]) => `${k}: ${v}`)
+                            .join("\n")}
+                        </pre>
+                      </details>
+                    ) : null}
+                    {detailQuery.data.row.last_error ? (
+                      <div className="mt-3">
+                        <div className="text-xs uppercase text-muted-foreground mb-1">Last error</div>
+                        <p className="text-xs text-destructive break-words" data-testid={`text-drawer-error-${previewFor.id}`}>
+                          {detailQuery.data.row.last_error}
+                        </p>
+                      </div>
+                    ) : null}
+                  </div>
+                </>
+              ) : null}
             </div>
           ) : null}
         </SheetContent>
