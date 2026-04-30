@@ -2478,6 +2478,9 @@ export default function WebhookSubscriptions() {
     actorUserId: number | null;
     viewName: string;
     action: HistoryActionFilter;
+    // YYYY-MM-DD or "" — same shape <input type="date"> round-trips.
+    fromDate: string;
+    toDate: string;
   }
   const HISTORY_FILTERS_LS_KEY = "hims.webhookSubs.sharedViewHistory.filters";
   // Per-user sentinel marking that this device has finished the
@@ -2516,9 +2519,14 @@ export default function WebhookSubscriptions() {
   };
   const BLANK_HISTORY_FILTERS: HistoryFilters = {
     actorUserId: null, viewName: "", action: "all",
+    fromDate: "", toDate: "",
   };
   const isBlankHistoryFilters = (f: HistoryFilters): boolean =>
-    f.actorUserId === null && f.viewName === "" && f.action === "all";
+    f.actorUserId === null && f.viewName === "" && f.action === "all"
+      && f.fromDate === "" && f.toDate === "";
+  const HISTORY_DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
+  const readHistoryDateInput = (v: unknown): string =>
+    typeof v === "string" && HISTORY_DATE_RE.test(v) ? v : "";
   const readHistoryFilters = (): HistoryFilters => {
     if (userIdForMigration == null) return { ...BLANK_HISTORY_FILTERS };
     const raw = readLS(HISTORY_FILTERS_LS_KEY);
@@ -2536,7 +2544,9 @@ export default function WebhookSubscriptions() {
       const viewName = typeof s.viewName === "string" ? s.viewName.slice(0, 200) : "";
       const action: HistoryActionFilter =
         s.action === "updated" || s.action === "deleted" ? s.action : "all";
-      return { actorUserId, viewName, action };
+      const fromDate = readHistoryDateInput(s.fromDate);
+      const toDate = readHistoryDateInput(s.toDate);
+      return { actorUserId, viewName, action, fromDate, toDate };
     } catch { return { ...BLANK_HISTORY_FILTERS }; }
   };
   const writeHistoryFilters = (next: HistoryFilters) => {
@@ -2787,11 +2797,6 @@ export default function WebhookSubscriptions() {
       writeHistoryFilters(BLANK_HISTORY_FILTERS);
       return { ...BLANK_HISTORY_FILTERS };
     });
-    // Task #481 — also blank the (non-persisted) date-range pickers
-    // so a single "Clear filters" click resets every visible
-    // narrowing affordance, not just the editor / view-name /
-    // action triplet that's persisted server-side.
-    setHistoryDateRange({ from: "", to: "" });
     if (userIdForMigration == null) return;
     // Task #486: tag the DELETE so the SSE echo of our own clear
     // doesn't bounce back into our apply path. DELETE bodies aren't
@@ -2868,6 +2873,10 @@ export default function WebhookSubscriptions() {
           actorUserId: incoming.actorUserId,
           action: incoming.action,
           viewName: isViewNameFocused ? prev.viewName : incoming.viewName,
+          // Date inputs commit a complete value on each change, so
+          // overwrite them the same way as the dropdown / action.
+          fromDate: incoming.fromDate,
+          toDate: incoming.toDate,
         };
         writeHistoryFilters(next);
         return next;
@@ -2916,7 +2925,18 @@ export default function WebhookSubscriptions() {
           : "";
         const action: HistoryActionFilter =
           f.action === "updated" || f.action === "deleted" ? f.action : "all";
-        applyIncoming({ actorUserId, viewName, action });
+        // Defensive YYYY-MM-DD guard on the wire even
+        // though the server normalises before emit; the SSE payload
+        // is just JSON so we can't trust types past the parse.
+        const fromDate = readHistoryDateInput(
+          (f as Record<string, unknown>).fromDate,
+        );
+        const toDate = readHistoryDateInput(
+          (f as Record<string, unknown>).toDate,
+        );
+        applyIncoming({
+          actorUserId, viewName, action, fromDate, toDate,
+        });
       });
       es.onerror = () => {
         es?.close();
@@ -2950,32 +2970,24 @@ export default function WebhookSubscriptions() {
     return () => window.clearTimeout(id);
   }, [historyFilters.viewName]);
   // Task #481 — "From / To" date-range pickers for the audit panel.
-  // Held as separate component state (rather than promoted into the
-  // persisted `historyFilters` bundle) on purpose: a date range is
-  // inherently temporal and a "since yesterday" choice loses its
-  // meaning the next day, so we don't want to round-trip these
-  // through localStorage / the per-user server bundle. The values
-  // are HTML <input type="date"> strings (YYYY-MM-DD) — empty string
+  // The values are <input type="date"> strings (YYYY-MM-DD); empty
   // means "no bound on that side". The query builder below converts
   // each non-empty value into a UTC start-of-day / end-of-day ISO
   // timestamp the server can compare with `created_at` directly.
-  const [historyDateRange, setHistoryDateRange] = useState<{
-    from: string; to: string;
-  }>({ from: "", to: "" });
   const activeHistoryFilters = useMemo(
     () => ({
       actorUserId: historyFilters.actorUserId,
       viewName: debouncedViewName.trim(),
       action: historyFilters.action,
-      from: historyDateRange.from,
-      to: historyDateRange.to,
+      from: historyFilters.fromDate,
+      to: historyFilters.toDate,
     }),
     [
       historyFilters.actorUserId,
       historyFilters.action,
       debouncedViewName,
-      historyDateRange.from,
-      historyDateRange.to,
+      historyFilters.fromDate,
+      historyFilters.toDate,
     ],
   );
   const hasAnyHistoryFilter =
@@ -11769,11 +11781,11 @@ export default function WebhookSubscriptions() {
               <Input
                 id="shared-view-history-from-filter"
                 type="date"
-                value={historyDateRange.from}
-                max={historyDateRange.to || undefined}
+                value={historyFilters.fromDate}
+                max={historyFilters.toDate || undefined}
                 onChange={(e) => {
                   const v = e.target.value;
-                  setHistoryDateRange((prev) => ({ ...prev, from: v }));
+                  setHistoryFilters((prev) => ({ ...prev, fromDate: v }));
                 }}
                 className="h-8 w-[10rem]"
                 data-testid="input-shared-view-history-from"
@@ -11786,11 +11798,11 @@ export default function WebhookSubscriptions() {
               <Input
                 id="shared-view-history-to-filter"
                 type="date"
-                value={historyDateRange.to}
-                min={historyDateRange.from || undefined}
+                value={historyFilters.toDate}
+                min={historyFilters.fromDate || undefined}
                 onChange={(e) => {
                   const v = e.target.value;
-                  setHistoryDateRange((prev) => ({ ...prev, to: v }));
+                  setHistoryFilters((prev) => ({ ...prev, toDate: v }));
                 }}
                 className="h-8 w-[10rem]"
                 data-testid="input-shared-view-history-to"

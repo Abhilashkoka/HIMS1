@@ -115,7 +115,10 @@ describe("Task #417: per-user audit-history filters", () => {
       .set("Authorization", `Bearer ${userATokenLaptop}`);
     expect(r.status).toBe(200);
     expect(r.body).toEqual({
-      filters: { actorUserId: null, viewName: "", action: "all" },
+      filters: {
+        actorUserId: null, viewName: "", action: "all",
+        fromDate: "", toDate: "",
+      },
     });
   });
 
@@ -127,6 +130,7 @@ describe("Task #417: per-user audit-history filters", () => {
     expect(put.status).toBe(200);
     expect(put.body.filters).toEqual({
       actorUserId: 42, viewName: "Storage", action: "deleted",
+      fromDate: "", toDate: "",
     });
     // Other device for the same admin reads the same row — the
     // spec's "Opening the page on a different device hydrates the
@@ -137,6 +141,7 @@ describe("Task #417: per-user audit-history filters", () => {
     expect(get.status).toBe(200);
     expect(get.body.filters).toEqual({
       actorUserId: 42, viewName: "Storage", action: "deleted",
+      fromDate: "", toDate: "",
     });
   });
 
@@ -148,12 +153,14 @@ describe("Task #417: per-user audit-history filters", () => {
     expect(put.status).toBe(200);
     expect(put.body.filters).toEqual({
       actorUserId: null, viewName: "Heavy", action: "updated",
+      fromDate: "", toDate: "",
     });
     const get = await request()
       .get("/api/public-api/webhooks/audit-history/filters")
       .set("Authorization", `Bearer ${userATokenLaptop}`);
     expect(get.body.filters).toEqual({
       actorUserId: null, viewName: "Heavy", action: "updated",
+      fromDate: "", toDate: "",
     });
   });
 
@@ -185,6 +192,7 @@ describe("Task #417: per-user audit-history filters", () => {
       .set("Authorization", `Bearer ${userATokenTablet}`);
     expect(after.body.filters).toEqual({
       actorUserId: null, viewName: "", action: "all",
+      fromDate: "", toDate: "",
     });
   });
 
@@ -199,12 +207,45 @@ describe("Task #417: per-user audit-history filters", () => {
     expect(r.status).toBe(200);
     expect(r.body.filters).toEqual({
       actorUserId: null, viewName: "", action: "all",
+      fromDate: "", toDate: "",
     });
     // User A's values are untouched.
     const a = await request()
       .get("/api/public-api/webhooks/audit-history/filters")
       .set("Authorization", `Bearer ${userATokenLaptop}`);
     expect(a.body.filters.viewName).toBe("Mine");
+  });
+
+  it("Task #603: PUT { fromDate, toDate } round-trips via GET", async () => {
+    const put = await request()
+      .put("/api/public-api/webhooks/audit-history/filters")
+      .set("Authorization", `Bearer ${userBToken}`)
+      .send({
+        actorUserId: null, viewName: "", action: "all",
+        fromDate: "2026-01-15", toDate: "2026-04-15",
+      });
+    expect(put.status).toBe(200);
+    expect(put.body.filters).toEqual({
+      actorUserId: null, viewName: "", action: "all",
+      fromDate: "2026-01-15", toDate: "2026-04-15",
+    });
+    const get = await request()
+      .get("/api/public-api/webhooks/audit-history/filters")
+      .set("Authorization", `Bearer ${userBToken}`);
+    expect(get.body.filters).toEqual({
+      actorUserId: null, viewName: "", action: "all",
+      fromDate: "2026-01-15", toDate: "2026-04-15",
+    });
+    // Malformed dates are coerced to "" so a bad client can't poison the row.
+    const bad = await request()
+      .put("/api/public-api/webhooks/audit-history/filters")
+      .set("Authorization", `Bearer ${userBToken}`)
+      .send({
+        actorUserId: null, viewName: "", action: "all",
+        fromDate: "2026/04", toDate: "tomorrow",
+      });
+    expect(bad.body.filters.fromDate).toBe("");
+    expect(bad.body.filters.toDate).toBe("");
   });
 
   it("rejects unauthenticated requests", async () => {

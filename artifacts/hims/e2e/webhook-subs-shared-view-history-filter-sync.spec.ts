@@ -28,15 +28,11 @@ import { pool } from "@workspace/db";
 // its own normalization quirks (number vs null on the wire,
 // dropdown population gated on a separate `events/actors` query)
 // that the view-name + action coverage above can't catch on its
-// own. The "From / To" date pickers (Task #481) live alongside
-// these inputs in the panel UI but are deliberately NOT persisted
-// in the per-user server bundle (see WebhookSubscriptions.tsx
-// near `historyDateRange` for the rationale: a "since yesterday"
-// choice loses meaning the next day, so date filters stay
-// device-local). If the schema ever grows date-range columns in
-// audit-history-filters.ts, add a third test here in the same
-// pattern; until then there is intentionally nothing to round-trip
-// for that slot.
+// own.
+//
+// Task #603 added a third test for the "From / To" date pickers
+// (Task #481), which are now persisted in the same per-user
+// server bundle as the editor / view-name / action filters.
 //
 // Why this can't be a component / API test:
 //   * The hydration effect in WebhookSubscriptions.tsx (Server-wins
@@ -118,6 +114,15 @@ test.beforeAll(async () => {
       updated_at     TIMESTAMPTZ NOT NULL DEFAULT NOW(),
       PRIMARY KEY (org_id, user_id)
     );
+  `);
+  // Date-bound columns (Task #603), idempotent.
+  await q(`
+    ALTER TABLE webhook_audit_history_filters
+      ADD COLUMN IF NOT EXISTS from_date TEXT NOT NULL DEFAULT ''
+  `);
+  await q(`
+    ALTER TABLE webhook_audit_history_filters
+      ADD COLUMN IF NOT EXISTS to_date TEXT NOT NULL DEFAULT ''
   `);
   // The audit panel's mount also fires the SSE stream which inspects
   // webhook_subscriptions; pre-create that table too so its first
@@ -261,6 +266,8 @@ async function openSubscriptionsPageAndReadServerFilters(
   actorUserId: number | null;
   viewName: string;
   action: string;
+  fromDate: string;
+  toDate: string;
 }> {
   const filtersResp = page.waitForResponse(
     (r) =>
@@ -279,6 +286,8 @@ async function openSubscriptionsPageAndReadServerFilters(
     actorUserId: number | null;
     viewName: string;
     action: string;
+    fromDate: string;
+    toDate: string;
   };
 }
 
@@ -301,9 +310,15 @@ test("session B hydrates the audit-panel filters session A set, and clearing on 
     // baseline. Asserting the GET shape directly catches a regression
     // where the route silently changed its blank shape.
     const seedA = await openSubscriptionsPageAndReadServerFilters(pageA);
-    expect(seedA).toEqual({ actorUserId: null, viewName: "", action: "all" });
+    expect(seedA).toEqual({
+      actorUserId: null, viewName: "", action: "all",
+      fromDate: "", toDate: "",
+    });
     const seedB = await openSubscriptionsPageAndReadServerFilters(pageB);
-    expect(seedB).toEqual({ actorUserId: null, viewName: "", action: "all" });
+    expect(seedB).toEqual({
+      actorUserId: null, viewName: "", action: "all",
+      fromDate: "", toDate: "",
+    });
 
     // Session B's UI starts blank too (no Clear-filters button visible
     // because hasAnyHistoryFilter is false). This is the precondition
@@ -361,6 +376,8 @@ test("session B hydrates the audit-panel filters session A set, and clearing on 
       actorUserId: null,
       viewName: SYNCED_VIEW_NAME,
       action: SYNCED_ACTION_VALUE,
+      fromDate: "",
+      toDate: "",
     });
 
     // ── Session B reloads → mount-time GET returns A's bundle ──────
@@ -374,6 +391,8 @@ test("session B hydrates the audit-panel filters session A set, and clearing on 
       actorUserId: null,
       viewName: SYNCED_VIEW_NAME,
       action: SYNCED_ACTION_VALUE,
+      fromDate: "",
+      toDate: "",
     });
     // The inputs reflect those values on the page itself — proving
     // the hydration effect actually wrote them into component state,
@@ -420,6 +439,8 @@ test("session B hydrates the audit-panel filters session A set, and clearing on 
       actorUserId: null,
       viewName: "",
       action: "all",
+      fromDate: "",
+      toDate: "",
     });
     await expect(pageB.getByTestId("input-shared-view-history-name"))
       .toHaveValue("");
@@ -471,9 +492,15 @@ test("session B hydrates the editor filter session A picks, and a clear on A bla
     // bundle (the self-reset above guarantees this regardless of
     // whether the previous test ran or cleaned up).
     const seedA = await openSubscriptionsPageAndReadServerFilters(pageA);
-    expect(seedA).toEqual({ actorUserId: null, viewName: "", action: "all" });
+    expect(seedA).toEqual({
+      actorUserId: null, viewName: "", action: "all",
+      fromDate: "", toDate: "",
+    });
     const seedB = await openSubscriptionsPageAndReadServerFilters(pageB);
-    expect(seedB).toEqual({ actorUserId: null, viewName: "", action: "all" });
+    expect(seedB).toEqual({
+      actorUserId: null, viewName: "", action: "all",
+      fromDate: "", toDate: "",
+    });
 
     // The actor dropdown is `disabled` until the events/actors query
     // resolves. Wait for it to be enabled BEFORE clicking, otherwise
@@ -519,6 +546,8 @@ test("session B hydrates the editor filter session A picks, and a clear on A bla
       actorUserId: fixtures.adminId,
       viewName: "",
       action: "all",
+      fromDate: "",
+      toDate: "",
     });
 
     // Session B reloads → mount-time GET returns A's bundle. The
@@ -530,6 +559,8 @@ test("session B hydrates the editor filter session A picks, and a clear on A bla
       actorUserId: fixtures.adminId,
       viewName: "",
       action: "all",
+      fromDate: "",
+      toDate: "",
     });
     // The dropdown trigger renders the actor's display name (the
     // `actor_name` column we seeded with ADMIN_FULL_NAME). Asserting
@@ -574,9 +605,149 @@ test("session B hydrates the editor filter session A picks, and a clear on A bla
       actorUserId: null,
       viewName: "",
       action: "all",
+      fromDate: "",
+      toDate: "",
     });
     await expect(pageB.getByTestId("select-shared-view-history-actor"))
       .toContainText(/All editors/i);
+    await expect(
+      pageB.getByTestId("button-shared-view-history-clear-filters"),
+    ).toHaveCount(0);
+  } finally {
+    await ctxA.close();
+    await ctxB.close();
+  }
+});
+
+// Task #603 — cross-device round-trip for the "From / To" date
+// pickers, mirroring the actor-filter test above. Forwards range
+// (from < to) for the realistic admin shape.
+const SYNCED_FROM_DATE = "2026-01-15";
+const SYNCED_TO_DATE = "2026-04-15";
+
+test("session B hydrates the date-range filter session A picks, and a clear on A blanks it on B too", async ({
+  browser,
+}) => {
+  const ctxA: BrowserContext = await browser.newContext();
+  const ctxB: BrowserContext = await browser.newContext();
+  const pageA = await ctxA.newPage();
+  const pageB = await ctxB.newPage();
+
+  try {
+    // Self-reset so this test stands on its own when run in isolation
+    // or after a previous test skipped its terminal DELETE.
+    if (fixtures.adminId) {
+      await q(
+        `DELETE FROM webhook_audit_history_filters WHERE user_id = $1`,
+        [fixtures.adminId],
+      );
+    }
+
+    await Promise.all([login(pageA), login(pageB)]);
+
+    const seedA = await openSubscriptionsPageAndReadServerFilters(pageA);
+    expect(seedA).toEqual({
+      actorUserId: null, viewName: "", action: "all",
+      fromDate: "", toDate: "",
+    });
+    const seedB = await openSubscriptionsPageAndReadServerFilters(pageB);
+    expect(seedB).toEqual({
+      actorUserId: null, viewName: "", action: "all",
+      fromDate: "", toDate: "",
+    });
+
+    await expect(pageB.getByTestId("input-shared-view-history-from"))
+      .toHaveValue("");
+    await expect(pageB.getByTestId("input-shared-view-history-to"))
+      .toHaveValue("");
+    await expect(
+      pageB.getByTestId("button-shared-view-history-clear-filters"),
+    ).toHaveCount(0);
+
+    // Match only the settled PUT carrying both synced dates so the
+    // 400ms push debounce can collapse the from/to flurry first.
+    const settledPut = pageA.waitForResponse(
+      (r) => {
+        if (!r.url().includes("/api/public-api/webhooks/audit-history/filters"))
+          return false;
+        if (r.request().method() !== "PUT") return false;
+        const body = r.request().postData() ?? "";
+        return (
+          body.includes(`"fromDate":"${SYNCED_FROM_DATE}"`)
+          && body.includes(`"toDate":"${SYNCED_TO_DATE}"`)
+        );
+      },
+      { timeout: 20_000 },
+    );
+
+    await pageA
+      .getByTestId("input-shared-view-history-from")
+      .fill(SYNCED_FROM_DATE);
+    await pageA
+      .getByTestId("input-shared-view-history-to")
+      .fill(SYNCED_TO_DATE);
+
+    const putResp = await settledPut;
+    expect(putResp.status()).toBe(200);
+    const putBody = await putResp.json();
+    expect(putBody.filters).toEqual({
+      actorUserId: null,
+      viewName: "",
+      action: "all",
+      fromDate: SYNCED_FROM_DATE,
+      toDate: SYNCED_TO_DATE,
+    });
+
+    const hydratedB = await openSubscriptionsPageAndReadServerFilters(pageB);
+    expect(hydratedB).toEqual({
+      actorUserId: null,
+      viewName: "",
+      action: "all",
+      fromDate: SYNCED_FROM_DATE,
+      toDate: SYNCED_TO_DATE,
+    });
+    // Catches the pre-#603 regression where hydration reset the
+    // date pickers to "" on mount.
+    await expect(pageB.getByTestId("input-shared-view-history-from"))
+      .toHaveValue(SYNCED_FROM_DATE);
+    await expect(pageB.getByTestId("input-shared-view-history-to"))
+      .toHaveValue(SYNCED_TO_DATE);
+    await expect(
+      pageB.getByTestId("button-shared-view-history-clear-filters"),
+    ).toBeVisible({ timeout: 5_000 });
+
+    const deleteResp = pageA.waitForResponse(
+      (r) =>
+        r.url().includes("/api/public-api/webhooks/audit-history/filters")
+        && r.request().method() === "DELETE",
+      { timeout: 15_000 },
+    );
+    await pageA
+      .getByTestId("button-shared-view-history-clear-filters")
+      .click();
+    const delResp = await deleteResp;
+    expect(delResp.status()).toBe(200);
+    expect(await delResp.json()).toEqual({ ok: true });
+    await expect(pageA.getByTestId("input-shared-view-history-from"))
+      .toHaveValue("");
+    await expect(pageA.getByTestId("input-shared-view-history-to"))
+      .toHaveValue("");
+    await expect(
+      pageA.getByTestId("button-shared-view-history-clear-filters"),
+    ).toHaveCount(0);
+
+    const blankedB = await openSubscriptionsPageAndReadServerFilters(pageB);
+    expect(blankedB).toEqual({
+      actorUserId: null,
+      viewName: "",
+      action: "all",
+      fromDate: "",
+      toDate: "",
+    });
+    await expect(pageB.getByTestId("input-shared-view-history-from"))
+      .toHaveValue("");
+    await expect(pageB.getByTestId("input-shared-view-history-to"))
+      .toHaveValue("");
     await expect(
       pageB.getByTestId("button-shared-view-history-clear-filters"),
     ).toHaveCount(0);

@@ -95,6 +95,17 @@ export async function bootstrapAuditHistoryFilters(): Promise<void> {
       PRIMARY KEY (org_id, user_id)
     );
   `);
+  // Date-bound columns are TEXT YYYY-MM-DD (matching <input type="date">);
+  // empty string means "no bound on that side". IF NOT EXISTS keeps existing
+  // rows intact when the columns are added on top of an older schema.
+  await db.execute(sql`
+    ALTER TABLE webhook_audit_history_filters
+      ADD COLUMN IF NOT EXISTS from_date TEXT NOT NULL DEFAULT ''
+  `);
+  await db.execute(sql`
+    ALTER TABLE webhook_audit_history_filters
+      ADD COLUMN IF NOT EXISTS to_date TEXT NOT NULL DEFAULT ''
+  `);
   bootstrapped = true;
   console.log("[PublicAPI] webhook_audit_history_filters table ready");
 }
@@ -105,6 +116,15 @@ export interface AuditHistoryFilters {
   actorUserId: number | null;
   viewName: string;
   action: AuditHistoryAction;
+  // YYYY-MM-DD or "" (= no bound).
+  fromDate: string;
+  toDate: string;
+}
+
+const DATE_INPUT_RE = /^\d{4}-\d{2}-\d{2}$/;
+function normalizeDateInput(v: unknown): string {
+  if (typeof v !== "string") return "";
+  return DATE_INPUT_RE.test(v) ? v : "";
 }
 
 /**
@@ -135,7 +155,9 @@ export function normalizeAuditHistoryFilters(
     typeof v.action === "string" && VALID_ACTIONS.has(v.action as AuditHistoryAction)
       ? (v.action as AuditHistoryAction)
       : "all";
-  return { actorUserId, viewName, action };
+  const fromDate = normalizeDateInput(v.fromDate);
+  const toDate = normalizeDateInput(v.toDate);
+  return { actorUserId, viewName, action, fromDate, toDate };
 }
 
 /**
@@ -149,6 +171,8 @@ export const BLANK_FILTERS: AuditHistoryFilters = {
   actorUserId: null,
   viewName: "",
   action: "all",
+  fromDate: "",
+  toDate: "",
 };
 
 export async function getAuditHistoryFilters(
@@ -156,7 +180,7 @@ export async function getAuditHistoryFilters(
 ): Promise<AuditHistoryFilters> {
   await bootstrapAuditHistoryFilters();
   const r = await db.execute(sql`
-    SELECT actor_user_id, view_name, action
+    SELECT actor_user_id, view_name, action, from_date, to_date
     FROM webhook_audit_history_filters
     WHERE org_id = ${orgId} AND user_id = ${userId}
     LIMIT 1
@@ -165,6 +189,8 @@ export async function getAuditHistoryFilters(
     actor_user_id: number | null;
     view_name: string;
     action: string;
+    from_date: string | null;
+    to_date: string | null;
   }> }).rows[0];
   if (!row) return { ...BLANK_FILTERS };
   return {
@@ -173,6 +199,10 @@ export async function getAuditHistoryFilters(
     action: VALID_ACTIONS.has(row.action as AuditHistoryAction)
       ? (row.action as AuditHistoryAction)
       : "all",
+    // Re-validate on read so rows from older clients (or pre-column
+    // defaults) come back as "" rather than a malformed string.
+    fromDate: normalizeDateInput(row.from_date ?? ""),
+    toDate: normalizeDateInput(row.to_date ?? ""),
   };
 }
 
@@ -183,14 +213,18 @@ export async function setAuditHistoryFilters(
   await bootstrapAuditHistoryFilters();
   await db.execute(sql`
     INSERT INTO webhook_audit_history_filters
-      (org_id, user_id, actor_user_id, view_name, action)
+      (org_id, user_id, actor_user_id, view_name, action,
+       from_date, to_date)
     VALUES
       (${orgId}, ${userId}, ${filters.actorUserId},
-       ${filters.viewName}, ${filters.action})
+       ${filters.viewName}, ${filters.action},
+       ${filters.fromDate}, ${filters.toDate})
     ON CONFLICT (org_id, user_id) DO UPDATE SET
       actor_user_id = EXCLUDED.actor_user_id,
       view_name     = EXCLUDED.view_name,
       action        = EXCLUDED.action,
+      from_date     = EXCLUDED.from_date,
+      to_date       = EXCLUDED.to_date,
       updated_at    = NOW()
   `);
   // Task #486: push the post-write state to every other open tab for
