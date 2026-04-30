@@ -36,6 +36,7 @@ const tabs = [
   { value: "users", label: "Users", icon: <Users className="h-3.5 w-3.5 mr-1.5" /> },
   { value: "departments", label: "Departments", icon: <Layers className="h-3.5 w-3.5 mr-1.5" /> },
   { value: "alert-digest", label: "Alert Digest", icon: <Mail className="h-3.5 w-3.5 mr-1.5" /> },
+  { value: "followup-digest", label: "Follow-up Digest", icon: <Mail className="h-3.5 w-3.5 mr-1.5" /> },
   { value: "purger-digest", label: "Purger Digest", icon: <Mail className="h-3.5 w-3.5 mr-1.5" /> },
 ];
 
@@ -154,6 +155,160 @@ function AlertDigestLogTab() {
                       <td className="px-4 py-2 text-right">{e.alertCount}</td>
                     </tr>
                   ))}
+                </tbody>
+              </table>
+            </div>
+          )}
+        </CardContent>
+      </Card>
+    </div>
+  );
+}
+
+interface FollowupDigestLogDay {
+  digestDate: string;
+  totalRecipients: number;
+  sentCount: number;
+  failedCount: number;
+  skippedCount: number;
+  statusBreakdown: Record<string, number>;
+  overdueTotal: number;
+  upcomingTotal: number;
+  lastSentAt: string;
+}
+
+interface FollowupDigestLogResponse {
+  smtpConfigured: boolean;
+  entries: FollowupDigestLogDay[];
+}
+
+function formatStatusKey(key: string): string {
+  return key.replace(/_/g, " ");
+}
+
+function FollowupDigestLogTab() {
+  const { data, isLoading, error } = useFetch<FollowupDigestLogResponse>(
+    ["crm-followup-digest-log"],
+    "/crm/tasks/followup-digest/log",
+  );
+
+  if (isLoading) {
+    return (
+      <div className="space-y-4">
+        <div className="h-8 w-48 bg-muted animate-pulse rounded" />
+        <div className="h-64 bg-muted animate-pulse rounded-lg" />
+      </div>
+    );
+  }
+
+  if (error) {
+    return (
+      <Card>
+        <CardContent className="p-6 text-sm text-muted-foreground">
+          Failed to load follow-up digest log. You may not have permission to
+          view this section.
+        </CardContent>
+      </Card>
+    );
+  }
+
+  const entries = data?.entries ?? [];
+  const smtpConfigured = data?.smtpConfigured ?? false;
+
+  return (
+    <div className="space-y-6">
+      <Card>
+        <CardHeader>
+          <CardTitle className="flex items-center gap-2">
+            <Mail className="h-4 w-4" /> CRM Follow-up Email Digest
+          </CardTitle>
+          <CardDescription>
+            Daily email digest sent to each rep with overdue follow-up tasks.
+            Use this log to confirm digests are going out and to pinpoint
+            why a particular user didn&apos;t receive theirs.
+          </CardDescription>
+        </CardHeader>
+        <CardContent>
+          {smtpConfigured ? (
+            <div className="flex items-center gap-2 text-sm text-green-700 bg-green-50 border border-green-200 rounded-md px-3 py-2">
+              <Check className="h-4 w-4" />
+              SMTP is configured. Digests can be delivered.
+            </div>
+          ) : (
+            <div className="flex items-start gap-2 text-sm text-amber-800 bg-amber-50 border border-amber-200 rounded-md px-3 py-2">
+              <AlertTriangle className="h-4 w-4 mt-0.5 flex-shrink-0" />
+              <div>
+                <div className="font-medium">SMTP is not configured.</div>
+                <div className="text-xs mt-0.5">
+                  No follow-up digest emails will be sent until{" "}
+                  <code>SMTP_HOST</code>, <code>SMTP_PORT</code>, and{" "}
+                  <code>SMTP_FROM</code> are set on the server.
+                </div>
+              </div>
+            </div>
+          )}
+        </CardContent>
+      </Card>
+
+      <Card data-testid="card-followup-digest-log">
+        <CardHeader>
+          <CardTitle>Recent Runs</CardTitle>
+          <CardDescription>
+            One row per day for the last {entries.length === 0 ? "" : entries.length + " "}
+            day{entries.length === 1 ? "" : "s"} of digest activity in your
+            organisation. &ldquo;Skipped&rdquo; covers users with no email,
+            users already sent their digest, runs while email is disabled,
+            and users with no overdue tasks at send-time.
+          </CardDescription>
+        </CardHeader>
+        <CardContent className="p-0">
+          {entries.length === 0 ? (
+            <p className="text-sm text-muted-foreground text-center py-8" data-testid="text-followup-digest-empty">
+              No follow-up digests have been recorded yet.
+            </p>
+          ) : (
+            <div className="overflow-x-auto">
+              <table className="w-full text-sm" data-testid="table-followup-digest-log">
+                <thead className="bg-muted/50 text-xs uppercase text-muted-foreground">
+                  <tr>
+                    <th className="text-left font-medium px-4 py-2">Digest Date (UTC)</th>
+                    <th className="text-left font-medium px-4 py-2">Last Run</th>
+                    <th className="text-right font-medium px-4 py-2">Recipients</th>
+                    <th className="text-right font-medium px-4 py-2">Sent</th>
+                    <th className="text-right font-medium px-4 py-2">Failed</th>
+                    <th className="text-right font-medium px-4 py-2">Skipped</th>
+                    <th className="text-right font-medium px-4 py-2">Overdue / Upcoming</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {entries.map(e => {
+                    const skippedDetail = Object.entries(e.statusBreakdown)
+                      .filter(([k]) => k !== "sent" && k !== "send_failed")
+                      .map(([k, v]) => `${formatStatusKey(k)}: ${v}`)
+                      .join(", ");
+                    return (
+                      <tr key={e.digestDate} className="border-t" data-testid={`row-followup-digest-${e.digestDate}`}>
+                        <td className="px-4 py-2 font-medium">{e.digestDate}</td>
+                        <td className="px-4 py-2 text-muted-foreground">
+                          {new Date(e.lastSentAt).toLocaleString()}
+                        </td>
+                        <td className="px-4 py-2 text-right">{e.totalRecipients}</td>
+                        <td className="px-4 py-2 text-right text-emerald-700">{e.sentCount}</td>
+                        <td className={`px-4 py-2 text-right ${e.failedCount > 0 ? "text-destructive font-medium" : ""}`}>
+                          {e.failedCount}
+                        </td>
+                        <td
+                          className="px-4 py-2 text-right text-muted-foreground"
+                          title={skippedDetail || undefined}
+                        >
+                          {e.skippedCount}
+                        </td>
+                        <td className="px-4 py-2 text-right text-muted-foreground">
+                          {e.overdueTotal} / {e.upcomingTotal}
+                        </td>
+                      </tr>
+                    );
+                  })}
                 </tbody>
               </table>
             </div>
@@ -1260,6 +1415,7 @@ export default function Administration() {
           <AlertDigestLogTab />
         </div>
       )}
+      {activeTab === "followup-digest" && <FollowupDigestLogTab />}
       {activeTab === "purger-digest" && (
         <div className="space-y-6">
           <PurgerDigestTab />

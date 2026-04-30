@@ -42,6 +42,8 @@ import {
   crmHealthRecomputeAllLimiter,
 } from "../middleware/rate-limit";
 import { seedCrmForOrg, _resetCrmSeedCache } from "../services/crm-seed";
+import { listFollowupDigestLog } from "../services/crm/followupDigestService";
+import { isEmailConfigured } from "../services/email";
 import {
   buildPreviousSnapshotMap,
   getAccountHealthSnapshot,
@@ -990,6 +992,58 @@ router.get("/crm/tasks/my-followups", async (req, res) => {
     limit,
     offset,
   });
+});
+
+/**
+ * GET /api/crm/tasks/followup-digest/log
+ *
+ * Admin readout of the daily CRM follow-up digest log. Returns a per-day
+ * rollup (most recent first) of how many recipients each run targeted,
+ * how many were actually emailed, how many failed, and how many were
+ * skipped (and for what reason). Powers the "Follow-up Digest" panel on
+ * the admin page so admins debugging "why didn't I get the email this
+ * morning?" don't have to query the database directly.
+ *
+ * Query params:
+ *   - `days` (1..90, default 14): inclusive lookback window.
+ *
+ * Response shape:
+ *   {
+ *     smtpConfigured: boolean,
+ *     entries: [{ digestDate, totalRecipients, sentCount, failedCount,
+ *                 skippedCount, statusBreakdown, overdueTotal,
+ *                 upcomingTotal, lastSentAt }]
+ *   }
+ *
+ * Authorization: org_admin / super_admin only. Tenant-scoped to the
+ * caller's `orgId` — an admin from one tenant cannot see another
+ * tenant's digest history. Mirrors the pattern of the admin alert
+ * digest log endpoint.
+ */
+router.get("/crm/tasks/followup-digest/log", async (req, res) => {
+  const orgId = requireUserOrgId(req, res); if (orgId === null) return;
+  const role = req.user?.role;
+  if (role !== "org_admin" && role !== "super_admin") {
+    res.status(403).json({
+      error: "Only org admins can view the follow-up digest log",
+    });
+    return;
+  }
+  const rawDays = Number(req.query.days);
+  const days = Number.isFinite(rawDays) && rawDays > 0
+    ? Math.min(Math.floor(rawDays), 90)
+    : 14;
+
+  try {
+    const entries = await listFollowupDigestLog(orgId, days);
+    res.json({
+      smtpConfigured: isEmailConfigured(),
+      entries,
+    });
+  } catch (e: unknown) {
+    const err = e as Error;
+    res.status(500).json({ error: err.message });
+  }
 });
 
 /**

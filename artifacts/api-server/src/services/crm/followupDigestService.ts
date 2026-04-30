@@ -427,12 +427,26 @@ async function recordSend(opts: RecordSendOpts): Promise<void> {
   // Idempotency key includes org_id so a user with assignments in two
   // orgs doesn't get one org's send suppressed because the other was
   // recorded first the same UTC day.
+  //
+  // ON CONFLICT DO UPDATE so the latest attempt's outcome wins. This
+  // matters for the admin readout (Task #630): if today's first run
+  // recorded `send_failed` and a later run succeeded, the user-visible
+  // log should report `sent`, not the stale failure. Idempotency for
+  // *delivery* is still enforced separately by `alreadySentToday`,
+  // which only short-circuits when the existing row is `status='sent'`
+  // — so a previously-failed row will be retried, then upserted to
+  // `sent` here.
   await db.execute(sql`
     INSERT INTO crm_followup_digest_log
-      (digest_date, org_id, user_id, overdue_count, upcoming_count, status)
+      (digest_date, org_id, user_id, overdue_count, upcoming_count, status, sent_at)
     VALUES (${opts.digestDate}::date, ${opts.orgId}, ${opts.userId},
-            ${opts.overdueCount}, ${opts.upcomingCount}, ${opts.status})
-    ON CONFLICT (digest_date, org_id, user_id) DO NOTHING
+            ${opts.overdueCount}, ${opts.upcomingCount}, ${opts.status}, NOW())
+    ON CONFLICT (digest_date, org_id, user_id)
+    DO UPDATE SET
+      status = EXCLUDED.status,
+      overdue_count = EXCLUDED.overdue_count,
+      upcoming_count = EXCLUDED.upcoming_count,
+      sent_at = EXCLUDED.sent_at
   `);
 }
 
@@ -481,7 +495,10 @@ export async function runFollowupDigest(opts?: {
     if (p.overdue.length === 0) {
       // The SQL filters by membership in (status='overdue'), so this
       // branch only fires if a row was deleted between the membership
-      // sub-select and the main pull. Skip silently.
+      // sub-select and the main pull. Skip silently — the race is
+      // benign and persisting a "no overdue" row would be misleading
+      // in the admin readout (the user *did* have overdue work when
+      // we computed who to email).
       results.push({
         status: "skipped_no_overdue",
         userId: p.userId,
@@ -493,6 +510,16 @@ export async function runFollowupDigest(opts?: {
     }
 
     if (!emailEnabled) {
+      // Persist so the admin readout can explain "the digest was off
+      // for the whole org today" without a separate audit surface.
+      await recordSend({
+        digestDate,
+        userId: p.userId,
+        orgId: p.orgId,
+        overdueCount: p.overdue.length,
+        upcomingCount: p.upcoming.length,
+        status: "skipped_email_disabled_org",
+      });
       results.push({
         status: "skipped_email_disabled_org",
         userId: p.userId,
@@ -504,6 +531,16 @@ export async function runFollowupDigest(opts?: {
     }
 
     if (!p.email || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(p.email)) {
+      // Persist so the admin readout can answer "why didn't user X
+      // get the email?" by surfacing the missing-email reason.
+      await recordSend({
+        digestDate,
+        userId: p.userId,
+        orgId: p.orgId,
+        overdueCount: p.overdue.length,
+        upcomingCount: p.upcoming.length,
+        status: "skipped_no_email",
+      });
       results.push({
         status: "skipped_no_email",
         userId: p.userId,
@@ -515,6 +552,9 @@ export async function runFollowupDigest(opts?: {
     }
 
     if (!opts?.force && (await alreadySentToday(digestDate, p.orgId, p.userId))) {
+      // Don't persist — this is the idempotency short-circuit; the
+      // existing 'sent' row is already in the log and re-recording
+      // would either be a no-op or overwrite the canonical status.
       results.push({
         status: "skipped_already_sent",
         userId: p.userId,
@@ -538,6 +578,19 @@ export async function runFollowupDigest(opts?: {
       ok = false;
     }
     if (!ok) {
+      // Persist the failure so admins can see in the readout that the
+      // digest was attempted but bounced. A subsequent successful
+      // attempt the same day will UPSERT this row to 'sent' (see
+      // `recordSend`), so the readout always reflects the latest
+      // outcome.
+      await recordSend({
+        digestDate,
+        userId: p.userId,
+        orgId: p.orgId,
+        overdueCount: p.overdue.length,
+        upcomingCount: p.upcoming.length,
+        status: "send_failed",
+      });
       results.push({
         status: "send_failed",
         userId: p.userId,
@@ -579,4 +632,142 @@ export async function runFollowupDigest(opts?: {
 /** Test hook — exposed so the digest log table can be reset between specs. */
 export function __resetLogTableReadyForTests(): void {
   logTableReady = null;
+}
+
+// ---------------------------------------------------------------------------
+// Admin-facing log readout (Task #630)
+// ---------------------------------------------------------------------------
+//
+// Each `crm_followup_digest_log` row is `(digest_date, org_id, user_id,
+// status, ...)` — i.e. one row per recipient per day per org. Admins
+// debugging "did the digest go out today?" want a per-day rollup, not a
+// dump of every recipient row, so the readout aggregates by `digest_date`
+// (scoped to the caller's org) and breaks the row count down by status.
+
+export interface FollowupDigestLogDay {
+  /** ISO `YYYY-MM-DD` (UTC) the digest was scheduled for. */
+  digestDate: string;
+  /** Total number of (user, day) rows recorded for that date. */
+  totalRecipients: number;
+  /** Number of rows whose `status = 'sent'` (digests actually delivered). */
+  sentCount: number;
+  /** Number of rows whose `status = 'send_failed'`. */
+  failedCount: number;
+  /**
+   * Number of rows whose `status` starts with `skipped_*` (no email,
+   * already sent, email-disabled, no overdue, etc.). Aggregated so the
+   * UI can show a single "skipped" column without listing every reason.
+   */
+  skippedCount: number;
+  /**
+   * Detailed per-status breakdown (e.g. `sent: 10`, `send_failed: 1`,
+   * `skipped_no_email: 2`). Useful for a tooltip / drill-down.
+   */
+  statusBreakdown: Record<string, number>;
+  /** Sum of `overdue_count` across all rows for that date. */
+  overdueTotal: number;
+  /** Sum of `upcoming_count` across all rows for that date. */
+  upcomingTotal: number;
+  /** Most recent `sent_at` across all rows for that date (ISO string). */
+  lastSentAt: string;
+}
+
+/**
+ * Admin readout of the daily follow-up digest log.
+ *
+ * Returns one entry per `digest_date` (most recent first), aggregating
+ * the per-recipient rows in `crm_followup_digest_log` so admins can see
+ * at a glance whether digests went out, how many recipients each run
+ * targeted, and what the most common skip / failure reasons were.
+ *
+ * Tenant-scoped: only rows whose `org_id` matches the caller's org are
+ * included. Callers should already have been gated to org/super admin
+ * by the route layer.
+ */
+export async function listFollowupDigestLog(
+  orgId: number,
+  days = 14,
+): Promise<FollowupDigestLogDay[]> {
+  await ensureLogTable();
+  const safeDays = Math.min(Math.max(1, Math.floor(days)), 90);
+  // Compute the inclusive lower-bound date in JS so the SQL stays simple
+  // and we don't depend on the DB's CURRENT_DATE timezone (the digest
+  // itself keys off the JS-computed UTC date string in `runFollowupDigest`,
+  // so we match that here).
+  const cutoff = new Date(Date.now() - (safeDays - 1) * 24 * 60 * 60 * 1000)
+    .toISOString()
+    .slice(0, 10);
+
+  const r = await db.execute(sql`
+    SELECT digest_date, status,
+           COUNT(*)::int                AS row_count,
+           SUM(overdue_count)::int      AS overdue_total,
+           SUM(upcoming_count)::int     AS upcoming_total,
+           MAX(sent_at)                 AS last_sent_at
+      FROM crm_followup_digest_log
+     WHERE org_id = ${orgId}
+       AND digest_date >= ${cutoff}::date
+     GROUP BY digest_date, status
+     ORDER BY digest_date DESC, status ASC
+  `);
+
+  type SqlRow = {
+    digest_date: string | Date;
+    status: string;
+    row_count: number;
+    overdue_total: number | null;
+    upcoming_total: number | null;
+    last_sent_at: string | Date;
+  };
+
+  const byDate = new Map<string, FollowupDigestLogDay>();
+  for (const raw of r.rows as SqlRow[]) {
+    const dateStr =
+      raw.digest_date instanceof Date
+        ? raw.digest_date.toISOString().slice(0, 10)
+        : String(raw.digest_date).slice(0, 10);
+    const status = String(raw.status);
+    const rowCount = Number(raw.row_count) || 0;
+    const overdueTotal = Number(raw.overdue_total) || 0;
+    const upcomingTotal = Number(raw.upcoming_total) || 0;
+    const sentAtIso =
+      raw.last_sent_at instanceof Date
+        ? raw.last_sent_at.toISOString()
+        : new Date(String(raw.last_sent_at)).toISOString();
+
+    let bucket = byDate.get(dateStr);
+    if (!bucket) {
+      bucket = {
+        digestDate: dateStr,
+        totalRecipients: 0,
+        sentCount: 0,
+        failedCount: 0,
+        skippedCount: 0,
+        statusBreakdown: {},
+        overdueTotal: 0,
+        upcomingTotal: 0,
+        lastSentAt: sentAtIso,
+      };
+      byDate.set(dateStr, bucket);
+    }
+    bucket.totalRecipients += rowCount;
+    bucket.overdueTotal += overdueTotal;
+    bucket.upcomingTotal += upcomingTotal;
+    bucket.statusBreakdown[status] =
+      (bucket.statusBreakdown[status] ?? 0) + rowCount;
+    if (status === "sent") {
+      bucket.sentCount += rowCount;
+    } else if (status === "send_failed") {
+      bucket.failedCount += rowCount;
+    } else {
+      // Everything else (`skipped_*`) rolls into the skipped bucket so
+      // the UI can show one column with a tooltip drill-down.
+      bucket.skippedCount += rowCount;
+    }
+    if (sentAtIso > bucket.lastSentAt) bucket.lastSentAt = sentAtIso;
+  }
+
+  return [...byDate.values()].sort((a, b) =>
+    a.digestDate < b.digestDate ? 1 : a.digestDate > b.digestDate ? -1 : 0,
+  );
 }
