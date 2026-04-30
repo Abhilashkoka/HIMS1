@@ -7,6 +7,7 @@ import {
   publishPresenceOp,
   type PresenceOp,
 } from "../../realtime/presenceBus";
+import { logger } from "../../lib/logger";
 import { evaluatePurgerFailureAlert } from "./purger-failure-alerts";
 
 // Realtime channel name used to push shared-view edit/delete notifications
@@ -3214,6 +3215,86 @@ const presenceMap = new Map<string, Map<number, PresenceEntry>>();
 const PRESENCE_TTL_MS = 12_000;
 const PRESENCE_SWEEP_INTERVAL_MS = 5_000;
 
+// ── Release-path observability (Task #684) ───────────────────────────
+//
+// Two release paths can drop a "X is editing this shared view" presence
+// row, and the badge clearing felt-instant vs felt-laggy depends on
+// which one fires:
+//
+//   - FAST PATH (~1s): Task #623's SSE-close hook calls
+//     clearAllSharedViewPresenceForUser() once the cross-replica lease
+//     confirms this was the user's last live stream. This is what makes
+//     a closed tab's editor row vanish from peer admins' chip badges
+//     within ~1s of the tab dying.
+//
+//   - SLOW SAFETY NET (~12-17s): the periodic sweeper below evicts any
+//     entry whose lastSeenAt is older than PRESENCE_TTL_MS. Always
+//     running on every replica so a dropped publisher still gets
+//     cleaned up; in steady state it should rarely have anything to
+//     remove because the fast path beat it to the row.
+//
+// We expose lifetime per-replica counters (and pino-structured logs at
+// each tick) so admins can spot a regression where the fast path
+// silently stops firing — in that case the sweeper share creeps from
+// "a small minority" toward 100%, which is the canary that the badge
+// will start feeling sluggish for users.
+//
+// HEALTHY RATIO: in normal operation almost every release should come
+// from the fast path. The sweeper handling >5% of releases over a
+// rolling window means the fast path has regressed — likely an SSE
+// close hook that no longer reaches releaseAndMaybeClear, or a lease
+// release that fails such that wasLast never resolves true. The
+// sweeper handling 100% means the fast path is broken outright.
+//
+// Counters are per-replica and reset on process restart. Surfaced via
+// getSharedViewPresenceReleaseCounters() and the
+// /public-api/system/presence-release-stats endpoint so an admin
+// dashboard or external monitor can poll without parsing logs.
+let presenceReleasesFastPath = 0;
+let presenceReleasesTtlSweep = 0;
+
+export interface SharedViewPresenceReleaseCounters {
+  // Lifetime count of presence rows released via the SSE-close fast
+  // path (Task #623). Each call to clearAllSharedViewPresenceForUser
+  // increments this by the number of rows it actually removed —
+  // candidates that were already gone (e.g. the sweeper beat us to
+  // it) don't count.
+  fastPath: number;
+  // Lifetime count of presence rows evicted by the TTL sweeper.
+  ttlSweep: number;
+  // Sum of the two above. Convenient for the consumer so the ratio
+  // calculation isn't subtly off-by-one if a release lands between
+  // reading the two fields.
+  total: number;
+  // Fraction of total releases handled by the sweeper. 0 when there
+  // have been no releases yet so a brand-new replica doesn't render
+  // as 100% sweeper. Range [0, 1]; >0.05 over a rolling window is
+  // the canary that the fast path has regressed.
+  sweeperShare: number;
+  // Wall-clock instant the counters were last reset (process start
+  // or test reset). ISO 8601 so the consumer can reason about how
+  // long the sample window is without separately reading uptime.
+  since: string;
+}
+
+let presenceReleaseCountersSinceMs = Date.now();
+
+/**
+ * Snapshot the current per-replica release counters. Cheap — pure
+ * in-memory read with no DB or network access. Counters are
+ * monotonically increasing within a process; restart resets them.
+ */
+export function getSharedViewPresenceReleaseCounters(): SharedViewPresenceReleaseCounters {
+  const total = presenceReleasesFastPath + presenceReleasesTtlSweep;
+  return {
+    fastPath: presenceReleasesFastPath,
+    ttlSweep: presenceReleasesTtlSweep,
+    total,
+    sweeperShare: total > 0 ? presenceReleasesTtlSweep / total : 0,
+    since: new Date(presenceReleaseCountersSinceMs).toISOString(),
+  };
+}
+
 function presenceKey(orgId: number, viewName: string): string {
   return `${orgId}::${viewName}`;
 }
@@ -3541,11 +3622,36 @@ export function clearAllSharedViewPresenceForUser(opts: {
     if (!k.startsWith(prefix)) continue;
     if (m.has(userId)) viewNames.push(k.slice(prefix.length));
   }
+  let removedCount = 0;
   for (const viewName of viewNames) {
     const removed = applyLocalPresenceClear({ orgId, userId, viewName });
     if (!removed) continue;
+    removedCount++;
     emitPresenceChange(orgId, viewName);
     publishPresenceOp({ kind: "clear", orgId, userId, viewName });
+  }
+  // Task #684: count + log the fast-path releases so admins can spot
+  // a regression where this hook stops firing and the badge falls
+  // back to the slow safety-net sweeper. We only emit a log when at
+  // least one row was actually removed — bookkeeping calls (e.g.
+  // releaseAndMaybeClear firing for a user who never had a presence
+  // ping) are silent so the log isn't drowned out by noise on tabs
+  // that opened the SSE without ever opening a Save dialog.
+  if (removedCount > 0) {
+    presenceReleasesFastPath += removedCount;
+    logger.info(
+      {
+        path: "fast",
+        orgId,
+        userId,
+        removed: removedCount,
+        counters: {
+          fastPath: presenceReleasesFastPath,
+          ttlSweep: presenceReleasesTtlSweep,
+        },
+      },
+      "[PublicAPI] shared-view presence released via SSE-close fast path",
+    );
   }
 }
 
@@ -3607,12 +3713,18 @@ export function startSharedViewPresenceSweeper(): void {
   if (presenceSweepTimer) return;
   presenceSweepTimer = setInterval(() => {
     const now = Date.now();
+    // Track per-tick eviction count so the structured log records the
+    // batch size for this sweep — easier to spot a regression where
+    // the sweeper suddenly handles dozens of releases per tick than
+    // to reconstruct that from per-row deltas of the lifetime counter.
+    let evictedThisTick = 0;
     for (const [key, m] of presenceMap.entries()) {
       let changed = false;
       for (const [uid, entry] of m.entries()) {
         if (now - entry.lastSeenAt > PRESENCE_TTL_MS) {
           m.delete(uid);
           changed = true;
+          evictedThisTick++;
         }
       }
       if (m.size === 0) presenceMap.delete(key);
@@ -3623,6 +3735,27 @@ export function startSharedViewPresenceSweeper(): void {
         const viewName = key.slice(sep + 2);
         if (Number.isFinite(orgId)) emitPresenceChange(orgId, viewName);
       }
+    }
+    // Task #684: bump + log the safety-net counter only when we
+    // actually evicted something. The sweeper ticks every 5s; logging
+    // an empty tick would drown the log out and make the >5%-share
+    // canary harder to eyeball. A non-zero tick is itself a signal —
+    // in steady state the SSE-close fast path (Task #623) should
+    // beat us to almost every row, so consistent non-zero ticks mean
+    // the fast path has likely regressed.
+    if (evictedThisTick > 0) {
+      presenceReleasesTtlSweep += evictedThisTick;
+      logger.info(
+        {
+          path: "ttl",
+          evicted: evictedThisTick,
+          counters: {
+            fastPath: presenceReleasesFastPath,
+            ttlSweep: presenceReleasesTtlSweep,
+          },
+        },
+        "[PublicAPI] shared-view presence evicted by TTL safety-net sweeper",
+      );
     }
   }, PRESENCE_SWEEP_INTERVAL_MS);
   if (typeof presenceSweepTimer.unref === "function") presenceSweepTimer.unref();
@@ -3638,6 +3771,13 @@ export function stopSharedViewPresenceSweeper(): void {
 /** Test-only: wipe all presence state. */
 export function __resetSharedViewPresenceForTests(): void {
   presenceMap.clear();
+  // Reset the release counters too so tests that assert on the
+  // fast/ttl split start from a known zero baseline; the `since`
+  // marker shifts to "now" so the wire payload's age field is
+  // meaningful rather than reaching back to module-load time.
+  presenceReleasesFastPath = 0;
+  presenceReleasesTtlSweep = 0;
+  presenceReleaseCountersSinceMs = Date.now();
 }
 
 /**

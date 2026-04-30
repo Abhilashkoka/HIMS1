@@ -24,7 +24,11 @@ import {
   getApiSystemInfo,
   checkSystemHealth,
   getRecentErrorCounts,
+  getSharedViewPresenceReleaseCounters,
 } from "../services/public-api/system-status";
+import {
+  __resetSharedViewPresenceForTests,
+} from "../services/public-api/saved-views";
 import {
   recordResponseOutcomes,
   recordServerError,
@@ -692,5 +696,71 @@ describe("Task #608: GET /public-api/system/recent-errors", () => {
       if (prev === undefined) delete process.env["API_REPLICA_ID"];
       else process.env["API_REPLICA_ID"] = prev;
     }
+  });
+});
+
+// Task #684: route-level coverage for the presence release-stats endpoint.
+// The unit test in webhook-shared-view-presence-release-counters.test.ts
+// proves the in-memory counter logic; this layer pins down the wire
+// shape, so a future refactor that drops a field or changes the route
+// path is caught at the HTTP boundary.
+describe("Task #684: GET /public-api/system/presence-release-stats", () => {
+  let server: http.Server;
+  let baseUrl: string;
+
+  beforeAll(async () => {
+    const app = makeApp();
+    server = http.createServer(app);
+    await new Promise<void>((resolve) => server.listen(0, resolve));
+    const addr = server.address();
+    if (addr && typeof addr === "object") {
+      baseUrl = `http://127.0.0.1:${addr.port}`;
+    }
+  });
+
+  afterAll(async () => {
+    await new Promise<void>((resolve) => server.close(() => resolve()));
+  });
+
+  beforeEach(() => {
+    // Each route-level test starts from zeroed counters so cross-test
+    // bleed (e.g. a sibling presence test that ran in the same worker)
+    // can never make this suite assert against an inflated baseline.
+    __resetSharedViewPresenceForTests();
+  });
+
+  it("returns 200 with the documented payload shape and a zero baseline", async () => {
+    const res = await request(baseUrl).get("/api/public-api/system/presence-release-stats");
+    expect(res.status).toBe(200);
+    expect(Object.keys(res.body).sort()).toEqual([
+      "fastPath",
+      "since",
+      "sweeperShare",
+      "total",
+      "ttlSweep",
+    ]);
+    expect(res.body.fastPath).toBe(0);
+    expect(res.body.ttlSweep).toBe(0);
+    expect(res.body.total).toBe(0);
+    // sweeperShare must be 0 — not NaN — when total is 0 so a brand-
+    // new replica's response doesn't render as 100% sweeper on the
+    // admin dashboard.
+    expect(res.body.sweeperShare).toBe(0);
+    expect(typeof res.body.since).toBe("string");
+    expect(Number.isFinite(new Date(res.body.since).getTime())).toBe(true);
+  });
+
+  it("agrees with the in-process snapshot helper", async () => {
+    const direct = getSharedViewPresenceReleaseCounters();
+    const res = await request(baseUrl).get("/api/public-api/system/presence-release-stats");
+    expect(res.status).toBe(200);
+    // The route MUST hand back exactly the same numeric counters the
+    // helper exposes — anything else means we're computing the value
+    // twice and they could drift. `since` is allowed to be slightly
+    // newer because the helper call above was on a different tick.
+    expect(res.body.fastPath).toBe(direct.fastPath);
+    expect(res.body.ttlSweep).toBe(direct.ttlSweep);
+    expect(res.body.total).toBe(direct.total);
+    expect(res.body.sweeperShare).toBe(direct.sweeperShare);
   });
 });

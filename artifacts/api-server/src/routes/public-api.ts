@@ -95,6 +95,7 @@ import {
   getApiSystemInfo,
   checkSystemHealth,
   getRecentErrorCounts,
+  getSharedViewPresenceReleaseCounters,
 } from "../services/public-api/system-status";
 import { authenticateToken } from "../middleware/auth";
 import emitter from "../realtime/realtimeEmitter";
@@ -2529,6 +2530,32 @@ router.get(
   requireRole("org_admin", "super_admin", "branch_admin"),
   async (_req, res) => {
     res.json(getRecentErrorCounts());
+  }
+);
+
+// Task #684 — surfaces lifetime per-replica counts of shared-view
+// editor-presence releases, split by which path actually fired:
+//   - fastPath: SSE-close hook (Task #623) released the row within
+//     ~1s of the editor's tab dying. This is the path that makes the
+//     "X is editing" badge feel instant for peer admins.
+//   - ttlSweep: the 12s TTL safety-net sweeper had to evict the row
+//     because the fast path didn't get to it in time.
+// `sweeperShare` is `ttlSweep / total` (0 when `total === 0` so a
+// brand-new replica doesn't render as 100% sweeper). In healthy
+// operation the sweeper share should be a small minority — see
+// services/public-api/saved-views.ts for the >5% canary rule.
+// Counters reset on process restart and are per-replica, so an
+// admin dashboard polling this endpoint should query each replica
+// it knows about (or accept that the snapshot it sees is for
+// whichever replica the load balancer picked). DB-free and tiny so
+// it's safe to poll on a short interval. Admin-only — same role
+// gate as the rest of /public-api/system/*.
+router.get(
+  "/public-api/system/presence-release-stats",
+  requireAuth,
+  requireRole("org_admin", "super_admin", "branch_admin"),
+  async (_req, res) => {
+    res.json(getSharedViewPresenceReleaseCounters());
   }
 );
 

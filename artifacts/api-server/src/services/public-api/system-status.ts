@@ -37,10 +37,24 @@ import {
   getRecentErrorCounts,
   type RecentErrorCounts,
 } from "../../middleware/request-log";
+import {
+  getSharedViewPresenceReleaseCounters,
+  type SharedViewPresenceReleaseCounters,
+} from "./saved-views";
 
 // Re-exported so callers have a single import surface for system-status helpers.
 export { getRecentErrorCounts };
 export type { RecentErrorCounts };
+
+// Task #684 — re-exported alongside the rest of the system-status
+// helpers so the route layer has one import for "anything you'd put
+// on the /admin/system page". Surfaces the per-replica fast-path vs
+// safety-net sweeper counters for shared-view presence releases. See
+// saved-views.ts for the healthy-ratio rule of thumb (sweeper share
+// should stay a small minority; >5% over a rolling window is the
+// canary that the SSE-close fast path has regressed).
+export { getSharedViewPresenceReleaseCounters };
+export type { SharedViewPresenceReleaseCounters };
 
 const API_PROCESS_STARTED_AT_MS = Date.now();
 
