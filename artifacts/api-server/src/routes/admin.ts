@@ -36,6 +36,9 @@ import {
   listPurgerAlertState,
   runPurgerAlertTest,
 } from "../services/webhook-purger-alert";
+import {
+  listFilterRescueDigestLog,
+} from "../services/webhook-filter-rescue-digest";
 import { isEmailConfigured } from "../services/email";
 import { getQueueAdapter } from "../lib/queue";
 import { runDatabaseBackup, listRecentBackups } from "../services/backup";
@@ -920,6 +923,25 @@ router.get("/admin/webhook-purger-digest-log", ...adminOnly, async (req, res) =>
     const limit = Number.isFinite(limitRaw) && limitRaw > 0 ? limitRaw : 20;
     const entries = await listPurgerDigestLog(limit);
     res.json({ smtpConfigured: isEmailConfigured(), entries });
+  } catch (err) { dbError(res, err); }
+});
+
+// Task #600: surface the per-send rows from
+// `webhook_filter_rescue_digest_log` so admins can confirm "yes, the
+// Tuesday digest went out" without grepping server logs. The underlying
+// helper (`listFilterRescueDigestLog`) writes one row per (org_id,
+// period_id) for every send AND every intentional skip
+// ("skipped_no_events", "skipped_no_recipients", …), so this endpoint
+// returns the most recent N rows in send order. Read-only — no
+// idempotency state is touched here. Same shape/limit handling as the
+// purger digest log endpoint above so the admin UI can reuse the same
+// rendering pattern.
+router.get("/admin/webhook-filter-rescue-digest-log", ...adminOnly, async (req, res) => {
+  try {
+    const limitRaw = Number(req.query.limit);
+    const limit = Number.isFinite(limitRaw) && limitRaw > 0 ? limitRaw : 20;
+    const entries = await listFilterRescueDigestLog(limit);
+    res.json({ entries });
   } catch (err) { dbError(res, err); }
 });
 

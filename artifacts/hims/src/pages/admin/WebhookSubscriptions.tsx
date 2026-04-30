@@ -7479,6 +7479,34 @@ export default function WebhookSubscriptions() {
     enabled: isOrgAdmin,
   });
 
+  // Task #600 — recent send rows from `webhook_filter_rescue_digest_log`,
+  // populated every time the weekly filter dead-end digest scheduler
+  // ticks (see `tickFilterRescueDigest`). One row per (org, weekly
+  // period), recording successful sends AND intentional skips
+  // ("no events", "no recipients", "already sent", …) so admins can
+  // confirm "yes, the Tuesday digest went out" — or "yes, it was
+  // intentionally suppressed because no events landed this week" —
+  // without grepping server logs. Org-admin only: matches the route
+  // role gate (`adminOnly`) and the digest itself, which is org-wide
+  // notification configuration.
+  const filterRescueDigestLogQuery = useQuery<{
+    entries: Array<{
+      orgId: number;
+      periodId: string;
+      comboCount: number;
+      deliveriesTotal: number;
+      subscriptionsTotal: number;
+      recipientCount: number;
+      status: string;
+      sentAt: string;
+    }>;
+  }>({
+    queryKey: ["admin-webhook-filter-rescue-digest-log"],
+    queryFn: () => jsonFetch("/admin/webhook-filter-rescue-digest-log?limit=20"),
+    enabled: isOrgAdmin,
+    refetchInterval: 60_000,
+  });
+
   // Task #500 — current snooze/mute state for the two purger failure
   // alerts. Polled at the same cadence as the retention queries so
   // the snooze countdown stays roughly fresh without a separate ticker.
@@ -9264,6 +9292,132 @@ export default function WebhookSubscriptions() {
                 data-testid="text-filter-rescue-top-empty"
               >
                 No filter dead-ends recorded in the last 30 days.
+              </p>
+            )}
+          </CardContent>
+        </Card>
+      ) : null}
+
+      {/*
+        Task #600 — recent send rows from the weekly filter dead-end
+        digest scheduler (`webhook_filter_rescue_digest_log`). Sits
+        directly under the live "Filter dead-ends (last 30 days)"
+        card so an admin reading the panel can flick their eyes down
+        to confirm the matching weekly email actually went out (or
+        was intentionally suppressed). Org-admin only — matches the
+        route role gate and the digest config surface above.
+      */}
+      {isOrgAdmin ? (
+        <Card data-testid="card-webhook-filter-rescue-digest-log">
+          <CardHeader>
+            <CardTitle className="flex items-center gap-2">
+              <Clock className="h-5 w-5" /> Filter dead-end digest history
+            </CardTitle>
+            <CardDescription>
+              Each weekly tick of the filter dead-end digest writes one
+              row per org — successful sends and intentional skips
+              ("no events", "no recipients", …) alike. Use this to
+              confirm the most recent digest landed without grepping
+              server logs.
+            </CardDescription>
+          </CardHeader>
+          <CardContent>
+            {filterRescueDigestLogQuery.isLoading ? (
+              <p
+                className="text-sm text-muted-foreground"
+                data-testid="text-filter-rescue-digest-log-loading"
+              >
+                Loading digest history…
+              </p>
+            ) : filterRescueDigestLogQuery.isError ? (
+              <p
+                className="text-sm text-destructive"
+                data-testid="text-filter-rescue-digest-log-error"
+              >
+                Failed to load digest history.
+              </p>
+            ) : filterRescueDigestLogQuery.data &&
+              filterRescueDigestLogQuery.data.entries.length > 0 ? (
+              <div className="overflow-x-auto">
+                <table
+                  className="w-full text-sm"
+                  data-testid="table-filter-rescue-digest-log"
+                >
+                  <thead>
+                    <tr className="text-xs text-muted-foreground border-b">
+                      <th className="text-left font-medium px-2 py-2">Org</th>
+                      <th className="text-left font-medium px-2 py-2">Period</th>
+                      <th className="text-left font-medium px-2 py-2">Status</th>
+                      <th className="text-right font-medium px-2 py-2">Recipients</th>
+                      <th className="text-right font-medium px-2 py-2">Sent at</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {filterRescueDigestLogQuery.data.entries.map((row, idx) => {
+                      // The status column is a discriminated set defined
+                      // by `OrgDigestStatus` — render successful sends
+                      // as a neutral default and any "skipped_*" /
+                      // "send_failed" outcome as an outline so admins
+                      // can scan for trouble at a glance without
+                      // colour-coding every individual case.
+                      const sentVariant: "default" | "destructive" | "outline" =
+                        row.status === "sent"
+                          ? "default"
+                          : row.status === "send_failed"
+                            ? "destructive"
+                            : "outline";
+                      return (
+                        <tr
+                          key={`${row.orgId}:${row.periodId}`}
+                          className="border-b last:border-b-0"
+                          data-testid={`row-filter-rescue-digest-log-${idx}`}
+                        >
+                          <td
+                            className="px-2 py-2 tabular-nums"
+                            data-testid={`text-filter-rescue-digest-log-org-${idx}`}
+                          >
+                            #{row.orgId}
+                          </td>
+                          <td
+                            className="px-2 py-2 font-mono text-xs"
+                            data-testid={`text-filter-rescue-digest-log-period-${idx}`}
+                          >
+                            {row.periodId}
+                          </td>
+                          <td className="px-2 py-2">
+                            <Badge
+                              variant={sentVariant}
+                              className="font-normal"
+                              data-testid={`badge-filter-rescue-digest-log-status-${idx}`}
+                            >
+                              {row.status}
+                            </Badge>
+                          </td>
+                          <td
+                            className="px-2 py-2 text-right tabular-nums"
+                            data-testid={`text-filter-rescue-digest-log-recipients-${idx}`}
+                          >
+                            {row.recipientCount.toLocaleString()}
+                          </td>
+                          <td
+                            className="px-2 py-2 text-right text-xs text-muted-foreground whitespace-nowrap"
+                            data-testid={`text-filter-rescue-digest-log-sent-at-${idx}`}
+                          >
+                            {new Date(row.sentAt).toLocaleString()}
+                          </td>
+                        </tr>
+                      );
+                    })}
+                  </tbody>
+                </table>
+              </div>
+            ) : (
+              <p
+                className="text-sm text-muted-foreground"
+                data-testid="text-filter-rescue-digest-log-empty"
+              >
+                No filter dead-end digests have been sent yet. The
+                next scheduled tick will write a row here.
               </p>
             )}
           </CardContent>
