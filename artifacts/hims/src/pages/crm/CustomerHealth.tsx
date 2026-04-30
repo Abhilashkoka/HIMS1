@@ -48,6 +48,7 @@ import {
   ChevronLeft,
   ChevronRight,
   ClipboardList,
+  Download,
   HeartPulse,
   Minus,
   RefreshCw,
@@ -57,6 +58,7 @@ import {
   TrendingUp,
   X,
 } from "lucide-react";
+import { authFetch } from "@/lib/authFetch";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Badge } from "@/components/ui/badge";
@@ -380,6 +382,34 @@ const HEALTH_PAGE_SIZE = 50;
 // movement without flooding the table with rounding noise.
 const DEFAULT_MIN_DROP = 5;
 
+// Build the query string for the CSV export. Mirrors the JSON list
+// params (search, risk, grade, sort, order, minDrop) so CSMs always get
+// "exactly the rows on screen" — pagination params are intentionally
+// dropped because the export covers the whole filter result, not just a
+// page of it.
+function buildHealthCsvQuery(state: {
+  search: string;
+  risk: string;
+  grade: string;
+  sortByDrop: boolean;
+  dropOrder: "asc" | "desc";
+  minDrop: number | null;
+}): string {
+  const p = new URLSearchParams();
+  if (state.search) p.set("search", state.search);
+  if (state.risk && state.risk !== "any") p.set("risk", state.risk);
+  if (state.grade && state.grade !== "any") p.set("grade", state.grade);
+  if (state.sortByDrop) {
+    p.set("sort", "biggestDrop");
+    p.set("order", state.dropOrder);
+  }
+  if (state.minDrop !== null && state.minDrop > 0) {
+    p.set("minDrop", String(state.minDrop));
+  }
+  const qs = p.toString();
+  return qs ? `?${qs}` : "";
+}
+
 function CustomerHealthTable() {
   // The URL query string is the single source of truth for the search
   // text, risk/grade filters, current page, and the biggest-drop sort +
@@ -595,6 +625,59 @@ function CustomerHealthTable() {
   const query = useCustomerHealth(params);
   const rows = query.data?.rows ?? [];
   const total = query.data?.total ?? 0;
+
+  // CSV download. Uses authFetch so the bearer token + branch header
+  // travel with the request — opening the URL in a new tab would lose
+  // them and 401 the user out. Filter/sort state mirrors the table's
+  // query string so what the CSM sees on screen is exactly what hits
+  // the spreadsheet.
+  const { toast } = useToast();
+  const [exporting, setExporting] = useState(false);
+  const downloadCsv = async () => {
+    if (exporting) return;
+    setExporting(true);
+    const apiBase =
+      (import.meta.env.VITE_API_URL as string | undefined) || "/api";
+    const qs = buildHealthCsvQuery({
+      search,
+      risk,
+      grade,
+      sortByDrop,
+      dropOrder,
+      minDrop,
+    });
+    try {
+      const res = await authFetch(`${apiBase}/crm/customer-health.csv${qs}`);
+      if (!res.ok) {
+        let msg = `Download failed (${res.status})`;
+        try {
+          const body = await res.json();
+          if (body?.error) msg = body.error;
+        } catch {
+          /* not JSON — keep generic message */
+        }
+        throw new Error(msg);
+      }
+      const blob = await res.blob();
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement("a");
+      a.href = url;
+      const stamp = new Date().toISOString().slice(0, 10);
+      a.download = `customer-health-${stamp}.csv`;
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      URL.revokeObjectURL(url);
+    } catch (err) {
+      toast({
+        variant: "destructive",
+        title: "Couldn't export the CSV",
+        description: err instanceof Error ? err.message : "Please try again.",
+      });
+    } finally {
+      setExporting(false);
+    }
+  };
   const startIdx = total === 0 ? 0 : offset + 1;
   const endIdx = offset + rows.length;
   const hasPrev = offset > 0;
@@ -667,15 +750,32 @@ function CustomerHealthTable() {
               )}
             </CardDescription>
           </div>
-          <Button
-            variant="outline"
-            size="sm"
-            onClick={() => query.refetch()}
-            data-testid="button-refresh-health"
-          >
-            <RefreshCw className="mr-1.5 h-3.5 w-3.5" />
-            Refresh
-          </Button>
+          <div className="flex flex-wrap items-center gap-2">
+            <Button
+              variant="outline"
+              size="sm"
+              onClick={downloadCsv}
+              disabled={exporting || query.isLoading || total === 0}
+              data-testid="button-download-health-csv"
+              title={
+                total === 0
+                  ? "No accounts to export"
+                  : "Download every account that matches the current filters as a CSV"
+              }
+            >
+              <Download className="mr-1.5 h-3.5 w-3.5" />
+              {exporting ? "Exporting…" : "Download CSV"}
+            </Button>
+            <Button
+              variant="outline"
+              size="sm"
+              onClick={() => query.refetch()}
+              data-testid="button-refresh-health"
+            >
+              <RefreshCw className="mr-1.5 h-3.5 w-3.5" />
+              Refresh
+            </Button>
+          </div>
         </div>
 
         <div className="mt-3 flex flex-col gap-2 sm:flex-row sm:items-center">

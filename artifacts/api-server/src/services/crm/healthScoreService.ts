@@ -523,6 +523,64 @@ export function matchesMinDropFilter(
 }
 
 /**
+ * Sub-score with the largest *absolute* delta between `curr` and `prev`.
+ * Mirrors the front-end's `biggestDelta()` in CustomerHealth.tsx so the
+ * "Biggest mover" cell on the dashboard and the corresponding column in
+ * the CSV export name the same dimension and report the same signed
+ * delta (negative when the dimension dropped, positive when it rose).
+ *
+ * Returns `null` when there is no previous snapshot to compare against,
+ * when every dimension is null on either side, or when nothing actually
+ * moved.
+ */
+export interface SubScoreMover {
+  key: "usage" | "payment" | "support" | "engagement" | "nps";
+  label: string;
+  current: number;
+  previous: number;
+  /** Signed: negative for a drop, positive for a rise. */
+  delta: number;
+}
+
+const SUB_SCORE_MOVER_DIMS: ReadonlyArray<{
+  key: SubScoreMover["key"];
+  label: string;
+  field: keyof SubScores;
+}> = [
+  { key: "usage", label: "Usage", field: "usageScore" },
+  { key: "payment", label: "Payments", field: "paymentScore" },
+  { key: "support", label: "Support", field: "supportScore" },
+  { key: "engagement", label: "Engagement", field: "engagementScore" },
+  { key: "nps", label: "NPS", field: "npsScore" },
+];
+
+export function biggestSubScoreMover(
+  curr: SubScores,
+  prev: SubScores | null,
+): SubScoreMover | null {
+  if (!prev) return null;
+  let best: SubScoreMover | null = null;
+  for (const dim of SUB_SCORE_MOVER_DIMS) {
+    const c = curr[dim.field];
+    const p = prev[dim.field];
+    if (c === null || c === undefined) continue;
+    if (p === null || p === undefined) continue;
+    const delta = c - p;
+    if (delta === 0) continue;
+    if (best === null || Math.abs(delta) > Math.abs(best.delta)) {
+      best = {
+        key: dim.key,
+        label: dim.label,
+        current: c,
+        previous: p,
+        delta,
+      };
+    }
+  }
+  return best;
+}
+
+/**
  * Options threaded into `recomputeAll` for the manual route. When the
  * route has already pre-claimed a row in `crm_health_recompute_runs` via
  * `claimManualBulkRecompute` (so it could enforce the per-org cooldown

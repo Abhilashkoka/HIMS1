@@ -45,6 +45,7 @@ import { listFollowupDigestLog } from "../services/crm/followupDigestService";
 import { isEmailConfigured } from "../services/email";
 import {
   BULK_RECOMPUTE_BLOCKED_MESSAGE,
+  biggestSubScoreMover,
   buildPreviousSnapshotMap,
   buildSubScoreHistoryMap,
   claimManualBulkRecompute,
@@ -1105,6 +1106,311 @@ router.get("/crm/customer-health", async (req, res) => {
     limit,
     offset,
   });
+});
+
+/**
+ * GET /api/crm/customer-health.csv
+ *
+ * Sibling export endpoint for the Customer Health dashboard. Streams the
+ * *currently filtered/sorted* result set (every matching row, not just
+ * the visible page) as a CSV so CSMs can paste it into a spreadsheet or
+ * share it on Slack instead of copy-pasting rows out of the table by
+ * hand (Task #679).
+ *
+ * Honours the same query params as the JSON list route — `search`,
+ * `risk`, `grade`, `sort=biggestDrop`, `order=asc|desc`, `minDrop` — so
+ * the dashboard can re-pass its existing URL state verbatim. The
+ * `limit` / `offset` / `historyLimit` params are ignored; this route is
+ * a snapshot of the whole filter result, not a page of it. To keep a
+ * runaway query from crashing the server we cap the export at
+ * MAX_CSV_ROWS rows; in practice no org gets close to that ceiling.
+ *
+ * Branch scoping (`branchVisibilityClause`) and the WHERE clauses are
+ * identical to the JSON route — sharing them via the same SQL keeps
+ * "what the table shows" and "what the CSV holds" perfectly consistent.
+ *
+ * Columns (per task spec):
+ *   account, account_number, owner, current_score, grade, churn_risk,
+ *   biggest_mover_subscore, biggest_mover_delta, last_computed_at
+ */
+const CUSTOMER_HEALTH_CSV_MAX_ROWS = 10000;
+
+router.get("/crm/customer-health.csv", async (req, res) => {
+  const orgId = requireUserOrgId(req, res); if (orgId === null) return;
+  const search = String(req.query.search ?? "").trim();
+  const risk = String(req.query.risk ?? "").trim();
+  const grade = String(req.query.grade ?? "").trim();
+
+  const sortMode = String(req.query.sort ?? "").trim();
+  const orderParam = String(req.query.order ?? "").trim().toLowerCase();
+  const sortByBiggestDrop = sortMode === "biggestDrop";
+  const dropOrder: "asc" | "desc" = orderParam === "asc" ? "asc" : "desc";
+  const rawMinDrop = Number(req.query.minDrop);
+  const minDrop = Number.isFinite(rawMinDrop) && rawMinDrop > 0
+    ? Math.min(Math.floor(rawMinDrop), 100)
+    : 0;
+  const wantsBiggestDrop = sortByBiggestDrop || minDrop > 0;
+
+  const actor: CrmActor = {
+    userId: req.user!.userId,
+    orgId,
+    branchId: req.user?.branchId ?? null,
+    role: req.user?.role ?? null,
+  };
+  const visibility = branchVisibilityClause(actor, {
+    branchId: crmAccountsTable.branchId,
+    visibility: crmAccountsTable.visibility,
+    assignedTo: crmAccountsTable.assignedTo,
+  });
+
+  // Latest snapshot per account: same correlated subquery as the JSON
+  // route. Pulling it out into a helper would obscure the cross-route
+  // contract — keeping the SQL inline mirrors the JSON handler so a
+  // change to "what counts as the latest snapshot" can be made in lock-
+  // step in both places.
+  const latestSubq = sql`(
+    select max(h2.computed_at)
+    from ${crmAccountHealthScoresTable} h2
+    where h2.account_id = ${crmAccountHealthScoresTable.accountId}
+      and h2.org_id = ${crmAccountHealthScoresTable.orgId}
+  )`;
+
+  const prevSnap = aliasedTable(crmAccountHealthScoresTable, "prev_snap");
+  const prevJoinCond = and(
+    eq(prevSnap.accountId, crmAccountHealthScoresTable.accountId),
+    eq(prevSnap.orgId, crmAccountHealthScoresTable.orgId),
+    sql`${prevSnap.computedAt} = (
+      select max(p2.computed_at) from ${crmAccountHealthScoresTable} p2
+      where p2.account_id = ${crmAccountHealthScoresTable.accountId}
+        and p2.org_id = ${crmAccountHealthScoresTable.orgId}
+        and p2.computed_at < ${crmAccountHealthScoresTable.computedAt}
+    )`,
+  );
+  const biggestDropPts = sql<number>`GREATEST(
+    0,
+    COALESCE(${prevSnap.usageScore} - ${crmAccountHealthScoresTable.usageScore}, 0),
+    COALESCE(${prevSnap.paymentScore} - ${crmAccountHealthScoresTable.paymentScore}, 0),
+    COALESCE(${prevSnap.supportScore} - ${crmAccountHealthScoresTable.supportScore}, 0),
+    COALESCE(${prevSnap.engagementScore} - ${crmAccountHealthScoresTable.engagementScore}, 0),
+    COALESCE(${prevSnap.npsScore} - ${crmAccountHealthScoresTable.npsScore}, 0)
+  )`;
+  const biggestRisePts = sql<number>`GREATEST(
+    0,
+    COALESCE(${crmAccountHealthScoresTable.usageScore} - ${prevSnap.usageScore}, 0),
+    COALESCE(${crmAccountHealthScoresTable.paymentScore} - ${prevSnap.paymentScore}, 0),
+    COALESCE(${crmAccountHealthScoresTable.supportScore} - ${prevSnap.supportScore}, 0),
+    COALESCE(${crmAccountHealthScoresTable.engagementScore} - ${prevSnap.engagementScore}, 0),
+    COALESCE(${crmAccountHealthScoresTable.npsScore} - ${prevSnap.npsScore}, 0)
+  )`;
+
+  const filters: SQL[] = [
+    eq(crmAccountsTable.orgId, orgId),
+    isNull(crmAccountsTable.deletedAt),
+    eq(crmAccountHealthScoresTable.orgId, orgId),
+    sql`${crmAccountHealthScoresTable.computedAt} = ${latestSubq}`,
+  ];
+  if (visibility) filters.push(visibility);
+  if (risk) filters.push(eq(crmAccountHealthScoresTable.churnRisk, risk));
+  if (grade) filters.push(eq(crmAccountHealthScoresTable.scoreGrade, grade));
+  if (search) {
+    const cl = searchClause(search, [
+      sql`${crmAccountsTable.accountName}`,
+      sql`${crmAccountsTable.accountCode}`,
+    ]);
+    if (cl) filters.push(cl);
+  }
+  if (minDrop > 0) {
+    filters.push(gte(biggestDropPts, minDrop));
+    filters.push(gte(biggestDropPts, biggestRisePts));
+  }
+  const where = and(...filters);
+
+  const riskOrder = sql`case ${crmAccountHealthScoresTable.churnRisk}
+    when 'critical' then 0
+    when 'high' then 1
+    when 'medium' then 2
+    when 'low' then 3
+    else 4 end`;
+
+  const rowsQueryBase = db
+    .select({
+      accountId: crmAccountsTable.id,
+      accountName: crmAccountsTable.accountName,
+      accountNumber: crmAccountsTable.accountCode,
+      ownerId: crmAccountsTable.assignedTo,
+      ownerName: authUsersTable.fullName,
+      compositeScore: crmAccountHealthScoresTable.compositeScore,
+      scoreGrade: crmAccountHealthScoresTable.scoreGrade,
+      churnRisk: crmAccountHealthScoresTable.churnRisk,
+      computedAt: crmAccountHealthScoresTable.computedAt,
+      usageScore: crmAccountHealthScoresTable.usageScore,
+      paymentScore: crmAccountHealthScoresTable.paymentScore,
+      supportScore: crmAccountHealthScoresTable.supportScore,
+      engagementScore: crmAccountHealthScoresTable.engagementScore,
+      npsScore: crmAccountHealthScoresTable.npsScore,
+    })
+    .from(crmAccountsTable)
+    .innerJoin(
+      crmAccountHealthScoresTable,
+      eq(crmAccountHealthScoresTable.accountId, crmAccountsTable.id),
+    )
+    .leftJoin(authUsersTable, and(
+      eq(authUsersTable.id, crmAccountsTable.assignedTo),
+      or(eq(authUsersTable.orgId, orgId), isNull(authUsersTable.orgId)),
+    ))
+    .$dynamic();
+
+  const rowsQuery = wantsBiggestDrop
+    ? rowsQueryBase.leftJoin(prevSnap, prevJoinCond)
+    : rowsQueryBase;
+
+  const orderClauses: SQL[] = sortByBiggestDrop
+    ? [
+        dropOrder === "asc" ? asc(biggestDropPts) : desc(biggestDropPts),
+        asc(riskOrder),
+        asc(crmAccountHealthScoresTable.compositeScore),
+        desc(crmAccountHealthScoresTable.computedAt),
+      ]
+    : [
+        asc(riskOrder),
+        asc(crmAccountHealthScoresTable.compositeScore),
+        desc(crmAccountHealthScoresTable.computedAt),
+      ];
+
+  const rows = await rowsQuery
+    .where(where)
+    .orderBy(...orderClauses)
+    .limit(CUSTOMER_HEALTH_CSV_MAX_ROWS);
+
+  // Second pass to fetch the previous snapshot per account so the
+  // biggest-mover column matches what the dashboard's "Biggest weekly
+  // change" cell shows. Reuses the same helper as the JSON route so
+  // "previous" is defined identically (second-most-recent snapshot).
+  let previousByAccount: ReturnType<typeof buildPreviousSnapshotMap> = new Map();
+  if (rows.length > 0) {
+    const accountIds = rows.map(r => r.accountId);
+    const allSnapshots = await db
+      .select({
+        accountId: crmAccountHealthScoresTable.accountId,
+        score: crmAccountHealthScoresTable.compositeScore,
+        computedAt: crmAccountHealthScoresTable.computedAt,
+        usageScore: crmAccountHealthScoresTable.usageScore,
+        paymentScore: crmAccountHealthScoresTable.paymentScore,
+        supportScore: crmAccountHealthScoresTable.supportScore,
+        engagementScore: crmAccountHealthScoresTable.engagementScore,
+        npsScore: crmAccountHealthScoresTable.npsScore,
+      })
+      .from(crmAccountHealthScoresTable)
+      .where(and(
+        eq(crmAccountHealthScoresTable.orgId, orgId),
+        inArray(crmAccountHealthScoresTable.accountId, accountIds),
+      ))
+      .orderBy(desc(crmAccountHealthScoresTable.computedAt));
+    previousByAccount = buildPreviousSnapshotMap(allSnapshots);
+  }
+
+  // RFC 4180 escaping + formula-injection neutralisation for *untrusted*
+  // string fields (account names, owner names, account numbers — any
+  // value an end user can edit). Mirrors the helper used by other CSV
+  // exports so all our files parse identically in Excel / Sheets and
+  // don't pop confirmation dialogs when an account name happens to
+  // start with "=" or "+".
+  const csvEscape = (val: unknown): string => {
+    if (val === null || val === undefined) return "";
+    let s = String(val);
+    if (s.length > 0 && /^[=+\-@\t\r]/.test(s)) s = "'" + s;
+    if (/[",\r\n]/.test(s)) return `"${s.replace(/"/g, '""')}"`;
+    return s;
+  };
+
+  // RFC 4180 escaping for *server-controlled* values (numbers, ISO
+  // dates, internal enum labels). Skips the formula-injection prefix
+  // because:
+  //   1. Signed deltas legitimately start with "-" and Excel would
+  //      otherwise import them as text and refuse to sort them
+  //      numerically.
+  //   2. The values are not user-editable, so there's no XSS-via-Excel
+  //      vector to defend against.
+  const csvEscapeSafe = (val: unknown): string => {
+    if (val === null || val === undefined) return "";
+    const s = String(val);
+    if (/[",\r\n]/.test(s)) return `"${s.replace(/"/g, '""')}"`;
+    return s;
+  };
+
+  const headers = [
+    "Account",
+    "Account Number",
+    "Owner",
+    "Current Score",
+    "Grade",
+    "Churn Risk",
+    "Biggest Mover Sub-score",
+    "Biggest Mover Delta",
+    "Last Computed At",
+  ];
+  const lines: string[] = [headers.join(",")];
+  for (const r of rows) {
+    const prev = previousByAccount.get(r.accountId) ?? null;
+    const mover = biggestSubScoreMover(
+      {
+        usageScore: r.usageScore ?? null,
+        paymentScore: r.paymentScore ?? null,
+        supportScore: r.supportScore ?? null,
+        engagementScore: r.engagementScore ?? null,
+        npsScore: r.npsScore ?? null,
+      },
+      prev
+        ? {
+            usageScore: prev.usageScore,
+            paymentScore: prev.paymentScore,
+            supportScore: prev.supportScore,
+            engagementScore: prev.engagementScore,
+            npsScore: prev.npsScore,
+          }
+        : null,
+    );
+    const computedIso =
+      r.computedAt instanceof Date
+        ? r.computedAt.toISOString()
+        : (r.computedAt as string | null) ?? "";
+    // Signed delta — keep the sign so a CSM can sort the spreadsheet
+    // by this column and see drops vs rises at a glance. Empty when
+    // there's no previous snapshot to compare against (first snapshot
+    // or every dimension is null on one side).
+    const signedDelta = mover
+      ? mover.delta > 0
+        ? `+${mover.delta}`
+        : String(mover.delta)
+      : "";
+    lines.push([
+      // User-controlled strings → formula-injection guard.
+      csvEscape(r.accountName),
+      csvEscape(r.accountNumber ?? ""),
+      csvEscape(r.ownerName ?? (r.ownerId ? `User #${r.ownerId}` : "")),
+      // Server-controlled values → no formula prefix so spreadsheets
+      // parse the score as a number and the signed delta keeps its
+      // leading "-".
+      csvEscapeSafe(r.compositeScore ?? ""),
+      csvEscapeSafe(r.scoreGrade ?? ""),
+      csvEscapeSafe(r.churnRisk ?? ""),
+      csvEscapeSafe(mover ? mover.label : ""),
+      csvEscapeSafe(signedDelta),
+      csvEscapeSafe(computedIso),
+    ].join(","));
+  }
+
+  // UTF-8 BOM so Excel on Windows auto-detects the encoding when an
+  // admin double-clicks the file. CRLF line endings are the RFC 4180
+  // default and what every spreadsheet expects.
+  const csv = "\uFEFF" + lines.join("\r\n") + "\r\n";
+  const stamp = new Date().toISOString().slice(0, 10);
+  res.setHeader("Content-Type", "text/csv; charset=utf-8");
+  res.setHeader(
+    "Content-Disposition",
+    `attachment; filename="customer-health-${stamp}.csv"`,
+  );
+  res.send(csv);
 });
 
 /**
