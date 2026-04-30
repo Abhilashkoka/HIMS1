@@ -598,7 +598,13 @@ router.post(
         Math.ceil((claim.nextAvailableAt.getTime() - Date.now()) / 1000),
       );
       res.setHeader("Retry-After", retryAfterSec.toString());
-      res.status(429).json({ error: BULK_RECOMPUTE_BLOCKED_MESSAGE });
+      // Echo the deadline in the body so the UI's 429 toast can render
+      // the live countdown without doing seconds → wall-clock math on
+      // the `Retry-After` header.
+      res.status(429).json({
+        error: BULK_RECOMPUTE_BLOCKED_MESSAGE,
+        nextAvailableAt: claim.nextAvailableAt.toISOString(),
+      });
       return;
     }
 

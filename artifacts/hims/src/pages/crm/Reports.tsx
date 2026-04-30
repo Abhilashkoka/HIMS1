@@ -2,7 +2,7 @@
 // /forecast query in a side panel for the selected period. Org admins
 // also see a small "Customer success admin" panel that can force a
 // fresh AI health-score recompute across every account in the org.
-import { useEffect, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { BarChart3, Brain, ExternalLink, HeartPulse, RefreshCw } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
@@ -27,11 +27,18 @@ export default function CrmReports() {
   const forecast = useForecast({ period });
   const { isAdmin } = usePermission();
   const { toast } = useToast();
-  // Admin-only bulk recompute: server enforces role + a 30-min-per-org rate
-  // limit, so the UI just surfaces the tally / error and lets the rest of
-  // the app re-fetch via the hook's invalidations.
+  // 429 responses include the cooldown deadline; stash it locally so
+  // this tab's button updates immediately rather than waiting for the
+  // next poll of the last-run summary.
+  const [serverNextAvailableAt, setServerNextAvailableAt] = useState<string | null>(
+    null,
+  );
+
+  // Server enforces role + a 30-min-per-org rate limit; we surface the
+  // tally / error and let invalidations refresh the rest of the app.
   const recomputeAll = useRecomputeAllAccountHealth({
     onSuccess: (data) => {
+      setServerNextAvailableAt(null);
       toast({
         title: "Health scores refreshed",
         description:
@@ -43,10 +50,16 @@ export default function CrmReports() {
       });
     },
     onError: (err) => {
+      const nextAt = err.status === 429 ? err.body?.nextAvailableAt ?? null : null;
+      if (nextAt) setServerNextAvailableAt(nextAt);
+      const baseMessage = err.body?.error ?? err.message;
+      const description = nextAt
+        ? `${baseMessage} ${formatRetryAfterCopy(nextAt)}`
+        : baseMessage;
       toast({
         variant: "destructive",
         title: "Couldn't recompute health scores",
-        description: err.body?.error ?? err.message,
+        description,
       });
     },
   });
@@ -149,7 +162,12 @@ export default function CrmReports() {
             </CardContent>
           </Card>
 
-          {isAdmin && <HealthRecomputeAdminCard recomputeAll={recomputeAll} />}
+          {isAdmin && (
+            <HealthRecomputeAdminCard
+              recomputeAll={recomputeAll}
+              serverNextAvailableAt={serverNextAvailableAt}
+            />
+          )}
           </div>
         </div>
       </PageBody>
@@ -185,29 +203,48 @@ interface RecomputeMutation {
  *   - The "in progress" pending state from the mutation, which wins over
  *     the cooldown copy so the user sees their click reflected.
  */
-function HealthRecomputeAdminCard({ recomputeAll }: { recomputeAll: RecomputeMutation }) {
+export function HealthRecomputeAdminCard({
+  recomputeAll,
+  serverNextAvailableAt,
+}: {
+  recomputeAll: RecomputeMutation;
+  /** ISO deadline from a 429; overrides the cached last-run summary. */
+  serverNextAvailableAt: string | null;
+}) {
   const lastRun = useLastBulkAccountHealth();
   // Trailing 10 runs powering the "Recent recomputes" history list
-  // (Task #617). The mutation invalidates the entire CRM namespace on
-  // success, so a manual recompute completing pushes a new row in
-  // here automatically — no extra wiring needed.
+  // (Task #617). The mutation invalidates the CRM namespace on success
+  // so this picks up a new row automatically.
   const recentRuns = useRecentBulkAccountHealthRuns(10);
-  // Local clock so the "available in N minutes" copy ticks down without
-  // waiting for the next refetch. We re-render every 30 seconds, which is
-  // plenty of resolution for a 30-minute window.
+  // 1-second tick so the "Available in MM:SS" countdown updates live
+  // and the button re-enables the moment the window elapses.
   const [now, setNow] = useState(() => Date.now());
   useEffect(() => {
-    const interval = setInterval(() => setNow(Date.now()), 30_000);
+    const interval = setInterval(() => setNow(Date.now()), 1_000);
     return () => clearInterval(interval);
   }, []);
 
-  const nextAvailableAt = lastRun.data?.nextAvailableAt
-    ? new Date(lastRun.data.nextAvailableAt).getTime()
-    : null;
-  const isLockedOut = nextAvailableAt !== null && nextAvailableAt > now;
-  const lockoutCopy = isLockedOut && nextAvailableAt !== null
-    ? `Available again in ${formatDurationShort(nextAvailableAt - now)} (${new Date(nextAvailableAt).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })})`
-    : null;
+  // Use whichever deadline is later: the cached summary or the freshly
+  // returned 429 body (the 429 path matters when a sibling tab fired
+  // the run; the cached path matters between mounts).
+  const nextAvailableAt = useMemo(() => {
+    const cached = lastRun.data?.nextAvailableAt
+      ? new Date(lastRun.data.nextAvailableAt).getTime()
+      : null;
+    const fromError = serverNextAvailableAt
+      ? new Date(serverNextAvailableAt).getTime()
+      : null;
+    if (cached !== null && fromError !== null) return Math.max(cached, fromError);
+    return cached ?? fromError;
+  }, [lastRun.data?.nextAvailableAt, serverNextAvailableAt]);
+
+  const remainingMs = nextAvailableAt !== null ? nextAvailableAt - now : 0;
+  const isLockedOut = nextAvailableAt !== null && remainingMs > 0;
+  const countdown = isLockedOut ? formatCountdownClock(remainingMs) : null;
+  const lockoutCopy =
+    isLockedOut && nextAvailableAt !== null && countdown !== null
+      ? `Available in ${countdown} (${new Date(nextAvailableAt).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })})`
+      : null;
   const buttonDisabled = recomputeAll.isPending || isLockedOut;
   const buttonTitle = recomputeAll.isPending
     ? "Recomputing…"
@@ -239,7 +276,11 @@ function HealthRecomputeAdminCard({ recomputeAll }: { recomputeAll: RecomputeMut
           <RefreshCw
             className={`h-3.5 w-3.5 mr-2 ${recomputeAll.isPending ? "animate-spin" : ""}`}
           />
-          {recomputeAll.isPending ? "Recomputing…" : "Recompute all health scores"}
+          {recomputeAll.isPending
+            ? "Recomputing…"
+            : isLockedOut && countdown !== null
+            ? `Available in ${countdown}`
+            : "Recompute all health scores"}
         </Button>
         <LastRunLine
           loading={lastRun.isLoading}
@@ -376,11 +417,21 @@ function LastRunLine({
     );
   }
   const lastRun = data?.lastRun ?? null;
+  // Own <span> so screen readers announce live updates and tests can
+  // address the countdown without grabbing the whole paragraph.
+  const lockoutNode = lockoutCopy ? (
+    <>
+      {" "}
+      <span data-testid="text-recompute-cooldown" aria-live="polite">
+        {lockoutCopy}.
+      </span>
+    </>
+  ) : null;
   if (!lastRun) {
     return (
       <p className="text-xs text-muted-foreground" data-testid="text-last-bulk-recompute-never">
         Last bulk recompute: never run yet.
-        {lockoutCopy ? ` ${lockoutCopy}.` : ""}
+        {lockoutNode}
       </p>
     );
   }
@@ -397,7 +448,7 @@ function LastRunLine({
     <p className="text-xs text-muted-foreground" data-testid="text-last-bulk-recompute">
       Last bulk recompute: {relative} ({sourceLabel}) — {lastRun.ok}/{lastRun.total} succeeded
       {failedFragment}.
-      {lockoutCopy ? ` ${lockoutCopy}.` : ""}
+      {lockoutNode}
     </p>
   );
 }
@@ -419,13 +470,38 @@ function formatRelativeAgo(timestampMs: number): string {
   return days === 1 ? "1 day ago" : `${days} days ago`;
 }
 
-/** Compact "27 min", "1 h 5 min" forward-duration renderer. */
-function formatDurationShort(ms: number): string {
+/**
+ * MM:SS (or H:MM:SS for >= 1h) live countdown clock used by the
+ * "Available in 12:34" recompute lockout copy. Two-digit padding keeps
+ * the layout from reflowing as the clock ticks.
+ */
+export function formatCountdownClock(ms: number): string {
   const totalSeconds = Math.max(0, Math.ceil(ms / 1000));
-  if (totalSeconds < 60) return `${totalSeconds} sec`;
-  const totalMinutes = Math.ceil(totalSeconds / 60);
-  if (totalMinutes < 60) return `${totalMinutes} min`;
-  const hours = Math.floor(totalMinutes / 60);
-  const mins = totalMinutes % 60;
-  return mins > 0 ? `${hours} h ${mins} min` : `${hours} h`;
+  const hours = Math.floor(totalSeconds / 3600);
+  const minutes = Math.floor((totalSeconds % 3600) / 60);
+  const seconds = totalSeconds % 60;
+  const pad = (n: number) => n.toString().padStart(2, "0");
+  return hours > 0
+    ? `${hours}:${pad(minutes)}:${pad(seconds)}`
+    : `${pad(minutes)}:${pad(seconds)}`;
+}
+
+/**
+ * Toast-friendly retry copy for the 429 path: combines the live
+ * countdown with the wall-clock retry time. Returns "" for malformed
+ * input so the caller can drop the segment cleanly.
+ */
+export function formatRetryAfterCopy(nextAvailableAtIso: string): string {
+  const target = new Date(nextAvailableAtIso);
+  const targetMs = target.getTime();
+  if (!Number.isFinite(targetMs)) return "";
+  const wallClock = target.toLocaleTimeString([], {
+    hour: "2-digit",
+    minute: "2-digit",
+  });
+  const remainingMs = targetMs - Date.now();
+  if (remainingMs <= 0) {
+    return `You can try again now (cooldown ended at ${wallClock}).`;
+  }
+  return `Try again in ${formatCountdownClock(remainingMs)} (at ${wallClock}).`;
 }

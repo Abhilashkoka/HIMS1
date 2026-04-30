@@ -317,9 +317,13 @@ describe("POST /api/crm/health/recompute-all", () => {
     expect(first.status).toBe(200);
     const second = await call(admin);
     expect(second.status).toBe(429);
-    expect(second.body).toEqual({
+    expect(second.body).toMatchObject({
       error: BULK_RECOMPUTE_BLOCKED_MESSAGE_FIXTURE,
     });
+    // Body carries the cooldown deadline so the UI's 429 toast can show
+    // the live countdown.
+    expect(typeof second.body.nextAvailableAt).toBe("string");
+    expect(Number.isFinite(Date.parse(second.body.nextAvailableAt))).toBe(true);
     // The route returns the same `Retry-After` header it would when the
     // /crm/reports admin card derives `nextAvailableAt` from the same
     // run — the two are always in agreement now (Task #619).
@@ -403,9 +407,13 @@ describe("POST /api/crm/health/recompute-all", () => {
     const res = await call(admin);
 
     expect(res.status).toBe(429);
-    expect(res.body).toEqual({
+    expect(res.body).toMatchObject({
       error: BULK_RECOMPUTE_BLOCKED_MESSAGE_FIXTURE,
     });
+    // The deadline survives a module reload too — driven by the same
+    // DB-backed claim, not in-memory limiter state.
+    expect(typeof res.body.nextAvailableAt).toBe("string");
+    expect(Number.isFinite(Date.parse(res.body.nextAvailableAt))).toBe(true);
     expect(Number(res.headers["retry-after"])).toBeGreaterThan(0);
     // Critical: the recompute service must NOT have been invoked. If
     // any in-memory limiter state had been consulted instead of the

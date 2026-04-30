@@ -21,6 +21,14 @@ export interface ApiErrorBody {
   /** Field-level validation errors keyed by form field name. */
   fields?: Record<string, string>;
   details?: unknown;
+  /**
+   * Optional ISO-string deadline returned by rate-limited endpoints.
+   * Currently set by `POST /api/crm/health/recompute-all` on a 429 so
+   * the /crm/reports admin card can surface the live cooldown countdown
+   * in the toast even when the cached last-run summary is stale
+   * (Task #656).
+   */
+  nextAvailableAt?: string;
 }
 
 export class ApiError extends Error {
