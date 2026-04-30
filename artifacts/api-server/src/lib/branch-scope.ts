@@ -184,15 +184,53 @@ export function requireUserBranchId(
     res.status(401).json({ error: "Authentication required" });
     return null;
   }
-  // Branch-scoped users: always pinned to their JWT branch
-  if (u.role !== "org_admin" && u.role !== "super_admin" && typeof u.branchId === "number") {
-    return u.branchId;
-  }
-  // Admins (or users without a JWT branch): require explicit body branchId
+  const isAdmin = u.role === "org_admin" || u.role === "super_admin";
   const body = bodyBranchId != null ? Number(bodyBranchId) : NaN;
-  if (Number.isFinite(body) && body > 0) return body;
+  const bodyValid = Number.isFinite(body) && body > 0;
+
+  // Admins may target any branch via body, else default to their JWT branch.
+  if (isAdmin) {
+    if (bodyValid) return body;
+    if (typeof u.branchId === "number") return u.branchId;
+    res.status(400).json({ error: "branchId is required" });
+    return null;
+  }
+
+  // Non-admins: never let an arbitrary body branchId through.
+  // Common case: user has a JWT branchId — silently force to that (the body
+  // value is ignored, so spoofing has no effect and the write is tagged
+  // correctly). This preserves the documented "branch users can't spoof"
+  // contract without rejecting otherwise-valid forms that happen to ship a
+  // stale branchId.
   if (typeof u.branchId === "number") return u.branchId;
-  res.status(400).json({ error: "branchId is required" });
+
+  // Edge case: non-admin with no JWT branchId (e.g. multi-branch role from
+  // RBAC). Use req.allowedBranchIds (populated by attachBranchScope) to
+  // validate the body branchId. Fail closed if scope is unknown/empty.
+  const scope = (req as any).allowedBranchIds as BranchScope | undefined;
+  if (scope === null) {
+    // All-branches (unusual for a non-admin); accept body if present.
+    if (bodyValid) return body;
+    res.status(400).json({ error: "branchId is required" });
+    return null;
+  }
+  if (Array.isArray(scope) && scope.length > 0) {
+    if (bodyValid) {
+      if (!scope.includes(body)) {
+        res.status(403).json({
+          error: "Access to this branch is not permitted",
+          branchId: body,
+          allowedBranchIds: scope,
+        });
+        return null;
+      }
+      return body;
+    }
+    if (scope.length === 1) return scope[0];
+    res.status(400).json({ error: "branchId is required" });
+    return null;
+  }
+  res.status(403).json({ error: "Branch scope unavailable for this user" });
   return null;
 }
 

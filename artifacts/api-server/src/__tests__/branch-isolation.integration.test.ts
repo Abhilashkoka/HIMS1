@@ -844,6 +844,222 @@ describe("branch isolation: inventory stock (inv_stock_balance via /inventory/st
   });
 });
 
+describe("branch isolation: inventory writes (POST /inventory/indents) — Task #56", () => {
+  const indentBody = (branchId: number | undefined) => ({
+    requestedBy: `${TAG}-w`,
+    requestDate: new Date().toISOString().slice(0, 10),
+    priority: "normal" as const,
+    branchId,
+    items: [{ itemId: invItemId, requestedQty: 1 }],
+  });
+
+  it("unauthenticated POST is rejected (401)", async () => {
+    const r = await request().post(`/api/inventory/indents`).send(indentBody(branchAId));
+    expect(r.status).toBe(401);
+  });
+
+  it("branch A user POST with branchId=B is forced back to branch A (no spoofing)", async () => {
+    const r = await post(`/api/inventory/indents`, aToken, indentBody(branchBId));
+    expect(r.status).toBe(201);
+    expect(Number(r.body.branchId)).toBe(branchAId);
+    // Cleanup
+    await exec(sql`DELETE FROM inv_indent_items WHERE indent_id = ${r.body.id}`);
+    await exec(sql`DELETE FROM inv_indents WHERE id = ${r.body.id}`);
+  });
+
+  it("org_admin POST with explicit branchId=B is honoured", async () => {
+    const r = await post(`/api/inventory/indents`, orgToken, indentBody(branchBId));
+    expect(r.status).toBe(201);
+    expect(Number(r.body.branchId)).toBe(branchBId);
+    // Cleanup
+    await exec(sql`DELETE FROM inv_indent_items WHERE indent_id = ${r.body.id}`);
+    await exec(sql`DELETE FROM inv_indents WHERE id = ${r.body.id}`);
+  });
+
+  it("branch A user POST /inventory/transfers with fromBranchId=B is rejected (403)", async () => {
+    const r = await post(`/api/inventory/transfers`, aToken, {
+      fromBranchId: branchBId,
+      toBranchId: branchAId,
+      transferType: "request",
+      transferDate: new Date().toISOString().slice(0, 10),
+      requestedBy: `${TAG}-tx`,
+      items: [{ itemId: invItemId, itemName: `${TAG} item`, qty: 1 }],
+    });
+    expect(r.status).toBe(403);
+    expect(String(r.body?.error || "")).toMatch(/branch/i);
+  });
+
+  it("branch A user POST /inventory/indents/auto-generate-bulk targeting branch B is rejected (403)", async () => {
+    const r = await post(`/api/inventory/indents/auto-generate-bulk`, aToken, {
+      requestedBy: `${TAG}-bulk`,
+      branches: [
+        { branchId: branchBId, items: [{ itemId: invItemId, requestedQty: 1 }] },
+      ],
+    });
+    expect(r.status).toBe(403);
+    expect(String(r.body?.error || "")).toMatch(/branch/i);
+  });
+
+  it("branch A user POST /inventory/stock-counts with branchId=B is forced back to branch A", async () => {
+    const r = await post(`/api/inventory/stock-counts`, aToken, {
+      scheduledDate: new Date().toISOString().slice(0, 10),
+      branchId: branchBId,
+      countType: "spot",
+      spotItemIds: [invItemId],
+      remarks: `${TAG}-sc-spoof`,
+    });
+    expect(r.status).toBe(201);
+    const id = Number(r.body?.id);
+    expect(Number.isFinite(id)).toBe(true);
+    const row = await exec(sql`SELECT branch_id FROM stock_count_schedules WHERE id = ${id}`);
+    expect(Number((row.rows[0] as any).branch_id)).toBe(branchAId);
+    // Cleanup
+    await exec(sql`DELETE FROM stock_count_sheets WHERE schedule_id = ${id}`);
+    await exec(sql`DELETE FROM stock_count_schedules WHERE id = ${id}`);
+  });
+
+  it("branch A user POST /inventory/cold-chain/zones with branchId=B is forced back to branch A", async () => {
+    const r = await post(`/api/inventory/cold-chain/zones`, aToken, {
+      branchId: branchBId,
+      zoneName: `${TAG}-zone-spoof`,
+      zoneType: "ambient",
+    });
+    expect(r.status).toBe(200);
+    expect(Number(r.body?.zone?.branch_id)).toBe(branchAId);
+    const id = Number(r.body?.zone?.id);
+    if (Number.isFinite(id)) {
+      await exec(sql`DELETE FROM storage_zones WHERE id = ${id}`);
+    }
+  });
+
+  it("branch A user PUT /inventory/assets/:id on a branch-B asset is rejected (403)", async () => {
+    const created = await exec(sql`
+      INSERT INTO assets (asset_tag, name, category, branch_id, status)
+      VALUES (${`${TAG}-AT-${Date.now()}`}, ${`${TAG}-asset`}, 'medical', ${branchBId}, 'active')
+      RETURNING id
+    `);
+    const assetId = Number((created.rows[0] as any).id);
+    try {
+      const r = await request().put(`/api/inventory/assets/${assetId}`)
+        .set("Authorization", `Bearer ${aToken}`)
+        .send({ name: `${TAG}-renamed` });
+      expect(r.status).toBe(403);
+    } finally {
+      await exec(sql`DELETE FROM assets WHERE id = ${assetId}`);
+    }
+  });
+
+  it("branch A user PUT /inventory/assets/:id/transfer on branch-B asset is rejected (403)", async () => {
+    const created = await exec(sql`
+      INSERT INTO assets (asset_tag, name, category, branch_id, status)
+      VALUES (${`${TAG}-AT2-${Date.now()}`}, ${`${TAG}-asset2`}, 'medical', ${branchBId}, 'active')
+      RETURNING id
+    `);
+    const assetId = Number((created.rows[0] as any).id);
+    try {
+      const r = await request().put(`/api/inventory/assets/${assetId}/transfer`)
+        .set("Authorization", `Bearer ${aToken}`)
+        .send({ toBranchId: branchAId, transferredBy: `${TAG}-tx` });
+      expect(r.status).toBe(403);
+    } finally {
+      await exec(sql`DELETE FROM assets WHERE id = ${assetId}`);
+    }
+  });
+
+  it("branch A user POST /inventory/cold-chain/temperature-logs for a branch-B zone is rejected (403)", async () => {
+    const created = await exec(sql`
+      INSERT INTO storage_zones (branch_id, zone_name, zone_type, min_temp_celsius, max_temp_celsius)
+      VALUES (${branchBId}, ${`${TAG}-Bzone`}, 'refrigerated', 2, 8)
+      RETURNING id
+    `);
+    const zoneId = Number((created.rows[0] as any).id);
+    try {
+      const r = await post(`/api/inventory/cold-chain/temperature-logs`, aToken, {
+        zoneId,
+        temperatureCelsius: 5,
+      });
+      expect(r.status).toBe(403);
+      // No log row should have been inserted.
+      const cnt = await exec(sql`SELECT COUNT(*)::int as c FROM temperature_logs WHERE zone_id = ${zoneId}`);
+      expect(Number((cnt.rows[0] as any).c)).toBe(0);
+    } finally {
+      await exec(sql`DELETE FROM cold_chain_alerts WHERE zone_id = ${zoneId}`);
+      await exec(sql`DELETE FROM temperature_logs WHERE zone_id = ${zoneId}`);
+      await exec(sql`DELETE FROM storage_zones WHERE id = ${zoneId}`);
+    }
+  });
+
+  it("branch A user PUT /inventory/stock-counts/:id/start on a branch-B schedule is rejected (403)", async () => {
+    // Create a branch-B stock count schedule directly so we have a target
+    // sitting in branch B.
+    const sched = await exec(sql`
+      INSERT INTO stock_count_schedules
+        (branch_id, scheduled_date, count_type, status, title, created_at)
+      VALUES
+        (${branchBId}, now()::date, 'spot', 'scheduled',
+         ${`SC-${TAG}-${Date.now()}`}, now())
+      RETURNING id
+    `);
+    const schedId = Number((sched.rows[0] as any).id);
+    try {
+      // Branch A user tries to start B's count.
+      const start = await request().put(`/api/inventory/stock-counts/${schedId}/start`)
+        .set("Authorization", `Bearer ${aToken}`)
+        .send({});
+      expect(start.status).toBe(403);
+
+      // Branch A user tries to cancel B's count.
+      const cancel = await request().put(`/api/inventory/stock-counts/${schedId}/cancel`)
+        .set("Authorization", `Bearer ${aToken}`)
+        .send({});
+      expect(cancel.status).toBe(403);
+
+      // Branch A user tries to submit B's count.
+      const submit = await request().put(`/api/inventory/stock-counts/${schedId}/submit`)
+        .set("Authorization", `Bearer ${aToken}`)
+        .send({});
+      expect(submit.status).toBe(403);
+
+      // Branch A user tries to approve B's count.
+      const approve = await request().put(`/api/inventory/stock-counts/${schedId}/approve`)
+        .set("Authorization", `Bearer ${aToken}`)
+        .send({ action: "reject", remarks: "x" });
+      expect(approve.status).toBe(403);
+
+      // Verify the schedule's branch and status were not mutated by the
+      // forbidden requests.
+      const post = await exec(sql`SELECT branch_id, status FROM stock_count_schedules WHERE id = ${schedId}`);
+      expect(Number((post.rows[0] as any).branch_id)).toBe(branchBId);
+      expect(String((post.rows[0] as any).status)).toBe("scheduled");
+    } finally {
+      await exec(sql`DELETE FROM stock_count_sheets WHERE schedule_id = ${schedId}`);
+      await exec(sql`DELETE FROM stock_count_schedules WHERE id = ${schedId}`);
+    }
+  });
+
+  it("branch A user POST /inventory/purchase-orders/from-indent on a branch-B indent is rejected (403)", async () => {
+    // Create a branch-B indent as org_admin so we have a valid target.
+    const indent = await post(`/api/inventory/indents`, orgToken, indentBody(branchBId));
+    expect(indent.status).toBe(201);
+    const indentId = Number(indent.body.id);
+    try {
+      // Approve it so the conversion route doesn't reject on status.
+      await exec(sql`UPDATE inv_indents SET status = 'approved' WHERE id = ${indentId}`);
+      const r = await post(`/api/inventory/purchase-orders/from-indent/${indentId}`, aToken, {
+        vendorId: 1,
+        createdBy: `${TAG}-fi`,
+      });
+      expect(r.status).toBe(403);
+      expect(String(r.body?.error || "")).toMatch(/branch/i);
+    } finally {
+      await exec(sql`DELETE FROM inv_po_items WHERE po_id IN (SELECT id FROM inv_purchase_orders WHERE indent_id = ${indentId})`);
+      await exec(sql`DELETE FROM inv_purchase_orders WHERE indent_id = ${indentId}`);
+      await exec(sql`DELETE FROM inv_indent_items WHERE indent_id = ${indentId}`);
+      await exec(sql`DELETE FROM inv_indents WHERE id = ${indentId}`);
+    }
+  });
+});
+
 describe("branch isolation: OPD visits (/opd/visits)", () => {
   it("branch user only sees own branch visits; org_admin sees both", async () => {
     const ra = await get(`/api/opd/visits`, aToken).expect(200);

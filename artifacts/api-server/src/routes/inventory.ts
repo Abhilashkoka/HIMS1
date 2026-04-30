@@ -33,6 +33,26 @@ import {
 import { paramId } from "../lib/query";
 
 const router = Router();
+
+// Task #56 — Lock down all inventory write routes. Any non-GET method against
+// this router must carry a valid auth token. requireAuth additionally enforces
+// `TOKEN_MISSING_ORG` on writes (see middleware/auth.ts). Per-route
+// requireAuth/requireRbac on individual handlers still applies for finer
+// permission checks; this gate is purely a fail-closed safety net for the
+// many handlers historically registered without any auth middleware.
+router.use((req, res, next) => {
+  const m = req.method.toUpperCase();
+  if (m === "GET" || m === "HEAD" || m === "OPTIONS") return next();
+  return requireAuth(req, res, (err?: any) => {
+    if (err) return next(err);
+    if (res.headersSent) return;
+    // Populate req.allowedBranchIds for every authenticated write so downstream
+    // helpers (requireUserBranchId / assertBranchAllowed) can validate body
+    // branchId against the caller's full RBAC scope, not just the JWT branchId.
+    return attachBranchScope()(req, res, next);
+  });
+});
+
 const validId = (v: string) => { const n = parseInt(v); return isNaN(n) ? null : n; };
 const dbError = (res: any, err: any) => { console.error(err); res.status(500).json({ error: "Database error" }); };
 
@@ -779,6 +799,10 @@ router.post("/inventory/indents", async (req, res) => {
   if (!body.success) { res.status(400).json({ error: body.error.message }); return; }
   try {
     const { items, ...indentData } = body.data;
+    // Branch-scoped users always pinned to their JWT branch; admins may pass body.branchId.
+    const branchId = requireUserBranchId(req, res, indentData.branchId);
+    if (branchId === null) return;
+    indentData.branchId = branchId;
     if (!indentData.indentNumber) {
       const [countRow] = await db.select({ count: sql<number>`count(*)::int` }).from(invIndentsTable);
       indentData.indentNumber = `IND-${new Date().getFullYear()}-${String((countRow?.count ?? 0) + 1).padStart(4, "0")}`;
@@ -901,6 +925,23 @@ router.post("/inventory/indents/auto-generate-bulk", requireAuth, async (req, re
       res.status(400).json({ error: "Every branch entry must include a branchId" }); return;
     }
 
+    // Branch-scope check: branch-scoped users may only create indents for
+    // branches they own. Org/super_admin (scope === null) may target any.
+    {
+      const scope = resolveRequestBranchScope(req);
+      if (scope !== null) {
+        const offending = filteredBranches.find(b => !isBranchAllowed(scope, b.branchId));
+        if (offending) {
+          res.status(403).json({
+            error: "Access to one or more branches is not permitted",
+            branchId: offending.branchId,
+            allowedBranchIds: scope,
+          });
+          return;
+        }
+      }
+    }
+
     const createdIndents: any[] = [];
     await db.transaction(async (tx) => {
       const [countRow] = await tx.select({ count: sql<number>`count(*)::int` }).from(invIndentsTable);
@@ -941,6 +982,9 @@ router.post("/inventory/indents/auto-generate", async (req, res) => {
     priority: z.enum(["normal", "urgent", "critical"]).optional(),
   }).safeParse(req.body);
   if (!body.success) { res.status(400).json({ error: body.error.message }); return; }
+  // Branch-scoped users are pinned to their JWT branch; admins may pass body.branchId.
+  const branchId = requireUserBranchId(req, res, body.data.branchId);
+  if (branchId === null) return;
   try {
     const conds = [sql`${invStockBalanceTable.currentQty} <= ${invItemsTable.reorderLevel}`, eq(invItemsTable.isActive, true)];
 
@@ -963,7 +1007,7 @@ router.post("/inventory/indents/auto-generate", async (req, res) => {
 
     const [indent] = await db.insert(invIndentsTable).values({
       indentNumber,
-      branchId: body.data.branchId,
+      branchId,
       requestedBy: body.data.requestedBy,
       requestDate: new Date().toISOString().split("T")[0],
       priority: body.data.priority || "normal",
@@ -1253,6 +1297,10 @@ router.post("/inventory/purchase-orders", async (req, res) => {
   if (!body.success) { res.status(400).json({ error: body.error.message }); return; }
   try {
     const { items, ...poData } = body.data;
+    // Branch-scoped users always pinned to their JWT branch; admins may pass body.branchId.
+    const branchId = requireUserBranchId(req, res, poData.branchId);
+    if (branchId === null) return;
+    poData.branchId = branchId;
 
     if (!poData.poNumber) {
       const [countRow] = await db.select({ count: sql<number>`count(*)::int` }).from(invPurchaseOrdersTable);
@@ -1311,6 +1359,9 @@ router.post("/inventory/purchase-orders/from-indent/:indentId", async (req, res)
     const [indent] = await db.select().from(invIndentsTable).where(eq(invIndentsTable.id, indentId));
     if (!indent) { res.status(404).json({ error: "Indent not found" }); return; }
     if (indent.status !== "approved") { res.status(400).json({ error: "Indent must be approved before converting to PO" }); return; }
+    // Branch-scope check: the PO inherits indent.branchId. Only callers whose
+    // scope includes that branch may convert it (org/super_admin bypass).
+    if (!assertBranchAllowed(req, res, indent.branchId)) return;
 
     const indentItems = await db.select({
       indentItem: invIndentItemsTable,
@@ -1372,6 +1423,12 @@ router.patch("/inventory/purchase-orders/:id", async (req, res) => {
   }).safeParse(req.body);
   if (!body.success) { res.status(400).json({ error: body.error.message }); return; }
   try {
+    // Branch-scope check: load PO branchId and verify caller may operate on it.
+    const [poForScope] = await db.select({ branchId: invPurchaseOrdersTable.branchId })
+      .from(invPurchaseOrdersTable).where(eq(invPurchaseOrdersTable.id, id));
+    if (!poForScope) { res.status(404).json({ error: "Not found" }); return; }
+    if (!assertBranchAllowed(req, res, poForScope.branchId, { allowNull: true })) return;
+
     const updates: any = { ...body.data };
 
     if (body.data.status === "approved") {
@@ -1444,6 +1501,13 @@ router.patch("/inventory/purchase-orders/:id/delivery", async (req, res) => {
   }).safeParse(req.body);
   if (!body.success) { res.status(400).json({ error: body.error.message }); return; }
   try {
+    // Branch-scope check: only callers who own the PO's branch may record
+    // deliveries against it. Org/super_admin bypass.
+    const [poForScope] = await db.select({ branchId: invPurchaseOrdersTable.branchId })
+      .from(invPurchaseOrdersTable).where(eq(invPurchaseOrdersTable.id, id));
+    if (!poForScope) { res.status(404).json({ error: "Not found" }); return; }
+    if (!assertBranchAllowed(req, res, poForScope.branchId, { allowNull: true })) return;
+
     for (const it of body.data.items) {
       const [existing] = await db.select().from(invPoItemsTable).where(eq(invPoItemsTable.id, it.id));
       if (existing) {
@@ -1689,6 +1753,10 @@ router.post("/inventory/grn", async (req, res) => {
   if (!body.success) { res.status(400).json({ error: body.error.message }); return; }
   try {
     const { items, ...grnData } = body.data;
+    // Branch-scoped users always pinned to their JWT branch; admins may pass body.branchId.
+    const branchId = requireUserBranchId(req, res, grnData.branchId);
+    if (branchId === null) return;
+    grnData.branchId = branchId;
 
     if (!grnData.grnNumber) {
       const [countRow] = await db.select({ count: sql<number>`count(*)::int` }).from(invGrnTable);
@@ -2692,6 +2760,13 @@ router.post("/inventory/transfers", async (req, res) => {
     const d = body.data;
     if (d.fromBranchId === d.toBranchId) { res.status(400).json({ error: "Source and destination branch cannot be the same" }); return; }
 
+    // Branch-scope check: caller must own the source branch (transferring stock
+    // OUT of branch B from branch A would be a cross-branch write). The
+    // destination branch is also validated so a branch user can't redirect
+    // stock into another branch they don't own. Org/super_admin bypass both.
+    if (!assertBranchAllowed(req, res, d.fromBranchId)) return;
+    if (!assertBranchAllowed(req, res, d.toBranchId)) return;
+
     const [fromBranch] = await db.select().from(authBranchesTable).where(eq(authBranchesTable.id, d.fromBranchId));
     const [toBranch] = await db.select().from(authBranchesTable).where(eq(authBranchesTable.id, d.toBranchId));
     if (!fromBranch || !toBranch) { res.status(400).json({ error: "Invalid branch" }); return; }
@@ -2949,6 +3024,10 @@ router.post("/inventory/disposals", async (req, res) => {
     })).min(1),
   }).safeParse(req.body);
   if (!body.success) { res.status(400).json({ error: body.error.message }); return; }
+  // Branch-scoped users always pinned to their JWT branch; admins may pass body.branchId.
+  const branchId = requireUserBranchId(req, res, body.data.branchId);
+  if (branchId === null) return;
+  body.data.branchId = branchId;
   try {
     const year = new Date().getFullYear();
     const countResult = await db.execute(sql`
@@ -4610,8 +4689,16 @@ router.put("/inventory/integration/accounts-payable/:id/pay", async (req, res) =
 });
 
 // HOOK 3d: Finance — Auto-post all un-posted approved GRNs to accounts payable
-router.post("/inventory/integration/post-all-grns", async (_req, res) => {
+router.post("/inventory/integration/post-all-grns", async (req, res) => {
   try {
+    // Branch-scope fan-out: restrict AP creation to GRNs whose branch is in
+    // the caller's scope. Org/super_admin (scope === null) covers all branches.
+    const scope = resolveRequestBranchScope(req);
+    const branchClause = scope === null
+      ? sql``
+      : (scope.length === 0
+          ? sql`AND FALSE`
+          : sql`AND g.branch_id = ANY(ARRAY[${sql.join(scope.map(id => sql`${id}`), sql`, `)}]::int[])`);
     const result = await db.execute(sql`
       INSERT INTO inv_accounts_payable (grn_id, vendor_id, branch_id, invoice_number, invoice_date,
         invoice_amount, taxable_amount, gst_amount, net_payable, balance_amount)
@@ -4621,6 +4708,7 @@ router.post("/inventory/integration/post-all-grns", async (_req, res) => {
       FROM inv_grn g
       WHERE g.status = 'approved'
         AND NOT EXISTS (SELECT 1 FROM inv_accounts_payable ap WHERE ap.grn_id = g.id)
+        ${branchClause}
       RETURNING id
     `);
     const posted = (result as any).rows?.length || 0;
@@ -5271,10 +5359,13 @@ router.post("/inventory/stock-counts", async (req, res) => {
   }).safeParse(req.body);
   if (!body.success) { res.status(400).json({ error: body.error.message }); return; }
   try {
-    const { branchId, countType, abcClass, scheduledDate, title, remarks, createdBy, spotItemIds } = body.data;
+    // Branch-scoped users are pinned to their JWT branch; admins may pass body.branchId.
+    const branchId = requireUserBranchId(req, res, body.data.branchId);
+    if (branchId === null) return;
+    const { countType, abcClass, scheduledDate, title, remarks, createdBy, spotItemIds } = body.data;
     const schedRes = await db.execute(sql`
       INSERT INTO stock_count_schedules (branch_id, count_type, abc_class, scheduled_date, title, remarks, created_by)
-      VALUES (${branchId || null}, ${countType}, ${abcClass}, ${scheduledDate}, ${title || null}, ${remarks || null}, ${createdBy || null})
+      VALUES (${branchId}, ${countType}, ${abcClass}, ${scheduledDate}, ${title || null}, ${remarks || null}, ${createdBy || null})
       RETURNING *
     `);
     const schedId = (schedRes.rows[0] as any).id;
@@ -5315,8 +5406,9 @@ router.put("/inventory/stock-counts/:id/start", async (req, res) => {
   const id = parseInt(req.params.id);
   if (isNaN(id)) { res.status(400).json({ error: "Invalid ID" }); return; }
   try {
-    const check = await db.execute(sql`SELECT status FROM stock_count_schedules WHERE id = ${id}`);
+    const check = await db.execute(sql`SELECT status, branch_id FROM stock_count_schedules WHERE id = ${id}`);
     if (!check.rows[0]) { res.status(404).json({ error: "Not found" }); return; }
+    if (!assertBranchAllowed(req, res, (check.rows[0] as any).branch_id, { allowNull: true })) return;
     if ((check.rows[0] as any).status !== "scheduled") { res.status(400).json({ error: "Can only start a scheduled count" }); return; }
     await db.execute(sql`
       UPDATE stock_count_schedules SET status = 'in_progress', started_at = now() WHERE id = ${id}
@@ -5330,6 +5422,9 @@ router.put("/inventory/stock-counts/:id/cancel", async (req, res) => {
   const id = parseInt(req.params.id);
   if (isNaN(id)) { res.status(400).json({ error: "Invalid ID" }); return; }
   try {
+    const cur = await db.execute(sql`SELECT branch_id FROM stock_count_schedules WHERE id = ${id}`);
+    if (!cur.rows[0]) { res.status(404).json({ error: "Not found" }); return; }
+    if (!assertBranchAllowed(req, res, (cur.rows[0] as any).branch_id, { allowNull: true })) return;
     await db.execute(sql`
       UPDATE stock_count_schedules SET status = 'cancelled' WHERE id = ${id} AND status IN ('scheduled','in_progress')
     `);
@@ -5350,11 +5445,12 @@ router.put("/inventory/stock-count-sheets/:id", async (req, res) => {
   try {
     const { countedQty, countedBy, remarks } = body.data;
     const sheetRes = await db.execute(sql`
-      SELECT s.*, sc.status as schedule_status FROM stock_count_sheets s
+      SELECT s.*, sc.status as schedule_status, sc.branch_id as schedule_branch_id FROM stock_count_sheets s
       JOIN stock_count_schedules sc ON sc.id = s.schedule_id WHERE s.id = ${id}
     `);
     if (!sheetRes.rows[0]) { res.status(404).json({ error: "Sheet not found" }); return; }
     const sheet = sheetRes.rows[0] as any;
+    if (!assertBranchAllowed(req, res, sheet.schedule_branch_id, { allowNull: true })) return;
     if (sheet.schedule_status !== "in_progress") { res.status(400).json({ error: "Count is not in progress" }); return; }
     const systemQty = parseFloat(sheet.system_qty);
     const varianceQty = systemQty - countedQty;
@@ -5383,13 +5479,28 @@ router.put("/inventory/stock-count-sheets/batch", async (req, res) => {
   }).safeParse(req.body);
   if (!body.success) { res.status(400).json({ error: body.error.message }); return; }
   try {
+    const isAdmin = (req as any).user?.role === "org_admin" || (req as any).user?.role === "super_admin";
+    const scope = (req as any).allowedBranchIds as number[] | null | undefined;
     for (const entry of body.data.entries) {
       const sheetRes = await db.execute(sql`
-        SELECT s.*, sc.status as schedule_status FROM stock_count_sheets s
+        SELECT s.*, sc.status as schedule_status, sc.branch_id as schedule_branch_id FROM stock_count_sheets s
         JOIN stock_count_schedules sc ON sc.id = s.schedule_id WHERE s.id = ${entry.sheetId}
       `);
       if (!sheetRes.rows[0]) continue;
       const sheet = sheetRes.rows[0] as any;
+      // Skip out-of-scope sheets silently — batch updates must not leak data
+      // about other branches by mutating them.
+      if (!isAdmin) {
+        const sb = sheet.schedule_branch_id;
+        if (sb != null) {
+          if (scope === undefined) continue;
+          if (scope === null) {
+            // all-branches override (rare for non-admin); allow
+          } else if (!scope.includes(Number(sb))) {
+            continue;
+          }
+        }
+      }
       if (sheet.schedule_status !== "in_progress") continue;
       const systemQty = parseFloat(sheet.system_qty);
       const varianceQty = systemQty - entry.countedQty;
@@ -5416,8 +5527,10 @@ router.post("/inventory/stock-counts/entry", async (req, res) => {
   }).safeParse(req.body);
   if (!body.success) { res.status(400).json({ error: body.error.message }); return; }
   try {
-    const check = await db.execute(sql`SELECT status FROM stock_count_schedules WHERE id = ${body.data.scheduleId}`);
-    if (!check.rows[0] || !["in_progress", "open"].includes((check.rows[0] as any).status)) {
+    const check = await db.execute(sql`SELECT status, branch_id FROM stock_count_schedules WHERE id = ${body.data.scheduleId}`);
+    if (!check.rows[0]) { res.status(404).json({ error: "Count not found" }); return; }
+    if (!assertBranchAllowed(req, res, (check.rows[0] as any).branch_id, { allowNull: true })) return;
+    if (!["in_progress", "open"].includes((check.rows[0] as any).status)) {
       res.status(400).json({ error: "Count must be in progress" }); return;
     }
     const sheet = await db.execute(sql`
@@ -5448,8 +5561,10 @@ router.put("/inventory/stock-counts/:id/submit", async (req, res) => {
   const id = parseInt(req.params.id);
   if (isNaN(id)) { res.status(400).json({ error: "Invalid ID" }); return; }
   try {
-    const check = await db.execute(sql`SELECT status FROM stock_count_schedules WHERE id = ${id}`);
-    if (!check.rows[0] || (check.rows[0] as any).status !== "in_progress") {
+    const check = await db.execute(sql`SELECT status, branch_id FROM stock_count_schedules WHERE id = ${id}`);
+    if (!check.rows[0]) { res.status(404).json({ error: "Not found" }); return; }
+    if (!assertBranchAllowed(req, res, (check.rows[0] as any).branch_id, { allowNull: true })) return;
+    if ((check.rows[0] as any).status !== "in_progress") {
       res.status(400).json({ error: "Count must be in progress to submit" }); return;
     }
     const uncounted = await db.execute(sql`
@@ -5472,6 +5587,10 @@ router.put("/inventory/stock-counts/:id/approve", async (req, res) => {
   if (isNaN(id)) { res.status(400).json({ error: "Invalid ID" }); return; }
   const { approvedBy, remarks, action } = req.body || {};
   try {
+    const schedCheck0 = await db.execute(sql`SELECT branch_id FROM stock_count_schedules WHERE id = ${id}`);
+    if (!schedCheck0.rows[0]) { res.status(404).json({ error: "Not found" }); return; }
+    if (!assertBranchAllowed(req, res, (schedCheck0.rows[0] as any).branch_id, { allowNull: true })) return;
+
     if (action === "reject") {
       await db.execute(sql`
         UPDATE stock_count_approvals SET status = 'rejected', remarks = ${remarks || null}, approved_at = now()
@@ -5619,7 +5738,18 @@ router.get("/inventory/stock-counts/barcode-lookup/:code", async (req, res) => {
 
 router.post("/inventory/consumption-history/compute", async (req, res) => {
   try {
-    const { branchId, month, year } = req.body;
+    const u = (req as any).user;
+    const isAdmin = u?.role === "org_admin" || u?.role === "super_admin";
+    let branchId: number | null;
+    if (isAdmin) {
+      const raw = req.body?.branchId;
+      branchId = (raw != null && Number.isFinite(Number(raw))) ? Number(raw) : null;
+    } else {
+      const b = requireUserBranchId(req, res, req.body?.branchId);
+      if (b === null) return;
+      branchId = b;
+    }
+    const { month, year } = req.body || {};
     const m = month || new Date().getMonth(); // previous month (0-indexed gives last month)
     const y = year || (m === 0 ? new Date().getFullYear() - 1 : new Date().getFullYear());
     const pm = m === 0 ? 12 : m;
@@ -5737,7 +5867,16 @@ router.put("/inventory/par-levels/:itemId", async (req, res) => {
     }).safeParse(req.body);
     if (!body.success) { res.status(400).json({ error: body.error.message }); return; }
     const d = body.data;
-    const branchId = d.branchId || null;
+    const u = (req as any).user;
+    const isAdmin = u?.role === "org_admin" || u?.role === "super_admin";
+    let branchId: number | null;
+    if (isAdmin) {
+      branchId = d.branchId ?? null;
+    } else {
+      const b = requireUserBranchId(req, res, d.branchId);
+      if (b === null) return;
+      branchId = b;
+    }
     await db.execute(sql`
       INSERT INTO par_levels (branch_id, item_id, min_level, max_level, reorder_level, reorder_qty, lead_time_days, seasonal_multipliers, revision_basis, last_revised_at)
       VALUES (${branchId}, ${itemId}, ${d.minLevel || 0}, ${d.maxLevel || 0}, ${d.reorderLevel || 0}, ${d.reorderQty || 0}, ${d.leadTimeDays || 7}, ${JSON.stringify(d.seasonalMultipliers || {})}::jsonb, 'manual', now())
@@ -5757,7 +5896,17 @@ router.put("/inventory/par-levels/:itemId", async (req, res) => {
 
 router.post("/inventory/par-levels/auto-revise", async (req, res) => {
   try {
-    const { branchId } = req.body;
+    const u = (req as any).user;
+    const isAdmin = u?.role === "org_admin" || u?.role === "super_admin";
+    let branchId: number | null;
+    if (isAdmin) {
+      const raw = req.body?.branchId;
+      branchId = (raw != null && Number.isFinite(Number(raw))) ? Number(raw) : null;
+    } else {
+      const b = requireUserBranchId(req, res, req.body?.branchId);
+      if (b === null) return;
+      branchId = b;
+    }
     const now = new Date();
     const currentMonth = now.getMonth() + 1;
     const periods: { m: number; y: number }[] = [];
@@ -5861,7 +6010,17 @@ router.get("/inventory/par-levels/recommendations", async (req, res) => {
 
 router.post("/inventory/auto-indents/generate", async (req, res) => {
   try {
-    const { branchId } = req.body;
+    const u = (req as any).user;
+    const isAdmin = u?.role === "org_admin" || u?.role === "super_admin";
+    let branchId: number | null;
+    if (isAdmin) {
+      const raw = req.body?.branchId;
+      branchId = (raw != null && Number.isFinite(Number(raw))) ? Number(raw) : null;
+    } else {
+      const b = requireUserBranchId(req, res, req.body?.branchId);
+      if (b === null) return;
+      branchId = b;
+    }
     const branchCond = branchId ? sql`AND p.branch_id = ${branchId}` : sql``;
     const rows = await db.execute(sql`
       SELECT p.item_id, p.branch_id, p.reorder_level, p.max_level, p.reorder_qty,
@@ -5949,8 +6108,10 @@ router.get("/inventory/auto-indents/:id", async (req, res) => {
 router.put("/inventory/auto-indents/:id/submit", async (req, res) => {
   try {
     const id = parseInt(req.params.id);
-    const check = await db.execute(sql`SELECT status FROM auto_indents WHERE id = ${id}`);
-    if (!check.rows[0] || (check.rows[0] as any).status !== "draft") {
+    const check = await db.execute(sql`SELECT status, branch_id FROM auto_indents WHERE id = ${id}`);
+    if (!check.rows[0]) { res.status(404).json({ error: "Not found" }); return; }
+    if (!assertBranchAllowed(req, res, (check.rows[0] as any).branch_id, { allowNull: true })) return;
+    if ((check.rows[0] as any).status !== "draft") {
       res.status(400).json({ error: "Only draft indents can be submitted" }); return;
     }
     await db.execute(sql`
@@ -5963,8 +6124,10 @@ router.put("/inventory/auto-indents/:id/submit", async (req, res) => {
 router.put("/inventory/auto-indents/:id/approve", async (req, res) => {
   try {
     const id = parseInt(req.params.id);
-    const check = await db.execute(sql`SELECT status FROM auto_indents WHERE id = ${id}`);
-    if (!check.rows[0] || (check.rows[0] as any).status !== "submitted") {
+    const check = await db.execute(sql`SELECT status, branch_id FROM auto_indents WHERE id = ${id}`);
+    if (!check.rows[0]) { res.status(404).json({ error: "Not found" }); return; }
+    if (!assertBranchAllowed(req, res, (check.rows[0] as any).branch_id, { allowNull: true })) return;
+    if ((check.rows[0] as any).status !== "submitted") {
       res.status(400).json({ error: "Only submitted indents can be approved" }); return;
     }
     await db.execute(sql`
@@ -5977,8 +6140,10 @@ router.put("/inventory/auto-indents/:id/approve", async (req, res) => {
 router.delete("/inventory/auto-indents/:id", async (req, res) => {
   try {
     const id = parseInt(req.params.id);
-    const check = await db.execute(sql`SELECT status FROM auto_indents WHERE id = ${id}`);
-    if (!check.rows[0] || (check.rows[0] as any).status !== "draft") {
+    const check = await db.execute(sql`SELECT status, branch_id FROM auto_indents WHERE id = ${id}`);
+    if (!check.rows[0]) { res.status(404).json({ error: "Not found" }); return; }
+    if (!assertBranchAllowed(req, res, (check.rows[0] as any).branch_id, { allowNull: true })) return;
+    if ((check.rows[0] as any).status !== "draft") {
       res.status(400).json({ error: "Only draft indents can be deleted" }); return;
     }
     await db.execute(sql`DELETE FROM auto_indents WHERE id = ${id}`);
@@ -5989,7 +6154,17 @@ router.delete("/inventory/auto-indents/:id", async (req, res) => {
 router.post("/inventory/dead-stock/detect", async (req, res) => {
   try {
     const threshold = parseInt(req.body.threshold as string) || 90;
-    const branchId = req.body.branchId ? parseInt(req.body.branchId) : null;
+    const u = (req as any).user;
+    const isAdmin = u?.role === "org_admin" || u?.role === "super_admin";
+    let branchId: number | null;
+    if (isAdmin) {
+      const raw = req.body?.branchId;
+      branchId = (raw != null && Number.isFinite(Number(raw))) ? Number(raw) : null;
+    } else {
+      const b = requireUserBranchId(req, res, req.body?.branchId);
+      if (b === null) return;
+      branchId = b;
+    }
     const branchCond = branchId ? sql`AND sb.branch_id = ${branchId}` : sql``;
 
     const rows = await db.execute(sql`
@@ -6048,6 +6223,9 @@ router.get("/inventory/dead-stock", async (req, res) => {
 router.put("/inventory/dead-stock/:id/resolve", async (req, res) => {
   try {
     const id = parseInt(req.params.id);
+    const cur = await db.execute(sql`SELECT branch_id FROM dead_stock_flags WHERE id = ${id}`);
+    if (!cur.rows[0]) { res.status(404).json({ error: "Not found" }); return; }
+    if (!assertBranchAllowed(req, res, (cur.rows[0] as any).branch_id, { allowNull: true })) return;
     await db.execute(sql`
       UPDATE dead_stock_flags SET status = 'resolved', resolved_at = now(), resolved_by = ${req.body.resolvedBy || null}
       WHERE id = ${id}
@@ -6268,6 +6446,9 @@ router.post("/inventory/assets", async (req, res) => {
     }).safeParse(req.body);
     if (!body.success) { res.status(400).json({ error: body.error.message }); return; }
     const d = body.data;
+    // Branch-scoped users are pinned to their JWT branch; admins may pass body.branchId.
+    const assetBranchId = requireUserBranchId(req, res, d.branchId);
+    if (assetBranchId === null) return;
 
     const catPrefix = (d.category || "GEN").substring(0, 3).toUpperCase();
     const yr = new Date().getFullYear();
@@ -6289,7 +6470,7 @@ router.post("/inventory/assets", async (req, res) => {
       INSERT INTO assets (branch_id, department_id, asset_tag, name, category, make, model, serial_number,
         purchase_date, purchase_value, vendor_id, warranty_expiry, useful_life_years, depreciation_method,
         depreciation_rate, current_book_value, status, location_description, qr_code_data, created_by)
-      VALUES (${d.branchId || null}, ${d.departmentId || null}, ${assetTag}, ${d.name}, ${d.category || null},
+      VALUES (${assetBranchId}, ${d.departmentId || null}, ${assetTag}, ${d.name}, ${d.category || null},
         ${d.make || null}, ${d.model || null}, ${d.serialNumber || null},
         ${d.purchaseDate || null}, ${purchaseValue}, ${d.vendorId || null}, ${d.warrantyExpiry || null},
         ${d.usefulLifeYears || 5}, ${d.depreciationMethod || "SLM"}, ${depRate},
@@ -6325,6 +6506,12 @@ router.put("/inventory/assets/:id", async (req, res) => {
     }).safeParse(req.body);
     if (!body.success) { res.status(400).json({ error: body.error.message }); return; }
     const d = body.data;
+    // Validate caller can mutate this asset (existing branch in scope)
+    const cur = await db.execute(sql`SELECT branch_id FROM assets WHERE id = ${id}`);
+    if (!cur.rows[0]) { res.status(404).json({ error: "Asset not found" }); return; }
+    if (!assertBranchAllowed(req, res, (cur.rows[0] as any).branch_id, { allowNull: true })) return;
+    // If retagging branch, validate target branch too
+    if (d.branchId != null && !assertBranchAllowed(req, res, d.branchId)) return;
     await db.execute(sql`
       UPDATE assets SET
         name = COALESCE(${d.name}, name),
@@ -6354,10 +6541,15 @@ router.put("/inventory/assets/:id/transfer", async (req, res) => {
     const id = parseInt(req.params.id);
     if (isNaN(id)) { res.status(400).json({ error: "Invalid ID" }); return; }
     const { toBranchId, toDepartmentId, newLocation, transferredBy } = req.body;
-    const check = await db.execute(sql`SELECT status FROM assets WHERE id = ${id}`);
-    if (!check.rows[0] || (check.rows[0] as any).status !== "active") {
+    const check = await db.execute(sql`SELECT status, branch_id FROM assets WHERE id = ${id}`);
+    if (!check.rows[0]) { res.status(404).json({ error: "Asset not found" }); return; }
+    const checkRow = check.rows[0] as any;
+    if (checkRow.status !== "active") {
       res.status(400).json({ error: "Only active assets can be transferred" }); return;
     }
+    // Caller must own the source asset's branch and the destination branch.
+    if (!assertBranchAllowed(req, res, checkRow.branch_id, { allowNull: true })) return;
+    if (toBranchId != null && !assertBranchAllowed(req, res, Number(toBranchId))) return;
     await db.execute(sql`
       UPDATE assets SET branch_id = ${toBranchId || null}, department_id = ${toDepartmentId || null},
         location_description = ${newLocation || null}, updated_at = now() WHERE id = ${id}
@@ -6375,8 +6567,9 @@ router.put("/inventory/assets/:id/condemn", async (req, res) => {
     const id = parseInt(req.params.id);
     if (isNaN(id)) { res.status(400).json({ error: "Invalid ID" }); return; }
     const { reason, condemnedBy } = req.body;
-    const check = await db.execute(sql`SELECT status FROM assets WHERE id = ${id}`);
+    const check = await db.execute(sql`SELECT status, branch_id FROM assets WHERE id = ${id}`);
     if (!check.rows[0]) { res.status(404).json({ error: "Asset not found" }); return; }
+    if (!assertBranchAllowed(req, res, (check.rows[0] as any).branch_id, { allowNull: true })) return;
     const st = (check.rows[0] as any).status;
     if (st !== "active" && st !== "under_repair") { res.status(400).json({ error: `Cannot condemn asset with status '${st}'` }); return; }
     await db.execute(sql`UPDATE assets SET status = 'condemned', updated_at = now() WHERE id = ${id}`);
@@ -6392,8 +6585,10 @@ router.put("/inventory/assets/:id/dispose", async (req, res) => {
   try {
     const id = parseInt(req.params.id);
     if (isNaN(id)) { res.status(400).json({ error: "Invalid ID" }); return; }
-    const check = await db.execute(sql`SELECT status, current_book_value FROM assets WHERE id = ${id}`);
-    if (!check.rows[0] || (check.rows[0] as any).status !== "condemned") {
+    const check = await db.execute(sql`SELECT status, current_book_value, branch_id FROM assets WHERE id = ${id}`);
+    if (!check.rows[0]) { res.status(404).json({ error: "Asset not found" }); return; }
+    if (!assertBranchAllowed(req, res, (check.rows[0] as any).branch_id, { allowNull: true })) return;
+    if ((check.rows[0] as any).status !== "condemned") {
       res.status(400).json({ error: "Only condemned assets can be disposed" }); return;
     }
     await db.execute(sql`UPDATE assets SET status = 'disposed', current_book_value = 0, updated_at = now() WHERE id = ${id}`);
@@ -6872,6 +7067,8 @@ router.post("/inventory/consignment/receipts", async (req, res) => {
     }).safeParse(req.body);
     if (!body.success) { res.status(400).json({ error: body.error.message }); return; }
     const d = body.data;
+    const cBranchId = requireUserBranchId(req, res, d.branchId);
+    if (cBranchId === null) return;
     const agrCheck = await db.execute(sql`SELECT status FROM consignment_agreements WHERE id = ${d.agreementId}`);
     if (!agrCheck.rows[0] || (agrCheck.rows[0] as any).status !== "active") {
       res.status(400).json({ error: "Agreement not found or not active" }); return;
@@ -6884,7 +7081,7 @@ router.post("/inventory/consignment/receipts", async (req, res) => {
     }
     const result = await db.execute(sql`
       INSERT INTO consignment_receipts (agreement_id, branch_id, received_date, received_by, grn_reference, items, remarks)
-      VALUES (${d.agreementId}, ${d.branchId || null}, ${d.receivedDate || new Date().toISOString().split("T")[0]},
+      VALUES (${d.agreementId}, ${cBranchId}, ${d.receivedDate || new Date().toISOString().split("T")[0]},
         ${d.receivedBy || null}, ${d.grnReference || null}, ${JSON.stringify(d.items)}, ${d.remarks || null})
       RETURNING *
     `);
@@ -6916,6 +7113,8 @@ router.post("/inventory/consignment/consumption", async (req, res) => {
     }).safeParse(req.body);
     if (!body.success) { res.status(400).json({ error: body.error.message }); return; }
     const d = body.data;
+    const cBranchId = requireUserBranchId(req, res, d.branchId);
+    if (cBranchId === null) return;
     const agrCheck = await db.execute(sql`SELECT status, billing_cycle FROM consignment_agreements WHERE id = ${d.agreementId}`);
     if (!agrCheck.rows[0] || (agrCheck.rows[0] as any).status !== "active") {
       res.status(400).json({ error: "Agreement not found or not active" }); return;
@@ -6932,7 +7131,7 @@ router.post("/inventory/consignment/consumption", async (req, res) => {
     }
     const result = await db.execute(sql`
       INSERT INTO consignment_consumption (agreement_id, branch_id, consumed_date, items, patient_id, patient_name, linked_issue_note_id, consumed_by, remarks)
-      VALUES (${d.agreementId}, ${d.branchId || null}, ${d.consumedDate || new Date().toISOString().split("T")[0]},
+      VALUES (${d.agreementId}, ${cBranchId}, ${d.consumedDate || new Date().toISOString().split("T")[0]},
         ${JSON.stringify(d.items)}, ${d.patientId || null}, ${d.patientName || null},
         ${d.linkedIssueNoteId || null}, ${d.consumedBy || null}, ${d.remarks || null})
       RETURNING *
@@ -6957,13 +7156,15 @@ router.post("/inventory/consignment/invoices/generate", async (req, res) => {
     }).safeParse(req.body);
     if (!body.success) { res.status(400).json({ error: body.error.message }); return; }
     const d = body.data;
+    const cBranchId = requireUserBranchId(req, res, d.branchId);
+    if (cBranchId === null) return;
     const agrRow = await db.execute(sql`
       SELECT ca.*, v.name as vendor_name
       FROM consignment_agreements ca LEFT JOIN inv_vendors v ON v.id = ca.vendor_id
       WHERE ca.id = ${d.agreementId}
     `);
     if (!agrRow.rows[0]) { res.status(404).json({ error: "Agreement not found" }); return; }
-    const bic = d.branchId ? sql`AND branch_id = ${d.branchId}` : sql``;
+    const bic = sql`AND branch_id = ${cBranchId}`;
     const overlap = await db.execute(sql`
       SELECT id, invoice_number FROM consignment_invoices
       WHERE agreement_id = ${d.agreementId}
@@ -6973,7 +7174,7 @@ router.post("/inventory/consignment/invoices/generate", async (req, res) => {
     if (overlap.rows.length > 0) {
       res.status(400).json({ error: `Overlapping invoice exists: ${(overlap.rows[0] as any).invoice_number}. Adjust the period.` }); return;
     }
-    const bc = d.branchId ? sql`AND cc.branch_id = ${d.branchId}` : sql``;
+    const bc = sql`AND cc.branch_id = ${cBranchId}`;
     const consumptionRows = await db.execute(sql`
       SELECT cc.items FROM consignment_consumption cc
       WHERE cc.agreement_id = ${d.agreementId}
@@ -7016,7 +7217,7 @@ router.post("/inventory/consignment/invoices/generate", async (req, res) => {
     const result = await db.execute(sql`
       INSERT INTO consignment_invoices (agreement_id, branch_id, invoice_number, invoice_period_from, invoice_period_to,
         items, total_amount, gst_amount, grand_total, status)
-      VALUES (${d.agreementId}, ${d.branchId || null}, ${invNum}, ${d.periodFrom}, ${d.periodTo},
+      VALUES (${d.agreementId}, ${cBranchId}, ${invNum}, ${d.periodFrom}, ${d.periodTo},
         ${JSON.stringify(invoiceItems)}, ${totalAmount}, ${gstAmount}, ${totalAmount + gstAmount}, 'draft')
       RETURNING *
     `);
@@ -7462,12 +7663,14 @@ router.post("/inventory/cold-chain/zones", async (req, res) => {
     }).safeParse(req.body);
     if (!body.success) { res.status(400).json({ error: body.error.message }); return; }
     const d = body.data;
+    const zoneBranchId = requireUserBranchId(req, res, d.branchId);
+    if (zoneBranchId === null) return;
     if (d.minTempCelsius != null && d.maxTempCelsius != null && d.minTempCelsius >= d.maxTempCelsius) {
       res.status(400).json({ error: "Min temperature must be less than max temperature" }); return;
     }
     const result = await db.execute(sql`
       INSERT INTO storage_zones (branch_id, zone_name, zone_type, min_temp_celsius, max_temp_celsius, min_humidity_percent, max_humidity_percent, location_description)
-      VALUES (${d.branchId || null}, ${d.zoneName}, ${d.zoneType}, ${d.minTempCelsius ?? null}, ${d.maxTempCelsius ?? null},
+      VALUES (${zoneBranchId}, ${d.zoneName}, ${d.zoneType}, ${d.minTempCelsius ?? null}, ${d.maxTempCelsius ?? null},
         ${d.minHumidityPercent ?? null}, ${d.maxHumidityPercent ?? null}, ${d.locationDescription || null})
       RETURNING *
     `);
@@ -7479,6 +7682,9 @@ router.put("/inventory/cold-chain/zones/:id", async (req, res) => {
   try {
     const id = parseInt(req.params.id);
     if (isNaN(id)) { res.status(400).json({ error: "Invalid ID" }); return; }
+    const cur = await db.execute(sql`SELECT branch_id FROM storage_zones WHERE id = ${id}`);
+    if (!cur.rows[0]) { res.status(404).json({ error: "Zone not found" }); return; }
+    if (!assertBranchAllowed(req, res, (cur.rows[0] as any).branch_id, { allowNull: true })) return;
     const { zoneName, minTempCelsius, maxTempCelsius, minHumidityPercent, maxHumidityPercent, locationDescription, isActive } = req.body;
     await db.execute(sql`
       UPDATE storage_zones SET
@@ -7571,6 +7777,7 @@ router.post("/inventory/cold-chain/temperature-logs", async (req, res) => {
     const zone = await db.execute(sql`SELECT * FROM storage_zones WHERE id = ${d.zoneId}`);
     if (!zone.rows[0]) { res.status(404).json({ error: "Zone not found" }); return; }
     const z2 = zone.rows[0] as any;
+    if (!assertBranchAllowed(req, res, z2.branch_id, { allowNull: true })) return;
 
     let isBreach = false;
     const alerts: string[] = [];
@@ -7641,6 +7848,7 @@ router.post("/temperature/log", async (req, res) => {
     const zone = await db.execute(sql`SELECT * FROM storage_zones WHERE id = ${d.zoneId}`);
     if (!zone.rows[0]) { res.status(404).json({ error: "Zone not found" }); return; }
     const z2 = zone.rows[0] as any;
+    if (!assertBranchAllowed(req, res, z2.branch_id, { allowNull: true })) return;
 
     let isBreach = false;
     const alerts: string[] = [];
@@ -7698,6 +7906,9 @@ router.put("/inventory/cold-chain/alerts/:id/resolve", async (req, res) => {
     if (isNaN(id)) { res.status(400).json({ error: "Invalid ID" }); return; }
     const { actionTaken } = req.body;
     if (!actionTaken) { res.status(400).json({ error: "Action taken is required" }); return; }
+    const cur = await db.execute(sql`SELECT branch_id FROM cold_chain_alerts WHERE id = ${id}`);
+    if (!cur.rows[0]) { res.status(404).json({ error: "Alert not found" }); return; }
+    if (!assertBranchAllowed(req, res, (cur.rows[0] as any).branch_id, { allowNull: true })) return;
     await db.execute(sql`
       UPDATE cold_chain_alerts SET resolved_at = now(), action_taken = ${actionTaken} WHERE id = ${id}
     `);
@@ -7711,6 +7922,9 @@ router.put("/inventory/cold-chain/temperature-logs/:id/acknowledge", async (req,
     if (isNaN(id)) { res.status(400).json({ error: "Invalid ID" }); return; }
     const { acknowledgedBy } = req.body;
     if (!acknowledgedBy) { res.status(400).json({ error: "Acknowledged by is required" }); return; }
+    const cur = await db.execute(sql`SELECT branch_id FROM temperature_logs WHERE id = ${id}`);
+    if (!cur.rows[0]) { res.status(404).json({ error: "Log not found" }); return; }
+    if (!assertBranchAllowed(req, res, (cur.rows[0] as any).branch_id, { allowNull: true })) return;
     await db.execute(sql`
       UPDATE temperature_logs SET breach_acknowledged_by = ${acknowledgedBy}, breach_acknowledged_at = now() WHERE id = ${id}
     `);
