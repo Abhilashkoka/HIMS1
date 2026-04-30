@@ -257,9 +257,33 @@ export async function logPermissionCheck(opts: {
   }
 }
 
-export async function getRecentAuditLogs(orgId: number, limit = 200) {
+// Module/action filter combinations whose audit stream legitimately
+// contains cross-tenant system-actor rows (orgId IS NULL). Currently
+// only the CRM bulk health-score recompute fits this — its scheduler
+// run is org-wide and writes one global row via SCHEDULER_ACTOR. New
+// entries here must be deliberate: each one widens what an org admin
+// can see beyond their own tenant.
+const GLOBAL_SCHEDULER_FILTERS: ReadonlySet<string> = new Set([
+  "crm_health:recompute_all",
+]);
+
+export async function getRecentAuditLogs(
+  orgId: number,
+  limit = 200,
+  filter?: { moduleKey?: string; actionKey?: string },
+) {
+  const allowGlobal =
+    !!filter?.moduleKey &&
+    !!filter?.actionKey &&
+    GLOBAL_SCHEDULER_FILTERS.has(`${filter.moduleKey}:${filter.actionKey}`);
+  const tenantWhere = allowGlobal
+    ? or(eq(rbacAuditLogsTable.orgId, orgId), isNull(rbacAuditLogsTable.orgId))
+    : eq(rbacAuditLogsTable.orgId, orgId);
+  const clauses = [tenantWhere];
+  if (filter?.moduleKey) clauses.push(eq(rbacAuditLogsTable.moduleKey, filter.moduleKey));
+  if (filter?.actionKey) clauses.push(eq(rbacAuditLogsTable.actionKey, filter.actionKey));
   return db.select().from(rbacAuditLogsTable)
-    .where(eq(rbacAuditLogsTable.orgId, orgId))
+    .where(clauses.length === 1 ? clauses[0] : and(...clauses))
     .orderBy(desc(rbacAuditLogsTable.checkedAt)).limit(limit);
 }
 

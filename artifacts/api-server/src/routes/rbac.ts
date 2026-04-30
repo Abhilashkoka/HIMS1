@@ -310,10 +310,19 @@ router.delete("/admin/rbac/users/:userId/roles/:roleId", requireAuth, requireAdm
 });
 
 // ── ADMIN: audit log ────────────────────────────
+const SAFE_KEY = /^[a-z0-9_]{1,64}$/i;
+function safeKey(v: unknown): string | undefined {
+  if (typeof v !== "string") return undefined;
+  const t = v.trim();
+  return SAFE_KEY.test(t) ? t : undefined;
+}
+
 router.get("/admin/rbac/audit-logs", requireAuth, requireAdmin, async (req, res) => {
   try {
     const limit = Math.min(Number(req.query.limit) || 200, 500);
-    const logs = await getRecentAuditLogs(ORG_ID, limit);
+    const moduleKey = safeKey(req.query.moduleKey);
+    const actionKey = safeKey(req.query.actionKey);
+    const logs = await getRecentAuditLogs(ORG_ID, limit, { moduleKey, actionKey });
     res.json({ logs });
   } catch (e: any) { res.status(500).json({ error: e.message }); }
 });
