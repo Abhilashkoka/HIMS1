@@ -39,7 +39,10 @@ import {
 } from "recharts";
 import {
   AlertTriangle,
+  ArrowDown,
+  ArrowUp,
   ArrowUpRight,
+  ArrowUpDown,
   CheckCircle2,
   ChevronDown,
   ChevronLeft,
@@ -52,6 +55,7 @@ import {
   Sparkles,
   TrendingDown,
   TrendingUp,
+  X,
 } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -371,14 +375,20 @@ function formatRelativeDue(due: Date): string {
 // `limit: 50` so existing snapshots / tests aren't disturbed.
 const HEALTH_PAGE_SIZE = 50;
 
+// Default `minDrop` value seeded into the filter input when the CSM enables
+// the chip. Five points is small enough to surface meaningful weekly
+// movement without flooding the table with rounding noise.
+const DEFAULT_MIN_DROP = 5;
+
 function CustomerHealthTable() {
   // The URL query string is the single source of truth for the search
-  // text, risk/grade filters, and current page. That way refreshing the
-  // browser, deep-linking from chat, or walking back/forward in history
-  // all reproduce the exact same view a CSM was looking at. `useSearch`
-  // keeps us subscribed so popstate (back/forward) navigations re-derive
-  // state automatically. `useLocation` only gives us the pathname so we
-  // can build a `pathname?qs` href when pushing updates.
+  // text, risk/grade filters, current page, and the biggest-drop sort +
+  // filter chip. That way refreshing the browser, deep-linking from
+  // chat, or walking back/forward in history all reproduce the exact
+  // same view a CSM was looking at. `useSearch` keeps us subscribed so
+  // popstate (back/forward) navigations re-derive state automatically.
+  // `useLocation` only gives us the pathname so we can build a
+  // `pathname?qs` href when pushing updates.
   const searchString = useSearch();
   const [pathname, navigate] = useLocation();
 
@@ -392,11 +402,28 @@ function CustomerHealthTable() {
     const pageRaw = Number(p.get("page"));
     const page =
       Number.isFinite(pageRaw) && pageRaw >= 1 ? Math.floor(pageRaw) : 1;
-    return { search: text, risk, grade, page };
+    // Sort: when `sort=biggestDrop` is present the server orders accounts
+    // by largest weekly sub-score drop. `order=asc` flips the direction;
+    // anything else (including missing) means the default "desc" so CSMs
+    // see the worst movers first.
+    const sortByDrop = p.get("sort") === "biggestDrop";
+    const dropOrder: "asc" | "desc" =
+      p.get("order") === "asc" ? "asc" : "desc";
+    // Filter chip: `minDrop` is null when the chip is off, otherwise the
+    // minimum drop magnitude (in points). Clamped 1-100 to match the
+    // server contract; the server applies this pre-pagination so totals
+    // and Prev/Next stay consistent.
+    const minDropRaw = Number(p.get("minDrop"));
+    const minDrop =
+      Number.isFinite(minDropRaw) && minDropRaw >= 1
+        ? Math.min(100, Math.floor(minDropRaw))
+        : null;
+    return { search: text, risk, grade, page, sortByDrop, dropOrder, minDrop };
   }, [searchString]);
 
-  const { search, risk, grade, page } = urlState;
+  const { search, risk, grade, page, sortByDrop, dropOrder, minDrop } = urlState;
   const offset = (page - 1) * HEALTH_PAGE_SIZE;
+
 
   // Track which row is currently expanded so users can drill into the
   // sub-score breakdown inline without leaving the dashboard. Single-
@@ -408,13 +435,22 @@ function CustomerHealthTable() {
   // expanded row so a stale breakdown doesn't linger over fresh rows.
   useEffect(() => {
     setExpandedId(null);
-  }, [search, risk, grade, page]);
+  }, [search, risk, grade, page, sortByDrop, dropOrder, minDrop]);
 
   // Centralised URL writer: only the keys present in `next` are touched,
-  // and "default" values (empty search, "any" filter, page 1) are
-  // dropped from the query string so shared links stay tidy.
+  // and "default" values (empty search, "any" filter, page 1, sort off,
+  // desc order, no minDrop) are dropped from the query string so shared
+  // links stay tidy.
   function updateUrl(
-    next: Partial<{ search: string; risk: string; grade: string; page: number }>,
+    next: Partial<{
+      search: string;
+      risk: string;
+      grade: string;
+      page: number;
+      sortByDrop: boolean;
+      dropOrder: "asc" | "desc";
+      minDrop: number | null;
+    }>,
     options: { replace?: boolean } = {},
   ) {
     const p = new URLSearchParams(window.location.search);
@@ -433,6 +469,28 @@ function CustomerHealthTable() {
     if (next.page !== undefined) {
       if (next.page > 1) p.set("page", String(next.page));
       else p.delete("page");
+    }
+    if (next.sortByDrop !== undefined) {
+      if (next.sortByDrop) p.set("sort", "biggestDrop");
+      else {
+        // Turning sort off clears the companion `order` so we don't
+        // leave a no-op param hanging in shared links.
+        p.delete("sort");
+        p.delete("order");
+      }
+    }
+    if (next.dropOrder !== undefined) {
+      // `desc` is the default; only persist `asc` so the URL stays tidy
+      // when CSMs use the standard "biggest drops first" view.
+      if (next.dropOrder === "asc") p.set("order", "asc");
+      else p.delete("order");
+    }
+    if (next.minDrop !== undefined) {
+      if (next.minDrop !== null && next.minDrop > 0) {
+        p.set("minDrop", String(next.minDrop));
+      } else {
+        p.delete("minDrop");
+      }
     }
     const qs = p.toString();
     navigate(qs ? `${pathname}?${qs}` : pathname, {
@@ -473,6 +531,23 @@ function CustomerHealthTable() {
   const onRiskChange = (value: string) => updateUrl({ risk: value, page: 1 });
   const onGradeChange = (value: string) =>
     updateUrl({ grade: value, page: 1 });
+  // Filter chip + sort header push to the URL so deep-links and
+  // back/forward also walk through these views. Both reset to page 1
+  // since the filtered/sorted set has its own pagination.
+  const onMinDropChange = (value: number | null) =>
+    updateUrl({ minDrop: value, page: 1 });
+  const onBiggestDropToggle = () => {
+    // Three-state cycle: off → desc (biggest drops first) → asc
+    // (smallest drops first) → off. Keeps the header click both
+    // turn-on and direction-toggle.
+    if (!sortByDrop) {
+      updateUrl({ sortByDrop: true, dropOrder: "desc", page: 1 });
+    } else if (dropOrder === "desc") {
+      updateUrl({ dropOrder: "asc", page: 1 });
+    } else {
+      updateUrl({ sortByDrop: false, dropOrder: "desc", page: 1 });
+    }
+  };
 
   const params = useMemo(() => {
     const p: Record<string, unknown> = {
@@ -483,8 +558,13 @@ function CustomerHealthTable() {
     if (search) p.search = search;
     if (risk !== "any") p.risk = risk;
     if (grade !== "any") p.grade = grade;
+    if (sortByDrop) {
+      p.sort = "biggestDrop";
+      p.order = dropOrder;
+    }
+    if (minDrop !== null && minDrop > 0) p.minDrop = minDrop;
     return p;
-  }, [search, risk, grade, offset]);
+  }, [search, risk, grade, sortByDrop, dropOrder, minDrop, offset]);
 
   const query = useCustomerHealth(params);
   const rows = query.data?.rows ?? [];
@@ -611,6 +691,11 @@ function CustomerHealthTable() {
             </SelectContent>
           </Select>
         </div>
+
+        <BiggestDropFilter
+          minDrop={minDrop}
+          onChange={onMinDropChange}
+        />
       </CardHeader>
       <CardContent className="pt-0">
         {query.isLoading ? (
@@ -633,6 +718,13 @@ function CustomerHealthTable() {
                   <TableHead>Grade</TableHead>
                   <TableHead>Risk</TableHead>
                   <TableHead>Trend</TableHead>
+                  <TableHead>
+                    <BiggestDropSortToggle
+                      sortByDrop={sortByDrop}
+                      dropOrder={dropOrder}
+                      onClick={onBiggestDropToggle}
+                    />
+                  </TableHead>
                   <TableHead className="hidden md:table-cell">12-snapshot history</TableHead>
                   <TableHead className="hidden lg:table-cell">Owner</TableHead>
                   <TableHead className="hidden lg:table-cell">Updated</TableHead>
@@ -789,6 +881,9 @@ function HealthRow({
         <TableCell>
           <TrendIndicator trend={row.trend ?? null} />
         </TableCell>
+        <TableCell>
+          <BiggestWeeklyChangeCell row={row} />
+        </TableCell>
         <TableCell className="hidden md:table-cell">
           <Sparkline series={row.history} />
         </TableCell>
@@ -810,12 +905,171 @@ function HealthRow({
           data-testid={`health-detail-${row.accountId}`}
           className="bg-muted/30 hover:bg-muted/30"
         >
-          <TableCell colSpan={9} className="p-0">
+          <TableCell colSpan={10} className="p-0">
             <HealthDetailPanel row={row} />
           </TableCell>
         </TableRow>
       )}
     </Fragment>
+  );
+}
+
+function BiggestDropSortToggle({
+  sortByDrop,
+  dropOrder,
+  onClick,
+}: {
+  sortByDrop: boolean;
+  dropOrder: "asc" | "desc";
+  onClick: () => void;
+}) {
+  const Icon = !sortByDrop
+    ? ArrowUpDown
+    : dropOrder === "desc"
+    ? ArrowDown
+    : ArrowUp;
+  const ariaSort = !sortByDrop
+    ? "none"
+    : dropOrder === "desc"
+    ? "descending"
+    : "ascending";
+  return (
+    <button
+      type="button"
+      onClick={onClick}
+      aria-sort={ariaSort}
+      className={`-ml-1 inline-flex items-center gap-1 rounded px-1 py-0.5 text-xs font-medium hover:bg-muted ${
+        sortByDrop ? "text-foreground" : "text-muted-foreground"
+      }`}
+      data-testid="health-sort-biggest-drop"
+      title="Top sub-score mover this week. Click to sort by biggest weekly drop."
+    >
+      Biggest weekly change
+      <Icon className="h-3 w-3" />
+    </button>
+  );
+}
+
+function BiggestDropFilter({
+  minDrop,
+  onChange,
+}: {
+  minDrop: number | null;
+  onChange: (value: number | null) => void;
+}) {
+  const [draft, setDraft] = useState<string>(
+    minDrop !== null ? String(minDrop) : String(DEFAULT_MIN_DROP),
+  );
+  useEffect(() => {
+    if (minDrop !== null) setDraft(String(minDrop));
+  }, [minDrop]);
+
+  const commit = () => {
+    const parsed = Number.parseInt(draft, 10);
+    if (!Number.isFinite(parsed) || parsed <= 0) {
+      setDraft(String(DEFAULT_MIN_DROP));
+      onChange(DEFAULT_MIN_DROP);
+      return;
+    }
+    const clamped = Math.min(parsed, 100);
+    setDraft(String(clamped));
+    onChange(clamped);
+  };
+
+  if (minDrop === null) {
+    return (
+      <div className="mt-3">
+        <Button
+          variant="outline"
+          size="sm"
+          onClick={() => onChange(DEFAULT_MIN_DROP)}
+          data-testid="button-enable-drop-filter"
+        >
+          <TrendingDown className="mr-1.5 h-3.5 w-3.5 text-rose-500" />
+          Filter by big drops
+        </Button>
+      </div>
+    );
+  }
+  return (
+    <div
+      className="mt-3 flex flex-wrap items-center gap-2"
+      data-testid="health-drop-filter-chip"
+    >
+      <Badge
+        variant="outline"
+        className="gap-1 border-rose-300 bg-rose-50 text-xs font-medium text-rose-900 dark:border-rose-900/50 dark:bg-rose-950/40 dark:text-rose-100"
+      >
+        <TrendingDown className="h-3 w-3" />
+        <span>Drops of ≥</span>
+        <Input
+          type="number"
+          inputMode="numeric"
+          min={1}
+          max={100}
+          value={draft}
+          onChange={(e) => setDraft(e.target.value)}
+          onBlur={commit}
+          onKeyDown={(e) => {
+            if (e.key === "Enter") {
+              e.preventDefault();
+              commit();
+            }
+          }}
+          className="h-6 w-14 border-rose-300 bg-white px-1.5 py-0 text-center text-xs"
+          aria-label="Minimum drop in points"
+          data-testid="input-min-drop"
+        />
+        <span>pts</span>
+        <button
+          type="button"
+          onClick={() => onChange(null)}
+          aria-label="Clear drop filter"
+          className="ml-0.5 inline-flex h-4 w-4 items-center justify-center rounded-full hover:bg-rose-200/60 dark:hover:bg-rose-900/40"
+          data-testid="button-clear-drop-filter"
+        >
+          <X className="h-3 w-3" />
+        </button>
+      </Badge>
+    </div>
+  );
+}
+
+function BiggestWeeklyChangeCell({ row }: { row: CrmCustomerHealthRow }) {
+  const top = useMemo(
+    () => biggestDelta(buildSubScores(row)),
+    [row],
+  );
+  if (!top || top.delta === null) {
+    return (
+      <span
+        className="text-xs text-muted-foreground"
+        data-testid={`health-biggest-cell-${row.accountId}`}
+      >
+        —
+      </span>
+    );
+  }
+  const isDrop = top.delta < 0;
+  const Icon = isDrop ? TrendingDown : TrendingUp;
+  const cls = isDrop
+    ? "text-rose-600 dark:text-rose-400"
+    : "text-emerald-600 dark:text-emerald-400";
+  return (
+    <span
+      className={`inline-flex items-center gap-1 text-xs font-medium ${cls}`}
+      data-testid={`health-biggest-cell-${row.accountId}`}
+      title={`${top.label} ${isDrop ? "dropped" : "rose"} ${Math.abs(
+        top.delta,
+      )} pts since the previous snapshot`}
+    >
+      <Icon className="h-3.5 w-3.5" />
+      <span>{top.label}</span>
+      <span className="tabular-nums">
+        {top.delta > 0 ? "+" : ""}
+        {top.delta}
+      </span>
+    </span>
   );
 }
 
@@ -861,13 +1115,7 @@ export function buildSubScores(row: CrmCustomerHealthRow): SubScoreDelta[] {
   });
 }
 
-/**
- * Pick the sub-score with the largest absolute movement since the prior
- * snapshot — this is the "Payments dropped 22 pts since last week" line
- * that lets CSMs glance at why a composite shifted. Returns null when no
- * sub-score has a comparable delta (single-snapshot accounts, or every
- * dimension stayed flat).
- */
+/** Sub-score with the largest absolute delta; null if every delta is null/zero. */
 export function biggestDelta(subs: SubScoreDelta[]): SubScoreDelta | null {
   let best: SubScoreDelta | null = null;
   for (const s of subs) {

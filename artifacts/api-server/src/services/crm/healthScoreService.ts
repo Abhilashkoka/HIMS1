@@ -443,6 +443,85 @@ export function buildPreviousSnapshotMap(
   return result;
 }
 
+/** Sub-score columns compared between snapshots. */
+const SUB_SCORE_KEYS = [
+  "usageScore",
+  "paymentScore",
+  "supportScore",
+  "engagementScore",
+  "npsScore",
+] as const satisfies ReadonlyArray<
+  Exclude<keyof PreviousSnapshotInput, "accountId" | "score" | "computedAt">
+>;
+
+interface SubScores {
+  usageScore: number | null;
+  paymentScore: number | null;
+  supportScore: number | null;
+  engagementScore: number | null;
+  npsScore: number | null;
+}
+
+/**
+ * Largest sub-score drop in points between `prev` and `curr`. Mirrors the
+ * `biggestDropPts = GREATEST(0, prev - curr, …)` SQL used by the customer
+ * health list endpoint, so unit tests can lock the contract without a DB.
+ * Returns 0 when no sub-score dropped or when `prev` is null.
+ */
+export function biggestSubScoreDropPts(
+  curr: SubScores,
+  prev: SubScores | null,
+): number {
+  if (!prev) return 0;
+  let max = 0;
+  for (const key of SUB_SCORE_KEYS) {
+    const c = curr[key];
+    const p = prev[key];
+    if (c === null || p === null) continue;
+    const drop = p - c;
+    if (drop > max) max = drop;
+  }
+  return max;
+}
+
+/**
+ * Largest sub-score rise in points between `prev` and `curr`. Counterpart
+ * to {@link biggestSubScoreDropPts}; mirrors `biggestRisePts` SQL.
+ */
+export function biggestSubScoreRisePts(
+  curr: SubScores,
+  prev: SubScores | null,
+): number {
+  if (!prev) return 0;
+  let max = 0;
+  for (const key of SUB_SCORE_KEYS) {
+    const c = curr[key];
+    const p = prev[key];
+    if (c === null || p === null) continue;
+    const rise = c - p;
+    if (rise > max) max = rise;
+  }
+  return max;
+}
+
+/**
+ * `minDrop` filter contract: an account passes when its biggest sub-score
+ * drop is ≥ minDrop AND ≥ its biggest sub-score rise — i.e. the dominant
+ * weekly movement is a drop of N+ points. Mirrors the WHERE clause built
+ * by the customer-health list endpoint when `minDrop` is supplied.
+ */
+export function matchesMinDropFilter(
+  curr: SubScores,
+  prev: SubScores | null,
+  minDrop: number,
+): boolean {
+  if (minDrop <= 0) return true;
+  const drop = biggestSubScoreDropPts(curr, prev);
+  if (drop < minDrop) return false;
+  const rise = biggestSubScoreRisePts(curr, prev);
+  return drop >= rise;
+}
+
 /**
  * Options threaded into `recomputeAll` for the manual route. When the
  * route has already pre-claimed a row in `crm_health_recompute_runs` via

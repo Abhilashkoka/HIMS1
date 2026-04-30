@@ -872,6 +872,20 @@ export function useCustomerHealth(
     limit?: number;
     offset?: number;
     historyLimit?: number;
+    /**
+     * Optional server-side sort key. Currently the only non-default value
+     * is `"biggestDrop"`, which orders accounts by the size of their
+     * largest week-over-week sub-score drop so the table's
+     * "Biggest weekly change" column can act as a triage view.
+     */
+    sort?: "biggestDrop";
+    /** Direction for `sort` (default `"desc"` — biggest drops first). */
+    order?: "asc" | "desc";
+    /**
+     * Restrict the result to accounts whose biggest weekly sub-score drop
+     * is at least this many points. Used by the "Drops of ≥ N pts" chip.
+     */
+    minDrop?: number;
   },
 ) {
   return useQuery<Paginated<CrmCustomerHealthRow>>({

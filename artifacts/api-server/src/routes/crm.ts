@@ -24,8 +24,10 @@ import {
   crmAccountHealthScoresTable,
 } from "@workspace/db";
 import {
+  aliasedTable,
   and,
   eq,
+  gte,
   or,
   sql,
   desc,
@@ -754,6 +756,13 @@ router.get(
  *   - limit / offset (paginated)
  *   - historyLimit: number of trailing snapshots to surface (default 12,
  *     max 60). Used by the inline sparkline in the table.
+ *   - sort:   "biggestDrop" — order accounts by the size of the largest
+ *     week-over-week sub-score drop between the latest two snapshots.
+ *   - order:  "asc" | "desc" — direction for `sort=biggestDrop` (default
+ *     "desc"). Ignored otherwise.
+ *   - minDrop: integer ≥ 1 — restrict to accounts whose *biggest weekly
+ *     movement* is a drop of at least N points (i.e. the largest drop
+ *     dominates the largest rise across the five sub-scores).
  *
  * Branch scoping mirrors the rest of CRM: HQ roles see every account in
  * the org; branch users see rows where the account belongs to their
@@ -813,6 +822,16 @@ router.get("/crm/customer-health", async (req, res) => {
     ? Math.min(Math.floor(rawHistory), 60)
     : 12;
 
+  const sortMode = String(req.query.sort ?? "").trim();
+  const orderParam = String(req.query.order ?? "").trim().toLowerCase();
+  const sortByBiggestDrop = sortMode === "biggestDrop";
+  const dropOrder: "asc" | "desc" = orderParam === "asc" ? "asc" : "desc";
+  const rawMinDrop = Number(req.query.minDrop);
+  const minDrop = Number.isFinite(rawMinDrop) && rawMinDrop > 0
+    ? Math.min(Math.floor(rawMinDrop), 100)
+    : 0;
+  const wantsBiggestDrop = sortByBiggestDrop || minDrop > 0;
+
   const actor: CrmActor = {
     userId: req.user!.userId,
     orgId,
@@ -843,6 +862,39 @@ router.get("/crm/customer-health", async (req, res) => {
       and h2.org_id = ${crmAccountHealthScoresTable.orgId}
   )`;
 
+  // Self-join onto each account's second-most-recent snapshot. Only
+  // joined when the request needs drop-based sort or filter.
+  const prevSnap = aliasedTable(crmAccountHealthScoresTable, "prev_snap");
+  const prevJoinCond = and(
+    eq(prevSnap.accountId, crmAccountHealthScoresTable.accountId),
+    eq(prevSnap.orgId, crmAccountHealthScoresTable.orgId),
+    sql`${prevSnap.computedAt} = (
+      select max(p2.computed_at) from ${crmAccountHealthScoresTable} p2
+      where p2.account_id = ${crmAccountHealthScoresTable.accountId}
+        and p2.org_id = ${crmAccountHealthScoresTable.orgId}
+        and p2.computed_at < ${crmAccountHealthScoresTable.computedAt}
+    )`,
+  );
+  // Largest sub-score drop (positive pts) and largest sub-score rise
+  // (positive pts) between the previous and latest snapshots. Both
+  // collapse to 0 when no comparable previous snapshot exists.
+  const biggestDropPts = sql<number>`GREATEST(
+    0,
+    COALESCE(${prevSnap.usageScore} - ${crmAccountHealthScoresTable.usageScore}, 0),
+    COALESCE(${prevSnap.paymentScore} - ${crmAccountHealthScoresTable.paymentScore}, 0),
+    COALESCE(${prevSnap.supportScore} - ${crmAccountHealthScoresTable.supportScore}, 0),
+    COALESCE(${prevSnap.engagementScore} - ${crmAccountHealthScoresTable.engagementScore}, 0),
+    COALESCE(${prevSnap.npsScore} - ${crmAccountHealthScoresTable.npsScore}, 0)
+  )`;
+  const biggestRisePts = sql<number>`GREATEST(
+    0,
+    COALESCE(${crmAccountHealthScoresTable.usageScore} - ${prevSnap.usageScore}, 0),
+    COALESCE(${crmAccountHealthScoresTable.paymentScore} - ${prevSnap.paymentScore}, 0),
+    COALESCE(${crmAccountHealthScoresTable.supportScore} - ${prevSnap.supportScore}, 0),
+    COALESCE(${crmAccountHealthScoresTable.engagementScore} - ${prevSnap.engagementScore}, 0),
+    COALESCE(${crmAccountHealthScoresTable.npsScore} - ${prevSnap.npsScore}, 0)
+  )`;
+
   const filters: SQL[] = [
     eq(crmAccountsTable.orgId, orgId),
     isNull(crmAccountsTable.deletedAt),
@@ -859,11 +911,16 @@ router.get("/crm/customer-health", async (req, res) => {
     ]);
     if (cl) filters.push(cl);
   }
+  if (minDrop > 0) {
+    // "Biggest movement is a drop of N+ pts" = the largest drop is at
+    // least N AND it is greater than or equal to the largest rise.
+    filters.push(gte(biggestDropPts, minDrop));
+    filters.push(gte(biggestDropPts, biggestRisePts));
+  }
   const where = and(...filters);
 
-  // Order: critical/high-risk first (so the dashboard surfaces them at
-  // the top), then by the lowest composite score, then most recently
-  // computed. Postgres NULLs LAST is implicit for ascending columns.
+  // Default order: highest churnRisk first, then lowest composite, then
+  // most recent. When sortByBiggestDrop is on, prepend biggestDropPts.
   const riskOrder = sql`case ${crmAccountHealthScoresTable.churnRisk}
     when 'critical' then 0
     when 'high' then 1
@@ -871,7 +928,7 @@ router.get("/crm/customer-health", async (req, res) => {
     when 'low' then 3
     else 4 end`;
 
-  const rows = await db
+  const rowsQueryBase = db
     .select({
       accountId: crmAccountsTable.id,
       accountName: crmAccountsTable.accountName,
@@ -905,23 +962,43 @@ router.get("/crm/customer-health", async (req, res) => {
       eq(authUsersTable.id, crmAccountsTable.assignedTo),
       or(eq(authUsersTable.orgId, orgId), isNull(authUsersTable.orgId)),
     ))
+    .$dynamic();
+
+  const rowsQuery = wantsBiggestDrop
+    ? rowsQueryBase.leftJoin(prevSnap, prevJoinCond)
+    : rowsQueryBase;
+
+  const orderClauses: SQL[] = sortByBiggestDrop
+    ? [
+        dropOrder === "asc" ? asc(biggestDropPts) : desc(biggestDropPts),
+        asc(riskOrder),
+        asc(crmAccountHealthScoresTable.compositeScore),
+        desc(crmAccountHealthScoresTable.computedAt),
+      ]
+    : [
+        asc(riskOrder),
+        asc(crmAccountHealthScoresTable.compositeScore),
+        desc(crmAccountHealthScoresTable.computedAt),
+      ];
+
+  const rows = await rowsQuery
     .where(where)
-    .orderBy(
-      asc(riskOrder),
-      asc(crmAccountHealthScoresTable.compositeScore),
-      desc(crmAccountHealthScoresTable.computedAt),
-    )
+    .orderBy(...orderClauses)
     .limit(limit)
     .offset(offset);
 
-  const [{ value: total }] = await db
+  const countQueryBase = db
     .select({ value: count() })
     .from(crmAccountsTable)
     .innerJoin(
       crmAccountHealthScoresTable,
       eq(crmAccountHealthScoresTable.accountId, crmAccountsTable.id),
     )
-    .where(where);
+    .$dynamic();
+  const countQuery = wantsBiggestDrop
+    ? countQueryBase.leftJoin(prevSnap, prevJoinCond)
+    : countQueryBase;
+  const [{ value: total }] = await countQuery.where(where);
 
   // History sparklines + previous-snapshot delta — one extra round-trip
   // to fetch the trailing snapshots for each account on the page. Also
