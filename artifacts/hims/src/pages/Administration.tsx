@@ -1980,9 +1980,19 @@ function PurgerDigestLogTab() {
   return (
     <Card data-testid="card-purger-digest-log">
       <CardHeader>
-        <CardTitle>Recent Purger Digest Sends</CardTitle>
-        <CardDescription>
-          The last {entries.length === 0 ? "" : entries.length + " "}digest{entries.length === 1 ? "" : "s"} recorded by the server.
+        <div className="flex items-center gap-2">
+          <CardTitle>Recent Purger Digest Sends</CardTitle>
+          <Badge
+            variant="secondary"
+            className="font-normal"
+            data-testid="badge-purger-digest-log-global"
+            title="One row per scheduled period, covering activity across every organization."
+          >
+            Global
+          </Badge>
+        </div>
+        <CardDescription data-testid="text-purger-digest-log-description">
+          The last {entries.length === 0 ? "" : entries.length + " "}digest{entries.length === 1 ? "" : "s"} recorded by the server. Unlike the per-org Filter dead-end digest, the purger digest is process-global — each row covers webhook purger activity across every organization, so there is no per-org breakdown to show.
         </CardDescription>
       </CardHeader>
       <CardContent className="p-0">

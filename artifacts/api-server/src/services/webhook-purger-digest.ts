@@ -770,6 +770,24 @@ export interface PurgerDigestLogEntry {
   sentAt: string;
 }
 
+/**
+ * Why no `org_id` / `org_name` here (cf. `listFilterRescueDigestLog`):
+ *
+ * The webhook purgers are process-global background jobs (see
+ * `getPurgerDigestRecipients` for the long-form rationale). One digest
+ * is computed per period covering activity across every tenant, then
+ * fanned out to the union of admin/finance recipients across all orgs.
+ * The `webhook_purger_digest_log` row records that single global send,
+ * so there is no meaningful `org_id` to attach to it — and joining to
+ * `auth_organizations` would not produce the per-org breakdown a UI
+ * could render.
+ *
+ * The sister `webhook_filter_rescue_digest_log` *does* carry an
+ * `org_id` because that digest is genuinely per-org (one row per
+ * org/period). The visual asymmetry on the admin page is intentional;
+ * the purger digest history card surfaces the global nature in its
+ * description copy instead of attempting an org column.
+ */
 export async function listPurgerDigestLog(
   limit = 20,
 ): Promise<PurgerDigestLogEntry[]> {
