@@ -287,6 +287,105 @@ describe("PUT /api/finance/match-tolerances writes audit history", () => {
   });
 });
 
+describe("Restore a deleted branch override from history", () => {
+  it("re-creates the override using prev_* values from the delete row and writes a 'create' history entry", async () => {
+    // Arrange: clean state for branchB so we don't collide with other tests.
+    await pool.query(`DELETE FROM fin_match_tolerances WHERE org_id=1 AND branch_id=$1`, [branchB]);
+    await pool.query(
+      `DELETE FROM fin_match_tolerances_history WHERE org_id=1 AND branch_id=$1`,
+      [branchB],
+    );
+
+    // 1) Create a branch override with distinguishable values.
+    const created = await request()
+      .put("/api/finance/match-tolerances")
+      .set("Authorization", `Bearer ${adminToken}`)
+      .send({
+        branch_id: branchB,
+        qty_tolerance_pct: 11,
+        price_tolerance_pct: 12,
+        total_tolerance_pct: 13,
+        qty_tolerance_abs: 1,
+        price_tolerance_abs: 2,
+        total_tolerance_abs: 3,
+      });
+    expect(created.status).toBe(200);
+
+    // 2) Remove the branch override so the next history row is a 'delete'
+    //    capturing the values we just saved.
+    const removed = await request()
+      .delete(`/api/finance/match-tolerances?branch_id=${branchB}`)
+      .set("Authorization", `Bearer ${adminToken}`);
+    expect(removed.status).toBe(200);
+
+    const deleteRow = (await pool.query(
+      `SELECT * FROM fin_match_tolerances_history
+       WHERE org_id=1 AND branch_id=$1 AND action='delete'
+       ORDER BY changed_at DESC, id DESC LIMIT 1`,
+      [branchB],
+    )).rows[0];
+    expect(deleteRow).toBeTruthy();
+    expect(Number(deleteRow.prev_qty_tolerance_pct)).toBe(11);
+
+    // 3) Simulate the "Restore" button: PUT the prev_* values from the
+    //    delete history row back as the new tolerance for the branch.
+    const restored = await request()
+      .put("/api/finance/match-tolerances")
+      .set("Authorization", `Bearer ${adminToken}`)
+      .send({
+        branch_id: branchB,
+        qty_tolerance_pct: deleteRow.prev_qty_tolerance_pct,
+        price_tolerance_pct: deleteRow.prev_price_tolerance_pct,
+        total_tolerance_pct: deleteRow.prev_total_tolerance_pct,
+        qty_tolerance_abs: deleteRow.prev_qty_tolerance_abs,
+        price_tolerance_abs: deleteRow.prev_price_tolerance_abs,
+        total_tolerance_abs: deleteRow.prev_total_tolerance_abs,
+      });
+    expect(restored.status).toBe(200);
+    expect(restored.body.branch_id).toBe(branchB);
+    expect(Number(restored.body.qty_tolerance_pct)).toBe(11);
+    expect(Number(restored.body.price_tolerance_pct)).toBe(12);
+    expect(Number(restored.body.total_tolerance_pct)).toBe(13);
+    expect(Number(restored.body.qty_tolerance_abs)).toBe(1);
+    expect(Number(restored.body.price_tolerance_abs)).toBe(2);
+    expect(Number(restored.body.total_tolerance_abs)).toBe(3);
+
+    // 4) Newest history row for branchB must be a 'create' (because the
+    //    override row had been deleted), with NULL prev_* and the restored
+    //    values as new_*.
+    const latest = (await pool.query(
+      `SELECT * FROM fin_match_tolerances_history
+       WHERE org_id=1 AND branch_id=$1
+       ORDER BY changed_at DESC, id DESC LIMIT 1`,
+      [branchB],
+    )).rows[0];
+    expect(latest.action).toBe("create");
+    expect(latest.prev_qty_tolerance_pct).toBeNull();
+    expect(latest.prev_price_tolerance_pct).toBeNull();
+    expect(latest.prev_total_tolerance_pct).toBeNull();
+    expect(Number(latest.new_qty_tolerance_pct)).toBe(11);
+    expect(Number(latest.new_price_tolerance_pct)).toBe(12);
+    expect(Number(latest.new_total_tolerance_pct)).toBe(13);
+    expect(Number(latest.new_qty_tolerance_abs)).toBe(1);
+    expect(Number(latest.new_price_tolerance_abs)).toBe(2);
+    expect(Number(latest.new_total_tolerance_abs)).toBe(3);
+
+    // 5) The restore is permission-gated identically to editing tolerances
+    //    (requireRbac finance/edit). A branch user not scoped to branchB
+    //    must be rejected with 403.
+    const forbidden = await request()
+      .put("/api/finance/match-tolerances")
+      .set("Authorization", `Bearer ${branchUserToken}`)
+      .send({
+        branch_id: branchB,
+        qty_tolerance_pct: deleteRow.prev_qty_tolerance_pct,
+        price_tolerance_pct: deleteRow.prev_price_tolerance_pct,
+        total_tolerance_pct: deleteRow.prev_total_tolerance_pct,
+      });
+    expect(forbidden.status).toBe(403);
+  });
+});
+
 describe("GET /api/finance/match-tolerances/history is branch-scoped", () => {
   it("returns rows in the user's branch scope only (org-default + own branch, never other branches)", async () => {
     // Seed three history rows tagged to a single distinguishable changed_by

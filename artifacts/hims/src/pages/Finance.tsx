@@ -2302,6 +2302,38 @@ function MatchTolerancesTab() {
     setSavingKey(null);
   };
 
+  const [restoringId, setRestoringId] = useState<number | null>(null);
+  const restoreFromHistory = async (h: ToleranceHistory) => {
+    if (h.branch_id == null) return;
+    const branch_id = h.branch_id;
+    if (!confirm("Restore this branch override using the previous values from this history row?")) return;
+    setRestoringId(h.id);
+    setMsg(null);
+    try {
+      const body: any = { branch_id };
+      for (const { key } of TOL_FIELDS) {
+        const v = (h as any)[`prev_${key}`];
+        body[key] = v == null ? null : Number(v);
+      }
+      const r = await authFetch(`${API}/api/finance/match-tolerances`, {
+        method: "PUT",
+        headers: { "Content-Type": "application/json", Authorization: `Bearer ${accessToken}` },
+        body: JSON.stringify(body),
+      });
+      if (r.ok) {
+        setMsg("Branch override restored");
+        reload();
+        reloadHistory();
+      } else {
+        const e = await r.json().catch(() => ({}));
+        setMsg(e.error || `Failed to restore (${r.status})`);
+      }
+    } catch (e: any) {
+      setMsg(e.message || "Network error");
+    }
+    setRestoringId(null);
+  };
+
   const orgDraft = getDraft(null);
   const branchRecords = (tolData?.records || []).filter(r => r.branch_id != null);
   const overriddenIds = new Set(branchRecords.map(r => r.branch_id as number));
@@ -2566,11 +2598,14 @@ function MatchTolerancesTab() {
                     <th className="text-left py-1.5 px-2">Scope</th>
                     <th className="text-left py-1.5 px-2">Action</th>
                     <th className="text-left py-1.5 px-2">Changes (before → after)</th>
+                    <th className="text-left py-1.5 px-2"></th>
                   </tr>
                 </thead>
                 <tbody>
                   {records.map(h => {
                     const parts = diffParts(h);
+                    const canRestore = h.action === "delete" && h.branch_id != null;
+                    const alreadyExists = canRestore && overriddenIds.has(h.branch_id as number);
                     return (
                       <tr key={h.id} className="border-b align-top">
                         <td className="py-1.5 px-2 whitespace-nowrap">{new Date(h.changed_at).toLocaleString()}</td>
@@ -2580,6 +2615,16 @@ function MatchTolerancesTab() {
                         <td className="py-1.5 px-2 text-xs text-gray-700">
                           {parts.length === 0 ? <span className="text-gray-400">No value changes</span> : (
                             <ul className="space-y-0.5">{parts.map((p, i) => <li key={i}>{p}</li>)}</ul>
+                          )}
+                        </td>
+                        <td className="py-1.5 px-2 whitespace-nowrap">
+                          {canRestore && (
+                            <button
+                              onClick={() => restoreFromHistory(h)}
+                              disabled={restoringId === h.id || alreadyExists}
+                              title={alreadyExists ? "An override already exists for this branch" : "Re-create the branch override using these previous values"}
+                              className="px-2 py-1 text-xs border border-primary text-primary rounded hover:bg-primary hover:text-white disabled:opacity-40 disabled:cursor-not-allowed disabled:hover:bg-transparent disabled:hover:text-primary"
+                            >{restoringId === h.id ? "Restoring..." : "Restore"}</button>
                           )}
                         </td>
                       </tr>
