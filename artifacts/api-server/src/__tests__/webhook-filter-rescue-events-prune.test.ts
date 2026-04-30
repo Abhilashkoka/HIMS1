@@ -286,22 +286,36 @@ describe("startFilterRescueEventsPurger", () => {
     expect(events.length).toBe(1);
   });
 
-  it("falls back to the default interval when the env value is non-positive", async () => {
-    // Parity with the retention-days clamp: a `0` or negative
-    // interval would otherwise blow up `setInterval` (Node throws
-    // for non-positive ms) or fire on every microtask. The helper
-    // uses the same `Number.isFinite && > 0` guard for both env
-    // vars; assert it actually rejects 0 / negative here so a
-    // future regression in `readFilterRescuePurgeIntervalMs` is
-    // caught.
+  it("disarms the purger when the env value is exactly 0 (Task #632)", async () => {
+    // env=0 disarms the purger on this replica; no tick must fire.
     seed(120);
     process.env["WEBHOOK_FILTER_RESCUE_PURGE_INTERVAL_MS"] = "0";
+    startFilterRescueEventsPurger();
+    await vi.advanceTimersByTimeAsync(48 * 60 * 60 * 1000);
+    expect(events.length).toBe(1);
+    expect(() => startFilterRescueEventsPurger()).not.toThrow();
+    stopFilterRescueEventsPurger();
+  });
+
+  it("falls back to the default interval for negative or invalid env values", async () => {
+    seed(120);
+    process.env["WEBHOOK_FILTER_RESCUE_PURGE_INTERVAL_MS"] = "-5000";
+    startFilterRescueEventsPurger();
+    await vi.advanceTimersByTimeAsync(60 * 60 * 1000);
+    expect(events.length).toBe(1);
+  });
+
+  it("falls back to the default interval for sub-1-ms fractional env values (Task #632)", async () => {
+    // Without the `< 1` guard, "0.5" would Math.floor to 0 and
+    // silently disarm — exactly what this task exists to prevent.
+    seed(120);
+    process.env["WEBHOOK_FILTER_RESCUE_PURGE_INTERVAL_MS"] = "0.5";
     startFilterRescueEventsPurger();
     await vi.advanceTimersByTimeAsync(60 * 60 * 1000);
     expect(events.length).toBe(1);
     stopFilterRescueEventsPurger();
 
-    process.env["WEBHOOK_FILTER_RESCUE_PURGE_INTERVAL_MS"] = "-5000";
+    process.env["WEBHOOK_FILTER_RESCUE_PURGE_INTERVAL_MS"] = "0.999";
     startFilterRescueEventsPurger();
     await vi.advanceTimersByTimeAsync(60 * 60 * 1000);
     expect(events.length).toBe(1);
@@ -342,6 +356,9 @@ describe("getFilterRescueRetentionStats", () => {
     const stats = await getFilterRescueRetentionStats(1);
     expect(stats.retentionDays).toBe(DEFAULT_WEBHOOK_FILTER_RESCUE_RETENTION_DAYS);
     expect(stats.purgeIntervalMs).toBe(DEFAULT_WEBHOOK_FILTER_RESCUE_PURGE_INTERVAL_MS);
+    // Task #632: defaults aren't a disarm — only an explicit env=0
+    // sets `purgerDisarmed: true`.
+    expect(stats.purgerDisarmed).toBe(false);
   });
 
   it("honours the env overrides for retention window and purger interval", async () => {
@@ -350,6 +367,36 @@ describe("getFilterRescueRetentionStats", () => {
     const stats = await getFilterRescueRetentionStats(1);
     expect(stats.retentionDays).toBe(30);
     expect(stats.purgeIntervalMs).toBe(3_600_000);
+    expect(stats.purgerDisarmed).toBe(false);
+  });
+
+  it("flags purgerDisarmed when WEBHOOK_FILTER_RESCUE_PURGE_INTERVAL_MS=0 (Task #632)", async () => {
+    process.env["WEBHOOK_FILTER_RESCUE_PURGE_INTERVAL_MS"] = "0";
+    const stats = await getFilterRescueRetentionStats(1);
+    expect(stats.purgerDisarmed).toBe(true);
+    expect(stats.purgeIntervalMs).toBe(0);
+  });
+
+  it("does not flag purgerDisarmed for negative, fractional, or invalid env values", async () => {
+    process.env["WEBHOOK_FILTER_RESCUE_PURGE_INTERVAL_MS"] = "-1";
+    const negStats = await getFilterRescueRetentionStats(1);
+    expect(negStats.purgerDisarmed).toBe(false);
+    expect(negStats.purgeIntervalMs).toBe(DEFAULT_WEBHOOK_FILTER_RESCUE_PURGE_INTERVAL_MS);
+
+    process.env["WEBHOOK_FILTER_RESCUE_PURGE_INTERVAL_MS"] = "not-a-number";
+    const nanStats = await getFilterRescueRetentionStats(1);
+    expect(nanStats.purgerDisarmed).toBe(false);
+    expect(nanStats.purgeIntervalMs).toBe(DEFAULT_WEBHOOK_FILTER_RESCUE_PURGE_INTERVAL_MS);
+
+    process.env["WEBHOOK_FILTER_RESCUE_PURGE_INTERVAL_MS"] = "0.5";
+    const fracStats = await getFilterRescueRetentionStats(1);
+    expect(fracStats.purgerDisarmed).toBe(false);
+    expect(fracStats.purgeIntervalMs).toBe(DEFAULT_WEBHOOK_FILTER_RESCUE_PURGE_INTERVAL_MS);
+
+    process.env["WEBHOOK_FILTER_RESCUE_PURGE_INTERVAL_MS"] = "0.999";
+    const frac2Stats = await getFilterRescueRetentionStats(1);
+    expect(frac2Stats.purgerDisarmed).toBe(false);
+    expect(frac2Stats.purgeIntervalMs).toBe(DEFAULT_WEBHOOK_FILTER_RESCUE_PURGE_INTERVAL_MS);
   });
 
   it("reports null lastPurgeAt before any tick has run", async () => {

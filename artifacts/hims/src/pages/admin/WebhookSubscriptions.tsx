@@ -7193,6 +7193,9 @@ export default function WebhookSubscriptions() {
     lastTickAt: string | null;
     lastTickError: string | null;
     consecutiveFailures: number;
+    // Task #632 — true when WEBHOOK_FILTER_RESCUE_PURGE_INTERVAL_MS=0
+    // disarms the purger on this replica.
+    purgerDisarmed: boolean;
   }>({
     queryKey: ["public-api-webhook-filter-rescue-retention-stats"],
     queryFn: () => jsonFetch("/public-api/webhooks/filter-rescue-events/retention-stats"),
@@ -7236,6 +7239,9 @@ export default function WebhookSubscriptions() {
   >(() => {
     const data = filterRescueRetentionQuery.data;
     if (!data) return null;
+    // Task #632: disarm has its own dedicated indicator below;
+    // suppress stall + error banners so the signals don't overlap.
+    if (data.purgerDisarmed) return null;
     if (data.lastTickStatus === "error") {
       const errSuffix = data.lastTickError
         ? ` Error: ${data.lastTickError}`
@@ -8781,7 +8787,11 @@ export default function WebhookSubscriptions() {
               <code>WEBHOOK_FILTER_RESCUE_RETENTION_DAYS</code>{" "}
               and{" "}
               <code>WEBHOOK_FILTER_RESCUE_PURGE_INTERVAL_MS</code>{" "}
-              env vars.
+              env vars. Set the interval env var to <code>0</code> to{" "}
+              disarm the purger on a replica (useful when one replica
+              owns the prune cadence and the others should stay
+              quiet); the indicator below confirms the disarm is in
+              effect.
             </p>
             {filterRescueRetentionQuery.isLoading ? (
               <p className="text-xs text-muted-foreground">
@@ -8876,6 +8886,24 @@ export default function WebhookSubscriptions() {
                     rows removed (server-wide)
                   </div>
                 </div>
+              </div>
+            ) : null}
+            {/* Task #632: distinct "purger disarmed" indicator for
+                WEBHOOK_FILTER_RESCUE_PURGE_INTERVAL_MS=0. */}
+            {filterRescueRetentionQuery.data?.purgerDisarmed ? (
+              <div
+                className="flex items-start gap-2 rounded-md border border-slate-300 bg-slate-50 p-3 text-sm text-slate-800 dark:border-slate-600 dark:bg-slate-900 dark:text-slate-200"
+                data-testid="text-filter-rescue-disarmed"
+                role="status"
+              >
+                <Info className="h-4 w-4 mt-0.5 shrink-0" />
+                <span>
+                  Filter dead-end purge is disarmed on this replica
+                  (<code>WEBHOOK_FILTER_RESCUE_PURGE_INTERVAL_MS=0</code>).
+                  No prune ticks will run here; another replica must
+                  own the cadence. Unset the env var or set it to a
+                  positive number of milliseconds to re-arm.
+                </span>
               </div>
             ) : null}
             {/* Task #604: stall/error banner for the filter-rescue

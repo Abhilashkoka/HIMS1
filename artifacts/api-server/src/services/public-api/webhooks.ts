@@ -2597,7 +2597,10 @@ export async function getTopFilterRescueCombos(
 //
 // Tunables (env):
 //   WEBHOOK_FILTER_RESCUE_RETENTION_DAYS     — default 90
-//   WEBHOOK_FILTER_RESCUE_PURGE_INTERVAL_MS  — default 86_400_000 (24h)
+//   WEBHOOK_FILTER_RESCUE_PURGE_INTERVAL_MS  — default 86_400_000 (24h);
+//                                              set to `0` to disarm
+//                                              the purger on a replica
+//                                              (Task #632).
 export const DEFAULT_WEBHOOK_FILTER_RESCUE_RETENTION_DAYS = 90;
 export const DEFAULT_WEBHOOK_FILTER_RESCUE_PURGE_INTERVAL_MS = 24 * 60 * 60 * 1000;
 
@@ -2619,10 +2622,20 @@ function readFilterRescueRetentionDays(): number {
 }
 
 function readFilterRescuePurgeIntervalMs(): number {
-  const envIv = Number(process.env["WEBHOOK_FILTER_RESCUE_PURGE_INTERVAL_MS"]);
-  return Number.isFinite(envIv) && envIv > 0
-    ? Math.floor(envIv)
-    : DEFAULT_WEBHOOK_FILTER_RESCUE_PURGE_INTERVAL_MS;
+  // Task #632: only an explicit `0` disarms; anything else
+  // (negative, sub-1-ms fractional, NaN, non-numeric) falls back to
+  // the default so a typo can't silently disable the purger.
+  const raw = process.env["WEBHOOK_FILTER_RESCUE_PURGE_INTERVAL_MS"];
+  if (raw === undefined || raw === "") return DEFAULT_WEBHOOK_FILTER_RESCUE_PURGE_INTERVAL_MS;
+  const envIv = Number(raw);
+  if (!Number.isFinite(envIv)) return DEFAULT_WEBHOOK_FILTER_RESCUE_PURGE_INTERVAL_MS;
+  if (envIv === 0) return 0;
+  if (envIv < 1) return DEFAULT_WEBHOOK_FILTER_RESCUE_PURGE_INTERVAL_MS;
+  return Math.floor(envIv);
+}
+
+function isFilterRescuePurgerDisarmed(): boolean {
+  return readFilterRescuePurgeIntervalMs() === 0;
 }
 
 /**
@@ -2777,10 +2790,14 @@ export async function getFilterRescueRetentionStats(orgId: number): Promise<{
   lastTickAt: string | null;
   lastTickError: string | null;
   consecutiveFailures: number;
+  // Task #632: true when WEBHOOK_FILTER_RESCUE_PURGE_INTERVAL_MS=0
+  // disarms the purger on this replica.
+  purgerDisarmed: boolean;
 }> {
   await bootstrapWebhooks();
   const retentionDays = readFilterRescueRetentionDays();
   const purgeIntervalMs = readFilterRescuePurgeIntervalMs();
+  const purgerDisarmed = isFilterRescuePurgerDisarmed();
 
   // Org-scoped row count + oldest row so admins can spot when the
   // table is unexpectedly large or the oldest row is past the
@@ -2863,6 +2880,7 @@ export async function getFilterRescueRetentionStats(orgId: number): Promise<{
     lastTickAt,
     lastTickError,
     consecutiveFailures,
+    purgerDisarmed,
   };
 }
 
@@ -2871,12 +2889,19 @@ let filterRescuePurgeTimer: NodeJS.Timeout | null = null;
 /**
  * Start a periodic prune of `webhook_filter_rescue_events`. Runs once
  * a day by default; override via `WEBHOOK_FILTER_RESCUE_PURGE_INTERVAL_MS`.
- * No-op if already running.
+ * Set that env var to `0` to disarm the purger on this replica
+ * (Task #632). No-op if already running.
  */
 export function startFilterRescueEventsPurger(intervalMs?: number): void {
   if (filterRescuePurgeTimer) return;
   const iv = intervalMs ?? readFilterRescuePurgeIntervalMs();
   const retentionDays = readFilterRescueRetentionDays();
+  if (iv <= 0) {
+    console.log(
+      "[Webhooks] filter-rescue events purger disarmed (WEBHOOK_FILTER_RESCUE_PURGE_INTERVAL_MS=0)",
+    );
+    return;
+  }
   filterRescuePurgeTimer = setInterval(() => {
     void pruneOldFilterRescueEvents()
       .then((res) => {
