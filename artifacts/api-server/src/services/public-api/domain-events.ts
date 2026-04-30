@@ -7,6 +7,14 @@ function fire(opts: {
   eventId: string;
   payload: Record<string, unknown>;
   sourceBranchId: number | null;
+  /**
+   * Optional extra branches to fan out to alongside `sourceBranchId`.
+   * Currently used by `emitAdmissionTransferred` for inter-branch
+   * transfers so partners pinned to the destination branch also see
+   * the event (task-171). Deduplicated and bounds-checked inside
+   * `emitEvent`.
+   */
+  additionalBranchIds?: ReadonlyArray<number | null> | null;
 }): void {
   if (!opts.orgId || !Number.isInteger(opts.orgId) || opts.orgId <= 0) {
     return;
@@ -17,6 +25,7 @@ function fire(opts: {
     eventId: opts.eventId,
     payload: opts.payload,
     sourceBranchId: opts.sourceBranchId,
+    additionalBranchIds: opts.additionalBranchIds ?? null,
   }).catch((e) => {
     console.error(`[Webhooks] emit ${opts.eventType} failed:`, (e as Error).message);
   });
@@ -575,11 +584,32 @@ export function emitAdmissionTransferred(opts: {
   const transferredAt = opts.transferredAt
     ? new Date(opts.transferredAt).toISOString()
     : new Date().toISOString();
+  // Inter-branch transfer (Branch A → Branch B): also fan out to
+  // partners pinned to the destination branch so they see the
+  // incoming patient without needing an org-wide subscription
+  // (task-171). Only set when both branches are non-null AND
+  // different — same-branch bed swaps and bed-clearing transfers
+  // (newBranchId == null) keep the original single-branch fan-out.
+  // emitEvent dedups subscription rows internally, and the
+  // (subscription_id, event_id) UNIQUE index on webhook_deliveries
+  // guarantees no double delivery for a sub that somehow matched
+  // both branches.
+  const additionalBranchIds: number[] = [];
+  if (
+    oldBranch !== null &&
+    newBranch !== null &&
+    Number.isInteger(newBranch) &&
+    newBranch > 0 &&
+    newBranch !== oldBranch
+  ) {
+    additionalBranchIds.push(newBranch);
+  }
   fire({
     orgId: opts.orgId,
     eventType: "admission.transferred",
     eventId: `admission.transferred:${a.id}:${transferredAt}`,
     sourceBranchId: oldBranch,
+    additionalBranchIds: additionalBranchIds.length > 0 ? additionalBranchIds : null,
     payload: {
       id: a.id,
       patientId: a.patient_id ?? null,

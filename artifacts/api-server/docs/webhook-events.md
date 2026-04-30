@@ -436,12 +436,19 @@ transfers when the new bed lives in a different branch. Status-only
 edits or other field updates that leave `bedId` unchanged do **not**
 emit this event.
 
-Fan-out is pinned to the **old** branch (where the patient was
-before the transfer) plus org-wide subscribers. If you need to
-react to incoming patients for a specific destination branch,
-inspect `newBranchId` from an org-wide subscription. `oldBranchId`
-or `newBranchId` may be `null` for bed-less or org-scoped
-admissions.
+Fan-out: subscribers pinned to the **old** branch always receive
+this event, plus org-wide (NULL-branch) subscribers. For
+**inter-branch transfers** — where `oldBranchId` and `newBranchId`
+are both non-null and different — subscribers pinned to the
+**new (destination)** branch also receive it, so partners can
+react to incoming patients without needing an org-wide
+subscription. A subscription that somehow matched both branches
+still receives the event exactly once (delivery is keyed on
+`(subscription, eventId)`), and org-wide subscribers continue to
+receive it exactly once. `oldBranchId` or `newBranchId` may be
+`null` for bed-less or org-scoped admissions; in that case
+fan-out falls back to the originating branch (or org-wide if both
+are null).
 
 ```json
 {

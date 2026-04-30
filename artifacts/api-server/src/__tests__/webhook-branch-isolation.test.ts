@@ -95,20 +95,36 @@ vi.mock("@workspace/db", () => {
           // Find org param (first ?), event-type param (last ?), branch param (middle if exists)
           // Easier: rely on placement keywords.
           const orgId = Number(params[0]);
-          const orMatch = text.includes("branch_id is null or branch_id =");
-          const onlyNull = !orMatch && text.includes("and branch_id is null");
-          let branchVal: number | null = null;
+          const anyMatch = text.includes("branch_id = any(");
+          const orMatch = !anyMatch && text.includes("branch_id is null or branch_id =");
+          const onlyNull = !orMatch && !anyMatch && text.includes("and branch_id is null");
+          let branchVals: number[] = [];
           let eventType: string;
-          if (orMatch) {
-            branchVal = Number(params[1]);
+          if (anyMatch) {
+            // Multi-branch fan-out (task-171). The branch list is
+            // bound as a Postgres array literal parameter (e.g.
+            // "{3,5}") at params[1]; eventType is at params[2].
+            const lit = String(params[1] ?? "");
+            const inner = lit.replace(/^\{|\}$/g, "");
+            branchVals = inner
+              ? inner
+                  .split(",")
+                  .map((s) => Number(s.trim()))
+                  .filter((n) => Number.isFinite(n))
+              : [];
+            eventType = String(params[2]);
+          } else if (orMatch) {
+            branchVals = [Number(params[1])];
             eventType = String(params[2]);
           } else {
             eventType = String(params[1]);
           }
           const matched = subs.filter((s) => {
             if (s.org_id !== orgId || !s.active) return false;
-            if (orMatch) {
-              if (!(s.branch_id === null || s.branch_id === branchVal)) return false;
+            if (anyMatch) {
+              if (!(s.branch_id === null || branchVals.includes(s.branch_id))) return false;
+            } else if (orMatch) {
+              if (!(s.branch_id === null || s.branch_id === branchVals[0])) return false;
             } else if (onlyNull) {
               if (s.branch_id !== null) return false;
             }
@@ -203,6 +219,82 @@ describe("webhook branch-scoped delivery", () => {
     const delivered = deliveries.map((d) => d.subscription_id);
     expect(delivered).toContain(orgWide.id);
     expect(delivered).toContain(branchSub.id);
+  });
+
+  it("multi-branch fan-out delivers to subs pinned to either branch + org-wide, exactly once each", async () => {
+    // task-171: inter-branch transfers fan out to both source and
+    // destination branch via additionalBranchIds. Verify that:
+    //   1. subs pinned to either branch in the set receive the event
+    //   2. a sub pinned to an unrelated branch does NOT receive it
+    //   3. org-wide subs receive exactly one row (no double-delivery)
+    //   4. the (subscription_id, event_id) UNIQUE index keeps any
+    //      single subscription from getting two rows
+    const orgWide = await createSubscription({
+      orgId: 20, branchId: null, url: "https://org.example.com/hook",
+      eventTypes: ["admission.transferred"], createdBy: 1,
+    });
+    const subA = await createSubscription({
+      orgId: 20, branchId: 3, url: "https://a.example.com/hook",
+      eventTypes: ["admission.transferred"], createdBy: 1,
+    });
+    const subB = await createSubscription({
+      orgId: 20, branchId: 5, url: "https://b.example.com/hook",
+      eventTypes: ["admission.transferred"], createdBy: 1,
+    });
+    const subOther = await createSubscription({
+      orgId: 20, branchId: 7, url: "https://c.example.com/hook",
+      eventTypes: ["admission.transferred"], createdBy: 1,
+    });
+
+    const out = await emitEvent({
+      orgId: 20,
+      eventType: "admission.transferred",
+      payload: { id: 312, oldBranchId: 3, newBranchId: 5 },
+      sourceBranchId: 3,
+      additionalBranchIds: [5],
+    });
+    expect(out.subscriptions).toBe(3);
+
+    const delivered = deliveries.map((d) => d.subscription_id);
+    expect(delivered).toContain(orgWide.id);
+    expect(delivered).toContain(subA.id);
+    expect(delivered).toContain(subB.id);
+    expect(delivered).not.toContain(subOther.id);
+
+    // No double delivery: each receiving sub appears exactly once.
+    const counts = new Map<number, number>();
+    for (const id of delivered) counts.set(id, (counts.get(id) ?? 0) + 1);
+    expect(counts.get(orgWide.id)).toBe(1);
+    expect(counts.get(subA.id)).toBe(1);
+    expect(counts.get(subB.id)).toBe(1);
+  });
+
+  it("multi-branch fan-out de-duplicates a duplicate / equal source+additional branch", async () => {
+    // Defensive: if a caller accidentally passes the same branch twice
+    // (or sourceBranchId == additionalBranchIds[0]), emitEvent should
+    // collapse the set to a single branch and stay on the cheaper
+    // single-branch SQL shape — we just assert correct delivery here.
+    const subA = await createSubscription({
+      orgId: 21, branchId: 3, url: "https://a.example.com/hook",
+      eventTypes: ["admission.transferred"], createdBy: 1,
+    });
+    const subOther = await createSubscription({
+      orgId: 21, branchId: 9, url: "https://o.example.com/hook",
+      eventTypes: ["admission.transferred"], createdBy: 1,
+    });
+
+    const out = await emitEvent({
+      orgId: 21,
+      eventType: "admission.transferred",
+      payload: { id: 1 },
+      sourceBranchId: 3,
+      additionalBranchIds: [3, null, 0 as unknown as number],
+    });
+    expect(out.subscriptions).toBe(1);
+
+    const delivered = deliveries.map((d) => d.subscription_id);
+    expect(delivered).toEqual([subA.id]);
+    expect(delivered).not.toContain(subOther.id);
   });
 
   it("an org-level event (sourceBranchId: null) is delivered only to NULL subscribers", async () => {

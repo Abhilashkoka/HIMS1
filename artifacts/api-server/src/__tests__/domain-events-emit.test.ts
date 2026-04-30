@@ -700,7 +700,7 @@ describe("domain-event emits", () => {
     });
   });
 
-  it("emits admission.transferred with old/new bed and branch ids", async () => {
+  it("emits admission.transferred with old/new bed and branch ids; cross-branch transfer fans out to dest branch too", async () => {
     emitAdmissionTransferred({
       orgId: 7,
       admission: {
@@ -722,8 +722,11 @@ describe("domain-event emits", () => {
     expect(arg.eventId).toBe(
       "admission.transferred:312:2026-04-24T14:20:00.000Z",
     );
-    // Source branch is the OLD branch — fan-out goes to old-branch + org-wide.
+    // Source branch is still the OLD branch for backwards compat.
     expect(arg.sourceBranchId).toBe(3);
+    // task-171: inter-branch transfer also fans out to the destination
+    // branch so partners pinned to branch 5 see the incoming patient.
+    expect(arg.additionalBranchIds).toEqual([5]);
     expect(arg.payload).toMatchObject({
       id: 312,
       patientId: 42,
@@ -736,6 +739,25 @@ describe("domain-event emits", () => {
       admittedAt: "2026-04-23T09:00:00.000Z",
       transferredAt: "2026-04-24T14:20:00.000Z",
     });
+  });
+
+  it("admission.transferred intra-branch bed swap does NOT add an additional branch", async () => {
+    // task-171: intra-branch (same old/new branch) and bed-only edits
+    // keep the original single-branch fan-out — no dest-branch
+    // duplication needed.
+    emitAdmissionTransferred({
+      orgId: 7,
+      admission: { id: 314, patient_id: 42 },
+      oldBedId: 88,
+      newBedId: 99,
+      oldBranchId: 3,
+      newBranchId: 3,
+      transferredAt: new Date("2026-04-24T14:20:00Z"),
+    });
+    await Promise.resolve();
+    const arg = emitMock.mock.calls[0]![0]!;
+    expect(arg.sourceBranchId).toBe(3);
+    expect(arg.additionalBranchIds).toBeNull();
   });
 
   it("admission.transferred handles bed clearing (newBedId/newBranchId null)", async () => {
@@ -752,6 +774,9 @@ describe("domain-event emits", () => {
     const arg = emitMock.mock.calls[0]![0]!;
     expect(arg.eventType).toBe("admission.transferred");
     expect(arg.sourceBranchId).toBe(3);
+    // task-171: bed-clearing transfer (no destination branch) keeps
+    // single-branch fan-out — no additionalBranchIds required.
+    expect(arg.additionalBranchIds).toBeNull();
     expect(arg.payload).toMatchObject({
       id: 313,
       oldBedId: 88,
@@ -759,6 +784,28 @@ describe("domain-event emits", () => {
       oldBranchId: 3,
       newBranchId: null,
     });
+  });
+
+  it("admission.transferred from null oldBranchId (bed-less → bed) does NOT fan out to dest", async () => {
+    // task-171 deliberately requires BOTH branches non-null before
+    // adding the destination to the fan-out list, so a bed-less
+    // admission first being assigned a bed in a specific branch
+    // keeps the original single-branch / org-wide-only behaviour
+    // (the source branch is null, so only NULL subscribers receive
+    // the event today). Documenting that here as a regression guard.
+    emitAdmissionTransferred({
+      orgId: 7,
+      admission: { id: 315, patient_id: 42 },
+      oldBedId: null,
+      newBedId: 99,
+      oldBranchId: null,
+      newBranchId: 5,
+      transferredAt: new Date("2026-04-24T14:20:00Z"),
+    });
+    await Promise.resolve();
+    const arg = emitMock.mock.calls[0]![0]!;
+    expect(arg.sourceBranchId).toBeNull();
+    expect(arg.additionalBranchIds).toBeNull();
   });
 
   it("admission emits with null branch when bed-less (org-wide only)", async () => {

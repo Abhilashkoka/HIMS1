@@ -1191,13 +1191,52 @@ export async function emitEvent(opts: {
    * webhooks".
    */
   sourceBranchId: number | null;
+  /**
+   * Optional extra branches to fan out to in addition to
+   * `sourceBranchId`. Used for events that legitimately straddle
+   * multiple branches — currently only `admission.transferred` for
+   * inter-branch transfers, where partners pinned to either the old
+   * OR the new branch should see the move (see task-171). Subscribers
+   * are deduplicated by subscription id at the SELECT level, and the
+   * (subscription_id, event_id) UNIQUE index on `webhook_deliveries`
+   * guarantees no double delivery even if a sub matches more than one
+   * branch via this list. Org-wide (NULL) subscribers continue to
+   * receive the event exactly once.
+   */
+  additionalBranchIds?: ReadonlyArray<number | null> | null;
 }): Promise<{ subscriptions: number; eventId: string }> {
   await bootstrapWebhooks();
   const eventId = opts.eventId ?? `evt_${randomBytes(12).toString("base64url")}`;
-  const srcBranch = opts.sourceBranchId == null ? null : Number(opts.sourceBranchId);
-  const branchClause = srcBranch !== null && Number.isInteger(srcBranch) && srcBranch > 0
-    ? sql`AND (branch_id IS NULL OR branch_id = ${srcBranch})`
-    : sql`AND branch_id IS NULL`;
+  // Build a deduplicated, validated list of branch ids the event
+  // should fan out to (in addition to NULL/org-wide subscribers).
+  // Both `sourceBranchId` and any `additionalBranchIds` flow through
+  // the same filter: positive integers only, nulls/garbage dropped.
+  const branchIds = new Set<number>();
+  const addBranch = (b: number | null | undefined): void => {
+    if (b == null) return;
+    const n = Number(b);
+    if (Number.isInteger(n) && n > 0) branchIds.add(n);
+  };
+  addBranch(opts.sourceBranchId);
+  if (opts.additionalBranchIds) {
+    for (const b of opts.additionalBranchIds) addBranch(b);
+  }
+  let branchClause: SQL;
+  if (branchIds.size === 0) {
+    branchClause = sql`AND branch_id IS NULL`;
+  } else if (branchIds.size === 1) {
+    // Preserve the single-branch SQL shape so existing query plans
+    // and index usage are unchanged for the overwhelmingly common
+    // single-branch fan-out path.
+    const [only] = branchIds;
+    branchClause = sql`AND (branch_id IS NULL OR branch_id = ${only})`;
+  } else {
+    // Multi-branch fan-out (e.g. inter-branch transfers): match any
+    // branch in the set. Deterministic ordering keeps the array
+    // literal stable for log/test diffing.
+    const lit = `{${Array.from(branchIds).sort((a, b) => a - b).join(",")}}`;
+    branchClause = sql`AND (branch_id IS NULL OR branch_id = ANY(${lit}::int[]))`;
+  }
   const subs = await db.execute(sql`
     SELECT id FROM webhook_subscriptions
     WHERE org_id = ${opts.orgId} AND active = true
