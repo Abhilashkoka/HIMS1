@@ -1374,6 +1374,16 @@ router.patch("/inventory/purchase-orders/:id", async (req, res) => {
       }
       updates.approvedAt = new Date();
 
+      // Idempotency guard: only charge the budget the first time a PO transitions to "approved".
+      // Re-approving an already-approved PO (duplicate click, retry, admin re-approval) must NOT
+      // insert another budget_utilization row for the same (referenceType="PO", referenceId=poId).
+      if (po && po.status === "approved") {
+        const [row] = await db.update(invPurchaseOrdersTable).set(updates).where(eq(invPurchaseOrdersTable.id, id)).returning();
+        if (!row) { res.status(404).json({ error: "Not found" }); return; }
+        res.json(row);
+        return;
+      }
+
       if (po && po.indentId) {
         const [indent] = await db.select().from(invIndentsTable).where(eq(invIndentsTable.id, po.indentId));
         if (indent && indent.departmentId) {
