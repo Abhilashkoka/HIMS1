@@ -2621,7 +2621,7 @@ function readFilterRescueRetentionDays(): number {
   return clampFilterRescueRetentionDays(raw);
 }
 
-function readFilterRescuePurgeIntervalMs(): number {
+export function readFilterRescuePurgeIntervalMs(): number {
   // Task #632: only an explicit `0` disarms; anything else
   // (negative, sub-1-ms fractional, NaN, non-numeric) falls back to
   // the default so a typo can't silently disable the purger.
@@ -2634,7 +2634,7 @@ function readFilterRescuePurgeIntervalMs(): number {
   return Math.floor(envIv);
 }
 
-function isFilterRescuePurgerDisarmed(): boolean {
+export function isFilterRescuePurgerDisarmed(): boolean {
   return readFilterRescuePurgeIntervalMs() === 0;
 }
 

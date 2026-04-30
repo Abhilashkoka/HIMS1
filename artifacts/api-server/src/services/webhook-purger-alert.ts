@@ -1,7 +1,12 @@
 import { db, pool } from "@workspace/db";
 import { sql } from "drizzle-orm";
 import { isEmailConfigured, sendMail } from "./email";
-import { getDeliveryBodyPurgeHistory } from "./public-api/webhooks";
+import {
+  bootstrapWebhooks,
+  getDeliveryBodyPurgeHistory,
+  isFilterRescuePurgerDisarmed,
+  readFilterRescuePurgeIntervalMs,
+} from "./public-api/webhooks";
 import { getSharedViewEventsPurgeHistory } from "./public-api/saved-views";
 import {
   buildWebhooksPageUrl,
@@ -34,13 +39,26 @@ import {
  * purger observability config from one tab.
  */
 
-export type PurgerType = "delivery_body" | "shared_view_events";
+export type PurgerType =
+  | "delivery_body"
+  | "shared_view_events"
+  | "filter_rescue";
 
-const PURGER_TYPES: PurgerType[] = ["delivery_body", "shared_view_events"];
+const PURGER_TYPES: PurgerType[] = [
+  "delivery_body",
+  "shared_view_events",
+  // Task #625 — the filter-rescue events purger (Task #538) joins the
+  // stall-watcher pipeline. Unlike the other two purgers it doesn't
+  // carry a per-tick history table; we synthesize a tiny tick history
+  // from the singleton `webhook_filter_rescue_purge_state` row in
+  // `loadFilterRescueRuns` below.
+  "filter_rescue",
+];
 
 const PURGER_LABELS: Record<PurgerType, string> = {
   delivery_body: "Delivery-body purger",
   shared_view_events: "Shared-view-events purger",
+  filter_rescue: "Filter-rescue events purger",
 };
 
 const DEFAULT_STALL_MINUTES = 180;
@@ -543,8 +561,133 @@ async function loadHistoryFor(
     const h = await getDeliveryBodyPurgeHistory({ limit });
     return h.runs.map((r) => ({ ranAt: r.ranAt, success: r.success !== false }));
   }
-  const h = await getSharedViewEventsPurgeHistory({ limit });
-  return h.runs.map((r) => ({ ranAt: r.ranAt, success: r.status !== "error" }));
+  if (purgerType === "shared_view_events") {
+    const h = await getSharedViewEventsPurgeHistory({ limit });
+    return h.runs.map((r) => ({ ranAt: r.ranAt, success: r.status !== "error" }));
+  }
+  return loadFilterRescueRuns();
+}
+
+/**
+ * Synthesize a `PurgerTickRecord[]` for the filter-rescue purger from
+ * its singleton state row. Unlike the other two purgers, the
+ * filter-rescue purger (Task #538) deliberately doesn't carry a
+ * per-tick history table — only the last-tick signal is kept on
+ * `webhook_filter_rescue_purge_state`. We have enough data on that
+ * row to feed the same `evaluatePurgerAlerts` logic the other purgers
+ * use:
+ *
+ *   - `last_attempt_at`        — newest tick timestamp (any outcome)
+ *   - `last_attempt_success`   — outcome of that newest tick
+ *   - `last_purge_at`          — newest *successful* tick (so the
+ *                                stall window can compare against the
+ *                                last success even after a streak of
+ *                                failures)
+ *   - `consecutive_failures`   — count of failures since the last
+ *                                success; mapped to as many synthetic
+ *                                failure rows so the consecutive-
+ *                                failures rule fires identically
+ *
+ * If the row hasn't been written yet (fresh install / first replica
+ * boot), we return an empty list so the evaluator falls into the
+ * "no history" branch and reports healthy — the stall threshold
+ * starts ticking once the first attempt has actually been recorded.
+ */
+async function loadFilterRescueRuns(): Promise<PurgerTickRecord[]> {
+  // The state-table bootstrap inside webhooks.ts is idempotent and
+  // very cheap on the second call; calling it here lets the alerter
+  // run safely even on a replica that has never invoked the purger
+  // itself (e.g. a fresh test process).
+  await bootstrapWebhooks();
+  const r = await db.execute(sql`
+    SELECT last_attempt_at, last_attempt_success, last_purge_at,
+           consecutive_failures
+      FROM webhook_filter_rescue_purge_state
+     WHERE id = 1
+  `);
+  const row = (r as unknown as {
+    rows: Array<{
+      last_attempt_at: string | Date | null;
+      last_attempt_success: boolean | null;
+      last_purge_at: string | Date | null;
+      consecutive_failures: number | string | null;
+    }>;
+  }).rows[0];
+  if (!row || !row.last_attempt_at) return [];
+
+  const toIso = (v: string | Date): string =>
+    v instanceof Date ? v.toISOString() : new Date(v).toISOString();
+
+  const lastAttemptIso = toIso(row.last_attempt_at);
+  // Treat unknown success as "ok" — matches the legacy-row coercion
+  // applied throughout the purger stack so a row written before the
+  // success column was added doesn't masquerade as a failure.
+  const success = row.last_attempt_success !== false;
+  const lastPurgeIso = row.last_purge_at ? toIso(row.last_purge_at) : null;
+
+  const runs: PurgerTickRecord[] = [];
+  if (success) {
+    runs.push({ ranAt: lastAttemptIso, success: true });
+    return runs;
+  }
+
+  // Latest tick was a failure. Synthesize as many failed entries as
+  // the streak length so the consecutive-failures rule can fire on a
+  // long-running streak even though we only carry one timestamp on
+  // the singleton row. Stagger them by 1ms so the descending sort
+  // inside the evaluator stays stable. Cap the synthesized array so
+  // a runaway streak (or a corrupted state row) doesn't allocate an
+  // unbounded list every alert tick — the consecutive-failures rule
+  // only needs `threshold` rows to fire and the per-purger threshold
+  // is bounded well below this cap.
+  const FILTER_RESCUE_FAILURE_SYNTH_CAP = 100;
+  const lastMs = new Date(lastAttemptIso).getTime();
+  const rawFailures = Math.max(1, Number(row.consecutive_failures ?? 0) || 1);
+  const failureCount = Math.min(rawFailures, FILTER_RESCUE_FAILURE_SYNTH_CAP);
+  for (let i = 0; i < failureCount; i++) {
+    runs.push({
+      ranAt: new Date(lastMs - i).toISOString(),
+      success: false,
+    });
+  }
+  if (lastPurgeIso) {
+    runs.push({ ranAt: lastPurgeIso, success: true });
+  }
+  return runs;
+}
+
+/**
+ * The configured `stallMinutes` was sized for the delivery-body /
+ * shared-view-events purgers, which tick roughly every minute. The
+ * filter-rescue purger ticks every 24h by default and is configurable
+ * via `WEBHOOK_FILTER_RESCUE_PURGE_INTERVAL_MS`, so a single missed
+ * tick is already over a day. Reusing the 180-min default would page
+ * on-call within minutes of the very first scheduled run — a guaranteed
+ * false positive.
+ *
+ * We therefore floor the effective threshold at 2× the resolved
+ * interval so admins always get a buffer of one full missed tick before
+ * the stall fires, and we honour env overrides automatically: setting
+ * `WEBHOOK_FILTER_RESCUE_PURGE_INTERVAL_MS=3600000` (1h) shrinks the
+ * threshold proportionally. The configured `stallMinutes` is kept as
+ * the lower bound so an admin who explicitly raises the threshold
+ * still wins.
+ */
+function effectiveStallMinutes(
+  purgerType: PurgerType,
+  configuredStallMinutes: number,
+): number {
+  if (purgerType !== "filter_rescue") return configuredStallMinutes;
+  const intervalMs = readFilterRescuePurgeIntervalMs();
+  if (intervalMs <= 0) return configuredStallMinutes;
+  // Round up so a sub-minute interval still produces a usable
+  // (>= 1 min) floor. ×2 = "we'll only alert after missing two
+  // back-to-back scheduled ticks".
+  const intervalFloorMinutes = Math.max(
+    1,
+    Math.ceil((intervalMs / 60_000) * 2),
+  );
+  return Math.max(configuredStallMinutes, intervalFloorMinutes);
 }
 
 async function recordTransition(
@@ -625,12 +768,19 @@ export async function tickPurgerAlerts(
 
   const evaluations: PurgerEvaluationResult[] = [];
   for (const t of PURGER_TYPES) {
+    // Task #625 — when the filter-rescue purger is disarmed on this
+    // replica (`WEBHOOK_FILTER_RESCUE_PURGE_INTERVAL_MS=0`, Task #632)
+    // we deliberately don't expect any ticks, so evaluating staleness
+    // would always fire a false-positive stall alert. Skip it
+    // entirely; the next tick re-evaluates if an admin re-arms the
+    // purger.
+    if (t === "filter_rescue" && isFilterRescuePurgerDisarmed()) continue;
     const runs = await loadHistoryFor(t, settings.consecutiveFailures);
     evaluations.push(
       evaluatePurgerAlerts({
         purgerType: t,
         runs,
-        stallMinutes: settings.stallMinutes,
+        stallMinutes: effectiveStallMinutes(t, settings.stallMinutes),
         consecutiveFailures: settings.consecutiveFailures,
         now,
       }),

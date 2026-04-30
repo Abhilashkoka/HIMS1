@@ -149,4 +149,34 @@ describe("alert email rendering", () => {
     expect(r.html).toContain("Shared-view-events purger");
     expect(r.text).toContain("Shared-view-events purger");
   });
+
+  it("renders alert + recovery emails for the filter-rescue purger", () => {
+    // Task #625 — the new third purger type joins the same email
+    // pipeline as the two existing watchers; both renderers should
+    // surface its label so on-call sees which purger stalled at a
+    // glance.
+    const alert = renderPurgerAlertEmail(
+      {
+        purgerType: "filter_rescue",
+        status: "alerting",
+        kind: "stall",
+        message: "Filter-rescue events purger has stalled.",
+        lastSuccessAt: NOW.toISOString(),
+        lastTickAt: NOW.toISOString(),
+        consecutiveFailureCount: 0,
+      },
+      "https://example.com/admin/webhooks",
+    );
+    expect(alert.subject).toMatch(/Filter-rescue/);
+    expect(alert.html).toContain("Filter-rescue events purger");
+    expect(alert.text).toContain("Filter-rescue events purger");
+
+    const recovered = renderPurgerRecoveryEmail(
+      "filter_rescue",
+      "https://example.com/admin/webhooks",
+      NOW,
+    );
+    expect(recovered.subject).toMatch(/recovered/i);
+    expect(recovered.html).toContain("Filter-rescue events purger");
+  });
 });

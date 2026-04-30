@@ -36,6 +36,54 @@ async function exec(q: ReturnType<typeof sql>) {
 async function clearPurgeRuns() {
   await pool.query(`DELETE FROM webhook_purge_runs WHERE error LIKE $1 OR error IS NULL`, [`${TAG}%`]);
   await pool.query(`DELETE FROM webhook_shared_view_events_purge_history WHERE error LIKE $1 OR error IS NULL`, [`${TAG}%`]);
+  // Task #625 — filter-rescue's tick state lives on a singleton row,
+  // not a per-tick history table, so resetting between tests means
+  // emptying the row rather than deleting matched-tag history.
+  await pool.query(`DELETE FROM webhook_filter_rescue_purge_state WHERE id = 1`);
+}
+
+async function seedFilterRescueState(opts: {
+  lastAttemptMinAgo: number;
+  success: boolean;
+  lastPurgeMinAgo?: number | null;
+  consecutiveFailures?: number;
+  lastError?: string | null;
+}) {
+  const lastError = opts.lastError ?? (opts.success ? null : `${TAG}-boom`);
+  const consecutiveFailures = opts.consecutiveFailures ??
+    (opts.success ? 0 : 1);
+  // streak_started_at must align with the head of the streak so the
+  // synthesized run history reflects the failure window correctly.
+  await pool.query(
+    `INSERT INTO webhook_filter_rescue_purge_state
+       (id, last_purge_at, last_purge_cleared,
+        last_attempt_at, last_attempt_success, last_error,
+        consecutive_failures, streak_started_at, updated_at)
+     VALUES (1,
+             CASE WHEN $3::numeric IS NULL THEN NULL
+                  ELSE NOW() - ($3 || ' minutes')::interval END,
+             0,
+             NOW() - ($1 || ' minutes')::interval,
+             $2, $4,
+             $5,
+             CASE WHEN $5 > 0 THEN NOW() - ($1 || ' minutes')::interval ELSE NULL END,
+             NOW())
+     ON CONFLICT (id) DO UPDATE SET
+       last_purge_at = EXCLUDED.last_purge_at,
+       last_attempt_at = EXCLUDED.last_attempt_at,
+       last_attempt_success = EXCLUDED.last_attempt_success,
+       last_error = EXCLUDED.last_error,
+       consecutive_failures = EXCLUDED.consecutive_failures,
+       streak_started_at = EXCLUDED.streak_started_at,
+       updated_at = NOW()`,
+    [
+      opts.lastAttemptMinAgo,
+      opts.success,
+      opts.lastPurgeMinAgo ?? null,
+      lastError,
+      consecutiveFailures,
+    ],
+  );
 }
 
 async function seedDeliveryRun(minAgo: number, success: boolean, errTag = `${TAG}-boom`) {
@@ -292,6 +340,176 @@ describe("tickPurgerAlerts", () => {
         consecutiveFailures: 3,
       });
     }
+  });
+});
+
+describe("tickPurgerAlerts — filter-rescue purger (Task #625)", () => {
+  // Stall the other two purgers by seeding nothing (no history at all
+  // → evaluator reports healthy) and only manipulate filter-rescue's
+  // singleton state row so transitions in these tests are unambiguous.
+  // The default `WEBHOOK_FILTER_RESCUE_PURGE_INTERVAL_MS` is 24h, so
+  // the effective stall threshold is 2× = 2880 minutes (48h) — see
+  // `effectiveStallMinutes` in webhook-purger-alert.ts.
+
+  it("alerts when the filter-rescue purger has not ticked within the (interval-derived) stall threshold", async () => {
+    // 3000 min ≈ 50h is past the 48h floor.
+    await seedFilterRescueState({
+      lastAttemptMinAgo: 3000,
+      success: true, // last tick succeeded — but it was 50h ago
+      lastPurgeMinAgo: 3000,
+    });
+
+    const r = await tickPurgerAlerts();
+    expect(r.status).toBe("alerts_sent");
+    const ev = r.evaluations.find(e => e.purgerType === "filter_rescue");
+    expect(ev?.status).toBe("alerting");
+    expect(ev?.kind).toBe("stall");
+    // The two other purgers have no ticks → "no purger ticks recorded
+    // yet", which is healthy.
+    expect(r.evaluations.find(e => e.purgerType === "delivery_body")?.status).toBe("healthy");
+    expect(r.evaluations.find(e => e.purgerType === "shared_view_events")?.status).toBe("healthy");
+
+    // Per-recipient subject must mention the filter-rescue label so
+    // on-call recognises which purger paged them.
+    const subjects = sentMail.mock.calls.map(c => (c[0] as { subject: string }).subject);
+    expect(subjects.some(s => s.includes("Filter-rescue events purger"))).toBe(true);
+
+    // Re-evaluating with the same conditions must NOT re-page.
+    sentMail.mockClear();
+    const r2 = await tickPurgerAlerts();
+    expect(r2.status).toBe("no_changes");
+    expect(sentMail).not.toHaveBeenCalled();
+
+    const state = await listPurgerAlertState();
+    const fr = state.find(s => s.purgerType === "filter_rescue");
+    expect(fr?.state).toBe("alerting");
+    expect(fr?.lastKind).toBe("stall");
+    expect(fr?.lastAlertSentAt).not.toBeNull();
+  });
+
+  it("sends a recovery email after a fresh successful tick (e.g. replica restart)", async () => {
+    // 1) Stall the purger so we transition to alerting.
+    await seedFilterRescueState({
+      lastAttemptMinAgo: 3000,
+      success: true,
+      lastPurgeMinAgo: 3000,
+    });
+    const initial = await tickPurgerAlerts();
+    expect(initial.status).toBe("alerts_sent");
+    sentMail.mockClear();
+
+    // 2) Replica recovers — a fresh successful tick lands. Update the
+    // singleton state row to reflect that.
+    await seedFilterRescueState({
+      lastAttemptMinAgo: 0,
+      success: true,
+      lastPurgeMinAgo: 0,
+    });
+
+    const r = await tickPurgerAlerts();
+    expect(r.status).toBe("recoveries_sent");
+    expect(r.recoveriesSent).toBeGreaterThanOrEqual(1);
+    const subjects = sentMail.mock.calls.map(c => (c[0] as { subject: string }).subject);
+    expect(subjects.some(s => /recovered/i.test(s) && s.includes("Filter-rescue events purger"))).toBe(true);
+
+    const state = await listPurgerAlertState();
+    const fr = state.find(s => s.purgerType === "filter_rescue");
+    expect(fr?.state).toBe("healthy");
+    expect(fr?.lastRecoverySentAt).not.toBeNull();
+  });
+
+  it("honours WEBHOOK_FILTER_RESCUE_PURGE_INTERVAL_MS so env overrides do not cause false positives", async () => {
+    // With the default 24h interval, a 90-min-old tick is well within
+    // the 48h stall floor and must NOT alert. The configured admin
+    // stallMinutes (60 min) would otherwise have fired here — proving
+    // the per-purger floor wins.
+    await seedFilterRescueState({
+      lastAttemptMinAgo: 90,
+      success: true,
+      lastPurgeMinAgo: 90,
+    });
+    const r = await tickPurgerAlerts();
+    const ev = r.evaluations.find(e => e.purgerType === "filter_rescue");
+    expect(ev?.status).toBe("healthy");
+
+    // Now override the interval to 1h. Effective threshold becomes
+    // max(60, 60*2) = 120 min, so a 130-min-old tick should alert
+    // and a 30-min-old tick should not.
+    const previous = process.env["WEBHOOK_FILTER_RESCUE_PURGE_INTERVAL_MS"];
+    process.env["WEBHOOK_FILTER_RESCUE_PURGE_INTERVAL_MS"] = String(60 * 60 * 1000);
+    try {
+      await seedFilterRescueState({
+        lastAttemptMinAgo: 30,
+        success: true,
+        lastPurgeMinAgo: 30,
+      });
+      const healthy = await tickPurgerAlerts();
+      expect(healthy.evaluations.find(e => e.purgerType === "filter_rescue")?.status).toBe("healthy");
+
+      // Reset the alert state so the next stall is detected as a
+      // fresh transition rather than a no-op.
+      await resetAlertState();
+
+      await seedFilterRescueState({
+        lastAttemptMinAgo: 130,
+        success: true,
+        lastPurgeMinAgo: 130,
+      });
+      sentMail.mockClear();
+      const stalled = await tickPurgerAlerts();
+      expect(stalled.evaluations.find(e => e.purgerType === "filter_rescue")?.status).toBe("alerting");
+    } finally {
+      if (previous === undefined) {
+        delete process.env["WEBHOOK_FILTER_RESCUE_PURGE_INTERVAL_MS"];
+      } else {
+        process.env["WEBHOOK_FILTER_RESCUE_PURGE_INTERVAL_MS"] = previous;
+      }
+    }
+  });
+
+  it("skips evaluation entirely when the filter-rescue purger is disarmed (Task #632)", async () => {
+    // Even with no ticks ever recorded — which would normally still
+    // count as "healthy: no purger ticks recorded yet" — the disarmed
+    // path must drop filter_rescue out of the evaluation list so we
+    // never persist a stale state row for a purger that isn't
+    // expected to run on this replica.
+    const previous = process.env["WEBHOOK_FILTER_RESCUE_PURGE_INTERVAL_MS"];
+    process.env["WEBHOOK_FILTER_RESCUE_PURGE_INTERVAL_MS"] = "0";
+    try {
+      await seedFilterRescueState({
+        lastAttemptMinAgo: 9000, // 6+ days, would normally stall
+        success: true,
+        lastPurgeMinAgo: 9000,
+      });
+      const r = await tickPurgerAlerts();
+      const fr = r.evaluations.find(e => e.purgerType === "filter_rescue");
+      expect(fr).toBeUndefined();
+      expect(sentMail).not.toHaveBeenCalled();
+    } finally {
+      if (previous === undefined) {
+        delete process.env["WEBHOOK_FILTER_RESCUE_PURGE_INTERVAL_MS"];
+      } else {
+        process.env["WEBHOOK_FILTER_RESCUE_PURGE_INTERVAL_MS"] = previous;
+      }
+    }
+  });
+
+  it("treats a long failure streak as a consecutive_failures alert", async () => {
+    // Last attempt was very recent (so the stall path stays inactive),
+    // but the purger has racked up enough failures to cross the
+    // configured consecutive-failures threshold (default 3).
+    await seedFilterRescueState({
+      lastAttemptMinAgo: 1,
+      success: false,
+      lastPurgeMinAgo: 60,
+      consecutiveFailures: 3,
+    });
+    const r = await tickPurgerAlerts();
+    expect(r.status).toBe("alerts_sent");
+    const ev = r.evaluations.find(e => e.purgerType === "filter_rescue");
+    expect(ev?.status).toBe("alerting");
+    expect(ev?.kind).toBe("consecutive_failures");
+    expect(ev?.consecutiveFailureCount).toBeGreaterThanOrEqual(3);
   });
 });
 
