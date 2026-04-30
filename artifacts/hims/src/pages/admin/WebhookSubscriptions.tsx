@@ -2316,6 +2316,13 @@ export default function WebhookSubscriptions() {
     let retryTimer: number | null = null;
     let retries = 0;
     let cancelled = false;
+    // Tracks whether the stream is currently live (the server has
+    // emitted `ready`). Mirrors the saved-views stream's local flag
+    // (lines ~1830-1834) — the opportunistic-reconnect handlers below
+    // need the freshest value within the same effect closure, which
+    // a React state read from inside a stale callback wouldn't give
+    // us.
+    let isConnected = false;
     const SSE_RETRY_BASE_MS = 5_000;
     const SSE_RETRY_MAX_MS = 60_000;
 
@@ -2331,6 +2338,7 @@ export default function WebhookSubscriptions() {
       }
       es.addEventListener("ready", () => {
         retries = 0;
+        isConnected = true;
       });
       es.addEventListener("webhook_subscription_changed", (msg: MessageEvent) => {
         let data: {
@@ -2403,6 +2411,7 @@ export default function WebhookSubscriptions() {
       es.onerror = () => {
         es?.close();
         es = null;
+        isConnected = false;
         if (cancelled) return;
         retries += 1;
         const delay = Math.min(
@@ -2412,12 +2421,57 @@ export default function WebhookSubscriptions() {
         retryTimer = window.setTimeout(connect, delay);
       };
     };
+    // Opportunistic reconnect: when the tab regains focus or the
+    // browser reports the network came back, short-circuit any
+    // in-flight exponential-backoff timer and try a fresh connect
+    // immediately. Without this, an admin returning to a backgrounded
+    // tab after a long outage waits up to 60s on the backoff ceiling
+    // before they see peers' subscription edits — exactly the UX the
+    // saved-views stream's matching opportunistic listeners (lines
+    // ~1922-1956) were added to fix. Same gating + teardown shape so
+    // the two streams behave identically under recovery and a future
+    // refactor can safely factor this out into a shared helper.
+    const opportunisticReconnect = () => {
+      if (cancelled) return;
+      if (isConnected) return;
+      if (retryTimer !== null) {
+        window.clearTimeout(retryTimer);
+        retryTimer = null;
+      }
+      retries = 0;
+      if (es) {
+        try {
+          es.close();
+        } catch {
+          /* close() is safe to call repeatedly; ignore errors */
+        }
+        es = null;
+      }
+      connect();
+    };
+    const onOnline = () => opportunisticReconnect();
+    const onVisibilityChange = () => {
+      if (typeof document === "undefined") return;
+      if (document.visibilityState === "visible") opportunisticReconnect();
+    };
+    if (typeof window !== "undefined") {
+      window.addEventListener("online", onOnline);
+    }
+    if (typeof document !== "undefined") {
+      document.addEventListener("visibilitychange", onVisibilityChange);
+    }
     connect();
     return () => {
       cancelled = true;
       if (retryTimer !== null) window.clearTimeout(retryTimer);
       es?.close();
       es = null;
+      if (typeof window !== "undefined") {
+        window.removeEventListener("online", onOnline);
+      }
+      if (typeof document !== "undefined") {
+        document.removeEventListener("visibilitychange", onVisibilityChange);
+      }
     };
   }, [userIdForMigration, accessToken, qc, toast]);
 
@@ -2845,6 +2899,13 @@ export default function WebhookSubscriptions() {
     let retryTimer: number | null = null;
     let retries = 0;
     let cancelled = false;
+    // Tracks whether the stream is currently live (the server has
+    // emitted `ready`). Mirrors the saved-views stream's local flag
+    // (lines ~1830-1834) — the opportunistic-reconnect handlers below
+    // need the freshest value within the same effect closure, which
+    // a React state read from inside a stale callback wouldn't give
+    // us.
+    let isConnected = false;
     const SSE_RETRY_BASE_MS = 5_000;
     const SSE_RETRY_MAX_MS = 60_000;
 
@@ -2894,6 +2955,7 @@ export default function WebhookSubscriptions() {
       }
       es.addEventListener("ready", () => {
         retries = 0;
+        isConnected = true;
       });
       es.addEventListener("audit_history_filters_changed", (msg: MessageEvent) => {
         let data: {
@@ -2940,6 +3002,7 @@ export default function WebhookSubscriptions() {
       es.onerror = () => {
         es?.close();
         es = null;
+        isConnected = false;
         if (cancelled) return;
         retries += 1;
         const delay = Math.min(
@@ -2949,12 +3012,56 @@ export default function WebhookSubscriptions() {
         retryTimer = window.setTimeout(connect, delay);
       };
     };
+    // Opportunistic reconnect: when the tab regains focus or the
+    // browser reports the network came back, short-circuit any
+    // in-flight exponential-backoff timer and try a fresh connect
+    // immediately. Without this, an admin returning to a backgrounded
+    // tab after a long outage waits up to 60s on the backoff ceiling
+    // before peer filter edits resume cross-tab — exactly the UX the
+    // saved-views stream's matching opportunistic listeners (lines
+    // ~1922-1956) were added to fix. Same gating + teardown shape so
+    // the two streams behave identically under recovery.
+    const opportunisticReconnect = () => {
+      if (cancelled) return;
+      if (isConnected) return;
+      if (retryTimer !== null) {
+        window.clearTimeout(retryTimer);
+        retryTimer = null;
+      }
+      retries = 0;
+      if (es) {
+        try {
+          es.close();
+        } catch {
+          /* close() is safe to call repeatedly; ignore errors */
+        }
+        es = null;
+      }
+      connect();
+    };
+    const onOnline = () => opportunisticReconnect();
+    const onVisibilityChange = () => {
+      if (typeof document === "undefined") return;
+      if (document.visibilityState === "visible") opportunisticReconnect();
+    };
+    if (typeof window !== "undefined") {
+      window.addEventListener("online", onOnline);
+    }
+    if (typeof document !== "undefined") {
+      document.addEventListener("visibilitychange", onVisibilityChange);
+    }
     connect();
     return () => {
       cancelled = true;
       if (retryTimer !== null) window.clearTimeout(retryTimer);
       es?.close();
       es = null;
+      if (typeof window !== "undefined") {
+        window.removeEventListener("online", onOnline);
+      }
+      if (typeof document !== "undefined") {
+        document.removeEventListener("visibilitychange", onVisibilityChange);
+      }
     };
   }, [userIdForMigration, accessToken, auditFiltersHydrated]);
   // Debounce the view-name input so each keystroke doesn't fire its
