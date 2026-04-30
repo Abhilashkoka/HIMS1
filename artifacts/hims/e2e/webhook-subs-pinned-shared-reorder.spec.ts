@@ -1,4 +1,5 @@
 import { test, expect, type Page } from "@playwright/test";
+import { login } from "./_helpers/auth";
 import { pool } from "@workspace/db";
 
 // End-to-end coverage for the per-user pinned-shared reorder controls
@@ -191,14 +192,6 @@ test.afterAll(async () => {
   }
 });
 
-async function login(page: Page, username: string) {
-  await page.goto("/login");
-  await page.getByLabel(/username/i).fill(username);
-  await page.getByLabel(/password/i).fill(PASSWORD);
-  await page.getByRole("button", { name: /sign in/i }).click();
-  await expect(page).not.toHaveURL(/\/login$/, { timeout: 15_000 });
-}
-
 // Returns the chip names (`Alpha …`, `Bravo …`) from the chip row, in
 // document order. Filters to the seeded TAG so unrelated chips left
 // behind by other tests in the same dev DB can't pollute the
@@ -238,7 +231,7 @@ async function pinnedSharedDialogOrder(page: Page): Promise<string[]> {
 }
 
 test("org admin reorders pinned shared chips and the chip row reflects the new order after reload", async ({ page }) => {
-  await login(page, ADMIN_USERNAME);
+  await login(page, { username: ADMIN_USERNAME, password: PASSWORD });
   await page.goto("/admin/webhooks");
 
   // Wait for the toolbar to render — the Active subscriptions card
@@ -368,7 +361,7 @@ test("org admin reorders pinned shared chips and the chip row reflects the new o
 });
 
 test("non-org-admin teammate sees the shared chips read-only — no share toggle, no pinned-shared block", async ({ page }) => {
-  await login(page, TEAMMATE_USERNAME);
+  await login(page, { username: TEAMMATE_USERNAME, password: PASSWORD });
   await page.goto("/admin/webhooks");
 
   await expect(page.getByTestId("button-save-subs-view")).toBeVisible({ timeout: 15_000 });

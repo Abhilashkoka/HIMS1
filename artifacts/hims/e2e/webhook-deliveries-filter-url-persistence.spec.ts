@@ -1,5 +1,6 @@
 import { test, expect, type Page } from "@playwright/test";
 import { pool } from "@workspace/db";
+import { login } from "./_helpers/auth";
 
 // Exercises the URL-backed persistence of the Recent deliveries log
 // filters (Task #287). Asserts that:
@@ -130,14 +131,6 @@ test.afterAll(async () => {
   }
 });
 
-async function login(page: Page) {
-  await page.goto("/login");
-  await page.getByLabel(/username/i).fill(USERNAME);
-  await page.getByLabel(/password/i).fill(PASSWORD);
-  await page.getByRole("button", { name: /sign in/i }).click();
-  await expect(page).not.toHaveURL(/\/login$/, { timeout: 15_000 });
-}
-
 // Convenience: read a query param straight from the address bar at
 // the moment of the call. Wrapped so the test reads naturally.
 function paramOf(page: Page, name: string): string | null {
@@ -145,7 +138,7 @@ function paramOf(page: Page, name: string): string | null {
 }
 
 test("deliveries log filters survive a reload via the URL", async ({ page, context, browser }) => {
-  await login(page);
+  await login(page, { username: USERNAME, password: PASSWORD });
 
   // Land on the page with two unrelated subscriptions-table params
   // already in the URL. These belong to a different feature on the

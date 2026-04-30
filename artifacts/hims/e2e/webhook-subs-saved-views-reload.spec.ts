@@ -1,4 +1,5 @@
 import { test, expect, type Page } from "@playwright/test";
+import { login } from "./_helpers/auth";
 import { pool } from "@workspace/db";
 
 // Exercises the saved-views ?view=<name> reload symmetry on the Active
@@ -151,14 +152,6 @@ test.afterAll(async () => {
   }
 });
 
-async function login(page: Page) {
-  await page.goto("/login");
-  await page.getByLabel(/username/i).fill(USERNAME);
-  await page.getByLabel(/password/i).fill(PASSWORD);
-  await page.getByRole("button", { name: /sign in/i }).click();
-  await expect(page).not.toHaveURL(/\/login$/, { timeout: 15_000 });
-}
-
 // Mirror only auth-related localStorage entries from `from` into a fresh
 // page's init storage; explicitly skips anything under the
 // hims.webhookSubs.* prefix so the fresh tab can't smuggle in persisted
@@ -186,7 +179,7 @@ async function seedAuthStorage(target: Page, entries: Record<string, string>) {
 }
 
 test("saved subscription views also restore on reload via the URL", async ({ page, context, browser }) => {
-  await login(page);
+  await login(page, { username: USERNAME, password: PASSWORD });
   await page.goto("/admin/webhooks");
 
   // Wait for the toolbar to render before driving the inputs — the

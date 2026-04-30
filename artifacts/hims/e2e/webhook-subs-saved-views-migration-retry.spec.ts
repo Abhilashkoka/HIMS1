@@ -1,4 +1,5 @@
 import { test, expect, type Page } from "@playwright/test";
+import { login } from "./_helpers/auth";
 import { pool } from "@workspace/db";
 
 // End-to-end coverage for the device-local saved-views migration
@@ -123,29 +124,6 @@ test.afterAll(async () => {
   }
 });
 
-async function login(page: Page) {
-  await page.goto("/login");
-  await page.getByLabel(/username/i).fill(USERNAME);
-  await page.getByLabel(/password/i).fill(PASSWORD);
-  await page.getByRole("button", { name: /sign in/i }).click();
-  // The Login page never explicitly redirects on success — it just
-  // re-renders into the protected route tree once AuthContext flips
-  // `isAuthenticated`. The most reliable signal that login actually
-  // succeeded is the access token landing in localStorage (set by
-  // AuthContext.login() in `setStored`). Polling the URL for change
-  // is unreliable here because the URL stays at `/login` until the
-  // caller navigates to a protected page.
-  await expect
-    .poll(
-      async () =>
-        await page.evaluate(
-          () => window.localStorage.getItem("hims_access_token"),
-        ),
-      { timeout: 15_000, message: "login should set hims_access_token in localStorage" },
-    )
-    .not.toBeNull();
-}
-
 // Seed one device-local saved view that doesn't exist on the server
 // for this admin. Persists across reloads via addInitScript so each
 // reload re-presents the legacy LS payload to the migration effect
@@ -211,7 +189,7 @@ test("the saved-views migration backs off after 3 failed attempts and stops POST
     await route.continue();
   });
 
-  await login(page);
+  await login(page, { username: USERNAME, password: PASSWORD });
   // addInitScript registered AFTER login so the login page's own
   // navigations don't matter — the seed lands on /admin/webhooks
   // and every subsequent reload of it.
@@ -303,7 +281,7 @@ test("clicking Retry on the give-up toast against a healthy endpoint completes t
     await route.continue();
   });
 
-  await login(page);
+  await login(page, { username: USERNAME, password: PASSWORD });
   await seedLocalSavedView(page);
 
   // Three visits to exhaust the failure budget and surface the

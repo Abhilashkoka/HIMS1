@@ -1,4 +1,5 @@
 import { test, expect, type BrowserContext, type Page } from "@playwright/test";
+import { login } from "./_helpers/auth";
 import { pool } from "@workspace/db";
 
 // Exercises the "Copy link" button on the Active subscriptions card
@@ -187,14 +188,6 @@ test.afterAll(async () => {
   }
 });
 
-async function login(page: Page) {
-  await page.goto("/login");
-  await page.getByLabel(/username/i).fill(USERNAME);
-  await page.getByLabel(/password/i).fill(PASSWORD);
-  await page.getByRole("button", { name: /sign in/i }).click();
-  await expect(page).not.toHaveURL(/\/login$/, { timeout: 15_000 });
-}
-
 async function grantClipboard(context: BrowserContext) {
   // Chromium needs explicit permission for the async clipboard API; without
   // this navigator.clipboard.writeText silently rejects in headless mode.
@@ -203,7 +196,7 @@ async function grantClipboard(context: BrowserContext) {
 
 test("copy-link button shares the exact filtered subscriptions view", async ({ page, context, browser }) => {
   await grantClipboard(context);
-  await login(page);
+  await login(page, { username: USERNAME, password: PASSWORD });
   await page.goto("/admin/webhooks");
 
   // Wait for the copy-link button to render — the Active subscriptions
@@ -338,7 +331,7 @@ test("URL with only subSort=url_asc restores just the sort, threshold inputs sta
   const pageErrors: Error[] = [];
   page.on("pageerror", (err) => pageErrors.push(err));
 
-  await login(page);
+  await login(page, { username: USERNAME, password: PASSWORD });
   await page.goto("/admin/webhooks?subSort=url_asc");
 
   // The URL sort header advertises url_asc.
@@ -378,7 +371,7 @@ test("URL with only minRows=10 populates just the rows input, sort stays at defa
   const pageErrors: Error[] = [];
   page.on("pageerror", (err) => pageErrors.push(err));
 
-  await login(page);
+  await login(page, { username: USERNAME, password: PASSWORD });
   await page.goto("/admin/webhooks?minRows=10");
 
   // The Active subscriptions toolbar should be on screen — anchor
@@ -415,7 +408,7 @@ test("URL with malformed params (subSort=bogus, minMb=-5) falls back to defaults
   const pageErrors: Error[] = [];
   page.on("pageerror", (err) => pageErrors.push(err));
 
-  await login(page);
+  await login(page, { username: USERNAME, password: PASSWORD });
   await page.goto("/admin/webhooks?subSort=bogus&minMb=-5");
 
   // The page must render — a thrown render-time error would leave
@@ -484,7 +477,7 @@ test("URL with ?view=<known name> applies the seeded saved view's full filter co
   const pageErrors: Error[] = [];
   page.on("pageerror", (err) => pageErrors.push(err));
 
-  await login(page);
+  await login(page, { username: USERNAME, password: PASSWORD });
   await page.goto(
     `/admin/webhooks?view=${encodeURIComponent(SAVED_VIEW_NAME)}`,
   );
@@ -542,7 +535,7 @@ test("URL with ?view=<unknown name>&minMb=1.5 ignores the view name and applies 
   const UNKNOWN = `nope_${TAG}`;
   const RAW_MIN_MB = "1.5";
 
-  await login(page);
+  await login(page, { username: USERNAME, password: PASSWORD });
   await page.goto(
     `/admin/webhooks?view=${encodeURIComponent(UNKNOWN)}&minMb=${RAW_MIN_MB}`,
   );
@@ -586,7 +579,7 @@ test("URL with ?view=<unknown name> alone leaves the toolbar in its no-URL-state
 
   const UNKNOWN = `nope_${TAG}`;
 
-  await login(page);
+  await login(page, { username: USERNAME, password: PASSWORD });
   await page.goto(`/admin/webhooks?view=${encodeURIComponent(UNKNOWN)}`);
 
   // Toolbar landmark — same wait-for-render rationale as above.

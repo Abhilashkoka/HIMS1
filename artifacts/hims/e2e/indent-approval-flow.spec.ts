@@ -1,5 +1,6 @@
 import { test, expect, type Page } from "@playwright/test";
 import { pool } from "@workspace/db";
+import { login } from "./_helpers/auth";
 
 const TAG = `e2e${Math.random().toString(36).slice(2, 8)}`;
 const PASSWORD = "TestPass123!";
@@ -115,14 +116,6 @@ test.afterAll(async () => {
   }
 });
 
-async function login(page: Page) {
-  await page.goto("/login");
-  await page.getByLabel(/username/i).fill(USERNAME);
-  await page.getByLabel(/password/i).fill(PASSWORD);
-  await page.getByRole("button", { name: /sign in/i }).click();
-  await expect(page).not.toHaveURL(/\/login$/, { timeout: 15_000 });
-}
-
 async function gotoIndents(page: Page) {
   await page.goto("/inventory");
   await page.getByRole("button", { name: /^Indents$/ }).click();
@@ -165,7 +158,7 @@ function rowFor(page: Page, requestedBy: string) {
 }
 
 test("indent flow: create → submit → approve (happy path)", async ({ page }) => {
-  await login(page);
+  await login(page, { username: USERNAME, password: PASSWORD });
   await gotoIndents(page);
 
   const requestedBy = `${TAG}-req-A`;
@@ -206,7 +199,7 @@ test("indent flow: create → submit → approve (happy path)", async ({ page })
 });
 
 test("indent flow: reject requires reason and persists it", async ({ page }) => {
-  await login(page);
+  await login(page, { username: USERNAME, password: PASSWORD });
   await gotoIndents(page);
 
   const requestedBy = `${TAG}-req-B`;
@@ -245,7 +238,7 @@ test("indent flow: reject requires reason and persists it", async ({ page }) => 
 test("indent flow: budget-blocked approve shows panel; org_admin can override", async ({
   page,
 }) => {
-  await login(page);
+  await login(page, { username: USERNAME, password: PASSWORD });
   await gotoIndents(page);
 
   const requestedBy = `${TAG}-req-C`;

@@ -1,4 +1,5 @@
 import { test, expect, type Page } from "@playwright/test";
+import { login } from "./_helpers/auth";
 import { pool } from "@workspace/db";
 
 const TAG = `whrc${Math.random().toString(36).slice(2, 8)}`;
@@ -138,16 +139,8 @@ test.afterAll(async () => {
   }
 });
 
-async function login(page: Page) {
-  await page.goto("/login");
-  await page.getByLabel(/username/i).fill(USERNAME);
-  await page.getByLabel(/password/i).fill(PASSWORD);
-  await page.getByRole("button", { name: /sign in/i }).click();
-  await expect(page).not.toHaveURL(/\/login$/, { timeout: 15_000 });
-}
-
 test("delivery drawer renders captured response body and allow-listed headers", async ({ page }) => {
-  await login(page);
+  await login(page, { username: USERNAME, password: PASSWORD });
   await page.goto("/admin/webhooks");
 
   // The deliveries table loads asynchronously; wait for our seeded row.

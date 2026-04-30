@@ -1,5 +1,6 @@
 import { test, expect, type Page } from "@playwright/test";
 import { pool } from "@workspace/db";
+import { login } from "./_helpers/auth";
 
 const TAG = `ccm${Math.random().toString(36).slice(2, 8)}`;
 const PASSWORD = "TestPass123!";
@@ -92,14 +93,6 @@ test.afterAll(async () => {
   }
 });
 
-async function login(page: Page): Promise<void> {
-  await page.goto("/login");
-  await page.getByLabel(/username/i).fill(USERNAME);
-  await page.getByLabel(/password/i).fill(PASSWORD);
-  await page.getByRole("button", { name: /sign in/i }).click();
-  await expect(page).not.toHaveURL(/\/login$/, { timeout: 15_000 });
-}
-
 // Find the row for a given phrase. The row id is dynamic (BIGSERIAL),
 // so we locate by the rendered phrase text inside the active-mappings
 // table and walk back up to the <tr data-testid="row-mapping-…">.
@@ -110,7 +103,7 @@ function rowForPhrase(page: Page, phrase: string) {
 }
 
 test("admin can navigate from webhooks → mappings page", async ({ page }) => {
-  await login(page);
+  await login(page, { username: USERNAME, password: PASSWORD });
   await page.goto("/admin/webhooks");
 
   // The link is gated on `isOrgAdmin`; our fixture user is org_admin so
@@ -130,7 +123,7 @@ test("admin can navigate from webhooks → mappings page", async ({ page }) => {
 });
 
 test("admin can add, edit, and delete a mapping", async ({ page }) => {
-  await login(page);
+  await login(page, { username: USERNAME, password: PASSWORD });
   await page.goto("/admin/webhooks/cancellation-mappings");
 
   // ── Add ──────────────────────────────────────────────────────────────
@@ -186,7 +179,7 @@ test("admin can add, edit, and delete a mapping", async ({ page }) => {
 });
 
 test("validation errors surface as destructive toasts", async ({ page }) => {
-  await login(page);
+  await login(page, { username: USERNAME, password: PASSWORD });
   await page.goto("/admin/webhooks/cancellation-mappings");
 
   // Empty-phrase guard: the Add button is disabled while either

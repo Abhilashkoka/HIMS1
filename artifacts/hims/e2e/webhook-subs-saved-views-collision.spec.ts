@@ -1,4 +1,5 @@
 import { test, expect, type Page, type BrowserContext } from "@playwright/test";
+import { login } from "./_helpers/auth";
 import { pool } from "@workspace/db";
 
 // Multi-tab edit-collision regression test for the saved-views OCC
@@ -151,21 +152,6 @@ test.afterAll(async () => {
   }
 });
 
-async function login(page: Page) {
-  await page.goto("/login");
-  await page.getByLabel(/username/i).fill(USERNAME);
-  await page.getByLabel(/password/i).fill(PASSWORD);
-  await page.getByRole("button", { name: /sign in/i }).click();
-  // After a successful sign-in, Login pushes the URL away from
-  // /login (Task #378) so the protected route tree can match a real
-  // page. Wait on that navigation — it's a more honest "logged in"
-  // signal than sniffing the auth response, because it also proves
-  // the redirect itself is wired up.
-  await page.waitForURL((url) => !url.pathname.endsWith("/login"), {
-    timeout: 15_000,
-  });
-}
-
 // Mirror auth-related localStorage entries from `from` into a fresh
 // page's init storage; explicitly skips anything under the
 // hims.webhookSubs.* prefix so the two tabs can't smuggle a stale
@@ -247,7 +233,7 @@ async function waitForChipHydrated(page: Page) {
 }
 
 test("two tabs editing the same saved view detect the collision", async ({ page, context, browser }) => {
-  await login(page);
+  await login(page, { username: USERNAME, password: PASSWORD });
   await page.goto("/admin/webhooks");
   await waitForChipHydrated(page);
 
@@ -382,7 +368,7 @@ test("Keep mine on a saved-view collision overwrites the server's copy", async (
     [fixtures.userId, VIEW_NAME, SEED_MIN_MB, SEED_MIN_ROWS],
   );
 
-  await login(page);
+  await login(page, { username: USERNAME, password: PASSWORD });
   await page.goto("/admin/webhooks");
   await waitForChipHydrated(page);
 
@@ -468,7 +454,7 @@ test("Save merged on a saved-view collision keeps the per-field selection", asyn
     [fixtures.userId, VIEW_NAME, SEED_MIN_MB, SEED_MIN_ROWS],
   );
 
-  await login(page);
+  await login(page, { username: USERNAME, password: PASSWORD });
   await page.goto("/admin/webhooks");
   await waitForChipHydrated(page);
 
@@ -585,7 +571,7 @@ test("Reset all to mine/theirs bulk-flips every differing row in the collision d
     [fixtures.userId, VIEW_NAME, SEED_MIN_MB, SEED_MIN_ROWS],
   );
 
-  await login(page);
+  await login(page, { username: USERNAME, password: PASSWORD });
   await page.goto("/admin/webhooks");
   await waitForChipHydrated(page);
 
