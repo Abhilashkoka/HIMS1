@@ -79,7 +79,7 @@ function downloadCsv(filename: string, headers: string[], rows: any[][]) {
   setTimeout(() => URL.revokeObjectURL(url), 1000);
 }
 
-type Tab = "dashboard" | "ledger" | "coa" | "journals" | "reports" | "suppliers" | "purchase-inv" | "override-history" | "digest-history" | "vendor-pay" | "payroll" | "gst" | "tds" | "assets" | "budget" | "bank-recon" | "corporate" | "ai" | "match-tolerances";
+type Tab = "dashboard" | "ledger" | "coa" | "journals" | "reports" | "suppliers" | "purchase-inv" | "override-history" | "digest-history" | "override-digest" | "vendor-pay" | "payroll" | "gst" | "tds" | "assets" | "budget" | "bank-recon" | "corporate" | "ai" | "match-tolerances";
 
 export default function Finance() {
   const [tab, setTab] = useState<Tab>("dashboard");
@@ -93,6 +93,7 @@ export default function Finance() {
     { id: "purchase-inv", label: "Purchase Invoices" },
     { id: "override-history", label: "Override History" },
     { id: "digest-history", label: "Digest History" },
+    { id: "override-digest", label: "Override Digest" },
     { id: "vendor-pay", label: "Vendor Payments" },
     { id: "payroll", label: "Payroll" },
     { id: "gst", label: "GST" },
@@ -124,6 +125,7 @@ export default function Finance() {
       {tab === "purchase-inv" && <PurchaseInvoicesTab />}
       {tab === "override-history" && <OverrideHistoryTab />}
       {tab === "digest-history" && <DigestHistoryTab />}
+      {tab === "override-digest" && <OverrideDigestSettingsTab />}
       {tab === "vendor-pay" && <VendorPaymentsTab />}
       {tab === "payroll" && <PayrollTab />}
       {tab === "gst" && <GstTab />}
@@ -1644,7 +1646,255 @@ function DigestHistoryTab() {
     );
   }
 
-  function VendorPaymentsTab() {
+interface OverrideDigestSettings {
+  enabled: boolean;
+  hourOfDay: number;
+  minuteOfHour: number;
+  dayOfWeek: number;
+  timezone: string;
+  updatedAt: string | null;
+  smtpConfigured?: boolean;
+}
+
+const DIGEST_TIMEZONES = [
+  "UTC",
+  "America/New_York",
+  "America/Chicago",
+  "America/Los_Angeles",
+  "America/Sao_Paulo",
+  "Europe/London",
+  "Europe/Berlin",
+  "Europe/Paris",
+  "Africa/Johannesburg",
+  "Asia/Dubai",
+  "Asia/Kolkata",
+  "Asia/Singapore",
+  "Asia/Tokyo",
+  "Australia/Sydney",
+];
+
+const DIGEST_WEEKDAYS = [
+  { value: 0, label: "Sunday" },
+  { value: 1, label: "Monday" },
+  { value: 2, label: "Tuesday" },
+  { value: 3, label: "Wednesday" },
+  { value: 4, label: "Thursday" },
+  { value: 5, label: "Friday" },
+  { value: 6, label: "Saturday" },
+];
+
+function OverrideDigestSettingsTab() {
+  const { accessToken } = useAuth();
+  const { data, loading, error, reload } = useFetch<OverrideDigestSettings>(
+    "/api/admin/finance-override-digest-settings",
+  );
+  const [form, setForm] = useState<Partial<OverrideDigestSettings>>({});
+  const [saving, setSaving] = useState(false);
+  const [saveMsg, setSaveMsg] = useState<string | null>(null);
+  const [saveErr, setSaveErr] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (data) setForm({});
+  }, [data]);
+
+  const merged: OverrideDigestSettings | null = data
+    ? { ...data, ...form }
+    : null;
+  const dirty = Object.keys(form).length > 0;
+
+  const handleSave = async () => {
+    if (!dirty || !merged) return;
+    setSaving(true);
+    setSaveMsg(null);
+    setSaveErr(null);
+    try {
+      const body = {
+        enabled: merged.enabled,
+        hourOfDay: merged.hourOfDay,
+        minuteOfHour: merged.minuteOfHour,
+        dayOfWeek: merged.dayOfWeek,
+        timezone: merged.timezone,
+      };
+      const r = await authFetch(
+        `${API}/api/admin/finance-override-digest-settings`,
+        {
+          method: "PUT",
+          headers: {
+            "Content-Type": "application/json",
+            Authorization: `Bearer ${accessToken}`,
+          },
+          body: JSON.stringify(body),
+        },
+      );
+      if (!r.ok) {
+        let msg = `Failed to save (HTTP ${r.status})`;
+        try {
+          const j = await r.json();
+          if (j?.error) msg = j.error;
+        } catch {}
+        throw new Error(msg);
+      }
+      setSaveMsg("Settings saved. The scheduler will pick them up within a minute.");
+      reload();
+    } catch (e: any) {
+      setSaveErr(e?.message || "Save failed");
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  if (loading) return <p className="text-sm text-gray-400">Loading…</p>;
+  if (error) return <p className="text-sm text-red-600">{error}</p>;
+  if (!merged) return null;
+
+  return (
+    <div className="space-y-4 max-w-3xl" data-testid="override-digest-settings">
+      <div className="bg-white border rounded-lg p-4 space-y-4">
+        <div>
+          <h3 className="font-semibold text-base">Weekly Override Digest</h3>
+          <p className="text-xs text-gray-500 mt-1">
+            Choose when finance leads receive the weekly three-way-match
+            override email per branch. Changes take effect within a minute —
+            no redeploy required. Turn the digest off to silence the
+            scheduler without losing your saved cadence.
+          </p>
+        </div>
+
+        {merged.smtpConfigured === false && (
+          <div className="text-xs text-amber-700 bg-amber-50 border border-amber-200 rounded px-3 py-2">
+            SMTP is not configured on this server, so emails will be skipped
+            even when scheduled. Configure SMTP credentials and a "from"
+            address to deliver digests.
+          </div>
+        )}
+
+        <label className="flex items-start gap-2 text-sm">
+          <input
+            type="checkbox"
+            className="mt-0.5"
+            checked={merged.enabled}
+            onChange={e => setForm(p => ({ ...p, enabled: e.target.checked }))}
+            data-testid="override-digest-enabled"
+          />
+          <span>
+            <span className="font-medium">Enable weekly digest emails</span>
+            <span className="block text-xs text-gray-500">
+              When unchecked, the scheduler is a no-op. Your saved day, hour,
+              and timezone are preserved.
+            </span>
+          </span>
+        </label>
+
+        <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+          <div>
+            <label className="block text-xs text-gray-500 mb-1">Day of week</label>
+            <select
+              className="border rounded px-2 py-1 text-sm w-full"
+              value={String(merged.dayOfWeek)}
+              onChange={e =>
+                setForm(p => ({ ...p, dayOfWeek: parseInt(e.target.value, 10) }))
+              }
+              data-testid="override-digest-day"
+            >
+              {DIGEST_WEEKDAYS.map(d => (
+                <option key={d.value} value={d.value}>
+                  {d.label}
+                </option>
+              ))}
+            </select>
+          </div>
+
+          <div>
+            <label className="block text-xs text-gray-500 mb-1">Timezone</label>
+            <select
+              className="border rounded px-2 py-1 text-sm w-full"
+              value={merged.timezone}
+              onChange={e => setForm(p => ({ ...p, timezone: e.target.value }))}
+              data-testid="override-digest-timezone"
+            >
+              {DIGEST_TIMEZONES.map(tz => (
+                <option key={tz} value={tz}>
+                  {tz}
+                </option>
+              ))}
+              {!DIGEST_TIMEZONES.includes(merged.timezone) && (
+                <option value={merged.timezone}>{merged.timezone}</option>
+              )}
+            </select>
+          </div>
+
+          <div>
+            <label className="block text-xs text-gray-500 mb-1">Hour (0–23)</label>
+            <input
+              type="number"
+              min={0}
+              max={23}
+              className="border rounded px-2 py-1 text-sm w-full"
+              value={merged.hourOfDay}
+              onChange={e =>
+                setForm(p => ({
+                  ...p,
+                  hourOfDay: Math.max(0, Math.min(23, parseInt(e.target.value || "0", 10) || 0)),
+                }))
+              }
+              data-testid="override-digest-hour"
+            />
+          </div>
+
+          <div>
+            <label className="block text-xs text-gray-500 mb-1">Minute (0–59)</label>
+            <input
+              type="number"
+              min={0}
+              max={59}
+              className="border rounded px-2 py-1 text-sm w-full"
+              value={merged.minuteOfHour}
+              onChange={e =>
+                setForm(p => ({
+                  ...p,
+                  minuteOfHour: Math.max(0, Math.min(59, parseInt(e.target.value || "0", 10) || 0)),
+                }))
+              }
+              data-testid="override-digest-minute"
+            />
+          </div>
+        </div>
+
+        <p className="text-xs text-gray-500">
+          The digest fires once per week at{" "}
+          <span className="font-mono">
+            {String(merged.hourOfDay).padStart(2, "0")}:
+            {String(merged.minuteOfHour).padStart(2, "0")}
+          </span>{" "}
+          on{" "}
+          {DIGEST_WEEKDAYS.find(d => d.value === merged.dayOfWeek)?.label ?? "Monday"} in{" "}
+          <span className="font-mono">{merged.timezone}</span>.
+          {merged.updatedAt && (
+            <>
+              {" "}Last updated {formatDateTime(merged.updatedAt)}.
+            </>
+          )}
+        </p>
+
+        {saveMsg && <p className="text-sm text-emerald-700">{saveMsg}</p>}
+        {saveErr && <p className="text-sm text-red-600">{saveErr}</p>}
+
+        <div className="flex flex-wrap gap-2 pt-2">
+          <button
+            onClick={handleSave}
+            disabled={!dirty || saving}
+            className="px-3 py-1.5 text-sm bg-blue-600 text-white rounded disabled:opacity-50"
+            data-testid="override-digest-save"
+          >
+            {saving ? "Saving…" : "Save settings"}
+          </button>
+        </div>
+      </div>
+    </div>
+  );
+}
+
+function VendorPaymentsTab() {
   const { data: payments, reload } = useFetch<any[]>("/api/finance/vendor-payments");
   const [viewId, setViewId] = useState<number | null>(null);
   const { data: detail, reload: reloadDetail } = useFetch<any>(viewId ? `/api/finance/vendor-payments/${viewId}` : "", [viewId]);

@@ -41,6 +41,10 @@ import {
   listFilterRescueDigestLog,
   runFilterRescueDigestForOrg,
 } from "../services/webhook-filter-rescue-digest";
+import {
+  getFinanceOverrideDigestSettings,
+  updateFinanceOverrideDigestSettings,
+} from "../services/finance-override-digest";
 import { isEmailConfigured } from "../services/email";
 import { getQueueAdapter } from "../lib/queue";
 import { runDatabaseBackup, listRecentBackups } from "../services/backup";
@@ -908,6 +912,63 @@ router.get("/admin/alert-digest-settings/preview", ...adminOnly, async (req, res
     res.json(preview);
   } catch (err) { dbError(res, err); }
 });
+
+// ── Finance Override Weekly Digest Settings ──
+// Lets finance leads (and org/super admins) pick the day-of-week, hour,
+// minute, and timezone for the weekly three-way-match override email
+// without a redeploy. The settings row is a singleton that mirrors
+// `admin_alert_digest_settings`; the env vars are still honoured as seed
+// values when the row is first created. `enabled=false` makes the
+// scheduler a no-op without removing the row.
+
+// Authorization uses the `finance` RBAC module so any role mapped to
+// finance — including `finance_manager`, `cfo`, and `accounts_executive` —
+// can read/update the schedule. Org/super admins are bypassed automatically
+// by `requireRbac`. We deliberately do NOT expose a "send now" endpoint:
+// the digest is process-global and crosses every active branch in the org,
+// so a force-send button would be a broken-access-control risk in
+// multi-tenant deployments. Finance leads can still bring the next send
+// forward by lowering the configured day/time and toggling enabled on.
+
+router.get(
+  "/admin/finance-override-digest-settings",
+  requireAuth,
+  requireRbac("finance", null, null, "view"),
+  async (_req, res) => {
+    try {
+      const s = await getFinanceOverrideDigestSettings();
+      res.json({ ...s, smtpConfigured: isEmailConfigured() });
+    } catch (err) { dbError(res, err); }
+  },
+);
+
+const financeOverrideDigestUpdateSchema = z.object({
+  enabled: z.boolean().optional(),
+  hourOfDay: z.number().int().min(0).max(23).optional(),
+  minuteOfHour: z.number().int().min(0).max(59).optional(),
+  dayOfWeek: z.number().int().min(0).max(6).optional(),
+  timezone: z.string().min(1).max(64).optional(),
+}).strict();
+
+router.put(
+  "/admin/finance-override-digest-settings",
+  requireAuth,
+  requireRbac("finance", null, null, "edit"),
+  async (req, res) => {
+    const parsed = financeOverrideDigestUpdateSchema.safeParse(req.body);
+    if (!parsed.success) {
+      res.status(400).json({ error: parsed.error.message });
+      return;
+    }
+    try {
+      const updated = await updateFinanceOverrideDigestSettings(parsed.data);
+      res.json({ ...updated, smtpConfigured: isEmailConfigured() });
+    } catch (err: unknown) {
+      const msg = err instanceof Error ? err.message : "Update failed";
+      res.status(400).json({ error: msg });
+    }
+  },
+);
 
 // ── Webhook Purger Daily Digest Settings ──
 // Restricted to org/super admins. The purgers are process-global background

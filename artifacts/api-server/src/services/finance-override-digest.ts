@@ -18,7 +18,12 @@ import {
  * Scope: one email per active branch, per week, addressed to that branch's
  * "finance leads" (finance roles plus org/super admins).
  *
- * Schedule (env-tunable, all optional):
+ * Schedule: persisted in the singleton `finance_override_digest_settings`
+ * table (one row, id=1). Finance leads can change the day-of-week, hour,
+ * minute, timezone, and on/off flag at runtime via the admin/finance UI
+ * without redeploying. The legacy environment variables are honoured only
+ * as seed values when the row is first created so existing deployments
+ * keep their previously configured cadence:
  *   FINANCE_OVERRIDE_DIGEST_ENABLED  ("true"/"false", default "true")
  *   FINANCE_OVERRIDE_DIGEST_DAY      (0=Sun..6=Sat, default 1=Mon)
  *   FINANCE_OVERRIDE_DIGEST_HOUR_UTC (0-23, default 9)
@@ -53,6 +58,7 @@ const ORG_ADMIN_ROLE_KEYS = [
 ] as const;
 
 let logTableReady: Promise<void> | null = null;
+let settingsTableReady: Promise<void> | null = null;
 
 export interface FinanceOverrideDigestSettings extends DigestSettingsLike {
   enabled: boolean;
@@ -61,7 +67,14 @@ export interface FinanceOverrideDigestSettings extends DigestSettingsLike {
   minuteOfHour: number;
   dayOfWeek: number;
   timezone: string;
+  /**
+   * Always `null` — the weekly override digest deduplicates per-branch via
+   * the `finance_override_digest_log` table rather than by stamping a
+   * `last_period_id` on the singleton settings row. Kept on the type so it
+   * still satisfies `DigestSettingsLike` for `computeDigestDueState`.
+   */
   lastPeriodId: null;
+  updatedAt: string | null;
 }
 
 function intEnv(name: string, def: number, min: number, max: number): number {
@@ -74,17 +87,179 @@ function intEnv(name: string, def: number, min: number, max: number): number {
   return i;
 }
 
-export function loadDigestSettings(): FinanceOverrideDigestSettings {
+interface EnvSeed {
+  enabled: boolean;
+  hourOfDay: number;
+  minuteOfHour: number;
+  dayOfWeek: number;
+  timezone: string;
+}
+
+function envSeed(): EnvSeed {
   const tz = process.env["FINANCE_OVERRIDE_DIGEST_TZ"] || "UTC";
   return {
     enabled: process.env["FINANCE_OVERRIDE_DIGEST_ENABLED"] !== "false",
-    frequency: "weekly",
     hourOfDay: intEnv("FINANCE_OVERRIDE_DIGEST_HOUR_UTC", 9, 0, 23),
     minuteOfHour: intEnv("FINANCE_OVERRIDE_DIGEST_MINUTE", 0, 0, 59),
     dayOfWeek: intEnv("FINANCE_OVERRIDE_DIGEST_DAY", 1, 0, 6),
     timezone: isValidTimezone(tz) ? tz : "UTC",
-    lastPeriodId: null,
   };
+}
+
+function ensureSettingsTable(): Promise<void> {
+  if (!settingsTableReady) {
+    settingsTableReady = (async () => {
+      await db.execute(sql`
+        CREATE TABLE IF NOT EXISTS finance_override_digest_settings (
+          id              INTEGER PRIMARY KEY DEFAULT 1,
+          enabled         BOOLEAN NOT NULL DEFAULT TRUE,
+          hour_of_day     INTEGER NOT NULL DEFAULT 9,
+          minute_of_hour  INTEGER NOT NULL DEFAULT 0,
+          day_of_week     INTEGER NOT NULL DEFAULT 1,
+          timezone        TEXT NOT NULL DEFAULT 'UTC',
+          updated_at      TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+          CONSTRAINT finance_override_digest_settings_singleton CHECK (id = 1)
+        )
+      `);
+      // Seed the singleton row from env vars on first install so existing
+      // deployments preserve their previously configured cadence. After the
+      // row exists, env-var changes are ignored — admins must use the API.
+      const seed = envSeed();
+      await db.execute(sql`
+        INSERT INTO finance_override_digest_settings
+          (id, enabled, hour_of_day, minute_of_hour, day_of_week, timezone)
+        VALUES (1, ${seed.enabled}, ${seed.hourOfDay}, ${seed.minuteOfHour},
+                ${seed.dayOfWeek}, ${seed.timezone})
+        ON CONFLICT (id) DO NOTHING
+      `);
+    })().catch(err => {
+      settingsTableReady = null;
+      throw err;
+    });
+  }
+  return settingsTableReady;
+}
+
+interface SettingsRow {
+  enabled: boolean;
+  hour_of_day: number;
+  minute_of_hour: number;
+  day_of_week: number;
+  timezone: string;
+  updated_at: string | Date | null;
+}
+
+function rowToSettings(row: SettingsRow): FinanceOverrideDigestSettings {
+  return {
+    enabled: !!row.enabled,
+    frequency: "weekly",
+    hourOfDay: Math.max(0, Math.min(23, Number(row.hour_of_day) || 0)),
+    minuteOfHour: Math.max(0, Math.min(59, Number(row.minute_of_hour) || 0)),
+    dayOfWeek: Math.max(0, Math.min(6, Number(row.day_of_week) || 0)),
+    timezone:
+      row.timezone && isValidTimezone(row.timezone) ? row.timezone : "UTC",
+    lastPeriodId: null,
+    updatedAt: row.updated_at
+      ? new Date(row.updated_at as string).toISOString()
+      : null,
+  };
+}
+
+/**
+ * Load the persisted weekly override digest settings. Mirrors
+ * `admin-alert-digest::getDigestSettings` — creates the table & seeds the
+ * singleton row from env vars on first call so existing deployments don't
+ * lose their configured cadence.
+ */
+export async function getFinanceOverrideDigestSettings(): Promise<FinanceOverrideDigestSettings> {
+  await ensureSettingsTable();
+  const r = await db.execute(sql`
+    SELECT enabled, hour_of_day, minute_of_hour, day_of_week, timezone, updated_at
+      FROM finance_override_digest_settings WHERE id = 1
+  `);
+  const row = r.rows[0] as unknown as SettingsRow | undefined;
+  if (!row) {
+    // Defensive — the seed INSERT in ensureSettingsTable should always
+    // produce a row. Falls back to the in-memory env defaults so the
+    // scheduler can still tick.
+    const seed = envSeed();
+    return {
+      enabled: seed.enabled,
+      frequency: "weekly",
+      hourOfDay: seed.hourOfDay,
+      minuteOfHour: seed.minuteOfHour,
+      dayOfWeek: seed.dayOfWeek,
+      timezone: seed.timezone,
+      lastPeriodId: null,
+      updatedAt: null,
+    };
+  }
+  return rowToSettings(row);
+}
+
+export interface FinanceOverrideDigestSettingsUpdate {
+  enabled?: boolean;
+  hourOfDay?: number;
+  minuteOfHour?: number;
+  dayOfWeek?: number;
+  timezone?: string;
+}
+
+export async function updateFinanceOverrideDigestSettings(
+  patch: FinanceOverrideDigestSettingsUpdate,
+): Promise<FinanceOverrideDigestSettings> {
+  await ensureSettingsTable();
+  const current = await getFinanceOverrideDigestSettings();
+  const next = {
+    enabled: patch.enabled ?? current.enabled,
+    hourOfDay: patch.hourOfDay ?? current.hourOfDay,
+    minuteOfHour: patch.minuteOfHour ?? current.minuteOfHour,
+    dayOfWeek: patch.dayOfWeek ?? current.dayOfWeek,
+    timezone: patch.timezone ?? current.timezone,
+  };
+  if (
+    !Number.isInteger(next.hourOfDay) ||
+    next.hourOfDay < 0 ||
+    next.hourOfDay > 23
+  ) {
+    throw new Error("hourOfDay must be an integer between 0 and 23");
+  }
+  if (
+    !Number.isInteger(next.minuteOfHour) ||
+    next.minuteOfHour < 0 ||
+    next.minuteOfHour > 59
+  ) {
+    throw new Error("minuteOfHour must be an integer between 0 and 59");
+  }
+  if (
+    !Number.isInteger(next.dayOfWeek) ||
+    next.dayOfWeek < 0 ||
+    next.dayOfWeek > 6
+  ) {
+    throw new Error("dayOfWeek must be an integer between 0 and 6");
+  }
+  if (!isValidTimezone(next.timezone)) {
+    throw new Error(`Unknown timezone: ${next.timezone}`);
+  }
+  await db.execute(sql`
+    UPDATE finance_override_digest_settings
+       SET enabled = ${next.enabled},
+           hour_of_day = ${next.hourOfDay},
+           minute_of_hour = ${next.minuteOfHour},
+           day_of_week = ${next.dayOfWeek},
+           timezone = ${next.timezone},
+           updated_at = NOW()
+     WHERE id = 1
+  `);
+  return await getFinanceOverrideDigestSettings();
+}
+
+/**
+ * @deprecated Use `getFinanceOverrideDigestSettings()` instead. Kept as a
+ * thin async wrapper so any in-flight callers continue to work.
+ */
+export async function loadDigestSettings(): Promise<FinanceOverrideDigestSettings> {
+  return getFinanceOverrideDigestSettings();
 }
 
 function ensureLogTable(): Promise<void> {
@@ -889,7 +1064,7 @@ export async function runFinanceOverrideDigest(opts?: {
   force?: boolean;
 }): Promise<BranchDigestResult[]> {
   const now = opts?.now ?? new Date();
-  const settings = loadDigestSettings();
+  const settings = await getFinanceOverrideDigestSettings();
   const { periodId } = computeDigestDueState(settings, now);
   const windowTo = now;
   const windowFrom = new Date(windowTo.getTime() - 7 * 24 * 60 * 60 * 1000);
@@ -928,7 +1103,7 @@ const TICK_INTERVAL_MS = 60 * 1000;
 export async function tickFinanceOverrideDigest(
   now: Date = new Date(),
 ): Promise<BranchDigestResult[] | null> {
-  const settings = loadDigestSettings();
+  const settings = await getFinanceOverrideDigestSettings();
   if (!settings.enabled) return null;
   const { due, periodId } = computeDigestDueState(settings, now);
   if (!due || !periodId) return null;
