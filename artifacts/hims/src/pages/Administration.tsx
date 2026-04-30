@@ -1148,6 +1148,7 @@ interface DigestSettings {
   lastSentAt: string | null;
   lastPeriodId: string | null;
   updatedAt: string | null;
+  extraRecipients: string[];
 }
 
 const TIMEZONES = [
@@ -1196,9 +1197,15 @@ function AlertDigestTab() {
   const qc = useQueryClient();
   const { toast } = useToast();
   const [form, setForm] = useState<Partial<DigestSettings>>({});
+  const [recipientsText, setRecipientsText] = useState<string>("");
+  const [recipientsTouched, setRecipientsTouched] = useState(false);
 
   useEffect(() => {
-    if (data) setForm({});
+    if (data) {
+      setForm({});
+      setRecipientsText((data.extraRecipients ?? []).join(", "));
+      setRecipientsTouched(false);
+    }
   }, [data]);
 
   const merged: DigestSettings | null = useMemo(() => {
@@ -1219,6 +1226,7 @@ function AlertDigestTab() {
     onSuccess: () => {
       qc.invalidateQueries({ queryKey: ["admin-alert-digest-settings"] });
       setForm({});
+      setRecipientsTouched(false);
       toast({ title: "Saved", description: "Alert digest settings updated." });
     },
     onError: (e: Error) => toast({ title: "Error", description: e.message, variant: "destructive" }),
@@ -1258,12 +1266,19 @@ function AlertDigestTab() {
     );
   }
 
+  const parseRecipients = (text: string): string[] =>
+    text.split(/[\n,;]+/).map(s => s.trim()).filter(Boolean);
+
   const handleSave = () => {
-    if (Object.keys(form).length === 0) {
+    const patch: Partial<DigestSettings> = { ...form };
+    if (recipientsTouched) {
+      patch.extraRecipients = parseRecipients(recipientsText);
+    }
+    if (Object.keys(patch).length === 0) {
       toast({ title: "No changes", description: "Nothing to save." });
       return;
     }
-    save.mutate(form);
+    save.mutate(patch);
   };
 
   return (
@@ -1358,10 +1373,24 @@ function AlertDigestTab() {
           )}
         </div>
 
+        <div className="space-y-2">
+          <Label>Additional recipients</Label>
+          <Textarea
+            value={recipientsText}
+            onChange={(e) => { setRecipientsText(e.target.value); setRecipientsTouched(true); }}
+            placeholder="oncall@example.com, ops-mailing-list@example.com"
+            rows={3}
+            data-testid="textarea-digest-recipients"
+          />
+          <p className="text-xs text-muted-foreground">
+            Comma-, semicolon- or newline-separated email addresses. These are added to the auto-resolved org and super admin recipients (de-duplicated). Useful for on-call mailing lists, Slack-to-email bridges, or external stakeholders without admin accounts.
+          </p>
+        </div>
+
         <div className="flex flex-wrap gap-2 pt-2">
           <Button
             onClick={handleSave}
-            disabled={save.isPending || Object.keys(form).length === 0}
+            disabled={save.isPending || (Object.keys(form).length === 0 && !recipientsTouched)}
             data-testid="button-save-digest"
           >
             {save.isPending ? "Saving..." : "Save settings"}
