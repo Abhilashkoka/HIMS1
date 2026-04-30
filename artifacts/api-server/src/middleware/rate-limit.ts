@@ -1,9 +1,5 @@
 import rateLimit, { ipKeyGenerator } from "express-rate-limit";
-import type { Request, Response } from "express";
-import {
-  recordBulkRecomputeAudit,
-  actorFromRequest,
-} from "../lib/crm-health-audit";
+import type { Request } from "express";
 
 export const globalApiLimiter = rateLimit({
   windowMs: 60 * 1000,
@@ -59,52 +55,11 @@ export const crmHealthRecomputeLimiter = rateLimit({
   },
 });
 
-/**
- * Bulk health-score recomputes (POST /api/crm/health/recompute-all) walk
- * every customer account in the caller's org and call the AI scoring service
- * for each one. The nightly scheduler already covers the common case; this
- * endpoint is the manual escape hatch for ops/CS leaders after an outage or
- * pricing change.
- *
- * We cap it at one run per 30 minutes per org so that:
- *   - two admins clicking the button in quick succession can't double-bill
- *     the AI provider,
- *   - the rate is keyed off the org (not the user) — switching admins does
- *     not unlock a fresh budget,
- *   - org_admins from different tenants don't share a quota.
- *
- * The handler still requires the caller to be an org_admin / super_admin and
- * scopes the recompute to their orgId — the limiter is the abuse guard, not
- * the authorization boundary.
- */
-const BULK_RECOMPUTE_BLOCKED_MESSAGE =
-  "A bulk health-score recompute was already triggered for your organisation recently. Please wait before running it again.";
-
-export const crmHealthRecomputeAllLimiter = rateLimit({
-  windowMs: 30 * 60 * 1000,
-  limit: 1,
-  standardHeaders: "draft-7",
-  legacyHeaders: false,
-  keyGenerator: (req: Request) => {
-    const orgId = (req as any).user?.orgId;
-    if (typeof orgId === "number") return `org:${orgId}`;
-    // Fall back to IP for unauthenticated / legacy tokens so we still enforce
-    // some ceiling. The handler will reject these before doing real work.
-    return `ip:${ipKeyGenerator(req.ip ?? "")}`;
-  },
-  // Custom handler so we can write an audit-trail row before sending the
-  // 429. Admins reviewing usage spikes need to see *blocked* attempts as
-  // much as successful ones — without this entry a click-storm would
-  // leave only a single "ok" row in the log even though five admins all
-  // tried to fire the recompute at once.
-  handler: (req: Request, res: Response, _next, options) => {
-    void recordBulkRecomputeAudit({
-      source: "manual",
-      outcome: "rate_limited",
-      actor: actorFromRequest(req),
-    });
-    res
-      .status(options.statusCode)
-      .json({ error: BULK_RECOMPUTE_BLOCKED_MESSAGE });
-  },
-});
+// Bulk health-score recomputes (POST /api/crm/health/recompute-all) used
+// to be rate-limited here with `express-rate-limit`. Task #619 moved the
+// 30-min-per-org cooldown into Postgres (`crm_health_recompute_runs` +
+// `claimManualBulkRecompute` in healthScoreService.ts) so the lockout
+// survives api-server restarts and stays consistent across replicas.
+// The route still returns the same 429 body (`BULK_RECOMPUTE_BLOCKED_MESSAGE`)
+// and writes the same `rate_limited` audit row — only the enforcement
+// layer changed.

@@ -444,6 +444,23 @@ export function buildPreviousSnapshotMap(
 }
 
 /**
+ * Options threaded into `recomputeAll` for the manual route. When the
+ * route has already pre-claimed a row in `crm_health_recompute_runs` via
+ * `claimManualBulkRecompute` (so it could enforce the per-org cooldown
+ * atomically against the DB), it passes the pre-allocated `existingRunId`
+ * + `startedAt` here so we UPDATE that row at the end instead of
+ * inserting a fresh one. Without this we'd end up with two rows per
+ * manual click — the placeholder one the route inserted to claim the
+ * cooldown slot and the completion one this function would otherwise
+ * insert — and the /crm/reports card would render "0/0 succeeded" until
+ * the second row landed.
+ */
+export interface RecomputeAllOptions {
+  existingRunId?: number;
+  startedAt?: Date;
+}
+
+/**
  * Recompute health scores for every customer account that has an hmis_org_id.
  *
  * Called by the nightly scheduler (no `orgId` arg → every customer account
@@ -469,6 +486,7 @@ export function buildPreviousSnapshotMap(
 export async function recomputeAll(
   orgId?: number,
   trigger: RecomputeTrigger = { source: "scheduled", triggeredBy: null },
+  options: RecomputeAllOptions = {},
 ): Promise<{
   ok: number;
   failed: number;
@@ -494,6 +512,9 @@ export async function recomputeAll(
     let failed = 0;
     let total = 0;
     for (const r of orgRows) {
+      // The fan-out is always the scheduler path — `existingRunId` only
+      // ever makes sense for a single-org manual call, so we deliberately
+      // do not propagate `options` to per-org recursion.
       const t = await recomputeAll(r.orgId, trigger);
       ok += t.ok;
       failed += t.failed;
@@ -502,7 +523,7 @@ export async function recomputeAll(
     return { ok, failed, total };
   }
 
-  const startedAt = new Date();
+  const startedAt = options.startedAt ?? new Date();
   const accounts = await db
     .select()
     .from(crmAccountsTable)
@@ -538,17 +559,34 @@ export async function recomputeAll(
   // scheduled runs leave triggeredBy null. Failures here must not
   // mask the real result — log and continue.
   try {
-    await db.insert(crmHealthRecomputeRunsTable).values({
-      orgId,
-      triggerSource: trigger.source,
-      triggeredBy:
-        trigger.source === "manual" ? trigger.triggeredBy ?? null : null,
-      okCount: ok,
-      failedCount: failed,
-      totalCount: accounts.length,
-      startedAt,
-      completedAt,
-    });
+    if (typeof options.existingRunId === "number") {
+      // Manual path: the route already inserted a placeholder row inside
+      // the cooldown-claim transaction. Update it in place so the
+      // /crm/reports card and downstream cooldown reads see one
+      // authoritative row per click — keyed by id, so we never collide
+      // with a row owned by a parallel scheduler tick.
+      await db
+        .update(crmHealthRecomputeRunsTable)
+        .set({
+          okCount: ok,
+          failedCount: failed,
+          totalCount: accounts.length,
+          completedAt,
+        })
+        .where(eq(crmHealthRecomputeRunsTable.id, options.existingRunId));
+    } else {
+      await db.insert(crmHealthRecomputeRunsTable).values({
+        orgId,
+        triggerSource: trigger.source,
+        triggeredBy:
+          trigger.source === "manual" ? trigger.triggeredBy ?? null : null,
+        okCount: ok,
+        failedCount: failed,
+        totalCount: accounts.length,
+        startedAt,
+        completedAt,
+      });
+    }
   } catch (err) {
     // eslint-disable-next-line no-console
     console.error(
@@ -562,13 +600,168 @@ export async function recomputeAll(
 
 /**
  * Cooldown between consecutive *manual* bulk recomputes for the same org.
- * Mirrors `crmHealthRecomputeAllLimiter`'s 30-minute window so the UI can
- * show admins exactly when the button will be available again. Source of
- * truth for the lockout lives on the rate-limiter; this constant is the
- * UX-side duplicate so that when the limiter window changes, both must be
- * updated together (the comment on the limiter cross-references this).
+ * The 30-minute window is enforced by `claimManualBulkRecompute`, which
+ * reads the latest manual row from `crm_health_recompute_runs` so the
+ * lockout survives an api-server restart and stays consistent across any
+ * number of api-server replicas (Task #619). This constant is also
+ * surfaced to the /crm/reports admin card so the UI's countdown matches
+ * the server-side gate down to the millisecond.
  */
 export const BULK_RECOMPUTE_COOLDOWN_MS = 30 * 60 * 1000;
+
+/**
+ * 429 message body sent by the route when an admin clicks Recompute
+ * while the org is still inside its 30-minute cooldown. Exported so the
+ * route handler and any future caller can return the exact same shape
+ * the UI already understands. Kept verbatim from the previous
+ * `crmHealthRecomputeAllLimiter` message so existing client-side
+ * matching does not regress.
+ */
+export const BULK_RECOMPUTE_BLOCKED_MESSAGE =
+  "A bulk health-score recompute was already triggered for your organisation recently. Please wait before running it again.";
+
+/**
+ * Two-int key passed to Postgres `pg_advisory_xact_lock(int, int)` when
+ * we serialize per-org claim attempts. The first int namespaces the
+ * lock so it can never collide with an unrelated advisory lock used
+ * elsewhere in the app; the second is the orgId. Holding the lock for
+ * the brief read-then-insert window makes the cooldown check
+ * race-proof even when two api-server instances each accept a click in
+ * the same tick.
+ */
+const BULK_RECOMPUTE_LOCK_NAMESPACE = 0x6c1ca7e;
+
+/**
+ * Outcome of an attempt to claim the per-org cooldown slot. `ok: true`
+ * means the row was inserted and the caller should run the recompute,
+ * passing `runId` + `startedAt` back into `recomputeAll` so the same
+ * row is finalised at the end. `ok: false` means the org is still in
+ * cooldown — the caller should respond 429 and surface
+ * `nextAvailableAt` (matches the value the /crm/reports card derives).
+ */
+export type ClaimManualBulkRecomputeResult =
+  | { ok: true; runId: number; startedAt: Date }
+  | { ok: false; nextAvailableAt: Date };
+
+/**
+ * Atomically check the per-org bulk-recompute cooldown and, if open,
+ * insert a placeholder run row that immediately closes the slot for
+ * the next 30 minutes.
+ *
+ * Why this is the source of truth (Task #619)
+ * -------------------------------------------
+ * The route used to gate bulk recomputes with an in-memory
+ * `express-rate-limit` bucket (`crmHealthRecomputeAllLimiter`). That
+ * bucket lived in the api-server process, so:
+ *   - restarting the api-server reset every org's cooldown to zero,
+ *     letting an admin re-trigger immediately after a deploy and
+ *     double-billing the AI provider, and
+ *   - running more than one api-server replica gave each replica its
+ *     own bucket — the org's effective limit was N×1/30min instead of
+ *     1/30min.
+ * The `crm_health_recompute_runs` table is durable and shared, so we
+ * derive the cooldown from the latest *manual* row there. The
+ * /crm/reports admin card already reads from the same place to render
+ * "Available again in N min", so the surfaced UI lockout and the
+ * server-side gate now agree by construction.
+ *
+ * Concurrency
+ * -----------
+ * Two clicks landing at the same wall-clock instant on the same org
+ * could both observe "no recent manual run" and both proceed. We
+ * serialize the read-then-insert with a per-org Postgres advisory
+ * transaction lock so only one of them ever wins the slot; the other
+ * sees the freshly-inserted placeholder and bounces with `ok: false`.
+ * The lock is released the moment the transaction commits (well
+ * before the actual recompute starts) — we are NOT holding it across
+ * the long-running AI calls.
+ *
+ * Returns the placeholder row id and `startedAt` on success so the
+ * caller can pass them back into `recomputeAll(orgId, trigger,
+ * { existingRunId, startedAt })` and have that row updated with the
+ * final tally instead of inserting a duplicate.
+ */
+/**
+ * Canonical "latest manual run" selector — used by BOTH
+ * `claimManualBulkRecompute` (server-side enforcement) and
+ * `getLastBulkRecompute` (the UI's `nextAvailableAt`). Always order by
+ * `startedAt DESC` so that the row whose 30-min cooldown is in flight
+ * is the same row in both code paths, even when runs overlap (e.g. a
+ * long-running recompute crosses the cooldown boundary and a second
+ * one starts before the first one finishes — `completedAt DESC` would
+ * pick the *second* row that finished first, while `startedAt DESC`
+ * picks the *latest started* row, matching what the user sees as "the
+ * most recent click").
+ *
+ * `client` accepts either the top-level `db` or an in-flight
+ * transaction so the claim path can read inside its advisory lock.
+ */
+export async function findLatestManualBulkRecomputeRow(
+  client: typeof db | Parameters<Parameters<typeof db.transaction>[0]>[0],
+  orgId: number,
+) {
+  const rows = await client
+    .select()
+    .from(crmHealthRecomputeRunsTable)
+    .where(
+      and(
+        eq(crmHealthRecomputeRunsTable.orgId, orgId),
+        eq(crmHealthRecomputeRunsTable.triggerSource, "manual"),
+      ),
+    )
+    .orderBy(desc(crmHealthRecomputeRunsTable.startedAt))
+    .limit(1);
+  return rows[0] ?? null;
+}
+
+export async function claimManualBulkRecompute(
+  orgId: number,
+  triggeredBy: number | null,
+): Promise<ClaimManualBulkRecomputeResult> {
+  return await db.transaction(async (tx) => {
+    // Per-org advisory lock — namespace prevents collisions with any
+    // other advisory-lock user in the app. Released automatically when
+    // the transaction commits or rolls back.
+    await tx.execute(
+      sql`select pg_advisory_xact_lock(${BULK_RECOMPUTE_LOCK_NAMESPACE}, ${orgId})`,
+    );
+
+    const latest = await findLatestManualBulkRecomputeRow(tx, orgId);
+    if (latest) {
+      const startedAt =
+        latest.startedAt instanceof Date
+          ? latest.startedAt
+          : new Date(latest.startedAt as unknown as string);
+      const next = new Date(startedAt.getTime() + BULK_RECOMPUTE_COOLDOWN_MS);
+      if (next.getTime() > Date.now()) {
+        return { ok: false, nextAvailableAt: next };
+      }
+    }
+
+    const startedAt = new Date();
+    // Pre-insert with the current tally zeroed out and `completedAt`
+    // pinned to `startedAt`. `recomputeAll` will UPDATE this row via
+    // `existingRunId` once the work finishes. The placeholder row is
+    // what closes the cooldown slot for follow-up clicks — without
+    // it, two clicks 100ms apart would both pass the read and both
+    // start a recompute.
+    const inserted = await tx
+      .insert(crmHealthRecomputeRunsTable)
+      .values({
+        orgId,
+        triggerSource: "manual",
+        triggeredBy,
+        okCount: 0,
+        failedCount: 0,
+        totalCount: 0,
+        startedAt,
+        completedAt: startedAt,
+      })
+      .returning({ id: crmHealthRecomputeRunsTable.id });
+
+    return { ok: true, runId: inserted[0].id, startedAt };
+  });
+}
 
 /**
  * Snapshot of the most recent bulk recompute for an org, surfaced to the
@@ -609,6 +802,12 @@ export interface LastBulkRecomputeSummary {
  *   2. The most recent *manual* run — drives the lockout window.
  * They're often the same row; we fetch both so a recent scheduled run
  * doesn't fool the UI into disabling the manual button.
+ *
+ * The "latest manual" lookup goes through `findLatestManualBulkRecomputeRow`
+ * so the UI's `nextAvailableAt` can never disagree with the row that
+ * `claimManualBulkRecompute` enforces against, even when manual runs
+ * overlap (long-running recompute + a follow-up after the cooldown
+ * elapses).
  */
 export async function getLastBulkRecompute(
   orgId: number,
@@ -620,20 +819,8 @@ export async function getLastBulkRecompute(
     .orderBy(desc(crmHealthRecomputeRunsTable.completedAt))
     .limit(1);
 
-  const latestManualRows = await db
-    .select()
-    .from(crmHealthRecomputeRunsTable)
-    .where(
-      and(
-        eq(crmHealthRecomputeRunsTable.orgId, orgId),
-        eq(crmHealthRecomputeRunsTable.triggerSource, "manual"),
-      ),
-    )
-    .orderBy(desc(crmHealthRecomputeRunsTable.completedAt))
-    .limit(1);
-
+  const latestManual = await findLatestManualBulkRecomputeRow(db, orgId);
   const latest = latestRows[0] ?? null;
-  const latestManual = latestManualRows[0] ?? null;
 
   let triggeredByName: string | null = null;
   if (latest && latest.triggeredBy != null) {

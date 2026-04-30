@@ -37,15 +37,14 @@ import {
 } from "drizzle-orm";
 import { requireAuth, requirePermission } from "../middleware/auth";
 import { crmAutoSeed } from "../middleware/crm-auto-seed";
-import {
-  crmHealthRecomputeLimiter,
-  crmHealthRecomputeAllLimiter,
-} from "../middleware/rate-limit";
+import { crmHealthRecomputeLimiter } from "../middleware/rate-limit";
 import { seedCrmForOrg, _resetCrmSeedCache } from "../services/crm-seed";
 import { listFollowupDigestLog } from "../services/crm/followupDigestService";
 import { isEmailConfigured } from "../services/email";
 import {
+  BULK_RECOMPUTE_BLOCKED_MESSAGE,
   buildPreviousSnapshotMap,
+  claimManualBulkRecompute,
   getAccountHealthSnapshot,
   getLastBulkRecompute,
   getRecentBulkRecomputes,
@@ -480,11 +479,11 @@ router.post(
 
 /**
  * Gate `POST /crm/health/recompute-all` to org-wide admins. Runs *before*
- * the bulk limiter so a non-admin in the same org cannot exhaust the
- * 30-minute-per-org quota and lock real admins out — earlier we ran the
- * role check inside the handler, which let any authenticated user consume
- * a limiter slot on their way to the 403, effectively a denial-of-service
- * on the admin control plane.
+ * `claimManualBulkRecompute` so a non-admin in the same org cannot
+ * exhaust the 30-minute-per-org quota and lock real admins out —
+ * earlier we ran the role check inside the handler, which let any
+ * authenticated user consume the cooldown slot on their way to the
+ * 403, effectively a denial-of-service on the admin control plane.
  */
 function requireOrgAdminForBulkRecompute(
   req: Request,
@@ -525,10 +524,10 @@ function requireOrgAdminForBulkRecompute(
  * Middleware order matters
  * ------------------------
  * `requireAuth` (router-level) → `requireOrgAdminForBulkRecompute` →
- * `crmHealthRecomputeAllLimiter` → handler. The admin gate has to run
- * before the limiter so a non-admin's rejected request never burns a
- * limiter slot for the org. The limiter still sits after auth so it can
- * key off `req.user.orgId`.
+ * handler. The admin gate has to run before the cooldown claim so a
+ * non-admin's rejected request never inserts a placeholder row that
+ * would burn the org's slot. The cooldown check itself happens inside
+ * the handler now (see "Rate limiting" below).
  *
  * Authorization
  * -------------
@@ -537,27 +536,83 @@ function requireOrgAdminForBulkRecompute(
  * NOT honour any body-level org override — the caller's JWT is the only
  * source of truth for which org gets recomputed.
  *
- * Rate limiting
- * -------------
- * One run per 30 minutes per org via `crmHealthRecomputeAllLimiter`.
+ * Rate limiting (Task #619)
+ * -------------------------
+ * One run per 30 minutes per org, enforced by `claimManualBulkRecompute`
+ * against the `crm_health_recompute_runs` table inside a per-org
+ * Postgres advisory lock. The previous in-memory `express-rate-limit`
+ * bucket would reset on every api-server restart and would not be
+ * shared across replicas; the durable check fixes both. The 429 body
+ * (`BULK_RECOMPUTE_BLOCKED_MESSAGE`) and `Retry-After` semantics are
+ * preserved verbatim so existing clients see no change.
  */
 router.post(
   "/crm/health/recompute-all",
   requireOrgAdminForBulkRecompute,
-  crmHealthRecomputeAllLimiter,
   async (req: Request, res: Response) => {
     const orgId = requireUserOrgId(req, res);
     if (orgId === null) return;
 
+    // Atomically check the cooldown and reserve the slot in
+    // `crm_health_recompute_runs`. On `ok: true` we own the placeholder
+    // row and `recomputeAll` will UPDATE it on completion. On `ok: false`
+    // the org is still inside its 30-min window — return 429 with the
+    // same body shape the in-memory limiter used to send so the UI's
+    // existing error handling continues to work.
+    let claim: Awaited<ReturnType<typeof claimManualBulkRecompute>>;
+    try {
+      claim = await claimManualBulkRecompute(orgId, req.user?.userId ?? null);
+    } catch (err) {
+      logger.error(
+        { err, orgId },
+        "[CRM HealthScore] Failed to claim bulk recompute slot",
+      );
+      // We never reached the recompute, so this is operationally the
+      // same as a service-side error from the admin's perspective —
+      // record it as such so the inspector reflects the failed attempt.
+      await recordBulkRecomputeAudit({
+        source: "manual",
+        outcome: "error",
+        actor: actorFromRequest(req),
+        errorMessage: err instanceof Error ? err.message : String(err),
+      });
+      res.status(500).json({ error: "Bulk health score recompute failed" });
+      return;
+    }
+
+    if (!claim.ok) {
+      // Audit the blocked click before responding so admins reviewing
+      // a usage spike see *blocked* attempts as well as successful
+      // ones (Task #587 invariant). The previous in-memory limiter
+      // wrote this from its `handler`; we now own the write here.
+      await recordBulkRecomputeAudit({
+        source: "manual",
+        outcome: "rate_limited",
+        actor: actorFromRequest(req),
+      });
+      const retryAfterSec = Math.max(
+        1,
+        Math.ceil((claim.nextAvailableAt.getTime() - Date.now()) / 1000),
+      );
+      res.setHeader("Retry-After", retryAfterSec.toString());
+      res.status(429).json({ error: BULK_RECOMPUTE_BLOCKED_MESSAGE });
+      return;
+    }
+
     try {
       // Tag the run with the admin who clicked so /crm/reports can show
-      // "Manually triggered by Priya 5 min ago" — and so the per-org
-      // run record persists the lockout window the UI uses to disable
-      // the button until the next 30-min slot opens up (Task #586).
-      const tally = await recomputeAllAccountHealthScores(orgId, {
-        source: "manual",
-        triggeredBy: req.user?.userId ?? null,
-      });
+      // "Manually triggered by Priya 5 min ago" — and pass the
+      // pre-claimed runId so `recomputeAll` updates that row instead of
+      // inserting a duplicate (the placeholder row is what holds the
+      // cooldown slot for the next 30 minutes).
+      const tally = await recomputeAllAccountHealthScores(
+        orgId,
+        {
+          source: "manual",
+          triggeredBy: req.user?.userId ?? null,
+        },
+        { existingRunId: claim.runId, startedAt: claim.startedAt },
+      );
       logger.info(
         { orgId, ...tally, userId: req.user?.userId },
         "[CRM HealthScore] Bulk recompute completed",
@@ -581,7 +636,10 @@ router.post(
       // Failures from the service still consume admin attention and are
       // worth recording — without this, an admin who repeatedly clicks
       // the button during an AI outage would see no trail of their
-      // attempts in the inspector.
+      // attempts in the inspector. The placeholder row stays in the
+      // table and continues to enforce the cooldown — that's
+      // intentional: a failed run still hit the AI provider and we
+      // don't want admins to immediately retry into the same outage.
       await recordBulkRecomputeAudit({
         source: "manual",
         outcome: "error",
@@ -592,6 +650,7 @@ router.post(
     }
   },
 );
+
 
 /**
  * GET /api/crm/health/recompute-all/last-run

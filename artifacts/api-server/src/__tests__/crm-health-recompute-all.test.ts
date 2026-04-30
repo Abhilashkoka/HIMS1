@@ -78,19 +78,63 @@ const recomputeAllMock = vi.fn();
 const recomputeAccountMock = vi.fn();
 const getLastBulkRecomputeMock = vi.fn();
 const getRecentBulkRecomputesMock = vi.fn();
+const claimManualBulkRecomputeMock = vi.fn();
+
+// Verbatim copy of the route's 429 body. Kept in the test file so a
+// future refactor that accidentally changes the message text trips a
+// test failure rather than silently breaking the UI's existing error
+// matching.
+const BULK_RECOMPUTE_BLOCKED_MESSAGE_FIXTURE =
+  "A bulk health-score recompute was already triggered for your organisation recently. Please wait before running it again.";
+
 vi.mock("../services/crm/healthScoreService", () => ({
   recomputeAccountHealthScore: (acc: any) => recomputeAccountMock(acc),
-  // Forward variadically so the spy sees the *actual* arity each caller
-  // uses. The bulk-recompute route calls `(orgId, trigger)`; the nightly
-  // scheduler calls with no args at all. Forwarding `(orgId, trigger)`
-  // unconditionally would make the scheduler look like it passed two
-  // explicit `undefined` arguments, which broke the scheduler audit test.
+  // Spread the actual arguments so the scheduler's no-arg call records
+  // exactly one undefined and the manual route's three-arg call records
+  // all three — otherwise both look like `(undefined, undefined,
+  // undefined)` and `toHaveBeenCalledWith(undefined)` stops being able
+  // to tell them apart.
   recomputeAll: (...args: any[]) => recomputeAllMock(...args),
   getAccountHealthSnapshot: vi.fn(async () => null),
   getLastBulkRecompute: (orgId: number) => getLastBulkRecomputeMock(orgId),
   getRecentBulkRecomputes: (orgId: number, limit: number) =>
     getRecentBulkRecomputesMock(orgId, limit),
+  claimManualBulkRecompute: (orgId: number, triggeredBy: number | null) =>
+    claimManualBulkRecomputeMock(orgId, triggeredBy),
+  BULK_RECOMPUTE_BLOCKED_MESSAGE: BULK_RECOMPUTE_BLOCKED_MESSAGE_FIXTURE,
+  BULK_RECOMPUTE_COOLDOWN_MS: 30 * 60 * 1000,
 }));
+
+/**
+ * Simulates the durable per-org cooldown that
+ * `claimManualBulkRecompute` enforces against
+ * `crm_health_recompute_runs`. Tests can call `seedManualRunStartedAt`
+ * to simulate "the DB says this org ran a manual recompute at <time>"
+ * — including across module reloads — so we exercise the same
+ * "second click within 30 minutes is rejected" path the real DB
+ * guards, without any reliance on process-local limiter state.
+ */
+const COOLDOWN_MS = 30 * 60 * 1000;
+const claimedManualStartedAt = new Map<number, Date>();
+let nextRunId = 1000;
+
+function seedManualRunStartedAt(orgId: number, startedAt: Date): void {
+  claimedManualStartedAt.set(orgId, startedAt);
+}
+
+function defaultClaimImpl(orgId: number) {
+  const prev = claimedManualStartedAt.get(orgId);
+  if (prev) {
+    const next = new Date(prev.getTime() + COOLDOWN_MS);
+    if (next.getTime() > Date.now()) {
+      return Promise.resolve({ ok: false, nextAvailableAt: next });
+    }
+  }
+  const startedAt = new Date();
+  claimedManualStartedAt.set(orgId, startedAt);
+  nextRunId += 1;
+  return Promise.resolve({ ok: true, runId: nextRunId, startedAt });
+}
 
 vi.mock("../lib/tenant-scope", () => ({
   requireUserOrgId: (req: any, res: any) => {
@@ -144,6 +188,15 @@ beforeEach(async () => {
   });
   getRecentBulkRecomputesMock.mockReset();
   getRecentBulkRecomputesMock.mockResolvedValue([]);
+  // Reset the durable cooldown simulator and (re)attach the default
+  // claim impl. Stateful across calls within an `it` so back-to-back
+  // POSTs see the prior run; cleared between `it`s so unrelated tests
+  // don't leak state.
+  claimedManualStartedAt.clear();
+  claimManualBulkRecomputeMock.mockReset();
+  claimManualBulkRecomputeMock.mockImplementation((orgId: number) =>
+    defaultClaimImpl(orgId),
+  );
 
   const crmRouter = (await import("../routes/crm")).default;
   app = express();
@@ -212,20 +265,32 @@ describe("POST /api/crm/health/recompute-all", () => {
     expect(recomputeAllMock).toHaveBeenCalledTimes(1);
     // The route now tags the manual click with the admin's user id so the
     // /crm/reports admin card can render "Manually triggered by Priya"
-    // and so the per-org run record carries the right provenance.
-    expect(recomputeAllMock).toHaveBeenCalledWith(7, {
-      source: "manual",
-      triggeredBy: 1,
-    });
+    // and so the per-org run record carries the right provenance. The
+    // 3rd arg threads the pre-claimed runId so the service updates that
+    // row at the end instead of inserting a duplicate (Task #619).
+    expect(recomputeAllMock).toHaveBeenCalledWith(
+      7,
+      { source: "manual", triggeredBy: 1 },
+      expect.objectContaining({
+        existingRunId: expect.any(Number),
+        startedAt: expect.any(Date),
+      }),
+    );
+    // The cooldown claim is keyed off the same orgId / triggeredBy pair
+    // we forward to the service — proves the route never reads orgId
+    // from the body when issuing the claim.
+    expect(claimManualBulkRecomputeMock).toHaveBeenCalledWith(7, 1);
   });
 
   it("allows super_admin", async () => {
     const res = await call({ userId: 9, role: "super_admin", orgId: 4 });
     expect(res.status).toBe(200);
-    expect(recomputeAllMock).toHaveBeenCalledWith(4, {
-      source: "manual",
-      triggeredBy: 9,
-    });
+    expect(recomputeAllMock).toHaveBeenCalledWith(
+      4,
+      { source: "manual", triggeredBy: 9 },
+      expect.objectContaining({ existingRunId: expect.any(Number) }),
+    );
+    expect(claimManualBulkRecomputeMock).toHaveBeenCalledWith(4, 9);
   });
 
   it("returns 500 when the service throws", async () => {
@@ -243,8 +308,15 @@ describe("POST /api/crm/health/recompute-all", () => {
     expect(first.status).toBe(200);
     const second = await call(admin);
     expect(second.status).toBe(429);
-    // Service should only have run once — the limiter blocks before the
-    // handler dispatches.
+    expect(second.body).toEqual({
+      error: BULK_RECOMPUTE_BLOCKED_MESSAGE_FIXTURE,
+    });
+    // The route returns the same `Retry-After` header it would when the
+    // /crm/reports admin card derives `nextAvailableAt` from the same
+    // run — the two are always in agreement now (Task #619).
+    expect(Number(second.headers["retry-after"])).toBeGreaterThan(0);
+    // Service should only have run once — the second click bounces off
+    // the DB-backed cooldown before the handler invokes recomputeAll.
     expect(recomputeAllMock).toHaveBeenCalledTimes(1);
   });
 
@@ -257,18 +329,22 @@ describe("POST /api/crm/health/recompute-all", () => {
     expect(second.status).toBe(429);
   });
 
-  it("does not let a non-admin burn the org's limiter quota before an admin tries", async () => {
+  it("does not let a non-admin burn the org's cooldown slot before an admin tries", async () => {
     const rep = { userId: 5, role: "sales_rep", orgId: 7 };
     const admin = { userId: 1, role: "org_admin", orgId: 7 };
-    // The rep should bounce off the admin gate well before the limiter sees
-    // the request — six attempts, all 403s, none of them count.
+    // The rep should bounce off the admin gate well before
+    // claimManualBulkRecompute is even called — six attempts, all 403s,
+    // none of them inserts a placeholder row that would lock real
+    // admins out.
     for (let i = 0; i < 6; i++) {
       const denied = await call(rep);
       expect(denied.status).toBe(403);
     }
-    // The org's bucket is still empty, so the admin's first call goes
-    // through. If the limiter had been mounted ahead of the role check this
-    // would come back 429 — that's exactly the regression we're guarding.
+    expect(claimManualBulkRecomputeMock).not.toHaveBeenCalled();
+    // The org's slot is still open, so the admin's first call goes
+    // through. If the cooldown had been claimed ahead of the role check
+    // this would come back 429 — that's exactly the regression we're
+    // guarding.
     const allowed = await call(admin);
     expect(allowed.status).toBe(200);
     expect(recomputeAllMock).toHaveBeenCalledTimes(1);
@@ -280,16 +356,81 @@ describe("POST /api/crm/health/recompute-all", () => {
     const first = await call(adminOrg7);
     expect(first.status).toBe(200);
     const second = await call(adminOrg8);
-    // Different org → different limiter bucket → still allowed.
+    // Different org → different cooldown row → still allowed.
     expect(second.status).toBe(200);
-    expect(recomputeAllMock).toHaveBeenNthCalledWith(1, 7, {
-      source: "manual",
-      triggeredBy: 1,
+    expect(recomputeAllMock).toHaveBeenNthCalledWith(
+      1,
+      7,
+      { source: "manual", triggeredBy: 1 },
+      expect.objectContaining({ existingRunId: expect.any(Number) }),
+    );
+    expect(recomputeAllMock).toHaveBeenNthCalledWith(
+      2,
+      8,
+      { source: "manual", triggeredBy: 2 },
+      expect.objectContaining({ existingRunId: expect.any(Number) }),
+    );
+  });
+
+  // Task #619 invariant: the cooldown comes from the durable
+  // `crm_health_recompute_runs` row, NOT from any in-memory bucket
+  // inside the api-server process. We prove that by seeding "the DB
+  // already has a recent manual run for this org" *and then* reloading
+  // the route module — the freshly-imported route still bounces the
+  // very first click with 429. Under the old in-memory limiter this
+  // test would have been impossible to write; the limiter would have
+  // started fresh after the reload and the click would have been
+  // accepted.
+  it("rejects a click within 30 minutes of a recorded run, even after the api-server module reloads", async () => {
+    seedManualRunStartedAt(7, new Date(Date.now() - 5 * 60 * 1000));
+
+    vi.resetModules();
+    const crmRouter = (await import("../routes/crm")).default;
+    app = express();
+    app.use(express.json());
+    app.use("/api", crmRouter);
+
+    const admin = { userId: 1, role: "org_admin", orgId: 7 };
+    const res = await call(admin);
+
+    expect(res.status).toBe(429);
+    expect(res.body).toEqual({
+      error: BULK_RECOMPUTE_BLOCKED_MESSAGE_FIXTURE,
     });
-    expect(recomputeAllMock).toHaveBeenNthCalledWith(2, 8, {
-      source: "manual",
-      triggeredBy: 2,
+    expect(Number(res.headers["retry-after"])).toBeGreaterThan(0);
+    // Critical: the recompute service must NOT have been invoked. If
+    // any in-memory limiter state had been consulted instead of the
+    // DB-backed claim, the first post-restart click would have been
+    // accepted and the AI provider double-billed for this org.
+    expect(recomputeAllMock).not.toHaveBeenCalled();
+    // And the audit row for the blocked attempt is still written so
+    // admins reviewing the inspector can see the click.
+    const blocked = auditInsertMock.mock.calls.find(
+      ([row]: [any]) => row?.denyReason === "[manual] rate_limited",
+    );
+    expect(blocked).toBeDefined();
+  });
+
+  it("returns 500 (and audits an error) when the cooldown claim itself throws", async () => {
+    claimManualBulkRecomputeMock.mockRejectedValueOnce(
+      new Error("postgres unreachable"),
+    );
+    const admin = { userId: 11, role: "org_admin", orgId: 7 };
+    const res = await call(admin);
+    expect(res.status).toBe(500);
+    expect(res.body).toMatchObject({
+      error: "Bulk health score recompute failed",
     });
+    // We must not have started the recompute — the claim is the gate.
+    expect(recomputeAllMock).not.toHaveBeenCalled();
+    // The failed attempt is still recorded so admins reviewing a usage
+    // spike see the dropped click rather than silence.
+    const errored = auditInsertMock.mock.calls.find(
+      ([row]: [any]) =>
+        typeof row?.denyReason === "string" &&
+        row.denyReason.startsWith("[manual] error="),
+    );
+    expect(errored).toBeDefined();
   });
 });
 
@@ -499,11 +640,12 @@ describe("GET /api/crm/health/recompute-all/runs", () => {
 
 // ---- Audit-trail behaviour ----------------------------------------------
 //
-// Task #587: every successful, errored, and rate-limit-blocked call
-// must drop a row into rbac_audit_logs with the actor's userId / orgId /
+// Task #587: every successful, errored, and cooldown-blocked call must
+// drop a row into rbac_audit_logs with the actor's userId / orgId /
 // ip, the resulting tally, and the trigger source. Without these rows
 // an org admin reviewing a usage spike can't tell who pressed the
-// button or whether further attempts were absorbed by the limiter.
+// button or whether further attempts were absorbed by the per-org
+// cooldown gate.
 describe("POST /api/crm/health/recompute-all — audit trail", () => {
   it("writes a single 'allowed' audit row on success with the tally", async () => {
     const admin = {
@@ -551,7 +693,7 @@ describe("POST /api/crm/health/recompute-all — audit trail", () => {
     expect(row.denyReason).toBe("[manual] error=AI down");
   });
 
-  it("writes a 'denied' audit row when the limiter blocks the second call", async () => {
+  it("writes a 'denied' audit row when the cooldown blocks the second call", async () => {
     const admin = { userId: 11, role: "org_admin", orgId: 7 };
     const first = await call(admin);
     expect(first.status).toBe(200);
@@ -609,9 +751,11 @@ describe("CRM scheduler — bulk health-score recompute audit", () => {
 
     expect(recomputeAllMock).toHaveBeenCalledTimes(1);
     // No orgId arg → the scheduler walks every tenant in one pass.
-    // The mock wrapper forwards arguments variadically, so an arg-less
-    // scheduler call produces an arg-less spy invocation.
-    expect(recomputeAllMock).toHaveBeenCalledWith();
+    // The mock wrapper spreads the actual argv, so a true zero-arg
+    // call lands here as `[]` rather than `[undefined]` (which is the
+    // shape the manual-route path produces). Asserting on `mock.calls`
+    // directly keeps the two paths distinguishable.
+    expect(recomputeAllMock.mock.calls[0]).toEqual([]);
     expect(auditInsertMock).toHaveBeenCalledTimes(1);
     const row = auditInsertMock.mock.calls[0][0];
     expect(row).toMatchObject({
