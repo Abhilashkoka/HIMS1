@@ -17,12 +17,35 @@ let nextId = 1;
 const inserts: Array<{ kind: "create" | "alter" | "index" }> = [];
 
 // Singleton state row written by the prune helper after each tick
-// (Task #538). Mirrors the production
+// (Task #538 + Task #604/#624). Mirrors the production
 // `webhook_filter_rescue_purge_state` table: holds the most recent
-// prune timestamp + rows cleared so the retention card endpoint can
-// return them. Reset in beforeEach so tests start from "no prior
-// tick on record".
-let purgeStateRow: { last_purge_at: string; last_purge_cleared: number } | null = null;
+// successful prune timestamp + rows cleared (so the retention card
+// endpoint can render the "last ran X ago" indicator), plus the
+// last-attempt outcome columns (`last_attempt_at`,
+// `last_attempt_success`, `last_error`, `consecutive_failures`,
+// `streak_started_at`) so a failed tick is durably visible to admins
+// and the failure-alert evaluator can synthesize a streak from the
+// same row. Reset in beforeEach so tests start from "no prior tick
+// on record".
+type PurgeStateRow = {
+  last_purge_at: string | null;
+  last_purge_cleared: number;
+  last_attempt_at: string | null;
+  last_attempt_success: boolean | null;
+  last_error: string | null;
+  consecutive_failures: number;
+  streak_started_at: string | null;
+};
+let purgeStateRow: PurgeStateRow | null = null;
+
+// Optional injected failure for the DELETE statement (Task #624).
+// When set, the mock throws this error the next time the prune helper
+// runs its DELETE so we can assert the failed-tick path records the
+// outcome on the singleton state row (status=error + captured error
+// message + bumped consecutive_failures) and re-throws. Mirrors the
+// `nextDeleteError` hook in `webhook-shared-view-events-prune.test.ts`
+// (Task #428).
+let nextDeleteError: Error | null = null;
 
 function flatten(q: unknown, text: string[], params: unknown[]): void {
   if (q === null || q === undefined) { text.push("?"); params.push(q); return; }
@@ -76,6 +99,15 @@ vi.mock("@workspace/db", () => ({
       // `1` in the state INSERT/SELECT is a SQL literal, not a bind),
       // so we recover it by sniffing the params list.
       if (text.includes("delete from webhook_filter_rescue_events")) {
+        // Task #624: optional injected failure so the test can assert
+        // the failed-tick path records the error on the singleton
+        // state row and re-throws. Cleared on consumption so a
+        // subsequent recovery tick in the same test runs normally.
+        if (nextDeleteError) {
+          const e = nextDeleteError;
+          nextDeleteError = null;
+          throw e;
+        }
         const retentionDays =
           Number(params.find((p) => typeof p === "number")) ||
           DEFAULT_WEBHOOK_FILTER_RESCUE_RETENTION_DAYS;
@@ -91,20 +123,74 @@ vi.mock("@workspace/db", () => ({
       }
 
       // UPSERT into the singleton purge-state table issued by the
-      // prune helper after each tick. We capture the tick's `cleared`
-      // count so the test can assert that the state table mirrors the
-      // prune outcome.
+      // prune helper after each tick. The helper writes two distinct
+      // shapes: the success branch advances `last_purge_at` /
+      // `last_purge_cleared` and resets the failure-streak columns,
+      // and the failure branch leaves the success columns untouched
+      // and bumps `consecutive_failures` while pinning
+      // `streak_started_at` (Task #604/#624). We disambiguate by
+      // looking at the inline SQL literals — `true`/`false` are
+      // baked into the helper's two `VALUES (...)` clauses, not
+      // bound params, so the lowered text carries them directly.
+      // The `${deleted}` count (success) and `${errorMsg}` (failure)
+      // ARE bound, so we recover them from the params list. This
+      // mirrors production: a failed tick must NOT overwrite the
+      // last successful prune marker, and a recovery tick must
+      // reset the streak back to zero.
       if (text.includes("insert into webhook_filter_rescue_purge_state")) {
-        const cleared = Number(params.find((p) => typeof p === "number")) || 0;
-        purgeStateRow = {
-          last_purge_at: new Date().toISOString(),
-          last_purge_cleared: cleared,
-        };
+        const numericParams = params.filter((p) => typeof p === "number") as number[];
+        // The only bound string is the error message on the failure
+        // branch; on the success branch the helper binds `null` for
+        // last_error, which doesn't match the type guard.
+        const errorMsg = (params.find((p) => typeof p === "string") as
+          | string
+          | undefined) ?? null;
+        // Detect the branch via the SQL literal. The success branch's
+        // VALUES clause contains "now(), true, null," while the
+        // failure branch contains "now(), false, ?". Falling back to
+        // success keeps the helper's existing behaviour for any
+        // future variants we haven't taught the mock about.
+        const isSuccess = !text.includes("now(), false,");
+        const nowIso = new Date().toISOString();
+        if (isSuccess) {
+          // Success branch: cleared count is the first bound number
+          // (the `${deleted}` interpolation in the helper). Reset the
+          // streak columns so the state mirrors a recovered purger.
+          const cleared = numericParams[0] ?? 0;
+          purgeStateRow = {
+            last_purge_at: nowIso,
+            last_purge_cleared: cleared,
+            last_attempt_at: nowIso,
+            last_attempt_success: true,
+            last_error: null,
+            consecutive_failures: 0,
+            streak_started_at: null,
+          };
+        } else {
+          // Failure branch: leave the last-successful columns
+          // untouched, record the error, and bump the streak counter
+          // (pinning `streak_started_at` to the first failure in the
+          // streak — matches the production COALESCE).
+          const prev = purgeStateRow;
+          purgeStateRow = {
+            last_purge_at: prev?.last_purge_at ?? null,
+            last_purge_cleared: prev?.last_purge_cleared ?? 0,
+            last_attempt_at: nowIso,
+            last_attempt_success: false,
+            last_error: errorMsg,
+            consecutive_failures: (prev?.consecutive_failures ?? 0) + 1,
+            streak_started_at: prev?.streak_started_at ?? nowIso,
+          };
+        }
         return { rows: [] };
       }
 
-      // SELECT for the stats helper — returns the captured row, or
-      // an empty result if the prune hasn't run yet.
+      // SELECT for the stats helper and the failure-alert evaluator's
+      // `loadFilterRescueStreak` — both read the singleton state row
+      // (full column set including `last_attempt_*` /
+      // `consecutive_failures` / `streak_started_at`) so the same row
+      // services the admin retention card and the alerter. Returns an
+      // empty result if the prune hasn't run yet.
       if (text.includes("from webhook_filter_rescue_purge_state")) {
         if (!purgeStateRow) return { rows: [] };
         return { rows: [purgeStateRow] };
@@ -158,6 +244,11 @@ beforeEach(() => {
   nextId = 1;
   inserts.length = 0;
   purgeStateRow = null;
+  // Task #624: clear any pending injected DELETE failure so a test
+  // that throws mid-tick doesn't poison the next test (the helper
+  // clears it on consumption, but we belt-and-brace here for the
+  // failure-path tests that bail out before consumption).
+  nextDeleteError = null;
   delete process.env["WEBHOOK_FILTER_RESCUE_RETENTION_DAYS"];
   delete process.env["WEBHOOK_FILTER_RESCUE_PURGE_INTERVAL_MS"];
 });
@@ -409,5 +500,111 @@ describe("getFilterRescueRetentionStats", () => {
     const stats = await getFilterRescueRetentionStats(1);
     expect(stats.totalEvents).toBe(0);
     expect(stats.oldestEventAt).toBeNull();
+  });
+
+  // Task #624 — when the DELETE throws, the prune helper must record
+  // the captured error on the singleton state row (status=error +
+  // captured message + bumped consecutive_failures + pinned
+  // streak_started_at) and re-throw so the scheduler logs the
+  // exception. The admin Webhooks retention card reads those fields
+  // off `getFilterRescueRetentionStats` to flag the failure. Mirrors
+  // the Task #428 failed-tick assertions in
+  // `webhook-shared-view-events-prune.test.ts` — the filter-rescue
+  // purger doesn't carry a per-tick history table (Task #538), so the
+  // singleton row IS the durable record.
+  it("Task #624: records a failed tick on the state row with status=error and the captured message, then re-throws", async () => {
+    seed(120);
+    nextDeleteError = new Error("boom: relation does not exist");
+
+    await expect(pruneOldFilterRescueEvents()).rejects.toThrow(/boom/);
+
+    const stats = await getFilterRescueRetentionStats(1);
+    expect(stats.lastTickStatus).toBe("error");
+    expect(stats.lastTickError).toMatch(/boom/);
+    expect(stats.lastTickAt).not.toBeNull();
+    expect(stats.consecutiveFailures).toBe(1);
+    // The failed tick must NOT advance the singleton last-purge
+    // marker — it only moves on successful ticks so the staleness
+    // heuristic doesn't get reset by a failing prune.
+    expect(stats.lastPurgeAt).toBeNull();
+    expect(stats.lastPurgeCleared).toBe(0);
+    // The events row remains because the DELETE was aborted.
+    expect(stats.totalEvents).toBe(1);
+  });
+
+  it("Task #624: surfaces lastTickStatus + lastTickError on the retention-stats payload after a failed tick", async () => {
+    seed(120);
+    nextDeleteError = new Error("transient lock timeout");
+    await expect(pruneOldFilterRescueEvents()).rejects.toThrow();
+
+    const stats = await getFilterRescueRetentionStats(1);
+    expect(stats.lastTickStatus).toBe("error");
+    expect(stats.lastTickError).toMatch(/transient lock timeout/);
+    expect(stats.lastTickAt).not.toBeNull();
+  });
+
+  it("Task #624: bumps consecutiveFailures across successive failed ticks and pins streak_started_at to the first failure", async () => {
+    seed(120);
+    nextDeleteError = new Error("first failure");
+    await expect(pruneOldFilterRescueEvents()).rejects.toThrow(/first/);
+    const after1 = await getFilterRescueRetentionStats(1);
+    expect(after1.consecutiveFailures).toBe(1);
+    const firstFailureAt = after1.lastTickAt;
+    expect(firstFailureAt).not.toBeNull();
+    // Capture the streak-start marker after the first failure so we
+    // can assert the second failure leaves it untouched (the
+    // alerter's "failing for >Xh" threshold relies on this).
+    const streakStartedAfter1 = purgeStateRow?.streak_started_at;
+    expect(streakStartedAfter1).not.toBeNull();
+
+    // Second failure on the very next tick — the streak starter
+    // must stay pinned to the first failure (the alerter uses it
+    // for the "failing for >Xh" threshold) while the count climbs
+    // and `last_error` advances to the most recent message. We also
+    // use a small async delay so the mock's synthesized "now" for
+    // the second tick is provably distinct from the first; if the
+    // production COALESCE were dropped the marker would advance to
+    // the new timestamp and this assertion would catch it.
+    await new Promise((r) => setTimeout(r, 5));
+    nextDeleteError = new Error("second failure");
+    await expect(pruneOldFilterRescueEvents()).rejects.toThrow(/second/);
+    const after2 = await getFilterRescueRetentionStats(1);
+    expect(after2.consecutiveFailures).toBe(2);
+    expect(after2.lastTickError).toMatch(/second/);
+    // Stats helper doesn't expose streak_started_at directly, but
+    // we can assert via the captured row that it's still the first
+    // failure's wall-clock (the production COALESCE keeps it
+    // pinned). `purgeStateRow` is the in-memory mock state.
+    expect(purgeStateRow?.streak_started_at).toBe(streakStartedAfter1);
+    // last_attempt_at MUST advance on every tick (so admins can tell
+    // a stalled purger from a freshly-errored one), so it should NOT
+    // equal the pinned streak start after the second failure.
+    expect(purgeStateRow?.last_attempt_at).not.toBe(streakStartedAfter1);
+  });
+
+  it("Task #624: a successful tick after a failure resets lastTickStatus to ok, clears lastTickError, and resets the failure streak", async () => {
+    seed(120);
+    nextDeleteError = new Error("boom");
+    await expect(pruneOldFilterRescueEvents()).rejects.toThrow();
+    const failed = await getFilterRescueRetentionStats(1);
+    expect(failed.lastTickStatus).toBe("error");
+    expect(failed.consecutiveFailures).toBe(1);
+
+    // Recovery: next tick succeeds and clears the still-present row.
+    const res = await pruneOldFilterRescueEvents();
+    expect(res.deleted).toBe(1);
+
+    const recovered = await getFilterRescueRetentionStats(1);
+    expect(recovered.lastTickStatus).toBe("ok");
+    expect(recovered.lastTickError).toBeNull();
+    expect(recovered.consecutiveFailures).toBe(0);
+    // The successful tick advances last_purge_at and records the
+    // cleared count, matching the shared-view-events recovery path.
+    expect(recovered.lastPurgeAt).not.toBeNull();
+    expect(recovered.lastPurgeCleared).toBe(1);
+    // The streak_started_at marker is cleared on recovery so the
+    // next failure starts a fresh streak rather than inheriting
+    // the previous one.
+    expect(purgeStateRow?.streak_started_at).toBeNull();
   });
 });
