@@ -4028,9 +4028,70 @@ export default function WebhookSubscriptions() {
   // returns the refreshed saved-views list once, so we can disable
   // the button against this single in-flight mutation rather than
   // juggling N per-chip pending states.
+  //
+  // Task #615: the unhide path now also returns a one-shot `undoToken`
+  // + the prior hidden snapshot so we can wrap the success toast
+  // around an UndoCountdownAction (the same shared component the
+  // Default-view history clear uses), giving admins a recovery
+  // window before the bulk repopulation becomes permanent. Fields
+  // are null on the hide path AND on a no-op unhide (every requested
+  // chip was already visible) so the UI suppresses the Undo button
+  // rather than dangling one that would no-op.
+  const undoSharedPrefBulkMut = useMutation({
+    mutationFn: (undoToken: string) =>
+      jsonFetch<{ ok: true; restored: number; rows: SavedView[] }>(
+        "/public-api/webhooks/saved-views/shared-prefs-bulk/undo",
+        {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ token: undoToken }),
+        },
+      ),
+    onSuccess: (data) => {
+      setSavedViews((prev) => mergeSavedViews(prev, data.rows));
+      qc.invalidateQueries({ queryKey: ["public-api-webhooks-saved-views"] });
+      toast({
+        title: "Hidden shared views restored",
+        description:
+          data.restored === 1
+            ? "Re-hid 1 shared chip."
+            : `Re-hid ${data.restored} shared chips.`,
+      });
+    },
+    onError: (e: Error) => {
+      // jsonFetch surfaces the server's `error` code as the Error
+      // message, so we exact-match each known 410 code to a tailored
+      // line and fall back to the raw message for anything else
+      // (network blip, 5xx, etc). Same three-way mapping as the
+      // Default-view history undo (Task #540) so both recovery
+      // flows on this page read consistently.
+      let description = e.message;
+      if (e.message === "undo_expired") {
+        description =
+          "The undo window has expired — those chips are visible for good now.";
+      } else if (e.message === "undo_consumed") {
+        description =
+          "That undo has already been used (or the link is no longer valid). The chip row is up to date.";
+      } else if (e.message === "undo_not_yours") {
+        description =
+          "That undo link belongs to a different admin and can't be used from this account.";
+      }
+      toast({
+        title: "Couldn't undo the bulk unhide",
+        description,
+        variant: "destructive",
+      });
+    },
+  });
   const sharedPrefBulkMut = useMutation({
     mutationFn: ({ names, hidden }: { names: string[]; hidden: boolean }) =>
-      jsonFetch<{ rows: SavedView[] }>(
+      jsonFetch<{
+        rows: SavedView[];
+        // Task #615: only populated on the unhide path (see service
+        // comments). Optional on the wire so the hide path's older-
+        // shape response continues to deserialize cleanly.
+        undoToken?: string | null;
+      }>(
         "/public-api/webhooks/saved-views/shared-prefs-bulk",
         {
           method: "PUT",
@@ -4038,12 +4099,48 @@ export default function WebhookSubscriptions() {
           body: JSON.stringify({ names, hidden }),
         },
       ),
-    onSuccess: (data) => {
+    onSuccess: (data, variables) => {
       // Same merge pattern as the per-chip sharedPrefMut: a different
       // chip's in-flight optimistic save survives this snapshot
       // instead of being clobbered.
       setSavedViews((prev) => mergeSavedViews(prev, data.rows));
       qc.invalidateQueries({ queryKey: ["public-api-webhooks-saved-views"] });
+      // Task #615: surface the recovery toast only on the unhide
+      // path AND only when the server actually staged an undo token
+      // (i.e. at least one chip was actually hidden before the
+      // click). The hide path keeps its previous silent behaviour
+      // because the chip-row UX has no symmetric "Hide all" toast
+      // to attach an Undo to, and a noop-unhide (nothing to
+      // restore) deliberately suppresses the toast so admins don't
+      // see a button that would 410.
+      if (variables.hidden === false && data.undoToken) {
+        const undoToken = data.undoToken;
+        const t = toast({
+          title: "Hidden shared views restored",
+          description: "Repopulated your chip row.",
+          // Same shared UndoCountdownAction the Default-view history
+          // clear uses (Task #494): a self-ticking "Undo (Ns)"
+          // button that flips to a disabled "Expired" for the final
+          // second instead of just vanishing, with auto-dismiss
+          // owned by the action so it pauses/resumes in lockstep
+          // with hover/focus (Task #550). Token closes over the
+          // mutation's variables so a stale toast from an earlier
+          // unhide can't replay against the wrong staging row.
+          action: (
+            <UndoCountdownAction
+              seconds={UNDO_COUNTDOWN_SECONDS}
+              dismissMs={UNDO_TOAST_DISMISS_MS}
+              altText="Undo unhiding all shared views"
+              onUndo={() => {
+                t.dismiss();
+                undoSharedPrefBulkMut.mutate(undoToken);
+              }}
+              onDismiss={() => t.dismiss()}
+              testId="button-undo-unhide-all-shared-views"
+            />
+          ),
+        });
+      }
     },
     onError: (e: Error) => {
       toast({

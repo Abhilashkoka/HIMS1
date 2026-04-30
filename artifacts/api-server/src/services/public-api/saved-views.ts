@@ -1,3 +1,4 @@
+import { randomBytes } from "crypto";
 import { db } from "@workspace/db";
 import { sql, type SQL } from "drizzle-orm";
 import emitter from "../../realtime/realtimeEmitter";
@@ -219,6 +220,31 @@ export async function bootstrapSavedViews(): Promise<void> {
   // falls back gracefully in that case. See `replit.md` for the
   // operational note.
   await backfillSharedViewEventSnapshots();
+  // Task #615: staging table for the chip-row "Unhide all" undo. Mirrors
+  // `webhook_default_view_undo_staging` (Task #495) on the default-view
+  // side: a single-use token + JSONB payload of the prior per-user
+  // hidden snapshot for the chips the bulk PUT just unhid, with an
+  // `expires_at` short enough that a stray click can be reversed within
+  // the toast's countdown but not so long that admins see a button that
+  // would 410. Persisted in Postgres rather than process memory so an
+  // API restart (or a failover to a second replica) inside the recovery
+  // window can't invalidate an in-flight token. Keyed per (org, user)
+  // because the bulk endpoint itself is per-user — one admin's
+  // unhide-all toast must never let another admin reverse THEIR own
+  // bulk action.
+  await db.execute(sql`
+    CREATE TABLE IF NOT EXISTS webhook_shared_view_unhide_undo_staging (
+      token       TEXT PRIMARY KEY,
+      org_id      INTEGER NOT NULL,
+      user_id     INTEGER NOT NULL,
+      payload     JSONB NOT NULL,
+      expires_at  TIMESTAMPTZ NOT NULL
+    );
+  `);
+  await db.execute(sql`
+    CREATE INDEX IF NOT EXISTS webhook_shared_view_unhide_undo_staging_expires_idx
+      ON webhook_shared_view_unhide_undo_staging (expires_at)
+  `);
   bootstrapped = true;
   console.log(`[PublicAPI] ${TABLE} table ready`);
 }
@@ -752,13 +778,47 @@ export async function setSharedViewNotifyOnHide(opts: {
  * Pinning is intentionally untouched — a previously-pinned-then-hidden
  * chip stays pinned after unhide, so the admin's prior intent
  * survives the bulk action.
+ *
+ * Task #615: when the bulk action is an UNHIDE (`hidden === false`),
+ * we additionally snapshot the per-user (name, hidden_at) of every
+ * chip the caller had actually hidden BEFORE applying the upsert,
+ * and stage that snapshot under a one-shot `undoToken` so the chip-
+ * row "Unhide all" toast can offer a recovery window. The token is
+ * null when there was nothing to actually unhide (every requested
+ * name was already visible) — the UI suppresses the Undo button in
+ * that case rather than dangling one that would no-op. The HIDE
+ * direction (`hidden === true`) is unchanged: it doesn't stage an
+ * undo because the chip-row UX has no symmetric "Hide all" toast.
  */
+export interface SetSharedViewPrefsBulkResult {
+  updated: string[];
+  skipped: string[];
+  // Task #615: one-shot undo token + the prior hidden-chip snapshot.
+  // Both null on the hide path AND on the unhide path when nothing
+  // was actually hidden to begin with (so the UI never renders an
+  // Undo button that would be a no-op). The snapshot is returned
+  // alongside the token mainly for diagnostics / future callers — the
+  // undo POST doesn't require it (the staging row carries the same
+  // payload server-side).
+  undoToken: string | null;
+  prior: PriorHiddenSnapshot[];
+}
+interface PriorHiddenSnapshot {
+  name: string;
+  // Original `hidden_at` so undo can restore the SAME "Hidden N days
+  // ago" clock the chip carried pre-unhide rather than re-stamping
+  // NOW(). ISO-8601 string; null on the rare legacy row that never
+  // recorded one (predates the column's backfill).
+  hiddenAt: string | null;
+}
 export async function setSharedViewPrefsBulk(opts: {
   orgId: number; userId: number; names: string[]; hidden: boolean;
-}): Promise<{ updated: string[]; skipped: string[] }> {
+}): Promise<SetSharedViewPrefsBulkResult> {
   await bootstrapSavedViews();
   const { orgId, userId, names, hidden } = opts;
-  if (names.length === 0) return { updated: [], skipped: [] };
+  if (names.length === 0) {
+    return { updated: [], skipped: [], undoToken: null, prior: [] };
+  }
   // Resolve which of the requested names actually exist as shared
   // chips in this org, in one query. Anything missing falls into the
   // `skipped` bucket so the route can decide whether to surface it;
@@ -786,12 +846,49 @@ export async function setSharedViewPrefsBulk(opts: {
     if (existing.has(n)) updated.push(n);
     else skipped.push(n);
   }
-  if (updated.length === 0) return { updated, skipped };
+  if (updated.length === 0) {
+    return { updated, skipped, undoToken: null, prior: [] };
+  }
   // One transaction covers every per-name upsert so the caller's
   // saved-views list either fully reflects the bulk change or stays
   // entirely on its prior state — no half-applied "some chips
-  // unhidden" intermediate that would be confusing to debug.
+  // unhidden" intermediate that would be confusing to debug. Task
+  // #615: the prior-hidden snapshot AND the staging INSERT live in
+  // the same transaction as the upserts so the undo affordance is
+  // atomic with the unhide — if the staging INSERT fails for any
+  // reason (DB hiccup, JSONB cast error) the entire bulk action
+  // rolls back and the admin sees the request fail rather than a
+  // half-applied state where the chips are unhidden but no undo
+  // token was ever returned.
+  let undoToken: string | null = null;
+  let prior: PriorHiddenSnapshot[] = [];
   await db.transaction(async (tx) => {
+    if (hidden === false) {
+      // Snapshot the prior per-user hidden state for the chips we're
+      // about to unhide. We deliberately filter to `hidden = true`
+      // (not "every requested name") so the undo only ever restores
+      // chips that were actually hidden before the bulk click — a
+      // chip that was already visible should NOT become hidden by an
+      // undo, since the bulk action didn't change its state in the
+      // first place. Same `ARRAY[...]::text[]` pattern as the
+      // existence probe above so drizzle binds the names correctly.
+      const updatedArray = sql`ARRAY[${sql.join(
+        updated.map((n) => sql`${n}`), sql`, `,
+      )}]::text[]`;
+      const priorRows = await tx.execute(sql`
+        SELECT name, hidden_at
+        FROM webhook_shared_view_prefs
+        WHERE org_id = ${orgId} AND user_id = ${userId}
+          AND name = ANY(${updatedArray})
+          AND hidden = true
+      `);
+      prior = ((priorRows as unknown as {
+        rows: Array<{ name: string; hidden_at: unknown }>;
+      }).rows).map((r) => ({
+        name: r.name,
+        hiddenAt: hiddenAtToIsoOrNull(r.hidden_at),
+      }));
+    }
     for (const name of updated) {
       await executeSharedPrefUpsert(tx as unknown as SqlExecutor, {
         orgId, userId, name,
@@ -801,8 +898,248 @@ export async function setSharedViewPrefsBulk(opts: {
         pinned: undefined, hidden, nextPinOrder: null,
       });
     }
+    if (hidden === false && prior.length > 0) {
+      // Cheap opportunistic sweep keeps the staging table bounded —
+      // entries expire after UNHIDE_UNDO_WINDOW_MS regardless of
+      // whether the admin ever POSTs the undo. Mirrors the
+      // default-view undo flow's inline sweep (Task #495) so a clear
+      // landing on the same connection sees a clean staging table.
+      await tx.execute(sql`
+        DELETE FROM webhook_shared_view_unhide_undo_staging
+        WHERE expires_at <= NOW()
+      `);
+      undoToken = generateUnhideUndoToken();
+      // Persist the staged snapshot so an API restart (or a routing
+      // flip to a second instance) inside the undo window doesn't
+      // invalidate the in-flight token. expires_at is computed
+      // server-side via NOW() + interval so wall-clock skew between
+      // API replicas can't shorten or extend the recovery window
+      // from one process to another.
+      await tx.execute(sql`
+        INSERT INTO webhook_shared_view_unhide_undo_staging
+          (token, org_id, user_id, payload, expires_at)
+        VALUES
+          (${undoToken}, ${orgId}, ${userId},
+           ${JSON.stringify(prior)}::jsonb,
+           NOW() + (${UNHIDE_UNDO_WINDOW_MS} || ' milliseconds')::interval)
+      `);
+    }
   });
-  return { updated, skipped };
+  return { updated, skipped, undoToken, prior };
+}
+
+// Task #615: the wall-clock recovery window for the chip-row "Unhide
+// all" undo token. Sized to comfortably cover the toast's countdown
+// (UNDO_COUNTDOWN_SECONDS = 11s) and its auto-dismiss (12s) plus a
+// small buffer for network jitter — admins shouldn't be able to click
+// Undo on a button the server would reject with `undo_expired`. Same
+// 15s budget the default-view undo flow uses (Task #495) so both
+// recovery windows on this page feel identical.
+const UNHIDE_UNDO_WINDOW_MS = 15_000;
+
+// 18 random bytes → 24-char base64url token. Same shape as the
+// default-view undo token so the wire format is consistent across
+// recovery flows on this page; enough entropy to be unguessable for
+// the short window the token lives, short enough to fit comfortably
+// in a JSON body without ceremony.
+function generateUnhideUndoToken(): string {
+  return randomBytes(18).toString("base64url");
+}
+
+// pg returns timestamps as Date objects via node-postgres; some
+// drivers/tests return ISO strings. Distinct from the file-local
+// `toIsoString` above (which substitutes the epoch for null so the
+// updated_at OCC watermark is byte-stable) — this variant preserves
+// null because the snapshot we round-trip through JSONB has to
+// faithfully represent legacy rows pre-Task #403 that can carry
+// `hidden_at = NULL` even when `hidden = true`. Re-stamping NOW() on
+// undo for those rows would silently advance the "Hidden N days ago"
+// drill-down, so a null in == null out is intentional.
+function hiddenAtToIsoOrNull(v: unknown): string | null {
+  if (v == null) return null;
+  if (v instanceof Date) return v.toISOString();
+  const d = new Date(v as string);
+  return Number.isFinite(d.getTime()) ? d.toISOString() : null;
+}
+
+/**
+ * Task #615: companion to `setSharedViewPrefsBulk` on the unhide
+ * path. Reverses a recent bulk-unhide by re-applying `hidden = true`
+ * (and restoring the original `hidden_at` clock) on every chip in the
+ * staged snapshot for the matching (orgId, userId, token) triple.
+ *
+ * Mirrors the default-view undo's three-way failure shape (Task #540)
+ * so the toast can render copy that matches what actually happened
+ * instead of conflating expiry, consumption, and cross-user replay
+ * into one misleading "expired" line:
+ *   - "expired"   — the staged row exists for this admin but its
+ *                   `expires_at` has passed
+ *   - "consumed"  — no row matches the token at all (already used in
+ *                   another tab, or the token is bogus / typed by
+ *                   hand). The client can't tell those apart and
+ *                   shouldn't need to: both mean "the staging row is
+ *                   really gone".
+ *   - "not_yours" — a row matches the token but its `org_id` /
+ *                   `user_id` don't match the caller (cross-user
+ *                   replay). We deliberately do NOT consume the row
+ *                   in this case so the rightful owner can still
+ *                   claim it afterwards.
+ *
+ * Restoration preserves the original `hidden_at` so the chip's
+ * "Hidden N days ago" indicator looks byte-identical to its pre-bulk
+ * state — re-stamping NOW() would silently reset that clock, which
+ * would surprise an admin who clicked Undo to "put things back" and
+ * then watched the per-chip drill-down disagree. A chip the admin has
+ * since manually re-hidden in another tab during the recovery window
+ * is left untouched (the upsert's COALESCE-style preserve keeps the
+ * existing `hidden_at`), so undo never overwrites a fresher state.
+ */
+export interface UndoSharedViewPrefsBulkSuccess {
+  ok: true;
+  restored: number;
+}
+export type UndoSharedViewPrefsBulkFailureReason =
+  | "expired"
+  | "consumed"
+  | "not_yours";
+export interface UndoSharedViewPrefsBulkFailure {
+  ok: false;
+  reason: UndoSharedViewPrefsBulkFailureReason;
+}
+export type UndoSharedViewPrefsBulkResult =
+  | UndoSharedViewPrefsBulkSuccess
+  | UndoSharedViewPrefsBulkFailure;
+
+export async function undoSharedViewPrefsBulk(
+  orgId: number, userId: number, token: string,
+): Promise<UndoSharedViewPrefsBulkResult> {
+  await bootstrapSavedViews();
+  // Atomic claim-and-restore: the DELETE that consumes the staging
+  // row AND the per-chip re-hide loop both run inside one
+  // transaction, so a mid-loop failure (DB hiccup, JSONB cast error,
+  // chip-existence probe failing) rolls back BOTH the consumption
+  // and the partial restore — the admin sees the request fail and
+  // the same token remains valid for a retry inside the recovery
+  // window. Splitting them into two top-level statements (as the
+  // first iteration of this code did) would mean a transient
+  // restore error could quietly burn the token.
+  const restored: { rows: string[] } = { rows: [] };
+  const claim = await db.transaction(async (tx) => {
+    // Atomic claim-and-delete in a single statement — gives us free
+    // single-use semantics so a second concurrent undo with the
+    // same token finds zero rows and falls through to the
+    // disambiguation SELECT below. The WHERE clause enforces both
+    // the per-user gate (org_id + user_id must match the JWT) and
+    // the expiry check (expires_at > NOW()) so cross-user replays
+    // AND expired tokens both miss the DELETE, but for different
+    // reasons we disambiguate afterwards.
+    const r = await tx.execute(sql`
+      DELETE FROM webhook_shared_view_unhide_undo_staging
+      WHERE token = ${token}
+        AND org_id = ${orgId}
+        AND user_id = ${userId}
+        AND expires_at > NOW()
+      RETURNING payload
+    `);
+    const claimed = (r as unknown as {
+      rows: Array<{ payload: unknown }>;
+    }).rows[0];
+    if (!claimed) return null;
+    // payload is a JSONB column — node-postgres parses it back into
+    // a plain JS array of snapshot objects. The hiddenAt timestamps
+    // round-trip through JSONB as ISO strings, which the per-row
+    // INSERT below casts back into TIMESTAMPTZ. Defensive shape
+    // check so a corrupted staging row can't crash the restore loop.
+    const snapshots = (Array.isArray(claimed.payload)
+      ? claimed.payload
+      : []) as PriorHiddenSnapshot[];
+    // Re-hide every chip in the snapshot. We run the per-row UPSERT
+    // directly (rather than going through `executeSharedPrefUpsert`)
+    // because the helper's hidden_at semantics stamp NOW() on the
+    // false→true transition, but undo needs to restore the ORIGINAL
+    // hidden_at so the "Hidden N days ago" drill-down looks
+    // byte-identical to its pre-unhide state. Pinning is untouched.
+    // A chip whose name no longer resolves to a shared row in this
+    // org (deleted in another tab during the recovery window) is
+    // silently skipped via the existence check rather than failing
+    // the whole restore.
+    for (const snap of snapshots) {
+      const exists = await tx.execute(sql`
+        SELECT 1 FROM ${tableExpr()}
+        WHERE org_id = ${orgId} AND name = ${snap.name} AND scope = 'org'
+        LIMIT 1
+      `);
+      const found =
+        ((exists as unknown as { rows: unknown[] }).rows.length ?? 0) > 0;
+      if (!found) continue;
+      // hidden_at uses COALESCE on conflict so a chip the admin has
+      // manually re-hidden in another tab during the recovery
+      // window keeps its fresher hidden_at — undo only restores
+      // chips it actually flips back to hidden, never overwrites a
+      // hidden_at that's already in place.
+      await tx.execute(sql`
+        INSERT INTO webhook_shared_view_prefs
+          (org_id, user_id, name, hidden, pinned_at, pin_sort_order, hidden_at)
+        VALUES
+          (${orgId}, ${userId}, ${snap.name}, true,
+           NULL, NULL,
+           ${snap.hiddenAt}::timestamptz)
+        ON CONFLICT (org_id, user_id, name) DO UPDATE SET
+          hidden     = true,
+          hidden_at  = COALESCE(
+            webhook_shared_view_prefs.hidden_at,
+            EXCLUDED.hidden_at,
+            NOW()
+          ),
+          updated_at = NOW()
+      `);
+      restored.rows.push(snap.name);
+    }
+    return claimed;
+  });
+  if (!claim) {
+    // One extra round-trip on the failure path is acceptable — the
+    // success path (the only one an honest admin hits) is still a
+    // single transaction. Look up the row by token alone (no
+    // org/user filter) so we can tell "row exists but isn't yours"
+    // apart from "row exists but past its expires_at" apart from
+    // "no row at all".
+    const probe = await db.execute(sql`
+      SELECT org_id, user_id, expires_at <= NOW() AS is_expired
+      FROM webhook_shared_view_unhide_undo_staging
+      WHERE token = ${token}
+      LIMIT 1
+    `);
+    const probeRow = (probe as unknown as { rows: Array<{
+      org_id: number;
+      user_id: number;
+      is_expired: boolean;
+    }> }).rows[0];
+    if (!probeRow) return { ok: false, reason: "consumed" };
+    if (probeRow.org_id !== orgId || probeRow.user_id !== userId) {
+      // Ownership check runs before the expiry check: leaking
+      // "this token belongs to someone else AND has expired" would
+      // be marginally noisier than necessary, and the only honest
+      // debug signal here is "you can't claim someone else's
+      // token". Mirrors the default-view undo's failure ordering.
+      return { ok: false, reason: "not_yours" };
+    }
+    return { ok: false, reason: "expired" };
+  }
+  return { ok: true, restored: restored.rows.length };
+}
+
+// Test-only hook for forcing the undo window closed without sleeping.
+// Mirrors `_expireAllUndoEntriesForTest` on the default-view side so
+// the integration test for the expired path can run without a real
+// 15s wall-clock wait. Not part of the public service surface; the
+// test imports it via the same module path.
+export async function _expireAllSharedUnhideUndoEntriesForTest(): Promise<void> {
+  await bootstrapSavedViews();
+  await db.execute(sql`
+    UPDATE webhook_shared_view_unhide_undo_staging
+    SET expires_at = NOW() - interval '1 second'
+  `);
 }
 
 /**

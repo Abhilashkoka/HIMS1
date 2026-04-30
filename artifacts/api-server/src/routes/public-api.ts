@@ -55,6 +55,7 @@ import {
   getSharedViewAuthor,
   setSharedViewPref,
   setSharedViewPrefsBulk,
+  undoSharedViewPrefsBulk,
   listSharedViewHiders,
   setSharedViewNotifyOnHide,
   reorderPinnedSharedViews,
@@ -664,6 +665,60 @@ router.put(
       rows: await listSavedViews(orgIdOf(req), userId),
       updated: result.updated,
       skipped: result.skipped,
+      // Task #615: companion to the chip-row "Unhide all" toast. The
+      // service stages a one-shot recovery token + the prior hidden
+      // snapshot whenever the bulk action actually unhid at least one
+      // chip; both are null on the hide path AND on a no-op unhide
+      // (every requested name was already visible). The client uses
+      // `undoToken` to fire the POST below and `prior` mainly as a
+      // diagnostics surface — the staging row carries the same payload
+      // server-side so the undo POST doesn't require it.
+      undoToken: result.undoToken,
+      prior: result.prior,
+    });
+  }
+);
+
+// Task #615 — companion to the bulk PUT above. Re-hides every chip in
+// the staged snapshot (with their original `hidden_at` clocks) for
+// the matching (orgId, userId, token) triple, so a stray click on
+// chip-row "Unhide all" can be reversed within the toast's recovery
+// window. Mirrors the default-view `history/undo` route's three-way
+// failure shape (Task #540) so the toast can render copy that matches
+// what actually happened — `undo_expired` for an honest-but-late
+// click, `undo_consumed` for a token that's already been used (or
+// is bogus), and `undo_not_yours` for a cross-user replay (where the
+// staging row is preserved so the rightful owner can still claim it).
+router.post(
+  "/public-api/webhooks/saved-views/shared-prefs-bulk/undo",
+  requireAuth,
+  requireRole("org_admin", "super_admin", "branch_admin"),
+  async (req, res) => {
+    const userId = userIdOf(req);
+    if (userId == null) { res.status(401).json({ error: "no_user" }); return; }
+    const token = String(req.body?.token ?? "").trim();
+    if (!token) {
+      res.status(400).json({ error: "token_required" });
+      return;
+    }
+    const result = await undoSharedViewPrefsBulk(
+      orgIdOf(req), userId, token,
+    );
+    if (!result.ok) {
+      const errorCode =
+        result.reason === "expired" ? "undo_expired"
+        : result.reason === "not_yours" ? "undo_not_yours"
+        : "undo_consumed";
+      res.status(410).json({ error: errorCode });
+      return;
+    }
+    // Echo the refreshed saved-views list so the chip row reconciles
+    // in a single round-trip — same shape as the bulk PUT above so
+    // the client uses the same `mergeSavedViews` reducer.
+    res.json({
+      ok: true,
+      restored: result.restored,
+      rows: await listSavedViews(orgIdOf(req), userId),
     });
   }
 );

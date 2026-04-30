@@ -534,3 +534,235 @@ describe("Task #408: bulk-unhide shared chips in one round-trip", () => {
     expect(after).toEqual(before);
   });
 });
+
+// Task #615 — companion to the bulk-unhide PUT above. The chip-row
+// "Unhide all" toast surfaces an Undo affordance backed by a one-shot
+// token + the prior hidden-chip snapshot. Mirrors the default-view
+// history-clear undo's three-way failure shape (Task #540) so the
+// toast can render copy that matches what actually happened
+// (expired vs. consumed vs. not-yours).
+describe("Task #615: undo bulk-unhide of shared chips", () => {
+  const bulkUrl = "/api/public-api/webhooks/saved-views/shared-prefs-bulk";
+  const undoUrl =
+    "/api/public-api/webhooks/saved-views/shared-prefs-bulk/undo";
+  const perChipUrl = (n: string) =>
+    `/api/public-api/webhooks/saved-views/shared-prefs/${encodeURIComponent(n)}`;
+
+  // Reset B's prefs and re-hide every shared chip so each test starts
+  // from "everything is hidden", which is the only state the unhide
+  // path actually has anything to undo.
+  async function hideAllThreeForB(): Promise<void> {
+    await exec(sql`DELETE FROM webhook_shared_view_prefs WHERE org_id = ${ORG_ID} AND user_id = ${adminBId}`);
+    for (const name of ["Heavy partners", "Acme failures", "Slow finance"]) {
+      const r = await request()
+        .put(perChipUrl(name))
+        .set("Authorization", `Bearer ${adminBToken}`)
+        .send({ hidden: true });
+      expect(r.status).toBe(200);
+    }
+  }
+
+  it("PUT bulk unhide returns an undoToken + prior snapshot", async () => {
+    await hideAllThreeForB();
+    const r = await request()
+      .put(bulkUrl)
+      .set("Authorization", `Bearer ${adminBToken}`)
+      .send({
+        names: ["Heavy partners", "Acme failures", "Slow finance"],
+        hidden: false,
+      });
+    expect(r.status).toBe(200);
+    expect(typeof r.body.undoToken).toBe("string");
+    expect((r.body.undoToken as string).length).toBeGreaterThan(0);
+    const priorNames = (r.body.prior as Array<{ name: string }>).map(
+      (p) => p.name,
+    );
+    expect(priorNames).toEqual(
+      expect.arrayContaining(["Heavy partners", "Acme failures", "Slow finance"]),
+    );
+  });
+
+  it("hide direction never returns an undoToken", async () => {
+    await exec(sql`DELETE FROM webhook_shared_view_prefs WHERE org_id = ${ORG_ID} AND user_id = ${adminBId}`);
+    const r = await request()
+      .put(bulkUrl)
+      .set("Authorization", `Bearer ${adminBToken}`)
+      .send({
+        names: ["Heavy partners", "Acme failures"],
+        hidden: true,
+      });
+    expect(r.status).toBe(200);
+    expect(r.body.undoToken).toBeNull();
+    expect(r.body.prior).toEqual([]);
+  });
+
+  it("no-op unhide (every chip already visible) returns null undoToken", async () => {
+    // Start from "everything visible" so the bulk unhide has nothing
+    // to actually undo. Suppressing the token here is what stops the
+    // UI from rendering an Undo button that would 410 on click.
+    await exec(sql`DELETE FROM webhook_shared_view_prefs WHERE org_id = ${ORG_ID} AND user_id = ${adminBId}`);
+    const r = await request()
+      .put(bulkUrl)
+      .set("Authorization", `Bearer ${adminBToken}`)
+      .send({
+        names: ["Heavy partners", "Acme failures", "Slow finance"],
+        hidden: false,
+      });
+    expect(r.status).toBe(200);
+    expect(r.body.undoToken).toBeNull();
+    expect(r.body.prior).toEqual([]);
+  });
+
+  it("POST undo restores every chip in the staged snapshot", async () => {
+    await hideAllThreeForB();
+    const put = await request()
+      .put(bulkUrl)
+      .set("Authorization", `Bearer ${adminBToken}`)
+      .send({
+        names: ["Heavy partners", "Acme failures", "Slow finance"],
+        hidden: false,
+      });
+    expect(put.status).toBe(200);
+    const token = put.body.undoToken as string;
+    expect(token).toBeTruthy();
+
+    const r = await request()
+      .post(undoUrl)
+      .set("Authorization", `Bearer ${adminBToken}`)
+      .send({ token });
+    expect(r.status).toBe(200);
+    expect(r.body.ok).toBe(true);
+    expect(r.body.restored).toBe(3);
+    const shared = (r.body.rows as SavedViewRow[]).filter((x) =>
+      ["Heavy partners", "Acme failures", "Slow finance"].includes(x.name),
+    );
+    expect(shared.length).toBe(3);
+    for (const row of shared) {
+      expect(row.hidden).toBe(true);
+    }
+  });
+
+  it("undo is single-use — second call with the same token returns 410 undo_consumed", async () => {
+    await hideAllThreeForB();
+    const put = await request()
+      .put(bulkUrl)
+      .set("Authorization", `Bearer ${adminBToken}`)
+      .send({
+        names: ["Heavy partners", "Acme failures", "Slow finance"],
+        hidden: false,
+      });
+    const token = put.body.undoToken as string;
+
+    const first = await request()
+      .post(undoUrl)
+      .set("Authorization", `Bearer ${adminBToken}`)
+      .send({ token });
+    expect(first.status).toBe(200);
+
+    const second = await request()
+      .post(undoUrl)
+      .set("Authorization", `Bearer ${adminBToken}`)
+      .send({ token });
+    expect(second.status).toBe(410);
+    expect(second.body.error).toBe("undo_consumed");
+  });
+
+  it("undo from a different admin returns 410 undo_not_yours and leaves the row claimable", async () => {
+    await hideAllThreeForB();
+    const put = await request()
+      .put(bulkUrl)
+      .set("Authorization", `Bearer ${adminBToken}`)
+      .send({
+        names: ["Heavy partners", "Acme failures", "Slow finance"],
+        hidden: false,
+      });
+    const token = put.body.undoToken as string;
+
+    // Admin A in the same org tries to claim B's token.
+    const wrong = await request()
+      .post(undoUrl)
+      .set("Authorization", `Bearer ${adminAToken}`)
+      .send({ token });
+    expect(wrong.status).toBe(410);
+    expect(wrong.body.error).toBe("undo_not_yours");
+
+    // The staging row is preserved so the rightful owner can still
+    // claim it after the cross-user replay attempt.
+    const right = await request()
+      .post(undoUrl)
+      .set("Authorization", `Bearer ${adminBToken}`)
+      .send({ token });
+    expect(right.status).toBe(200);
+    expect(right.body.ok).toBe(true);
+  });
+
+  it("undo past the recovery window returns 410 undo_expired", async () => {
+    await hideAllThreeForB();
+    const put = await request()
+      .put(bulkUrl)
+      .set("Authorization", `Bearer ${adminBToken}`)
+      .send({
+        names: ["Heavy partners", "Acme failures", "Slow finance"],
+        hidden: false,
+      });
+    const token = put.body.undoToken as string;
+
+    // Force the token's expires_at into the past without sleeping
+    // the real 15s window. Mirrors the default-view undo test's
+    // approach so the suite stays fast.
+    const sv = await import("../services/public-api/saved-views");
+    await sv._expireAllSharedUnhideUndoEntriesForTest();
+
+    const r = await request()
+      .post(undoUrl)
+      .set("Authorization", `Bearer ${adminBToken}`)
+      .send({ token });
+    expect(r.status).toBe(410);
+    expect(r.body.error).toBe("undo_expired");
+  });
+
+  it("POST undo without a token returns 400", async () => {
+    const r = await request()
+      .post(undoUrl)
+      .set("Authorization", `Bearer ${adminBToken}`)
+      .send({});
+    expect(r.status).toBe(400);
+    expect(r.body.error).toBe("token_required");
+  });
+
+  it("undo preserves the original hidden_at timestamp", async () => {
+    // Hide one chip with a known hidden_at well in the past so we
+    // can assert the undo restored it byte-for-byte rather than
+    // re-stamping NOW(). The "Hidden N days ago" drill-down would
+    // silently reset otherwise.
+    await exec(sql`DELETE FROM webhook_shared_view_prefs WHERE org_id = ${ORG_ID} AND user_id = ${adminBId}`);
+    const fixedAt = "2024-01-15 10:00:00+00";
+    await exec(sql`
+      INSERT INTO webhook_shared_view_prefs
+        (org_id, user_id, name, hidden, hidden_at, pinned_at, pin_sort_order)
+      VALUES
+        (${ORG_ID}, ${adminBId}, ${"Heavy partners"}, true,
+         ${fixedAt}::timestamptz, NULL, NULL)
+    `);
+
+    const put = await request()
+      .put(bulkUrl)
+      .set("Authorization", `Bearer ${adminBToken}`)
+      .send({ names: ["Heavy partners"], hidden: false });
+    const token = put.body.undoToken as string;
+
+    const undo = await request()
+      .post(undoUrl)
+      .set("Authorization", `Bearer ${adminBToken}`)
+      .send({ token });
+    expect(undo.status).toBe(200);
+
+    const persisted = await exec<{ hidden_at: Date }>(sql`
+      SELECT hidden_at FROM webhook_shared_view_prefs
+      WHERE org_id = ${ORG_ID} AND user_id = ${adminBId}
+        AND name = ${"Heavy partners"}
+    `);
+    const restoredAt = new Date(persisted.rows[0]!.hidden_at).toISOString();
+    expect(restoredAt).toBe(new Date(fixedAt).toISOString());
+  });
+});
