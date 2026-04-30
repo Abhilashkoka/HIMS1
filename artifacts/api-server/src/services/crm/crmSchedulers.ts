@@ -26,7 +26,12 @@
  *   - The interval is .unref()'d so the process can exit cleanly during
  *     test teardown.
  */
-import { recomputeAll as recomputeAllHealthScores } from "./healthScoreService";
+import {
+  cleanupHealthRecomputeRuns,
+  getHealthRecomputeRunsRetentionDays,
+  getHealthRecomputeStalePlaceholderHours,
+  recomputeAll as recomputeAllHealthScores,
+} from "./healthScoreService";
 import { runChurnScan as runAccountChurnScan } from "./accountService";
 import { sendDailyReminders } from "./taskService";
 import { runFollowupDigest } from "./followupDigestService";
@@ -37,6 +42,7 @@ import {
 } from "./contractService";
 import {
   recordBulkRecomputeAudit,
+  recordHealthRecomputeRunsCleanupAudit,
   SCHEDULER_ACTOR,
   schedulerActorForOrg,
 } from "../../lib/crm-health-audit";
@@ -52,12 +58,20 @@ const FOLLOWUP_HOUR_UTC = Number(process.env.CRM_FOLLOWUP_HOUR_UTC ?? "8");
 const HEALTH_ALERT_HOUR_UTC = Number(
   process.env.CRM_HEALTH_ALERT_HOUR_UTC ?? "4",
 );
+// Daily cleanup of `crm_health_recompute_runs` (Task #655). Runs after
+// the alert sweep so a stale-placeholder reconcile (which bumps
+// `completedAt = now()`) cannot perturb the alert sweep's freshness
+// view of the latest scheduled run on the same tick.
+const HEALTH_CLEANUP_HOUR_UTC = Number(
+  process.env.CRM_HEALTH_CLEANUP_HOUR_UTC ?? "5",
+);
 
 let schedulerStarted = false;
 let lastHealthPeriod: string | null = null;
 let lastChurnPeriod: string | null = null;
 let lastFollowupPeriod: string | null = null;
 let lastHealthAlertPeriod: string | null = null;
+let lastHealthCleanupPeriod: string | null = null;
 
 function dayId(d: Date): string {
   return d.toISOString().slice(0, 10); // YYYY-MM-DD
@@ -135,6 +149,42 @@ async function runHealthRecompute(): Promise<void> {
       errorMessage: err instanceof Error ? err.message : String(err),
     });
     throw err;
+  }
+}
+
+async function runHealthRecomputeRunsCleanup(): Promise<void> {
+  // eslint-disable-next-line no-console
+  console.log("[CRM Scheduler] Health-recompute-runs cleanup: starting");
+  try {
+    const r = await cleanupHealthRecomputeRuns();
+    // eslint-disable-next-line no-console
+    console.log(
+      `[CRM Scheduler] Health-recompute-runs cleanup: done (reconciled=${r.reconciledStale} pruned=${r.prunedOld} retentionDays=${r.retentionDays} stalePlaceholderHours=${r.stalePlaceholderHours})`,
+    );
+    await recordHealthRecomputeRunsCleanupAudit({
+      reconciledStale: r.reconciledStale,
+      prunedOld: r.prunedOld,
+      retentionDays: r.retentionDays,
+      stalePlaceholderHours: r.stalePlaceholderHours,
+    });
+  } catch (err) {
+    // Never crash the scheduler tick — log, write a "denied" audit
+    // row so operators can grep for the failure, and let the next
+    // daily run retry. The two cleanup passes are individually safe
+    // to repeat (UPDATEs and DELETEs are idempotent against the same
+    // candidate set).
+    // eslint-disable-next-line no-console
+    console.error(
+      "[CRM Scheduler] Health-recompute-runs cleanup error:",
+      err instanceof Error ? err.message : String(err),
+    );
+    await recordHealthRecomputeRunsCleanupAudit({
+      reconciledStale: 0,
+      prunedOld: 0,
+      retentionDays: getHealthRecomputeRunsRetentionDays(),
+      stalePlaceholderHours: getHealthRecomputeStalePlaceholderHours(),
+      errorMessage: err instanceof Error ? err.message : String(err),
+    });
   }
 }
 
@@ -258,6 +308,16 @@ async function tick(): Promise<void> {
     lastHealthAlertPeriod = today;
     await runHealthRecomputeAlertSweep();
   }
+
+  // Daily cleanup of `crm_health_recompute_runs` (Task #655). Runs as
+  // its own tick rather than piggybacking on the recompute job so a
+  // night where the recompute itself is broken still gets stale
+  // placeholders reconciled and historical rows pruned — exactly the
+  // breakage we'd want to recover from automatically.
+  if (hour === HEALTH_CLEANUP_HOUR_UTC && lastHealthCleanupPeriod !== today) {
+    lastHealthCleanupPeriod = today;
+    await runHealthRecomputeRunsCleanup();
+  }
 }
 
 export function startCrmSchedulers(): void {
@@ -278,7 +338,7 @@ export function startCrmSchedulers(): void {
 
   // eslint-disable-next-line no-console
   console.log(
-    `[CRM Scheduler] Armed (health=${HEALTH_HOUR_UTC}:00Z daily, churn=Mon ${CHURN_HOUR_UTC}:00Z, follow-ups=${FOLLOWUP_HOUR_UTC}:00Z daily, health-alert=${HEALTH_ALERT_HOUR_UTC}:00Z daily, tick=${TICK_INTERVAL_MS}ms)`,
+    `[CRM Scheduler] Armed (health=${HEALTH_HOUR_UTC}:00Z daily, churn=Mon ${CHURN_HOUR_UTC}:00Z, follow-ups=${FOLLOWUP_HOUR_UTC}:00Z daily, health-alert=${HEALTH_ALERT_HOUR_UTC}:00Z daily, health-cleanup=${HEALTH_CLEANUP_HOUR_UTC}:00Z daily, tick=${TICK_INTERVAL_MS}ms)`,
   );
 }
 
@@ -288,5 +348,6 @@ export const __testing = {
   runChurnScan,
   runFollowupReminders,
   runHealthRecomputeAlertSweep,
+  runHealthRecomputeRunsCleanup,
   tick,
 };

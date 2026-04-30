@@ -36,6 +36,14 @@ import { logger } from "./logger";
 
 export const CRM_HEALTH_AUDIT_MODULE = "crm_health";
 export const CRM_HEALTH_AUDIT_ACTION = "recompute_all";
+/**
+ * actionKey for the daily `crm_health_recompute_runs` cleanup tick
+ * (Task #655). Distinct from `recompute_all` so admins can grep audit
+ * history for hygiene activity separately from bulk recomputes — the
+ * two share the same module key so they sit next to each other in the
+ * audit-log inspector's CRM-health filter.
+ */
+export const CRM_HEALTH_CLEANUP_ACTION = "cleanup_runs";
 
 /**
  * Canonical source labels — kept in sync with the task spec ("manual vs.
@@ -164,6 +172,77 @@ export async function recordBulkRecomputeAudit(
     logger.error(
       { err, source: input.source, outcome: input.outcome },
       "[CRM HealthScore] Audit log insert failed",
+    );
+  }
+}
+
+/**
+ * Audit-row payload for the daily `crm_health_recompute_runs` cleanup
+ * tick (Task #655). The cleanup is fully scheduler-driven so the
+ * caller never needs to thread a per-org actor — we always write the
+ * row with `orgId = null` (the system actor envelope) so it surfaces
+ * in the global admin-audit feed alongside the existing
+ * scheduler-aggregate rows.
+ */
+export interface HealthRecomputeRunsCleanupAuditInput {
+  reconciledStale: number;
+  prunedOld: number;
+  retentionDays: number;
+  stalePlaceholderHours: number;
+  /** Set when the cleanup itself threw — the writer flips the row to "denied". */
+  errorMessage?: string;
+}
+
+function buildCleanupSummary(
+  input: HealthRecomputeRunsCleanupAuditInput,
+): string {
+  if (input.errorMessage !== undefined) {
+    const msg = input.errorMessage.replace(/\s+/g, " ").trim();
+    return `[scheduler] cleanup error=${msg}`.slice(0, 200);
+  }
+  return (
+    `[scheduler] cleanup reconciled=${input.reconciledStale}` +
+    ` pruned=${input.prunedOld}` +
+    ` retentionDays=${input.retentionDays}` +
+    ` stalePlaceholderHours=${input.stalePlaceholderHours}`
+  ).slice(0, 200);
+}
+
+/**
+ * Write one row to `rbac_audit_logs` describing the daily cleanup of
+ * stale placeholder + retention-aged `crm_health_recompute_runs` rows.
+ * Mirrors {@link recordBulkRecomputeAudit}'s never-throws contract:
+ * the cleanup is the user-visible work, so an audit insert failure
+ * must never propagate back to the scheduler tick — log and move on.
+ */
+export async function recordHealthRecomputeRunsCleanupAudit(
+  input: HealthRecomputeRunsCleanupAuditInput,
+): Promise<void> {
+  const ok = input.errorMessage === undefined;
+  try {
+    await db.insert(rbacAuditLogsTable).values({
+      orgId: SCHEDULER_ACTOR.orgId,
+      userId: SCHEDULER_ACTOR.userId,
+      userName: SCHEDULER_ACTOR.userName,
+      moduleKey: CRM_HEALTH_AUDIT_MODULE,
+      actionKey: CRM_HEALTH_CLEANUP_ACTION,
+      result: ok ? "allowed" : "denied",
+      denyReason: buildCleanupSummary(input),
+      ipAddress: SCHEDULER_ACTOR.ipAddress,
+      apiEndpoint: SCHEDULER_ACTOR.apiEndpoint,
+      httpMethod: SCHEDULER_ACTOR.httpMethod,
+      branchId: SCHEDULER_ACTOR.branchId,
+    });
+  } catch (err) {
+    logger.error(
+      {
+        err,
+        reconciledStale: input.reconciledStale,
+        prunedOld: input.prunedOld,
+        retentionDays: input.retentionDays,
+        stalePlaceholderHours: input.stalePlaceholderHours,
+      },
+      "[CRM HealthScore] Cleanup audit log insert failed",
     );
   }
 }

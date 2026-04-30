@@ -6,7 +6,7 @@
  * crm_account_health_scores, and stamps the rolling fields on
  * crm_accounts. Used by the nightly scheduler and by manual recompute UI.
  */
-import { and, desc, eq, inArray, isNull, sql } from "drizzle-orm";
+import { and, desc, eq, inArray, isNull, lt, sql } from "drizzle-orm";
 import {
   db,
   crmAccountsTable,
@@ -1199,4 +1199,169 @@ export async function getRecentBulkRecomputes(
     failed: row.failedCount,
     total: row.totalCount,
   }));
+}
+
+/**
+ * Default retention window for `crm_health_recompute_runs` rows. After
+ * this many days, the daily cleanup job deletes the row regardless of
+ * outcome. The /crm/reports recent-runs list caps at
+ * MAX_RECENT_BULK_RECOMPUTE_LIMIT (50) and is keyed off the most recent
+ * `completedAt`s anyway, so historical rows past the retention window
+ * add no signal to admins — only bytes. Override per environment with
+ * `CRM_HEALTH_RECOMPUTE_RUNS_RETENTION_DAYS`.
+ */
+export const HEALTH_RECOMPUTE_RUNS_RETENTION_DAYS = 90;
+
+/**
+ * Safety threshold for reconciling stale "in-progress" placeholder rows
+ * inserted by `claimManualBulkRecompute`. The placeholder closes the
+ * 30-minute cooldown slot atomically, then `recomputeAll` updates it
+ * with the final tally + a real `completedAt` once the work finishes.
+ * If the recompute crashes / is killed mid-run, the placeholder stays
+ * with `completedAt = startedAt` and zeroed counts, which the
+ * /crm/reports admin card and audit feed both render forever as an
+ * empty "0/0 succeeded" run.
+ *
+ * After this many hours past `startedAt`, the cleanup job stamps
+ * `completedAt = now()` so the row visibly stops being the latest
+ * "in-progress" one. The original 30-minute cooldown has already
+ * expired by the time we reconcile, so this never affects throttling
+ * — it's purely a UI / audit-feed hygiene concern. Override per
+ * environment with `CRM_HEALTH_RECOMPUTE_STALE_PLACEHOLDER_HOURS`.
+ */
+export const HEALTH_RECOMPUTE_STALE_PLACEHOLDER_HOURS = 1;
+
+function readPositiveIntEnv(name: string, fallback: number): number {
+  const raw = process.env[name];
+  if (raw === undefined || raw === "") return fallback;
+  const n = Number(raw);
+  if (!Number.isFinite(n) || n <= 0) return fallback;
+  return Math.floor(n);
+}
+
+export function getHealthRecomputeRunsRetentionDays(): number {
+  return readPositiveIntEnv(
+    "CRM_HEALTH_RECOMPUTE_RUNS_RETENTION_DAYS",
+    HEALTH_RECOMPUTE_RUNS_RETENTION_DAYS,
+  );
+}
+
+export function getHealthRecomputeStalePlaceholderHours(): number {
+  return readPositiveIntEnv(
+    "CRM_HEALTH_RECOMPUTE_STALE_PLACEHOLDER_HOURS",
+    HEALTH_RECOMPUTE_STALE_PLACEHOLDER_HOURS,
+  );
+}
+
+export interface CleanupHealthRecomputeRunsOptions {
+  retentionDays?: number;
+  stalePlaceholderHours?: number;
+  /** Injected for deterministic tests. Defaults to `new Date()`. */
+  now?: Date;
+}
+
+export interface CleanupHealthRecomputeRunsResult {
+  reconciledStale: number;
+  prunedOld: number;
+  retentionDays: number;
+  stalePlaceholderHours: number;
+}
+
+/**
+ * Trim and reconcile `crm_health_recompute_runs`. Called by the daily
+ * scheduler tick — see `crmSchedulers.runHealthRecomputeRunsCleanup`.
+ *
+ * Two passes, in order:
+ *
+ *   1. Retention prune —
+ *      DELETE rows older than `retentionDays`. The cutoff is applied
+ *      to `startedAt` (not `completedAt`) so that ancient placeholders
+ *      whose `completedAt = startedAt` are also caught: anything that
+ *      began before the retention window is removed outright, whether
+ *      it ever finished or not. A "long" run that started before the
+ *      cutoff but only finished afterwards is in practice impossible —
+ *      `recomputeAll` walks accounts in a single tight loop measured
+ *      in seconds — so this is the safe anchor.
+ *
+ *   2. Stale-placeholder reconcile —
+ *      `claimManualBulkRecompute` inserts a row with
+ *      `completedAt = startedAt` and zeroed counts to claim the
+ *      30-minute cooldown atomically; `recomputeAll` then updates that
+ *      row when the work finishes (so a healthy run always ends with
+ *      `completedAt > startedAt`). If the recompute crashed/was killed
+ *      mid-run, the placeholder lingers as a perpetual "in-progress"
+ *      row that the /crm/reports card and audit feed both render as
+ *      "0/0 succeeded". For placeholders that survived the prune
+ *      (i.e. inside the retention window) but are older than
+ *      `stalePlaceholderHours`, we mark them unambiguously failed:
+ *      `completedAt = now()`, `failedCount = 1`, `totalCount = 1`.
+ *      The card now renders "0/1 succeeded" instead of the misleading
+ *      "0/0 succeeded". The original 30-min cooldown has long since
+ *      expired by then, so this never affects throttling — it is
+ *      purely UI / audit hygiene.
+ *
+ * Prune runs *before* reconcile so an ancient placeholder is deleted
+ * outright rather than refreshed back into the active window.
+ *
+ * The cleanup intentionally operates across all orgs in a single
+ * statement per pass — the rows already carry an `orgId` so a global
+ * DELETE is per-org by construction, and a per-org loop would be
+ * wasteful for what is otherwise two trivial range writes. The
+ * scheduler caller writes a single audit-log row summarising the
+ * totals via `recordHealthRecomputeRunsCleanupAudit`.
+ */
+export async function cleanupHealthRecomputeRuns(
+  opts: CleanupHealthRecomputeRunsOptions = {},
+): Promise<CleanupHealthRecomputeRunsResult> {
+  const retentionDays =
+    opts.retentionDays ?? getHealthRecomputeRunsRetentionDays();
+  const stalePlaceholderHours =
+    opts.stalePlaceholderHours ?? getHealthRecomputeStalePlaceholderHours();
+  const now = opts.now ?? new Date();
+
+  // Step 1 — prune rows past the retention window. Anchored on
+  // `startedAt` so an ancient placeholder (completedAt = startedAt =
+  // long ago) is deleted, not just any row whose work happens to have
+  // finished long ago.
+  const retentionCutoff = new Date(
+    now.getTime() - retentionDays * 24 * 60 * 60 * 1000,
+  );
+  const pruned = await db
+    .delete(crmHealthRecomputeRunsTable)
+    .where(lt(crmHealthRecomputeRunsTable.startedAt, retentionCutoff))
+    .returning({ id: crmHealthRecomputeRunsTable.id });
+
+  // Step 2 — reconcile stale placeholders that survived the prune.
+  // Identified by `completedAt = startedAt` (set in
+  // `claimManualBulkRecompute`) AND `startedAt` older than the safety
+  // threshold. Real runs always have `completedAt` strictly after
+  // `startedAt` (timestamp(6) precision is enough to separate even a
+  // sub-millisecond no-op recompute), so the equality check uniquely
+  // targets placeholder rows. We bump `failedCount`/`totalCount` to 1
+  // so the row is rendered "0/1 succeeded" — unambiguously failed —
+  // instead of the misleading "0/0 succeeded" the placeholder shape
+  // produces.
+  const staleCutoff = new Date(
+    now.getTime() - stalePlaceholderHours * 60 * 60 * 1000,
+  );
+  const reconciled = await db
+    .update(crmHealthRecomputeRunsTable)
+    .set({ completedAt: now, failedCount: 1, totalCount: 1 })
+    .where(
+      and(
+        eq(
+          crmHealthRecomputeRunsTable.completedAt,
+          crmHealthRecomputeRunsTable.startedAt,
+        ),
+        lt(crmHealthRecomputeRunsTable.startedAt, staleCutoff),
+      ),
+    )
+    .returning({ id: crmHealthRecomputeRunsTable.id });
+
+  return {
+    reconciledStale: reconciled.length,
+    prunedOld: pruned.length,
+    retentionDays,
+    stalePlaceholderHours,
+  };
 }
