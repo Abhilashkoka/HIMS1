@@ -3,7 +3,9 @@ import {
   renderBranchDigest,
   buildOverrideCsv,
   buildCsvFilename,
+  renderImmediateOverrideEmail,
   type OverrideInvoiceRow,
+  type ImmediateOverrideContext,
 } from "../services/finance-override-digest";
 
 const branch = { id: 7, name: "Whitefield Hospital", code: "WHT", org_id: 1 };
@@ -177,5 +179,76 @@ describe("buildCsvFilename", () => {
     const f = buildCsvFilename({ id: 9, code: "B/L A?" }, "2026-04-13", "2026-04-19");
     expect(f).not.toMatch(/[\/?\s]/);
     expect(f).toContain("override-audit-");
+  });
+});
+
+const immediateCtx: ImmediateOverrideContext = {
+  orgId: 1,
+  branchId: 7,
+  branchName: "Whitefield Hospital",
+  invoiceId: 4242,
+  invoiceRef: "PI/2026-27/000123",
+  supplierName: "ACME Pharma",
+  approverName: "Alice Approver",
+  overrideReason: "Vendor PO updated post-receipt; price corrected manually.",
+  totalAmount: 250000,
+  breachSummary: [
+    "line 1: unit price exceeds tolerance",
+    "header: invoice total exceeds PO total",
+  ],
+  approvedAt: "2026-04-30T11:22:33Z",
+};
+
+describe("renderImmediateOverrideEmail", () => {
+  it("subject identifies the high-value override and supplier", () => {
+    const r = renderImmediateOverrideEmail(immediateCtx);
+    expect(r.subject).toContain("High-value AP override");
+    expect(r.subject).toContain("PI/2026-27/000123");
+    expect(r.subject).toContain("ACME Pharma");
+  });
+
+  it("text body contains the same context as the digest entry", () => {
+    const r = renderImmediateOverrideEmail(immediateCtx);
+    // Same fields as the alert payload so finance leads see consistent
+    // context across the immediate email and the weekly digest.
+    expect(r.text).toContain("PI/2026-27/000123");
+    expect(r.text).toContain("ACME Pharma");
+    expect(r.text).toContain("Alice Approver");
+    expect(r.text).toContain("price corrected manually");
+    // fmtAmount uses en-IN locale (lakhs separator).
+    expect(r.text).toContain("2,50,000.00");
+    expect(r.text).toContain("line 1: unit price exceeds tolerance");
+    expect(r.text).toContain("header: invoice total exceeds PO total");
+  });
+
+  it("html body labels the email as high-value and lists every breach", () => {
+    const r = renderImmediateOverrideEmail(immediateCtx);
+    expect(r.html).toContain("HIGH-VALUE OVERRIDE");
+    expect(r.html).toContain("PI/2026-27/000123");
+    expect(r.html).toContain("ACME Pharma");
+    expect(r.html).toContain("Whitefield Hospital");
+    expect(r.html).toContain("line 1: unit price exceeds tolerance");
+    expect(r.html).toContain("header: invoice total exceeds PO total");
+  });
+
+  it("falls back to a placeholder when no breach summary is supplied", () => {
+    const r = renderImmediateOverrideEmail({ ...immediateCtx, breachSummary: [] });
+    expect(r.text).toContain("(no breach detail captured)");
+  });
+
+  it("falls back to a placeholder when override reason is empty", () => {
+    const r = renderImmediateOverrideEmail({ ...immediateCtx, overrideReason: "" });
+    expect(r.text).toContain("(not provided)");
+  });
+
+  it("escapes HTML in user-supplied fields", () => {
+    const r = renderImmediateOverrideEmail({
+      ...immediateCtx,
+      supplierName: "<script>alert(1)</script>",
+      overrideReason: "x & y",
+    });
+    expect(r.html).not.toContain("<script>alert(1)</script>");
+    expect(r.html).toContain("&lt;script&gt;");
+    expect(r.html).toContain("x &amp; y");
   });
 });

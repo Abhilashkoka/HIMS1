@@ -18,11 +18,13 @@ import {
   collectBranchOverrides,
   getFinanceLeadEmails,
   runFinanceOverrideDigest,
+  sendImmediateOverrideEmail,
 } from "../services/finance-override-digest";
 import {
   getDigestSettings,
   updateDigestSettings,
 } from "../services/admin-alert-digest";
+import * as emailMod from "../services/email";
 
 /**
  * Multi-org isolation guarantees for the weekly override digest.
@@ -251,5 +253,78 @@ describe("finance override digest configurable extra recipients", () => {
     const branchA = results.find(x => x.branchId === branchAId);
     expect(branchA?.status).toBe("sent");
     expect(branchA?.recipientCount).toBe(1); // only userA
+  });
+});
+
+describe("sendImmediateOverrideEmail threshold gating", () => {
+  let originalThreshold = 0;
+  const sendMailMock = vi.mocked(emailMod.sendMail);
+
+  function ctxFor(branchId: number, orgId: number, total: number) {
+    return {
+      orgId,
+      branchId,
+      branchName: "Branch A",
+      invoiceId: 9999,
+      invoiceRef: "PI/IMM/0001",
+      supplierName: "Imm Supplier",
+      approverName: "Approver Name",
+      overrideReason: "test override",
+      totalAmount: total,
+      breachSummary: ["line 1: unit price exceeds tolerance"],
+      approvedAt: new Date().toISOString(),
+    };
+  }
+
+  beforeAll(async () => {
+    const cur = await getDigestSettings();
+    originalThreshold = cur.immediateEmailThreshold;
+  });
+
+  afterAll(async () => {
+    await updateDigestSettings({ immediateEmailThreshold: originalThreshold });
+  });
+
+  it("does not send when threshold is 0 (feature disabled)", async () => {
+    await updateDigestSettings({ immediateEmailThreshold: 0 });
+    sendMailMock.mockClear();
+    const r = await sendImmediateOverrideEmail(ctxFor(branchAId, orgAId, 999_999_999));
+    expect(r.status).toBe("skipped_threshold_disabled");
+    expect(sendMailMock).not.toHaveBeenCalled();
+  });
+
+  it("does not send when total is at or below threshold", async () => {
+    await updateDigestSettings({ immediateEmailThreshold: 100_000 });
+    sendMailMock.mockClear();
+    const r = await sendImmediateOverrideEmail(ctxFor(branchAId, orgAId, 100_000));
+    expect(r.status).toBe("skipped_below_threshold");
+    expect(sendMailMock).not.toHaveBeenCalled();
+  });
+
+  it("sends to org-A finance leads only when total exceeds threshold", async () => {
+    await updateDigestSettings({ immediateEmailThreshold: 50_000 });
+    sendMailMock.mockClear();
+    const r = await sendImmediateOverrideEmail(ctxFor(branchAId, orgAId, 200_000));
+    expect(r.status).toBe("sent");
+    expect(r.recipientCount).toBeGreaterThanOrEqual(1);
+    expect(sendMailMock).toHaveBeenCalledTimes(1);
+
+    const call = sendMailMock.mock.calls[0]?.[0] as { to: string[] };
+    expect(call.to).toContain(userAEmail.toLowerCase());
+    // org isolation: must NOT include the org-B finance lead
+    expect(call.to).not.toContain(userBEmail.toLowerCase());
+  });
+
+  it("includes configured extra recipients on the immediate email", async () => {
+    await updateDigestSettings({
+      immediateEmailThreshold: 50_000,
+      extraRecipients: ["watch@example.com"],
+    });
+    sendMailMock.mockClear();
+    const r = await sendImmediateOverrideEmail(ctxFor(branchAId, orgAId, 200_000));
+    expect(r.status).toBe("sent");
+    const call = sendMailMock.mock.calls[0]?.[0] as { to: string[] };
+    expect(call.to).toContain("watch@example.com");
+    await updateDigestSettings({ extraRecipients: [] });
   });
 });

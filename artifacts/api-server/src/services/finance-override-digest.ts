@@ -1,7 +1,11 @@
 import { db, pool } from "@workspace/db";
 import { sql } from "drizzle-orm";
 import { isEmailConfigured, sendMail } from "./email";
-import { getDigestExtraRecipients } from "./admin-alert-digest";
+import {
+  getDigestExcludedRecipients,
+  getDigestExtraRecipients,
+  getImmediateOverrideEmailThreshold,
+} from "./admin-alert-digest";
 import {
   computeDigestDueState,
   isValidTimezone,
@@ -838,6 +842,183 @@ export async function tickFinanceOverrideDigest(
     }
   }
   return results;
+}
+
+// ─── Immediate (high-value) override email ────────────────────────────────
+//
+// When a finance override is approved on an AP invoice whose total exceeds
+// the configured `immediateEmailThreshold` (Administration → Alert Digest),
+// an email is fired *immediately* to the same finance / admin recipients
+// that would have received the weekly digest, instead of waiting for the
+// scheduled send. The wire-format intentionally mirrors the digest entry
+// (invoice ref, supplier, breach summary, reason, approver, total) so
+// recipients see consistent context across both channels.
+
+export interface ImmediateOverrideContext {
+  orgId: number | null;
+  branchId: number | null;
+  branchName?: string | null;
+  invoiceId: number;
+  invoiceRef: string;
+  supplierName: string;
+  approverName: string;
+  overrideReason: string;
+  totalAmount: number;
+  breachSummary: string[];
+  approvedAt?: string | Date | null;
+}
+
+export interface ImmediateOverrideResult {
+  status:
+    | "sent"
+    | "skipped_below_threshold"
+    | "skipped_threshold_disabled"
+    | "skipped_email_disabled"
+    | "skipped_no_recipients"
+    | "skipped_no_branch"
+    | "send_failed";
+  threshold: number;
+  recipientCount: number;
+}
+
+export function renderImmediateOverrideEmail(
+  ctx: ImmediateOverrideContext,
+): BranchDigestRender {
+  const branchLabel = ctx.branchName ? ` (${ctx.branchName})` : "";
+  const subject =
+    `[HIMS] High-value AP override: ${ctx.invoiceRef} — ${ctx.supplierName} ` +
+    `(${fmtAmount(ctx.totalAmount)})`;
+  const breaches = ctx.breachSummary.length === 0
+    ? ["(no breach detail captured)"]
+    : ctx.breachSummary.slice(0, 10);
+  const approvedIso = ctx.approvedAt
+    ? new Date(ctx.approvedAt).toISOString().slice(0, 19).replace("T", " ")
+    : null;
+  const textLines = [
+    `A high-value three-way-match override was approved on an AP invoice${branchLabel}.`,
+    ``,
+    `  Invoice:       ${ctx.invoiceRef}`,
+    `  Supplier:      ${ctx.supplierName}`,
+    `  Total:         ${fmtAmount(ctx.totalAmount)}`,
+    `  Approved by:   ${ctx.approverName}`,
+    ...(approvedIso ? [`  Approved at:   ${approvedIso} UTC`] : []),
+    `  Reason:        ${ctx.overrideReason || "(not provided)"}`,
+    ``,
+    `Breach summary:`,
+    ...breaches.map(b => `  - ${b}`),
+    ``,
+    `This email was sent immediately because the invoice total exceeds the configured high-value threshold for finance override notifications. Lower-value overrides continue to roll up in the weekly digest.`,
+  ];
+  const breachItems = breaches
+    .map(
+      b =>
+        `<li style="margin-bottom:4px">${escapeHtml(b)}</li>`,
+    )
+    .join("");
+  const html = `<div style="font-family:system-ui,sans-serif;color:#111;max-width:640px">
+    <div style="display:inline-block;padding:2px 8px;border-radius:4px;background:#DC2626;color:#fff;font-size:11px;font-weight:600;margin-bottom:8px">HIGH-VALUE OVERRIDE</div>
+    <h2 style="margin:0 0 8px 0;font-size:18px">${escapeHtml(`AP invoice ${ctx.invoiceRef} approved with three-way match override`)}</h2>
+    <p style="color:#6B7280;margin:0 0 16px 0;font-size:13px">${escapeHtml(ctx.supplierName)}${branchLabel ? ` &middot; ${escapeHtml(ctx.branchName ?? "")}` : ""}</p>
+    <table style="border-collapse:collapse;margin-bottom:16px;font-size:13px">
+      <tr><td style="padding:4px 8px;color:#6B7280">Total</td><td style="padding:4px 8px;font-weight:600">${escapeHtml(fmtAmount(ctx.totalAmount))}</td></tr>
+      <tr><td style="padding:4px 8px;color:#6B7280">Approved by</td><td style="padding:4px 8px">${escapeHtml(ctx.approverName)}</td></tr>
+      ${approvedIso ? `<tr><td style="padding:4px 8px;color:#6B7280">Approved at</td><td style="padding:4px 8px">${escapeHtml(approvedIso)} UTC</td></tr>` : ""}
+      <tr><td style="padding:4px 8px;color:#6B7280;vertical-align:top">Reason</td><td style="padding:4px 8px">${escapeHtml(ctx.overrideReason || "(not provided)")}</td></tr>
+    </table>
+    <h3 style="margin:16px 0 8px 0;font-size:14px">Breach summary</h3>
+    <ul style="padding-left:18px;margin:0 0 16px 0;font-size:13px">${breachItems}</ul>
+    <p style="color:#9CA3AF;font-size:11px;margin-top:24px">This email was sent immediately because the invoice total exceeds the configured high-value threshold for finance override notifications. Lower-value overrides continue to roll up in the weekly digest.</p>
+  </div>`;
+  return { subject, text: textLines.join("\n"), html };
+}
+
+/**
+ * Send an immediate email for a single high-value AP override approval.
+ *
+ * Gated by `admin_alert_digest_settings.immediate_email_threshold`:
+ *  - threshold == 0 → immediate path is disabled, returns
+ *    `skipped_threshold_disabled`
+ *  - total <= threshold → returns `skipped_below_threshold` (the override
+ *    will still surface in the weekly digest as before)
+ *  - total > threshold → resolves recipients (finance leads + org admins
+ *    for the invoice's branch, plus operator-configured extras, minus the
+ *    cross-digest excluded list) and sends a single email
+ *
+ * Recipient resolution and excluded-list filtering reuse the same plumbing
+ * as the weekly digest so admins manage one notification surface.
+ *
+ * Errors and "skipped" outcomes are returned via the result type — never
+ * thrown — so callers can fire-and-forget without wrapping in try/catch.
+ */
+export async function sendImmediateOverrideEmail(
+  ctx: ImmediateOverrideContext,
+): Promise<ImmediateOverrideResult> {
+  let threshold = 0;
+  try {
+    threshold = await getImmediateOverrideEmailThreshold();
+  } catch (e) {
+    console.error("[Finance Override Immediate] Failed to read threshold:", e);
+    return { status: "skipped_threshold_disabled", threshold: 0, recipientCount: 0 };
+  }
+  if (!Number.isFinite(threshold) || threshold <= 0) {
+    return { status: "skipped_threshold_disabled", threshold: 0, recipientCount: 0 };
+  }
+  const total = Number(ctx.totalAmount);
+  if (!Number.isFinite(total) || total <= threshold) {
+    return { status: "skipped_below_threshold", threshold, recipientCount: 0 };
+  }
+  if (!isEmailConfigured()) {
+    return { status: "skipped_email_disabled", threshold, recipientCount: 0 };
+  }
+  if (ctx.branchId == null) {
+    // Without a branch we have no way to resolve branch-scoped finance
+    // leads; org admins still want to know but the digest path is
+    // strictly per-branch so we treat this as a skip rather than fan
+    // out to every admin.
+    return { status: "skipped_no_branch", threshold, recipientCount: 0 };
+  }
+
+  let roleEmails: string[] = [];
+  try {
+    roleEmails = await getFinanceLeadEmails(ctx.branchId, ctx.orgId);
+  } catch (e) {
+    console.error("[Finance Override Immediate] Failed to resolve recipients:", e);
+    return { status: "send_failed", threshold, recipientCount: 0 };
+  }
+  let extraEmails: string[] = [];
+  try {
+    extraEmails = await getDigestExtraRecipients();
+  } catch {
+    extraEmails = [];
+  }
+  let excluded: Set<string> = new Set();
+  try {
+    excluded = new Set((await getDigestExcludedRecipients()).map(e => e.toLowerCase()));
+  } catch {
+    excluded = new Set();
+  }
+  const recipients = [
+    ...new Set(
+      [...roleEmails, ...extraEmails]
+        .map(e => e.toLowerCase())
+        .filter(e => !excluded.has(e)),
+    ),
+  ].sort();
+  if (recipients.length === 0) {
+    return { status: "skipped_no_recipients", threshold, recipientCount: 0 };
+  }
+  const { subject, text, html } = renderImmediateOverrideEmail(ctx);
+  let ok = false;
+  try {
+    ok = await sendMail({ to: recipients, subject, text, html });
+  } catch (e) {
+    console.error("[Finance Override Immediate] sendMail threw:", e);
+    return { status: "send_failed", threshold, recipientCount: recipients.length };
+  }
+  if (!ok) {
+    return { status: "send_failed", threshold, recipientCount: recipients.length };
+  }
+  return { status: "sent", threshold, recipientCount: recipients.length };
 }
 
 export function startFinanceOverrideDigestScheduler(): void {

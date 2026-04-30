@@ -6,6 +6,7 @@ import { resolveRequestBranchScope, isBranchAllowed } from "../lib/branch-scope"
 import { hasPermission as rbacHasPermission } from "../services/rbac/engine";
 import { logAuditTrail } from "../lib/audit-logger";
 import { upsertAdminAlert } from "../services/admin-alerts";
+import { sendImmediateOverrideEmail } from "../services/finance-override-digest";
 
 const router: IRouter = Router();
 
@@ -2188,15 +2189,20 @@ router.post("/finance/purchase-invoices/:id/approve", requireAuth, requireRbac("
       try {
         const inv = result.rows[0];
         const meta = await pool.query(
-          `SELECT s.supplier_name, u.full_name AS approver_name, u.username AS approver_username
+          `SELECT s.supplier_name,
+                  u.full_name  AS approver_name,
+                  u.username   AS approver_username,
+                  b.name       AS branch_name
              FROM fin_purchase_invoices pi
-             JOIN fin_suppliers s ON s.id = pi.supplier_id
+             JOIN fin_suppliers s   ON s.id = pi.supplier_id
              LEFT JOIN auth_users u ON u.id = $2
+             LEFT JOIN auth_branches b ON b.id = pi.branch_id
             WHERE pi.id = $1`,
           [id, userId],
         );
         const supplierName = meta.rows[0]?.supplier_name ?? "Unknown supplier";
         const approverName = meta.rows[0]?.approver_name || meta.rows[0]?.approver_username || `user#${userId}`;
+        const branchName: string | null = meta.rows[0]?.branch_name ?? null;
         const breaches: string[] = [];
         for (const line of matchResult.lines ?? []) {
           for (const c of line.checks ?? []) {
@@ -2230,6 +2236,32 @@ router.post("/finance/purchase-invoices/:id/approve", requireAuth, requireRbac("
             total_amount: inv.total_amount,
             approved_at: inv.approved_at,
           },
+        });
+
+        // High-value override fast path: when the invoice total exceeds
+        // the configured `immediate_email_threshold` on the alert digest
+        // settings, fire an email RIGHT NOW (in addition to the digest
+        // entry) so finance leads aren't blocked on the next scheduled
+        // window. The helper short-circuits when the threshold is zero,
+        // when the invoice is below the threshold, or when SMTP isn't
+        // configured — so this call is safe in every deployment shape.
+        // Fired-and-forgotten so we don't slow down the approval response;
+        // failures are logged inside the helper and via the .catch here.
+        const totalAmtNum = Number(inv.total_amount);
+        void sendImmediateOverrideEmail({
+          orgId,
+          branchId: inv.branch_id ?? null,
+          branchName,
+          invoiceId: id,
+          invoiceRef,
+          supplierName,
+          approverName,
+          overrideReason,
+          totalAmount: Number.isFinite(totalAmtNum) ? totalAmtNum : 0,
+          breachSummary: breaches,
+          approvedAt: inv.approved_at,
+        }).catch(e => {
+          console.error("[Finance] immediate override email failed:", e?.message);
         });
       } catch (e: any) {
         console.error("[Finance] override alert failed:", e?.message);

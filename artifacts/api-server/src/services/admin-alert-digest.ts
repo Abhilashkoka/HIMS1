@@ -68,6 +68,16 @@ export interface DigestSettings {
    * resolution without disabling the digest globally.
    */
   excludedRecipients: string[];
+  /**
+   * Amount threshold (in invoice currency units) above which a finance
+   * three-way-match override on an AP invoice triggers an immediate
+   * email to finance / admin recipients instead of waiting for the
+   * weekly override digest. `0` (the default) disables the immediate
+   * email — every override still flows through the digest as before.
+   * Stored alongside the digest settings so admins manage it from the
+   * same panel.
+   */
+  immediateEmailThreshold: number;
 }
 
 let logTableReady: Promise<void> | null = null;
@@ -180,6 +190,16 @@ function ensureSettingsTable(): Promise<void> {
         ALTER TABLE admin_alert_digest_settings
           ADD COLUMN IF NOT EXISTS excluded_recipients TEXT[] NOT NULL DEFAULT '{}'
       `);
+      // Amount threshold (per-invoice total) above which a three-way
+      // match override fires an immediate email instead of waiting for
+      // the weekly override digest. `0` disables the immediate path.
+      // Stored as NUMERIC so we can hold INR/USD style currency values
+      // without losing precision; PG returns it as a string which we
+      // coerce to Number on read.
+      await db.execute(sql`
+        ALTER TABLE admin_alert_digest_settings
+          ADD COLUMN IF NOT EXISTS immediate_email_threshold NUMERIC(18,2) NOT NULL DEFAULT 0
+      `);
       const seedHour = defaultHourFromEnv();
       await db.execute(sql`
         INSERT INTO admin_alert_digest_settings
@@ -207,6 +227,15 @@ interface SettingsRow {
   updated_at: string | Date | null;
   extra_recipients: string[] | null;
   excluded_recipients: string[] | null;
+  immediate_email_threshold: string | number | null;
+}
+
+function normalizeThreshold(input: unknown): number {
+  const n = typeof input === "number" ? input : Number(input ?? 0);
+  if (!Number.isFinite(n) || n < 0) return 0;
+  // Round to two decimal places to keep parity with the NUMERIC(18,2)
+  // column. Negative or NaN inputs are clamped to 0 (= disabled).
+  return Math.round(n * 100) / 100;
 }
 
 function normalizeRecipients(input: unknown): string[] {
@@ -247,6 +276,7 @@ function rowToSettings(row: SettingsRow): DigestSettings {
       : null,
     extraRecipients: normalizeRecipients(row.extra_recipients),
     excludedRecipients: normalizeRecipients(row.excluded_recipients),
+    immediateEmailThreshold: normalizeThreshold(row.immediate_email_threshold),
   };
 }
 
@@ -255,7 +285,7 @@ export async function getDigestSettings(): Promise<DigestSettings> {
   const r = await db.execute(sql`
     SELECT enabled, frequency, hour_of_day, minute_of_hour, day_of_week,
            timezone, last_sent_at, last_period_id, updated_at,
-           extra_recipients, excluded_recipients
+           extra_recipients, excluded_recipients, immediate_email_threshold
       FROM admin_alert_digest_settings WHERE id = 1
   `);
   const row = r.rows[0] as unknown as SettingsRow | undefined;
@@ -272,6 +302,7 @@ export async function getDigestSettings(): Promise<DigestSettings> {
       updatedAt: null,
       extraRecipients: [],
       excludedRecipients: [],
+      immediateEmailThreshold: 0,
     };
   }
   return rowToSettings(row);
@@ -300,6 +331,18 @@ export async function getDigestExcludedRecipients(): Promise<string[]> {
   return s.excludedRecipients;
 }
 
+/**
+ * Returns the configured immediate-email threshold for AP three-way
+ * match overrides. `0` means the immediate path is disabled and every
+ * override flows through the weekly digest as before. Exposed as a
+ * narrow helper so the override approval handler can stay decoupled
+ * from the rest of the digest settings shape.
+ */
+export async function getImmediateOverrideEmailThreshold(): Promise<number> {
+  const s = await getDigestSettings();
+  return s.immediateEmailThreshold;
+}
+
 export interface DigestSettingsUpdate {
   enabled?: boolean;
   frequency?: DigestFrequency;
@@ -309,6 +352,7 @@ export interface DigestSettingsUpdate {
   timezone?: string;
   extraRecipients?: string[];
   excludedRecipients?: string[];
+  immediateEmailThreshold?: number;
 }
 
 export async function updateDigestSettings(
@@ -332,6 +376,13 @@ export async function updateDigestSettings(
       : {}),
     ...(patch.excludedRecipients !== undefined
       ? { excludedRecipients: normalizeRecipients(patch.excludedRecipients) }
+      : {}),
+    ...(patch.immediateEmailThreshold !== undefined
+      ? {
+          immediateEmailThreshold: normalizeThreshold(
+            patch.immediateEmailThreshold,
+          ),
+        }
       : {}),
   };
 
@@ -363,6 +414,13 @@ export async function updateDigestSettings(
     throw new Error(`Unknown timezone: ${next.timezone}`);
   }
 
+  if (
+    !Number.isFinite(next.immediateEmailThreshold) ||
+    next.immediateEmailThreshold < 0
+  ) {
+    throw new Error("immediateEmailThreshold must be a non-negative number");
+  }
+
   // Use pool.query for the TEXT[] update so the array is bound natively.
   const { pool } = await import("@workspace/db");
   await pool.query(
@@ -375,6 +433,7 @@ export async function updateDigestSettings(
            timezone = $6,
            extra_recipients = $7::text[],
            excluded_recipients = $8::text[],
+           immediate_email_threshold = $9::numeric,
            updated_at = NOW()
      WHERE id = 1`,
     [
@@ -386,6 +445,7 @@ export async function updateDigestSettings(
       next.timezone,
       next.extraRecipients,
       next.excludedRecipients,
+      next.immediateEmailThreshold,
     ],
   );
   return await getDigestSettings();

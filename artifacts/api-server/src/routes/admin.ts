@@ -832,6 +832,11 @@ export const digestUpdateSchema = z.object({
   // (admin alert, finance override, webhook purger, weekly filter
   // dead-end). Same envelope shape as `extraRecipients` for consistency.
   excludedRecipients: z.array(z.string().email().max(254)).max(200).optional(),
+  // Amount threshold above which a finance three-way-match override
+  // fires an immediate email instead of waiting for the weekly digest.
+  // `0` (the default) keeps the legacy "wait for digest" behaviour.
+  // Capped at 1e12 so a typo can't wedge the column.
+  immediateEmailThreshold: z.number().min(0).max(1e12).optional(),
 }).strict();
 
 router.patch("/admin/alert-digest-settings", ...adminOnly, async (req, res) => {
@@ -847,6 +852,7 @@ router.patch("/admin/alert-digest-settings", ...adminOnly, async (req, res) => {
       timezone?: string;
       extraRecipients?: string[];
       excludedRecipients?: string[];
+      immediateEmailThreshold?: number;
     });
     res.json(updated);
   } catch (err: unknown) {

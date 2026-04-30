@@ -1150,6 +1150,7 @@ interface DigestSettings {
   lastPeriodId: string | null;
   updatedAt: string | null;
   extraRecipients: string[];
+  immediateEmailThreshold: number;
 }
 
 const TIMEZONES = [
@@ -1434,6 +1435,25 @@ function AlertDigestTab() {
           />
           <p className="text-xs text-muted-foreground">
             Comma-, semicolon- or newline-separated email addresses. These are added to the auto-resolved org and super admin recipients (de-duplicated). Useful for on-call mailing lists, Slack-to-email bridges, or external stakeholders without admin accounts.
+          </p>
+        </div>
+
+        <div className="space-y-2">
+          <Label>High-value override email threshold</Label>
+          <Input
+            type="number"
+            min={0}
+            step="0.01"
+            value={Number.isFinite(merged.immediateEmailThreshold) ? merged.immediateEmailThreshold : 0}
+            onChange={(e) => {
+              const raw = e.target.value;
+              const n = raw === "" ? 0 : Number(raw);
+              setForm((p) => ({ ...p, immediateEmailThreshold: Number.isFinite(n) && n >= 0 ? n : 0 }));
+            }}
+            data-testid="input-digest-immediate-threshold"
+          />
+          <p className="text-xs text-muted-foreground">
+            When an AP three-way-match override is approved on an invoice whose total exceeds this amount, finance leads receive an email immediately instead of waiting for the next digest. Set to <strong>0</strong> to disable the immediate email and rely on the digest only. Recipients reuse the digest&rsquo;s finance-lead and additional-recipient lists.
           </p>
         </div>
 
