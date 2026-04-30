@@ -46,6 +46,26 @@ const baseRetentionStats: Omit<
 
 let retentionStats: RetentionStats;
 
+// Counts saved-views mutations (POST/PUT/DELETE) seen by the
+// suite-wide authFetch mock — used by the chip-row keyboard cancel
+// tests to assert that no commit fires along the cancel branches.
+// Excludes the `/events` and `/default-view` sub-resources, which
+// are unrelated server stats / preference endpoints, but includes
+// both the personal `replace=true` POST and the pinned
+// `/shared-prefs-order` PUT so a regression that cross-wires either
+// cancel into the wrong commit path is caught.
+const countSavedViewsWriteCalls = (
+  mock: ReturnType<typeof vi.fn>,
+): number =>
+  mock.mock.calls.filter(([url, init]) => {
+    if (typeof url !== "string") return false;
+    if (!url.includes("/public-api/webhooks/saved-views")) return false;
+    if (url.includes("/events")) return false;
+    if (url.includes("/default-view")) return false;
+    const method = (init as RequestInit | undefined)?.method?.toUpperCase();
+    return method === "POST" || method === "PUT" || method === "DELETE";
+  }).length;
+
 // Task #543: the API-replica uptime badge that used to live inline on
 // this page now comes from the shared <ApiReplicaUptime /> component
 // (Task #493), which fetches its own dedicated
@@ -2936,6 +2956,225 @@ describe("WebhookSubscriptions retention staleness", () => {
     } finally {
       mockedRoles.length = 0;
       pinnedReorderHandler = null;
+      window.localStorage.clear();
+      window.history.replaceState(null, "", "/");
+    }
+  });
+
+  it("Task #602: Escape during a personal chip-row keyboard drag restores the original index, fires no saved-views write, and narrates the cancel into the personal-bucket SR region only", async () => {
+    // Personal-bucket mirror of the Task #544 pinned-shared Escape
+    // test — exercises the personal fork of the chip's keydown
+    // Escape handler, which restores from
+    // `chipRowKeyboardDragPersonalSnapshot` and routes narration to
+    // `sr-chip-row-personal-announcement`. Personal-chip drag is
+    // not gated on `isOrgAdmin`, so the branch-admin baseline is
+    // fine; the OrgAlpha pinned-shared chip is seeded only so the
+    // shared-region silence assertion is meaningful.
+    retentionStats = {
+      ...baseRetentionStats,
+      retentionDays: 30,
+      lastPurgeAt: new Date(NOW - 5 * 60_000).toISOString(),
+      lastPurgeCleared: 0,
+      purgeIntervalMs: 30 * 60_000,
+      purgedCount: 0,
+      totalDeliveries: 0,
+    };
+
+    const seeded: Array<Record<string, unknown>> = [
+      { name: "Alpha", subSort: "bytes_desc", minMb: "", minRows: "", subUrlQuery: "", scope: "user" },
+      { name: "Bravo", subSort: "rows_desc", minMb: "", minRows: "", subUrlQuery: "", scope: "user" },
+      { name: "Charlie", subSort: null, minMb: "1", minRows: "", subUrlQuery: "", scope: "user" },
+      { name: "OrgAlpha", subSort: null, minMb: "", minRows: "", subUrlQuery: "", scope: "org", pinned: true, authorUserId: 2, authorName: "Other" },
+    ];
+    window.localStorage.setItem(
+      "hims.webhookSubs.savedViews",
+      JSON.stringify(seeded),
+    );
+
+    const { authFetch } = await import("@/lib/authFetch");
+    const authFetchMock = authFetch as unknown as ReturnType<typeof vi.fn>;
+
+    try {
+      vi.useRealTimers();
+      const user = userEvent.setup();
+      renderPage();
+
+      await screen.findByTestId("text-retention-last-purge-relative");
+
+      const block = await screen.findByTestId("block-saved-views");
+
+      const personalSr = within(block).getByTestId(
+        "sr-chip-row-personal-announcement",
+      );
+      const sharedSr = within(block).getByTestId(
+        "sr-chip-row-pinned-shared-announcement",
+      );
+      expect(personalSr).toHaveTextContent("");
+      expect(sharedSr).toHaveTextContent("");
+
+      const readPersonalOrder = () =>
+        within(block)
+          .queryAllByTestId(/^chip-saved-view-/)
+          .filter((el) => el.getAttribute("data-scope") === "user")
+          .map(
+            (el) =>
+              el.getAttribute("data-testid")?.replace("chip-saved-view-", "") ?? "",
+          );
+      expect(readPersonalOrder()).toEqual(["Alpha", "Bravo", "Charlie"]);
+
+      const countSavedViewsWrites = () => countSavedViewsWriteCalls(authFetchMock);
+      const writesBefore = countSavedViewsWrites();
+
+      const alphaChip = within(block).getByTestId(
+        "chip-saved-view-Alpha",
+      ) as HTMLElement;
+      alphaChip.focus();
+      expect(document.activeElement).toBe(alphaChip);
+
+      await user.keyboard(" ");
+      expect(alphaChip).toHaveAttribute("data-chip-keyboard-grabbed", "1");
+      expect(personalSr).toHaveTextContent(
+        /Picked up personal view Alpha\. Position 1 of 3\./,
+      );
+      expect(sharedSr).toHaveTextContent("");
+
+      await user.keyboard("{ArrowRight}");
+      expect(readPersonalOrder()).toEqual(["Bravo", "Alpha", "Charlie"]);
+      expect(within(block).getByTestId("chip-drop-line-Bravo")).toHaveAttribute(
+        "data-side",
+        "right",
+      );
+      expect(personalSr).toHaveTextContent(/Alpha, position 2 of 3\./);
+      expect(sharedSr).toHaveTextContent("");
+      // Local-only swap until drop or cancel.
+      expect(countSavedViewsWrites()).toBe(writesBefore);
+
+      await user.keyboard("{Escape}");
+
+      expect(readPersonalOrder()).toEqual(["Alpha", "Bravo", "Charlie"]);
+      expect(alphaChip).toHaveAttribute("data-chip-keyboard-grabbed", "0");
+      expect(
+        within(block).queryByTestId("chip-drop-line-Bravo"),
+      ).not.toBeInTheDocument();
+      expect(personalSr).toHaveTextContent(
+        /Cancelled\. Alpha returned to position 1 of 3\./,
+      );
+      expect(sharedSr).toHaveTextContent("");
+
+      // Drain microtasks so any accidental commit would surface.
+      await Promise.resolve();
+      await Promise.resolve();
+      expect(countSavedViewsWrites()).toBe(writesBefore);
+    } finally {
+      window.localStorage.clear();
+      window.history.replaceState(null, "", "/");
+    }
+  });
+
+  it("Task #602: blur-cancel during a personal chip-row keyboard drag restores the original index, fires no saved-views write, and narrates the cancel into the personal-bucket SR region only", async () => {
+    // Companion to the Escape-cancel test above — covers the
+    // personal fork of the chip's `onBlur` branch (focus moves
+    // outside the chip mid-grab). Same SR-region split assertion;
+    // the blur branch uses the shorter "returned to its original
+    // position." copy.
+    retentionStats = {
+      ...baseRetentionStats,
+      retentionDays: 30,
+      lastPurgeAt: new Date(NOW - 5 * 60_000).toISOString(),
+      lastPurgeCleared: 0,
+      purgeIntervalMs: 30 * 60_000,
+      purgedCount: 0,
+      totalDeliveries: 0,
+    };
+
+    const seeded: Array<Record<string, unknown>> = [
+      { name: "Alpha", subSort: "bytes_desc", minMb: "", minRows: "", subUrlQuery: "", scope: "user" },
+      { name: "Bravo", subSort: "rows_desc", minMb: "", minRows: "", subUrlQuery: "", scope: "user" },
+      { name: "Charlie", subSort: null, minMb: "1", minRows: "", subUrlQuery: "", scope: "user" },
+      { name: "OrgAlpha", subSort: null, minMb: "", minRows: "", subUrlQuery: "", scope: "org", pinned: true, authorUserId: 2, authorName: "Other" },
+    ];
+    window.localStorage.setItem(
+      "hims.webhookSubs.savedViews",
+      JSON.stringify(seeded),
+    );
+
+    const { authFetch } = await import("@/lib/authFetch");
+    const authFetchMock = authFetch as unknown as ReturnType<typeof vi.fn>;
+
+    try {
+      vi.useRealTimers();
+      const user = userEvent.setup();
+      renderPage();
+
+      await screen.findByTestId("text-retention-last-purge-relative");
+
+      const block = await screen.findByTestId("block-saved-views");
+
+      const personalSr = within(block).getByTestId(
+        "sr-chip-row-personal-announcement",
+      );
+      const sharedSr = within(block).getByTestId(
+        "sr-chip-row-pinned-shared-announcement",
+      );
+      expect(personalSr).toHaveTextContent("");
+      expect(sharedSr).toHaveTextContent("");
+
+      const readPersonalOrder = () =>
+        within(block)
+          .queryAllByTestId(/^chip-saved-view-/)
+          .filter((el) => el.getAttribute("data-scope") === "user")
+          .map(
+            (el) =>
+              el.getAttribute("data-testid")?.replace("chip-saved-view-", "") ?? "",
+          );
+      expect(readPersonalOrder()).toEqual(["Alpha", "Bravo", "Charlie"]);
+
+      const countSavedViewsWrites = () => countSavedViewsWriteCalls(authFetchMock);
+      const writesBefore = countSavedViewsWrites();
+
+      const alphaChip = within(block).getByTestId(
+        "chip-saved-view-Alpha",
+      ) as HTMLElement;
+      alphaChip.focus();
+      expect(document.activeElement).toBe(alphaChip);
+
+      await user.keyboard(" ");
+      expect(alphaChip).toHaveAttribute("data-chip-keyboard-grabbed", "1");
+      expect(personalSr).toHaveTextContent(
+        /Picked up personal view Alpha\. Position 1 of 3\./,
+      );
+      expect(sharedSr).toHaveTextContent("");
+
+      await user.keyboard("{ArrowRight}");
+      expect(readPersonalOrder()).toEqual(["Bravo", "Alpha", "Charlie"]);
+      expect(within(block).getByTestId("chip-drop-line-Bravo")).toHaveAttribute(
+        "data-side",
+        "right",
+      );
+      expect(countSavedViewsWrites()).toBe(writesBefore);
+
+      // The sibling shared chip is a deterministic "outside the
+      // Alpha chip" focus target — it's focusable and not contained
+      // by Alpha, so the onBlur handler treats it as a cancel.
+      const orgAlphaChip = within(block).getByTestId(
+        "chip-saved-view-OrgAlpha",
+      ) as HTMLElement;
+      fireEvent.blur(alphaChip, { relatedTarget: orgAlphaChip });
+
+      expect(readPersonalOrder()).toEqual(["Alpha", "Bravo", "Charlie"]);
+      expect(alphaChip).toHaveAttribute("data-chip-keyboard-grabbed", "0");
+      expect(
+        within(block).queryByTestId("chip-drop-line-Bravo"),
+      ).not.toBeInTheDocument();
+      expect(personalSr).toHaveTextContent(
+        /Cancelled\. Alpha returned to its original position\./,
+      );
+      expect(sharedSr).toHaveTextContent("");
+
+      await Promise.resolve();
+      await Promise.resolve();
+      expect(countSavedViewsWrites()).toBe(writesBefore);
+    } finally {
       window.localStorage.clear();
       window.history.replaceState(null, "", "/");
     }
