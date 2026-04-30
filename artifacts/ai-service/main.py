@@ -3,7 +3,7 @@ import uvicorn
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 
-from app.config import AI_SERVICE_PORT
+from app.config import AI_SERVICE_PORT, DATABASE_URL, OPENAI_API_KEY, OPENAI_BASE_URL
 from app.database import init_db
 from app.routes.diagnosis import router as diagnosis_router
 from app.routes.summarize import router as summarize_router
@@ -15,11 +15,16 @@ from app.routes.unified_query import router as unified_query_router
 from app.routes.discharge import router as discharge_router
 from app.routes.triage import router as triage_router
 from app.routes.crm_score import router as crm_score_router
+from app.services.llm import MODEL as CHAT_MODEL
+from app.services.embeddings import EMBEDDING_DIM, EMBEDDING_MODEL
+
+SERVICE_NAME = "ai-service"
+SERVICE_VERSION = "1.0.0"
 
 app = FastAPI(
     title="MedCore HIMS AI Service",
     description="AI microservice for clinical decision support, report summarization, medication checks, lab interpretation, and semantic search via RAG.",
-    version="1.0.0",
+    version=SERVICE_VERSION,
 )
 
 app.add_middleware(
@@ -42,9 +47,45 @@ app.include_router(triage_router)
 app.include_router(crm_score_router)
 
 
+def _build_service_info():
+    # Stable shape consumed by the API server's /public-api/system/health
+    # probe and rendered on /admin/system. Keep this lightweight (no DB
+    # hits, no upstream calls) so admins can poll it cheaply during an
+    # incident. Feature flags reflect "is this surface configured?",
+    # not "is it currently working" — health is what /health reports.
+    return {
+        "service": SERVICE_NAME,
+        "version": SERVICE_VERSION,
+        "status": "healthy",
+        "models": {
+            "chat": CHAT_MODEL,
+            "embedding": EMBEDDING_MODEL,
+            "embeddingDim": EMBEDDING_DIM,
+        },
+        "features": {
+            "llm": bool(OPENAI_API_KEY and OPENAI_BASE_URL),
+            "embeddings": bool(OPENAI_API_KEY and OPENAI_BASE_URL),
+            "rag": bool(DATABASE_URL),
+        },
+    }
+
+
 @app.get("/health")
 async def health_check():
-    return {"status": "healthy", "service": "ai-service", "version": "1.0.0"}
+    # Liveness probe — kept lightweight for orchestrators (Kubernetes,
+    # load balancers). For the richer payload that surfaces on the
+    # admin system status page, see /info.
+    return {"status": "healthy", "service": SERVICE_NAME, "version": SERVICE_VERSION}
+
+
+@app.get("/info")
+async def service_info():
+    # Build/version metadata for the admin system status page. Returns
+    # the same shape as /health (status + service + version) plus the
+    # active model identifiers and a small feature flag block. Safe
+    # for the API server to proxy because it never returns secrets —
+    # only configured/not-configured booleans.
+    return _build_service_info()
 
 
 @app.on_event("startup")

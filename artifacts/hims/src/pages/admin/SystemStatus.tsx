@@ -52,9 +52,24 @@ interface CacheCheck extends DependencyCheck {
   kind: "memory" | "redis";
   configured: boolean;
 }
+// Task #609 — optional build/model metadata proxied from the AI
+// service's /info endpoint. Every field is optional so the row
+// renders sensibly when the AI service is an older build that hasn't
+// shipped /info yet, or when only /health was reachable.
+interface AiServiceInfo {
+  service?: string;
+  version?: string;
+  models?: {
+    chat?: string;
+    embedding?: string;
+    embeddingDim?: number;
+  };
+  features?: Record<string, boolean>;
+}
 interface AiServiceCheck extends DependencyCheck {
   configured: boolean;
   url?: string;
+  info?: AiServiceInfo;
 }
 interface SystemHealthPayload {
   db: DependencyCheck;
@@ -148,17 +163,95 @@ function NodeEnvBadge({ env }: { env: string }) {
   );
 }
 
+// Task #609 — render the build/model metadata the API server proxies
+// from the AI service's /info endpoint. Each piece is independently
+// optional so an older AI service that only ships some of these
+// fields still produces a useful row (and a brand-new field on the
+// AI side just shows up here without a UI deploy because the parent
+// component already passes it through).
+function AiServiceInfoMeta({ info }: { info: AiServiceInfo }) {
+  const versionLabel = info.version
+    ? info.service
+      ? `${info.service} v${info.version}`
+      : `v${info.version}`
+    : info.service ?? null;
+
+  const featureChips = info.features
+    ? Object.entries(info.features)
+        // Stable, alphabetical order so the chip set doesn't shuffle
+        // between refreshes when the upstream object key order shifts.
+        .sort(([a], [b]) => a.localeCompare(b))
+    : [];
+
+  return (
+    <div className="space-y-1" data-testid="ai-service-info-meta">
+      {versionLabel && (
+        <div className="font-mono text-xs" data-testid="text-ai-service-version">
+          {versionLabel}
+        </div>
+      )}
+      {info.models && (info.models.chat || info.models.embedding) && (
+        <div className="text-xs" data-testid="text-ai-service-models">
+          {info.models.chat && (
+            <span data-testid="text-ai-service-model-chat">
+              chat: <span className="font-mono">{info.models.chat}</span>
+            </span>
+          )}
+          {info.models.chat && info.models.embedding && (
+            <span className="mx-1.5 text-muted-foreground/50">·</span>
+          )}
+          {info.models.embedding && (
+            <span data-testid="text-ai-service-model-embedding">
+              embed: <span className="font-mono">{info.models.embedding}</span>
+              {typeof info.models.embeddingDim === "number" && (
+                <span className="text-muted-foreground"> ({info.models.embeddingDim}d)</span>
+              )}
+            </span>
+          )}
+        </div>
+      )}
+      {featureChips.length > 0 && (
+        <div
+          className="flex flex-wrap gap-1 pt-0.5"
+          data-testid="list-ai-service-features"
+        >
+          {featureChips.map(([name, enabled]) => (
+            <Badge
+              key={name}
+              variant="outline"
+              className={
+                "text-[10px] py-0 px-1.5 h-4 inline-flex items-center gap-1 " +
+                (enabled
+                  ? "border-emerald-300 text-emerald-700 dark:border-emerald-800 dark:text-emerald-300"
+                  : "border-muted text-muted-foreground")
+              }
+              data-testid={`chip-ai-service-feature-${name}`}
+            >
+              {enabled ? "✓" : "·"} {name}
+            </Badge>
+          ))}
+        </div>
+      )}
+    </div>
+  );
+}
+
 interface CheckRowProps {
   label: string;
   icon: ReactNode;
   state: "ok" | "down" | "skipped";
   latencyMs?: number;
   meta?: string;
+  // Optional rich meta — rendered below the plain `meta` line. Used
+  // for the AI service row so admins can scan the active model /
+  // version without expanding the row, while still keeping the
+  // simple-string `meta` API for the DB/cache rows.
+  extraMeta?: ReactNode;
   error?: string;
   testId: string;
 }
 
-function CheckRow({ label, icon, state, latencyMs, meta, error, testId }: CheckRowProps) {
+function CheckRow({ label, icon, state, latencyMs, meta, extraMeta, error, testId }: CheckRowProps) {
   const statusBadge = (() => {
     if (state === "ok") {
       return (
@@ -207,6 +300,14 @@ function CheckRow({ label, icon, state, latencyMs, meta, error, testId }: CheckR
               data-testid={`${testId}-meta`}
             >
               {meta}
+            </div>
+          )}
+          {extraMeta && (
+            <div
+              className="text-xs text-muted-foreground mt-0.5"
+              data-testid={`${testId}-extra-meta`}
+            >
+              {extraMeta}
             </div>
           )}
           {state === "down" && error && (
@@ -503,6 +604,11 @@ export default function SystemStatus() {
                   health.aiService.configured && health.aiService.url
                     ? `${health.aiService.url}/health`
                     : "AI_SERVICE_URL not set — probe skipped"
+                }
+                extraMeta={
+                  health.aiService.configured && health.aiService.info
+                    ? <AiServiceInfoMeta info={health.aiService.info} />
+                    : undefined
                 }
                 testId="check-ai-service"
               />

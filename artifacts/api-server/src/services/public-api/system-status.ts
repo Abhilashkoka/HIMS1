@@ -242,6 +242,32 @@ export interface SystemCacheCheck extends SystemDependencyCheck {
   configured: boolean;
 }
 
+// Task #609 — build/model metadata proxied from the AI service's
+// /info endpoint. All fields are optional so the UI degrades
+// gracefully when the AI service is an older build that hasn't
+// shipped /info yet, when the body fails to parse, or when only
+// /health is reachable.
+export interface SystemAiServiceInfo {
+  // Service identifier returned by the AI process — typically
+  // "ai-service". Useful when AI_SERVICE_URL accidentally points at
+  // a different microservice (e.g. ML or vision) so admins can spot
+  // the misconfiguration.
+  service?: string;
+  // Semver-ish version string the AI service self-reports. This is
+  // the "we rolled out v2.1 30 minutes ago" signal.
+  version?: string;
+  // Active model identifiers. Capped to short strings so a runaway
+  // upstream value can't blow up the table cell.
+  models?: {
+    chat?: string;
+    embedding?: string;
+    embeddingDim?: number;
+  };
+  // Boolean feature flags — never secrets, only "is this surface
+  // configured" indicators (e.g. llm has a key, rag has a DB).
+  features?: Record<string, boolean>;
+}
+
 export interface SystemAiServiceCheck extends SystemDependencyCheck {
   // True when AI_SERVICE_URL was explicitly set in the env. When
   // false the URL fell back to the localhost default and the check
@@ -252,6 +278,13 @@ export interface SystemAiServiceCheck extends SystemDependencyCheck {
   // so we don't dox the localhost default to operators who don't run
   // the service. Capped to a reasonable length.
   url?: string;
+  // Build/model metadata proxied from the AI service's /info
+  // endpoint, when reachable. Omitted when the probe failed, the
+  // service is an older build without /info, or the body couldn't
+  // be parsed. The reachability badge depends on /health (the `ok`
+  // field above), not on /info — so a successful /health probe with
+  // a missing or unparseable /info still renders as "Reachable".
+  info?: SystemAiServiceInfo;
 }
 
 export interface SystemHealth {
@@ -323,6 +356,82 @@ async function checkCache(): Promise<SystemCacheCheck> {
   }
 }
 
+// Cap a string we received from an upstream service before we echo it
+// back to the admin UI. Defends against an upstream that returns a
+// runaway model name / version field that would distort the table
+// row. Returns undefined (not "") for non-strings or empty values so
+// the consumer can skip the field entirely.
+function clampUpstreamString(v: unknown, maxLen = 80): string | undefined {
+  if (typeof v !== "string") return undefined;
+  const t = v.trim();
+  if (!t) return undefined;
+  return t.length > maxLen ? t.slice(0, maxLen) : t;
+}
+
+// Translate the AI service's /info JSON body into our wire shape.
+// Defensive: every field is optional and survives missing/malformed
+// values without throwing, so a future schema change at the AI
+// service end can never crash the admin status page. Any nested
+// errors collapse to "field omitted" rather than propagating.
+function parseAiServiceInfo(raw: unknown): SystemAiServiceInfo | undefined {
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return undefined;
+  const obj = raw as Record<string, unknown>;
+  const out: SystemAiServiceInfo = {};
+
+  const service = clampUpstreamString(obj["service"], 40);
+  if (service) out.service = service;
+  const version = clampUpstreamString(obj["version"], 40);
+  if (version) out.version = version;
+
+  const modelsRaw = obj["models"];
+  if (modelsRaw && typeof modelsRaw === "object" && !Array.isArray(modelsRaw)) {
+    const m = modelsRaw as Record<string, unknown>;
+    const models: NonNullable<SystemAiServiceInfo["models"]> = {};
+    const chat = clampUpstreamString(m["chat"], 60);
+    if (chat) models.chat = chat;
+    const embedding = clampUpstreamString(m["embedding"], 60);
+    if (embedding) models.embedding = embedding;
+    if (typeof m["embeddingDim"] === "number" && Number.isFinite(m["embeddingDim"])) {
+      models.embeddingDim = m["embeddingDim"] as number;
+    }
+    if (Object.keys(models).length > 0) out.models = models;
+  }
+
+  const featuresRaw = obj["features"];
+  if (featuresRaw && typeof featuresRaw === "object" && !Array.isArray(featuresRaw)) {
+    const features: Record<string, boolean> = {};
+    for (const [k, v] of Object.entries(featuresRaw as Record<string, unknown>)) {
+      // Only accept boolean values, and cap the key length so an
+      // upstream with weird flag names can't bloat the payload.
+      if (typeof v === "boolean" && typeof k === "string" && k.length > 0 && k.length <= 40) {
+        features[k] = v;
+      }
+    }
+    if (Object.keys(features).length > 0) out.features = features;
+  }
+
+  return Object.keys(out).length > 0 ? out : undefined;
+}
+
+async function fetchAiServiceInfo(base: string): Promise<SystemAiServiceInfo | undefined> {
+  // Best-effort — never throws, never lets a slow / missing endpoint
+  // hold up the parent health probe. Older AI service builds without
+  // /info return 404 here and we collapse that to "no info" so the
+  // reachability row still renders.
+  const ctrl = new AbortController();
+  const timer = setTimeout(() => ctrl.abort(), 1500);
+  try {
+    const res = await fetch(`${base}/info`, { signal: ctrl.signal });
+    if (!res.ok) return undefined;
+    const body = await res.json();
+    return parseAiServiceInfo(body);
+  } catch {
+    return undefined;
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
 async function checkAiService(): Promise<SystemAiServiceCheck> {
   const s = Date.now();
   const rawUrl = process.env["AI_SERVICE_URL"];
@@ -337,35 +446,52 @@ async function checkAiService(): Promise<SystemAiServiceCheck> {
   // Cap the URL we echo back so a runaway env value can't blow up
   // the page's table cell width.
   const safeUrl = base.length > 200 ? base.slice(0, 200) : base;
+
+  // Run reachability (/health) and metadata (/info) in parallel so
+  // adding /info can't lengthen the probe wall-clock — total wait is
+  // max(/health, /info), not sum. The reachability verdict comes
+  // from /health alone (Task #541's contract); /info is a best-effort
+  // metadata bonus surfaced under `info` when present.
+  const ctrl = new AbortController();
+  const timer = setTimeout(() => ctrl.abort(), 1500);
+  const healthP = fetch(`${base}/health`, { signal: ctrl.signal });
+  const infoP = fetchAiServiceInfo(base);
   try {
-    const ctrl = new AbortController();
-    const timer = setTimeout(() => ctrl.abort(), 1500);
-    try {
-      const res = await fetch(`${base}/health`, { signal: ctrl.signal });
-      const ok = res.ok;
-      return ok
-        ? { ok: true, latencyMs: Date.now() - s, configured: true, url: safeUrl }
-        : {
-            ok: false,
-            latencyMs: Date.now() - s,
-            configured: true,
-            url: safeUrl,
-            error: `HTTP ${res.status}`,
-          };
-    } finally {
-      clearTimeout(timer);
+    const res = await healthP;
+    const info = await infoP;
+    const latencyMs = Date.now() - s;
+    if (res.ok) {
+      const out: SystemAiServiceCheck = { ok: true, latencyMs, configured: true, url: safeUrl };
+      if (info) out.info = info;
+      return out;
     }
+    const out: SystemAiServiceCheck = {
+      ok: false,
+      latencyMs,
+      configured: true,
+      url: safeUrl,
+      error: `HTTP ${res.status}`,
+    };
+    if (info) out.info = info;
+    return out;
   } catch (e) {
     const msg = (e as Error).name === "AbortError"
       ? "ai timeout after 1500ms"
       : (e as Error).message;
-    return {
+    // Make sure the in-flight /info fetch can't stick around after
+    // this function returns — its catch swallows any abort error.
+    const info = await infoP.catch(() => undefined);
+    const out: SystemAiServiceCheck = {
       ok: false,
       latencyMs: Date.now() - s,
       configured: true,
       url: safeUrl,
       error: msg,
     };
+    if (info) out.info = info;
+    return out;
+  } finally {
+    clearTimeout(timer);
   }
 }
 

@@ -311,8 +311,10 @@ describe("Task #541: GET /public-api/system/health", () => {
     const prev = process.env["AI_SERVICE_URL"];
     const fetchSpy = vi.spyOn(globalThis, "fetch").mockImplementation(async (url) => {
       const u = String(url);
-      // Sanity: the probe must hit /health on the configured base.
-      expect(u.endsWith("/health")).toBe(true);
+      // Sanity: the probe must hit /health or /info on the configured
+      // base — the AI service check now polls both in parallel
+      // (/health for reachability, /info for build/model metadata).
+      expect(u.endsWith("/health") || u.endsWith("/info")).toBe(true);
       return new Response("nope", { status: 503 });
     });
     try {
@@ -331,17 +333,164 @@ describe("Task #541: GET /public-api/system/health", () => {
     }
   });
 
-  it("AI service check trims a trailing slash from AI_SERVICE_URL before appending /health", async () => {
+  it("AI service check trims a trailing slash from AI_SERVICE_URL before appending /health and /info", async () => {
     const prev = process.env["AI_SERVICE_URL"];
-    let probedUrl: string | null = null;
+    const probedUrls: string[] = [];
     const fetchSpy = vi.spyOn(globalThis, "fetch").mockImplementation(async (url) => {
-      probedUrl = String(url);
+      probedUrls.push(String(url));
       return new Response("ok", { status: 200 });
     });
     try {
       process.env["AI_SERVICE_URL"] = "http://example.invalid:8000///";
       await checkSystemHealth();
-      expect(probedUrl).toBe("http://example.invalid:8000/health");
+      // Both probes must target the trimmed base — no double-slashes
+      // anywhere in the path.
+      expect(probedUrls).toContain("http://example.invalid:8000/health");
+      expect(probedUrls).toContain("http://example.invalid:8000/info");
+      for (const u of probedUrls) {
+        // No "://" host-portion oddities should leak through trimming.
+        expect(u.replace("://", "")).not.toContain("//");
+      }
+    } finally {
+      fetchSpy.mockRestore();
+      if (prev === undefined) delete process.env["AI_SERVICE_URL"];
+      else process.env["AI_SERVICE_URL"] = prev;
+    }
+  });
+
+  it("Task #609: AI service check surfaces version + models + features from /info when /health is ok", async () => {
+    const prev = process.env["AI_SERVICE_URL"];
+    const fetchSpy = vi.spyOn(globalThis, "fetch").mockImplementation(async (url) => {
+      const u = String(url);
+      if (u.endsWith("/health")) {
+        return new Response(
+          JSON.stringify({ status: "healthy", service: "ai-service", version: "1.0.0" }),
+          { status: 200, headers: { "content-type": "application/json" } },
+        );
+      }
+      if (u.endsWith("/info")) {
+        return new Response(
+          JSON.stringify({
+            service: "ai-service",
+            version: "2.1.0",
+            status: "healthy",
+            models: { chat: "gpt-4o", embedding: "text-embedding-3-small", embeddingDim: 1536 },
+            features: { llm: true, embeddings: true, rag: false },
+          }),
+          { status: 200, headers: { "content-type": "application/json" } },
+        );
+      }
+      throw new Error(`unexpected probe url ${u}`);
+    });
+    try {
+      process.env["AI_SERVICE_URL"] = "http://example.invalid:8000";
+      const out = await checkSystemHealth();
+      expect(out.aiService.ok).toBe(true);
+      expect(out.aiService.info).toBeDefined();
+      expect(out.aiService.info?.service).toBe("ai-service");
+      expect(out.aiService.info?.version).toBe("2.1.0");
+      expect(out.aiService.info?.models?.chat).toBe("gpt-4o");
+      expect(out.aiService.info?.models?.embedding).toBe("text-embedding-3-small");
+      expect(out.aiService.info?.models?.embeddingDim).toBe(1536);
+      expect(out.aiService.info?.features).toMatchObject({ llm: true, embeddings: true, rag: false });
+    } finally {
+      fetchSpy.mockRestore();
+      if (prev === undefined) delete process.env["AI_SERVICE_URL"];
+      else process.env["AI_SERVICE_URL"] = prev;
+    }
+  });
+
+  it("Task #609: AI service check leaves info undefined and still reports reachable when /info is missing (older AI service builds)", async () => {
+    const prev = process.env["AI_SERVICE_URL"];
+    const fetchSpy = vi.spyOn(globalThis, "fetch").mockImplementation(async (url) => {
+      const u = String(url);
+      if (u.endsWith("/health")) {
+        return new Response(JSON.stringify({ status: "healthy" }), {
+          status: 200,
+          headers: { "content-type": "application/json" },
+        });
+      }
+      // Older builds without /info → 404. The reachability check must
+      // still pass and the row must still render.
+      return new Response("Not Found", { status: 404 });
+    });
+    try {
+      process.env["AI_SERVICE_URL"] = "http://example.invalid:8000";
+      const out = await checkSystemHealth();
+      expect(out.aiService.ok).toBe(true);
+      expect(out.aiService.info).toBeUndefined();
+    } finally {
+      fetchSpy.mockRestore();
+      if (prev === undefined) delete process.env["AI_SERVICE_URL"];
+      else process.env["AI_SERVICE_URL"] = prev;
+    }
+  });
+
+  it("Task #609: AI service check tolerates a malformed /info body without crashing the page", async () => {
+    const prev = process.env["AI_SERVICE_URL"];
+    const fetchSpy = vi.spyOn(globalThis, "fetch").mockImplementation(async (url) => {
+      const u = String(url);
+      if (u.endsWith("/health")) {
+        return new Response(JSON.stringify({ status: "healthy" }), { status: 200 });
+      }
+      // Not JSON, on purpose.
+      return new Response("<html>oops</html>", { status: 200, headers: { "content-type": "text/html" } });
+    });
+    try {
+      process.env["AI_SERVICE_URL"] = "http://example.invalid:8000";
+      const out = await checkSystemHealth();
+      expect(out.aiService.ok).toBe(true);
+      expect(out.aiService.info).toBeUndefined();
+    } finally {
+      fetchSpy.mockRestore();
+      if (prev === undefined) delete process.env["AI_SERVICE_URL"];
+      else process.env["AI_SERVICE_URL"] = prev;
+    }
+  });
+
+  it("Task #609: AI service check is skipped entirely when AI_SERVICE_URL is unset (no /info field, no probe)", async () => {
+    const prev = process.env["AI_SERVICE_URL"];
+    delete process.env["AI_SERVICE_URL"];
+    const fetchSpy = vi.spyOn(globalThis, "fetch").mockImplementation(async () => {
+      throw new Error("fetch should not be called when AI_SERVICE_URL is unset");
+    });
+    try {
+      const out = await checkSystemHealth();
+      expect(out.aiService.configured).toBe(false);
+      expect(out.aiService.info).toBeUndefined();
+      expect(fetchSpy).not.toHaveBeenCalled();
+    } finally {
+      fetchSpy.mockRestore();
+      if (prev !== undefined) process.env["AI_SERVICE_URL"] = prev;
+    }
+  });
+
+  it("Task #609: AI service check clamps overlong upstream model/version strings", async () => {
+    const prev = process.env["AI_SERVICE_URL"];
+    const longVersion = "v" + "9".repeat(200);
+    const longModel = "model-" + "x".repeat(200);
+    const fetchSpy = vi.spyOn(globalThis, "fetch").mockImplementation(async (url) => {
+      const u = String(url);
+      if (u.endsWith("/health")) {
+        return new Response(JSON.stringify({ status: "healthy" }), { status: 200 });
+      }
+      return new Response(
+        JSON.stringify({
+          version: longVersion,
+          models: { chat: longModel, embedding: longModel },
+          features: { llm: true },
+        }),
+        { status: 200, headers: { "content-type": "application/json" } },
+      );
+    });
+    try {
+      process.env["AI_SERVICE_URL"] = "http://example.invalid:8000";
+      const out = await checkSystemHealth();
+      // Each clamped field stays well under its cap so a bad upstream
+      // can't blow up the table cell width.
+      expect((out.aiService.info?.version ?? "").length).toBeLessThanOrEqual(40);
+      expect((out.aiService.info?.models?.chat ?? "").length).toBeLessThanOrEqual(60);
+      expect((out.aiService.info?.models?.embedding ?? "").length).toBeLessThanOrEqual(60);
     } finally {
       fetchSpy.mockRestore();
       if (prev === undefined) delete process.env["AI_SERVICE_URL"];
