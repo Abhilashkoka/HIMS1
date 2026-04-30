@@ -20,8 +20,15 @@
  * that permission the page renders an EmptyState rather than a 403 so
  * the surrounding nav stays consistent.
  */
-import { Fragment, useEffect, useMemo, useState, type SVGProps } from "react";
-import { Link } from "wouter";
+import {
+  Fragment,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  type SVGProps,
+} from "react";
+import { Link, useLocation, useSearch } from "wouter";
 import {
   Line,
   LineChart,
@@ -365,27 +372,107 @@ function formatRelativeDue(due: Date): string {
 const HEALTH_PAGE_SIZE = 50;
 
 function CustomerHealthTable() {
-  const [search, setSearch] = useState("");
-  const [risk, setRisk] = useState("any");
-  const [grade, setGrade] = useState("any");
-  // Offset-based pager — `total` from the API tells us how many rows exist
-  // overall so we can render a Prev/Next pair, a jump-to-page input, and a
-  // "Showing X–Y of Z" hint.
-  const [offset, setOffset] = useState(0);
+  // The URL query string is the single source of truth for the search
+  // text, risk/grade filters, and current page. That way refreshing the
+  // browser, deep-linking from chat, or walking back/forward in history
+  // all reproduce the exact same view a CSM was looking at. `useSearch`
+  // keeps us subscribed so popstate (back/forward) navigations re-derive
+  // state automatically. `useLocation` only gives us the pathname so we
+  // can build a `pathname?qs` href when pushing updates.
+  const searchString = useSearch();
+  const [pathname, navigate] = useLocation();
+
+  const urlState = useMemo(() => {
+    const p = new URLSearchParams(searchString);
+    const rawRisk = p.get("risk") ?? "any";
+    const risk = RISK_OPTIONS.some((o) => o.value === rawRisk) ? rawRisk : "any";
+    const rawGrade = p.get("grade") ?? "any";
+    const grade = GRADE_OPTIONS.some((o) => o.value === rawGrade) ? rawGrade : "any";
+    const text = p.get("q") ?? "";
+    const pageRaw = Number(p.get("page"));
+    const page =
+      Number.isFinite(pageRaw) && pageRaw >= 1 ? Math.floor(pageRaw) : 1;
+    return { search: text, risk, grade, page };
+  }, [searchString]);
+
+  const { search, risk, grade, page } = urlState;
+  const offset = (page - 1) * HEALTH_PAGE_SIZE;
+
   // Track which row is currently expanded so users can drill into the
   // sub-score breakdown inline without leaving the dashboard. Single-
   // open accordion behaviour keeps the table compact when CSMs are
-  // scanning many accounts.
+  // scanning many accounts. This is purely UI state, not URL state.
   const [expandedId, setExpandedId] = useState<number | null>(null);
 
-  // Whenever a filter narrows / widens the result set, the existing offset
-  // is no longer meaningful (e.g. page 3 of "all" usually doesn't exist when
-  // the user types into search). Reset to the first page so they see results
-  // instead of a confusing empty state.
+  // Any change to the visible result set (filters or page) closes the
+  // expanded row so a stale breakdown doesn't linger over fresh rows.
   useEffect(() => {
-    setOffset(0);
     setExpandedId(null);
-  }, [search, risk, grade]);
+  }, [search, risk, grade, page]);
+
+  // Centralised URL writer: only the keys present in `next` are touched,
+  // and "default" values (empty search, "any" filter, page 1) are
+  // dropped from the query string so shared links stay tidy.
+  function updateUrl(
+    next: Partial<{ search: string; risk: string; grade: string; page: number }>,
+    options: { replace?: boolean } = {},
+  ) {
+    const p = new URLSearchParams(window.location.search);
+    if (next.search !== undefined) {
+      if (next.search) p.set("q", next.search);
+      else p.delete("q");
+    }
+    if (next.risk !== undefined) {
+      if (next.risk && next.risk !== "any") p.set("risk", next.risk);
+      else p.delete("risk");
+    }
+    if (next.grade !== undefined) {
+      if (next.grade && next.grade !== "any") p.set("grade", next.grade);
+      else p.delete("grade");
+    }
+    if (next.page !== undefined) {
+      if (next.page > 1) p.set("page", String(next.page));
+      else p.delete("page");
+    }
+    const qs = p.toString();
+    navigate(qs ? `${pathname}?${qs}` : pathname, {
+      replace: options.replace ?? false,
+    });
+  }
+
+  // Filter handlers reset to page 1 in the same URL update so we never
+  // land on a stale offset that no longer exists in the narrowed result
+  // set. Risk/grade dropdown changes and pager clicks push so
+  // back/forward walks through them. Search keystrokes use `replace` so
+  // we don't get one history entry per character — but we record the
+  // search text the user had when they focused the input and, on
+  // blur/Enter, "commit" any net change with a real history push so
+  // back/forward also walks through completed search edits.
+  const focusSearchRef = useRef<string>(search);
+  const onSearchFocus = () => {
+    focusSearchRef.current = search;
+  };
+  const commitSearch = () => {
+    if (search !== focusSearchRef.current) {
+      // Navigate to the same URL with push semantics so history records
+      // the committed search text. Reset focus baseline to the new
+      // committed value so a subsequent blur with no further edits
+      // doesn't push a duplicate entry.
+      updateUrl({}, { replace: false });
+      focusSearchRef.current = search;
+    }
+  };
+  const onSearchKeyDown = (e: React.KeyboardEvent<HTMLInputElement>) => {
+    if (e.key === "Enter") {
+      e.preventDefault();
+      commitSearch();
+    }
+  };
+  const onSearchChange = (value: string) =>
+    updateUrl({ search: value, page: 1 }, { replace: true });
+  const onRiskChange = (value: string) => updateUrl({ risk: value, page: 1 });
+  const onGradeChange = (value: string) =>
+    updateUrl({ grade: value, page: 1 });
 
   const params = useMemo(() => {
     const p: Record<string, unknown> = {
@@ -407,10 +494,27 @@ function CustomerHealthTable() {
   const hasPrev = offset > 0;
   const hasNext = endIdx < total;
   const showPager = total > HEALTH_PAGE_SIZE;
-  // Page coordinates derived from the offset so we can render "page X of Y"
-  // and a bounded jump-to-page input.
+  // Page coordinates: the URL holds the current 1-based page directly,
+  // so `currentPage` is just `page` from the parsed URL state.
   const totalPages = Math.max(1, Math.ceil(total / HEALTH_PAGE_SIZE));
-  const currentPage = Math.floor(offset / HEALTH_PAGE_SIZE) + 1;
+  const currentPage = page;
+
+  // If the user lands on a deep link with a `page` param past the end of
+  // the (filtered) result set, snap them to the last available page once
+  // the totals query resolves so they see real data instead of an empty
+  // table with confusing pagination text. Replace mode keeps the broken
+  // URL out of history so back doesn't bounce them right back to the
+  // out-of-range page. Guard on `query.isSuccess` so we don't clamp
+  // before we know the real total (or while a filter change is in flight).
+  useEffect(() => {
+    if (!query.isSuccess) return;
+    if (page > totalPages) {
+      updateUrl({ page: totalPages }, { replace: true });
+    }
+    // updateUrl/page-derivation are stable across renders for a given
+    // URL, so we only need to react when the totals or current page move.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [query.isSuccess, totalPages, page]);
 
   // The jump-to-page input is locally controlled so the user can clear it
   // and type a new number without us yanking the value back on every
@@ -424,10 +528,8 @@ function CustomerHealthTable() {
   const goToPage = (target: number) => {
     if (!Number.isFinite(target)) return;
     const clamped = Math.min(Math.max(1, Math.trunc(target)), totalPages);
-    const nextOffset = (clamped - 1) * HEALTH_PAGE_SIZE;
-    if (nextOffset !== offset) {
-      setOffset(nextOffset);
-      setExpandedId(null);
+    if (clamped !== currentPage) {
+      updateUrl({ page: clamped });
     }
     // Always re-sync the input — if the user typed "999" we want the field
     // to snap back to the clamped page number after submit.
@@ -475,13 +577,16 @@ function CustomerHealthTable() {
             <Search className="pointer-events-none absolute left-2 top-1/2 h-4 w-4 -translate-y-1/2 text-muted-foreground" />
             <Input
               value={search}
-              onChange={(e) => setSearch(e.target.value)}
+              onChange={(e) => onSearchChange(e.target.value)}
+              onFocus={onSearchFocus}
+              onBlur={commitSearch}
+              onKeyDown={onSearchKeyDown}
               placeholder="Search by account name or number"
               className="pl-8"
               data-testid="input-search-health"
             />
           </div>
-          <Select value={risk} onValueChange={setRisk}>
+          <Select value={risk} onValueChange={onRiskChange}>
             <SelectTrigger className="w-full sm:w-40" data-testid="select-risk">
               <SelectValue />
             </SelectTrigger>
@@ -493,7 +598,7 @@ function CustomerHealthTable() {
               ))}
             </SelectContent>
           </Select>
-          <Select value={grade} onValueChange={setGrade}>
+          <Select value={grade} onValueChange={onGradeChange}>
             <SelectTrigger className="w-full sm:w-32" data-testid="select-grade">
               <SelectValue />
             </SelectTrigger>
@@ -564,10 +669,7 @@ function CustomerHealthTable() {
                 variant="outline"
                 size="sm"
                 disabled={!hasPrev || query.isFetching}
-                onClick={() => {
-                  setOffset((o) => Math.max(0, o - HEALTH_PAGE_SIZE));
-                  setExpandedId(null);
-                }}
+                onClick={() => updateUrl({ page: Math.max(1, currentPage - 1) })}
                 data-testid="button-health-prev"
               >
                 <ChevronLeft className="mr-1 h-3.5 w-3.5" />
@@ -605,10 +707,7 @@ function CustomerHealthTable() {
                 variant="outline"
                 size="sm"
                 disabled={!hasNext || query.isFetching}
-                onClick={() => {
-                  setOffset((o) => o + HEALTH_PAGE_SIZE);
-                  setExpandedId(null);
-                }}
+                onClick={() => updateUrl({ page: currentPage + 1 })}
                 data-testid="button-health-next"
               >
                 Next
