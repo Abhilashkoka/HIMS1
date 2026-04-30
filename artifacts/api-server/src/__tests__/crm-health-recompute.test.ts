@@ -42,66 +42,35 @@ function selectAccount(filter: {
 
 // ---- Mocks ---------------------------------------------------------------
 
-// crm.ts pulls a long list of tables at module load and references many of
-// their columns at top level. Returning a Proxy for every table gives us a
-// stable column object for any name without having to enumerate them — the
-// route under test (the per-account recompute) only actually queries
-// `crmAccountsTable`, but the module touches plenty of others at import
-// time. Mirrors the `fakeTable` helper used in
-// `crm-health-recompute-all.test.ts` so the two suites stay aligned and we
-// stop having to edit this mock every time `routes/crm.ts` references a new
-// table or column.
-function fakeTable(name: string) {
-  return new Proxy(
-    {},
-    {
-      get: (_t, prop) => ({
-        name: typeof prop === "string" ? prop : String(prop),
-        table: name,
-      }),
-    },
-  ) as any;
-}
-
-vi.mock("@workspace/db", () => ({
-  db: {
-    select: () => ({
-      from: () => ({
-        where: (_cond: any) => ({
-          limit: (_n: number) => {
-            // The route always builds the where clause as
-            // and(eq(id, X), eq(orgId, Y), isNull(deletedAt)) — we read
-            // those out of the captured filter set on the request below.
-            const f = (globalThis as any).__nextAccountFilter;
-            if (!f) return [];
-            return selectAccount(f);
-          },
+// `routes/crm.ts` pulls a long list of tables at module load. The shared
+// `mockWorkspaceDb` helper (see `helpers/db-test-stubs`) hands us a
+// fake-table for every CRM/auth table the route module references so we
+// don't have to enumerate them here — the route under test (per-account
+// recompute) only actually queries `crmAccountsTable`, but the module
+// touches plenty of others at import time. The async factory shape lets
+// us pull the helper in via dynamic import from inside `vi.mock`'s hoisted
+// position.
+vi.mock("@workspace/db", async () => {
+  const { mockWorkspaceDb } = await import("./helpers/db-test-stubs");
+  return mockWorkspaceDb({
+    db: {
+      select: () => ({
+        from: () => ({
+          where: (_cond: any) => ({
+            limit: (_n: number) => {
+              // The route always builds the where clause as
+              // and(eq(id, X), eq(orgId, Y), isNull(deletedAt)) — we read
+              // those out of the captured filter set on the request below.
+              const f = (globalThis as any).__nextAccountFilter;
+              if (!f) return [];
+              return selectAccount(f);
+            },
+          }),
         }),
       }),
-    }),
-  },
-  crmAccountsTable: fakeTable("crm_accounts"),
-  crmLeadsTable: fakeTable("crm_leads"),
-  crmContactsTable: fakeTable("crm_contacts"),
-  crmDealsTable: fakeTable("crm_deals"),
-  crmDealStageHistoryTable: fakeTable("crm_deal_stage_history"),
-  crmPipelinesTable: fakeTable("crm_pipelines"),
-  crmPipelineStagesTable: fakeTable("crm_pipeline_stages"),
-  crmActivitiesTable: fakeTable("crm_activities"),
-  crmTasksTable: fakeTable("crm_tasks"),
-  crmCampaignsTable: fakeTable("crm_campaigns"),
-  crmCampaignRecipientsTable: fakeTable("crm_campaign_recipients"),
-  crmProposalsTable: fakeTable("crm_proposals"),
-  crmProposalLineItemsTable: fakeTable("crm_proposal_line_items"),
-  crmOnboardingsTable: fakeTable("crm_onboardings"),
-  crmOnboardingTasksTable: fakeTable("crm_onboarding_tasks"),
-  crmPartnersTable: fakeTable("crm_partners"),
-  crmPartnerReferralsTable: fakeTable("crm_partner_referrals"),
-  crmContractsTable: fakeTable("crm_contracts"),
-  crmAccountHealthScoresTable: fakeTable("crm_account_health_scores"),
-  authBranchesTable: fakeTable("auth_branches"),
-  authUsersTable: fakeTable("auth_users"),
-}));
+    },
+  });
+});
 
 vi.mock("../middleware/auth", () => ({
   requireAuth: (req: any, _res: any, next: any) => {

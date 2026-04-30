@@ -23,66 +23,36 @@ import request from "supertest";
 
 // ---- Mocks ---------------------------------------------------------------
 
-// crm.ts pulls a long list of tables at module load and references many of
-// their columns at top level (e.g. ACCOUNT_FIELD_MAP). Returning a Proxy for
-// every table gives us a stable column object for any name without having
-// to enumerate them — the route under test never executes a real query
-// because the service layer is mocked.
-function fakeTable(name: string) {
-  return new Proxy(
-    {},
-    {
-      get: (_t, prop) => ({
-        name: typeof prop === "string" ? prop : String(prop),
-        table: name,
-      }),
-    },
-  ) as any;
-}
-
 // Captures every `db.insert(rbacAuditLogsTable).values({...})` payload so
 // the audit-trail tests can assert on actor / outcome / tally without
 // touching the real DB.
 const auditInsertMock = vi.fn();
 
-vi.mock("@workspace/db", () => ({
-  db: {
-    select: () => ({
-      from: () => ({
-        where: () => ({ limit: () => [] }),
+// `routes/crm.ts` pulls a long list of tables at module load. The shared
+// `mockWorkspaceDb` helper (see `helpers/db-test-stubs`) supplies a
+// fake-table for every CRM/auth table the route module references, so we
+// don't have to enumerate them here — the route under test never executes
+// a real query because the service layer is mocked. The async factory
+// shape lets us pull the helper in via dynamic import from inside the
+// hoisted `vi.mock` call.
+vi.mock("@workspace/db", async () => {
+  const { mockWorkspaceDb } = await import("./helpers/db-test-stubs");
+  return mockWorkspaceDb({
+    db: {
+      select: () => ({
+        from: () => ({
+          where: () => ({ limit: () => [] }),
+        }),
       }),
-    }),
-    insert: (_table: any) => ({
-      values: (row: any) => {
-        auditInsertMock(row);
-        return Promise.resolve();
-      },
-    }),
-  },
-  crmAccountsTable: fakeTable("crm_accounts"),
-  crmAccountHealthScoresTable: fakeTable("crm_account_health_scores"),
-  crmContractsTable: fakeTable("crm_contracts"),
-  crmHealthRecomputeRunsTable: fakeTable("crm_health_recompute_runs"),
-  crmLeadsTable: fakeTable("crm_leads"),
-  crmContactsTable: fakeTable("crm_contacts"),
-  crmDealsTable: fakeTable("crm_deals"),
-  crmDealStageHistoryTable: fakeTable("crm_deal_stage_history"),
-  crmPipelinesTable: fakeTable("crm_pipelines"),
-  crmPipelineStagesTable: fakeTable("crm_pipeline_stages"),
-  crmActivitiesTable: fakeTable("crm_activities"),
-  crmTasksTable: fakeTable("crm_tasks"),
-  crmCampaignsTable: fakeTable("crm_campaigns"),
-  crmCampaignRecipientsTable: fakeTable("crm_campaign_recipients"),
-  crmProposalsTable: fakeTable("crm_proposals"),
-  crmProposalLineItemsTable: fakeTable("crm_proposal_line_items"),
-  crmOnboardingsTable: fakeTable("crm_onboardings"),
-  crmOnboardingTasksTable: fakeTable("crm_onboarding_tasks"),
-  crmPartnersTable: fakeTable("crm_partners"),
-  crmPartnerReferralsTable: fakeTable("crm_partner_referrals"),
-  rbacAuditLogsTable: fakeTable("rbac_audit_logs"),
-  authBranchesTable: fakeTable("auth_branches"),
-  authUsersTable: fakeTable("auth_users"),
-}));
+      insert: (_table: any) => ({
+        values: (row: any) => {
+          auditInsertMock(row);
+          return Promise.resolve();
+        },
+      }),
+    },
+  });
+});
 
 vi.mock("../middleware/auth", () => ({
   requireAuth: (req: any, _res: any, next: any) => {
@@ -110,8 +80,12 @@ const getLastBulkRecomputeMock = vi.fn();
 const getRecentBulkRecomputesMock = vi.fn();
 vi.mock("../services/crm/healthScoreService", () => ({
   recomputeAccountHealthScore: (acc: any) => recomputeAccountMock(acc),
-  recomputeAll: (orgId?: number, trigger?: any) =>
-    recomputeAllMock(orgId, trigger),
+  // Forward variadically so the spy sees the *actual* arity each caller
+  // uses. The bulk-recompute route calls `(orgId, trigger)`; the nightly
+  // scheduler calls with no args at all. Forwarding `(orgId, trigger)`
+  // unconditionally would make the scheduler look like it passed two
+  // explicit `undefined` arguments, which broke the scheduler audit test.
+  recomputeAll: (...args: any[]) => recomputeAllMock(...args),
   getAccountHealthSnapshot: vi.fn(async () => null),
   getLastBulkRecompute: (orgId: number) => getLastBulkRecomputeMock(orgId),
   getRecentBulkRecomputes: (orgId: number, limit: number) =>
@@ -635,8 +609,9 @@ describe("CRM scheduler — bulk health-score recompute audit", () => {
 
     expect(recomputeAllMock).toHaveBeenCalledTimes(1);
     // No orgId arg → the scheduler walks every tenant in one pass.
-    // (The mock wrapper forwards the positional arg, which is undefined.)
-    expect(recomputeAllMock).toHaveBeenCalledWith(undefined);
+    // The mock wrapper forwards arguments variadically, so an arg-less
+    // scheduler call produces an arg-less spy invocation.
+    expect(recomputeAllMock).toHaveBeenCalledWith();
     expect(auditInsertMock).toHaveBeenCalledTimes(1);
     const row = auditInsertMock.mock.calls[0][0];
     expect(row).toMatchObject({
