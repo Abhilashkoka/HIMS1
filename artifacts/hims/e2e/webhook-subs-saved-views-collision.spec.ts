@@ -371,6 +371,17 @@ test("two tabs editing the same saved view detect the collision", async ({ page,
 // overwrite without requiring the admin to reopen the Save dialog
 // and start from scratch (Task #334).
 test("Keep mine on a saved-view collision overwrites the server's copy", async ({ page, context, browser }) => {
+  // Reset the seed row so this test doesn't inherit whatever the
+  // previous test in the serial block left behind. Each test in this
+  // file expects to start from the (SEED_MIN_MB, SEED_MIN_ROWS)
+  // baseline so the assertions are independent.
+  await q(
+    `UPDATE webhook_saved_views
+       SET min_mb = $3, min_rows = $4, sub_url_query = '', updated_at = NOW()
+     WHERE user_id = $1 AND name = $2`,
+    [fixtures.userId, VIEW_NAME, SEED_MIN_MB, SEED_MIN_ROWS],
+  );
+
   await login(page);
   await page.goto("/admin/webhooks");
   await waitForChipHydrated(page);
