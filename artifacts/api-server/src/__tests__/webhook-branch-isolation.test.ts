@@ -206,17 +206,24 @@ describe("webhook branch-scoped delivery", () => {
   });
 
   it("an org-level event (sourceBranchId: null) is delivered only to NULL subscribers", async () => {
+    // Use a published catalogue name (Task #127): createSubscription
+    // now rejects names that aren't in ALL_WEBHOOK_EVENT_NAMES, so
+    // this test was switched off the previous synthetic
+    // `billing.report` placeholder onto a real event. The fan-out
+    // semantics under test (NULL subscribers only when
+    // sourceBranchId is null) don't depend on which specific event
+    // name is used.
     const orgWide = await createSubscription({
       orgId: 12, branchId: null, url: "https://org.example.com/hook",
-      eventTypes: ["billing.report"], createdBy: 1,
+      eventTypes: ["bill.paid"], createdBy: 1,
     });
     const branchSub = await createSubscription({
       orgId: 12, branchId: 7, url: "https://b7.example.com/hook",
-      eventTypes: ["billing.report"], createdBy: 1,
+      eventTypes: ["bill.paid"], createdBy: 1,
     });
 
     const out = await emitEvent({
-      orgId: 12, eventType: "billing.report",
+      orgId: 12, eventType: "bill.paid",
       payload: {}, sourceBranchId: null,
     });
     expect(out.subscriptions).toBe(1);

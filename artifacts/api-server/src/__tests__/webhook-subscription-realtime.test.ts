@@ -144,7 +144,7 @@ describe("Task #323: webhook subscription realtime emission", () => {
         null,
         {
           url: "https://example.test/hooks/after-edit",
-          eventTypes: ["bill.created", "bill.cancelled"],
+          eventTypes: ["bill.created", "billing.cancelled"],
           active: false,
         },
         actorId,
@@ -257,7 +257,7 @@ describe("Task #323: webhook subscription realtime emission", () => {
         null,
         {
           url: "https://example.test/hooks/audit-after",
-          eventTypes: ["bill.created", "bill.cancelled"],
+          eventTypes: ["bill.created", "billing.cancelled"],
           active: false,
         },
         actorId,
@@ -272,7 +272,7 @@ describe("Task #323: webhook subscription realtime emission", () => {
       expect(a.previous_url).toBe("https://example.test/hooks/audit-before");
       expect(a.new_url).toBe("https://example.test/hooks/audit-after");
       expect(a.previous_event_types).toEqual(["bill.created"]);
-      expect(a.new_event_types).toEqual(["bill.created", "bill.cancelled"]);
+      expect(a.new_event_types).toEqual(["bill.created", "billing.cancelled"]);
       expect(a.previous_active).toBe(true);
       expect(a.new_active).toBe(false);
       expect(a.actor_user_id).toBe(actorId);

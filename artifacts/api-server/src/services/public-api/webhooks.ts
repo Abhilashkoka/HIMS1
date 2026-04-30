@@ -5,6 +5,31 @@ import { validateEgressUrl } from "../abdm/gateway";
 import { upsertAdminAlert, resolveAdminAlert } from "../admin-alerts";
 import { evaluatePurgerFailureAlert } from "./purger-failure-alerts";
 import emitter from "../../realtime/realtimeEmitter";
+import { ALL_WEBHOOK_EVENT_NAMES } from "./webhook-events";
+
+export const WEBHOOK_EVENTS_DOCS_PATH = "/api/public-api/docs/webhook-events.md";
+
+const KNOWN_WEBHOOK_EVENT_NAMES: ReadonlySet<string> = new Set<string>([
+  ...ALL_WEBHOOK_EVENT_NAMES,
+  "*",
+]);
+
+/** Subscribe attempt referenced one or more event names not in the catalogue. */
+export class UnknownWebhookEventError extends Error {
+  readonly code = "unknown_webhook_event" as const;
+  readonly unknownEvents: readonly string[];
+  readonly docsUrl: string;
+  constructor(unknownEvents: readonly string[]) {
+    super(
+      `Unknown webhook event name(s): ${unknownEvents.join(", ")}. ` +
+      `See the published catalogue at ${WEBHOOK_EVENTS_DOCS_PATH} ` +
+      `for the list of supported events.`,
+    );
+    this.name = "UnknownWebhookEventError";
+    this.unknownEvents = unknownEvents;
+    this.docsUrl = WEBHOOK_EVENTS_DOCS_PATH;
+  }
+}
 
 // Realtime channel for "another admin in this org just created/disabled
 // a webhook subscription" pushes (Task #323). Mirrors the saved-views
@@ -404,6 +429,15 @@ export async function createSubscription(opts: {
     if (!/^[a-z0-9._:*-]{1,64}$/i.test(e)) {
       throw new Error(`invalid eventType: ${e}`);
     }
+  }
+  // Reject names not in the published catalogue. Collect every
+  // offender in one pass so the response lists them all.
+  const unknownEvents: string[] = [];
+  for (const e of opts.eventTypes) {
+    if (!KNOWN_WEBHOOK_EVENT_NAMES.has(e)) unknownEvents.push(e);
+  }
+  if (unknownEvents.length > 0) {
+    throw new UnknownWebhookEventError(unknownEvents);
   }
   const eventsLit = `{${opts.eventTypes.join(",")}}`;
   const branchId = opts.branchId == null ? null : Number(opts.branchId);

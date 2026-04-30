@@ -1,0 +1,274 @@
+import { describe, it, expect, beforeEach, vi } from "vitest";
+
+type Sub = {
+  id: number;
+  org_id: number;
+  branch_id: number | null;
+  url: string;
+  event_types: string[];
+};
+const subs: Sub[] = [];
+let nextSubId = 1;
+
+function flatten(q: any, text: string[], params: any[]): void {
+  if (q === null || q === undefined) {
+    text.push("?");
+    params.push(q);
+    return;
+  }
+  if (typeof q === "string" || typeof q === "number" || typeof q === "boolean") {
+    text.push("?");
+    params.push(q);
+    return;
+  }
+  if (Array.isArray(q)) {
+    for (const c of q) flatten(c, text, params);
+    return;
+  }
+  if (q.value !== undefined && !Array.isArray(q.queryChunks)) {
+    if (Array.isArray(q.value)) text.push(q.value.join(""));
+    else text.push(String(q.value));
+    return;
+  }
+  if (Array.isArray(q.queryChunks)) {
+    for (const c of q.queryChunks) flatten(c, text, params);
+    return;
+  }
+  text.push("?");
+  params.push(q);
+}
+
+function compile(q: any): { text: string; params: any[] } {
+  const t: string[] = [];
+  const p: any[] = [];
+  flatten(q, t, p);
+  return { text: t.join("").toLowerCase().replace(/\s+/g, " ").trim(), params: p };
+}
+
+function parseArrayLit(lit: string): string[] {
+  const inner = lit.replace(/^\{|\}$/g, "");
+  return inner ? inner.split(",") : [];
+}
+
+vi.mock("@workspace/db", () => {
+  return {
+    db: {
+      execute: vi.fn(async (q: any) => {
+        const { text, params } = compile(q);
+        if (
+          text.includes("create table") ||
+          text.includes("alter table") ||
+          text.includes("create index") ||
+          text.includes("create unique index") ||
+          text.startsWith("do $$")
+        ) {
+          return { rows: [] };
+        }
+        if (text.startsWith("insert into webhook_subscriptions")) {
+          const [orgId, branchId, url, _secret, eventsLit, _createdBy] = params;
+          const row: Sub = {
+            id: nextSubId++,
+            org_id: Number(orgId),
+            branch_id: branchId == null ? null : Number(branchId),
+            url: String(url),
+            event_types: parseArrayLit(String(eventsLit)),
+          };
+          subs.push(row);
+          return { rows: [{ id: row.id }] };
+        }
+        return { rows: [] };
+      }),
+    },
+  };
+});
+
+vi.mock("../services/abdm/gateway", () => ({
+  validateEgressUrl: () => ({ ok: true }),
+}));
+
+import express, { type Express } from "express";
+import supertest from "supertest";
+import {
+  createSubscription,
+  UnknownWebhookEventError,
+  WEBHOOK_EVENTS_DOCS_PATH,
+} from "../services/public-api/webhooks";
+import { ALL_WEBHOOK_EVENT_NAMES } from "../services/public-api/webhook-events";
+
+describe("createSubscription unknown-event validation", () => {
+  beforeEach(() => {
+    subs.length = 0;
+    nextSubId = 1;
+  });
+
+  it("accepts canonical event names from the published catalogue", async () => {
+    const result = await createSubscription({
+      orgId: 1,
+      branchId: 1,
+      url: "https://partner.example.com/hook",
+      eventTypes: ["patient.created", "visit.created", "bill.paid"],
+      createdBy: 1,
+    });
+    expect(result.id).toBeGreaterThan(0);
+    expect(subs).toHaveLength(1);
+    expect(subs[0]!.event_types).toEqual([
+      "patient.created",
+      "visit.created",
+      "bill.paid",
+    ]);
+  });
+
+  it("accepts the wildcard \"*\" subscription", async () => {
+    const result = await createSubscription({
+      orgId: 1,
+      branchId: 1,
+      url: "https://partner.example.com/hook",
+      eventTypes: ["*"],
+      createdBy: 1,
+    });
+    expect(result.id).toBeGreaterThan(0);
+    expect(subs[0]!.event_types).toEqual(["*"]);
+  });
+
+  it("rejects an unknown event name with structured fields", async () => {
+    await expect(
+      createSubscription({
+        orgId: 1,
+        branchId: 1,
+        url: "https://partner.example.com/hook",
+        eventTypes: ["patiet.created"],
+        createdBy: 1,
+      }),
+    ).rejects.toMatchObject({
+      name: "UnknownWebhookEventError",
+      code: "unknown_webhook_event",
+      unknownEvents: ["patiet.created"],
+      docsUrl: WEBHOOK_EVENTS_DOCS_PATH,
+    });
+    expect(subs).toHaveLength(0);
+  });
+
+  it("error message names the offender and points at the docs", async () => {
+    let caught: unknown = null;
+    try {
+      await createSubscription({
+        orgId: 1,
+        branchId: 1,
+        url: "https://partner.example.com/hook",
+        eventTypes: ["not.a.real.event"],
+        createdBy: 1,
+      });
+    } catch (e) {
+      caught = e;
+    }
+    expect(caught).toBeInstanceOf(UnknownWebhookEventError);
+    const err = caught as UnknownWebhookEventError;
+    expect(err.message).toContain("not.a.real.event");
+    expect(err.message).toContain(WEBHOOK_EVENTS_DOCS_PATH);
+  });
+
+  it("surfaces every unknown name in a mixed list", async () => {
+    let caught: unknown = null;
+    try {
+      await createSubscription({
+        orgId: 1,
+        branchId: 1,
+        url: "https://partner.example.com/hook",
+        eventTypes: ["patient.created", "patiet.created", "vist.created"],
+        createdBy: 1,
+      });
+    } catch (e) {
+      caught = e;
+    }
+    expect(caught).toBeInstanceOf(UnknownWebhookEventError);
+    const err = caught as UnknownWebhookEventError;
+    expect(err.unknownEvents).toEqual(["patiet.created", "vist.created"]);
+    expect(err.message).toContain("patiet.created");
+    expect(err.message).toContain("vist.created");
+    expect(subs).toHaveLength(0);
+  });
+
+  it("every name in ALL_WEBHOOK_EVENT_NAMES is accepted", async () => {
+    const result = await createSubscription({
+      orgId: 1,
+      branchId: 1,
+      url: "https://partner.example.com/hook",
+      eventTypes: [...ALL_WEBHOOK_EVENT_NAMES],
+      createdBy: 1,
+    });
+    expect(result.id).toBeGreaterThan(0);
+  });
+});
+
+describe("POST /api/public-api/webhooks unknown-event response", () => {
+  let app: Express;
+
+  beforeEach(async () => {
+    subs.length = 0;
+    nextSubId = 1;
+    // Build a minimal app that mounts the public-api router with auth
+    // middleware stubbed to inject an org_admin user. Avoids dragging
+    // the full app graph in for a focused route assertion.
+    vi.resetModules();
+    vi.doMock("../middleware/auth", () => ({
+      requireAuth: (req: any, _res: any, next: any) => {
+        req.user = { id: 1, orgId: 42, role: "org_admin", branchId: null };
+        next();
+      },
+      requireRole: () => (_req: any, _res: any, next: any) => next(),
+      authenticateToken: (_req: any, _res: any, next: any) => next(),
+    }));
+    vi.doMock("../middleware/api-key", () => ({
+      requireApiKey: (_req: any, _res: any, next: any) => next(),
+      requireScope: () => (_req: any, _res: any, next: any) => next(),
+    }));
+    const router = (await import("../routes/public-api")).default;
+    app = express();
+    app.use(express.json());
+    app.use("/api", router);
+  });
+
+  it("returns 400 with code, unknownEvents, and docsUrl for a typo", async () => {
+    const res = await supertest(app)
+      .post("/api/public-api/webhooks")
+      .send({
+        url: "https://partner.example.com/hook",
+        eventTypes: ["patiet.created"],
+        branchId: 7,
+      });
+    expect(res.status).toBe(400);
+    expect(res.body.code).toBe("unknown_webhook_event");
+    expect(res.body.unknownEvents).toEqual(["patiet.created"]);
+    expect(res.body.docsUrl).toBe(WEBHOOK_EVENTS_DOCS_PATH);
+    expect(res.body.error).toContain("patiet.created");
+    expect(res.body.error).toContain(WEBHOOK_EVENTS_DOCS_PATH);
+    expect(subs).toHaveLength(0);
+  });
+
+  it("lists every unknown name in a mixed-list response", async () => {
+    const res = await supertest(app)
+      .post("/api/public-api/webhooks")
+      .send({
+        url: "https://partner.example.com/hook",
+        eventTypes: ["patient.created", "patiet.created", "vist.created"],
+        branchId: 7,
+      });
+    expect(res.status).toBe(400);
+    expect(res.body.code).toBe("unknown_webhook_event");
+    expect(res.body.unknownEvents).toEqual(["patiet.created", "vist.created"]);
+    expect(subs).toHaveLength(0);
+  });
+
+  it("returns 201 when every event name is in the catalogue", async () => {
+    const res = await supertest(app)
+      .post("/api/public-api/webhooks")
+      .send({
+        url: "https://partner.example.com/hook",
+        eventTypes: ["patient.created", "*"],
+        branchId: 7,
+      });
+    expect(res.status).toBe(201);
+    expect(res.body.id).toBeGreaterThan(0);
+    expect(subs).toHaveLength(1);
+  });
+});
