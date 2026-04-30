@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useLocation } from "wouter";
 import { ArrowRight, Bell, Loader2, X } from "lucide-react";
 import {
@@ -7,6 +7,7 @@ import {
   PopoverTrigger,
 } from "@/components/ui/popover";
 import { Button } from "@/components/ui/button";
+import { Checkbox } from "@/components/ui/checkbox";
 import { ScrollArea } from "@/components/ui/scroll-area";
 import { cn } from "@/lib/utils";
 import { authFetch } from "@/lib/authFetch";
@@ -97,6 +98,8 @@ export function NotificationBell() {
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [dismissing, setDismissing] = useState<Record<string, boolean>>({});
+  const [bulkDismissing, setBulkDismissing] = useState(false);
+  const [selected, setSelected] = useState<Set<string>>(() => new Set());
   const [open, setOpen] = useState(false);
   const mounted = useRef(true);
   const [, navigate] = useLocation();
@@ -140,6 +143,17 @@ export function NotificationBell() {
       }
       seenCodesRef.current = new Set(next.map(a => a.code));
       setAlerts(next);
+      setSelected(prev => {
+        if (prev.size === 0) return prev;
+        const live = new Set(next.map(a => a.code));
+        let changed = false;
+        const nextSel = new Set<string>();
+        for (const code of prev) {
+          if (live.has(code)) nextSel.add(code);
+          else changed = true;
+        }
+        return changed ? nextSel : prev;
+      });
     } catch (e) {
       if (!mounted.current) return;
       setError(e instanceof Error ? e.message : "Failed to load alerts");
@@ -245,6 +259,12 @@ export function NotificationBell() {
         throw new Error(body.error || `Dismiss failed (${res.status})`);
       }
       setAlerts(prev => prev.filter(a => a.code !== code));
+      setSelected(prev => {
+        if (!prev.has(code)) return prev;
+        const next = new Set(prev);
+        next.delete(code);
+        return next;
+      });
     } catch (e) {
       setError(e instanceof Error ? e.message : "Failed to dismiss");
     } finally {
@@ -254,6 +274,69 @@ export function NotificationBell() {
       });
     }
   };
+
+  const toggleSelected = (code: string) => {
+    setSelected(prev => {
+      const next = new Set(prev);
+      if (next.has(code)) next.delete(code);
+      else next.add(code);
+      return next;
+    });
+  };
+
+  const selectAllVisible = () => {
+    setSelected(new Set(alerts.map(a => a.code)));
+  };
+
+  const clearSelection = () => {
+    setSelected(new Set());
+  };
+
+  const bulkDismiss = async () => {
+    if (selected.size === 0) return;
+    const codes = Array.from(selected);
+    setBulkDismissing(true);
+    setError(null);
+    try {
+      const res = await authFetch(
+        `${API}/notifications/admin-alerts/bulk-dismiss`,
+        {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ codes }),
+        },
+      );
+      if (!res.ok) {
+        const body = await res.json().catch(() => ({}));
+        throw new Error(body.error || `Bulk dismiss failed (${res.status})`);
+      }
+      const body = (await res.json().catch(() => ({}))) as {
+        dismissed?: string[];
+      };
+      // Trust the server's `dismissed` list verbatim — codes that were
+      // already resolved or out of tenant scope must remain visible
+      // until the next refresh confirms otherwise.
+      const removed = new Set(Array.isArray(body.dismissed) ? body.dismissed : []);
+      setAlerts(prev => prev.filter(a => !removed.has(a.code)));
+      setSelected(prev => {
+        if (removed.size === 0) return prev;
+        const next = new Set<string>();
+        for (const code of prev) {
+          if (!removed.has(code)) next.add(code);
+        }
+        return next;
+      });
+    } catch (e) {
+      setError(e instanceof Error ? e.message : "Failed to dismiss alerts");
+    } finally {
+      setBulkDismissing(false);
+    }
+  };
+
+  const allVisibleSelected = useMemo(
+    () => alerts.length > 0 && alerts.every(a => selected.has(a.code)),
+    [alerts, selected],
+  );
 
   if (!isAdmin) return null;
 
@@ -301,6 +384,52 @@ export function NotificationBell() {
           </Button>
         </div>
 
+        {count > 0 && (
+          <div
+            className="flex items-center justify-between gap-2 px-3 py-1.5 border-b bg-muted/30"
+            data-testid="notification-bulk-toolbar"
+          >
+            <div className="flex items-center gap-2 text-xs text-muted-foreground">
+              <Checkbox
+                id="notification-select-all"
+                checked={allVisibleSelected}
+                onCheckedChange={checked => {
+                  if (checked) selectAllVisible();
+                  else clearSelection();
+                }}
+                disabled={bulkDismissing || count === 0}
+                aria-label={allVisibleSelected ? "Clear selection" : "Select all visible alerts"}
+                data-testid="notification-select-all"
+              />
+              <label
+                htmlFor="notification-select-all"
+                className="cursor-pointer select-none"
+              >
+                {selected.size > 0
+                  ? `${selected.size} selected`
+                  : `Select all (${count})`}
+              </label>
+            </div>
+            <Button
+              size="sm"
+              variant="outline"
+              className="h-7 px-2 text-xs"
+              onClick={() => void bulkDismiss()}
+              disabled={selected.size === 0 || bulkDismissing}
+              data-testid="notification-bulk-dismiss"
+            >
+              {bulkDismissing ? (
+                <>
+                  <Loader2 className="h-3 w-3 mr-1 animate-spin" />
+                  Dismissing…
+                </>
+              ) : (
+                "Dismiss selected"
+              )}
+            </Button>
+          </div>
+        )}
+
         {error && (
           <div className="px-3 py-2 text-xs text-red-600 border-b bg-red-500/5">
             {error}
@@ -321,13 +450,25 @@ export function NotificationBell() {
                   setOpen(false);
                   navigate(route);
                 };
+                const isSelected = selected.has(alert.code);
                 return (
                   <li
                     key={alert.code}
-                    className="px-3 py-2.5"
+                    className={cn(
+                      "px-3 py-2.5",
+                      isSelected && "bg-accent/40",
+                    )}
                     data-testid={`notification-alert-${alert.code}`}
                   >
                     <div className="flex items-start gap-2">
+                      <Checkbox
+                        checked={isSelected}
+                        onCheckedChange={() => toggleSelected(alert.code)}
+                        disabled={bulkDismissing}
+                        aria-label={isSelected ? `Unselect ${alert.title}` : `Select ${alert.title}`}
+                        className="mt-1 flex-shrink-0"
+                        data-testid={`notification-select-${alert.code}`}
+                      />
                       <span
                         className={cn(
                           "mt-0.5 inline-flex items-center px-1.5 py-0.5 rounded border text-[10px] font-medium uppercase tracking-wide flex-shrink-0",

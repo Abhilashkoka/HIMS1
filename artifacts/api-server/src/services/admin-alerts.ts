@@ -40,6 +40,16 @@ function ensureTable(): Promise<void> {
       await db.execute(sql`
         ALTER TABLE admin_alerts ADD COLUMN IF NOT EXISTS org_id INTEGER
       `);
+      // Lazy migration: capture who acknowledged the alert so the inbox has
+      // a permanent audit trail (combined with the existing resolved_at
+      // timestamp). Both columns are nullable to remain backwards-compatible
+      // with rows resolved by background services without a user context.
+      await db.execute(sql`
+        ALTER TABLE admin_alerts ADD COLUMN IF NOT EXISTS resolved_by INTEGER
+      `);
+      await db.execute(sql`
+        ALTER TABLE admin_alerts ADD COLUMN IF NOT EXISTS resolved_by_username TEXT
+      `);
       await db.execute(sql`
         CREATE INDEX IF NOT EXISTS admin_alerts_status_idx
           ON admin_alerts(status)
@@ -99,20 +109,51 @@ export async function upsertAdminAlert(input: AdminAlertInput): Promise<void> {
   });
 }
 
+export interface AdminAlertResolver {
+  userId: number;
+  username?: string | null;
+}
+
 /**
  * Resolve an active alert by code.
  *
+ * Tenant scope mirrors `listActiveAdminAlerts` / `resolveAdminAlertsBulk`:
+ *   - `orgId: number` — also resolves untagged (`org_id IS NULL`) infra
+ *     alerts so admins of that tenant can clear them.
+ *   - `orgId: null` — only resolves untagged alerts (legacy admin tokens
+ *     with no org context fail closed and cannot acknowledge another
+ *     tenant's org-scoped alerts).
+ *   - `opts` omitted — global resolve, used only by background services
+ *     that genuinely have no request context (e.g. when a producer
+ *     auto-clears its own alert because the underlying condition
+ *     resolved).
+ *
  * Returns `true` when an active row was flipped to resolved, `false`
- * when no matching active row existed (idempotent no-op). Callers that
- * need to count "real" resolutions for metrics/logging can switch on the
- * return value; legacy callers that ignore it remain correct.
+ * when no matching active row existed (idempotent no-op).
  */
-export async function resolveAdminAlert(code: string): Promise<boolean> {
+export async function resolveAdminAlert(
+  code: string,
+  opts?: {
+    orgId: number | null;
+    resolvedBy?: AdminAlertResolver;
+  },
+): Promise<boolean> {
   await ensureTable();
+  const resolvedBy = opts?.resolvedBy?.userId ?? null;
+  const resolvedByUsername = opts?.resolvedBy?.username ?? null;
+  const orgClause = opts === undefined
+    ? sql``
+    : opts.orgId === null
+      ? sql`AND org_id IS NULL`
+      : sql`AND (org_id IS NULL OR org_id = ${opts.orgId})`;
   const r = await db.execute(sql`
     UPDATE admin_alerts
-       SET status = 'resolved', resolved_at = NOW()
+       SET status = 'resolved',
+           resolved_at = NOW(),
+           resolved_by = ${resolvedBy},
+           resolved_by_username = ${resolvedByUsername}
      WHERE code = ${code} AND status = 'active'
+       ${orgClause}
   `);
   const resolved = (r.rowCount ?? 0) > 0;
   if (resolved) {
@@ -122,6 +163,61 @@ export async function resolveAdminAlert(code: string): Promise<boolean> {
     });
   }
   return resolved;
+}
+
+/**
+ * Bulk-resolve active alerts. Selection is the intersection of `codes`
+ * and `kind` (when both provided). Tenant scoping matches
+ * `resolveAdminAlert` / `listActiveAdminAlerts`. Returns the codes that
+ * were actually flipped (caller-supplied codes that were already
+ * resolved or out of tenant scope are silently dropped). At least one
+ * of `codes`/`kind` must be provided.
+ */
+export async function resolveAdminAlertsBulk(opts: {
+  codes?: readonly string[];
+  kind?: string;
+  orgId: number | null;
+  resolvedBy?: AdminAlertResolver;
+}): Promise<string[]> {
+  await ensureTable();
+  const codes = (opts.codes ?? []).filter(c => typeof c === "string" && c.length > 0);
+  const kind = opts.kind && opts.kind.length > 0 ? opts.kind : null;
+  if (codes.length === 0 && kind === null) {
+    return [];
+  }
+  const resolvedById = opts.resolvedBy?.userId ?? null;
+  const resolvedByUsername = opts.resolvedBy?.username ?? null;
+  const orgClause = opts.orgId === null
+    ? sql`org_id IS NULL`
+    : sql`(org_id IS NULL OR org_id = ${opts.orgId})`;
+  // `code IN (...)` with each code as its own bound parameter — drizzle's
+  // sql template does not coerce a JS string[] into a Postgres text[].
+  const codeClause = codes.length > 0
+    ? sql`AND code IN (${sql.join(codes.map(c => sql`${c}`), sql`, `)})`
+    : sql``;
+  const kindClause = kind !== null
+    ? sql`AND payload->>'kind' = ${kind}`
+    : sql``;
+  const r = await db.execute(sql`
+    UPDATE admin_alerts
+       SET status = 'resolved',
+           resolved_at = NOW(),
+           resolved_by = ${resolvedById},
+           resolved_by_username = ${resolvedByUsername}
+     WHERE status = 'active'
+       AND ${orgClause}
+       ${codeClause}
+       ${kindClause}
+     RETURNING code
+  `);
+  const resolvedCodes = r.rows.map(row => String((row as { code: string }).code));
+  if (resolvedCodes.length > 0) {
+    emitter.emitChange(ADMIN_ALERTS_CHANNEL, {
+      action: "resolve_bulk",
+      codes: resolvedCodes,
+    });
+  }
+  return resolvedCodes;
 }
 
 export interface AdminAlertRow {

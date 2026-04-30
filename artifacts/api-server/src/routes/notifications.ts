@@ -8,6 +8,7 @@ import {
   ADMIN_ALERTS_CHANNEL,
   listActiveAdminAlerts,
   resolveAdminAlert,
+  resolveAdminAlertsBulk,
 } from "../services/admin-alerts";
 import { listAdminAlertDigestLog } from "../services/admin-alert-digest";
 import { isEmailConfigured } from "../services/email";
@@ -173,6 +174,24 @@ router.get(
   },
 );
 
+// Resolve the caller's tenant from the JWT once for both dismiss
+// endpoints. Org-tagged alerts (e.g. AP invoice overrides) carry
+// supplier/invoice details, so dismissals must be tenant-scoped or one
+// admin could clear another tenant's inbox by passing the code.
+function callerScope(req: Request): {
+  orgId: number | null;
+  resolvedBy?: { userId: number; username: string | null };
+} {
+  const u = req.user;
+  const orgIdRaw = (u as { orgId?: number; org_id?: number } | undefined)?.orgId
+    ?? (u as { org_id?: number } | undefined)?.org_id;
+  const orgId: number | null = typeof orgIdRaw === "number" && Number.isFinite(orgIdRaw) ? orgIdRaw : null;
+  const resolvedBy = u?.userId
+    ? { userId: u.userId, username: u.username ?? null }
+    : undefined;
+  return { orgId, resolvedBy };
+}
+
 router.post(
   "/notifications/admin-alerts/:code/dismiss",
   requireRole("org_admin", "super_admin"),
@@ -183,8 +202,58 @@ router.post(
         res.status(400).json({ error: "Alert code is required" });
         return;
       }
-      await resolveAdminAlert(code);
+      const { orgId, resolvedBy } = callerScope(req);
+      await resolveAdminAlert(code, { orgId, resolvedBy });
       res.json({ message: "Alert dismissed" });
+    } catch (e: unknown) {
+      const err = e as Error;
+      res.status(500).json({ error: err.message });
+    }
+  },
+);
+
+// Bulk acknowledge: select by an explicit `codes` array, a `kind` filter
+// (e.g. "ap_invoice_override"), or both. At least one is required so we
+// never run an unconstrained mass UPDATE. Tenant scope is delegated to
+// the service.
+router.post(
+  "/notifications/admin-alerts/bulk-dismiss",
+  requireRole("org_admin", "super_admin"),
+  async (req: Request, res: Response) => {
+    try {
+      const body = (req.body ?? {}) as {
+        codes?: unknown;
+        kind?: unknown;
+      };
+      const rawCodes = Array.isArray(body.codes) ? body.codes : [];
+      const codes = rawCodes
+        .map(c => (typeof c === "string" ? c : ""))
+        .filter(c => c.length > 0);
+      const kind = typeof body.kind === "string" && body.kind.length > 0 ? body.kind : undefined;
+      if (codes.length === 0 && !kind) {
+        res.status(400).json({
+          error: "Provide a non-empty `codes` array, a `kind` filter, or both",
+        });
+        return;
+      }
+      if (codes.length > 500) {
+        res.status(400).json({ error: "Too many codes (max 500 per request)" });
+        return;
+      }
+
+      const { orgId, resolvedBy } = callerScope(req);
+      const dismissed = await resolveAdminAlertsBulk({
+        codes: codes.length > 0 ? codes : undefined,
+        kind,
+        orgId,
+        resolvedBy,
+      });
+
+      res.json({
+        message: `Dismissed ${dismissed.length} alert${dismissed.length === 1 ? "" : "s"}`,
+        dismissed,
+        count: dismissed.length,
+      });
     } catch (e: unknown) {
       const err = e as Error;
       res.status(500).json({ error: err.message });
