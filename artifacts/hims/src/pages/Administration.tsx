@@ -10,13 +10,14 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@
 import { Dialog, DialogContent, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { Badge } from "@/components/ui/badge";
 import { Switch } from "@/components/ui/switch";
+import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "@/components/ui/collapsible";
 import { useToast } from "@/hooks/use-toast";
 import { useAuth } from "@/contexts/AuthContext";
 import { PasswordPolicyHint, passwordMeetsPolicy } from "@/components/PasswordPolicyHint";
 import {
   Building2, GitBranch, Users, Layers, Plus, Search, Pencil,
   Eye, EyeOff, KeyRound, ShieldCheck, MapPin, Phone,
-  Check, X, ChevronRight, Mail, Send, AlertTriangle, Trash2,
+  Check, X, ChevronRight, ChevronDown, Mail, Send, AlertTriangle, Trash2,
 } from "lucide-react";
 
 const API = import.meta.env.VITE_API_URL || "/api";
@@ -1250,6 +1251,55 @@ function AlertDigestTab() {
     onError: (e: Error) => toast({ title: "Error", description: e.message, variant: "destructive" }),
   });
 
+  // Live "what would the next scheduled digest look like" preview. Driven by
+  // the merged form state so admins see the next-send timestamp and email
+  // body update as they tweak the cadence — without committing changes or
+  // triggering an actual send.
+  const previewQuery = useQuery<{
+    subject: string;
+    text: string;
+    html: string;
+    alertCount: number;
+    hasAlerts: boolean;
+    nextTriggerAt: string | null;
+    timezone: string;
+  }>({
+    queryKey: [
+      "admin-alert-digest-preview",
+      merged?.enabled,
+      merged?.frequency,
+      merged?.hourOfDay,
+      merged?.minuteOfHour,
+      merged?.dayOfWeek,
+      merged?.timezone,
+    ],
+    enabled: !!merged,
+    queryFn: async () => {
+      const params = new URLSearchParams();
+      if (merged) {
+        params.set("enabled", String(merged.enabled));
+        params.set("frequency", merged.frequency);
+        params.set("hourOfDay", String(merged.hourOfDay));
+        params.set("minuteOfHour", String(merged.minuteOfHour));
+        params.set("dayOfWeek", String(merged.dayOfWeek));
+        params.set("timezone", merged.timezone);
+      }
+      const r = await authFetch(
+        `${API}/admin/alert-digest-settings/preview?${params.toString()}`,
+      );
+      if (!r.ok) {
+        const body = await r.json().catch(() => ({}));
+        throw new Error(body?.error || `Failed to load preview (HTTP ${r.status}).`);
+      }
+      return r.json();
+    },
+    retry: false,
+    // Background refresh covers the "next send" timestamp gracefully crossing
+    // a minute boundary while the admin is still editing.
+    refetchInterval: 60_000,
+  });
+  const [bodyOpen, setBodyOpen] = useState(false);
+
   if (isLoading) {
     return <div className="h-48 bg-muted animate-pulse rounded-lg" />;
   }
@@ -1387,6 +1437,13 @@ function AlertDigestTab() {
           </p>
         </div>
 
+        <DigestPreviewPanel
+          merged={merged}
+          previewQuery={previewQuery}
+          bodyOpen={bodyOpen}
+          setBodyOpen={setBodyOpen}
+        />
+
         <div className="flex flex-wrap gap-2 pt-2">
           <Button
             onClick={handleSave}
@@ -1407,6 +1464,126 @@ function AlertDigestTab() {
         </div>
       </CardContent>
     </Card>
+  );
+}
+
+interface DigestPreviewData {
+  subject: string;
+  text: string;
+  html: string;
+  alertCount: number;
+  hasAlerts: boolean;
+  nextTriggerAt: string | null;
+  timezone: string;
+}
+
+function formatNextTrigger(iso: string, timezone: string): string {
+  try {
+    return new Intl.DateTimeFormat("en-GB", {
+      timeZone: timezone,
+      weekday: "short",
+      day: "2-digit",
+      month: "short",
+      year: "numeric",
+      hour: "2-digit",
+      minute: "2-digit",
+      hour12: false,
+      timeZoneName: "short",
+    }).format(new Date(iso));
+  } catch {
+    return new Date(iso).toISOString();
+  }
+}
+
+function DigestPreviewPanel({
+  merged,
+  previewQuery,
+  bodyOpen,
+  setBodyOpen,
+}: {
+  merged: DigestSettings;
+  previewQuery: { data?: DigestPreviewData; isLoading: boolean; error: unknown };
+  bodyOpen: boolean;
+  setBodyOpen: (v: boolean) => void;
+}) {
+  const preview = previewQuery.data;
+  const nextLabel =
+    !merged.enabled || merged.frequency === "off"
+      ? "No future digest scheduled (digest is off or disabled)."
+      : preview?.nextTriggerAt
+        ? formatNextTrigger(preview.nextTriggerAt, preview.timezone)
+        : previewQuery.isLoading
+          ? "Calculating…"
+          : "Unavailable";
+
+  return (
+    <div
+      className="rounded-md border bg-muted/30 p-4 space-y-3"
+      data-testid="panel-digest-preview"
+    >
+      <div className="flex items-start justify-between gap-3">
+        <div>
+          <p className="text-sm font-medium">Next scheduled send</p>
+          <p
+            className="text-sm text-muted-foreground"
+            data-testid="text-digest-next-send"
+          >
+            {nextLabel}
+          </p>
+          {preview && merged.enabled && merged.frequency !== "off" && (
+            <p className="text-xs text-muted-foreground mt-1">
+              Shown in <span className="font-mono">{preview.timezone}</span>. Updates as you change settings; no email is sent.
+            </p>
+          )}
+        </div>
+        <div className="text-xs text-muted-foreground whitespace-nowrap">
+          {preview ? (
+            preview.hasAlerts ? (
+              <span data-testid="text-digest-preview-alert-count">
+                {preview.alertCount} active alert{preview.alertCount === 1 ? "" : "s"}
+              </span>
+            ) : (
+              <span data-testid="text-digest-preview-empty">No active alerts</span>
+            )
+          ) : null}
+        </div>
+      </div>
+
+      {previewQuery.error ? (
+        <p className="text-xs text-destructive" data-testid="text-digest-preview-error">
+          Could not load preview: {(previewQuery.error as Error).message}
+        </p>
+      ) : null}
+
+      {preview && (
+        <Collapsible open={bodyOpen} onOpenChange={setBodyOpen}>
+          <CollapsibleTrigger
+            className="flex items-center gap-1 text-xs font-medium text-foreground hover:underline"
+            data-testid="button-toggle-digest-preview-body"
+          >
+            {bodyOpen ? (
+              <ChevronDown className="h-3.5 w-3.5" />
+            ) : (
+              <ChevronRight className="h-3.5 w-3.5" />
+            )}
+            {bodyOpen ? "Hide email preview" : "Show email preview"}
+          </CollapsibleTrigger>
+          <CollapsibleContent className="mt-2 space-y-2">
+            <div className="text-xs text-muted-foreground">
+              <span className="font-medium text-foreground">Subject:</span>{" "}
+              <span data-testid="text-digest-preview-subject">{preview.subject}</span>
+            </div>
+            <iframe
+              title="Admin alert digest preview"
+              sandbox=""
+              srcDoc={preview.html}
+              className="w-full h-64 rounded border bg-background"
+              data-testid="iframe-digest-preview-body"
+            />
+          </CollapsibleContent>
+        </Collapsible>
+      )}
+    </div>
   );
 }
 

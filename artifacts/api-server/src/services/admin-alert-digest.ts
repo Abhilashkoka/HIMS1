@@ -7,6 +7,7 @@ import {
 import { isEmailConfigured, sendMail } from "./email";
 import {
   computeDigestDueState as _computeDigestDueState,
+  computeNextTriggerAt,
   isValidTimezone,
   type DigestFrequency as _DigestFrequency,
 } from "./admin-alert-digest-schedule";
@@ -523,6 +524,106 @@ function renderDigest(alerts: AdminAlertRow[]): {
     <p style="color:#6B7280;font-size:12px">Sign in to the admin notification center to review and resolve them.</p>
   </div>`;
   return { subject, text, html };
+}
+
+export interface DigestPreview {
+  /** Effective settings used to compute the preview (overrides applied). */
+  settings: DigestSettings;
+  /** Subject line that would be used if a digest were sent right now. */
+  subject: string;
+  /** Plain-text body (matches the real digest renderer). */
+  text: string;
+  /** HTML body that would be sent (matches the real digest renderer). */
+  html: string;
+  /** Number of currently-active admin alerts driving the preview body. */
+  alertCount: number;
+  /** False when there are no active alerts — body is a friendly placeholder. */
+  hasAlerts: boolean;
+  /**
+   * Strictly-future ISO timestamp at which the next scheduled digest will go
+   * out, computed from `settings`. `null` when the digest is disabled / off
+   * (i.e. nothing is scheduled).
+   */
+  nextTriggerAt: string | null;
+  /** Echo of the timezone used so the client can format `nextTriggerAt`. */
+  timezone: string;
+}
+
+const NO_ALERTS_HTML = `<div style="font-family:system-ui,sans-serif;color:#111">
+    <p>No admin alerts are currently active.</p>
+    <p style="color:#6B7280;font-size:12px">When the next scheduled digest fires, no email will be sent because there is nothing to report.</p>
+  </div>`;
+
+const NO_ALERTS_TEXT =
+  "No admin alerts are currently active. When the next scheduled digest fires, no email will be sent because there is nothing to report.";
+
+/**
+ * Render a non-binding preview of what the next scheduled digest would look
+ * like with the given settings overlay. Used by the admin settings UI so
+ * operators can see the email body and the next-send timestamp before they
+ * commit changes — no email is sent.
+ *
+ * `overrides` lets the UI preview unsaved edits live (frequency / hour /
+ * minute / weekday / timezone / enabled). Anything not overridden falls back
+ * to the persisted settings row.
+ *
+ * The body is rendered with the same `renderDigest` used by the real
+ * scheduled send, against the union of currently-active admin alerts across
+ * tenants. When there are no active alerts a friendly placeholder body is
+ * returned and `hasAlerts` is false.
+ */
+export async function previewDigest(
+  overrides?: DigestSettingsUpdate,
+  now: Date = new Date(),
+): Promise<DigestPreview> {
+  const current = await getDigestSettings();
+  const effective: DigestSettings = {
+    ...current,
+    ...(overrides?.enabled !== undefined ? { enabled: overrides.enabled } : {}),
+    ...(overrides?.frequency !== undefined
+      ? { frequency: overrides.frequency }
+      : {}),
+    ...(overrides?.hourOfDay !== undefined
+      ? { hourOfDay: overrides.hourOfDay }
+      : {}),
+    ...(overrides?.minuteOfHour !== undefined
+      ? { minuteOfHour: overrides.minuteOfHour }
+      : {}),
+    ...(overrides?.dayOfWeek !== undefined
+      ? { dayOfWeek: overrides.dayOfWeek }
+      : {}),
+    ...(overrides?.timezone !== undefined && isValidTimezone(overrides.timezone)
+      ? { timezone: overrides.timezone }
+      : {}),
+  };
+
+  const nextTriggerAt = computeNextTriggerAt(effective, now);
+  const alerts = await listActiveAdminAlerts();
+
+  if (alerts.length === 0) {
+    return {
+      settings: effective,
+      subject: "[HIMS] No admin alerts to report",
+      text: NO_ALERTS_TEXT,
+      html: NO_ALERTS_HTML,
+      alertCount: 0,
+      hasAlerts: false,
+      nextTriggerAt: nextTriggerAt ? nextTriggerAt.toISOString() : null,
+      timezone: effective.timezone,
+    };
+  }
+
+  const rendered = renderDigest(alerts);
+  return {
+    settings: effective,
+    subject: rendered.subject,
+    text: rendered.text,
+    html: rendered.html,
+    alertCount: alerts.length,
+    hasAlerts: true,
+    nextTriggerAt: nextTriggerAt ? nextTriggerAt.toISOString() : null,
+    timezone: effective.timezone,
+  };
 }
 
 export interface DigestRunResult {

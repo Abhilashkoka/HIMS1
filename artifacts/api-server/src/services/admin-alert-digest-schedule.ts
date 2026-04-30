@@ -110,3 +110,130 @@ export function isValidTimezone(tz: string): boolean {
     return false;
   }
 }
+
+/**
+ * Convert a wall-clock instant (year/month/day/hour/minute) interpreted in the
+ * given IANA timezone into the corresponding UTC `Date`. Implemented by
+ * iterative correction so it works for any zone Intl knows about, including
+ * fractional-hour offsets like Asia/Kolkata (+05:30).
+ *
+ * Best-effort across DST gaps/overlaps: for nonexistent local times the
+ * returned instant lands close to the requested wall clock but may differ by
+ * the DST jump amount. Acceptable for the digest preview because real
+ * deployments configure quiet hours like 09:00 IST that are never affected.
+ */
+function zonedTimeToUtc(
+  year: number,
+  month: number,
+  day: number,
+  hour: number,
+  minute: number,
+  tz: string,
+): Date {
+  let ts = Date.UTC(year, month - 1, day, hour, minute, 0);
+  for (let i = 0; i < 4; i++) {
+    const zp = getZonedParts(new Date(ts), tz);
+    const desired = Date.UTC(year, month - 1, day, hour, minute, 0);
+    const observed = Date.UTC(
+      zp.year,
+      zp.month - 1,
+      zp.day,
+      zp.hour,
+      zp.minute,
+      0,
+    );
+    const diff = desired - observed;
+    if (diff === 0) return new Date(ts);
+    ts += diff;
+  }
+  return new Date(ts);
+}
+
+/**
+ * Compute the next strictly-future instant at which the digest will fire,
+ * given the supplied settings, or `null` when the digest is disabled / off.
+ *
+ * "Strictly future" means: if `now` already matches the trigger to the
+ * minute, the returned timestamp is the *following* period's trigger (e.g.
+ * for hourly @ minute 0, asking at 09:00:00 returns 10:00:00). This matches
+ * the admin's mental model of "when will the next digest go out from here".
+ *
+ * The returned Date is a UTC instant; render it in the user's chosen
+ * timezone for display.
+ */
+export function computeNextTriggerAt(
+  settings: DigestSettingsLike,
+  now: Date,
+): Date | null {
+  if (!settings.enabled || settings.frequency === "off") {
+    return null;
+  }
+  const z = getZonedParts(now, settings.timezone);
+
+  if (settings.frequency === "hourly") {
+    // Local minute repeats every hour; the offset between UTC minute and
+    // local minute is preserved by zoned-time arithmetic. Step forward by
+    // (target - current + 60) % 60 minutes — and if that's 0, jump a full
+    // hour so the result is strictly in the future.
+    const minutesUntil =
+      ((settings.minuteOfHour - z.minute + 60) % 60) || 60;
+    return new Date(now.getTime() + minutesUntil * 60 * 1000);
+  }
+
+  if (settings.frequency === "daily") {
+    const candidateToday = zonedTimeToUtc(
+      z.year,
+      z.month,
+      z.day,
+      settings.hourOfDay,
+      settings.minuteOfHour,
+      settings.timezone,
+    );
+    if (candidateToday.getTime() > now.getTime()) {
+      return candidateToday;
+    }
+    // Roll to the next local day. Using noon UTC of (z.day + 1) as a probe
+    // avoids the DST-gap edges around midnight; we then read back the local
+    // y/m/d and build the trigger from there.
+    const probe = new Date(Date.UTC(z.year, z.month - 1, z.day + 1, 12, 0, 0));
+    const nz = getZonedParts(probe, settings.timezone);
+    return zonedTimeToUtc(
+      nz.year,
+      nz.month,
+      nz.day,
+      settings.hourOfDay,
+      settings.minuteOfHour,
+      settings.timezone,
+    );
+  }
+
+  // weekly
+  const daysAhead = (settings.dayOfWeek - z.weekday + 7) % 7;
+  const probe = new Date(
+    Date.UTC(z.year, z.month - 1, z.day + daysAhead, 12, 0, 0),
+  );
+  const bz = getZonedParts(probe, settings.timezone);
+  const candidate = zonedTimeToUtc(
+    bz.year,
+    bz.month,
+    bz.day,
+    settings.hourOfDay,
+    settings.minuteOfHour,
+    settings.timezone,
+  );
+  if (candidate.getTime() > now.getTime()) {
+    return candidate;
+  }
+  const nextProbe = new Date(
+    Date.UTC(z.year, z.month - 1, z.day + daysAhead + 7, 12, 0, 0),
+  );
+  const nz = getZonedParts(nextProbe, settings.timezone);
+  return zonedTimeToUtc(
+    nz.year,
+    nz.month,
+    nz.day,
+    settings.hourOfDay,
+    settings.minuteOfHour,
+    settings.timezone,
+  );
+}

@@ -21,6 +21,7 @@ import {
   getDigestSettings,
   updateDigestSettings,
   runAdminAlertDigest,
+  previewDigest,
   type DigestFrequency,
 } from "../services/admin-alert-digest";
 import {
@@ -858,6 +859,47 @@ router.post("/admin/alert-digest-settings/send-now", ...adminOnly, async (_req, 
   try {
     const r = await runAdminAlertDigest({ force: true });
     res.json(r);
+  } catch (err) { dbError(res, err); }
+});
+
+// Preview the next scheduled digest with optional unsaved overrides applied.
+// Read-only — never sends an email — so the admin settings UI can show a
+// live preview as the form is being edited. All settings fields are accepted
+// as query params so the call can be a plain GET that benefits from React
+// Query caching keyed by URL.
+const digestPreviewQuerySchema = z.object({
+  enabled: z.enum(["true", "false"]).optional(),
+  frequency: z.enum(["off", "hourly", "daily", "weekly"]).optional(),
+  hourOfDay: z.coerce.number().int().min(0).max(23).optional(),
+  minuteOfHour: z.coerce.number().int().min(0).max(59).optional(),
+  dayOfWeek: z.coerce.number().int().min(0).max(6).optional(),
+  timezone: z.string().min(1).max(64).optional(),
+}).strict();
+
+router.get("/admin/alert-digest-settings/preview", ...adminOnly, async (req, res) => {
+  const parsed = digestPreviewQuerySchema.safeParse(req.query);
+  if (!parsed.success) {
+    res.status(400).json({ error: parsed.error.message });
+    return;
+  }
+  const q = parsed.data;
+  const overrides: {
+    enabled?: boolean;
+    frequency?: DigestFrequency;
+    hourOfDay?: number;
+    minuteOfHour?: number;
+    dayOfWeek?: number;
+    timezone?: string;
+  } = {};
+  if (q.enabled !== undefined) overrides.enabled = q.enabled === "true";
+  if (q.frequency !== undefined) overrides.frequency = q.frequency;
+  if (q.hourOfDay !== undefined) overrides.hourOfDay = q.hourOfDay;
+  if (q.minuteOfHour !== undefined) overrides.minuteOfHour = q.minuteOfHour;
+  if (q.dayOfWeek !== undefined) overrides.dayOfWeek = q.dayOfWeek;
+  if (q.timezone !== undefined) overrides.timezone = q.timezone;
+  try {
+    const preview = await previewDigest(overrides);
+    res.json(preview);
   } catch (err) { dbError(res, err); }
 });
 
