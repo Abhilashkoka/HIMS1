@@ -2369,17 +2369,83 @@ router.get("/finance/match-tolerances/history", requireAuth, requireRbac("financ
       params.push(bid);
       where += ` AND h.branch_id=$${params.length}`;
     }
-    const limit = Math.min(200, Math.max(1, parseInt(String(req.query.limit ?? "50")) || 50));
-    params.push(limit);
-    const r = await pool.query(
-      `SELECT h.*, u.full_name AS changed_by_name
+    const fromDate = req.query.from_date ? String(req.query.from_date) : null;
+    const toDate = req.query.to_date ? String(req.query.to_date) : null;
+    const isoDate = /^\d{4}-\d{2}-\d{2}$/;
+    // Reject malformed shapes AND nonsense calendar dates like 2026-99-99
+    // before they reach Postgres (which would 500 on cast).
+    const isRealDate = (s: string): boolean => {
+      if (!isoDate.test(s)) return false;
+      const [y, m, d] = s.split("-").map(Number);
+      if (m < 1 || m > 12 || d < 1 || d > 31) return false;
+      const dt = new Date(Date.UTC(y, m - 1, d));
+      return dt.getUTCFullYear() === y && dt.getUTCMonth() === m - 1 && dt.getUTCDate() === d;
+    };
+    if (fromDate && !isRealDate(fromDate)) return res.status(400).json({ error: "Invalid from_date (expected YYYY-MM-DD)" });
+    if (toDate && !isRealDate(toDate)) return res.status(400).json({ error: "Invalid to_date (expected YYYY-MM-DD)" });
+    if (fromDate) { params.push(fromDate); where += ` AND h.changed_at >= $${params.length}::date`; }
+    if (toDate)   { params.push(toDate);   where += ` AND h.changed_at <  ($${params.length}::date + INTERVAL '1 day')`; }
+
+    const format = req.query.format ? String(req.query.format).toLowerCase() : "json";
+
+    let sql = `SELECT h.*, u.full_name AS changed_by_name, b.name AS branch_name
        FROM fin_match_tolerances_history h
-       LEFT JOIN users u ON u.id = h.changed_by
+       LEFT JOIN auth_users u ON u.id = h.changed_by
+       LEFT JOIN auth_branches b ON b.id = h.branch_id
        WHERE ${where}
-       ORDER BY h.changed_at DESC
-       LIMIT $${params.length}`,
-      params,
-    );
+       ORDER BY h.changed_at DESC`;
+
+    if (format !== "csv") {
+      const limit = Math.min(200, Math.max(1, parseInt(String(req.query.limit ?? "50")) || 50));
+      params.push(limit);
+      sql += ` LIMIT $${params.length}`;
+    }
+
+    const r = await pool.query(sql, params);
+
+    if (format === "csv") {
+      const fields: { key: string; label: string; suffix: string }[] = [
+        { key: "qty_tolerance_pct", label: "Qty %", suffix: "%" },
+        { key: "qty_tolerance_abs", label: "Qty Abs", suffix: "" },
+        { key: "price_tolerance_pct", label: "Price %", suffix: "%" },
+        { key: "price_tolerance_abs", label: "Price Abs", suffix: "" },
+        { key: "total_tolerance_pct", label: "Total %", suffix: "%" },
+        { key: "total_tolerance_abs", label: "Total Abs", suffix: "" },
+      ];
+      const headers = ["Changed At", "Changed By", "Scope", "Action"];
+      for (const f of fields) headers.push(`${f.label} (Before)`, `${f.label} (After)`);
+      const escape = (v: any) => {
+        if (v == null) return "";
+        let s = String(v);
+        if (s.length > 0 && /^[=+\-@\t\r]/.test(s)) s = "'" + s;
+        if (/[",\r\n]/.test(s)) return `"${s.replace(/"/g, '""')}"`;
+        return s;
+      };
+      const fmtNum = (v: any, suffix: string) => v == null ? "" : `${Number(v)}${suffix}`;
+      const lines = [headers.join(",")];
+      for (const row of r.rows) {
+        const scope = row.branch_id == null
+          ? "Org default"
+          : (row.branch_name || `Branch #${row.branch_id}`);
+        const cols: any[] = [
+          row.changed_at ? new Date(row.changed_at).toISOString() : "",
+          row.changed_by_name || (row.changed_by ? `User #${row.changed_by}` : "System"),
+          scope,
+          row.action || "",
+        ];
+        for (const f of fields) {
+          cols.push(fmtNum(row[`prev_${f.key}`], f.suffix));
+          cols.push(fmtNum(row[`new_${f.key}`], f.suffix));
+        }
+        lines.push(cols.map(escape).join(","));
+      }
+      const csv = "\uFEFF" + lines.join("\r\n") + "\r\n";
+      const filename = `match-tolerances-history-${new Date().toISOString().slice(0, 10)}.csv`;
+      res.setHeader("Content-Type", "text/csv; charset=utf-8");
+      res.setHeader("Content-Disposition", `attachment; filename="${filename}"`);
+      return res.send(csv);
+    }
+
     res.json({ records: r.rows });
   } catch (e: any) {
     res.status(500).json({ error: e.message });

@@ -1870,10 +1870,51 @@ function MatchTolerancesTab() {
   const { accessToken } = useAuth();
   const { data: tolData, loading, error, reload } = useFetch<{ records: Tolerance[]; effective: any; defaults: any }>("/api/finance/match-tolerances");
   const { data: branches } = useFetch<any[]>("/api/auth/branches");
-  const { data: historyData, reload: reloadHistory } = useFetch<{ records: ToleranceHistory[] }>("/api/finance/match-tolerances/history?limit=50");
+  const [historyFilter, setHistoryFilter] = useState<{ branch: string; from: string; to: string }>({ branch: "", from: "", to: "" });
+  const historyQuery = (() => {
+    const p = new URLSearchParams({ limit: "50" });
+    if (historyFilter.branch) p.set("branch_id", historyFilter.branch);
+    if (historyFilter.from) p.set("from_date", historyFilter.from);
+    if (historyFilter.to) p.set("to_date", historyFilter.to);
+    return p.toString();
+  })();
+  const { data: historyData, reload: reloadHistory } = useFetch<{ records: ToleranceHistory[] }>(`/api/finance/match-tolerances/history?${historyQuery}`, [historyQuery]);
+  const [exporting, setExporting] = useState(false);
   const [drafts, setDrafts] = useState<Record<string, Tolerance>>({});
   const [savingKey, setSavingKey] = useState<string | null>(null);
   const [msg, setMsg] = useState<string | null>(null);
+
+  const downloadHistoryCsv = async () => {
+    setExporting(true);
+    setMsg(null);
+    try {
+      const p = new URLSearchParams({ format: "csv" });
+      if (historyFilter.branch) p.set("branch_id", historyFilter.branch);
+      if (historyFilter.from) p.set("from_date", historyFilter.from);
+      if (historyFilter.to) p.set("to_date", historyFilter.to);
+      const r = await authFetch(`${API}/api/finance/match-tolerances/history?${p.toString()}`, {
+        headers: { Authorization: `Bearer ${accessToken}` },
+      });
+      if (!r.ok) {
+        const e = await r.json().catch(() => ({}));
+        setMsg(e.error || `Failed to export (${r.status})`);
+        return;
+      }
+      const blob = await r.blob();
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement("a");
+      a.href = url;
+      a.download = `match-tolerances-history-${new Date().toISOString().slice(0, 10)}.csv`;
+      document.body.appendChild(a);
+      a.click();
+      document.body.removeChild(a);
+      setTimeout(() => URL.revokeObjectURL(url), 1000);
+    } catch (e: any) {
+      setMsg(e.message || "Network error");
+    } finally {
+      setExporting(false);
+    }
+  };
 
   const keyFor = (b: number | null) => (b == null ? "org" : `b-${b}`);
 
@@ -2137,14 +2178,61 @@ function MatchTolerancesTab() {
       )}
 
       <div className="bg-white border rounded-lg p-4 space-y-3">
-        <div className="flex items-center justify-between">
+        <div className="flex items-center justify-between flex-wrap gap-2">
           <h3 className="font-semibold text-sm">Recent Changes</h3>
           <span className="text-xs text-gray-400">Audit trail of who changed tolerances and when</span>
+        </div>
+        <div className="flex flex-wrap items-end gap-2 border-b pb-3">
+          <div>
+            <label className="block text-xs text-gray-500">Branch</label>
+            <select
+              value={historyFilter.branch}
+              onChange={e => setHistoryFilter({ ...historyFilter, branch: e.target.value })}
+              className="border rounded px-2 py-1 text-sm"
+            >
+              <option value="">All scopes</option>
+              <option value="org">Org default</option>
+              {(branches || []).map((b: any) => (
+                <option key={b.id} value={b.id}>{b.branch_name || b.name}</option>
+              ))}
+            </select>
+          </div>
+          <div>
+            <label className="block text-xs text-gray-500">From</label>
+            <input
+              type="date"
+              value={historyFilter.from}
+              onChange={e => setHistoryFilter({ ...historyFilter, from: e.target.value })}
+              className="border rounded px-2 py-1 text-sm"
+            />
+          </div>
+          <div>
+            <label className="block text-xs text-gray-500">To</label>
+            <input
+              type="date"
+              value={historyFilter.to}
+              onChange={e => setHistoryFilter({ ...historyFilter, to: e.target.value })}
+              className="border rounded px-2 py-1 text-sm"
+            />
+          </div>
+          {(historyFilter.branch || historyFilter.from || historyFilter.to) && (
+            <button
+              onClick={() => setHistoryFilter({ branch: "", from: "", to: "" })}
+              className="px-2 py-1 text-xs bg-gray-100 rounded"
+            >Clear</button>
+          )}
+          <div className="ml-auto">
+            <button
+              onClick={downloadHistoryCsv}
+              disabled={exporting}
+              className="px-3 py-1.5 text-sm bg-primary text-white rounded disabled:opacity-50"
+            >{exporting ? "Preparing..." : "Download CSV"}</button>
+          </div>
         </div>
         {(() => {
           const records = historyData?.records || [];
           if (records.length === 0) {
-            return <p className="text-sm text-gray-400">No changes recorded yet.</p>;
+            return <p className="text-sm text-gray-400">No changes recorded for the selected filters.</p>;
           }
           const branchName = (id: number | null) => {
             if (id == null) return "Org default";
