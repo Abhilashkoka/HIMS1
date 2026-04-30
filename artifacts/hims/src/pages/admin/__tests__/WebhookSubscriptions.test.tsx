@@ -5735,6 +5735,148 @@ describe("WebhookSubscriptions retention staleness", () => {
     expect(summary).toHaveTextContent('url~"errors"');
   });
 
+  // Blank ↔ non-blank flips on threshold filters render with a
+  // distinct "Added" / "Cleared" pill instead of the neutral arrow.
+  // Sort changes still use the arrow (sort has no "no filter"
+  // sentinel — "default" is a real sort).
+  it("Task #444: a cleared threshold renders with a Cleared pill and a dimmed sentinel", async () => {
+    retentionStats = baseRetention();
+    sharedViewEventsHead = {
+      events: [
+        {
+          id: 52,
+          actorUserId: 9,
+          actorName: "Alex Author",
+          viewName: "Storage rollup",
+          action: "updated",
+          createdAt: new Date(NOW - 60_000).toISOString(),
+          snapshot: {
+            subSort: "rows_desc",
+            minMb: "",
+            minRows: "",
+            subUrlQuery: "",
+          },
+        },
+        {
+          id: 51,
+          actorUserId: 9,
+          actorName: "Alex Author",
+          viewName: "Storage rollup",
+          action: "updated",
+          createdAt: new Date(NOW - 5 * 60_000).toISOString(),
+          snapshot: {
+            subSort: "bytes_desc",
+            minMb: "10",
+            minRows: "",
+            subUrlQuery: "",
+          },
+        },
+      ],
+      nextCursor: 52,
+      oldestId: 51,
+    };
+    renderPage();
+
+    const summary = await screen.findByTestId(
+      "text-shared-view-history-summary-52",
+    );
+    // minMb: ≥10 MB → any size → Cleared pill, dimmed sentinel.
+    const minMbField = within(summary).getByTestId(
+      "text-shared-view-history-field-minMb-52",
+    );
+    expect(minMbField).toHaveAttribute("data-changed", "true");
+    expect(minMbField).toHaveAttribute("data-transition", "cleared");
+    expect(
+      within(minMbField).getByTestId(
+        "text-shared-view-history-field-minMb-52-prior",
+      ),
+    ).toHaveTextContent("≥10 MB");
+    expect(
+      within(minMbField).getByTestId(
+        "text-shared-view-history-field-minMb-52-current",
+      ),
+    ).toHaveTextContent("any size");
+    expect(
+      within(minMbField).getByTestId(
+        "text-shared-view-history-field-minMb-52-transition",
+      ),
+    ).toHaveTextContent("Cleared");
+
+    // Sort value-to-value change keeps the arrow rendering, no pill.
+    const sortField = within(summary).getByTestId(
+      "text-shared-view-history-field-sort-52",
+    );
+    expect(sortField).toHaveAttribute("data-transition", "changed");
+    expect(
+      within(sortField).queryByTestId(
+        "text-shared-view-history-field-sort-52-transition",
+      ),
+    ).not.toBeInTheDocument();
+  });
+
+  it("Task #444: a newly added filter renders with an Added pill and a dimmed prior sentinel", async () => {
+    retentionStats = baseRetention();
+    sharedViewEventsHead = {
+      events: [
+        {
+          id: 62,
+          actorUserId: 9,
+          actorName: "Alex Author",
+          viewName: "Storage rollup",
+          action: "updated",
+          createdAt: new Date(NOW - 60_000).toISOString(),
+          snapshot: {
+            subSort: null,
+            minMb: "",
+            minRows: "",
+            subUrlQuery: "errors",
+          },
+        },
+        {
+          id: 61,
+          actorUserId: 9,
+          actorName: "Alex Author",
+          viewName: "Storage rollup",
+          action: "updated",
+          createdAt: new Date(NOW - 5 * 60_000).toISOString(),
+          snapshot: {
+            subSort: null,
+            minMb: "",
+            minRows: "",
+            subUrlQuery: "",
+          },
+        },
+      ],
+      nextCursor: 62,
+      oldestId: 61,
+    };
+    renderPage();
+
+    const summary = await screen.findByTestId(
+      "text-shared-view-history-summary-62",
+    );
+    const urlField = within(summary).getByTestId(
+      "text-shared-view-history-field-urlQuery-62",
+    );
+    expect(urlField).toHaveAttribute("data-changed", "true");
+    expect(urlField).toHaveAttribute("data-transition", "added");
+    expect(
+      within(urlField).getByTestId(
+        "text-shared-view-history-field-urlQuery-62-prior",
+      ),
+    ).toHaveTextContent("any url");
+    expect(
+      within(urlField).getByTestId(
+        "text-shared-view-history-field-urlQuery-62-current",
+      ),
+    ).toHaveTextContent('url~"errors"');
+    expect(
+      within(urlField).getByTestId(
+        "text-shared-view-history-field-urlQuery-62-transition",
+      ),
+    ).toHaveTextContent("Added");
+  });
+
   it("Task #331: confirms a successful pinned-shared reorder with a toast", async () => {
     retentionStats = {
       ...baseRetentionStats,

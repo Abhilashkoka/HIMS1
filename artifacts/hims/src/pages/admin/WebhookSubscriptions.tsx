@@ -3314,10 +3314,14 @@ export default function WebhookSubscriptions() {
   // Empty numeric thresholds render as "any" rather than "≥0" so a
   // glance distinguishes "no threshold" from "threshold of zero",
   // which matter differently to admins inspecting a view.
+  // `isBlank` is only set on threshold filters whose formatter has a
+  // true "any …" sentinel (no filter applied vs filter set). `sort`
+  // omits it because "default" is a real sort, not an absence of one.
   const SNAPSHOT_FIELD_DESCRIPTORS: ReadonlyArray<{
     key: "sort" | "minMb" | "minRows" | "urlQuery";
     format: (s: SharedViewEventSnapshotDTO) => string;
     equal: (a: SharedViewEventSnapshotDTO, b: SharedViewEventSnapshotDTO) => boolean;
+    isBlank?: (s: SharedViewEventSnapshotDTO) => boolean;
   }> = [
     {
       key: "sort",
@@ -3328,26 +3332,24 @@ export default function WebhookSubscriptions() {
       key: "minMb",
       format: (s) => (s.minMb.trim() ? `≥${s.minMb} MB` : "any size"),
       equal: (a, b) => a.minMb === b.minMb,
+      isBlank: (s) => !s.minMb.trim(),
     },
     {
       key: "minRows",
       format: (s) => (s.minRows.trim() ? `≥${s.minRows} rows` : "any rows"),
       equal: (a, b) => a.minRows === b.minRows,
+      isBlank: (s) => !s.minRows.trim(),
     },
     {
       key: "urlQuery",
       format: (s) => (s.subUrlQuery.trim() ? `url~"${s.subUrlQuery}"` : "any url"),
       equal: (a, b) => a.subUrlQuery === b.subUrlQuery,
+      isBlank: (s) => !s.subUrlQuery.trim(),
     },
   ];
-  // Build the per-field entries the audit row renders. When `prior`
-  // is null (oldest event in scope for that view, or a legacy
-  // snapshot-less row immediately preceded it) every entry collapses
-  // to "current value only" so the row keeps the pre-#433 single-line
-  // look. When `prior` is present, fields whose value changed carry
-  // both labels so the row can render "old → new" inline; unchanged
-  // fields still show only the current value so the row stays
-  // readable when an admin only flipped one knob.
+  // For a changed entry: "added" if prior was the sentinel and
+  // current is real, "cleared" if the reverse, otherwise "changed".
+  // Fields without an `isBlank` predicate always resolve to "changed".
   const buildSnapshotFieldEntries = (
     current: SharedViewEventSnapshotDTO,
     prior: SharedViewEventSnapshotDTO | null,
@@ -3356,18 +3358,43 @@ export default function WebhookSubscriptions() {
     currentLabel: string;
     priorLabel: string | null;
     changed: boolean;
+    transition: "added" | "cleared" | "changed" | null;
   }> =>
     SNAPSHOT_FIELD_DESCRIPTORS.map((d) => {
       const currentLabel = d.format(current);
       if (!prior) {
-        return { key: d.key, currentLabel, priorLabel: null, changed: false };
+        return {
+          key: d.key,
+          currentLabel,
+          priorLabel: null,
+          changed: false,
+          transition: null,
+        };
       }
       const changed = !d.equal(current, prior);
+      if (!changed) {
+        return {
+          key: d.key,
+          currentLabel,
+          priorLabel: null,
+          changed: false,
+          transition: null,
+        };
+      }
+      const priorBlank = d.isBlank?.(prior) ?? false;
+      const currentBlank = d.isBlank?.(current) ?? false;
+      const transition: "added" | "cleared" | "changed" =
+        priorBlank && !currentBlank
+          ? "added"
+          : !priorBlank && currentBlank
+            ? "cleared"
+            : "changed";
       return {
         key: d.key,
         currentLabel,
-        priorLabel: changed ? d.format(prior) : null,
-        changed,
+        priorLabel: d.format(prior),
+        changed: true,
+        transition,
       };
     });
   // Compact "X minutes ago" formatter shared with the audit history
@@ -12489,14 +12516,13 @@ export default function WebhookSubscriptions() {
                       // viewports. flex-basis-full forces a wrap
                       // inside the parent flex container.
                       //
-                      // Task #433: when a prior snapshot is in scope,
-                      // changed fields render "old → new" inline (the
-                      // prior label struck-through, the new label
-                      // emphasised) so admins comparing adjacent
-                      // edits see the delta without having to mentally
-                      // diff two summary strings. Unchanged fields
-                      // render as a single token so the row stays
-                      // readable when only one knob moved.
+                      // Changed fields render "old → new" inline so
+                      // admins see the delta without comparing two
+                      // summary strings. When the change is a blank ↔
+                      // non-blank flip we swap the arrow for an
+                      // "Added" / "Cleared" pill and dim the sentinel
+                      // side, so filter add/remove pops more than a
+                      // value-to-value retune.
                       <div
                         className="basis-full flex flex-wrap items-baseline gap-x-2 gap-y-0.5 pl-1 text-xs text-muted-foreground"
                         data-testid={`text-shared-view-history-summary-${ev.id}`}
@@ -12511,20 +12537,52 @@ export default function WebhookSubscriptions() {
                                 className="inline-flex flex-wrap items-baseline gap-x-1"
                                 data-testid={`text-shared-view-history-field-${entry.key}-${ev.id}`}
                                 data-changed="true"
+                                data-transition={entry.transition ?? undefined}
                               >
-                                <s
-                                  className="text-muted-foreground/70"
-                                  data-testid={`text-shared-view-history-field-${entry.key}-${ev.id}-prior`}
-                                >
-                                  {entry.priorLabel}
-                                </s>
-                                <span aria-hidden="true">→</span>
-                                <span
-                                  className="font-medium text-amber-700 dark:text-amber-300"
-                                  data-testid={`text-shared-view-history-field-${entry.key}-${ev.id}-current`}
-                                >
-                                  {entry.currentLabel}
-                                </span>
+                                {entry.transition === "added" ? (
+                                  <span
+                                    className="italic text-muted-foreground/60"
+                                    data-testid={`text-shared-view-history-field-${entry.key}-${ev.id}-prior`}
+                                  >
+                                    {entry.priorLabel}
+                                  </span>
+                                ) : (
+                                  <s
+                                    className={
+                                      entry.transition === "cleared"
+                                        ? "text-muted-foreground"
+                                        : "text-muted-foreground/70"
+                                    }
+                                    data-testid={`text-shared-view-history-field-${entry.key}-${ev.id}-prior`}
+                                  >
+                                    {entry.priorLabel}
+                                  </s>
+                                )}
+                                {entry.transition === "added" || entry.transition === "cleared" ? (
+                                  <span
+                                    className="rounded-sm bg-amber-100 px-1 text-[10px] font-semibold uppercase tracking-wide text-amber-800 dark:bg-amber-900/40 dark:text-amber-200"
+                                    data-testid={`text-shared-view-history-field-${entry.key}-${ev.id}-transition`}
+                                  >
+                                    {entry.transition === "added" ? "Added" : "Cleared"}
+                                  </span>
+                                ) : (
+                                  <span aria-hidden="true">→</span>
+                                )}
+                                {entry.transition === "cleared" ? (
+                                  <span
+                                    className="italic text-muted-foreground/60"
+                                    data-testid={`text-shared-view-history-field-${entry.key}-${ev.id}-current`}
+                                  >
+                                    {entry.currentLabel}
+                                  </span>
+                                ) : (
+                                  <span
+                                    className="font-medium text-amber-700 dark:text-amber-300"
+                                    data-testid={`text-shared-view-history-field-${entry.key}-${ev.id}-current`}
+                                  >
+                                    {entry.currentLabel}
+                                  </span>
+                                )}
                               </span>
                             ) : (
                               <span
