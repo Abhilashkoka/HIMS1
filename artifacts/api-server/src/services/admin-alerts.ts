@@ -99,19 +99,29 @@ export async function upsertAdminAlert(input: AdminAlertInput): Promise<void> {
   });
 }
 
-export async function resolveAdminAlert(code: string): Promise<void> {
+/**
+ * Resolve an active alert by code.
+ *
+ * Returns `true` when an active row was flipped to resolved, `false`
+ * when no matching active row existed (idempotent no-op). Callers that
+ * need to count "real" resolutions for metrics/logging can switch on the
+ * return value; legacy callers that ignore it remain correct.
+ */
+export async function resolveAdminAlert(code: string): Promise<boolean> {
   await ensureTable();
   const r = await db.execute(sql`
     UPDATE admin_alerts
        SET status = 'resolved', resolved_at = NOW()
      WHERE code = ${code} AND status = 'active'
   `);
-  if ((r.rowCount ?? 0) > 0) {
+  const resolved = (r.rowCount ?? 0) > 0;
+  if (resolved) {
     emitter.emitChange(ADMIN_ALERTS_CHANNEL, {
       action: "resolve",
       code,
     });
   }
+  return resolved;
 }
 
 export interface AdminAlertRow {

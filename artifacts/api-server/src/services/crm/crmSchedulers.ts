@@ -39,16 +39,24 @@ import {
   recordBulkRecomputeAudit,
   SCHEDULER_ACTOR,
 } from "../../lib/crm-health-audit";
+import { sweepHealthRecomputeAlerts } from "./healthRecomputeAlerts";
 
 const TICK_INTERVAL_MS = 60 * 1000; // every minute
 const HEALTH_HOUR_UTC = Number(process.env.CRM_HEALTH_HOUR_UTC ?? "2");
 const CHURN_HOUR_UTC = Number(process.env.CRM_CHURN_HOUR_UTC ?? "3");
 const FOLLOWUP_HOUR_UTC = Number(process.env.CRM_FOLLOWUP_HOUR_UTC ?? "8");
+// The alert sweep runs a couple of hours after the nightly recompute so
+// every well-behaved org has had a chance to write its run row before
+// we evaluate "stale". Configurable so on-call can move it.
+const HEALTH_ALERT_HOUR_UTC = Number(
+  process.env.CRM_HEALTH_ALERT_HOUR_UTC ?? "4",
+);
 
 let schedulerStarted = false;
 let lastHealthPeriod: string | null = null;
 let lastChurnPeriod: string | null = null;
 let lastFollowupPeriod: string | null = null;
+let lastHealthAlertPeriod: string | null = null;
 
 function dayId(d: Date): string {
   return d.toISOString().slice(0, 10); // YYYY-MM-DD
@@ -92,6 +100,13 @@ async function runHealthRecompute(): Promise<void> {
       actor: SCHEDULER_ACTOR,
       tally: r,
     });
+    // Post-run hook: re-evaluate every org's freshness/failure-rate
+    // against the rows this run just wrote. Running here (instead of
+    // only on the dedicated daily check tick) means a high-failure-rate
+    // night is escalated within minutes rather than waiting up to 24h.
+    // Stale alerts are still primarily detected by the daily check
+    // because a fully-stalled scheduler never reaches this code path.
+    await runHealthRecomputeAlertSweep();
   } catch (err) {
     await recordBulkRecomputeAudit({
       source: "scheduler",
@@ -100,6 +115,26 @@ async function runHealthRecompute(): Promise<void> {
       errorMessage: err instanceof Error ? err.message : String(err),
     });
     throw err;
+  }
+}
+
+async function runHealthRecomputeAlertSweep(): Promise<void> {
+  // eslint-disable-next-line no-console
+  console.log("[CRM Scheduler] Health-alert sweep: starting");
+  try {
+    const r = await sweepHealthRecomputeAlerts();
+    // eslint-disable-next-line no-console
+    console.log(
+      `[CRM Scheduler] Health-alert sweep: done (orgs=${r.evaluations.length} raised=${r.alertsRaised} resolved=${r.alertsResolved})`,
+    );
+  } catch (err) {
+    // Never let the alert sweep crash the scheduler tick — the next
+    // daily run will retry it. Log and move on.
+    // eslint-disable-next-line no-console
+    console.error(
+      "[CRM Scheduler] Health-alert sweep error:",
+      err instanceof Error ? err.message : String(err),
+    );
   }
 }
 
@@ -192,6 +227,17 @@ async function tick(): Promise<void> {
       console.error("[CRM Scheduler] Follow-up job error:", err);
     });
   }
+
+  // Daily independent check for nightly health-recompute health. The
+  // post-run hook in `runHealthRecompute` already covers the
+  // high-failure-rate case immediately; this tick exists so that a
+  // scheduler that is up but skipping the recompute (or whose recompute
+  // crashed before recording any rows) still raises a stale alert
+  // without depending on the broken job to run itself.
+  if (hour === HEALTH_ALERT_HOUR_UTC && lastHealthAlertPeriod !== today) {
+    lastHealthAlertPeriod = today;
+    await runHealthRecomputeAlertSweep();
+  }
 }
 
 export function startCrmSchedulers(): void {
@@ -212,7 +258,7 @@ export function startCrmSchedulers(): void {
 
   // eslint-disable-next-line no-console
   console.log(
-    `[CRM Scheduler] Armed (health=${HEALTH_HOUR_UTC}:00Z daily, churn=Mon ${CHURN_HOUR_UTC}:00Z, follow-ups=${FOLLOWUP_HOUR_UTC}:00Z daily, tick=${TICK_INTERVAL_MS}ms)`,
+    `[CRM Scheduler] Armed (health=${HEALTH_HOUR_UTC}:00Z daily, churn=Mon ${CHURN_HOUR_UTC}:00Z, follow-ups=${FOLLOWUP_HOUR_UTC}:00Z daily, health-alert=${HEALTH_ALERT_HOUR_UTC}:00Z daily, tick=${TICK_INTERVAL_MS}ms)`,
   );
 }
 
@@ -221,5 +267,6 @@ export const __testing = {
   runHealthRecompute,
   runChurnScan,
   runFollowupReminders,
+  runHealthRecomputeAlertSweep,
   tick,
 };
