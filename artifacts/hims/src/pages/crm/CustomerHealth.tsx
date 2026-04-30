@@ -361,7 +361,8 @@ function CustomerHealthTable() {
   const [risk, setRisk] = useState("any");
   const [grade, setGrade] = useState("any");
   // Offset-based pager — `total` from the API tells us how many rows exist
-  // overall so we can render a Prev/Next pair and a "Showing X–Y of Z" hint.
+  // overall so we can render a Prev/Next pair, a jump-to-page input, and a
+  // "Showing X–Y of Z" hint.
   const [offset, setOffset] = useState(0);
   // Track which row is currently expanded so users can drill into the
   // sub-score breakdown inline without leaving the dashboard. Single-
@@ -398,6 +399,41 @@ function CustomerHealthTable() {
   const hasPrev = offset > 0;
   const hasNext = endIdx < total;
   const showPager = total > HEALTH_PAGE_SIZE;
+  // Page coordinates derived from the offset so we can render "page X of Y"
+  // and a bounded jump-to-page input.
+  const totalPages = Math.max(1, Math.ceil(total / HEALTH_PAGE_SIZE));
+  const currentPage = Math.floor(offset / HEALTH_PAGE_SIZE) + 1;
+
+  // The jump-to-page input is locally controlled so the user can clear it
+  // and type a new number without us yanking the value back on every
+  // keystroke. We re-sync to the canonical current page whenever the user
+  // navigates by Prev/Next, by filter reset, or by submitting the input.
+  const [pageInput, setPageInput] = useState(String(currentPage));
+  useEffect(() => {
+    setPageInput(String(currentPage));
+  }, [currentPage]);
+
+  const goToPage = (target: number) => {
+    if (!Number.isFinite(target)) return;
+    const clamped = Math.min(Math.max(1, Math.trunc(target)), totalPages);
+    const nextOffset = (clamped - 1) * HEALTH_PAGE_SIZE;
+    if (nextOffset !== offset) {
+      setOffset(nextOffset);
+      setExpandedId(null);
+    }
+    // Always re-sync the input — if the user typed "999" we want the field
+    // to snap back to the clamped page number after submit.
+    setPageInput(String(clamped));
+  };
+
+  const submitPageInput = () => {
+    const parsed = Number.parseInt(pageInput, 10);
+    if (Number.isNaN(parsed)) {
+      setPageInput(String(currentPage));
+      return;
+    }
+    goToPage(parsed);
+  };
 
   return (
     <Card data-testid="customer-health-card">
@@ -529,6 +565,34 @@ function CustomerHealthTable() {
                 <ChevronLeft className="mr-1 h-3.5 w-3.5" />
                 Previous
               </Button>
+              <form
+                className="flex items-center gap-1.5 text-xs text-muted-foreground"
+                onSubmit={(e) => {
+                  e.preventDefault();
+                  submitPageInput();
+                }}
+                data-testid="health-pagination-jump"
+              >
+                <label htmlFor="health-page-input" className="sr-only">
+                  Jump to page
+                </label>
+                <span>Page</span>
+                <Input
+                  id="health-page-input"
+                  type="number"
+                  inputMode="numeric"
+                  min={1}
+                  max={totalPages}
+                  value={pageInput}
+                  onChange={(e) => setPageInput(e.target.value)}
+                  onBlur={submitPageInput}
+                  disabled={query.isFetching || totalPages <= 1}
+                  className="h-8 w-16 text-center text-xs"
+                  aria-label={`Jump to page (1 to ${totalPages})`}
+                  data-testid="input-health-page"
+                />
+                <span data-testid="health-page-total">of {totalPages}</span>
+              </form>
               <Button
                 variant="outline"
                 size="sm"
