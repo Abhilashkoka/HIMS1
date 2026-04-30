@@ -829,8 +829,15 @@ router.get("/crm/customer-health", async (req, res) => {
   // MAX(computedAt) for that account_id within the same org. Done as a
   // correlated subquery to keep the query plan friendly even on large
   // history tables.
+  // Correlated subquery: for each row in the outer crm_account_health_scores
+  // join, return the max(computed_at) for the SAME (account_id, org_id).
+  // The inner FROM aliases the table as `h2`, which shadows the original
+  // name inside this scope; we must therefore qualify the inner aggregate
+  // and inner equality columns with `h2` and reference the outer columns
+  // through the original `crm_account_health_scores` qualifier (those
+  // resolve to the outer query as a correlated reference).
   const latestSubq = sql`(
-    select max(${crmAccountHealthScoresTable.computedAt})
+    select max(h2.computed_at)
     from ${crmAccountHealthScoresTable} h2
     where h2.account_id = ${crmAccountHealthScoresTable.accountId}
       and h2.org_id = ${crmAccountHealthScoresTable.orgId}
