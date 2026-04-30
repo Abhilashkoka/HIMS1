@@ -16,8 +16,11 @@ import {
   startWebhookDeliveryBodyPurger,
   startFilterRescueEventsPurger,
 } from "./services/public-api/webhooks";
-import { startSharedViewEventsPurger, startSharedViewPresenceSweeper } from "./services/public-api/saved-views";
-import { startUndoStagingSweeper } from "./services/public-api/default-view";
+import {
+  startSharedViewEventsPurger,
+  startSharedViewPresenceSweeper,
+} from "./services/public-api/saved-views";
+import { startUndoStagingJanitor } from "./services/public-api/undo-staging-janitor";
 import { shutdownPresenceBus } from "./realtime/presenceBus";
 
 assertSessionSecret();
@@ -29,7 +32,14 @@ startWebhookFlusher();
 startWebhookDeliveryBodyPurger();
 startSharedViewEventsPurger();
 startSharedViewPresenceSweeper();
-startUndoStagingSweeper();
+// Task #675: single shared janitor that periodically deletes expired
+// rows from BOTH undo-staging tables on the WebhookSubscriptions page
+// (`webhook_default_view_undo_staging` + `webhook_shared_view_unhide_undo_staging`).
+// The opportunistic in-line sweeps inside each write path keep the
+// tables bounded under active usage; this janitor closes the gap for
+// dormant orgs that stop issuing those writes. One timer + one
+// structured log line per tick instead of two independent sweepers.
+startUndoStagingJanitor();
 // Task #538: prune `webhook_filter_rescue_events` rows older than the
 // configured window (default 90d) on a daily cadence so the table
 // can't grow unboundedly. The summary panel only ever queries the

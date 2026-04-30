@@ -3639,3 +3639,29 @@ export function stopSharedViewPresenceSweeper(): void {
 export function __resetSharedViewPresenceForTests(): void {
   presenceMap.clear();
 }
+
+/**
+ * Task #675: delete every `webhook_shared_view_unhide_undo_staging`
+ * row whose `expires_at` is in the past. Mirrors the default-view
+ * sweeper (`sweepExpiredUndoEntries` in default-view.ts, Task #539):
+ * the opportunistic in-line sweep inside `setSharedViewPrefsBulk`
+ * runs on its transaction handle so it stays atomic with the bulk
+ * write, while this background helper (driven by the shared janitor
+ * in `undo-staging-janitor.ts`) closes the gap for orgs that never
+ * trigger another bulk-unhide. Returns the number of rows actually
+ * deleted so the janitor can record per-table counts on its tick log;
+ * on an idle deployment this is almost always 0.
+ *
+ * Bounded by the existing `webhook_shared_view_unhide_undo_staging_expires_idx`,
+ * so the cost stays flat even when a burst of bulk-unhides briefly
+ * inflates the table.
+ */
+export async function sweepExpiredUnhideUndoEntries(): Promise<number> {
+  await bootstrapSavedViews();
+  const r = await db.execute(sql`
+    DELETE FROM webhook_shared_view_unhide_undo_staging
+    WHERE expires_at <= NOW()
+    RETURNING token
+  `);
+  return (r as unknown as { rows: unknown[] }).rows.length ?? 0;
+}

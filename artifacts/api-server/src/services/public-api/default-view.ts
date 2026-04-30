@@ -998,17 +998,35 @@ export async function getDefaultViewUndoSweepStats(orgId: number): Promise<{
 }
 
 /**
- * Resolve the configured sweep interval the same way
- * `startUndoStagingSweeper` does, so the stats endpoint can expose
- * it for the admin UI's "ran X ago" / staleness warning.
+ * Resolve the configured sweep interval used by the boot-wired
+ * janitor so the stats endpoint can expose an accurate cadence for
+ * the admin UI's "ran X ago" / staleness warning.
+ *
+ * Task #675 moved the periodic sweep into a single shared janitor
+ * (`undo-staging-janitor.ts`) governed by
+ * `WEBHOOK_UNDO_STAGING_JANITOR_INTERVAL_MS`. We honour that env var
+ * first so the admin UI tracks the janitor that's actually running,
+ * then fall back to the legacy `WEBHOOK_DEFAULT_VIEW_UNDO_SWEEP_INTERVAL_MS`
+ * for any deployment still pinning the old name (matching defaults at
+ * 60s mean the typical operator sees no change), and finally to the
+ * built-in default. The standalone `startUndoStagingSweeper` below is
+ * still exported for tests but no longer wired into boot, so the
+ * janitor's env var is the source of truth in production.
  */
 function readUndoStagingSweepIntervalMs(): number {
-  const envIv = Number(
+  const janitorEnv = Number(
+    process.env["WEBHOOK_UNDO_STAGING_JANITOR_INTERVAL_MS"],
+  );
+  if (Number.isFinite(janitorEnv) && janitorEnv > 0) {
+    return Math.floor(janitorEnv);
+  }
+  const legacyEnv = Number(
     process.env["WEBHOOK_DEFAULT_VIEW_UNDO_SWEEP_INTERVAL_MS"],
   );
-  return Number.isFinite(envIv) && envIv > 0
-    ? Math.floor(envIv)
-    : DEFAULT_UNDO_STAGING_SWEEP_INTERVAL_MS;
+  if (Number.isFinite(legacyEnv) && legacyEnv > 0) {
+    return Math.floor(legacyEnv);
+  }
+  return DEFAULT_UNDO_STAGING_SWEEP_INTERVAL_MS;
 }
 
 let undoStagingSweepTimer: NodeJS.Timeout | null = null;
