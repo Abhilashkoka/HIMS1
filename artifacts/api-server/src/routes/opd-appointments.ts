@@ -41,7 +41,10 @@ function isAdmin(req: Request): boolean {
   return u && (u.role === "org_admin" || u.role === "super_admin");
 }
 
-(async () => {
+// Idempotent bootstrap for the per-branch counter table and the token
+// uniqueness backstop. Exported so tests can re-run it after they truncate
+// the counter table.
+export async function bootstrapAppointmentSafety(): Promise<void> {
   try {
     await pool.query(`ALTER TABLE opd_appointments ADD COLUMN IF NOT EXISTS referral_partner_id INT`);
     // Null out orphan rows so ADD CONSTRAINT below can succeed, then install
@@ -71,14 +74,106 @@ function isAdmin(req: Request): boolean {
       code: err?.code, message: err?.message, detail: err?.detail
     });
   }
-})();
 
-async function generateAppointmentNumber(branchId: number): Promise<string> {
+  // Per-branch, per-year counter used to allocate predictable, dense
+  // appointment numbers without sharing a global sequence across branches.
+  // Incrementing the counter inside the booking transaction keeps allocation
+  // race-safe (the row lock taken by INSERT ... ON CONFLICT ... DO UPDATE
+  // serializes concurrent bookings for the same branch+year).
+  try {
+    await pool.query(`
+      CREATE TABLE IF NOT EXISTS opd_appointment_branch_counters (
+        branch_id INT NOT NULL,
+        year INT NOT NULL,
+        last_seq BIGINT NOT NULL DEFAULT 0,
+        PRIMARY KEY (branch_id, year)
+      )
+    `);
+  } catch (err: any) {
+    console.error("[opd-appointments] failed to create opd_appointment_branch_counters:", err?.message);
+    return; // backfill below depends on the table existing
+  }
+
+  // Backfill the counter from existing opd_appointments so a deployment
+  // against a database that already used the legacy global appointment_seq
+  // does not regenerate numbers that already exist (the appointment_number
+  // column has a UNIQUE constraint, so a collision would manifest as a 23505
+  // and the failed transaction would rollback the counter increment, looping
+  // forever on the same value). Idempotent: ON CONFLICT keeps the GREATER of
+  // the existing counter and the observed max so re-running is a no-op.
+  //
+  // The appointment_number format is APT/<year>/<branch_code>/<7-digit-seq>.
+  // We parse the year from the number itself (not created_at) so a number
+  // assigned just before a year boundary still maps to its embedded year.
+  try {
+    await pool.query(`
+      INSERT INTO opd_appointment_branch_counters (branch_id, year, last_seq)
+      SELECT
+        branch_id,
+        CAST(SUBSTRING(appointment_number FROM '^APT/(\\d{4})/') AS INT) AS yr,
+        MAX(CAST(SUBSTRING(appointment_number FROM '/([0-9]+)$') AS BIGINT)) AS max_seq
+      FROM opd_appointments
+      WHERE appointment_number ~ '^APT/[0-9]{4}/.+/[0-9]+$'
+      GROUP BY branch_id, CAST(SUBSTRING(appointment_number FROM '^APT/(\\d{4})/') AS INT)
+      ON CONFLICT (branch_id, year)
+      DO UPDATE SET last_seq = GREATEST(
+        opd_appointment_branch_counters.last_seq,
+        EXCLUDED.last_seq
+      )
+    `);
+  } catch (err: any) {
+    console.error("[opd-appointments] counter backfill failed:", err?.message);
+  }
+
+  // Hard guarantee that two active appointments for the same doctor on the
+  // same date cannot share a token number. The advisory lock in the book/
+  // reschedule handlers already prevents this in practice; this partial
+  // unique index is a defensive backstop that surfaces 23505 if the lock
+  // ever fails to engage (e.g. a future code path forgets it).
+  //
+  // We log creation failure loudly (instead of swallowing) so an existing
+  // duplicate active token in the DB — which would block index creation —
+  // is visible in the operator's logs and can be cleaned up.
+  try {
+    await pool.query(`
+      CREATE UNIQUE INDEX IF NOT EXISTS uniq_opd_apt_doctor_date_token
+      ON opd_appointments (doctor_id, appointment_date, token_number)
+      WHERE status NOT IN ('cancelled', 'rescheduled')
+    `);
+  } catch (err: any) {
+    console.error(
+      "[opd-appointments] failed to create uniq_opd_apt_doctor_date_token; " +
+      "an existing duplicate active token likely needs to be reconciled:",
+      { code: err?.code, message: err?.message, detail: err?.detail }
+    );
+  }
+}
+
+// Bootstrap runs at module load. The booking handlers AWAIT this promise
+// before touching opd_appointment_branch_counters so a booking request that
+// arrives during cold start cannot hit "relation does not exist". Callers
+// should `await ensureAppointmentSafetyReady()` once at the top of the
+// transaction.
+let bootstrapPromise: Promise<void> | null = null;
+export function ensureAppointmentSafetyReady(): Promise<void> {
+  if (!bootstrapPromise) bootstrapPromise = bootstrapAppointmentSafety();
+  return bootstrapPromise;
+}
+ensureAppointmentSafetyReady();
+
+async function generateAppointmentNumber(client: any, branchId: number): Promise<string> {
   const year = new Date().getFullYear();
-  const branchRes = await pool.query("SELECT code FROM auth_branches WHERE id = $1", [branchId]);
+  const branchRes = await client.query("SELECT code FROM auth_branches WHERE id = $1", [branchId]);
   const branchCode = branchRes.rows[0]?.code || "GEN";
-  const seqRes = await pool.query("SELECT nextval('appointment_seq') as seq");
-  const seq = seqRes.rows[0].seq.toString().padStart(7, "0");
+  const seqRes = await client.query(
+    `INSERT INTO opd_appointment_branch_counters (branch_id, year, last_seq)
+     VALUES ($1, $2, 1)
+     ON CONFLICT (branch_id, year)
+     DO UPDATE SET last_seq = opd_appointment_branch_counters.last_seq + 1
+     RETURNING last_seq`,
+    [branchId, year]
+  );
+  const seq = seqRes.rows[0].last_seq.toString().padStart(7, "0");
   return `APT/${year}/${branchCode}/${seq}`;
 }
 
@@ -481,17 +576,27 @@ router.post("/opd/appointments/book", requireAuth, requireRbac("opd",null,null,"
       }
     }
 
+    // Wait for the per-branch counter table + token unique index to be in
+    // place before we touch them. ensureAppointmentSafetyReady() resolves
+    // immediately on subsequent calls.
+    await ensureAppointmentSafetyReady();
+
     const client = await pool.connect();
     try {
       await client.query("BEGIN");
 
-      // Serialize concurrent bookings against the same doctor+date+slot to make
-      // the capacity check + token assignment race-free even when no rows yet
-      // exist for the slot (a plain `SELECT ... FOR UPDATE` would lock nothing
-      // in that case). Advisory lock is released automatically at COMMIT/ROLLBACK.
+      // Serialize concurrent bookings against the same doctor+date so that
+      // BOTH the slot capacity check AND the token-number allocation are
+      // race-free, even when no rows yet exist for the slot (a plain
+      // `SELECT ... FOR UPDATE` would lock nothing in that case). The lock
+      // key intentionally excludes slot_start: token numbers are scoped per
+      // doctor+date (across all slots), so two concurrent bookings for the
+      // same doctor/date in *different* slots must also be serialized to
+      // prevent them from both computing the same MAX(token)+1. Advisory
+      // locks are released automatically at COMMIT/ROLLBACK.
       await client.query(
-        "SELECT pg_advisory_xact_lock(hashtext($1::text || '|' || $2::text || '|' || $3::text))",
-        [String(doctor_id), String(appointment_date), String(slot_start)]
+        "SELECT pg_advisory_xact_lock(hashtext($1::text || '|' || $2::text))",
+        [String(doctor_id), String(appointment_date)]
       );
 
       const leaveCheck = await client.query(
@@ -549,7 +654,7 @@ router.post("/opd/appointments/book", requireAuth, requireRbac("opd",null,null,"
         return;
       }
 
-      const aptNumber = await generateAppointmentNumber(bId);
+      const aptNumber = await generateAppointmentNumber(client, bId);
       const tokenRes = await client.query(
         `SELECT COALESCE(MAX(token_number), 0) + 1 as next_token 
          FROM opd_appointments 
@@ -867,15 +972,21 @@ router.post("/opd/appointments/:id/reschedule", requireAuth, requireRbac("opd",n
     const u = (req as any).user;
     const doctorId = newDoctorId || old.doctor_id;
 
+    // See POST /book — wait for the per-branch counter table + token unique
+    // index to be in place before touching them.
+    await ensureAppointmentSafetyReady();
+
     const client = await pool.connect();
     try {
       await client.query("BEGIN");
 
       // Same race-free guard as POST /book — serialize concurrent reschedules
-      // into the same target slot before counting occupants.
+      // for the same doctor+date so capacity check and token allocation cannot
+      // race. See the comment in /book for why slot_start is intentionally
+      // excluded from the lock key.
       await client.query(
-        "SELECT pg_advisory_xact_lock(hashtext($1::text || '|' || $2::text || '|' || $3::text))",
-        [String(doctorId), String(appointment_date), String(slot_start)]
+        "SELECT pg_advisory_xact_lock(hashtext($1::text || '|' || $2::text))",
+        [String(doctorId), String(appointment_date)]
       );
 
       await client.query(
@@ -905,7 +1016,7 @@ router.post("/opd/appointments/:id/reschedule", requireAuth, requireRbac("opd",n
         return;
       }
 
-      const aptNumber = await generateAppointmentNumber(old.branch_id);
+      const aptNumber = await generateAppointmentNumber(client, old.branch_id);
       const tokenRes = await client.query(
         `SELECT COALESCE(MAX(token_number), 0) + 1 as next_token 
          FROM opd_appointments 
