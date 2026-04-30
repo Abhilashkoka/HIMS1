@@ -38,6 +38,7 @@ import {
 import {
   recordBulkRecomputeAudit,
   SCHEDULER_ACTOR,
+  schedulerActorForOrg,
 } from "../../lib/crm-health-audit";
 import { sweepHealthRecomputeAlerts } from "./healthRecomputeAlerts";
 
@@ -86,20 +87,39 @@ async function runHealthRecompute(): Promise<void> {
     const r = await recomputeAllHealthScores();
     // eslint-disable-next-line no-console
     console.log(
-      `[CRM Scheduler] Health recompute: done (ok=${r.ok} failed=${r.failed} total=${r.total})`,
+      `[CRM Scheduler] Health recompute: done (ok=${r.ok} failed=${r.failed} total=${r.total} orgs=${r.perOrg.length})`,
     );
-    // Mirror the manual-run audit so admins can correlate scheduled
-    // activity against their AI bill on the same inspector page. Org
-    // is intentionally null because this run walks every tenant in a
-    // single pass; the global admin audit feed surfaces null-org rows,
-    // and per-tenant fan-out is tracked as a follow-up rather than
-    // forced into this task's scope.
-    await recordBulkRecomputeAudit({
-      source: "scheduler",
-      outcome: "ok",
-      actor: SCHEDULER_ACTOR,
-      tally: r,
-    });
+    // Fan out one audit row per tenant the run actually touched so org
+    // admins see the scheduled activity in their own org-scoped audit
+    // feed (rows with `orgId = null` are filtered out of the per-org
+    // view). Without per-tenant rows, the only audit evidence of the
+    // nightly job would be a single global aggregate row that no org
+    // admin can ever see — exactly the gap Task #613 closes.
+    if (r.perOrg.length === 0) {
+      // No tenants had eligible customer accounts. We still want a
+      // breadcrumb that the scheduler ran so the global admin audit
+      // feed shows the job ticked — record a single null-org row with
+      // a zero tally rather than silently skipping the audit step.
+      await recordBulkRecomputeAudit({
+        source: "scheduler",
+        outcome: "ok",
+        actor: SCHEDULER_ACTOR,
+        tally: { ok: 0, failed: 0, total: 0 },
+      });
+    } else {
+      for (const slice of r.perOrg) {
+        await recordBulkRecomputeAudit({
+          source: "scheduler",
+          outcome: "ok",
+          actor: schedulerActorForOrg(slice.orgId),
+          tally: {
+            ok: slice.ok,
+            failed: slice.failed,
+            total: slice.total,
+          },
+        });
+      }
+    }
     // Post-run hook: re-evaluate every org's freshness/failure-rate
     // against the rows this run just wrote. Running here (instead of
     // only on the dedicated daily check tick) means a high-failure-rate

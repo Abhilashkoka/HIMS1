@@ -178,7 +178,16 @@ let app: express.Express;
 beforeEach(async () => {
   vi.resetModules();
   recomputeAllMock.mockReset();
-  recomputeAllMock.mockResolvedValue({ ok: 12, failed: 1, total: 13 });
+  // Default mock matches the real service shape (Task #613): aggregate
+  // tally plus a perOrg breakdown the nightly scheduler uses to fan out
+  // per-tenant audit rows. Manual-click tests don't care about perOrg
+  // because the route only echoes the aggregate.
+  recomputeAllMock.mockResolvedValue({
+    ok: 12,
+    failed: 1,
+    total: 13,
+    perOrg: [{ orgId: 7, ok: 12, failed: 1, total: 13 }],
+  });
   auditInsertMock.mockReset();
   getLastBulkRecomputeMock.mockReset();
   getLastBulkRecomputeMock.mockResolvedValue({
@@ -734,17 +743,32 @@ describe("POST /api/crm/health/recompute-all — audit trail", () => {
 
 // ---- Scheduler audit-trail behaviour ------------------------------------
 //
-// The nightly scheduler must drop a row tagged source=scheduler so that
-// admins reviewing the inspector can distinguish an AI usage spike
-// caused by automation from one caused by a human pressing the button.
+// The nightly scheduler must drop one [scheduler] audit row *per tenant*
+// it touched (Task #613) so that:
+//   - admins reviewing the inspector can distinguish an AI usage spike
+//     caused by automation from one caused by a human pressing the
+//     button, AND
+//   - org admins reviewing their own org-scoped audit feed can see the
+//     scheduled run alongside any manual triggers (rows with
+//     orgId = null are filtered out of the per-org view, so a single
+//     global aggregate row would never reach them).
+//
 // We exercise the scheduler's `runHealthRecompute` directly via the
 // `__testing` hook so the test does not have to wait for a real tick.
 describe("CRM scheduler — bulk health-score recompute audit", () => {
-  it("writes an [scheduler] audit row with the tally on a successful nightly run", async () => {
+  it("writes one [scheduler] audit row per org touched on a successful nightly run", async () => {
     vi.resetModules();
     auditInsertMock.mockReset();
     recomputeAllMock.mockReset();
-    recomputeAllMock.mockResolvedValueOnce({ ok: 120, failed: 2, total: 122 });
+    recomputeAllMock.mockResolvedValueOnce({
+      ok: 120,
+      failed: 2,
+      total: 122,
+      perOrg: [
+        { orgId: 7, ok: 50, failed: 1, total: 51 },
+        { orgId: 8, ok: 70, failed: 1, total: 71 },
+      ],
+    });
 
     const { __testing } = await import("../services/crm/crmSchedulers");
     await __testing.runHealthRecompute();
@@ -756,18 +780,60 @@ describe("CRM scheduler — bulk health-score recompute audit", () => {
     // shape the manual-route path produces). Asserting on `mock.calls`
     // directly keeps the two paths distinguishable.
     expect(recomputeAllMock.mock.calls[0]).toEqual([]);
+
+    // Two perOrg slices → exactly two audit inserts, each scoped to its
+    // own tenant so the org-scoped audit page surfaces them.
+    expect(auditInsertMock).toHaveBeenCalledTimes(2);
+    const rowOrg7 = auditInsertMock.mock.calls[0][0];
+    expect(rowOrg7).toMatchObject({
+      moduleKey: "crm_health",
+      actionKey: "recompute_all",
+      result: "allowed",
+      orgId: 7,
+      userId: null,
+      userName: "system:crm-scheduler",
+    });
+    expect(rowOrg7.denyReason).toBe("[scheduler] ok=50 failed=1 total=51");
+
+    const rowOrg8 = auditInsertMock.mock.calls[1][0];
+    expect(rowOrg8).toMatchObject({
+      moduleKey: "crm_health",
+      actionKey: "recompute_all",
+      result: "allowed",
+      orgId: 8,
+      userId: null,
+      userName: "system:crm-scheduler",
+    });
+    expect(rowOrg8.denyReason).toBe("[scheduler] ok=70 failed=1 total=71");
+  });
+
+  it("writes a single null-org breadcrumb when the scheduler ticks but no orgs need recomputing", async () => {
+    // Empty perOrg means the multi-org branch found no eligible
+    // tenants. We still want a global breadcrumb so the admin audit
+    // feed shows the scheduler is alive.
+    vi.resetModules();
+    auditInsertMock.mockReset();
+    recomputeAllMock.mockReset();
+    recomputeAllMock.mockResolvedValueOnce({
+      ok: 0,
+      failed: 0,
+      total: 0,
+      perOrg: [],
+    });
+
+    const { __testing } = await import("../services/crm/crmSchedulers");
+    await __testing.runHealthRecompute();
+
     expect(auditInsertMock).toHaveBeenCalledTimes(1);
     const row = auditInsertMock.mock.calls[0][0];
     expect(row).toMatchObject({
       moduleKey: "crm_health",
       actionKey: "recompute_all",
       result: "allowed",
-      // Global system actor — orgId null because the run is org-wide.
       orgId: null,
-      userId: null,
       userName: "system:crm-scheduler",
     });
-    expect(row.denyReason).toBe("[scheduler] ok=120 failed=2 total=122");
+    expect(row.denyReason).toBe("[scheduler] ok=0 failed=0 total=0");
   });
 
   it("writes a denied [scheduler] audit row when the nightly run throws", async () => {
@@ -781,6 +847,8 @@ describe("CRM scheduler — bulk health-score recompute audit", () => {
       "provider 503",
     );
 
+    // The whole pass aborted before any per-org row could be written —
+    // the only audit row is the global error breadcrumb.
     expect(auditInsertMock).toHaveBeenCalledTimes(1);
     const row = auditInsertMock.mock.calls[0][0];
     expect(row).toMatchObject({

@@ -82,10 +82,12 @@ export function actorFromRequest(req: Request): BulkRecomputeAuditActor {
 }
 
 /**
- * The system actor used for scheduler-driven runs. The scheduler walks
- * every customer account in every org, so we deliberately leave orgId
- * null — a single global row is recorded rather than fanning out one
- * per tenant.
+ * The system actor used for scheduler-driven runs that are *not* scoped
+ * to a single tenant — kicking the run off, recording an outright
+ * failure of the whole pass, or noting that the scheduler ran but had
+ * no orgs to process. Per-tenant audit rows (one per org touched) use
+ * {@link schedulerActorForOrg} so they show up in each org admin's
+ * org-scoped audit feed.
  */
 export const SCHEDULER_ACTOR: BulkRecomputeAuditActor = {
   userId: null,
@@ -96,6 +98,22 @@ export const SCHEDULER_ACTOR: BulkRecomputeAuditActor = {
   apiEndpoint: null,
   httpMethod: null,
 };
+
+/**
+ * Build a scheduler actor envelope tagged with a specific tenant's
+ * `orgId` so the resulting audit row is visible to that org admin's
+ * audit page (rows with `orgId = null` are filtered out by the
+ * org-scoped audit endpoint). Used by the nightly recompute fan-out so
+ * each tenant sees its own per-org tally alongside any manual triggers.
+ */
+export function schedulerActorForOrg(
+  orgId: number,
+): BulkRecomputeAuditActor {
+  return {
+    ...SCHEDULER_ACTOR,
+    orgId,
+  };
+}
 
 /**
  * Compose the human-readable summary stored in `deny_reason`. The

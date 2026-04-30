@@ -549,6 +549,34 @@ export function buildSubScoreHistoryMap(
 }
 
 /**
+ * Per-org slice of a `recomputeAll` result. Surfaced so the nightly
+ * scheduler can fan out one audit row per tenant — a single aggregate
+ * row would never appear in any tenant's org-scoped audit feed (rows
+ * with `orgId = null` are filtered out), leaving org admins blind to
+ * scheduled activity on their own data.
+ */
+export interface RecomputeOrgBreakdown {
+  orgId: number;
+  ok: number;
+  failed: number;
+  total: number;
+}
+
+export interface RecomputeAllResult {
+  ok: number;
+  failed: number;
+  total: number;
+  /**
+   * One entry per org that the run actually touched (always exactly one
+   * entry when `recomputeAll` is called with a specific `orgId`; one per
+   * customer-bearing tenant when called by the nightly scheduler with no
+   * `orgId`). Empty when the multi-org branch finds no orgs with eligible
+   * customer accounts.
+   */
+  perOrg: RecomputeOrgBreakdown[];
+}
+
+/**
  * Recompute health scores for every customer account that has an hmis_org_id.
  *
  * Called by the nightly scheduler (no `orgId` arg → every customer account
@@ -565,21 +593,19 @@ export function buildSubScoreHistoryMap(
  * every tenant sees its own freshness datapoint — a single global row
  * would conflate every org's tally and be useless to admins.
  *
- * Returns a `{ok, failed, total}` tally — `total` is the number of accounts
- * the run picked up before any AI calls; `ok + failed` may be less than
- * `total` only if `recomputeAccountHealthScore` itself throws synchronously,
- * but in practice every per-account error is caught here so the two sides
- * match.
+ * Returns a `{ok, failed, total, perOrg}` tally — `total` is the number of
+ * accounts the run picked up before any AI calls; `ok + failed` may be
+ * less than `total` only if `recomputeAccountHealthScore` itself throws
+ * synchronously, but in practice every per-account error is caught here
+ * so the two sides match. The `perOrg` array carries the same numbers
+ * sliced per tenant so the nightly scheduler can write a per-org audit
+ * row visible to that tenant's admins (Task #613).
  */
 export async function recomputeAll(
   orgId?: number,
   trigger: RecomputeTrigger = { source: "scheduled", triggeredBy: null },
   options: RecomputeAllOptions = {},
-): Promise<{
-  ok: number;
-  failed: number;
-  total: number;
-}> {
+): Promise<RecomputeAllResult> {
   // No-orgId path: walk distinct orgs that have any matching customer
   // accounts and recurse per-org. We persist one run row per org so the
   // admin card on /crm/reports has a meaningful "last run" datapoint
@@ -599,6 +625,7 @@ export async function recomputeAll(
     let ok = 0;
     let failed = 0;
     let total = 0;
+    const perOrg: RecomputeOrgBreakdown[] = [];
     for (const r of orgRows) {
       // The fan-out is always the scheduler path — `existingRunId` only
       // ever makes sense for a single-org manual call, so we deliberately
@@ -607,8 +634,13 @@ export async function recomputeAll(
       ok += t.ok;
       failed += t.failed;
       total += t.total;
+      // Each per-org recursion always returns exactly one perOrg entry
+      // (the typeof orgId === "number" branch below), but we splat the
+      // array rather than relying on that invariant so a future change
+      // to the per-org branch doesn't silently drop tenant breakdowns.
+      perOrg.push(...t.perOrg);
     }
-    return { ok, failed, total };
+    return { ok, failed, total, perOrg };
   }
 
   const startedAt = options.startedAt ?? new Date();
@@ -683,7 +715,12 @@ export async function recomputeAll(
     );
   }
 
-  return { ok, failed, total: accounts.length };
+  return {
+    ok,
+    failed,
+    total: accounts.length,
+    perOrg: [{ orgId, ok, failed, total: accounts.length }],
+  };
 }
 
 /**

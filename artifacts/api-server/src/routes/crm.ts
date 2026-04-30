@@ -626,9 +626,14 @@ router.post(
         source: "manual",
         outcome: "ok",
         actor: actorFromRequest(req),
-        tally,
+        tally: { ok: tally.ok, failed: tally.failed, total: tally.total },
       });
-      res.json({ ...tally });
+      // Only the aggregate tally is part of this endpoint's contract —
+      // the perOrg breakdown on the service result is an internal hook
+      // for the nightly scheduler's per-tenant audit fan-out and would
+      // be meaningless (always one entry, the caller's own org) for a
+      // manual click.
+      res.json({ ok: tally.ok, failed: tally.failed, total: tally.total });
     } catch (err) {
       logger.error(
         { err, orgId },
