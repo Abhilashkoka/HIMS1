@@ -2656,6 +2656,8 @@ describe("branch isolation: government schemes & fraud-audit (Task #106)", () =>
   let pmA = 0, pmB = 0;
   let cgA = 0, cgB = 0;
   let ecA = 0, ecB = 0;
+  let stA = 0, stB = 0;
+  let stateSchemeId = 0;
   let faA = 0, faB = 0;
   let amA = 0, amB = 0;
 
@@ -2695,6 +2697,25 @@ describe("branch isolation: government schemes & fraud-audit (Task #106)", () =>
       VALUES (${branchBId}, ${patientBId}, ${TAG + "-ecB"}, 'submitted') RETURNING id
     `);
     ecB = Number((ecB_r.rows[0] as any).id);
+
+    // Task #113: state_scheme_transactions (Chiranjeevi/MJPJAY etc.) seeded
+    // per branch so the state-scheme list/patch/claim-tracker isolation can
+    // be verified end-to-end. A throwaway scheme row is reused for both.
+    const ssch = await exec(sql`
+      INSERT INTO government_schemes (scheme_code, scheme_name, scheme_type, is_active)
+      VALUES (${TAG + "-ssCode"}, ${TAG + "-ssName"}, 'state', true) RETURNING id
+    `);
+    stateSchemeId = Number((ssch.rows[0] as any).id);
+    const stA_r = await exec(sql`
+      INSERT INTO state_scheme_transactions (branch_id, patient_id, scheme_id, scheme_name, beneficiary_id, claim_status)
+      VALUES (${branchAId}, ${patientAId}, ${stateSchemeId}, ${TAG + "-ssName"}, ${TAG + "-stA"}, 'submitted') RETURNING id
+    `);
+    stA = Number((stA_r.rows[0] as any).id);
+    const stB_r = await exec(sql`
+      INSERT INTO state_scheme_transactions (branch_id, patient_id, scheme_id, scheme_name, beneficiary_id, claim_status)
+      VALUES (${branchBId}, ${patientBId}, ${stateSchemeId}, ${TAG + "-ssName"}, ${TAG + "-stB"}, 'submitted') RETURNING id
+    `);
+    stB = Number((stB_r.rows[0] as any).id);
 
     const seqA = await exec(sql`SELECT nextval(pg_get_serial_sequence('fraud_alerts','id')) AS n`);
     faA = Number((seqA.rows[0] as any).n);
@@ -2745,6 +2766,8 @@ describe("branch isolation: government schemes & fraud-audit (Task #106)", () =>
       sql`DELETE FROM pmjay_transactions WHERE id IN (${pmA}, ${pmB})`,
       sql`DELETE FROM cghs_transactions WHERE id IN (${cgA}, ${cgB})`,
       sql`DELETE FROM echs_transactions WHERE id IN (${ecA}, ${ecB})`,
+      sql`DELETE FROM state_scheme_transactions WHERE id IN (${stA}, ${stB})`,
+      sql`DELETE FROM government_schemes WHERE id = ${stateSchemeId}`,
       // audit_trail_tpa has DELETE-blocking trigger; drop & recreate just for cleanup.
       sql`DROP TRIGGER IF EXISTS audit_trail_immutable ON audit_trail_tpa`,
       sql`DELETE FROM audit_trail_tpa WHERE change_reason LIKE ${TAG + "%"}`,
@@ -2791,16 +2814,57 @@ describe("branch isolation: government schemes & fraud-audit (Task #106)", () =>
     expect(ids(rb.body)).not.toContain(ecA);
   });
 
+  // ── Task #113: state_scheme_transactions branch isolation ──────────────
+  it("state-scheme transactions list isolates by branch; org_admin sees both", async () => {
+    const ra = await get(`/api/government-schemes/state/transactions`, aToken).expect(200);
+    const rb = await get(`/api/government-schemes/state/transactions`, bToken).expect(200);
+    const rorg = await get(`/api/government-schemes/state/transactions`, orgToken).expect(200);
+    const ids = (rows: any[]) => rows.map(r => Number(r.id));
+    expect(ids(ra.body)).toContain(stA);
+    expect(ids(ra.body)).not.toContain(stB);
+    expect(ids(rb.body)).toContain(stB);
+    expect(ids(rb.body)).not.toContain(stA);
+    expect(ids(rorg.body)).toEqual(expect.arrayContaining([stA, stB]));
+  });
+
+  it("PATCH state-scheme transaction in another branch is rejected (403)", async () => {
+    const r = await patch(`/api/government-schemes/state/transactions/${stB}`, aToken, { notes: "tampered" });
+    expect([403, 404]).toContain(r.status);
+  });
+
+  it("POST state-scheme transaction is tagged with caller's branch_id", async () => {
+    const r = await post(`/api/government-schemes/state/transactions`, aToken, {
+      patient_id: patientAId,
+      scheme_id: stateSchemeId,
+      beneficiary_id: TAG + "-stPostA",
+      package_amount: 1000,
+    });
+    expect(r.status).toBe(200);
+    const newId = Number(r.body.data.id);
+    expect(Number(r.body.data.branch_id)).toBe(branchAId);
+    // Cleanup the row we just created so the afterAll cleanup stays simple.
+    await exec(sql`DELETE FROM state_scheme_transactions WHERE id = ${newId}`);
+  });
+
+  it("POST state-scheme transaction against patient in another branch is rejected", async () => {
+    const r = await post(`/api/government-schemes/state/transactions`, aToken, {
+      patient_id: patientBId,
+      scheme_id: stateSchemeId,
+      beneficiary_id: TAG + "-stXBranch",
+    });
+    expect([403, 404]).toContain(r.status);
+  });
+
   it("government-schemes claim-tracker filters across all schemes by branch", async () => {
     const ra = await get(`/api/government-schemes/claim-tracker`, aToken).expect(200);
     const rb = await get(`/api/government-schemes/claim-tracker`, bToken).expect(200);
     const tagged = (rows: any[]) => rows.filter(r => String(r.beneficiary_id || "").startsWith(TAG));
     const beneA = tagged(ra.body).map(r => r.beneficiary_id);
     const beneB = tagged(rb.body).map(r => r.beneficiary_id);
-    expect(beneA).toEqual(expect.arrayContaining([TAG + "-pmA", TAG + "-cgA", TAG + "-ecA"]));
-    for (const x of [TAG + "-pmB", TAG + "-cgB", TAG + "-ecB"]) expect(beneA).not.toContain(x);
-    expect(beneB).toEqual(expect.arrayContaining([TAG + "-pmB", TAG + "-cgB", TAG + "-ecB"]));
-    for (const x of [TAG + "-pmA", TAG + "-cgA", TAG + "-ecA"]) expect(beneB).not.toContain(x);
+    expect(beneA).toEqual(expect.arrayContaining([TAG + "-pmA", TAG + "-cgA", TAG + "-ecA", TAG + "-stA"]));
+    for (const x of [TAG + "-pmB", TAG + "-cgB", TAG + "-ecB", TAG + "-stB"]) expect(beneA).not.toContain(x);
+    expect(beneB).toEqual(expect.arrayContaining([TAG + "-pmB", TAG + "-cgB", TAG + "-ecB", TAG + "-stB"]));
+    for (const x of [TAG + "-pmA", TAG + "-cgA", TAG + "-ecA", TAG + "-stA"]) expect(beneB).not.toContain(x);
   });
 
   it("fraud-audit alerts list isolates by branch; cross-branch GET by id is 403/404", async () => {

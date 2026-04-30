@@ -132,6 +132,7 @@ export const echsTransactionsTable = pgTable("echs_transactions", {
 
 export const stateSchemeTransactionsTable = pgTable("state_scheme_transactions", {
   id: serial("id").primaryKey(),
+  branchId: integer("branch_id").references(() => authBranchesTable.id),
   patientId: integer("patient_id").notNull().references(() => patientsTable.id),
   admissionId: integer("admission_id").references(() => ipdAdmissionsTable.id),
   schemeId: integer("scheme_id").notNull().references(() => governmentSchemesTable.id),

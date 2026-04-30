@@ -176,6 +176,7 @@ router.post("/government-schemes/ensure-tables", requireRbac("billing","billing_
     await db.execute(sql`
       CREATE TABLE IF NOT EXISTS state_scheme_transactions (
         id SERIAL PRIMARY KEY,
+        branch_id INTEGER REFERENCES auth_branches(id),
         patient_id INTEGER NOT NULL REFERENCES patients(id),
         admission_id INTEGER REFERENCES ipd_admissions(id),
         scheme_id INTEGER NOT NULL REFERENCES government_schemes(id),
@@ -263,7 +264,7 @@ router.get("/government-schemes/dashboard", requireRbac("billing","billing_tpa",
         count(*) FILTER (WHERE claim_status = 'paid') as paid_claims,
         COALESCE(SUM(claim_amount) FILTER (WHERE claim_status IN ('submitted','approved')), 0) as outstanding_amount,
         COALESCE(SUM(claim_paid_amount) FILTER (WHERE claim_status = 'paid'), 0) as paid_amount
-      FROM state_scheme_transactions
+      FROM state_scheme_transactions st ${branchClause("st")}
     `);
     const schemes = await db.execute(sql`
       SELECT id, scheme_code, scheme_name, scheme_type, is_active, COALESCE(api_status, 'disconnected') as api_status FROM government_schemes ORDER BY scheme_name
@@ -717,14 +718,18 @@ router.post("/government-schemes/state/transactions", requireRbac("billing","bil
     if (!b.patient_id || !b.scheme_id || !b.beneficiary_id) {
       return res.status(400).json({ error: "patient_id, scheme_id, beneficiary_id required" });
     }
+    if (!(await patientInScope(req, res, b.patient_id))) return;
+    if (b.admission_id && !(await admissionInScope(req, res, b.admission_id))) return;
+    const branchId = requireUserBranchId(req, res, b.branch_id);
+    if (branchId === null) return;
     const scheme = await db.execute(sql`SELECT scheme_name FROM government_schemes WHERE id = ${b.scheme_id}`);
     const schemeName = (scheme.rows[0] as Record<string, string>)?.scheme_name || "State Scheme";
     const log = [{ status: "created", timestamp: new Date().toISOString(), notes: "State scheme transaction created" }];
     const result = await db.execute(sql`
-      INSERT INTO state_scheme_transactions (patient_id, admission_id, scheme_id, scheme_name, beneficiary_id,
+      INSERT INTO state_scheme_transactions (branch_id, patient_id, admission_id, scheme_id, scheme_name, beneficiary_id,
         beneficiary_name, verification_status, package_code, package_name, package_amount,
         pre_auth_status, claim_amount, documents, status_log, notes)
-      VALUES (${b.patient_id}, ${b.admission_id || null}, ${b.scheme_id}, ${schemeName}, ${b.beneficiary_id},
+      VALUES (${branchId}, ${b.patient_id}, ${b.admission_id || null}, ${b.scheme_id}, ${schemeName}, ${b.beneficiary_id},
         ${b.beneficiary_name || null}, ${b.verification_status || 'verified'},
         ${b.package_code || null}, ${b.package_name || null}, ${b.package_amount || 0},
         ${b.pre_auth_status || 'not_submitted'}, ${b.claim_amount || b.package_amount || 0},
@@ -738,11 +743,16 @@ router.post("/government-schemes/state/transactions", requireRbac("billing","bil
 router.get("/government-schemes/state/transactions", requireRbac("billing","billing_tpa",null,"view"), async (req: Request, res: Response) => {
   try {
     const { status, search, scheme_id } = req.query;
+    const scope = resolveRequestBranchScope(req);
     const parts = [sql`
       SELECT st.*, p.first_name || ' ' || p.last_name as patient_name, p.mrn
       FROM state_scheme_transactions st LEFT JOIN patients p ON st.patient_id = p.id
     `];
     const conds: SQL[] = [];
+    if (scope !== null) {
+      if (scope.length === 0) conds.push(sql`FALSE`);
+      else conds.push(sql`st.branch_id = ANY(ARRAY[${sql.join(scope.map(id => sql`${id}`), sql`, `)}]::int[])`);
+    }
     if (status && status !== "all") conds.push(sql`st.claim_status = ${status}`);
     if (scheme_id) conds.push(sql`st.scheme_id = ${Number(scheme_id)}`);
     if (search) conds.push(sql`(st.beneficiary_id ILIKE ${'%' + search + '%'} OR p.first_name ILIKE ${'%' + search + '%'})`);
@@ -757,6 +767,9 @@ router.patch("/government-schemes/state/transactions/:id", requireRbac("billing"
   try {
     const { id } = req.params;
     const f = req.body;
+    const existing = await db.execute(sql`SELECT branch_id FROM state_scheme_transactions WHERE id = ${Number(id)}`);
+    if (!existing.rows[0]) return res.status(404).json({ error: "Transaction not found" });
+    if (!assertBranchAllowed(req, res, (existing.rows[0] as any).branch_id)) return;
     const s: SQL[] = [];
     const fields = ['pre_auth_status', 'pre_auth_id', 'pre_auth_amount', 'claim_status', 'claim_id',
       'claim_amount', 'claim_paid_amount', 'notes', 'package_code', 'package_name', 'package_amount'];
@@ -891,7 +904,7 @@ router.get("/government-schemes/claim-tracker", requireRbac("billing","billing_t
           st.claim_submitted_at as submitted_at, st.claim_approved_at as approved_at, st.claim_paid_at as paid_at,
           p.first_name || ' ' || p.last_name as patient_name
         FROM state_scheme_transactions st LEFT JOIN patients p ON st.patient_id = p.id
-        WHERE st.claim_status != 'not_submitted'
+        WHERE st.claim_status != 'not_submitted' ${branchFilter("st")}
         ORDER BY st.created_at DESC
       `);
       claims.push(...(state.rows as unknown as ClaimEntry[]));

@@ -11,6 +11,9 @@ import { sql } from "drizzle-orm";
  *   - pmjay_transactions, cghs_transactions, echs_transactions
  *   - fraud_alerts, audit_trail_tpa, bill_amendments
  *
+ * Tables covered (Task #113):
+ *   - state_scheme_transactions (state-specific schemes like Chiranjeevi, MJPJAY)
+ *
  * `government_schemes` is intentionally org-wide (master data) and is not
  * touched here.
  */
@@ -19,6 +22,7 @@ export async function bootstrapGovFraudBranchColumns(): Promise<void> {
     "pmjay_transactions",
     "cghs_transactions",
     "echs_transactions",
+    "state_scheme_transactions",
     "fraud_alerts",
     "audit_trail_tpa",
     "bill_amendments",
@@ -80,8 +84,8 @@ export async function bootstrapGovFraudBranchColumns(): Promise<void> {
   let updated = 0;
   const bump = (r: any) => { updated += (r?.rowCount ?? 0); };
 
-  // ── pmjay/cghs/echs: from admission → patient ────────────────────────────
-  for (const t of ["pmjay_transactions", "cghs_transactions", "echs_transactions"]) {
+  // ── pmjay/cghs/echs/state_scheme: from admission → patient ───────────────
+  for (const t of ["pmjay_transactions", "cghs_transactions", "echs_transactions", "state_scheme_transactions"]) {
     const r1 = await db.execute(sql.raw(
       `UPDATE ${t} x SET branch_id = ia.branch_id
          FROM ipd_admissions ia
