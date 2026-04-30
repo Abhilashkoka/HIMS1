@@ -3365,6 +3365,294 @@ describe("WebhookSubscriptions retention staleness", () => {
     }
   });
 
+  it("Task #610: a chain of ArrowRight, ArrowRight, ArrowLeft on a grabbed pinned-shared chip flips the insertion-line cue between neighbours and sides on the SAME neighbour, clears the previous neighbour's data-chip-keyboard-drop-side after each press, narrates every position change into the shared SR region only, and never fires the pinned-reorder PUT before drop", async () => {
+    // Pinned-shared mirror of the Task #436 personal-chip
+    // multi-press test. The pinned-shared bucket only has
+    // single-press keyboard coverage today (Task #491 does
+    // ArrowRight once on the leftmost; Task #545 does ArrowLeft
+    // once on the rightmost). Chained presses are where the
+    // subtle regressions hide:
+    //   - the side flips correctly on the first press but the
+    //     PREVIOUS neighbour's `data-chip-keyboard-drop-side`
+    //     fails to clear, so two chips end up looking like
+    //     valid landing targets at the same time, or
+    //   - the cue fails to flip sides on the SAME neighbour
+    //     when an Arrow press reverses direction (e.g. after
+    //     ArrowRight twice, an ArrowLeft must flip the cue on
+    //     the just-passed neighbour from `right` to `left`,
+    //     not light up a different chip).
+    // We assert (a) the bucket order, (b) which neighbour holds
+    // `chip-drop-line-<name>` with which `data-side`, (c) that
+    // every other pinned-shared chip's `data-chip-keyboard-drop-side`
+    // attribute is empty (`""`), and (d) that the pinned-reorder
+    // PUT (`/saved-views/shared-prefs-order`) NEVER fires while
+    // the grab is in flight — local-only swaps until drop is
+    // the headline contract the Task #491 / Task #545 tests
+    // also lock in. Throughout, the shared SR region narrates
+    // each position change and the personal SR region stays
+    // empty (bucket-scoped routing established by Task #491).
+    retentionStats = {
+      ...baseRetentionStats,
+      retentionDays: 30,
+      lastPurgeAt: new Date(NOW - 5 * 60_000).toISOString(),
+      lastPurgeCleared: 0,
+      purgeIntervalMs: 30 * 60_000,
+      purgedCount: 0,
+      totalDeliveries: 0,
+    };
+
+    // Same seed shape as the Task #491 / Task #544 / Task #545
+    // pinned-shared chip-row tests: three pinned-shared chips so
+    // a chain of two ArrowRight presses can actually traverse the
+    // bucket end-to-end, plus a personal chip so the chip row
+    // genuinely mixes both buckets — the personal-region silence
+    // assertion is only meaningful when a personal chip is
+    // actually rendered.
+    const seeded: Array<Record<string, unknown>> = [
+      { name: "Mine", subSort: null, minMb: "", minRows: "", subUrlQuery: "", scope: "user" },
+      { name: "OrgAlpha", subSort: null, minMb: "", minRows: "", subUrlQuery: "", scope: "org", pinned: true, authorUserId: 2, authorName: "Other" },
+      { name: "OrgBravo", subSort: null, minMb: "", minRows: "", subUrlQuery: "", scope: "org", pinned: true, authorUserId: 2, authorName: "Other" },
+      { name: "OrgCharlie", subSort: null, minMb: "", minRows: "", subUrlQuery: "", scope: "org", pinned: true, authorUserId: 2, authorName: "Other" },
+    ];
+    window.localStorage.setItem(
+      "hims.webhookSubs.savedViews",
+      JSON.stringify(seeded),
+    );
+
+    // Pinned-shared keyboard drag is gated on `isOrgAdmin`, which
+    // the suite-wide auth mock leaves false by default. Opt this
+    // single test in via the hoisted `mockedRoles` slot
+    // (Task #484), then clear it in finally so the next test
+    // starts from the branch-admin shape again.
+    mockedRoles.push("org_admin");
+
+    // Capture the PUT body so we can assert NO commit fires across
+    // the whole chained-press sequence. If the handler is ever
+    // called we want a loud failure rather than a silent
+    // fall-through to the catch-all `{}` reply — the regression
+    // this guards is rapid Arrow presses stacking out-of-order
+    // in-flight reorders on the server.
+    const reorderCalls: string[][] = [];
+    pinnedReorderHandler = async (names) => {
+      reorderCalls.push(names);
+      return new Response(
+        JSON.stringify({
+          rows: seeded.map((r) => {
+            if ((r.scope as string | undefined) !== "org") return r;
+            const idx = names.indexOf(r.name as string);
+            return { ...r, pinned: idx >= 0 };
+          }),
+        }),
+        { status: 200, headers: { "Content-Type": "application/json" } },
+      );
+    };
+
+    try {
+      vi.useRealTimers();
+      const user = userEvent.setup();
+      renderPage();
+
+      await screen.findByTestId("text-retention-last-purge-relative");
+
+      const block = await screen.findByTestId("block-saved-views");
+
+      const personalSr = within(block).getByTestId(
+        "sr-chip-row-personal-announcement",
+      );
+      const sharedSr = within(block).getByTestId(
+        "sr-chip-row-pinned-shared-announcement",
+      );
+      expect(personalSr).toHaveTextContent("");
+      expect(sharedSr).toHaveTextContent("");
+
+      const readSharedOrder = () =>
+        within(block)
+          .queryAllByTestId(/^chip-saved-view-/)
+          .filter((el) => el.getAttribute("data-scope") === "org")
+          .map(
+            (el) =>
+              el.getAttribute("data-testid")?.replace("chip-saved-view-", "") ?? "",
+          );
+      expect(readSharedOrder()).toEqual([
+        "OrgAlpha",
+        "OrgBravo",
+        "OrgCharlie",
+      ]);
+
+      // Focus the LEFTMOST pinned-shared chip (OrgAlpha at idx 0)
+      // and pick it up with Space — same start state as the
+      // Task #491 happy-path test, but here we'll walk it all
+      // the way to the rightmost slot and back so the cue has
+      // to flip both between neighbours AND sides on the same
+      // neighbour.
+      const orgAlphaChip = within(block).getByTestId(
+        "chip-saved-view-OrgAlpha",
+      ) as HTMLElement;
+      orgAlphaChip.focus();
+      expect(document.activeElement).toBe(orgAlphaChip);
+
+      await user.keyboard(" ");
+      expect(orgAlphaChip).toHaveAttribute("data-chip-keyboard-grabbed", "1");
+      // Pickup itself doesn't move the chip — no neighbour cue
+      // yet, mirrors the mouse-drag behaviour of holding
+      // mousedown but not yet hovering a sibling.
+      expect(sharedSr).toHaveTextContent(
+        /Picked up pinned shared view OrgAlpha\. Position 1 of 3\./,
+      );
+      expect(personalSr).toHaveTextContent("");
+      expect(
+        within(block).queryByTestId("chip-drop-line-OrgAlpha"),
+      ).not.toBeInTheDocument();
+      expect(
+        within(block).queryByTestId("chip-drop-line-OrgBravo"),
+      ).not.toBeInTheDocument();
+      expect(
+        within(block).queryByTestId("chip-drop-line-OrgCharlie"),
+      ).not.toBeInTheDocument();
+      expect(
+        within(block).getByTestId("chip-saved-view-OrgBravo"),
+      ).toHaveAttribute("data-chip-keyboard-drop-side", "");
+      expect(
+        within(block).getByTestId("chip-saved-view-OrgCharlie"),
+      ).toHaveAttribute("data-chip-keyboard-drop-side", "");
+      expect(reorderCalls).toEqual([]);
+
+      // ── ArrowRight #1: OrgAlpha moves from idx 0 to idx 1.
+      // The chip that was at idx 1 (OrgBravo) is now at idx 0,
+      // so OrgBravo sits to the LEFT of grabbed OrgAlpha — the
+      // gap (where grabbed would land on Space) is on
+      // OrgBravo's RIGHT edge. Same rule the mouse-drag uses
+      // when `draggedChipIdx < idx → dropRight`, and the same
+      // shape the Task #491 single-press happy-path locks in.
+      await user.keyboard("{ArrowRight}");
+      expect(readSharedOrder()).toEqual([
+        "OrgBravo",
+        "OrgAlpha",
+        "OrgCharlie",
+      ]);
+      const lineBravoR = within(block).getByTestId("chip-drop-line-OrgBravo");
+      expect(lineBravoR).toHaveAttribute("data-side", "right");
+      expect(
+        within(block).getByTestId("chip-saved-view-OrgBravo"),
+      ).toHaveAttribute("data-chip-keyboard-drop-side", "right");
+      // The grabbed chip itself never carries the cue; OrgCharlie
+      // wasn't passed yet so it stays line-free. Asserting both
+      // negatives catches a regression where the cue accidentally
+      // fires on the source chip OR on a chip the grab hasn't
+      // crossed.
+      expect(
+        within(block).queryByTestId("chip-drop-line-OrgAlpha"),
+      ).not.toBeInTheDocument();
+      expect(orgAlphaChip).toHaveAttribute("data-chip-keyboard-drop-side", "");
+      expect(
+        within(block).queryByTestId("chip-drop-line-OrgCharlie"),
+      ).not.toBeInTheDocument();
+      expect(
+        within(block).getByTestId("chip-saved-view-OrgCharlie"),
+      ).toHaveAttribute("data-chip-keyboard-drop-side", "");
+      expect(sharedSr).toHaveTextContent(/OrgAlpha, position 2 of 3\./);
+      expect(personalSr).toHaveTextContent("");
+      expect(reorderCalls).toEqual([]);
+
+      // ── ArrowRight #2: OrgAlpha moves from idx 1 to idx 2.
+      // Now OrgCharlie is the just-passed neighbour and the cue
+      // flips to its RIGHT edge. The KEY assertion here is that
+      // OrgBravo's cue from the previous press CLEARS — only
+      // ONE neighbour can be the active "would-land" hint at a
+      // time, matching how the mouse-drag indicator never
+      // lights up two chips simultaneously. A regression where
+      // OrgBravo's `data-chip-keyboard-drop-side` keeps its
+      // stale "right" value would slip past the single-press
+      // tests but would surface as two simultaneous cues here.
+      await user.keyboard("{ArrowRight}");
+      expect(readSharedOrder()).toEqual([
+        "OrgBravo",
+        "OrgCharlie",
+        "OrgAlpha",
+      ]);
+      const orgCharlieChipR = within(block).getByTestId(
+        "chip-saved-view-OrgCharlie",
+      ) as HTMLElement;
+      const lineCharlieR = within(block).getByTestId(
+        "chip-drop-line-OrgCharlie",
+      );
+      expect(lineCharlieR).toHaveAttribute("data-side", "right");
+      expect(orgCharlieChipR).toHaveAttribute(
+        "data-chip-keyboard-drop-side",
+        "right",
+      );
+      expect(
+        within(block).queryByTestId("chip-drop-line-OrgBravo"),
+      ).not.toBeInTheDocument();
+      expect(
+        within(block).getByTestId("chip-saved-view-OrgBravo"),
+      ).toHaveAttribute("data-chip-keyboard-drop-side", "");
+      expect(
+        within(block).queryByTestId("chip-drop-line-OrgAlpha"),
+      ).not.toBeInTheDocument();
+      expect(orgAlphaChip).toHaveAttribute("data-chip-keyboard-drop-side", "");
+      expect(sharedSr).toHaveTextContent(/OrgAlpha, position 3 of 3\./);
+      expect(personalSr).toHaveTextContent("");
+      expect(reorderCalls).toEqual([]);
+
+      // ── ArrowLeft: OrgAlpha moves back from idx 2 to idx 1.
+      // The chip previously at idx 1 (OrgCharlie) is now at
+      // idx 2, so OrgCharlie sits to the RIGHT of grabbed
+      // OrgAlpha and the gap is on OrgCharlie's LEFT edge.
+      // Side flips from "right" to "left" on the SAME
+      // neighbour — the second key assertion this test exists
+      // to guard. A regression where the side fails to flip
+      // (or where the cue moves to a different chip instead of
+      // flipping sides on OrgCharlie) would slip past every
+      // existing single-press test.
+      await user.keyboard("{ArrowLeft}");
+      expect(readSharedOrder()).toEqual([
+        "OrgBravo",
+        "OrgAlpha",
+        "OrgCharlie",
+      ]);
+      const orgCharlieChipL = within(block).getByTestId(
+        "chip-saved-view-OrgCharlie",
+      ) as HTMLElement;
+      const lineCharlieL = within(block).getByTestId(
+        "chip-drop-line-OrgCharlie",
+      );
+      expect(lineCharlieL).toHaveAttribute("data-side", "left");
+      expect(orgCharlieChipL).toHaveAttribute(
+        "data-chip-keyboard-drop-side",
+        "left",
+      );
+      // OrgBravo wasn't re-passed and the grabbed chip never
+      // carries the cue, so both stay clear.
+      expect(
+        within(block).queryByTestId("chip-drop-line-OrgBravo"),
+      ).not.toBeInTheDocument();
+      expect(
+        within(block).getByTestId("chip-saved-view-OrgBravo"),
+      ).toHaveAttribute("data-chip-keyboard-drop-side", "");
+      expect(
+        within(block).queryByTestId("chip-drop-line-OrgAlpha"),
+      ).not.toBeInTheDocument();
+      expect(orgAlphaChip).toHaveAttribute("data-chip-keyboard-drop-side", "");
+      expect(sharedSr).toHaveTextContent(/OrgAlpha, position 2 of 3\./);
+      expect(personalSr).toHaveTextContent("");
+
+      // Final guard: across all three Arrow presses the
+      // pinned-reorder PUT must never have fired. Local-only
+      // swaps until drop is the headline contract — a
+      // regression here would let rapid arrow presses stack
+      // out-of-order in-flight reorders on the server.
+      await Promise.resolve();
+      await Promise.resolve();
+      expect(reorderCalls).toEqual([]);
+    } finally {
+      mockedRoles.length = 0;
+      pinnedReorderHandler = null;
+      window.localStorage.clear();
+      window.history.replaceState(null, "", "/");
+    }
+  });
+
   it("Task #368: keyboard-grabbed row shows an insertion line in place of the perimeter ring, flipping above/below as the row moves past its pickup index", async () => {
     retentionStats = {
       ...baseRetentionStats,
