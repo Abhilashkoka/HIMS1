@@ -23,6 +23,14 @@
 import { Fragment, useEffect, useMemo, useState, type SVGProps } from "react";
 import { Link } from "wouter";
 import {
+  Line,
+  LineChart,
+  ResponsiveContainer,
+  Tooltip,
+  XAxis,
+  YAxis,
+} from "recharts";
+import {
   AlertTriangle,
   ArrowUpRight,
   CheckCircle2,
@@ -725,12 +733,13 @@ const SUBSCORE_FIELDS: Array<{
     "usageScore" | "paymentScore" | "supportScore" | "engagementScore" | "npsScore"
   >;
   previous: keyof NonNullable<CrmCustomerHealthRow["previousSnapshot"]>;
+  history: keyof NonNullable<CrmCustomerHealthRow["subScoreHistory"]>;
 }> = [
-  { key: "usage", label: "Usage", current: "usageScore", previous: "usageScore" },
-  { key: "payment", label: "Payments", current: "paymentScore", previous: "paymentScore" },
-  { key: "support", label: "Support", current: "supportScore", previous: "supportScore" },
-  { key: "engagement", label: "Engagement", current: "engagementScore", previous: "engagementScore" },
-  { key: "nps", label: "NPS", current: "npsScore", previous: "npsScore" },
+  { key: "usage", label: "Usage", current: "usageScore", previous: "usageScore", history: "usage" },
+  { key: "payment", label: "Payments", current: "paymentScore", previous: "paymentScore", history: "payment" },
+  { key: "support", label: "Support", current: "supportScore", previous: "supportScore", history: "support" },
+  { key: "engagement", label: "Engagement", current: "engagementScore", previous: "engagementScore", history: "engagement" },
+  { key: "nps", label: "NPS", current: "npsScore", previous: "npsScore", history: "nps" },
 ];
 
 // Exported for unit-test coverage — see CustomerHealth.delta.test.ts.
@@ -794,14 +803,19 @@ function HealthDetailPanel({ row }: { row: CrmCustomerHealthRow }) {
         className="grid grid-cols-2 gap-2 sm:grid-cols-3 md:grid-cols-5"
         data-testid={`health-subscores-${row.accountId}`}
       >
-        {subs.map((s) => (
-          <SubScoreCard
-            key={s.key}
-            sub={s}
-            highlighted={top?.key === s.key}
-            testId={`health-subscore-${row.accountId}-${s.key}`}
-          />
-        ))}
+        {subs.map((s) => {
+          const dim = SUBSCORE_FIELDS.find((f) => f.key === s.key)!;
+          const series = row.subScoreHistory?.[dim.history] ?? [];
+          return (
+            <SubScoreCard
+              key={s.key}
+              sub={s}
+              highlighted={top?.key === s.key}
+              series={series}
+              testId={`health-subscore-${row.accountId}-${s.key}`}
+            />
+          );
+        })}
       </div>
 
       {row.aiSummary && (
@@ -857,10 +871,18 @@ function DeltaCallout({
 function SubScoreCard({
   sub,
   highlighted,
+  series,
   testId,
 }: {
   sub: SubScoreDelta;
   highlighted: boolean;
+  /**
+   * Trailing per-dimension snapshots (oldest → newest) for the inline
+   * mini-trend sparkline. Empty / single-point series fall through to a
+   * compact placeholder so the card height stays consistent across the
+   * 5 columns even when one dimension lacks history (Task #620).
+   */
+  series: Array<{ value: number; computedAt: string }>;
   testId: string;
 }) {
   const ringCls = highlighted
@@ -880,6 +902,98 @@ function SubScoreCard({
         </span>
         <DeltaPill delta={sub.delta} />
       </div>
+      <SubScoreTrend
+        series={series}
+        label={sub.label}
+        testId={`${testId}-trend`}
+      />
+    </div>
+  );
+}
+
+/**
+ * Mini per-dimension trend chart shown beneath the score + delta on each
+ * SubScoreCard. Uses Recharts so we get hover tooltips for free — point
+ * the cursor at any dot and the rendered tooltip shows the snapshot date
+ * and value, which is exactly the behaviour the task calls for.
+ *
+ * Renders a compact "Not enough history" placeholder rather than an
+ * empty chart when the dimension only has 0–1 points. Critically, the
+ * placeholder takes up the same vertical space as the chart so the
+ * 5-column grid stays aligned even when some dimensions never had data.
+ */
+function SubScoreTrend({
+  series,
+  label,
+  testId,
+}: {
+  series: Array<{ value: number; computedAt: string }>;
+  label: string;
+  testId: string;
+}) {
+  if (!series || series.length < 2) {
+    return (
+      <div
+        className="mt-1 flex h-8 items-center text-[10px] text-muted-foreground"
+        data-testid={`${testId}-empty`}
+      >
+        Not enough history
+      </div>
+    );
+  }
+
+  // Direction colour mirrors the row-level Sparkline so a CSM scanning
+  // the expanded panel reads the same colour language at a glance.
+  const last = series[series.length - 1].value;
+  const first = series[0].value;
+  const stroke =
+    last > first
+      ? "hsl(142 71% 45%)" // emerald-500-ish
+      : last < first
+      ? "hsl(346 77% 50%)" // rose-500-ish
+      : "hsl(215 16% 47%)"; // muted-foreground
+
+  return (
+    <div
+      className="mt-1 h-8"
+      data-testid={testId}
+      role="img"
+      aria-label={`${label} history: ${series.map((p) => p.value).join(", ")}`}
+    >
+      <ResponsiveContainer width="100%" height="100%">
+        <LineChart
+          data={series}
+          margin={{ top: 2, right: 2, bottom: 0, left: 2 }}
+        >
+          {/* Hidden axes — Recharts still uses them to scale the line.
+              Tooltip targets the dataKey, so the dataKey *must* match
+              the field name used inside Tooltip's payload below. */}
+          <XAxis dataKey="computedAt" hide />
+          <YAxis hide domain={["dataMin", "dataMax"]} />
+          <Tooltip
+            cursor={false}
+            contentStyle={{
+              fontSize: 11,
+              padding: "4px 8px",
+              borderRadius: 6,
+              border: "1px solid hsl(var(--border))",
+              background: "hsl(var(--popover))",
+              color: "hsl(var(--popover-foreground))",
+            }}
+            labelFormatter={(label: string) => formatDate(label)}
+            formatter={(value: number) => [value, "Score"]}
+          />
+          <Line
+            type="monotone"
+            dataKey="value"
+            stroke={stroke}
+            strokeWidth={1.5}
+            dot={{ r: 1.5, stroke, fill: stroke }}
+            activeDot={{ r: 3, stroke, fill: stroke }}
+            isAnimationActive={false}
+          />
+        </LineChart>
+      </ResponsiveContainer>
     </div>
   );
 }

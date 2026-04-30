@@ -461,6 +461,94 @@ export interface RecomputeAllOptions {
 }
 
 /**
+ * Per-dimension trailing series shipped to the inline expand-row in the
+ * Customer Health dashboard. Each list is ordered oldest → newest so
+ * Recharts can plot left-to-right without further sorting on the client,
+ * and points whose dimension was null in that snapshot are skipped so
+ * the line never has to interpolate over gaps.
+ */
+export interface SubScoreHistoryEntry {
+  usage: Array<{ value: number; computedAt: string }>;
+  payment: Array<{ value: number; computedAt: string }>;
+  support: Array<{ value: number; computedAt: string }>;
+  engagement: Array<{ value: number; computedAt: string }>;
+  nps: Array<{ value: number; computedAt: string }>;
+}
+
+/**
+ * Build per-dimension sparkline series for each account from the same
+ * flat snapshot list the previous-snapshot helper consumes. Keeps the
+ * route handler free of nested grouping and lets the contract be unit
+ * tested independently.
+ *
+ * The input must already be sorted newest → oldest by the caller (same
+ * ORDER BY computed_at DESC the route uses for the previous-snapshot
+ * pass). Each per-dimension series is capped at `limit` snapshots and
+ * then reversed so the dashboard can plot left-to-right.
+ *
+ * Snapshots whose value for a given dimension is null are skipped for
+ * *that dimension only* — a row with a null `npsScore` still contributes
+ * to the usage/payment/support/engagement series. This avoids forcing
+ * the chart to fabricate or interpolate values for empty cells.
+ *
+ * Accounts with zero usable points across all dimensions are omitted
+ * entirely so the response stays compact.
+ */
+export function buildSubScoreHistoryMap(
+  snapshotsNewestFirst: readonly PreviousSnapshotInput[],
+  limit: number,
+): Map<number, SubScoreHistoryEntry> {
+  const dims: Array<{
+    key: keyof SubScoreHistoryEntry;
+    field: keyof Pick<
+      PreviousSnapshotInput,
+      | "usageScore"
+      | "paymentScore"
+      | "supportScore"
+      | "engagementScore"
+      | "npsScore"
+    >;
+  }> = [
+    { key: "usage", field: "usageScore" },
+    { key: "payment", field: "paymentScore" },
+    { key: "support", field: "supportScore" },
+    { key: "engagement", field: "engagementScore" },
+    { key: "nps", field: "npsScore" },
+  ];
+
+  const result = new Map<number, SubScoreHistoryEntry>();
+  for (const snap of snapshotsNewestFirst) {
+    let entry = result.get(snap.accountId);
+    if (!entry) {
+      entry = { usage: [], payment: [], support: [], engagement: [], nps: [] };
+      result.set(snap.accountId, entry);
+    }
+    const computedAt =
+      snap.computedAt instanceof Date
+        ? snap.computedAt.toISOString()
+        : (snap.computedAt as string | null) ?? "";
+    for (const dim of dims) {
+      const value = snap[dim.field];
+      if (value === null || value === undefined) continue;
+      const list = entry[dim.key];
+      if (list.length >= limit) continue;
+      list.push({ value, computedAt });
+    }
+  }
+
+  // Newest → oldest collection order is convenient for the cap, but the
+  // chart wants oldest → newest so the most recent point is on the right.
+  for (const entry of result.values()) {
+    entry.usage.reverse();
+    entry.payment.reverse();
+    entry.support.reverse();
+    entry.engagement.reverse();
+    entry.nps.reverse();
+  }
+  return result;
+}
+
+/**
  * Recompute health scores for every customer account that has an hmis_org_id.
  *
  * Called by the nightly scheduler (no `orgId` arg → every customer account

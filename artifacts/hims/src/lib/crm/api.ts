@@ -738,6 +738,22 @@ export interface CrmCustomerHealthRow {
   } | null;
   /** Oldest → newest. Empty when the account has no snapshots yet. */
   history: Array<{ score: number; computedAt: string }>;
+  /**
+   * Trailing per-dimension series (oldest → newest) for the inline
+   * mini-trend sparklines drawn next to each sub-score card on the
+   * expanded row (Task #620). Capped server-side (default 4 points)
+   * and skips snapshots whose value for the dimension was null so
+   * the chart never has to interpolate over gaps. The whole object
+   * is optional for backwards compatibility with older API responses
+   * — when absent, the dashboard renders the cards without sparklines.
+   */
+  subScoreHistory?: {
+    usage: Array<{ value: number; computedAt: string }>;
+    payment: Array<{ value: number; computedAt: string }>;
+    support: Array<{ value: number; computedAt: string }>;
+    engagement: Array<{ value: number; computedAt: string }>;
+    nps: Array<{ value: number; computedAt: string }>;
+  };
 }
 
 /**

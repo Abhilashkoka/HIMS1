@@ -44,6 +44,7 @@ import { isEmailConfigured } from "../services/email";
 import {
   BULK_RECOMPUTE_BLOCKED_MESSAGE,
   buildPreviousSnapshotMap,
+  buildSubScoreHistoryMap,
   claimManualBulkRecompute,
   getAccountHealthSnapshot,
   getLastBulkRecompute,
@@ -774,10 +775,28 @@ router.get(
  *         usageScore, paymentScore, supportScore, engagementScore, npsScore,
  *       },
  *       history: Array<{ score: number; computedAt: string }>,
+ *       // Trailing N (default 4) snapshots per sub-score dimension
+ *       // for the inline mini-trend sparklines on the expanded row
+ *       // (Task #620). Each list is oldest → newest. Empty list when
+ *       // the dimension was never scored for this account.
+ *       subScoreHistory: {
+ *         usage:      Array<{ value: number; computedAt: string }>,
+ *         payment:    Array<{ value: number; computedAt: string }>,
+ *         support:    Array<{ value: number; computedAt: string }>,
+ *         engagement: Array<{ value: number; computedAt: string }>,
+ *         nps:        Array<{ value: number; computedAt: string }>,
+ *       },
  *     }>,
  *     total, limit, offset,
  *   }
  */
+// Trailing snapshots per sub-score on the inline expand-row sparklines
+// (Task #620). Capped at 4 because the product calls for a "4-week
+// mini-trend" and most orgs run the recompute weekly — pulling more
+// just to clip them on the client wastes payload size for every row on
+// the page.
+const SUBSCORE_HISTORY_LIMIT = 4;
+
 router.get("/crm/customer-health", async (req, res) => {
   const orgId = requireUserOrgId(req, res); if (orgId === null) return;
   const { limit, offset } = parseLimitOffset(req);
@@ -895,11 +914,14 @@ router.get("/crm/customer-health", async (req, res) => {
   // History sparklines + previous-snapshot delta — one extra round-trip
   // to fetch the trailing snapshots for each account on the page. Also
   // pulls sub-scores so the dashboard can highlight which dimension
-  // moved the most since the prior snapshot without a second query.
+  // moved the most since the prior snapshot without a second query, AND
+  // so the inline expand-row can render a tiny per-dimension trend
+  // sparkline next to each sub-score (Task #620).
   // Loaded only when the page actually returned rows (so the empty
   // state stays cheap).
   let history: Map<number, Array<{ score: number; computedAt: string }>> = new Map();
   let previousByAccount: ReturnType<typeof buildPreviousSnapshotMap> = new Map();
+  let subScoreHistoryByAccount: ReturnType<typeof buildSubScoreHistoryMap> = new Map();
   if (rows.length > 0) {
     const accountIds = rows.map(r => r.accountId);
     const allSnapshots = await db
@@ -943,6 +965,11 @@ router.get("/crm/customer-health", async (req, res) => {
     // baseline. Extracted to a pure helper so the contract is unit-tested
     // independently of the route plumbing.
     previousByAccount = buildPreviousSnapshotMap(allSnapshots);
+
+    // Trailing 4 points per dimension for the inline mini-trend
+    // sparklines on each sub-score card (Task #620). Reuses the same
+    // bulk-fetched snapshot list — no extra round-trip.
+    subScoreHistoryByAccount = buildSubScoreHistoryMap(allSnapshots, SUBSCORE_HISTORY_LIMIT);
   }
 
   res.json({
@@ -953,6 +980,17 @@ router.get("/crm/customer-health", async (req, res) => {
         : (r.computedAt as string | null),
       previousSnapshot: previousByAccount.get(r.accountId) ?? null,
       history: history.get(r.accountId) ?? [],
+      // Per-dimension trailing series (oldest → newest). Each list may
+      // be empty when the account has never been scored on that
+      // dimension; the dashboard renders a "Not enough history"
+      // placeholder in that case.
+      subScoreHistory: subScoreHistoryByAccount.get(r.accountId) ?? {
+        usage: [],
+        payment: [],
+        support: [],
+        engagement: [],
+        nps: [],
+      },
     })),
     total: Number(total ?? 0),
     limit,
