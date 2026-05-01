@@ -3674,7 +3674,8 @@ router.get(
         SELECT b.id, b.bill_number, b.patient_id, b.bill_type, b.branch_id,
                b.bill_date, b.net_amount, b.amount_paid, b.balance_due,
                b.payment_status, b.is_cancelled, b.cancellation_reason,
-               b.cancellation_category, b.cancelled_by, b.created_at
+               b.cancellation_category, b.cancelled_by, b.cancelled_at,
+               b.created_at
         FROM patient_bills b
         WHERE b.id > 0
           ${cancelledFilter}
@@ -3919,6 +3920,15 @@ router.get(
  * pre-date the column are backfilled at boot via
  * `backfillBillCancellationCategories`.
  *
+ * Each row carries `cancelled_by` (auth_users.id of the operator who
+ * cancelled the bill) AND `cancelled_at` (the timestamp of the
+ * cancellation). Both are NULL on rows that have never been cancelled.
+ * Together they let partner exports show a meaningful "cancelled by /
+ * cancelled on" pair instead of misleadingly reusing `bill_date`, which
+ * is when the bill was originally raised. Task #231 made every cancel
+ * path stamp `cancelled_at`, so this column is reliably populated for
+ * every cancelled row going forward.
+ *
  * The optional `category=` filter narrows the result set to a single
  * cancellation category so partner reports can fetch e.g. "all duplicate
  * cancellations last month" in one call. Invalid values return 400 with
@@ -3933,6 +3943,14 @@ router.get(
  * Invalid dates, or `from > to`, return 400 with a clear error. This
  * lets partner reports like "all duplicate cancellations last month"
  * be a single bounded call instead of paginating from the dawn of time.
+ *
+ * Important: when combined with `cancelled=true` (or any `category=`,
+ * which implies cancelled-only), the cancelled bucket is filtered by
+ * `cancelled_at`, NOT `bill_date`. A bill raised on 2026-01-15 and
+ * cancelled on 2026-03-15 lands in a March window, not a January one.
+ * Open (non-cancelled) bills continue to bucket by `bill_date` because
+ * `cancelled_at` is NULL for them. This matches the
+ * `patient_bills_org_effective_date_idx` expression index.
  *
  * The optional `dateField=` param chooses which timestamp the `from`/`to`
  * bounds apply to. Allowed values are `effective` (default — preserves
@@ -4026,7 +4044,8 @@ router.get(
       SELECT b.id, b.bill_number, b.patient_id, b.bill_type, b.branch_id,
              b.bill_date, b.net_amount, b.amount_paid, b.balance_due,
              b.payment_status, b.is_cancelled, b.cancellation_reason,
-             b.cancellation_category, b.cancelled_by, b.created_at
+             b.cancellation_category, b.cancelled_by, b.cancelled_at,
+             b.created_at
       FROM patient_bills b
       WHERE b.id > ${cursor}
         ${cancelledFilter}
