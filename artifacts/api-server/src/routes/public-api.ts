@@ -139,6 +139,7 @@ import {
   bulkUpsertMappings as bulkUpsertCancellationMappings,
   type BulkRowInput as CancellationBulkRowInput,
   listUnmappedRecentReasons,
+  getMappingUsageStats,
 } from "../services/public-api/cancellation-categories";
 import { bootstrapPatientBillsIndexes } from "../services/public-api/bills-indexes";
 import { bootstrapVisitsPatientsIndexes } from "../services/public-api/visits-patients-indexes";
@@ -3354,6 +3355,33 @@ router.get(
       orgId: orgIdOf(req),
       days,
       limit,
+    });
+    res.json(result);
+  }
+);
+
+// Admin "which mappings are actually firing?" usage stats: per-mapping
+// match counts over the trailing window (default 30 days), recomputed
+// from the *current* mapping table so a freshly-renamed or retargeted
+// mapping shows accurate numbers without waiting for new cancellations.
+// The frontend merges this into the existing mappings table by id and
+// treats absent ids as zero, so admins can spot dead mappings to prune.
+// See `getMappingUsageStats` for the candidate-pool cap and longest-
+// wins attribution semantics.
+router.get(
+  "/public-api/cancellation-mappings/usage",
+  requireAuth,
+  requireRole("org_admin", "super_admin"),
+  async (req, res) => {
+    const daysRaw = req.query.days;
+    const days = daysRaw === undefined ? undefined : Number(daysRaw);
+    if (daysRaw !== undefined && !Number.isFinite(days)) {
+      res.status(400).json({ error: "invalid days" });
+      return;
+    }
+    const result = await getMappingUsageStats({
+      orgId: orgIdOf(req),
+      days,
     });
     res.json(result);
   }

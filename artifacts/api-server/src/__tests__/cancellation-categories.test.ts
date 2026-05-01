@@ -153,6 +153,17 @@ vi.mock("@workspace/db", () => ({
         if (isUpsert) return { rows: [{ was_insert: true }] };
         return { rows: [row] };
       }
+      if (upper.startsWith("SELECT ID, PHRASE\n")
+          || upper.startsWith("SELECT ID, PHRASE ")) {
+        // getMappingUsageStats loads (id, phrase) for the org so it can
+        // attribute counts back to specific rows.
+        const [orgId] = params;
+        return {
+          rows: store.rows
+            .filter((r) => r.org_id === orgId)
+            .map((r) => ({ id: r.id, phrase: r.phrase })),
+        };
+      }
       if (upper.startsWith("SELECT PHRASE, CATEGORY")) {
         const [orgId] = params;
         return {
@@ -217,6 +228,7 @@ import {
   lookupCancellationCategoryFromMappings,
   previewCancellationMatch,
   listUnmappedRecentReasons,
+  getMappingUsageStats,
   validateCategory,
   validatePhrase,
   bulkUpsertMappings,
@@ -632,6 +644,152 @@ describe("cancellation-categories", () => {
         category: "walked_out",
       });
       r = await listUnmappedRecentReasons({ orgId: 7 });
+      expect(r.rows).toEqual([]);
+    });
+  });
+
+  describe("getMappingUsageStats (Task #258)", () => {
+    it("returns empty when the org has no mappings yet", async () => {
+      seedBill({ orgId: 7, reason: "anything", cancelledDaysAgo: 1 });
+      const r = await getMappingUsageStats({ orgId: 7 });
+      expect(r.rows).toEqual([]);
+      expect(r.days).toBe(30);
+    });
+
+    it("returns empty rows when mappings exist but nothing matched recently", async () => {
+      await createMapping({
+        orgId: 7,
+        phrase: "walked out",
+        category: "walked_out",
+      });
+      // No matching cancellations.
+      seedBill({ orgId: 7, reason: "totally unrelated", cancelledDaysAgo: 1 });
+      const r = await getMappingUsageStats({ orgId: 7 });
+      // Mappings with zero matches are omitted; the frontend treats
+      // absent ids as zero so the table column still renders "0".
+      expect(r.rows).toEqual([]);
+    });
+
+    it("counts cancellations per matching mapping in the window", async () => {
+      const re = await createMapping({
+        orgId: 7,
+        phrase: "re-billed",
+        category: "re_billed",
+      });
+      const wd = await createMapping({
+        orgId: 7,
+        phrase: "wrong dept",
+        category: "wrong_dept",
+      });
+      seedBill({ orgId: 7, reason: "Bill was re-billed today", cancelledDaysAgo: 1 });
+      seedBill({ orgId: 7, reason: "RE-BILLED again", cancelledDaysAgo: 2 });
+      seedBill({ orgId: 7, reason: "wrong dept overall", cancelledDaysAgo: 3 });
+      const r = await getMappingUsageStats({ orgId: 7 });
+      const byId = Object.fromEntries(r.rows.map((x) => [x.mappingId, x.count]));
+      expect(byId[re.id]).toBe(2);
+      expect(byId[wd.id]).toBe(1);
+    });
+
+    it("attributes each reason to the longest matching mapping only", async () => {
+      // Both mappings would substring-match "wrong dept billing"; the
+      // longer one must win so a single bill isn't credited twice.
+      const broad = await createMapping({
+        orgId: 7,
+        phrase: "wrong dept",
+        category: "wrong_dept",
+      });
+      const specific = await createMapping({
+        orgId: 7,
+        phrase: "wrong dept billing",
+        category: "wrong_dept_billing",
+      });
+      seedBill({ orgId: 7, reason: "Booked under WRONG dept billing", cancelledDaysAgo: 1 });
+      seedBill({ orgId: 7, reason: "wrong dept only", cancelledDaysAgo: 2 });
+      const r = await getMappingUsageStats({ orgId: 7 });
+      const byId = Object.fromEntries(r.rows.map((x) => [x.mappingId, x.count]));
+      expect(byId[specific.id]).toBe(1);
+      expect(byId[broad.id]).toBe(1);
+    });
+
+    it("excludes bills outside the window and from other orgs", async () => {
+      const m = await createMapping({
+        orgId: 7,
+        phrase: "walked out",
+        category: "walked_out",
+      });
+      seedBill({ orgId: 7, reason: "PT walked out", cancelledDaysAgo: 1 });
+      seedBill({ orgId: 7, reason: "PT walked out long ago", cancelledDaysAgo: 60 });
+      seedBill({ orgId: 9, reason: "PT walked out elsewhere", cancelledDaysAgo: 1 });
+      const r = await getMappingUsageStats({ orgId: 7, days: 30 });
+      const byId = Object.fromEntries(r.rows.map((x) => [x.mappingId, x.count]));
+      expect(byId[m.id]).toBe(1);
+    });
+
+    it("ignores non-cancelled bills", async () => {
+      const m = await createMapping({
+        orgId: 7,
+        phrase: "walked out",
+        category: "walked_out",
+      });
+      seedBill({ orgId: 7, reason: "PT walked out", cancelledDaysAgo: 1, isCancelled: false });
+      seedBill({ orgId: 7, reason: "PT walked out", cancelledDaysAgo: 1 });
+      const r = await getMappingUsageStats({ orgId: 7 });
+      const byId = Object.fromEntries(r.rows.map((x) => [x.mappingId, x.count]));
+      expect(byId[m.id]).toBe(1);
+    });
+
+    it("widens the window when days is increased", async () => {
+      const m = await createMapping({
+        orgId: 7,
+        phrase: "walked out",
+        category: "walked_out",
+      });
+      seedBill({ orgId: 7, reason: "PT walked out long ago", cancelledDaysAgo: 60 });
+      const narrow = await getMappingUsageStats({ orgId: 7, days: 30 });
+      expect(narrow.rows).toEqual([]);
+      const wide = await getMappingUsageStats({ orgId: 7, days: 90 });
+      const byId = Object.fromEntries(wide.rows.map((x) => [x.mappingId, x.count]));
+      expect(byId[m.id]).toBe(1);
+      expect(wide.days).toBe(90);
+    });
+
+    it("clamps absurd days inputs to safe bounds", async () => {
+      const tooSmall = await getMappingUsageStats({ orgId: 7, days: -5 });
+      expect(tooSmall.days).toBe(1);
+      const tooBig = await getMappingUsageStats({ orgId: 7, days: 9999 });
+      expect(tooBig.days).toBe(365);
+    });
+
+    it("reports lastMatchedAt as the most-recent cancellation that hit the mapping", async () => {
+      const m = await createMapping({
+        orgId: 7,
+        phrase: "walked out",
+        category: "walked_out",
+      });
+      seedBill({ orgId: 7, reason: "PT walked out yesterday", cancelledDaysAgo: 1 });
+      seedBill({ orgId: 7, reason: "patient walked out a week ago", cancelledDaysAgo: 7 });
+      const r = await getMappingUsageStats({ orgId: 7 });
+      const row = r.rows.find((x) => x.mappingId === m.id);
+      expect(row).toBeDefined();
+      expect(row!.count).toBe(2);
+      expect(row!.lastMatchedAt).toBeTruthy();
+      // Within a few seconds of "yesterday" (24h ago), not "a week ago".
+      const ageMs = Date.now() - Date.parse(row!.lastMatchedAt!);
+      expect(ageMs).toBeGreaterThan(0);
+      expect(ageMs).toBeLessThan(2 * 24 * 60 * 60 * 1000);
+    });
+
+    it("reflects mapping deletes immediately (no stale cache)", async () => {
+      const m = await createMapping({
+        orgId: 7,
+        phrase: "walked out",
+        category: "walked_out",
+      });
+      seedBill({ orgId: 7, reason: "PT walked out", cancelledDaysAgo: 1 });
+      let r = await getMappingUsageStats({ orgId: 7 });
+      expect(r.rows.find((x) => x.mappingId === m.id)?.count).toBe(1);
+      await deleteMapping(7, m.id);
+      r = await getMappingUsageStats({ orgId: 7 });
       expect(r.rows).toEqual([]);
     });
   });

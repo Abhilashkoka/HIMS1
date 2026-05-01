@@ -58,6 +58,17 @@ interface UnmappedResponse {
   limit: number;
 }
 
+interface MappingUsageStat {
+  mappingId: number;
+  count: number;
+  lastMatchedAt: string | null;
+}
+
+interface MappingUsageResponse {
+  rows: MappingUsageStat[];
+  days: number;
+}
+
 function formatLastSeen(iso: string): string {
   if (!iso) return "—";
   const t = Date.parse(iso);
@@ -158,6 +169,15 @@ export default function CancellationMappings() {
       jsonFetch<UnmappedResponse>(
         "/public-api/cancellation-mappings/unmapped",
       ),
+  });
+
+  // Task #258 — per-mapping usage counts over the trailing window.
+  // Merged into the Active mappings table by id; mappings absent from
+  // the response render as 0 so admins can spot dead rows to prune.
+  const usageQuery = useQuery<MappingUsageResponse>({
+    queryKey: ["cancellation-mappings", "usage"],
+    queryFn: () =>
+      jsonFetch<MappingUsageResponse>("/public-api/cancellation-mappings/usage"),
   });
 
   const [phrase, setPhrase] = useState("");
@@ -383,6 +403,12 @@ export default function CancellationMappings() {
 
   const rows = listQuery.data?.rows ?? [];
   const builtins = listQuery.data?.builtinCategories ?? [];
+  // Index usage stats by mapping id so the table can render "0" for
+  // mappings the backend omitted (which signals zero matches in window).
+  const usageById = new Map<number, MappingUsageStat>(
+    (usageQuery.data?.rows ?? []).map((u) => [u.mappingId, u]),
+  );
+  const usageWindowDays = usageQuery.data?.days ?? 30;
 
   return (
     <div className="p-8 max-w-5xl space-y-6">
@@ -779,7 +805,12 @@ export default function CancellationMappings() {
           <CardDescription>
             {listQuery.isLoading
               ? "Loading…"
-              : `${rows.length} mapping${rows.length === 1 ? "" : "s"}.`}
+              : `${rows.length} mapping${rows.length === 1 ? "" : "s"}.`}{" "}
+            <span className="text-xs">
+              Usage column shows how many cancellations in the last{" "}
+              {usageWindowDays} days each mapping matched — handy for
+              spotting mappings that are no longer pulling their weight.
+            </span>
           </CardDescription>
         </CardHeader>
         <CardContent className="p-0">
@@ -795,12 +826,24 @@ export default function CancellationMappings() {
                   <tr>
                     <th className="text-left font-medium px-4 py-2">Phrase</th>
                     <th className="text-left font-medium px-4 py-2">Category</th>
+                    <th
+                      className="text-right font-medium px-4 py-2 whitespace-nowrap"
+                      title={`Cancellations matched in the last ${usageWindowDays} days`}
+                    >
+                      Usage ({usageWindowDays}d)
+                    </th>
+                    <th className="text-left font-medium px-4 py-2 whitespace-nowrap">
+                      Last match
+                    </th>
                     <th className="text-right font-medium px-4 py-2"></th>
                   </tr>
                 </thead>
                 <tbody>
                   {rows.map((m) => {
                     const editing = editId === m.id;
+                    const usage = usageById.get(m.id);
+                    const usageCount = usage?.count ?? 0;
+                    const usageLoading = usageQuery.isLoading;
                     return (
                       <tr
                         key={m.id}
@@ -830,6 +873,35 @@ export default function CancellationMappings() {
                               {m.category}
                             </Badge>
                           )}
+                        </td>
+                        <td className="px-4 py-2 text-right whitespace-nowrap">
+                          {usageLoading ? (
+                            <span className="text-xs text-muted-foreground">
+                              …
+                            </span>
+                          ) : usageCount > 0 ? (
+                            <Badge
+                              variant="secondary"
+                              data-testid={`mapping-usage-${m.id}`}
+                            >
+                              {usageCount}
+                            </Badge>
+                          ) : (
+                            <span
+                              className="text-xs text-muted-foreground"
+                              title="No cancellations matched this mapping in the window — consider removing it."
+                              data-testid={`mapping-usage-${m.id}`}
+                            >
+                              0
+                            </span>
+                          )}
+                        </td>
+                        <td className="px-4 py-2 text-xs text-muted-foreground whitespace-nowrap">
+                          {usageLoading
+                            ? "…"
+                            : usage?.lastMatchedAt
+                              ? formatLastSeen(usage.lastMatchedAt)
+                              : "—"}
                         </td>
                         <td className="px-4 py-2 text-right whitespace-nowrap">
                           {editing ? (

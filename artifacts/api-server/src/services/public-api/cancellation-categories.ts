@@ -529,6 +529,143 @@ export async function listUnmappedRecentReasons(opts: {
   return { rows: out, days, limit };
 }
 
+/**
+ * Task #258 — admin-facing per-mapping usage counts.
+ *
+ * For each mapping the org has defined, count how many real cancellations
+ * in the trailing window (default 30 days) it would have matched today.
+ * "Today" is the operative word: like the unmapped-reasons feed and the
+ * preview endpoint, attribution is recomputed from the *current* mapping
+ * table, not from whatever `cancellation_category` happened to be stamped
+ * at cancel time. That way an admin who renames or re-targets a mapping
+ * sees the numbers update on the very next page load, instead of having
+ * to wait for new cancellations to come in.
+ *
+ * Attribution mirrors the production matcher (see `findMappingMatch`):
+ * the longest matching phrase wins per reason, so a single bill is only
+ * credited to one mapping rather than every mapping whose phrase happens
+ * to appear in the reason text.
+ *
+ * Mappings with no matches in the window are simply omitted from the
+ * response — the frontend merges the result into the existing mappings
+ * table by id and treats absent rows as a count of 0. Doing the merge
+ * client-side keeps this endpoint cheap (no extra join back to the
+ * mappings table just to materialise zero rows) and keeps the existing
+ * `GET /cancellation-mappings` listing as the source of truth for which
+ * mappings exist.
+ *
+ * Bounded by the same `UNMAPPED_CANDIDATE_POOL` cap as the unmapped
+ * feed: at most the top-200 most-frequent distinct reason strings in
+ * the window are considered, so a noisy org can't blow up the request.
+ * Real-world taxonomies sit comfortably under that ceiling and the
+ * tail beyond it would barely move the displayed counts anyway.
+ */
+export interface MappingUsageStat {
+  mappingId: number;
+  count: number;
+  lastMatchedAt: string | null;
+}
+
+export interface MappingUsageStatsResult {
+  rows: MappingUsageStat[];
+  days: number;
+}
+
+const USAGE_DEFAULT_DAYS = UNMAPPED_DEFAULT_DAYS;
+const USAGE_MAX_DAYS = UNMAPPED_MAX_DAYS;
+
+export async function getMappingUsageStats(opts: {
+  orgId: number;
+  days?: number;
+}): Promise<MappingUsageStatsResult> {
+  await bootstrapCancellationCategoryMappings();
+  if (!patientBillsColumnsEnsured) {
+    await db.execute(sql`
+      ALTER TABLE patient_bills
+        ADD COLUMN IF NOT EXISTS cancelled_at timestamptz,
+        ADD COLUMN IF NOT EXISTS cancellation_reason text
+    `);
+    patientBillsColumnsEnsured = true;
+  }
+
+  const days = clampInt(opts.days, USAGE_DEFAULT_DAYS, 1, USAGE_MAX_DAYS);
+
+  // Pull all mappings for the org (with id, so we can attribute counts
+  // back to them). Sorted longest-phrase-first so the in-memory loop
+  // mirrors the production matcher's "longest wins" tiebreak.
+  const mappingsRes = (await db.execute(sql`
+    SELECT id, phrase
+    FROM cancellation_category_mappings
+    WHERE org_id = ${opts.orgId}
+  `)) as unknown as { rows: { id: number; phrase: string }[] };
+
+  if (mappingsRes.rows.length === 0) {
+    return { rows: [], days };
+  }
+
+  const mappings = mappingsRes.rows
+    .map((m) => ({ id: Number(m.id), phraseLower: String(m.phrase).toLowerCase() }))
+    .filter((m) => m.phraseLower.length > 0)
+    .sort((a, b) => b.phraseLower.length - a.phraseLower.length);
+
+  // Aggregate distinct reasons + counts in the window. Same SQL shape
+  // as `listUnmappedRecentReasons` so the two functions share the read
+  // path (and the same 200-row candidate-pool cap).
+  const aggregated = (await db.execute(sql`
+    SELECT
+      LOWER(TRIM(cancellation_reason))                              AS key,
+      (ARRAY_AGG(cancellation_reason ORDER BY cancelled_at DESC))[1] AS display_reason,
+      COUNT(*)::int                                                 AS count,
+      MAX(cancelled_at)::text                                       AS last_seen_at
+    FROM patient_bills
+    WHERE org_id = ${opts.orgId}
+      AND is_cancelled = true
+      AND cancelled_at IS NOT NULL
+      AND cancelled_at >= NOW() - (${days}::int * INTERVAL '1 day')
+      AND cancellation_reason IS NOT NULL
+      AND LENGTH(TRIM(cancellation_reason)) > 0
+    GROUP BY LOWER(TRIM(cancellation_reason))
+    ORDER BY COUNT(*) DESC, MAX(cancelled_at) DESC
+    LIMIT ${UNMAPPED_CANDIDATE_POOL}
+  `)) as unknown as {
+    rows: { key: string; display_reason: string; count: number; last_seen_at: string }[];
+  };
+
+  const counts = new Map<number, { count: number; lastAt: string | null }>();
+  for (const row of aggregated.rows) {
+    const text = String(row.key ?? "");
+    if (!text) continue;
+    let winnerId: number | null = null;
+    for (const m of mappings) {
+      if (text.includes(m.phraseLower)) {
+        winnerId = m.id;
+        break;
+      }
+    }
+    if (winnerId === null) continue;
+    const lastAt = row.last_seen_at ?? null;
+    const add = Number(row.count) || 0;
+    const existing = counts.get(winnerId);
+    if (!existing) {
+      counts.set(winnerId, { count: add, lastAt });
+    } else {
+      existing.count += add;
+      if (lastAt && (!existing.lastAt || lastAt > existing.lastAt)) {
+        existing.lastAt = lastAt;
+      }
+    }
+  }
+
+  const rows: MappingUsageStat[] = [];
+  for (const [id, c] of counts) {
+    rows.push({ mappingId: id, count: c.count, lastMatchedAt: c.lastAt });
+  }
+  // Sort highest-usage first so a UI that just truncates the list still
+  // shows the most-active mappings; ties broken by id for stability.
+  rows.sort((a, b) => b.count - a.count || a.mappingId - b.mappingId);
+  return { rows, days };
+}
+
 function clampInt(
   raw: number | undefined,
   fallback: number,
