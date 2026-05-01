@@ -979,6 +979,78 @@ describe("WebhookSubscriptions retention staleness", () => {
       .not.toBeInTheDocument();
   });
 
+  it("Task #259: shows the no-tick stall warning once the API replica has been up longer than 2× the delivery-body purge interval", async () => {
+    // Pins the third branch of `purgeStaleness` (the
+    // `lastPurgeAt == null && uptime > 2× interval` path) for the
+    // delivery-body purger card. The other two branches — recent
+    // healthy tick and stale tick older than 2× the interval — are
+    // already covered above; without this case a regression that
+    // accidentally suppressed the no-tick banner on the delivery-body
+    // card (e.g. by reverting the Task #366 switch from
+    // `performance.now()` to the server-reported `processUptimeMs`)
+    // would slip through CI.
+    retentionStats = {
+      ...baseRetentionStats,
+      retentionDays: 30,
+      // 30 minute interval → 60 minute threshold. Comfortably above
+      // the Task #426 5-minute floor so the floor doesn't affect the
+      // outcome here — the natural 2× threshold is what we're
+      // exercising.
+      purgeIntervalMs: 30 * 60_000,
+      lastPurgeAt: null,
+      lastPurgeCleared: 0,
+      purgedCount: 0,
+      totalDeliveries: 0,
+      // 2 hours of uptime is well past the 60-minute threshold, so
+      // the banner should fire. Mirrors the shared-view-events
+      // Task #366 regression test against the delivery-body purger.
+      processUptimeMs: 2 * 60 * 60_000,
+    };
+
+    renderPage();
+
+    const warning = await screen.findByTestId(
+      "text-retention-stale-warning",
+    );
+    expect(warning).toHaveTextContent(
+      /purger hasn't run since startup/i,
+    );
+    expect(warning).toHaveAttribute("role", "status");
+    expect(warning).toHaveAttribute("data-severity", "warning");
+  });
+
+  it("Task #259: hides the no-tick stall warning while delivery-body purger uptime is still under 2× the interval", async () => {
+    // Complement to the test above: with the same configured
+    // interval, an admin opening the page shortly after a replica
+    // restart must NOT see the "hasn't run since startup" warning,
+    // because the purger hasn't yet missed a tick. Locks in that
+    // the gate on `processUptimeMs` is a strict greater-than
+    // comparison against the threshold rather than firing on every
+    // null `lastPurgeAt` regardless of uptime.
+    retentionStats = {
+      ...baseRetentionStats,
+      retentionDays: 30,
+      // 30 minute interval → 60 minute threshold.
+      purgeIntervalMs: 30 * 60_000,
+      lastPurgeAt: null,
+      lastPurgeCleared: 0,
+      purgedCount: 0,
+      totalDeliveries: 0,
+      // 30 minutes of uptime — still inside the 60-minute window we
+      // wait for the first tick to land. Banner stays suppressed.
+      processUptimeMs: 30 * 60_000,
+    };
+
+    renderPage();
+
+    // Wait for the card to render so we know the query has resolved
+    // and the useMemo has run, then assert the banner is suppressed.
+    expect(await screen.findByTestId("text-retention-last-purge"))
+      .toHaveTextContent("Not yet run since startup");
+    expect(screen.queryByTestId("text-retention-stale-warning"))
+      .not.toBeInTheDocument();
+  });
+
   it("initialises the storage sort + minMb filter from the URL and ignores localStorage", async () => {
     retentionStats = {
       ...baseRetentionStats,
