@@ -2067,6 +2067,121 @@ describe("WebhookSubscriptions retention staleness", () => {
     }
   });
 
+  it("Task #337: when the Manage views Save POST fails, the inline sync-failed indicator surfaces and the optimistic reorder is preserved (no silent rollback)", async () => {
+    // Companion to the happy-path drag-and-drop reorder test above.
+    // Pins the failure branch of replaceViewsMut: the wholesale-replace
+    // POST returns 500, replaceViewsMut.onError fires noteSyncFailure
+    // (which renders `status-saved-views-sync-failed`), and the
+    // optimistic local order set by commitManageViews is left in place
+    // so the admin's reorder isn't silently lost. Without coverage here
+    // a regression that rolled the chip row back on error — or that
+    // dropped the inline indicator — would only surface during a real
+    // outage.
+    retentionStats = {
+      ...baseRetentionStats,
+      retentionDays: 30,
+      lastPurgeAt: new Date(NOW - 5 * 60_000).toISOString(),
+      lastPurgeCleared: 0,
+      purgeIntervalMs: 30 * 60_000,
+      purgedCount: 0,
+      totalDeliveries: 0,
+    };
+
+    const seeded = [
+      { name: "Alpha", subSort: "bytes_desc", minMb: "", minRows: "", subUrlQuery: "" },
+      { name: "Bravo", subSort: "rows_desc", minMb: "", minRows: "", subUrlQuery: "" },
+      { name: "Charlie", subSort: null, minMb: "1", minRows: "", subUrlQuery: "" },
+    ];
+    window.localStorage.setItem(
+      "hims.webhookSubs.savedViews",
+      JSON.stringify(seeded),
+    );
+
+    try {
+      vi.useRealTimers(); // userEvent needs real timers
+      const user = userEvent.setup();
+      renderPage();
+
+      await screen.findByTestId("text-retention-last-purge-relative");
+
+      const manageBtn = await screen.findByTestId("button-manage-saved-views");
+      await user.click(manageBtn);
+
+      const dialog = await screen.findByTestId("dialog-manage-saved-views");
+
+      // Drag Alpha (idx 0) onto Charlie (idx 2) — same gesture as the
+      // happy-path reorder test so the only thing being varied is the
+      // server response.
+      const alphaHandle = within(dialog).getByTestId("drag-handle-view-Alpha");
+      const charlieRow = within(dialog).getByTestId("row-manage-view-Charlie");
+      const dataTransfer = {
+        data: {} as Record<string, string>,
+        dropEffect: "none" as string,
+        effectAllowed: "none" as string,
+        setData(type: string, val: string) { this.data[type] = val; },
+        getData(type: string) { return this.data[type] ?? ""; },
+        types: [] as string[],
+      };
+      fireEvent.dragStart(alphaHandle, { dataTransfer });
+      fireEvent.dragOver(charlieRow, { dataTransfer });
+      fireEvent.drop(charlieRow, { dataTransfer });
+      fireEvent.dragEnd(alphaHandle, { dataTransfer });
+
+      const reorderedRows = within(dialog)
+        .getAllByTestId(/^row-manage-view-/)
+        .map((el) => el.getAttribute("data-testid"));
+      expect(reorderedRows).toEqual([
+        "row-manage-view-Bravo",
+        "row-manage-view-Charlie",
+        "row-manage-view-Alpha",
+      ]);
+
+      // Arm the next saved-views POST (the wholesale replace) to fail
+      // with a 500 — this is the transient, retryable failure mode the
+      // inline indicator + backoff retry are meant to absorb.
+      savedViewsPostFailures = 1;
+
+      // Save changes. The dialog optimistically applies the reorder
+      // and dispatches replaceViewsMut, which will hit our armed 500.
+      await user.click(within(dialog).getByTestId("button-manage-views-save"));
+
+      // (1) Inline indicator appears next to the Saved-views label.
+      const indicator = await screen.findByTestId(
+        "status-saved-views-sync-failed",
+      );
+      expect(indicator).toHaveTextContent(/pending sync, retrying/i);
+      expect(indicator).toHaveAttribute("role", "status");
+
+      // (2) The locally-reordered chip row is still on screen — no
+      // silent rollback to the pre-save Alpha/Bravo/Charlie order.
+      await waitFor(() => {
+        const chipNames = within(screen.getByTestId("block-saved-views"))
+          .getAllByTestId(/^chip-saved-view-/)
+          .map((el) => el.getAttribute("data-testid"));
+        expect(chipNames).toEqual([
+          "chip-saved-view-Bravo",
+          "chip-saved-view-Charlie",
+          "chip-saved-view-Alpha",
+        ]);
+      });
+
+      // (3) The localStorage write-through cache also reflects the
+      // optimistic order, so a reload would keep the admin's reorder
+      // visible while the queued retry catches the server back up.
+      const persisted = JSON.parse(
+        window.localStorage.getItem("hims.webhookSubs.savedViews") ?? "[]",
+      ) as Array<{ name: string }>;
+      expect(persisted.map((v) => v.name)).toEqual([
+        "Bravo",
+        "Charlie",
+        "Alpha",
+      ]);
+    } finally {
+      window.localStorage.clear();
+      window.history.replaceState(null, "", "/");
+    }
+  });
+
   it("Task #303: reorders personal saved view chips by dragging them directly in the chip row (no dialog)", async () => {
     retentionStats = {
       ...baseRetentionStats,
