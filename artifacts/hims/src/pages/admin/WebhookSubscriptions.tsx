@@ -999,13 +999,29 @@ function PurgerAlertSnoozeControl({
 function PurgeTickHistory({
   ticks,
   stalls24h,
+  // Task #264: gate the "View full history" trigger on
+  // org/super-admin. The /webhooks/purge-history endpoint behind the
+  // diagnostics dialog has the same role gate server-side, so showing
+  // the button to a branch admin would just lead them to an unloadable
+  // dialog. The sparkline itself is fed by retentionQuery.data
+  // (a wider-permission endpoint), so branch admins still see the
+  // chart — they just don't see the trigger.
+  diagnosticsEnabled = false,
 }: {
   // Task #501: shape now mirrors the shared-view-events purger payload
   // (`status: "ok" | "error"`) so both purgers' history feeds use the
   // same field names. Failed ticks render as red bars in the sparkline.
   ticks: Array<{ ranAt: string; cleared: number; durationMs: number; status: "ok" | "error" }>;
   stalls24h: number;
+  diagnosticsEnabled?: boolean;
 }) {
+  // Task #264: dedicated diagnostics dialog with a full table of every
+  // recorded tick (timestamp, cleared, duration, status, error), a
+  // "failed only" filter, and pagination through the rolling 200-row
+  // cap. The sparkline below is intentionally lossy (no error message,
+  // no exact timestamps) — admins debugging a recurring stall need a
+  // fuller view they can scroll and filter.
+  const [diagnosticsOpen, setDiagnosticsOpen] = useState(false);
   // ticks come newest-first from the API; render oldest-left so the
   // sparkline reads chronologically.
   const ordered = [...ticks].reverse();
@@ -1022,15 +1038,29 @@ function PurgeTickHistory({
         <div className="text-xs text-muted-foreground uppercase tracking-wide">
           Recent purge ticks ({ordered.length})
         </div>
-        <span
-          className={`inline-flex items-center gap-1 rounded-md border px-2 py-0.5 text-xs font-medium ${stallTone}`}
-          data-testid="badge-retention-stalls-24h"
-          title="A stall is an errored tick or a gap longer than 2× the configured interval."
-        >
-          {stalls24h === 0
-            ? "No stalls in last 24h"
-            : `${stalls24h} stall${stalls24h === 1 ? "" : "s"} in last 24h`}
-        </span>
+        <div className="flex items-center gap-2">
+          <span
+            className={`inline-flex items-center gap-1 rounded-md border px-2 py-0.5 text-xs font-medium ${stallTone}`}
+            data-testid="badge-retention-stalls-24h"
+            title="A stall is an errored tick or a gap longer than 2× the configured interval."
+          >
+            {stalls24h === 0
+              ? "No stalls in last 24h"
+              : `${stalls24h} stall${stalls24h === 1 ? "" : "s"} in last 24h`}
+          </span>
+          {diagnosticsEnabled ? (
+            <Button
+              type="button"
+              variant="outline"
+              size="sm"
+              className="h-7 px-2 text-xs"
+              onClick={() => setDiagnosticsOpen(true)}
+              data-testid="button-open-purge-tick-diagnostics"
+            >
+              View full history
+            </Button>
+          ) : null}
+        </div>
       </div>
       <div
         className="flex items-end gap-0.5 h-12 w-full bg-muted/30 rounded-sm p-1"
@@ -1059,7 +1089,247 @@ function PurgeTickHistory({
           );
         })}
       </div>
+      {diagnosticsEnabled ? (
+        <PurgeTickDiagnosticsDialog
+          open={diagnosticsOpen}
+          onOpenChange={setDiagnosticsOpen}
+        />
+      ) : null}
     </div>
+  );
+}
+
+// Task #264 — full purge-tick diagnostics dialog. Lists every recorded
+// tick (newest first) from /public-api/webhooks/purge-history with a
+// "failed ticks only" filter and pagination through the rolling cap
+// (200) so admins debugging a recurring stall have the timestamps,
+// durations, success flags, and error messages all in one place
+// instead of having to read them off a sparkline tooltip.
+//
+// We pull the data from the same endpoint the trend chart already
+// uses, but with `limit=200` (the server-side cap) so the dialog
+// always covers the full retained window. The query is gated on
+// `enabled: open` so the heavier 200-row fetch doesn't fire until the
+// admin opens the dialog. When open, a 60s refetch keeps a recurring
+// failure visible without an explicit reload.
+const PURGE_DIAGNOSTICS_PAGE_SIZE = 25;
+
+function PurgeTickDiagnosticsDialog({
+  open,
+  onOpenChange,
+}: {
+  open: boolean;
+  onOpenChange: (open: boolean) => void;
+}) {
+  const [failedOnly, setFailedOnly] = useState(false);
+  const [page, setPage] = useState(1);
+
+  const query = useQuery<{
+    runs: Array<{
+      ranAt: string;
+      cleared: number;
+      durationMs: number;
+      status: "ok" | "error";
+      error: string | null;
+    }>;
+    cap: number;
+    batchCap: number;
+  }>({
+    queryKey: ["public-api-webhook-purge-history-diagnostics"],
+    queryFn: () => jsonFetch("/public-api/webhooks/purge-history?limit=200"),
+    enabled: open,
+    refetchInterval: open ? 60_000 : false,
+  });
+
+  const allRuns = query.data?.runs ?? [];
+  const failedTotal = useMemo(
+    () => allRuns.filter((r) => r.status === "error").length,
+    [allRuns],
+  );
+  const filtered = useMemo(
+    () => (failedOnly ? allRuns.filter((r) => r.status === "error") : allRuns),
+    [allRuns, failedOnly],
+  );
+  const totalPages = Math.max(1, Math.ceil(filtered.length / PURGE_DIAGNOSTICS_PAGE_SIZE));
+  // Clamp the active page so flipping the failed-only filter (or a
+  // refetch landing fewer rows than before) doesn't leave us stranded
+  // on an empty trailing page.
+  const safePage = Math.min(Math.max(1, page), totalPages);
+  const start = (safePage - 1) * PURGE_DIAGNOSTICS_PAGE_SIZE;
+  const visible = filtered.slice(start, start + PURGE_DIAGNOSTICS_PAGE_SIZE);
+
+  // Reset to page 1 whenever the filter changes so admins don't end
+  // up looking at "page 4 of 1".
+  useEffect(() => {
+    setPage(1);
+  }, [failedOnly]);
+
+  // Also reset whenever the dialog is opened fresh — keeps the
+  // "first time you open it" experience predictable across sessions.
+  useEffect(() => {
+    if (open) setPage(1);
+  }, [open]);
+
+  return (
+    <Dialog open={open} onOpenChange={onOpenChange}>
+      <DialogContent
+        className="max-w-3xl"
+        data-testid="dialog-purge-tick-diagnostics"
+      >
+        <DialogHeader>
+          <DialogTitle>Purge tick diagnostics</DialogTitle>
+          <DialogDescription>
+            Every recorded delivery-body purge tick, newest first. Capped
+            at the rolling history limit
+            {query.data?.cap ? ` of ${query.data.cap.toLocaleString()} entries` : ""}.
+          </DialogDescription>
+        </DialogHeader>
+        <div className="flex items-center justify-between gap-3 flex-wrap">
+          <label
+            className="flex items-center gap-2 text-sm"
+            data-testid="label-purge-diagnostics-failed-only"
+          >
+            <Checkbox
+              checked={failedOnly}
+              onCheckedChange={(v) => setFailedOnly(v === true)}
+              data-testid="checkbox-purge-diagnostics-failed-only"
+            />
+            Show failed ticks only
+          </label>
+          <div
+            className="text-xs text-muted-foreground"
+            data-testid="text-purge-diagnostics-totals"
+          >
+            {failedTotal} failed of {allRuns.length} loaded
+          </div>
+        </div>
+        {query.isLoading ? (
+          <p
+            className="text-sm text-muted-foreground py-6 text-center"
+            data-testid="text-purge-diagnostics-loading"
+          >
+            Loading purge tick history…
+          </p>
+        ) : query.isError ? (
+          <p
+            className="text-sm text-destructive py-6 text-center"
+            data-testid="text-purge-diagnostics-error"
+          >
+            Failed to load purge tick history.
+          </p>
+        ) : filtered.length === 0 ? (
+          <p
+            className="text-sm text-muted-foreground py-6 text-center"
+            data-testid="text-purge-diagnostics-empty"
+          >
+            {failedOnly && allRuns.length > 0
+              ? "No failed ticks in the retained window."
+              : "No purge ticks recorded yet."}
+          </p>
+        ) : (
+          <div
+            className="max-h-[50vh] overflow-auto border rounded-md"
+            data-testid="region-purge-diagnostics-table"
+          >
+            <table className="w-full text-xs">
+              <thead className="bg-muted/50 sticky top-0">
+                <tr className="text-left">
+                  <th className="px-2 py-1.5 font-medium">Timestamp</th>
+                  <th className="px-2 py-1.5 font-medium text-right">Cleared</th>
+                  <th className="px-2 py-1.5 font-medium text-right">Duration</th>
+                  <th className="px-2 py-1.5 font-medium">Status</th>
+                  <th className="px-2 py-1.5 font-medium">Error</th>
+                </tr>
+              </thead>
+              <tbody>
+                {visible.map((run, idx) => {
+                  const failed = run.status === "error";
+                  // Use absolute index within `filtered` for stable
+                  // testids that survive paging — `${start + idx}`
+                  // tracks the row's global position in the (possibly
+                  // filtered) list, so the first row on page 2 of an
+                  // unfiltered view is `row-...-25`, not `row-...-0`.
+                  const globalIdx = start + idx;
+                  return (
+                    <tr
+                      key={`${run.ranAt}-${globalIdx}`}
+                      className="border-t border-border"
+                      data-testid={`row-purge-diagnostics-${globalIdx}`}
+                      data-status={run.status}
+                    >
+                      <td className="px-2 py-1.5 font-mono whitespace-nowrap">
+                        {new Date(run.ranAt).toLocaleString()}
+                      </td>
+                      <td className="px-2 py-1.5 text-right tabular-nums">
+                        {run.cleared.toLocaleString()}
+                      </td>
+                      <td className="px-2 py-1.5 text-right tabular-nums">
+                        {run.durationMs.toLocaleString()} ms
+                      </td>
+                      <td className="px-2 py-1.5">
+                        {failed ? (
+                          <span className="inline-flex items-center rounded-md border border-red-300 bg-red-50 px-1.5 py-0.5 text-[10px] font-medium text-red-900 dark:border-red-700 dark:bg-red-950 dark:text-red-200">
+                            failed
+                          </span>
+                        ) : (
+                          <span className="inline-flex items-center rounded-md border border-emerald-300 bg-emerald-50 px-1.5 py-0.5 text-[10px] font-medium text-emerald-900 dark:border-emerald-700 dark:bg-emerald-950 dark:text-emerald-200">
+                            ok
+                          </span>
+                        )}
+                      </td>
+                      <td
+                        className="px-2 py-1.5 text-destructive break-words max-w-[280px]"
+                        data-testid={`text-purge-diagnostics-error-${globalIdx}`}
+                      >
+                        {failed ? run.error ?? "(no error message recorded)" : ""}
+                      </td>
+                    </tr>
+                  );
+                })}
+              </tbody>
+            </table>
+          </div>
+        )}
+        <DialogFooter className="flex items-center justify-between gap-3 sm:justify-between">
+          <div
+            className="text-xs text-muted-foreground"
+            data-testid="text-purge-diagnostics-page-info"
+          >
+            {filtered.length === 0
+              ? "—"
+              : `Showing ${start + 1}–${start + visible.length} of ${filtered.length}`}
+          </div>
+          <div className="flex items-center gap-2">
+            <Button
+              type="button"
+              variant="outline"
+              size="sm"
+              disabled={safePage <= 1}
+              onClick={() => setPage((p) => Math.max(1, p - 1))}
+              data-testid="button-purge-diagnostics-prev"
+            >
+              Previous
+            </Button>
+            <span
+              className="text-xs text-muted-foreground"
+              data-testid="text-purge-diagnostics-page"
+            >
+              Page {safePage} of {totalPages}
+            </span>
+            <Button
+              type="button"
+              variant="outline"
+              size="sm"
+              disabled={safePage >= totalPages}
+              onClick={() => setPage((p) => Math.min(totalPages, p + 1))}
+              data-testid="button-purge-diagnostics-next"
+            >
+              Next
+            </Button>
+          </div>
+        </DialogFooter>
+      </DialogContent>
+    </Dialog>
   );
 }
 
@@ -9674,6 +9944,13 @@ export default function WebhookSubscriptions() {
             <PurgeTickHistory
               ticks={retentionQuery.data.recentTicks}
               stalls24h={retentionQuery.data.stalls24h}
+              // Task #264: gate the diagnostics-dialog trigger on
+              // org/super-admin to match the server-side role gate on
+              // /webhooks/purge-history. Branch admins still see the
+              // sparkline (it reads from a wider-permission endpoint),
+              // they just don't see the trigger that would otherwise
+              // open an unloadable dialog.
+              diagnosticsEnabled={isOrgAdmin}
             />
           ) : null}
           <div

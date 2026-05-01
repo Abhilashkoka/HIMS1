@@ -349,6 +349,25 @@ let savedViewsDeleteFailures = 0;
 // Reset to 0 in afterEach.
 let savedViewsDeleteDelayMs = 0;
 
+// Task #264: per-test override for /public-api/webhooks/purge-history
+// so the diagnostics-dialog test can drive a non-empty + mixed
+// success/failure history without affecting unrelated tests. Defaults
+// to null so the catch-all branch keeps returning the existing empty
+// `{ runs: [], cap: 0, batchCap: 0 }` shape.
+let purgeHistoryRunsOverride:
+  | {
+      runs: Array<{
+        ranAt: string;
+        cleared: number;
+        durationMs: number;
+        status: "ok" | "error";
+        error: string | null;
+      }>;
+      cap: number;
+      batchCap: number;
+    }
+  | null = null;
+
 vi.mock("@/lib/authFetch", () => ({
   authFetch: vi.fn(async (url: string, init?: RequestInit) => {
     const json = (data: unknown, status = 200) =>
@@ -706,6 +725,16 @@ vi.mock("@/lib/authFetch", () => ({
       url.includes("/public-api/webhooks/shared-view-events/purge-history") ||
       url.includes("/public-api/webhooks/purge-history")
     ) {
+      // Task #264: tests that exercise the diagnostics dialog can
+      // override the delivery-body purge-history payload (the
+      // shared-view-events sub-card stays on the empty default).
+      if (
+        purgeHistoryRunsOverride &&
+        url.includes("/public-api/webhooks/purge-history") &&
+        !url.includes("/shared-view-events/")
+      ) {
+        return json(purgeHistoryRunsOverride);
+      }
       return json({ runs: [], cap: 0, batchCap: 0 });
     }
     // Org-admin only purger-digest activity card. Returns the same
@@ -886,6 +915,9 @@ describe("WebhookSubscriptions retention staleness", () => {
     // initializer re-reads org-scope rows from that test's own LS
     // setup on the first /saved-views access.
     mockSharedRows = null;
+    // Task #264: clear the purge-history override so the diagnostics
+    // dialog test's fixture doesn't leak into unrelated tests.
+    purgeHistoryRunsOverride = null;
   });
 
   it("shows a relative time alongside the absolute timestamp when the purger is healthy", async () => {
@@ -8441,5 +8473,166 @@ describe("Task #250: slow /v1/bills audit-log card", () => {
       );
     });
     expect(slowQueriesConfigPuts).toEqual([]);
+  });
+});
+
+// Task #264: dedicated diagnostics dialog opened from the retention
+// card's purge-tick sparkline. Pins the three behaviours the card
+// itself can't deliver: a row per recorded tick (with timestamp,
+// cleared count, duration, status, and error message for failed
+// ticks), a "failed only" filter, and pagination through the rolling
+// 200-row cap.
+describe("Task #264: purge tick diagnostics dialog", () => {
+  // Recharts' ResponsiveContainer pulls in `ResizeObserver`, which jsdom
+  // doesn't ship. The other suites in this file dodge it because their
+  // default purge-history fixture returns `runs: []` so the chart never
+  // mounts; this suite seeds a non-empty fixture, so we install the
+  // same trivial stub the dashboard-designer test uses.
+  let prevResizeObserver: unknown;
+  beforeEach(() => {
+    vi.useRealTimers();
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    vi.setSystemTime(NOW);
+    prevResizeObserver = (globalThis as { ResizeObserver?: unknown }).ResizeObserver;
+    (globalThis as { ResizeObserver: unknown }).ResizeObserver = class {
+      observe() {}
+      unobserve() {}
+      disconnect() {}
+    };
+  });
+  afterEach(() => {
+    cleanup();
+    vi.useRealTimers();
+    vi.clearAllMocks();
+    toastSpy.mockClear();
+    mockedRoles.length = 0;
+    purgeHistoryRunsOverride = null;
+    if (prevResizeObserver === undefined) {
+      delete (globalThis as { ResizeObserver?: unknown }).ResizeObserver;
+    } else {
+      (globalThis as { ResizeObserver: unknown }).ResizeObserver =
+        prevResizeObserver;
+    }
+  });
+
+  it("opens a paginated table of every recorded tick and filters down to failed-only", async () => {
+    mockedRoles.push("org_admin");
+
+    // Non-empty `recentTicks` so the PurgeTickHistory block (and the
+    // "View full history" button inside it) renders. The dialog itself
+    // pulls a fuller list from /public-api/webhooks/purge-history?limit=200,
+    // which we override below with 60 ticks (mixed status) so we can
+    // assert the failed-only filter, multi-page pagination, and the
+    // per-row error column all at once.
+    retentionStats = {
+      ...baseRetentionStats,
+      retentionDays: 30,
+      lastPurgeAt: new Date(NOW - 5 * 60_000).toISOString(),
+      lastPurgeCleared: 7,
+      purgeIntervalMs: 30 * 60_000,
+      purgedCount: 100,
+      totalDeliveries: 500,
+      recentTicks: [
+        {
+          ranAt: new Date(NOW - 60_000).toISOString(),
+          cleared: 7,
+          durationMs: 42,
+          success: true,
+        },
+      ],
+    };
+
+    // 60 ticks total → 3 pages at PURGE_DIAGNOSTICS_PAGE_SIZE = 25.
+    // Fail every 10th tick so the "Show failed ticks only" filter has
+    // 6 rows to render (well under one page) and we can pin both the
+    // pagination footer and the filtered counts in the same test.
+    const runs = Array.from({ length: 60 }, (_, i) => ({
+      ranAt: new Date(NOW - (i + 1) * 60_000).toISOString(),
+      cleared: i % 10 === 0 ? 0 : 12,
+      durationMs: 50 + i,
+      status: (i % 10 === 0 ? "error" : "ok") as "ok" | "error",
+      error: i % 10 === 0 ? `tick #${i} failed` : null,
+    }));
+    purgeHistoryRunsOverride = { runs, cap: 200, batchCap: 1000 };
+
+    renderPage();
+
+    // The trigger lives inside the retention card's tick-history block,
+    // so wait for the block to render before we click.
+    const openButton = await screen.findByTestId(
+      "button-open-purge-tick-diagnostics",
+    );
+    fireEvent.click(openButton);
+
+    // Dialog mounts → the underlying useQuery fires the
+    // limit=200 fetch we overrode above.
+    const dialog = await screen.findByTestId("dialog-purge-tick-diagnostics");
+    expect(dialog).toBeInTheDocument();
+
+    // 60 rows ÷ 25 per page = 3 pages on first open. The page-info
+    // footer and the table both reflect the unfiltered set.
+    await waitFor(() => {
+      expect(
+        within(dialog).getByTestId("text-purge-diagnostics-page"),
+      ).toHaveTextContent("Page 1 of 3");
+    });
+    expect(
+      within(dialog).getByTestId("text-purge-diagnostics-page-info"),
+    ).toHaveTextContent("Showing 1–25 of 60");
+    expect(
+      within(dialog).getByTestId("text-purge-diagnostics-totals"),
+    ).toHaveTextContent("6 failed of 60 loaded");
+    // First row is the most recent tick (i=0 → an "error" tick with
+    // its captured message visible in the dedicated error column).
+    expect(
+      within(dialog).getByTestId("text-purge-diagnostics-error-0"),
+    ).toHaveTextContent("tick #0 failed");
+    expect(
+      within(dialog).getByTestId("row-purge-diagnostics-0"),
+    ).toHaveAttribute("data-status", "error");
+
+    // Page through to the second page — the row-id testids carry the
+    // global index so the first row of page 2 must be `...-25`.
+    fireEvent.click(within(dialog).getByTestId("button-purge-diagnostics-next"));
+    await waitFor(() => {
+      expect(
+        within(dialog).getByTestId("text-purge-diagnostics-page"),
+      ).toHaveTextContent("Page 2 of 3");
+    });
+    expect(
+      within(dialog).queryByTestId("row-purge-diagnostics-0"),
+    ).not.toBeInTheDocument();
+    expect(
+      within(dialog).getByTestId("row-purge-diagnostics-25"),
+    ).toBeInTheDocument();
+
+    // Flip the failed-only filter — the page resets to 1 and only the
+    // 6 failed ticks remain (under one page so the Next button
+    // disables).
+    fireEvent.click(
+      within(dialog).getByTestId("checkbox-purge-diagnostics-failed-only"),
+    );
+    await waitFor(() => {
+      expect(
+        within(dialog).getByTestId("text-purge-diagnostics-page"),
+      ).toHaveTextContent("Page 1 of 1");
+    });
+    expect(
+      within(dialog).getByTestId("text-purge-diagnostics-page-info"),
+    ).toHaveTextContent("Showing 1–6 of 6");
+    expect(
+      within(dialog).getByTestId("button-purge-diagnostics-next"),
+    ).toBeDisabled();
+    expect(
+      within(dialog).getByTestId("button-purge-diagnostics-prev"),
+    ).toBeDisabled();
+    // Every visible row carries the failed status now.
+    const failedRows = within(dialog).getAllByTestId(
+      /^row-purge-diagnostics-/,
+    );
+    expect(failedRows).toHaveLength(6);
+    for (const row of failedRows) {
+      expect(row).toHaveAttribute("data-status", "error");
+    }
   });
 });
