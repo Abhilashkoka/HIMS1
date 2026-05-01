@@ -14,6 +14,8 @@ import {
   type PaymentGateway,
   type PaymentsGatewaySettings,
 } from "@workspace/db";
+import { payuAdapter } from "./payu-adapter";
+import { phonepeAdapter } from "./phonepe-adapter";
 import { razorpayAdapter } from "./razorpay-adapter";
 import { stripeAdapter } from "./stripe-adapter";
 import {
@@ -26,6 +28,8 @@ import type { GatewayAdapter, GatewayCredentials } from "./types";
 const ADAPTERS: Record<PaymentGateway, GatewayAdapter | null> = {
   razorpay: razorpayAdapter,
   stripe: stripeAdapter,
+  payu: payuAdapter,
+  phonepe: phonepeAdapter,
 };
 
 export function getAdapter(gateway: PaymentGateway): GatewayAdapter | null {

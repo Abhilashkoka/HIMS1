@@ -23,6 +23,8 @@ import {
   Building2,
   Network,
   XCircle,
+  Smartphone,
+  Wallet,
 } from "lucide-react";
 
 const API = import.meta.env.VITE_API_URL || "/api";
@@ -32,7 +34,7 @@ interface GatewayRow {
   id: number;
   orgId: number;
   branchId: number | null;
-  gateway: "razorpay" | "stripe";
+  gateway: "razorpay" | "stripe" | "payu" | "phonepe";
   enabled: boolean;
   mode: "test" | "live";
   keyIdMasked: string;
@@ -63,7 +65,7 @@ interface SummaryRow {
   name: string;
   code: string;
   cells: Array<{
-    gateway: "razorpay" | "stripe";
+    gateway: "razorpay" | "stripe" | "payu" | "phonepe";
     enabled: boolean;
     mode: "test" | "live";
     lastVerifiedStatus: "ok" | "failed" | null;
@@ -117,6 +119,32 @@ const GATEWAY_META: Record<
     keyIdHint: "pk_test_… or pk_live_…",
     suggestedCurrencies: ["USD", "EUR", "GBP", "AED"],
     icon: Globe2,
+  },
+  payu: {
+    label: "PayU India",
+    blurb: "Indian cards, UPI, netbanking, EMI, wallets via PayU's hosted checkout. INR only.",
+    docsUrl: "https://devguide.payu.in/payu-hosted-checkout/integration-steps/",
+    suggestedSecretRef: "PAYU_SALT",
+    suggestedWebhookSecretRef: "PAYU_WEBHOOK_SALT",
+    // Most merchants use the same salt for create-order and webhook signing,
+    // but PayU lets you rotate them independently — keep them as separate
+    // env vars so admins can swap one without touching the other.
+    keyIdHint: "Merchant key (from PayU dashboard, e.g. gtKFFx)",
+    suggestedCurrencies: ["INR"],
+    icon: Wallet,
+  },
+  phonepe: {
+    label: "PhonePe",
+    blurb: "UPI-first checkout for Indian patients. Redirects to the PhonePe-hosted pay page.",
+    docsUrl: "https://developer.phonepe.com/v1/reference/pay-api/",
+    suggestedSecretRef: "PHONEPE_SALT",
+    suggestedWebhookSecretRef: "PHONEPE_SALT",
+    // PhonePe uses the same salt for both API requests and webhooks. Append
+    // ":<index>" to the env var if you've rotated to a non-default salt
+    // index (default index is 1).
+    keyIdHint: "Merchant id (e.g. PGTESTPAYUAT or your live MID)",
+    suggestedCurrencies: ["INR"],
+    icon: Smartphone,
   },
 };
 

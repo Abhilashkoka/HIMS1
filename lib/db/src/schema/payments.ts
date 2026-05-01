@@ -244,7 +244,7 @@ export type PaymentTransaction = typeof paymentTransactionsTable.$inferSelect;
 export type PaymentRefund = typeof paymentRefundsTable.$inferSelect;
 export type PaymentWebhookEvent = typeof paymentWebhookEventsTable.$inferSelect;
 
-export const PAYMENT_GATEWAYS = ["razorpay", "stripe"] as const;
+export const PAYMENT_GATEWAYS = ["razorpay", "stripe", "payu", "phonepe"] as const;
 export type PaymentGateway = (typeof PAYMENT_GATEWAYS)[number];
 
 export const PAYMENT_INTENT_STATUSES = [

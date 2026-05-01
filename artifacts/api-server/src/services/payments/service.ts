@@ -312,7 +312,27 @@ async function applyWebhookToIntent(intentId: number, gateway: PaymentGateway, e
   }
 
   if (event.eventType.endsWith(".captured")) {
-    const newMeta = { ...(intent.metadata ?? {}), razorpayPaymentId: event.gatewayTxnId };
+    // Persist the gateway-assigned payment id under both a gateway-specific
+    // key and a generic alias. Adapters that issue refunds need to look it up
+    // (Razorpay → razorpayPaymentId, PayU → mihpayid, PhonePe → falls back to
+    // gatewayOrderId on the intent itself), so writing all of them keeps each
+    // adapter self-contained without a switch on `gateway` here. The generic
+    // `gatewayPaymentId` is a future-proof fallback for any new adapter.
+    const baseMeta = (intent.metadata ?? {}) as Record<string, unknown>;
+    const gatewayMeta: Record<string, unknown> = {
+      gatewayPaymentId: event.gatewayTxnId,
+    };
+    if (gateway === "razorpay") {
+      gatewayMeta.razorpayPaymentId = event.gatewayTxnId;
+    } else if (gateway === "stripe") {
+      gatewayMeta.stripePaymentIntentId = event.gatewayTxnId;
+    } else if (gateway === "payu") {
+      gatewayMeta.payuMihpayid = event.gatewayTxnId;
+      gatewayMeta.mihpayid = event.gatewayTxnId; // legacy alias the adapter accepts
+    } else if (gateway === "phonepe") {
+      gatewayMeta.phonepeTransactionId = event.gatewayTxnId;
+    }
+    const newMeta = { ...baseMeta, ...gatewayMeta };
     await db
       .update(paymentIntentsTable)
       .set({ status: "succeeded", capturedAt: new Date(), metadata: newMeta })

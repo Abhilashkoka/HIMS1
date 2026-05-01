@@ -77,7 +77,19 @@ app.use(
     },
   }),
 );
-app.use(express.urlencoded({ extended: true }));
+// Same idea for application/x-www-form-urlencoded — PayU webhooks arrive as
+// form bodies and the adapter recomputes the SHA-512 over the exact bytes.
+// Guard against double-write so a future upstream parser can't quietly clobber
+// the JSON branch's snapshot.
+app.use(
+  express.urlencoded({
+    extended: true,
+    verify: (req, _res, buf) => {
+      const r = req as unknown as { rawBody?: Buffer };
+      if (!r.rawBody) r.rawBody = Buffer.from(buf);
+    },
+  }),
+);
 
 app.use(recordResponseOutcomes());
 
