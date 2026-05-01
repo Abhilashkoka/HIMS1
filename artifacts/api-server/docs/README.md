@@ -12,6 +12,9 @@ HIMS. Everything here is part of the public contract.
   (everything else is dropped before persistence).
 - [Date-range filters](#date-range-filters) — the shared `from=` / `to=`
   rules for `/v1/patients`, `/v1/visits`, and `/v1/bills`.
+- [Bills `category=` filter](#bills-category-filter) — cancellation
+  category filter on `/v1/bills` and the companion
+  `/v1/bills/cancellation-categories` discovery endpoint.
 
 ## Authentication
 
@@ -31,6 +34,7 @@ HIMS. Everything here is part of the public contract.
 | `GET  /api/v1/patients/:id`      | API key       | Read a single patient                |
 | `GET  /api/v1/visits`            | API key       | List visits by patient or doctor (cursor + `from`/`to` by visit date) |
 | `GET  /api/v1/bills`             | API key       | List bills (cursor + `from`/`to` by effective date) |
+| `GET  /api/v1/bills/cancellation-categories` | API key | List the valid `category=` values for `/v1/bills` |
 | `POST /api/public-api/webhooks`  | Staff JWT     | Create a subscription                |
 | `GET  /api/public-api/webhooks`  | Staff JWT     | List subscriptions                   |
 | `POST /api/public-api/webhooks/test` | Staff JWT | Emit a `ping.test` event             |
@@ -102,3 +106,109 @@ the bucketing column:
 
 Any other value returns 400 with the allowed vocabulary. The other
 two endpoints do not currently expose `dateField`.
+
+## Bills `category=` filter
+
+`GET /api/v1/bills` accepts an optional **`category=`** query param that
+narrows the result set to a single cancellation category — useful for
+partner reports like "all `duplicate` cancellations last month" in a
+single call. Supplying `category` implicitly restricts the query to
+cancelled rows (non-cancelled bills have a `NULL`
+`cancellation_category`), so you don't also need `cancelled=true`.
+
+### Allowed values
+
+The accepted vocabulary is the union of:
+
+- The four **built-in** categories emitted by the
+  [`billing.cancelled` webhook](./webhook-events.md):
+  `duplicate`, `appointment_cancelled`, `patient_request`, `other`.
+- Any **per-org custom** categories an admin has defined via the
+  *Webhooks → Cancellation phrase mappings* admin UI (e.g. `re_billed`,
+  `wrong_dept`, `walked_out`).
+
+Matching is case-insensitive (the value is lower-cased before lookup).
+An unknown value returns **HTTP 400** with the full `allowed` array in
+the response body so you can see what the org currently accepts:
+
+```json
+{ "error": "invalid category", "allowed": ["duplicate", "appointment_cancelled", "patient_request", "other", "re_billed"] }
+```
+
+The recommended way to discover the allowed values up-front (so you
+can populate a dropdown or validate input before issuing the request)
+is the companion endpoint described next, rather than deliberately
+failing a request just to read the `allowed` array.
+
+### `GET /api/v1/bills/cancellation-categories`
+
+Returns the full vocabulary of cancellation categories the caller's
+org accepts on the `category=` filter of `GET /api/v1/bills` — i.e.
+the built-in categories plus any per-org custom categories the org's
+admins have defined. This is the same list the `/v1/bills` route
+surfaces in its 400 `allowed` array, but exposed as a first-class read
+so partner integrations can render dropdowns and validate input
+upfront instead of having to deliberately fail a request.
+
+**Auth & scope.** API-key auth (`X-Api-Key: <key>`). Requires the
+`bills:read` scope. The response is tenant-scoped to the caller's
+org, so each org sees its own custom categories merged on top of the
+shared built-ins. Branch-pinned keys see the same vocabulary —
+categories are an org-level concept and are not branched.
+
+**Request.**
+
+```http
+GET /api/v1/bills/cancellation-categories HTTP/1.1
+Host: <your-hims-host>
+X-Api-Key: <key with bills:read>
+```
+
+No query params, no body.
+
+**Response — 200.**
+
+```json
+{
+  "categories": [
+    "duplicate",
+    "appointment_cancelled",
+    "patient_request",
+    "other",
+    "re_billed",
+    "walked_out",
+    "wrong_dept"
+  ],
+  "builtin": [
+    "duplicate",
+    "appointment_cancelled",
+    "patient_request",
+    "other"
+  ],
+  "custom": [
+    "re_billed",
+    "walked_out",
+    "wrong_dept"
+  ]
+}
+```
+
+- `builtin` — the four built-in categories, in their canonical order.
+  Stable: existing values will not be renamed or removed.
+- `custom` — the org's admin-defined categories, alphabetically
+  sorted. Empty array when the org hasn't defined any.
+- `categories` — the merged vocabulary you can pass to `category=` on
+  `/v1/bills`: built-ins first (in canonical order), then custom
+  categories (alphabetically). Duplicates are removed in case an
+  admin happened to re-define a built-in name.
+
+Pass any value from `categories` straight back as `category=` on
+`/v1/bills`. Treat the list as forward-compatible — new built-in
+categories may be added in future releases, and admins can add or
+remove custom categories at any time, so re-fetch this endpoint when
+populating a long-lived UI rather than caching the result indefinitely.
+
+**Errors.**
+
+- `401` — missing or invalid `X-Api-Key`.
+- `403` — the key is missing the `bills:read` scope.
