@@ -561,6 +561,7 @@ describe("GET /public-api/webhooks/deliveries/:id/audit (HTTP route)", () => {
   // still preserves a non-Latin error string round-trip through the
   // CSV body.
   it("delivery audit CSV begins with a UTF-8 BOM and preserves non-Latin bytes", async () => {
+    // (kept here alongside the legacy BOM test — see Task #482.)
     const d = seedReplayableDelivery({
       id: 830, subId: 23, orgId: 10, branchId: 5, url: baseUrl,
     });
@@ -606,5 +607,295 @@ describe("GET /public-api/webhooks/deliveries/:id/audit (HTTP route)", () => {
       "id,action,actor,timestamp,previous_status,previous_attempts,response_code,error",
     );
     expect(text).toContain(NON_LATIN_ERROR);
+  });
+});
+
+// ────────────────────────────────────────────────────────────────────────
+// Task #251 — End-to-end coverage for GET .../audit.csv
+//
+// The route reuses listDeliveryAudit() (and therefore its RBAC) so the
+// security shape is already proven by the audit-JSON tests above. What
+// we still need to pin is the CSV-only contract that the JSON route
+// can't tell us anything about: the exact header row + column order,
+// RFC4180 escaping of values containing commas / quotes / newlines (a
+// real partner error string can contain all three), the
+// Content-Type / Content-Disposition response headers the browser
+// uses to trigger a download, plus 400/404 status mapping at the
+// route layer.
+//
+// All cases inject audit rows directly into the in-memory store so we
+// can exercise edge-case payloads (commas, quoted quotes, embedded
+// CRLF, NULL response_code) without relying on a partner mock to
+// produce them.
+// ────────────────────────────────────────────────────────────────────────
+describe("GET /public-api/webhooks/deliveries/:id/audit.csv (HTTP route)", () => {
+  // Helper: parse one RFC4180 line into its raw fields so the
+  // assertions can target column-by-column instead of the whole line
+  // as a single string. Handles the only escaping the route emits:
+  // double-quote-wrapping with `""` for an inner quote, plus embedded
+  // commas / CR / LF inside the wrapped value.
+  function parseCsvLine(line: string): string[] {
+    const out: string[] = [];
+    let cur = "";
+    let inQuotes = false;
+    for (let i = 0; i < line.length; i++) {
+      const c = line[i]!;
+      if (inQuotes) {
+        if (c === '"') {
+          if (line[i + 1] === '"') { cur += '"'; i++; }
+          else { inQuotes = false; }
+        } else {
+          cur += c;
+        }
+      } else if (c === '"') {
+        inQuotes = true;
+      } else if (c === ",") {
+        out.push(cur); cur = "";
+      } else {
+        cur += c;
+      }
+    }
+    out.push(cur);
+    return out;
+  }
+
+  // Fetch the CSV as raw bytes so we can byte-compare the BOM and
+  // assert exact line breaks; supertest's default `res.text` lossily
+  // decodes and may strip the BOM.
+  async function getCsv(id: number | string) {
+    return await request(makeApp())
+      .get(`/api/public-api/webhooks/deliveries/${id}/audit.csv`)
+      .buffer(true)
+      .parse((response, cb) => {
+        const chunks: Buffer[] = [];
+        response.on("data", (c: Buffer) => chunks.push(c));
+        response.on("end", () => cb(null, Buffer.concat(chunks)));
+      });
+  }
+
+  it("returns 400 for a non-numeric :id", async () => {
+    const res = await getCsv("not-a-number");
+    expect(res.status).toBe(400);
+    // 400 path responds JSON, not CSV — confirm both fields.
+    const text = (res.body as Buffer).toString("utf8");
+    expect(JSON.parse(text).error).toBe("invalid_id");
+  });
+
+  it("returns 400 for a zero / negative :id", async () => {
+    const zero = await getCsv("0");
+    expect(zero.status).toBe(400);
+    const neg = await getCsv("-5");
+    expect(neg.status).toBe(400);
+  });
+
+  it("returns 404 for a delivery outside a branch admin's scope", async () => {
+    // Seed a delivery on branch 5, then act as a branch admin scoped
+    // to a different branch (6). The CSV route must look like a 404.
+    const d = seedReplayableDelivery({
+      id: 900, subId: 30, orgId: 10, branchId: 5, url: baseUrl,
+    });
+    auditRows.push({
+      id: nextAuditId++,
+      org_id: 10, branch_id: 5,
+      delivery_id: d.id, subscription_id: 30,
+      action: "manual_replay",
+      previous_status: "delivered", previous_attempts: 1,
+      actor_user_id: 7, response_code: 202, error: null,
+      created_at: "2026-04-01T10:00:00.000Z",
+    });
+
+    requestUser.role = "branch_admin";
+    requestUser.branchId = 6;
+    requestUser.allowedBranchIds = [6];
+
+    const res = await getCsv(d.id);
+    expect(res.status).toBe(404);
+    const text = (res.body as Buffer).toString("utf8");
+    expect(JSON.parse(text).error).toBe("not_found");
+  });
+
+  it("returns 404 when the delivery does not exist", async () => {
+    const res = await getCsv(999_999);
+    expect(res.status).toBe(404);
+    const text = (res.body as Buffer).toString("utf8");
+    expect(JSON.parse(text).error).toBe("not_found");
+  });
+
+  it("emits the correct Content-Type and Content-Disposition headers", async () => {
+    const d = seedReplayableDelivery({
+      id: 910, subId: 31, orgId: 10, branchId: 5, url: baseUrl,
+    });
+    // Empty audit history is fine — only headers are under test here.
+    const res = await getCsv(d.id);
+    expect(res.status).toBe(200);
+    expect(res.headers["content-type"]).toMatch(/^text\/csv\s*;\s*charset=utf-8$/i);
+    expect(res.headers["content-disposition"]).toBe(
+      `attachment; filename="delivery-${d.id}-audit.csv"`,
+    );
+  });
+
+  it("happy-path: emits header + one row per audit entry in chronological order", async () => {
+    const d = seedReplayableDelivery({
+      id: 920, subId: 32, orgId: 10, branchId: 5, url: baseUrl,
+    });
+    auditRows.push({
+      id: nextAuditId++,
+      org_id: 10, branch_id: 5,
+      delivery_id: d.id, subscription_id: 32,
+      action: "manual_retry",
+      previous_status: "failed", previous_attempts: 2,
+      actor_user_id: 7, response_code: 202, error: null,
+      created_at: "2026-04-01T09:00:00.000Z",
+    });
+    auditRows.push({
+      id: nextAuditId++,
+      org_id: 10, branch_id: 5,
+      delivery_id: d.id, subscription_id: 32,
+      action: "manual_replay",
+      previous_status: "delivered", previous_attempts: 3,
+      actor_user_id: 7, response_code: 500, error: "boom",
+      created_at: "2026-04-01T09:05:00.000Z",
+    });
+    auditRows.push({
+      id: nextAuditId++,
+      org_id: 10, branch_id: 5,
+      delivery_id: d.id, subscription_id: 32,
+      action: "manual_replay",
+      previous_status: "failed", previous_attempts: 4,
+      actor_user_id: null, response_code: null, error: null,
+      created_at: "2026-04-01T09:10:00.000Z",
+    });
+
+    const res = await getCsv(d.id);
+    expect(res.status).toBe(200);
+    const buf = res.body as Buffer;
+    // Strip the BOM, then split on `\n` (the route uses LF, not CRLF).
+    const text = buf.toString("utf8").replace(/^\uFEFF/, "");
+    const lines = text.split("\n");
+    expect(lines).toHaveLength(1 /* header */ + 3 /* rows */);
+
+    // Header row — exact column order is part of the contract since
+    // partner support tooling parses by index.
+    expect(lines[0]).toBe(
+      "id,action,actor,timestamp,previous_status,previous_attempts,response_code,error",
+    );
+
+    // Row 1 — manual_retry with a known actor (mock returns
+    // actor_name = null so the route falls back to "User #<id>").
+    const r1 = parseCsvLine(lines[1]!);
+    expect(r1[1]).toBe("manual_retry");
+    expect(r1[2]).toBe("User #7");
+    expect(r1[3]).toBe("2026-04-01T09:00:00.000Z");
+    expect(r1[4]).toBe("failed");
+    expect(r1[5]).toBe("2");
+    expect(r1[6]).toBe("202");
+    expect(r1[7]).toBe("");
+
+    // Row 2 — manual_replay with a real error string.
+    const r2 = parseCsvLine(lines[2]!);
+    expect(r2[1]).toBe("manual_replay");
+    expect(r2[2]).toBe("User #7");
+    expect(r2[6]).toBe("500");
+    expect(r2[7]).toBe("boom");
+
+    // Row 3 — system actor (actor_user_id NULL) with NULL response.
+    // The route must render the missing actor as "system" and the
+    // missing numeric columns as empty strings, NOT the literal
+    // "null" / "undefined".
+    const r3 = parseCsvLine(lines[3]!);
+    expect(r3[2]).toBe("system");
+    expect(r3[6]).toBe("");
+    expect(r3[7]).toBe("");
+  });
+
+  it("RFC4180-escapes commas, double quotes, CR and LF in error strings", async () => {
+    const d = seedReplayableDelivery({
+      id: 930, subId: 33, orgId: 10, branchId: 5, url: baseUrl,
+    });
+    // A single error message exercising all three RFC4180 trigger
+    // characters at once: comma (separator), double quote (quote
+    // doubling) and an embedded CRLF (must stay inside the quoted
+    // field instead of breaking the row in two).
+    const NASTY_ERROR =
+      'partner said: "503, try again",\nthen hung up\r\nplease retry';
+    auditRows.push({
+      id: nextAuditId++,
+      org_id: 10, branch_id: 5,
+      delivery_id: d.id, subscription_id: 33,
+      action: "manual_replay",
+      previous_status: "failed", previous_attempts: 1,
+      actor_user_id: 7, response_code: 503, error: NASTY_ERROR,
+      created_at: "2026-04-01T11:00:00.000Z",
+    });
+
+    const res = await getCsv(d.id);
+    expect(res.status).toBe(200);
+    const text = (res.body as Buffer).toString("utf8").replace(/^\uFEFF/, "");
+
+    // The header row uses `\n` as the separator. The value's embedded
+    // CR / LF must stay inside the wrapping quotes — so splitting on
+    // `\n` should yield "header + however many `\n` are inside the
+    // quoted error" and the first line is still the header.
+    const lines = text.split("\n");
+    expect(lines[0]).toBe(
+      "id,action,actor,timestamp,previous_status,previous_attempts,response_code,error",
+    );
+
+    // The full record (which spans multiple lines because of the
+    // embedded LF) is everything after the header. Re-join it and
+    // hand it to the RFC4180 parser to recover the original field.
+    const recordText = lines.slice(1).join("\n");
+    const fields = parseCsvLine(recordText);
+    expect(fields).toHaveLength(8);
+    expect(fields[1]).toBe("manual_replay");
+    expect(fields[6]).toBe("503");
+    // Round-trips byte-identical: every quote, comma, CR and LF in
+    // the original error message survives the CSV escape.
+    expect(fields[7]).toBe(NASTY_ERROR);
+
+    // Belt-and-braces: the raw bytes contain a `""` doubled quote
+    // (RFC4180's quote-escape) and the wrapped value lives inside a
+    // pair of literal double quotes.
+    expect(text).toContain('""');
+  });
+
+  it("only wraps fields that need escaping (plain values stay unquoted)", async () => {
+    // Confirms the route's csvEscape() applies the RFC4180 wrap
+    // ONLY when a value contains a comma / quote / CR / LF — every
+    // other field stays bare. This pins the contract that
+    // downstream parsers seeing `manual_replay` instead of
+    // `"manual_replay"` aren't getting an upstream regression.
+    const d = seedReplayableDelivery({
+      id: 940, subId: 34, orgId: 10, branchId: 5, url: baseUrl,
+    });
+    auditRows.push({
+      id: nextAuditId++,
+      org_id: 10, branch_id: 5,
+      delivery_id: d.id, subscription_id: 34,
+      action: "manual_replay",
+      previous_status: "failed", previous_attempts: 1,
+      actor_user_id: 7, response_code: 200, error: "plain text",
+      created_at: "2026-04-01T13:00:00.000Z",
+    });
+
+    const res = await getCsv(d.id);
+    expect(res.status).toBe(200);
+    const text = (res.body as Buffer).toString("utf8").replace(/^\uFEFF/, "");
+    const lines = text.split("\n");
+    expect(lines).toHaveLength(2);
+    // The data row must not contain ANY double quotes — none of its
+    // values has a special character so nothing should be wrapped.
+    expect(lines[1]!.includes('"')).toBe(false);
+    // And the columns split cleanly on plain commas.
+    expect(lines[1]!.split(",")).toEqual([
+      String(auditRows[0]!.id),
+      "manual_replay",
+      "User #7",
+      "2026-04-01T13:00:00.000Z",
+      "failed",
+      "1",
+      "200",
+      "plain text",
+    ]);
   });
 });
