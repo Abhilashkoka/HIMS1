@@ -2987,6 +2987,14 @@ type Tolerance = {
   total_tolerance_abs: number | string;
 };
 
+type ToleranceFieldKey =
+  | "qty_tolerance_pct"
+  | "qty_tolerance_abs"
+  | "price_tolerance_pct"
+  | "price_tolerance_abs"
+  | "total_tolerance_pct"
+  | "total_tolerance_abs";
+
 const TOL_FIELDS: { key: keyof Tolerance; label: string; suffix: string }[] = [
   { key: "qty_tolerance_pct", label: "Qty %", suffix: "%" },
   { key: "qty_tolerance_abs", label: "Qty Abs", suffix: "" },
@@ -2995,6 +3003,8 @@ const TOL_FIELDS: { key: keyof Tolerance; label: string; suffix: string }[] = [
   { key: "total_tolerance_pct", label: "Total %", suffix: "%" },
   { key: "total_tolerance_abs", label: "Total Abs", suffix: "" },
 ];
+
+type TolerancePutBody = { branch_id: number | null } & Record<ToleranceFieldKey, number | null>;
 
 type ToleranceHistory = {
   id: number;
@@ -3184,6 +3194,44 @@ function MatchTolerancesTab() {
       }
     } catch (e: any) {
       setMsg(e.message || "Network error");
+    }
+    setRestoringId(null);
+  };
+
+  const prevValueFor = (h: ToleranceHistory, key: ToleranceFieldKey): number | null => {
+    return h[`prev_${key}`];
+  };
+
+  const revertFromHistory = async (h: ToleranceHistory) => {
+    const scopeLabel = h.branch_id == null ? "the org defaults" : "this branch override";
+    if (!confirm(`Revert ${scopeLabel} to the previous values from this history row?`)) return;
+    setRestoringId(h.id);
+    setMsg(null);
+    try {
+      const body: TolerancePutBody = {
+        branch_id: h.branch_id,
+        qty_tolerance_pct: prevValueFor(h, "qty_tolerance_pct"),
+        qty_tolerance_abs: prevValueFor(h, "qty_tolerance_abs"),
+        price_tolerance_pct: prevValueFor(h, "price_tolerance_pct"),
+        price_tolerance_abs: prevValueFor(h, "price_tolerance_abs"),
+        total_tolerance_pct: prevValueFor(h, "total_tolerance_pct"),
+        total_tolerance_abs: prevValueFor(h, "total_tolerance_abs"),
+      };
+      const r = await authFetch(`${API}/api/finance/match-tolerances`, {
+        method: "PUT",
+        headers: { "Content-Type": "application/json", Authorization: `Bearer ${accessToken}` },
+        body: JSON.stringify(body),
+      });
+      if (r.ok) {
+        setMsg(h.branch_id == null ? "Org defaults reverted to previous values" : "Branch override reverted to previous values");
+        reload();
+        reloadHistory();
+      } else {
+        const e = await r.json().catch(() => ({} as { error?: string }));
+        setMsg(e.error || `Failed to revert (${r.status})`);
+      }
+    } catch (e: unknown) {
+      setMsg(e instanceof Error ? e.message : "Network error");
     }
     setRestoringId(null);
   };
@@ -3460,6 +3508,19 @@ function MatchTolerancesTab() {
                     const parts = diffParts(h);
                     const canRestore = h.action === "delete" && h.branch_id != null;
                     const alreadyExists = canRestore && overriddenIds.has(h.branch_id as number);
+                    const canRevert = h.action === "update";
+                    const currentForScope: Tolerance | undefined = canRevert
+                      ? (tolData?.records || []).find(r => r.branch_id === h.branch_id)
+                      : undefined;
+                    const matchesPrev = canRevert && currentForScope != null && TOL_FIELDS.every(f => {
+                      const fieldKey = f.key as ToleranceFieldKey;
+                      const prev = prevValueFor(h, fieldKey);
+                      const cur = currentForScope[fieldKey];
+                      const pn = prev == null ? null : Number(prev);
+                      const cn = cur === "" || cur == null ? null : Number(cur);
+                      return pn === cn;
+                    });
+                    const scopeMissing = canRevert && currentForScope == null;
                     return (
                       <tr key={h.id} className="border-b align-top">
                         <td className="py-1.5 px-2 whitespace-nowrap">{new Date(h.changed_at).toLocaleString()}</td>
@@ -3479,6 +3540,20 @@ function MatchTolerancesTab() {
                               title={alreadyExists ? "An override already exists for this branch" : "Re-create the branch override using these previous values"}
                               className="px-2 py-1 text-xs border border-primary text-primary rounded hover:bg-primary hover:text-white disabled:opacity-40 disabled:cursor-not-allowed disabled:hover:bg-transparent disabled:hover:text-primary"
                             >{restoringId === h.id ? "Restoring..." : "Restore"}</button>
+                          )}
+                          {canRevert && (
+                            <button
+                              onClick={() => revertFromHistory(h)}
+                              disabled={restoringId === h.id || matchesPrev || scopeMissing}
+                              title={
+                                scopeMissing
+                                  ? "This scope no longer exists; nothing to revert"
+                                  : matchesPrev
+                                    ? "Current values already match these previous values"
+                                    : "Re-save the previous values from this row"
+                              }
+                              className="px-2 py-1 text-xs border border-primary text-primary rounded hover:bg-primary hover:text-white disabled:opacity-40 disabled:cursor-not-allowed disabled:hover:bg-transparent disabled:hover:text-primary"
+                            >{restoringId === h.id ? "Reverting..." : "Revert"}</button>
                           )}
                         </td>
                       </tr>
