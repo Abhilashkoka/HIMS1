@@ -703,6 +703,139 @@ export function emitAdmissionTransferred(opts: {
   });
 }
 
+/**
+ * IPD advance deposits create payment receipts with `bill_id = NULL` because
+ * the money is collected before any patient bill exists. The bill-centric
+ * `billing.payment_received` / `billing.refunded` helpers therefore can't
+ * model them. This dedicated event lets connected billing/accounting
+ * systems book the inflow against the admission (or bed-blocking request)
+ * and later correlate it with the final patient bill produced at
+ * discharge — both share the same `admissionId`.
+ *
+ * Skipped silently when `amount` is zero, negative, or non-numeric so
+ * accidental no-op writes don't fan out. `eventId` keys on `depositId`
+ * for at-most-once delivery semantics.
+ */
+export function emitAdvanceDepositReceived(opts: {
+  orgId: number;
+  deposit: {
+    id: number;
+    deposit_number?: string | null;
+    deposit_type?: string | null;
+    patient_id?: number | null;
+    admission_id?: number | null;
+    bed_blocking_id?: number | null;
+    amount?: string | number | null;
+    payment_mode?: string | null;
+    payment_reference?: string | null;
+    created_at?: string | Date | null;
+  };
+  receipt?: {
+    id?: number | null;
+    receipt_number?: string | null;
+  } | null;
+  branchId?: number | null;
+  /**
+   * Running deposit-ledger balance after the entry was applied. Optional
+   * — only available for admission/top-up deposits where a ledger row is
+   * written; pre-admission (bed-blocking) deposits don't yet have an
+   * admission and pass `null`.
+   */
+  depositBalanceAfter?: string | number | null;
+}): void {
+  const d = opts.deposit;
+  const amount = d.amount == null ? 0 : Number(d.amount);
+  if (!Number.isFinite(amount) || amount <= 0) return;
+  const branch = opts.branchId == null ? null : Number(opts.branchId);
+  fire({
+    orgId: opts.orgId,
+    eventType: "ipd.advance_deposit.received",
+    eventId: `ipd.advance_deposit.received:${d.id}`,
+    sourceBranchId: branch,
+    payload: {
+      depositId: d.id,
+      depositNumber: d.deposit_number ?? null,
+      depositType: d.deposit_type ?? null,
+      patientId: d.patient_id ?? null,
+      admissionId: d.admission_id ?? null,
+      bedBlockingId: d.bed_blocking_id ?? null,
+      branchId: branch,
+      amount: String(amount),
+      paymentMode: d.payment_mode ?? null,
+      paymentReference: d.payment_reference ?? null,
+      receiptId: opts.receipt?.id ?? null,
+      receiptNumber: opts.receipt?.receipt_number ?? null,
+      depositBalanceAfter:
+        opts.depositBalanceAfter == null ? null : String(opts.depositBalanceAfter),
+      receivedAt: d.created_at
+        ? new Date(d.created_at).toISOString()
+        : new Date().toISOString(),
+    },
+  });
+}
+
+/**
+ * Companion to {@link emitAdvanceDepositReceived}: emits when an IPD
+ * deposit refund moves to `processed`, i.e. when the money actually
+ * leaves and a `refund` entry is written to `ipd_deposit_ledger`.
+ * Earlier lifecycle states (`requested`, `approved`) and the post-
+ * processing `collected` / `unclaimed` transitions don't change the
+ * deposit balance and so don't emit.
+ *
+ * Skipped when the refund amount is zero, null, or non-numeric.
+ * Negative inputs are normalised via {@link Math.abs} so the wire
+ * payload always carries a positive `amount` — mirroring the
+ * `billing.refunded` convention. `eventId` keys on the refund row id
+ * so retries on the `process` action can't double-fire.
+ */
+export function emitAdvanceDepositRefunded(opts: {
+  orgId: number;
+  refund: {
+    id: number;
+    admission_id?: number | null;
+    patient_id?: number | null;
+    refund_amount?: string | number | null;
+    refund_mode?: string | null;
+    refund_reference?: string | null;
+    reason?: string | null;
+    processed_by?: number | null;
+    processed_at?: string | Date | null;
+  };
+  branchId?: number | null;
+  /**
+   * Running deposit-ledger balance after the refund entry was applied.
+   * Floored at zero by the caller to mirror the ledger row.
+   */
+  depositBalanceAfter?: string | number | null;
+}): void {
+  const r = opts.refund;
+  const amount = r.refund_amount == null ? 0 : Math.abs(Number(r.refund_amount));
+  if (!Number.isFinite(amount) || amount <= 0) return;
+  const branch = opts.branchId == null ? null : Number(opts.branchId);
+  fire({
+    orgId: opts.orgId,
+    eventType: "ipd.advance_deposit.refunded",
+    eventId: `ipd.advance_deposit.refunded:${r.id}`,
+    sourceBranchId: branch,
+    payload: {
+      refundId: r.id,
+      admissionId: r.admission_id ?? null,
+      patientId: r.patient_id ?? null,
+      branchId: branch,
+      amount: String(amount),
+      refundMode: r.refund_mode ?? null,
+      refundReference: r.refund_reference ?? null,
+      reason: r.reason ?? null,
+      processedBy: r.processed_by ?? null,
+      depositBalanceAfter:
+        opts.depositBalanceAfter == null ? null : String(opts.depositBalanceAfter),
+      refundedAt: r.processed_at
+        ? new Date(r.processed_at).toISOString()
+        : new Date().toISOString(),
+    },
+  });
+}
+
 export function emitBillingPosted(opts: {
   orgId: number;
   bill: {

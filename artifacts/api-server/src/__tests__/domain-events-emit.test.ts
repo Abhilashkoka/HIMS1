@@ -40,6 +40,8 @@ import {
   emitAdmissionDischarged,
   emitAdmissionTransferred,
   deriveCareLevel,
+  emitAdvanceDepositReceived,
+  emitAdvanceDepositRefunded,
 } from "../services/public-api/domain-events";
 
 describe("domain-event emits", () => {
@@ -975,6 +977,191 @@ describe("more domain-event emits", () => {
     const arg = emitMock.mock.calls[0]![0]!;
     expect(arg.sourceBranchId).toBeNull();
     expect(arg.payload.branchId).toBeNull();
+  });
+
+  it("emits ipd.advance_deposit.received with stable eventId, branch, and correlation ids", async () => {
+    emitAdvanceDepositReceived({
+      orgId: 7,
+      deposit: {
+        id: 1234,
+        deposit_number: "ADV/2026/B3/0001",
+        deposit_type: "admission",
+        patient_id: 42,
+        admission_id: 88,
+        bed_blocking_id: null,
+        amount: "5000.00",
+        payment_mode: "upi",
+        payment_reference: "TXN-XYZ",
+        created_at: new Date("2026-04-23T11:00:00Z"),
+      },
+      receipt: { id: 9001, receipt_number: "RCP/2026/B3/0044" },
+      branchId: 3,
+      depositBalanceAfter: "5000",
+    });
+    await Promise.resolve();
+    expect(emitMock).toHaveBeenCalledTimes(1);
+    const arg = emitMock.mock.calls[0]![0]!;
+    expect(arg.orgId).toBe(7);
+    expect(arg.eventType).toBe("ipd.advance_deposit.received");
+    expect(arg.eventId).toBe("ipd.advance_deposit.received:1234");
+    expect(arg.sourceBranchId).toBe(3);
+    expect(arg.payload).toMatchObject({
+      depositId: 1234,
+      depositNumber: "ADV/2026/B3/0001",
+      depositType: "admission",
+      patientId: 42,
+      admissionId: 88,
+      bedBlockingId: null,
+      branchId: 3,
+      amount: "5000",
+      paymentMode: "upi",
+      paymentReference: "TXN-XYZ",
+      receiptId: 9001,
+      receiptNumber: "RCP/2026/B3/0044",
+      depositBalanceAfter: "5000",
+      receivedAt: "2026-04-23T11:00:00.000Z",
+    });
+    expect(JSON.stringify(arg.payload)).not.toMatch(
+      /aadhaar|phone|address|email|patientName|cardNumber|pan/i,
+    );
+  });
+
+  it("emits ipd.advance_deposit.received for pre-admission (bed-blocking) deposits with null admissionId", async () => {
+    emitAdvanceDepositReceived({
+      orgId: 7,
+      deposit: {
+        id: 1235,
+        deposit_number: "ADV/2026/B3/0002",
+        deposit_type: "pre_admission",
+        patient_id: 42,
+        admission_id: null,
+        bed_blocking_id: 17,
+        amount: 2500,
+        payment_mode: "cash",
+      },
+      receipt: { id: 9002, receipt_number: "RCP/2026/B3/0045" },
+      branchId: 3,
+      depositBalanceAfter: null,
+    });
+    await Promise.resolve();
+    const arg = emitMock.mock.calls[0]![0]!;
+    expect(arg.payload).toMatchObject({
+      depositId: 1235,
+      depositType: "pre_admission",
+      admissionId: null,
+      bedBlockingId: 17,
+      amount: "2500",
+      depositBalanceAfter: null,
+    });
+  });
+
+  it("skips ipd.advance_deposit.received when amount is zero, negative, or null", async () => {
+    emitAdvanceDepositReceived({
+      orgId: 7,
+      deposit: { id: 1, amount: "0" } as any,
+    });
+    emitAdvanceDepositReceived({
+      orgId: 7,
+      deposit: { id: 2, amount: -10 } as any,
+    });
+    emitAdvanceDepositReceived({
+      orgId: 7,
+      deposit: { id: 3, amount: null } as any,
+    });
+    await Promise.resolve();
+    expect(emitMock).not.toHaveBeenCalled();
+  });
+
+  it("uses depositId as ipd.advance_deposit.received eventId for idempotency", async () => {
+    const opts = {
+      orgId: 7,
+      deposit: { id: 1234, amount: "5000" } as any,
+      branchId: 3,
+    };
+    emitAdvanceDepositReceived(opts);
+    emitAdvanceDepositReceived(opts);
+    await Promise.resolve();
+    expect(emitMock).toHaveBeenCalledTimes(2);
+    expect(emitMock.mock.calls[0]![0]!.eventId).toBe("ipd.advance_deposit.received:1234");
+    expect(emitMock.mock.calls[1]![0]!.eventId).toBe("ipd.advance_deposit.received:1234");
+  });
+
+  it("emits ipd.advance_deposit.refunded with positive amount, processed_at, and post-balance", async () => {
+    emitAdvanceDepositRefunded({
+      orgId: 7,
+      refund: {
+        id: 55,
+        admission_id: 88,
+        patient_id: 42,
+        refund_amount: "1500.00",
+        refund_mode: "bank_transfer",
+        refund_reference: "NEFT-001",
+        reason: "Excess deposit after discharge",
+        processed_by: 27,
+        processed_at: new Date("2026-04-25T09:30:00Z"),
+      },
+      branchId: 3,
+      depositBalanceAfter: "0",
+    });
+    await Promise.resolve();
+    expect(emitMock).toHaveBeenCalledTimes(1);
+    const arg = emitMock.mock.calls[0]![0]!;
+    expect(arg.eventType).toBe("ipd.advance_deposit.refunded");
+    expect(arg.eventId).toBe("ipd.advance_deposit.refunded:55");
+    expect(arg.sourceBranchId).toBe(3);
+    expect(arg.payload).toMatchObject({
+      refundId: 55,
+      admissionId: 88,
+      patientId: 42,
+      branchId: 3,
+      amount: "1500",
+      refundMode: "bank_transfer",
+      refundReference: "NEFT-001",
+      reason: "Excess deposit after discharge",
+      processedBy: 27,
+      depositBalanceAfter: "0",
+      refundedAt: "2026-04-25T09:30:00.000Z",
+    });
+    expect(JSON.stringify(arg.payload)).not.toMatch(
+      /aadhaar|phone|address|email|patientName|cardNumber|pan/i,
+    );
+  });
+
+  it("normalises negative refund_amount into positive amount", async () => {
+    emitAdvanceDepositRefunded({
+      orgId: 7,
+      refund: { id: 56, admission_id: 88, patient_id: 42, refund_amount: "-500.00" } as any,
+      branchId: 3,
+    });
+    await Promise.resolve();
+    expect(emitMock.mock.calls[0]![0]!.payload.amount).toBe("500");
+  });
+
+  it("skips ipd.advance_deposit.refunded when refund_amount is zero or null", async () => {
+    emitAdvanceDepositRefunded({
+      orgId: 7,
+      refund: { id: 56, refund_amount: "0" } as any,
+    });
+    emitAdvanceDepositRefunded({
+      orgId: 7,
+      refund: { id: 57, refund_amount: null } as any,
+    });
+    await Promise.resolve();
+    expect(emitMock).not.toHaveBeenCalled();
+  });
+
+  it("uses refundId as ipd.advance_deposit.refunded eventId for idempotency", async () => {
+    const opts = {
+      orgId: 7,
+      refund: { id: 55, refund_amount: "1500" } as any,
+      branchId: 3,
+    };
+    emitAdvanceDepositRefunded(opts);
+    emitAdvanceDepositRefunded(opts);
+    await Promise.resolve();
+    expect(emitMock).toHaveBeenCalledTimes(2);
+    expect(emitMock.mock.calls[0]![0]!.eventId).toBe("ipd.advance_deposit.refunded:55");
+    expect(emitMock.mock.calls[1]![0]!.eventId).toBe("ipd.advance_deposit.refunded:55");
   });
 
   it("does not block / does not throw if emitEvent rejects", async () => {

@@ -360,6 +360,82 @@ translate the raw `cancelled_by` user id themselves. Both fields are
 `null` on receipts that have never been cancelled, and on cancelled
 receipts whose `cancelled_by` user record is missing.
 
+### `ipd.advance_deposit.received`  *(branch)*
+
+Fires when an IPD advance deposit is collected — covers all three
+intake paths: pre-admission deposits against a bed-blocking request
+(`POST /ipd/bed-blocking/:id/pay`), the initial admission deposit
+(`POST /ipd/deposits`), and subsequent top-ups
+(`POST /ipd/deposits/topup`). Unlike `billing.payment_received`,
+these receipts have `bill_id = NULL` because the patient bill does
+not exist yet at the time of collection — partners should book the
+inflow against the admission and reconcile against the final bill
+that lands at discharge (both share the same `admissionId`).
+
+```json
+{
+  "depositId": 1234,
+  "depositNumber": "ADV/2026/B3/0001",
+  "depositType": "admission",
+  "patientId": 4821,
+  "admissionId": 88,
+  "bedBlockingId": null,
+  "branchId": 3,
+  "amount": "5000.00",
+  "paymentMode": "upi",
+  "paymentReference": "TXN-XYZ",
+  "receiptId": 9001,
+  "receiptNumber": "RCP/2026/B3/0044",
+  "depositBalanceAfter": "5000",
+  "receivedAt": "2026-04-23T11:00:00.000Z"
+}
+```
+
+`depositType` is one of `pre_admission`, `admission`, or `topup`.
+Pre-admission deposits carry `admissionId: null` and a non-null
+`bedBlockingId` — once the patient is admitted, subsequent
+`admission.created` events will share the same `patientId`.
+`depositBalanceAfter` is the running ledger balance after the entry
+is applied; it is `null` for pre-admission deposits because no
+admission ledger exists yet. Receipts with non-positive amounts are
+skipped. The `eventId` is `ipd.advance_deposit.received:<depositId>`,
+so retries deliver the same id and consumers can dedupe.
+
+### `ipd.advance_deposit.refunded`  *(branch)*
+
+Fires when an IPD advance deposit refund is processed — i.e. the
+refund row transitions from `approved` to `processed` via
+`PATCH /ipd/refunds/:id` with `action: "process"`. This is the
+moment the money actually leaves and a `refund` entry is written to
+the deposit ledger; the earlier `requested` / `approved` lifecycle
+states and the post-processing `collected` / `unclaimed` transitions
+do not change the deposit balance and are not emitted.
+
+```json
+{
+  "refundId": 55,
+  "admissionId": 88,
+  "patientId": 4821,
+  "branchId": 3,
+  "amount": "1500.00",
+  "refundMode": "bank_transfer",
+  "refundReference": "NEFT-001",
+  "reason": "Excess deposit after discharge",
+  "processedBy": 27,
+  "depositBalanceAfter": "0",
+  "refundedAt": "2026-04-25T09:30:00.000Z"
+}
+```
+
+`amount` is the absolute value of the refunded amount (always
+positive — negative inputs are normalised to mirror the
+`billing.refunded` convention). `depositBalanceAfter` is the running
+ledger balance after the refund row is applied, floored at zero to
+mirror the ledger. Refunds with a zero, null, or non-numeric amount
+are skipped. The `eventId` is `ipd.advance_deposit.refunded:<refundId>`,
+keyed off the refund row so re-deliveries on retried `process`
+actions are idempotent.
+
 ### `visit.cancelled`  *(branch)*
 
 Fires when an OPD visit transitions to status `cancelled`. Same

@@ -16,6 +16,7 @@ import {
 } from "@workspace/db";
 import { paramId } from "../lib/query";
 import { resolveRequestBranchScope, branchScopeRawClause, patientInScope, admissionInScope } from "../lib/branch-scope";
+import { emitAdvanceDepositReceived, emitAdvanceDepositRefunded } from "../services/public-api/domain-events";
 
 const router: IRouter = Router();
 
@@ -327,6 +328,25 @@ router.post("/ipd/bed-blocking/:id/pay", requireAuth, requireRbac("ipd",null,nul
       patientId: request.patientId,
     }).where(eq(bedsTable.id, request.bedId));
 
+    emitAdvanceDepositReceived({
+      orgId: Number(req.user?.orgId ?? 0),
+      deposit: {
+        id: deposit.id,
+        deposit_number: deposit.depositNumber,
+        deposit_type: deposit.depositType,
+        patient_id: deposit.patientId,
+        admission_id: deposit.admissionId,
+        bed_blocking_id: deposit.bedBlockingId,
+        amount: deposit.amount,
+        payment_mode: deposit.paymentMode,
+        payment_reference: deposit.paymentReference,
+        created_at: deposit.createdAt,
+      },
+      receipt: { id: receiptId, receipt_number: receiptNumber },
+      branchId: req.user?.branchId ?? null,
+      depositBalanceAfter: null,
+    });
+
     res.json({
       request: { ...request, status: "BED_BLOCKED", advanceCollected: String(payAmount) },
       deposit: { ...deposit, receiptId },
@@ -463,9 +483,11 @@ router.post("/ipd/deposits", requireAuth, requireRbac("ipd",null,null,"create"),
 
     await db.update(ipdAdvanceDepositsTable).set({ receiptId }).where(eq(ipdAdvanceDepositsTable.id, deposit.id));
 
+    let depositBalanceAfter: number | null = null;
     if (admissionId) {
       const currentBalance = await getDepositBalance(admissionId);
       const newBalance = currentBalance + Number(amount);
+      depositBalanceAfter = newBalance;
 
       await db.insert(ipdDepositLedgerTable).values({
         admissionId,
@@ -480,6 +502,25 @@ router.post("/ipd/deposits", requireAuth, requireRbac("ipd",null,null,"create"),
         createdBy: req.user?.userId || null,
       });
     }
+
+    emitAdvanceDepositReceived({
+      orgId: Number(req.user?.orgId ?? 0),
+      deposit: {
+        id: deposit.id,
+        deposit_number: deposit.depositNumber,
+        deposit_type: deposit.depositType,
+        patient_id: deposit.patientId,
+        admission_id: deposit.admissionId,
+        bed_blocking_id: deposit.bedBlockingId,
+        amount: deposit.amount,
+        payment_mode: deposit.paymentMode,
+        payment_reference: deposit.paymentReference,
+        created_at: deposit.createdAt,
+      },
+      receipt: { id: receiptId, receipt_number: receiptNumber },
+      branchId: req.user?.branchId ?? null,
+      depositBalanceAfter,
+    });
 
     res.status(201).json({ ...deposit, receiptId, receiptNumber });
   } catch (err: unknown) {
@@ -593,6 +634,25 @@ router.post("/ipd/deposits/topup", requireAuth, requireRbac("ipd",null,null,"cre
       referenceType: "deposit",
       referenceId: deposit.id,
       createdBy: req.user?.userId || null,
+    });
+
+    emitAdvanceDepositReceived({
+      orgId: Number(req.user?.orgId ?? 0),
+      deposit: {
+        id: deposit.id,
+        deposit_number: deposit.depositNumber,
+        deposit_type: deposit.depositType,
+        patient_id: deposit.patientId,
+        admission_id: deposit.admissionId,
+        bed_blocking_id: deposit.bedBlockingId,
+        amount: deposit.amount,
+        payment_mode: deposit.paymentMode,
+        payment_reference: deposit.paymentReference,
+        created_at: deposit.createdAt,
+      },
+      receipt: { id: receiptId, receipt_number: receiptNumber },
+      branchId: req.user?.branchId ?? null,
+      depositBalanceAfter: newBalance,
     });
 
     res.status(201).json({ deposit: { ...deposit, receiptId, receiptNumber }, newBalance });
@@ -1019,17 +1079,35 @@ router.patch("/ipd/refunds/:id", requireAuth, requireRbac("ipd",null,null,"edit"
 
       const currentBalance = await getDepositBalance(refund.admissionId);
       const newBalance = currentBalance - Number(refund.refundAmount);
+      const ledgerBalance = Math.max(0, newBalance);
 
       await db.insert(ipdDepositLedgerTable).values({
         admissionId: refund.admissionId,
         patientId: refund.patientId,
         entryType: "refund",
         amount: String(refund.refundAmount),
-        runningBalance: String(Math.max(0, newBalance)),
+        runningBalance: String(ledgerBalance),
         description: `Refund processed via ${refundMode || refund.refundMode || "cash"}`,
         referenceType: "refund",
         referenceId: refund.id,
         createdBy: userId,
+      });
+
+      emitAdvanceDepositRefunded({
+        orgId: Number(req.user?.orgId ?? 0),
+        refund: {
+          id: updated.id,
+          admission_id: updated.admissionId,
+          patient_id: updated.patientId,
+          refund_amount: updated.refundAmount,
+          refund_mode: updated.refundMode,
+          refund_reference: updated.refundReference,
+          reason: updated.reason,
+          processed_by: updated.processedBy,
+          processed_at: updated.processedAt,
+        },
+        branchId: req.user?.branchId ?? null,
+        depositBalanceAfter: ledgerBalance,
       });
 
       res.json(updated);
