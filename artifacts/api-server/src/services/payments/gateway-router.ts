@@ -15,6 +15,7 @@ import {
   type PaymentsGatewaySettings,
 } from "@workspace/db";
 import { razorpayAdapter } from "./razorpay-adapter";
+import { stripeAdapter } from "./stripe-adapter";
 import {
   MissingSecretError,
   readSecret,
@@ -24,9 +25,7 @@ import type { GatewayAdapter, GatewayCredentials } from "./types";
 
 const ADAPTERS: Record<PaymentGateway, GatewayAdapter | null> = {
   razorpay: razorpayAdapter,
-  // Stripe lands in the follow-up task. The DB row + admin UI for it is
-  // already wired up; only the adapter is missing.
-  stripe: null,
+  stripe: stripeAdapter,
 };
 
 export function getAdapter(gateway: PaymentGateway): GatewayAdapter | null {
