@@ -15,6 +15,7 @@ import { Router, type IRouter } from "express";
 import { and, asc, eq, sql } from "drizzle-orm";
 import {
   db,
+  authBranchesTable,
   paymentIntentsTable,
   paymentRefundsTable,
   paymentTransactionsTable,
@@ -94,28 +95,108 @@ function publicSettings(row: typeof paymentsGatewaySettingsTable.$inferSelect) {
 // Admin: list + upsert + verify gateway settings
 // ---------------------------------------------------------------------------
 
+/**
+ * Parse the `?branchId=` query param into our scope tri-state:
+ *   - missing or `org`  → `null`  (org-wide / "all branches" default config)
+ *   - any positive int  → the branch id (branch-scoped override)
+ *   - anything else     → throw (caller turns into 400)
+ *
+ * We deliberately accept the literal string "org" so the frontend can pass it
+ * explicitly and we don't have to rely on omitting the param. That makes the
+ * intent obvious from the URL when debugging.
+ */
+function parseBranchScopeQuery(q: unknown): number | null {
+  if (q == null || q === "" || q === "org") return null;
+  // Accept only string/number that parse to a positive int. Reject "1.5",
+  // "1abc", "-1", "0", "[1,2]", etc — any of these would otherwise become
+  // a junk lookup and be silently treated as 1 by `Number()`.
+  if (typeof q !== "string" && typeof q !== "number") {
+    throw new Error(`Invalid branchId "${String(q)}" — expected a positive integer or "org".`);
+  }
+  const s = String(q).trim();
+  if (!/^\d+$/.test(s)) {
+    throw new Error(`Invalid branchId "${String(q)}" — expected a positive integer or "org".`);
+  }
+  const n = Number(s);
+  if (!Number.isInteger(n) || n <= 0) {
+    throw new Error(`Invalid branchId "${String(q)}" — expected a positive integer or "org".`);
+  }
+  return n;
+}
+
+/**
+ * Throws (caught by callers and turned into 403/404) if the supplied branch
+ * doesn't belong to this org. Org-wide scope (null) is always allowed.
+ *
+ * Without this check, an admin in org A could pass `branchId=<branch-from-org-B>`
+ * and read or write that branch's payment-gateway settings — `auth_branches.id`
+ * is globally unique but the FK on `payments_gateway_settings.branch_id`
+ * doesn't enforce that branch.org_id == settings.org_id, so the database
+ * would happily accept the cross-tenant write. Belt-and-braces at the
+ * route layer.
+ */
+async function assertBranchInOrg(orgId: number, branchId: number | null): Promise<void> {
+  if (branchId == null) return;
+  const found = await db
+    .select({ id: authBranchesTable.id })
+    .from(authBranchesTable)
+    .where(and(eq(authBranchesTable.id, branchId), eq(authBranchesTable.orgId, orgId)))
+    .limit(1);
+  if (found.length === 0) {
+    const err = new Error(`Branch ${branchId} not found in this org.`) as Error & { status?: number };
+    err.status = 404;
+    throw err;
+  }
+}
+
+function gatewayDefaultCurrencies(g: PaymentGateway): string[] {
+  if (g === "razorpay") return ["INR"];
+  return ["USD", "EUR", "GBP", "AED"];
+}
+
 router.get("/payments/gateways", requireAuth, requireRbac("admin", null, null, "view"), async (req, res): Promise<void> => {
   const orgId = getOrgId(req);
+  let branchScope: number | null;
+  try {
+    branchScope = parseBranchScopeQuery(req.query.branchId);
+    await assertBranchInOrg(orgId, branchScope);
+  } catch (e: unknown) {
+    const status = (e as { status?: number })?.status ?? 400;
+    res.status(status).json({ error: e instanceof Error ? e.message : "Invalid branchId" });
+    return;
+  }
+
+  // Scope rows to the requested branch (or org-wide when null). We explicitly
+  // do NOT mix branch-scoped rows into the org-wide view here — the picker on
+  // the admin page narrows the view, and the summary endpoint provides the
+  // cross-branch matrix when the admin needs to see everything at once.
   const rows = await db
     .select()
     .from(paymentsGatewaySettingsTable)
-    .where(eq(paymentsGatewaySettingsTable.orgId, orgId))
-    .orderBy(asc(paymentsGatewaySettingsTable.gateway), asc(paymentsGatewaySettingsTable.branchId));
-  // Always show every supported gateway, even if no row exists yet, so the
-  // admin UI can render "Not configured" cards for both Razorpay and Stripe.
+    .where(
+      and(
+        eq(paymentsGatewaySettingsTable.orgId, orgId),
+        branchScope == null
+          ? sql`${paymentsGatewaySettingsTable.branchId} IS NULL`
+          : eq(paymentsGatewaySettingsTable.branchId, branchScope),
+      ),
+    )
+    .orderBy(asc(paymentsGatewaySettingsTable.gateway));
+
   const byGateway = new Map<string, ReturnType<typeof publicSettings>>();
-  for (const row of rows) byGateway.set(row.gateway + ":" + (row.branchId ?? "org"), publicSettings(row));
+  for (const row of rows) byGateway.set(row.gateway, publicSettings(row));
   const supported = listSupportedGateways();
+  // Always emit one card per supported gateway — even if no row exists yet —
+  // so the admin UI can render "Not configured" placeholders.
   const all: ReturnType<typeof publicSettings>[] = [];
   for (const g of PAYMENT_GATEWAYS) {
-    const key = g + ":org";
-    if (byGateway.has(key)) {
-      all.push(byGateway.get(key)!);
+    if (byGateway.has(g)) {
+      all.push(byGateway.get(g)!);
     } else {
       all.push({
         id: 0,
         orgId,
-        branchId: null,
+        branchId: branchScope,
         gateway: g,
         enabled: false,
         mode: "test",
@@ -125,7 +206,7 @@ router.get("/payments/gateways", requireAuth, requireRbac("admin", null, null, "
         secretPresent: false,
         webhookSecretRef: null,
         webhookSecretPresent: false,
-        defaultForCurrencies: g === "razorpay" ? ["INR"] : ["USD", "EUR", "GBP", "AED"],
+        defaultForCurrencies: gatewayDefaultCurrencies(g),
         captureMode: "automatic",
         lastVerifiedAt: null,
         lastVerifiedStatus: null,
@@ -135,12 +216,78 @@ router.get("/payments/gateways", requireAuth, requireRbac("admin", null, null, "
         implemented: supported.includes(g),
       });
     }
-    // Also surface any branch-scoped overrides as separate rows.
-    for (const row of rows) {
-      if (row.gateway === g && row.branchId != null) all.push(publicSettings(row));
-    }
   }
-  res.json({ gateways: all, supportedNow: supported });
+  res.json({ gateways: all, supportedNow: supported, scope: { branchId: branchScope } });
+});
+
+/**
+ * Cross-branch summary. Returns one row per (branch × gateway) showing the
+ * configured / enabled / verified state — used by the admin page's overview
+ * table so finance can see at a glance which branches have which gateways
+ * live, without clicking through every branch in the picker.
+ *
+ * Branches with NO configured gateways still appear in the matrix (we list
+ * every active branch from `auth_branches`), so the admin can immediately
+ * spot a branch that hasn't been set up yet. The `org` pseudo-branch sits at
+ * the top and represents the org-wide fallback row.
+ */
+router.get("/payments/gateways/summary", requireAuth, requireRbac("admin", null, null, "view"), async (req, res): Promise<void> => {
+  const orgId = getOrgId(req);
+
+  const settingsRows = await db
+    .select()
+    .from(paymentsGatewaySettingsTable)
+    .where(eq(paymentsGatewaySettingsTable.orgId, orgId));
+
+  // Active branches in THIS org only. The org_id filter is mandatory — without
+  // it an admin in org A would see (and could click into) branches belonging
+  // to org B, which is a tenant-isolation break. The earlier raw-SQL version
+  // omitted this filter; the typed query makes it impossible to forget.
+  const branchRowsTyped = await db
+    .select({
+      id: authBranchesTable.id,
+      name: authBranchesTable.name,
+      code: authBranchesTable.code,
+    })
+    .from(authBranchesTable)
+    .where(and(eq(authBranchesTable.orgId, orgId), eq(authBranchesTable.isActive, true)))
+    .orderBy(asc(authBranchesTable.id));
+  const branches = branchRowsTyped.map((r) => ({ id: r.id, name: r.name, code: r.code }));
+
+  type Cell = {
+    gateway: PaymentGateway;
+    enabled: boolean;
+    mode: "test" | "live";
+    lastVerifiedStatus: "ok" | "failed" | null;
+    lastVerifiedAt: string | null;
+    defaultForCurrencies: string[];
+    configured: boolean; // a row exists at all
+  };
+
+  const buildRow = (branchId: number | null) => {
+    const cells: Cell[] = [];
+    for (const g of PAYMENT_GATEWAYS) {
+      const r = settingsRows.find((s) => s.gateway === g && (s.branchId ?? null) === branchId);
+      cells.push({
+        gateway: g,
+        enabled: !!r?.enabled,
+        mode: (r?.mode === "live" ? "live" : "test"),
+        lastVerifiedStatus: (r?.lastVerifiedStatus as "ok" | "failed" | null) ?? null,
+        lastVerifiedAt: r?.lastVerifiedAt ? new Date(r.lastVerifiedAt as unknown as Date).toISOString() : null,
+        defaultForCurrencies: r?.defaultForCurrencies ?? [],
+        configured: !!r,
+      });
+    }
+    return cells;
+  };
+
+  res.json({
+    rows: [
+      { scope: "org" as const, branchId: null, name: "Org-wide default", code: "ORG", cells: buildRow(null) },
+      ...branches.map((b) => ({ scope: "branch" as const, branchId: b.id, name: b.name, code: b.code, cells: buildRow(b.id) })),
+    ],
+    supportedNow: listSupportedGateways(),
+  });
 });
 
 router.put("/payments/gateways/:gateway", requireAuth, requireRbac("admin", null, null, "edit"), async (req, res): Promise<void> => {
@@ -151,8 +298,20 @@ router.put("/payments/gateways/:gateway", requireAuth, requireRbac("admin", null
   }
   const orgId = getOrgId(req);
   const userId = (req as any).user?.userId ?? null;
-  const branchIdRaw = (req.body?.branchId as number | null | undefined) ?? null;
-  const branchId = branchIdRaw == null ? null : Number(branchIdRaw);
+  // Strict parse + tenant-ownership check on the supplied branch. We can't
+  // trust an integer cast alone — the FK on payments_gateway_settings does
+  // not enforce that branch.org_id == settings.org_id, so a malicious or
+  // bug-generated branchId from another org would otherwise be quietly
+  // accepted.
+  let branchId: number | null;
+  try {
+    branchId = parseBranchScopeQuery(req.body?.branchId);
+    await assertBranchInOrg(orgId, branchId);
+  } catch (e: unknown) {
+    const status = (e as { status?: number })?.status ?? 400;
+    res.status(status).json({ error: e instanceof Error ? e.message : "Invalid branchId" });
+    return;
+  }
 
   const enabled = !!req.body?.enabled;
   const mode = req.body?.mode === "live" ? "live" : "test";
@@ -242,6 +401,45 @@ router.put("/payments/gateways/:gateway", requireAuth, requireRbac("admin", null
     return;
   }
 
+  // Currency-default conflict check. Within a single scope (a specific branch
+  // OR the org-wide row), no two enabled gateways may claim the same currency
+  // as a default — otherwise `resolveGateway` would pick non-deterministically
+  // (it falls back to ordering by id desc) and bills would settle to whichever
+  // merchant happened to win the tie. We only block when this row is enabled
+  // (or being enabled) AND another enabled row in the same scope already has
+  // an overlapping currency. Disabled rows can hold any currency list.
+  if (enabled && defaultForCurrencies.length > 0) {
+    const peers = await db
+      .select()
+      .from(paymentsGatewaySettingsTable)
+      .where(
+        and(
+          eq(paymentsGatewaySettingsTable.orgId, orgId),
+          eq(paymentsGatewaySettingsTable.enabled, true),
+          branchId == null
+            ? sql`${paymentsGatewaySettingsTable.branchId} IS NULL`
+            : eq(paymentsGatewaySettingsTable.branchId, branchId),
+        ),
+      );
+    for (const p of peers) {
+      if (p.gateway === gateway) continue; // self
+      const overlap = (p.defaultForCurrencies ?? []).filter((c) => defaultForCurrencies.includes(c));
+      if (overlap.length > 0) {
+        const scopeLabel = branchId == null ? "the org-wide default" : `this branch`;
+        res.status(409).json({
+          error:
+            `Currency conflict: ${p.gateway} is already the default for ${overlap.join(", ")} in ${scopeLabel}. ` +
+            `Either remove ${overlap.join(", ")} from this gateway's default currencies, ` +
+            `or disable ${p.gateway} first so this gateway can take over.`,
+          code: "CURRENCY_CONFLICT",
+          conflictingGateway: p.gateway,
+          conflictingCurrencies: overlap,
+        });
+        return;
+      }
+    }
+  }
+
   let row;
   if (existing.length > 0) {
     [row] = await db
@@ -296,7 +494,18 @@ router.post("/payments/gateways/:gateway/verify", requireAuth, requireRbac("admi
   const gateway = String(req.params.gateway);
   if (!isKnownGateway(gateway)) { res.status(400).json({ error: "Unknown gateway" }); return; }
   const orgId = getOrgId(req);
-  const branchIdRaw = (req.body?.branchId as number | null | undefined) ?? null;
+  // Same strict parse + ownership check as PUT — verify writes to
+  // lastVerifiedAt/lastVerifiedStatus on the row, so a foreign branch's
+  // status would otherwise be mutable from another org.
+  let verifyBranchId: number | null;
+  try {
+    verifyBranchId = parseBranchScopeQuery(req.body?.branchId);
+    await assertBranchInOrg(orgId, verifyBranchId);
+  } catch (e: unknown) {
+    const status = (e as { status?: number })?.status ?? 400;
+    res.status(status).json({ error: e instanceof Error ? e.message : "Invalid branchId" });
+    return;
+  }
 
   const [row] = await db
     .select()
@@ -305,9 +514,9 @@ router.post("/payments/gateways/:gateway/verify", requireAuth, requireRbac("admi
       and(
         eq(paymentsGatewaySettingsTable.orgId, orgId),
         eq(paymentsGatewaySettingsTable.gateway, gateway),
-        branchIdRaw == null
+        verifyBranchId == null
           ? sql`${paymentsGatewaySettingsTable.branchId} IS NULL`
-          : eq(paymentsGatewaySettingsTable.branchId, Number(branchIdRaw)),
+          : eq(paymentsGatewaySettingsTable.branchId, verifyBranchId),
       ),
     );
   if (!row) { res.status(404).json({ error: "Settings row not found — save the configuration first." }); return; }

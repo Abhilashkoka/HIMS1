@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useMemo, useState } from "react";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import { authFetch } from "@/lib/authFetch";
 import { useToast } from "@/hooks/use-toast";
@@ -20,6 +20,9 @@ import {
   KeyRound,
   Loader2,
   ExternalLink,
+  Building2,
+  Network,
+  XCircle,
 } from "lucide-react";
 
 const API = import.meta.env.VITE_API_URL || "/api";
@@ -51,6 +54,35 @@ interface GatewayRow {
 interface ListResponse {
   gateways: GatewayRow[];
   supportedNow: string[];
+  scope: { branchId: number | null };
+}
+
+interface SummaryRow {
+  scope: "org" | "branch";
+  branchId: number | null;
+  name: string;
+  code: string;
+  cells: Array<{
+    gateway: "razorpay" | "stripe";
+    enabled: boolean;
+    mode: "test" | "live";
+    lastVerifiedStatus: "ok" | "failed" | null;
+    lastVerifiedAt: string | null;
+    defaultForCurrencies: string[];
+    configured: boolean;
+  }>;
+}
+
+interface SummaryResponse {
+  rows: SummaryRow[];
+  supportedNow: string[];
+}
+
+interface BranchRow {
+  id: number;
+  name: string;
+  code: string;
+  isActive?: boolean;
 }
 
 const GATEWAY_META: Record<
@@ -88,26 +120,74 @@ const GATEWAY_META: Record<
   },
 };
 
+/**
+ * Suggested env-var names get a per-branch suffix so admins can keep one env
+ * var per (gateway × branch). The org-wide row keeps the bare name (no
+ * suffix) because it's the global default. We slugify the branch code into
+ * uppercase + underscores; e.g. branch code "north-wing" → "NORTH_WING" →
+ * `RAZORPAY_KEY_SECRET_NORTH_WING`.
+ *
+ * The admin can always override the suggestion in the input — this is just a
+ * convention to avoid every branch typing into the same global secret by
+ * accident.
+ */
+function suggestSecretRef(base: string, branch: BranchRow | null): string {
+  if (!branch) return base;
+  const suffix = branch.code.toUpperCase().replace(/[^A-Z0-9]+/g, "_").replace(/^_+|_+$/g, "");
+  return `${base}_${suffix}`;
+}
+
 export default function PaymentGateways() {
-  const { data, isLoading, error } = useQuery<ListResponse>({
-    queryKey: ["payments-gateways"],
+  // `null` = org-wide default; otherwise a branch id. The branch picker drives
+  // every read and every write below it — the gateway cards reflect ONLY the
+  // selected scope, and Save / Verify carry the same branchId.
+  const [selectedBranch, setSelectedBranch] = useState<number | null>(null);
+
+  const branchesQ = useQuery<BranchRow[]>({
+    queryKey: ["admin-branches"],
     queryFn: () =>
-      authFetch(`${API}/payments/gateways`).then((r) => {
+      authFetch(`${API}/admin/branches`).then((r) => {
+        if (!r.ok) throw new Error("Failed to load branches");
+        return r.json();
+      }),
+  });
+
+  const summaryQ = useQuery<SummaryResponse>({
+    queryKey: ["payments-gateways-summary"],
+    queryFn: () =>
+      authFetch(`${API}/payments/gateways/summary`).then((r) => {
+        if (!r.ok) throw new Error("Failed to load summary");
+        return r.json();
+      }),
+  });
+
+  const scopeQuery = selectedBranch == null ? "org" : String(selectedBranch);
+  const gatewaysQ = useQuery<ListResponse>({
+    queryKey: ["payments-gateways", scopeQuery],
+    queryFn: () =>
+      authFetch(`${API}/payments/gateways?branchId=${scopeQuery}`).then((r) => {
         if (!r.ok) throw new Error("Failed to load");
         return r.json();
       }),
   });
 
-  if (isLoading) {
+  const branches = branchesQ.data ?? [];
+  const selectedBranchRow = useMemo(
+    () => (selectedBranch == null ? null : branches.find((b) => b.id === selectedBranch) ?? null),
+    [branches, selectedBranch],
+  );
+
+  if (gatewaysQ.isLoading) {
     return (
       <div className="container mx-auto p-6 max-w-5xl">
         <div className="h-8 w-64 bg-muted animate-pulse rounded mb-4" />
+        <div className="h-32 bg-muted animate-pulse rounded mb-3" />
         <div className="h-48 bg-muted animate-pulse rounded mb-3" />
         <div className="h-48 bg-muted animate-pulse rounded" />
       </div>
     );
   }
-  if (error) {
+  if (gatewaysQ.error) {
     return (
       <div className="container mx-auto p-6 max-w-5xl">
         <Alert variant="destructive">
@@ -119,42 +199,197 @@ export default function PaymentGateways() {
     );
   }
 
-  const orgWide = (data?.gateways ?? []).filter((g) => g.branchId == null);
+  const cards = gatewaysQ.data?.gateways ?? [];
 
   return (
     <div className="container mx-auto p-6 max-w-5xl space-y-6" data-testid="page-payment-gateways">
-      <div className="flex items-start justify-between gap-4 flex-wrap">
-        <div>
-          <h1 className="text-2xl font-semibold flex items-center gap-2">
-            <CreditCard className="h-6 w-6" /> Payment Gateways
-          </h1>
-          <p className="text-sm text-muted-foreground mt-1 max-w-3xl">
-            Configure payment providers used to collect bills, IPD advances, and pharmacy payments. Secrets live in the
-            Replit Secrets Manager — this page only stores the <em>name</em> of each env var, never the value itself.
-            That means you can rotate keys without a redeploy and a leaked database backup never leaks payment keys.
-          </p>
-        </div>
+      <div>
+        <h1 className="text-2xl font-semibold flex items-center gap-2">
+          <CreditCard className="h-6 w-6" /> Payment Gateways
+        </h1>
+        <p className="text-sm text-muted-foreground mt-1 max-w-3xl">
+          Configure payment providers used to collect bills, IPD advances, and pharmacy payments. Each branch can pick
+          its own gateway and its own default currencies — the row at <strong>Org-wide default</strong> is the fallback
+          used by branches that haven't set up their own. Secrets live in the Replit Secrets Manager — this page only
+          stores the <em>name</em> of each env var, never the value itself.
+        </p>
       </div>
 
-      <Alert>
-        <Info className="h-4 w-4" />
-        <AlertTitle>Don't have an account yet? That's fine.</AlertTitle>
-        <AlertDescription className="text-sm">
-          You can leave both gateways disabled and the rest of the HMS will keep working — calls to{" "}
-          <code>/api/payments/intents</code> will return a 503 "Payments not configured" until you finish setup. To enable
-          a gateway later: (1) sign up with the provider, (2) open the Secrets pane in Replit and set the env vars listed
-          on each card below, (3) come back here and toggle <strong>Enabled</strong> on.
-        </AlertDescription>
-      </Alert>
+      <SummaryTable
+        summary={summaryQ.data}
+        loading={summaryQ.isLoading}
+        onPick={(branchId) => setSelectedBranch(branchId)}
+        selectedBranch={selectedBranch}
+      />
 
-      {orgWide.map((g) => (
-        <GatewayCard key={`${g.gateway}-${g.branchId ?? "org"}`} row={g} />
+      <Card>
+        <CardHeader>
+          <div className="flex items-start justify-between gap-3 flex-wrap">
+            <div>
+              <CardTitle className="flex items-center gap-2 text-base">
+                <Building2 className="h-4 w-4" /> Configuring
+              </CardTitle>
+              <CardDescription className="text-xs">
+                Pick the branch you're configuring. "Org-wide default" applies to any branch that doesn't have its own
+                row.
+              </CardDescription>
+            </div>
+            <div className="min-w-[260px]">
+              <Select
+                value={scopeQuery}
+                onValueChange={(v) => setSelectedBranch(v === "org" ? null : Number(v))}
+              >
+                <SelectTrigger data-testid="select-branch-scope">
+                  <SelectValue />
+                </SelectTrigger>
+                <SelectContent>
+                  <SelectItem value="org">
+                    <span className="flex items-center gap-2">
+                      <Network className="h-4 w-4" /> Org-wide default (all branches)
+                    </span>
+                  </SelectItem>
+                  {branches.map((b) => (
+                    <SelectItem key={b.id} value={String(b.id)}>
+                      <span className="flex items-center gap-2">
+                        <Building2 className="h-4 w-4" /> {b.name}{" "}
+                        <span className="text-xs text-muted-foreground">({b.code})</span>
+                      </span>
+                    </SelectItem>
+                  ))}
+                </SelectContent>
+              </Select>
+            </div>
+          </div>
+        </CardHeader>
+      </Card>
+
+      {cards.map((g) => (
+        <GatewayCard
+          key={`${g.gateway}-${g.branchId ?? "org"}`}
+          row={g}
+          branchId={selectedBranch}
+          branch={selectedBranchRow}
+        />
       ))}
     </div>
   );
 }
 
-function GatewayCard({ row }: { row: GatewayRow }) {
+function SummaryTable({
+  summary,
+  loading,
+  onPick,
+  selectedBranch,
+}: {
+  summary: SummaryResponse | undefined;
+  loading: boolean;
+  onPick: (branchId: number | null) => void;
+  selectedBranch: number | null;
+}) {
+  if (loading) {
+    return <div className="h-32 bg-muted animate-pulse rounded" />;
+  }
+  if (!summary) return null;
+  const gateways = summary.rows[0]?.cells.map((c) => c.gateway) ?? [];
+
+  return (
+    <Card data-testid="card-summary">
+      <CardHeader>
+        <CardTitle className="text-base flex items-center gap-2">
+          <ShieldCheck className="h-4 w-4" /> Coverage by branch
+        </CardTitle>
+        <CardDescription className="text-xs">
+          Click a row to configure that branch. A green check means the gateway is enabled and verified for that
+          branch; a red cross means it's disabled or unverified; a dash means no row exists yet.
+        </CardDescription>
+      </CardHeader>
+      <CardContent className="overflow-x-auto">
+        <table className="w-full text-sm">
+          <thead>
+            <tr className="text-left text-xs uppercase text-muted-foreground border-b">
+              <th className="py-2 pr-4">Branch</th>
+              {gateways.map((g) => (
+                <th key={g} className="py-2 px-2">
+                  {GATEWAY_META[g]?.label ?? g}
+                </th>
+              ))}
+              <th className="py-2 px-2">Default currencies</th>
+            </tr>
+          </thead>
+          <tbody>
+            {summary.rows.map((row) => {
+              const isSelected = (row.branchId ?? null) === selectedBranch;
+              const allCurrencies = Array.from(
+                new Set(row.cells.filter((c) => c.enabled).flatMap((c) => c.defaultForCurrencies)),
+              ).sort();
+              return (
+                <tr
+                  key={row.scope + ":" + (row.branchId ?? "org")}
+                  className={`border-b hover-elevate cursor-pointer ${isSelected ? "bg-accent" : ""}`}
+                  onClick={() => onPick(row.branchId)}
+                  data-testid={`row-summary-${row.branchId ?? "org"}`}
+                >
+                  <td className="py-2 pr-4">
+                    <div className="flex items-center gap-2">
+                      {row.scope === "org" ? <Network className="h-4 w-4" /> : <Building2 className="h-4 w-4" />}
+                      <div>
+                        <div className="font-medium">{row.name}</div>
+                        <div className="text-xs text-muted-foreground">{row.code}</div>
+                      </div>
+                    </div>
+                  </td>
+                  {row.cells.map((c) => (
+                    <td key={c.gateway} className="py-2 px-2">
+                      <CellBadge cell={c} />
+                    </td>
+                  ))}
+                  <td className="py-2 px-2 text-xs text-muted-foreground">
+                    {allCurrencies.length === 0 ? "—" : allCurrencies.join(", ")}
+                  </td>
+                </tr>
+              );
+            })}
+          </tbody>
+        </table>
+      </CardContent>
+    </Card>
+  );
+}
+
+function CellBadge({ cell }: { cell: SummaryRow["cells"][number] }) {
+  if (!cell.configured) {
+    return <span className="text-muted-foreground text-xs">—</span>;
+  }
+  if (cell.enabled && cell.lastVerifiedStatus === "ok") {
+    return (
+      <Badge className="bg-emerald-100 text-emerald-700 border-emerald-200 gap-1">
+        <CheckCircle2 className="h-3 w-3" /> {cell.mode}
+      </Badge>
+    );
+  }
+  if (cell.enabled) {
+    return (
+      <Badge variant="outline" className="bg-amber-50 text-amber-700 border-amber-200 gap-1">
+        <AlertTriangle className="h-3 w-3" /> on · unverified
+      </Badge>
+    );
+  }
+  return (
+    <Badge variant="outline" className="text-muted-foreground gap-1">
+      <XCircle className="h-3 w-3" /> off
+    </Badge>
+  );
+}
+
+function GatewayCard({
+  row,
+  branchId,
+  branch,
+}: {
+  row: GatewayRow;
+  branchId: number | null;
+  branch: BranchRow | null;
+}) {
   const meta = GATEWAY_META[row.gateway];
   const queryClient = useQueryClient();
   const { toast } = useToast();
@@ -167,14 +402,19 @@ function GatewayCard({ row }: { row: GatewayRow }) {
     enabled: row.enabled,
     mode: row.mode,
     keyIdMasked: "",
-    secretRef: row.secretRef ?? meta.suggestedSecretRef,
-    webhookSecretRef: row.webhookSecretRef ?? meta.suggestedWebhookSecretRef,
+    secretRef: row.secretRef ?? suggestSecretRef(meta.suggestedSecretRef, branch),
+    webhookSecretRef: row.webhookSecretRef ?? suggestSecretRef(meta.suggestedWebhookSecretRef, branch),
     defaultForCurrencies: row.defaultForCurrencies?.length ? row.defaultForCurrencies : meta.suggestedCurrencies,
     captureMode: row.captureMode,
   });
   const [currenciesText, setCurrenciesText] = useState(draft.defaultForCurrencies.join(", "));
 
   const Icon = meta.icon;
+
+  const invalidateAll = () => {
+    queryClient.invalidateQueries({ queryKey: ["payments-gateways"] });
+    queryClient.invalidateQueries({ queryKey: ["payments-gateways-summary"] });
+  };
 
   const saveMutation = useMutation({
     mutationFn: async () => {
@@ -183,6 +423,9 @@ function GatewayCard({ row }: { row: GatewayRow }) {
       // missing key as "no change" — see the PUT route in payments.ts.
       const trimmedKey = draft.keyIdMasked.trim();
       const body: Record<string, unknown> = {
+        // Always send the branchId we're configuring — the server upserts
+        // by (orgId, branchId, gateway). Null means the org-wide row.
+        branchId: branchId,
         enabled: draft.enabled,
         mode: draft.mode,
         secretRef: draft.secretRef,
@@ -203,8 +446,11 @@ function GatewayCard({ row }: { row: GatewayRow }) {
       return json;
     },
     onSuccess: () => {
-      toast({ title: "Saved", description: `${meta.label} settings updated.` });
-      queryClient.invalidateQueries({ queryKey: ["payments-gateways"] });
+      toast({
+        title: "Saved",
+        description: `${meta.label} settings updated for ${branch ? branch.name : "the org-wide default"}.`,
+      });
+      invalidateAll();
     },
     onError: (e: any) => {
       toast({
@@ -219,7 +465,7 @@ function GatewayCard({ row }: { row: GatewayRow }) {
     mutationFn: async () => {
       const r = await authFetch(`${API}/payments/gateways/${row.gateway}/verify`, {
         method: "POST",
-        body: JSON.stringify({}),
+        body: JSON.stringify({ branchId }),
       });
       const json = await r.json();
       if (!r.ok && r.status !== 422) throw json;
@@ -235,7 +481,7 @@ function GatewayCard({ row }: { row: GatewayRow }) {
           description: json?.error ?? json?.details ?? "Gateway rejected the credentials.",
         });
       }
-      queryClient.invalidateQueries({ queryKey: ["payments-gateways"] });
+      invalidateAll();
     },
     onError: (e: any) => {
       toast({ variant: "destructive", title: "Could not verify", description: e?.error ?? "Unknown error" });
@@ -272,6 +518,16 @@ function GatewayCard({ row }: { row: GatewayRow }) {
     </Badge>
   );
 
+  const scopeBadge = branch ? (
+    <Badge variant="outline" className="gap-1">
+      <Building2 className="h-3 w-3" /> {branch.name}
+    </Badge>
+  ) : (
+    <Badge variant="outline" className="gap-1">
+      <Network className="h-3 w-3" /> Org-wide default
+    </Badge>
+  );
+
   return (
     <Card data-testid={`card-gateway-${row.gateway}`}>
       <CardHeader>
@@ -296,6 +552,7 @@ function GatewayCard({ row }: { row: GatewayRow }) {
             </div>
           </div>
           <div className="flex items-center gap-2 flex-wrap">
+            {scopeBadge}
             {implementedBadge}
             {enabledBadge}
             {verifiedBadge}
@@ -365,7 +622,7 @@ function GatewayCard({ row }: { row: GatewayRow }) {
             <Input
               value={draft.secretRef}
               onChange={(e) => setDraft((d) => ({ ...d, secretRef: e.target.value.toUpperCase() }))}
-              placeholder={meta.suggestedSecretRef}
+              placeholder={suggestSecretRef(meta.suggestedSecretRef, branch)}
               data-testid={`input-secretref-${row.gateway}`}
             />
             <div className="flex items-center gap-2 text-xs">
@@ -383,7 +640,7 @@ function GatewayCard({ row }: { row: GatewayRow }) {
             <Input
               value={draft.webhookSecretRef}
               onChange={(e) => setDraft((d) => ({ ...d, webhookSecretRef: e.target.value.toUpperCase() }))}
-              placeholder={meta.suggestedWebhookSecretRef}
+              placeholder={suggestSecretRef(meta.suggestedWebhookSecretRef, branch)}
               data-testid={`input-webhooksecretref-${row.gateway}`}
             />
             <div className="flex items-center gap-2 text-xs">
@@ -405,8 +662,9 @@ function GatewayCard({ row }: { row: GatewayRow }) {
               data-testid={`input-currencies-${row.gateway}`}
             />
             <p className="text-xs text-muted-foreground">
-              Comma-separated ISO currency codes. When a bill in one of these currencies needs payment, this gateway will
-              be picked automatically.
+              Comma-separated ISO currency codes. When a bill in one of these currencies needs payment, this gateway
+              will be picked automatically <strong>for {branch ? branch.name : "any branch without its own override"}</strong>.
+              Within the same scope, no two enabled gateways may claim the same currency.
             </p>
           </div>
         </div>
@@ -451,13 +709,13 @@ function GatewayCard({ row }: { row: GatewayRow }) {
               1. Open the <strong>Secrets</strong> pane in your Replit workspace.
             </p>
             <p>
-              2. Add a secret named <code className="px-1 py-0.5 bg-muted rounded">{draft.secretRef || meta.suggestedSecretRef}</code>{" "}
+              2. Add a secret named <code className="px-1 py-0.5 bg-muted rounded">{draft.secretRef || suggestSecretRef(meta.suggestedSecretRef, branch)}</code>{" "}
               with the API secret you copied from the {meta.label} dashboard.
             </p>
             <p>
               3. Add another secret named{" "}
-              <code className="px-1 py-0.5 bg-muted rounded">{draft.webhookSecretRef || meta.suggestedWebhookSecretRef}</code> with
-              the webhook signing secret.
+              <code className="px-1 py-0.5 bg-muted rounded">{draft.webhookSecretRef || suggestSecretRef(meta.suggestedWebhookSecretRef, branch)}</code>{" "}
+              with the webhook signing secret.
             </p>
             <p>
               4. Come back here, click <strong>Verify keys</strong>, then flip <strong>Enabled</strong> on.
@@ -465,6 +723,11 @@ function GatewayCard({ row }: { row: GatewayRow }) {
             <p>
               Webhook URL to register in the {meta.label} dashboard:
               <code className="ml-1 px-1 py-0.5 bg-muted rounded">/api/payments/webhooks/{row.gateway}</code>
+            </p>
+            <p className="text-xs">
+              Tip: keep one env var per branch (e.g. <code className="px-1 py-0.5 bg-muted rounded">{suggestSecretRef(meta.suggestedSecretRef, branch)}</code>)
+              so each branch settles to its own merchant account. The same webhook URL works for every branch — the
+              receiver tries each branch's webhook secret in turn until one matches.
             </p>
           </div>
         </details>
