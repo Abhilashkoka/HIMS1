@@ -22,6 +22,7 @@ type Delivery = {
   next_attempt_at: string;
   delivered_at: string | null;
   created_at: string;
+  dropped_response_headers: string[] | null;
 };
 
 const subs: Sub[] = [];
@@ -112,7 +113,15 @@ vi.mock("@workspace/db", () => ({
           .filter(d => until === null || new Date(d.created_at) <= until)
           .filter(d => cursor === null || d.id < cursor)
           .sort((a, b) => b.id - a.id)
-          .slice(0, Number.isFinite(limitVal) && limitVal > 0 ? limitVal : undefined);
+          .slice(0, Number.isFinite(limitVal) && limitVal > 0 ? limitVal : undefined)
+          // Mirror the COALESCE(array_length(dropped_response_headers, 1), 0)
+          // projection the real SQL adds so listDeliveriesForSubscription
+          // callers can see the per-row count without opening the drawer
+          // (Task #238).
+          .map(d => ({
+            ...d,
+            dropped_response_headers_count: d.dropped_response_headers?.length ?? 0,
+          }));
         return { rows: filtered };
       }
 
@@ -173,13 +182,19 @@ function seedSub(orgId: number, branchId: number | null, active = true): Sub {
   subs.push(s);
   return s;
 }
-function seedDelivery(subId: number, status: string, last_error: string | null = "boom"): Delivery {
+function seedDelivery(
+  subId: number,
+  status: string,
+  last_error: string | null = "boom",
+  droppedResponseHeaders: string[] | null = null,
+): Delivery {
   const d: Delivery = {
     id: nextDelivId++, subscription_id: subId,
     event_id: `evt_${nextDelivId}`, event_type: "patient.created",
     status, attempts: 3, response_code: 500, last_error,
     next_attempt_at: new Date().toISOString(), delivered_at: null,
     created_at: new Date().toISOString(),
+    dropped_response_headers: droppedResponseHeaders,
   };
   deliveries.push(d);
   return d;
@@ -275,6 +290,18 @@ describe("listDeliveriesForSubscription", () => {
     });
     expect(rows).toHaveLength(1);
     expect((rows[0] as { id: number }).id).toBe(midRow.id);
+  });
+
+  it("includes dropped_response_headers_count per row (0 when none discarded)", async () => {
+    const s = seedSub(10, 1);
+    seedDelivery(s.id, "delivered", null, null);
+    seedDelivery(s.id, "delivered", null, []);
+    seedDelivery(s.id, "delivered", null, ["x-debug-trace", "x-internal-id", "set-cookie"]);
+    const { rows } = await listDeliveriesForSubscription(10, s.id);
+    // Newest-first ordering: the 3-header row was inserted last so it
+    // comes back first, then the empty array, then the NULL row.
+    const counts = rows.map((r: any) => r.dropped_response_headers_count);
+    expect(counts).toEqual([3, 0, 0]);
   });
 
   it("paginates with cursor and returns nextCursor", async () => {

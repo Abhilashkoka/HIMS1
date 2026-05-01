@@ -2367,6 +2367,8 @@ router.get(
       SELECT d.id, d.subscription_id, d.event_id, d.event_type, d.status,
              d.attempts, d.response_code, d.last_error,
              d.next_attempt_at, d.delivered_at, d.created_at,
+             COALESCE(array_length(d.dropped_response_headers, 1), 0)
+               AS dropped_response_headers_count,
              s.url, s.branch_id
       FROM webhook_deliveries d
       JOIN webhook_subscriptions s ON s.id = d.subscription_id

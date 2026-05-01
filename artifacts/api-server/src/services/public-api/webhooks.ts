@@ -1239,7 +1239,9 @@ export async function listDeliveriesForSubscription(
     SELECT id, subscription_id, event_id, event_type, status,
            attempts, response_code, last_error, payload,
            request_body, response_body,
-           next_attempt_at, delivered_at, created_at
+           next_attempt_at, delivered_at, created_at,
+           COALESCE(array_length(dropped_response_headers, 1), 0)
+             AS dropped_response_headers_count
     FROM webhook_deliveries
     WHERE subscription_id = ${subscriptionId}
       AND subscription_id IN (SELECT id FROM webhook_subscriptions WHERE org_id = ${orgId})

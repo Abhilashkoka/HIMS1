@@ -133,6 +133,16 @@ interface Delivery {
   created_at: string;
   url: string;
   branch_id: number | null;
+  // Number of response header names HIMS saw on the partner's reply
+  // but did not persist because they weren't on the
+  // ALLOWED_RESPONSE_HEADERS allow-list (see picksAllowedHeaders in
+  // services/public-api/webhooks.ts). Surfaced in the Recent
+  // deliveries table as a small badge so admins can triage rows
+  // where headers got discarded without opening the drawer. Optional
+  // to stay backwards-compatible with older API responses (a server
+  // that doesn't yet send the field renders no badge rather than
+  // crashing).
+  dropped_response_headers_count?: number;
 }
 
 interface DeliveryDetail {
@@ -13506,7 +13516,31 @@ export default function WebhookSubscriptions() {
                         {new Date(d.created_at).toLocaleString()}
                       </td>
                       <td className="px-4 py-2 font-mono text-xs">{d.event_type}</td>
-                      <td className="px-4 py-2 font-mono text-xs break-all">{d.url}</td>
+                      <td className="px-4 py-2 font-mono text-xs break-all">
+                        <div className="flex flex-wrap items-center gap-2">
+                          <span>{d.url}</span>
+                          {(() => {
+                            // Surface "N dropped headers" inline so admins can
+                            // spot rows where HIMS discarded response headers
+                            // (Task #214 stored the names; opening the drawer
+                            // was the only way to see they existed). Hidden
+                            // when count is 0/undefined so the column stays
+                            // visually quiet for normal traffic.
+                            const n = d.dropped_response_headers_count ?? 0;
+                            if (n <= 0) return null;
+                            return (
+                              <Badge
+                                variant="outline"
+                                className="text-[10px] font-normal border-amber-300 text-amber-800 bg-amber-50 dark:border-amber-700 dark:bg-amber-950 dark:text-amber-200"
+                                title={`HIMS saw and discarded ${n} response header name${n === 1 ? "" : "s"} from the partner's reply (open the row to see which).`}
+                                data-testid={`badge-delivery-dropped-headers-${d.id}`}
+                              >
+                                {`${n} dropped header${n === 1 ? "" : "s"}`}
+                              </Badge>
+                            );
+                          })()}
+                        </div>
+                      </td>
                       <td className="px-4 py-2" data-testid={`cell-delivery-branch-${d.id}`}>
                         <BranchCell branchId={d.branch_id} branches={branches} />
                       </td>
