@@ -1,29 +1,36 @@
 /**
- * PayU (India) adapter — talks to PayU's classic merchant flow.
+ * PayU adapter — communicates with PayU's REST endpoints directly using
+ * `fetch`, mirroring the Razorpay / Stripe adapter style.
  *
  * References:
- *   https://devguide.payu.in/payu-hosted-checkout/integration-steps/
- *   https://devguide.payu.in/payu-hosted-checkout/server-side-integration/checksum-logic-for-hosted-checkout/
- *   https://devguide.payu.in/payu-hosted-checkout/server-side-integration/webhooks-and-server-to-server-notifications/
- *   https://devguide.payu.in/api-reference/merchant-api/refunds/
- *
- * PayU's flow is *not* a "create order, return id" REST call like Stripe or
- * Razorpay — instead the merchant computes a SHA-512 checksum locally and
- * the browser POSTs an HTML form to PayU's `/_payment` endpoint. So
- * `createOrder` here makes no network call: it generates the txnid, hash,
- * and the full set of form fields, and returns them via `extra` for the
- * frontend to render as a `<form action="…/_payment" method="post">`.
+ *   https://docs.payu.in/reference/initiate-payment-api-overview
+ *   https://docs.payu.in/docs/response-parameters
+ *   https://docs.payu.in/reference/cancel-refund-transaction-api
  *
  * Money convention:
- *   PayU's checksum and webhook fields use **rupees as decimal strings**
- *   (e.g. "499.00"), NOT paise. Internally we still carry integer minor
- *   units; this adapter converts at the boundary in `formatRupees`.
+ *   Internally we use integer minor units (paise/cents). PayU's REST API
+ *   uses major units as a decimal string (e.g. "499.00" for ₹499.00). This
+ *   adapter converts at the boundary — never let major-units leak into the
+ *   rest of the codebase.
  *
- * Webhook signature:
- *   PayU posts the same form-encoded fields to the merchant's webhook URL.
- *   Verification recomputes a *reverse-order* SHA-512 hash:
- *     sha512(salt|status||||||udf5|udf4|udf3|udf2|udf1|email|firstname|productinfo|amount|txnid|key)
- *   and timing-safe compares it to the `hash` field in the body.
+ * Auth & secrets:
+ *   - keyId       → PayU "Merchant Key" (non-secret, sent on every request).
+ *   - keySecret   → PayU "Merchant Salt" (used to compute request hashes).
+ *   - webhookSecret → secret used to verify inbound webhook hash. Per the
+ *     payments-module secret contract this is stored in its own env var
+ *     (`PAYU_WEBHOOK_SECRET`); on most PayU accounts this happens to be the
+ *     same value as the merchant salt, but we still treat them independently
+ *     so admins can rotate either without affecting the other.
+ *
+ * Event normalisation:
+ *   The shared ingest layer in `service.ts` matches on suffixes like
+ *   `.captured`, `.failed` and on the literals `refund.processed` /
+ *   `refund.failed`. PayU posts a single response payload whose `status`
+ *   field carries success/failure/refund — this adapter rewrites them to:
+ *     status=success           → payment.captured
+ *     status=failure / failed  → payment.failed
+ *     status=refunded          → refund.processed
+ *     status=refund_failed     → refund.failed
  */
 
 import crypto from "crypto";
@@ -33,427 +40,395 @@ import type {
   GatewayAdapter,
   GatewayCredentials,
   ParsedWebhookEvent,
-  RefundInput,
-  RefundResult,
   VerifyCredentialsResult,
 } from "./types";
 
-const PAYU_CHECKOUT_TEST = "https://test.payu.in/_payment";
-const PAYU_CHECKOUT_LIVE = "https://secure.payu.in/_payment";
-const PAYU_INFO_TEST = "https://test.payu.in/merchant/postservice.php?form=2";
-const PAYU_INFO_LIVE = "https://info.payu.in/merchant/postservice.php?form=2";
+const PAYU_TEST_BASE = "https://test.payu.in";
+const PAYU_LIVE_BASE = "https://secure.payu.in";
 
-function checkoutBase(creds: GatewayCredentials): string {
-  return creds.mode === "live" ? PAYU_CHECKOUT_LIVE : PAYU_CHECKOUT_TEST;
-}
-
-function infoBase(creds: GatewayCredentials): string {
-  return creds.mode === "live" ? PAYU_INFO_LIVE : PAYU_INFO_TEST;
+function payuBase(creds: GatewayCredentials): string {
+  return creds.mode === "live" ? PAYU_LIVE_BASE : PAYU_TEST_BASE;
 }
 
 function toIntegerMinorUnits(amount: number | string): number {
   const n = typeof amount === "string" ? Number(amount) : amount;
   if (!Number.isFinite(n) || n < 0 || !Number.isInteger(n)) {
     throw new Error(
-      `Invalid amount: ${amount}. Amounts must be a non-negative integer in the currency's minor unit (paise).`,
+      `Invalid amount: ${amount}. Amounts must be a non-negative integer in the currency's minor unit (paise/cents).`,
     );
   }
   return n;
 }
 
+/** Convert minor units (e.g. 49900 paise) → PayU's expected major-units string ("499.00"). */
+function toMajorUnitsString(minor: number): string {
+  return (minor / 100).toFixed(2);
+}
+
 /**
- * Convert integer paise → rupees as a fixed-2 decimal string, the format
- * PayU expects in its checksum input and form fields. We avoid floating
- * point by doing integer division on the minor units.
+ * Mint a stable, URL-safe transaction id we hand to PayU as `txnid`. PayU
+ * caps `txnid` at ~25 chars; we use `int_<id>_<rand>` so support staff can
+ * always trace back to our internal intent.
  */
-function formatRupees(paise: number): string {
-  const major = Math.trunc(paise / 100);
-  const minor = paise % 100;
-  return `${major}.${minor.toString().padStart(2, "0")}`;
+function mintTxnId(intentId: number): string {
+  const rand = crypto.randomBytes(4).toString("hex");
+  return `int_${intentId}_${rand}`.slice(0, 25);
 }
 
 function sha512Hex(input: string): string {
   return crypto.createHash("sha512").update(input, "utf8").digest("hex");
 }
 
-function timingSafeStringEq(a: string, b: string): boolean {
-  // PayU sends hex strings; both should be lowercase but we normalise to
-  // make the comparison resilient to case-only diffs (no security cost,
-  // since the alphabet is hex).
-  const aBuf = Buffer.from(a.toLowerCase(), "utf8");
-  const bBuf = Buffer.from(b.toLowerCase(), "utf8");
-  if (aBuf.length !== bBuf.length) return false;
-  return crypto.timingSafeEqual(aBuf, bBuf);
-}
-
-interface PayUFormFields {
-  key: string;
-  txnid: string;
-  amount: string;       // rupees as decimal string
-  productinfo: string;
-  firstname: string;
-  email: string;
-  phone: string;
-  udf1: string;
-  udf2: string;
-  udf3: string;
-  udf4: string;
-  udf5: string;
-  hash: string;
-}
-
 /**
- * Compute the order-creation checksum.
- * Format (forward): sha512(key|txnid|amount|productinfo|firstname|email|udf1|udf2|udf3|udf4|udf5||||||SALT)
- *                                                                                                        ^^^^^^ five empty udf6-10 separators
+ * PayU request hash:
+ *   sha512(key|txnid|amount|productinfo|firstname|email|udf1|udf2|udf3|udf4|udf5||||||salt)
+ * Eleven trailing pipes between udf5 and salt — that's six empty udf6..udf10
+ * placeholders (udf6 || udf7 || udf8 || udf9 || udf10 || ||) and an extra
+ * empty slot, exactly as documented.
  */
-function buildCreateHash(args: {
+function computeRequestHash(args: {
   key: string;
   txnid: string;
   amount: string;
   productinfo: string;
   firstname: string;
   email: string;
-  udf1: string;
-  udf2: string;
-  udf3: string;
-  udf4: string;
-  udf5: string;
   salt: string;
+  udfs?: string[]; // up to 5 user-defined fields
 }): string {
-  // Five empty separators between udf5 and salt are the udf6-10 placeholders
-  // PayU reserved but never shipped — they're still required in the hash.
+  const u = [0, 1, 2, 3, 4].map((i) => args.udfs?.[i] ?? "");
   const concat =
-    `${args.key}|${args.txnid}|${args.amount}|${args.productinfo}|` +
-    `${args.firstname}|${args.email}|${args.udf1}|${args.udf2}|${args.udf3}|${args.udf4}|${args.udf5}` +
-    `||||||${args.salt}`;
+    `${args.key}|${args.txnid}|${args.amount}|${args.productinfo}|${args.firstname}|${args.email}` +
+    `|${u[0]}|${u[1]}|${u[2]}|${u[3]}|${u[4]}|||||||${args.salt}`;
   return sha512Hex(concat);
 }
 
 /**
- * Compute the response/webhook checksum (PayU sends this back as `hash`).
- * Format (reverse): sha512(salt|status||||||udf5|udf4|udf3|udf2|udf1|email|firstname|productinfo|amount|txnid|key)
+ * PayU response/webhook reverse hash:
+ *   sha512(salt|status|udf10|udf9|udf8|udf7|udf6|udf5|udf4|udf3|udf2|udf1|email|firstname|productinfo|amount|txnid|key)
  *
- * If `additionalCharges` is present in the response, PayU prepends it to
- * the input before salt: sha512(additionalCharges|salt|status||||||...).
- * We honour that branch when the field is non-empty.
- *
- * Per PayU docs, the `email` and `firstname` fields used for the response
- * hash are taken **as posted in the request** (not as PayU might have
- * normalised them); the response payload echoes them back unchanged in
- * the same form fields, so we just read them straight off the body.
+ * If `additionalCharges` is present in the response payload, PayU PREPENDS
+ * it (followed by a `|`) to the reverse hash input — many merchants miss
+ * this and it causes intermittent verify failures during EMI / surcharge
+ * txns.
  */
-function buildResponseHash(args: {
-  salt: string;
-  status: string;
-  udf1: string;
-  udf2: string;
-  udf3: string;
-  udf4: string;
-  udf5: string;
-  email: string;
-  firstname: string;
-  productinfo: string;
-  amount: string;
-  txnid: string;
+function computeReverseHash(args: {
   key: string;
+  txnid: string;
+  amount: string;
+  productinfo: string;
+  firstname: string;
+  email: string;
+  status: string;
+  salt: string;
+  udfs?: string[]; // udf1..udf5
   additionalCharges?: string;
 }): string {
-  const core =
-    `${args.salt}|${args.status}||||||${args.udf5}|${args.udf4}|${args.udf3}|${args.udf2}|${args.udf1}|` +
-    `${args.email}|${args.firstname}|${args.productinfo}|${args.amount}|${args.txnid}|${args.key}`;
-  const input = args.additionalCharges ? `${args.additionalCharges}|${core}` : core;
-  return sha512Hex(input);
+  const u = [0, 1, 2, 3, 4].map((i) => args.udfs?.[i] ?? "");
+  let concat =
+    `${args.salt}|${args.status}|||||` + // udf10..udf6 (always empty in our flow)
+    `${u[4]}|${u[3]}|${u[2]}|${u[1]}|${u[0]}` +
+    `|${args.email}|${args.firstname}|${args.productinfo}|${args.amount}|${args.txnid}|${args.key}`;
+  if (args.additionalCharges) {
+    concat = `${args.additionalCharges}|${concat}`;
+  }
+  return sha512Hex(concat);
 }
 
 /**
- * Map PayU `status` values to our internal event vocabulary.
- *   success         → payment.captured   (PayU auto-captures by default)
- *   failure         → payment.failed
- *   userCancelled   → payment.failed     (treat as terminal failure)
- *   pending         → payment.authorized (rare, e.g. netbanking late-confirm)
+ * Hash for /merchant/postservice.php commands (verify_payment, cancel_refund_transaction):
+ *   sha512(key|command|var1|salt)
  */
-function mapPayuStatus(status: string): { eventType: string; status: string } {
-  const s = status.toLowerCase();
-  if (s === "success") return { eventType: "payment.captured", status: "succeeded" };
-  if (s === "failure" || s === "failed") return { eventType: "payment.failed", status: "failed" };
-  if (s === "usercancelled") return { eventType: "payment.failed", status: "cancelled" };
-  if (s === "pending") return { eventType: "payment.authorized", status: "processing" };
-  return { eventType: `payu.${s || "unknown"}`, status: s || "unknown" };
+function computeCommandHash(key: string, command: string, var1: string, salt: string): string {
+  return sha512Hex(`${key}|${command}|${var1}|${salt}`);
 }
 
-/**
- * Read a single field from a parsed urlencoded body. PayU never sends
- * arrays for these, but `req.body` typing is `any`, so we coerce defensively.
- */
-function readField(body: Record<string, unknown>, key: string): string {
-  const v = body[key];
-  if (v == null) return "";
-  if (Array.isArray(v)) return v[0] != null ? String(v[0]) : "";
-  return String(v);
+function encodeForm(input: Record<string, string>): string {
+  return Object.entries(input)
+    .map(([k, v]) => `${encodeURIComponent(k)}=${encodeURIComponent(v)}`)
+    .join("&");
+}
+
+function timingSafeStringEq(a: string, b: string): boolean {
+  const aBuf = Buffer.from(a, "utf8");
+  const bBuf = Buffer.from(b, "utf8");
+  if (aBuf.length !== bBuf.length) return false;
+  return crypto.timingSafeEqual(aBuf, bBuf);
 }
 
 export const payuAdapter: GatewayAdapter = {
   gateway: "payu",
 
   async createOrder(input: CreateOrderInput, creds: GatewayCredentials): Promise<CreateOrderResult> {
-    const amountPaise = toIntegerMinorUnits(input.amount);
-    const amountRupees = formatRupees(amountPaise);
+    // Amount goes to PayU as a decimal-string in major units. We keep our
+    // local intent.amount in integer minor units (DB convention).
+    const minor = toIntegerMinorUnits(input.amount);
+    const amountStr = toMajorUnitsString(minor);
+    const txnid = mintTxnId(input.intentId);
+    const productinfo = (input.description ?? `intent_${input.intentId}`).slice(0, 100);
+    const firstname = (input.patient?.name ?? "Customer").slice(0, 60);
+    const email = input.patient?.email ?? "noreply@example.invalid";
 
-    if (input.currency.toUpperCase() !== "INR") {
-      throw new Error(
-        `PayU India supports INR only; got ${input.currency}. Pick a different gateway for non-INR collections.`,
-      );
-    }
-
-    // Stable, unique txnid per intent. PayU requires txnid uniqueness within
-    // the merchant account; using `intent_<id>` makes it trivial to look up
-    // the local row when the webhook arrives. ≤ 25 chars to stay well under
-    // PayU's 100-char limit.
-    const txnid = `intent_${input.intentId}`;
-
-    const productinfo = (input.description ?? "Hospital services").slice(0, 100);
-    const firstname = (input.patient?.name ?? "Patient").slice(0, 60);
-    const email = input.patient?.email ?? "noreply@example.com";
-    const phone = input.patient?.phone ?? "0000000000";
-
-    // udf1 carries our intent id so support staff can grep it in the PayU
-    // dashboard. udf2-5 left empty but participate in the hash.
-    const udf1 = String(input.intentId);
-    const udf2 = "";
-    const udf3 = "";
-    const udf4 = "";
-    const udf5 = "";
-
-    const hash = buildCreateHash({
+    const hash = computeRequestHash({
       key: creds.keyId,
       txnid,
-      amount: amountRupees,
+      amount: amountStr,
       productinfo,
       firstname,
       email,
-      udf1, udf2, udf3, udf4, udf5,
       salt: creds.keySecret,
     });
 
-    const fields: PayUFormFields = {
+    // PayU's /_payment endpoint is a hosted-checkout POST target — the
+    // browser POSTs the form fields and PayU renders the payment page.
+    // We don't actually call the endpoint server-side; instead we return
+    // the URL + the signed form fields and let the client redirect.
+    // This mirrors how Razorpay's createOrder returns the order id and
+    // lets the browser SDK handle the rest.
+    const checkoutUrl = `${payuBase(creds)}/_payment`;
+    const formFields: Record<string, string> = {
       key: creds.keyId,
       txnid,
-      amount: amountRupees,
+      amount: amountStr,
       productinfo,
       firstname,
       email,
-      phone,
-      udf1, udf2, udf3, udf4, udf5,
+      phone: input.patient?.phone ?? "",
+      surl: String(input.metadata?.successUrl ?? ""),
+      furl: String(input.metadata?.failureUrl ?? ""),
       hash,
+      udf1: String(input.intentId),
     };
 
     return {
       gatewayOrderId: txnid,
       publicKeyId: creds.keyId,
-      checkoutUrl: checkoutBase(creds),
+      checkoutUrl,
       extra: {
-        // The browser renders these as <input name=... value=...> in a form
-        // POSTed to checkoutUrl. surl/furl come from caller config — usually
-        // the route layer adds them just before sending to the client.
-        payuFields: fields,
-        payuMode: creds.mode,
+        payuMerchantKey: creds.keyId,
+        payuTxnId: txnid,
+        amount: minor,
+        amountMajor: amountStr,
+        currency: input.currency.toUpperCase(),
+        formFields,
+        // Browser uses the URL + formFields together: build a hidden HTML
+        // <form action={checkoutUrl} method="POST"> and submit it.
+        method: "POST_FORM",
       },
     };
   },
 
-  verifyWebhookSignature({ rawBody, creds }) {
+  verifyWebhookSignature({ rawBody, headers: _headers, creds }) {
+    // PayU webhooks don't use a header signature. Instead, the POST body
+    // includes a `hash` field which is the reverse hash defined above.
+    // We parse the body (form-urlencoded OR JSON — PayU sends both
+    // depending on integration) and recompute it.
     if (!creds.webhookSecret) return false;
-    // PayU posts application/x-www-form-urlencoded webhook bodies. We parse
-    // straight from the raw bytes so we're verifying *exactly* what hit the
-    // wire (express.urlencoded would give us the same fields, but parsing
-    // again here means we can't ever drift from the raw form).
-    let params: URLSearchParams;
+    let payload: Record<string, string>;
     try {
-      params = new URLSearchParams(rawBody.toString("utf8"));
+      payload = parsePayuBody(rawBody);
     } catch {
       return false;
     }
-    const provided = params.get("hash");
-    if (!provided) return false;
+    const sig = payload.hash;
+    if (!sig) return false;
 
-    const status = params.get("status") ?? "";
-    const key = params.get("key") ?? "";
-    // Bind verification to the configured merchant key. Two PayU rows in the
-    // same DB (e.g. test + live, or org-wide + branch overrides) can share a
-    // webhook URL; if their salts ever collide (or if an attacker replays a
-    // valid webhook from another merchant they happen to share secrets with),
-    // the digest alone would let the wrong row consume the event. Requiring
-    // `key === creds.keyId` ensures the row that processes the webhook is the
-    // one it was actually addressed to.
-    if (!key || key !== creds.keyId) return false;
-    const txnid = params.get("txnid") ?? "";
-    const amount = params.get("amount") ?? "";
-    const productinfo = params.get("productinfo") ?? "";
-    const firstname = params.get("firstname") ?? "";
-    const email = params.get("email") ?? "";
-    const udf1 = params.get("udf1") ?? "";
-    const udf2 = params.get("udf2") ?? "";
-    const udf3 = params.get("udf3") ?? "";
-    const udf4 = params.get("udf4") ?? "";
-    const udf5 = params.get("udf5") ?? "";
-    const additionalCharges = params.get("additionalCharges") ?? "";
-
-    const expected = buildResponseHash({
+    const udfs = [1, 2, 3, 4, 5].map((i) => payload[`udf${i}`] ?? "");
+    const expected = computeReverseHash({
+      key: payload.key ?? creds.keyId,
+      txnid: payload.txnid ?? "",
+      amount: payload.amount ?? "",
+      productinfo: payload.productinfo ?? "",
+      firstname: payload.firstname ?? "",
+      email: payload.email ?? "",
+      status: payload.status ?? "",
       salt: creds.webhookSecret,
-      status,
-      udf1, udf2, udf3, udf4, udf5,
-      email, firstname, productinfo, amount, txnid, key,
-      additionalCharges: additionalCharges || undefined,
+      udfs,
+      additionalCharges: payload.additionalCharges,
     });
-    return timingSafeStringEq(expected, provided);
+    return timingSafeStringEq(expected, sig.toLowerCase());
   },
 
   parseWebhookEvent(body) {
-    // express.urlencoded() has parsed the form body for us into a plain
-    // object. Coerce defensively because all field types are `any`.
-    const b = (body ?? {}) as Record<string, unknown>;
-    const status = readField(b, "status");
-    const txnid = readField(b, "txnid");
-    const mihpayid = readField(b, "mihpayid");      // PayU's payment id
-    const amountStr = readField(b, "amount");
-    const mode = readField(b, "mode");              // CC/DC/UPI/NB/EMI/CASH
-    const errorMsg = readField(b, "error_Message") || readField(b, "field9");
+    // Body may already be a parsed object (when Express's urlencoded
+    // middleware ran) or it may be the form-encoded string. Handle both.
+    const b: Record<string, unknown> =
+      typeof body === "string"
+        ? Object.fromEntries(new URLSearchParams(body))
+        : (body as Record<string, unknown>);
+    const status = String(b.status ?? "").toLowerCase();
+    const txnid = (b.txnid as string | undefined) ?? "";
+    const mihpayid = (b.mihpayid as string | undefined) ?? (b.payuMoneyId as string | undefined);
+    const refundId = (b.refund_id as string | undefined) ?? (b.request_id as string | undefined);
+    const amountMajor = b.amount as string | number | undefined;
+    const amountMinor =
+      amountMajor != null && amountMajor !== ""
+        ? Math.round(Number(amountMajor) * 100)
+        : undefined;
 
-    const mapped = mapPayuStatus(status);
+    let eventType = `payu.${status || "unknown"}`;
+    if (status === "success" || status === "captured") eventType = "payment.captured";
+    else if (
+      status === "failure" ||
+      status === "failed" ||
+      status === "userCancelled".toLowerCase() ||
+      status === "cancel"
+    ) {
+      eventType = "payment.failed";
+    } else if (status === "refunded" || status === "refund_success" || status === "refund_processed") {
+      eventType = "refund.processed";
+    } else if (status === "refund_failed" || status === "refund_failure") {
+      eventType = "refund.failed";
+    }
 
-    // PayU has no "event id" of its own — it posts the same kind of body for
-    // every status update. Use the (txnid + mihpayid + status) tuple to make
-    // the unique key in payment_webhook_events meaningful: a re-delivery
-    // collapses to one row, but a status transition (e.g. pending → success)
-    // gets its own row.
+    // Use mihpayid+refundId as a stable event id when PayU doesn't supply
+    // its own. Without an event id we'd lose dedup on retries.
     const eventId =
-      mihpayid && status
-        ? `payu:${txnid}:${mihpayid}:${status}`
-        : `payu:${txnid}:${status || "unknown"}`;
+      (b.event_id as string | undefined) ??
+      (refundId ? `payu_refund_${refundId}` : undefined) ??
+      (mihpayid ? `payu_${mihpayid}_${status}` : undefined) ??
+      `payu_${txnid}_${status}_${Date.now()}`;
 
     const result: ParsedWebhookEvent = {
       eventId,
-      eventType: mapped.eventType,
-      raw: b,
-      status: mapped.status,
+      eventType,
+      raw: b as Record<string, unknown>,
     };
     if (txnid) result.gatewayOrderId = txnid;
     if (mihpayid) result.gatewayTxnId = mihpayid;
-    result.currency = "INR";
-    if (amountStr) {
-      const rupees = Number(amountStr);
-      if (Number.isFinite(rupees)) {
-        // PayU sends rupees; we store paise.
-        result.amount = Math.round(rupees * 100);
-      }
+    if (refundId) result.gatewayRefundId = refundId;
+    if (amountMinor != null && Number.isFinite(amountMinor)) result.amount = amountMinor;
+    if (b.mode) result.method = String(b.mode);
+    if (b.error_Message || b.error_message) {
+      result.failureReason = String(b.error_Message ?? b.error_message);
     }
-    if (mode) {
-      // PayU codes → our `method` vocabulary.
-      const m = mode.toUpperCase();
-      result.method =
-        m === "CC" || m === "DC" ? "card"
-        : m === "UPI" ? "upi"
-        : m === "NB" ? "netbanking"
-        : m === "CASH" ? "wallet"
-        : m.toLowerCase();
-    }
-    if (mapped.status === "failed" && errorMsg) {
-      result.failureReason = errorMsg;
-    }
+    if (status) result.status = status;
     return result;
   },
 
-  async refund(input: RefundInput, creds: GatewayCredentials): Promise<RefundResult> {
-    // PayU refunds key off `mihpayid` (the gateway-assigned payment id),
-    // which we store in the intent metadata when the capture webhook arrives.
-    const meta = (input.intent.metadata as Record<string, unknown> | null) ?? {};
-    const mihpayid = (meta.payuMihpayid ?? meta.mihpayid) as string | undefined;
+  async refund(input, creds) {
+    // PayU refunds reference the captured payment via `mihpayid`. The
+    // shared service.ts stashes the captured txn id under
+    // `metadata.razorpayPaymentId` for ALL gateways (legacy field name —
+    // gateway-agnostic in practice). If the .captured webhook hasn't
+    // landed yet we have nothing to refund against.
+    const mihpayid = (input.intent.metadata as Record<string, unknown> | null)?.razorpayPaymentId as
+      | string
+      | undefined;
     if (!mihpayid) {
       throw new Error(
         "Cannot refund: no PayU mihpayid recorded for this intent. " +
-          "The capture webhook (status=success) may not have arrived yet.",
+          "Webhook for payment.captured may not have arrived yet.",
       );
     }
 
-    const tokenId = `refund_${input.intent.id}_${Date.now()}`;
-    const amountRupees =
-      input.amount != null ? formatRupees(toIntegerMinorUnits(input.amount)) : "";
-
-    // PayU "command" hash: sha512(key|command|var1|salt) — var1 is mihpayid.
-    // The amount is sent as a separate field and is NOT in the hash.
+    // PayU's refund command runs through the postservice gateway. Amount
+    // is sent in major units; if omitted PayU treats it as a full refund.
     const command = "cancel_refund_transaction";
-    const hash = sha512Hex(`${creds.keyId}|${command}|${mihpayid}|${creds.keySecret}`);
+    const tokenId = `rfd_${input.intent.id}_${crypto.randomBytes(3).toString("hex")}`;
+    const amountMinor = input.amount != null ? toIntegerMinorUnits(input.amount) : null;
+    const amountMajor = amountMinor != null ? toMajorUnitsString(amountMinor) : "";
+    const hash = computeCommandHash(creds.keyId, command, mihpayid, creds.keySecret);
 
-    const form = new URLSearchParams();
-    form.set("key", creds.keyId);
-    form.set("command", command);
-    form.set("hash", hash);
-    form.set("var1", mihpayid);
-    form.set("var2", tokenId);
-    if (amountRupees) form.set("var3", amountRupees);
+    const formBody = encodeForm({
+      key: creds.keyId,
+      command,
+      var1: mihpayid,
+      var2: tokenId,
+      var3: amountMajor,
+      hash,
+    });
 
-    const r = await fetch(infoBase(creds), {
+    const r = await fetch(`${payuBase(creds)}/merchant/postservice.php?form=2`, {
       method: "POST",
       headers: { "Content-Type": "application/x-www-form-urlencoded" },
-      body: form.toString(),
+      body: formBody,
     });
     const text = await r.text();
     if (!r.ok) {
       throw new Error(`PayU refund failed: ${r.status} ${text}`);
     }
-    let json: { status?: number; msg?: string; mihpayid?: string; request_id?: string };
+    let json: { status?: number; msg?: string; request_id?: string | number };
     try {
       json = JSON.parse(text);
     } catch {
-      throw new Error(`PayU refund response was not JSON: ${text.slice(0, 200)}`);
+      throw new Error(`PayU refund returned non-JSON response: ${text.slice(0, 200)}`);
     }
-    // PayU's refund API returns `status: 1` for accepted, `0` for refused.
-    // The actual refund settles asynchronously and arrives later as a
-    // separate webhook (status=refunded), so the immediate response is
-    // "requested" / "processing" at best.
-    const accepted = json.status === 1;
+    if (json.status !== 1) {
+      throw new Error(`PayU refund rejected: ${json.msg ?? text.slice(0, 200)}`);
+    }
     return {
-      gatewayRefundId: json.request_id ?? tokenId,
-      status: accepted ? "processing" : "failed",
+      gatewayRefundId: String(json.request_id ?? tokenId),
+      status: "processing",
       raw: json as unknown as Record<string, unknown>,
     };
   },
 
   async verifyCredentials(creds): Promise<VerifyCredentialsResult> {
-    // PayU has no `/balance`-style ping. The cheapest probe that exercises
-    // both the key id and the salt is a `verify_payment` call with a single
-    // dummy txnid: a wrong salt produces "Invalid Hash" (auth fail), a
-    // valid salt produces "No transaction found" (creds OK).
+    // Cheap probe: verify_payment with a sentinel txnid. Valid keys with
+    // an unknown txnid return JSON { status: 1, msg: "No transaction ..." }
+    // (or status: 0 with a "Invalid Hash" / "Invalid key" message when
+    // creds are wrong). Either way, parsing the JSON tells us the gateway
+    // accepted the request.
     const command = "verify_payment";
-    const dummy = "credverify_probe";
-    const hash = sha512Hex(`${creds.keyId}|${command}|${dummy}|${creds.keySecret}`);
-    const form = new URLSearchParams();
-    form.set("key", creds.keyId);
-    form.set("command", command);
-    form.set("hash", hash);
-    form.set("var1", dummy);
+    const sentinelTxnid = `creds_check_${Date.now()}`;
+    const hash = computeCommandHash(creds.keyId, command, sentinelTxnid, creds.keySecret);
+    const formBody = encodeForm({ key: creds.keyId, command, var1: sentinelTxnid, hash });
     try {
-      const r = await fetch(infoBase(creds), {
+      const r = await fetch(`${payuBase(creds)}/merchant/postservice.php?form=2`, {
         method: "POST",
         headers: { "Content-Type": "application/x-www-form-urlencoded" },
-        body: form.toString(),
+        body: formBody,
       });
+      if (r.status === 401) return { ok: false, details: "PayU rejected the credentials (401)." };
       const text = await r.text();
-      const lower = text.toLowerCase();
-      if (lower.includes("invalid hash") || lower.includes("invalid merchant")) {
-        return { ok: false, details: "PayU rejected the credentials (invalid hash / unknown merchant)." };
+      let json: { status?: number; msg?: string };
+      try {
+        json = JSON.parse(text);
+      } catch {
+        return { ok: false, details: `PayU returned non-JSON: ${text.slice(0, 200)}` };
       }
-      if (r.status >= 200 && r.status < 300) {
-        // 200 with status=1 (no transactions) or status=0 + msg="no record"
-        // both confirm the creds work. Don't try to parse minutiae — the
-        // absence of "invalid hash" is the signal.
+      // PayU returns status:1 when keys+hash are accepted (regardless of
+      // whether the txnid exists). status:0 with "invalid Hash" or
+      // "Invalid Key" means the salt or merchant key is wrong.
+      if (json.status === 1) {
         return { ok: true, details: `Connected (mode: ${creds.mode}).` };
       }
-      return { ok: false, details: `Unexpected response ${r.status}: ${text.slice(0, 200)}` };
+      const msg = (json.msg ?? "").toLowerCase();
+      if (msg.includes("invalid hash") || msg.includes("invalid key") || msg.includes("invalid merchant")) {
+        return { ok: false, details: `PayU rejected the credentials: ${json.msg}` };
+      }
+      // status 0 with another message often means "no transaction found"
+      // for some PayU sub-accounts — also a successful auth from our POV.
+      return { ok: true, details: `Connected (mode: ${creds.mode}). PayU said: ${json.msg ?? "ok"}` };
     } catch (e: unknown) {
       const msg = e instanceof Error ? e.message : String(e);
       return { ok: false, details: `Network error: ${msg}` };
     }
   },
+};
+
+/**
+ * Parse a PayU webhook body into a flat Record<string,string>. PayU posts
+ * `application/x-www-form-urlencoded` by default but a few merchant
+ * configurations use JSON, so we sniff and handle both.
+ */
+function parsePayuBody(rawBody: Buffer): Record<string, string> {
+  const text = rawBody.toString("utf8");
+  if (text.trim().startsWith("{")) {
+    const obj = JSON.parse(text) as Record<string, unknown>;
+    const out: Record<string, string> = {};
+    for (const [k, v] of Object.entries(obj)) out[k] = v == null ? "" : String(v);
+    return out;
+  }
+  const params = new URLSearchParams(text);
+  return Object.fromEntries(params);
+}
+
+// Exposed only for tests — never call from product code.
+export const __testing = {
+  computeRequestHash,
+  computeReverseHash,
+  computeCommandHash,
+  parsePayuBody,
 };

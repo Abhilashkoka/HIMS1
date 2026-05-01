@@ -150,9 +150,6 @@ async function assertBranchInOrg(orgId: number, branchId: number | null): Promis
 }
 
 function gatewayDefaultCurrencies(g: PaymentGateway): string[] {
-  // PayU India and PhonePe are INR-only domestic gateways. Razorpay defaults
-  // to INR but supports a few extras (handled by Razorpay row config); Stripe
-  // covers everything non-INR by default.
   if (g === "razorpay" || g === "payu" || g === "phonepe") return ["INR"];
   return ["USD", "EUR", "GBP", "AED"];
 }
@@ -754,6 +751,7 @@ router.post(
           keySecret,
           webhookSecret,
           mode: row.mode === "live" ? "live" : "test",
+          secretRef: row.secretRef,
         },
       });
       if (ok) { matched = row; break; }

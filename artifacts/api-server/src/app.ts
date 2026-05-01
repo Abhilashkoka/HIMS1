@@ -77,13 +77,16 @@ app.use(
     },
   }),
 );
-// Same idea for application/x-www-form-urlencoded — PayU webhooks arrive as
-// form bodies and the adapter recomputes the SHA-512 over the exact bytes.
-// Guard against double-write so a future upstream parser can't quietly clobber
-// the JSON branch's snapshot.
+// Same raw-body capture for form-encoded payloads. Required so the PayU
+// webhook receiver can verify SHA-512 reverse hashes — PayU posts
+// `application/x-www-form-urlencoded` by default, which Express would
+// otherwise consume into req.body without preserving the byte sequence the
+// hash was computed over. Guard against double-write so a future upstream
+// parser can't quietly clobber the JSON branch's snapshot.
 app.use(
   express.urlencoded({
     extended: true,
+    limit: "1mb",
     verify: (req, _res, buf) => {
       const r = req as unknown as { rawBody?: Buffer };
       if (!r.rawBody) r.rawBody = Buffer.from(buf);

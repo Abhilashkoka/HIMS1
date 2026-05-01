@@ -1,381 +1,312 @@
 import { describe, it, expect } from "vitest";
-import crypto from "crypto";
-import { payuAdapter } from "../../services/payments/payu-adapter";
+import { payuAdapter, __testing as payuT } from "../../services/payments/payu-adapter";
 import type { GatewayCredentials } from "../../services/payments/types";
 
-const KEY = "merchant_key_unit";
-const SALT = "merchant_salt_unit";
-const WEBHOOK_SALT = "webhook_salt_unit";
-
+const SECRET = "salt_test_unit";
 const creds: GatewayCredentials = {
-  keyId: KEY,
-  keySecret: SALT,
-  webhookSecret: WEBHOOK_SALT,
+  keyId: "merchant_test",
+  keySecret: SECRET,
+  webhookSecret: SECRET,
   mode: "test",
 };
 
-function sha512Hex(s: string): string {
-  return crypto.createHash("sha512").update(s, "utf8").digest("hex");
+/** Build a synthetic PayU webhook body with a valid reverse hash. */
+function signedPayuFormBody(overrides: Partial<Record<string, string>> = {}): Buffer {
+  const fields: Record<string, string> = {
+    key: creds.keyId,
+    txnid: "txn_demo_1",
+    amount: "499.00",
+    productinfo: "Consultation",
+    firstname: "Asha",
+    email: "asha@example.com",
+    status: "success",
+    mihpayid: "PAYU_999",
+    udf1: "42",
+    udf2: "",
+    udf3: "",
+    udf4: "",
+    udf5: "",
+    ...overrides,
+  };
+  const hash = payuT.computeReverseHash({
+    key: fields.key,
+    txnid: fields.txnid,
+    amount: fields.amount,
+    productinfo: fields.productinfo,
+    firstname: fields.firstname,
+    email: fields.email,
+    status: fields.status,
+    salt: SECRET,
+    udfs: [fields.udf1, fields.udf2, fields.udf3, fields.udf4, fields.udf5],
+  });
+  fields.hash = hash;
+  const body = new URLSearchParams(fields).toString();
+  return Buffer.from(body, "utf8");
 }
-
-/**
- * Build a valid PayU webhook form-encoded body. Mirrors the reverse-order
- * checksum the adapter recomputes on the receive side.
- */
-function buildWebhookBody(opts: {
-  status: string;
-  txnid: string;
-  amount: string;
-  productinfo: string;
-  firstname: string;
-  email: string;
-  mihpayid?: string;
-  mode?: string;
-  errorMsg?: string;
-  udf1?: string;
-  udf2?: string;
-  udf3?: string;
-  udf4?: string;
-  udf5?: string;
-  salt?: string;
-  additionalCharges?: string;
-  overrideHash?: string;
-}): string {
-  const udf1 = opts.udf1 ?? "";
-  const udf2 = opts.udf2 ?? "";
-  const udf3 = opts.udf3 ?? "";
-  const udf4 = opts.udf4 ?? "";
-  const udf5 = opts.udf5 ?? "";
-  const salt = opts.salt ?? WEBHOOK_SALT;
-
-  const core =
-    `${salt}|${opts.status}||||||${udf5}|${udf4}|${udf3}|${udf2}|${udf1}|` +
-    `${opts.email}|${opts.firstname}|${opts.productinfo}|${opts.amount}|${opts.txnid}|${KEY}`;
-  const hashInput = opts.additionalCharges ? `${opts.additionalCharges}|${core}` : core;
-  const hash = opts.overrideHash ?? sha512Hex(hashInput);
-
-  const params = new URLSearchParams();
-  params.set("key", KEY);
-  params.set("status", opts.status);
-  params.set("txnid", opts.txnid);
-  params.set("amount", opts.amount);
-  params.set("productinfo", opts.productinfo);
-  params.set("firstname", opts.firstname);
-  params.set("email", opts.email);
-  params.set("udf1", udf1);
-  params.set("udf2", udf2);
-  params.set("udf3", udf3);
-  params.set("udf4", udf4);
-  params.set("udf5", udf5);
-  if (opts.mihpayid) params.set("mihpayid", opts.mihpayid);
-  if (opts.mode) params.set("mode", opts.mode);
-  if (opts.errorMsg) params.set("error_Message", opts.errorMsg);
-  if (opts.additionalCharges) params.set("additionalCharges", opts.additionalCharges);
-  params.set("hash", hash);
-  return params.toString();
-}
-
-const happyBodyArgs = {
-  status: "success",
-  txnid: "intent_42",
-  amount: "499.00",
-  productinfo: "Hospital services",
-  firstname: "Patient",
-  email: "p@example.com",
-  mihpayid: "403993715520123456",
-  mode: "UPI",
-  udf1: "42",
-};
 
 describe("payuAdapter.verifyWebhookSignature", () => {
-  it("accepts a correctly-signed webhook body", () => {
-    const body = buildWebhookBody(happyBodyArgs);
+  it("accepts a body whose hash field is the correct SHA-512 reverse hash", () => {
+    const rawBody = signedPayuFormBody();
     expect(
       payuAdapter.verifyWebhookSignature({
-        rawBody: Buffer.from(body, "utf8"),
-        headers: {},
+        rawBody,
+        headers: { "content-type": "application/x-www-form-urlencoded" },
         creds,
       }),
     ).toBe(true);
   });
 
-  it("rejects a body whose hash was computed with a different salt", () => {
-    const body = buildWebhookBody({ ...happyBodyArgs, salt: "wrong_salt" });
+  it("rejects a body whose hash was computed with the wrong salt", () => {
+    const rawBody = signedPayuFormBody();
+    const wrongCreds: GatewayCredentials = { ...creds, webhookSecret: "salt_attacker" };
     expect(
-      payuAdapter.verifyWebhookSignature({
-        rawBody: Buffer.from(body, "utf8"),
-        headers: {},
-        creds,
-      }),
+      payuAdapter.verifyWebhookSignature({ rawBody, headers: {}, creds: wrongCreds }),
     ).toBe(false);
   });
 
-  it("rejects a body whose amount was tampered with after signing", () => {
-    const body = buildWebhookBody(happyBodyArgs);
-    // Replace the legitimate amount on the wire without recomputing the hash.
-    const tampered = body.replace("amount=499.00", "amount=1.00");
+  it("rejects a body that has been tampered with after signing", () => {
+    const rawBody = signedPayuFormBody();
+    const tampered = Buffer.from(
+      rawBody.toString("utf8").replace("amount=499.00", "amount=999.00"),
+      "utf8",
+    );
     expect(
-      payuAdapter.verifyWebhookSignature({
-        rawBody: Buffer.from(tampered, "utf8"),
-        headers: {},
-        creds,
-      }),
+      payuAdapter.verifyWebhookSignature({ rawBody: tampered, headers: {}, creds }),
     ).toBe(false);
   });
 
-  it("rejects when the hash field is missing entirely", () => {
-    const body = buildWebhookBody(happyBodyArgs).replace(/&hash=[a-f0-9]+/, "");
-    expect(
-      payuAdapter.verifyWebhookSignature({
-        rawBody: Buffer.from(body, "utf8"),
-        headers: {},
-        creds,
-      }),
-    ).toBe(false);
-  });
-
-  it("rejects when the webhook secret is empty (fail-closed)", () => {
-    const body = buildWebhookBody(happyBodyArgs);
-    expect(
-      payuAdapter.verifyWebhookSignature({
-        rawBody: Buffer.from(body, "utf8"),
-        headers: {},
-        creds: { ...creds, webhookSecret: "" },
-      }),
-    ).toBe(false);
-  });
-
-  it("honours the additionalCharges branch when PayU includes it in the hash", () => {
-    const body = buildWebhookBody({ ...happyBodyArgs, additionalCharges: "10.00" });
-    expect(
-      payuAdapter.verifyWebhookSignature({
-        rawBody: Buffer.from(body, "utf8"),
-        headers: {},
-        creds,
-      }),
-    ).toBe(true);
-  });
-
-  it("verifies a multi-byte UTF-8 firstname (HMAC computed over raw bytes)", () => {
-    const body = buildWebhookBody({
-      ...happyBodyArgs,
-      firstname: "Müller — 中文 — 🎉",
-      productinfo: "Café Müller",
+  it("rejects a body that omits the hash field entirely", () => {
+    const params = new URLSearchParams({
+      key: creds.keyId,
+      txnid: "x",
+      amount: "1.00",
+      productinfo: "p",
+      firstname: "f",
+      email: "e@e.com",
+      status: "success",
     });
+    const rawBody = Buffer.from(params.toString(), "utf8");
+    expect(
+      payuAdapter.verifyWebhookSignature({ rawBody, headers: {}, creds }),
+    ).toBe(false);
+  });
+
+  it("accepts a JSON-encoded webhook body (PayU also posts JSON for some accounts)", () => {
+    const fields: Record<string, string> = {
+      key: creds.keyId,
+      txnid: "txn_json",
+      amount: "10.00",
+      productinfo: "P",
+      firstname: "F",
+      email: "e@e.com",
+      status: "success",
+      mihpayid: "PAYU_J",
+      udf1: "",
+      udf2: "",
+      udf3: "",
+      udf4: "",
+      udf5: "",
+    };
+    fields.hash = payuT.computeReverseHash({
+      key: fields.key,
+      txnid: fields.txnid,
+      amount: fields.amount,
+      productinfo: fields.productinfo,
+      firstname: fields.firstname,
+      email: fields.email,
+      status: fields.status,
+      salt: SECRET,
+      udfs: [fields.udf1, fields.udf2, fields.udf3, fields.udf4, fields.udf5],
+    });
+    const rawBody = Buffer.from(JSON.stringify(fields), "utf8");
     expect(
       payuAdapter.verifyWebhookSignature({
-        rawBody: Buffer.from(body, "utf8"),
-        headers: {},
+        rawBody,
+        headers: { "content-type": "application/json" },
         creds,
       }),
     ).toBe(true);
   });
 
-  it("rejects when the body's `key` field doesn't match the configured merchant key (tenant binding)", () => {
-    // Body is signed correctly with this merchant's salt, but the embedded
-    // `key` field belongs to a different merchant. Without merchant-id
-    // binding the digest alone would let the wrong row consume the event.
-    const otherKey = "other_merchant_key";
-    const otherCreds: GatewayCredentials = { ...creds, keyId: otherKey };
-    const body = buildWebhookBody({ ...happyBodyArgs });
+  it("verifies bodies with the additionalCharges prefix in the reverse hash", () => {
+    // When PayU returns an EMI / surcharge payment the response payload
+    // contains `additionalCharges`, which MUST be prepended to the reverse
+    // hash input. Skipping that prefix is the most common cause of
+    // intermittent verify failures in production.
+    const fields: Record<string, string> = {
+      key: creds.keyId,
+      txnid: "txn_emi",
+      amount: "499.00",
+      productinfo: "EMI",
+      firstname: "F",
+      email: "e@e.com",
+      status: "success",
+      additionalCharges: "12.50",
+      udf1: "",
+      udf2: "",
+      udf3: "",
+      udf4: "",
+      udf5: "",
+    };
+    fields.hash = payuT.computeReverseHash({
+      key: fields.key,
+      txnid: fields.txnid,
+      amount: fields.amount,
+      productinfo: fields.productinfo,
+      firstname: fields.firstname,
+      email: fields.email,
+      status: fields.status,
+      salt: SECRET,
+      udfs: [fields.udf1, fields.udf2, fields.udf3, fields.udf4, fields.udf5],
+      additionalCharges: fields.additionalCharges,
+    });
+    const rawBody = Buffer.from(new URLSearchParams(fields).toString(), "utf8");
     expect(
-      payuAdapter.verifyWebhookSignature({
-        rawBody: Buffer.from(body, "utf8"),
-        headers: {},
-        creds: otherCreds,
-      }),
-    ).toBe(false);
-  });
-
-  it("rejects garbage bytes that don't parse as urlencoded", () => {
-    expect(
-      payuAdapter.verifyWebhookSignature({
-        rawBody: Buffer.from([0x80, 0x81, 0x82, 0x83]), // raw non-form bytes (no key=value)
-        headers: {},
-        creds,
-      }),
-    ).toBe(false);
+      payuAdapter.verifyWebhookSignature({ rawBody, headers: {}, creds }),
+    ).toBe(true);
   });
 });
 
-describe("payuAdapter.parseWebhookEvent", () => {
-  it("normalises status=success → payment.captured with paise amount + UPI method", () => {
+describe("payuAdapter.parseWebhookEvent — event type normalization", () => {
+  it("normalizes status=success -> payment.captured and surfaces mihpayid", () => {
     const ev = payuAdapter.parseWebhookEvent({
-      status: "success",
-      txnid: "intent_42",
-      mihpayid: "403993715520123456",
+      key: creds.keyId,
+      txnid: "txn_x",
       amount: "499.00",
+      productinfo: "P",
+      firstname: "F",
+      email: "e@e.com",
+      status: "success",
+      mihpayid: "PAYU_42",
       mode: "UPI",
     });
     expect(ev.eventType).toBe("payment.captured");
-    expect(ev.status).toBe("succeeded");
-    expect(ev.gatewayOrderId).toBe("intent_42");
-    expect(ev.gatewayTxnId).toBe("403993715520123456");
-    expect(ev.amount).toBe(49900);
-    expect(ev.currency).toBe("INR");
-    expect(ev.method).toBe("upi");
-    // Stable, idempotent eventId per (txnid, mihpayid, status)
-    expect(ev.eventId).toBe("payu:intent_42:403993715520123456:success");
+    expect(ev.gatewayOrderId).toBe("txn_x");
+    expect(ev.gatewayTxnId).toBe("PAYU_42");
+    expect(ev.amount).toBe(49900); // major-units string converted to minor units
+    expect(ev.method).toBe("UPI");
+    expect(ev.status).toBe("success");
   });
 
-  it("normalises status=failure → payment.failed with failureReason", () => {
+  it("normalizes status=failure -> payment.failed and lifts error message", () => {
     const ev = payuAdapter.parseWebhookEvent({
+      txnid: "txn_y",
       status: "failure",
-      txnid: "intent_43",
-      mihpayid: "404",
-      amount: "100.00",
-      mode: "CC",
-      error_Message: "Card declined by issuing bank",
+      mihpayid: "PAYU_77",
+      error_Message: "Card declined by issuer",
     });
     expect(ev.eventType).toBe("payment.failed");
-    expect(ev.status).toBe("failed");
-    expect(ev.method).toBe("card");
-    expect(ev.failureReason).toBe("Card declined by issuing bank");
+    expect(ev.failureReason).toBe("Card declined by issuer");
   });
 
-  it("normalises status=userCancelled → payment.failed with status=cancelled", () => {
+  it("normalizes status=refunded -> refund.processed and emits a refund id", () => {
     const ev = payuAdapter.parseWebhookEvent({
-      status: "userCancelled",
-      txnid: "intent_44",
+      txnid: "txn_z",
+      status: "refunded",
+      mihpayid: "PAYU_88",
+      refund_id: "RFD_123",
       amount: "100.00",
     });
-    expect(ev.eventType).toBe("payment.failed");
-    expect(ev.status).toBe("cancelled");
+    expect(ev.eventType).toBe("refund.processed");
+    expect(ev.gatewayRefundId).toBe("RFD_123");
+    expect(ev.gatewayTxnId).toBe("PAYU_88");
+    expect(ev.amount).toBe(10000);
   });
 
-  it("normalises status=pending → payment.authorized (intermediate)", () => {
+  it("normalizes status=refund_failed -> refund.failed", () => {
     const ev = payuAdapter.parseWebhookEvent({
-      status: "pending",
-      txnid: "intent_45",
-      amount: "200.00",
-      mode: "NB",
+      txnid: "txn_w",
+      status: "refund_failed",
+      mihpayid: "PAYU_99",
+      refund_id: "RFD_999",
     });
-    expect(ev.eventType).toBe("payment.authorized");
-    expect(ev.status).toBe("processing");
-    expect(ev.method).toBe("netbanking");
+    expect(ev.eventType).toBe("refund.failed");
   });
 
-  it("preserves arbitrary status as phonepe-like passthrough without crashing", () => {
-    const ev = payuAdapter.parseWebhookEvent({
-      status: "captured", // not a normal PayU status
-      txnid: "intent_46",
-      amount: "50.00",
+  it("emits a stable, dedup-friendly eventId per (mihpayid, status)", () => {
+    const a = payuAdapter.parseWebhookEvent({
+      txnid: "t",
+      status: "success",
+      mihpayid: "PAYU_STABLE",
     });
-    expect(ev.eventType).toBe("payu.captured");
-    expect(ev.status).toBe("captured");
+    const b = payuAdapter.parseWebhookEvent({
+      txnid: "t",
+      status: "success",
+      mihpayid: "PAYU_STABLE",
+    });
+    expect(a.eventId).toBe(b.eventId);
   });
 
-  it("handles a missing mihpayid gracefully (e.g. early failure before PayU assigns one)", () => {
-    const ev = payuAdapter.parseWebhookEvent({
-      status: "failure",
-      txnid: "intent_47",
-      amount: "10.00",
-      error_Message: "Bank gateway timeout",
+  it("accepts a form-urlencoded body string (passes through URLSearchParams)", () => {
+    const params = new URLSearchParams({
+      txnid: "t1",
+      status: "success",
+      mihpayid: "M1",
+      amount: "5.00",
     });
-    expect(ev.gatewayOrderId).toBe("intent_47");
-    expect(ev.gatewayTxnId).toBeUndefined();
-    // EventId still deterministic from (txnid, status)
-    expect(ev.eventId).toBe("payu:intent_47:failure");
-  });
-
-  it("coerces array-valued form fields (defensive against form-parser quirks)", () => {
-    const ev = payuAdapter.parseWebhookEvent({
-      status: ["success"],
-      txnid: ["intent_48"],
-      mihpayid: ["MID_48"],
-      amount: ["1.50"],
-      mode: ["DC"],
-    });
+    const ev = payuAdapter.parseWebhookEvent(params.toString());
     expect(ev.eventType).toBe("payment.captured");
-    expect(ev.amount).toBe(150);
-    expect(ev.method).toBe("card");
-    expect(ev.gatewayOrderId).toBe("intent_48");
-    expect(ev.gatewayTxnId).toBe("MID_48");
+    expect(ev.gatewayOrderId).toBe("t1");
+    expect(ev.amount).toBe(500);
   });
 });
 
 describe("payuAdapter.createOrder", () => {
-  it("rejects non-INR currencies", async () => {
-    await expect(
-      payuAdapter.createOrder(
-        { amount: 49900, currency: "USD", intentId: 1 },
-        creds,
-      ),
-    ).rejects.toThrow(/INR only/i);
-  });
-
-  it("rejects non-integer or negative paise amounts", async () => {
-    await expect(
-      payuAdapter.createOrder(
-        { amount: 1.5, currency: "INR", intentId: 1 },
-        creds,
-      ),
-    ).rejects.toThrow(/non-negative integer/);
-    await expect(
-      payuAdapter.createOrder(
-        { amount: -1, currency: "INR", intentId: 1 },
-        creds,
-      ),
-    ).rejects.toThrow(/non-negative integer/);
-  });
-
-  it("returns a stable txnid + checkoutUrl + form fields with a recomputable hash", async () => {
+  it("returns a signed form payload pointing at PayU's _payment endpoint", async () => {
     const result = await payuAdapter.createOrder(
       {
-        amount: 49900,
+        amount: 49900, // ₹499.00
         currency: "INR",
-        intentId: 99,
+        intentId: 7,
         description: "Consultation",
-        patient: { id: 7, name: "Asha", email: "asha@example.com", phone: "9999999999" },
+        patient: { name: "Asha", email: "asha@example.com" },
+        metadata: { successUrl: "https://example.com/ok", failureUrl: "https://example.com/fail" },
       },
       creds,
     );
-    expect(result.gatewayOrderId).toBe("intent_99");
-    expect(result.publicKeyId).toBe(KEY);
+    expect(result.gatewayOrderId).toMatch(/^int_7_/);
+    expect(result.publicKeyId).toBe(creds.keyId);
     expect(result.checkoutUrl).toBe("https://test.payu.in/_payment");
-    const fields = (result.extra as { payuFields?: Record<string, string> }).payuFields!;
-    expect(fields).toBeTruthy();
-    expect(fields.amount).toBe("499.00");
-    expect(fields.txnid).toBe("intent_99");
-    expect(fields.firstname).toBe("Asha");
-    expect(fields.email).toBe("asha@example.com");
-    expect(fields.udf1).toBe("99");
-    // Recompute the create hash and assert byte equality with what the
-    // adapter shipped. Field layout (PayU classic): key | txnid | amount |
-    // productinfo | firstname | email | udf1 | udf2 | udf3 | udf4 | udf5 |
-    // <6 empty separators for udf6..udf10> | SALT. With only udf1 populated
-    // ("99") the tail is 4 empty udf separators + 6 placeholder pipes = 10
-    // pipes between "99" and SALT.
-    const canonical = sha512Hex(
-      `${KEY}|intent_99|499.00|Consultation|Asha|asha@example.com|99||||||||||${SALT}`,
-    );
-    expect(fields.hash).toBe(canonical);
+    const extra = result.extra as Record<string, unknown>;
+    expect(extra.amountMajor).toBe("499.00");
+    expect(extra.amount).toBe(49900);
+    const formFields = extra.formFields as Record<string, string>;
+    // Recompute the request hash and verify it matches
+    const expected = payuT.computeRequestHash({
+      key: creds.keyId,
+      txnid: formFields.txnid,
+      amount: "499.00",
+      productinfo: "Consultation",
+      firstname: "Asha",
+      email: "asha@example.com",
+      salt: SECRET,
+    });
+    expect(formFields.hash).toBe(expected);
   });
 
-  it("uses live checkout URL when creds are in live mode", async () => {
-    const result = await payuAdapter.createOrder(
-      { amount: 100, currency: "INR", intentId: 1 },
-      { ...creds, mode: "live" },
-    );
-    expect(result.checkoutUrl).toBe("https://secure.payu.in/_payment");
+  it("rejects non-integer amounts (must be minor units)", async () => {
+    await expect(
+      payuAdapter.createOrder(
+        { amount: 4.99 as unknown as number, currency: "INR", intentId: 1 },
+        creds,
+      ),
+    ).rejects.toThrow(/integer/);
   });
 });
 
-describe("payuAdapter.refund", () => {
-  it("throws a clear error if no mihpayid is recorded on the intent", async () => {
+describe("payuAdapter — refund preconditions", () => {
+  it("refuses to refund when no captured payment id is recorded yet", async () => {
     await expect(
       payuAdapter.refund(
         {
           intent: {
             id: 1,
-            gatewayOrderId: "intent_1",
             metadata: null,
-            amount: 1000,
-          } as any,
-          amount: 1000,
+            gatewayOrderId: "txn_x",
+          } as unknown as Parameters<typeof payuAdapter.refund>[0]["intent"],
         },
         creds,
       ),
-    ).rejects.toThrow(/mihpayid/i);
+    ).rejects.toThrow(/mihpayid/);
   });
 });

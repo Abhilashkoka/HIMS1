@@ -18,6 +18,8 @@ import { payuAdapter } from "./payu-adapter";
 import { phonepeAdapter } from "./phonepe-adapter";
 import { razorpayAdapter } from "./razorpay-adapter";
 import { stripeAdapter } from "./stripe-adapter";
+import { payuAdapter } from "./payu-adapter";
+import { phonepeAdapter } from "./phonepe-adapter";
 import {
   MissingSecretError,
   readSecret,
@@ -109,6 +111,7 @@ function tryLoadCredentials(row: PaymentsGatewaySettings): GatewayCredentials | 
     keySecret,
     webhookSecret,
     mode: (row.mode === "live" ? "live" : "test"),
+    secretRef: row.secretRef,
   };
 }
 
@@ -126,5 +129,6 @@ export function loadCredentialsStrict(row: PaymentsGatewaySettings): GatewayCred
     keySecret: readSecret(row.secretRef),
     webhookSecret: readSecret(row.webhookSecretRef),
     mode: (row.mode === "live" ? "live" : "test"),
+    secretRef: row.secretRef,
   };
 }

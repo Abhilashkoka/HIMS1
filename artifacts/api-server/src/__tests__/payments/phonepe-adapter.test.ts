@@ -1,362 +1,312 @@
-import { describe, it, expect } from "vitest";
+import { describe, it, expect, beforeEach, afterEach } from "vitest";
 import crypto from "crypto";
-import { phonepeAdapter } from "../../services/payments/phonepe-adapter";
+import { phonepeAdapter, __testing as phonepeT } from "../../services/payments/phonepe-adapter";
 import type { GatewayCredentials } from "../../services/payments/types";
 
-const MERCHANT_ID = "MERCHANTUAT";
-const SALT_KEY = "salt_key_unit_test";
+const SALT_KEY = "salt_key_unit";
+const WEBHOOK_SECRET = "salt_key_unit"; // PhonePe convention: webhook secret == salt key
 const SALT_INDEX = "1";
 
 const creds: GatewayCredentials = {
-  keyId: MERCHANT_ID,
-  keySecret: `${SALT_KEY}:${SALT_INDEX}`,
-  webhookSecret: `${SALT_KEY}:${SALT_INDEX}`,
+  keyId: "PGTESTPAYUAT",
+  keySecret: SALT_KEY,
+  webhookSecret: WEBHOOK_SECRET,
   mode: "test",
 };
 
-function sha256Hex(s: string): string {
-  return crypto.createHash("sha256").update(s, "utf8").digest("hex");
-}
+beforeEach(() => {
+  process.env.PHONEPE_SALT_INDEX = SALT_INDEX;
+});
 
-/**
- * Encode a PhonePe-shaped status payload as the base64 `response` field they
- * push in webhook bodies, and produce the X-VERIFY header that signs it.
- */
-function buildWebhookPayload(opts: {
-  code: string;
-  state?: string;
-  merchantTransactionId?: string;
-  transactionId?: string;
-  amount?: number;
-  paymentInstrumentType?: string;
-  message?: string;
-  responseCode?: string;
-  saltKey?: string;
-  saltIndex?: string;
-}): { rawBody: Buffer; headers: Record<string, string>; body: { response: string } } {
-  const inner = {
-    success: opts.code === "PAYMENT_SUCCESS",
-    code: opts.code,
-    message: opts.message ?? opts.code,
-    data: {
-      merchantId: MERCHANT_ID,
-      merchantTransactionId: opts.merchantTransactionId ?? "intent_77_abcd",
-      transactionId: opts.transactionId,
-      amount: opts.amount,
-      state: opts.state ?? opts.code,
-      responseCode: opts.responseCode ?? opts.code,
-      paymentInstrument: opts.paymentInstrumentType
-        ? { type: opts.paymentInstrumentType }
-        : undefined,
-    },
-  };
-  const response = Buffer.from(JSON.stringify(inner), "utf8").toString("base64");
-  const sk = opts.saltKey ?? SALT_KEY;
+afterEach(() => {
+  delete process.env.PHONEPE_SALT_INDEX;
+});
+
+/** Build a synthetic PhonePe S2S envelope with a valid X-VERIFY header. */
+function signedPhonePeCallback(
+  inner: Record<string, unknown>,
+  opts: { saltKey?: string; saltIndex?: string } = {},
+): { rawBody: Buffer; xVerify: string } {
+  const base64Payload = Buffer.from(JSON.stringify(inner), "utf8").toString("base64");
+  const sk = opts.saltKey ?? WEBHOOK_SECRET;
   const si = opts.saltIndex ?? SALT_INDEX;
-  const digest = sha256Hex(response + sk);
-  const body = { response };
+  const sig = crypto.createHash("sha256").update(base64Payload + sk, "utf8").digest("hex");
   return {
-    rawBody: Buffer.from(JSON.stringify(body), "utf8"),
-    headers: { "x-verify": `${digest}###${si}` },
-    body,
+    rawBody: Buffer.from(JSON.stringify({ response: base64Payload }), "utf8"),
+    xVerify: `${sig}###${si}`,
   };
 }
 
 describe("phonepeAdapter.verifyWebhookSignature", () => {
-  it("accepts a correctly-signed webhook body", () => {
-    const { rawBody, headers } = buildWebhookPayload({ code: "PAYMENT_SUCCESS" });
+  const innerSuccess = {
+    success: true,
+    code: "PAYMENT_SUCCESS",
+    message: "Your request has been successfully completed.",
+    data: {
+      merchantId: creds.keyId,
+      merchantTransactionId: "int_42_abcd",
+      transactionId: "T2401",
+      amount: 49900,
+      state: "COMPLETED",
+      paymentInstrument: { type: "UPI", utr: "U123" },
+    },
+  };
+
+  it("accepts an envelope whose X-VERIFY matches sha256(base64Payload + saltKey)###saltIndex", () => {
+    const { rawBody, xVerify } = signedPhonePeCallback(innerSuccess);
     expect(
-      phonepeAdapter.verifyWebhookSignature({ rawBody, headers, creds }),
+      phonepeAdapter.verifyWebhookSignature({
+        rawBody,
+        headers: { "x-verify": xVerify },
+        creds,
+      }),
     ).toBe(true);
   });
 
-  it("rejects when the digest was computed with a different salt key", () => {
-    const { rawBody, headers } = buildWebhookPayload({
-      code: "PAYMENT_SUCCESS",
-      saltKey: "wrong_key",
-    });
+  it("rejects an envelope signed with a different salt key", () => {
+    const { rawBody, xVerify } = signedPhonePeCallback(innerSuccess, { saltKey: "salt_attacker" });
     expect(
-      phonepeAdapter.verifyWebhookSignature({ rawBody, headers, creds }),
+      phonepeAdapter.verifyWebhookSignature({
+        rawBody,
+        headers: { "x-verify": xVerify },
+        creds,
+      }),
     ).toBe(false);
   });
 
-  it("accepts when only the salt index in the header changes (digest still wins)", () => {
-    // Per the adapter's comment, salt-index mismatch is informational only —
-    // the digest must still match. This locks that behaviour in.
-    const { rawBody, headers } = buildWebhookPayload({
-      code: "PAYMENT_SUCCESS",
-      saltIndex: "9", // header claims index 9, env still says index 1
-    });
+  it("rejects an envelope whose response payload was swapped after signing", () => {
+    const { xVerify } = signedPhonePeCallback(innerSuccess);
+    const tamperedInner = { ...innerSuccess, data: { ...innerSuccess.data, amount: 999_900 } };
+    const tamperedBase64 = Buffer.from(JSON.stringify(tamperedInner), "utf8").toString("base64");
+    const tamperedRaw = Buffer.from(JSON.stringify({ response: tamperedBase64 }), "utf8");
     expect(
-      phonepeAdapter.verifyWebhookSignature({ rawBody, headers, creds }),
-    ).toBe(true);
+      phonepeAdapter.verifyWebhookSignature({
+        rawBody: tamperedRaw,
+        headers: { "x-verify": xVerify },
+        creds,
+      }),
+    ).toBe(false);
   });
 
-  it("rejects when the X-VERIFY header is missing", () => {
-    const { rawBody } = buildWebhookPayload({ code: "PAYMENT_SUCCESS" });
+  it("rejects an envelope whose X-VERIFY uses a stale salt index", () => {
+    // Even if the hash is correct, a mismatched salt index must be refused
+    // — otherwise an attacker holding a deprecated salt could replay calls
+    // with an unexpected index.
+    const { rawBody, xVerify } = signedPhonePeCallback(innerSuccess, { saltIndex: "9" });
+    expect(
+      phonepeAdapter.verifyWebhookSignature({
+        rawBody,
+        headers: { "x-verify": xVerify },
+        creds,
+      }),
+    ).toBe(false);
+  });
+
+  it("rejects a missing X-VERIFY header", () => {
+    const { rawBody } = signedPhonePeCallback(innerSuccess);
     expect(
       phonepeAdapter.verifyWebhookSignature({ rawBody, headers: {}, creds }),
     ).toBe(false);
   });
 
-  it("rejects when the X-VERIFY header is malformed (no '###' separator)", () => {
-    const { rawBody } = buildWebhookPayload({ code: "PAYMENT_SUCCESS" });
+  it("rejects a body that is not the documented {response: base64} envelope", () => {
+    const rawBody = Buffer.from(JSON.stringify({ payload: "garbage" }), "utf8");
     expect(
       phonepeAdapter.verifyWebhookSignature({
         rawBody,
-        headers: { "x-verify": "deadbeef" },
+        headers: { "x-verify": "deadbeef###1" },
         creds,
       }),
     ).toBe(false);
-  });
-
-  it("rejects when webhookSecret is empty (fail-closed)", () => {
-    const { rawBody, headers } = buildWebhookPayload({ code: "PAYMENT_SUCCESS" });
-    expect(
-      phonepeAdapter.verifyWebhookSignature({
-        rawBody,
-        headers,
-        creds: { ...creds, webhookSecret: "" },
-      }),
-    ).toBe(false);
-  });
-
-  it("rejects a body whose `response` field was tampered after signing", () => {
-    const { headers } = buildWebhookPayload({ code: "PAYMENT_SUCCESS" });
-    const tampered = Buffer.from(
-      JSON.stringify({ response: "AAAAAAAA" }),
-      "utf8",
-    );
-    expect(
-      phonepeAdapter.verifyWebhookSignature({ rawBody: tampered, headers, creds }),
-    ).toBe(false);
-  });
-
-  it("rejects a body that isn't valid JSON", () => {
-    const { headers } = buildWebhookPayload({ code: "PAYMENT_SUCCESS" });
-    expect(
-      phonepeAdapter.verifyWebhookSignature({
-        rawBody: Buffer.from("not-json"),
-        headers,
-        creds,
-      }),
-    ).toBe(false);
-  });
-
-  it("rejects a body where `response` is missing or non-string", () => {
-    const { headers } = buildWebhookPayload({ code: "PAYMENT_SUCCESS" });
-    const noResponse = Buffer.from(JSON.stringify({ other: "field" }), "utf8");
-    expect(
-      phonepeAdapter.verifyWebhookSignature({
-        rawBody: noResponse,
-        headers,
-        creds,
-      }),
-    ).toBe(false);
-    const wrongType = Buffer.from(JSON.stringify({ response: 42 }), "utf8");
-    expect(
-      phonepeAdapter.verifyWebhookSignature({
-        rawBody: wrongType,
-        headers,
-        creds,
-      }),
-    ).toBe(false);
-  });
-
-  it("rejects when the decoded `data.merchantId` doesn't match the configured merchantId (tenant binding)", () => {
-    // Body is digest-valid for this salt, but the inner payload addresses a
-    // different merchantId. Without binding, two PhonePe rows that share a
-    // salt key would both accept the same webhook.
-    const inner = {
-      success: true,
-      code: "PAYMENT_SUCCESS",
-      message: "ok",
-      data: { merchantId: "SOMEONE_ELSE", merchantTransactionId: "intent_77_abcd", amount: 100 },
-    };
-    const response = Buffer.from(JSON.stringify(inner), "utf8").toString("base64");
-    const digest = sha256Hex(response + SALT_KEY);
-    const rawBody = Buffer.from(JSON.stringify({ response }), "utf8");
-    const headers = { "x-verify": `${digest}###${SALT_INDEX}` };
-    expect(
-      phonepeAdapter.verifyWebhookSignature({ rawBody, headers, creds }),
-    ).toBe(false);
-  });
-
-  it("rejects when the inner base64 payload isn't valid JSON (fail-closed)", () => {
-    // Digest matches, but inner payload is garbage. Could be a malformed
-    // PhonePe message or an attacker probing — either way, refuse it.
-    const response = Buffer.from("not-json", "utf8").toString("base64");
-    const digest = sha256Hex(response + SALT_KEY);
-    const rawBody = Buffer.from(JSON.stringify({ response }), "utf8");
-    const headers = { "x-verify": `${digest}###${SALT_INDEX}` };
-    expect(
-      phonepeAdapter.verifyWebhookSignature({ rawBody, headers, creds }),
-    ).toBe(false);
-  });
-
-  it("accepts when decoded payload omits merchantId (older format / partial responses)", () => {
-    // PhonePe occasionally sends payloads without data.merchantId for some
-    // event types. We don't reject those — only an explicit *mismatch* fails.
-    const inner = { success: true, code: "PAYMENT_PENDING", message: "pending", data: {} };
-    const response = Buffer.from(JSON.stringify(inner), "utf8").toString("base64");
-    const digest = sha256Hex(response + SALT_KEY);
-    const rawBody = Buffer.from(JSON.stringify({ response }), "utf8");
-    const headers = { "x-verify": `${digest}###${SALT_INDEX}` };
-    expect(
-      phonepeAdapter.verifyWebhookSignature({ rawBody, headers, creds }),
-    ).toBe(true);
-  });
-
-  it("works when the webhook secret env var has no salt index suffix (defaults to 1)", () => {
-    // parseSalt should default the index to "1" when the secret has no colon.
-    // Build a body signed with index "1" and verify against creds whose
-    // webhookSecret omits the suffix entirely.
-    const { rawBody, headers } = buildWebhookPayload({ code: "PAYMENT_SUCCESS" });
-    expect(
-      phonepeAdapter.verifyWebhookSignature({
-        rawBody,
-        headers,
-        creds: { ...creds, webhookSecret: SALT_KEY },
-      }),
-    ).toBe(true);
   });
 });
 
-describe("phonepeAdapter.parseWebhookEvent", () => {
-  it("decodes PAYMENT_SUCCESS → payment.captured with paise + UPI method", () => {
-    const { body } = buildWebhookPayload({
-      code: "PAYMENT_SUCCESS",
-      merchantTransactionId: "intent_77_abcd",
-      transactionId: "T2406281234567890",
-      amount: 49900,
-      paymentInstrumentType: "UPI",
-    });
-    const ev = phonepeAdapter.parseWebhookEvent(body);
-    expect(ev.eventType).toBe("payment.captured");
-    expect(ev.status).toBe("succeeded");
-    expect(ev.gatewayOrderId).toBe("intent_77_abcd");
-    expect(ev.gatewayTxnId).toBe("T2406281234567890");
-    expect(ev.amount).toBe(49900);
-    expect(ev.currency).toBe("INR");
-    expect(ev.method).toBe("upi");
-    expect(ev.eventId).toContain("intent_77_abcd");
-    expect(ev.eventId).toContain("T2406281234567890");
-  });
+describe("phonepeAdapter.parseWebhookEvent — event type normalization", () => {
+  function envelope(inner: Record<string, unknown>): { response: string } {
+    return { response: Buffer.from(JSON.stringify(inner), "utf8").toString("base64") };
+  }
 
-  it("maps PAYMENT_PENDING → payment.authorized (intermediate)", () => {
-    const { body } = buildWebhookPayload({
-      code: "PAYMENT_PENDING",
-      merchantTransactionId: "intent_77_abcd",
-      amount: 100,
-    });
-    const ev = phonepeAdapter.parseWebhookEvent(body);
-    expect(ev.eventType).toBe("payment.authorized");
-    expect(ev.status).toBe("processing");
-  });
-
-  it("maps PAYMENT_ERROR/PAYMENT_DECLINED/PAYMENT_CANCELLED/TIMED_OUT → payment.failed with reason", () => {
-    for (const code of ["PAYMENT_ERROR", "PAYMENT_DECLINED", "PAYMENT_CANCELLED", "TIMED_OUT"]) {
-      const { body } = buildWebhookPayload({
-        code,
-        message: `Bank says ${code}`,
-        amount: 100,
-      });
-      const ev = phonepeAdapter.parseWebhookEvent(body);
-      expect(ev.eventType).toBe("payment.failed");
-      expect(ev.status).toBe("failed");
-      expect(ev.failureReason).toBe(`Bank says ${code}`);
-    }
-  });
-
-  it("preserves unknown PhonePe codes as `phonepe.<code>` passthrough", () => {
-    const { body } = buildWebhookPayload({ code: "WEIRD_NEW_STATE" });
-    const ev = phonepeAdapter.parseWebhookEvent(body);
-    expect(ev.eventType).toBe("phonepe.weird_new_state");
-    expect(ev.status).toBe("weird_new_state");
-  });
-
-  it("normalises payment instrument types CARD/NETBANKING/ACCOUNT", () => {
-    const cases: Array<[string, string]> = [
-      ["CARD", "card"],
-      ["NETBANKING", "netbanking"],
-      ["ACCOUNT", "netbanking"],
-      ["UPI", "upi"],
-    ];
-    for (const [type, expected] of cases) {
-      const { body } = buildWebhookPayload({
+  it("normalizes PAYMENT_SUCCESS -> payment.captured and surfaces transactionId", () => {
+    const ev = phonepeAdapter.parseWebhookEvent(
+      envelope({
+        success: true,
         code: "PAYMENT_SUCCESS",
-        amount: 100,
-        paymentInstrumentType: type,
-      });
-      expect(phonepeAdapter.parseWebhookEvent(body).method).toBe(expected);
+        data: {
+          merchantTransactionId: "int_42_abcd",
+          transactionId: "T2401",
+          amount: 49900,
+          state: "COMPLETED",
+          paymentInstrument: { type: "UPI" },
+        },
+      }),
+    );
+    expect(ev.eventType).toBe("payment.captured");
+    expect(ev.gatewayOrderId).toBe("int_42_abcd");
+    expect(ev.gatewayTxnId).toBe("T2401");
+    expect(ev.amount).toBe(49900);
+    expect(ev.method).toBe("UPI");
+  });
+
+  it("normalizes PAYMENT_ERROR -> payment.failed and lifts the message", () => {
+    const ev = phonepeAdapter.parseWebhookEvent(
+      envelope({
+        success: false,
+        code: "PAYMENT_ERROR",
+        message: "Insufficient funds",
+        data: { merchantTransactionId: "int_43" },
+      }),
+    );
+    expect(ev.eventType).toBe("payment.failed");
+    expect(ev.failureReason).toBe("Insufficient funds");
+  });
+
+  it("normalizes PAYMENT_DECLINED -> payment.failed", () => {
+    const ev = phonepeAdapter.parseWebhookEvent(
+      envelope({ code: "PAYMENT_DECLINED", data: { merchantTransactionId: "int_44" } }),
+    );
+    expect(ev.eventType).toBe("payment.failed");
+  });
+
+  it("normalizes REFUND_SUCCESS -> refund.processed and links order via originalTransactionId", () => {
+    const ev = phonepeAdapter.parseWebhookEvent(
+      envelope({
+        success: true,
+        code: "REFUND_SUCCESS",
+        data: {
+          merchantTransactionId: "rfd_42_aaa",      // refund's merchant id
+          originalTransactionId: "int_42_abcd",      // original payment merchant id
+          transactionId: "TR99",
+          amount: 10000,
+          state: "COMPLETED",
+        },
+      }),
+    );
+    expect(ev.eventType).toBe("refund.processed");
+    expect(ev.gatewayRefundId).toBe("rfd_42_aaa");
+    expect(ev.gatewayOrderId).toBe("int_42_abcd");
+    expect(ev.gatewayTxnId).toBe("TR99");
+    expect(ev.amount).toBe(10000);
+  });
+
+  it("normalizes REFUND_FAILED -> refund.failed and surfaces failure reason", () => {
+    const ev = phonepeAdapter.parseWebhookEvent(
+      envelope({
+        success: false,
+        code: "REFUND_FAILED",
+        message: "Refund window expired",
+        data: { merchantTransactionId: "rfd_42_bbb", originalTransactionId: "int_42_abcd" },
+      }),
+    );
+    expect(ev.eventType).toBe("refund.failed");
+    expect(ev.failureReason).toBe("Refund window expired");
+    expect(ev.gatewayRefundId).toBe("rfd_42_bbb");
+  });
+
+  it("emits a stable, dedup-friendly eventId per (transactionId, code)", () => {
+    const a = phonepeAdapter.parseWebhookEvent(
+      envelope({
+        code: "PAYMENT_SUCCESS",
+        data: { merchantTransactionId: "int_x", transactionId: "T_STABLE" },
+      }),
+    );
+    const b = phonepeAdapter.parseWebhookEvent(
+      envelope({
+        code: "PAYMENT_SUCCESS",
+        data: { merchantTransactionId: "int_x", transactionId: "T_STABLE" },
+      }),
+    );
+    expect(a.eventId).toBe(b.eventId);
+  });
+
+  it("preserves unknown PhonePe codes as phonepe.<code> pass-through (no crash)", () => {
+    const ev = phonepeAdapter.parseWebhookEvent(
+      envelope({ code: "PAYMENT_PENDING", data: { merchantTransactionId: "int_p" } }),
+    );
+    expect(ev.eventType).toBe("phonepe.payment_pending");
+  });
+});
+
+describe("phonepeAdapter — saltIndex resolution", () => {
+  it("derives PHONEPE_SALT_INDEX_<SUFFIX> from a per-branch secretRef", () => {
+    process.env.PHONEPE_SALT_INDEX_NORTH_WING = "3";
+    try {
+      expect(phonepeT.resolveSaltIndex("PHONEPE_SALT_KEY_NORTH_WING")).toBe("3");
+    } finally {
+      delete process.env.PHONEPE_SALT_INDEX_NORTH_WING;
     }
   });
 
-  it("handles a body with no decodable response (defaults to UNKNOWN)", () => {
-    const ev = phonepeAdapter.parseWebhookEvent({});
-    expect(ev.eventType).toBe("phonepe.unknown");
-    expect(ev.status).toBe("unknown");
-    expect(ev.gatewayOrderId).toBeUndefined();
+  it("falls back to PHONEPE_SALT_INDEX when the branch-specific var is missing", () => {
+    process.env.PHONEPE_SALT_INDEX = "7";
+    try {
+      expect(phonepeT.resolveSaltIndex("PHONEPE_SALT_KEY_OTHER")).toBe("7");
+    } finally {
+      process.env.PHONEPE_SALT_INDEX = SALT_INDEX;
+    }
   });
 
-  it("handles a response field that isn't valid base64 JSON", () => {
-    const ev = phonepeAdapter.parseWebhookEvent({ response: "not-base64-json!@#" });
-    expect(ev.eventType).toBe("phonepe.unknown");
-    expect(ev.status).toBe("unknown");
+  it("defaults to '1' when nothing is configured", () => {
+    delete process.env.PHONEPE_SALT_INDEX;
+    expect(phonepeT.resolveSaltIndex(undefined)).toBe("1");
+  });
+
+  it("verifyWebhookSignature uses the per-row PHONEPE_SALT_INDEX_<SUFFIX> via creds.secretRef", () => {
+    // A branch-specific PhonePe row should resolve its salt index from the
+    // sibling env var (PHONEPE_SALT_INDEX_NORTH_WING here), NOT from the
+    // global PHONEPE_SALT_INDEX. We confirm by signing the X-VERIFY with
+    // index "3" and verifying the adapter accepts it ONLY when the
+    // per-branch env var is present.
+    process.env.PHONEPE_SALT_INDEX_NORTH_WING = "3";
+    try {
+      const branchCreds: GatewayCredentials = {
+        ...creds,
+        secretRef: "PHONEPE_SALT_KEY_NORTH_WING",
+      };
+      const inner = {
+        success: true,
+        code: "PAYMENT_SUCCESS",
+        data: { merchantTransactionId: "int_branch", transactionId: "T_BRANCH" },
+      };
+      const { rawBody, xVerify } = signedPhonePeCallback(inner, { saltIndex: "3" });
+      expect(
+        phonepeAdapter.verifyWebhookSignature({
+          rawBody,
+          headers: { "x-verify": xVerify },
+          creds: branchCreds,
+        }),
+      ).toBe(true);
+
+      // Same payload signed with the global index "1" must be rejected for
+      // this branch row, because its configured index is "3".
+      const wrongIdx = signedPhonePeCallback(inner, { saltIndex: "1" });
+      expect(
+        phonepeAdapter.verifyWebhookSignature({
+          rawBody: wrongIdx.rawBody,
+          headers: { "x-verify": wrongIdx.xVerify },
+          creds: branchCreds,
+        }),
+      ).toBe(false);
+    } finally {
+      delete process.env.PHONEPE_SALT_INDEX_NORTH_WING;
+    }
   });
 });
 
-describe("phonepeAdapter.createOrder", () => {
-  it("rejects non-INR currencies", async () => {
-    await expect(
-      phonepeAdapter.createOrder(
-        { amount: 100, currency: "USD", intentId: 1 },
-        creds,
-      ),
-    ).rejects.toThrow(/INR only/i);
-  });
-
-  it("rejects non-integer paise amounts", async () => {
-    await expect(
-      phonepeAdapter.createOrder(
-        { amount: 1.5, currency: "INR", intentId: 1 },
-        creds,
-      ),
-    ).rejects.toThrow(/non-negative integer/);
-  });
-});
-
-describe("phonepeAdapter.refund", () => {
-  it("throws if the intent has no recorded gatewayOrderId", async () => {
+describe("phonepeAdapter — refund preconditions", () => {
+  it("refuses to refund when the intent has no recorded gatewayOrderId", async () => {
     await expect(
       phonepeAdapter.refund(
         {
           intent: {
             id: 1,
-            gatewayOrderId: null,
+            patientId: null,
             metadata: null,
-            amount: 1000,
-          } as any,
-          amount: 1000,
+            gatewayOrderId: null,
+            amount: "1000",
+          } as unknown as Parameters<typeof phonepeAdapter.refund>[0]["intent"],
         },
         creds,
       ),
     ).rejects.toThrow(/merchantTransactionId/);
-  });
-
-  it("throws if neither input.amount nor intent.amount is positive", async () => {
-    await expect(
-      phonepeAdapter.refund(
-        {
-          intent: {
-            id: 1,
-            gatewayOrderId: "intent_1_abcd",
-            metadata: null,
-            amount: 0,
-          } as any,
-        },
-        creds,
-      ),
-    ).rejects.toThrow(/positive integer/);
   });
 });

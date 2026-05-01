@@ -139,6 +139,14 @@ export interface GatewayCredentials {
   keySecret: string;
   webhookSecret: string;
   mode: "test" | "live";
+  /**
+   * Name of the env-var the keySecret was loaded from (e.g.
+   * `PHONEPE_SALT_KEY_NORTH_WING`). Optional — adapters that need to look
+   * up *sibling* env vars derived from this name (PhonePe's salt-index
+   * companion variable, for example) read it from here. Adapters MUST
+   * tolerate it being undefined.
+   */
+  secretRef?: string;
 }
 
 export interface LinkedEntityRef {

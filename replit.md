@@ -54,11 +54,19 @@ The frontend features a Swiss minimalist design with a pastel color palette and 
 The CRM module is integrated within the existing API server and database, with its schema and AI scoring layer implemented. It features 25 Drizzle tables with tenancy following the Org → Entity → Branch model. AI scoring services provide lead scoring, deal win probability, and account health, with deterministic, rule-based endpoints and a TypeScript client with rule-based fallbacks.
 
 ## Payments Module
-A self-contained, gateway-agnostic payments module that fail-closes when no gateway is configured. It includes 5 tables for gateway settings, payment intents, transactions, refunds, and webhook events, all branch+org scoped. It uses an adapter pattern for gateway integration, with a Razorpay adapter implemented and Stripe pending. All money is stored in the smallest currency unit (paise/cents) as integers to avoid float drift.
+A self-contained, gateway-agnostic payments module that fail-closes when no gateway is configured. It includes 5 tables for gateway settings, payment intents, transactions, refunds, and webhook events, all branch+org scoped. It uses an adapter pattern for gateway integration, with Razorpay, Stripe, PayU, and PhonePe adapters implemented. All money is stored in the smallest currency unit (paise/cents) as integers to avoid float drift.
 
 **Secrets contract**: Secret values are NEVER stored in the database or accepted via the admin API. The admin UI only stores the *name* of the env var that holds the secret. Admins must add the actual values via the Replit Secrets manager (no app redeploy needed):
 - `RAZORPAY_KEY_SECRET` — Razorpay API key secret (paired with the Key ID configured in the admin page).
 - `RAZORPAY_WEBHOOK_SECRET` — Razorpay webhook signing secret. Required to accept inbound webhooks; the receiver returns 400 if the secret is missing or signature verification fails.
+- `STRIPE_SECRET_KEY` — Stripe API secret key (`sk_test_…` / `sk_live_…`). Paired with the Publishable Key configured in the admin page.
+- `STRIPE_WEBHOOK_SECRET` — Stripe webhook signing secret (`whsec_…`). Required to accept inbound webhooks.
+- `PAYU_MERCHANT_KEY` — PayU Merchant Key. Stored in the admin page's "Key Id" field, NOT in env. Listed here for completeness; admins paste it into the UI.
+- `PAYU_MERCHANT_SALT` — PayU Merchant Salt. Used to compute SHA-512 request hashes for PayU's `_payment` and `postservice.php` endpoints.
+- `PAYU_WEBHOOK_SECRET` — PayU webhook hash secret. Used to verify the SHA-512 reverse hash on inbound PayU webhooks. On most accounts this is the same value as `PAYU_MERCHANT_SALT`, but the env var is separate so admins can rotate either independently.
+- `PHONEPE_SALT_KEY` — PhonePe Salt Key. Used to compute the `X-VERIFY` SHA-256 header on outbound API calls (Pay, Refund, Status).
+- `PHONEPE_SALT_INDEX` — PhonePe Salt Index (small integer, typically `1`). Appended to the `X-VERIFY` header. Defaults to `"1"` if unset. For per-branch salt keys (e.g. `PHONEPE_SALT_KEY_NORTH_WING`), the adapter looks up the matching `PHONEPE_SALT_INDEX_NORTH_WING` first, then falls back to the bare `PHONEPE_SALT_INDEX`, then to `"1"`.
+- `PHONEPE_WEBHOOK_SECRET` — PhonePe S2S callback secret. Used to verify `X-VERIFY` on inbound webhooks. On most accounts this is the same value as `PHONEPE_SALT_KEY`, but the env var is separate so admins can rotate either independently.
 
 **Webhooks**: `POST /api/payments/webhooks/:gateway` receives raw bodies (preserved by an Express `verify` hook), iterates enabled gateway rows trying each configured webhook secret for HMAC verification, and attributes the event to the matched org/branch. Events are idempotent on `(gateway, eventId)`. Refund webhooks UPSERT existing refund rows by `gatewayRefundId` so refunds initiated by `issueRefund` correctly transition to `succeeded`/`failed` and release reserved capacity.
 
