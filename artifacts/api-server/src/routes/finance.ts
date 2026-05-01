@@ -5082,6 +5082,64 @@ router.get("/finance/bank-recon/unmatched", requireAuth, requireRbac("finance",n
   }
 });
 
+// Bank statement rows that have already been reconciled against a journal
+// entry via the new vendor-payment auto-match flow. Powers the "Matched
+// lines" pane so finance staff can spot a wrong suggestion they confirmed
+// and undo it via POST /finance/bank-recon/unmatch. Only rows with an
+// explicit matched_journal_entry_id link are returned (legacy 'matched'
+// rows without a journal link cannot be unmatched here).
+router.get("/finance/bank-recon/matched", requireAuth, requireRbac("finance",null,null,"view"), async (req, res) => {
+  try {
+    const { orgId } = getUser(req);
+    const bankAccountId = parseInt(String(req.query.bank_account_id || ""));
+    if (!Number.isFinite(bankAccountId)) return res.status(400).json({ error: "bank_account_id required" });
+    const acct = await pool.query(
+      `SELECT id, branch_id FROM fin_account_master WHERE id = $1 AND org_id = $2`,
+      [bankAccountId, orgId],
+    );
+    if (acct.rows.length === 0) return res.status(404).json({ error: "Bank account not found" });
+    if (!isBranchAllowed(resolveRequestBranchScope(req), acct.rows[0].branch_id)) {
+      return res.status(403).json({ error: "Forbidden: out of branch scope" });
+    }
+    const result = await pool.query(
+      `SELECT
+         bs.id                       AS statement_id,
+         bs.transaction_date         AS statement_date,
+         bs.description              AS statement_description,
+         bs.cheque_number            AS statement_cheque_number,
+         bs.debit_amount             AS statement_debit_amount,
+         bs.credit_amount            AS statement_credit_amount,
+         bs.matched_at,
+         bs.match_method,
+         u.full_name                 AS matched_by_name,
+         je.id                       AS journal_entry_id,
+         je.entry_number,
+         je.entry_date,
+         je.narration,
+         vp.id                       AS payment_id,
+         vp.payment_number,
+         vp.payment_date,
+         vp.payment_mode,
+         vp.utr_number,
+         vp.cheque_number            AS payment_cheque_number,
+         vp.net_amount,
+         s.supplier_name
+       FROM fin_bank_statements bs
+       LEFT JOIN fin_journal_entries je ON je.id = bs.matched_journal_entry_id AND je.org_id = $2
+       LEFT JOIN fin_vendor_payments vp ON vp.journal_entry_id = je.id AND vp.org_id = $2
+       LEFT JOIN fin_suppliers       s  ON s.id = vp.supplier_id AND s.org_id = $2
+       LEFT JOIN auth_users          u  ON u.id = bs.matched_by AND u.org_id = $2
+        WHERE bs.bank_account_id = $1
+          AND bs.matched_journal_entry_id IS NOT NULL
+        ORDER BY bs.matched_at DESC NULLS LAST, bs.transaction_date DESC, bs.id DESC`,
+      [bankAccountId, orgId],
+    );
+    res.json(result.rows);
+  } catch (e: any) {
+    res.status(500).json({ error: e.message });
+  }
+});
+
 // Source modules that always represent money flowing OUT of the bank (so they
 // must never be considered as candidates for an incoming-receipt match even
 // if some odd manual posting happens to debit the bank account).
@@ -5102,6 +5160,7 @@ const INCOMING_BANK_SOURCE_MODULES = [
   "corporate_receipt",
   "corporate_invoice_payment",
 ];
+
 
 // Powers the "unmatched payments" pane on the bank-recon screen so finance
 // staff can see what should hit the next imported statement. Returns BOTH

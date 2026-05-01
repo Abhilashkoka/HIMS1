@@ -2646,6 +2646,7 @@ function BankReconTab() {
   const { data: unmatchedStmts, reload: reloadStmts } = useFetch<any[]>(url("unmatched"), [bankId]);
   const { data: unmatchedPayments, reload: reloadPayments } = useFetch<any[]>(url("unmatched-payments"), [bankId]);
   const { data: suggestions, reload: reloadSuggestions } = useFetch<any[]>(url("suggestions"), [bankId]);
+  const { data: matchedRows, reload: reloadMatched } = useFetch<any[]>(url("matched"), [bankId]);
   const { data: settings, reload: reloadSettings } = useFetch<{
     org_default: { auto_match_enabled: boolean; is_explicit: boolean; updated_at: string | null };
     account_overrides: Array<{ bank_account_id: number; auto_match_enabled: boolean; updated_at: string | null }>;
@@ -2664,7 +2665,8 @@ function BankReconTab() {
     reloadStmts();
     reloadPayments();
     reloadSuggestions();
-  }, [reloadStmts, reloadPayments, reloadSuggestions]);
+    reloadMatched();
+  }, [reloadStmts, reloadPayments, reloadSuggestions, reloadMatched]);
 
   // Task #773: parse a CSV with columns date, description, cheque,
   // debit, credit (header row case-insensitive) and POST it to the
@@ -2778,6 +2780,27 @@ function BankReconTab() {
       }
     } catch (e: any) {
       setErrorMsg(e?.message || "Network error confirming match");
+    }
+    setBusyId(null);
+  };
+
+  const unmatch = async (statementId: number) => {
+    setErrorMsg(null);
+    setBusyId(`u-${statementId}`);
+    try {
+      const r = await authFetch(`${API}/api/finance/bank-recon/unmatch`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json", Authorization: `Bearer ${accessToken}` },
+        body: JSON.stringify({ statement_id: statementId }),
+      });
+      if (!r.ok) {
+        const e = await r.json().catch(() => ({}));
+        setErrorMsg(e.error || `Failed to unmatch (${r.status})`);
+      } else {
+        reloadAll();
+      }
+    } catch (e: any) {
+      setErrorMsg(e?.message || "Network error undoing match");
     }
     setBusyId(null);
   };
@@ -2938,6 +2961,53 @@ function BankReconTab() {
                   })}
                   {(!suggestions || suggestions.length === 0) && (
                     <tr><td colSpan={9} className="px-3 py-6 text-center text-gray-400">No suggestions found</td></tr>
+                  )}
+                </tbody>
+              </table>
+            </div>
+          </div>
+
+          <div className="bg-white border rounded-lg">
+            <div className="px-3 py-2 border-b bg-gray-50 flex justify-between items-center">
+              <h3 className="font-semibold text-sm">Matched lines</h3>
+              <span className="text-xs text-gray-500">{matchedRows?.length || 0} match(es)</span>
+            </div>
+            <div className="overflow-auto">
+              <table className="w-full text-sm text-left">
+                <thead className="bg-gray-50">
+                  <tr className="text-xs text-gray-500 uppercase">
+                    <th className="px-3 py-2">Statement Date</th>
+                    <th className="px-3 py-2">Statement Description</th>
+                    <th className="px-3 py-2">Linked Payment</th>
+                    <th className="px-3 py-2">Supplier</th>
+                    <th className="px-3 py-2 text-right">Amount</th>
+                    <th className="px-3 py-2">Matched</th>
+                    <th className="px-3 py-2">Action</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {matchedRows?.map((m: any) => (
+                    <tr key={m.statement_id} className="border-b">
+                      <td className="px-3 py-2">{formatDate(m.statement_date)}</td>
+                      <td className="px-3 py-2 max-w-xs truncate" title={m.statement_description}>{m.statement_description || "-"} {m.statement_cheque_number ? `· chq ${m.statement_cheque_number}` : ""}</td>
+                      <td className="px-3 py-2 font-mono text-xs">{m.payment_number || m.entry_number || "-"}<div className="text-gray-500">{m.payment_date ? formatDate(m.payment_date) : (m.entry_date ? formatDate(m.entry_date) : "")}{m.payment_mode ? ` · ${m.payment_mode}` : ""}{m.utr_number ? ` · UTR ${m.utr_number}` : ""}{m.payment_cheque_number ? ` · chq ${m.payment_cheque_number}` : ""}</div></td>
+                      <td className="px-3 py-2">{m.supplier_name || "-"}</td>
+                      <td className="px-3 py-2 text-right">{formatINR(Number(m.statement_debit_amount || 0) > 0 ? m.statement_debit_amount : m.statement_credit_amount)}</td>
+                      <td className="px-3 py-2 text-xs text-gray-600">
+                        {m.matched_at ? formatDate(m.matched_at) : "-"}
+                        {m.match_method ? <div className="text-gray-400">{m.match_method}{m.matched_by_name ? ` · ${m.matched_by_name}` : ""}</div> : null}
+                      </td>
+                      <td className="px-3 py-2">
+                        <button
+                          disabled={busyId === `u-${m.statement_id}`}
+                          onClick={() => unmatch(m.statement_id)}
+                          className="px-2 py-1 text-xs border border-red-300 text-red-700 rounded hover:bg-red-50 disabled:opacity-50"
+                        >Unmatch</button>
+                      </td>
+                    </tr>
+                  ))}
+                  {(!matchedRows || matchedRows.length === 0) && (
+                    <tr><td colSpan={7} className="px-3 py-6 text-center text-gray-400">No matched lines yet</td></tr>
                   )}
                 </tbody>
               </table>
