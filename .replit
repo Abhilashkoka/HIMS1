@@ -38,6 +38,10 @@ args = "Vision Service"
 task = "workflow.run"
 args = "ML Prediction Service"
 
+[[workflows.workflow.tasks]]
+task = "workflow.run"
+args = "test-hims"
+
 [[workflows.workflow]]
 name = "AI Service (Python FastAPI)"
 author = "agent"
@@ -85,6 +89,17 @@ waitForPort = 8002
 
 [workflows.workflow.metadata]
 outputType = "console"
+
+[[workflows.workflow]]
+name = "test-hims"
+author = "agent"
+
+[[workflows.workflow.tasks]]
+task = "shell.exec"
+args = "pnpm --filter @workspace/hims test"
+
+[workflows.workflow.metadata]
+isValidation = true
 
 [agent]
 stack = "PNPM_WORKSPACE"

@@ -74,6 +74,12 @@ A self-contained, gateway-agnostic payments module that fail-closes when no gate
 
 **Concurrency**: `issueRefund` uses a two-phase pattern — a transaction with `SELECT … FOR UPDATE` on the parent intent runs the idempotency check + SUM-bound + INSERT of a `requested` row, then the gateway call happens outside the lock. Prevents over-refunding under concurrent requests.
 
+## Testing
+
+The `hims` artifact ships with a Vitest + React Testing Library suite (`artifacts/hims/vitest.config.ts`, jsdom). Run it locally with `pnpm --filter @workspace/hims test`.
+
+It is also wired into CI-style validation as the `test-hims` validation step (see the validation skill), so it runs alongside `typecheck` / `build` and will catch frontend regressions in components like `WebhookSubscriptions`, `CrmCustomerHealth`, and the dashboard designer.
+
 # External Dependencies
 
 - **AI Provider**: OpenAI (via Replit AI Integrations)
