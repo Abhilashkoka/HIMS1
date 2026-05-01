@@ -302,12 +302,14 @@ describe("webhook delivery audit — replay outcome rows", () => {
     expect(row.error).toBeNull();
   });
 
-  it("egress validator rejection short-circuits before the audit row is written", async () => {
-    // Replay fails the egress check before any audit row is recorded
-    // — the response is `send_failed` but no audit history is left
-    // behind. This pins the current contract; if a future change
-    // moves the audit insert above the egress check, this test will
-    // surface that intentional shift.
+  it("egress validator rejection still records an audit row with NULL response_code", async () => {
+    // Per task #254: every replay attempt — including local refusals
+    // such as the egress safety check rejecting the destination URL
+    // — must leave an audit row so a teammate looking at the
+    // delivery drawer later can see that someone tried to replay it.
+    // The row carries a NULL response_code (the partner was never
+    // contacted) and a non-null error string describing why we
+    // refused.
     const d = seedReplayableDelivery({
       id: 200, subId: 2, orgId: 10, branchId: 5, url: baseUrl,
     });
@@ -320,7 +322,44 @@ describe("webhook delivery audit — replay outcome rows", () => {
     expect(result.error).toContain("invalid url");
 
     const audits = await listDeliveryAudit(10, d.id, null);
-    expect(audits!).toHaveLength(0);
+    expect(audits).not.toBeNull();
+    expect(audits!).toHaveLength(1);
+    const row = audits![0]!;
+    expect(row.action).toBe("manual_replay");
+    expect(row.actor_user_id).toBe(7);
+    expect(row.response_code).toBeNull();
+    expect(row.error).not.toBeNull();
+    expect(row.error).toContain("invalid url");
+  });
+
+  it("missing subscription URL still records an audit row with NULL response_code", async () => {
+    // Per task #254: when the subscription URL has been cleared
+    // since the original send, replayDelivery short-circuits with
+    // not_replayable but must still leave an audit row so admins
+    // can see who tried. Same NULL response_code + non-null error
+    // contract as the egress-rejection branch.
+    const d = seedReplayableDelivery({
+      id: 250, subId: 25, orgId: 10, branchId: 5, url: baseUrl,
+    });
+    // Wipe the subscription URL after seeding to exercise the
+    // !url branch in replayDelivery.
+    const sub = subs.find(s => s.id === 25)!;
+    sub.url = "";
+
+    const result = await replayDelivery(10, d.id, null, 7);
+    expect(result.ok).toBe(false);
+    if (result.ok) return;
+    expect(result.reason).toBe("not_replayable");
+
+    const audits = await listDeliveryAudit(10, d.id, null);
+    expect(audits).not.toBeNull();
+    expect(audits!).toHaveLength(1);
+    const row = audits![0]!;
+    expect(row.action).toBe("manual_replay");
+    expect(row.actor_user_id).toBe(7);
+    expect(row.response_code).toBeNull();
+    expect(row.error).not.toBeNull();
+    expect(row.error).toContain("missing url");
   });
 
   it("records NULL response_code + non-null error when fetch throws (no partner reachable)", async () => {

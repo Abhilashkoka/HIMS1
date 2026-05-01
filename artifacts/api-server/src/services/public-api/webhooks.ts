@@ -2223,17 +2223,49 @@ export async function replayDelivery(
   const detail = await getDelivery(orgId, deliveryId, branchScope);
   if (!detail.ok) return { ok: false, reason: "not_found" };
   if (!detail.replayable) return { ok: false, reason: "not_replayable" };
-  const url = String(detail.row.url ?? "");
-  if (!url) return { ok: false, reason: "not_replayable" };
-  // Re-validate egress at replay time — the destination URL on the
-  // subscription might have been edited since the original attempt,
-  // and we don't want a replay to bypass the SSRF guard.
-  const egress = validateEgressUrl(url);
-  if (!egress.ok) {
-    return { ok: false, reason: "send_failed", error: `invalid url: ${egress.reason}` };
-  }
   const subscriptionId = Number(detail.row.subscription_id);
   const branchId = detail.row.branch_id == null ? null : Number(detail.row.branch_id);
+  const previousStatus = String(detail.row.status ?? "");
+  const previousAttempts = Number(detail.row.attempts ?? 0);
+
+  // Single audit-write helper used by every replay outcome — partner
+  // success, partner failure, and local refusals (URL missing or
+  // egress validator rejection). Every call to replayDelivery must
+  // leave a row in webhook_delivery_audit so a teammate looking at
+  // the delivery drawer later can see that *someone* tried to
+  // replay it, even when we never spoke to the partner. Task #240
+  // documents the contract; task #254 added the safety-check
+  // branches.
+  const writeAudit = (responseCode: number | null, error: string | null) =>
+    db.execute(sql`
+      INSERT INTO webhook_delivery_audit
+        (org_id, branch_id, delivery_id, subscription_id, action,
+         previous_status, previous_attempts, actor_user_id,
+         response_code, error)
+      VALUES (${orgId}, ${branchId}, ${deliveryId}, ${subscriptionId},
+              'manual_replay', ${previousStatus},
+              ${previousAttempts}, ${actorUserId ?? null},
+              ${responseCode}, ${error})
+    `);
+
+  const url = String(detail.row.url ?? "");
+  if (!url) {
+    // Subscription URL was cleared after the original send — surface
+    // the refusal in the audit log so admins see who tried.
+    await writeAudit(null, "missing url");
+    return { ok: false, reason: "not_replayable" };
+  }
+  // Re-validate egress at replay time — the destination URL on the
+  // subscription might have been edited since the original attempt,
+  // and we don't want a replay to bypass the SSRF guard. Audit the
+  // refusal before returning so the delivery drawer's history shows
+  // the blocked attempt instead of going silent.
+  const egress = validateEgressUrl(url);
+  if (!egress.ok) {
+    const error = `invalid url: ${egress.reason}`;
+    await writeAudit(null, error);
+    return { ok: false, reason: "send_failed", error };
+  }
   let status = 0;
   let responseBody: string | null = null;
   let errorStr: string | null = null;
@@ -2258,16 +2290,7 @@ export async function replayDelivery(
   // completed) and the local error string when the send failed —
   // this is what the delivery drawer surfaces in its audit history.
   const auditStatus = errorStr === null && status > 0 ? status : null;
-  await db.execute(sql`
-    INSERT INTO webhook_delivery_audit
-      (org_id, branch_id, delivery_id, subscription_id, action,
-       previous_status, previous_attempts, actor_user_id,
-       response_code, error)
-    VALUES (${orgId}, ${branchId}, ${deliveryId}, ${subscriptionId},
-            'manual_replay', ${String(detail.row.status ?? "")},
-            ${Number(detail.row.attempts ?? 0)}, ${actorUserId ?? null},
-            ${auditStatus}, ${errorStr})
-  `);
+  await writeAudit(auditStatus, errorStr);
   if (errorStr !== null) {
     return { ok: false, reason: "send_failed", error: errorStr };
   }
