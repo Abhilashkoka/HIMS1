@@ -14,6 +14,7 @@ import { Textarea } from "@/components/ui/textarea";
 import { Label } from "@/components/ui/label";
 import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
+import { Textarea } from "@/components/ui/textarea";
 import {
   Tags,
   Plus,
@@ -26,6 +27,7 @@ import {
   ClipboardPaste,
   Inbox,
   ArrowRight,
+  ListChecks,
 } from "lucide-react";
 import { Link } from "wouter";
 
@@ -231,6 +233,174 @@ export default function CancellationMappings() {
       });
     },
   });
+
+  // Task #257 — bulk preview. Admins paste yesterday's actual cancel
+  // reasons (one per line) or upload a CSV; the server runs the *exact*
+  // same matcher as the live webhook for each row in a single round
+  // trip. Lets admins spot which operator vocabulary still falls into
+  // the catch-all `other` bucket and needs a new mapping.
+  type BulkPreviewRow =
+    | { row: number; reason: string; source: "mapping"; matchedPhrase: string; category: string }
+    | { row: number; reason: string; source: "builtin"; category: string }
+    | { row: number; reason: string; source: "empty" };
+  interface BulkPreviewSummary {
+    rows: BulkPreviewRow[];
+    total: number;
+    otherCount: number;
+    mappingCount: number;
+    builtinCount: number;
+    emptyCount: number;
+  }
+  const BULK_PREVIEW_MAX_ROWS = 1000;
+  const [bulkInput, setBulkInput] = useState("");
+  const [bulkResult, setBulkResult] = useState<BulkPreviewSummary | null>(null);
+  const bulkFileInputRef = useRef<HTMLInputElement | null>(null);
+
+  // Textarea parser: one reason per line, including any commas the
+  // line happens to contain (operator vocabulary like "Patient walked
+  // out, refused billing" must survive intact). Blank lines in the
+  // *middle* of the paste are kept as-is so the server can flag them
+  // with `source: "empty"` — that's the UX signal that a stray blank
+  // was noticed and skipped on purpose. Trailing blank lines are
+  // trimmed so a paste that just happens to end with "\n" doesn't
+  // show "1 blank row skipped" for the trailing newline.
+  function parseTextareaReasons(text: string): string[] {
+    if (!text) return [];
+    // Strip a UTF-8 BOM exported by Excel/Sheets.
+    if (text.charCodeAt(0) === 0xfeff) text = text.slice(1);
+    const lines = text.split(/\r\n|\r|\n/);
+    while (lines.length > 0 && (lines[lines.length - 1] ?? "").trim() === "") {
+      lines.pop();
+    }
+    if (
+      lines.length > 0 &&
+      (lines[0] ?? "").trim().toLowerCase() === "reason"
+    ) {
+      lines.shift();
+    }
+    return lines.map((l) => l ?? "");
+  }
+
+  // CSV parser used by the file-upload path. Takes the first column of
+  // each row so an admin can re-upload e.g. an exported "unmapped
+  // reasons" CSV (whose first column is the reason and the rest are
+  // count / last-seen-at) without trimming columns first. Tolerates
+  // CRLF, BOM, quoted cells, and skips a literal `reason` header.
+  // Result is then fed into the textarea so the admin can edit before
+  // (or instead of) running the preview.
+  function parseCsvReasons(text: string): string[] {
+    if (!text) return [];
+    if (text.charCodeAt(0) === 0xfeff) text = text.slice(1);
+    const lines = text.split(/\r\n|\r|\n/);
+    const out: string[] = [];
+    for (let i = 0; i < lines.length; i++) {
+      const line = lines[i] ?? "";
+      let cell: string;
+      const commaIdx = line.indexOf(",");
+      if (commaIdx === -1) {
+        cell = line;
+      } else if (line.startsWith('"')) {
+        const closeIdx = line.indexOf('"', 1);
+        cell = closeIdx === -1 ? line.slice(1) : line.slice(1, closeIdx);
+      } else {
+        cell = line.slice(0, commaIdx);
+      }
+      cell = cell.trim();
+      if (cell.startsWith('"') && cell.endsWith('"') && cell.length >= 2) {
+        cell = cell.slice(1, -1).replace(/""/g, '"');
+      }
+      if (
+        i === 0 &&
+        out.length === 0 &&
+        cell.toLowerCase() === "reason"
+      ) {
+        continue;
+      }
+      out.push(cell);
+    }
+    while (out.length > 0 && out[out.length - 1] === "") out.pop();
+    return out;
+  }
+
+  const bulkPreview = useMutation({
+    mutationFn: (reasons: string[]) =>
+      jsonFetch<BulkPreviewSummary>(
+        "/public-api/cancellation-mappings/preview-bulk",
+        {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ reasons }),
+        },
+      ),
+    onSuccess: (s) => setBulkResult(s),
+    onError: (e: Error) => {
+      setBulkResult(null);
+      toast({
+        title: "Could not preview",
+        description: e.message,
+        variant: "destructive",
+      });
+    },
+  });
+
+  function runBulkPreview(text: string) {
+    const reasons = parseTextareaReasons(text);
+    // `reasons` may contain blank middle entries on purpose — the
+    // server reports them as `source: "empty"`. Only complain when
+    // there's *nothing at all* to send.
+    if (reasons.length === 0) {
+      toast({
+        title: "Nothing to preview",
+        description: "Paste at least one reason, or upload a non-empty file.",
+        variant: "destructive",
+      });
+      return;
+    }
+    if (reasons.length > BULK_PREVIEW_MAX_ROWS) {
+      toast({
+        title: "Too many rows",
+        description: `Maximum ${BULK_PREVIEW_MAX_ROWS} per preview (got ${reasons.length}).`,
+        variant: "destructive",
+      });
+      return;
+    }
+    bulkPreview.mutate(reasons);
+  }
+
+  const onPickBulkFile = (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    e.target.value = "";
+    if (!file) return;
+    if (file.size > 2 * 1024 * 1024) {
+      toast({
+        title: "File too large",
+        description: "Maximum 2MB.",
+        variant: "destructive",
+      });
+      return;
+    }
+    const reader = new FileReader();
+    reader.onload = () => {
+      const text = String(reader.result ?? "");
+      // Parse the CSV into a flat list of reasons (first column of
+      // each row), then write them back into the textarea one per
+      // line so the admin can review/edit before re-running. The
+      // "Preview all" button (or this auto-run) then uses the same
+      // textarea code path as a hand-pasted list — keeping the two
+      // entry points behaviourally identical.
+      const reasons = parseCsvReasons(text);
+      const joined = reasons.join("\n");
+      setBulkInput(joined);
+      runBulkPreview(joined);
+    };
+    reader.onerror = () =>
+      toast({
+        title: "Could not read file",
+        description: reader.error?.message || "unknown error",
+        variant: "destructive",
+      });
+    reader.readAsText(file);
+  };
 
   const create = useMutation({
     mutationFn: () =>
@@ -695,6 +865,205 @@ export default function CancellationMappings() {
                   </div>
                 </>
               )}
+            </div>
+          )}
+        </CardContent>
+      </Card>
+
+      <Card data-testid="card-bulk-preview">
+        <CardHeader>
+          <CardTitle className="flex items-center gap-2">
+            <ListChecks className="h-5 w-5" /> Test a list of reasons
+          </CardTitle>
+          <CardDescription>
+            Paste a batch of cancel reasons (one per line) or upload a CSV to
+            see, row by row, which mapping (or built-in fallback) would win
+            for each. Uses the exact same matching as the live{" "}
+            <code>billing.cancelled</code> webhook. CSV uploads use the first
+            column of each row; an optional <code>reason</code> header is
+            skipped automatically. Up to {BULK_PREVIEW_MAX_ROWS} rows per
+            run.
+          </CardDescription>
+        </CardHeader>
+        <CardContent className="space-y-4">
+          <div className="space-y-2">
+            <Label htmlFor="bulk-preview-input">Cancel reasons</Label>
+            <Textarea
+              id="bulk-preview-input"
+              value={bulkInput}
+              onChange={(e) => setBulkInput(e.target.value)}
+              placeholder={
+                "Paste one reason per line, e.g.\n" +
+                "Patient walked out\n" +
+                "Re-billed\n" +
+                "Wrong dept billing"
+              }
+              rows={6}
+              data-testid="textarea-bulk-preview"
+            />
+          </div>
+          <div className="flex flex-wrap items-center gap-2">
+            <Button
+              onClick={() => runBulkPreview(bulkInput)}
+              disabled={bulkPreview.isPending || !bulkInput.trim()}
+              data-testid="button-bulk-preview"
+            >
+              {bulkPreview.isPending ? "Checking…" : "Preview all"}
+            </Button>
+            <Button
+              variant="outline"
+              onClick={() => bulkFileInputRef.current?.click()}
+              disabled={bulkPreview.isPending}
+              data-testid="button-bulk-preview-upload"
+            >
+              <Upload className="h-4 w-4 mr-1" />
+              Upload CSV
+            </Button>
+            {(bulkInput || bulkResult) && (
+              <Button
+                variant="ghost"
+                onClick={() => {
+                  setBulkInput("");
+                  setBulkResult(null);
+                }}
+                disabled={bulkPreview.isPending}
+                data-testid="button-bulk-preview-clear"
+              >
+                Clear
+              </Button>
+            )}
+            <input
+              ref={bulkFileInputRef}
+              type="file"
+              accept=".csv,.txt,text/csv,text/plain"
+              className="hidden"
+              onChange={onPickBulkFile}
+              data-testid="input-bulk-preview-file"
+            />
+          </div>
+          {bulkResult && (
+            <div
+              className="rounded-md border p-3 text-sm space-y-3"
+              data-testid="bulk-preview-result"
+            >
+              <div className="flex flex-wrap gap-2">
+                <Badge variant="secondary" data-testid="bulk-preview-total">
+                  {bulkResult.total} row
+                  {bulkResult.total === 1 ? "" : "s"}
+                </Badge>
+                <Badge
+                  variant="default"
+                  data-testid="bulk-preview-mapping-count"
+                >
+                  {bulkResult.mappingCount} matched a mapping
+                </Badge>
+                <Badge
+                  variant="secondary"
+                  data-testid="bulk-preview-builtin-count"
+                >
+                  {bulkResult.builtinCount} matched a built-in
+                </Badge>
+                <Badge
+                  variant={bulkResult.otherCount > 0 ? "destructive" : "secondary"}
+                  data-testid="bulk-preview-other-count"
+                >
+                  {bulkResult.otherCount} fell back to{" "}
+                  <code className="ml-1">other</code>
+                </Badge>
+                {bulkResult.emptyCount > 0 && (
+                  <Badge
+                    variant="outline"
+                    data-testid="bulk-preview-empty-count"
+                  >
+                    {bulkResult.emptyCount} blank row
+                    {bulkResult.emptyCount === 1 ? "" : "s"} skipped
+                  </Badge>
+                )}
+              </div>
+              <div className="overflow-x-auto">
+                <table className="w-full text-xs">
+                  <thead className="text-muted-foreground">
+                    <tr>
+                      <th className="text-left font-medium px-2 py-1 w-10">
+                        #
+                      </th>
+                      <th className="text-left font-medium px-2 py-1">
+                        Reason
+                      </th>
+                      <th className="text-left font-medium px-2 py-1">
+                        Source
+                      </th>
+                      <th className="text-left font-medium px-2 py-1">
+                        Matched phrase
+                      </th>
+                      <th className="text-left font-medium px-2 py-1">
+                        Category
+                      </th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {bulkResult.rows.map((r) => {
+                      const isOther =
+                        r.source === "builtin" && r.category === "other";
+                      return (
+                        <tr
+                          key={r.row}
+                          className={
+                            "border-t " +
+                            (isOther ? "bg-destructive/5" : "")
+                          }
+                          data-testid={`bulk-preview-row-${r.row}`}
+                        >
+                          <td className="px-2 py-1 font-mono text-muted-foreground">
+                            {r.row}
+                          </td>
+                          <td className="px-2 py-1 font-mono break-words max-w-md">
+                            {r.source === "empty" ? (
+                              <span className="text-muted-foreground italic">
+                                (blank)
+                              </span>
+                            ) : (
+                              r.reason
+                            )}
+                          </td>
+                          <td className="px-2 py-1">
+                            {r.source === "mapping" ? (
+                              <Badge variant="default">mapping</Badge>
+                            ) : r.source === "builtin" ? (
+                              <Badge variant="secondary">built-in</Badge>
+                            ) : (
+                              <Badge variant="outline">skipped</Badge>
+                            )}
+                          </td>
+                          <td className="px-2 py-1 font-mono">
+                            {r.source === "mapping" ? (
+                              <span
+                                data-testid={`bulk-preview-matched-${r.row}`}
+                              >
+                                {r.matchedPhrase}
+                              </span>
+                            ) : (
+                              <span className="text-muted-foreground">—</span>
+                            )}
+                          </td>
+                          <td className="px-2 py-1">
+                            {r.source === "empty" ? (
+                              <span className="text-muted-foreground">—</span>
+                            ) : (
+                              <Badge
+                                variant={isOther ? "destructive" : "outline"}
+                                data-testid={`bulk-preview-category-${r.row}`}
+                              >
+                                {r.category}
+                              </Badge>
+                            )}
+                          </td>
+                        </tr>
+                      );
+                    })}
+                  </tbody>
+                </table>
+              </div>
             </div>
           )}
         </CardContent>

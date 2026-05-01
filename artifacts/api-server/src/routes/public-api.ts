@@ -136,6 +136,7 @@ import {
   updateMapping as updateCancellationMapping,
   deleteMapping as deleteCancellationMapping,
   previewCancellationMatch,
+  bulkPreviewCancellationMatches,
   bulkUpsertMappings as bulkUpsertCancellationMappings,
   type BulkRowInput as CancellationBulkRowInput,
   listUnmappedRecentReasons,
@@ -3322,6 +3323,45 @@ router.post(
       return;
     }
     const result = await previewCancellationMatch(orgIdOf(req), reason);
+    res.json(result);
+  }
+);
+
+// Task #257 — admin "test a list" preview: same matcher as the
+// single-row preview above, but for an arbitrary list of reasons in a
+// single round-trip. Lets admins paste yesterday's actual cancel
+// reasons (or upload a CSV — the route just sees the parsed list)
+// and spot which rows still bucket into the catch-all `other`. Hard
+// caps the input list so a runaway upload can't sit on the event
+// loop. Same role gate as the rest of the mapping routes.
+const BULK_PREVIEW_MAX_ROWS = 1000;
+router.post(
+  "/public-api/cancellation-mappings/preview-bulk",
+  requireAuth,
+  requireRole("org_admin", "super_admin"),
+  async (req, res) => {
+    const raw = req.body?.reasons;
+    if (!Array.isArray(raw)) {
+      res.status(400).json({ error: "reasons[] required" });
+      return;
+    }
+    if (raw.length === 0) {
+      res.status(400).json({ error: "reasons[] is empty" });
+      return;
+    }
+    if (raw.length > BULK_PREVIEW_MAX_ROWS) {
+      res.status(413).json({
+        error: `too many rows (max ${BULK_PREVIEW_MAX_ROWS})`,
+        max: BULK_PREVIEW_MAX_ROWS,
+        received: raw.length,
+      });
+      return;
+    }
+    const reasons = raw.map((r: unknown) => (r == null ? "" : String(r)));
+    const result = await bulkPreviewCancellationMatches({
+      orgId: orgIdOf(req),
+      reasons,
+    });
     res.json(result);
   }
 );

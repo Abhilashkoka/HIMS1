@@ -227,6 +227,7 @@ import {
   deleteMapping,
   lookupCancellationCategoryFromMappings,
   previewCancellationMatch,
+  bulkPreviewCancellationMatches,
   listUnmappedRecentReasons,
   getMappingUsageStats,
   validateCategory,
@@ -427,6 +428,150 @@ describe("cancellation-categories", () => {
         source: "mapping",
         matchedPhrase: "wrong dept billing",
         category: "wrong_dept_billing",
+      });
+    });
+  });
+
+  describe("bulkPreviewCancellationMatches (Task #257)", () => {
+    it("classifies each row using the same matcher as the live webhook", async () => {
+      await createMapping({
+        orgId: 7,
+        phrase: "re-billed",
+        category: "re_billed",
+      });
+      await createMapping({
+        orgId: 7,
+        phrase: "wrong dept billing",
+        category: "wrong_dept_billing",
+      });
+      const r = await bulkPreviewCancellationMatches({
+        orgId: 7,
+        reasons: [
+          "Bill was Re-Billed today",            // mapping
+          "duplicate bill",                       // built-in
+          "Booked under WRONG dept billing",      // mapping (longer wins)
+          "totally unrecognised text",            // built-in -> other
+        ],
+      });
+      expect(r.total).toBe(4);
+      expect(r.mappingCount).toBe(2);
+      expect(r.builtinCount).toBe(2);
+      expect(r.otherCount).toBe(1);
+      expect(r.emptyCount).toBe(0);
+      expect(r.rows[0]).toMatchObject({
+        row: 1,
+        source: "mapping",
+        matchedPhrase: "re-billed",
+        category: "re_billed",
+      });
+      expect(r.rows[1]).toMatchObject({
+        row: 2,
+        source: "builtin",
+        category: "duplicate",
+      });
+      expect(r.rows[2]).toMatchObject({
+        row: 3,
+        source: "mapping",
+        matchedPhrase: "wrong dept billing",
+        category: "wrong_dept_billing",
+      });
+      expect(r.rows[3]).toMatchObject({
+        row: 4,
+        source: "builtin",
+        category: "other",
+      });
+    });
+
+    it("flags blank / whitespace-only rows as skipped", async () => {
+      const r = await bulkPreviewCancellationMatches({
+        orgId: 7,
+        reasons: ["real reason", "", "   ", "\t"],
+      });
+      expect(r.total).toBe(4);
+      expect(r.emptyCount).toBe(3);
+      expect(r.builtinCount).toBe(1);
+      expect(r.mappingCount).toBe(0);
+      // The non-empty row counts toward `other` because the dummy text
+      // doesn't hit any built-in keyword.
+      expect(r.otherCount).toBe(1);
+      expect(r.rows[1]).toMatchObject({ row: 2, source: "empty" });
+      expect(r.rows[2]).toMatchObject({ row: 3, source: "empty" });
+      expect(r.rows[3]).toMatchObject({ row: 4, source: "empty" });
+    });
+
+    it("only counts built-in 'other' rows toward the gap, not other built-ins", async () => {
+      const r = await bulkPreviewCancellationMatches({
+        orgId: 7,
+        reasons: [
+          "duplicate bill",                          // built-in -> duplicate
+          "appointment cancelled by patient",        // built-in -> appointment_cancelled
+          "at patient's request",                    // built-in -> patient_request
+          "noisy phrase nobody understands",         // built-in -> other
+          "another mystery",                         // built-in -> other
+        ],
+      });
+      expect(r.builtinCount).toBe(5);
+      expect(r.otherCount).toBe(2);
+    });
+
+    it("reflects newly-added mappings on the next call (cache invalidation)", async () => {
+      // First run: nothing matches.
+      let r = await bulkPreviewCancellationMatches({
+        orgId: 7,
+        reasons: ["patient pt walked out today"],
+      });
+      expect(r.rows[0]).toMatchObject({ source: "builtin", category: "other" });
+
+      // After adding a mapping, the same input must now match it
+      // — proves we don't serve a stale cache.
+      await createMapping({
+        orgId: 7,
+        phrase: "PT walked out",
+        category: "walked_out",
+      });
+      r = await bulkPreviewCancellationMatches({
+        orgId: 7,
+        reasons: ["patient pt walked out today"],
+      });
+      expect(r.rows[0]).toMatchObject({
+        source: "mapping",
+        matchedPhrase: "PT walked out",
+        category: "walked_out",
+      });
+    });
+
+    it("handles an empty input array as a zero-row result", async () => {
+      const r = await bulkPreviewCancellationMatches({ orgId: 7, reasons: [] });
+      expect(r).toEqual({
+        rows: [],
+        total: 0,
+        otherCount: 0,
+        mappingCount: 0,
+        builtinCount: 0,
+        emptyCount: 0,
+      });
+    });
+
+    it("scopes mappings per org so one org's vocabulary doesn't leak", async () => {
+      await createMapping({ orgId: 7, phrase: "re-billed", category: "re_billed" });
+      // Same phrase mapped to a different category for org 9.
+      await createMapping({ orgId: 9, phrase: "re-billed", category: "duplicate" });
+
+      const seven = await bulkPreviewCancellationMatches({
+        orgId: 7,
+        reasons: ["bill was re-billed"],
+      });
+      const nine = await bulkPreviewCancellationMatches({
+        orgId: 9,
+        reasons: ["bill was re-billed"],
+      });
+      expect(seven.rows[0]).toMatchObject({
+        source: "mapping",
+        category: "re_billed",
+      });
+      expect(nine.rows[0]).toMatchObject({
+        source: "mapping",
+        category: "duplicate",
       });
     });
   });

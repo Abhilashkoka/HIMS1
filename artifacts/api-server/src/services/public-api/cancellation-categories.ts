@@ -183,6 +183,102 @@ export async function previewCancellationMatch(
   return { source: "builtin", category: categoriseCancellationReason(reason) };
 }
 
+/**
+ * Task #257 — admin "test a list" preview. Run the same matcher as
+ * {@link previewCancellationMatch} for a batch of free-text reasons in
+ * a single round-trip so admins can paste yesterday's actual cancel
+ * reasons (or upload a CSV) and spot which ones still bucket as the
+ * built-in `other` fallback — i.e. which operator vocabulary still
+ * needs a mapping.
+ *
+ * Empty / whitespace-only rows are reported with `source: "empty"` so
+ * the admin sees that copy-pasted blank lines were skipped on purpose,
+ * rather than silently disappearing from the result table.
+ *
+ * Caller is responsible for capping the input list size at the route
+ * layer; this service trusts its input and only does the matching.
+ *
+ * `otherCount` counts rows that fell through to the built-in
+ * categoriser AND landed on `other` — the canonical "still needs a
+ * mapping" gap. Built-in matches like `duplicate` or
+ * `appointment_cancelled` are deliberately excluded from the gap
+ * count: they're already classified, just not via a custom mapping.
+ */
+export type BulkPreviewRowResult =
+  | { row: number; reason: string; source: "mapping"; matchedPhrase: string; category: string }
+  | { row: number; reason: string; source: "builtin"; category: string }
+  | { row: number; reason: string; source: "empty" };
+
+export interface BulkPreviewResult {
+  rows: BulkPreviewRowResult[];
+  total: number;
+  otherCount: number;
+  mappingCount: number;
+  builtinCount: number;
+  emptyCount: number;
+}
+
+export async function bulkPreviewCancellationMatches(opts: {
+  orgId: number;
+  reasons: ReadonlyArray<string | null | undefined>;
+}): Promise<BulkPreviewResult> {
+  // Prime the cache once so a 200-row preview doesn't re-issue the
+  // SELECT against the mappings table for every row. findMappingMatch
+  // already memoises per-org, but loading once up-front keeps the
+  // first row's latency consistent with the rest.
+  await loadCacheIfMissing(opts.orgId);
+
+  const rows: BulkPreviewRowResult[] = [];
+  let otherCount = 0;
+  let mappingCount = 0;
+  let builtinCount = 0;
+  let emptyCount = 0;
+  for (let i = 0; i < opts.reasons.length; i++) {
+    const raw = opts.reasons[i];
+    const reason = String(raw ?? "");
+    const rowNum = i + 1;
+    if (!reason.trim()) {
+      emptyCount++;
+      rows.push({ row: rowNum, reason, source: "empty" });
+      continue;
+    }
+    const result = await previewCancellationMatch(opts.orgId, reason);
+    if (result.source === "mapping") {
+      mappingCount++;
+      rows.push({
+        row: rowNum,
+        reason,
+        source: "mapping",
+        matchedPhrase: result.matchedPhrase,
+        category: result.category,
+      });
+    } else {
+      builtinCount++;
+      if (result.category === "other") otherCount++;
+      rows.push({
+        row: rowNum,
+        reason,
+        source: "builtin",
+        category: result.category,
+      });
+    }
+  }
+  return {
+    rows,
+    total: opts.reasons.length,
+    otherCount,
+    mappingCount,
+    builtinCount,
+    emptyCount,
+  };
+}
+
+async function loadCacheIfMissing(orgId: number): Promise<void> {
+  if (!Number.isInteger(orgId) || orgId <= 0) return;
+  if (cache.has(orgId)) return;
+  await loadCache(orgId);
+}
+
 export async function listMappings(
   orgId: number,
 ): Promise<CancellationCategoryMapping[]> {

@@ -178,6 +178,87 @@ test("admin can add, edit, and delete a mapping", async ({ page }) => {
   await expect(rowForPhrase(page, PHRASE_EDITED)).toHaveCount(0);
 });
 
+test("admin can bulk-preview a list of reasons (Task #257)", async ({ page }) => {
+  await login(page, { username: USERNAME, password: PASSWORD });
+  await page.goto("/admin/webhooks/cancellation-mappings");
+
+  // Seed an org-level mapping so the bulk preview has at least one
+  // "mapping" hit alongside built-ins, an `other` fallback, and a
+  // blank line. The phrase is tagged so concurrent runs don't collide
+  // on the unique index.
+  const mappingPhrase = `${TAG} re-billed`;
+  const mappingCategory = `${TAG.toLowerCase()}_re_billed`;
+  await page.getByTestId("input-mapping-phrase").fill(mappingPhrase);
+  await page.getByTestId("input-mapping-category").fill(mappingCategory);
+  await page.getByTestId("button-add-mapping").click();
+  await expect(page.getByText("Mapping added")).toBeVisible();
+
+  // Compose a batch covering every result branch. The blank row sits
+  // in the *middle* (rather than as a trailing newline) because the
+  // parser intentionally trims trailing blanks — only an interior
+  // blank line is treated as a "stray" the admin should be told about.
+  //   row 1 -> mapping match (uses substring of the seeded phrase)
+  //   row 2 -> built-in keyword categoriser (duplicate)
+  //   row 3 -> blank line, must be flagged "skipped"
+  //   row 4 -> falls back to `other`
+  const batch = [
+    `Bill was ${mappingPhrase} today`,
+    "duplicate bill raised in error",
+    "",
+    `${TAG} mystery operator phrase`,
+  ].join("\n");
+
+  await page.getByTestId("textarea-bulk-preview").fill(batch);
+  await page.getByTestId("button-bulk-preview").click();
+
+  // Result panel must render with a row per non-blank input plus the
+  // skipped blank.
+  const result = page.getByTestId("bulk-preview-result");
+  await expect(result).toBeVisible();
+  await expect(page.getByTestId("bulk-preview-total")).toHaveText(/4 rows/);
+  await expect(page.getByTestId("bulk-preview-mapping-count")).toHaveText(
+    /1 matched a mapping/,
+  );
+  await expect(page.getByTestId("bulk-preview-builtin-count")).toHaveText(
+    /2 matched a built-in/,
+  );
+  // Row 3 is the only "fell back to other" hit — destructive badge.
+  await expect(page.getByTestId("bulk-preview-other-count")).toHaveText(
+    /1 fell back to/,
+  );
+  await expect(page.getByTestId("bulk-preview-empty-count")).toHaveText(
+    /1 blank row skipped/,
+  );
+
+  // Per-row spot checks — the matched phrase + category badges must
+  // reflect the live matcher's output, not stale UI state.
+  await expect(page.getByTestId("bulk-preview-matched-1")).toHaveText(
+    mappingPhrase,
+  );
+  await expect(page.getByTestId("bulk-preview-category-1")).toHaveText(
+    mappingCategory,
+  );
+  await expect(page.getByTestId("bulk-preview-category-2")).toHaveText(
+    "duplicate",
+  );
+  // Row 3 is the blank — its category cell renders an em-dash, not a
+  // badge — so the explicit `bulk-preview-category-3` test ID is
+  // intentionally absent. Row 4 is the `other` fallback.
+  await expect(page.getByTestId("bulk-preview-category-3")).toHaveCount(0);
+  await expect(page.getByTestId("bulk-preview-category-4")).toHaveText(
+    "other",
+  );
+
+  // Cleanup: remove the mapping we seeded so a re-run starts clean.
+  page.once("dialog", (d) => d.accept());
+  await page
+    .locator(`tr[data-testid^="row-mapping-"]`)
+    .filter({ hasText: mappingPhrase })
+    .locator(`button[data-testid^="button-delete-mapping-"]`)
+    .click();
+  await expect(page.getByText("Mapping removed")).toBeVisible();
+});
+
 test("validation errors surface as destructive toasts", async ({ page }) => {
   await login(page, { username: USERNAME, password: PASSWORD });
   await page.goto("/admin/webhooks/cancellation-mappings");
