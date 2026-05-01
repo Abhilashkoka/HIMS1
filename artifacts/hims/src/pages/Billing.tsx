@@ -2542,19 +2542,58 @@ function PaymentCollectionDialog({ bill, onClose }: { bill: any; onClose: () => 
 }
 
 
+// Pretty label for a cancellation_category slug. The persisted value is a
+// lower_snake slug (built-in or admin-defined) which works well as a
+// machine-readable filter token but reads as line noise in the UI. We
+// title-case and replace underscores so "appointment_cancelled" surfaces
+// as "Appointment cancelled" and arbitrary admin slugs like "patient_left"
+// still display sensibly without us hard-coding a translation table.
+function formatCancellationCategory(c: string | null | undefined) {
+  if (!c) return "";
+  const spaced = String(c).replace(/_/g, " ").trim();
+  if (!spaced) return "";
+  return spaced.charAt(0).toUpperCase() + spaced.slice(1);
+}
+
 function BillList() {
   const qc = useQueryClient();
   const { toast } = useToast();
   const [statusFilter, setStatusFilter] = useState("all");
   const [typeFilter, setTypeFilter] = useState("all");
+  // The cancellation-category filter is only relevant when status=cancelled;
+  // it's reset to "all" whenever the user leaves that view so a stale slug
+  // doesn't accidentally narrow the next listing.
+  const [categoryFilter, setCategoryFilter] = useState("all");
   const [selectedBill, setSelectedBill] = useState<any>(null);
   const [showPayment, setShowPayment] = useState(false);
   const [showCancel, setShowCancel] = useState(false);
   const [cancelReason, setCancelReason] = useState("");
 
+  const isCancelledView = statusFilter === "cancelled";
+
+  // Vocabulary for the category dropdown — built-ins plus any per-org
+  // custom categories admins have added via Cancellation Mappings. Only
+  // fetched while the cancelled view is active so the dropdown stays
+  // empty (and quiet) on the normal bills tab.
+  const { data: categoryVocab } = useQuery<{ builtin: string[]; custom: string[] }>({
+    queryKey: ["billing-cancellation-categories"],
+    queryFn: () => apiFetch("/billing/engine/cancellation-categories"),
+    enabled: isCancelledView,
+    staleTime: 60_000,
+  });
+
   const { data, isLoading } = useQuery({
-    queryKey: ["billing-engine-bills", statusFilter, typeFilter],
-    queryFn: () => apiFetch(`/billing/engine/bills?status=${statusFilter}&billType=${typeFilter}`),
+    queryKey: ["billing-engine-bills", statusFilter, typeFilter, categoryFilter],
+    queryFn: () => {
+      const params = new URLSearchParams({
+        status: statusFilter,
+        billType: typeFilter,
+      });
+      if (isCancelledView && categoryFilter !== "all") {
+        params.set("category", categoryFilter);
+      }
+      return apiFetch(`/billing/engine/bills?${params.toString()}`);
+    },
   });
 
   const bills = data?.bills || [];
@@ -2580,20 +2619,29 @@ function BillList() {
     refunded: "destructive",
   };
 
+  const colCount = 9;
+
   return (
     <>
       <Card>
         <CardHeader className="pb-3">
           <CardTitle className="text-lg">Bills and Payments</CardTitle>
-          <div className="flex gap-2 mt-2">
-            <Select value={statusFilter} onValueChange={setStatusFilter}>
-              <SelectTrigger className="w-[140px]"><SelectValue /></SelectTrigger>
+          <div className="flex gap-2 mt-2 flex-wrap">
+            <Select
+              value={statusFilter}
+              onValueChange={(v) => {
+                setStatusFilter(v);
+                if (v !== "cancelled") setCategoryFilter("all");
+              }}
+            >
+              <SelectTrigger className="w-[140px]" data-testid="select-bill-status"><SelectValue /></SelectTrigger>
               <SelectContent>
                 <SelectItem value="all">All Status</SelectItem>
                 <SelectItem value="pending">Pending</SelectItem>
                 <SelectItem value="partial">Partial</SelectItem>
                 <SelectItem value="paid">Paid</SelectItem>
                 <SelectItem value="waived">Waived</SelectItem>
+                <SelectItem value="cancelled">Cancelled</SelectItem>
               </SelectContent>
             </Select>
             <Select value={typeFilter} onValueChange={setTypeFilter}>
@@ -2608,6 +2656,22 @@ function BillList() {
                 <SelectItem value="pharmacy_OPD">Pharmacy OPD</SelectItem>
               </SelectContent>
             </Select>
+            {isCancelledView && (
+              <Select value={categoryFilter} onValueChange={setCategoryFilter}>
+                <SelectTrigger className="w-[200px]" data-testid="select-cancellation-category">
+                  <SelectValue placeholder="All categories" />
+                </SelectTrigger>
+                <SelectContent>
+                  <SelectItem value="all">All Categories</SelectItem>
+                  {(categoryVocab?.builtin || []).map((c) => (
+                    <SelectItem key={`b-${c}`} value={c}>{formatCancellationCategory(c)}</SelectItem>
+                  ))}
+                  {(categoryVocab?.custom || []).map((c) => (
+                    <SelectItem key={`c-${c}`} value={c}>{formatCancellationCategory(c)}</SelectItem>
+                  ))}
+                </SelectContent>
+              </Select>
+            )}
           </div>
         </CardHeader>
         <CardContent>
@@ -2617,47 +2681,95 @@ function BillList() {
                 <TableHead>Bill #</TableHead>
                 <TableHead>Patient</TableHead>
                 <TableHead>Type</TableHead>
-                <TableHead>Date</TableHead>
+                <TableHead>{isCancelledView ? "Cancelled" : "Date"}</TableHead>
                 <TableHead className="text-right">Net Amount</TableHead>
-                <TableHead className="text-right">Paid</TableHead>
-                <TableHead className="text-right">Balance</TableHead>
+                {isCancelledView ? (
+                  <TableHead colSpan={2}>Reason &amp; Category</TableHead>
+                ) : (
+                  <>
+                    <TableHead className="text-right">Paid</TableHead>
+                    <TableHead className="text-right">Balance</TableHead>
+                  </>
+                )}
                 <TableHead>Status</TableHead>
                 <TableHead></TableHead>
               </TableRow>
             </TableHeader>
             <TableBody>
               {isLoading ? (
-                <TableRow><TableCell colSpan={9} className="text-center text-muted-foreground">Loading...</TableCell></TableRow>
+                <TableRow><TableCell colSpan={colCount} className="text-center text-muted-foreground">Loading...</TableCell></TableRow>
               ) : bills.length === 0 ? (
-                <TableRow><TableCell colSpan={9} className="text-center text-muted-foreground">No bills found</TableCell></TableRow>
+                <TableRow><TableCell colSpan={colCount} className="text-center text-muted-foreground">No bills found</TableCell></TableRow>
               ) : bills.map((b: any) => (
-                <TableRow key={b.id}>
+                <TableRow key={b.id} data-testid={`row-bill-${b.id}`}>
                   <TableCell className="font-mono text-xs">{b.bill_number}</TableCell>
                   <TableCell>
                     <div className="text-sm font-medium">{b.patient_name}</div>
                     <div className="text-xs text-muted-foreground">{b.patient_mrn}</div>
                   </TableCell>
                   <TableCell className="text-xs capitalize">{b.bill_type?.replace(/_/g, " ")}</TableCell>
-                  <TableCell className="text-xs">{formatDate(b.bill_date)}</TableCell>
+                  <TableCell className="text-xs">
+                    {isCancelledView ? formatDate(b.cancelled_at || b.bill_date) : formatDate(b.bill_date)}
+                  </TableCell>
                   <TableCell className="text-right font-medium">{formatCurrency(b.net_amount)}</TableCell>
-                  <TableCell className="text-right">{formatCurrency(b.amount_paid)}</TableCell>
-                  <TableCell className="text-right text-red-600">{formatCurrency(b.balance_due)}</TableCell>
+                  {isCancelledView ? (
+                    <TableCell colSpan={2}>
+                      <div className="flex items-start gap-2">
+                        {b.cancellation_category ? (
+                          <Badge
+                            variant="outline"
+                            className="shrink-0 text-[11px]"
+                            data-testid={`badge-cancellation-category-${b.id}`}
+                          >
+                            {formatCancellationCategory(b.cancellation_category)}
+                          </Badge>
+                        ) : (
+                          <Badge
+                            variant="secondary"
+                            className="shrink-0 text-[11px]"
+                            data-testid={`badge-cancellation-category-${b.id}`}
+                          >
+                            Uncategorised
+                          </Badge>
+                        )}
+                        <span
+                          className="text-xs text-muted-foreground line-clamp-2"
+                          title={b.cancellation_reason || ""}
+                          data-testid={`text-cancellation-reason-${b.id}`}
+                        >
+                          {b.cancellation_reason || "--"}
+                        </span>
+                      </div>
+                      {b.cancelled_by_name && (
+                        <div className="text-[11px] text-muted-foreground mt-1">
+                          by {b.cancelled_by_name}
+                        </div>
+                      )}
+                    </TableCell>
+                  ) : (
+                    <>
+                      <TableCell className="text-right">{formatCurrency(b.amount_paid)}</TableCell>
+                      <TableCell className="text-right text-red-600">{formatCurrency(b.balance_due)}</TableCell>
+                    </>
+                  )}
                   <TableCell>
                     <Badge variant={statusColor[b.payment_status] as any || "secondary"}>{b.payment_status}</Badge>
                   </TableCell>
                   <TableCell>
-                    <div className="flex gap-1">
-                      {(b.payment_status === "pending" || b.payment_status === "partial") && (
-                        <Button variant="outline" size="sm" onClick={() => { setSelectedBill(b); setShowPayment(true); }}>
-                          <Banknote className="h-3.5 w-3.5 mr-1" /> Pay
-                        </Button>
-                      )}
-                      {b.payment_status !== "paid" && (
-                        <Button variant="ghost" size="sm" onClick={() => { setSelectedBill(b); setShowCancel(true); }}>
-                          <XCircle className="h-3.5 w-3.5" />
-                        </Button>
-                      )}
-                    </div>
+                    {!isCancelledView && (
+                      <div className="flex gap-1">
+                        {(b.payment_status === "pending" || b.payment_status === "partial") && (
+                          <Button variant="outline" size="sm" onClick={() => { setSelectedBill(b); setShowPayment(true); }}>
+                            <Banknote className="h-3.5 w-3.5 mr-1" /> Pay
+                          </Button>
+                        )}
+                        {b.payment_status !== "paid" && (
+                          <Button variant="ghost" size="sm" onClick={() => { setSelectedBill(b); setShowCancel(true); }}>
+                            <XCircle className="h-3.5 w-3.5" />
+                          </Button>
+                        )}
+                      </div>
+                    )}
                   </TableCell>
                 </TableRow>
               ))}

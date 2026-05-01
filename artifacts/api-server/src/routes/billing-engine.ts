@@ -12,7 +12,9 @@ import {
   emitBillingRefunded,
   emitBillingCancelled,
   resolveCancellationCategory,
+  BUILTIN_CANCELLATION_CATEGORIES,
 } from "../services/public-api/domain-events";
+import { listMappings as listCancellationMappings } from "../services/public-api/cancellation-categories";
 import { paramId } from "../lib/query";
 
 const router: IRouter = Router();
@@ -288,10 +290,43 @@ router.get("/billing/engine/bills", requireRbac("billing",null,null,"view"), asy
     const limit = Math.min(parseInt(req.query.limit as string) || 50, 200);
     const offset = (page - 1) * limit;
 
-    let conditions = [sql`pb.is_cancelled = false`];
-    if (status && status !== "all") conditions.push(sql`pb.payment_status = ${status}`);
+    // The cancelled-bills view (status=cancelled) shows only cancelled rows
+    // and exposes the resolved cancellation_category as a filter so billing
+    // leads can slice by reason category without scrolling. Mirrors the
+    // shape of the partner-facing /v1/bills?cancelled=true&category=… path.
+    const isCancelledView =
+      typeof status === "string" && status.toLowerCase() === "cancelled";
+    const categoryRaw = typeof req.query.category === "string"
+      ? req.query.category.trim().toLowerCase()
+      : "";
+
+    let conditions: any[] = [];
+    if (isCancelledView || categoryRaw !== "") {
+      conditions.push(sql`pb.is_cancelled = true`);
+    } else {
+      conditions.push(sql`pb.is_cancelled = false`);
+      if (status && status !== "all") conditions.push(sql`pb.payment_status = ${status}`);
+    }
     if (patientId) conditions.push(sql`pb.patient_id = ${patientId}`);
     if (billType && billType !== "all") conditions.push(sql`pb.bill_type = ${billType}`);
+
+    if (categoryRaw !== "") {
+      // Validate against the same vocabulary the public-api uses: built-ins
+      // plus any per-org custom categories admins have defined. Unknown
+      // values 400 with the allowed list so a stale UI cache surfaces a
+      // helpful error instead of silently returning everything.
+      const orgId = Number((req as any).user?.orgId ?? (req as any).user?.org_id ?? 0);
+      const customRows = await listCancellationMappings(orgId);
+      const allowed = Array.from(new Set([
+        ...BUILTIN_CANCELLATION_CATEGORIES,
+        ...customRows.map((r) => r.category),
+      ]));
+      if (!allowed.includes(categoryRaw)) {
+        res.status(400).json({ error: "invalid category", allowed });
+        return;
+      }
+      conditions.push(sql`pb.cancellation_category = ${categoryRaw}`);
+    }
 
     // Branch scope enforcement.
     // Legacy/unscoped rows where pb.branch_id IS NULL remain visible to everyone
@@ -304,19 +339,23 @@ router.get("/billing/engine/bills", requireRbac("billing",null,null,"view"), asy
 
     const whereClause = sql.join(conditions, sql` AND `);
 
+    // Cancelled rows include the canceller's display name so the cancellation
+    // history table can render "Cancelled by … on …" without a second lookup.
     const result = await db.execute(sql`
       SELECT pb.*,
         concat(p.first_name, ' ', p.last_name) as patient_name,
         p.mrn as patient_mrn,
         u.full_name as created_by_name,
+        cu.full_name as cancelled_by_name,
         rp.partner_name as referral_partner_name,
         rp.partner_type as referral_partner_type
       FROM patient_bills pb
       LEFT JOIN patients p ON pb.patient_id = p.id
       LEFT JOIN auth_users u ON pb.created_by = u.id
+      LEFT JOIN auth_users cu ON pb.cancelled_by = cu.id
       LEFT JOIN referral_partners rp ON pb.referral_partner_id = rp.id
       WHERE ${whereClause}
-      ORDER BY pb.created_at DESC
+      ORDER BY ${isCancelledView ? sql.raw("pb.cancelled_at") : sql.raw("pb.created_at")} DESC
       LIMIT ${limit} OFFSET ${offset}
     `);
 
@@ -334,6 +373,32 @@ router.get("/billing/engine/bills", requireRbac("billing",null,null,"view"), asy
     res.status(500).json({ error: err.message });
   }
 });
+
+// Vocabulary feed for the cancelled-bills filter dropdown — built-in
+// categories plus any per-org custom categories admins have defined via
+// the cancellation-mappings table. Gated by the standard billing:view
+// RBAC so billing managers can populate the filter without needing the
+// org-admin-only /public-api/cancellation-mappings list.
+router.get(
+  "/billing/engine/cancellation-categories",
+  requireRbac("billing", null, null, "view"),
+  async (req, res): Promise<void> => {
+    try {
+      const orgId = requireUserOrgId(req, res);
+      if (orgId === null) return;
+      const rows = await listCancellationMappings(orgId);
+      const custom = Array.from(new Set(rows.map((r) => r.category)))
+        .filter((c) => !BUILTIN_CANCELLATION_CATEGORIES.includes(c as any))
+        .sort();
+      res.json({
+        builtin: [...BUILTIN_CANCELLATION_CATEGORIES],
+        custom,
+      });
+    } catch (err: any) {
+      res.status(500).json({ error: err.message });
+    }
+  },
+);
 
 router.get("/billing/engine/bills/:id", requireRbac("billing",null,null,"view"), async (req, res): Promise<void> => {
   try {
