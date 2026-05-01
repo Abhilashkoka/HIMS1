@@ -65,26 +65,23 @@ const FULL_PAN = "4111111111111111";
 
 async function exec(q: ReturnType<typeof sql>) { return db.execute(q); }
 
-// Drive the webhook flusher in-test instead of waiting for the 15s periodic
-// timer. The route's `void flushPending()` after each emit is best-effort —
-// if a second emit fires while the first flush is still running, the second
-// returns early (module-level `flushing` guard) and its row only ships on
-// the next tick. Polling here keeps the test fast without changing the
-// production behavior.
+// Wait for the route's fire-and-forget flush (kicked off by emitEvent) to
+// land all deliveries on the local receiver. Task #196 made flushPending()
+// re-enter its claim loop when a second emit fires during the first flush,
+// so we no longer need to drive flushPending() ourselves — direct polling
+// against `received` is enough and we never have to wait for the 15s
+// periodic timer.
 async function waitForDeliveries(
   predicate: () => boolean,
   timeoutMs = 8000,
 ): Promise<void> {
-  const { flushPending } = await import("../services/public-api/webhooks");
   const start = Date.now();
   for (;;) {
-    if (predicate()) return;
-    try { await flushPending(); } catch {}
     if (predicate()) return;
     if (Date.now() - start > timeoutMs) {
       throw new Error("timeout waiting for webhook deliveries");
     }
-    await new Promise(r => setTimeout(r, 50));
+    await new Promise(r => setTimeout(r, 25));
   }
 }
 

@@ -1627,11 +1627,40 @@ const MAX_ATTEMPTS = 8;
 const BACKOFF_SECONDS = [30, 60, 120, 300, 900, 3_600, 14_400, 57_600];
 
 let flushing = false;
+// Set when `flushPending()` is called while a flush is already in progress.
+// The in-progress flush checks this at the end of each pass and re-enters
+// its claim loop so any rows enqueued AFTER the original SELECT (the common
+// case: a single API request emits several webhook events back-to-back —
+// e.g. POSTing 3 receipts in one billing payment) ship on the same request
+// cycle instead of waiting up to 15s for the periodic timer.
+let pendingReflush = false;
 export async function flushPending(): Promise<{ delivered: number; failed: number; retried: number }> {
-  if (flushing) return { delivered: 0, failed: 0, retried: 0 };
+  if (flushing) {
+    pendingReflush = true;
+    return { delivered: 0, failed: 0, retried: 0 };
+  }
   flushing = true;
   let delivered = 0, failed = 0, retried = 0;
   try {
+   do {
+    // Clear before doing the work. If another caller hits flushPending()
+    // while we're inside the pass below, pendingReflush flips back to true
+    // and the do/while picks up its rows on the next iteration.
+    pendingReflush = false;
+    const pass = await runFlushPass();
+    delivered += pass.delivered;
+    failed += pass.failed;
+    retried += pass.retried;
+   } while (pendingReflush);
+  } finally {
+    flushing = false;
+  }
+  return { delivered, failed, retried };
+}
+
+async function runFlushPass(): Promise<{ delivered: number; failed: number; retried: number }> {
+  let delivered = 0, failed = 0, retried = 0;
+  {
     // ATOMIC CLAIM via FOR UPDATE SKIP LOCKED — multiple API replicas
     // can run this flusher concurrently without picking the same row.
     // Each row is moved to status='sending' inside the transaction;
@@ -1824,8 +1853,6 @@ export async function flushPending(): Promise<{ delivered: number; failed: numbe
         retried++;
       }
     }
-  } finally {
-    flushing = false;
   }
   return { delivered, failed, retried };
 }
