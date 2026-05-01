@@ -96,16 +96,28 @@ apply to is endpoint-specific:
 | `GET /api/v1/visits`  | Visit date (`opd_visits.visit_date`).                                          |
 | `GET /api/v1/bills`   | Bill effective date — `COALESCE(cancelled_at, bill_date)` — so cancellations bucket by when the cancellation happened, not when the original bill was raised. |
 
-`GET /api/v1/bills` additionally accepts **`dateField=`** to switch
-the bucketing column:
+All three endpoints accept **`dateField=`** to switch the bucketing
+column. The vocabulary is per-endpoint — each surface ships its own
+allow-list — but the shape is identical: a semantic default that
+preserves prior behaviour, plus `created_at` for the row's system
+landed-on time. Reconciliation jobs ("which rows landed in our
+system in this window") should use `created_at` on whichever
+endpoint they're paginating.
 
-- `dateField=effective` *(default)* — `COALESCE(cancelled_at, bill_date)` as above.
-- `dateField=created_at` — the row's system `created_at`, useful for
-  "which bills landed in our system in this window" reports that don't
-  care about the business date.
+| Endpoint              | `dateField=` (default first)         | Bucketed by                                        |
+| --------------------- | ------------------------------------ | -------------------------------------------------- |
+| `GET /api/v1/patients`| `registered_at`, `created_at`        | `patients.created_at` for both — patients have no separate registration column today, so the toggle is a contractual alias. Pass `created_at` if you want the explicit "system landed-on" semantic in your code. |
+| `GET /api/v1/visits`  | `visit_date`, `created_at`           | `opd_visits.visit_date` (default — when the visit happened) or `opd_visits.created_at` (when the row landed in HIMS). |
+| `GET /api/v1/bills`   | `effective`, `created_at`            | `COALESCE(cancelled_at, bill_date)` (default — cancellations bucket by when the cancellation happened) or `patient_bills.created_at` (system landed-on time). |
 
-Any other value returns 400 with the allowed vocabulary. The other
-two endpoints do not currently expose `dateField`.
+Any other value returns **HTTP 400** with the allowed vocabulary in
+the response `allowed` array, e.g.:
+
+```json
+{ "error": "invalid 'dateField'; expected one of: visit_date, created_at", "allowed": ["visit_date", "created_at"] }
+```
+
+Matching is case-insensitive (the value is lower-cased before lookup).
 
 The admin-facing webhook delivery log
 (`GET /api/public-api/webhooks/:id/deliveries` and the matching

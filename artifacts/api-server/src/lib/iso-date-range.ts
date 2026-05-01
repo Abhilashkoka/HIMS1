@@ -93,3 +93,39 @@ export function parseDateRangeQuery(
   }
   return { ok: true, from: fromDate, to: toDate };
 }
+
+export type DateFieldResult<T extends string> =
+  | { ok: true; value: T }
+  | { ok: false; status: 400; error: string; allowed: readonly T[] };
+
+/**
+ * Parse an optional `dateField=` query param against an allow-list.
+ *
+ * Mirrors the validation `/v1/bills` ships inline (see public-api.ts):
+ *   - missing/empty value falls through to `defaultValue`
+ *   - case-insensitive match against `allowed`
+ *   - anything else returns 400 with the allow-list verbatim so
+ *     partners can render the choices in error messages / UIs.
+ *
+ * Lifted out so `/v1/visits` and `/v1/patients` can apply the exact
+ * same shape — partners running reconciliation jobs ("which rows
+ * landed in our system in this window") asked for the same
+ * `created_at` toggle on the other two endpoints.
+ */
+export function parseDateFieldQuery<T extends string>(
+  raw: unknown,
+  allowed: readonly T[],
+  defaultValue: T,
+): DateFieldResult<T> {
+  const trimmed = typeof raw === "string" ? raw.trim().toLowerCase() : "";
+  const value = (trimmed === "" ? defaultValue : trimmed) as T;
+  if (!allowed.includes(value)) {
+    return {
+      ok: false,
+      status: 400,
+      error: `invalid 'dateField'; expected one of: ${allowed.join(", ")}`,
+      allowed,
+    };
+  }
+  return { ok: true, value };
+}

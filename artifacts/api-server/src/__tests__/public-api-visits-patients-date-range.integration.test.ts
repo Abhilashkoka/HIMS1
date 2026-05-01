@@ -55,13 +55,27 @@ async function insertPatient(opts: { createdAt: string }): Promise<number> {
   return id;
 }
 
-async function insertVisit(opts: { patientId: number; visitDate: string }): Promise<number> {
+async function insertVisit(opts: {
+  patientId: number;
+  visitDate: string;
+  createdAt?: string;
+}): Promise<number> {
+  // `created_at` is optional and only set when the test explicitly
+  // wants it to differ from `visit_date` (used by the dateField=
+  // tests). Otherwise the column defaults to NOW(), which lines up
+  // with the existing default-bucketing assertions.
+  // COALESCE picks the override when present and otherwise lets
+  // PG's NOW() default apply — we can't pass `DEFAULT` through a
+  // bound parameter, so we substitute NOW() in the COALESCE branch.
+  const createdAtParam = opts.createdAt ?? null;
   const r = await exec(sql`
     INSERT INTO opd_visits
-      (patient_id, doctor_id, branch_id, visit_status, status, visit_date)
+      (patient_id, doctor_id, branch_id, visit_status, status, visit_date,
+       created_at)
     VALUES
       (${opts.patientId}, ${doctorId}, ${branchId}, 'registered_paid', 'in_progress',
-       ${opts.visitDate}::timestamptz)
+       ${opts.visitDate}::timestamptz,
+       COALESCE(${createdAtParam}::timestamptz, NOW()))
     RETURNING id
   `);
   const id = Number((r.rows[0] as any).id);
@@ -85,6 +99,10 @@ let vis_jan = 0;          // visit_date 2026-01-15
 let vis_feb = 0;          // visit_date 2026-02-20
 let vis_apr = 0;          // visit_date 2026-04-15T12:00:00Z
 let vis_apr30_late = 0;   // visit_date 2026-04-30T23:30:00Z
+// Task #265: visit whose visit_date and created_at deliberately diverge
+// so dateField=created_at vs the default visit_date produce different
+// result sets. visit_date 2026-01-15 (Jan), created_at 2026-05-10 (May).
+let vis_late_entry = 0;
 
 beforeAll(async () => {
   const mod = await import("../app");
@@ -135,10 +153,38 @@ beforeAll(async () => {
   // ── Visits all hang off a single anchor patient so patientId filters
   // don't accidentally narrow the test set ──────────────────────────────
   visitAnchorPatient = await insertPatient({ createdAt: "2025-01-01T00:00:00Z" });
-  vis_jan = await insertVisit({ patientId: visitAnchorPatient, visitDate: "2026-01-15T10:00:00Z" });
-  vis_feb = await insertVisit({ patientId: visitAnchorPatient, visitDate: "2026-02-20T10:00:00Z" });
-  vis_apr = await insertVisit({ patientId: visitAnchorPatient, visitDate: "2026-04-15T12:00:00Z" });
-  vis_apr30_late = await insertVisit({ patientId: visitAnchorPatient, visitDate: "2026-04-30T23:30:00Z" });
+  // Task #265: pin every visit's created_at to a known timestamp
+  // OUTSIDE the dateField=created_at probe window (May 2026) so the
+  // late-entry visit is the only May match. Without this the default
+  // NOW() would put every test-run row in the current month and the
+  // dateField assertions would fail every May.
+  vis_jan = await insertVisit({
+    patientId: visitAnchorPatient,
+    visitDate: "2026-01-15T10:00:00Z",
+    createdAt: "2026-01-15T10:00:00Z",
+  });
+  vis_feb = await insertVisit({
+    patientId: visitAnchorPatient,
+    visitDate: "2026-02-20T10:00:00Z",
+    createdAt: "2026-02-20T10:00:00Z",
+  });
+  vis_apr = await insertVisit({
+    patientId: visitAnchorPatient,
+    visitDate: "2026-04-15T12:00:00Z",
+    createdAt: "2026-04-15T12:00:00Z",
+  });
+  vis_apr30_late = await insertVisit({
+    patientId: visitAnchorPatient,
+    visitDate: "2026-04-30T23:30:00Z",
+    createdAt: "2026-04-30T23:30:00Z",
+  });
+  // Late-entered visit — happened in Jan, recorded in May. The only
+  // seeded visit that lands in the May 2026 system window.
+  vis_late_entry = await insertVisit({
+    patientId: visitAnchorPatient,
+    visitDate: "2026-01-15T10:00:00Z",
+    createdAt: "2026-05-10T09:00:00Z",
+  });
 });
 
 afterAll(async () => {
@@ -332,5 +378,176 @@ describe("Task #230: GET /api/v1/visits date-range filter", () => {
     expect(r.status).toBe(200);
     const ids = seededIds(r.body, mine()).sort((a, b) => a - b);
     expect(ids).toEqual([vis_apr, vis_apr30_late].sort((a, b) => a - b));
+  });
+});
+
+describe("Task #265: GET /api/v1/visits dateField=", () => {
+  const mine = () => new Set(seededVisitIds);
+
+  it("default (no dateField) buckets by visit_date — Jan window picks up the late-entered visit too", async () => {
+    // Both vis_jan and vis_late_entry have visit_date 2026-01-15.
+    const r = await request()
+      .get("/api/v1/visits")
+      .query({ from: "2026-01-01", to: "2026-01-31", limit: 500 })
+      .set("X-Api-Key", apiKey);
+    expect(r.status).toBe(200);
+    const ids = seededIds(r.body, mine()).sort((a, b) => a - b);
+    expect(ids).toEqual([vis_jan, vis_late_entry].sort((a, b) => a - b));
+  });
+
+  it("dateField=visit_date is the explicit form of the default", async () => {
+    const a = await request()
+      .get("/api/v1/visits")
+      .query({ from: "2026-01-01", to: "2026-01-31", limit: 500 })
+      .set("X-Api-Key", apiKey);
+    const b = await request()
+      .get("/api/v1/visits")
+      .query({ from: "2026-01-01", to: "2026-01-31", dateField: "visit_date", limit: 500 })
+      .set("X-Api-Key", apiKey);
+    expect(a.status).toBe(200);
+    expect(b.status).toBe(200);
+    expect(seededIds(a.body, mine()).sort()).toEqual(seededIds(b.body, mine()).sort());
+  });
+
+  it("dateField=created_at buckets by system created_at, not visit_date", async () => {
+    // May window on created_at: only vis_late_entry (created_at 2026-05-10)
+    // qualifies, even though its visit_date is back in Jan. The other
+    // four seeded visits have created_at pinned to Jan/Feb/Apr to keep
+    // this assertion stable regardless of when the test runs.
+    const r = await request()
+      .get("/api/v1/visits")
+      .query({
+        from: "2026-05-01",
+        to:   "2026-05-31",
+        dateField: "created_at",
+        limit: 500,
+      })
+      .set("X-Api-Key", apiKey);
+    expect(r.status).toBe(200);
+    const ids = seededIds(r.body, mine());
+    expect(ids).toContain(vis_late_entry);
+    expect(ids).not.toContain(vis_jan);
+    expect(ids).not.toContain(vis_feb);
+    expect(ids).not.toContain(vis_apr);
+    expect(ids).not.toContain(vis_apr30_late);
+  });
+
+  it("dateField=created_at on the original Jan window EXCLUDES the late-entered visit but keeps vis_jan", async () => {
+    // vis_late_entry was created in May, so a Jan window on created_at
+    // must drop it — proving the toggle actually changes the bucketing
+    // column rather than silently being ignored. vis_jan, whose
+    // created_at is also in Jan, must still appear, distinguishing
+    // this assertion from the default-bucketing one above.
+    const r = await request()
+      .get("/api/v1/visits")
+      .query({
+        from: "2026-01-01",
+        to:   "2026-01-31",
+        dateField: "created_at",
+        limit: 500,
+      })
+      .set("X-Api-Key", apiKey);
+    expect(r.status).toBe(200);
+    const ids = seededIds(r.body, mine()).sort((a, b) => a - b);
+    expect(ids).toEqual([vis_jan].sort((a, b) => a - b));
+    expect(ids).not.toContain(vis_late_entry);
+  });
+
+  it("rejects an unknown dateField with 400 and lists allowed values", async () => {
+    const r = await request()
+      .get("/api/v1/visits")
+      .query({ from: "2026-01-01", to: "2026-12-31", dateField: "effective" })
+      .set("X-Api-Key", apiKey);
+    expect(r.status).toBe(400);
+    expect(String(r.body.error)).toMatch(/dateField/);
+    expect(r.body.allowed).toEqual(["visit_date", "created_at"]);
+  });
+
+  it("rejects garbage dateField values too", async () => {
+    const r = await request()
+      .get("/api/v1/visits")
+      .query({ from: "2026-01-01", to: "2026-12-31", dateField: "garbage" })
+      .set("X-Api-Key", apiKey);
+    expect(r.status).toBe(400);
+    expect(r.body.allowed).toEqual(["visit_date", "created_at"]);
+  });
+
+  it("dateField match is case-insensitive", async () => {
+    const r = await request()
+      .get("/api/v1/visits")
+      .query({
+        from: "2026-05-01",
+        to:   "2026-05-31",
+        dateField: "Created_At",
+        limit: 500,
+      })
+      .set("X-Api-Key", apiKey);
+    expect(r.status).toBe(200);
+    expect(seededIds(r.body, mine())).toContain(vis_late_entry);
+  });
+});
+
+describe("Task #265: GET /api/v1/patients dateField=", () => {
+  const mine = () => new Set(seededPatientIds);
+
+  it("default (no dateField) and dateField=registered_at and dateField=created_at all return the same rows", async () => {
+    // patients has no separate registration column today, so all three
+    // forms must be identity-equivalent. The toggle is a contractual
+    // alias added for symmetry with /v1/visits and /v1/bills.
+    const a = await request()
+      .get("/api/v1/patients")
+      .query({ from: "2026-04-01", to: "2026-04-30", limit: 500 })
+      .set("X-Api-Key", apiKey);
+    const b = await request()
+      .get("/api/v1/patients")
+      .query({ from: "2026-04-01", to: "2026-04-30", dateField: "registered_at", limit: 500 })
+      .set("X-Api-Key", apiKey);
+    const c = await request()
+      .get("/api/v1/patients")
+      .query({ from: "2026-04-01", to: "2026-04-30", dateField: "created_at", limit: 500 })
+      .set("X-Api-Key", apiKey);
+    expect(a.status).toBe(200);
+    expect(b.status).toBe(200);
+    expect(c.status).toBe(200);
+    const ai = seededIds(a.body, mine()).sort();
+    const bi = seededIds(b.body, mine()).sort();
+    const ci = seededIds(c.body, mine()).sort();
+    expect(bi).toEqual(ai);
+    expect(ci).toEqual(ai);
+    // Sanity — the window itself still selects the right rows.
+    expect(ai).toEqual([pat_apr, pat_apr30_late].sort());
+  });
+
+  it("rejects an unknown dateField with 400 and lists allowed values", async () => {
+    const r = await request()
+      .get("/api/v1/patients")
+      .query({ from: "2026-01-01", to: "2026-12-31", dateField: "visit_date" })
+      .set("X-Api-Key", apiKey);
+    expect(r.status).toBe(400);
+    expect(String(r.body.error)).toMatch(/dateField/);
+    expect(r.body.allowed).toEqual(["registered_at", "created_at"]);
+  });
+
+  it("rejects garbage dateField values too", async () => {
+    const r = await request()
+      .get("/api/v1/patients")
+      .query({ from: "2026-01-01", to: "2026-12-31", dateField: "garbage" })
+      .set("X-Api-Key", apiKey);
+    expect(r.status).toBe(400);
+    expect(r.body.allowed).toEqual(["registered_at", "created_at"]);
+  });
+
+  it("dateField match is case-insensitive", async () => {
+    const r = await request()
+      .get("/api/v1/patients")
+      .query({
+        from: "2026-04-01",
+        to:   "2026-04-30",
+        dateField: "REGISTERED_AT",
+        limit: 500,
+      })
+      .set("X-Api-Key", apiKey);
+    expect(r.status).toBe(200);
+    expect(seededIds(r.body, mine()).sort()).toEqual([pat_apr, pat_apr30_late].sort());
   });
 });

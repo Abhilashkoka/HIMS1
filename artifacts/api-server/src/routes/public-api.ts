@@ -27,7 +27,7 @@ import { sql } from "drizzle-orm";
 import { requireAuth, requireRole } from "../middleware/auth";
 import { requireApiKey, requireScope } from "../middleware/api-key";
 import { requireUserBranchId, resolveRequestBranchScope } from "../lib/branch-scope";
-import { parseDateRangeQuery } from "../lib/iso-date-range";
+import { parseDateRangeQuery, parseDateFieldQuery } from "../lib/iso-date-range";
 import {
   createApiKey, revokeApiKey, listApiKeys, bootstrapApiKeys,
 } from "../services/public-api/api-keys";
@@ -3913,11 +3913,34 @@ router.get(
       res.status(range.status).json({ error: range.error });
       return;
     }
+    // Optional `dateField=` toggle, mirroring the `/v1/bills` vocabulary
+    // pattern. `registered_at` (default) is the semantic name for the
+    // patient's registration timestamp; `created_at` is the explicit
+    // "system landed-on" alias partners use for reconciliation jobs.
+    // Both currently map to `patients.created_at` — the schema has no
+    // separate registration column, so registration-time and
+    // system-insert time are the same value today. Exposing the toggle
+    // keeps the partner contract symmetric with `/v1/visits` and
+    // `/v1/bills` and lets us add a distinct registration column later
+    // without breaking the API.
+    const dateFieldRes = parseDateFieldQuery(
+      req.query.dateField,
+      ["registered_at", "created_at"] as const,
+      "registered_at",
+    );
+    if (!dateFieldRes.ok) {
+      res.status(dateFieldRes.status).json({
+        error: dateFieldRes.error,
+        allowed: dateFieldRes.allowed,
+      });
+      return;
+    }
+    const dateColumn = sql`p.created_at`;
     const fromFilter = range.from
-      ? sql`AND p.created_at >= ${range.from.toISOString()}`
+      ? sql`AND ${dateColumn} >= ${range.from.toISOString()}`
       : sql``;
     const toFilter = range.to
-      ? sql`AND p.created_at <= ${range.to.toISOString()}`
+      ? sql`AND ${dateColumn} <= ${range.to.toISOString()}`
       : sql``;
     const rows = await db.execute(sql`
       SELECT p.id, p.mrn, p.first_name, p.last_name, p.date_of_birth, p.gender,
@@ -3981,11 +4004,34 @@ router.get(
       res.status(range.status).json({ error: range.error });
       return;
     }
+    // Optional `dateField=` toggle, mirroring the `/v1/bills` vocabulary
+    // pattern. Default `visit_date` (the business date — when the visit
+    // happened) preserves prior behaviour. `created_at` switches to
+    // `opd_visits.created_at` (the system landed-on date), which lets
+    // partners running reconciliation jobs ask "which visits landed in
+    // our system in this window" regardless of any late data entry on
+    // the visit_date itself. Any other value returns 400 with the
+    // allowed vocabulary.
+    const dateFieldRes = parseDateFieldQuery(
+      req.query.dateField,
+      ["visit_date", "created_at"] as const,
+      "visit_date",
+    );
+    if (!dateFieldRes.ok) {
+      res.status(dateFieldRes.status).json({
+        error: dateFieldRes.error,
+        allowed: dateFieldRes.allowed,
+      });
+      return;
+    }
+    const dateColumn = dateFieldRes.value === "created_at"
+      ? sql`v.created_at`
+      : sql`v.visit_date`;
     const fromFilter = range.from
-      ? sql`AND v.visit_date >= ${range.from.toISOString()}`
+      ? sql`AND ${dateColumn} >= ${range.from.toISOString()}`
       : sql``;
     const toFilter = range.to
-      ? sql`AND v.visit_date <= ${range.to.toISOString()}`
+      ? sql`AND ${dateColumn} <= ${range.to.toISOString()}`
       : sql``;
     const rows = await db.execute(sql`
       SELECT v.id, v.patient_id, v.doctor_id, v.case_id, v.visit_date,
