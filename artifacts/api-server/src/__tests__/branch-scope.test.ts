@@ -5,6 +5,7 @@ import {
   branchFilterRaw,
   isAllBranches,
   branchScopeRawClause,
+  branchScopeSql,
   isBranchAllowed,
   type BranchScope,
 } from "../lib/branch-scope";
@@ -119,6 +120,33 @@ describe("branchScopeRawClause", () => {
   });
   it("emits ANY array literal with custom column", () => {
     expect(branchScopeRawClause([3, 7], "v.branch_id")).toBe("v.branch_id = ANY(ARRAY[3,7]::int[])");
+  });
+});
+
+describe("branchScopeSql", () => {
+  it("returns undefined for null scope (org/super admin)", () => {
+    expect(branchScopeSql(null, "cs.branch_id")).toBeUndefined();
+  });
+
+  it("returns a FALSE SQL fragment for empty scope (deny-all)", () => {
+    // Critical contract: callers that wrap this in `(col IS NULL OR <base>)`
+    // must short-circuit on empty scope BEFORE applying the wrapper, otherwise
+    // a deny-all user could see rows with NULL branch_id. Document that the
+    // raw fragment for [] is FALSE so reviewers can spot wrapper misuse.
+    const frag = branchScopeSql([], "cs.branch_id") as any;
+    expect(frag).toBeDefined();
+    // Drizzle SQL fragments expose .queryChunks; assert the rendered form
+    // contains FALSE and nothing referring to the column.
+    const rendered = JSON.stringify(frag);
+    expect(rendered).toMatch(/FALSE/);
+    expect(rendered).not.toMatch(/cs\.branch_id/);
+  });
+
+  it("returns a column-bound clause for a non-empty scope", () => {
+    const frag = branchScopeSql([3, 7], "cs.branch_id") as any;
+    expect(frag).toBeDefined();
+    const rendered = JSON.stringify(frag);
+    expect(rendered).toMatch(/cs\.branch_id/);
   });
 });
 

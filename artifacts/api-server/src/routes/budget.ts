@@ -13,16 +13,21 @@ import {
   BUDGET_HEADS,
 } from "@workspace/db";
 import { paramId } from "../lib/query";
-import { resolveRequestBranchScope, branchScopeWhere, branchScopeRawClause, isBranchAllowed } from "../lib/branch-scope";
+import { resolveRequestBranchScope, branchScopeWhere, branchScopeSql, isBranchAllowed, type BranchScope } from "../lib/branch-scope";
+import type { SQL } from "drizzle-orm";
 
-function effectiveBranchClause(req: any): string {
-  const scope = resolveRequestBranchScope(req);
-  const userBranch = req.query.branchId ? parseInt(req.query.branchId as string) : null;
+function effectiveBranchClause(scope: BranchScope, userBranch: number | null): SQL {
   if (userBranch != null) {
-    if (!isBranchAllowed(scope, userBranch)) return "FALSE";
-    return `ba.branch_id = ${userBranch}`;
+    if (!isBranchAllowed(scope, userBranch)) return sql`FALSE`;
+    return sql`ba.branch_id = ${userBranch}`;
   }
-  return branchScopeRawClause(scope, "ba.branch_id");
+  return branchScopeSql(scope, "ba.branch_id") ?? sql`TRUE`;
+}
+
+function parseBranchIdParam(raw: unknown): number | null {
+  if (raw == null || raw === "") return null;
+  const n = parseInt(String(raw));
+  return Number.isFinite(n) ? n : null;
 }
 
 const router = Router();
@@ -202,7 +207,7 @@ router.get("/budget/gate-check", requireAuth, requireRbac("finance",null,null,"v
     const headConds = budgetHead
       ? sql`AND ba.budget_head = ${budgetHead as string}`
       : sql``;
-    const branchConds = sql.raw("AND " + effectiveBranchClause(req));
+    const branchConds = sql`AND ${effectiveBranchClause(resolveRequestBranchScope(req), parseBranchIdParam(req.query.branchId))}`;
 
     const rows = await db.execute(sql`
       SELECT 
@@ -335,7 +340,7 @@ router.get("/budget/dashboard", requireAuth, requireRbac("finance",null,null,"vi
   try {
     const { branchId, financialYear } = req.query;
     const fy = (financialYear as string) || getCurrentFinancialYear();
-    const branchConds = sql.raw("AND " + effectiveBranchClause(req));
+    const branchConds = sql`AND ${effectiveBranchClause(resolveRequestBranchScope(req), parseBranchIdParam(branchId))}`;
 
     const gaugeData = await db.execute(sql`
       SELECT 
@@ -398,7 +403,7 @@ router.get("/budget/reports/budget-vs-actual", requireAuth, requireRbac("finance
   try {
     const { branchId, financialYear } = req.query;
     const fy = (financialYear as string) || getCurrentFinancialYear();
-    const branchConds = sql.raw("AND " + effectiveBranchClause(req));
+    const branchConds = sql`AND ${effectiveBranchClause(resolveRequestBranchScope(req), parseBranchIdParam(branchId))}`;
 
     const rows = await db.execute(sql`
       SELECT 
@@ -428,7 +433,7 @@ router.get("/budget/reports/over-budget", requireAuth, requireRbac("finance",nul
   try {
     const { branchId, financialYear } = req.query;
     const fy = (financialYear as string) || getCurrentFinancialYear();
-    const branchConds = sql.raw("AND " + effectiveBranchClause(req));
+    const branchConds = sql`AND ${effectiveBranchClause(resolveRequestBranchScope(req), parseBranchIdParam(branchId))}`;
 
     const rows = await db.execute(sql`
       SELECT 

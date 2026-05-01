@@ -3,7 +3,7 @@ import { db } from "@workspace/db";
 import { sql } from "drizzle-orm";
 import { requireAuth, requirePermission, readOnly, requireWriteRole } from "../middleware/auth";
 import { requireRbac } from "../middleware/require-permission";
-import { resolveRequestBranchScope, branchScopeRawClause, type BranchScope } from "../lib/branch-scope";
+import { resolveRequestBranchScope, branchScopeSql, type BranchScope } from "../lib/branch-scope";
 
 const router = Router();
 
@@ -44,7 +44,7 @@ function parseFilters(req: Request): ParsedFilters {
  * should be checked. Honours the requester's allowed branches and an optional
  * explicit ?branch=<id> filter (which must intersect the scope to take effect).
  *
- * Implemented on top of the shared `branchScopeRawClause` helper so this
+ * Implemented on top of the shared typed `branchScopeSql` helper so this
  * surface uses the same scope-to-SQL mapping as the rest of the reporting
  * codebase (financial-reports, pharmacy-reports, etc.).
  */
@@ -64,15 +64,22 @@ function branchScopeCond(f: ParsedFilters, alias: string, opts: { allowNull?: bo
     const explicit = Number(f.branch);
     if (!Number.isFinite(explicit)) return sql`FALSE`;
     if (scope !== null && !scope.includes(explicit)) return sql`FALSE`;
-    return sql.raw(`${colExpr} = ${explicit}`);
+    return sql`${sql.raw(colExpr)} = ${explicit}`;
   }
 
-  const baseClause = branchScopeRawClause(scope, colExpr);
-  if (baseClause === "TRUE" || baseClause === "FALSE") return sql.raw(baseClause);
+  // branchScopeSql returns undefined for org/super admins (scope === null).
+  // Preserve previous behaviour by yielding TRUE in that case so existing
+  // callers that splice the clause unconditionally with `AND` still work.
+  const base = branchScopeSql(scope, colExpr);
+  if (base === undefined) return sql`TRUE`;
+  // Deny-all (empty scope) must short-circuit BEFORE the allowNull wrapper —
+  // otherwise `(col IS NULL OR FALSE)` would still expose rows with a NULL
+  // branch_id to a user who has no allowed branches at all.
+  if (Array.isArray(scope) && scope.length === 0) return sql`FALSE`;
   if (opts.allowNull) {
-    return sql.raw(`(${colExpr} IS NULL OR ${baseClause})`);
+    return sql`(${sql.raw(colExpr)} IS NULL OR ${base})`;
   }
-  return sql.raw(baseClause);
+  return base;
 }
 
 function claimWhere(f: ParsedFilters, alias: string, dateCol: string, baseWhere: any) {
