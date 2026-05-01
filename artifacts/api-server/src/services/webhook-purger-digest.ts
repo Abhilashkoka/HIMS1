@@ -915,6 +915,32 @@ export async function runPurgerSchedulerTick(): Promise<void> {
   } catch (e) {
     console.error("[Webhook Purger Alert] Tick failed:", e);
   }
+
+  // Task #263 — rolling 24h stall-count alert for the delivery-body
+  // purger. Independent of the binary "stalled right now" alerter
+  // above: this fires when the count of stalls (errored ticks + gap
+  // stalls) over a configurable window crosses a configurable
+  // threshold, then dedupes via a singleton state row + admin_alerts
+  // upsert. Lazy-imported for the same isolation reason.
+  try {
+    const { tickStallCountAlert } = await import(
+      "./webhook-purger-stall-count-alert"
+    );
+    const s = await tickStallCountAlert();
+    if (s.status === "alert_sent" || s.status === "recovery_sent") {
+      const ev = s.evaluation;
+      console.log(
+        `[Webhook Purger Stall Count Alert] ${s.status}` +
+          (ev
+            ? ` (count=${ev.stallCount}, threshold=${ev.threshold}, window=${ev.windowHours}h).`
+            : "."),
+      );
+    } else if (s.status !== "no_change" && s.status !== "disabled") {
+      console.log(`[Webhook Purger Stall Count Alert] ${s.status}`);
+    }
+  } catch (e) {
+    console.error("[Webhook Purger Stall Count Alert] Tick failed:", e);
+  }
 }
 
 export function startPurgerDigestScheduler(): void {

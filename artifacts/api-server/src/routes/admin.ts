@@ -38,6 +38,11 @@ import {
   runPurgerAlertTest,
 } from "../services/webhook-purger-alert";
 import {
+  getStallCountAlertSettings,
+  getStallCountAlertState,
+  updateStallCountAlertSettings,
+} from "../services/webhook-purger-stall-count-alert";
+import {
   listFilterRescueDigestLog,
   runFilterRescueDigestForOrg,
 } from "../services/webhook-filter-rescue-digest";
@@ -1112,14 +1117,23 @@ router.post(
 
 router.get("/admin/webhook-purger-alert-settings", ...adminOnly, async (_req, res) => {
   try {
-    const [settings, state] = await Promise.all([
+    const [settings, state, stallCountSettings, stallCountState] = await Promise.all([
       getPurgerAlertSettings(),
       listPurgerAlertState(),
+      // Task #263 — surface the rolling stall-count alert config
+      // alongside the existing real-time alert config so admins
+      // configure both signals from the same panel.
+      getStallCountAlertSettings(),
+      getStallCountAlertState(),
     ]);
     res.json({
       ...settings,
       smtpConfigured: isEmailConfigured(),
       state,
+      stallCountAlert: {
+        ...stallCountSettings,
+        state: stallCountState,
+      },
     });
   } catch (err) { dbError(res, err); }
 });
@@ -1162,6 +1176,31 @@ router.post("/admin/webhook-purger-alert-settings/send-test", ...adminOnly, asyn
     res.json(r);
   } catch (err) { dbError(res, err); }
 });
+
+// Task #263 — configurable thresholds for the rolling stall-count
+// alert (delivery-body purger only). The state is read-only and is
+// surfaced via the parent `/admin/webhook-purger-alert-settings` GET.
+const purgerStallCountUpdateSchema = z.object({
+  alertEnabled: z.boolean().optional(),
+  threshold: z.number().int().min(1).max(1000).optional(),
+  windowHours: z.number().int().min(1).max(7 * 24).optional(),
+}).strict();
+
+router.patch(
+  "/admin/webhook-purger-alert-settings/stall-count",
+  ...adminOnly,
+  async (req, res) => {
+    const parsed = purgerStallCountUpdateSchema.safeParse(req.body);
+    if (!parsed.success) { res.status(400).json({ error: parsed.error.message }); return; }
+    try {
+      const updated = await updateStallCountAlertSettings(parsed.data);
+      res.json(updated);
+    } catch (err: unknown) {
+      const msg = err instanceof Error ? err.message : "Update failed";
+      res.status(400).json({ error: msg });
+    }
+  },
+);
 
 // ── Background Job Queue Stats (Phase 2 batch 2b) ──
 // Org/super admin only. Returns per-queue depth (waiting/active/completed/

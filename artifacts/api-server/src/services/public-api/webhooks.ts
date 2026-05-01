@@ -3274,7 +3274,7 @@ export async function getDeliveryBodyPurgeHistory(
 // Resolve the configured purger interval the same way
 // `startWebhookDeliveryBodyPurger` does, so the stats endpoint can
 // expose it for the admin UI's "ran X ago" / staleness warning.
-function readPurgeIntervalMs(): number {
+export function readPurgeIntervalMs(): number {
   const envIv = Number(process.env["WEBHOOK_DELIVERY_BODY_PURGE_INTERVAL_MS"]);
   return Number.isFinite(envIv) && envIv > 0
     ? Math.floor(envIv)
