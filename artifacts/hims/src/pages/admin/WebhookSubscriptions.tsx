@@ -165,6 +165,12 @@ interface DeliveryDetail {
   // for legacy rows that pre-date the column.
   requestBodyBytes?: number | null;
   signedAtTs: number | null;
+  // True when the served signedAtTs was reconstructed by the one-off
+  // backfill (e.g. for rows created before the signed_at_ts column
+  // existed) rather than recorded at original send time. Body bytes
+  // are still the original ones; only the `t=` component of the
+  // signature is best-effort.
+  signedAtTsBackfilled?: boolean;
   // Per-attempt audit row for the most recent try. When present,
   // the headers / body / response panes render these exact bytes
   // (the partner's actual view) rather than a value synthesised at
@@ -14039,7 +14045,9 @@ export default function WebhookSubscriptions() {
                   {detailQuery.data.latestAttempt
                     ? `Captured ${new Date(detailQuery.data.latestAttempt.attempted_at).toLocaleString()} — the exact headers HIMS sent on attempt ${detailQuery.data.latestAttempt.attempt_number}.${detailQuery.data.replayable ? ` "Send a copy" replays these bytes.` : tooLargeReplayNote(detailQuery.data, retentionQuery.data?.requestBodyMaxBytes)}`
                     : detailQuery.data.replayable && detailQuery.data.signedAtTs != null
-                      ? `Original signature, recomputed from the timestamp used at send time (t=${detailQuery.data.signedAtTs}, ${new Date(detailQuery.data.signedAtTs * 1000).toLocaleString()}). "Send a copy" replays these exact bytes.`
+                      ? detailQuery.data.signedAtTsBackfilled
+                        ? `Reconstructed signature — this delivery pre-dates the signing-timestamp column, so the t= value (t=${detailQuery.data.signedAtTs}, ${new Date(detailQuery.data.signedAtTs * 1000).toLocaleString()}) was recovered from the row's delivery / created timestamp. The body bytes are the original ones; "Send a copy" replays them with this best-effort signature.`
+                        : `Original signature, recomputed from the timestamp used at send time (t=${detailQuery.data.signedAtTs}, ${new Date(detailQuery.data.signedAtTs * 1000).toLocaleString()}). "Send a copy" replays these exact bytes.`
                       : detailQuery.data.requestBodyTooLarge
                         ? `${tooLargeReplayLabel(detailQuery.data, retentionQuery.data?.requestBodyMaxBytes)} The value above is a fresh sample using NOW() and will not match what was sent originally.`
                         : "No original signed bytes on file for this delivery — the value above is a fresh sample using NOW() and will not match what was sent originally."}

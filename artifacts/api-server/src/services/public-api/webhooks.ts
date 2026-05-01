@@ -357,6 +357,17 @@ export async function bootstrapWebhooks(): Promise<void> {
     -- much. Nullable for legacy rows written before this column
     -- existed.
     ALTER TABLE webhook_deliveries ADD COLUMN IF NOT EXISTS request_body_bytes BIGINT;
+    -- True when signed_at_ts was reconstructed by the one-off
+    -- backfill (see backfillWebhookSignedAtTs) rather than recorded
+    -- by the flusher at original send time. Replay still works for
+    -- these rows -- the body bytes are preserved verbatim, only the
+    -- t= component of the signature is best-effort (taken from
+    -- delivered_at / created_at). Surfaced in the admin drawer so
+    -- partners can see the signature was reconstructed, not original.
+    -- Reset to false on every successful flusher write so a retry of
+    -- a previously-backfilled row promotes it back to natively
+    -- signed once a real send happens.
+    ALTER TABLE webhook_deliveries ADD COLUMN IF NOT EXISTS signed_at_backfilled BOOLEAN NOT NULL DEFAULT false;
     CREATE INDEX IF NOT EXISTS webhook_deliv_status_idx ON webhook_deliveries (status, next_attempt_at);
     CREATE INDEX IF NOT EXISTS webhook_deliv_event_idx  ON webhook_deliveries (event_id);
     CREATE UNIQUE INDEX IF NOT EXISTS webhook_deliv_subevent_uq
@@ -1881,6 +1892,7 @@ async function runFlushPass(): Promise<{ delivered: number; failed: number; retr
                  request_body_too_large=${tooLarge},
                  request_body_bytes=${reqBytes},
                  signed_at_ts=${signedAtTs},
+                 signed_at_backfilled=false,
                  response_body=${respBody},
                  response_headers=${respHeadersJson}::jsonb,
                  dropped_response_headers=${droppedLit}::text[]
@@ -1895,6 +1907,7 @@ async function runFlushPass(): Promise<{ delivered: number; failed: number; retr
                  request_body_too_large=${tooLarge},
                  request_body_bytes=${reqBytes},
                  signed_at_ts=${signedAtTs},
+                 signed_at_backfilled=false,
                  response_body=${respBody},
                  response_headers=${respHeadersJson}::jsonb,
                  dropped_response_headers=${droppedLit}::text[]
@@ -1910,6 +1923,7 @@ async function runFlushPass(): Promise<{ delivered: number; failed: number; retr
                  request_body_too_large=${tooLarge},
                  request_body_bytes=${reqBytes},
                  signed_at_ts=${signedAtTs},
+                 signed_at_backfilled=false,
                  response_body=${respBody},
                  response_headers=${respHeadersJson}::jsonb,
                  dropped_response_headers=${droppedLit}::text[],
@@ -1962,6 +1976,12 @@ export interface DeliveryAttemptRow {
  * otherwise a sample using NOW(). The drawer flags the difference
  * via `latestAttempt` (null for legacy rows) and the existing
  * `replayable` boolean.
+ *
+ * Rows whose `signed_at_ts` was reconstructed by the one-off
+ * backfill (see `backfillWebhookSignedAtTs`) are still replayable —
+ * the body bytes are the original ones — but `signedAtTsBackfilled`
+ * is true so admins see the signature was reconstructed, not
+ * recorded by the flusher at original send time.
  */
 export async function getDelivery(
   orgId: number, deliveryId: number, branchScope?: number[] | null,
@@ -1976,6 +1996,7 @@ export async function getDelivery(
         request_body_too_large: boolean;
         request_body_bytes: number | null;
         signed_at_ts: number | null;
+        signed_at_backfilled: boolean;
       };
       requestHeaders: Record<string, string>;
       requestBody: string;
@@ -1996,6 +2017,14 @@ export async function getDelivery(
       /** The unix-epoch second used as `t=` in the original signature,
        *  or null for legacy rows that pre-date this column. */
       signedAtTs: number | null;
+      /** True when the `signedAtTs` we are returning was reconstructed
+       *  by the one-off backfill rather than recorded by the flusher
+       *  at original send time. The body bytes are still the
+       *  original ones, but the `t=` component of the signature is
+       *  best-effort (taken from delivered_at / created_at). Always
+       *  false when `latestAttempt` carries the signed bytes — those
+       *  are always the real values. */
+      signedAtTsBackfilled: boolean;
       /** The exact bytes recorded for the most recent attempt — null
        *  for legacy rows that pre-date the per-attempt audit table.
        *  When present, `requestHeaders` / `requestBody` /
@@ -2016,7 +2045,7 @@ export async function getDelivery(
            d.attempts, d.response_code, d.last_error,
            d.response_body, d.response_headers, d.dropped_response_headers,
            d.request_body, d.request_body_too_large, d.request_body_bytes,
-           d.signed_at_ts,
+           d.signed_at_ts, d.signed_at_backfilled,
            d.next_attempt_at, d.delivered_at, d.created_at,
            d.payload,
            s.url, s.branch_id, s.secret
@@ -2034,6 +2063,7 @@ export async function getDelivery(
     request_body: string | null; request_body_too_large: boolean | null;
     request_body_bytes: number | string | null;
     signed_at_ts: number | string | null;
+    signed_at_backfilled: boolean | null;
     next_attempt_at: string | null;
     delivered_at: string | null; created_at: string;
     payload: Record<string, unknown>;
@@ -2102,6 +2132,12 @@ export async function getDelivery(
     typeof latestAttempt.request_body === "string" &&
     latestAttempt.request_body.length > 0 &&
     latestAttempt.signed_at_ts !== null;
+  // The "backfilled" flag is meaningful only when we end up serving
+  // the deliveries-row's stored timestamp; the per-attempt audit row
+  // is always natively recorded by the flusher, so attempts win the
+  // backfilled flag back to false.
+  const rowSignedAtBackfilled = r.signed_at_backfilled === true;
+  let signedAtTsBackfilled = false;
   if (attemptHasBody) {
     requestHeaders = latestAttempt!.request_headers;
     body = latestAttempt!.request_body!;
@@ -2126,6 +2162,10 @@ export async function getDelivery(
       };
     }
     replayable = true;
+    // We're serving the deliveries-row's stored ts; propagate the
+    // backfilled bit so the drawer can flag the signature as
+    // reconstructed-not-original.
+    signedAtTsBackfilled = rowSignedAtBackfilled;
   } else {
     body = JSON.stringify({
       id: r.event_id, type: r.event_type, created: new Date().toISOString(),
@@ -2169,6 +2209,7 @@ export async function getDelivery(
       signed_at_ts: signedAtTsOut,
       request_body_too_large: tooLarge,
       request_body_bytes: requestBodyBytesOut,
+      signed_at_backfilled: rowSignedAtBackfilled,
     },
     requestHeaders,
     requestBody: body,
@@ -2176,6 +2217,7 @@ export async function getDelivery(
     requestBodyTooLarge: tooLarge,
     requestBodyBytes: requestBodyBytesOut,
     signedAtTs: signedAtTsOut,
+    signedAtTsBackfilled,
     latestAttempt,
   };
 }

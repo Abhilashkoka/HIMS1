@@ -2499,6 +2499,13 @@ router.get(
       // rows that pre-date the request_body_bytes column.
       requestBodyBytes: result.requestBodyBytes,
       signedAtTs: result.signedAtTs,
+      // True when the served `signedAtTs` was reconstructed by the
+      // one-off backfill rather than recorded by the flusher at
+      // original send time. The body bytes are still the original
+      // ones, but the `t=` component of the signature is best-effort
+      // (taken from delivered_at / created_at). The drawer flags the
+      // signature as "reconstructed, not original" when this is true.
+      signedAtTsBackfilled: result.signedAtTsBackfilled,
       // Most recent per-attempt audit row, when one exists. The
       // drawer reads response headers / body and "as sent" request
       // headers from this directly; null for legacy rows.

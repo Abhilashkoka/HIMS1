@@ -60,6 +60,12 @@ interface DeliveryDetail {
   // instead of a generic "exceeded the configured cap" message.
   requestBodyBytes?: number | null;
   signedAtTs: number | null;
+  // True when the served signedAtTs was reconstructed by the one-off
+  // backfill (e.g. for rows that pre-date the signed_at_ts column)
+  // rather than recorded at original send time. Body bytes are still
+  // the original ones; only the `t=` component of the signature is
+  // best-effort.
+  signedAtTsBackfilled?: boolean;
 }
 
 // 1024-based human byte formatter; mirrors the helper used on the
@@ -778,7 +784,9 @@ export default function WebhookSubscriptionDetail() {
                     </pre>
                     <p className="text-[10px] text-muted-foreground mt-1">
                       {data.replayable && data.signedAtTs != null
-                        ? `Original signature, recomputed from t=${data.signedAtTs}.`
+                        ? data.signedAtTsBackfilled
+                          ? `Reconstructed signature — the t=${data.signedAtTs} value was recovered from this row's delivery / created timestamp because the delivery pre-dates the signed_at_ts column. Body bytes are the original.`
+                          : `Original signature, recomputed from t=${data.signedAtTs}.`
                         : data.requestBodyTooLarge
                           ? tooLargeHeadersNote(data, retentionStatsQuery.data?.requestBodyMaxBytes)
                           : "No original signed bytes on file — these headers are a fresh sample."}
