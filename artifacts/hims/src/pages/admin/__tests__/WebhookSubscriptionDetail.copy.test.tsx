@@ -201,6 +201,189 @@ describe("WebhookSubscriptionDetail — copy payload/response", () => {
     });
   });
 
+  it("copies a curl command that reproduces the original request when replayable", async () => {
+    const writeText = vi.fn().mockResolvedValue(undefined);
+    Object.defineProperty(globalThis.navigator, "clipboard", {
+      value: { writeText },
+      configurable: true,
+    });
+
+    renderPage();
+    fireEvent.click(await screen.findByTestId("button-view-payload-7"));
+
+    const curlBtn = await screen.findByTestId("button-copy-as-curl-7");
+    fireEvent.click(curlBtn);
+
+    await waitFor(() => {
+      expect(writeText).toHaveBeenCalledTimes(1);
+    });
+    const written = writeText.mock.calls[0][0] as string;
+    // Hits the partner URL from the subscription
+    expect(written).toContain("curl -X POST 'https://partner.example/webhook'");
+    // Includes both original headers, with the signature header
+    expect(written).toContain("-H 'content-type: application/json'");
+    expect(written).toContain("-H 'x-signature: abc'");
+    // Sends the original request bytes byte-for-byte (raw, not pretty)
+    expect(written).toContain(`--data-binary '${REQUEST_BODY}'`);
+    // Multi-line with backslash continuations so the command is readable
+    expect(written).toContain(" \\\n");
+
+    await waitFor(() => {
+      expect(toastSpy).toHaveBeenCalledWith(
+        expect.objectContaining({ title: "curl command copied to clipboard" }),
+      );
+    });
+  });
+
+  it("shows a clear notice and hides curl/body affordances for legacy non-replayable rows", async () => {
+    const LEGACY_DETAIL = {
+      ...DELIVERY_DETAIL,
+      row: {
+        ...DELIVERY_DETAIL.row,
+        id: 9,
+        request_body: null,
+      },
+      requestBody: "",
+      replayable: false,
+      signedAtTs: null,
+    };
+    const LEGACY_ROW = { ...DELIVERY_ROW, id: 9 };
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (input: RequestInfo | URL) => {
+        const url = typeof input === "string" ? input : input.toString();
+        if (url.includes("/public-api/webhooks/deliveries/")) {
+          return new Response(JSON.stringify(LEGACY_DETAIL), {
+            status: 200,
+            headers: { "content-type": "application/json" },
+          });
+        }
+        if (url.includes("/public-api/webhooks/42/deliveries")) {
+          return new Response(
+            JSON.stringify({ subscription: SUBSCRIPTION, rows: [LEGACY_ROW], nextCursor: null }),
+            { status: 200, headers: { "content-type": "application/json" } },
+          );
+        }
+        return new Response("[]", { status: 200, headers: { "content-type": "application/json" } });
+      }),
+    );
+
+    renderPage();
+    fireEvent.click(await screen.findByTestId("button-view-payload-9"));
+
+    // Explicit "original bytes not available" notice in place of the body
+    const notice = await screen.findByTestId("text-original-bytes-unavailable-9");
+    expect(notice.textContent).toMatch(/original request bytes not available/i);
+    expect(notice.textContent).toMatch(/legacy delivery/i);
+    // No body pre / no curl button on legacy rows
+    expect(screen.queryByTestId("pre-request-body-9")).toBeNull();
+    expect(screen.queryByTestId("button-copy-as-curl-9")).toBeNull();
+    // Body Copy button is rendered but disabled (so the affordance is
+    // visible but clearly inert)
+    expect(screen.getByTestId("button-copy-request-body-9")).toBeDisabled();
+  });
+
+  it("treats a replayable delivery with an empty original body as 'available' (not legacy)", async () => {
+    const writeText = vi.fn().mockResolvedValue(undefined);
+    Object.defineProperty(globalThis.navigator, "clipboard", {
+      value: { writeText },
+      configurable: true,
+    });
+
+    const EMPTY_DETAIL = {
+      ...DELIVERY_DETAIL,
+      row: {
+        ...DELIVERY_DETAIL.row,
+        id: 11,
+        request_body: "",
+      },
+      requestBody: "",
+      replayable: true,
+      signedAtTs: 1714471200,
+    };
+    const EMPTY_ROW = { ...DELIVERY_ROW, id: 11 };
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (input: RequestInfo | URL) => {
+        const url = typeof input === "string" ? input : input.toString();
+        if (url.includes("/public-api/webhooks/deliveries/")) {
+          return new Response(JSON.stringify(EMPTY_DETAIL), {
+            status: 200,
+            headers: { "content-type": "application/json" },
+          });
+        }
+        if (url.includes("/public-api/webhooks/42/deliveries")) {
+          return new Response(
+            JSON.stringify({ subscription: SUBSCRIPTION, rows: [EMPTY_ROW], nextCursor: null }),
+            { status: 200, headers: { "content-type": "application/json" } },
+          );
+        }
+        return new Response("[]", { status: 200, headers: { "content-type": "application/json" } });
+      }),
+    );
+
+    renderPage();
+    fireEvent.click(await screen.findByTestId("button-view-payload-11"));
+
+    // Explicit "captured but empty" state — NOT the legacy notice.
+    const note = await screen.findByTestId("text-empty-request-body-11");
+    expect(note.textContent).toMatch(/captured but empty/i);
+    expect(screen.queryByTestId("text-original-bytes-unavailable-11")).toBeNull();
+
+    // Curl button is still available; copies a command with no --data-binary.
+    const curlBtn = screen.getByTestId("button-copy-as-curl-11");
+    fireEvent.click(curlBtn);
+    await waitFor(() => {
+      expect(writeText).toHaveBeenCalledTimes(1);
+    });
+    const written = writeText.mock.calls[0][0] as string;
+    expect(written).toContain("curl -X POST 'https://partner.example/webhook'");
+    expect(written).toContain("-H 'x-signature: abc'");
+    expect(written).not.toContain("--data-binary");
+  });
+
+  it("explains oversize-body deliveries differently from generic legacy ones", async () => {
+    const OVERSIZE_DETAIL = {
+      ...DELIVERY_DETAIL,
+      row: {
+        ...DELIVERY_DETAIL.row,
+        id: 10,
+        request_body: null,
+      },
+      requestBody: "",
+      replayable: false,
+      requestBodyTooLarge: true,
+      signedAtTs: null,
+    };
+    const OVERSIZE_ROW = { ...DELIVERY_ROW, id: 10 };
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (input: RequestInfo | URL) => {
+        const url = typeof input === "string" ? input : input.toString();
+        if (url.includes("/public-api/webhooks/deliveries/")) {
+          return new Response(JSON.stringify(OVERSIZE_DETAIL), {
+            status: 200,
+            headers: { "content-type": "application/json" },
+          });
+        }
+        if (url.includes("/public-api/webhooks/42/deliveries")) {
+          return new Response(
+            JSON.stringify({ subscription: SUBSCRIPTION, rows: [OVERSIZE_ROW], nextCursor: null }),
+            { status: 200, headers: { "content-type": "application/json" } },
+          );
+        }
+        return new Response("[]", { status: 200, headers: { "content-type": "application/json" } });
+      }),
+    );
+
+    renderPage();
+    fireEvent.click(await screen.findByTestId("button-view-payload-10"));
+
+    const notice = await screen.findByTestId("text-original-bytes-unavailable-10");
+    expect(notice.textContent).toMatch(/exceeded the configured cap/i);
+    expect(screen.queryByTestId("button-copy-as-curl-10")).toBeNull();
+  });
+
   it("disables the response Copy button when no response body was captured", async () => {
     const NO_RESP_DETAIL = {
       ...DELIVERY_DETAIL,

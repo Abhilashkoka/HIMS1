@@ -15,7 +15,7 @@ import {
 import {
   Sheet, SheetContent, SheetDescription, SheetHeader, SheetTitle,
 } from "@/components/ui/sheet";
-import { Webhook, ArrowLeft, RefreshCw, GitBranch, Globe, RotateCw, X, FileJson, Download, Copy } from "lucide-react";
+import { Webhook, ArrowLeft, RefreshCw, GitBranch, Globe, RotateCw, X, FileJson, Download, Copy, Terminal } from "lucide-react";
 
 const API = import.meta.env.VITE_API_URL || "/api";
 
@@ -111,6 +111,34 @@ async function writeToClipboard(text: string): Promise<void> {
   const ok = document.execCommand("copy");
   document.body.removeChild(ta);
   if (!ok) throw new Error("Clipboard copy was rejected");
+}
+
+// POSIX-shell single-quote escape: wraps the value in single quotes
+// and replaces any embedded single quote with the standard `'\''`
+// idiom, so the result is safe to splice into a curl command line.
+function shellQuote(s: string): string {
+  return `'${s.replace(/'/g, `'\\''`)}'`;
+}
+
+// Builds a copy-pasteable curl command that reproduces the original
+// outbound webhook request byte-for-byte: same URL, same headers
+// (including `x-hims-signature`), same body. Intended for admins
+// debugging on a call with a partner — pasting this hits the partner
+// exactly as our delivery agent did, without going through the
+// internal replay machinery.
+function buildCurlCommand(
+  url: string,
+  headers: Record<string, string>,
+  body: string,
+): string {
+  const lines = [`curl -X POST ${shellQuote(url)}`];
+  for (const [k, v] of Object.entries(headers)) {
+    lines.push(`  -H ${shellQuote(`${k}: ${v}`)}`);
+  }
+  if (body.length > 0) {
+    lines.push(`  --data-binary ${shellQuote(body)}`);
+  }
+  return lines.join(" \\\n");
 }
 
 // Convert a `<input type="datetime-local">` value (local time, no
@@ -701,31 +729,77 @@ export default function WebhookSubscriptionDetail() {
                     </p>
                   </div>
 
-                  {requestBodyText ? (
-                    <div>
-                      <div className="flex items-center justify-between mb-2 gap-2">
-                        <div className="text-xs uppercase text-muted-foreground">
-                          Outbound request body
-                        </div>
+                  <div>
+                    <div className="flex items-center justify-between mb-2 gap-2 flex-wrap">
+                      <div className="text-xs uppercase text-muted-foreground">
+                        Outbound request body {data.replayable ? "(original)" : ""}
+                      </div>
+                      <div className="flex items-center gap-2">
+                        {data.replayable ? (
+                          <Button
+                            size="sm"
+                            variant="outline"
+                            className="h-7 px-2 text-xs"
+                            onClick={() => copyBlock(
+                              "curl command",
+                              buildCurlCommand(sub.url, data.requestHeaders, data.requestBody),
+                            )}
+                            data-testid={`button-copy-as-curl-${previewFor.id}`}
+                            title="Copy a curl command that reproduces the original request byte-for-byte"
+                          >
+                            <Terminal className="h-3 w-3 mr-1" />
+                            Copy as curl
+                          </Button>
+                        ) : null}
                         <Button
                           size="sm"
                           variant="outline"
                           className="h-7 px-2 text-xs"
                           onClick={() => copyBlock("Request body", requestBodyText)}
+                          disabled={!requestBodyText}
                           data-testid={`button-copy-request-body-${previewFor.id}`}
                         >
                           <Copy className="h-3 w-3 mr-1" />
                           Copy
                         </Button>
                       </div>
-                      <pre
-                        className="text-xs bg-muted/50 rounded-md p-3 overflow-auto max-h-48 font-mono whitespace-pre-wrap break-all"
-                        data-testid={`pre-request-body-${previewFor.id}`}
-                      >
-                        {requestBodyText}
-                      </pre>
                     </div>
-                  ) : null}
+                    {data.replayable ? (
+                      <>
+                        {requestBodyText ? (
+                          <pre
+                            className="text-xs bg-muted/50 rounded-md p-3 overflow-auto max-h-48 font-mono whitespace-pre-wrap break-all"
+                            data-testid={`pre-request-body-${previewFor.id}`}
+                          >
+                            {requestBodyText}
+                          </pre>
+                        ) : (
+                          <p
+                            className="text-xs text-muted-foreground italic"
+                            data-testid={`text-empty-request-body-${previewFor.id}`}
+                          >
+                            Original request body was captured but empty (zero bytes).
+                            The curl command above reproduces the request without a body.
+                          </p>
+                        )}
+                        <p className="text-[10px] text-muted-foreground mt-1">
+                          The exact bytes we POSTed to the partner. Sensitive field
+                          values are redacted before display, but the
+                          {" "}<em>signature</em> in the headers is recomputed against
+                          the un-redacted bytes the partner actually saw.
+                        </p>
+                      </>
+                    ) : (
+                      <p
+                        className="text-xs text-muted-foreground italic"
+                        data-testid={`text-original-bytes-unavailable-${previewFor.id}`}
+                      >
+                        {data.requestBodyTooLarge
+                          ? "Original request bytes not available — this delivery's outbound body exceeded the configured cap and was not stored."
+                          : "Original request bytes not available — this is a legacy delivery from before byte-exact storage was enabled, so it can't be reproduced exactly."}
+                      </p>
+                    )}
+                  </div>
 
                   <div>
                     <div className="flex items-center justify-between mb-2 gap-2">
