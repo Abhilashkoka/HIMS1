@@ -5082,10 +5082,36 @@ router.get("/finance/bank-recon/unmatched", requireAuth, requireRbac("finance",n
   }
 });
 
-// Posted vendor-payment journal entries that paid out of the given bank
-// account but have not yet been reconciled against a bank statement line.
+// Source modules that always represent money flowing OUT of the bank (so they
+// must never be considered as candidates for an incoming-receipt match even
+// if some odd manual posting happens to debit the bank account).
+const OUTGOING_BANK_SOURCE_MODULES = [
+  "vendor_payment",
+  "vendor_payment_void",
+  "vendor_advance_settle",
+  "purchase_invoice",
+];
+
+// Source modules whose journals legitimately represent customer/patient
+// receipts hitting the bank as debit lines. Used as an explicit allowlist for
+// incoming bank-recon candidate selection and match validation, so we don't
+// silently treat unrelated manual journals (e.g. inter-account transfers,
+// expense reversals) as receipts.
+const INCOMING_BANK_SOURCE_MODULES = [
+  "patient_receipt",
+  "corporate_receipt",
+  "corporate_invoice_payment",
+];
+
 // Powers the "unmatched payments" pane on the bank-recon screen so finance
-// staff can see what should hit the next imported statement.
+// staff can see what should hit the next imported statement. Returns BOTH
+// outgoing vendor-payment journals (bank credit lines) AND incoming receipt
+// journals (bank debit lines), each tagged with `direction` so the UI can
+// split them into incoming vs outgoing panes. Customer/patient names for
+// incoming receipts are resolved best-effort by joining on payment_receipts
+// (source_module='patient_receipt') or fin_corporate_invoices /
+// fin_corporate_master (source_module IN ('corporate_receipt',
+// 'corporate_invoice_payment')); other journals fall back to the narration.
 router.get("/finance/bank-recon/unmatched-payments", requireAuth, requireRbac("finance",null,null,"view"), async (req, res) => {
   try {
     const { orgId } = getUser(req);
@@ -5100,9 +5126,9 @@ router.get("/finance/bank-recon/unmatched-payments", requireAuth, requireRbac("f
       return res.status(403).json({ error: "Forbidden: out of branch scope" });
     }
 
-    // Branch scope on the payment itself (and the journal it produced).
-    const params: any[] = [orgId, bankAccountId];
-    let q = `
+    // OUTGOING — vendor payments hitting the bank as credits.
+    const outParams: any[] = [orgId, bankAccountId];
+    let outQ = `
       SELECT
         je.id            AS journal_entry_id,
         je.entry_number,
@@ -5133,21 +5159,79 @@ router.get("/finance/bank-recon/unmatched-payments", requireAuth, requireRbac("f
            WHERE bs.matched_journal_entry_id = je.id
         )
     `;
-    const idxRef = { i: 3 };
-    q = appendBranchClause(req, q, params, "je.branch_id", idxRef);
-    q += ` ORDER BY vp.payment_date DESC, vp.id DESC`;
-    const result = await pool.query(q, params);
-    res.json(result.rows);
+    const outIdx = { i: 3 };
+    outQ = appendBranchClause(req, outQ, outParams, "je.branch_id", outIdx);
+    outQ += ` ORDER BY vp.payment_date DESC, vp.id DESC`;
+    const outResult = await pool.query(outQ, outParams);
+
+    // INCOMING — posted journal entries from receipt-source modules that
+    // DEBIT the bank account. Restricted to an explicit allowlist so unrelated
+    // manual journals (transfers, reversals) don't surface as receipts.
+    const inParams: any[] = [orgId, bankAccountId, INCOMING_BANK_SOURCE_MODULES];
+    let inQ = `
+      SELECT
+        je.id            AS journal_entry_id,
+        je.entry_number,
+        je.entry_date,
+        je.narration,
+        je.branch_id,
+        je.source_module,
+        je.source_id,
+        SUM(COALESCE(jl.debit_amount,0)) AS bank_debit_amount,
+        COALESCE(
+          CASE WHEN je.source_module = 'patient_receipt' THEN (
+            SELECT TRIM(BOTH ' ' FROM CONCAT(p.first_name, ' ', p.last_name))
+              FROM payment_receipts pr
+              LEFT JOIN patients p ON p.id = pr.patient_id
+             WHERE pr.id = je.source_id
+             LIMIT 1
+          ) END,
+          CASE WHEN je.source_module IN ('corporate_receipt','corporate_invoice_payment') THEN (
+            SELECT cm.company_name
+              FROM fin_corporate_invoices ci
+              JOIN fin_corporate_master cm ON cm.id = ci.corporate_id
+             WHERE ci.id = je.source_id
+             LIMIT 1
+          ) END
+        ) AS customer_name,
+        (SELECT pr.receipt_number FROM payment_receipts pr WHERE pr.id = je.source_id AND je.source_module = 'patient_receipt' LIMIT 1) AS receipt_number,
+        (SELECT pr.payment_mode FROM payment_receipts pr WHERE pr.id = je.source_id AND je.source_module = 'patient_receipt' LIMIT 1) AS payment_mode,
+        (SELECT pr.payment_reference FROM payment_receipts pr WHERE pr.id = je.source_id AND je.source_module = 'patient_receipt' LIMIT 1) AS payment_reference
+      FROM fin_journal_entries je
+      JOIN fin_journal_lines  jl ON jl.journal_entry_id = je.id AND jl.account_id = $2 AND COALESCE(jl.debit_amount,0) > 0
+      WHERE je.org_id = $1
+        AND je.status = 'posted'
+        AND je.source_module = ANY($3::text[])
+        AND NOT EXISTS (
+          SELECT 1 FROM fin_bank_statements bs
+           WHERE bs.matched_journal_entry_id = je.id
+        )
+      GROUP BY je.id
+    `;
+    const inIdx = { i: 4 };
+    inQ = appendBranchClause(req, inQ, inParams, "je.branch_id", inIdx);
+    inQ += ` ORDER BY je.entry_date DESC, je.id DESC`;
+    const inResult = await pool.query(inQ, inParams);
+
+    const outgoing = outResult.rows.map((r: any) => ({ ...r, direction: "outgoing" }));
+    const incoming = inResult.rows.map((r: any) => ({ ...r, direction: "incoming" }));
+    res.json([...outgoing, ...incoming]);
   } catch (e: any) {
     res.status(500).json({ error: e.message });
   }
 });
 
-// Suggested matches between unmatched bank-statement debit lines and posted
-// vendor-payment journal entries hitting the same bank account. Each pair
-// gets a score derived from UTR / cheque / amount / date proximity so the UI
-// can rank them; only matches within a +/- 7 day window and exact amount
-// equality (to the cent) are returned.
+// Suggested matches between unmatched bank-statement lines and posted journal
+// entries hitting the same bank account in the matching direction:
+//   - Statement DEBIT (money out) ↔ vendor-payment journal CREDIT on the bank
+//     account (the original Task #159 flow).
+//   - Statement CREDIT (money in) ↔ posted receipts journal DEBIT on the bank
+//     account (Task #774 — patient/corporate receipts).
+// Each pair gets a score derived from UTR / cheque / amount / date proximity
+// so the UI can rank them; only matches within a +/- 7 day window and exact
+// amount equality (to the cent) are returned. Each suggestion carries a
+// `direction` field so the UI can render incoming vs outgoing differently
+// and show the right counterparty (supplier_name vs customer_name).
 router.get("/finance/bank-recon/suggestions", requireAuth, requireRbac("finance",null,null,"view"), async (req, res) => {
   try {
     const { orgId } = getUser(req);
@@ -5163,19 +5247,20 @@ router.get("/finance/bank-recon/suggestions", requireAuth, requireRbac("finance"
     }
 
     const stmts = await pool.query(
-      `SELECT id, transaction_date, description, cheque_number, debit_amount
+      `SELECT id, transaction_date, description, cheque_number, debit_amount, credit_amount
          FROM fin_bank_statements
         WHERE bank_account_id = $1
           AND matched_journal_entry_id IS NULL
           AND COALESCE(match_status, 'unmatched') <> 'matched'
-          AND COALESCE(debit_amount, 0) > 0
+          AND (COALESCE(debit_amount, 0) > 0 OR COALESCE(credit_amount, 0) > 0)
         ORDER BY transaction_date, id`,
       [bankAccountId],
     );
 
     if (stmts.rows.length === 0) return res.json([]);
 
-    const params: any[] = [orgId, bankAccountId];
+    // OUTGOING candidates — vendor-payment journals that credit the bank.
+    const outParams: any[] = [orgId, bankAccountId];
     let payQ = `
       SELECT
         je.id            AS journal_entry_id,
@@ -5203,8 +5288,55 @@ router.get("/finance/bank-recon/suggestions", requireAuth, requireRbac("finance"
         )
     `;
     const payIdx = { i: 3 };
-    payQ = appendBranchClause(req, payQ, params, "je.branch_id", payIdx);
-    const payments = await pool.query(payQ, params);
+    payQ = appendBranchClause(req, payQ, outParams, "je.branch_id", payIdx);
+    const payments = await pool.query(payQ, outParams);
+
+    // INCOMING candidates — posted receipt journals that debit the bank.
+    // Restricted to receipt-source modules to avoid suggesting transfers/
+    // reversals/manual journals as customer receipts.
+    const inParams: any[] = [orgId, bankAccountId, INCOMING_BANK_SOURCE_MODULES];
+    let recQ = `
+      SELECT
+        je.id            AS journal_entry_id,
+        je.entry_number,
+        je.entry_date,
+        je.branch_id,
+        je.narration,
+        je.source_module,
+        je.source_id,
+        SUM(COALESCE(jl.debit_amount,0)) AS bank_debit_amount,
+        COALESCE(
+          CASE WHEN je.source_module = 'patient_receipt' THEN (
+            SELECT TRIM(BOTH ' ' FROM CONCAT(p.first_name, ' ', p.last_name))
+              FROM payment_receipts pr
+              LEFT JOIN patients p ON p.id = pr.patient_id
+             WHERE pr.id = je.source_id
+             LIMIT 1
+          ) END,
+          CASE WHEN je.source_module IN ('corporate_receipt','corporate_invoice_payment') THEN (
+            SELECT cm.company_name
+              FROM fin_corporate_invoices ci
+              JOIN fin_corporate_master cm ON cm.id = ci.corporate_id
+             WHERE ci.id = je.source_id
+             LIMIT 1
+          ) END
+        ) AS customer_name,
+        (SELECT pr.receipt_number FROM payment_receipts pr WHERE pr.id = je.source_id AND je.source_module = 'patient_receipt' LIMIT 1) AS receipt_number,
+        (SELECT pr.payment_mode FROM payment_receipts pr WHERE pr.id = je.source_id AND je.source_module = 'patient_receipt' LIMIT 1) AS payment_mode,
+        (SELECT pr.payment_reference FROM payment_receipts pr WHERE pr.id = je.source_id AND je.source_module = 'patient_receipt' LIMIT 1) AS payment_reference
+      FROM fin_journal_entries je
+      JOIN fin_journal_lines  jl ON jl.journal_entry_id = je.id AND jl.account_id = $2 AND COALESCE(jl.debit_amount,0) > 0
+      WHERE je.org_id = $1
+        AND je.status = 'posted'
+        AND je.source_module = ANY($3::text[])
+        AND NOT EXISTS (
+          SELECT 1 FROM fin_bank_statements bs WHERE bs.matched_journal_entry_id = je.id
+        )
+      GROUP BY je.id
+    `;
+    const recIdx = { i: 4 };
+    recQ = appendBranchClause(req, recQ, inParams, "je.branch_id", recIdx);
+    const receipts = await pool.query(recQ, inParams);
 
     const norm = (s: any) => String(s ?? "").trim().toUpperCase().replace(/\s+/g, "");
     const dayDiff = (a: any, b: any) => {
@@ -5216,42 +5348,87 @@ router.get("/finance/bank-recon/suggestions", requireAuth, requireRbac("finance"
 
     const suggestions: any[] = [];
     for (const stmt of stmts.rows) {
-      const stmtAmt = Number(stmt.debit_amount || 0);
-      const stmtUtr = norm(stmt.description) + " " + norm(stmt.cheque_number);
-      for (const p of payments.rows) {
-        const payAmt = Number(p.bank_credit_amount || 0);
-        if (Math.abs(stmtAmt - payAmt) > 0.01) continue;
-        const days = dayDiff(stmt.transaction_date, p.payment_date);
-        if (days > 7) continue;
-        let score = 0;
-        const reasons: string[] = ["amount"];
-        const utr = norm(p.utr_number);
-        const chq = norm(p.cheque_number);
-        if (utr && stmtUtr.includes(utr)) { score += 100; reasons.push("UTR"); }
-        if (chq && stmtUtr.includes(chq)) { score += 100; reasons.push("cheque"); }
-        if (days === 0) { score += 30; reasons.push("same day"); }
-        else { score += Math.max(0, 20 - days * 2); reasons.push(`${days}d apart`); }
-        suggestions.push({
-          statement_id: stmt.id,
-          statement_date: stmt.transaction_date,
-          statement_description: stmt.description,
-          statement_cheque_number: stmt.cheque_number,
-          statement_amount: stmtAmt,
-          journal_entry_id: p.journal_entry_id,
-          entry_number: p.entry_number,
-          entry_date: p.entry_date,
-          payment_id: p.payment_id,
-          payment_number: p.payment_number,
-          payment_date: p.payment_date,
-          payment_mode: p.payment_mode,
-          utr_number: p.utr_number,
-          cheque_number: p.cheque_number,
-          supplier_name: p.supplier_name,
-          amount: payAmt,
-          days_apart: days,
-          score,
-          reasons,
-        });
+      const stmtDebit = Number(stmt.debit_amount || 0);
+      const stmtCredit = Number(stmt.credit_amount || 0);
+      const stmtRef = norm(stmt.description) + " " + norm(stmt.cheque_number);
+
+      // Outgoing: stmt debit ↔ vendor-payment journal credit on bank.
+      if (stmtDebit > 0) {
+        for (const p of payments.rows) {
+          const payAmt = Number(p.bank_credit_amount || 0);
+          if (Math.abs(stmtDebit - payAmt) > 0.01) continue;
+          const days = dayDiff(stmt.transaction_date, p.payment_date);
+          if (days > 7) continue;
+          let score = 0;
+          const reasons: string[] = ["amount"];
+          const utr = norm(p.utr_number);
+          const chq = norm(p.cheque_number);
+          if (utr && stmtRef.includes(utr)) { score += 100; reasons.push("UTR"); }
+          if (chq && stmtRef.includes(chq)) { score += 100; reasons.push("cheque"); }
+          if (days === 0) { score += 30; reasons.push("same day"); }
+          else { score += Math.max(0, 20 - days * 2); reasons.push(`${days}d apart`); }
+          suggestions.push({
+            direction: "outgoing",
+            statement_id: stmt.id,
+            statement_date: stmt.transaction_date,
+            statement_description: stmt.description,
+            statement_cheque_number: stmt.cheque_number,
+            statement_amount: stmtDebit,
+            journal_entry_id: p.journal_entry_id,
+            entry_number: p.entry_number,
+            entry_date: p.entry_date,
+            payment_id: p.payment_id,
+            payment_number: p.payment_number,
+            payment_date: p.payment_date,
+            payment_mode: p.payment_mode,
+            utr_number: p.utr_number,
+            cheque_number: p.cheque_number,
+            supplier_name: p.supplier_name,
+            amount: payAmt,
+            days_apart: days,
+            score,
+            reasons,
+          });
+        }
+      }
+
+      // Incoming: stmt credit ↔ receipts journal debit on bank.
+      if (stmtCredit > 0) {
+        for (const r of receipts.rows) {
+          const recAmt = Number(r.bank_debit_amount || 0);
+          if (Math.abs(stmtCredit - recAmt) > 0.01) continue;
+          const days = dayDiff(stmt.transaction_date, r.entry_date);
+          if (days > 7) continue;
+          let score = 0;
+          const reasons: string[] = ["amount"];
+          const ref = norm(r.payment_reference);
+          if (ref && stmtRef.includes(ref)) { score += 100; reasons.push("ref"); }
+          if (r.receipt_number && stmtRef.includes(norm(r.receipt_number))) { score += 50; reasons.push("receipt#"); }
+          if (days === 0) { score += 30; reasons.push("same day"); }
+          else { score += Math.max(0, 20 - days * 2); reasons.push(`${days}d apart`); }
+          suggestions.push({
+            direction: "incoming",
+            statement_id: stmt.id,
+            statement_date: stmt.transaction_date,
+            statement_description: stmt.description,
+            statement_cheque_number: stmt.cheque_number,
+            statement_amount: stmtCredit,
+            journal_entry_id: r.journal_entry_id,
+            entry_number: r.entry_number,
+            entry_date: r.entry_date,
+            payment_number: r.receipt_number,
+            payment_date: r.entry_date,
+            payment_mode: r.payment_mode,
+            utr_number: r.payment_reference,
+            cheque_number: null,
+            customer_name: r.customer_name || r.narration || null,
+            source_module: r.source_module,
+            amount: recAmt,
+            days_apart: days,
+            score,
+            reasons,
+          });
+        }
       }
     }
 
@@ -5329,40 +5506,79 @@ router.post("/finance/bank-recon/match", requireAuth, requireRbac("finance",null
       await client.query("ROLLBACK");
       return res.status(400).json({ error: `Journal entry is ${je.status}, only posted entries can be matched` });
     }
-    // Mirror the suggestion logic: only vendor-payment journals are eligible
-    // for the auto-match flow, so a privileged caller cannot link an
+
+    // Direction is derived from the bank statement row: a debit line is money
+    // leaving the bank (outgoing — match against a journal CREDIT on the bank
+    // account), a credit line is money landing in the bank (incoming — match
+    // against a journal DEBIT on the bank account). Each direction has its
+    // own source-module allowlist so a privileged caller cannot link an
     // arbitrary posted journal (e.g. a salary or GL adjustment) to a bank
     // statement row.
-    if (je.source_module !== "vendor_payment") {
+    const stmtDebit = Number(stmt.debit_amount || 0);
+    const stmtCredit = Number(stmt.credit_amount || 0);
+    const direction: "outgoing" | "incoming" | null =
+      stmtDebit > 0 && stmtCredit <= 0 ? "outgoing"
+      : stmtCredit > 0 && stmtDebit <= 0 ? "incoming"
+      : null;
+    if (direction === null) {
       await client.query("ROLLBACK");
-      return res.status(400).json({ error: "Only posted vendor-payment journals can be matched here" });
+      return res.status(400).json({ error: "Bank statement row has no debit or credit amount to match" });
     }
 
-    // The journal entry must hit the same bank account as the statement row
-    // on the credit side (vendor payments push money out of the bank), and
-    // the credit amount must equal the statement debit so we never link a
-    // 1,000 outflow to a 12,000 statement row.
-    const lineRes = await client.query(
-      `SELECT id, debit_amount, credit_amount FROM fin_journal_lines
-        WHERE journal_entry_id = $1 AND account_id = $2 AND COALESCE(credit_amount,0) > 0`,
-      [journalEntryId, stmt.bank_account_id],
-    );
-    if (lineRes.rows.length === 0) {
-      await client.query("ROLLBACK");
-      return res.status(400).json({ error: "Journal entry does not credit this bank account" });
-    }
-    const bankCredit = lineRes.rows.reduce((s: number, r: any) => s + Number(r.credit_amount || 0), 0);
-    const stmtDebit = Number(stmt.debit_amount || 0);
-    if (Math.abs(bankCredit - stmtDebit) > 0.01) {
-      await client.query("ROLLBACK");
-      return res.status(400).json({ error: `Amount mismatch: bank statement Rs. ${stmtDebit.toFixed(2)} vs journal credit Rs. ${bankCredit.toFixed(2)}` });
+    if (direction === "outgoing") {
+      if (je.source_module !== "vendor_payment") {
+        await client.query("ROLLBACK");
+        return res.status(400).json({ error: "Only posted vendor-payment journals can be matched against a bank debit line" });
+      }
+      // The journal entry must credit the same bank account, and the credit
+      // amount must equal the statement debit so we never link a 1,000
+      // outflow to a 12,000 statement row.
+      const lineRes = await client.query(
+        `SELECT id, debit_amount, credit_amount FROM fin_journal_lines
+          WHERE journal_entry_id = $1 AND account_id = $2 AND COALESCE(credit_amount,0) > 0`,
+        [journalEntryId, stmt.bank_account_id],
+      );
+      if (lineRes.rows.length === 0) {
+        await client.query("ROLLBACK");
+        return res.status(400).json({ error: "Journal entry does not credit this bank account" });
+      }
+      const bankCredit = lineRes.rows.reduce((s: number, r: any) => s + Number(r.credit_amount || 0), 0);
+      if (Math.abs(bankCredit - stmtDebit) > 0.01) {
+        await client.query("ROLLBACK");
+        return res.status(400).json({ error: `Amount mismatch: bank statement Rs. ${stmtDebit.toFixed(2)} vs journal credit Rs. ${bankCredit.toFixed(2)}` });
+      }
+    } else {
+      // Incoming receipts: source_module must be from the receipt allowlist,
+      // mirroring the /suggestions endpoint so operators can't manually link
+      // unrelated journals (transfers, reversals) under the incoming flow.
+      // The journal entry must debit the same bank account, with the debit
+      // equal to the statement credit.
+      if (!je.source_module || !INCOMING_BANK_SOURCE_MODULES.includes(String(je.source_module))) {
+        await client.query("ROLLBACK");
+        return res.status(400).json({ error: `Journal source_module '${je.source_module ?? "(none)"}' is not a recognised receipt source and cannot be matched against a bank credit line` });
+      }
+      const lineRes = await client.query(
+        `SELECT id, debit_amount, credit_amount FROM fin_journal_lines
+          WHERE journal_entry_id = $1 AND account_id = $2 AND COALESCE(debit_amount,0) > 0`,
+        [journalEntryId, stmt.bank_account_id],
+      );
+      if (lineRes.rows.length === 0) {
+        await client.query("ROLLBACK");
+        return res.status(400).json({ error: "Journal entry does not debit this bank account" });
+      }
+      const bankDebit = lineRes.rows.reduce((s: number, r: any) => s + Number(r.debit_amount || 0), 0);
+      if (Math.abs(bankDebit - stmtCredit) > 0.01) {
+        await client.query("ROLLBACK");
+        return res.status(400).json({ error: `Amount mismatch: bank statement Rs. ${stmtCredit.toFixed(2)} vs journal debit Rs. ${bankDebit.toFixed(2)}` });
+      }
     }
     // When the caller claims this is a suggestion confirmation, also enforce
     // the suggestion endpoint's ±7-day window so the server can't be tricked
-    // into accepting a wildly out-of-window pair under that label. We compare
-    // against fin_vendor_payments.payment_date (with entry_date as fallback)
-    // to stay consistent with how /suggestions ranks candidates. Other method
-    // values (e.g. 'manual') intentionally allow operator override.
+    // into accepting a wildly out-of-window pair under that label. For
+    // outgoing matches we compare against fin_vendor_payments.payment_date
+    // (with entry_date as fallback); for incoming matches we use the
+    // journal's entry_date directly. Other method values (e.g. 'manual')
+    // intentionally allow operator override.
     if (method === "suggested") {
       const stmtDate = new Date(stmt.transaction_date).getTime();
       const jeDateRow = await client.query(
@@ -5411,8 +5627,14 @@ router.post("/finance/bank-recon/match", requireAuth, requireRbac("finance",null
       entityType: "bank_statement",
       entityId: statementId,
       action: "match",
-      changeReason: `Bank statement #${statementId} matched to journal #${journalEntryId} (${method})`,
-      metadata: { journal_entry_id: journalEntryId, method, bank_account_id: stmt.bank_account_id, amount: stmt.debit_amount },
+      changeReason: `Bank statement #${statementId} matched to journal #${journalEntryId} (${direction}, ${method})`,
+      metadata: {
+        journal_entry_id: journalEntryId,
+        method,
+        direction,
+        bank_account_id: stmt.bank_account_id,
+        amount: direction === "outgoing" ? stmt.debit_amount : stmt.credit_amount,
+      },
     }).catch(() => {});
 
     res.json(updated.rows[0]);

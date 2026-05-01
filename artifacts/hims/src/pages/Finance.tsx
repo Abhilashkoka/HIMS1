@@ -2897,10 +2897,11 @@ function BankReconTab() {
               <table className="w-full text-sm text-left">
                 <thead className="bg-gray-50">
                   <tr className="text-xs text-gray-500 uppercase">
+                    <th className="px-3 py-2">Direction</th>
                     <th className="px-3 py-2">Statement Date</th>
                     <th className="px-3 py-2">Statement Description</th>
-                    <th className="px-3 py-2">Payment</th>
-                    <th className="px-3 py-2">Supplier</th>
+                    <th className="px-3 py-2">Journal / Receipt</th>
+                    <th className="px-3 py-2">Counterparty</th>
                     <th className="px-3 py-2 text-right">Amount</th>
                     <th className="px-3 py-2">Match On</th>
                     <th className="px-3 py-2 text-right">Score</th>
@@ -2908,26 +2909,35 @@ function BankReconTab() {
                   </tr>
                 </thead>
                 <tbody>
-                  {suggestions?.map((s: any) => (
-                    <tr key={`${s.statement_id}-${s.journal_entry_id}`} className="border-b">
-                      <td className="px-3 py-2">{formatDate(s.statement_date)}</td>
-                      <td className="px-3 py-2 max-w-xs truncate" title={s.statement_description}>{s.statement_description || "-"} {s.statement_cheque_number ? `· chq ${s.statement_cheque_number}` : ""}</td>
-                      <td className="px-3 py-2 font-mono text-xs">{s.payment_number || s.entry_number}<div className="text-gray-500">{formatDate(s.payment_date)} · {s.payment_mode}{s.utr_number ? ` · UTR ${s.utr_number}` : ""}{s.cheque_number ? ` · chq ${s.cheque_number}` : ""}</div></td>
-                      <td className="px-3 py-2">{s.supplier_name || "-"}</td>
-                      <td className="px-3 py-2 text-right">{formatINR(s.amount)}</td>
-                      <td className="px-3 py-2 text-xs text-gray-600">{(s.reasons || []).join(", ")}</td>
-                      <td className="px-3 py-2 text-right">{s.score}</td>
-                      <td className="px-3 py-2">
-                        <button
-                          disabled={busyId === `m-${s.statement_id}-${s.journal_entry_id}`}
-                          onClick={() => confirmMatch(s.statement_id, s.journal_entry_id, "suggested")}
-                          className="px-2 py-1 text-xs bg-primary text-white rounded disabled:opacity-50"
-                        >Confirm</button>
-                      </td>
-                    </tr>
-                  ))}
+                  {suggestions?.map((s: any) => {
+                    const isIncoming = s.direction === "incoming";
+                    const counterparty = isIncoming ? (s.customer_name || "-") : (s.supplier_name || "-");
+                    return (
+                      <tr key={`${s.statement_id}-${s.journal_entry_id}`} className="border-b">
+                        <td className="px-3 py-2">
+                          <span className={`px-1.5 py-0.5 text-[10px] uppercase rounded font-semibold ${isIncoming ? "bg-green-100 text-green-700" : "bg-amber-100 text-amber-700"}`}>
+                            {isIncoming ? "In" : "Out"}
+                          </span>
+                        </td>
+                        <td className="px-3 py-2">{formatDate(s.statement_date)}</td>
+                        <td className="px-3 py-2 max-w-xs truncate" title={s.statement_description}>{s.statement_description || "-"} {s.statement_cheque_number ? `· chq ${s.statement_cheque_number}` : ""}</td>
+                        <td className="px-3 py-2 font-mono text-xs">{s.payment_number || s.entry_number}<div className="text-gray-500">{formatDate(s.payment_date)}{s.payment_mode ? ` · ${s.payment_mode}` : ""}{s.utr_number ? ` · ${isIncoming ? "ref" : "UTR"} ${s.utr_number}` : ""}{s.cheque_number ? ` · chq ${s.cheque_number}` : ""}</div></td>
+                        <td className="px-3 py-2">{counterparty}</td>
+                        <td className="px-3 py-2 text-right">{formatINR(s.amount)}</td>
+                        <td className="px-3 py-2 text-xs text-gray-600">{(s.reasons || []).join(", ")}</td>
+                        <td className="px-3 py-2 text-right">{s.score}</td>
+                        <td className="px-3 py-2">
+                          <button
+                            disabled={busyId === `m-${s.statement_id}-${s.journal_entry_id}`}
+                            onClick={() => confirmMatch(s.statement_id, s.journal_entry_id, "suggested")}
+                            className="px-2 py-1 text-xs bg-primary text-white rounded disabled:opacity-50"
+                          >Confirm</button>
+                        </td>
+                      </tr>
+                    );
+                  })}
                   {(!suggestions || suggestions.length === 0) && (
-                    <tr><td colSpan={8} className="px-3 py-6 text-center text-gray-400">No suggestions found</td></tr>
+                    <tr><td colSpan={9} className="px-3 py-6 text-center text-gray-400">No suggestions found</td></tr>
                   )}
                 </tbody>
               </table>
@@ -2971,32 +2981,48 @@ function BankReconTab() {
 
             <div className="bg-white border rounded-lg">
               <div className="px-3 py-2 border-b bg-gray-50 flex justify-between items-center">
-                <h3 className="font-semibold text-sm">Posted vendor payments awaiting reconciliation</h3>
-                <span className="text-xs text-gray-500">{unmatchedPayments?.length || 0} payment(s)</span>
+                <h3 className="font-semibold text-sm">Posted journals awaiting reconciliation</h3>
+                <span className="text-xs text-gray-500">{unmatchedPayments?.length || 0} entry(ies)</span>
               </div>
               <div className="overflow-auto">
                 <table className="w-full text-sm text-left">
                   <thead className="bg-gray-50">
                     <tr className="text-xs text-gray-500 uppercase">
+                      <th className="px-3 py-2">Dir</th>
                       <th className="px-3 py-2">Date</th>
-                      <th className="px-3 py-2">Payment</th>
-                      <th className="px-3 py-2">Supplier</th>
+                      <th className="px-3 py-2">Entry</th>
+                      <th className="px-3 py-2">Counterparty</th>
                       <th className="px-3 py-2">Ref</th>
                       <th className="px-3 py-2 text-right">Amount</th>
                     </tr>
                   </thead>
                   <tbody>
-                    {unmatchedPayments?.map((p: any) => (
-                      <tr key={p.journal_entry_id} className="border-b">
-                        <td className="px-3 py-2">{formatDate(p.payment_date)}</td>
-                        <td className="px-3 py-2 font-mono text-xs">{p.payment_number || p.entry_number}</td>
-                        <td className="px-3 py-2">{p.supplier_name || "-"}</td>
-                        <td className="px-3 py-2 text-xs text-gray-600">{p.payment_mode}{p.utr_number ? ` · UTR ${p.utr_number}` : ""}{p.cheque_number ? ` · chq ${p.cheque_number}` : ""}</td>
-                        <td className="px-3 py-2 text-right">{formatINR(p.bank_credit_amount || p.net_amount)}</td>
-                      </tr>
-                    ))}
+                    {unmatchedPayments?.map((p: any) => {
+                      const isIncoming = p.direction === "incoming";
+                      const counterparty = isIncoming ? (p.customer_name || p.narration || "-") : (p.supplier_name || "-");
+                      const date = isIncoming ? p.entry_date : p.payment_date;
+                      const ref = isIncoming
+                        ? [p.payment_mode, p.payment_reference ? `ref ${p.payment_reference}` : null].filter(Boolean).join(" · ")
+                        : [p.payment_mode, p.utr_number ? `UTR ${p.utr_number}` : null, p.cheque_number ? `chq ${p.cheque_number}` : null].filter(Boolean).join(" · ");
+                      const amount = isIncoming ? p.bank_debit_amount : (p.bank_credit_amount || p.net_amount);
+                      const number = isIncoming ? (p.receipt_number || p.entry_number) : (p.payment_number || p.entry_number);
+                      return (
+                        <tr key={p.journal_entry_id} className="border-b">
+                          <td className="px-3 py-2">
+                            <span className={`px-1.5 py-0.5 text-[10px] uppercase rounded font-semibold ${isIncoming ? "bg-green-100 text-green-700" : "bg-amber-100 text-amber-700"}`}>
+                              {isIncoming ? "In" : "Out"}
+                            </span>
+                          </td>
+                          <td className="px-3 py-2">{formatDate(date)}</td>
+                          <td className="px-3 py-2 font-mono text-xs">{number}</td>
+                          <td className="px-3 py-2">{counterparty}</td>
+                          <td className="px-3 py-2 text-xs text-gray-600">{ref || "-"}</td>
+                          <td className="px-3 py-2 text-right">{formatINR(amount)}</td>
+                        </tr>
+                      );
+                    })}
                     {(!unmatchedPayments || unmatchedPayments.length === 0) && (
-                      <tr><td colSpan={5} className="px-3 py-6 text-center text-gray-400">No posted vendor payments waiting</td></tr>
+                      <tr><td colSpan={6} className="px-3 py-6 text-center text-gray-400">No posted journals waiting</td></tr>
                     )}
                   </tbody>
                 </table>
