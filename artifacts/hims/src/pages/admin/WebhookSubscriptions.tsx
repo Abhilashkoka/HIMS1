@@ -7438,6 +7438,85 @@ export default function WebhookSubscriptions() {
     },
   });
 
+  // ── Slow `/v1/bills` audit log (Task #250) ─────────────────────────
+  //
+  // The new partner audit surface introduced alongside the Recent
+  // deliveries log. Pulls the per-org slow-call log + its threshold +
+  // sampling-rate config so an admin can both watch the regressions
+  // happening live and re-tune the recording window in one place.
+  // Branch-scoped admins get the same filtered view the server already
+  // applies (their branch's rows + org-wide-key rows).
+  const [slowQueriesPageSize, setSlowQueriesPageSize] = useState(25);
+  const slowQueriesQuery = useQuery<{
+    rows: Array<{
+      id: number;
+      branch_id: number | null;
+      api_key_id: number | null;
+      api_key_name: string | null;
+      filters: Record<string, unknown>;
+      db_time_ms: number;
+      row_count: number;
+      top_node_type: string | null;
+      plan_summary: string;
+      indexes_used: string[];
+      seq_scan: boolean;
+      created_at: string;
+    }>;
+    total: number;
+    limit: number;
+    offset: number;
+  }>({
+    queryKey: ["public-api-bills-slow-queries", slowQueriesPageSize],
+    queryFn: () => jsonFetch(
+      `/public-api/bills/slow-queries?limit=${slowQueriesPageSize}&offset=0`,
+    ),
+  });
+  const slowQueryConfigQuery = useQuery<{ thresholdMs: number; sampleRate: number }>({
+    queryKey: ["public-api-bills-slow-queries-config"],
+    queryFn: () => jsonFetch("/public-api/bills/slow-queries/config"),
+  });
+  const [slowThresholdInput, setSlowThresholdInput] = useState<string>("");
+  const [slowSampleRateInput, setSlowSampleRateInput] = useState<string>("");
+  // Seed the editable inputs from the server config the first time it
+  // arrives, but don't keep clobbering local edits on every refetch —
+  // an admin in the middle of typing should not have their value
+  // wiped out by a background revalidation. Field-level guards are
+  // belt-and-braces: existing test harnesses use a catch-all `{}` mock
+  // for any URL they haven't pinned, so the runtime shape may be
+  // missing both fields even though TS thinks otherwise.
+  useEffect(() => {
+    const cfg = slowQueryConfigQuery.data;
+    if (
+      cfg && typeof cfg.thresholdMs === "number" && typeof cfg.sampleRate === "number"
+      && slowThresholdInput === "" && slowSampleRateInput === ""
+    ) {
+      setSlowThresholdInput(String(cfg.thresholdMs));
+      setSlowSampleRateInput(String(cfg.sampleRate));
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [slowQueryConfigQuery.data]);
+  const updateSlowQueryConfig = useMutation({
+    mutationFn: (body: { thresholdMs: number; sampleRate: number }) =>
+      jsonFetch<{ thresholdMs: number; sampleRate: number }>(
+        "/public-api/bills/slow-queries/config",
+        { method: "PUT", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) },
+      ),
+    onSuccess: (out) => {
+      qc.invalidateQueries({ queryKey: ["public-api-bills-slow-queries-config"] });
+      qc.invalidateQueries({ queryKey: ["public-api-bills-slow-queries"] });
+      setSlowThresholdInput(String(out.thresholdMs));
+      setSlowSampleRateInput(String(out.sampleRate));
+      toast({ title: "Slow-query config saved" });
+    },
+    onError: (e: unknown) => {
+      toast({
+        title: "Could not save",
+        description: e instanceof Error ? e.message : String(e),
+        variant: "destructive",
+      });
+    },
+  });
+
   // Wipe every Recent-deliveries filter back to defaults in one click
   // (Task #414, mirroring Task #356 on the Active subscriptions table).
   // Extracted so the toolbar's "Reset filters" button and the empty-
@@ -13589,6 +13668,191 @@ export default function WebhookSubscriptions() {
               </Button>
             </div>
           )}
+        </CardContent>
+      </Card>
+
+      {/* Task #250 — Slow `/v1/bills` audit log. Sits next to Recent
+          deliveries so a partner-API admin has a single place to see
+          both webhook fan-out health and read-side regressions. The
+          server already branch-scopes the listing for branch admins,
+          and only org/super admins can write to the config endpoint —
+          we render the inputs as disabled for branch admins so they
+          still see the active threshold without being misled into
+          thinking they can edit it. */}
+      <Card data-testid="card-slow-bills-queries">
+        <CardHeader>
+          <CardTitle>Slow <code>/v1/bills</code> calls</CardTitle>
+          <CardDescription>
+            Sampled audit log of partner bill-list reads above the
+            configured DB-time threshold. Use it to spot filter combos
+            that fall off the indexes.
+          </CardDescription>
+        </CardHeader>
+        <CardContent className="space-y-4">
+          <div className="flex flex-wrap items-end gap-3">
+            <div className="flex flex-col gap-1">
+              <Label htmlFor="slow-threshold-ms">Threshold (ms)</Label>
+              <Input
+                id="slow-threshold-ms"
+                data-testid="input-slow-threshold-ms"
+                type="number"
+                min={0}
+                max={60000}
+                value={slowThresholdInput}
+                onChange={(e) => setSlowThresholdInput(e.target.value)}
+                disabled={!isOrgAdmin || updateSlowQueryConfig.isPending}
+                className="w-32"
+              />
+            </div>
+            <div className="flex flex-col gap-1">
+              <Label htmlFor="slow-sample-rate">Sample rate (0–1)</Label>
+              <Input
+                id="slow-sample-rate"
+                data-testid="input-slow-sample-rate"
+                type="number"
+                step="0.01"
+                min={0}
+                max={1}
+                value={slowSampleRateInput}
+                onChange={(e) => setSlowSampleRateInput(e.target.value)}
+                disabled={!isOrgAdmin || updateSlowQueryConfig.isPending}
+                className="w-32"
+              />
+            </div>
+            {isOrgAdmin && (
+              <Button
+                size="sm"
+                data-testid="button-save-slow-config"
+                disabled={
+                  updateSlowQueryConfig.isPending ||
+                  !slowQueryConfigQuery.data ||
+                  typeof slowQueryConfigQuery.data.thresholdMs !== "number" ||
+                  typeof slowQueryConfigQuery.data.sampleRate !== "number" ||
+                  (Number(slowThresholdInput) === slowQueryConfigQuery.data.thresholdMs &&
+                    Number(slowSampleRateInput) === slowQueryConfigQuery.data.sampleRate)
+                }
+                onClick={() => {
+                  const t = Number(slowThresholdInput);
+                  const r = Number(slowSampleRateInput);
+                  if (!Number.isFinite(t) || t < 0 || t > 60000) {
+                    toast({
+                      title: "Invalid threshold",
+                      description: "Must be between 0 and 60000 ms.",
+                      variant: "destructive",
+                    });
+                    return;
+                  }
+                  if (!Number.isFinite(r) || r < 0 || r > 1) {
+                    toast({
+                      title: "Invalid sample rate",
+                      description: "Must be between 0 and 1.",
+                      variant: "destructive",
+                    });
+                    return;
+                  }
+                  updateSlowQueryConfig.mutate({ thresholdMs: t, sampleRate: r });
+                }}
+              >
+                {updateSlowQueryConfig.isPending ? "Saving..." : "Save"}
+              </Button>
+            )}
+            {!isOrgAdmin && (
+              <span className="text-xs text-muted-foreground">
+                Only org admins can change these.
+              </span>
+            )}
+          </div>
+
+          {slowQueriesQuery.isLoading && (
+            <div className="text-sm text-muted-foreground" data-testid="text-slow-loading">
+              Loading slow-query log…
+            </div>
+          )}
+          {slowQueriesQuery.isError && (
+            <div className="text-sm text-destructive" data-testid="text-slow-error">
+              {slowQueriesQuery.error instanceof Error
+                ? slowQueriesQuery.error.message
+                : "Failed to load slow-query log."}
+            </div>
+          )}
+          {slowQueriesQuery.data && Array.isArray(slowQueriesQuery.data.rows) && slowQueriesQuery.data.rows.length === 0 && (
+            <div className="text-sm text-muted-foreground" data-testid="text-slow-empty">
+              No slow <code>/v1/bills</code> calls recorded yet at the current threshold.
+            </div>
+          )}
+          {slowQueriesQuery.data && Array.isArray(slowQueriesQuery.data.rows) && slowQueriesQuery.data.rows.length > 0 && (
+            <div className="overflow-x-auto">
+              <table className="w-full text-sm" data-testid="table-slow-queries">
+                <thead>
+                  <tr className="border-b text-left text-xs uppercase text-muted-foreground">
+                    <th className="px-2 py-2">When</th>
+                    <th className="px-2 py-2">Branch</th>
+                    <th className="px-2 py-2">API key</th>
+                    <th className="px-2 py-2 text-right">DB time</th>
+                    <th className="px-2 py-2 text-right">Rows</th>
+                    <th className="px-2 py-2">Plan</th>
+                    <th className="px-2 py-2">Filters</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {slowQueriesQuery.data.rows.map((r) => (
+                    <tr
+                      key={r.id}
+                      className="border-b last:border-b-0 align-top"
+                      data-testid={`row-slow-query-${r.id}`}
+                    >
+                      <td className="px-2 py-2 whitespace-nowrap">
+                        {new Date(r.created_at).toLocaleString()}
+                      </td>
+                      <td className="px-2 py-2 whitespace-nowrap">
+                        {r.branch_id == null ? <span className="text-muted-foreground">org-wide</span> : `#${r.branch_id}`}
+                      </td>
+                      <td className="px-2 py-2 whitespace-nowrap">
+                        {r.api_key_name ?? (r.api_key_id != null ? `#${r.api_key_id}` : "—")}
+                      </td>
+                      <td className="px-2 py-2 text-right tabular-nums">{r.db_time_ms} ms</td>
+                      <td className="px-2 py-2 text-right tabular-nums">{r.row_count}</td>
+                      <td className="px-2 py-2">
+                        <div className="flex flex-wrap items-center gap-1">
+                          <code className="text-xs">{r.plan_summary}</code>
+                          {r.seq_scan && (
+                            <Badge variant="destructive" className="text-[10px]">Seq Scan</Badge>
+                          )}
+                        </div>
+                      </td>
+                      <td className="px-2 py-2">
+                        <code className="text-xs whitespace-pre-wrap break-all">
+                          {Object.keys(r.filters).length === 0
+                            ? "—"
+                            : JSON.stringify(r.filters)}
+                        </code>
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          )}
+
+          {slowQueriesQuery.data &&
+            Array.isArray(slowQueriesQuery.data.rows) &&
+            slowQueriesQuery.data.rows.length > 0 &&
+            typeof slowQueriesQuery.data.total === "number" &&
+            slowQueriesQuery.data.total > slowQueriesQuery.data.rows.length && (
+              <div className="flex justify-center">
+                <Button
+                  variant="outline"
+                  size="sm"
+                  data-testid="button-load-more-slow-queries"
+                  onClick={() => setSlowQueriesPageSize((n) => n + 25)}
+                  disabled={slowQueriesQuery.isFetching}
+                >
+                  {slowQueriesQuery.isFetching
+                    ? "Loading..."
+                    : `Load 25 more (${slowQueriesQuery.data.total - slowQueriesQuery.data.rows.length} remaining)`}
+                </Button>
+              </div>
+            )}
         </CardContent>
       </Card>
 

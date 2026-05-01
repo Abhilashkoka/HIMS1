@@ -140,6 +140,14 @@ import {
 import { bootstrapPatientBillsIndexes } from "../services/public-api/bills-indexes";
 import { bootstrapVisitsPatientsIndexes } from "../services/public-api/visits-patients-indexes";
 import { BUILTIN_CANCELLATION_CATEGORIES } from "../services/public-api/domain-events";
+import {
+  bootstrapBillsSlowQueries,
+  getSlowQueryConfig,
+  setSlowQueryConfig,
+  recordSlowBillsQuery,
+  summarizeBillsPlan,
+  listSlowBillsQueries,
+} from "../services/public-api/bills-slow-queries";
 
 const router: IRouter = Router();
 
@@ -154,6 +162,7 @@ void Promise.all([
   bootstrapCancellationCategoryMappings(),
   bootstrapPatientBillsIndexes(),
   bootstrapVisitsPatientsIndexes(),
+  bootstrapBillsSlowQueries(),
 ]).catch((e) =>
   console.error("[PublicAPI] bootstrap error:", e),
 );
@@ -4095,7 +4104,13 @@ router.get(
       ? sql`AND ${dateColumn} <= ${range.to.toISOString()}`
       : sql``;
 
-    const rows = await db.execute(sql`
+    // Build the SELECT once so we can re-issue it through EXPLAIN if
+    // the call ends up being slow. Using the same Drizzle SQL fragment
+    // keeps the planner-visible query text byte-identical between the
+    // SELECT below and the EXPLAIN we run only on the slow path — which
+    // is what makes "the plan we capture matches the plan that ran"
+    // hold without paying for ANALYZE on every request.
+    const billsSelect = sql`
       SELECT b.id, b.bill_number, b.patient_id, b.bill_type, b.branch_id,
              b.bill_date, b.net_amount, b.amount_paid, b.balance_due,
              b.payment_status, b.is_cancelled, b.cancellation_reason,
@@ -4110,10 +4125,127 @@ router.get(
         ${branchFilter}
       ORDER BY b.id ASC
       LIMIT ${limit}
-    `);
+    `;
+    const t0 = Date.now();
+    const rows = await db.execute(billsSelect);
+    const dbTimeMs = Date.now() - t0;
     const data = (rows as unknown as { rows: Array<{ id: number }> }).rows;
     const nextCursor = data.length === limit ? data[data.length - 1].id : null;
     res.json({ data, nextCursor });
+
+    // Slow-call audit (Task #250) — happens AFTER res.json so the
+    // partner's TTFB is unaffected by the EXPLAIN + INSERT we may run
+    // here. Errors are swallowed: we never want a slow-log write to
+    // surface as a partner-facing failure.
+    try {
+      const cfg = await getSlowQueryConfig(k.orgId);
+      if (dbTimeMs >= cfg.thresholdMs && Math.random() < cfg.sampleRate) {
+        const planRows = (await db.execute(sql`
+          EXPLAIN (FORMAT JSON) ${billsSelect}
+        `)) as unknown as { rows: Array<{ "QUERY PLAN": unknown }> };
+        const plan = summarizeBillsPlan(planRows.rows[0]?.["QUERY PLAN"]);
+        if (plan) {
+          await recordSlowBillsQuery({
+            orgId: k.orgId,
+            branchId: k.branchId ?? null,
+            apiKeyId: k.id,
+            filters: {
+              limit,
+              cursor,
+              cancelled: cancelledOnly,
+              category: categoryRaw || null,
+              from: range.from ? range.from.toISOString() : null,
+              to: range.to ? range.to.toISOString() : null,
+              dateField,
+            },
+            dbTimeMs,
+            rowCount: data.length,
+            plan,
+          });
+        }
+      }
+    } catch (e) {
+      console.error("[PublicAPI] slow-bills audit write failed:", (e as Error).message);
+    }
+  }
+);
+
+// ── Admin: slow `/v1/bills` audit log (Task #250) ────────────────────────
+//
+// Reads the per-org slow-query log captured by the `/v1/bills` route
+// above. Mirrors the existing webhook-deliveries listing semantics so
+// the admin Webhooks page can render both surfaces side by side:
+//
+//   - org-admin / super-admin see every row in their org
+//   - branch-scoped admins see rows for their branch_id PLUS rows from
+//     org-wide (NULL branch) API keys, since a regression on a root key
+//     would otherwise be invisible to the only admin watching the page
+//
+// Pagination matches `/public-api/webhooks/deliveries`: limit (1-500)
+// + offset, response carries { rows, total, limit, offset }.
+router.get(
+  "/public-api/bills/slow-queries",
+  requireAuth,
+  requireRole("org_admin", "super_admin", "branch_admin"),
+  async (req, res) => {
+    const orgId = orgIdOf(req);
+    if (!Number.isInteger(orgId) || orgId <= 0) {
+      res.status(400).json({ error: "missing org context" });
+      return;
+    }
+    const scope = resolveRequestBranchScope(req);
+    const limit = Number(req.query.limit) || 50;
+    const offset = Number(req.query.offset) || 0;
+    const out = await listSlowBillsQueries(orgId, scope, { limit, offset });
+    res.json(out);
+  }
+);
+
+// Read the per-org slow-query threshold + sampling rate. Defaults are
+// returned when no row exists yet so the admin UI always renders a
+// well-formed config form.
+router.get(
+  "/public-api/bills/slow-queries/config",
+  requireAuth,
+  requireRole("org_admin", "super_admin", "branch_admin"),
+  async (req, res) => {
+    const orgId = orgIdOf(req);
+    if (!Number.isInteger(orgId) || orgId <= 0) {
+      res.status(400).json({ error: "missing org context" });
+      return;
+    }
+    const cfg = await getSlowQueryConfig(orgId);
+    res.json(cfg);
+  }
+);
+
+// Update the per-org slow-query threshold + sampling rate. Branch
+// admins are intentionally NOT allowed to mutate this — it's a tenant-
+// wide knob that affects every API key in the org, so we restrict
+// writes to org/super admins.
+router.put(
+  "/public-api/bills/slow-queries/config",
+  requireAuth,
+  requireRole("org_admin", "super_admin"),
+  async (req, res) => {
+    const orgId = orgIdOf(req);
+    if (!Number.isInteger(orgId) || orgId <= 0) {
+      res.status(400).json({ error: "missing org context" });
+      return;
+    }
+    const body = (req.body ?? {}) as { thresholdMs?: unknown; sampleRate?: unknown };
+    const thresholdMs = Number(body.thresholdMs);
+    const sampleRate = Number(body.sampleRate);
+    try {
+      const cfg = await setSlowQueryConfig(orgId, {
+        thresholdMs,
+        sampleRate,
+        updatedBy: userIdOf(req),
+      });
+      res.json(cfg);
+    } catch (e) {
+      res.status(400).json({ error: (e as Error).message });
+    }
   }
 );
 

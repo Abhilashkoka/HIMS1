@@ -296,6 +296,39 @@ let deliveriesListResponse: Record<string, unknown> = {
   offset: 0,
 };
 
+// Task #250: per-test fixtures for the new "Slow `/v1/bills` calls"
+// audit-log card rendered next to Recent deliveries. Defaults match
+// the server bootstrap (empty log + 250ms threshold + sample-rate
+// 1.0) so every existing test renders cleanly without opting in.
+// `slowQueriesConfigPuts` captures every PUT body so the Save-flow
+// test can assert what the page sent. Resets are wired in beside the
+// other deliveries-tab fixtures in the existing afterEach.
+interface SlowBillsRow {
+  id: number;
+  branch_id: number | null;
+  api_key_id: number | null;
+  api_key_name: string | null;
+  filters: Record<string, unknown>;
+  db_time_ms: number;
+  row_count: number;
+  top_node_type: string | null;
+  plan_summary: string;
+  indexes_used: string[];
+  seq_scan: boolean;
+  created_at: string;
+}
+let slowQueriesListResponse: {
+  rows: SlowBillsRow[];
+  total: number;
+  limit: number;
+  offset: number;
+} = { rows: [], total: 0, limit: 25, offset: 0 };
+let slowQueriesConfig: { thresholdMs: number; sampleRate: number } = {
+  thresholdMs: 250,
+  sampleRate: 1,
+};
+let slowQueriesConfigPuts: Array<{ thresholdMs: number; sampleRate: number }> = [];
+
 // Task #364: when set, GET /public-api/webhooks/saved-views returns
 // this payload instead of falling through to the localStorage-backed
 // default. Lets the pending-delete-tombstone tests replay a "stale"
@@ -459,6 +492,32 @@ vi.mock("@/lib/authFetch", () => ({
       });
     }
     if (url.includes("/retention-stats")) return json(retentionStats);
+    // Task #250: slow `/v1/bills` audit log + per-org config. The card
+    // sits next to Recent deliveries, so every renderPage() now hits
+    // these two URLs on mount. Defaults match the server: empty log +
+    // 250ms threshold + sample-rate 1.0. Tests that want to exercise
+    // the rendered table or the Save flow can override the fixtures
+    // in their beforeEach (resets are wired into the existing afterEach
+    // below alongside the other deliveries-tab fixtures).
+    if (url.includes("/public-api/bills/slow-queries/config")) {
+      if (method === "PUT") {
+        try {
+          const body = JSON.parse(((init?.body as string) ?? "{}")) as {
+            thresholdMs: number;
+            sampleRate: number;
+          };
+          slowQueriesConfig = body;
+          slowQueriesConfigPuts.push(body);
+        } catch {
+          /* malformed body — fall through to existing config */
+        }
+        return json(slowQueriesConfig);
+      }
+      return json(slowQueriesConfig);
+    }
+    if (url.includes("/public-api/bills/slow-queries")) {
+      return json(slowQueriesListResponse);
+    }
     if (url.includes("/deliveries")) return json(deliveriesListResponse);
     // Match the more-specific sweep-stats URL BEFORE the catch-all
     // `/default-view` branch so the undo-staging sub-card receives
@@ -791,6 +850,12 @@ describe("WebhookSubscriptions retention staleness", () => {
       limit: 50,
       offset: 0,
     };
+    // Task #250: reset the slow `/v1/bills` audit-log fixtures so a
+    // test that overrode them doesn't leak rows or a non-default
+    // threshold into the next renderPage().
+    slowQueriesListResponse = { rows: [], total: 0, limit: 25, offset: 0 };
+    slowQueriesConfig = { thresholdMs: 250, sampleRate: 1 };
+    slowQueriesConfigPuts = [];
     // Task #331: reset the pinned-reorder PUT handler so unrelated
     // tests fall back through to the catch-all `{}` response again.
     pinnedReorderHandler = null;
@@ -8129,5 +8194,180 @@ describe("Task #708: super-admin act-as banner on Webhooks admin page", () => {
     expect(
       await screen.findByTestId("banner-webhooks-act-as-org"),
     ).toBeInTheDocument();
+  });
+});
+
+// ── Task #250 ─────────────────────────────────────────────────────────
+// "Slow `/v1/bills` calls" audit-log card sits next to Recent
+// deliveries. The card is gated by role only on the *write* path
+// (Save button), so the read assertions run against the suite-wide
+// branch-admin fixture. The Save-flow test pushes "org_admin" into
+// `mockedRoles` for the duration of that case (the harness's
+// afterEach already clears `mockedRoles` between tests).
+describe("Task #250: slow /v1/bills audit-log card", () => {
+  beforeEach(() => {
+    // Defend against the previous suite leaving fake timers active
+    // (a few of the act-as banner cases ahead of us mount fake
+    // timers but don't always tear them down before vitest hands
+    // control to the next describe block). Without this guard
+    // `setSystemTime was called already` blows up on the very first
+    // test in this block.
+    vi.useRealTimers();
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    vi.setSystemTime(NOW);
+  });
+  afterEach(() => {
+    cleanup();
+    vi.useRealTimers();
+    vi.clearAllMocks();
+    toastSpy.mockClear();
+    mockedRoles.length = 0;
+    slowQueriesListResponse = { rows: [], total: 0, limit: 25, offset: 0 };
+    slowQueriesConfig = { thresholdMs: 250, sampleRate: 1 };
+    slowQueriesConfigPuts = [];
+  });
+
+  it("seeds the threshold + sample-rate inputs from the per-org server config", async () => {
+    slowQueriesConfig = { thresholdMs: 500, sampleRate: 0.25 };
+    renderPage();
+
+    const threshold = (await screen.findByTestId(
+      "input-slow-threshold-ms",
+    )) as HTMLInputElement;
+    const rate = (await screen.findByTestId(
+      "input-slow-sample-rate",
+    )) as HTMLInputElement;
+    await waitFor(() => {
+      expect(threshold.value).toBe("500");
+      expect(rate.value).toBe("0.25");
+    });
+  });
+
+  it("renders the empty-state copy when no slow calls have been recorded", async () => {
+    renderPage();
+    const card = await screen.findByTestId("card-slow-bills-queries");
+    expect(within(card).getByTestId("text-slow-empty")).toBeInTheDocument();
+    expect(within(card).queryByTestId("table-slow-queries")).toBeNull();
+  });
+
+  it("renders rows from the audit log with plan summary, db-time, branch and a Seq-Scan badge", async () => {
+    slowQueriesListResponse = {
+      rows: [
+        {
+          id: 7,
+          branch_id: 1,
+          api_key_id: 42,
+          api_key_name: "partner-key",
+          filters: { dateField: "created_at", from: "2026-01-01" },
+          db_time_ms: 1234,
+          row_count: 99,
+          top_node_type: "Seq Scan",
+          plan_summary: "Limit -> Sort -> Seq Scan on patient_bills",
+          indexes_used: [],
+          seq_scan: true,
+          created_at: "2026-04-30T10:15:00.000Z",
+        },
+        {
+          id: 6,
+          branch_id: null,
+          api_key_id: null,
+          api_key_name: null,
+          filters: {},
+          db_time_ms: 312,
+          row_count: 5,
+          top_node_type: "Index Scan",
+          plan_summary: "Limit -> Index Scan using idx_pb_branch_created on patient_bills",
+          indexes_used: ["idx_pb_branch_created"],
+          seq_scan: false,
+          created_at: "2026-04-30T10:00:00.000Z",
+        },
+      ],
+      total: 2,
+      limit: 25,
+      offset: 0,
+    };
+    renderPage();
+
+    const table = await screen.findByTestId("table-slow-queries");
+    const row7 = within(table).getByTestId("row-slow-query-7");
+    const row6 = within(table).getByTestId("row-slow-query-6");
+
+    expect(row7.textContent).toContain("1234 ms");
+    expect(row7.textContent).toContain("partner-key");
+    expect(row7.textContent).toContain("#1");
+    expect(row7.textContent).toContain("Limit -> Sort -> Seq Scan on patient_bills");
+    expect(row7.textContent).toContain("Seq Scan");
+    expect(row7.textContent).toContain("dateField");
+
+    expect(row6.textContent).toContain("312 ms");
+    expect(row6.textContent).toContain("org-wide");
+    expect(row6.textContent).toContain("Index Scan");
+  });
+
+  it("hides the Save button + shows the read-only hint for branch admins", async () => {
+    renderPage();
+    await screen.findByTestId("input-slow-threshold-ms");
+    expect(screen.queryByTestId("button-save-slow-config")).toBeNull();
+    expect(screen.getByText(/Only org admins can change these/i)).toBeInTheDocument();
+  });
+
+  it("submits a config PUT with the edited values when an org admin clicks Save", async () => {
+    mockedRoles.push("org_admin");
+    renderPage();
+
+    const threshold = (await screen.findByTestId(
+      "input-slow-threshold-ms",
+    )) as HTMLInputElement;
+    const rate = (await screen.findByTestId(
+      "input-slow-sample-rate",
+    )) as HTMLInputElement;
+    await waitFor(() => expect(threshold.value).toBe("250"));
+
+    fireEvent.change(threshold, { target: { value: "750" } });
+    fireEvent.change(rate, { target: { value: "0.5" } });
+
+    const save = (await screen.findByTestId(
+      "button-save-slow-config",
+    )) as HTMLButtonElement;
+    await waitFor(() => expect(save.disabled).toBe(false));
+    fireEvent.click(save);
+
+    await waitFor(() => {
+      expect(slowQueriesConfigPuts).toEqual([
+        { thresholdMs: 750, sampleRate: 0.5 },
+      ]);
+    });
+    await waitFor(() => {
+      expect(toastSpy).toHaveBeenCalledWith(
+        expect.objectContaining({ title: "Slow-query config saved" }),
+      );
+    });
+  });
+
+  it("rejects an out-of-range threshold with a destructive toast and skips the PUT", async () => {
+    mockedRoles.push("org_admin");
+    renderPage();
+
+    const threshold = (await screen.findByTestId(
+      "input-slow-threshold-ms",
+    )) as HTMLInputElement;
+    await waitFor(() => expect(threshold.value).toBe("250"));
+    fireEvent.change(threshold, { target: { value: "99999" } });
+
+    const save = (await screen.findByTestId(
+      "button-save-slow-config",
+    )) as HTMLButtonElement;
+    await waitFor(() => expect(save.disabled).toBe(false));
+    fireEvent.click(save);
+
+    await waitFor(() => {
+      expect(toastSpy).toHaveBeenCalledWith(
+        expect.objectContaining({
+          title: "Invalid threshold",
+          variant: "destructive",
+        }),
+      );
+    });
+    expect(slowQueriesConfigPuts).toEqual([]);
   });
 });
