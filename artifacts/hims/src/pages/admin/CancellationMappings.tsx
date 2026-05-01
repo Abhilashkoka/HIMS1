@@ -10,6 +10,7 @@ import {
   CardTitle,
 } from "@/components/ui/card";
 import { Input } from "@/components/ui/input";
+import { Textarea } from "@/components/ui/textarea";
 import { Label } from "@/components/ui/label";
 import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
@@ -22,6 +23,7 @@ import {
   X,
   Download,
   Upload,
+  ClipboardPaste,
   Inbox,
   ArrowRight,
 } from "lucide-react";
@@ -70,6 +72,65 @@ function formatLastSeen(iso: string): string {
   const days = Math.floor(hours / 24);
   if (days < 30) return `${days}d ago`;
   return new Date(t).toLocaleDateString();
+}
+
+// Spreadsheet apps (Excel, Google Sheets, Numbers) put TAB-separated
+// data on the clipboard by default, not commas — so a literal "Copy /
+// Paste from Excel" would otherwise hit the server as a single-column
+// CSV ("phrase\tcategory") and every row would fail with "category
+// required". If the pasted body looks tab-separated (has tabs and no
+// commas outside quotes on the first non-blank line) we swap tabs for
+// commas before submitting. Real CSVs and quoted cells are passed
+// through unchanged.
+//
+// Exported for direct unit testing — the heuristic is fiddly enough
+// that pinning its behaviour with focused tests is cheaper than only
+// reaching it through a full render.
+export function normalisePastedCsv(raw: string): string {
+  if (!raw.includes("\t")) return raw;
+  const firstLine = raw.split(/\r?\n/).find((l) => l.trim().length > 0);
+  if (!firstLine) return raw;
+  let inQuotes = false;
+  let hasCommaOutsideQuotes = false;
+  let hasTabOutsideQuotes = false;
+  for (let i = 0; i < firstLine.length; i++) {
+    const ch = firstLine[i];
+    if (ch === '"') {
+      if (inQuotes && firstLine[i + 1] === '"') {
+        i++;
+        continue;
+      }
+      inQuotes = !inQuotes;
+      continue;
+    }
+    if (inQuotes) continue;
+    if (ch === ",") hasCommaOutsideQuotes = true;
+    else if (ch === "\t") hasTabOutsideQuotes = true;
+  }
+  if (!hasTabOutsideQuotes || hasCommaOutsideQuotes) return raw;
+  // Walk the whole body and only swap tabs that sit outside quoted
+  // cells. Rows themselves stay as-is.
+  let out = "";
+  inQuotes = false;
+  for (let i = 0; i < raw.length; i++) {
+    const ch = raw[i];
+    if (ch === '"') {
+      if (inQuotes && raw[i + 1] === '"') {
+        out += '""';
+        i++;
+        continue;
+      }
+      inQuotes = !inQuotes;
+      out += ch;
+      continue;
+    }
+    if (!inQuotes && ch === "\t") {
+      out += ",";
+      continue;
+    }
+    out += ch;
+  }
+  return out;
 }
 
 function jsonFetch<T>(url: string, init?: RequestInit): Promise<T> {
@@ -220,6 +281,11 @@ export default function CancellationMappings() {
   const [importSummary, setImportSummary] = useState<ImportSummary | null>(
     null,
   );
+  // Task #261 — admins onboarding from a spreadsheet often have the
+  // phrase/category list already in the clipboard and don't want the
+  // detour of "save as CSV → file picker". A textarea wired to the same
+  // import endpoint lets them paste straight in.
+  const [pastedCsv, setPastedCsv] = useState("");
 
   const exportCsv = useMutation({
     mutationFn: async () => {
@@ -269,6 +335,11 @@ export default function CancellationMappings() {
           (s.errors > 0 ? `, ${s.errors} row${s.errors === 1 ? "" : "s"} skipped` : ""),
         variant: s.errors > 0 && ok === 0 ? "destructive" : "default",
       });
+      // Clear the textarea only when every row landed cleanly so the
+      // admin doesn't accidentally re-submit the same batch. If any
+      // rows errored we keep the original paste in place so they can
+      // fix the bad lines and re-import without re-pasting.
+      if (s.errors === 0) setPastedCsv("");
       qc.invalidateQueries({ queryKey: ["cancellation-mappings"] });
     },
     onError: (e: Error) => {
@@ -340,10 +411,12 @@ export default function CancellationMappings() {
           <CardTitle>Bulk import / export</CardTitle>
           <CardDescription>
             Download all current mappings as CSV, edit them in a spreadsheet,
-            then upload the file to apply the changes. Existing phrases are
-            updated, new ones are inserted, and bad rows are reported below
-            without stopping the rest of the import. Header row is{" "}
-            <code>phrase,category</code>.
+            then upload the file — or paste the rows directly below — to
+            apply the changes. Existing phrases are updated, new ones are
+            inserted, and bad rows are reported below without stopping the
+            rest of the import. Header row is{" "}
+            <code>phrase,category</code> (also accepts tab-separated rows
+            copied straight from a spreadsheet).
           </CardDescription>
         </CardHeader>
         <CardContent className="space-y-4">
@@ -374,6 +447,43 @@ export default function CancellationMappings() {
               onChange={onPickFile}
               data-testid="input-import-mappings-file"
             />
+          </div>
+          <div className="space-y-2">
+            <Label htmlFor="textarea-paste-csv">
+              …or paste rows from a spreadsheet
+            </Label>
+            <Textarea
+              id="textarea-paste-csv"
+              value={pastedCsv}
+              onChange={(e) => setPastedCsv(e.target.value)}
+              placeholder={
+                "phrase,category\nre-billed,re_billed\nPT walked out,walked_out"
+              }
+              rows={5}
+              className="font-mono text-xs"
+              data-testid="textarea-paste-mappings-csv"
+            />
+            <div className="flex items-center gap-2">
+              <Button
+                variant="outline"
+                onClick={() => importCsv.mutate(normalisePastedCsv(pastedCsv))}
+                disabled={importCsv.isPending || !pastedCsv.trim()}
+                data-testid="button-import-pasted-csv"
+              >
+                <ClipboardPaste className="h-4 w-4 mr-1" />
+                {importCsv.isPending ? "Importing…" : "Import pasted rows"}
+              </Button>
+              {pastedCsv.trim() && (
+                <Button
+                  variant="ghost"
+                  onClick={() => setPastedCsv("")}
+                  disabled={importCsv.isPending}
+                  data-testid="button-clear-pasted-csv"
+                >
+                  Clear
+                </Button>
+              )}
+            </div>
           </div>
           {importSummary && (
             <div
