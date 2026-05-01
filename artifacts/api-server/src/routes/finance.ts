@@ -3381,9 +3381,20 @@ router.get("/finance/reports/override-history", requireAuth, requireRbac("financ
 router.get("/finance/vendor-payments", requireAuth, requireRbac("finance",null,null,"view"), async (req, res) => {
   try {
     const { orgId } = getUser(req);
+    const { supplier_id, status, is_advance } = req.query;
     let q = `SELECT vp.*, s.supplier_name FROM fin_vendor_payments vp JOIN fin_suppliers s ON s.id = vp.supplier_id WHERE vp.org_id = $1`;
     const params: any[] = [orgId];
     const idxRef = { i: 2 };
+    if (supplier_id) {
+      const sid = parseInt(String(supplier_id));
+      if (Number.isFinite(sid)) { q += ` AND vp.supplier_id = $${idxRef.i++}`; params.push(sid); }
+    }
+    if (status) { q += ` AND vp.status = $${idxRef.i++}`; params.push(status); }
+    if (is_advance != null && is_advance !== "") {
+      const flag = String(is_advance) === "true" || String(is_advance) === "1";
+      q += ` AND vp.is_advance = $${idxRef.i++}`;
+      params.push(flag);
+    }
     q = appendBranchClause(req, q, params, "vp.branch_id", idxRef);
     q += ` ORDER BY vp.payment_date DESC`;
     const result = await pool.query(q, params);

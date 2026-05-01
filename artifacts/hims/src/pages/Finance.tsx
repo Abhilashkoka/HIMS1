@@ -933,12 +933,77 @@ function PurchaseInvoicesTab() {
   const [overrideReason, setOverrideReason] = useState("");
   const [error, setError] = useState<string | null>(null);
 
+  const selectedInv = invoices?.find((i: any) => i.id === selectedId);
+
+  // Task #779: surface approved supplier advances with remaining balance so the
+  // accountant can apply them straight from the invoice review panel.
+  const advancesQuery = selectedInv?.supplier_id
+    ? `/api/finance/vendor-payments?supplier_id=${selectedInv.supplier_id}&is_advance=true&status=approved`
+    : "";
+  const { data: supplierAdvances, reload: reloadAdvances } =
+    useFetch<any[]>(advancesQuery, [advancesQuery]);
+  // Only trust the fetched list if it actually belongs to the currently
+  // selected supplier — useFetch keeps the previous response in `data` while
+  // the new request is in flight, which would otherwise briefly show another
+  // supplier's advances after switching invoices.
+  const advancesMatchSelection =
+    !!selectedInv?.supplier_id &&
+    (supplierAdvances || []).every(
+      (a: any) => Number(a.supplier_id) === Number(selectedInv.supplier_id),
+    );
+  const availableAdvances = advancesMatchSelection
+    ? (supplierAdvances || []).filter(
+        (a: any) => Number(a.advance_outstanding || 0) > 0.01,
+      )
+    : [];
+  const [advanceBusyId, setAdvanceBusyId] = useState<number | null>(null);
+  const [advanceMsg, setAdvanceMsg] = useState<string | null>(null);
+
+  const applyAdvance = async (advance: any) => {
+    if (!selectedInv) return;
+    const remainingAdvance = Number(advance.advance_outstanding || 0);
+    const invoiceOutstanding = Number(selectedInv.amount_outstanding || 0);
+    const amount = Math.min(remainingAdvance, invoiceOutstanding);
+    if (amount <= 0.01) {
+      setAdvanceMsg("Nothing to settle: invoice has no outstanding balance.");
+      return;
+    }
+    setAdvanceBusyId(advance.id);
+    setAdvanceMsg(null);
+    try {
+      const r = await authFetch(`${API}/api/finance/vendor-payments/${advance.id}/settle`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json", Authorization: `Bearer ${accessToken}` },
+        body: JSON.stringify({ allocations: [{ invoice_id: selectedInv.id, amount }] }),
+      });
+      if (!r.ok) {
+        let msg = `Failed to apply advance (${r.status})`;
+        try { const j = await r.json(); msg = `${j.error || msg}${j.details ? ": " + j.details.join("; ") : ""}`; } catch {}
+        setAdvanceMsg(msg);
+        return;
+      }
+      setAdvanceMsg(`Applied ${formatINR(amount)} from ${advance.payment_number} to this invoice.`);
+      // Refresh both the invoice list (outstanding balance) and the advance list
+      // (remaining balance) so the banner updates in place.
+      reload();
+      reloadAdvances();
+      reloadReport();
+    } catch (e: any) {
+      setAdvanceMsg(`Failed to apply advance: ${e?.message || "network error"}`);
+    } finally {
+      // Always clear the busy flag so the apply buttons stay clickable even if
+      // the request threw (network drop, abort, etc.).
+      setAdvanceBusyId(null);
+    }
+  };
+
   const loadMatch = async (id: number) => {
     setMatchLoading(true);
     setError(null);
     setMatch(null);
     setOverrideReason("");
     setSelectedId(id);
+    setAdvanceMsg(null);
     const r = await authFetch(`${API}/api/finance/purchase-invoices/${id}/match`, {
       headers: { Authorization: `Bearer ${accessToken}` },
     });
@@ -971,7 +1036,6 @@ function PurchaseInvoicesTab() {
     }
   };
 
-  const selectedInv = invoices?.find((i: any) => i.id === selectedId);
   const matchPassed = !!match?.passed;
   const matchApplicable = match ? match.applicable !== false : true;
   const overrideRequired = match && matchApplicable && !matchPassed;
@@ -1126,8 +1190,51 @@ function PurchaseInvoicesTab() {
               <p className="font-semibold text-sm">Three-Way Match Review {selectedInv ? `— ${selectedInv.system_reference}` : ""}</p>
               {selectedInv && <p className="text-xs text-gray-500">{selectedInv.supplier_name} · {formatDate(selectedInv.invoice_date)} · Total {formatINR(selectedInv.total_amount)}</p>}
             </div>
-            <button onClick={() => { setSelectedId(null); setMatch(null); setError(null); }} className="text-xs text-gray-500 hover:text-gray-700">Close</button>
+            <button onClick={() => { setSelectedId(null); setMatch(null); setError(null); setAdvanceMsg(null); }} className="text-xs text-gray-500 hover:text-gray-700">Close</button>
           </div>
+
+          {availableAdvances.length > 0 && (
+            <div
+              className="bg-indigo-50 border border-indigo-200 rounded-lg p-3 text-sm space-y-2"
+              data-testid="supplier-advances-banner"
+            >
+              <p className="font-semibold text-indigo-800">
+                {selectedInv?.supplier_name || "This supplier"} has {availableAdvances.length} approved advance{availableAdvances.length === 1 ? "" : "s"} available — total {formatINR(availableAdvances.reduce((s: number, a: any) => s + Number(a.advance_outstanding || 0), 0))}.
+              </p>
+              <ul className="space-y-1.5">
+                {availableAdvances.map((a: any) => {
+                  const remaining = Number(a.advance_outstanding || 0);
+                  const invoiceOut = Number(selectedInv?.amount_outstanding || 0);
+                  const applyAmt = Math.min(remaining, invoiceOut);
+                  const disabled = advanceBusyId !== null || invoiceOut <= 0.01;
+                  return (
+                    <li key={a.id} className="flex items-center justify-between gap-3 bg-white border border-indigo-100 rounded px-2 py-1.5">
+                      <div className="text-xs">
+                        <span className="font-mono text-indigo-700">{a.payment_number}</span>
+                        <span className="text-gray-500"> · paid {formatDate(a.payment_date)}</span>
+                        <span className="text-gray-700"> · remaining {formatINR(remaining)}</span>
+                      </div>
+                      <button
+                        onClick={() => applyAdvance(a)}
+                        disabled={disabled}
+                        title={invoiceOut <= 0.01 ? "Invoice has no outstanding balance" : `Settle ${formatINR(applyAmt)} of this advance against the current invoice`}
+                        className="text-xs px-2 py-1 rounded bg-indigo-600 text-white hover:bg-indigo-700 disabled:opacity-40"
+                        data-testid={`apply-advance-${a.id}`}
+                      >
+                        {advanceBusyId === a.id ? "Applying…" : `Apply ${formatINR(applyAmt)}`}
+                      </button>
+                    </li>
+                  );
+                })}
+              </ul>
+              {advanceMsg && <p className="text-xs text-indigo-900">{advanceMsg}</p>}
+            </div>
+          )}
+          {availableAdvances.length === 0 && advanceMsg && (
+            <div className="bg-indigo-50 border border-indigo-200 rounded-lg p-2 text-xs text-indigo-900">
+              {advanceMsg}
+            </div>
+          )}
 
           {matchLoading && <p className="text-sm text-gray-400">Running match...</p>}
 
