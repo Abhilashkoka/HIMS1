@@ -3284,7 +3284,7 @@ type ToleranceFieldKey =
   | "total_tolerance_pct"
   | "total_tolerance_abs";
 
-const TOL_FIELDS: { key: keyof Tolerance; label: string; suffix: string }[] = [
+const TOL_FIELDS: { key: ToleranceFieldKey; label: string; suffix: string }[] = [
   { key: "qty_tolerance_pct", label: "Qty %", suffix: "%" },
   { key: "qty_tolerance_abs", label: "Qty Abs", suffix: "" },
   { key: "price_tolerance_pct", label: "Price %", suffix: "%" },
@@ -3294,6 +3294,11 @@ const TOL_FIELDS: { key: keyof Tolerance; label: string; suffix: string }[] = [
 ];
 
 type TolerancePutBody = { branch_id: number | null } & Record<ToleranceFieldKey, number | null>;
+
+const getPrevTol = (h: ToleranceHistory, key: ToleranceFieldKey): number | null =>
+  h[`prev_${key}` as `prev_${ToleranceFieldKey}`];
+const getNewTol = (h: ToleranceHistory, key: ToleranceFieldKey): number | null =>
+  h[`new_${key}` as `new_${ToleranceFieldKey}`];
 
 type ToleranceHistory = {
   id: number;
@@ -3459,13 +3464,24 @@ function MatchTolerancesTab() {
   const restoreFromHistory = async (h: ToleranceHistory) => {
     if (h.branch_id == null) return;
     const branch_id = h.branch_id;
-    if (!confirm("Restore this branch override using the previous values from this history row?")) return;
+    const who = h.changed_by_name || (h.changed_by ? `User #${h.changed_by}` : "System");
+    const when = new Date(h.changed_at).toLocaleString();
+    const valueLines = TOL_FIELDS.map(f => {
+      const v = getPrevTol(h, f.key);
+      const display = v == null ? "—" : `${Number(v)}${f.suffix}`;
+      return `  • ${f.label}: ${display}`;
+    }).join("\n");
+    const promptMsg =
+      `Restore this branch override?\n\n` +
+      `Removed by ${who} on ${when}.\n\n` +
+      `Values to restore:\n${valueLines}`;
+    if (!confirm(promptMsg)) return;
     setRestoringId(h.id);
     setMsg(null);
     try {
       const body: any = { branch_id };
       for (const { key } of TOL_FIELDS) {
-        const v = (h as any)[`prev_${key}`];
+        const v = getPrevTol(h, key);
         body[key] = v == null ? null : Number(v);
       }
       const r = await authFetch(`${API}/api/finance/match-tolerances`, {
@@ -3770,8 +3786,8 @@ function MatchTolerancesTab() {
           const diffParts = (h: ToleranceHistory) => {
             const parts: string[] = [];
             for (const f of TOL_FIELDS) {
-              const prev = (h as any)[`prev_${f.key}`];
-              const next = (h as any)[`new_${f.key}`];
+              const prev = getPrevTol(h, f.key);
+              const next = getNewTol(h, f.key);
               const same = prev != null && next != null && Number(prev) === Number(next);
               if (h.action === "create" || h.action === "delete" || !same) {
                 parts.push(`${f.label}: ${fmt(prev, f.suffix)} → ${fmt(next, f.suffix)}`);
