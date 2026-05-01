@@ -630,3 +630,225 @@ describe("Three-way match: tolerance source resolution", () => {
     expect(persisted.tolerance.branch_id).toBeNull();
   });
 });
+
+interface JournalLineRow {
+  line_number: number;
+  account_code: string;
+  debit_amount: string | number;
+  credit_amount: string | number;
+}
+
+describe("Purchase invoice approval: supplier-side journal posting (Task #157)", () => {
+  it("posts a balanced 2-line AP journal and links it back on a clean approval", async () => {
+    const { poId, poItemId } = await createPo({ qty: 10, unitRate: "50", grandTotal: "500" });
+    await createGrn(poId, branchId, 10);
+    const invId = await createInvoice({
+      poId, total: "500",
+      lines: [{ poItemId, itemId, qty: 10, price: "50" }],
+    });
+
+    const ok = await request()
+      .post(`/api/finance/purchase-invoices/${invId}/approve`)
+      .set("Authorization", `Bearer ${adminToken}`)
+      .send({});
+    expect(ok.status).toBe(200);
+    expect(ok.body.status).toBe("approved");
+    expect(ok.body.journal_entry_id).toBeGreaterThan(0);
+
+    const inv = await pool.query(
+      `SELECT journal_entry_id FROM fin_purchase_invoices WHERE id=$1`,
+      [invId],
+    );
+    expect(Number(inv.rows[0].journal_entry_id)).toBe(Number(ok.body.journal_entry_id));
+
+    const je = await pool.query(
+      `SELECT entry_type, status, source_module, source_id, total_debit, total_credit, org_id, branch_id
+         FROM fin_journal_entries WHERE id=$1`,
+      [ok.body.journal_entry_id],
+    );
+    expect(je.rows.length).toBe(1);
+    expect(je.rows[0].entry_type).toBe("purchase");
+    expect(je.rows[0].status).toBe("posted");
+    expect(je.rows[0].source_module).toBe("purchase_invoice");
+    expect(Number(je.rows[0].source_id)).toBe(invId);
+    expect(Number(je.rows[0].org_id)).toBe(1);
+    expect(Number(je.rows[0].branch_id)).toBe(branchId);
+    expect(Number(je.rows[0].total_debit)).toBeCloseTo(500, 2);
+    expect(Number(je.rows[0].total_credit)).toBeCloseTo(500, 2);
+
+    const lines = await pool.query<JournalLineRow>(
+      `SELECT jl.line_number, jl.debit_amount, jl.credit_amount, am.account_code
+         FROM fin_journal_lines jl
+         JOIN fin_account_master am ON am.id = jl.account_id
+        WHERE jl.journal_entry_id = $1
+        ORDER BY jl.line_number`,
+      [ok.body.journal_entry_id],
+    );
+    expect(lines.rows.length).toBe(2);
+    const inventoryLine = lines.rows.find(l => l.account_code === "1130");
+    const apLine = lines.rows.find(l => l.account_code === "2101");
+    expect(inventoryLine).toBeTruthy();
+    expect(apLine).toBeTruthy();
+    expect(Number(inventoryLine!.debit_amount)).toBeCloseTo(500, 2);
+    expect(Number(inventoryLine!.credit_amount)).toBeCloseTo(0, 2);
+    expect(Number(apLine!.debit_amount)).toBeCloseTo(0, 2);
+    expect(Number(apLine!.credit_amount)).toBeCloseTo(500, 2);
+  });
+
+  it("posts a 3-line journal (Dr Inventory taxable, Dr GST ITC, Cr AP) on an ITC-eligible GST invoice", async () => {
+    const sysRef = `${TAG}-PI-GST-${Math.random().toString(36).slice(2, 8)}`;
+    const r = await pool.query(
+      `INSERT INTO fin_purchase_invoices
+         (org_id, branch_id, invoice_number, system_reference, supplier_id, invoice_date, due_date, period_id,
+          gross_amount, taxable_amount, cgst_amount, sgst_amount, total_amount, net_payable, amount_outstanding,
+          status, three_way_match, po_id, itc_eligible)
+       VALUES (1,$1,$2,$2,$3, CURRENT_DATE, CURRENT_DATE, $4, 500, 500, 45, 45, 590, 590, 590, 'draft', false, NULL, true)
+       RETURNING id`,
+      [branchId, sysRef, supplierId, periodId],
+    );
+    const invId = Number(r.rows[0].id);
+    await pool.query(
+      `INSERT INTO fin_purchase_invoice_items (invoice_id, line_number, item_id, description, quantity, unit_price, line_total)
+       VALUES ($1, 1, $2, 'tst', 10, '50', '500')`,
+      [invId, itemId],
+    );
+
+    const ok = await request()
+      .post(`/api/finance/purchase-invoices/${invId}/approve`)
+      .set("Authorization", `Bearer ${adminToken}`)
+      .send({});
+    expect(ok.status).toBe(200);
+    expect(ok.body.journal_entry_id).toBeGreaterThan(0);
+
+    const lines = await pool.query<JournalLineRow>(
+      `SELECT jl.line_number, jl.debit_amount, jl.credit_amount, am.account_code
+         FROM fin_journal_lines jl
+         JOIN fin_account_master am ON am.id = jl.account_id
+        WHERE jl.journal_entry_id = $1
+        ORDER BY jl.line_number`,
+      [ok.body.journal_entry_id],
+    );
+    expect(lines.rows.length).toBe(3);
+    const byCode = new Map(lines.rows.map(l => [l.account_code, l]));
+    expect(Number(byCode.get("1130")!.debit_amount)).toBeCloseTo(500, 2);
+    expect(Number(byCode.get("1140")!.debit_amount)).toBeCloseTo(90, 2);
+    expect(Number(byCode.get("2101")!.credit_amount)).toBeCloseTo(590, 2);
+
+    const totalDr = lines.rows.reduce((s, l) => s + Number(l.debit_amount), 0);
+    const totalCr = lines.rows.reduce((s, l) => s + Number(l.credit_amount), 0);
+    expect(totalDr).toBeCloseTo(totalCr, 2);
+  });
+
+  it("still posts a journal when the approval used an override", async () => {
+    const { poId, poItemId } = await createPo({ qty: 10, unitRate: "50", grandTotal: "500" });
+    await createGrn(poId, branchId, 10);
+    const invId = await createInvoice({
+      poId, total: "600",
+      lines: [{ poItemId, itemId, qty: 10, price: "60" }],
+    });
+    const ok = await request()
+      .post(`/api/finance/purchase-invoices/${invId}/approve`)
+      .set("Authorization", `Bearer ${adminToken}`)
+      .send({ override: true, override_reason: "CFO authorised variance" });
+    expect(ok.status).toBe(200);
+    expect(ok.body.match_overridden).toBe(true);
+    expect(ok.body.journal_entry_id).toBeGreaterThan(0);
+
+    const je = await pool.query(
+      `SELECT total_debit, total_credit FROM fin_journal_entries WHERE id = $1`,
+      [ok.body.journal_entry_id],
+    );
+    expect(Number(je.rows[0].total_debit)).toBeCloseTo(600, 2);
+    expect(Number(je.rows[0].total_credit)).toBeCloseTo(600, 2);
+  });
+
+  it("routes the debit to the supplied expense account when debit_account_code is given", async () => {
+    const sysRef = `${TAG}-PI-EXP-${Math.random().toString(36).slice(2, 8)}`;
+    const r = await pool.query(
+      `INSERT INTO fin_purchase_invoices
+         (org_id, branch_id, invoice_number, system_reference, supplier_id, invoice_date, due_date, period_id,
+          gross_amount, taxable_amount, total_amount, net_payable, amount_outstanding,
+          status, three_way_match, po_id, itc_eligible)
+       VALUES (1,$1,$2,$2,$3, CURRENT_DATE, CURRENT_DATE, $4, 1000, 1000, 1000, 1000, 1000, 'draft', false, NULL, false)
+       RETURNING id`,
+      [branchId, sysRef, supplierId, periodId],
+    );
+    const invId = Number(r.rows[0].id);
+
+    const ok = await request()
+      .post(`/api/finance/purchase-invoices/${invId}/approve`)
+      .set("Authorization", `Bearer ${adminToken}`)
+      .send({ debit_account_code: "5308" });
+    expect(ok.status).toBe(200);
+
+    const lines = await pool.query<JournalLineRow>(
+      `SELECT jl.debit_amount, jl.credit_amount, am.account_code
+         FROM fin_journal_lines jl
+         JOIN fin_account_master am ON am.id = jl.account_id
+        WHERE jl.journal_entry_id = $1
+        ORDER BY jl.line_number`,
+      [ok.body.journal_entry_id],
+    );
+    const byCode = new Map(lines.rows.map(l => [l.account_code, l]));
+    expect(byCode.has("1130")).toBe(false);
+    expect(Number(byCode.get("5308")!.debit_amount)).toBeCloseTo(1000, 2);
+    expect(Number(byCode.get("2101")!.credit_amount)).toBeCloseTo(1000, 2);
+  });
+
+  it("rejects an invalid debit_account_code (liability account)", async () => {
+    const sysRef = `${TAG}-PI-BADEXP-${Math.random().toString(36).slice(2, 8)}`;
+    const r = await pool.query(
+      `INSERT INTO fin_purchase_invoices
+         (org_id, branch_id, invoice_number, system_reference, supplier_id, invoice_date, due_date, period_id,
+          gross_amount, taxable_amount, total_amount, net_payable, amount_outstanding,
+          status, three_way_match, po_id, itc_eligible)
+       VALUES (1,$1,$2,$2,$3, CURRENT_DATE, CURRENT_DATE, $4, 100, 100, 100, 100, 100, 'draft', false, NULL, false)
+       RETURNING id`,
+      [branchId, sysRef, supplierId, periodId],
+    );
+    const invId = Number(r.rows[0].id);
+    const bad = await request()
+      .post(`/api/finance/purchase-invoices/${invId}/approve`)
+      .set("Authorization", `Bearer ${adminToken}`)
+      .send({ debit_account_code: "2101" });
+    expect(bad.status).toBe(400);
+    expect(JSON.stringify(bad.body)).toMatch(/asset or expense/i);
+    const inv = await pool.query(
+      `SELECT status, journal_entry_id FROM fin_purchase_invoices WHERE id=$1`, [invId],
+    );
+    expect(inv.rows[0].status).toBe("draft");
+    expect(inv.rows[0].journal_entry_id).toBeNull();
+  });
+
+  it("rejects a re-approval of an already-posted invoice and does not duplicate the journal", async () => {
+    const { poId, poItemId } = await createPo({ qty: 10, unitRate: "50", grandTotal: "500" });
+    await createGrn(poId, branchId, 10);
+    const invId = await createInvoice({
+      poId, total: "500",
+      lines: [{ poItemId, itemId, qty: 10, price: "50" }],
+    });
+    const first = await request()
+      .post(`/api/finance/purchase-invoices/${invId}/approve`)
+      .set("Authorization", `Bearer ${adminToken}`)
+      .send({});
+    expect(first.status).toBe(200);
+    const firstJe = first.body.journal_entry_id;
+
+    const second = await request()
+      .post(`/api/finance/purchase-invoices/${invId}/approve`)
+      .set("Authorization", `Bearer ${adminToken}`)
+      .send({});
+    expect(second.status).toBe(400);
+
+    const dupes = await pool.query(
+      `SELECT COUNT(*)::int AS n FROM fin_journal_entries
+        WHERE source_module='purchase_invoice' AND source_id=$1`,
+      [invId],
+    );
+    expect(dupes.rows[0].n).toBe(1);
+    const inv = await pool.query(
+      `SELECT journal_entry_id FROM fin_purchase_invoices WHERE id=$1`, [invId],
+    );
+    expect(Number(inv.rows[0].journal_entry_id)).toBe(Number(firstJe));
+  });
+});

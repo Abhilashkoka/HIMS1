@@ -2187,8 +2187,10 @@ async function callerCanOverrideMatch(req: any): Promise<boolean> {
 }
 
 router.post("/finance/purchase-invoices/:id/approve", requireAuth, requireRbac("finance",null,null,"approve"), async (req, res) => {
+  const client = await pool.connect();
+  let inTxn = false;
   try {
-    const { orgId, userId } = getUser(req);
+    const { orgId, branchId: callerBranchId, userId } = getUser(req);
     const id = parseInt(String(req.params.id));
     if (!Number.isFinite(id)) return res.status(400).json({ error: "Invalid id" });
     if (!(await ensureFinanceBranchAllowed(req, res, "fin_purchase_invoices", id))) return;
@@ -2237,28 +2239,94 @@ router.post("/finance/purchase-invoices/:id/approve", requireAuth, requireRbac("
 
     const overridden = applicable && !matchResult.passed;
     const finalStatus = applicable ? (matchResult.passed ? "passed" : "overridden") : "not_applicable";
-    const result = await pool.query(
+
+    // Wrap status flip + supplier-side journal posting in a single
+    // transaction so we never end up with an approved invoice that
+    // is missing its AP journal (or vice versa). The locked row also
+    // protects against concurrent approvals.
+    await client.query("BEGIN");
+    inTxn = true;
+    const lockRes = await client.query(
+      `SELECT * FROM fin_purchase_invoices WHERE id=$1 AND org_id=$2 FOR UPDATE`,
+      [id, orgId],
+    );
+    if (lockRes.rows.length === 0) {
+      await client.query("ROLLBACK"); inTxn = false;
+      return res.status(404).json({ error: "Not found" });
+    }
+    const lockedInv = lockRes.rows[0];
+    if (!["draft", "pending_approval"].includes(lockedInv.status)) {
+      await client.query("ROLLBACK"); inTxn = false;
+      return res.status(400).json({ error: "Cannot approve in current status" });
+    }
+    if (lockedInv.journal_entry_id) {
+      await client.query("ROLLBACK"); inTxn = false;
+      return res.status(400).json({ error: "Invoice already has a linked journal entry" });
+    }
+    // Revalidate org + branch scope on the locked row to close the TOCTOU
+    // window between ensureFinanceBranchAllowed (pre-BEGIN) and the lock.
+    if (Number(lockedInv.org_id) !== Number(orgId)) {
+      await client.query("ROLLBACK"); inTxn = false;
+      return res.status(404).json({ error: "Not found" });
+    }
+    if (!isBranchAllowed(resolveRequestBranchScope(req), lockedInv.branch_id)) {
+      await client.query("ROLLBACK"); inTxn = false;
+      return res.status(403).json({ error: "Forbidden: out of branch scope" });
+    }
+
+    // Recompute the three-way match against the locked invoice state so the
+    // GL posting decision can't be racy w.r.t. concurrent edits to the
+    // invoice / GRN / PO. If a concurrent change flipped passed→failed and
+    // the caller didn't override, abort the approval.
+    const lockedMatch = await runThreeWayMatch(id, orgId);
+    const lockedApplicable = lockedMatch.applicable;
+    const lockedFailed = lockedApplicable && !lockedMatch.passed;
+    if (lockedFailed && !overridden) {
+      await client.query("ROLLBACK"); inTxn = false;
+      return res.status(409).json({
+        error: "Three-way match changed during approval. Please retry.",
+        match: lockedMatch,
+      });
+    }
+    const lockedOverridden = lockedFailed && overridden;
+    const lockedFinalStatus = lockedApplicable
+      ? (lockedMatch.passed ? "passed" : "overridden")
+      : "not_applicable";
+
+    const journalEntryId = await postPurchaseInvoiceJournal(
+      client, lockedInv, orgId, lockedInv.branch_id ?? callerBranchId, userId,
+      { debitAccountCode: typeof req.body?.debit_account_code === "string" ? req.body.debit_account_code : undefined },
+    );
+
+    const result = await client.query(
       `UPDATE fin_purchase_invoices
        SET status='approved', approved_by=$1, approved_at=NOW(),
            match_status=$2, match_result=$3,
            match_overridden=$4, override_reason=$5, override_by=$6, override_at=$7,
+           journal_entry_id=$8,
            updated_by=$1, updated_at=NOW()
-       WHERE id=$8 AND org_id=$9 AND status IN ('draft','pending_approval') RETURNING *`,
+       WHERE id=$9 AND org_id=$10 RETURNING *`,
       [
-        userId, finalStatus, JSON.stringify(matchResult),
-        overridden, overridden ? overrideReason : null,
-        overridden ? userId : null, overridden ? new Date() : null,
+        userId, lockedFinalStatus, JSON.stringify(lockedMatch),
+        lockedOverridden, lockedOverridden ? overrideReason : null,
+        lockedOverridden ? userId : null, lockedOverridden ? new Date() : null,
+        journalEntryId,
         id, orgId,
       ],
     );
-    if (result.rows.length === 0) return res.status(400).json({ error: "Cannot approve in current status" });
+    if (result.rows.length === 0) {
+      await client.query("ROLLBACK"); inTxn = false;
+      return res.status(400).json({ error: "Cannot approve in current status" });
+    }
+    await client.query("COMMIT");
+    inTxn = false;
 
     await logAuditTrail(req, {
       entityType: "purchase_invoice",
       entityId: id,
-      action: overridden ? "match_overridden_approve" : "approve",
-      changeReason: overridden ? overrideReason : (applicable ? "Three-way match passed" : "Three-way match not applicable"),
-      metadata: { match: matchResult, overridden, status: finalStatus },
+      action: lockedOverridden ? "match_overridden_approve" : "approve",
+      changeReason: lockedOverridden ? overrideReason : (lockedApplicable ? "Three-way match passed" : "Three-way match not applicable"),
+      metadata: { match: lockedMatch, overridden: lockedOverridden, status: lockedFinalStatus, journal_entry_id: journalEntryId },
     }).catch((e) => { console.error("[Finance] audit log failed:", e?.message); });
 
     // When an authorised user overrides a failed three-way match, raise a
@@ -2266,7 +2334,7 @@ router.post("/finance/purchase-invoices/:id/approve", requireAuth, requireRbac("
     // the override (in addition to the audit trail). The alert reuses the
     // existing admin alert digest plumbing — recipients are configurable
     // there, no new channel introduced.
-    if (overridden) {
+    if (lockedOverridden) {
       try {
         const inv = result.rows[0];
         const meta = await pool.query(
@@ -2285,14 +2353,14 @@ router.post("/finance/purchase-invoices/:id/approve", requireAuth, requireRbac("
         const approverName = meta.rows[0]?.approver_name || meta.rows[0]?.approver_username || `user#${userId}`;
         const branchName: string | null = meta.rows[0]?.branch_name ?? null;
         const breaches: string[] = [];
-        for (const line of matchResult.lines ?? []) {
+        for (const line of lockedMatch.lines ?? []) {
           for (const c of line.checks ?? []) {
             if (!c.passed) {
               breaches.push(`line ${line.line_number}: ${c.message}`);
             }
           }
         }
-        const header = matchResult.header;
+        const header = lockedMatch.header;
         if (header !== null && "passed" in header && header.passed === false) {
           breaches.push(`header: ${header.message ?? "invoice total exceeds PO total"}`);
         }
@@ -2349,11 +2417,209 @@ router.post("/finance/purchase-invoices/:id/approve", requireAuth, requireRbac("
       }
     }
 
-    res.json({ ...result.rows[0], match: matchResult });
+    res.json({ ...result.rows[0], match: lockedMatch, journal_entry_id: journalEntryId });
   } catch (e: any) {
-    res.status(500).json({ error: e.message });
+    if (inTxn) { try { await client.query("ROLLBACK"); } catch {} }
+    const status = e?.statusCode || 500;
+    res.status(status).json({ error: e.message, details: e.details });
+  } finally {
+    client.release();
   }
 });
+
+/**
+ * Post the supplier-side journal for an approved purchase invoice.
+ *
+ *   Dr Inventory / Expense  (taxable_amount, or full total when ITC ineligible)
+ *   Dr GST Input Tax Credit (cgst + sgst + igst, when itc_eligible and any GST > 0)
+ *   Cr Accounts Payable     (total_amount)
+ *
+ * Mirrors the vendor-payment journal helper: caller owns the transaction and
+ * the returned id is linked back onto fin_purchase_invoices.journal_entry_id
+ * by the approve handler.
+ */
+interface PostPurchaseJournalOpts {
+  /**
+   * Override the default Inventory (1130) debit account. Use to post a service
+   * / non-stock invoice to a specific expense account (e.g. "5301" for
+   * Electricity, "5312" for Legal & Professional Fees). Must be an active,
+   * posting-enabled account in the same org with type "asset" or "expense".
+   */
+  debitAccountCode?: string;
+}
+
+async function postPurchaseInvoiceJournal(
+  client: any,
+  invoice: any,
+  orgId: number,
+  branchId: number | null,
+  userId: number,
+  opts: PostPurchaseJournalOpts = {},
+): Promise<number> {
+  const errors: string[] = [];
+
+  // Defence in depth: even though the locked invoice is org-scoped, verify the
+  // supplier still belongs to this org so a corrupt FK can't post AP against
+  // someone else's supplier.
+  const supRes = await client.query(
+    `SELECT id, org_id, deleted_at FROM fin_suppliers WHERE id=$1`,
+    [invoice.supplier_id],
+  );
+  const sup = supRes.rows[0];
+  if (!sup || Number(sup.org_id) !== Number(orgId) || sup.deleted_at) {
+    errors.push(`Supplier #${invoice.supplier_id} is not valid for org ${orgId}`);
+  }
+
+  const apRes = await client.query(
+    `SELECT * FROM fin_account_master WHERE org_id=$1 AND account_code='2101' AND deleted_at IS NULL LIMIT 1`,
+    [orgId],
+  );
+  const apAcct = apRes.rows[0];
+  if (!apAcct) errors.push("Accounts Payable account (code 2101) not configured");
+  else if (apAcct.is_active === false) errors.push("Accounts Payable account (2101) is inactive");
+
+  const debitCode = opts.debitAccountCode?.trim() || "1130";
+  const dbRes = await client.query(
+    `SELECT * FROM fin_account_master WHERE org_id=$1 AND account_code=$2 AND deleted_at IS NULL LIMIT 1`,
+    [orgId, debitCode],
+  );
+  const debitAcct = dbRes.rows[0];
+  if (!debitAcct) errors.push(`Debit account (code ${debitCode}) not configured`);
+  else if (debitAcct.is_active === false) errors.push(`Debit account ${debitCode} is inactive`);
+  else if (debitAcct.is_posting_account === false) errors.push(`Debit account ${debitCode} is not a posting account`);
+  else if (!["asset", "expense"].includes(debitAcct.account_type)) {
+    errors.push(`Debit account ${debitCode} must be an asset or expense account (got ${debitAcct.account_type})`);
+  }
+
+  const cgst = Number(invoice.cgst_amount || 0);
+  const sgst = Number(invoice.sgst_amount || 0);
+  const igst = Number(invoice.igst_amount || 0);
+  const taxable = Number(invoice.taxable_amount || 0);
+  const total = Number(invoice.total_amount || 0);
+  const gstTotal = +(cgst + sgst + igst).toFixed(2);
+  const itcEligible = invoice.itc_eligible !== false;
+
+  let itcAcct: any = null;
+  if (itcEligible && gstTotal > 0) {
+    const itcRes = await client.query(
+      `SELECT * FROM fin_account_master WHERE org_id=$1 AND account_code='1140' AND deleted_at IS NULL LIMIT 1`,
+      [orgId],
+    );
+    itcAcct = itcRes.rows[0];
+    if (!itcAcct) errors.push("GST Input Tax Credit account (code 1140) not configured");
+    else if (itcAcct.is_active === false) errors.push("GST Input Tax Credit account (1140) is inactive");
+  }
+
+  if (!(total > 0)) errors.push("Invoice total must be greater than zero to post a journal");
+  if (taxable < 0) errors.push(`Invoice taxable amount cannot be negative (got ${taxable.toFixed(2)})`);
+  if (cgst < 0 || sgst < 0 || igst < 0) errors.push("GST amounts cannot be negative");
+
+  // When ITC is eligible and GST is itemised, taxable + gst should equal total.
+  // Otherwise everything goes to inventory at the full total — accept it.
+  if (itcEligible && gstTotal > 0 && Math.abs((taxable + gstTotal) - total) > 0.01) {
+    errors.push(`Invoice amounts do not balance: taxable ${taxable.toFixed(2)} + GST ${gstTotal.toFixed(2)} ≠ total ${total.toFixed(2)}`);
+  }
+
+  if (errors.length > 0) {
+    const err: any = new Error("Purchase invoice journal validation failed");
+    err.statusCode = 400;
+    err.details = errors;
+    throw err;
+  }
+
+  const invoiceRef = invoice.invoice_number || invoice.system_reference || `#${invoice.id}`;
+  const supplierRef = `supplier #${invoice.supplier_id}`;
+  const lines: { account_id: number; debit: number; credit: number; narration: string }[] = [];
+
+  if (itcEligible && gstTotal > 0) {
+    // Skip a zero-debit inventory line for pure-tax invoices (e.g. an ITC-only
+    // RCM correction). Validation above ensures total > 0 and taxable >= 0.
+    if (taxable > 0) {
+      lines.push({
+        account_id: debitAcct.id,
+        debit: +taxable.toFixed(2),
+        credit: 0,
+        narration: `Goods/services from ${supplierRef} on invoice ${invoiceRef}`,
+      });
+    }
+    lines.push({
+      account_id: itcAcct.id,
+      debit: gstTotal,
+      credit: 0,
+      narration: `Input GST on invoice ${invoiceRef} (CGST ${cgst.toFixed(2)} + SGST ${sgst.toFixed(2)} + IGST ${igst.toFixed(2)})`,
+    });
+  } else {
+    lines.push({
+      account_id: debitAcct.id,
+      debit: +total.toFixed(2),
+      credit: 0,
+      narration: `Goods/services from ${supplierRef} on invoice ${invoiceRef}`,
+    });
+  }
+  lines.push({
+    account_id: apAcct.id,
+    debit: 0,
+    credit: +total.toFixed(2),
+    narration: `Payable to ${supplierRef} for invoice ${invoiceRef}`,
+  });
+
+  const totalDr = lines.reduce((s, l) => s + l.debit, 0);
+  const totalCr = lines.reduce((s, l) => s + l.credit, 0);
+  if (Math.abs(totalDr - totalCr) > 0.01) {
+    const err: any = new Error(`Journal not balanced: Dr ${totalDr.toFixed(2)} / Cr ${totalCr.toFixed(2)} (taxable=${taxable}, gst=${gstTotal}, total=${total})`);
+    err.statusCode = 400;
+    throw err;
+  }
+
+  let periodId: number | null = invoice.period_id ?? null;
+  if (!periodId) {
+    const period = await getCurrentPeriod(orgId);
+    if (!period) {
+      const err: any = new Error("No open financial period to post invoice journal");
+      err.statusCode = 400;
+      throw err;
+    }
+    periodId = period.id;
+  }
+
+  const branchForNumber = branchId ?? 0;
+  const entryNumber = await getNextEntryNumber(orgId, branchForNumber);
+  const narration = `Purchase invoice ${invoiceRef} from ${supplierRef}`;
+  const entryRes = await client.query(
+    `INSERT INTO fin_journal_entries
+       (org_id, branch_id, entry_number, entry_date, period_id, entry_type,
+        narration, total_debit, total_credit, status, source_module, source_id,
+        prepared_by, approved_by, posted_at, created_by)
+     VALUES ($1,$2,$3,$4,$5,'purchase',$6,$7,$8,'posted','purchase_invoice',$9,$10,$10,NOW(),$10)
+     RETURNING id`,
+    [orgId, branchId, entryNumber, invoice.invoice_date, periodId, narration, totalDr, totalCr, invoice.id, userId],
+  );
+  const entryId = entryRes.rows[0].id;
+
+  for (let i = 0; i < lines.length; i++) {
+    const l = lines[i];
+    await client.query(
+      `INSERT INTO fin_journal_lines (journal_entry_id, line_number, account_id, debit_amount, credit_amount, narration)
+       VALUES ($1,$2,$3,$4,$5,$6)`,
+      [entryId, i + 1, l.account_id, l.debit, l.credit, l.narration],
+    );
+  }
+
+  // Update account balances (same convention as /journals/:id/post and the
+  // vendor payment helper).
+  for (const l of lines) {
+    const acct = await client.query(`SELECT account_type FROM fin_account_master WHERE id = $1`, [l.account_id]);
+    if (acct.rows.length === 0) continue;
+    const t = acct.rows[0].account_type;
+    const balChange = ['asset', 'expense'].includes(t) ? (l.debit - l.credit) : (l.credit - l.debit);
+    await client.query(
+      `UPDATE fin_account_master SET current_balance = current_balance + $1, updated_at = NOW() WHERE id = $2`,
+      [balChange, l.account_id],
+    );
+  }
+
+  return entryId;
+}
 
 router.get("/finance/purchase-invoices/:id/items", requireAuth, requireRbac("finance",null,null,"view"), async (req, res) => {
   try {
