@@ -12,6 +12,16 @@ type MappingRow = {
 };
 const store: { rows: MappingRow[]; nextId: number } = { rows: [], nextId: 1 };
 
+// Separate in-memory bills store used by the unmapped-reasons aggregation
+// tests. Each entry mimics the columns the SQL aggregation reads.
+type BillRow = {
+  org_id: number;
+  is_cancelled: boolean;
+  cancelled_at: Date | null;
+  cancellation_reason: string | null;
+};
+const billsStore: BillRow[] = [];
+
 // Tiny SQL-template recogniser. We don't need to actually parse SQL — the
 // service performs a small fixed set of statements (CREATE TABLE, SELECT,
 // INSERT, UPDATE, DELETE) and we route by the first keyword in the joined
@@ -52,6 +62,60 @@ vi.mock("@workspace/db", () => ({
       const upper = text.trim().toUpperCase();
       if (upper.startsWith("CREATE TABLE")) {
         return { rows: [] };
+      }
+      if (upper.startsWith("ALTER TABLE PATIENT_BILLS")) {
+        // The unmapped-reasons aggregation defensively adds the columns
+        // it relies on; the mock has no schema so it's a no-op here.
+        return { rows: [] };
+      }
+      if (
+        upper.startsWith("SELECT") &&
+        upper.includes("FROM PATIENT_BILLS") &&
+        upper.includes("LOWER(TRIM(CANCELLATION_REASON))")
+      ) {
+        // Aggregation params (in order): orgId, days. The candidate-pool
+        // LIMIT is inlined into the SQL and not bound, so it's not in
+        // `params`.
+        const orgId = Number(params[0]);
+        const days = Number(params[1]);
+        const cutoff = Date.now() - days * 24 * 60 * 60 * 1000;
+        const groups = new Map<
+          string,
+          { display: string; displayAt: number; count: number; lastAt: number }
+        >();
+        for (const b of billsStore) {
+          if (b.org_id !== orgId) continue;
+          if (!b.is_cancelled) continue;
+          if (!b.cancelled_at) continue;
+          if (b.cancelled_at.getTime() < cutoff) continue;
+          const reason = (b.cancellation_reason ?? "").trim();
+          if (!reason) continue;
+          const key = reason.toLowerCase();
+          const at = b.cancelled_at.getTime();
+          const existing = groups.get(key);
+          if (!existing) {
+            groups.set(key, { display: reason, displayAt: at, count: 1, lastAt: at });
+          } else {
+            existing.count++;
+            if (at > existing.lastAt) existing.lastAt = at;
+            // Display reason mirrors `(ARRAY_AGG(... ORDER BY cancelled_at DESC))[1]`
+            // — i.e. the most recent casing wins.
+            if (at > existing.displayAt) {
+              existing.display = reason;
+              existing.displayAt = at;
+            }
+          }
+        }
+        const rows = Array.from(groups.entries())
+          .map(([, v]) => ({
+            key: v.display.toLowerCase(),
+            display_reason: v.display,
+            count: v.count,
+            last_seen_at: new Date(v.lastAt).toISOString(),
+          }))
+          .sort((a, b) => b.count - a.count || b.last_seen_at.localeCompare(a.last_seen_at))
+          .slice(0, 200);
+        return { rows };
       }
       if (upper.startsWith("INSERT INTO CANCELLATION_CATEGORY_MAPPINGS")) {
         const [orgId, phrase, category, createdBy] = params;
@@ -152,6 +216,7 @@ import {
   deleteMapping,
   lookupCancellationCategoryFromMappings,
   previewCancellationMatch,
+  listUnmappedRecentReasons,
   validateCategory,
   validatePhrase,
   bulkUpsertMappings,
@@ -161,8 +226,27 @@ import {
 beforeEach(() => {
   store.rows = [];
   store.nextId = 1;
+  billsStore.length = 0;
   _resetCacheForTests();
 });
+
+function seedBill(opts: {
+  orgId: number;
+  reason: string | null;
+  cancelledDaysAgo: number;
+  isCancelled?: boolean;
+}): void {
+  const cancelled = opts.isCancelled ?? true;
+  const at = cancelled
+    ? new Date(Date.now() - opts.cancelledDaysAgo * 24 * 60 * 60 * 1000)
+    : null;
+  billsStore.push({
+    org_id: opts.orgId,
+    is_cancelled: cancelled,
+    cancelled_at: at,
+    cancellation_reason: opts.reason,
+  });
+}
 
 describe("cancellation-categories", () => {
   it("validates phrase and category input", () => {
@@ -429,6 +513,126 @@ describe("cancellation-categories", () => {
       expect(
         await lookupCancellationCategoryFromMappings(7, "patient walked out"),
       ).toBe("walked_out");
+    });
+  });
+
+  describe("listUnmappedRecentReasons", () => {
+    it("returns empty when no cancelled bills exist", async () => {
+      const r = await listUnmappedRecentReasons({ orgId: 7 });
+      expect(r.rows).toEqual([]);
+      expect(r.days).toBe(30);
+      expect(r.limit).toBe(20);
+    });
+
+    it("excludes reasons that match a built-in keyword", async () => {
+      // "duplicate" and "appointment cancelled" hit the built-in
+      // categoriser; they should never appear as unmapped suggestions.
+      seedBill({ orgId: 7, reason: "duplicate bill", cancelledDaysAgo: 1 });
+      seedBill({ orgId: 7, reason: "Appointment cancelled by patient", cancelledDaysAgo: 2 });
+      seedBill({ orgId: 7, reason: "PT walked out", cancelledDaysAgo: 3 });
+      const r = await listUnmappedRecentReasons({ orgId: 7 });
+      expect(r.rows.map((x) => x.reason)).toEqual(["PT walked out"]);
+      expect(r.rows[0]!.count).toBe(1);
+    });
+
+    it("excludes reasons that already match a per-org mapping", async () => {
+      await createMapping({
+        orgId: 7,
+        phrase: "walked out",
+        category: "walked_out",
+      });
+      seedBill({ orgId: 7, reason: "PT walked out yesterday", cancelledDaysAgo: 1 });
+      seedBill({ orgId: 7, reason: "wrong dept billing", cancelledDaysAgo: 2 });
+      const r = await listUnmappedRecentReasons({ orgId: 7 });
+      expect(r.rows.map((x) => x.reason)).toEqual(["wrong dept billing"]);
+    });
+
+    it("aggregates by lower-cased trimmed reason and counts duplicates", async () => {
+      seedBill({ orgId: 7, reason: "Wrong Dept Billing", cancelledDaysAgo: 1 });
+      seedBill({ orgId: 7, reason: "wrong dept billing", cancelledDaysAgo: 2 });
+      seedBill({ orgId: 7, reason: "  WRONG DEPT BILLING  ", cancelledDaysAgo: 3 });
+      seedBill({ orgId: 7, reason: "rebill error", cancelledDaysAgo: 1 });
+      const r = await listUnmappedRecentReasons({ orgId: 7 });
+      const wd = r.rows.find((x) => x.reason.toLowerCase().includes("wrong"));
+      expect(wd).toBeDefined();
+      expect(wd!.count).toBe(3);
+      // Most-recent casing wins for display.
+      expect(wd!.reason).toBe("Wrong Dept Billing");
+    });
+
+    it("orders by count descending and respects the limit", async () => {
+      for (let i = 0; i < 5; i++) {
+        seedBill({ orgId: 7, reason: "rare reason", cancelledDaysAgo: 1 });
+      }
+      for (let i = 0; i < 10; i++) {
+        seedBill({ orgId: 7, reason: "common reason", cancelledDaysAgo: 1 });
+      }
+      const r = await listUnmappedRecentReasons({ orgId: 7, limit: 1 });
+      expect(r.rows).toHaveLength(1);
+      expect(r.rows[0]!.reason).toBe("common reason");
+      expect(r.rows[0]!.count).toBe(10);
+    });
+
+    it("excludes bills outside the time window", async () => {
+      seedBill({ orgId: 7, reason: "old reason", cancelledDaysAgo: 60 });
+      seedBill({ orgId: 7, reason: "fresh reason", cancelledDaysAgo: 5 });
+      const r = await listUnmappedRecentReasons({ orgId: 7, days: 30 });
+      expect(r.rows.map((x) => x.reason)).toEqual(["fresh reason"]);
+    });
+
+    it("respects a wider days window when requested", async () => {
+      seedBill({ orgId: 7, reason: "old reason", cancelledDaysAgo: 60 });
+      const r = await listUnmappedRecentReasons({ orgId: 7, days: 90 });
+      expect(r.rows.map((x) => x.reason)).toEqual(["old reason"]);
+    });
+
+    it("ignores non-cancelled bills and bills from other orgs", async () => {
+      seedBill({ orgId: 7, reason: "open bill noise", cancelledDaysAgo: 1, isCancelled: false });
+      seedBill({ orgId: 9, reason: "different org reason", cancelledDaysAgo: 1 });
+      seedBill({ orgId: 7, reason: "real one", cancelledDaysAgo: 1 });
+      const r = await listUnmappedRecentReasons({ orgId: 7 });
+      expect(r.rows.map((x) => x.reason)).toEqual(["real one"]);
+    });
+
+    it("ignores empty / whitespace-only reasons", async () => {
+      seedBill({ orgId: 7, reason: null, cancelledDaysAgo: 1 });
+      seedBill({ orgId: 7, reason: "   ", cancelledDaysAgo: 1 });
+      seedBill({ orgId: 7, reason: "real reason", cancelledDaysAgo: 1 });
+      const r = await listUnmappedRecentReasons({ orgId: 7 });
+      expect(r.rows.map((x) => x.reason)).toEqual(["real reason"]);
+    });
+
+    it("clamps absurd days/limit inputs to safe bounds", async () => {
+      seedBill({ orgId: 7, reason: "noisy", cancelledDaysAgo: 1 });
+      const tooSmall = await listUnmappedRecentReasons({
+        orgId: 7,
+        days: -5,
+        limit: 0,
+      });
+      // Both clamp to their minima (1).
+      expect(tooSmall.days).toBe(1);
+      expect(tooSmall.limit).toBe(1);
+
+      const tooBig = await listUnmappedRecentReasons({
+        orgId: 7,
+        days: 9999,
+        limit: 9999,
+      });
+      expect(tooBig.days).toBe(365);
+      expect(tooBig.limit).toBe(100);
+    });
+
+    it("reflects newly-added mappings on the next call (cache invalidation)", async () => {
+      seedBill({ orgId: 7, reason: "PT walked out", cancelledDaysAgo: 1 });
+      let r = await listUnmappedRecentReasons({ orgId: 7 });
+      expect(r.rows.map((x) => x.reason)).toEqual(["PT walked out"]);
+      await createMapping({
+        orgId: 7,
+        phrase: "walked out",
+        category: "walked_out",
+      });
+      r = await listUnmappedRecentReasons({ orgId: 7 });
+      expect(r.rows).toEqual([]);
     });
   });
 });

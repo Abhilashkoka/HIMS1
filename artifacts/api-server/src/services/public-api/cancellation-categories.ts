@@ -25,6 +25,12 @@ import { db } from "@workspace/db";
 import { sql } from "drizzle-orm";
 
 let bootstrapped = false;
+// Separate latch for the defensive `patient_bills` column adds used by
+// `listUnmappedRecentReasons`. We can't fold this into the main
+// `bootstrapped` flag because that latch fires from many code paths
+// (every mapping create/update/delete) that have no business issuing
+// DDL against `patient_bills`.
+let patientBillsColumnsEnsured = false;
 
 export async function bootstrapCancellationCategoryMappings(): Promise<void> {
   if (bootstrapped) return;
@@ -411,8 +417,136 @@ export async function bulkUpsertMappings(opts: {
   return { results, inserted, updated, errors };
 }
 
-// Test helper: clear in-memory cache for all orgs. Not exported via the
-// public surface; only used by integration tests that swap DB state.
+/**
+ * Admin-facing: surface the most-frequent recent cancellation reasons that
+ * still fall through to the catch-all `other` bucket — i.e. neither the
+ * org's own phrase mappings nor the built-in keyword categoriser would
+ * match them today. Lets admins discover which operator vocabulary is
+ * worth mapping next.
+ *
+ * Aggregates `patient_bills` rows from the trailing window (default 30
+ * days) by lower-cased trimmed reason, picks a canonical representative
+ * (the most recent casing as stored), then re-runs the live matcher per
+ * candidate so the result reflects the org's *current* mappings — not
+ * whatever `cancellation_category` happened to be stamped at cancel time.
+ *
+ * The candidate pool from SQL is bounded so an org with thousands of
+ * unique noisy reasons can't blow up the request; we then return the top
+ * `limit` after filtering. Reasons map to "unmapped" when both the
+ * per-org mapping lookup and the built-in keyword categoriser yield no
+ * useful category (the latter falls back to `other`).
+ */
+export interface UnmappedRecentReason {
+  reason: string;
+  count: number;
+  lastSeenAt: string;
+}
+
+const UNMAPPED_DEFAULT_DAYS = 30;
+const UNMAPPED_DEFAULT_LIMIT = 20;
+const UNMAPPED_MAX_LIMIT = 100;
+const UNMAPPED_MAX_DAYS = 365;
+const UNMAPPED_CANDIDATE_POOL = 200;
+
+export async function listUnmappedRecentReasons(opts: {
+  orgId: number;
+  days?: number;
+  limit?: number;
+}): Promise<{ rows: UnmappedRecentReason[]; days: number; limit: number }> {
+  await bootstrapCancellationCategoryMappings();
+  // Make sure the cancelled_at / cancellation_reason columns exist on
+  // older databases. Latched so we don't issue DDL on every request —
+  // important both for cost (the route is admin-facing but could be
+  // polled by the UI) and for hardened DB roles that may not have DDL
+  // permissions in production once the schema is settled.
+  if (!patientBillsColumnsEnsured) {
+    await db.execute(sql`
+      ALTER TABLE patient_bills
+        ADD COLUMN IF NOT EXISTS cancelled_at timestamptz,
+        ADD COLUMN IF NOT EXISTS cancellation_reason text
+    `);
+    patientBillsColumnsEnsured = true;
+  }
+
+  const days = clampInt(opts.days, UNMAPPED_DEFAULT_DAYS, 1, UNMAPPED_MAX_DAYS);
+  const limit = clampInt(
+    opts.limit,
+    UNMAPPED_DEFAULT_LIMIT,
+    1,
+    UNMAPPED_MAX_LIMIT,
+  );
+
+  // Aggregate distinct cancellation reasons in the window for this org.
+  // Lower-case + trim grouping collapses casing/whitespace variants; we
+  // surface the most-recently-seen original casing for display so the
+  // "Map this" button gets a phrase the admin will recognise.
+  const aggregated = (await db.execute(sql`
+    SELECT
+      LOWER(TRIM(cancellation_reason))                              AS key,
+      (ARRAY_AGG(cancellation_reason ORDER BY cancelled_at DESC))[1] AS display_reason,
+      COUNT(*)::int                                                 AS count,
+      MAX(cancelled_at)::text                                       AS last_seen_at
+    FROM patient_bills
+    WHERE org_id = ${opts.orgId}
+      AND is_cancelled = true
+      AND cancelled_at IS NOT NULL
+      AND cancelled_at >= NOW() - (${days}::int * INTERVAL '1 day')
+      AND cancellation_reason IS NOT NULL
+      AND LENGTH(TRIM(cancellation_reason)) > 0
+    GROUP BY LOWER(TRIM(cancellation_reason))
+    ORDER BY COUNT(*) DESC, MAX(cancelled_at) DESC
+    LIMIT ${UNMAPPED_CANDIDATE_POOL}
+  `)) as unknown as {
+    rows: {
+      key: string;
+      display_reason: string;
+      count: number;
+      last_seen_at: string;
+    }[];
+  };
+
+  if (aggregated.rows.length === 0) {
+    return { rows: [], days, limit };
+  }
+
+  // Lazy import to avoid the module-load cycle described above.
+  const { categoriseCancellationReason } = await import("./domain-events");
+
+  const out: UnmappedRecentReason[] = [];
+  for (const row of aggregated.rows) {
+    const reason = String(row.display_reason ?? "").trim();
+    if (!reason) continue;
+    const mapped = await findMappingMatch(opts.orgId, reason);
+    if (mapped) continue;
+    if (categoriseCancellationReason(reason) !== "other") continue;
+    out.push({
+      reason,
+      count: Number(row.count) || 0,
+      lastSeenAt: String(row.last_seen_at),
+    });
+    if (out.length >= limit) break;
+  }
+  return { rows: out, days, limit };
+}
+
+function clampInt(
+  raw: number | undefined,
+  fallback: number,
+  min: number,
+  max: number,
+): number {
+  if (raw === undefined || raw === null) return fallback;
+  const n = Math.floor(Number(raw));
+  if (!Number.isFinite(n)) return fallback;
+  if (n < min) return min;
+  if (n > max) return max;
+  return n;
+}
+
+// Test helper: clear in-memory cache for all orgs and reset the
+// `patient_bills` column-ensure latch. Not exported via the public
+// surface; only used by integration tests that swap DB state.
 export function _resetCacheForTests(): void {
   cache.clear();
+  patientBillsColumnsEnsured = false;
 }

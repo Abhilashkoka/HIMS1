@@ -134,6 +134,7 @@ import {
   previewCancellationMatch,
   bulkUpsertMappings as bulkUpsertCancellationMappings,
   type BulkRowInput as CancellationBulkRowInput,
+  listUnmappedRecentReasons,
 } from "../services/public-api/cancellation-categories";
 import { bootstrapPatientBillsIndexes } from "../services/public-api/bills-indexes";
 import { bootstrapVisitsPatientsIndexes } from "../services/public-api/visits-patients-indexes";
@@ -3177,6 +3178,40 @@ router.post(
       return;
     }
     const result = await previewCancellationMatch(orgIdOf(req), reason);
+    res.json(result);
+  }
+);
+
+// Admin "what's still unmapped?" discovery: surface the most-frequent
+// recent (last 30 days by default) cancellation reasons that *neither*
+// the org's own phrase mappings nor the built-in keyword categoriser
+// catch — i.e. the noisy operator phrases currently falling into the
+// catch-all `other` bucket. The UI uses this to power one-click "Map
+// this" actions so admins can grow their mapping table from real data
+// instead of guessing. Read-only and bounded — see
+// `listUnmappedRecentReasons` for the candidate-pool / limit caps.
+router.get(
+  "/public-api/cancellation-mappings/unmapped",
+  requireAuth,
+  requireRole("org_admin", "super_admin"),
+  async (req, res) => {
+    const daysRaw = req.query.days;
+    const limitRaw = req.query.limit;
+    const days = daysRaw === undefined ? undefined : Number(daysRaw);
+    const limit = limitRaw === undefined ? undefined : Number(limitRaw);
+    if (daysRaw !== undefined && !Number.isFinite(days)) {
+      res.status(400).json({ error: "invalid days" });
+      return;
+    }
+    if (limitRaw !== undefined && !Number.isFinite(limit)) {
+      res.status(400).json({ error: "invalid limit" });
+      return;
+    }
+    const result = await listUnmappedRecentReasons({
+      orgId: orgIdOf(req),
+      days,
+      limit,
+    });
     res.json(result);
   }
 );

@@ -22,6 +22,8 @@ import {
   X,
   Download,
   Upload,
+  Inbox,
+  ArrowRight,
 } from "lucide-react";
 import { Link } from "wouter";
 
@@ -40,6 +42,34 @@ interface Mapping {
 interface ListResponse {
   rows: Mapping[];
   builtinCategories: readonly string[];
+}
+
+interface UnmappedReason {
+  reason: string;
+  count: number;
+  lastSeenAt: string;
+}
+
+interface UnmappedResponse {
+  rows: UnmappedReason[];
+  days: number;
+  limit: number;
+}
+
+function formatLastSeen(iso: string): string {
+  if (!iso) return "—";
+  const t = Date.parse(iso);
+  if (!Number.isFinite(t)) return "—";
+  const now = Date.now();
+  const diffMs = Math.max(0, now - t);
+  const minutes = Math.floor(diffMs / 60_000);
+  if (minutes < 1) return "just now";
+  if (minutes < 60) return `${minutes}m ago`;
+  const hours = Math.floor(minutes / 60);
+  if (hours < 24) return `${hours}h ago`;
+  const days = Math.floor(hours / 24);
+  if (days < 30) return `${days}d ago`;
+  return new Date(t).toLocaleDateString();
 }
 
 function jsonFetch<T>(url: string, init?: RequestInit): Promise<T> {
@@ -61,11 +91,38 @@ export default function CancellationMappings() {
     queryFn: () => jsonFetch<ListResponse>("/public-api/cancellation-mappings"),
   });
 
+  const unmappedQuery = useQuery<UnmappedResponse>({
+    queryKey: ["cancellation-mappings", "unmapped"],
+    queryFn: () =>
+      jsonFetch<UnmappedResponse>(
+        "/public-api/cancellation-mappings/unmapped",
+      ),
+  });
+
   const [phrase, setPhrase] = useState("");
   const [category, setCategory] = useState("");
   const [editId, setEditId] = useState<number | null>(null);
   const [editPhrase, setEditPhrase] = useState("");
   const [editCategory, setEditCategory] = useState("");
+
+  // Used by the "Map this" buttons in the unmapped-reasons card to scroll
+  // back up to the create form and focus the category input — the phrase
+  // is pre-filled, the admin just needs to pick a category.
+  const phraseInputRef = useRef<HTMLInputElement | null>(null);
+  const categoryInputRef = useRef<HTMLInputElement | null>(null);
+
+  function startMapping(reason: string) {
+    setPhrase(reason);
+    setCategory("");
+    // Defer focus until the state update has flushed.
+    setTimeout(() => {
+      categoryInputRef.current?.focus();
+      phraseInputRef.current?.scrollIntoView({
+        behavior: "smooth",
+        block: "center",
+      });
+    }, 0);
+  }
 
   const [previewReason, setPreviewReason] = useState("");
   const [previewResult, setPreviewResult] = useState<
@@ -105,6 +162,9 @@ export default function CancellationMappings() {
       toast({ title: "Mapping added" });
       setPhrase("");
       setCategory("");
+      // Invalidate the list AND the unmapped suggestions: the new mapping
+      // may now match one of the rows we were just suggesting, so the
+      // suggestions list should shrink accordingly.
       qc.invalidateQueries({ queryKey: ["cancellation-mappings"] });
     },
     onError: (e: Error) =>
@@ -405,6 +465,7 @@ export default function CancellationMappings() {
             <div className="space-y-2">
               <Label>Operator phrase</Label>
               <Input
+                ref={phraseInputRef}
                 value={phrase}
                 onChange={(e) => setPhrase(e.target.value)}
                 placeholder='e.g. "re-billed" or "PT walked out"'
@@ -414,6 +475,7 @@ export default function CancellationMappings() {
             <div className="space-y-2">
               <Label>Category</Label>
               <Input
+                ref={categoryInputRef}
                 value={category}
                 onChange={(e) => setCategory(e.target.value)}
                 placeholder="e.g. re_billed"
@@ -497,6 +559,105 @@ export default function CancellationMappings() {
                   </div>
                 </>
               )}
+            </div>
+          )}
+        </CardContent>
+      </Card>
+
+      <Card data-testid="card-unmapped-reasons">
+        <CardHeader>
+          <CardTitle className="flex items-center gap-2">
+            <Inbox className="h-5 w-5" /> Recent reasons still unmapped
+          </CardTitle>
+          <CardDescription>
+            The most-frequent free-text cancel reasons from the last{" "}
+            {unmappedQuery.data?.days ?? 30} days that no mapping or built-in
+            keyword would catch — they currently bucket as <code>other</code>{" "}
+            on the <code>billing.cancelled</code> webhook. Click{" "}
+            <strong>Map this</strong> to pre-fill the form above and pick a
+            category.
+          </CardDescription>
+        </CardHeader>
+        <CardContent className="p-0">
+          {unmappedQuery.isLoading ? (
+            <p className="text-sm text-muted-foreground text-center py-8">
+              Loading…
+            </p>
+          ) : unmappedQuery.isError ? (
+            <p
+              className="text-sm text-destructive text-center py-8"
+              data-testid="unmapped-error"
+            >
+              Could not load suggestions:{" "}
+              {(unmappedQuery.error as Error).message}
+            </p>
+          ) : (unmappedQuery.data?.rows.length ?? 0) === 0 ? (
+            <p
+              className="text-sm text-muted-foreground text-center py-8"
+              data-testid="unmapped-empty"
+            >
+              Nothing falls into the <code>other</code> bucket right now —
+              every recent reason is either mapped or matched by a built-in
+              keyword.
+            </p>
+          ) : (
+            <div className="overflow-x-auto">
+              <table className="w-full text-sm">
+                <thead className="bg-muted/50 text-xs uppercase text-muted-foreground">
+                  <tr>
+                    <th className="text-left font-medium px-4 py-2">
+                      Reason
+                    </th>
+                    <th className="text-right font-medium px-4 py-2">
+                      Times seen
+                    </th>
+                    <th className="text-left font-medium px-4 py-2">
+                      Last seen
+                    </th>
+                    <th className="text-right font-medium px-4 py-2"></th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {unmappedQuery.data!.rows.map((u, idx) => (
+                    <tr
+                      key={`${u.reason}-${idx}`}
+                      className="border-t"
+                      data-testid={`row-unmapped-${idx}`}
+                    >
+                      <td className="px-4 py-2 max-w-md">
+                        <span
+                          className="font-mono text-xs break-words"
+                          data-testid={`unmapped-reason-${idx}`}
+                        >
+                          {u.reason}
+                        </span>
+                      </td>
+                      <td className="px-4 py-2 text-right">
+                        <Badge
+                          variant="secondary"
+                          data-testid={`unmapped-count-${idx}`}
+                        >
+                          {u.count}
+                        </Badge>
+                      </td>
+                      <td className="px-4 py-2 text-xs text-muted-foreground whitespace-nowrap">
+                        {formatLastSeen(u.lastSeenAt)}
+                      </td>
+                      <td className="px-4 py-2 text-right whitespace-nowrap">
+                        <Button
+                          size="sm"
+                          variant="outline"
+                          onClick={() => startMapping(u.reason)}
+                          data-testid={`button-map-unmapped-${idx}`}
+                        >
+                          Map this
+                          <ArrowRight className="h-4 w-4 ml-1" />
+                        </Button>
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
             </div>
           )}
         </CardContent>
