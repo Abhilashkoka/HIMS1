@@ -2620,6 +2620,16 @@ function BankReconTab() {
   const [bankId, setBankId] = useState<number | "">("");
   const [busyId, setBusyId] = useState<string | null>(null);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
+  // Task #773: feedback after a CSV upload — `null` until the user
+  // imports a statement, then carries the auto-match summary so the
+  // upload box can show "X imported, Y auto-matched, Z need review".
+  const [uploadResult, setUploadResult] = useState<{
+    inserted: number;
+    auto_matched: number;
+    needs_review: number;
+    auto_match_enabled: boolean;
+  } | null>(null);
+  const [uploadBusy, setUploadBusy] = useState(false);
 
   const bankAccounts = (accounts || []).filter(
     (a: any) => a.is_bank_account || a.account_subtype === "bank",
@@ -2636,12 +2646,120 @@ function BankReconTab() {
   const { data: unmatchedStmts, reload: reloadStmts } = useFetch<any[]>(url("unmatched"), [bankId]);
   const { data: unmatchedPayments, reload: reloadPayments } = useFetch<any[]>(url("unmatched-payments"), [bankId]);
   const { data: suggestions, reload: reloadSuggestions } = useFetch<any[]>(url("suggestions"), [bankId]);
+  const { data: settings, reload: reloadSettings } = useFetch<{
+    org_default: { auto_match_enabled: boolean; is_explicit: boolean; updated_at: string | null };
+    account_overrides: Array<{ bank_account_id: number; auto_match_enabled: boolean; updated_at: string | null }>;
+  }>("/api/finance/bank-recon/settings");
+
+  const accountOverride = useMemo(() => {
+    if (!settings || bankId === "") return null;
+    return settings.account_overrides.find((o) => o.bank_account_id === bankId) ?? null;
+  }, [settings, bankId]);
+
+  const effectiveAutoMatch = accountOverride
+    ? accountOverride.auto_match_enabled
+    : settings?.org_default.auto_match_enabled ?? true;
 
   const reloadAll = useCallback(() => {
     reloadStmts();
     reloadPayments();
     reloadSuggestions();
   }, [reloadStmts, reloadPayments, reloadSuggestions]);
+
+  // Task #773: parse a CSV with columns date, description, cheque,
+  // debit, credit (header row case-insensitive) and POST it to the
+  // statement-upload endpoint, then surface the auto-match counts so
+  // finance staff don't have to scroll the suggestions list to know
+  // what got linked automatically.
+  const handleStatementUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    e.target.value = "";
+    if (!file || !bankId) return;
+    setErrorMsg(null);
+    setUploadResult(null);
+    const text = await file.text();
+    const lines = text.split(/\r?\n/).filter((l) => l.trim().length > 0);
+    if (lines.length < 2) {
+      setErrorMsg("CSV is empty — expected a header row plus at least one transaction.");
+      return;
+    }
+    const headers = lines[0].split(",").map((h) => h.trim().toLowerCase().replace(/^"|"$/g, ""));
+    const headerIdx = (...names: string[]) => {
+      for (const n of names) {
+        const i = headers.indexOf(n);
+        if (i >= 0) return i;
+      }
+      return -1;
+    };
+    const iDate = headerIdx("date", "transaction_date", "txn_date");
+    const iDesc = headerIdx("description", "narration", "particulars");
+    const iChq = headerIdx("cheque", "cheque_number", "chq", "ref");
+    const iDr = headerIdx("debit", "debit_amount", "withdrawal");
+    const iCr = headerIdx("credit", "credit_amount", "deposit");
+    const iBal = headerIdx("balance", "running_balance");
+    if (iDate < 0 || (iDr < 0 && iCr < 0)) {
+      setErrorMsg("CSV must have a 'date' column and at least one of 'debit'/'credit'.");
+      return;
+    }
+    const transactions = lines.slice(1).map((line) => {
+      const cells = line.split(",").map((v) => v.trim().replace(/^"|"$/g, ""));
+      const cell = (i: number) => (i >= 0 ? cells[i] ?? "" : "");
+      return {
+        transaction_date: cell(iDate),
+        description: cell(iDesc),
+        cheque_number: cell(iChq),
+        debit_amount: parseFloat(cell(iDr) || "0") || 0,
+        credit_amount: parseFloat(cell(iCr) || "0") || 0,
+        balance: parseFloat(cell(iBal) || "0") || 0,
+      };
+    }).filter((t) => t.transaction_date);
+    if (transactions.length === 0) {
+      setErrorMsg("No valid transactions found in the CSV.");
+      return;
+    }
+
+    setUploadBusy(true);
+    try {
+      const r = await authFetch(`${API}/api/finance/bank-recon/statement`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json", Authorization: `Bearer ${accessToken}` },
+        body: JSON.stringify({ bank_account_id: bankId, transactions }),
+      });
+      if (!r.ok) {
+        const e = await r.json().catch(() => ({}));
+        setErrorMsg(e.error || `Upload failed (${r.status})`);
+      } else {
+        const body = await r.json();
+        setUploadResult(body);
+        reloadAll();
+      }
+    } catch (err: any) {
+      setErrorMsg(err?.message || "Network error during upload");
+    }
+    setUploadBusy(false);
+  };
+
+  // Task #773: PUT a single setting row. `bank_account_id = null`
+  // updates the org-wide default; passing a bank id sets a per-account
+  // override that beats the default.
+  const updateAutoMatch = async (bankAccountId: number | null, enabled: boolean) => {
+    setErrorMsg(null);
+    try {
+      const r = await authFetch(`${API}/api/finance/bank-recon/settings`, {
+        method: "PUT",
+        headers: { "Content-Type": "application/json", Authorization: `Bearer ${accessToken}` },
+        body: JSON.stringify({ bank_account_id: bankAccountId, auto_match_enabled: enabled }),
+      });
+      if (!r.ok) {
+        const e = await r.json().catch(() => ({}));
+        setErrorMsg(e.error || `Failed to update auto-match setting (${r.status})`);
+      } else {
+        reloadSettings();
+      }
+    } catch (err: any) {
+      setErrorMsg(err?.message || "Network error updating settings");
+    }
+  };
 
   const confirmMatch = async (statementId: number, journalEntryId: number, method: string) => {
     setErrorMsg(null);
@@ -2695,6 +2813,81 @@ function BankReconTab() {
         <p className="text-sm text-gray-500">Pick a bank account to view reconciliation suggestions.</p>
       ) : (
         <>
+          <div className="grid md:grid-cols-2 gap-4">
+            <div className="bg-white border rounded-lg p-3 space-y-2">
+              <div className="flex justify-between items-center">
+                <h3 className="font-semibold text-sm">Upload bank statement (CSV)</h3>
+                <span className={`text-xs px-2 py-0.5 rounded ${effectiveAutoMatch ? "bg-green-100 text-green-700" : "bg-gray-100 text-gray-600"}`}>
+                  Auto-match {effectiveAutoMatch ? "ON" : "OFF"}
+                </span>
+              </div>
+              <p className="text-xs text-gray-500">
+                Columns: <code>date</code>, <code>description</code>, <code>cheque</code>, <code>debit</code>, <code>credit</code>, <code>balance</code>.
+                Header row required.
+              </p>
+              <input
+                type="file"
+                accept=".csv,text/csv"
+                onChange={handleStatementUpload}
+                disabled={uploadBusy || !bankId}
+                className="text-sm"
+              />
+              {uploadBusy && <p className="text-xs text-gray-500">Uploading…</p>}
+              {uploadResult && (
+                <div className="text-sm border rounded bg-blue-50 border-blue-200 p-2 space-y-1" data-testid="upload-result">
+                  <div>
+                    <strong>{uploadResult.inserted}</strong> imported{" · "}
+                    <strong className="text-green-700" data-testid="auto-matched-count">{uploadResult.auto_matched}</strong> auto-matched{" · "}
+                    <strong className="text-amber-700" data-testid="needs-review-count">{uploadResult.needs_review}</strong> need review
+                  </div>
+                  {!uploadResult.auto_match_enabled && (
+                    <div className="text-xs text-gray-600">
+                      Auto-match is disabled for this bank account — every imported line was queued for manual review.
+                    </div>
+                  )}
+                </div>
+              )}
+            </div>
+
+            <div className="bg-white border rounded-lg p-3 space-y-2">
+              <h3 className="font-semibold text-sm">Auto-match settings</h3>
+              <div className="text-xs text-gray-600">
+                High-confidence pairs (exact amount + matching UTR or cheque + same day) link automatically with method <code>auto</code>.
+              </div>
+              <label className="flex items-center justify-between text-sm border rounded px-2 py-1.5">
+                <span>
+                  Org-wide default
+                  {settings && !settings.org_default.is_explicit && (
+                    <span className="text-xs text-gray-400 ml-1">(implicit)</span>
+                  )}
+                </span>
+                <input
+                  type="checkbox"
+                  checked={settings?.org_default.auto_match_enabled ?? true}
+                  onChange={(e) => updateAutoMatch(null, e.target.checked)}
+                  data-testid="org-default-toggle"
+                />
+              </label>
+              <label className="flex items-center justify-between text-sm border rounded px-2 py-1.5">
+                <span>
+                  Override for this bank account
+                  {!accountOverride && (
+                    <span className="text-xs text-gray-400 ml-1">(uses org default)</span>
+                  )}
+                </span>
+                <input
+                  type="checkbox"
+                  checked={accountOverride ? accountOverride.auto_match_enabled : (settings?.org_default.auto_match_enabled ?? true)}
+                  onChange={(e) => updateAutoMatch(typeof bankId === "number" ? bankId : null, e.target.checked)}
+                  data-testid="bank-override-toggle"
+                />
+              </label>
+              <p className="text-xs text-gray-500">
+                Per-account overrides take precedence over the org-wide default.
+              </p>
+            </div>
+          </div>
+
           <div className="bg-white border rounded-lg">
             <div className="px-3 py-2 border-b bg-gray-50 flex justify-between items-center">
               <h3 className="font-semibold text-sm">Suggested matches</h3>

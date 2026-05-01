@@ -635,6 +635,30 @@ async function bootstrapFinanceTables() {
         WHERE matched_journal_entry_id IS NOT NULL;
     `);
 
+    // Task #773: per-organisation / per-bank-account toggle controlling
+    // whether POST /finance/bank-recon/statement auto-links high-confidence
+    // pairs (exact amount + UTR or cheque match + same day) at upload time.
+    // A row with bank_account_id IS NULL is the org-wide default; a row with
+    // a specific bank_account_id overrides that default for just that
+    // account. Both partial unique indexes prevent duplicate config rows.
+    await client.query(`
+      CREATE TABLE IF NOT EXISTS fin_bank_recon_settings (
+        id SERIAL PRIMARY KEY,
+        org_id INTEGER NOT NULL,
+        bank_account_id INTEGER REFERENCES fin_account_master(id),
+        auto_match_enabled BOOLEAN NOT NULL DEFAULT true,
+        updated_by INTEGER,
+        updated_at TIMESTAMP DEFAULT NOW(),
+        created_at TIMESTAMP DEFAULT NOW()
+      );
+      CREATE UNIQUE INDEX IF NOT EXISTS uq_fin_bank_recon_settings_account
+        ON fin_bank_recon_settings(org_id, bank_account_id)
+        WHERE bank_account_id IS NOT NULL;
+      CREATE UNIQUE INDEX IF NOT EXISTS uq_fin_bank_recon_settings_org_default
+        ON fin_bank_recon_settings(org_id)
+        WHERE bank_account_id IS NULL;
+    `);
+
     // Task #103: GRN ↔ Purchase invoice link table.
     // UNIQUE(grn_id) is the idempotency guard preventing the same GRN from
     // producing two auto-drafted bills (or being attached to two drafts).
@@ -5465,22 +5489,340 @@ router.post("/finance/bank-recon/unmatch", requireAuth, requireRbac("finance",nu
   }
 });
 
-router.post("/finance/bank-recon/statement", requireAuth, requireRbac("finance",null,null,"create"), async (req, res) => {
-  try {
-    const { userId } = getUser(req);
-    const { bank_account_id, transactions } = req.body;
-    if (!transactions?.length) return res.status(400).json({ error: "No transactions" });
+// Task #773: returns the effective auto-match setting for a bank account,
+// preferring a per-account override over the org-wide default and falling
+// back to "enabled" when nothing has been configured. Splitting this out
+// keeps the upload handler honest and lets the GET /settings endpoint
+// surface what would happen without re-deriving the rule client-side.
+async function getAutoMatchEnabled(orgId: number, bankAccountId: number): Promise<boolean> {
+  const r = await pool.query(
+    `SELECT bank_account_id, auto_match_enabled
+       FROM fin_bank_recon_settings
+      WHERE org_id = $1 AND (bank_account_id = $2 OR bank_account_id IS NULL)`,
+    [orgId, bankAccountId],
+  );
+  if (r.rows.length === 0) return true;
+  // Prefer the per-account override when both rows exist.
+  const account = r.rows.find((row: any) => Number(row.bank_account_id) === Number(bankAccountId));
+  if (account) return Boolean(account.auto_match_enabled);
+  const orgDefault = r.rows.find((row: any) => row.bank_account_id === null);
+  return orgDefault ? Boolean(orgDefault.auto_match_enabled) : true;
+}
 
-    let inserted = 0;
-    for (const t of transactions) {
-      await pool.query(
-        `INSERT INTO fin_bank_statements (bank_account_id, transaction_date, description, cheque_number, debit_amount, credit_amount, balance, uploaded_by)
-         VALUES ($1,$2,$3,$4,$5,$6,$7,$8)`,
-        [bank_account_id, t.transaction_date, t.description, t.cheque_number, t.debit_amount || 0, t.credit_amount || 0, t.balance || 0, userId]
-      );
-      inserted++;
+// Task #773: walks the just-inserted statement rows and links any pair that
+// scores high-confidence against an unmatched vendor-payment journal in the
+// same bank account. The rule mirrors /suggestions but is intentionally
+// stricter: exact amount + same transaction date + UTR or cheque hit. Each
+// candidate journal can only be claimed by one statement row in this batch
+// (we track `usedJournals`) and the UPDATE is guarded by both the partial
+// unique index `uq_fin_bank_statements_matched_je` and a `WHERE
+// matched_journal_entry_id IS NULL` clause so concurrent uploads cannot
+// double-link a journal entry.
+async function autoMatchInsertedStatements(
+  client: any,
+  req: any,
+  orgId: number,
+  bankAccountId: number,
+  statementIds: number[],
+  userId: number,
+): Promise<{ pairs: Array<{ statement_id: number; journal_entry_id: number; amount: number }> }> {
+  if (statementIds.length === 0) return { pairs: [] };
+
+  // Pull the freshly inserted debit-side rows that are still unmatched.
+  // Credits aren't auto-matched because vendor payments hit the bank as a
+  // debit on the bank statement (money leaving the bank).
+  const stmts = await client.query(
+    `SELECT id, transaction_date, description, cheque_number, debit_amount
+       FROM fin_bank_statements
+      WHERE id = ANY($1::int[])
+        AND bank_account_id = $2
+        AND matched_journal_entry_id IS NULL
+        AND COALESCE(match_status, 'unmatched') <> 'matched'
+        AND COALESCE(debit_amount, 0) > 0
+      ORDER BY transaction_date, id`,
+    [statementIds, bankAccountId],
+  );
+  if (stmts.rows.length === 0) return { pairs: [] };
+
+  // Apply the same branch-scope gate that /bank-recon/suggestions and
+  // /unmatched-payments use, so a branch-restricted user can never auto-link
+  // a journal entry that belongs to a branch outside their scope. The base
+  // query uses positional params $1 (orgId) and $2 (bankAccountId); the
+  // branch-clause helper appends $3+ as needed.
+  const payParams: any[] = [orgId, bankAccountId];
+  const payIdx = { i: payParams.length + 1 };
+  const payQ0 = `SELECT
+        je.id            AS journal_entry_id,
+        je.entry_date,
+        vp.payment_date,
+        vp.utr_number,
+        vp.cheque_number,
+        SUM(jl.credit_amount) AS bank_credit_amount
+       FROM fin_journal_entries je
+       JOIN fin_journal_lines  jl ON jl.journal_entry_id = je.id
+                                  AND jl.account_id = $2
+                                  AND COALESCE(jl.credit_amount,0) > 0
+       JOIN fin_vendor_payments vp ON vp.journal_entry_id = je.id
+      WHERE je.org_id = $1
+        AND je.status = 'posted'
+        AND je.source_module = 'vendor_payment'
+        AND NOT EXISTS (
+          SELECT 1 FROM fin_bank_statements bs WHERE bs.matched_journal_entry_id = je.id
+        )`;
+  const payQ = appendBranchClause(req, payQ0, payParams, "je.branch_id", payIdx)
+    + ` GROUP BY je.id, je.entry_date, vp.payment_date, vp.utr_number, vp.cheque_number`;
+  const payments = await client.query(payQ, payParams);
+
+  const norm = (s: any) => String(s ?? "").trim().toUpperCase().replace(/\s+/g, "");
+  const sameDay = (a: any, b: any) => {
+    const da = new Date(a).getTime();
+    const db = new Date(b).getTime();
+    if (!Number.isFinite(da) || !Number.isFinite(db)) return false;
+    return Math.abs(Math.round((da - db) / 86400000)) === 0;
+  };
+
+  const usedJournals = new Set<number>();
+  const pairs: Array<{ statement_id: number; journal_entry_id: number; amount: number }> = [];
+
+  for (const stmt of stmts.rows) {
+    const stmtAmt = Number(stmt.debit_amount || 0);
+    const stmtRef = norm(stmt.description) + " " + norm(stmt.cheque_number);
+    let chosen: any = null;
+    for (const p of payments.rows) {
+      if (usedJournals.has(Number(p.journal_entry_id))) continue;
+      const payAmt = Number(p.bank_credit_amount || 0);
+      if (Math.abs(stmtAmt - payAmt) > 0.01) continue;
+      const payDate = p.payment_date || p.entry_date;
+      if (!sameDay(stmt.transaction_date, payDate)) continue;
+      const utr = norm(p.utr_number);
+      const chq = norm(p.cheque_number);
+      const utrHit = utr.length > 0 && stmtRef.includes(utr);
+      const chqHit = chq.length > 0 && stmtRef.includes(chq);
+      if (!utrHit && !chqHit) continue;
+      chosen = p;
+      break;
     }
-    res.json({ inserted });
+    if (!chosen) continue;
+
+    // Re-check no other row has claimed this journal in another concurrent
+    // upload before we attempt the UPDATE.
+    const dupe = await client.query(
+      `SELECT 1 FROM fin_bank_statements WHERE matched_journal_entry_id = $1`,
+      [chosen.journal_entry_id],
+    );
+    if (dupe.rows.length > 0) continue;
+
+    const upd = await client.query(
+      `UPDATE fin_bank_statements
+          SET matched_journal_entry_id = $1,
+              matched_at = NOW(),
+              matched_by = $2,
+              match_method = 'auto',
+              match_status = 'matched'
+        WHERE id = $3
+          AND matched_journal_entry_id IS NULL
+        RETURNING id`,
+      [chosen.journal_entry_id, userId, stmt.id],
+    );
+    if (upd.rows.length === 0) continue;
+
+    usedJournals.add(Number(chosen.journal_entry_id));
+    pairs.push({
+      statement_id: Number(stmt.id),
+      journal_entry_id: Number(chosen.journal_entry_id),
+      amount: stmtAmt,
+    });
+  }
+
+  // Audit each auto-link AFTER the loop so a slow logger never holds the
+  // statement-insert transaction open. logAuditTrail uses its own pool
+  // connection so this is safe to fire-and-forget.
+  for (const pair of pairs) {
+    logAuditTrail(req, {
+      entityType: "bank_statement",
+      entityId: pair.statement_id,
+      action: "match",
+      changeReason: `Bank statement #${pair.statement_id} auto-matched to journal #${pair.journal_entry_id} on upload`,
+      metadata: {
+        journal_entry_id: pair.journal_entry_id,
+        method: "auto",
+        bank_account_id: bankAccountId,
+        amount: pair.amount,
+      },
+    }).catch(() => {});
+  }
+
+  return { pairs };
+}
+
+router.post("/finance/bank-recon/statement", requireAuth, requireRbac("finance",null,null,"create"), async (req, res) => {
+  const client = await pool.connect();
+  try {
+    const { orgId, userId } = getUser(req);
+    const bankAccountId = parseInt(String(req.body?.bank_account_id ?? ""));
+    const transactions: any[] = Array.isArray(req.body?.transactions) ? req.body.transactions : [];
+    if (!Number.isFinite(bankAccountId)) {
+      return res.status(400).json({ error: "bank_account_id required" });
+    }
+    if (transactions.length === 0) {
+      return res.status(400).json({ error: "No transactions" });
+    }
+
+    // Validate the bank account belongs to the caller's org and falls in
+    // their branch scope. Without this check a privileged caller could
+    // upload statement rows against another org's bank account, which would
+    // then become eligible for auto-matching against that org's journals.
+    const acct = await pool.query(
+      `SELECT id, branch_id FROM fin_account_master WHERE id = $1 AND org_id = $2`,
+      [bankAccountId, orgId],
+    );
+    if (acct.rows.length === 0) {
+      return res.status(404).json({ error: "Bank account not found" });
+    }
+    if (!isBranchAllowed(resolveRequestBranchScope(req), acct.rows[0].branch_id)) {
+      return res.status(403).json({ error: "Forbidden: out of branch scope" });
+    }
+
+    const autoMatchEnabled = await getAutoMatchEnabled(orgId, bankAccountId);
+
+    await client.query("BEGIN");
+    const insertedIds: number[] = [];
+    for (const t of transactions) {
+      const r = await client.query(
+        `INSERT INTO fin_bank_statements (bank_account_id, transaction_date, description, cheque_number, debit_amount, credit_amount, balance, uploaded_by)
+         VALUES ($1,$2,$3,$4,$5,$6,$7,$8) RETURNING id`,
+        [bankAccountId, t.transaction_date, t.description, t.cheque_number, t.debit_amount || 0, t.credit_amount || 0, t.balance || 0, userId],
+      );
+      insertedIds.push(Number(r.rows[0].id));
+    }
+
+    let autoMatched = 0;
+    if (autoMatchEnabled) {
+      const result = await autoMatchInsertedStatements(client, req, orgId, bankAccountId, insertedIds, userId);
+      autoMatched = result.pairs.length;
+    }
+    await client.query("COMMIT");
+
+    const inserted = insertedIds.length;
+    // "needs review" = the freshly inserted debit rows we did NOT auto-match.
+    // Credits / non-debit rows aren't candidates for vendor-payment matching
+    // and shouldn't inflate the review queue, so we count from the same pool
+    // the auto-matcher considered.
+    const debitsRes = await pool.query(
+      `SELECT COUNT(*)::int AS c FROM fin_bank_statements
+        WHERE id = ANY($1::int[]) AND COALESCE(debit_amount,0) > 0`,
+      [insertedIds],
+    );
+    const debitCount = debitsRes.rows[0]?.c ?? 0;
+    const needsReview = Math.max(0, debitCount - autoMatched);
+
+    res.json({
+      inserted,
+      auto_matched: autoMatched,
+      needs_review: needsReview,
+      auto_match_enabled: autoMatchEnabled,
+    });
+  } catch (e: any) {
+    try { await client.query("ROLLBACK"); } catch {}
+    res.status(500).json({ error: e.message });
+  } finally {
+    client.release();
+  }
+});
+
+// Task #773: read the auto-match configuration for the caller's org so the
+// UI can render a settings panel showing the org default plus any
+// per-account overrides. The org default is synthesised as `enabled=true`
+// when no row exists, mirroring `getAutoMatchEnabled`.
+router.get("/finance/bank-recon/settings", requireAuth, requireRbac("finance",null,null,"view"), async (req, res) => {
+  try {
+    const { orgId } = getUser(req);
+    const r = await pool.query(
+      `SELECT bank_account_id, auto_match_enabled, updated_at, updated_by
+         FROM fin_bank_recon_settings
+        WHERE org_id = $1
+        ORDER BY bank_account_id NULLS FIRST`,
+      [orgId],
+    );
+    const orgDefaultRow = r.rows.find((row: any) => row.bank_account_id === null);
+    const overrides = r.rows.filter((row: any) => row.bank_account_id !== null);
+    res.json({
+      org_default: {
+        auto_match_enabled: orgDefaultRow ? Boolean(orgDefaultRow.auto_match_enabled) : true,
+        is_explicit: Boolean(orgDefaultRow),
+        updated_at: orgDefaultRow?.updated_at ?? null,
+      },
+      account_overrides: overrides.map((row: any) => ({
+        bank_account_id: Number(row.bank_account_id),
+        auto_match_enabled: Boolean(row.auto_match_enabled),
+        updated_at: row.updated_at,
+      })),
+    });
+  } catch (e: any) {
+    res.status(500).json({ error: e.message });
+  }
+});
+
+// Task #773: upsert one auto-match config row. `bank_account_id` may be
+// null/omitted to update the org-wide default. The 'edit' permission gate
+// matches other finance config endpoints (e.g. /finance/match-tolerances).
+router.put("/finance/bank-recon/settings", requireAuth, requireRbac("finance",null,null,"edit"), async (req, res) => {
+  try {
+    const { orgId, userId } = getUser(req);
+    const rawAccount = req.body?.bank_account_id;
+    const enabled = Boolean(req.body?.auto_match_enabled);
+    let bankAccountId: number | null = null;
+    if (rawAccount !== null && rawAccount !== undefined && rawAccount !== "") {
+      const parsed = parseInt(String(rawAccount));
+      if (!Number.isFinite(parsed)) return res.status(400).json({ error: "bank_account_id must be an integer or null" });
+      const acct = await pool.query(
+        `SELECT id, branch_id FROM fin_account_master WHERE id = $1 AND org_id = $2`,
+        [parsed, orgId],
+      );
+      if (acct.rows.length === 0) return res.status(404).json({ error: "Bank account not found" });
+      if (!isBranchAllowed(resolveRequestBranchScope(req), acct.rows[0].branch_id)) {
+        return res.status(403).json({ error: "Forbidden: out of branch scope" });
+      }
+      bankAccountId = parsed;
+    }
+
+    // Two upsert paths because the partial unique indexes can't both be
+    // referenced by a single ON CONFLICT clause: bank_account_id NULL uses
+    // `uq_fin_bank_recon_settings_org_default`, the rest use
+    // `uq_fin_bank_recon_settings_account`.
+    if (bankAccountId === null) {
+      await pool.query(
+        `INSERT INTO fin_bank_recon_settings (org_id, bank_account_id, auto_match_enabled, updated_by)
+         VALUES ($1, NULL, $2, $3)
+         ON CONFLICT (org_id) WHERE bank_account_id IS NULL
+         DO UPDATE SET auto_match_enabled = EXCLUDED.auto_match_enabled,
+                       updated_by = EXCLUDED.updated_by,
+                       updated_at = NOW()`,
+        [orgId, enabled, userId],
+      );
+    } else {
+      await pool.query(
+        `INSERT INTO fin_bank_recon_settings (org_id, bank_account_id, auto_match_enabled, updated_by)
+         VALUES ($1, $2, $3, $4)
+         ON CONFLICT (org_id, bank_account_id) WHERE bank_account_id IS NOT NULL
+         DO UPDATE SET auto_match_enabled = EXCLUDED.auto_match_enabled,
+                       updated_by = EXCLUDED.updated_by,
+                       updated_at = NOW()`,
+        [orgId, bankAccountId, enabled, userId],
+      );
+    }
+
+    await logAuditTrail(req, {
+      entityType: "bank_recon_settings",
+      entityId: bankAccountId ?? 0,
+      action: "update",
+      changeReason: bankAccountId === null
+        ? `Org-default bank-recon auto-match set to ${enabled}`
+        : `Bank account #${bankAccountId} auto-match set to ${enabled}`,
+      metadata: { auto_match_enabled: enabled, bank_account_id: bankAccountId },
+    }).catch(() => {});
+
+    res.json({ org_id: orgId, bank_account_id: bankAccountId, auto_match_enabled: enabled });
   } catch (e: any) {
     res.status(500).json({ error: e.message });
   }
