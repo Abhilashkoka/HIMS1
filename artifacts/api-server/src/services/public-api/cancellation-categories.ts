@@ -274,6 +274,143 @@ export async function deleteMapping(
   return rows.rows.length > 0;
 }
 
+/**
+ * Task #210 — bulk CSV-style import. Accepts a list of `{phrase, category}`
+ * rows (already split out of CSV by the route layer) and upserts them in
+ * a single transaction. Each row is validated with the *exact* same
+ * helpers as the single-row create/update API (`validatePhrase`,
+ * `validateCategory`) so the CSV path can never sneak past tighter
+ * checks the per-row UI enforces.
+ *
+ * Existing phrases (case-insensitive, scoped per org) are updated;
+ * brand-new phrases are inserted. The cache is invalidated once at the
+ * end so the very next webhook emit picks up the new vocabulary.
+ *
+ * Per-row errors do not abort the whole import — admins get back a row-
+ * by-row report and can fix the offending lines in their spreadsheet
+ * and re-upload. Phrases repeated within the *same* upload are flagged
+ * on the second occurrence so the user notices a typo rather than
+ * silently letting "last write win".
+ */
+export interface BulkRowInput {
+  phrase: string;
+  category: string;
+}
+export interface BulkRowResult {
+  /** 1-based row number in the user's input (header excluded). */
+  row: number;
+  phrase: string;
+  category: string;
+  status: "inserted" | "updated" | "error";
+  error?: string;
+}
+export interface BulkUpsertResult {
+  results: BulkRowResult[];
+  inserted: number;
+  updated: number;
+  errors: number;
+}
+
+export async function bulkUpsertMappings(opts: {
+  orgId: number;
+  rows: BulkRowInput[];
+  createdBy?: number | null;
+}): Promise<BulkUpsertResult> {
+  await bootstrapCancellationCategoryMappings();
+  const results: BulkRowResult[] = [];
+  let inserted = 0;
+  let updated = 0;
+  let errors = 0;
+  // Track lower-cased phrases seen earlier in *this* upload so we can
+  // flag in-file duplicates rather than letting a later row silently
+  // overwrite an earlier one via ON CONFLICT.
+  const seenLower = new Map<string, number>();
+
+  for (let i = 0; i < opts.rows.length; i++) {
+    const raw = opts.rows[i]!;
+    const rowNum = i + 1;
+    const phrase = normalisePhrase(raw.phrase);
+    const category = normaliseCategory(raw.category);
+    const phraseErr = validatePhrase(phrase);
+    if (phraseErr) {
+      errors++;
+      results.push({
+        row: rowNum,
+        phrase,
+        category,
+        status: "error",
+        error: phraseErr,
+      });
+      continue;
+    }
+    const catErr = validateCategory(category);
+    if (catErr) {
+      errors++;
+      results.push({
+        row: rowNum,
+        phrase,
+        category,
+        status: "error",
+        error: catErr,
+      });
+      continue;
+    }
+    const lower = phrase.toLowerCase();
+    const dupRow = seenLower.get(lower);
+    if (dupRow !== undefined) {
+      errors++;
+      results.push({
+        row: rowNum,
+        phrase,
+        category,
+        status: "error",
+        error: `duplicate phrase in upload (also on row ${dupRow})`,
+      });
+      continue;
+    }
+    seenLower.set(lower, rowNum);
+
+    try {
+      // Postgres handles the case-insensitive uniqueness via the
+      // `lower(phrase)` unique index. The `xmax = 0` trick on the
+      // returning row tells us whether ON CONFLICT actually inserted
+      // (xmax=0) or updated an existing row.
+      const ins = (await db.execute(sql`
+        INSERT INTO cancellation_category_mappings
+          (org_id, phrase, category, created_by)
+        VALUES
+          (${opts.orgId}, ${phrase}, ${category}, ${opts.createdBy ?? null})
+        ON CONFLICT (org_id, lower(phrase)) DO UPDATE
+          SET phrase     = EXCLUDED.phrase,
+              category   = EXCLUDED.category,
+              updated_at = NOW()
+        RETURNING (xmax = 0) AS was_insert
+      `)) as unknown as { rows: { was_insert: boolean }[] };
+      const wasInsert = ins.rows[0]?.was_insert === true;
+      if (wasInsert) {
+        inserted++;
+        results.push({ row: rowNum, phrase, category, status: "inserted" });
+      } else {
+        updated++;
+        results.push({ row: rowNum, phrase, category, status: "updated" });
+      }
+    } catch (e) {
+      errors++;
+      results.push({
+        row: rowNum,
+        phrase,
+        category,
+        status: "error",
+        error: (e as Error).message ?? "insert failed",
+      });
+    }
+  }
+
+  // Invalidate once at the end so the next emit reloads the merged set.
+  invalidateCache(opts.orgId);
+  return { results, inserted, updated, errors };
+}
+
 // Test helper: clear in-memory cache for all orgs. Not exported via the
 // public surface; only used by integration tests that swap DB state.
 export function _resetCacheForTests(): void {

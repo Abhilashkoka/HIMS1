@@ -19,7 +19,7 @@
  * The partner API is intentionally read-only in this phase. Mutations
  * stay on the staff surface where workflow + audit trail are richer.
  */
-import { Router, type IRouter } from "express";
+import express, { Router, type IRouter } from "express";
 import { promises as fs } from "fs";
 import path from "path";
 import { db } from "@workspace/db";
@@ -132,6 +132,8 @@ import {
   updateMapping as updateCancellationMapping,
   deleteMapping as deleteCancellationMapping,
   previewCancellationMatch,
+  bulkUpsertMappings as bulkUpsertCancellationMappings,
+  type BulkRowInput as CancellationBulkRowInput,
 } from "../services/public-api/cancellation-categories";
 import { bootstrapPatientBillsIndexes } from "../services/public-api/bills-indexes";
 import { bootstrapVisitsPatientsIndexes } from "../services/public-api/visits-patients-indexes";
@@ -3258,6 +3260,198 @@ router.delete(
     }
     res.json({ ok: true });
   }
+);
+
+// Task #210 — CSV import/export for the per-org cancellation phrase
+// mappings. Hospitals migrating from another vocabulary (or rolling out
+// a shared one across multiple orgs) want to bulk-edit mappings in a
+// spreadsheet rather than typing them one row at a time. Round-trip
+// design: download CSV, edit in Excel/Sheets, upload back. The import
+// validates each row with the same helpers as the single-row API and
+// returns a per-row outcome so admins can fix a few bad lines without
+// losing the rest. Same role gate as the rest of the mapping routes —
+// org-wide configuration, not a per-branch concern.
+
+// Minimal RFC-4180 CSV escape/parse. We deliberately don't pull in a
+// dependency: the file has two columns, admins won't be uploading
+// huge files, and the cells we write (admin-supplied phrases /
+// category slugs) can contain commas or quotes but are bounded to
+// ~200 chars.
+function csvEscapeMappingField(val: unknown): string {
+  const s = val == null ? "" : String(val);
+  if (s.includes(",") || s.includes('"') || s.includes("\n") || s.includes("\r")) {
+    return '"' + s.replace(/"/g, '""') + '"';
+  }
+  return s;
+}
+
+// Returns rows as arrays of cell strings. Tolerant of trailing
+// newlines, CRLF or LF, and quoted cells. Skips entirely-blank lines
+// silently so admins copy-pasting from Excel don't see spurious "row 47:
+// phrase required" errors for the trailing newline.
+function parseCsvBody(text: string): string[][] {
+  // Strip a UTF-8 BOM (\uFEFF) if present. Excel/Sheets save CSVs
+  // with a BOM by default, and without this the first header cell
+  // would read as "\uFEFFphrase" and fail the case-insensitive
+  // `phrase` match — admins would then see their first column treated
+  // as data with confusing errors. The export route does NOT prepend
+  // a BOM, so a round-trip (export → re-import) never sees one; this
+  // is purely for files exported from a spreadsheet tool.
+  if (text.charCodeAt(0) === 0xfeff) text = text.slice(1);
+  const rows: string[][] = [];
+  let cur: string[] = [];
+  let cell = "";
+  let inQuotes = false;
+  for (let i = 0; i < text.length; i++) {
+    const ch = text[i]!;
+    if (inQuotes) {
+      if (ch === '"') {
+        if (text[i + 1] === '"') {
+          cell += '"';
+          i++;
+        } else {
+          inQuotes = false;
+        }
+      } else {
+        cell += ch;
+      }
+      continue;
+    }
+    if (ch === '"') {
+      inQuotes = true;
+      continue;
+    }
+    if (ch === ",") {
+      cur.push(cell);
+      cell = "";
+      continue;
+    }
+    if (ch === "\n" || ch === "\r") {
+      // Treat \r\n as one separator.
+      if (ch === "\r" && text[i + 1] === "\n") i++;
+      cur.push(cell);
+      cell = "";
+      // Skip entirely-blank rows (single empty cell from a trailing
+      // newline, or a bare newline between rows).
+      if (!(cur.length === 1 && cur[0] === "")) rows.push(cur);
+      cur = [];
+      continue;
+    }
+    cell += ch;
+  }
+  // Flush any trailing cell/row that wasn't terminated by a newline.
+  if (cell.length > 0 || cur.length > 0) {
+    cur.push(cell);
+    if (!(cur.length === 1 && cur[0] === "")) rows.push(cur);
+  }
+  return rows;
+}
+
+router.get(
+  "/public-api/cancellation-mappings.csv",
+  requireAuth,
+  requireRole("org_admin", "super_admin"),
+  async (req, res) => {
+    const rows = await listCancellationMappings(orgIdOf(req));
+    res.setHeader("Content-Type", "text/csv; charset=utf-8");
+    const stamp = new Date().toISOString().slice(0, 10);
+    res.setHeader(
+      "Content-Disposition",
+      `attachment; filename="cancellation-mappings-${stamp}.csv"`,
+    );
+    // Header row matches the importer's expected column names so a
+    // round-trip (export → edit → re-import) just works.
+    res.write("phrase,category\n");
+    for (const r of rows) {
+      res.write(
+        `${csvEscapeMappingField(r.phrase)},${csvEscapeMappingField(r.category)}\n`,
+      );
+    }
+    res.end();
+  },
+);
+
+// Route-local text/csv parser so an ops user can also `curl --data-binary
+// @file.csv -H 'Content-Type: text/csv' …`. JSON `{csv: "..."}` uploads
+// from the admin UI go through the global express.json() parser; this
+// middleware no-ops for those because the type filter doesn't match.
+const importBodyParser = express.text({
+  type: "text/csv",
+  limit: "2mb",
+});
+
+router.post(
+  "/public-api/cancellation-mappings/import",
+  requireAuth,
+  requireRole("org_admin", "super_admin"),
+  importBodyParser,
+  async (req, res) => {
+    // Accept either `{csv: "..."}` JSON (what the admin UI sends after
+    // FileReader.readAsText) or a raw `text/csv` body for ops curl
+    // uploads. Normalising here keeps both clients on the same code
+    // path.
+    let csvText: string | null = null;
+    if (typeof req.body === "string") {
+      csvText = req.body;
+    } else if (
+      req.body &&
+      typeof req.body === "object" &&
+      typeof (req.body as { csv?: unknown }).csv === "string"
+    ) {
+      csvText = (req.body as { csv: string }).csv;
+    }
+    if (!csvText || !csvText.trim()) {
+      res.status(400).json({ error: "csv body required" });
+      return;
+    }
+    // Cap input size to prevent a runaway upload from holding the
+    // event loop. ~200 chars/phrase × 10k rows is well under 4 MB; pick
+    // 2 MB as a friendly ceiling.
+    if (csvText.length > 2 * 1024 * 1024) {
+      res.status(413).json({ error: "csv too large (max 2MB)" });
+      return;
+    }
+    const rows = parseCsvBody(csvText);
+    if (rows.length === 0) {
+      res.status(400).json({ error: "csv has no rows" });
+      return;
+    }
+    // Sniff the header. We accept "phrase,category" (the format we
+    // export) in either order so admins who reorganise their
+    // spreadsheet still get a useful import. If the first row doesn't
+    // look like a header we treat it as data instead.
+    const header = rows[0]!.map((c) => c.trim().toLowerCase());
+    let phraseIdx = -1;
+    let categoryIdx = -1;
+    let dataStart = 0;
+    if (header.includes("phrase") && header.includes("category")) {
+      phraseIdx = header.indexOf("phrase");
+      categoryIdx = header.indexOf("category");
+      dataStart = 1;
+    } else {
+      // Headerless: assume the conventional `phrase,category` order.
+      phraseIdx = 0;
+      categoryIdx = 1;
+    }
+    const inputs: CancellationBulkRowInput[] = [];
+    for (let i = dataStart; i < rows.length; i++) {
+      const r = rows[i]!;
+      inputs.push({
+        phrase: r[phraseIdx] ?? "",
+        category: r[categoryIdx] ?? "",
+      });
+    }
+    if (inputs.length === 0) {
+      res.status(400).json({ error: "csv has no data rows" });
+      return;
+    }
+    const out = await bulkUpsertCancellationMappings({
+      orgId: orgIdOf(req),
+      rows: inputs,
+      createdBy: userIdOf(req),
+    });
+    res.json(out);
+  },
 );
 
 // ── Admin: bills query plan introspection ─────────────────────────────────

@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useRef, useState } from "react";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import { authFetch } from "@/lib/authFetch";
 import { useToast } from "@/hooks/use-toast";
@@ -13,7 +13,16 @@ import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
-import { Tags, Plus, Trash2, Pencil, Check, X } from "lucide-react";
+import {
+  Tags,
+  Plus,
+  Trash2,
+  Pencil,
+  Check,
+  X,
+  Download,
+  Upload,
+} from "lucide-react";
 import { Link } from "wouter";
 
 const API = import.meta.env.VITE_API_URL || "/api";
@@ -131,6 +140,116 @@ export default function CancellationMappings() {
       toast({ title: "Could not remove", description: e.message, variant: "destructive" }),
   });
 
+  // Task #210 — CSV import/export. Keep a per-row report on screen so
+  // an admin who uploads a 200-row spreadsheet can see exactly which
+  // lines failed, fix them in the source file, and re-upload.
+  interface ImportRowResult {
+    row: number;
+    phrase: string;
+    category: string;
+    status: "inserted" | "updated" | "error";
+    error?: string;
+  }
+  interface ImportSummary {
+    inserted: number;
+    updated: number;
+    errors: number;
+    results: ImportRowResult[];
+  }
+  const fileInputRef = useRef<HTMLInputElement | null>(null);
+  const [importSummary, setImportSummary] = useState<ImportSummary | null>(
+    null,
+  );
+
+  const exportCsv = useMutation({
+    mutationFn: async () => {
+      const r = await authFetch(`${API}/public-api/cancellation-mappings.csv`);
+      if (!r.ok) {
+        let msg = `Request failed (${r.status})`;
+        try {
+          const body = await r.json();
+          msg = body?.error || msg;
+        } catch {
+          /* non-JSON error; keep default */
+        }
+        throw new Error(msg);
+      }
+      const blob = await r.blob();
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement("a");
+      a.href = url;
+      const stamp = new Date().toISOString().slice(0, 10);
+      a.download = `cancellation-mappings-${stamp}.csv`;
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      URL.revokeObjectURL(url);
+    },
+    onError: (e: Error) =>
+      toast({
+        title: "Could not export",
+        description: e.message,
+        variant: "destructive",
+      }),
+  });
+
+  const importCsv = useMutation({
+    mutationFn: (csv: string) =>
+      jsonFetch<ImportSummary>("/public-api/cancellation-mappings/import", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ csv }),
+      }),
+    onSuccess: (s) => {
+      setImportSummary(s);
+      const ok = s.inserted + s.updated;
+      toast({
+        title: s.errors > 0 ? "Import finished with errors" : "Import complete",
+        description: `${ok} mapping${ok === 1 ? "" : "s"} saved` +
+          (s.errors > 0 ? `, ${s.errors} row${s.errors === 1 ? "" : "s"} skipped` : ""),
+        variant: s.errors > 0 && ok === 0 ? "destructive" : "default",
+      });
+      qc.invalidateQueries({ queryKey: ["cancellation-mappings"] });
+    },
+    onError: (e: Error) => {
+      setImportSummary(null);
+      toast({
+        title: "Could not import",
+        description: e.message,
+        variant: "destructive",
+      });
+    },
+  });
+
+  const onPickFile = (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    // Reset the input so picking the *same* file twice in a row still
+    // fires the change event — useful when an admin fixes errors and
+    // re-uploads the same filename.
+    e.target.value = "";
+    if (!file) return;
+    if (file.size > 2 * 1024 * 1024) {
+      toast({
+        title: "File too large",
+        description: "Maximum 2MB.",
+        variant: "destructive",
+      });
+      return;
+    }
+    const reader = new FileReader();
+    reader.onload = () => {
+      const text = String(reader.result ?? "");
+      importCsv.mutate(text);
+    };
+    reader.onerror = () =>
+      toast({
+        title: "Could not read file",
+        description: reader.error?.message || "unknown error",
+        variant: "destructive",
+      });
+    reader.readAsText(file);
+  };
+
   const rows = listQuery.data?.rows ?? [];
   const builtins = listQuery.data?.builtinCategories ?? [];
 
@@ -155,6 +274,102 @@ export default function CancellationMappings() {
           .
         </p>
       </div>
+
+      <Card data-testid="card-import-export">
+        <CardHeader>
+          <CardTitle>Bulk import / export</CardTitle>
+          <CardDescription>
+            Download all current mappings as CSV, edit them in a spreadsheet,
+            then upload the file to apply the changes. Existing phrases are
+            updated, new ones are inserted, and bad rows are reported below
+            without stopping the rest of the import. Header row is{" "}
+            <code>phrase,category</code>.
+          </CardDescription>
+        </CardHeader>
+        <CardContent className="space-y-4">
+          <div className="flex flex-wrap items-center gap-2">
+            <Button
+              variant="outline"
+              onClick={() => exportCsv.mutate()}
+              disabled={exportCsv.isPending}
+              data-testid="button-export-mappings-csv"
+            >
+              <Download className="h-4 w-4 mr-1" />
+              {exportCsv.isPending ? "Exporting…" : "Export CSV"}
+            </Button>
+            <Button
+              variant="outline"
+              onClick={() => fileInputRef.current?.click()}
+              disabled={importCsv.isPending}
+              data-testid="button-import-mappings-csv"
+            >
+              <Upload className="h-4 w-4 mr-1" />
+              {importCsv.isPending ? "Importing…" : "Import CSV"}
+            </Button>
+            <input
+              ref={fileInputRef}
+              type="file"
+              accept=".csv,text/csv"
+              className="hidden"
+              onChange={onPickFile}
+              data-testid="input-import-mappings-file"
+            />
+          </div>
+          {importSummary && (
+            <div
+              className="rounded-md border p-3 text-sm space-y-2"
+              data-testid="import-summary"
+            >
+              <div className="flex flex-wrap gap-2">
+                <Badge variant="secondary" data-testid="import-summary-inserted">
+                  {importSummary.inserted} inserted
+                </Badge>
+                <Badge variant="secondary" data-testid="import-summary-updated">
+                  {importSummary.updated} updated
+                </Badge>
+                <Badge
+                  variant={importSummary.errors > 0 ? "destructive" : "secondary"}
+                  data-testid="import-summary-errors"
+                >
+                  {importSummary.errors} error{importSummary.errors === 1 ? "" : "s"}
+                </Badge>
+              </div>
+              {importSummary.errors > 0 && (
+                <div className="overflow-x-auto">
+                  <table className="w-full text-xs">
+                    <thead className="text-muted-foreground">
+                      <tr>
+                        <th className="text-left font-medium px-2 py-1">Row</th>
+                        <th className="text-left font-medium px-2 py-1">Phrase</th>
+                        <th className="text-left font-medium px-2 py-1">Category</th>
+                        <th className="text-left font-medium px-2 py-1">Error</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {importSummary.results
+                        .filter((r) => r.status === "error")
+                        .map((r) => (
+                          <tr
+                            key={r.row}
+                            className="border-t"
+                            data-testid={`import-error-row-${r.row}`}
+                          >
+                            <td className="px-2 py-1 font-mono">{r.row}</td>
+                            <td className="px-2 py-1 font-mono">{r.phrase}</td>
+                            <td className="px-2 py-1 font-mono">{r.category}</td>
+                            <td className="px-2 py-1 text-destructive">
+                              {r.error}
+                            </td>
+                          </tr>
+                        ))}
+                    </tbody>
+                  </table>
+                </div>
+              )}
+            </div>
+          )}
+        </CardContent>
+      </Card>
 
       <Card>
         <CardHeader>
