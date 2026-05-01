@@ -16,6 +16,7 @@ import { Label } from "@/components/ui/label";
 import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
+import { Checkbox } from "@/components/ui/checkbox";
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import {
   AlertDialog,
@@ -7370,6 +7371,12 @@ export default function WebhookSubscriptions() {
   useEffect(() => { writeLS(DEL_BRANCH_KEY, branchFilter === "any" ? null : branchFilter); }, [branchFilter]);
   useEffect(() => { writeLS(DEL_PAGE_SIZE_KEY, pageSize === 50 ? null : String(pageSize)); }, [pageSize]);
 
+  // Task #176 — in-memory selection set powering the "Retry selected"
+  // checkbox flow. Not persisted: ids reflect the live page slice and
+  // are pruned by the effect below when refetches/filter changes drop
+  // them out of the visible retryable set.
+  const [selectedDeliveryIds, setSelectedDeliveryIds] = useState<Set<number>>(() => new Set());
+
   // Re-sync deliveries state from the URL on back/forward or sibling
   // navigation. Bare URL leaves in-memory state alone so we don't wipe
   // the localStorage-derived defaults that loaded on first paint.
@@ -7673,32 +7680,63 @@ export default function WebhookSubscriptions() {
     };
   }
 
-  const [bulkConfirm, setBulkConfirm] = useState<{ matched: number } | null>(null);
+  // Task #176 — bulkConfirm now remembers WHICH source the retry came
+  // from (live filter set vs explicit checkbox selection) plus the
+  // exact id list when in selection mode. The confirmation dialog
+  // re-fires the mutation with the same source so a user who
+  // hand-picked 30 rows and then confirmed the >25-row prompt re-queues
+  // exactly those 30 rows — even if they tweak filters or page size
+  // while the dialog is open.
+  const [bulkConfirm, setBulkConfirm] = useState<
+    { matched: number; mode: "filters" | "ids"; ids: number[] | null } | null
+  >(null);
 
   const bulkRetry = useMutation({
-    mutationFn: async (vars: { confirm: boolean }) => {
+    mutationFn: async (vars: { confirm: boolean; mode: "filters" | "ids"; ids?: number[] }) => {
+      const body: Record<string, unknown> = { confirm: vars.confirm };
+      if (vars.mode === "ids") {
+        body.ids = vars.ids ?? [];
+      } else {
+        body.filters = currentFilters();
+      }
       const res = await authFetch(`${API}/public-api/webhooks/deliveries/retry`, {
         method: "POST",
-        body: JSON.stringify({ filters: currentFilters(), confirm: vars.confirm }),
+        body: JSON.stringify(body),
       });
       const json = await res.json().catch(() => ({}));
       if (res.status === 409 && json?.error === "confirmation_required") {
-        return { needsConfirm: true as const, matched: Number(json.matched) || 0 };
+        return {
+          needsConfirm: true as const,
+          matched: Number(json.matched) || 0,
+          mode: vars.mode,
+          ids: vars.ids ?? null,
+        };
       }
       if (!res.ok) throw new Error(json?.error || `Request failed (${res.status})`);
-      return { needsConfirm: false as const, ...(json as { ok: true; matched: number; requeued: number; ids: number[] }) };
+      return {
+        needsConfirm: false as const,
+        mode: vars.mode,
+        ...(json as { ok: true; matched: number; requeued: number; ids: number[] }),
+      };
     },
     onSuccess: (data) => {
       if (data.needsConfirm) {
-        setBulkConfirm({ matched: data.matched });
+        setBulkConfirm({ matched: data.matched, mode: data.mode, ids: data.ids });
         return;
       }
       setBulkConfirm(null);
+      // After a successful "Retry selected" run, drop the picks so the
+      // toolbar badge resets and the admin doesn't accidentally re-fire
+      // the same set on the next click.
+      if (data.mode === "ids") {
+        setSelectedDeliveryIds(new Set());
+      }
       qc.invalidateQueries({ queryKey: ["public-api-webhook-deliveries"] });
+      const noun = data.mode === "ids" ? "selected" : "matching";
       toast({
         title: data.requeued === 0 ? "Nothing to retry" : `Re-queued ${data.requeued} deliver${data.requeued === 1 ? "y" : "ies"}`,
         description: data.requeued === 0
-          ? "No retryable deliveries match the current filters."
+          ? `No retryable deliveries in the ${noun} set.`
           : "They will be re-attempted shortly.",
       });
     },
@@ -7758,6 +7796,68 @@ export default function WebhookSubscriptions() {
 
 
   const deliveries = deliveriesQuery.data?.rows ?? [];
+
+  // Task #176 — derived helpers for the checkbox column. Eligibility
+  // mirrors the existing per-row Retry button (failed/cancelled only).
+  // Memoising on `deliveriesQuery.data?.rows` (which is stable across
+  // renders when the query data hasn't changed) keeps the resulting
+  // arrays/sets reference-stable, which the prune effect below relies
+  // on to avoid running on every render without an eslint suppression.
+  const retryableDeliveriesOnPage = useMemo(
+    () => (deliveriesQuery.data?.rows ?? []).filter(
+      (d) => d.status === "failed" || d.status === "cancelled",
+    ),
+    [deliveriesQuery.data?.rows],
+  );
+  const visibleRetryableIds = useMemo(
+    () => new Set(retryableDeliveriesOnPage.map((d) => d.id)),
+    [retryableDeliveriesOnPage],
+  );
+  const selectedOnPageCount = useMemo(
+    () => retryableDeliveriesOnPage.reduce((n, d) => (selectedDeliveryIds.has(d.id) ? n + 1 : n), 0),
+    [retryableDeliveriesOnPage, selectedDeliveryIds],
+  );
+  const allOnPageSelected =
+    retryableDeliveriesOnPage.length > 0 && selectedOnPageCount === retryableDeliveriesOnPage.length;
+  const someOnPageSelected = selectedOnPageCount > 0 && !allOnPageSelected;
+
+  // Drop selections that have left the visible/retryable set so
+  // "Retry selected (N)" never counts ghosts. Covers: a successful
+  // retry transitioning a row to delivered, a filter change excluding
+  // the row, or a refetch re-colouring a row to a non-retryable status.
+  useEffect(() => {
+    setSelectedDeliveryIds((prev) => {
+      if (prev.size === 0) return prev;
+      let changed = false;
+      const next = new Set<number>();
+      for (const id of prev) {
+        if (visibleRetryableIds.has(id)) next.add(id);
+        else changed = true;
+      }
+      return changed ? next : prev;
+    });
+  }, [visibleRetryableIds]);
+
+  function toggleDeliverySelected(id: number, checked: boolean) {
+    setSelectedDeliveryIds((prev) => {
+      const next = new Set(prev);
+      if (checked) next.add(id);
+      else next.delete(id);
+      return next;
+    });
+  }
+
+  function toggleAllOnPage(checked: boolean) {
+    setSelectedDeliveryIds((prev) => {
+      const next = new Set(prev);
+      if (checked) {
+        for (const d of retryableDeliveriesOnPage) next.add(d.id);
+      } else {
+        for (const d of retryableDeliveriesOnPage) next.delete(d.id);
+      }
+      return next;
+    });
+  }
 
   // Task #484 — instrumentation for the Active subscriptions rescue
   // banner. The banner's render-time visibility check (in the IIFE
@@ -13154,12 +13254,32 @@ export default function WebhookSubscriptions() {
             <Button
               size="sm"
               variant="outline"
-              onClick={() => bulkRetry.mutate({ confirm: false })}
+              onClick={() =>
+                bulkRetry.mutate({
+                  confirm: false,
+                  mode: "ids",
+                  ids: Array.from(selectedDeliveryIds),
+                })
+              }
+              disabled={bulkRetry.isPending || selectedDeliveryIds.size === 0}
+              data-testid="button-retry-selected"
+            >
+              <RotateCw className={`h-4 w-4 mr-1 ${bulkRetry.isPending ? "animate-spin" : ""}`} />
+              {bulkRetry.isPending && bulkRetry.variables?.mode === "ids"
+                ? "Retrying..."
+                : `Retry selected (${selectedDeliveryIds.size})`}
+            </Button>
+            <Button
+              size="sm"
+              variant="outline"
+              onClick={() => bulkRetry.mutate({ confirm: false, mode: "filters" })}
               disabled={bulkRetry.isPending || deliveries.length === 0}
               data-testid="button-bulk-retry"
             >
               <RotateCw className={`h-4 w-4 mr-1 ${bulkRetry.isPending ? "animate-spin" : ""}`} />
-              {bulkRetry.isPending ? "Retrying..." : "Retry all matching"}
+              {bulkRetry.isPending && bulkRetry.variables?.mode === "filters"
+                ? "Retrying..."
+                : "Retry all matching"}
             </Button>
           </div>
         </CardHeader>
@@ -13332,6 +13452,21 @@ export default function WebhookSubscriptions() {
               <table className="w-full text-sm">
                 <thead className="bg-muted/50 text-xs uppercase text-muted-foreground">
                   <tr>
+                    <th className="text-left font-medium px-4 py-2 w-8">
+                      <Checkbox
+                        aria-label="Select all retryable deliveries on this page"
+                        checked={
+                          retryableDeliveriesOnPage.length === 0
+                            ? false
+                            : someOnPageSelected
+                              ? "indeterminate"
+                              : allOnPageSelected
+                        }
+                        disabled={retryableDeliveriesOnPage.length === 0}
+                        onCheckedChange={(v) => toggleAllOnPage(v === true)}
+                        data-testid="checkbox-select-all-deliveries"
+                      />
+                    </th>
                     <th className="text-left font-medium px-4 py-2">When</th>
                     <th className="text-left font-medium px-4 py-2">Event</th>
                     <th className="text-left font-medium px-4 py-2">URL</th>
@@ -13352,6 +13487,21 @@ export default function WebhookSubscriptions() {
                       onClick={() => setDetailId(d.id)}
                       data-testid={`row-delivery-${d.id}`}
                     >
+                      <td
+                        className="px-4 py-2 w-8"
+                        onClick={(e) => e.stopPropagation()}
+                      >
+                        {canRetry ? (
+                          <Checkbox
+                            aria-label={`Select delivery ${d.id} for bulk retry`}
+                            checked={selectedDeliveryIds.has(d.id)}
+                            onCheckedChange={(v) =>
+                              toggleDeliverySelected(d.id, v === true)
+                            }
+                            data-testid={`checkbox-select-delivery-${d.id}`}
+                          />
+                        ) : null}
+                      </td>
                       <td className="px-4 py-2 text-xs text-muted-foreground whitespace-nowrap">
                         {new Date(d.created_at).toLocaleString()}
                       </td>
@@ -15651,7 +15801,10 @@ export default function WebhookSubscriptions() {
             <DialogTitle>Retry {bulkConfirm?.matched ?? 0} deliveries?</DialogTitle>
             <DialogDescription>
               You're about to re-queue <strong>{bulkConfirm?.matched ?? 0}</strong> deliver
-              {bulkConfirm?.matched === 1 ? "y" : "ies"} matching the current filters.
+              {bulkConfirm?.matched === 1 ? "y" : "ies"}
+              {bulkConfirm?.mode === "ids"
+                ? " from your selection"
+                : " matching the current filters"}.
               Each will fire an HTTP request to the partner endpoint. This is more
               than the safe-guard threshold of 25 — confirm to proceed.
             </DialogDescription>
@@ -15661,7 +15814,18 @@ export default function WebhookSubscriptions() {
               Cancel
             </Button>
             <Button
-              onClick={() => bulkRetry.mutate({ confirm: true })}
+              onClick={() => {
+                if (!bulkConfirm) return;
+                if (bulkConfirm.mode === "ids") {
+                  bulkRetry.mutate({
+                    confirm: true,
+                    mode: "ids",
+                    ids: bulkConfirm.ids ?? [],
+                  });
+                } else {
+                  bulkRetry.mutate({ confirm: true, mode: "filters" });
+                }
+              }}
               disabled={bulkRetry.isPending}
               data-testid="button-bulk-retry-confirm"
             >
