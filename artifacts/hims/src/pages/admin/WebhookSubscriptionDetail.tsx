@@ -15,7 +15,7 @@ import {
 import {
   Sheet, SheetContent, SheetDescription, SheetHeader, SheetTitle,
 } from "@/components/ui/sheet";
-import { Webhook, ArrowLeft, RefreshCw, GitBranch, Globe, RotateCw, X, FileJson, Download } from "lucide-react";
+import { Webhook, ArrowLeft, RefreshCw, GitBranch, Globe, RotateCw, X, FileJson, Download, Copy } from "lucide-react";
 
 const API = import.meta.env.VITE_API_URL || "/api";
 
@@ -89,6 +89,28 @@ function statusVariant(status: string): "default" | "secondary" | "destructive" 
 function fmtTs(ts: string | null | undefined): string {
   if (!ts) return "—";
   try { return new Date(ts).toLocaleString(); } catch { return String(ts); }
+}
+
+// Falls back to execCommand('copy') when navigator.clipboard isn't
+// available (insecure contexts, older webviews). Throws on failure.
+async function writeToClipboard(text: string): Promise<void> {
+  if (typeof navigator !== "undefined" && navigator.clipboard?.writeText) {
+    await navigator.clipboard.writeText(text);
+    return;
+  }
+  if (typeof document === "undefined") {
+    throw new Error("Clipboard not available");
+  }
+  const ta = document.createElement("textarea");
+  ta.value = text;
+  ta.setAttribute("readonly", "");
+  ta.style.position = "absolute";
+  ta.style.left = "-9999px";
+  document.body.appendChild(ta);
+  ta.select();
+  const ok = document.execCommand("copy");
+  document.body.removeChild(ta);
+  if (!ok) throw new Error("Clipboard copy was rejected");
 }
 
 // Convert a `<input type="datetime-local">` value (local time, no
@@ -220,6 +242,21 @@ export default function WebhookSubscriptionDetail() {
     } finally {
       setDownloadingCsv(false);
     }
+  }
+
+  function copyBlock(label: string, text: string) {
+    void (async () => {
+      try {
+        await writeToClipboard(text);
+        toast({ title: `${label} copied to clipboard` });
+      } catch (e) {
+        toast({
+          title: `Couldn't copy ${label.toLowerCase()}`,
+          description: e instanceof Error ? e.message : "Clipboard unavailable in this browser.",
+          variant: "destructive",
+        });
+      }
+    })();
   }
 
   const redeliver = useMutation({
@@ -585,17 +622,47 @@ export default function WebhookSubscriptionDetail() {
                 <p className="text-xs text-destructive" data-testid="text-detail-error">
                   Couldn't load this delivery: {(detailQuery.error as Error)?.message ?? "unknown error"}
                 </p>
-              ) : detailQuery.data ? (
+              ) : detailQuery.data ? (() => {
+                const data = detailQuery.data;
+                const payloadText = formatJson(data.row.payload);
+                const headersText = Object.entries(data.requestHeaders)
+                  .map(([k, v]) => `${k}: ${v}`)
+                  .join("\n");
+                const requestBodyText = data.requestBody && data.requestBody.length > 0
+                  ? (formatJson(data.requestBody) || data.requestBody)
+                  : "";
+                const responseBodyText = data.row.response_body && data.row.response_body.length > 0
+                  ? (formatJson(data.row.response_body) || data.row.response_body)
+                  : "";
+                const responseHeadersText = data.row.response_headers
+                  ? Object.entries(data.row.response_headers)
+                      .map(([k, v]) => `${k}: ${v}`)
+                      .join("\n")
+                  : "";
+                return (
                 <>
                   <div>
-                    <div className="text-xs uppercase text-muted-foreground mb-2">
-                      Event payload
+                    <div className="flex items-center justify-between mb-2 gap-2">
+                      <div className="text-xs uppercase text-muted-foreground">
+                        Event payload
+                      </div>
+                      <Button
+                        size="sm"
+                        variant="outline"
+                        className="h-7 px-2 text-xs"
+                        onClick={() => copyBlock("Event payload", payloadText)}
+                        disabled={!payloadText}
+                        data-testid={`button-copy-event-payload-${previewFor.id}`}
+                      >
+                        <Copy className="h-3 w-3 mr-1" />
+                        Copy
+                      </Button>
                     </div>
                     <pre
                       className="text-xs bg-muted/50 rounded-md p-3 overflow-auto max-h-[40vh] font-mono whitespace-pre-wrap break-all"
                       data-testid={`pre-event-payload-${previewFor.id}`}
                     >
-                      {formatJson(detailQuery.data.row.payload) || "—"}
+                      {payloadText || "—"}
                     </pre>
                     <p className="text-[10px] text-muted-foreground mt-1">
                       Sensitive field values (e.g. <code>password</code>, <code>token</code>, <code>apiKey</code>) are replaced with <code>[redacted]</code> before display.
@@ -603,82 +670,131 @@ export default function WebhookSubscriptionDetail() {
                   </div>
 
                   <div>
-                    <div className="text-xs uppercase text-muted-foreground mb-2">
-                      Request headers {detailQuery.data.replayable ? "(original)" : "(sample)"}
+                    <div className="flex items-center justify-between mb-2 gap-2">
+                      <div className="text-xs uppercase text-muted-foreground">
+                        Request headers {data.replayable ? "(original)" : "(sample)"}
+                      </div>
+                      <Button
+                        size="sm"
+                        variant="outline"
+                        className="h-7 px-2 text-xs"
+                        onClick={() => copyBlock("Request headers", headersText)}
+                        disabled={!headersText}
+                        data-testid={`button-copy-request-headers-${previewFor.id}`}
+                      >
+                        <Copy className="h-3 w-3 mr-1" />
+                        Copy
+                      </Button>
                     </div>
                     <pre
                       className="text-xs bg-muted/50 rounded-md p-3 overflow-auto max-h-48 font-mono whitespace-pre-wrap break-all"
                       data-testid={`pre-request-headers-${previewFor.id}`}
                     >
-{Object.entries(detailQuery.data.requestHeaders).map(([k, v]) => `${k}: ${v}`).join("\n")}
+{headersText}
                     </pre>
                     <p className="text-[10px] text-muted-foreground mt-1">
-                      {detailQuery.data.replayable && detailQuery.data.signedAtTs != null
-                        ? `Original signature, recomputed from t=${detailQuery.data.signedAtTs}.`
-                        : detailQuery.data.requestBodyTooLarge
+                      {data.replayable && data.signedAtTs != null
+                        ? `Original signature, recomputed from t=${data.signedAtTs}.`
+                        : data.requestBodyTooLarge
                           ? "Outbound body exceeded the configured cap and wasn't stored — these headers are a fresh sample."
                           : "No original signed bytes on file — these headers are a fresh sample."}
                     </p>
                   </div>
 
-                  {detailQuery.data.requestBody && detailQuery.data.requestBody.length > 0 ? (
+                  {requestBodyText ? (
                     <div>
-                      <div className="text-xs uppercase text-muted-foreground mb-2">
-                        Outbound request body
+                      <div className="flex items-center justify-between mb-2 gap-2">
+                        <div className="text-xs uppercase text-muted-foreground">
+                          Outbound request body
+                        </div>
+                        <Button
+                          size="sm"
+                          variant="outline"
+                          className="h-7 px-2 text-xs"
+                          onClick={() => copyBlock("Request body", requestBodyText)}
+                          data-testid={`button-copy-request-body-${previewFor.id}`}
+                        >
+                          <Copy className="h-3 w-3 mr-1" />
+                          Copy
+                        </Button>
                       </div>
                       <pre
                         className="text-xs bg-muted/50 rounded-md p-3 overflow-auto max-h-48 font-mono whitespace-pre-wrap break-all"
                         data-testid={`pre-request-body-${previewFor.id}`}
                       >
-                        {formatJson(detailQuery.data.requestBody) || "—"}
+                        {requestBodyText}
                       </pre>
                     </div>
                   ) : null}
 
                   <div>
-                    <div className="text-xs uppercase text-muted-foreground mb-2">
-                      Last response
-                      {detailQuery.data.row.response_code != null ? (
-                        <span className="ml-2 font-mono normal-case text-foreground" data-testid={`text-response-code-${previewFor.id}`}>
-                          HTTP {detailQuery.data.row.response_code}
-                        </span>
-                      ) : null}
+                    <div className="flex items-center justify-between mb-2 gap-2">
+                      <div className="text-xs uppercase text-muted-foreground">
+                        Last response
+                        {data.row.response_code != null ? (
+                          <span className="ml-2 font-mono normal-case text-foreground" data-testid={`text-response-code-${previewFor.id}`}>
+                            HTTP {data.row.response_code}
+                          </span>
+                        ) : null}
+                      </div>
+                      <Button
+                        size="sm"
+                        variant="outline"
+                        className="h-7 px-2 text-xs"
+                        onClick={() => copyBlock("Response body", responseBodyText)}
+                        disabled={!responseBodyText}
+                        data-testid={`button-copy-response-${previewFor.id}`}
+                      >
+                        <Copy className="h-3 w-3 mr-1" />
+                        Copy
+                      </Button>
                     </div>
-                    {detailQuery.data.row.response_body && detailQuery.data.row.response_body.length > 0 ? (
+                    {responseBodyText ? (
                       <pre
                         className="text-xs bg-muted/50 rounded-md p-3 overflow-auto max-h-[40vh] font-mono whitespace-pre-wrap break-all"
                         data-testid={`pre-response-${previewFor.id}`}
                       >
-                        {formatJson(detailQuery.data.row.response_body) || detailQuery.data.row.response_body}
+                        {responseBodyText}
                       </pre>
                     ) : (
                       <p className="text-xs text-muted-foreground" data-testid={`text-no-response-${previewFor.id}`}>
                         No response body recorded for this attempt.
                       </p>
                     )}
-                    {detailQuery.data.row.response_headers && Object.keys(detailQuery.data.row.response_headers).length > 0 ? (
+                    {responseHeadersText ? (
                       <details className="mt-2" data-testid={`details-response-headers-${previewFor.id}`}>
                         <summary className="cursor-pointer text-xs text-muted-foreground hover:text-foreground">
-                          Show {Object.keys(detailQuery.data.row.response_headers).length} response header{Object.keys(detailQuery.data.row.response_headers).length === 1 ? "" : "s"}
+                          Show {Object.keys(data.row.response_headers!).length} response header{Object.keys(data.row.response_headers!).length === 1 ? "" : "s"}
                         </summary>
+                        <div className="mt-1 flex justify-end">
+                          <Button
+                            size="sm"
+                            variant="outline"
+                            className="h-7 px-2 text-xs"
+                            onClick={() => copyBlock("Response headers", responseHeadersText)}
+                            data-testid={`button-copy-response-headers-${previewFor.id}`}
+                          >
+                            <Copy className="h-3 w-3 mr-1" />
+                            Copy
+                          </Button>
+                        </div>
                         <pre className="mt-1 text-xs bg-muted/50 rounded-md p-3 overflow-auto max-h-40 font-mono whitespace-pre-wrap break-all">
-                          {Object.entries(detailQuery.data.row.response_headers)
-                            .map(([k, v]) => `${k}: ${v}`)
-                            .join("\n")}
+                          {responseHeadersText}
                         </pre>
                       </details>
                     ) : null}
-                    {detailQuery.data.row.last_error ? (
+                    {data.row.last_error ? (
                       <div className="mt-3">
                         <div className="text-xs uppercase text-muted-foreground mb-1">Last error</div>
                         <p className="text-xs text-destructive break-words" data-testid={`text-drawer-error-${previewFor.id}`}>
-                          {detailQuery.data.row.last_error}
+                          {data.row.last_error}
                         </p>
                       </div>
                     ) : null}
                   </div>
                 </>
-              ) : null}
+                );
+              })() : null}
             </div>
           ) : null}
         </SheetContent>
