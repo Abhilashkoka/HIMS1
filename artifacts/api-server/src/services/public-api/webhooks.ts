@@ -314,6 +314,41 @@ export async function bootstrapWebhooks(): Promise<void> {
     CREATE UNIQUE INDEX IF NOT EXISTS webhook_deliv_subevent_uq
       ON webhook_deliveries (subscription_id, event_id);
 
+    -- Per-attempt audit trail. webhook_deliveries only
+    -- holds the LAST attempt's response_body / response_headers /
+    -- signed_at_ts (each retry overwrites the previous values), and
+    -- the detail dialog used to synthesise the request headers at
+    -- view time because nothing on disk recorded what was actually
+    -- sent. This table stores one row per fetch the flusher makes
+    -- (success, failure, or local error) so admins can see the exact
+    -- headers + response body the partner received on every try.
+    --
+    -- Sized to mirror the per-row caps used elsewhere: request_body
+    -- and response_body honour the same byte ceilings as their
+    -- counterparts on webhook_deliveries; the request/response
+    -- headers go in JSONB so the drawer can render them as a map.
+    -- attempt_number tracks the 1-indexed try counter at write time;
+    -- it is NOT unique-per-delivery because a manual retryDelivery()
+    -- resets the counter back to 0 and a fresh round of attempts
+    -- starts from 1 again.
+    CREATE TABLE IF NOT EXISTS webhook_delivery_attempts (
+      id                       BIGSERIAL PRIMARY KEY,
+      delivery_id              BIGINT NOT NULL REFERENCES webhook_deliveries(id) ON DELETE CASCADE,
+      attempt_number           INTEGER NOT NULL,
+      attempted_at             TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+      request_headers          JSONB NOT NULL,
+      request_body             TEXT,
+      request_body_too_large   BOOLEAN NOT NULL DEFAULT false,
+      signed_at_ts             BIGINT,
+      response_code            INTEGER,
+      response_headers         JSONB,
+      dropped_response_headers TEXT[],
+      response_body            TEXT,
+      error                    TEXT
+    );
+    CREATE INDEX IF NOT EXISTS webhook_deliv_attempt_delivery_idx
+      ON webhook_delivery_attempts (delivery_id, attempted_at DESC, id DESC);
+
     -- Per-edit audit trail for webhook subscriptions: one row per
     -- updateSubscription call where url / event_types / active
     -- actually changed. previous_*/new_* columns store both sides of
@@ -1442,6 +1477,21 @@ export async function flushPending(): Promise<{ delivered: number; failed: numbe
       const ts = String(Math.floor(Date.now() / 1000));
       const sig = signPayload(r.secret, body, ts);
       const checksum = createHash("sha256").update(body).digest("hex");
+      // Snapshot of the application-level headers we explicitly set on
+      // the outbound fetch (signature, event id, checksum, content-type,
+      // user-agent). Captured up-front so the per-attempt audit row
+      // records what the partner saw HIMS send — even on local errors
+      // where `resp` never lands. Implicit transport headers added by
+      // the runtime (host, content-length, accept, connection, etc.)
+      // are NOT captured here.
+      const requestHeadersSent: Record<string, string> = {
+        "content-type": "application/json",
+        "x-hims-signature": sig,
+        "x-hims-event-type": r.event_type,
+        "x-hims-event-id": r.event_id,
+        "x-hims-checksum-sha256": checksum,
+        "user-agent": "HIMS-Webhooks/1.0",
+      };
       let ok = false; let respCode: number | null = null; let errStr: string | null = null;
       // Capture the partner response body (capped) and an allow-list of
       // response headers so admins can debug 4xx/5xx responses without
@@ -1449,19 +1499,17 @@ export async function flushPending(): Promise<{ delivered: number; failed: numbe
       let respBody: string | null = null;
       let respHeaders: Record<string, string> | null = null;
       let droppedHeaders: string[] | null = null;
+      // Unfiltered headers exactly as the partner sent them — recorded
+      // verbatim into the per-attempt audit table so the drawer can
+      // show what really came back, not just the allow-listed subset
+      // copied onto the deliveries row.
+      let respHeadersExact: Record<string, string> | null = null;
       try {
         const ctrl = new AbortController();
         const t = setTimeout(() => ctrl.abort(), 10_000);
         const resp = await fetch(r.url, {
           method: "POST",
-          headers: {
-            "content-type": "application/json",
-            "x-hims-signature": sig,
-            "x-hims-event-type": r.event_type,
-            "x-hims-event-id": r.event_id,
-            "x-hims-checksum-sha256": checksum,
-            "user-agent": "HIMS-Webhooks/1.0",
-          },
+          headers: requestHeadersSent,
           body, signal: ctrl.signal,
         });
         clearTimeout(t);
@@ -1472,6 +1520,8 @@ export async function flushPending(): Promise<{ delivered: number; failed: numbe
         const picked = pickAllowedHeaders(resp.headers);
         respHeaders = picked.kept;
         droppedHeaders = picked.dropped;
+        respHeadersExact = {};
+        resp.headers.forEach((v, k) => { respHeadersExact![k.toLowerCase()] = v; });
         if (!ok) errStr = `HTTP ${resp.status}: ${text.slice(0, 200)}`;
       } catch (e) {
         errStr = (e as Error).message.slice(0, 200);
@@ -1503,6 +1553,31 @@ export async function flushPending(): Promise<{ delivered: number; failed: numbe
         .map(s => String(s).toLowerCase().replace(/[^a-z0-9!#$%&'*+\-.^_`|~]/g, ""))
         .filter(s => s.length > 0 && s.length <= 128);
       const droppedLit = droppedSafe.length === 0 ? null : `{${droppedSafe.join(",")}}`;
+      // Persist one audit row per try with the application-level
+      // request headers we sent and the response headers + body the
+      // partner returned (both verbatim). If this INSERT throws, the
+      // outcome UPDATE below is skipped and the delivery row stays
+      // in 'sending' until the existing stuck-worker sweep
+      // (`update webhook_deliveries set status = 'retry' where
+      // status = 'sending' and ...`) recovers it on the next flush —
+      // we never want to silently drop the audit trail.
+      const respHeadersExactJson = respHeadersExact ? JSON.stringify(respHeadersExact) : null;
+      await db.execute(sql`
+        INSERT INTO webhook_delivery_attempts
+          (delivery_id, attempt_number, attempted_at,
+           request_headers, request_body, request_body_too_large,
+           signed_at_ts, response_code, response_headers,
+           dropped_response_headers, response_body, error)
+        VALUES (
+          ${r.id}, ${newAttempts}, NOW(),
+          ${JSON.stringify(requestHeadersSent)}::jsonb,
+          ${reqBody}, ${tooLarge},
+          ${signedAtTs}, ${respCode},
+          ${respHeadersExactJson}::jsonb,
+          ${droppedLit}::text[],
+          ${respBody}, ${errStr}
+        )
+      `);
       if (ok) {
         await db.execute(sql`
           UPDATE webhook_deliveries SET status='delivered', attempts=${newAttempts},
@@ -1553,19 +1628,44 @@ export async function flushPending(): Promise<{ delivered: number; failed: numbe
 }
 
 /**
- * Fetch a single delivery row including the full payload JSONB and a
- * synthesised set of request headers as they would be sent to the
- * partner endpoint right now. Honours the same RBAC as the list
- * endpoint: the delivery's subscription must belong to `orgId`, and
- * when `branchScope` is provided (branch-scoped admin) the
- * subscription's branch_id must be in the caller's branch list —
- * org-wide (NULL) subscriptions are intentionally NOT visible to
- * branch admins, mirroring listSubscriptions/retryDelivery.
+ * One row from `webhook_delivery_attempts` — the exact headers,
+ * response body, and response headers that hit the wire on a single
+ * try. Surfaced to the admin drawer so the displayed values match
+ * what the partner actually saw rather than a fresh sample
+ * recomputed at view time.
+ */
+export interface DeliveryAttemptRow {
+  id: number;
+  attempt_number: number;
+  attempted_at: string;
+  request_headers: Record<string, string>;
+  request_body: string | null;
+  request_body_too_large: boolean;
+  signed_at_ts: number | null;
+  response_code: number | null;
+  response_headers: Record<string, string> | null;
+  dropped_response_headers: string[] | null;
+  response_body: string | null;
+  error: string | null;
+}
+
+/**
+ * Fetch a single delivery row including the full payload JSONB and
+ * the EXACT headers + body sent on the latest attempt — pulled from
+ * `webhook_delivery_attempts` so admins see what the partner actually
+ * received, not a value synthesised at view time. Honours the same
+ * RBAC as the list endpoint: the delivery's subscription must belong
+ * to `orgId`, and when `branchScope` is provided (branch-scoped
+ * admin) the subscription's branch_id must be in the caller's branch
+ * list — org-wide (NULL) subscriptions are intentionally NOT visible
+ * to branch admins, mirroring listSubscriptions/retryDelivery.
  *
- * Note on headers: the `x-hims-signature` and the body's `created`
- * field are timestamp-bound, so the signature varies per attempt. We
- * compute a sample using NOW() for display only — admins debugging
- * an integration can verify shape, not replay a past attempt.
+ * Legacy rows with no per-attempt audit row fall back to the
+ * previous behaviour: a freshly-recomputed signature using the
+ * persisted `signed_at_ts` + `request_body` if both are present,
+ * otherwise a sample using NOW(). The drawer flags the difference
+ * via `latestAttempt` (null for legacy rows) and the existing
+ * `replayable` boolean.
  */
 export async function getDelivery(
   orgId: number, deliveryId: number, branchScope?: number[] | null,
@@ -1593,6 +1693,11 @@ export async function getDelivery(
       /** The unix-epoch second used as `t=` in the original signature,
        *  or null for legacy rows that pre-date this column. */
       signedAtTs: number | null;
+      /** The exact bytes recorded for the most recent attempt — null
+       *  for legacy rows that pre-date the per-attempt audit table.
+       *  When present, `requestHeaders` / `requestBody` /
+       *  `signedAtTs` above echo this row's values verbatim. */
+      latestAttempt: DeliveryAttemptRow | null;
     }
   | { ok: false; reason: "not_found" }
 > {
@@ -1631,31 +1736,114 @@ export async function getDelivery(
   }> }).rows;
   if (rows.length === 0) return { ok: false, reason: "not_found" };
   const r = rows[0]!;
-  // Prefer the EXACT bytes captured when the flusher signed and sent
-  // the last attempt. Together with `signed_at_ts` they let us
-  // reconstruct the original x-hims-signature deterministically so
-  // the drawer shows what *was* sent (not a fresh sample).
-  // Legacy rows (pre signed_at_ts column) fall back to a freshly
-  // generated sample — clearly flagged via `replayable: false`.
+  // Pull the most recent per-attempt audit row. Its captured request
+  // headers are the literal bytes we sent, so the drawer renders
+  // them verbatim — even when the request body itself was capped /
+  // unreplayable. Header display and replayability are independent.
+  const attRes = await db.execute(sql`
+    SELECT id, attempt_number, attempted_at,
+           request_headers, request_body, request_body_too_large,
+           signed_at_ts, response_code, response_headers,
+           dropped_response_headers, response_body, error
+    FROM webhook_delivery_attempts
+    WHERE delivery_id = ${deliveryId}
+    ORDER BY attempted_at DESC, id DESC
+    LIMIT 1
+  `);
+  const attRows = (attRes as unknown as { rows: Array<{
+    id: number; attempt_number: number; attempted_at: string;
+    request_headers: Record<string, string> | null;
+    request_body: string | null; request_body_too_large: boolean | null;
+    signed_at_ts: number | string | null;
+    response_code: number | null;
+    response_headers: Record<string, string> | null;
+    dropped_response_headers: string[] | null;
+    response_body: string | null; error: string | null;
+  }> }).rows;
+  let latestAttempt: DeliveryAttemptRow | null = null;
+  if (attRows.length > 0) {
+    const a = attRows[0]!;
+    const aTsRaw = a.signed_at_ts == null ? null : Number(a.signed_at_ts);
+    latestAttempt = {
+      id: Number(a.id),
+      attempt_number: Number(a.attempt_number),
+      attempted_at: a.attempted_at,
+      request_headers: a.request_headers ?? {},
+      request_body: a.request_body ?? null,
+      request_body_too_large: a.request_body_too_large === true,
+      signed_at_ts: aTsRaw != null && Number.isFinite(aTsRaw) ? aTsRaw : null,
+      response_code: a.response_code,
+      response_headers: a.response_headers ?? null,
+      dropped_response_headers: a.dropped_response_headers ?? null,
+      response_body: a.response_body ?? null,
+      error: a.error ?? null,
+    };
+  }
+  // Headers come from the latest attempt whenever one exists — even
+  // for capped / network-failure attempts. Body comes from the
+  // attempt when it was small enough to persist; otherwise we fall
+  // back to the deliveries row's stored body, then to a fresh
+  // synthesised sample if neither is available.
   const storedBody = typeof r.request_body === "string" && r.request_body.length > 0 ? r.request_body : null;
   const storedTsRaw = r.signed_at_ts == null ? null : Number(r.signed_at_ts);
   const storedTs = storedTsRaw != null && Number.isFinite(storedTsRaw) ? storedTsRaw : null;
-  const replayable = storedBody !== null && storedTs !== null;
-  const body = replayable ? storedBody! : JSON.stringify({
-    id: r.event_id, type: r.event_type, created: new Date().toISOString(),
-    data: r.payload,
-  });
-  const ts = replayable ? String(storedTs) : String(Math.floor(Date.now() / 1000));
-  const sig = signPayload(r.secret, body, ts);
-  const checksum = createHash("sha256").update(body).digest("hex");
-  const requestHeaders: Record<string, string> = {
-    "content-type": "application/json",
-    "x-hims-signature": sig,
-    "x-hims-event-type": r.event_type,
-    "x-hims-event-id": r.event_id,
-    "x-hims-checksum-sha256": checksum,
-    "user-agent": "HIMS-Webhooks/1.0",
-  };
+  let requestHeaders: Record<string, string>;
+  let body: string;
+  let signedAtTsOut: number | null;
+  let replayable: boolean;
+  const attemptHasHeaders = latestAttempt !== null && Object.keys(latestAttempt.request_headers).length > 0;
+  const attemptHasBody =
+    latestAttempt !== null &&
+    typeof latestAttempt.request_body === "string" &&
+    latestAttempt.request_body.length > 0 &&
+    latestAttempt.signed_at_ts !== null;
+  if (attemptHasBody) {
+    requestHeaders = latestAttempt!.request_headers;
+    body = latestAttempt!.request_body!;
+    signedAtTsOut = latestAttempt!.signed_at_ts;
+    replayable = true;
+  } else if (storedBody !== null && storedTs !== null) {
+    body = storedBody;
+    signedAtTsOut = storedTs;
+    if (attemptHasHeaders) {
+      requestHeaders = latestAttempt!.request_headers;
+    } else {
+      const ts = String(storedTs);
+      const sig = signPayload(r.secret, body, ts);
+      const checksum = createHash("sha256").update(body).digest("hex");
+      requestHeaders = {
+        "content-type": "application/json",
+        "x-hims-signature": sig,
+        "x-hims-event-type": r.event_type,
+        "x-hims-event-id": r.event_id,
+        "x-hims-checksum-sha256": checksum,
+        "user-agent": "HIMS-Webhooks/1.0",
+      };
+    }
+    replayable = true;
+  } else {
+    body = JSON.stringify({
+      id: r.event_id, type: r.event_type, created: new Date().toISOString(),
+      data: r.payload,
+    });
+    signedAtTsOut = null;
+    if (attemptHasHeaders) {
+      requestHeaders = latestAttempt!.request_headers;
+    } else {
+      const ts = String(Math.floor(Date.now() / 1000));
+      const sig = signPayload(r.secret, body, ts);
+      const checksum = createHash("sha256").update(body).digest("hex");
+      requestHeaders = {
+        "content-type": "application/json",
+        "x-hims-signature": sig,
+        "x-hims-event-type": r.event_type,
+        "x-hims-event-id": r.event_id,
+        "x-hims-checksum-sha256": checksum,
+      "user-agent": "HIMS-Webhooks/1.0",
+      };
+    }
+    replayable = false;
+  }
   // Strip the secret before returning — admins should never see the
   // signing secret in this surface (it has its own reveal flow).
   const { secret: _omit, ...safeRow } = r;
@@ -1664,14 +1852,15 @@ export async function getDelivery(
     ok: true,
     row: {
       ...safeRow,
-      signed_at_ts: storedTs,
+      signed_at_ts: signedAtTsOut,
       request_body_too_large: tooLarge,
     },
     requestHeaders,
     requestBody: body,
     replayable,
     requestBodyTooLarge: tooLarge,
-    signedAtTs: storedTs,
+    signedAtTs: signedAtTsOut,
+    latestAttempt,
   };
 }
 

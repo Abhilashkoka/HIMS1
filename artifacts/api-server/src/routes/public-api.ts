@@ -2297,6 +2297,10 @@ router.get(
       replayable: result.replayable,
       requestBodyTooLarge: result.requestBodyTooLarge,
       signedAtTs: result.signedAtTs,
+      // Most recent per-attempt audit row, when one exists. The
+      // drawer reads response headers / body and "as sent" request
+      // headers from this directly; null for legacy rows.
+      latestAttempt: result.latestAttempt,
     });
   }
 );

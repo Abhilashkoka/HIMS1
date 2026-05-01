@@ -148,6 +148,24 @@ interface DeliveryDetail {
   replayable: boolean;
   requestBodyTooLarge?: boolean;
   signedAtTs: number | null;
+  // Per-attempt audit row for the most recent try. When present,
+  // the headers / body / response panes render these exact bytes
+  // (the partner's actual view) rather than a value synthesised at
+  // view time. NULL for legacy rows.
+  latestAttempt?: {
+    id: number;
+    attempt_number: number;
+    attempted_at: string;
+    request_headers: Record<string, string>;
+    request_body: string | null;
+    request_body_too_large: boolean;
+    signed_at_ts: number | null;
+    response_code: number | null;
+    response_headers: Record<string, string> | null;
+    dropped_response_headers: string[] | null;
+    response_body: string | null;
+    error: string | null;
+  } | null;
 }
 
 interface DeliveryAuditRow {
@@ -13464,7 +13482,9 @@ export default function WebhookSubscriptions() {
 
               <div>
                 <Label className="text-xs text-muted-foreground">
-                  Request headers {detailQuery.data.replayable ? "(original)" : "(sample)"}
+                  Request headers {detailQuery.data.latestAttempt
+                    ? `(as sent on attempt ${detailQuery.data.latestAttempt.attempt_number})`
+                    : detailQuery.data.replayable ? "(original)" : "(sample)"}
                 </Label>
                 <div className="relative mt-1">
                   <Button
@@ -13494,17 +13514,21 @@ export default function WebhookSubscriptions() {
                   </pre>
                 </div>
                 <p className="text-[10px] text-muted-foreground mt-1" data-testid="text-detail-headers-note">
-                  {detailQuery.data.replayable && detailQuery.data.signedAtTs != null
-                    ? `Original signature, recomputed from the timestamp used at send time (t=${detailQuery.data.signedAtTs}, ${new Date(detailQuery.data.signedAtTs * 1000).toLocaleString()}). "Send a copy" replays these exact bytes.`
-                    : detailQuery.data.requestBodyTooLarge
-                      ? "Outbound body exceeded the configured size cap and was not stored — too large to replay. The value above is a fresh sample using NOW() and will not match what was sent originally."
-                      : "No original signed bytes on file for this delivery — the value above is a fresh sample using NOW() and will not match what was sent originally."}
+                  {detailQuery.data.latestAttempt
+                    ? `Captured ${new Date(detailQuery.data.latestAttempt.attempted_at).toLocaleString()} — the exact headers HIMS sent on attempt ${detailQuery.data.latestAttempt.attempt_number}.${detailQuery.data.replayable ? ` "Send a copy" replays these bytes.` : " Body was capped or never sent, so this delivery cannot be replayed."}`
+                    : detailQuery.data.replayable && detailQuery.data.signedAtTs != null
+                      ? `Original signature, recomputed from the timestamp used at send time (t=${detailQuery.data.signedAtTs}, ${new Date(detailQuery.data.signedAtTs * 1000).toLocaleString()}). "Send a copy" replays these exact bytes.`
+                      : detailQuery.data.requestBodyTooLarge
+                        ? "Outbound body exceeded the configured size cap and was not stored — too large to replay. The value above is a fresh sample using NOW() and will not match what was sent originally."
+                        : "No original signed bytes on file for this delivery — the value above is a fresh sample using NOW() and will not match what was sent originally."}
                 </p>
               </div>
 
               <div>
                 <Label className="text-xs text-muted-foreground">
-                  Request body {detailQuery.data.replayable ? "(original)" : "(sample)"}
+                  Request body {detailQuery.data.latestAttempt
+                    ? `(as sent on attempt ${detailQuery.data.latestAttempt.attempt_number})`
+                    : detailQuery.data.replayable ? "(original)" : "(sample)"}
                 </Label>
                 <div className="relative mt-1">
                   <Button
@@ -13569,157 +13593,113 @@ export default function WebhookSubscriptions() {
               </div>
 
               <div>
-                <Label className="text-xs text-muted-foreground">Response body</Label>
-                {detailQuery.data.row.response_body !== null && detailQuery.data.row.response_body !== undefined ? (
-                  <details className="mt-1" data-testid="details-response-body">
-                    <summary className="cursor-pointer text-xs text-muted-foreground hover:text-foreground">
-                      Show response body ({detailQuery.data.row.response_body.length.toLocaleString()} chars)
-                    </summary>
-                    <div className="relative mt-2">
-                      <Button
-                        type="button"
-                        variant="outline"
-                        size="sm"
-                        className="absolute top-2 right-2 h-7 px-2 text-xs"
-                        data-testid="button-copy-response-body"
-                        onClick={async () => {
-                          const text = detailQuery.data?.row.response_body ?? "";
-                          try {
-                            await navigator.clipboard.writeText(text);
-                            toast({ title: "Copied", description: "Response body copied to clipboard." });
-                          } catch (e) {
-                            toast({ title: "Copy failed", description: e instanceof Error ? e.message : "Unable to copy.", variant: "destructive" });
-                          }
-                        }}
-                      >
-                        <Copy className="h-3 w-3 mr-1" /> Copy
-                      </Button>
-                      <pre
-                        className="rounded-md border bg-muted/40 p-3 pr-20 text-xs whitespace-pre-wrap break-all max-h-72 overflow-y-auto font-mono"
-                        data-testid="text-detail-response-body"
-                      >
-                        {detailQuery.data.row.response_body}
-                      </pre>
-                    </div>
-                  </details>
-                ) : (
-                  <p className="text-xs text-muted-foreground mt-1" data-testid="text-detail-response-body-empty">
-                    No response body recorded.
-                  </p>
-                )}
+                <Label className="text-xs text-muted-foreground">
+                  Response body {detailQuery.data.latestAttempt
+                    ? `(received on attempt ${detailQuery.data.latestAttempt.attempt_number})`
+                    : ""}
+                </Label>
+                {(() => {
+                  const respBody = detailQuery.data.latestAttempt?.response_body
+                    ?? detailQuery.data.row.response_body;
+                  if (respBody === null || respBody === undefined) {
+                    return (
+                      <p className="text-xs text-muted-foreground mt-1" data-testid="text-detail-response-body-empty">
+                        No response body recorded.
+                      </p>
+                    );
+                  }
+                  return (
+                    <details className="mt-1" data-testid="details-response-body">
+                      <summary className="cursor-pointer text-xs text-muted-foreground hover:text-foreground">
+                        Show response body ({respBody.length.toLocaleString()} chars)
+                      </summary>
+                      <div className="relative mt-2">
+                        <Button
+                          type="button"
+                          variant="outline"
+                          size="sm"
+                          className="absolute top-2 right-2 h-7 px-2 text-xs"
+                          data-testid="button-copy-response-body"
+                          onClick={async () => {
+                            const text = detailQuery.data?.latestAttempt?.response_body
+                              ?? detailQuery.data?.row.response_body ?? "";
+                            try {
+                              await navigator.clipboard.writeText(text);
+                              toast({ title: "Copied", description: "Response body copied to clipboard." });
+                            } catch (e) {
+                              toast({ title: "Copy failed", description: e instanceof Error ? e.message : "Unable to copy.", variant: "destructive" });
+                            }
+                          }}
+                        >
+                          <Copy className="h-3 w-3 mr-1" /> Copy
+                        </Button>
+                        <pre
+                          className="rounded-md border bg-muted/40 p-3 pr-20 text-xs whitespace-pre-wrap break-all max-h-72 overflow-y-auto font-mono"
+                          data-testid="text-detail-response-body"
+                        >
+                          {respBody}
+                        </pre>
+                      </div>
+                    </details>
+                  );
+                })()}
               </div>
 
               <div>
-                <div className="flex items-center gap-1.5">
-                  <Label className="text-xs text-muted-foreground">Response headers</Label>
-                  <Popover>
-                    <PopoverTrigger asChild>
-                      <button
-                        type="button"
-                        className="inline-flex items-center text-muted-foreground hover:text-foreground"
-                        aria-label="About persisted response headers"
-                        data-testid="button-response-headers-info"
-                      >
-                        <Info className="h-3.5 w-3.5" />
-                      </button>
-                    </PopoverTrigger>
-                    <PopoverContent align="start" className="w-80 text-xs">
-                      <p className="font-medium text-sm mb-1.5">Only an allow-list is stored</p>
-                      <p className="text-muted-foreground mb-2">
-                        HIMS persists just these response headers from your endpoint —
-                        anything else (cookies, auth, custom <code>x-*</code> names,
-                        etc.) is dropped before it reaches this drawer:
+                <Label className="text-xs text-muted-foreground">
+                  Response headers {detailQuery.data.latestAttempt
+                    ? `(received on attempt ${detailQuery.data.latestAttempt.attempt_number})`
+                    : ""}
+                </Label>
+                {(() => {
+                  const respHeaders = detailQuery.data.latestAttempt?.response_headers
+                    ?? detailQuery.data.row.response_headers;
+                  if (!respHeaders || Object.keys(respHeaders).length === 0) {
+                    return (
+                      <p className="text-xs text-muted-foreground mt-1" data-testid="text-detail-response-headers-empty">
+                        No response headers recorded.
                       </p>
-                      <ul className="font-mono text-[11px] grid grid-cols-2 gap-x-3 gap-y-0.5 mb-2">
-                        <li>content-type</li>
-                        <li>content-length</li>
-                        <li>date</li>
-                        <li>server</li>
-                        <li>retry-after</li>
-                        <li>x-request-id</li>
-                        <li>x-correlation-id</li>
-                        <li>x-trace-id</li>
-                        <li>x-amzn-requestid</li>
-                      </ul>
-                      <p className="text-muted-foreground">
-                        Need a custom debug header to land here? Re-use{" "}
-                        <code>x-request-id</code>. Full reference:{" "}
-                        <a
-                          href={`${API}/public-api/docs/webhook-events.md`}
-                          target="_blank"
-                          rel="noreferrer"
-                          className="underline font-medium text-foreground hover:text-primary"
-                          data-testid="link-response-headers-doc"
+                    );
+                  }
+                  const count = Object.keys(respHeaders).length;
+                  return (
+                    <details className="mt-1" data-testid="details-response-headers">
+                      <summary className="cursor-pointer text-xs text-muted-foreground hover:text-foreground">
+                        Show {count} header{count === 1 ? "" : "s"}
+                      </summary>
+                      <div className="relative mt-2">
+                        <Button
+                          type="button"
+                          variant="outline"
+                          size="sm"
+                          className="absolute top-2 right-2 h-7 px-2 text-xs"
+                          data-testid="button-copy-response-headers"
+                          onClick={async () => {
+                            const headers = detailQuery.data?.latestAttempt?.response_headers
+                              ?? detailQuery.data?.row.response_headers ?? {};
+                            const text = Object.entries(headers).map(([k, v]) => `${k}: ${v}`).join("\n");
+                            try {
+                              await navigator.clipboard.writeText(text);
+                              toast({ title: "Copied", description: "Response headers copied to clipboard." });
+                            } catch (e) {
+                              toast({ title: "Copy failed", description: e instanceof Error ? e.message : "Unable to copy.", variant: "destructive" });
+                            }
+                          }}
                         >
-                          partner webhook docs ↗
-                        </a>
-                        .
-                      </p>
-                    </PopoverContent>
-                  </Popover>
-                </div>
-                {detailQuery.data.row.response_headers && Object.keys(detailQuery.data.row.response_headers).length > 0 ? (
-                  <details className="mt-1" data-testid="details-response-headers">
-                    <summary className="cursor-pointer text-xs text-muted-foreground hover:text-foreground">
-                      Show {Object.keys(detailQuery.data.row.response_headers).length} header{Object.keys(detailQuery.data.row.response_headers).length === 1 ? "" : "s"}
-                    </summary>
-                    <div className="relative mt-2">
-                      <Button
-                        type="button"
-                        variant="outline"
-                        size="sm"
-                        className="absolute top-2 right-2 h-7 px-2 text-xs"
-                        data-testid="button-copy-response-headers"
-                        onClick={async () => {
-                          const headers = detailQuery.data?.row.response_headers ?? {};
-                          const text = Object.entries(headers).map(([k, v]) => `${k}: ${v}`).join("\n");
-                          try {
-                            await navigator.clipboard.writeText(text);
-                            toast({ title: "Copied", description: "Response headers copied to clipboard." });
-                          } catch (e) {
-                            toast({ title: "Copy failed", description: e instanceof Error ? e.message : "Unable to copy.", variant: "destructive" });
-                          }
-                        }}
-                      >
-                        <Copy className="h-3 w-3 mr-1" /> Copy
-                      </Button>
-                      <pre
-                        className="rounded-md border bg-muted/40 p-3 pr-20 text-xs whitespace-pre-wrap break-all max-h-48 overflow-y-auto font-mono"
-                        data-testid="text-detail-response-headers"
-                      >
-                        {Object.entries(detailQuery.data.row.response_headers)
-                          .map(([k, v]) => `${k}: ${v}`)
-                          .join("\n")}
-                      </pre>
-                    </div>
-                  </details>
-                ) : (
-                  <p className="text-xs text-muted-foreground mt-1" data-testid="text-detail-response-headers-empty">
-                    No response headers recorded.
-                  </p>
-                )}
-                {detailQuery.data.row.dropped_response_headers && detailQuery.data.row.dropped_response_headers.length > 0 ? (
-                  <div className="mt-2 rounded-md border border-dashed bg-muted/30 px-3 py-2" data-testid="block-detail-dropped-headers">
-                    <div className="text-[11px] uppercase tracking-wide text-muted-foreground mb-1">
-                      Also returned but not stored ({detailQuery.data.row.dropped_response_headers.length})
-                    </div>
-                    <div className="flex flex-wrap gap-1" data-testid="text-detail-dropped-headers">
-                      {detailQuery.data.row.dropped_response_headers.map((h) => (
-                        <code
-                          key={h}
-                          className="text-[11px] font-mono bg-background border rounded px-1.5 py-0.5"
+                          <Copy className="h-3 w-3 mr-1" /> Copy
+                        </Button>
+                        <pre
+                          className="rounded-md border bg-muted/40 p-3 pr-20 text-xs whitespace-pre-wrap break-all max-h-48 overflow-y-auto font-mono"
+                          data-testid="text-detail-response-headers"
                         >
-                          {h}
-                        </code>
-                      ))}
-                    </div>
-                    <p className="text-[10px] text-muted-foreground mt-1.5">
-                      Your endpoint sent these header names but they're not on the
-                      allow-list above, so HIMS dropped them before persisting.
-                      Names only — values were never recorded.
-                    </p>
-                  </div>
-                ) : null}
+                          {Object.entries(respHeaders)
+                            .map(([k, v]) => `${k}: ${v}`)
+                            .join("\n")}
+                        </pre>
+                      </div>
+                    </details>
+                  );
+                })()}
               </div>
 
               <div>
