@@ -8515,6 +8515,33 @@ export default function WebhookSubscriptions() {
     refetchInterval: 60_000,
   });
 
+  // Task #271 — top noisiest subscriptions panel. Only fired when the
+  // org-wide bytesHeld figure has tripped the configured warning
+  // threshold so quiet orgs don't pay the aggregation cost on every
+  // 60s refetch. Once the warning clears the panel disappears too,
+  // matching the rest of the threshold-gated UI on this card.
+  const bytesHeldOverThreshold = !!(
+    retentionQuery.data &&
+    retentionQuery.data.bytesHeldWarnThreshold > 0 &&
+    retentionQuery.data.bytesHeld > retentionQuery.data.bytesHeldWarnThreshold
+  );
+  const topBytesHeldQuery = useQuery<{
+    limit: number;
+    rows: Array<{
+      id: number;
+      url: string;
+      branchId: number | null;
+      bytesHeld: number;
+      deliveryRows: number;
+      lastDeliveryAt: string | null;
+    }>;
+  }>({
+    queryKey: ["public-api-webhook-top-bytes-held"],
+    queryFn: () => jsonFetch("/public-api/webhooks/top-bytes-held?limit=5"),
+    enabled: bytesHeldOverThreshold,
+    refetchInterval: 60_000,
+  });
+
   // Shared-view events retention stats (Task #320). The shared-view
   // events table is pruned by a separate background job from the
   // delivery-body purger, so it gets its own card with its own
@@ -9942,6 +9969,94 @@ export default function WebhookSubscriptions() {
                 (currently <strong>{retentionQuery.data.retentionDays}d</strong>)
                 so the next purge tick reclaims more storage.
               </span>
+            </div>
+          ) : null}
+          {/* Task #271 — top noisiest subscriptions panel. Only
+              rendered when the bytesHeld warning is active so the
+              card stays out of the way otherwise. Lets admins target
+              the offending integration directly instead of forcing a
+              global retention-window squeeze. */}
+          {bytesHeldOverThreshold ? (
+            <div
+              className="mt-3 rounded-md border border-amber-200 bg-white p-3 dark:border-amber-800 dark:bg-amber-950/40"
+              data-testid="block-retention-top-bytes-held"
+            >
+              <div className="flex items-center gap-2 text-sm font-medium">
+                <Database className="h-4 w-4" /> Noisiest subscriptions
+              </div>
+              <p className="text-xs text-muted-foreground mt-1">
+                Top subscriptions by un-purged response body + header
+                bytes in this org. Investigate or disable the
+                offending integration before lowering the global
+                retention window.
+              </p>
+              {topBytesHeldQuery.isLoading ? (
+                <p
+                  className="mt-2 text-xs text-muted-foreground"
+                  data-testid="text-retention-top-bytes-loading"
+                >
+                  Loading noisiest subscriptions...
+                </p>
+              ) : topBytesHeldQuery.isError ? (
+                <p
+                  className="mt-2 text-xs text-destructive"
+                  data-testid="text-retention-top-bytes-error"
+                >
+                  Failed to load noisiest subscriptions.
+                </p>
+              ) : topBytesHeldQuery.data && topBytesHeldQuery.data.rows.length > 0 ? (
+                <ol
+                  className="mt-2 space-y-1.5 text-sm"
+                  data-testid="list-retention-top-bytes-held"
+                >
+                  {topBytesHeldQuery.data.rows.map((r) => (
+                    <li
+                      key={r.id}
+                      className="flex items-baseline justify-between gap-3 border-b border-amber-100 pb-1.5 last:border-b-0 last:pb-0 dark:border-amber-900"
+                      data-testid={`row-retention-top-bytes-held-${r.id}`}
+                    >
+                      <div className="min-w-0 flex-1">
+                        <div
+                          className="truncate font-mono text-xs"
+                          data-testid={`text-retention-top-bytes-url-${r.id}`}
+                          title={r.url}
+                        >
+                          {r.url}
+                        </div>
+                        <div className="text-[11px] text-muted-foreground tabular-nums">
+                          {r.deliveryRows.toLocaleString()} delivery
+                          {r.deliveryRows === 1 ? "" : "s"}
+                          {r.lastDeliveryAt ? (
+                            <>
+                              {" "}· last delivery{" "}
+                              <span
+                                data-testid={`text-retention-top-bytes-last-${r.id}`}
+                                title={new Date(r.lastDeliveryAt).toLocaleString()}
+                              >
+                                {new Date(r.lastDeliveryAt).toLocaleString()}
+                              </span>
+                            </>
+                          ) : null}
+                        </div>
+                      </div>
+                      <div
+                        className="shrink-0 text-sm font-semibold tabular-nums text-amber-900 dark:text-amber-200"
+                        data-testid={`text-retention-top-bytes-amount-${r.id}`}
+                      >
+                        ~{formatBytes(r.bytesHeld)}
+                      </div>
+                    </li>
+                  ))}
+                </ol>
+              ) : (
+                <p
+                  className="mt-2 text-xs text-muted-foreground"
+                  data-testid="text-retention-top-bytes-empty"
+                >
+                  No subscriptions are currently holding any un-purged
+                  response bytes.
+                </p>
+              )}
             </div>
           ) : null}
           {purgeStaleness ? (

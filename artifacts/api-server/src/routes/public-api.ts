@@ -40,6 +40,7 @@ import {
   redactSensitivePayloadFields, redactSensitiveJsonBody, stripDeliveryListBodyFields,
   ALLOWED_DELIVERY_DATE_FIELDS,
   getDeliveryBodyRetentionStats,
+  getTopBytesHeldSubscriptions,
   getDeliveryBodyPurgeHistory,
   getDeliveryBodyPurgeBatchSetting,
   setDeliveryBodyPurgeBatchOverride,
@@ -2831,6 +2832,24 @@ router.get(
   requireRole("org_admin", "super_admin", "branch_admin"),
   async (req, res) => {
     res.json(await getDeliveryBodyRetentionStats(orgIdOf(req)));
+  }
+);
+
+// Task #271 — top N subscriptions by un-purged delivery storage. Lets
+// the retention card surface a "noisiest subscriptions" panel when
+// the org-wide bytesHeld figure trips the warning threshold, so the
+// admin can target the offending integration directly instead of
+// lowering the global retention window. Org-scoped via the underlying
+// service query, so safe for branch_admin to read — they'll see the
+// same scope they already see on the rest of the page.
+router.get(
+  "/public-api/webhooks/top-bytes-held",
+  requireAuth,
+  requireRole("org_admin", "super_admin", "branch_admin"),
+  async (req, res) => {
+    const limitRaw = Number(req.query["limit"]);
+    const limit = Number.isFinite(limitRaw) && limitRaw > 0 ? limitRaw : undefined;
+    res.json(await getTopBytesHeldSubscriptions(orgIdOf(req), { limit }));
   }
 );
 

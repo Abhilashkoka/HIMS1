@@ -3506,6 +3506,99 @@ export async function getDeliveryBodyRetentionStats(orgId: number): Promise<{
   };
 }
 
+// Task #271 — top N subscriptions by un-purged delivery storage. The
+// retention card already surfaces an org-wide bytesHeld total, but
+// when that total trips the warning threshold the admin still has to
+// guess which subscription is hoarding the bytes. This returns the
+// noisiest subscriptions sorted by bytes_held DESC so the panel can
+// link the operator straight to the offending integration instead of
+// forcing a global retention-window squeeze.
+//
+// Org-scoped via the join on webhook_subscriptions, mirroring
+// getDeliveryBodyRetentionStats. NULL bodies/headers (already purged
+// rows) contribute 0 via COALESCE so a subscription that's been quiet
+// since the last purge tick honestly reports 0 bytes rather than
+// inheriting historical noise. Subscriptions with zero bytes held are
+// filtered out — the panel is meant to flag offenders, not list every
+// quiet integration.
+//
+// `lastDeliveryAt` is the most recent created_at across the
+// subscription's deliveries (regardless of whether their bodies are
+// still present), so admins can tell "actively chatty right now" from
+// "stale tail nobody's purged yet". Returned as ISO so the UI can
+// render a relative timestamp without TZ surprises.
+//
+// limit is clamped to a sane window (default 5, max 25) so a tampered
+// query can't ask for the world.
+export const DEFAULT_TOP_BYTES_HELD_LIMIT = 5;
+export const MAX_TOP_BYTES_HELD_LIMIT = 25;
+
+export interface TopBytesHeldSubscription {
+  id: number;
+  url: string;
+  branchId: number | null;
+  bytesHeld: number;
+  deliveryRows: number;
+  lastDeliveryAt: string | null;
+}
+
+export async function getTopBytesHeldSubscriptions(
+  orgId: number,
+  opts: { limit?: number } = {},
+): Promise<{
+  limit: number;
+  rows: TopBytesHeldSubscription[];
+}> {
+  await bootstrapWebhooks();
+  const rawLimit = Number(opts.limit);
+  const limit = Number.isFinite(rawLimit) && rawLimit > 0
+    ? Math.min(Math.floor(rawLimit), MAX_TOP_BYTES_HELD_LIMIT)
+    : DEFAULT_TOP_BYTES_HELD_LIMIT;
+  const r = await db.execute(sql`
+    SELECT s.id,
+           s.url,
+           s.branch_id,
+           COALESCE(SUM(octet_length(d.response_body)), 0)::bigint
+             + COALESCE(SUM(octet_length(d.response_headers::text)), 0)::bigint
+             AS bytes_held,
+           COUNT(d.id)::bigint AS delivery_rows,
+           MAX(d.created_at) AS last_delivery_at
+    FROM webhook_subscriptions s
+    JOIN webhook_deliveries d ON d.subscription_id = s.id
+    WHERE s.org_id = ${orgId}
+    GROUP BY s.id, s.url, s.branch_id
+    HAVING COALESCE(SUM(octet_length(d.response_body)), 0)
+         + COALESCE(SUM(octet_length(d.response_headers::text)), 0) > 0
+    ORDER BY bytes_held DESC, s.id DESC
+    LIMIT ${limit}
+  `);
+  const rows = (r as unknown as {
+    rows: Array<{
+      id: number | string;
+      url: string;
+      branch_id: number | null;
+      bytes_held: number | string;
+      delivery_rows: number | string;
+      last_delivery_at: string | Date | null;
+    }>;
+  }).rows;
+  return {
+    limit,
+    rows: rows.map((row) => ({
+      id: Number(row.id),
+      url: row.url,
+      branchId: row.branch_id == null ? null : Number(row.branch_id),
+      bytesHeld: Number(row.bytes_held ?? 0),
+      deliveryRows: Number(row.delivery_rows ?? 0),
+      lastDeliveryAt: row.last_delivery_at == null
+        ? null
+        : (row.last_delivery_at instanceof Date
+            ? row.last_delivery_at.toISOString()
+            : new Date(row.last_delivery_at).toISOString()),
+    })),
+  };
+}
+
 let purgeTimer: NodeJS.Timeout | null = null;
 export function startWebhookDeliveryBodyPurger(intervalMs?: number): void {
   if (purgeTimer) return;
