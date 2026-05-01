@@ -15,7 +15,7 @@ import {
 import {
   Sheet, SheetContent, SheetDescription, SheetHeader, SheetTitle,
 } from "@/components/ui/sheet";
-import { Webhook, ArrowLeft, RefreshCw, GitBranch, Globe, RotateCw, X, FileJson } from "lucide-react";
+import { Webhook, ArrowLeft, RefreshCw, GitBranch, Globe, RotateCw, X, FileJson, Download } from "lucide-react";
 
 const API = import.meta.env.VITE_API_URL || "/api";
 
@@ -109,6 +109,9 @@ export default function WebhookSubscriptionDetail() {
   // Holds the list-row context for the inline preview drawer; the
   // full delivery (headers, payload, response) is lazy-fetched.
   const [previewFor, setPreviewFor] = useState<Delivery | null>(null);
+  // In-flight gate for the Download CSV button; cleared in `finally`
+  // so a failed download still re-enables the button.
+  const [downloadingCsv, setDownloadingCsv] = useState(false);
 
   // Active filter state (what's actually applied to the query)
   const [status, setStatus] = useState<string>("");
@@ -121,18 +124,28 @@ export default function WebhookSubscriptionDetail() {
   const [cursors, setCursors] = useState<(number | undefined)[]>([undefined]);
   const cursor = cursors[cursors.length - 1];
 
-  const queryParams = useMemo(() => {
+  // Filter-only params shared between the JSON list query and the
+  // Download CSV button — keeps the export honouring exactly what the
+  // admin is currently viewing (status / event type / date range).
+  // Pagination params (limit / cursor) are deliberately NOT included
+  // here: the CSV streams the entire filtered set, not just one page.
+  const filterParams = useMemo(() => {
     const p = new URLSearchParams();
-    p.set("limit", String(PAGE_SIZE));
     if (status) p.set("status", status);
     if (eventType.trim()) p.set("eventType", eventType.trim());
     const sinceIso = localToIso(since);
     const untilIso = localToIso(until);
     if (sinceIso) p.set("since", sinceIso);
     if (untilIso) p.set("until", untilIso);
+    return p.toString();
+  }, [status, eventType, since, until]);
+
+  const queryParams = useMemo(() => {
+    const p = new URLSearchParams(filterParams);
+    p.set("limit", String(PAGE_SIZE));
     if (cursor != null) p.set("cursor", String(cursor));
     return p.toString();
-  }, [status, eventType, since, until, cursor]);
+  }, [filterParams, cursor]);
 
   const detail = useQuery<{
     subscription: Subscription; rows: Delivery[]; nextCursor: number | null;
@@ -167,6 +180,47 @@ export default function WebhookSubscriptionDetail() {
     ),
     enabled: previewFor !== null && Number.isInteger(previewFor.id) && previewFor.id > 0,
   });
+
+  // Triggers a browser download of the filtered delivery feed using
+  // the same filterParams as the JSON list query.
+  async function downloadCsv(): Promise<void> {
+    if (downloadingCsv) return;
+    setDownloadingCsv(true);
+    try {
+      const path = `/public-api/webhooks/${subId}/deliveries.csv${
+        filterParams ? `?${filterParams}` : ""
+      }`;
+      const r = await authFetch(`${API}${path}`);
+      if (!r.ok) {
+        let msg: string;
+        try {
+          const body = await r.json();
+          msg = body?.error || `Request failed (${r.status})`;
+        } catch {
+          msg = `Request failed (${r.status})`;
+        }
+        throw new Error(msg);
+      }
+      const blob = await r.blob();
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement("a");
+      a.href = url;
+      const stamp = new Date().toISOString().slice(0, 10);
+      a.download = `webhook-${subId}-deliveries-${stamp}.csv`;
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      URL.revokeObjectURL(url);
+    } catch (e) {
+      toast({
+        title: "Failed to export CSV",
+        description: (e as Error).message,
+        variant: "destructive",
+      });
+    } finally {
+      setDownloadingCsv(false);
+    }
+  }
 
   const redeliver = useMutation({
     mutationFn: (deliveryId: number) =>
@@ -338,7 +392,7 @@ export default function WebhookSubscriptionDetail() {
                 data-testid="input-filter-until"
               />
             </div>
-            <div className="flex items-end">
+            <div className="flex items-end gap-2">
               <Button
                 variant="ghost"
                 size="sm"
@@ -348,6 +402,21 @@ export default function WebhookSubscriptionDetail() {
               >
                 <X className="h-4 w-4 mr-1" />
                 Clear
+              </Button>
+              <Button
+                variant="outline"
+                size="sm"
+                onClick={downloadCsv}
+                disabled={downloadingCsv}
+                title={
+                  hasActiveFilters
+                    ? "Export the currently-filtered deliveries as CSV"
+                    : "Export every delivery for this subscription as CSV"
+                }
+                data-testid="button-download-deliveries-csv"
+              >
+                <Download className="h-4 w-4 mr-1" />
+                {downloadingCsv ? "Downloading…" : "Download CSV"}
               </Button>
             </div>
           </div>

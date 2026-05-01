@@ -35,7 +35,8 @@ import {
   createSubscription, listSubscriptions, deactivateSubscription,
   updateSubscription,
   emitEvent, flushPending, bootstrapWebhooks, retryDelivery, retryDeliveriesBulk, getDelivery,
-  getSubscription, listDeliveriesForSubscription, redeliverDelivery, replayDelivery,
+  getSubscription, listDeliveriesForSubscription, streamDeliveriesForSubscription,
+  redeliverDelivery, replayDelivery,
   redactSensitivePayloadFields, redactSensitiveJsonBody, stripDeliveryListBodyFields,
   getDeliveryBodyRetentionStats,
   getDeliveryBodyPurgeHistory,
@@ -2133,6 +2134,106 @@ router.get(
     );
     const safeRows = stripDeliveryListBodyFields(rows as Array<Record<string, unknown>>);
     res.json({ subscription: sub, rows: safeRows, nextCursor, limit });
+  }
+);
+
+// Streaming CSV export of the filtered delivery feed. Same RBAC and
+// filter shape as GET /public-api/webhooks/:id/deliveries; rows are
+// pulled in batches and flushed straight to the response so a
+// multi-thousand-row export never materialises in API memory.
+router.get(
+  "/public-api/webhooks/:id/deliveries.csv",
+  requireAuth,
+  requireRole("org_admin", "super_admin", "branch_admin"),
+  async (req, res, next) => {
+    if (!/^\d+$/.test(String(req.params.id))) { next(); return; }
+    const scope = resolveRequestBranchScope(req);
+    const subId = Number(req.params.id);
+    const sub = await getSubscription(orgIdOf(req), subId, scope);
+    if (!sub) { res.status(404).json({ error: "not_found" }); return; }
+
+    const status = typeof req.query.status === "string" ? req.query.status : undefined;
+    const eventType = typeof req.query.eventType === "string" ? req.query.eventType : undefined;
+    const since = typeof req.query.since === "string" ? req.query.since : undefined;
+    const until = typeof req.query.until === "string" ? req.query.until : undefined;
+
+    // RFC-4180 escape + spreadsheet-formula-injection neutraliser.
+    // OWASP CSV-injection guidance: a leading =, +, -, @, tab, or CR
+    // can be interpreted as a formula by Excel / LibreOffice / Google
+    // Sheets. `last_error` (and to a lesser extent event_id /
+    // event_type) can carry externally-supplied partner text, and the
+    // BOM here explicitly opts users into Excel auto-detection — so
+    // we prefix any cell starting with a dangerous char with a
+    // single quote and quote the cell defensively. The single quote
+    // is stripped by Excel on display but disables formula parsing.
+    const FORMULA_LEADERS = /^[=+\-@\t\r]/;
+    const csvCell = (val: unknown): string => {
+      let s = val == null ? "" : String(val);
+      const dangerous = FORMULA_LEADERS.test(s);
+      if (dangerous) s = "'" + s;
+      if (dangerous || s.includes(",") || s.includes('"') || s.includes("\n") || s.includes("\r")) {
+        return '"' + s.replace(/"/g, '""') + '"';
+      }
+      return s;
+    };
+
+    // Short-circuit the cursor loop the moment the client disconnects
+    // (res.writableEnded only flips after end()).
+    let clientGone = false;
+    req.on("close", () => { clientGone = true; });
+
+    // Respect Node writable-stream backpressure — a slow client
+    // shouldn't grow the API process heap.
+    function writeChunk(chunk: string): Promise<void> {
+      return new Promise((resolve) => {
+        if (res.write(chunk)) resolve();
+        else res.once("drain", () => resolve());
+      });
+    }
+
+    res.setHeader("Content-Type", "text/csv; charset=utf-8");
+    const stamp = new Date().toISOString().slice(0, 10);
+    res.setHeader(
+      "Content-Disposition",
+      `attachment; filename="webhook-${subId}-deliveries-${stamp}.csv"`,
+    );
+    // UTF-8 BOM so Excel auto-detects encoding for non-Latin error strings.
+    const header = [
+      "id", "subscription_id", "event_id", "event_type", "status",
+      "attempts", "response_code", "created_at", "next_attempt_at",
+      "delivered_at", "last_error",
+    ].join(",");
+    await writeChunk("\uFEFF" + header + "\n");
+
+    for await (const batch of streamDeliveriesForSubscription(
+      orgIdOf(req), subId,
+      {
+        ...(status !== undefined ? { status } : {}),
+        ...(eventType !== undefined ? { eventType } : {}),
+        ...(since !== undefined ? { since } : {}),
+        ...(until !== undefined ? { until } : {}),
+      },
+    )) {
+      if (clientGone || res.writableEnded) return;
+      const lines: string[] = [];
+      for (const row of batch) {
+        lines.push([
+          row.id,
+          row.subscription_id,
+          csvCell(row.event_id),
+          csvCell(row.event_type),
+          csvCell(row.status),
+          row.attempts,
+          row.response_code ?? "",
+          row.created_at,
+          row.next_attempt_at ?? "",
+          row.delivered_at ?? "",
+          csvCell(row.last_error),
+        ].join(","));
+      }
+      await writeChunk(lines.join("\n") + "\n");
+    }
+    res.end();
   }
 );
 

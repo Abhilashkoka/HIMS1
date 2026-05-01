@@ -1261,6 +1261,142 @@ export async function listDeliveriesForSubscription(
 }
 
 /**
+ * Streaming companion to `listDeliveriesForSubscription` for the
+ * "Download CSV" button on /admin/webhooks/:id (Task #186). Yields
+ * deliveries in batches (newest-first) so a multi-thousand-row export
+ * doesn't materialise the whole table in API memory before the route
+ * starts writing the response.
+ *
+ * Filter shape mirrors `ListDeliveriesOptions` (status / eventType /
+ * since / until). The caller MUST first verify the subscription is in
+ * scope via `getSubscription` (this function only enforces the org_id
+ * boundary in SQL, not branch scope — same contract as
+ * `listDeliveriesForSubscription`).
+ *
+ * Pagination keys off the primary-key `id` (descending), the same
+ * column the JSON list endpoint paginates on, so the existing
+ * `webhook_deliv_subevent_uq` / PK indexes drive each batch in
+ * O(log n) time. A defensive batch cap protects against a runaway
+ * cursor pinning the API process if a future schema change broke the
+ * monotonic id assumption.
+ */
+export interface StreamDeliveriesFilter {
+  status?: string;
+  eventType?: string;
+  since?: string;
+  until?: string;
+  batchSize?: number;
+}
+export async function* streamDeliveriesForSubscription(
+  orgId: number,
+  subscriptionId: number,
+  opts: StreamDeliveriesFilter = {},
+): AsyncGenerator<Array<{
+  id: number;
+  subscription_id: number;
+  event_id: string;
+  event_type: string;
+  status: string;
+  attempts: number;
+  response_code: number | null;
+  last_error: string | null;
+  next_attempt_at: string | null;
+  delivered_at: string | null;
+  created_at: string;
+}>> {
+  await bootstrapWebhooks();
+  const batchSize = Math.min(Math.max(Number(opts.batchSize) || 500, 1), 1000);
+
+  const statusRaw = typeof opts.status === "string" ? opts.status.trim().toLowerCase() : "";
+  const statusClause = ALLOWED_DELIVERY_STATUSES.has(statusRaw)
+    ? sql`AND status = ${statusRaw}`
+    : sql``;
+
+  const eventQ = typeof opts.eventType === "string" ? opts.eventType.trim() : "";
+  const eventClause = eventQ
+    ? sql`AND event_type ILIKE ${"%" + eventQ + "%"}`
+    : sql``;
+
+  const since = parseIsoOrNull(opts.since);
+  const until = parseIsoOrNull(opts.until);
+  const sinceClause = since ? sql`AND created_at >= ${since.toISOString()}::timestamptz` : sql``;
+  const untilClause = until ? sql`AND created_at <= ${until.toISOString()}::timestamptz` : sql``;
+
+  let beforeId: number | null = null;
+  // Hard ceiling on iteration count — far above any realistic single
+  // subscription feed, but defends against a runaway loop.
+  const MAX_BATCHES = 10000;
+  // Explicit row type avoids implicit-any inside the async generator.
+  type DeliveryDbRow = {
+    id: number | string;
+    subscription_id: number | string;
+    event_id: string;
+    event_type: string;
+    status: string;
+    attempts: number | string;
+    response_code: number | null;
+    last_error: string | null;
+    next_attempt_at: string | Date | null;
+    delivered_at: string | Date | null;
+    created_at: string | Date;
+  };
+  for (let i = 0; i < MAX_BATCHES; i++) {
+    const cursorClause: SQL = beforeId !== null
+      ? sql`AND id < ${beforeId}`
+      : sql``;
+    const r = await db.execute(sql`
+      SELECT id, subscription_id, event_id, event_type, status,
+             attempts, response_code, last_error,
+             next_attempt_at, delivered_at, created_at
+      FROM webhook_deliveries
+      WHERE subscription_id = ${subscriptionId}
+        AND subscription_id IN (SELECT id FROM webhook_subscriptions WHERE org_id = ${orgId})
+        ${statusClause}
+        ${eventClause}
+        ${sinceClause}
+        ${untilClause}
+        ${cursorClause}
+      ORDER BY id DESC
+      LIMIT ${batchSize}
+    `);
+    const rows: DeliveryDbRow[] = (r as unknown as { rows: DeliveryDbRow[] }).rows;
+    if (rows.length === 0) break;
+    yield rows.map((row: DeliveryDbRow) => ({
+      id: Number(row.id),
+      subscription_id: Number(row.subscription_id),
+      event_id: row.event_id,
+      event_type: row.event_type,
+      status: row.status,
+      attempts: Number(row.attempts ?? 0),
+      response_code: row.response_code == null ? null : Number(row.response_code),
+      last_error: row.last_error ?? null,
+      next_attempt_at: row.next_attempt_at == null
+        ? null
+        : row.next_attempt_at instanceof Date
+          ? row.next_attempt_at.toISOString()
+          : new Date(row.next_attempt_at).toISOString(),
+      delivered_at: row.delivered_at == null
+        ? null
+        : row.delivered_at instanceof Date
+          ? row.delivered_at.toISOString()
+          : new Date(row.delivered_at).toISOString(),
+      created_at: row.created_at instanceof Date
+        ? row.created_at.toISOString()
+        : new Date(row.created_at).toISOString(),
+    }));
+    if (rows.length < batchSize) break;
+    beforeId = Number(rows[rows.length - 1]!.id);
+    if (i === MAX_BATCHES - 1) {
+      console.error(
+        `[Webhooks] streamDeliveriesForSubscription hit MAX_BATCHES=${MAX_BATCHES} `
+          + `(orgId=${orgId} subscriptionId=${subscriptionId} lastBeforeId=${beforeId}); `
+          + `export was truncated.`,
+      );
+    }
+  }
+}
+
+/**
  * Re-queue a FAILED delivery for another attempt. Resets status to
  * 'retry', next_attempt_at to NOW(), and clears the previous error so
  * the flusher will pick it up on the next tick.
