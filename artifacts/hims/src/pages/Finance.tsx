@@ -1951,6 +1951,31 @@ function VendorPaymentsTab() {
     reload(); reloadDetail();
   };
 
+  // Task #780: void an advance AND auto-reverse every settlement journal it
+  // produced, in one transaction. Only offered for advances that already have
+  // settlements — for plain advances the regular void button is sufficient.
+  const voidWithReversals = async (id: number, settlementCount: number, settledAmount: number) => {
+    const ok = window.confirm(
+      `This will reverse ALL ${settlementCount} settlement entr${settlementCount === 1 ? "y" : "ies"} (totalling ${formatINR(settledAmount)}), restore each linked invoice's outstanding balance, and then reverse the original advance journal — all in a single transaction.\n\nThis cannot be undone. Continue?`,
+    );
+    if (!ok) return;
+    const reason = window.prompt("Reason for voiding this advance and reversing all settlements? (min 5 chars)");
+    if (!reason || reason.trim().length < 5) return;
+    setBusy(true); setErrorMsg(null);
+    const r = await authFetch(`${API}/api/finance/vendor-payments/${id}/void-with-reversals`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json", Authorization: `Bearer ${accessToken}` },
+      body: JSON.stringify({ reason }),
+    });
+    setBusy(false);
+    if (!r.ok) {
+      try { const j = await r.json(); setErrorMsg(`${j.error || "Void & reverse failed"}${j.details ? ": " + j.details.join("; ") : ""}`); }
+      catch { setErrorMsg("Void & reverse failed"); }
+      return;
+    }
+    reload(); reloadDetail();
+  };
+
   const createAdvance = async () => {
     setBusy(true); setErrorMsg(null);
     const gross = parseFloat(advForm.gross_amount);
@@ -2242,9 +2267,28 @@ function VendorPaymentsTab() {
             <p className="text-sm text-gray-400 italic">No journal entry yet — approve to post the cash/bank journal.</p>
           )}
 
-          <div className="flex gap-2">
+          <div className="flex gap-2 flex-wrap">
             {detail.status === 'draft' && <button disabled={busy} onClick={() => approve(detail.id)} className="px-3 py-1.5 text-sm bg-green-600 text-white rounded disabled:opacity-40">Approve & Post Journal</button>}
-            {detail.status === 'approved' && <button disabled={busy} onClick={() => voidPayment(detail.id)} className="px-3 py-1.5 text-sm bg-red-600 text-white rounded disabled:opacity-40">Void Payment (reverse JE)</button>}
+            {/* Task #780: hide the plain void button for advances that already
+                have settlements — it would always error. Steer the operator
+                toward the explicit "Void & reverse all settlements" option. */}
+            {detail.status === 'approved' && !(detail.is_advance && (detail.advance_settlements_detail || []).length > 0) && (
+              <button disabled={busy} onClick={() => voidPayment(detail.id)} className="px-3 py-1.5 text-sm bg-red-600 text-white rounded disabled:opacity-40">Void Payment (reverse JE)</button>
+            )}
+            {detail.status === 'approved' && detail.is_advance && (detail.advance_settlements_detail || []).length > 0 && (
+              <button
+                disabled={busy}
+                onClick={() => voidWithReversals(
+                  detail.id,
+                  (detail.advance_settlements_detail || []).length,
+                  Number(detail.gross_amount || 0) - Number(detail.advance_outstanding ?? detail.gross_amount ?? 0),
+                )}
+                className="px-3 py-1.5 text-sm bg-red-700 text-white rounded disabled:opacity-40"
+                title="Reverse every settlement journal in reverse chronological order, then reverse the original advance — all in one transaction."
+              >
+                Void & reverse all settlements
+              </button>
+            )}
           </div>
         </div>
       )}

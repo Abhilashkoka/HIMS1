@@ -4150,6 +4150,375 @@ router.post("/finance/vendor-payments/:id/settle", requireAuth, requireRbac("fin
   }
 });
 
+// ─── Task #780: void an advance and reverse all of its settlement journals ──
+//
+// The plain /void endpoint refuses once any settlement was recorded against an
+// advance — operators were forced to manually reverse each settlement journal
+// before voiding. This endpoint does the whole unwind in one transaction:
+//   1. Reverse each settlement journal in reverse chronological order, restoring
+//      the linked invoice's outstanding balance (and reapplying the AP credit
+//      to the supplier's running balance).
+//   2. Reverse the original advance journal (mirrors the /void logic).
+//   3. Mark the payment voided, clear advance_settlements, zero advance_outstanding.
+// Every reversal entry is posted with source_module='vendor_payment_void' and
+// is_reversal=true; the audit trail captures every reversal id.
+router.post(
+  "/finance/vendor-payments/:id/void-with-reversals",
+  requireAuth,
+  requireRbac("finance", null, null, "approve"),
+  async (req, res) => {
+    const client = await pool.connect();
+    try {
+      const { orgId, branchId, userId } = getUser(req);
+      const id = parseInt(String(req.params.id));
+      if (!Number.isFinite(id)) return res.status(400).json({ error: "Invalid id" });
+      if (!(await ensureFinanceBranchAllowed(req, res, "fin_vendor_payments", id))) {
+        return;
+      }
+      const reason = (req.body?.reason || "").toString().trim();
+      if (!reason || reason.length < 5) {
+        return res.status(400).json({ error: "Reason is required (min 5 characters)" });
+      }
+
+      await client.query("BEGIN");
+      const lockRes = await client.query(
+        `SELECT * FROM fin_vendor_payments WHERE id = $1 AND org_id = $2 FOR UPDATE`,
+        [id, orgId],
+      );
+      if (lockRes.rows.length === 0) {
+        await client.query("ROLLBACK");
+        return res.status(404).json({ error: "Not found" });
+      }
+      const payment = lockRes.rows[0];
+      if (payment.is_advance !== true) {
+        await client.query("ROLLBACK");
+        return res.status(400).json({
+          error: "Only advance payments can be voided with reversals — use /void for regular vendor payments",
+        });
+      }
+      if (payment.status !== "approved") {
+        await client.query("ROLLBACK");
+        return res.status(400).json({ error: "Only approved payments can be voided" });
+      }
+      if (!payment.journal_entry_id) {
+        await client.query("ROLLBACK");
+        return res.status(400).json({ error: "Payment has no linked journal entry" });
+      }
+
+      // Parse the recorded settlements. The /settle path stores ONE row per
+      // (invoice, settle-call) but reuses the same journal_entry_id across
+      // every row that came from the same settle call. We must therefore
+      // group by journal_entry_id, reverse each JE exactly once, and restore
+      // every invoice linked to that JE in the same step.
+      let rawSettlements: any[] = [];
+      try {
+        rawSettlements = Array.isArray(payment.advance_settlements)
+          ? payment.advance_settlements
+          : (typeof payment.advance_settlements === "string"
+              ? JSON.parse(payment.advance_settlements)
+              : []);
+      } catch { rawSettlements = []; }
+      const settlements = rawSettlements
+        .map((s: any) => ({
+          invoice_id: Number(s.invoice_id),
+          amount: Number(s.amount || 0),
+          journal_entry_id: s.journal_entry_id != null ? Number(s.journal_entry_id) : null,
+          settled_at: s.settled_at ?? null,
+          settled_by: s.settled_by ?? null,
+        }))
+        .filter((s) => Number.isFinite(s.invoice_id) && s.invoice_id > 0 && s.amount > 0);
+
+      if (settlements.length === 0) {
+        await client.query("ROLLBACK");
+        return res.status(400).json({
+          error: "No settlements to reverse — use the regular void endpoint instead",
+        });
+      }
+
+      // Group by journal_entry_id. Settlements with no JE id are bucketed
+      // under the synthetic key "none" so we can refuse cleanly below.
+      type SettlementGroup = {
+        journal_entry_id: number | null;
+        latest_settled_at: number;
+        rows: typeof settlements;
+        total: number;
+      };
+      const groupMap = new Map<string, SettlementGroup>();
+      for (const s of settlements) {
+        const key = s.journal_entry_id != null ? String(s.journal_entry_id) : "none";
+        const ts = s.settled_at ? new Date(s.settled_at).getTime() : 0;
+        const existing = groupMap.get(key);
+        if (existing) {
+          existing.rows.push(s);
+          existing.total += s.amount;
+          if (ts > existing.latest_settled_at) existing.latest_settled_at = ts;
+        } else {
+          groupMap.set(key, {
+            journal_entry_id: s.journal_entry_id,
+            latest_settled_at: ts,
+            rows: [s],
+            total: s.amount,
+          });
+        }
+      }
+      // Refuse if any settlement has no JE link — it cannot be auto-reversed.
+      const orphanGroup = groupMap.get("none");
+      if (orphanGroup) {
+        await client.query("ROLLBACK");
+        const invIds = orphanGroup.rows.map((r) => r.invoice_id).join(", ");
+        return res.status(400).json({
+          error: `Settlement(s) against invoice(s) ${invIds} are missing a journal entry reference and cannot be auto-reversed`,
+        });
+      }
+      // Newest JE first.
+      const settlementGroups = Array.from(groupMap.values()).sort(
+        (a, b) => b.latest_settled_at - a.latest_settled_at,
+      );
+
+      const period = await getCurrentPeriod(orgId);
+      if (!period) {
+        await client.query("ROLLBACK");
+        return res.status(400).json({ error: "No open financial period" });
+      }
+
+      const settlementReversals: {
+        settlement_journal_entry_id: number;
+        reversal_journal_entry_id: number;
+        allocations: { invoice_id: number; amount: number }[];
+        total_amount: number;
+      }[] = [];
+      let totalSettlementAmount = 0;
+
+      // Step 1 — reverse each unique settlement journal exactly once and
+      // restore every invoice that the journal touched.
+      for (const group of settlementGroups) {
+        const settleJeRes = await client.query(
+          `SELECT * FROM fin_journal_entries WHERE id = $1 AND org_id = $2 FOR UPDATE`,
+          [group.journal_entry_id, orgId],
+        );
+        if (settleJeRes.rows.length === 0) {
+          await client.query("ROLLBACK");
+          return res.status(400).json({
+            error: `Settlement journal entry ${group.journal_entry_id} not found in this org`,
+          });
+        }
+        const settleJe = settleJeRes.rows[0];
+        if (settleJe.status !== "posted") {
+          await client.query("ROLLBACK");
+          return res.status(400).json({
+            error: `Settlement journal ${settleJe.entry_number} is already ${settleJe.status}; cannot reverse it twice — investigate manually`,
+          });
+        }
+
+        const settleLines = await client.query(
+          `SELECT * FROM fin_journal_lines WHERE journal_entry_id = $1 ORDER BY line_number`,
+          [group.journal_entry_id],
+        );
+
+        // Roll back account balances using the original line direction.
+        for (const l of settleLines.rows) {
+          const acct = await client.query(
+            `SELECT account_type FROM fin_account_master WHERE id = $1`,
+            [l.account_id],
+          );
+          if (acct.rows.length === 0) continue;
+          const t = acct.rows[0].account_type;
+          const debit = Number(l.debit_amount || 0);
+          const credit = Number(l.credit_amount || 0);
+          const origChange = ["asset", "expense"].includes(t) ? (debit - credit) : (credit - debit);
+          await client.query(
+            `UPDATE fin_account_master SET current_balance = current_balance - $1, updated_at = NOW() WHERE id = $2`,
+            [origChange, l.account_id],
+          );
+        }
+
+        // Post one reversal entry covering all invoices in this settle call.
+        const invoiceList = group.rows.map((r) => r.invoice_id).join(", ");
+        const revNumber = await getNextEntryNumber(orgId, settleJe.branch_id ?? branchId);
+        const revRes = await client.query(
+          `INSERT INTO fin_journal_entries
+             (org_id, branch_id, entry_number, entry_date, period_id, entry_type, narration,
+              total_debit, total_credit, status, source_module, source_id, is_reversal,
+              prepared_by, approved_by, posted_at, created_by)
+           VALUES ($1,$2,$3,CURRENT_DATE,$4,$5,$6,$7,$8,'posted','vendor_payment_void',$9,true,$10,$10,NOW(),$10)
+           RETURNING id`,
+          [
+            orgId, settleJe.branch_id ?? branchId, revNumber, period.id, settleJe.entry_type,
+            `Reversal of ${settleJe.entry_number}: settlement of advance ${payment.payment_number} against invoice(s) ${invoiceList} undone (${reason})`,
+            settleJe.total_debit, settleJe.total_credit, payment.id, userId,
+          ],
+        );
+        const revId = revRes.rows[0].id;
+        for (const l of settleLines.rows) {
+          await client.query(
+            `INSERT INTO fin_journal_lines (journal_entry_id, line_number, account_id, debit_amount, credit_amount, narration)
+             VALUES ($1,$2,$3,$4,$5,$6)`,
+            [revId, l.line_number, l.account_id, l.credit_amount, l.debit_amount, `Reversal: ${l.narration || ""}`],
+          );
+        }
+        await client.query(
+          `UPDATE fin_journal_entries SET status='reversed', reversed_by=$1, updated_at=NOW() WHERE id=$2`,
+          [revId, settleJe.id],
+        );
+
+        // Restore each invoice that this settle call touched. Aggregate
+        // allocations defensively in case the same invoice appears twice
+        // inside one settle call.
+        const perInvoice = new Map<number, number>();
+        for (const r of group.rows) {
+          perInvoice.set(r.invoice_id, (perInvoice.get(r.invoice_id) || 0) + r.amount);
+        }
+        const allocations: { invoice_id: number; amount: number }[] = [];
+        for (const [invoiceId, amount] of perInvoice.entries()) {
+          allocations.push({ invoice_id: invoiceId, amount });
+          const invRes = await client.query(
+            `SELECT amount_paid, amount_outstanding, total_amount, net_payable
+               FROM fin_purchase_invoices
+              WHERE id = $1 AND org_id = $2
+                AND branch_id IS NOT DISTINCT FROM $3
+              FOR UPDATE`,
+            [invoiceId, orgId, payment.branch_id],
+          );
+          // A settlement record always points at an invoice that existed in
+          // the same branch when the settle journal was posted; if it has
+          // since vanished or moved branches, we must NOT silently skip the
+          // restore — that would leave the books inconsistent. Fail hard so
+          // the operator can investigate.
+          if (invRes.rows.length === 0) {
+            await client.query("ROLLBACK");
+            return res.status(409).json({
+              error: `Linked invoice ${invoiceId} (settled via JE ${settleJe.entry_number}) is no longer accessible in this branch — cannot restore its outstanding balance. Investigate manually before voiding.`,
+            });
+          }
+          const row = invRes.rows[0];
+          const newPaid = Math.max(0, Number(row.amount_paid || 0) - amount);
+          const newOutstanding = Number(row.amount_outstanding || 0) + amount;
+          const newStatus = newPaid <= 0.01 ? "approved" : "partially_paid";
+          await client.query(
+            `UPDATE fin_purchase_invoices
+                SET amount_paid = $1, amount_outstanding = $2, status = $3, updated_by = $4, updated_at = NOW()
+              WHERE id = $5`,
+            [newPaid, newOutstanding, newStatus, userId, invoiceId],
+          );
+        }
+
+        settlementReversals.push({
+          settlement_journal_entry_id: settleJe.id,
+          reversal_journal_entry_id: revId,
+          allocations,
+          total_amount: group.total,
+        });
+        totalSettlementAmount += group.total;
+      }
+
+      // Step 2 — restore the supplier's outstanding (settle had reduced it).
+      if (totalSettlementAmount > 0) {
+        try {
+          await client.query(
+            `UPDATE fin_suppliers SET current_outstanding = COALESCE(current_outstanding,0) + $1, updated_at = NOW() WHERE id = $2`,
+            [totalSettlementAmount, payment.supplier_id],
+          );
+        } catch {}
+      }
+
+      // Step 3 — reverse the original advance journal (mirrors the /void logic).
+      const orig = await client.query(`SELECT * FROM fin_journal_entries WHERE id = $1`, [payment.journal_entry_id]);
+      if (orig.rows.length === 0 || orig.rows[0].status !== "posted") {
+        await client.query("ROLLBACK");
+        return res.status(400).json({ error: "Linked advance journal entry is not in a reversible state" });
+      }
+      const origLines = await client.query(
+        `SELECT * FROM fin_journal_lines WHERE journal_entry_id = $1 ORDER BY line_number`,
+        [payment.journal_entry_id],
+      );
+      for (const l of origLines.rows) {
+        const acct = await client.query(`SELECT account_type FROM fin_account_master WHERE id = $1`, [l.account_id]);
+        if (acct.rows.length === 0) continue;
+        const t = acct.rows[0].account_type;
+        const debit = Number(l.debit_amount || 0);
+        const credit = Number(l.credit_amount || 0);
+        const origChange = ["asset", "expense"].includes(t) ? (debit - credit) : (credit - debit);
+        await client.query(
+          `UPDATE fin_account_master SET current_balance = current_balance - $1, updated_at = NOW() WHERE id = $2`,
+          [origChange, l.account_id],
+        );
+      }
+
+      const advRevNumber = await getNextEntryNumber(orgId, payment.branch_id ?? branchId);
+      const advRevRes = await client.query(
+        `INSERT INTO fin_journal_entries
+           (org_id, branch_id, entry_number, entry_date, period_id, entry_type, narration,
+            total_debit, total_credit, status, source_module, source_id, is_reversal,
+            prepared_by, approved_by, posted_at, created_by)
+         VALUES ($1,$2,$3,CURRENT_DATE,$4,$5,$6,$7,$8,'posted','vendor_payment_void',$9,true,$10,$10,NOW(),$10)
+         RETURNING id`,
+        [
+          orgId, payment.branch_id ?? branchId, advRevNumber, period.id, orig.rows[0].entry_type,
+          `Reversal of ${orig.rows[0].entry_number}: voided advance ${payment.payment_number} after reversing ${settlementReversals.length} settlement(s) (${reason})`,
+          orig.rows[0].total_debit, orig.rows[0].total_credit, payment.id, userId,
+        ],
+      );
+      const advRevId = advRevRes.rows[0].id;
+      for (const l of origLines.rows) {
+        await client.query(
+          `INSERT INTO fin_journal_lines (journal_entry_id, line_number, account_id, debit_amount, credit_amount, narration)
+           VALUES ($1,$2,$3,$4,$5,$6)`,
+          [advRevId, l.line_number, l.account_id, l.credit_amount, l.debit_amount, `Reversal: ${l.narration || ""}`],
+        );
+      }
+      await client.query(
+        `UPDATE fin_journal_entries SET status='reversed', reversed_by=$1, updated_at=NOW() WHERE id=$2`,
+        [advRevId, payment.journal_entry_id],
+      );
+
+      // Step 4 — mark the payment voided, drop settlements, zero outstanding.
+      const reversedIds = settlementReversals.map((r) => `JE#${r.settlement_journal_entry_id}→JE#${r.reversal_journal_entry_id}`).join(", ");
+      const noteSuffix = `Voided with reversals: ${reason} | Reversed settlements: ${reversedIds || "none"} | Advance JE reversal: JE#${advRevId}`;
+      const updated = await client.query(
+        `UPDATE fin_vendor_payments
+            SET status = 'voided',
+                advance_outstanding = 0,
+                advance_settlements = '[]'::jsonb,
+                updated_by = $1,
+                updated_at = NOW(),
+                notes = COALESCE(notes,'') || E'\n' || $2
+          WHERE id = $3
+          RETURNING *`,
+        [userId, noteSuffix, id],
+      );
+
+      await client.query("COMMIT");
+
+      await logAuditTrail(req, {
+        entityType: "vendor_payment",
+        entityId: id,
+        action: "void_with_reversals",
+        changeReason: reason,
+        metadata: {
+          settlement_reversals: settlementReversals,
+          total_settlement_amount: totalSettlementAmount,
+          advance_journal_entry_id: payment.journal_entry_id,
+          advance_reversal_journal_entry_id: advRevId,
+        },
+      }).catch(() => {});
+
+      const detail = await loadPaymentJournalDetail(id, orgId);
+      res.json({
+        ...updated.rows[0],
+        reversal_journal_entry_id: advRevId,
+        settlement_reversals: settlementReversals,
+        detail,
+      });
+    } catch (e: any) {
+      try { await client.query("ROLLBACK"); } catch {}
+      const status = e?.statusCode || 500;
+      res.status(status).json({ error: e.message, details: e.details });
+    } finally {
+      client.release();
+    }
+  },
+);
+
 
 // ═══════════════════════════════════════════════════════
 // PAYROLL
