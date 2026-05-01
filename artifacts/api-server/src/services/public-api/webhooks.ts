@@ -563,6 +563,23 @@ export async function bootstrapWebhooks(): Promise<void> {
       ADD COLUMN IF NOT EXISTS consecutive_failures INTEGER NOT NULL DEFAULT 0;
     ALTER TABLE webhook_filter_rescue_purge_state
       ADD COLUMN IF NOT EXISTS streak_started_at    TIMESTAMPTZ;
+
+    -- Task #255: admin-editable overrides for the delivery-body purger
+    -- knobs that previously required redeploying with a new env var.
+    -- Singleton row keyed on id=1; columns are nullable so an unset
+    -- override falls back to the env var (or the compiled-in default).
+    -- Today only the per-tick batch cap is editable; the table is
+    -- shaped so future overrides (interval, retention) can be added
+    -- without another migration.
+    CREATE TABLE IF NOT EXISTS webhook_purge_settings (
+      id                           INTEGER PRIMARY KEY DEFAULT 1,
+      delivery_body_batch_override INTEGER,
+      updated_at                   TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+      updated_by                   INTEGER,
+      CONSTRAINT webhook_purge_settings_singleton CHECK (id = 1)
+    );
+    INSERT INTO webhook_purge_settings (id) VALUES (1)
+      ON CONFLICT (id) DO NOTHING;
   `);
 
   // Functional index on auth_branches(lower(name)) — companion to the
@@ -2667,6 +2684,13 @@ export function startWebhookFlusher(intervalMs = 15_000): void {
 export const DEFAULT_WEBHOOK_DELIVERY_BODY_RETENTION_DAYS = 30;
 export const DEFAULT_WEBHOOK_DELIVERY_BODY_PURGE_INTERVAL_MS = 60 * 60 * 1000;
 export const DEFAULT_WEBHOOK_DELIVERY_BODY_PURGE_BATCH = 5000;
+// Task #255 — safe bounds the admin UI editor enforces and the
+// resolver clamps to. The lower bound keeps a misclick from setting
+// the cap to 0/1 and silently halting the purger; the upper bound
+// matches the existing env-var hard ceiling so an in-DB override
+// can never raise the cap above what an env-var operator could.
+export const MIN_DELIVERY_BODY_PURGE_BATCH = 100;
+export const MAX_DELIVERY_BODY_PURGE_BATCH = 50_000;
 
 function readRetentionDays(): number {
   const raw = process.env["WEBHOOK_DELIVERY_BODY_RETENTION_DAYS"];
@@ -2674,11 +2698,204 @@ function readRetentionDays(): number {
   if (!Number.isFinite(n) || n <= 0) return DEFAULT_WEBHOOK_DELIVERY_BODY_RETENTION_DAYS;
   return Math.floor(n);
 }
-function readPurgeBatch(): number {
+
+function readPurgeBatchEnv(): number | null {
   const raw = process.env["WEBHOOK_DELIVERY_BODY_PURGE_BATCH"];
+  if (raw === undefined || raw === "") return null;
   const n = Number(raw);
-  if (!Number.isFinite(n) || n <= 0) return DEFAULT_WEBHOOK_DELIVERY_BODY_PURGE_BATCH;
-  return Math.min(Math.floor(n), 50_000);
+  if (!Number.isFinite(n) || n <= 0) return null;
+  return Math.min(Math.floor(n), MAX_DELIVERY_BODY_PURGE_BATCH);
+}
+
+// Task #255 — admin-editable override for the per-tick batch cap.
+// We read the singleton settings row directly each call but cache the
+// result for a short window so the hot purger path doesn't hammer the
+// DB. The cache TTL is intentionally short (30s) so an admin tweak
+// from the Webhooks page takes effect well within a single tick of
+// the default 1h purge interval without restarting the API.
+const PURGE_BATCH_CACHE_TTL_MS = 30_000;
+let purgeBatchOverrideCache: { value: number | null; loadedAt: number } | null = null;
+
+/**
+ * Test-only: clear the cached override so a unit test can flip the
+ * stored value and observe the next read pick it up immediately. The
+ * production path relies on the 30s TTL above.
+ */
+export function _resetDeliveryBodyPurgeBatchCacheForTests(): void {
+  purgeBatchOverrideCache = null;
+}
+
+async function readDeliveryBodyPurgeBatchOverride(): Promise<number | null> {
+  const now = Date.now();
+  if (
+    purgeBatchOverrideCache !== null
+    && now - purgeBatchOverrideCache.loadedAt < PURGE_BATCH_CACHE_TTL_MS
+  ) {
+    return purgeBatchOverrideCache.value;
+  }
+  try {
+    const r = await db.execute(sql`
+      SELECT delivery_body_batch_override
+        FROM webhook_purge_settings
+        WHERE id = 1
+    `);
+    const row = (r as unknown as {
+      rows: { delivery_body_batch_override: number | string | null }[];
+    }).rows[0];
+    const raw = row?.delivery_body_batch_override;
+    let value: number | null = null;
+    if (raw !== null && raw !== undefined) {
+      const n = Number(raw);
+      if (Number.isFinite(n) && n > 0) {
+        // Defensive clamp: even though the PUT validates, a hand-edited
+        // row could fall outside [MIN, MAX]. Keep the cap honest.
+        value = Math.min(
+          Math.max(Math.floor(n), MIN_DELIVERY_BODY_PURGE_BATCH),
+          MAX_DELIVERY_BODY_PURGE_BATCH,
+        );
+      }
+    }
+    purgeBatchOverrideCache = { value, loadedAt: now };
+    return value;
+  } catch (e) {
+    // Best-effort: if the lookup fails (table not yet bootstrapped on
+    // a fresh deployment, transient connection blip) we fall back to
+    // the env var / compiled default rather than crashing the purger.
+    console.error("[Webhooks] failed to read purge batch override:", e);
+    return null;
+  }
+}
+
+/**
+ * Resolve the effective per-tick batch cap the purger should use on
+ * its next run. Precedence: admin override (if set) → env var → the
+ * compiled-in default. Surfaced to the admin Webhooks page as
+ * `batchCap` on the trend chart, so the reference line and "near
+ * cap" highlight stay in sync with whatever the purger is actually
+ * using.
+ */
+export async function resolveDeliveryBodyPurgeBatch(): Promise<number> {
+  const override = await readDeliveryBodyPurgeBatchOverride();
+  if (override !== null) return override;
+  return readPurgeBatchEnv() ?? DEFAULT_WEBHOOK_DELIVERY_BODY_PURGE_BATCH;
+}
+
+export interface DeliveryBodyPurgeBatchSetting {
+  /** The cap the purger will use on its next tick. */
+  effective: number;
+  /** Admin override stored in the DB, or null when unset. */
+  override: number | null;
+  /** Resolved env var value (after clamping), or null when unset/invalid. */
+  envValue: number | null;
+  /** Compiled-in default (used when neither override nor env are set). */
+  defaultValue: number;
+  /** Min/max bounds the editor and resolver enforce. */
+  min: number;
+  max: number;
+  /** When the override was last written (ISO), or null if never. */
+  updatedAt: string | null;
+  /** Auth user id of the last admin to write the override, or null. */
+  updatedBy: number | null;
+}
+
+export async function getDeliveryBodyPurgeBatchSetting(): Promise<DeliveryBodyPurgeBatchSetting> {
+  await bootstrapWebhooks();
+  const r = await db.execute(sql`
+    SELECT delivery_body_batch_override, updated_at, updated_by
+      FROM webhook_purge_settings
+      WHERE id = 1
+  `);
+  const row = (r as unknown as {
+    rows: {
+      delivery_body_batch_override: number | string | null;
+      updated_at: string | Date | null;
+      updated_by: number | string | null;
+    }[];
+  }).rows[0];
+  let override: number | null = null;
+  if (row?.delivery_body_batch_override != null) {
+    const n = Number(row.delivery_body_batch_override);
+    if (Number.isFinite(n) && n > 0) {
+      override = Math.min(
+        Math.max(Math.floor(n), MIN_DELIVERY_BODY_PURGE_BATCH),
+        MAX_DELIVERY_BODY_PURGE_BATCH,
+      );
+    }
+  }
+  const envValue = readPurgeBatchEnv();
+  const effective = override ?? envValue ?? DEFAULT_WEBHOOK_DELIVERY_BODY_PURGE_BATCH;
+  let updatedAt: string | null = null;
+  if (row?.updated_at) {
+    updatedAt = row.updated_at instanceof Date
+      ? row.updated_at.toISOString()
+      : new Date(row.updated_at).toISOString();
+  }
+  const updatedBy = row?.updated_by != null && Number.isFinite(Number(row.updated_by))
+    ? Number(row.updated_by)
+    : null;
+  return {
+    effective,
+    override,
+    envValue,
+    defaultValue: DEFAULT_WEBHOOK_DELIVERY_BODY_PURGE_BATCH,
+    min: MIN_DELIVERY_BODY_PURGE_BATCH,
+    max: MAX_DELIVERY_BODY_PURGE_BATCH,
+    updatedAt,
+    updatedBy,
+  };
+}
+
+export class InvalidPurgeBatchOverrideError extends Error {
+  readonly code = "invalid_purge_batch_override" as const;
+  constructor(message: string) {
+    super(message);
+    this.name = "InvalidPurgeBatchOverrideError";
+  }
+}
+
+/**
+ * Update (or clear, when `override` is null) the admin-editable
+ * per-tick batch cap. Validates the requested value against the
+ * declared [MIN, MAX] window so a bad PUT can't park the purger at
+ * 0 or accidentally raise the cap into the millions. Bumps the cache
+ * TTL so the next purger tick picks up the new value immediately
+ * instead of waiting up to 30 s.
+ */
+export async function setDeliveryBodyPurgeBatchOverride(opts: {
+  override: number | null;
+  actorUserId?: number | null;
+}): Promise<DeliveryBodyPurgeBatchSetting> {
+  await bootstrapWebhooks();
+  let nextOverride: number | null = null;
+  if (opts.override !== null && opts.override !== undefined) {
+    const n = Number(opts.override);
+    if (!Number.isFinite(n) || !Number.isInteger(n)) {
+      throw new InvalidPurgeBatchOverrideError(
+        "override must be an integer or null",
+      );
+    }
+    if (n < MIN_DELIVERY_BODY_PURGE_BATCH || n > MAX_DELIVERY_BODY_PURGE_BATCH) {
+      throw new InvalidPurgeBatchOverrideError(
+        `override must be between ${MIN_DELIVERY_BODY_PURGE_BATCH} and ${MAX_DELIVERY_BODY_PURGE_BATCH}`,
+      );
+    }
+    nextOverride = n;
+  }
+  const actor = opts.actorUserId != null && Number.isFinite(Number(opts.actorUserId))
+    ? Number(opts.actorUserId)
+    : null;
+  await db.execute(sql`
+    INSERT INTO webhook_purge_settings (id, delivery_body_batch_override, updated_at, updated_by)
+    VALUES (1, ${nextOverride}, NOW(), ${actor})
+    ON CONFLICT (id) DO UPDATE
+      SET delivery_body_batch_override = EXCLUDED.delivery_body_batch_override,
+          updated_at = EXCLUDED.updated_at,
+          updated_by = EXCLUDED.updated_by
+  `);
+  // Invalidate the cache so the next purger tick (and the GET that
+  // probably follows the PUT) immediately sees the new value.
+  purgeBatchOverrideCache = null;
+  return await getDeliveryBodyPurgeBatchSetting();
 }
 
 // Soft warning threshold (in bytes) for the un-purged response body +
@@ -2780,7 +2997,11 @@ export async function purgeOldDeliveryBodies(opts: {
 } = {}): Promise<{ cleared: number; retentionDays: number; bytesCleared: number }> {
   await bootstrapWebhooks();
   const retentionDays = opts.retentionDays ?? readRetentionDays();
-  const batch = opts.batch ?? readPurgeBatch();
+  // Task #255: prefer the admin-editable override stored in
+  // webhook_purge_settings, fall back to the env var, then to the
+  // compiled default. The resolver caches the override so this is a
+  // cheap call on the hot tick path.
+  const batch = opts.batch ?? await resolveDeliveryBodyPurgeBatch();
   const startedAt = Date.now();
   let cleared = 0;
   let bytesCleared = 0;
@@ -3032,7 +3253,10 @@ export async function getDeliveryBodyPurgeHistory(
   }).rows;
   return {
     cap: PURGE_RUNS_HISTORY_CAP,
-    batchCap: readPurgeBatch(),
+    // Task #255: report the resolved cap (admin override → env → default)
+    // so the trend chart's reference line and "near cap" highlight react
+    // to whatever the purger is actually using on its next tick.
+    batchCap: await resolveDeliveryBodyPurgeBatch(),
     runs: rows.map((row) => ({
       ranAt: row.ran_at instanceof Date
         ? row.ran_at.toISOString()

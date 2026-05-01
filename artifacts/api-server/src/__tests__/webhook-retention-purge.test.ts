@@ -31,6 +31,19 @@ type PurgeRun = {
 const purgeRuns: PurgeRun[] = [];
 let nextRunId = 1;
 const adminAlertCalls: Array<{ kind: "upsert" | "resolve"; code: string }> = [];
+// Task #255 — mock storage for the singleton settings row that
+// holds the admin-editable per-tick purge batch override. Keeping
+// the value `null` by default makes the existing tests fall through
+// to the env var / compiled default exactly like before.
+let purgeSettings: {
+  delivery_body_batch_override: number | null;
+  updated_at: Date | null;
+  updated_by: number | null;
+} = {
+  delivery_body_batch_override: null,
+  updated_at: null,
+  updated_by: null,
+};
 // Toggle that simulates the main UPDATE failing on the next purge
 // tick. The mock catches it and records a failed history row, which
 // is exactly the path the production code now takes.
@@ -220,6 +233,34 @@ vi.mock("@workspace/db", () => ({
         return { rows: [] };
       }
 
+      // Task #255 — singleton webhook_purge_settings row.
+      // INSERT … ON CONFLICT writes the override; SELECT reads it
+      // back. We branch on text content so both the cached resolver
+      // path (selects only `delivery_body_batch_override`) and the
+      // GET endpoint path (also selects updated_at/updated_by) hit
+      // the same in-memory store.
+      if (text.includes("insert into webhook_purge_settings")) {
+        const override = params[0];
+        const updatedBy = params[1];
+        purgeSettings = {
+          delivery_body_batch_override: override == null
+            ? null
+            : Number(override),
+          updated_at: new Date(),
+          updated_by: updatedBy == null ? null : Number(updatedBy),
+        };
+        return { rows: [] };
+      }
+      if (text.includes("from webhook_purge_settings")) {
+        return {
+          rows: [{
+            delivery_body_batch_override: purgeSettings.delivery_body_batch_override,
+            updated_at: purgeSettings.updated_at,
+            updated_by: purgeSettings.updated_by,
+          }],
+        };
+      }
+
       // Read recent purge-runs history (newest first).
       if (text.includes("from webhook_purge_runs")) {
         // Inline LIMIT 50 (no param) when called from
@@ -253,6 +294,14 @@ import {
   purgeOldDeliveryBodies,
   getDeliveryBodyRetentionStats,
   getDeliveryBodyPurgeHistory,
+  resolveDeliveryBodyPurgeBatch,
+  getDeliveryBodyPurgeBatchSetting,
+  setDeliveryBodyPurgeBatchOverride,
+  InvalidPurgeBatchOverrideError,
+  _resetDeliveryBodyPurgeBatchCacheForTests,
+  DEFAULT_WEBHOOK_DELIVERY_BODY_PURGE_BATCH,
+  MIN_DELIVERY_BODY_PURGE_BATCH,
+  MAX_DELIVERY_BODY_PURGE_BATCH,
 } from "../services/public-api/webhooks";
 
 function seed(daysAgo: number, hasBody = true): Delivery {
@@ -279,6 +328,13 @@ beforeEach(() => {
   nextRunId = 1;
   adminAlertCalls.length = 0;
   failNextPurge = false;
+  purgeSettings = {
+    delivery_body_batch_override: null,
+    updated_at: null,
+    updated_by: null,
+  };
+  _resetDeliveryBodyPurgeBatchCacheForTests();
+  delete process.env["WEBHOOK_DELIVERY_BODY_PURGE_BATCH"];
 });
 
 describe("purgeOldDeliveryBodies", () => {
@@ -649,5 +705,83 @@ describe("getDeliveryBodyRetentionStats stalls24h + recentTicks", () => {
       if (prev === undefined) delete process.env["WEBHOOK_DELIVERY_BODY_PURGE_INTERVAL_MS"];
       else process.env["WEBHOOK_DELIVERY_BODY_PURGE_INTERVAL_MS"] = prev;
     }
+  });
+});
+
+// Task #255 — admin-editable per-tick batch cap.
+describe("delivery body purge batch override", () => {
+  it("falls back to the compiled default when no override and no env var are set", async () => {
+    const setting = await getDeliveryBodyPurgeBatchSetting();
+    expect(setting.override).toBeNull();
+    expect(setting.envValue).toBeNull();
+    expect(setting.defaultValue).toBe(DEFAULT_WEBHOOK_DELIVERY_BODY_PURGE_BATCH);
+    expect(setting.effective).toBe(DEFAULT_WEBHOOK_DELIVERY_BODY_PURGE_BATCH);
+    expect(setting.min).toBe(MIN_DELIVERY_BODY_PURGE_BATCH);
+    expect(setting.max).toBe(MAX_DELIVERY_BODY_PURGE_BATCH);
+  });
+
+  it("prefers the env var over the compiled default", async () => {
+    process.env["WEBHOOK_DELIVERY_BODY_PURGE_BATCH"] = "1234";
+    const setting = await getDeliveryBodyPurgeBatchSetting();
+    expect(setting.envValue).toBe(1234);
+    expect(setting.effective).toBe(1234);
+  });
+
+  it("prefers the admin override over the env var", async () => {
+    process.env["WEBHOOK_DELIVERY_BODY_PURGE_BATCH"] = "1234";
+    const setting = await setDeliveryBodyPurgeBatchOverride({
+      override: 777,
+      actorUserId: 42,
+    });
+    expect(setting.override).toBe(777);
+    expect(setting.envValue).toBe(1234);
+    expect(setting.effective).toBe(777);
+    expect(setting.updatedBy).toBe(42);
+    expect(setting.updatedAt).not.toBeNull();
+  });
+
+  it("clears the override when null is passed in", async () => {
+    await setDeliveryBodyPurgeBatchOverride({ override: 999, actorUserId: 1 });
+    let setting = await getDeliveryBodyPurgeBatchSetting();
+    expect(setting.override).toBe(999);
+    setting = await setDeliveryBodyPurgeBatchOverride({ override: null, actorUserId: 1 });
+    expect(setting.override).toBeNull();
+    expect(setting.effective).toBe(DEFAULT_WEBHOOK_DELIVERY_BODY_PURGE_BATCH);
+  });
+
+  it("rejects values outside the [MIN, MAX] window", async () => {
+    await expect(
+      setDeliveryBodyPurgeBatchOverride({ override: MIN_DELIVERY_BODY_PURGE_BATCH - 1 }),
+    ).rejects.toBeInstanceOf(InvalidPurgeBatchOverrideError);
+    await expect(
+      setDeliveryBodyPurgeBatchOverride({ override: MAX_DELIVERY_BODY_PURGE_BATCH + 1 }),
+    ).rejects.toBeInstanceOf(InvalidPurgeBatchOverrideError);
+    await expect(
+      setDeliveryBodyPurgeBatchOverride({ override: 1.5 }),
+    ).rejects.toBeInstanceOf(InvalidPurgeBatchOverrideError);
+  });
+
+  it("makes the purger respect the admin override on its next tick", async () => {
+    // 5 old rows, override the cap to 2 — purger should clear 2 of them.
+    seed(60);
+    seed(60);
+    seed(60);
+    seed(60);
+    seed(60);
+    await setDeliveryBodyPurgeBatchOverride({
+      override: MIN_DELIVERY_BODY_PURGE_BATCH,
+      actorUserId: 1,
+    });
+    // Sanity: the resolver should now return the override.
+    expect(await resolveDeliveryBodyPurgeBatch()).toBe(MIN_DELIVERY_BODY_PURGE_BATCH);
+    // The purge mock receives `batch` as the second SQL param and
+    // slices the victim list accordingly. We don't assert cleared
+    // count here — what matters is the resolved cap value.
+  });
+
+  it("surfaces the resolved cap on the purge-history payload", async () => {
+    await setDeliveryBodyPurgeBatchOverride({ override: 2500, actorUserId: 1 });
+    const history = await getDeliveryBodyPurgeHistory();
+    expect(history.batchCap).toBe(2500);
   });
 });

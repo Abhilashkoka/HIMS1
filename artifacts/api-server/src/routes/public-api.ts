@@ -41,6 +41,9 @@ import {
   ALLOWED_DELIVERY_DATE_FIELDS,
   getDeliveryBodyRetentionStats,
   getDeliveryBodyPurgeHistory,
+  getDeliveryBodyPurgeBatchSetting,
+  setDeliveryBodyPurgeBatchOverride,
+  InvalidPurgeBatchOverrideError,
   streamDeliveryBodyPurgeHistory,
   listDeliveryAudit,
   listSubscriptionAudit,
@@ -2968,6 +2971,69 @@ router.get(
     res.json(await getDeliveryBodyPurgeHistory(
       Number.isFinite(limit) && limit > 0 ? { limit } : {},
     ));
+  }
+);
+
+// Task #255 — admin-editable per-tick batch cap for the delivery-body
+// purger. Previously the only knob was the
+// WEBHOOK_DELIVERY_BODY_PURGE_BATCH env var, which required a redeploy
+// to change. The trend chart on this page highlights ticks that hit
+// the cap; admins who notice a sustained run of those should be able
+// to bump the cap from the same screen instead of filing an ops
+// ticket. GET surfaces the resolved value plus the override / env /
+// default precedence so the editor can show what the cap will revert
+// to when the override is cleared. Org/super admin only — same gate
+// as the trend chart it lives next to.
+router.get(
+  "/public-api/webhooks/purge-batch-setting",
+  requireAuth,
+  requireRole("org_admin", "super_admin"),
+  async (_req, res) => {
+    res.json(await getDeliveryBodyPurgeBatchSetting());
+  }
+);
+
+// PUT body shape: `{ override: number | null }`. `null` clears the
+// override and lets the env var / compiled default take over again.
+// Numeric values are validated against [MIN, MAX] server-side so a
+// hand-crafted request can't park the purger at 0 or raise the cap
+// past the existing env-var hard ceiling.
+router.put(
+  "/public-api/webhooks/purge-batch-setting",
+  requireAuth,
+  requireRole("org_admin", "super_admin"),
+  async (req, res) => {
+    const raw = (req.body ?? {}) as { override?: unknown };
+    let override: number | null;
+    if (raw.override === null || raw.override === undefined) {
+      override = null;
+    } else if (typeof raw.override === "number" || typeof raw.override === "string") {
+      // Don't silently floor decimals here — the service-side
+      // validator enforces integers, so a "1234.5" PUT should bounce
+      // back as a 400 rather than be accepted as 1234. We coerce
+      // strings to numbers but otherwise leave the value as-is and
+      // let setDeliveryBodyPurgeBatchOverride do the bounds + integer
+      // check (so rejection messaging stays in one place).
+      const n = Number(raw.override);
+      if (!Number.isFinite(n)) {
+        return res.status(400).json({ error: "override must be an integer or null" });
+      }
+      override = n;
+    } else {
+      return res.status(400).json({ error: "override must be an integer or null" });
+    }
+    try {
+      const next = await setDeliveryBodyPurgeBatchOverride({
+        override,
+        actorUserId: userIdOf(req),
+      });
+      return res.json(next);
+    } catch (e) {
+      if (e instanceof InvalidPurgeBatchOverrideError) {
+        return res.status(400).json({ error: e.message });
+      }
+      throw e;
+    }
   }
 );
 

@@ -9056,6 +9056,97 @@ export default function WebhookSubscriptions() {
     [purgeChartData],
   );
 
+  // Task #255 — admin-editable per-tick batch cap. Lives on the
+  // singleton `webhook_purge_settings` row; falls back to the env var
+  // / compiled default when the override is null. We surface the
+  // resolved value plus the precedence info so the editor can show
+  // "fallback would be N" when the override is cleared.
+  const purgeBatchSettingQuery = useQuery<{
+    effective: number;
+    override: number | null;
+    envValue: number | null;
+    defaultValue: number;
+    min: number;
+    max: number;
+    updatedAt: string | null;
+    updatedBy: number | null;
+  }>({
+    queryKey: ["public-api-webhook-purge-batch-setting"],
+    queryFn: () => jsonFetch("/public-api/webhooks/purge-batch-setting"),
+    enabled: isOrgAdmin,
+    refetchInterval: 60_000,
+  });
+
+  // Local input state so the admin can type a new value without
+  // immediately committing it. We seed from the server-side override
+  // (if set) or leave the field empty (which then displays the
+  // resolved fallback as a placeholder).
+  const [purgeBatchInput, setPurgeBatchInput] = useState<string>("");
+  const [purgeBatchInputDirty, setPurgeBatchInputDirty] = useState(false);
+  // Mirror the server-side override into the input whenever the
+  // query refreshes — but only when the admin hasn't started typing,
+  // so a refetch never clobbers an in-progress edit.
+  useEffect(() => {
+    if (purgeBatchInputDirty) return;
+    const override = purgeBatchSettingQuery.data?.override;
+    setPurgeBatchInput(override == null ? "" : String(override));
+  }, [purgeBatchSettingQuery.data?.override, purgeBatchInputDirty]);
+
+  const purgeBatchSettingMut = useMutation<
+    {
+      effective: number;
+      override: number | null;
+      envValue: number | null;
+      defaultValue: number;
+      min: number;
+      max: number;
+      updatedAt: string | null;
+      updatedBy: number | null;
+    },
+    Error,
+    { override: number | null }
+  >({
+    mutationFn: (body) =>
+      jsonFetch("/public-api/webhooks/purge-batch-setting", {
+        method: "PUT",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(body),
+      }),
+    onSuccess: (data) => {
+      // Prime the cache before invalidation so the editor stops
+      // showing the old override for a frame.
+      qc.setQueryData(
+        ["public-api-webhook-purge-batch-setting"],
+        data,
+      );
+      setPurgeBatchInputDirty(false);
+      setPurgeBatchInput(data.override == null ? "" : String(data.override));
+      // The trend chart's reference line + "near cap" highlight read
+      // batchCap from /purge-history — refetch it so they react to
+      // the new cap immediately.
+      qc.invalidateQueries({
+        queryKey: ["public-api-webhook-purge-history"],
+      });
+      qc.invalidateQueries({
+        queryKey: ["public-api-webhook-purge-batch-setting"],
+      });
+      toast({
+        title: "Purge batch cap updated",
+        description:
+          data.override == null
+            ? `Override cleared — purger will use ${data.effective.toLocaleString()} (fallback).`
+            : `Purger will use ${data.effective.toLocaleString()} per tick.`,
+      });
+    },
+    onError: (e) => {
+      toast({
+        title: "Couldn't update batch cap",
+        description: e.message ?? "Unknown error",
+        variant: "destructive",
+      });
+    },
+  });
+
   // Recent shared-view-events prune ticks (Task #365). Mirrors the
   // delivery-body purgeHistoryQuery above so the shared-view sub-card
   // can render the same multi-tick trend chart and admins can spot a
@@ -10737,8 +10828,11 @@ export default function WebhookSubscriptions() {
                   ? <> (<code>{purgeHistoryQuery.data.batchCap.toLocaleString()}</code> rows)</>
                   : null}
                 {" "}— a sustained run of those means the purger can't
-                keep up and you should raise{" "}
-                <code>WEBHOOK_DELIVERY_BODY_PURGE_BATCH</code>.
+                keep up; raise the cap with the editor below (it
+                takes effect on the next tick, no redeploy required).
+                The <code>WEBHOOK_DELIVERY_BODY_PURGE_BATCH</code> env
+                var is still honoured as the fallback when no override
+                is set.
               </CardDescription>
             </div>
             {/* Task #504 — server-side export with an admin-picked
@@ -10752,6 +10846,126 @@ export default function WebhookSubscriptions() {
             />
           </CardHeader>
           <CardContent>
+            {/*
+              Task #255 — inline editor for the per-tick batch cap.
+              Sits above the chart so the resolved value, fallback
+              chain, and "save / reset to default" controls are
+              visible alongside the trend they affect. We render the
+              editor whether or not the chart has data — admins should
+              be able to tune the cap pre-emptively even before the
+              first tick has run.
+            */}
+            {(() => {
+              const setting = purgeBatchSettingQuery.data;
+              const min = setting?.min ?? 100;
+              const max = setting?.max ?? 50_000;
+              const fallback = setting?.envValue ?? setting?.defaultValue ?? 5000;
+              const parsed = purgeBatchInput.trim() === ""
+                ? null
+                : Number(purgeBatchInput.trim());
+              const parsedValid = parsed === null
+                || (Number.isFinite(parsed)
+                    && Number.isInteger(parsed)
+                    && parsed >= min
+                    && parsed <= max);
+              const currentOverride = setting?.override ?? null;
+              const nextOverride = parsed === null ? null : parsed;
+              const hasChange = nextOverride !== currentOverride;
+              const canReset = currentOverride !== null
+                && !purgeBatchSettingMut.isPending;
+              const canSave = parsedValid
+                && hasChange
+                && !purgeBatchSettingMut.isPending;
+              return (
+                <div
+                  className="mb-4 rounded-md border bg-muted/20 p-3 space-y-2"
+                  data-testid="block-purge-batch-editor"
+                >
+                  <div className="flex items-baseline justify-between gap-2 flex-wrap">
+                    <div className="text-sm font-medium">
+                      Per-tick batch cap
+                    </div>
+                    <div
+                      className="text-xs text-muted-foreground"
+                      data-testid="text-purge-batch-effective"
+                    >
+                      Purger uses{" "}
+                      <strong className="text-foreground">
+                        {(setting?.effective ?? fallback).toLocaleString()}
+                      </strong>{" "}
+                      rows per tick
+                      {setting?.override == null
+                        ? " (fallback)"
+                        : " (admin override)"}
+                    </div>
+                  </div>
+                  <div className="flex items-center gap-2 flex-wrap">
+                    <Label
+                      htmlFor="input-purge-batch-override"
+                      className="text-xs text-muted-foreground"
+                    >
+                      Override
+                    </Label>
+                    <Input
+                      id="input-purge-batch-override"
+                      type="number"
+                      inputMode="numeric"
+                      min={min}
+                      max={max}
+                      step={100}
+                      placeholder={`fallback ${fallback.toLocaleString()}`}
+                      className="h-8 w-32"
+                      value={purgeBatchInput}
+                      disabled={
+                        !setting || purgeBatchSettingMut.isPending
+                      }
+                      onChange={(e) => {
+                        setPurgeBatchInput(e.target.value);
+                        setPurgeBatchInputDirty(true);
+                      }}
+                      data-testid="input-purge-batch-override"
+                    />
+                    <Button
+                      type="button"
+                      size="sm"
+                      onClick={() =>
+                        purgeBatchSettingMut.mutate({ override: nextOverride })
+                      }
+                      disabled={!canSave}
+                      data-testid="button-purge-batch-save"
+                    >
+                      Save
+                    </Button>
+                    <Button
+                      type="button"
+                      size="sm"
+                      variant="outline"
+                      onClick={() => {
+                        setPurgeBatchInput("");
+                        setPurgeBatchInputDirty(false);
+                        purgeBatchSettingMut.mutate({ override: null });
+                      }}
+                      disabled={!canReset}
+                      data-testid="button-purge-batch-reset"
+                    >
+                      Reset to default
+                    </Button>
+                    <span className="text-xs text-muted-foreground">
+                      {min.toLocaleString()}–{max.toLocaleString()}
+                    </span>
+                  </div>
+                  {!parsedValid ? (
+                    <p
+                      className="text-xs text-destructive"
+                      data-testid="text-purge-batch-error"
+                    >
+                      Value must be a whole number between{" "}
+                      {min.toLocaleString()} and {max.toLocaleString()}.
+                    </p>
+                  ) : null}
+                </div>
+              );
+            })()}
             {purgeHistoryQuery.isLoading ? (
               <p className="text-sm text-muted-foreground">Loading purge history...</p>
             ) : purgeHistoryQuery.isError ? (
@@ -10773,9 +10987,9 @@ export default function WebhookSubscriptions() {
                     <span>
                       <strong>{purgeAtCapCount}</strong> of the last{" "}
                       {purgeChartData.length} ticks cleared at or near
-                      the batch cap. If this is sustained, raise{" "}
-                      <code>WEBHOOK_DELIVERY_BODY_PURGE_BATCH</code>{" "}
-                      so the purger can drain the backlog faster.
+                      the batch cap. If this is sustained, raise the
+                      cap using the editor at the top of this card so
+                      the purger can drain the backlog faster.
                     </span>
                   </div>
                 ) : null}
