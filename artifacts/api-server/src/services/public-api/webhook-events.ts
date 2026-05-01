@@ -17,17 +17,20 @@
  *      schema, branch semantics).
  *   3. Use the constant at the emit site.
  *
- * ## Deprecated aliases
+ * ## Retired aliases
  *
- * The `BILLING_POSTED` / `BILLING_PAID` constants below are aliases
- * retained for ONE release so that subscribers who registered against
- * the now-retired `billing.*` prefix can still be enumerated and
- * migrated. The canonical wire names are `bill.created` / `bill.paid`
- * — see the `@deprecated` notes on each constant. Nothing inside the
- * codebase should emit a `billing.*` name; the migration script at
- * `scripts/migrate-webhook-event-renames.ts` rewrites any lingering
- * subscription rows in-place. The aliases will be removed in the
- * next release.
+ * The previous release temporarily kept `BILLING_POSTED` /
+ * `BILLING_PAID` constants as deprecated aliases for one release so
+ * partners could migrate from the old `billing.*` prefix onto the
+ * canonical `bill.*` names. Those aliases have now been removed —
+ * subscribing with `billing.posted` / `billing.paid` is rejected by
+ * the public-API endpoints with a `retired_webhook_event` error
+ * pointing at the canonical name (see `RETIRED_EVENT_NAMES` and
+ * `RetiredWebhookEventError` in `webhooks.ts`). The migration script
+ * at `scripts/migrate-webhook-event-renames.ts` was used during the
+ * one-release alias window to rewrite any lingering subscription rows
+ * onto the canonical names; with `DEPRECATED_EVENT_ALIASES` now empty
+ * it is a no-op.
  */
 export const WebhookEvents = {
   PATIENT_CREATED:              "patient.created",
@@ -39,24 +42,6 @@ export const WebhookEvents = {
   BILL_UPDATED:                 "bill.updated",
   BILL_PAID:                    "bill.paid",
   BILLING_CANCELLED:            "billing.cancelled",
-  /**
-   * @deprecated Use {@link WebhookEvents.BILL_CREATED} (`bill.created`).
-   * Retained for one release as an alias so existing subscriptions
-   * referencing `billing.posted` can be enumerated and migrated.
-   * Nothing in this repo should emit this name — the emit sites have
-   * already been switched to `bill.created`. Will be removed in the
-   * next release.
-   */
-  BILLING_POSTED:               "billing.posted",
-  /**
-   * @deprecated Use {@link WebhookEvents.BILL_PAID} (`bill.paid`).
-   * Retained for one release as an alias so existing subscriptions
-   * referencing `billing.paid` can be enumerated and migrated.
-   * Nothing in this repo should emit this name — the emit sites have
-   * already been switched to `bill.paid`. Will be removed in the next
-   * release.
-   */
-  BILLING_PAID:                 "billing.paid",
   BILLING_PAYMENT_RECEIVED:     "billing.payment_received",
   BILLING_REFUNDED:             "billing.refunded",
   LAB_RESULT_FINALISED:         "lab.result.finalised",
@@ -75,8 +60,26 @@ export type WebhookEventName = typeof WebhookEvents[keyof typeof WebhookEvents];
  * canonical name. The migration script in
  * `scripts/migrate-webhook-event-renames.ts` rewrites
  * `webhook_subscriptions.event_types` rows using this map.
+ *
+ * Empty in this release — no rename is currently being rolled out.
+ * The previous `billing.posted` / `billing.paid` -> `bill.*` aliases
+ * lived here for one release and have now been retired (see
+ * `RETIRED_EVENT_NAMES`).
  */
-export const DEPRECATED_EVENT_ALIASES: Readonly<Record<string, WebhookEventName>> = {
+export const DEPRECATED_EVENT_ALIASES: Readonly<Record<string, WebhookEventName>> = {};
+
+/**
+ * Event names that were once accepted but have been removed in this
+ * release. Subscribing to one of these returns a `retired_webhook_event`
+ * error pointing at the canonical replacement so partners who haven't
+ * yet migrated get an actionable diagnostic instead of the generic
+ * `unknown_webhook_event` response.
+ *
+ * Differs from `DEPRECATED_EVENT_ALIASES` (which lists names that are
+ * still accepted as live aliases for one release): entries here are
+ * no longer accepted at all.
+ */
+export const RETIRED_EVENT_NAMES: Readonly<Record<string, WebhookEventName>> = {
   "billing.posted": "bill.created",
   "billing.paid":   "bill.paid",
 };
@@ -99,9 +102,6 @@ export const WEBHOOK_EVENT_SCOPE: Record<WebhookEventName, "branch" | "org" | "e
   "bill.updated":     "branch",
   "bill.paid":        "branch",
   "billing.cancelled": "branch",
-  // Deprecated aliases — same scope as their canonical counterparts.
-  "billing.posted":   "branch",
-  "billing.paid":     "branch",
   "billing.payment_received": "branch",
   "billing.refunded": "branch",
   "visit.cancelled":  "branch",

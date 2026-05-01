@@ -61,16 +61,25 @@ subscribe with a branch-pinned subscription.
 
 ## Renames
 
-The following event names were renamed in this release. The old names
-are still accepted by `POST /api/public-api/webhooks/subscriptions`
-for one release and any existing subscription rows referencing them
-have been migrated to the canonical name. They will be rejected in
-the next release — switch your subscription event lists now.
+The following event names were renamed in a previous release and
+have now been **retired**. They are no longer accepted by
+`POST /api/public-api/webhooks/subscriptions` (or by `PATCH` on an
+existing subscription). Subscribing to one of them returns
+`HTTP 400` with `code: "retired_webhook_event"` and a payload that
+names the canonical replacement so partners get an actionable
+diagnostic instead of the generic `unknown_webhook_event`. Existing
+subscription rows that still referenced the old names were migrated
+to the canonical names during the one-release alias window before
+the retirement.
 
-| Deprecated     | Canonical      |
-| -------------- | -------------- |
-| `billing.posted` | `bill.created` |
-| `billing.paid`   | `bill.paid`    |
+| Retired (rejected) | Canonical replacement |
+| ------------------ | --------------------- |
+| `billing.posted`   | `bill.created`        |
+| `billing.paid`     | `bill.paid`           |
+
+If you receive `code: "retired_webhook_event"` on a subscribe
+attempt, swap the rejected name(s) for the canonical replacement and
+retry — no other request shape changes.
 
 ## Event types
 
@@ -272,7 +281,7 @@ for that branch + org-wide subscribers receive it).
 
 Fires once for **every** successful receipt recorded by the billing
 engine payment flow (`POST /billing/engine/payments`). Unlike
-`billing.paid` (which only fires on full settlement), this event is
+`bill.paid` (which only fires on full settlement), this event is
 emitted for *each* receipt in the request — useful for cashless and
 corporate flows that need to reconcile partial settlements in real
 time. Receipts with a non-positive amount are skipped.

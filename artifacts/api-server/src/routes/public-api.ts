@@ -46,6 +46,7 @@ import {
   getTopFilterRescueCombos,
   getFilterRescueRetentionStats,
   UnknownWebhookEventError,
+  RetiredWebhookEventError,
   WEBHOOK_SUBSCRIPTIONS_CHANNEL,
 } from "../services/public-api/webhooks";
 import { WebhookEvents } from "../services/public-api/webhook-events";
@@ -350,6 +351,15 @@ router.post(
       });
       res.status(201).json(sub);
     } catch (e) {
+      if (e instanceof RetiredWebhookEventError) {
+        res.status(400).json({
+          error: e.message,
+          code: e.code,
+          retiredEvents: e.retiredEvents,
+          docsUrl: e.docsUrl,
+        });
+        return;
+      }
       if (e instanceof UnknownWebhookEventError) {
         res.status(400).json({
           error: e.message,
@@ -1919,6 +1929,24 @@ router.patch(
       if (!row) { res.status(404).json({ error: "not_found" }); return; }
       res.json(row);
     } catch (e) {
+      if (e instanceof RetiredWebhookEventError) {
+        res.status(400).json({
+          error: e.message,
+          code: e.code,
+          retiredEvents: e.retiredEvents,
+          docsUrl: e.docsUrl,
+        });
+        return;
+      }
+      if (e instanceof UnknownWebhookEventError) {
+        res.status(400).json({
+          error: e.message,
+          code: e.code,
+          unknownEvents: e.unknownEvents,
+          docsUrl: e.docsUrl,
+        });
+        return;
+      }
       res.status(400).json({ error: (e as Error).message });
     }
   }

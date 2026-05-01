@@ -5,7 +5,7 @@ import { validateEgressUrl } from "../abdm/gateway";
 import { upsertAdminAlert, resolveAdminAlert } from "../admin-alerts";
 import { evaluatePurgerFailureAlert } from "./purger-failure-alerts";
 import emitter from "../../realtime/realtimeEmitter";
-import { ALL_WEBHOOK_EVENT_NAMES } from "./webhook-events";
+import { ALL_WEBHOOK_EVENT_NAMES, RETIRED_EVENT_NAMES } from "./webhook-events";
 
 export const WEBHOOK_EVENTS_DOCS_PATH = "/api/public-api/docs/webhook-events.md";
 
@@ -29,6 +29,45 @@ export class UnknownWebhookEventError extends Error {
     this.unknownEvents = unknownEvents;
     this.docsUrl = WEBHOOK_EVENTS_DOCS_PATH;
   }
+}
+
+/**
+ * Subscribe attempt referenced one or more event names that have been
+ * retired in this release (kept as a deprecated alias for one prior
+ * release, then removed). Distinct from `UnknownWebhookEventError` so
+ * partners get an actionable diagnostic — the response includes the
+ * canonical replacement name for each retired entry rather than just
+ * "unknown event". Maps from `RETIRED_EVENT_NAMES`.
+ */
+export class RetiredWebhookEventError extends Error {
+  readonly code = "retired_webhook_event" as const;
+  readonly retiredEvents: readonly { event: string; canonical: string }[];
+  readonly docsUrl: string;
+  constructor(retiredEvents: readonly { event: string; canonical: string }[]) {
+    const detail = retiredEvents
+      .map((r) => `${r.event} -> ${r.canonical}`)
+      .join(", ");
+    super(
+      `Retired webhook event name(s): ${detail}. ` +
+      `These names were renamed in a previous release and are no longer accepted — ` +
+      `update your subscription to use the canonical name(s) shown. ` +
+      `See the published catalogue at ${WEBHOOK_EVENTS_DOCS_PATH} for details.`,
+    );
+    this.name = "RetiredWebhookEventError";
+    this.retiredEvents = retiredEvents;
+    this.docsUrl = WEBHOOK_EVENTS_DOCS_PATH;
+  }
+}
+
+function collectRetiredEvents(
+  eventTypes: readonly string[],
+): { event: string; canonical: string }[] {
+  const out: { event: string; canonical: string }[] = [];
+  for (const e of eventTypes) {
+    const canonical = RETIRED_EVENT_NAMES[e];
+    if (canonical !== undefined) out.push({ event: e, canonical });
+  }
+  return out;
 }
 
 // Realtime channel for "another admin in this org just created/disabled
@@ -558,6 +597,16 @@ export async function createSubscription(opts: {
       throw new Error(`invalid eventType: ${e}`);
     }
   }
+  // Reject names that were renamed in a previous release and have now
+  // been retired (kept as a deprecated alias for one release, then
+  // removed). Surfaced as a distinct error so the response can point
+  // at the canonical replacement instead of the generic
+  // "unknown_webhook_event" message — partners migrating off the old
+  // `billing.*` names get an actionable diagnostic.
+  const retiredEvents = collectRetiredEvents(opts.eventTypes);
+  if (retiredEvents.length > 0) {
+    throw new RetiredWebhookEventError(retiredEvents);
+  }
   // Reject names not in the published catalogue. Collect every
   // offender in one pass so the response lists them all.
   const unknownEvents: string[] = [];
@@ -645,6 +694,24 @@ export async function updateSubscription(
       if (typeof e !== "string" || !/^[a-z0-9._:*-]{1,64}$/i.test(e)) {
         throw new Error(`invalid eventType: ${String(e)}`);
       }
+    }
+    // Reject retired aliases up-front (same contract as createSubscription)
+    // so admins editing an existing row get the same actionable error
+    // pointing at the canonical replacement, not the generic
+    // "unknown_webhook_event" fall-through.
+    const retiredEvents = collectRetiredEvents(opts.eventTypes);
+    if (retiredEvents.length > 0) {
+      throw new RetiredWebhookEventError(retiredEvents);
+    }
+    // Reject names not in the published catalogue. Mirrors the
+    // createSubscription guard so a PATCH can't smuggle in an event
+    // name that POST would have rejected.
+    const unknownEvents: string[] = [];
+    for (const e of opts.eventTypes) {
+      if (!KNOWN_WEBHOOK_EVENT_NAMES.has(e)) unknownEvents.push(e);
+    }
+    if (unknownEvents.length > 0) {
+      throw new UnknownWebhookEventError(unknownEvents);
     }
   }
   if (opts.active !== undefined && typeof opts.active !== "boolean") {

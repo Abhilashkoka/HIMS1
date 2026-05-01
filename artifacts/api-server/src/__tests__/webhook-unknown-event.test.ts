@@ -90,7 +90,9 @@ import express, { type Express } from "express";
 import supertest from "supertest";
 import {
   createSubscription,
+  updateSubscription,
   UnknownWebhookEventError,
+  RetiredWebhookEventError,
   WEBHOOK_EVENTS_DOCS_PATH,
 } from "../services/public-api/webhooks";
 import { ALL_WEBHOOK_EVENT_NAMES } from "../services/public-api/webhook-events";
@@ -198,6 +200,93 @@ describe("createSubscription unknown-event validation", () => {
     });
     expect(result.id).toBeGreaterThan(0);
   });
+
+  it("rejects the retired billing.posted alias and points at bill.created", async () => {
+    let caught: unknown = null;
+    try {
+      await createSubscription({
+        orgId: 1,
+        branchId: 1,
+        url: "https://partner.example.com/hook",
+        eventTypes: ["billing.posted"],
+        createdBy: 1,
+      });
+    } catch (e) {
+      caught = e;
+    }
+    expect(caught).toBeInstanceOf(RetiredWebhookEventError);
+    const err = caught as RetiredWebhookEventError;
+    expect(err.code).toBe("retired_webhook_event");
+    expect(err.retiredEvents).toEqual([
+      { event: "billing.posted", canonical: "bill.created" },
+    ]);
+    expect(err.message).toContain("billing.posted");
+    expect(err.message).toContain("bill.created");
+    expect(err.docsUrl).toBe(WEBHOOK_EVENTS_DOCS_PATH);
+    expect(subs).toHaveLength(0);
+  });
+
+  it("rejects the retired billing.paid alias and points at bill.paid", async () => {
+    await expect(
+      createSubscription({
+        orgId: 1,
+        branchId: 1,
+        url: "https://partner.example.com/hook",
+        eventTypes: ["billing.paid"],
+        createdBy: 1,
+      }),
+    ).rejects.toMatchObject({
+      name: "RetiredWebhookEventError",
+      code: "retired_webhook_event",
+      retiredEvents: [{ event: "billing.paid", canonical: "bill.paid" }],
+      docsUrl: WEBHOOK_EVENTS_DOCS_PATH,
+    });
+    expect(subs).toHaveLength(0);
+  });
+
+  it("surfaces every retired name in a mixed list", async () => {
+    let caught: unknown = null;
+    try {
+      await createSubscription({
+        orgId: 1,
+        branchId: 1,
+        url: "https://partner.example.com/hook",
+        eventTypes: ["bill.created", "billing.posted", "billing.paid"],
+        createdBy: 1,
+      });
+    } catch (e) {
+      caught = e;
+    }
+    expect(caught).toBeInstanceOf(RetiredWebhookEventError);
+    const err = caught as RetiredWebhookEventError;
+    expect(err.retiredEvents).toEqual([
+      { event: "billing.posted", canonical: "bill.created" },
+      { event: "billing.paid",   canonical: "bill.paid" },
+    ]);
+    expect(subs).toHaveLength(0);
+  });
+
+  it("retired check fires before unknown check (mixed list with both)", async () => {
+    // A subscribe attempt that mixes a retired alias with a typo
+    // should surface the retired error first — partners get a clear
+    // diagnostic about the migration before having to chase the typo
+    // separately.
+    let caught: unknown = null;
+    try {
+      await createSubscription({
+        orgId: 1,
+        branchId: 1,
+        url: "https://partner.example.com/hook",
+        eventTypes: ["billing.posted", "patiet.created"],
+        createdBy: 1,
+      });
+    } catch (e) {
+      caught = e;
+    }
+    expect(caught).toBeInstanceOf(RetiredWebhookEventError);
+    expect(caught).not.toBeInstanceOf(UnknownWebhookEventError);
+    expect(subs).toHaveLength(0);
+  });
 });
 
 describe("POST /api/public-api/webhooks unknown-event response", () => {
@@ -270,5 +359,91 @@ describe("POST /api/public-api/webhooks unknown-event response", () => {
     expect(res.status).toBe(201);
     expect(res.body.id).toBeGreaterThan(0);
     expect(subs).toHaveLength(1);
+  });
+
+  it("returns 400 with retired_webhook_event for the retired billing.posted alias", async () => {
+    const res = await supertest(app)
+      .post("/api/public-api/webhooks")
+      .send({
+        url: "https://partner.example.com/hook",
+        eventTypes: ["billing.posted"],
+        branchId: 7,
+      });
+    expect(res.status).toBe(400);
+    expect(res.body.code).toBe("retired_webhook_event");
+    expect(res.body.retiredEvents).toEqual([
+      { event: "billing.posted", canonical: "bill.created" },
+    ]);
+    expect(res.body.docsUrl).toBe(WEBHOOK_EVENTS_DOCS_PATH);
+    expect(res.body.error).toContain("billing.posted");
+    expect(res.body.error).toContain("bill.created");
+    // Crucially the response must NOT carry the unknown-event shape —
+    // partners that branch on `code` should never see this name treated
+    // as an unknown typo.
+    expect(res.body.unknownEvents).toBeUndefined();
+    expect(subs).toHaveLength(0);
+  });
+
+  it("lists every retired name in a mixed-list response", async () => {
+    const res = await supertest(app)
+      .post("/api/public-api/webhooks")
+      .send({
+        url: "https://partner.example.com/hook",
+        eventTypes: ["bill.created", "billing.posted", "billing.paid"],
+        branchId: 7,
+      });
+    expect(res.status).toBe(400);
+    expect(res.body.code).toBe("retired_webhook_event");
+    expect(res.body.retiredEvents).toEqual([
+      { event: "billing.posted", canonical: "bill.created" },
+      { event: "billing.paid",   canonical: "bill.paid" },
+    ]);
+    expect(subs).toHaveLength(0);
+  });
+});
+
+describe("updateSubscription rejects retired event names", () => {
+  // The PATCH path mirrors POST: an admin who tries to edit an
+  // existing subscription's event_types onto a retired alias gets
+  // the same actionable error pointing at the canonical name. Without
+  // this guard, the alias removal would only block fresh subscribes,
+  // leaving the edit path as a back door onto a now-unknown name.
+
+  it("rejects PATCH that adds the retired billing.posted alias", async () => {
+    let caught: unknown = null;
+    try {
+      await updateSubscription(
+        1, // orgId
+        99, // existing subscription id (DB lookups are mocked to no-op,
+            // but validation runs before any DB call so the throw fires)
+        null, // branchScope
+        { eventTypes: ["billing.posted"] },
+        7, // actorUserId
+      );
+    } catch (e) {
+      caught = e;
+    }
+    expect(caught).toBeInstanceOf(RetiredWebhookEventError);
+    const err = caught as RetiredWebhookEventError;
+    expect(err.code).toBe("retired_webhook_event");
+    expect(err.retiredEvents).toEqual([
+      { event: "billing.posted", canonical: "bill.created" },
+    ]);
+  });
+
+  it("rejects PATCH that adds the retired billing.paid alias", async () => {
+    await expect(
+      updateSubscription(
+        1,
+        99,
+        null,
+        { eventTypes: ["billing.paid", "bill.created"] },
+        7,
+      ),
+    ).rejects.toMatchObject({
+      name: "RetiredWebhookEventError",
+      code: "retired_webhook_event",
+      retiredEvents: [{ event: "billing.paid", canonical: "bill.paid" }],
+    });
   });
 });
