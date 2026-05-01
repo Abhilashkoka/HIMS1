@@ -17,8 +17,10 @@ import {
 import {
   BedDouble, DollarSign, AlertTriangle, CheckCircle, ArrowUpCircle, RefreshCw,
   FileText, CreditCard, Banknote, Clock, XCircle, Search, Plus, ArrowRight,
+  Globe,
 } from "lucide-react";
 import { useListBeds, useListPatients } from "@workspace/api-client-react";
+import { createPaymentIntent, launchHostedCheckout } from "@/lib/payment-checkout";
 
 const API = import.meta.env.VITE_API_URL || "/api";
 
@@ -72,6 +74,11 @@ const paymentModes = [
   { value: "card", label: "Card" },
   { value: "neft", label: "NEFT" },
   { value: "cheque", label: "Cheque" },
+  // "online" routes through the configured payment gateway (Razorpay,
+  // Stripe, PayU, or PhonePe). The gateway-router on the server picks
+  // the right adapter based on currency/branch defaults; the client
+  // doesn't get to choose.
+  { value: "online", label: "Online (Gateway)" },
 ];
 
 const admissionTypes = [
@@ -159,6 +166,46 @@ function BedBlockingTab() {
       setShowPay(null);
     },
     onError: (err: Error) => toast({ title: "Error", description: err.message, variant: "destructive" }),
+  });
+
+  // "Online" path: ask the server for a payment intent (which routes to
+  // the configured gateway) and then either submit a hidden form (PayU)
+  // or redirect (PhonePe). Razorpay/Stripe inline checkouts are not yet
+  // wired up here; we'd need to mount the SDK / Payment Element first.
+  // For those, we surface a clear toast rather than failing silently.
+  const onlinePayMutation = useMutation({
+    mutationFn: async ({ id, amount }: { id: number; amount: number }) => {
+      const intent = await createPaymentIntent({
+        amount: Math.round(amount * 100), // major → minor units (paise)
+        currency: "INR",
+        patientId: showPay?.patient_id,
+        description: `Bed blocking advance for ${showPay?.patient_name}`,
+        patient: { id: showPay?.patient_id, name: showPay?.patient_name },
+        linkedEntity: { type: "ipd_advance", id },
+        metadata: { bedBlockingRequestId: id },
+      });
+      return intent;
+    },
+    onSuccess: (intent) => {
+      const launched = launchHostedCheckout(intent);
+      if (launched.kind === "redirected") {
+        // Page is navigating away — show a brief notice in case the
+        // redirect is delayed (PayU sometimes takes 1–2s to accept the
+        // form POST under flaky network).
+        toast({ title: `Redirecting to ${intent.gateway}…` });
+      } else {
+        // Inline gateways (Razorpay/Stripe) are not implemented in this
+        // dialog. We don't silently swallow the click — admin needs to
+        // know the routed gateway can't complete via this path.
+        toast({
+          title: `${intent.gateway} inline checkout is not available on this dialog yet.`,
+          description: "Use Razorpay/Stripe from the desktop billing flow, or switch the org default to PayU/PhonePe.",
+          variant: "destructive",
+        });
+      }
+    },
+    onError: (err: Error) =>
+      toast({ title: "Could not start online payment", description: err.message, variant: "destructive" }),
   });
 
   const cancelMutation = useMutation({
@@ -316,15 +363,40 @@ function BedBlockingTab() {
                   <SelectContent>{paymentModes.map(m => <SelectItem key={m.value} value={m.value}>{m.label}</SelectItem>)}</SelectContent>
                 </Select>
               </div>
-              {payForm.paymentMode !== "cash" && (
+              {payForm.paymentMode !== "cash" && payForm.paymentMode !== "online" && (
                 <div className="space-y-1.5">
                   <Label>Reference</Label>
                   <Input value={payForm.paymentReference} onChange={(e) => setPayForm({ ...payForm, paymentReference: e.target.value })} placeholder="Transaction ID" />
                 </div>
               )}
-              <Button className="w-full" disabled={payMutation.isPending} onClick={() => payMutation.mutate({ id: showPay.id, data: payForm })}>
-                {payMutation.isPending ? "Processing..." : `Pay ${formatCurrency(payForm.amount)}`}
-              </Button>
+              {payForm.paymentMode === "online" ? (
+                <>
+                  <div className="rounded border border-blue-200 bg-blue-50 p-2 text-xs text-blue-900 flex items-start gap-2">
+                    <Globe className="h-4 w-4 shrink-0 mt-0.5" />
+                    <span>
+                      You'll be redirected to the configured payment
+                      gateway. The amount and patient details are sent
+                      automatically; the deposit is recorded once the
+                      gateway confirms the payment.
+                    </span>
+                  </div>
+                  <Button
+                    className="w-full"
+                    disabled={onlinePayMutation.isPending || !Number(payForm.amount)}
+                    onClick={() =>
+                      onlinePayMutation.mutate({ id: showPay.id, amount: Number(payForm.amount) })
+                    }
+                  >
+                    {onlinePayMutation.isPending
+                      ? "Starting checkout…"
+                      : `Pay ${formatCurrency(payForm.amount)} online`}
+                  </Button>
+                </>
+              ) : (
+                <Button className="w-full" disabled={payMutation.isPending} onClick={() => payMutation.mutate({ id: showPay.id, data: payForm })}>
+                  {payMutation.isPending ? "Processing..." : `Pay ${formatCurrency(payForm.amount)}`}
+                </Button>
+              )}
             </div>
           )}
         </DialogContent>

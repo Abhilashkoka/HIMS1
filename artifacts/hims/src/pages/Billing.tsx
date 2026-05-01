@@ -66,7 +66,9 @@ import {
   Monitor,
   Timer,
   LayoutDashboard,
+  Globe,
 } from "lucide-react";
+import { createPaymentIntent, launchHostedCheckout } from "@/lib/payment-checkout";
 import { CounterManagement } from "./billing/CounterManagement";
 import { ShiftManagement } from "./billing/ShiftManagement";
 import { CounterDashboard } from "./billing/CounterDashboard";
@@ -2369,6 +2371,44 @@ function PaymentCollectionDialog({ bill, onClose }: { bill: any; onClose: () => 
     onError: (err: Error) => toast({ title: "Error", description: err.message, variant: "destructive" }),
   });
 
+  // Online payment routes through the configured gateway. We post a
+  // payment intent linked to the bill (so the webhook can attribute the
+  // captured amount back), then either submit the PayU form or redirect
+  // to PhonePe. Razorpay/Stripe inline checkouts are not yet wired into
+  // this dialog — we surface a clear error in that case rather than
+  // silently dropping the click.
+  const onlinePayMutation = useMutation({
+    mutationFn: async () => {
+      const intent = await createPaymentIntent({
+        // Bill total is stored as a major-unit decimal string. Convert
+        // to integer minor units (paise for INR) to match the server
+        // contract.
+        amount: Math.round(Number(amount) * 100),
+        currency: "INR",
+        patientId: bill.patient_id,
+        description: `Bill ${bill.bill_number}`,
+        patient: { id: bill.patient_id, name: bill.patient_name },
+        linkedEntity: { type: "bill", id: bill.id },
+        metadata: { billNumber: bill.bill_number },
+      });
+      return intent;
+    },
+    onSuccess: (intent) => {
+      const launched = launchHostedCheckout(intent);
+      if (launched.kind === "redirected") {
+        toast({ title: `Redirecting to ${intent.gateway}…` });
+      } else {
+        toast({
+          title: `${intent.gateway} inline checkout is not available in this dialog yet.`,
+          description: "Switch the org default to PayU or PhonePe, or pay via cash/UPI/card.",
+          variant: "destructive",
+        });
+      }
+    },
+    onError: (err: Error) =>
+      toast({ title: "Could not start online payment", description: err.message, variant: "destructive" }),
+  });
+
   function addSplitPayment() {
     setSplitPayments([...splitPayments, { mode: "upi", amount: "", ref: "" }]);
   }
@@ -2431,13 +2471,18 @@ function PaymentCollectionDialog({ bill, onClose }: { bill: any; onClose: () => 
 
           <div>
             <Label>Payment Mode</Label>
-            <div className="flex gap-1 mt-1">
+            <div className="flex gap-1 mt-1 flex-wrap">
               {[
                 { value: "cash", label: "Cash" },
                 { value: "upi", label: "UPI" },
                 { value: "card", label: "Card" },
                 { value: "neft", label: "NEFT" },
                 { value: "cheque", label: "Cheque" },
+                // "online" routes through the configured payment gateway
+                // (Razorpay / Stripe / PayU / PhonePe). Server-side gateway
+                // router picks the adapter; the patient is redirected to
+                // the gateway's hosted checkout for PayU/PhonePe.
+                { value: "online", label: "Online" },
               ].map((m) => (
                 <Button
                   key={m.value}
@@ -2445,6 +2490,7 @@ function PaymentCollectionDialog({ bill, onClose }: { bill: any; onClose: () => 
                   size="sm"
                   onClick={() => setPaymentMode(m.value)}
                 >
+                  {m.value === "online" ? <Globe className="h-3.5 w-3.5 mr-1" /> : null}
                   {m.label}
                 </Button>
               ))}
@@ -2525,15 +2571,41 @@ function PaymentCollectionDialog({ bill, onClose }: { bill: any; onClose: () => 
             </div>
           )}
 
-          <Button variant="outline" size="sm" onClick={addSplitPayment}>
-            <Plus className="h-3.5 w-3.5 mr-1" /> Add Split Payment
-          </Button>
+          {paymentMode === "online" && (
+            <div className="rounded border border-blue-200 bg-blue-50 p-2 text-xs text-blue-900 flex items-start gap-2">
+              <Globe className="h-4 w-4 shrink-0 mt-0.5" />
+              <span>
+                You'll be redirected to the configured payment gateway
+                (PayU or PhonePe). The bill will be marked paid once the
+                gateway confirms — split payments are not used in this
+                mode.
+              </span>
+            </div>
+          )}
+
+          {paymentMode !== "online" && (
+            <Button variant="outline" size="sm" onClick={addSplitPayment}>
+              <Plus className="h-3.5 w-3.5 mr-1" /> Add Split Payment
+            </Button>
+          )}
 
           <div className="flex justify-end gap-2 pt-2">
             <Button variant="outline" onClick={onClose}>Skip Payment</Button>
-            <Button onClick={handleCollect} disabled={!amount || Number(amount) <= 0}>
-              <Banknote className="h-4 w-4 mr-1" /> Collect {formatCurrency(amount)}
-            </Button>
+            {paymentMode === "online" ? (
+              <Button
+                onClick={() => onlinePayMutation.mutate()}
+                disabled={!amount || Number(amount) <= 0 || onlinePayMutation.isPending}
+              >
+                <Globe className="h-4 w-4 mr-1" />
+                {onlinePayMutation.isPending
+                  ? "Starting checkout…"
+                  : `Pay ${formatCurrency(amount)} online`}
+              </Button>
+            ) : (
+              <Button onClick={handleCollect} disabled={!amount || Number(amount) <= 0}>
+                <Banknote className="h-4 w-4 mr-1" /> Collect {formatCurrency(amount)}
+              </Button>
+            )}
           </div>
         </div>
       </DialogContent>

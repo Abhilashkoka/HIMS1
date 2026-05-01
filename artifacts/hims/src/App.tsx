@@ -45,6 +45,7 @@ import Pharmacy from "@/pages/Pharmacy";
 import TpaInsurance from "@/pages/TpaInsurance";
 import Billing from "@/pages/Billing";
 import IpdAdvanceDeposits from "@/pages/IpdAdvanceDeposits";
+import PaymentReturn from "@/pages/PaymentReturn";
 import Mobile from "@/pages/Mobile";
 import FinancialReports from "@/pages/FinancialReports";
 import BloodBank from "@/pages/BloodBank";
@@ -115,6 +116,12 @@ function ProtectedRoutes() {
             <Route path="/ipd/patient/:admissionId" component={IpdPatient} />
             <Route path="/ipd/admissions" component={IpdModule} />
             <Route path="/ipd/advance-deposits" component={IpdAdvanceDeposits} />
+            <Route path="/payments/return/success">
+              <PaymentReturn expected="success" />
+            </Route>
+            <Route path="/payments/return/failure">
+              <PaymentReturn expected="failure" />
+            </Route>
             <Route path="/operation-theater" component={OperationTheater} />
             <Route path="/book-appointments" component={OPDAppointments} />
             <Route path="/inventory" component={Inventory} />

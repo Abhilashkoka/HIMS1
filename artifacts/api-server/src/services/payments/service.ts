@@ -84,6 +84,95 @@ export interface CreateIntentResult {
 }
 
 /**
+ * Resolve the public origin of this server (scheme + host) so we can
+ * compose absolute backend URLs (PhonePe webhook callback) without
+ * depending on the inbound request — the call may come from a worker.
+ *
+ * Priority:
+ *   1. PUBLIC_BASE_URL — explicit override for production deployments.
+ *   2. REPLIT_DOMAINS  — comma-separated list Replit injects for the
+ *      deployed app; we take the first entry and assume HTTPS.
+ *   3. localhost:PORT  — last-resort dev fallback. PhonePe will reject a
+ *      localhost callback in their hosted UI, so this only matters for
+ *      unit tests that don't actually reach PhonePe.
+ */
+function resolvePublicOrigin(): string {
+  const explicit = process.env.PUBLIC_BASE_URL?.trim();
+  if (explicit) return explicit.replace(/\/$/, "");
+  const replitDomains = process.env.REPLIT_DOMAINS?.split(",")[0]?.trim();
+  if (replitDomains) return `https://${replitDomains}`;
+  const port = process.env.PORT ?? "8080";
+  return `http://localhost:${port}`;
+}
+
+/**
+ * Build the canonical webhook URL the gateway should POST to for
+ * server-to-server callbacks. Always points at the API server, never at
+ * a frontend route.
+ */
+function buildBackendWebhookUrl(gateway: string): string {
+  return `${resolvePublicOrigin()}/api/payments/webhooks/${gateway}`;
+}
+
+/**
+ * Append `intent=<id>` to the query string of the well-known *browser-
+ * return* URL fields the client may have populated, and inject the
+ * gateway-specific server-to-server callback URL where the gateway
+ * needs one. Leaves other metadata untouched; non-string / blank
+ * values are skipped. Defensive about malformed URLs — if `URL`
+ * parsing fails we leave the original string in place rather than
+ * throwing (so a typo in metadata doesn't fail the whole order).
+ *
+ * IMPORTANT: PhonePe's `callbackUrl` is *not* a browser redirect — it's
+ * the S2S endpoint where transaction status is delivered. We always
+ * override it with the backend webhook URL, regardless of what the
+ * client sent (clients should not set it, but we defend in depth).
+ * We do NOT stamp the intent id into callbackUrl because the gateway
+ * doesn't carry per-intent callback URLs — the same endpoint handles
+ * every transaction and resolves the intent from the payload.
+ */
+const RETURN_URL_KEYS = ["successUrl", "failureUrl", "redirectUrl"] as const;
+function stampIntentIdIntoReturnUrls(
+  metadata: Record<string, unknown> | undefined,
+  intentId: number,
+  gateway?: string,
+): Record<string, unknown> {
+  const base: Record<string, unknown> = { ...(metadata ?? {}), intentId };
+  for (const k of RETURN_URL_KEYS) {
+    const v = base[k];
+    if (typeof v !== "string" || v === "") continue;
+    try {
+      const u = new URL(v);
+      // Only stamp when the URL doesn't already pin an intent id — caller
+      // overrides win in case they want a custom redirect to a different
+      // intent (e.g. test fixtures pinning a known id).
+      if (!u.searchParams.has("intent")) {
+        u.searchParams.set("intent", String(intentId));
+      }
+      base[k] = u.toString();
+    } catch {
+      // If it's not a parseable absolute URL, just append crudely. PayU and
+      // PhonePe both reject relative URLs so a malformed value will still
+      // fail at the gateway, but we don't want to throw here.
+      const sep = v.includes("?") ? "&" : "?";
+      base[k] = `${v}${sep}intent=${intentId}`;
+    }
+  }
+  // PhonePe callbackUrl override — always the canonical S2S webhook,
+  // no intent id in the URL (the gateway doesn't echo it; resolution is
+  // by merchantTransactionId in the body).
+  if (gateway === "phonepe") {
+    base.callbackUrl = buildBackendWebhookUrl("phonepe");
+  } else {
+    // Strip any client-supplied callbackUrl for other gateways too —
+    // none of our other adapters use it, and leaving stale values in
+    // metadata is confusing in the audit log.
+    delete base.callbackUrl;
+  }
+  return base;
+}
+
+/**
  * Create a payment intent + register the order with the gateway. The local
  * row is inserted FIRST (status='created') so we always have an audit
  * landing pad even if the gateway call fails — in that case we mark the row
@@ -121,13 +210,27 @@ export async function createIntent(input: CreateIntentInput): Promise<CreateInte
   if (!intent) throw new Error("Failed to insert payment intent row.");
 
   try {
+    // Stamp the freshly-minted intent id into any return URLs the caller
+    // pre-populated. This is essential for hosted-checkout gateways
+    // (PayU's surl/furl, PhonePe's redirectUrl) — the browser is
+    // redirected back to those URLs after the gateway flow finishes, and
+    // the patient-facing /payments/return/* landing pages need the intent
+    // id from the URL so they can poll for the captured/failed status.
+    // We do it here (rather than asking the client to template the id)
+    // because clients don't know the id until createIntent returns, but
+    // the URL must already be inside the order before the adapter call.
+    const metadataWithIds = stampIntentIdIntoReturnUrls(
+      input.metadata,
+      intent.id,
+      resolved.settings.gateway,
+    );
     const order = await resolved.adapter.createOrder(
       {
         amount: input.amount,
         currency: input.currency,
         intentId: intent.id,
         description: input.description,
-        metadata: input.metadata,
+        metadata: metadataWithIds,
         patient: input.patient,
       },
       resolved.creds,
@@ -648,3 +751,13 @@ export async function verifyGatewayCredentials(args: {
   if (!adapter) return { ok: false, details: `Gateway "${args.gateway}" is not implemented yet.` };
   return adapter.verifyCredentials(args.creds);
 }
+
+/**
+ * Internal helpers exposed for unit tests only. Do not import from
+ * application code — the public API is `createIntent` etc.
+ */
+export const __testing = {
+  stampIntentIdIntoReturnUrls,
+  resolvePublicOrigin,
+  buildBackendWebhookUrl,
+};
