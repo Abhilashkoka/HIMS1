@@ -2464,10 +2464,208 @@ function BudgetTab() {
 
 function BankReconTab() {
   const { data: history } = useFetch<any[]>("/api/finance/bank-recon/history");
+  const { data: accounts } = useFetch<any[]>("/api/finance/accounts");
+  const { accessToken } = useAuth();
+  const [bankId, setBankId] = useState<number | "">("");
+  const [busyId, setBusyId] = useState<string | null>(null);
+  const [errorMsg, setErrorMsg] = useState<string | null>(null);
+
+  const bankAccounts = (accounts || []).filter(
+    (a: any) => a.is_bank_account || a.account_subtype === "bank",
+  );
+
+  // Default to first bank account once accounts load.
+  useEffect(() => {
+    if (bankId === "" && bankAccounts.length > 0) {
+      setBankId(bankAccounts[0].id);
+    }
+  }, [bankAccounts, bankId]);
+
+  const url = (path: string) => (bankId ? `/api/finance/bank-recon/${path}?bank_account_id=${bankId}` : "");
+  const { data: unmatchedStmts, reload: reloadStmts } = useFetch<any[]>(url("unmatched"), [bankId]);
+  const { data: unmatchedPayments, reload: reloadPayments } = useFetch<any[]>(url("unmatched-payments"), [bankId]);
+  const { data: suggestions, reload: reloadSuggestions } = useFetch<any[]>(url("suggestions"), [bankId]);
+
+  const reloadAll = useCallback(() => {
+    reloadStmts();
+    reloadPayments();
+    reloadSuggestions();
+  }, [reloadStmts, reloadPayments, reloadSuggestions]);
+
+  const confirmMatch = async (statementId: number, journalEntryId: number, method: string) => {
+    setErrorMsg(null);
+    setBusyId(`m-${statementId}-${journalEntryId}`);
+    try {
+      const r = await authFetch(`${API}/api/finance/bank-recon/match`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json", Authorization: `Bearer ${accessToken}` },
+        body: JSON.stringify({ statement_id: statementId, journal_entry_id: journalEntryId, method }),
+      });
+      if (!r.ok) {
+        const e = await r.json().catch(() => ({}));
+        setErrorMsg(e.error || `Failed to confirm match (${r.status})`);
+      } else {
+        reloadAll();
+      }
+    } catch (e: any) {
+      setErrorMsg(e?.message || "Network error confirming match");
+    }
+    setBusyId(null);
+  };
+
   return (
     <div className="space-y-4">
-      <h2 className="font-semibold">Bank Reconciliation</h2>
+      <div className="flex justify-between items-center flex-wrap gap-3">
+        <h2 className="font-semibold">Bank Reconciliation</h2>
+        <div className="flex items-center gap-2">
+          <label className="text-sm text-gray-600">Bank account:</label>
+          <select
+            value={bankId}
+            onChange={e => setBankId(e.target.value ? parseInt(e.target.value) : "")}
+            className="border rounded px-2 py-1 text-sm"
+          >
+            <option value="">— Select —</option>
+            {bankAccounts.map((a: any) => (
+              <option key={a.id} value={a.id}>{a.account_code} · {a.account_name}</option>
+            ))}
+          </select>
+          <button onClick={reloadAll} disabled={!bankId} className="px-2 py-1 text-xs border rounded disabled:opacity-50">Refresh</button>
+        </div>
+      </div>
+
+      {errorMsg && (
+        <div className="bg-red-50 border border-red-200 rounded p-2 text-sm text-red-700 flex justify-between">
+          <span>{errorMsg}</span>
+          <button onClick={() => setErrorMsg(null)} className="text-xs">dismiss</button>
+        </div>
+      )}
+
+      {bankId === "" ? (
+        <p className="text-sm text-gray-500">Pick a bank account to view reconciliation suggestions.</p>
+      ) : (
+        <>
+          <div className="bg-white border rounded-lg">
+            <div className="px-3 py-2 border-b bg-gray-50 flex justify-between items-center">
+              <h3 className="font-semibold text-sm">Suggested matches</h3>
+              <span className="text-xs text-gray-500">{suggestions?.length || 0} suggestion(s)</span>
+            </div>
+            <div className="overflow-auto">
+              <table className="w-full text-sm text-left">
+                <thead className="bg-gray-50">
+                  <tr className="text-xs text-gray-500 uppercase">
+                    <th className="px-3 py-2">Statement Date</th>
+                    <th className="px-3 py-2">Statement Description</th>
+                    <th className="px-3 py-2">Payment</th>
+                    <th className="px-3 py-2">Supplier</th>
+                    <th className="px-3 py-2 text-right">Amount</th>
+                    <th className="px-3 py-2">Match On</th>
+                    <th className="px-3 py-2 text-right">Score</th>
+                    <th className="px-3 py-2">Action</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {suggestions?.map((s: any) => (
+                    <tr key={`${s.statement_id}-${s.journal_entry_id}`} className="border-b">
+                      <td className="px-3 py-2">{formatDate(s.statement_date)}</td>
+                      <td className="px-3 py-2 max-w-xs truncate" title={s.statement_description}>{s.statement_description || "-"} {s.statement_cheque_number ? `· chq ${s.statement_cheque_number}` : ""}</td>
+                      <td className="px-3 py-2 font-mono text-xs">{s.payment_number || s.entry_number}<div className="text-gray-500">{formatDate(s.payment_date)} · {s.payment_mode}{s.utr_number ? ` · UTR ${s.utr_number}` : ""}{s.cheque_number ? ` · chq ${s.cheque_number}` : ""}</div></td>
+                      <td className="px-3 py-2">{s.supplier_name || "-"}</td>
+                      <td className="px-3 py-2 text-right">{formatINR(s.amount)}</td>
+                      <td className="px-3 py-2 text-xs text-gray-600">{(s.reasons || []).join(", ")}</td>
+                      <td className="px-3 py-2 text-right">{s.score}</td>
+                      <td className="px-3 py-2">
+                        <button
+                          disabled={busyId === `m-${s.statement_id}-${s.journal_entry_id}`}
+                          onClick={() => confirmMatch(s.statement_id, s.journal_entry_id, "suggested")}
+                          className="px-2 py-1 text-xs bg-primary text-white rounded disabled:opacity-50"
+                        >Confirm</button>
+                      </td>
+                    </tr>
+                  ))}
+                  {(!suggestions || suggestions.length === 0) && (
+                    <tr><td colSpan={8} className="px-3 py-6 text-center text-gray-400">No suggestions found</td></tr>
+                  )}
+                </tbody>
+              </table>
+            </div>
+          </div>
+
+          <div className="grid md:grid-cols-2 gap-4">
+            <div className="bg-white border rounded-lg">
+              <div className="px-3 py-2 border-b bg-gray-50 flex justify-between items-center">
+                <h3 className="font-semibold text-sm">Unmatched bank statement lines</h3>
+                <span className="text-xs text-gray-500">{unmatchedStmts?.length || 0} row(s)</span>
+              </div>
+              <div className="overflow-auto">
+                <table className="w-full text-sm text-left">
+                  <thead className="bg-gray-50">
+                    <tr className="text-xs text-gray-500 uppercase">
+                      <th className="px-3 py-2">Date</th>
+                      <th className="px-3 py-2">Description</th>
+                      <th className="px-3 py-2">Cheque</th>
+                      <th className="px-3 py-2 text-right">Debit</th>
+                      <th className="px-3 py-2 text-right">Credit</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {unmatchedStmts?.map((r: any) => (
+                      <tr key={r.id} className="border-b">
+                        <td className="px-3 py-2">{formatDate(r.transaction_date)}</td>
+                        <td className="px-3 py-2 max-w-xs truncate" title={r.description}>{r.description || "-"}</td>
+                        <td className="px-3 py-2 font-mono text-xs">{r.cheque_number || "-"}</td>
+                        <td className="px-3 py-2 text-right">{Number(r.debit_amount || 0) > 0 ? formatINR(r.debit_amount) : "-"}</td>
+                        <td className="px-3 py-2 text-right">{Number(r.credit_amount || 0) > 0 ? formatINR(r.credit_amount) : "-"}</td>
+                      </tr>
+                    ))}
+                    {(!unmatchedStmts || unmatchedStmts.length === 0) && (
+                      <tr><td colSpan={5} className="px-3 py-6 text-center text-gray-400">No unmatched statement rows</td></tr>
+                    )}
+                  </tbody>
+                </table>
+              </div>
+            </div>
+
+            <div className="bg-white border rounded-lg">
+              <div className="px-3 py-2 border-b bg-gray-50 flex justify-between items-center">
+                <h3 className="font-semibold text-sm">Posted vendor payments awaiting reconciliation</h3>
+                <span className="text-xs text-gray-500">{unmatchedPayments?.length || 0} payment(s)</span>
+              </div>
+              <div className="overflow-auto">
+                <table className="w-full text-sm text-left">
+                  <thead className="bg-gray-50">
+                    <tr className="text-xs text-gray-500 uppercase">
+                      <th className="px-3 py-2">Date</th>
+                      <th className="px-3 py-2">Payment</th>
+                      <th className="px-3 py-2">Supplier</th>
+                      <th className="px-3 py-2">Ref</th>
+                      <th className="px-3 py-2 text-right">Amount</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {unmatchedPayments?.map((p: any) => (
+                      <tr key={p.journal_entry_id} className="border-b">
+                        <td className="px-3 py-2">{formatDate(p.payment_date)}</td>
+                        <td className="px-3 py-2 font-mono text-xs">{p.payment_number || p.entry_number}</td>
+                        <td className="px-3 py-2">{p.supplier_name || "-"}</td>
+                        <td className="px-3 py-2 text-xs text-gray-600">{p.payment_mode}{p.utr_number ? ` · UTR ${p.utr_number}` : ""}{p.cheque_number ? ` · chq ${p.cheque_number}` : ""}</td>
+                        <td className="px-3 py-2 text-right">{formatINR(p.bank_credit_amount || p.net_amount)}</td>
+                      </tr>
+                    ))}
+                    {(!unmatchedPayments || unmatchedPayments.length === 0) && (
+                      <tr><td colSpan={5} className="px-3 py-6 text-center text-gray-400">No posted vendor payments waiting</td></tr>
+                    )}
+                  </tbody>
+                </table>
+              </div>
+            </div>
+          </div>
+        </>
+      )}
+
       <div className="bg-white border rounded-lg overflow-auto">
+        <div className="px-3 py-2 border-b bg-gray-50">
+          <h3 className="font-semibold text-sm">Reconciliation history</h3>
+        </div>
         <table className="w-full text-sm text-left">
           <thead className="bg-gray-50"><tr className="text-xs text-gray-500 uppercase"><th className="px-3 py-2">Bank Account</th><th className="px-3 py-2">Recon Date</th><th className="px-3 py-2 text-right">Bank Balance</th><th className="px-3 py-2 text-right">System Balance</th><th className="px-3 py-2 text-right">Difference</th><th className="px-3 py-2">Status</th></tr></thead>
           <tbody>

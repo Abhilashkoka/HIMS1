@@ -620,6 +620,21 @@ async function bootstrapFinanceTables() {
       ALTER TABLE fin_purchase_invoices ADD COLUMN IF NOT EXISTS source_type VARCHAR(20) DEFAULT 'manual';
     `);
 
+    // Task #159: link bank statement rows to the journal entry they settle.
+    // Used by /finance/bank-recon/match to record one-click confirmations of
+    // suggested vendor-payment ↔ bank-line pairings. The partial unique
+    // index guarantees two statement rows can never claim the same journal
+    // entry even under concurrent confirmations.
+    await client.query(`
+      ALTER TABLE fin_bank_statements ADD COLUMN IF NOT EXISTS matched_journal_entry_id INTEGER REFERENCES fin_journal_entries(id);
+      ALTER TABLE fin_bank_statements ADD COLUMN IF NOT EXISTS matched_at TIMESTAMP;
+      ALTER TABLE fin_bank_statements ADD COLUMN IF NOT EXISTS matched_by INTEGER;
+      ALTER TABLE fin_bank_statements ADD COLUMN IF NOT EXISTS match_method VARCHAR(20);
+      CREATE UNIQUE INDEX IF NOT EXISTS uq_fin_bank_statements_matched_je
+        ON fin_bank_statements(matched_journal_entry_id)
+        WHERE matched_journal_entry_id IS NOT NULL;
+    `);
+
     // Task #103: GRN ↔ Purchase invoice link table.
     // UNIQUE(grn_id) is the idempotency guard preventing the same GRN from
     // producing two auto-drafted bills (or being attached to two drafts).
@@ -4631,16 +4646,442 @@ router.get("/finance/bank-recon/history", requireAuth, requireRbac("finance",nul
   }
 });
 
+// Returns bank statement rows that have not yet been linked to a journal
+// entry. A statement is treated as "unmatched" only when both the
+// matched_journal_entry_id link is empty AND the legacy match_status flag
+// is not 'matched' — i.e. neither the new vendor-payment auto-match flow
+// (Task #159) nor the older manual flow has reconciled the row.
 router.get("/finance/bank-recon/unmatched", requireAuth, requireRbac("finance",null,null,"view"), async (req, res) => {
   try {
-    const { bank_account_id } = req.query;
+    const { orgId } = getUser(req);
+    const bankAccountId = parseInt(String(req.query.bank_account_id || ""));
+    if (!Number.isFinite(bankAccountId)) return res.status(400).json({ error: "bank_account_id required" });
+    const acct = await pool.query(
+      `SELECT id, branch_id FROM fin_account_master WHERE id = $1 AND org_id = $2`,
+      [bankAccountId, orgId],
+    );
+    if (acct.rows.length === 0) return res.status(404).json({ error: "Bank account not found" });
+    if (!isBranchAllowed(resolveRequestBranchScope(req), acct.rows[0].branch_id)) {
+      return res.status(403).json({ error: "Forbidden: out of branch scope" });
+    }
     const result = await pool.query(
-      `SELECT * FROM fin_bank_statements WHERE bank_account_id = $1 AND match_status = 'unmatched' ORDER BY transaction_date`,
-      [bank_account_id]
+      `SELECT * FROM fin_bank_statements
+        WHERE bank_account_id = $1
+          AND matched_journal_entry_id IS NULL
+          AND COALESCE(match_status, 'unmatched') <> 'matched'
+        ORDER BY transaction_date, id`,
+      [bankAccountId],
     );
     res.json(result.rows);
   } catch (e: any) {
     res.status(500).json({ error: e.message });
+  }
+});
+
+// Posted vendor-payment journal entries that paid out of the given bank
+// account but have not yet been reconciled against a bank statement line.
+// Powers the "unmatched payments" pane on the bank-recon screen so finance
+// staff can see what should hit the next imported statement.
+router.get("/finance/bank-recon/unmatched-payments", requireAuth, requireRbac("finance",null,null,"view"), async (req, res) => {
+  try {
+    const { orgId } = getUser(req);
+    const bankAccountId = parseInt(String(req.query.bank_account_id || ""));
+    if (!Number.isFinite(bankAccountId)) return res.status(400).json({ error: "bank_account_id required" });
+    const acct = await pool.query(
+      `SELECT id, branch_id FROM fin_account_master WHERE id = $1 AND org_id = $2`,
+      [bankAccountId, orgId],
+    );
+    if (acct.rows.length === 0) return res.status(404).json({ error: "Bank account not found" });
+    if (!isBranchAllowed(resolveRequestBranchScope(req), acct.rows[0].branch_id)) {
+      return res.status(403).json({ error: "Forbidden: out of branch scope" });
+    }
+
+    // Branch scope on the payment itself (and the journal it produced).
+    const params: any[] = [orgId, bankAccountId];
+    let q = `
+      SELECT
+        je.id            AS journal_entry_id,
+        je.entry_number,
+        je.entry_date,
+        je.narration,
+        je.branch_id,
+        vp.id            AS payment_id,
+        vp.payment_number,
+        vp.payment_date,
+        vp.payment_mode,
+        vp.utr_number,
+        vp.cheque_number,
+        vp.cheque_date,
+        vp.net_amount,
+        vp.gross_amount,
+        vp.tds_amount,
+        s.supplier_name,
+        jl.credit_amount AS bank_credit_amount
+      FROM fin_journal_entries je
+      JOIN fin_journal_lines  jl ON jl.journal_entry_id = je.id AND jl.account_id = $2 AND COALESCE(jl.credit_amount,0) > 0
+      JOIN fin_vendor_payments vp ON vp.journal_entry_id = je.id
+      LEFT JOIN fin_suppliers   s ON s.id = vp.supplier_id
+      WHERE je.org_id = $1
+        AND je.status = 'posted'
+        AND je.source_module = 'vendor_payment'
+        AND NOT EXISTS (
+          SELECT 1 FROM fin_bank_statements bs
+           WHERE bs.matched_journal_entry_id = je.id
+        )
+    `;
+    const idxRef = { i: 3 };
+    q = appendBranchClause(req, q, params, "je.branch_id", idxRef);
+    q += ` ORDER BY vp.payment_date DESC, vp.id DESC`;
+    const result = await pool.query(q, params);
+    res.json(result.rows);
+  } catch (e: any) {
+    res.status(500).json({ error: e.message });
+  }
+});
+
+// Suggested matches between unmatched bank-statement debit lines and posted
+// vendor-payment journal entries hitting the same bank account. Each pair
+// gets a score derived from UTR / cheque / amount / date proximity so the UI
+// can rank them; only matches within a +/- 7 day window and exact amount
+// equality (to the cent) are returned.
+router.get("/finance/bank-recon/suggestions", requireAuth, requireRbac("finance",null,null,"view"), async (req, res) => {
+  try {
+    const { orgId } = getUser(req);
+    const bankAccountId = parseInt(String(req.query.bank_account_id || ""));
+    if (!Number.isFinite(bankAccountId)) return res.status(400).json({ error: "bank_account_id required" });
+    const acct = await pool.query(
+      `SELECT id, branch_id FROM fin_account_master WHERE id = $1 AND org_id = $2`,
+      [bankAccountId, orgId],
+    );
+    if (acct.rows.length === 0) return res.status(404).json({ error: "Bank account not found" });
+    if (!isBranchAllowed(resolveRequestBranchScope(req), acct.rows[0].branch_id)) {
+      return res.status(403).json({ error: "Forbidden: out of branch scope" });
+    }
+
+    const stmts = await pool.query(
+      `SELECT id, transaction_date, description, cheque_number, debit_amount
+         FROM fin_bank_statements
+        WHERE bank_account_id = $1
+          AND matched_journal_entry_id IS NULL
+          AND COALESCE(match_status, 'unmatched') <> 'matched'
+          AND COALESCE(debit_amount, 0) > 0
+        ORDER BY transaction_date, id`,
+      [bankAccountId],
+    );
+
+    if (stmts.rows.length === 0) return res.json([]);
+
+    const params: any[] = [orgId, bankAccountId];
+    let payQ = `
+      SELECT
+        je.id            AS journal_entry_id,
+        je.entry_number,
+        je.entry_date,
+        je.branch_id,
+        vp.id            AS payment_id,
+        vp.payment_number,
+        vp.payment_date,
+        vp.payment_mode,
+        vp.utr_number,
+        vp.cheque_number,
+        vp.net_amount,
+        s.supplier_name,
+        jl.credit_amount AS bank_credit_amount
+      FROM fin_journal_entries je
+      JOIN fin_journal_lines  jl ON jl.journal_entry_id = je.id AND jl.account_id = $2 AND COALESCE(jl.credit_amount,0) > 0
+      JOIN fin_vendor_payments vp ON vp.journal_entry_id = je.id
+      LEFT JOIN fin_suppliers   s ON s.id = vp.supplier_id
+      WHERE je.org_id = $1
+        AND je.status = 'posted'
+        AND je.source_module = 'vendor_payment'
+        AND NOT EXISTS (
+          SELECT 1 FROM fin_bank_statements bs WHERE bs.matched_journal_entry_id = je.id
+        )
+    `;
+    const payIdx = { i: 3 };
+    payQ = appendBranchClause(req, payQ, params, "je.branch_id", payIdx);
+    const payments = await pool.query(payQ, params);
+
+    const norm = (s: any) => String(s ?? "").trim().toUpperCase().replace(/\s+/g, "");
+    const dayDiff = (a: any, b: any) => {
+      const da = new Date(a).getTime();
+      const db = new Date(b).getTime();
+      if (!Number.isFinite(da) || !Number.isFinite(db)) return 9999;
+      return Math.abs(Math.round((da - db) / 86400000));
+    };
+
+    const suggestions: any[] = [];
+    for (const stmt of stmts.rows) {
+      const stmtAmt = Number(stmt.debit_amount || 0);
+      const stmtUtr = norm(stmt.description) + " " + norm(stmt.cheque_number);
+      for (const p of payments.rows) {
+        const payAmt = Number(p.bank_credit_amount || 0);
+        if (Math.abs(stmtAmt - payAmt) > 0.01) continue;
+        const days = dayDiff(stmt.transaction_date, p.payment_date);
+        if (days > 7) continue;
+        let score = 0;
+        const reasons: string[] = ["amount"];
+        const utr = norm(p.utr_number);
+        const chq = norm(p.cheque_number);
+        if (utr && stmtUtr.includes(utr)) { score += 100; reasons.push("UTR"); }
+        if (chq && stmtUtr.includes(chq)) { score += 100; reasons.push("cheque"); }
+        if (days === 0) { score += 30; reasons.push("same day"); }
+        else { score += Math.max(0, 20 - days * 2); reasons.push(`${days}d apart`); }
+        suggestions.push({
+          statement_id: stmt.id,
+          statement_date: stmt.transaction_date,
+          statement_description: stmt.description,
+          statement_cheque_number: stmt.cheque_number,
+          statement_amount: stmtAmt,
+          journal_entry_id: p.journal_entry_id,
+          entry_number: p.entry_number,
+          entry_date: p.entry_date,
+          payment_id: p.payment_id,
+          payment_number: p.payment_number,
+          payment_date: p.payment_date,
+          payment_mode: p.payment_mode,
+          utr_number: p.utr_number,
+          cheque_number: p.cheque_number,
+          supplier_name: p.supplier_name,
+          amount: payAmt,
+          days_apart: days,
+          score,
+          reasons,
+        });
+      }
+    }
+
+    suggestions.sort((a, b) => b.score - a.score);
+    res.json(suggestions);
+  } catch (e: any) {
+    res.status(500).json({ error: e.message });
+  }
+});
+
+// Confirm a suggested (or manually selected) match. Links the bank statement
+// row to the journal entry, marks the row matched, and records who/when so
+// the audit trail shows how the bank line got reconciled.
+router.post("/finance/bank-recon/match", requireAuth, requireRbac("finance",null,null,"create"), async (req, res) => {
+  const client = await pool.connect();
+  try {
+    const { orgId, userId } = getUser(req);
+    const statementId = parseInt(String(req.body?.statement_id ?? ""));
+    const journalEntryId = parseInt(String(req.body?.journal_entry_id ?? ""));
+    const method = (req.body?.method ? String(req.body.method) : "manual").slice(0, 20);
+    if (!Number.isFinite(statementId) || !Number.isFinite(journalEntryId)) {
+      return res.status(400).json({ error: "statement_id and journal_entry_id are required" });
+    }
+
+    await client.query("BEGIN");
+    const stmtRes = await client.query(
+      `SELECT bs.*, am.org_id AS account_org_id, am.branch_id AS account_branch_id
+         FROM fin_bank_statements bs
+         JOIN fin_account_master am ON am.id = bs.bank_account_id
+        WHERE bs.id = $1
+        FOR UPDATE`,
+      [statementId],
+    );
+    if (stmtRes.rows.length === 0) { await client.query("ROLLBACK"); return res.status(404).json({ error: "Bank statement row not found" }); }
+    const stmt = stmtRes.rows[0];
+    if (Number(stmt.account_org_id) !== Number(orgId)) {
+      await client.query("ROLLBACK");
+      return res.status(403).json({ error: "Forbidden: bank statement belongs to another organisation" });
+    }
+    if (!isBranchAllowed(resolveRequestBranchScope(req), stmt.account_branch_id)) {
+      await client.query("ROLLBACK");
+      return res.status(403).json({ error: "Forbidden: out of branch scope" });
+    }
+    if (stmt.matched_journal_entry_id) {
+      await client.query("ROLLBACK");
+      return res.status(400).json({ error: "Bank statement row is already matched" });
+    }
+    // Legacy rows reconciled via the older manual flow have match_status='matched'
+    // but no journal link. Refuse to layer a vendor-payment match on top of those
+    // so direct API callers cannot quietly attach a journal to an already
+    // reconciled statement row.
+    if (String(stmt.match_status || "").toLowerCase() === "matched") {
+      await client.query("ROLLBACK");
+      return res.status(400).json({ error: "Bank statement row is already reconciled (legacy)" });
+    }
+
+    const jeRes = await client.query(
+      `SELECT je.id, je.org_id, je.branch_id, je.status, je.source_module
+         FROM fin_journal_entries je
+        WHERE je.id = $1
+        FOR UPDATE`,
+      [journalEntryId],
+    );
+    if (jeRes.rows.length === 0) { await client.query("ROLLBACK"); return res.status(404).json({ error: "Journal entry not found" }); }
+    const je = jeRes.rows[0];
+    if (Number(je.org_id) !== Number(orgId)) {
+      await client.query("ROLLBACK");
+      return res.status(403).json({ error: "Forbidden: journal entry belongs to another organisation" });
+    }
+    if (!isBranchAllowed(resolveRequestBranchScope(req), je.branch_id)) {
+      await client.query("ROLLBACK");
+      return res.status(403).json({ error: "Forbidden: out of branch scope" });
+    }
+    if (je.status !== "posted") {
+      await client.query("ROLLBACK");
+      return res.status(400).json({ error: `Journal entry is ${je.status}, only posted entries can be matched` });
+    }
+    // Mirror the suggestion logic: only vendor-payment journals are eligible
+    // for the auto-match flow, so a privileged caller cannot link an
+    // arbitrary posted journal (e.g. a salary or GL adjustment) to a bank
+    // statement row.
+    if (je.source_module !== "vendor_payment") {
+      await client.query("ROLLBACK");
+      return res.status(400).json({ error: "Only posted vendor-payment journals can be matched here" });
+    }
+
+    // The journal entry must hit the same bank account as the statement row
+    // on the credit side (vendor payments push money out of the bank), and
+    // the credit amount must equal the statement debit so we never link a
+    // 1,000 outflow to a 12,000 statement row.
+    const lineRes = await client.query(
+      `SELECT id, debit_amount, credit_amount FROM fin_journal_lines
+        WHERE journal_entry_id = $1 AND account_id = $2 AND COALESCE(credit_amount,0) > 0`,
+      [journalEntryId, stmt.bank_account_id],
+    );
+    if (lineRes.rows.length === 0) {
+      await client.query("ROLLBACK");
+      return res.status(400).json({ error: "Journal entry does not credit this bank account" });
+    }
+    const bankCredit = lineRes.rows.reduce((s: number, r: any) => s + Number(r.credit_amount || 0), 0);
+    const stmtDebit = Number(stmt.debit_amount || 0);
+    if (Math.abs(bankCredit - stmtDebit) > 0.01) {
+      await client.query("ROLLBACK");
+      return res.status(400).json({ error: `Amount mismatch: bank statement Rs. ${stmtDebit.toFixed(2)} vs journal credit Rs. ${bankCredit.toFixed(2)}` });
+    }
+    // When the caller claims this is a suggestion confirmation, also enforce
+    // the suggestion endpoint's ±7-day window so the server can't be tricked
+    // into accepting a wildly out-of-window pair under that label. We compare
+    // against fin_vendor_payments.payment_date (with entry_date as fallback)
+    // to stay consistent with how /suggestions ranks candidates. Other method
+    // values (e.g. 'manual') intentionally allow operator override.
+    if (method === "suggested") {
+      const stmtDate = new Date(stmt.transaction_date).getTime();
+      const jeDateRow = await client.query(
+        `SELECT COALESCE(vp.payment_date, je.entry_date) AS d
+           FROM fin_journal_entries je
+           LEFT JOIN fin_vendor_payments vp ON vp.journal_entry_id = je.id
+          WHERE je.id = $1
+          LIMIT 1`,
+        [journalEntryId],
+      );
+      const jeDate = new Date(jeDateRow.rows[0]?.d).getTime();
+      const daysApart = Number.isFinite(stmtDate) && Number.isFinite(jeDate)
+        ? Math.abs(Math.round((stmtDate - jeDate) / 86400000))
+        : 9999;
+      if (daysApart > 7) {
+        await client.query("ROLLBACK");
+        return res.status(400).json({ error: `Suggested match rejected: dates are ${daysApart} days apart (limit 7)` });
+      }
+    }
+
+    // Make sure no other statement row has already taken this journal.
+    const dupe = await client.query(
+      `SELECT id FROM fin_bank_statements WHERE matched_journal_entry_id = $1`,
+      [journalEntryId],
+    );
+    if (dupe.rows.length > 0) {
+      await client.query("ROLLBACK");
+      return res.status(409).json({ error: "Journal entry is already linked to another bank statement row" });
+    }
+
+    const updated = await client.query(
+      `UPDATE fin_bank_statements
+          SET matched_journal_entry_id = $1,
+              matched_at = NOW(),
+              matched_by = $2,
+              match_method = $3,
+              match_status = 'matched'
+        WHERE id = $4
+        RETURNING *`,
+      [journalEntryId, userId, method, statementId],
+    );
+
+    await client.query("COMMIT");
+
+    await logAuditTrail(req, {
+      entityType: "bank_statement",
+      entityId: statementId,
+      action: "match",
+      changeReason: `Bank statement #${statementId} matched to journal #${journalEntryId} (${method})`,
+      metadata: { journal_entry_id: journalEntryId, method, bank_account_id: stmt.bank_account_id, amount: stmt.debit_amount },
+    }).catch(() => {});
+
+    res.json(updated.rows[0]);
+  } catch (e: any) {
+    try { await client.query("ROLLBACK"); } catch {}
+    res.status(500).json({ error: e.message });
+  } finally {
+    client.release();
+  }
+});
+
+// Undo a previously confirmed match — useful if a user clicks the wrong
+// suggestion. Leaves the journal entry intact and just clears the link.
+router.post("/finance/bank-recon/unmatch", requireAuth, requireRbac("finance",null,null,"create"), async (req, res) => {
+  const client = await pool.connect();
+  try {
+    const { orgId } = getUser(req);
+    const statementId = parseInt(String(req.body?.statement_id ?? ""));
+    if (!Number.isFinite(statementId)) return res.status(400).json({ error: "statement_id required" });
+
+    await client.query("BEGIN");
+    const stmtRes = await client.query(
+      `SELECT bs.*, am.org_id AS account_org_id, am.branch_id AS account_branch_id
+         FROM fin_bank_statements bs
+         JOIN fin_account_master am ON am.id = bs.bank_account_id
+        WHERE bs.id = $1
+        FOR UPDATE`,
+      [statementId],
+    );
+    if (stmtRes.rows.length === 0) { await client.query("ROLLBACK"); return res.status(404).json({ error: "Bank statement row not found" }); }
+    const stmt = stmtRes.rows[0];
+    if (Number(stmt.account_org_id) !== Number(orgId)) {
+      await client.query("ROLLBACK");
+      return res.status(403).json({ error: "Forbidden: bank statement belongs to another organisation" });
+    }
+    if (!isBranchAllowed(resolveRequestBranchScope(req), stmt.account_branch_id)) {
+      await client.query("ROLLBACK");
+      return res.status(403).json({ error: "Forbidden: out of branch scope" });
+    }
+    if (!stmt.matched_journal_entry_id) {
+      await client.query("ROLLBACK");
+      return res.status(400).json({ error: "Bank statement row is not matched" });
+    }
+
+    const prevJe = stmt.matched_journal_entry_id;
+    const updated = await client.query(
+      `UPDATE fin_bank_statements
+          SET matched_journal_entry_id = NULL,
+              matched_at = NULL,
+              matched_by = NULL,
+              match_method = NULL,
+              match_status = 'unmatched'
+        WHERE id = $1
+        RETURNING *`,
+      [statementId],
+    );
+
+    await client.query("COMMIT");
+
+    await logAuditTrail(req, {
+      entityType: "bank_statement",
+      entityId: statementId,
+      action: "unmatch",
+      changeReason: `Bank statement #${statementId} unlinked from journal #${prevJe}`,
+      metadata: { previous_journal_entry_id: prevJe, bank_account_id: stmt.bank_account_id },
+    }).catch(() => {});
+
+    res.json(updated.rows[0]);
+  } catch (e: any) {
+    try { await client.query("ROLLBACK"); } catch {}
+    res.status(500).json({ error: e.message });
+  } finally {
+    client.release();
   }
 });
 
