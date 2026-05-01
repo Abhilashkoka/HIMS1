@@ -1025,11 +1025,13 @@ export async function createDraftInvoiceFromGrns(
     if (grns.rows.length !== grnIds.length) {
       throw new Error("grns_not_found_or_partial");
     }
-    const vendorIds = new Set(grns.rows.map((g: any) => g.vendor_id));
+    const vendorIds = new Set<number>(grns.rows.map((g: any) => Number(g.vendor_id)));
     if (vendorIds.size > 1) throw new Error("grns_have_different_vendors");
-    const branchIds = new Set(grns.rows.map((g: any) => g.branch_id));
+    const branchIds = new Set<number>(grns.rows.map((g: any) => Number(g.branch_id)));
     if (branchIds.size > 1) throw new Error("grns_have_different_branches");
-    const poIds = new Set(grns.rows.map((g: any) => g.po_id).filter((p: any) => p != null));
+    const poIds = new Set<number>(
+      grns.rows.map((g: any) => g.po_id).filter((p: any) => p != null).map((p: any) => Number(p)),
+    );
     if (poIds.size > 1) throw new Error("grns_have_different_pos");
 
     const vendorId = [...vendorIds][0];

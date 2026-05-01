@@ -134,9 +134,21 @@ router.patch("/pathology/test-master/:id", requireAuth, requireRbac("lab",null,n
   const body = UpdatePathTestMasterBody.safeParse(req.body);
   if (!body.success) { res.status(400).json({ error: body.error.message }); return; }
   try {
+    const { parameters, ...rest } = body.data;
+    const updates: Partial<typeof pathTestMasterTable.$inferInsert> = { ...rest };
+    if (parameters !== undefined) {
+      updates.parameters = parameters === null
+        ? null
+        : parameters.map((p) => ({
+            name: p.name ?? "",
+            unit: p.unit ?? "",
+            normalRange: p.normalRange ?? "",
+            method: p.method,
+          }));
+    }
     const [test] = await db
       .update(pathTestMasterTable)
-      .set(body.data)
+      .set(updates)
       .where(eq(pathTestMasterTable.id, id))
       .returning();
     if (!test) { res.status(404).json({ error: "Test not found" }); return; }
