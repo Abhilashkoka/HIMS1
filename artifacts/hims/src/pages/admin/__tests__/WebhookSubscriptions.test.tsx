@@ -5391,6 +5391,236 @@ describe("WebhookSubscriptions retention staleness", () => {
     }
   });
 
+  it("Task #342: Cancel all drains the entire queue and rolls back every optimistic chip in one shot", async () => {
+    retentionStats = {
+      ...baseRetentionStats,
+      retentionDays: 30,
+      lastPurgeAt: new Date(NOW - 5 * 60_000).toISOString(),
+      lastPurgeCleared: 0,
+      purgeIntervalMs: 30 * 60_000,
+      purgedCount: 0,
+      totalDeliveries: 0,
+    };
+
+    window.history.replaceState(null, "", "/?subSort=bytes_desc");
+    // Three armed failures so the queue piles up to three ops, the
+    // realistic "stuck against a permanently down endpoint" case the
+    // bulk Cancel-all is meant for.
+    savedViewsPostFailures = 3;
+
+    const confirmSpy = vi
+      .spyOn(window, "confirm")
+      .mockImplementation(() => true);
+
+    try {
+      vi.useRealTimers();
+      const user = userEvent.setup();
+      renderPage();
+
+      await screen.findByTestId("text-retention-last-purge-relative");
+
+      // Queue three independent saves so the queue indicator shows
+      // pending-count="3".
+      for (const name of ["Alpha", "Bravo", "Charlie"]) {
+        await user.click(await screen.findByTestId("button-save-subs-view"));
+        const input = await screen.findByTestId("input-saved-view-name");
+        await user.clear(input);
+        await user.type(input, name);
+        await user.click(
+          await screen.findByTestId("button-saved-view-confirm"),
+        );
+      }
+
+      await waitFor(() => {
+        expect(
+          screen.getByTestId("status-saved-views-sync-failed"),
+        ).toHaveAttribute("data-pending-count", "3");
+      });
+
+      // All three optimistic chips are visible while the queue retries.
+      expect(screen.getByTestId("chip-saved-view-Alpha")).toBeInTheDocument();
+      expect(screen.getByTestId("chip-saved-view-Bravo")).toBeInTheDocument();
+      expect(screen.getByTestId("chip-saved-view-Charlie")).toBeInTheDocument();
+
+      // Open the popover, find Cancel all, click it.
+      await user.click(
+        await screen.findByTestId("button-show-pending-saved-views-sync-ops"),
+      );
+      const cancelAllBtn = await screen.findByTestId(
+        "button-cancel-all-pending-saved-views-sync-ops",
+      );
+      // The bulk button surfaces the count so the admin sees what
+      // they're about to discard.
+      expect(cancelAllBtn).toHaveAttribute("data-pending-count", "3");
+
+      await user.click(cancelAllBtn);
+
+      // A SINGLE confirmation prompt fires (one bulk gate, not three
+      // per-row prompts) and explicitly mentions the count + the
+      // destructive consequences.
+      expect(confirmSpy).toHaveBeenCalledTimes(1);
+      const promptText = String(confirmSpy.mock.calls[0]?.[0] ?? "");
+      expect(promptText).toContain("3");
+      expect(promptText).toMatch(/cannot be recovered/i);
+
+      // Indicator clears (queue is empty) and every optimistic chip
+      // is rolled back — same per-type contract as the per-row
+      // Cancel, applied in bulk.
+      await waitFor(() => {
+        expect(
+          screen.queryByTestId("status-saved-views-sync-failed"),
+        ).not.toBeInTheDocument();
+      });
+      for (const name of ["Alpha", "Bravo", "Charlie"]) {
+        await waitFor(() => {
+          expect(
+            screen.queryByTestId(`chip-saved-view-${name}`),
+          ).not.toBeInTheDocument();
+        });
+      }
+
+      // A confirmation toast surfaces with the bulk wording so the
+      // admin gets visual feedback that the queue actually drained
+      // (matching the per-row Cancel's "Pending change discarded"
+      // pattern but with the count baked into the title).
+      const cancelAllToast = toastSpy.mock.calls.find(
+        ([arg]: [{ title?: string } | undefined]) =>
+          arg?.title === "3 pending changes discarded",
+      );
+      expect(cancelAllToast).toBeDefined();
+    } finally {
+      confirmSpy.mockRestore();
+      window.localStorage.clear();
+      window.history.replaceState(null, "", "/");
+    }
+  });
+
+  it("Task #342: Cancel all is hidden when only one op is queued (per-row Cancel is enough)", async () => {
+    retentionStats = {
+      ...baseRetentionStats,
+      retentionDays: 30,
+      lastPurgeAt: new Date(NOW - 5 * 60_000).toISOString(),
+      lastPurgeCleared: 0,
+      purgeIntervalMs: 30 * 60_000,
+      purgedCount: 0,
+      totalDeliveries: 0,
+    };
+
+    window.history.replaceState(null, "", "/?subSort=bytes_desc");
+    savedViewsPostFailures = 1;
+
+    try {
+      vi.useRealTimers();
+      const user = userEvent.setup();
+      renderPage();
+
+      await screen.findByTestId("text-retention-last-purge-relative");
+
+      await user.click(await screen.findByTestId("button-save-subs-view"));
+      const nameInput = await screen.findByTestId("input-saved-view-name");
+      await user.type(nameInput, "Solo");
+      await user.click(await screen.findByTestId("button-saved-view-confirm"));
+
+      await screen.findByTestId("status-saved-views-sync-failed");
+
+      await user.click(
+        await screen.findByTestId("button-show-pending-saved-views-sync-ops"),
+      );
+
+      // The per-row Cancel is present, but the bulk Cancel-all is
+      // suppressed when there's only one op — clicking the per-row
+      // button is already a single click, so the bulk affordance
+      // would be redundant noise.
+      expect(
+        screen.getByTestId("button-cancel-pending-sync-op-upsert:Solo|user"),
+      ).toBeInTheDocument();
+      expect(
+        screen.queryByTestId(
+          "button-cancel-all-pending-saved-views-sync-ops",
+        ),
+      ).not.toBeInTheDocument();
+    } finally {
+      window.localStorage.clear();
+      window.history.replaceState(null, "", "/");
+    }
+  });
+
+  it("Task #342: dismissing the Cancel all confirmation leaves every queued op + chip in place", async () => {
+    retentionStats = {
+      ...baseRetentionStats,
+      retentionDays: 30,
+      lastPurgeAt: new Date(NOW - 5 * 60_000).toISOString(),
+      lastPurgeCleared: 0,
+      purgeIntervalMs: 30 * 60_000,
+      purgedCount: 0,
+      totalDeliveries: 0,
+    };
+
+    window.history.replaceState(null, "", "/?subSort=bytes_desc");
+    savedViewsPostFailures = 2;
+
+    // The admin clicks Cancel all but then changes their mind —
+    // confirm returns false. Nothing should be discarded.
+    const confirmSpy = vi
+      .spyOn(window, "confirm")
+      .mockImplementation(() => false);
+
+    try {
+      vi.useRealTimers();
+      const user = userEvent.setup();
+      renderPage();
+
+      await screen.findByTestId("text-retention-last-purge-relative");
+
+      for (const name of ["KeepOne", "KeepTwo"]) {
+        await user.click(await screen.findByTestId("button-save-subs-view"));
+        const input = await screen.findByTestId("input-saved-view-name");
+        await user.clear(input);
+        await user.type(input, name);
+        await user.click(
+          await screen.findByTestId("button-saved-view-confirm"),
+        );
+      }
+
+      await waitFor(() => {
+        expect(
+          screen.getByTestId("status-saved-views-sync-failed"),
+        ).toHaveAttribute("data-pending-count", "2");
+      });
+
+      await user.click(
+        await screen.findByTestId("button-show-pending-saved-views-sync-ops"),
+      );
+      const cancelAllBtn = await screen.findByTestId(
+        "button-cancel-all-pending-saved-views-sync-ops",
+      );
+      await user.click(cancelAllBtn);
+
+      // Prompt fired but admin said no.
+      expect(confirmSpy).toHaveBeenCalledTimes(1);
+
+      // Queue indicator + both optimistic chips are still on screen —
+      // the edits were preserved.
+      expect(
+        screen.getByTestId("status-saved-views-sync-failed"),
+      ).toHaveAttribute("data-pending-count", "2");
+      expect(screen.getByTestId("chip-saved-view-KeepOne")).toBeInTheDocument();
+      expect(screen.getByTestId("chip-saved-view-KeepTwo")).toBeInTheDocument();
+
+      // No bulk-discard toast was fired.
+      const cancelAllToast = toastSpy.mock.calls.find(
+        ([arg]: [{ title?: string } | undefined]) =>
+          typeof arg?.title === "string"
+          && arg.title.includes("pending changes discarded"),
+      );
+      expect(cancelAllToast).toBeUndefined();
+    } finally {
+      confirmSpy.mockRestore();
+      window.localStorage.clear();
+      window.history.replaceState(null, "", "/");
+    }
+  });
+
   it("Task #373: cancelling a queued op + immediately re-saving the same view does not silently swallow the fresh failure", async () => {
     // Race the reviewer flagged: admin cancels op A (which adds a
     // suppression marker for the op id), then re-saves the same view

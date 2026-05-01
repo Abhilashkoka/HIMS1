@@ -4347,6 +4347,47 @@ export default function WebhookSubscriptions() {
       description: `"${desc.action} ${desc.target}" was removed from the retry queue.`,
     });
   };
+  // Task #342: bulk-abandon every queued saved-views sync op in one
+  // shot. Same per-op rollback contract as handleCancelSyncOp (each
+  // op's optimistic local change is undone via cancelSyncOp's per-
+  // type branches), but gated behind a single up-front confirmation
+  // that explicitly names the count and warns the edits will be
+  // lost. Used during prolonged outages where the queue has piled up
+  // and the admin has decided none of the queued changes are worth
+  // re-trying — clicking "Cancel" twenty times in a row is a worse
+  // UX than one bulk discard. Snapshots `pendingSyncOps` before the
+  // loop so the array reference change inside cancelSyncOp doesn't
+  // cut the iteration short.
+  const handleCancelAllSyncOps = () => {
+    if (pendingSyncOps.length === 0) return;
+    const count = pendingSyncOps.length;
+    const ok = window.confirm(
+      `Discard all ${count} pending saved-views ` +
+      `${count === 1 ? "change" : "changes"}?\n\n` +
+      `Every queued change will be dropped and your local edits will ` +
+      `be rolled back to the version on the server. The edits cannot ` +
+      `be recovered.`,
+    );
+    if (!ok) return;
+    const ops = pendingSyncOps.slice();
+    for (const queued of ops) {
+      cancelSyncOp(queued.op);
+    }
+    toast({
+      title:
+        count === 1
+          ? "Pending change discarded"
+          : `${count} pending changes discarded`,
+      description:
+        count === 1
+          ? "The queued saved-views change was removed from the retry queue."
+          : `${count} queued saved-views changes were removed from the retry queue.`,
+    });
+    // Close the popover — with the queue empty the indicator (and
+    // therefore the popover trigger) is about to unmount anyway, but
+    // closing explicitly avoids a brief flash of the now-empty list.
+    setSyncOpsListOpen(false);
+  };
 
   const upsertViewMut = useMutation({
     // Single-view upsert (Save / Save as / Pin / Hide). Carries an
@@ -11783,11 +11824,41 @@ export default function WebhookSubscriptions() {
                           );
                         })}
                       </ul>
+                      {/*
+                        Task #342: bulk "Cancel all" affordance for
+                        admins facing a stuck queue who'd rather drop
+                        every pending change than click Cancel on each
+                        row in turn (and re-confirm each prompt). Only
+                        rendered when 2+ ops are queued — with one op
+                        the per-row Cancel is already a single click.
+                        Same destructive styling as the per-row
+                        Cancel, plus an explicit count so the
+                        confirmation prompt's wording is consistent
+                        with what the admin sees on screen.
+                      */}
+                      {pendingSyncOps.length > 1 && (
+                        <div className="mt-3 flex justify-end">
+                          <button
+                            type="button"
+                            onClick={handleCancelAllSyncOps}
+                            className="inline-flex items-center gap-1 rounded-md border border-input px-2 py-1 text-xs text-muted-foreground hover:border-destructive hover:text-destructive"
+                            title={`Discard all ${pendingSyncOps.length} pending changes and roll back every local edit. Each rollback uses the same per-type strategy as the per-row Cancel.`}
+                            aria-label={`Cancel all ${pendingSyncOps.length} pending saved-views changes`}
+                            data-testid="button-cancel-all-pending-saved-views-sync-ops"
+                            data-pending-count={pendingSyncOps.length}
+                          >
+                            <Trash2 className="h-3 w-3" aria-hidden="true" />
+                            Cancel all ({pendingSyncOps.length})
+                          </button>
+                        </div>
+                      )}
                       <p className="mt-3 text-[11px] text-muted-foreground leading-snug">
                         Cancelling a pending change discards your local
                         edit and rolls back to whatever the server
                         currently has. Other queued changes keep
-                        retrying.
+                        retrying{pendingSyncOps.length > 1
+                          ? ", or use Cancel all to abandon every queued change at once"
+                          : ""}.
                       </p>
                     </PopoverContent>
                   </Popover>
