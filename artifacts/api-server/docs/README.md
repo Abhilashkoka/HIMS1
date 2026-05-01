@@ -107,6 +107,23 @@ the bucketing column:
 Any other value returns 400 with the allowed vocabulary. The other
 two endpoints do not currently expose `dateField`.
 
+The admin-facing webhook delivery log
+(`GET /api/public-api/webhooks/:id/deliveries` and the matching
+`.csv` export) accepts the same `dateField=` toggle alongside its
+existing `since=` / `until=` ISO bounds:
+
+- `dateField=created_at` *(default)* — the delivery row's own
+  `created_at`, i.e. when the event was queued. Existing behaviour,
+  preserved for callers that don't pass this.
+- `dateField=effective` — `COALESCE(delivered_at, created_at)`, so a
+  delivery queued long ago but actually sent in this window is
+  bucketed against the send time. Mirrors the bills endpoint's
+  effective-date semantics so a partner reconciling "every bill
+  whose webhook landed this week" can use the same toggle word on
+  both surfaces.
+
+Unknown `dateField` values 400 with `allowed: ["created_at", "effective"]`.
+
 ## Bills `category=` filter
 
 `GET /api/v1/bills` accepts an optional **`category=`** query param that

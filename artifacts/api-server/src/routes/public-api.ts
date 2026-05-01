@@ -38,6 +38,7 @@ import {
   getSubscription, listDeliveriesForSubscription, streamDeliveriesForSubscription,
   redeliverDelivery, replayDelivery,
   redactSensitivePayloadFields, redactSensitiveJsonBody, stripDeliveryListBodyFields,
+  ALLOWED_DELIVERY_DATE_FIELDS,
   getDeliveryBodyRetentionStats,
   getDeliveryBodyPurgeHistory,
   streamDeliveryBodyPurgeHistory,
@@ -2128,12 +2129,44 @@ router.get(
     const limit = Math.min(Math.max(Number(req.query.limit) || 100, 1), 500);
     const status = typeof req.query.status === "string" ? req.query.status : undefined;
     const eventType = typeof req.query.eventType === "string" ? req.query.eventType : undefined;
+    // Task #248: optional `since=`/`until=` ISO bounds, with an
+    // optional `dateField=` toggle that mirrors the GET /v1/bills
+    // vocabulary so partners reconciling "every bill that landed in
+    // the system this week" can use the same word on both surfaces.
+    //
+    //   - `dateField=created_at` (default) — bound by the delivery
+    //     row's own `created_at`. Existing behaviour, preserved for
+    //     older callers that don't pass this.
+    //   - `dateField=effective`           — bound by
+    //     `COALESCE(delivered_at, created_at)` so a delivery that was
+    //     queued on Monday but actually landed at the partner on
+    //     Friday is bucketed against Friday. Matches the
+    //     "effective"-style bucketing the bills endpoint uses for
+    //     cancellations.
+    //
+    // Anything outside the allow-list 400s with the exact vocabulary
+    // so partners get a clear error rather than a silently-wrong
+    // window.
     const since = typeof req.query.since === "string" ? req.query.since : undefined;
     const until = typeof req.query.until === "string" ? req.query.until : undefined;
+    const dateFieldRaw = typeof req.query.dateField === "string"
+      ? req.query.dateField.trim().toLowerCase()
+      : "";
+    if (dateFieldRaw !== "" &&
+        !ALLOWED_DELIVERY_DATE_FIELDS.includes(
+          dateFieldRaw as typeof ALLOWED_DELIVERY_DATE_FIELDS[number],
+        )) {
+      res.status(400).json({
+        error: `invalid 'dateField'; expected one of: ${ALLOWED_DELIVERY_DATE_FIELDS.join(", ")}`,
+        allowed: ALLOWED_DELIVERY_DATE_FIELDS,
+      });
+      return;
+    }
+    const dateField = dateFieldRaw === "" ? undefined : dateFieldRaw;
     const cursor = typeof req.query.cursor === "string" ? Number(req.query.cursor) : undefined;
     const { rows, nextCursor } = await listDeliveriesForSubscription(
       orgIdOf(req), subId,
-      { limit, status, eventType, since, until, cursor },
+      { limit, status, eventType, since, until, cursor, dateField },
     );
     const safeRows = stripDeliveryListBodyFields(rows as Array<Record<string, unknown>>);
     res.json({ subscription: sub, rows: safeRows, nextCursor, limit });
@@ -2159,6 +2192,25 @@ router.get(
     const eventType = typeof req.query.eventType === "string" ? req.query.eventType : undefined;
     const since = typeof req.query.since === "string" ? req.query.since : undefined;
     const until = typeof req.query.until === "string" ? req.query.until : undefined;
+    // Task #248: same `dateField=created_at|effective` toggle as the
+    // JSON list endpoint above, so a CSV export bounded by `since`/
+    // `until` matches the on-screen rows for the same window.
+    // Validation happens BEFORE we set the CSV headers — once we've
+    // started streaming we can't 400 cleanly anymore.
+    const dateFieldRaw = typeof req.query.dateField === "string"
+      ? req.query.dateField.trim().toLowerCase()
+      : "";
+    if (dateFieldRaw !== "" &&
+        !ALLOWED_DELIVERY_DATE_FIELDS.includes(
+          dateFieldRaw as typeof ALLOWED_DELIVERY_DATE_FIELDS[number],
+        )) {
+      res.status(400).json({
+        error: `invalid 'dateField'; expected one of: ${ALLOWED_DELIVERY_DATE_FIELDS.join(", ")}`,
+        allowed: ALLOWED_DELIVERY_DATE_FIELDS,
+      });
+      return;
+    }
+    const dateField = dateFieldRaw === "" ? undefined : dateFieldRaw;
 
     // RFC-4180 escape + spreadsheet-formula-injection neutraliser.
     // OWASP CSV-injection guidance: a leading =, +, -, @, tab, or CR
@@ -2215,6 +2267,7 @@ router.get(
         ...(eventType !== undefined ? { eventType } : {}),
         ...(since !== undefined ? { since } : {}),
         ...(until !== undefined ? { until } : {}),
+        ...(dateField !== undefined ? { dateField } : {}),
       },
     )) {
       if (clientGone || res.writableEnded) return;

@@ -1193,11 +1193,48 @@ export interface ListDeliveriesOptions {
   since?: string;
   until?: string;
   cursor?: number;
+  // Task #248: which timestamp the `since`/`until` bounds apply to.
+  // Mirrors the GET /v1/bills `dateField` vocabulary so partners
+  // reconciling "every bill that landed in the system this week"
+  // can use the same toggle on both surfaces:
+  //   - "created_at" (default) — the delivery row's own created_at;
+  //                              when the event was queued. Existing
+  //                              behaviour, preserved for older
+  //                              integrations that don't pass this.
+  //   - "effective"            — COALESCE(delivered_at, created_at);
+  //                              when the delivery actually landed at
+  //                              the partner endpoint, falling back to
+  //                              created_at for rows that haven't been
+  //                              delivered yet (pending/retry/failed).
+  // Anything else degrades silently to "created_at" so a stale
+  // querystring can't lock the admin out of their own log; the route
+  // layer is what 400s on unknown values.
+  dateField?: string;
 }
 
 const ALLOWED_DELIVERY_STATUSES = new Set([
   "pending", "retry", "failed", "delivered", "sending", "cancelled",
 ]);
+
+// Task #248: shared allow-list for `dateField` on the deliveries
+// list/CSV/SSE filters. Kept as a tuple-typed constant so the
+// route's 400 response can echo the exact vocabulary. The values
+// match the partner-facing GET /v1/bills?dateField= surface even
+// though the underlying columns differ — same word, parallel
+// meaning, different table.
+export const ALLOWED_DELIVERY_DATE_FIELDS = ["created_at", "effective"] as const;
+export type DeliveryDateField = (typeof ALLOWED_DELIVERY_DATE_FIELDS)[number];
+
+// Resolve a caller-supplied dateField string to the SQL column
+// expression the since/until bounds should be applied to. Unknown
+// values silently degrade to the "created_at" default — the route
+// layer is responsible for 400ing on bad input so a malformed
+// cached query string can't lock the panel out.
+function resolveDeliveryDateColumn(dateField: string | undefined): SQL {
+  const v = typeof dateField === "string" ? dateField.trim().toLowerCase() : "";
+  if (v === "effective") return sql`COALESCE(delivered_at, created_at)`;
+  return sql`created_at`;
+}
 
 function parseIsoOrNull(v: string | undefined): Date | null {
   if (!v) return null;
@@ -1227,8 +1264,13 @@ export async function listDeliveriesForSubscription(
 
   const since = parseIsoOrNull(opts.since);
   const until = parseIsoOrNull(opts.until);
-  const sinceClause = since ? sql`AND created_at >= ${since.toISOString()}::timestamptz` : sql``;
-  const untilClause = until ? sql`AND created_at <= ${until.toISOString()}::timestamptz` : sql``;
+  // Task #248: pick which timestamp column the bounds apply to.
+  // Default `created_at` preserves existing behaviour; `effective`
+  // (COALESCE(delivered_at, created_at)) lets partners reconcile
+  // by when the delivery actually landed at their endpoint.
+  const dateCol = resolveDeliveryDateColumn(opts.dateField);
+  const sinceClause = since ? sql`AND ${dateCol} >= ${since.toISOString()}::timestamptz` : sql``;
+  const untilClause = until ? sql`AND ${dateCol} <= ${until.toISOString()}::timestamptz` : sql``;
 
   const cursorN = Number(opts.cursor);
   const cursorClause = Number.isInteger(cursorN) && cursorN > 0
@@ -1288,6 +1330,11 @@ export interface StreamDeliveriesFilter {
   since?: string;
   until?: string;
   batchSize?: number;
+  // Task #248: same `created_at` (default) | `effective` toggle as
+  // ListDeliveriesOptions, applied to the same column expression so
+  // a CSV export bounded by `since=`/`until=` matches the JSON list
+  // page-for-page.
+  dateField?: string;
 }
 export async function* streamDeliveriesForSubscription(
   orgId: number,
@@ -1321,8 +1368,13 @@ export async function* streamDeliveriesForSubscription(
 
   const since = parseIsoOrNull(opts.since);
   const until = parseIsoOrNull(opts.until);
-  const sinceClause = since ? sql`AND created_at >= ${since.toISOString()}::timestamptz` : sql``;
-  const untilClause = until ? sql`AND created_at <= ${until.toISOString()}::timestamptz` : sql``;
+  // Task #248: shared with the JSON list endpoint. `created_at`
+  // (default) bounds by the row's queued time; `effective`
+  // (COALESCE(delivered_at, created_at)) bounds by the time the
+  // delivery actually landed at the partner endpoint.
+  const dateCol = resolveDeliveryDateColumn(opts.dateField);
+  const sinceClause = since ? sql`AND ${dateCol} >= ${since.toISOString()}::timestamptz` : sql``;
+  const untilClause = until ? sql`AND ${dateCol} <= ${until.toISOString()}::timestamptz` : sql``;
 
   let beforeId: number | null = null;
   // Hard ceiling on iteration count — far above any realistic single
