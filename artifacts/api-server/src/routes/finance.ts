@@ -987,10 +987,17 @@ router.post("/finance/periods/:id/close", requireAuth, requireRbac("finance",nul
 // JOURNAL ENTRIES
 // ═══════════════════════════════════════════════════════
 
-async function getNextEntryNumber(orgId: number, branchId: number): Promise<string> {
+// `executor` lets callers pass an in-transaction `client` so consecutive
+// inserts in the same transaction (e.g. the multi-entry /void-with-reversals
+// path) see each other's uncommitted rows and don't collide on entry_number.
+async function getNextEntryNumber(
+  orgId: number,
+  branchId: number,
+  executor: { query: (text: string, params?: any[]) => Promise<{ rows: any[] }> } = pool,
+): Promise<string> {
   const now = new Date();
   const fy = now.getMonth() >= 3 ? `${now.getFullYear()}-${String(now.getFullYear() + 1).slice(2)}` : `${now.getFullYear() - 1}-${String(now.getFullYear()).slice(2)}`;
-  const count = await pool.query(
+  const count = await executor.query(
     `SELECT COUNT(*) FROM fin_journal_entries WHERE org_id = $1`,
     [orgId]
   );
@@ -4369,7 +4376,9 @@ router.post(
 
         // Post one reversal entry covering all invoices in this settle call.
         const invoiceList = group.rows.map((r) => r.invoice_id).join(", ");
-        const revNumber = await getNextEntryNumber(orgId, settleJe.branch_id ?? branchId);
+        // Use the in-transaction client so each consecutive reversal entry
+        // sees the previous one's INSERT and gets a unique entry_number.
+        const revNumber = await getNextEntryNumber(orgId, settleJe.branch_id ?? branchId, client);
         const revRes = await client.query(
           `INSERT INTO fin_journal_entries
              (org_id, branch_id, entry_number, entry_date, period_id, entry_type, narration,
@@ -4479,7 +4488,9 @@ router.post(
         );
       }
 
-      const advRevNumber = await getNextEntryNumber(orgId, payment.branch_id ?? branchId);
+      // In-transaction client so this entry_number doesn't collide with the
+      // settlement reversal(s) inserted earlier in the same transaction.
+      const advRevNumber = await getNextEntryNumber(orgId, payment.branch_id ?? branchId, client);
       const advRevRes = await client.query(
         `INSERT INTO fin_journal_entries
            (org_id, branch_id, entry_number, entry_date, period_id, entry_type, narration,
