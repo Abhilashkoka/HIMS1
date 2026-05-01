@@ -349,6 +349,17 @@ the bill state **after** the refund is applied. The `eventId` is
 `billing.refunded:<originalReceiptId>`, keyed off the original
 receipt so re-deliveries are idempotent.
 
+Mirroring the bill cancellation note above, the receipt read
+endpoints (`GET /billing/engine/receipts` and
+`GET /billing/engine/receipts/:id`) also return `cancelledByName` and
+`cancelledByRole` for receipts that have been reversed via the
+receipt-cancel flow. They are the resolved display name and HIMS role
+(`billing_manager`, `org_admin`, etc.) of the user that performed the
+reversal, so partner dashboards reconciling a refund don't have to
+translate the raw `cancelled_by` user id themselves. Both fields are
+`null` on receipts that have never been cancelled, and on cancelled
+receipts whose `cancelled_by` user record is missing.
+
 ### `visit.cancelled`  *(branch)*
 
 Fires when an OPD visit transitions to status `cancelled`. Same

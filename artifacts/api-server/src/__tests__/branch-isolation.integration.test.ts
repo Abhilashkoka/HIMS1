@@ -1143,6 +1143,59 @@ describe("branch isolation: billing engine (/billing/engine/bills, patient_bills
     }
   });
 
+  it("GET /billing/engine/receipts/:id returns cancelledByName/cancelledByRole for cancelled receipts (matches bill cancellation shape)", async () => {
+    // Mark receipt A as cancelled by the branch-A user so the read endpoint
+    // can resolve their full_name + role on the LEFT JOIN.
+    await exec(sql`
+      UPDATE payment_receipts
+      SET is_cancelled = true,
+          cancellation_reason = 'integration test',
+          cancelled_by = ${branchAUserId},
+          cancelled_at = NOW()
+      WHERE id = ${receiptAId}
+    `);
+    try {
+      const r = await get(`/api/billing/engine/receipts/${receiptAId}`, aToken);
+      expect(r.status).toBe(200);
+      expect(r.body.is_cancelled).toBe(true);
+      expect(Number(r.body.cancelled_by)).toBe(branchAUserId);
+      expect(r.body.cancelledByName).toBe(`${TAG}-a`);
+      expect(r.body.cancelledByRole).toBe("pharmacy_manager");
+
+      // Receipt B was never cancelled → both fields must be null so partners
+      // can rely on the shape uniformly.
+      const r2 = await get(`/api/billing/engine/receipts/${receiptBId}`, orgToken);
+      expect(r2.status).toBe(200);
+      expect(r2.body.is_cancelled).toBe(false);
+      expect(r2.body.cancelledByName).toBeNull();
+      expect(r2.body.cancelledByRole).toBeNull();
+    } finally {
+      // Restore so unrelated assertions later in the suite aren't affected.
+      await exec(sql`
+        UPDATE payment_receipts
+        SET is_cancelled = false,
+            cancellation_reason = NULL,
+            cancelled_by = NULL,
+            cancelled_at = NULL
+        WHERE id = ${receiptAId}
+      `);
+    }
+  });
+
+  it("GET /billing/engine/receipts list projects cancelledByName/cancelledByRole columns (null on active receipts)", async () => {
+    // The default list filters out cancelled receipts, but the canceller
+    // columns are still projected so the response shape is stable. Active
+    // receipts must surface both fields as null.
+    const r = await get(`/api/billing/engine/receipts?billId=${billAId}`, aToken).expect(200);
+    const row = (r.body as any[]).find((x) => Number(x.id) === receiptAId);
+    expect(row).toBeDefined();
+    expect(row.is_cancelled).toBe(false);
+    expect(row).toHaveProperty("cancelledByName");
+    expect(row).toHaveProperty("cancelledByRole");
+    expect(row.cancelledByName).toBeNull();
+    expect(row.cancelledByRole).toBeNull();
+  });
+
   it("branch A user POSTing a bill with branchId=B is rejected (403)", async () => {
     const r = await post(`/api/billing/engine/bills`, aToken, {
       patientId: patientAId,

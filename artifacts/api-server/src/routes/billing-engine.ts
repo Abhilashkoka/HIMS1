@@ -1119,16 +1119,26 @@ router.get("/billing/engine/receipts", requireRbac("billing",null,null,"view"), 
 
     const whereClause = sql.join(conditions, sql` AND `);
 
+    // Resolve the reverser's display name and role alongside each receipt
+    // so partners reconciling refunds see the same canceller shape that the
+    // cancelled-bill read endpoint exposes (cancelledByName /
+    // cancelledByRole). Both are NULL on receipts that have never been
+    // cancelled. The default filter excludes cancelled receipts, but the
+    // columns are still projected so the response shape stays uniform if
+    // the filter is widened.
     const result = await db.execute(sql`
       SELECT pr.*,
         pb.bill_number,
         concat(p.first_name, ' ', p.last_name) as patient_name,
         p.mrn as patient_mrn,
-        u.full_name as cashier_name
+        u.full_name as cashier_name,
+        cu.full_name as "cancelledByName",
+        cu.role      as "cancelledByRole"
       FROM payment_receipts pr
       LEFT JOIN patient_bills pb ON pr.bill_id = pb.id
       LEFT JOIN patients p ON pr.patient_id = p.id
-      LEFT JOIN auth_users u ON pr.cashier_id = u.id
+      LEFT JOIN auth_users u  ON pr.cashier_id   = u.id
+      LEFT JOIN auth_users cu ON pr.cancelled_by = cu.id
       WHERE ${whereClause}
       ORDER BY pr.created_at DESC
     `);
@@ -1141,6 +1151,11 @@ router.get("/billing/engine/receipts", requireRbac("billing",null,null,"view"), 
 router.get("/billing/engine/receipts/:id", requireRbac("billing",null,null,"view"), async (req, res): Promise<void> => {
   try {
     const id = (paramId(req.params.id) ?? NaN);
+    // Resolve the reverser's display name and role alongside the receipt
+    // so partners reconciling refunds see the same canceller shape that the
+    // cancelled-bill read endpoint exposes (cancelledByName /
+    // cancelledByRole). Both are NULL on receipts that have never been
+    // cancelled.
     const result = await db.execute(sql`
       SELECT pr.*,
         pb.bill_number, pb.items, pb.subtotal, pb.discount_amount,
@@ -1148,12 +1163,15 @@ router.get("/billing/engine/receipts/:id", requireRbac("billing",null,null,"view
         concat(p.first_name, ' ', p.last_name) as patient_name,
         p.mrn as patient_mrn, p.phone as patient_phone,
         u.full_name as cashier_name,
+        cu.full_name as "cancelledByName",
+        cu.role      as "cancelledByRole",
         os.org_name, os.address as org_address, os.city as org_city,
         os.phone as org_phone, os.gstin
       FROM payment_receipts pr
       LEFT JOIN patient_bills pb ON pr.bill_id = pb.id
       LEFT JOIN patients p ON pr.patient_id = p.id
-      LEFT JOIN auth_users u ON pr.cashier_id = u.id
+      LEFT JOIN auth_users u  ON pr.cashier_id   = u.id
+      LEFT JOIN auth_users cu ON pr.cancelled_by = cu.id
       LEFT JOIN org_settings os ON os.id = 1
       WHERE pr.id = ${id}
     `);
