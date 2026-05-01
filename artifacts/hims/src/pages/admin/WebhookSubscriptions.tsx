@@ -14030,6 +14030,51 @@ export default function WebhookSubscriptions() {
                 <Copy className="h-4 w-4 mr-2" /> Copy delivery as JSON
               </Button>
             ) : null}
+            {detailQuery.data ? (
+              <Button
+                type="button"
+                variant="outline"
+                data-testid="button-download-delivery-json"
+                onClick={() => {
+                  const d = detailQuery.data!;
+                  const blob = {
+                    id: d.row.id,
+                    event_id: d.row.event_id,
+                    event_type: d.row.event_type,
+                    subscription_id: d.row.subscription_id,
+                    url: d.row.url,
+                    branch_id: d.row.branch_id,
+                    status: d.row.status,
+                    http_status: d.row.response_code,
+                    attempts: d.row.attempts,
+                    created_at: d.row.created_at,
+                    delivered_at: d.row.delivered_at,
+                    next_attempt_at: d.row.next_attempt_at,
+                    request_headers: d.requestHeaders,
+                    request_payload: d.row.payload,
+                    response_headers: d.row.response_headers,
+                    response_body: d.row.response_body,
+                    last_error: d.row.last_error,
+                  };
+                  try {
+                    const fileBlob = new Blob([JSON.stringify(blob, null, 2)], { type: "application/json" });
+                    const url = URL.createObjectURL(fileBlob);
+                    const a = document.createElement("a");
+                    a.href = url;
+                    a.download = `webhook-delivery-${d.row.id}.json`;
+                    document.body.appendChild(a);
+                    a.click();
+                    document.body.removeChild(a);
+                    setTimeout(() => URL.revokeObjectURL(url), 0);
+                    toast({ title: "Download started", description: `webhook-delivery-${d.row.id}.json` });
+                  } catch (e) {
+                    toast({ title: "Download failed", description: e instanceof Error ? e.message : "Unable to download.", variant: "destructive" });
+                  }
+                }}
+              >
+                <Download className="h-4 w-4 mr-2" /> Download JSON
+              </Button>
+            ) : null}
             {detailQuery.data?.replayable ? (
               <Button
                 type="button"
