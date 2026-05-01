@@ -348,6 +348,15 @@ export async function bootstrapWebhooks(): Promise<void> {
     -- is impossible for these rows; the drawer surfaces "too large to
     -- replay" and replayDelivery returns not_replayable.
     ALTER TABLE webhook_deliveries ADD COLUMN IF NOT EXISTS request_body_too_large BOOLEAN NOT NULL DEFAULT false;
+    -- Byte size of the outbound JSON envelope the flusher built for
+    -- this delivery, captured at write time whether or not the body
+    -- itself was persisted. Lets the drawer surface "Body too large
+    -- to replay (87 KB, cap 64 KB)" so admins can decide whether to
+    -- raise the cap or trim the upstream payload — the old
+    -- request_body_too_large flag only said it happened, not by how
+    -- much. Nullable for legacy rows written before this column
+    -- existed.
+    ALTER TABLE webhook_deliveries ADD COLUMN IF NOT EXISTS request_body_bytes BIGINT;
     CREATE INDEX IF NOT EXISTS webhook_deliv_status_idx ON webhook_deliveries (status, next_attempt_at);
     CREATE INDEX IF NOT EXISTS webhook_deliv_event_idx  ON webhook_deliveries (event_id);
     CREATE UNIQUE INDEX IF NOT EXISTS webhook_deliv_subevent_uq
@@ -1870,6 +1879,7 @@ async function runFlushPass(): Promise<{ delivered: number; failed: number; retr
                  response_code=${respCode}, delivered_at=NOW(), last_error=NULL,
                  request_body=${reqBody},
                  request_body_too_large=${tooLarge},
+                 request_body_bytes=${reqBytes},
                  signed_at_ts=${signedAtTs},
                  response_body=${respBody},
                  response_headers=${respHeadersJson}::jsonb,
@@ -1883,6 +1893,7 @@ async function runFlushPass(): Promise<{ delivered: number; failed: number; retr
                  response_code=${respCode}, last_error=${errStr},
                  request_body=${reqBody},
                  request_body_too_large=${tooLarge},
+                 request_body_bytes=${reqBytes},
                  signed_at_ts=${signedAtTs},
                  response_body=${respBody},
                  response_headers=${respHeadersJson}::jsonb,
@@ -1897,6 +1908,7 @@ async function runFlushPass(): Promise<{ delivered: number; failed: number; retr
                  response_code=${respCode}, last_error=${errStr},
                  request_body=${reqBody},
                  request_body_too_large=${tooLarge},
+                 request_body_bytes=${reqBytes},
                  signed_at_ts=${signedAtTs},
                  response_body=${respBody},
                  response_headers=${respHeadersJson}::jsonb,
@@ -1962,6 +1974,7 @@ export async function getDelivery(
         dropped_response_headers: string[] | null;
         request_body: string | null;
         request_body_too_large: boolean;
+        request_body_bytes: number | null;
         signed_at_ts: number | null;
       };
       requestHeaders: Record<string, string>;
@@ -1974,6 +1987,12 @@ export async function getDelivery(
        *  (pre signed_at_ts column): we know the body existed, we
        *  just chose not to keep it. */
       requestBodyTooLarge: boolean;
+      /** Byte size of the outbound JSON envelope at write time, even
+       *  when `request_body` itself was not persisted. Lets the
+       *  drawer surface "Body too large to replay (87 KB, cap 64 KB)"
+       *  without recomputing from the (possibly missing) body. Null
+       *  for legacy rows written before the column existed. */
+      requestBodyBytes: number | null;
       /** The unix-epoch second used as `t=` in the original signature,
        *  or null for legacy rows that pre-date this column. */
       signedAtTs: number | null;
@@ -1996,7 +2015,8 @@ export async function getDelivery(
     SELECT d.id, d.subscription_id, d.event_id, d.event_type, d.status,
            d.attempts, d.response_code, d.last_error,
            d.response_body, d.response_headers, d.dropped_response_headers,
-           d.request_body, d.request_body_too_large, d.signed_at_ts,
+           d.request_body, d.request_body_too_large, d.request_body_bytes,
+           d.signed_at_ts,
            d.next_attempt_at, d.delivered_at, d.created_at,
            d.payload,
            s.url, s.branch_id, s.secret
@@ -2012,6 +2032,7 @@ export async function getDelivery(
     response_body: string | null; response_headers: Record<string, string> | null;
     dropped_response_headers: string[] | null;
     request_body: string | null; request_body_too_large: boolean | null;
+    request_body_bytes: number | string | null;
     signed_at_ts: number | string | null;
     next_attempt_at: string | null;
     delivered_at: string | null; created_at: string;
@@ -2132,17 +2153,28 @@ export async function getDelivery(
   // signing secret in this surface (it has its own reveal flow).
   const { secret: _omit, ...safeRow } = r;
   const tooLarge = r.request_body_too_large === true;
+  // Coerce request_body_bytes — pg can hand back BIGINT as either a
+  // JS number or a numeric string depending on the driver path. Null
+  // for legacy rows written before the column existed; the drawer
+  // handles that by hiding the size suffix.
+  const reqBytesRaw = r.request_body_bytes == null ? null : Number(r.request_body_bytes);
+  const requestBodyBytesOut =
+    reqBytesRaw != null && Number.isFinite(reqBytesRaw) && reqBytesRaw >= 0
+      ? reqBytesRaw
+      : null;
   return {
     ok: true,
     row: {
       ...safeRow,
       signed_at_ts: signedAtTsOut,
       request_body_too_large: tooLarge,
+      request_body_bytes: requestBodyBytesOut,
     },
     requestHeaders,
     requestBody: body,
     replayable,
     requestBodyTooLarge: tooLarge,
+    requestBodyBytes: requestBodyBytesOut,
     signedAtTs: signedAtTsOut,
     latestAttempt,
   };
@@ -3016,6 +3048,13 @@ export async function getDeliveryBodyRetentionStats(orgId: number): Promise<{
   // WEBHOOK_DELIVERY_BODY_BYTES_WARN — the UI hides the warning UI in
   // that case.
   bytesHeldWarnThreshold: number;
+  // Configured per-delivery outbound body cap (bytes). The flusher
+  // skips persisting any envelope larger than this and flags the row
+  // `request_body_too_large=true`. Surfaced here so the delivery
+  // drawer can render "Body too large to replay (87 KB, cap 64 KB)"
+  // without hard-coding the cap in the UI — operators can tune
+  // WEBHOOK_DELIVERY_REQUEST_BODY_MAX_BYTES at runtime.
+  requestBodyMaxBytes: number;
   stalls24h: number;
   recentTicks: Array<{
     ranAt: string;
@@ -3188,6 +3227,7 @@ export async function getDeliveryBodyRetentionStats(orgId: number): Promise<{
     totalDeliveries: Number(row?.total ?? 0),
     bytesHeld,
     bytesHeldWarnThreshold: readBytesHeldWarnThreshold(),
+    requestBodyMaxBytes: readRequestBodyMaxBytes(),
     stalls24h,
     recentTicks,
     // Task #366: expose process uptime so the UI can gate the

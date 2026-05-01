@@ -46,6 +46,7 @@ interface DeliveryDetail {
   row: Delivery & {
     payload: unknown;
     request_body: string | null;
+    request_body_bytes?: number | null;
     response_body: string | null;
     response_headers: Record<string, string> | null;
   };
@@ -53,7 +54,52 @@ interface DeliveryDetail {
   requestBody: string;
   replayable: boolean;
   requestBodyTooLarge?: boolean;
+  // Captured-at-write-time byte size of the outbound JSON envelope.
+  // Surfaced on the headers note when the body was too large to
+  // store so admins see "Body too large to replay (87 KB, cap 64 KB)"
+  // instead of a generic "exceeded the configured cap" message.
+  requestBodyBytes?: number | null;
   signedAtTs: number | null;
+}
+
+// 1024-based human byte formatter; mirrors the helper used on the
+// Webhooks index page so the size suffix here reads identically to
+// the retention card and the bytes-held warning.
+function formatBytes(n: number | null | undefined): string {
+  const v = Number(n);
+  if (!Number.isFinite(v) || v <= 0) return "0 B";
+  const units = ["B", "KB", "MB", "GB", "TB"];
+  let i = 0;
+  let x = v;
+  while (x >= 1024 && i < units.length - 1) {
+    x /= 1024;
+    i++;
+  }
+  const decimals = i === 0 || x >= 100 ? 0 : x >= 10 ? 1 : 2;
+  return `${x.toFixed(decimals)} ${units[i]}`;
+}
+
+// Build the headers-note suffix shown when the outbound body
+// exceeded the configured cap. Reads the actual byte size from
+// `requestBodyBytes` (new column) and the configured cap from the
+// retention-stats endpoint; both are optional so the message
+// degrades gracefully on legacy rows or when the stats query
+// hasn't loaded yet.
+function tooLargeHeadersNote(
+  detail: { requestBodyBytes?: number | null } | undefined | null,
+  capBytes: number | null | undefined,
+): string {
+  const size = detail && typeof detail.requestBodyBytes === "number" && detail.requestBodyBytes > 0
+    ? formatBytes(detail.requestBodyBytes)
+    : null;
+  const cap = typeof capBytes === "number" && capBytes > 0
+    ? formatBytes(capBytes)
+    : null;
+  let suffix = "";
+  if (size && cap) suffix = ` (${size}, cap ${cap})`;
+  else if (size) suffix = ` (${size})`;
+  else if (cap) suffix = ` (cap ${cap})`;
+  return `Body too large to replay${suffix} — outbound body exceeded the configured cap and wasn't stored. These headers are a fresh sample.`;
 }
 
 function formatJson(value: unknown): string {
@@ -229,6 +275,16 @@ export default function WebhookSubscriptionDetail() {
       `/public-api/webhooks/deliveries/${previewFor!.id}`,
     ),
     enabled: previewFor !== null && Number.isInteger(previewFor.id) && previewFor.id > 0,
+  });
+
+  // Pulls the configured outbound-body cap so the drawer can render
+  // "Body too large to replay (87 KB, cap 64 KB)" without hard-coding
+  // the cap. Org-scoped & cheap; only the requestBodyMaxBytes field
+  // is consumed here.
+  const retentionStatsQuery = useQuery<{ requestBodyMaxBytes?: number }>({
+    queryKey: ["public-api-webhook-retention-stats"],
+    queryFn: () => jsonFetch("/public-api/webhooks/retention-stats"),
+    staleTime: 60_000,
   });
 
   // Triggers a browser download of the filtered delivery feed using
@@ -724,7 +780,7 @@ export default function WebhookSubscriptionDetail() {
                       {data.replayable && data.signedAtTs != null
                         ? `Original signature, recomputed from t=${data.signedAtTs}.`
                         : data.requestBodyTooLarge
-                          ? "Outbound body exceeded the configured cap and wasn't stored — these headers are a fresh sample."
+                          ? tooLargeHeadersNote(data, retentionStatsQuery.data?.requestBodyMaxBytes)
                           : "No original signed bytes on file — these headers are a fresh sample."}
                     </p>
                   </div>

@@ -152,12 +152,18 @@ interface DeliveryDetail {
     response_headers: Record<string, string> | null;
     dropped_response_headers: string[] | null;
     request_body: string | null;
+    request_body_bytes?: number | null;
     signed_at_ts: number | null;
   };
   requestHeaders: Record<string, string>;
   requestBody: string;
   replayable: boolean;
   requestBodyTooLarge?: boolean;
+  // Captured-at-write-time byte size of the outbound JSON envelope.
+  // Surfaced on the drawer when `requestBodyTooLarge` so admins can
+  // see how big the dropped body was vs. the configured cap. Null
+  // for legacy rows that pre-date the column.
+  requestBodyBytes?: number | null;
   signedAtTs: number | null;
   // Per-attempt audit row for the most recent try. When present,
   // the headers / body / response panes render these exact bytes
@@ -359,6 +365,53 @@ function formatBytes(n: number | null | undefined): string {
   }
   const decimals = i === 0 || x >= 100 ? 0 : x >= 10 ? 1 : 2;
   return `${x.toFixed(decimals)} ${units[i]}`;
+}
+
+// Build the headline label for the delivery drawer when the outbound
+// body exceeded the configured cap and was therefore not stored.
+// Includes the actual byte size when getDelivery captured it (new
+// `request_body_bytes` column) and the configured cap when
+// retention-stats has the `requestBodyMaxBytes` field — both fall
+// back gracefully so the message still reads sensibly on legacy rows
+// or when the stats endpoint hasn't loaded yet.
+function tooLargeReplayLabel(
+  detail: { requestBodyBytes?: number | null } | undefined | null,
+  capBytes: number | null | undefined,
+): string {
+  const size = detail && typeof detail.requestBodyBytes === "number" && detail.requestBodyBytes > 0
+    ? formatBytes(detail.requestBodyBytes)
+    : null;
+  const cap = typeof capBytes === "number" && capBytes > 0
+    ? formatBytes(capBytes)
+    : null;
+  let suffix = "";
+  if (size && cap) suffix = ` (${size}, cap ${cap})`;
+  else if (size) suffix = ` (${size})`;
+  else if (cap) suffix = ` (cap ${cap})`;
+  return `Body too large to replay${suffix} — outbound body exceeded the configured size cap and was not stored.`;
+}
+
+// Per-attempt-row variant: appended after the "Captured … the exact
+// headers HIMS sent on attempt N." sentence, so it starts with a
+// leading space and a verb tying it back to the unreplayability.
+function tooLargeReplayNote(
+  detail: { requestBodyBytes?: number | null; requestBodyTooLarge?: boolean } | undefined | null,
+  capBytes: number | null | undefined,
+): string {
+  if (!detail?.requestBodyTooLarge) {
+    return " Body was capped or never sent, so this delivery cannot be replayed.";
+  }
+  const size = typeof detail.requestBodyBytes === "number" && detail.requestBodyBytes > 0
+    ? formatBytes(detail.requestBodyBytes)
+    : null;
+  const cap = typeof capBytes === "number" && capBytes > 0
+    ? formatBytes(capBytes)
+    : null;
+  let suffix = "";
+  if (size && cap) suffix = ` (${size}, cap ${cap})`;
+  else if (size) suffix = ` (${size})`;
+  else if (cap) suffix = ` (cap ${cap})`;
+  return ` Body too large to replay${suffix} — body was not stored, so this delivery cannot be replayed.`;
 }
 
 // Compact "Hidden N <unit> ago" formatter for the shared-chip
@@ -8118,6 +8171,12 @@ export default function WebhookSubscriptions() {
     }>;
     bytesHeld: number;
     bytesHeldWarnThreshold: number;
+    // Configured per-delivery outbound body cap (bytes). Surfaced on
+    // the delivery drawer's "too large to replay" note so the
+    // comparison ("87 KB, cap 64 KB") doesn't have to hard-code the
+    // value — operators can tune WEBHOOK_DELIVERY_REQUEST_BODY_MAX_BYTES
+    // and the UI will pick it up on the next refetch.
+    requestBodyMaxBytes?: number;
     // Task #366: API process uptime in ms. Used by the no-tick stall
     // banner instead of `performance.now()` so the warning surfaces
     // consistently regardless of when the admin opened the page.
@@ -13963,11 +14022,11 @@ export default function WebhookSubscriptions() {
                 </div>
                 <p className="text-[10px] text-muted-foreground mt-1" data-testid="text-detail-headers-note">
                   {detailQuery.data.latestAttempt
-                    ? `Captured ${new Date(detailQuery.data.latestAttempt.attempted_at).toLocaleString()} — the exact headers HIMS sent on attempt ${detailQuery.data.latestAttempt.attempt_number}.${detailQuery.data.replayable ? ` "Send a copy" replays these bytes.` : " Body was capped or never sent, so this delivery cannot be replayed."}`
+                    ? `Captured ${new Date(detailQuery.data.latestAttempt.attempted_at).toLocaleString()} — the exact headers HIMS sent on attempt ${detailQuery.data.latestAttempt.attempt_number}.${detailQuery.data.replayable ? ` "Send a copy" replays these bytes.` : tooLargeReplayNote(detailQuery.data, retentionQuery.data?.requestBodyMaxBytes)}`
                     : detailQuery.data.replayable && detailQuery.data.signedAtTs != null
                       ? `Original signature, recomputed from the timestamp used at send time (t=${detailQuery.data.signedAtTs}, ${new Date(detailQuery.data.signedAtTs * 1000).toLocaleString()}). "Send a copy" replays these exact bytes.`
                       : detailQuery.data.requestBodyTooLarge
-                        ? "Outbound body exceeded the configured size cap and was not stored — too large to replay. The value above is a fresh sample using NOW() and will not match what was sent originally."
+                        ? `${tooLargeReplayLabel(detailQuery.data, retentionQuery.data?.requestBodyMaxBytes)} The value above is a fresh sample using NOW() and will not match what was sent originally.`
                         : "No original signed bytes on file for this delivery — the value above is a fresh sample using NOW() and will not match what was sent originally."}
                 </p>
               </div>

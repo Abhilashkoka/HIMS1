@@ -2492,6 +2492,12 @@ router.get(
       requestBody: safeRequestBody,
       replayable: result.replayable,
       requestBodyTooLarge: result.requestBodyTooLarge,
+      // Captured-at-write-time byte size of the outbound JSON
+      // envelope. Lets the drawer surface "Body too large to replay
+      // (87 KB, cap 64 KB)" even when the body itself was dropped
+      // because it exceeded the configured cap. Null for legacy
+      // rows that pre-date the request_body_bytes column.
+      requestBodyBytes: result.requestBodyBytes,
       signedAtTs: result.signedAtTs,
       // Most recent per-attempt audit row, when one exists. The
       // drawer reads response headers / body and "as sent" request
