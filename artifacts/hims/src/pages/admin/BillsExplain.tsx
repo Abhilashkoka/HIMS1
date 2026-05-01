@@ -1,0 +1,379 @@
+import { useMemo, useState } from "react";
+import { useQuery, useMutation } from "@tanstack/react-query";
+import { authFetch } from "@/lib/authFetch";
+import { useAuth } from "@/contexts/AuthContext";
+import {
+  Card,
+  CardContent,
+  CardDescription,
+  CardHeader,
+  CardTitle,
+} from "@/components/ui/card";
+import { Input } from "@/components/ui/input";
+import { Label } from "@/components/ui/label";
+import { Button } from "@/components/ui/button";
+import { Badge } from "@/components/ui/badge";
+import {
+  Select,
+  SelectContent,
+  SelectItem,
+  SelectTrigger,
+  SelectValue,
+} from "@/components/ui/select";
+import { Activity, ChevronLeft, Database, Play, AlertTriangle, CheckCircle2, XCircle, Clock, Layers } from "lucide-react";
+import { Link } from "wouter";
+
+const API = import.meta.env.VITE_API_URL || "/api";
+
+interface Branch { id: number; name: string }
+
+interface ExplainSummary {
+  topNodeType: string | null;
+  indexesUsed: string[];
+  totalRows: number | null;
+  planningTimeMs: number | null;
+  executionTimeMs: number | null;
+  usesBillsDateRangeIndex: boolean;
+}
+
+interface ExplainResponse {
+  orgId: number;
+  branchId: number | null;
+  filters: {
+    from: string | null;
+    to: string | null;
+    category: string | null;
+    cancelled: boolean;
+    limit: number;
+  };
+  summary: ExplainSummary;
+  plan: unknown;
+}
+
+// Built-in cancellation categories from the server (BUILTIN_CANCELLATION_CATEGORIES
+// in artifacts/api-server/src/services/public-api/domain-events.ts). Kept inline
+// so this page doesn't have to make a second round-trip just to populate the
+// dropdown — the server still validates the value, and unknown choices come
+// back as a 400 with the canonical allow-list which we surface in the error.
+const BUILTIN_CATEGORIES = [
+  "duplicate",
+  "appointment_cancelled",
+  "patient_request",
+  "other",
+] as const;
+
+async function jsonFetch<T>(url: string): Promise<T> {
+  const res = await authFetch(`${API}${url}`);
+  if (!res.ok) {
+    const body = await res.json().catch(() => ({}));
+    throw new Error((body as { error?: string }).error || `Request failed (${res.status})`);
+  }
+  return res.json() as Promise<T>;
+}
+
+function formatMs(ms: number | null): string {
+  if (ms == null || !Number.isFinite(ms)) return "—";
+  if (ms < 1) return `${ms.toFixed(3)} ms`;
+  if (ms < 1000) return `${ms.toFixed(2)} ms`;
+  return `${(ms / 1000).toFixed(2)} s`;
+}
+
+export default function BillsExplain() {
+  const { user, hasRole } = useAuth();
+
+  // Server-side gate is requireRole("org_admin", "super_admin", "branch_admin").
+  // Mirror it here so non-admins land on a clear message rather than an
+  // empty form that 403s on submit.
+  const isAdmin = hasRole("org_admin", "super_admin", "branch_admin");
+  // Branch admins are pinned to their own branch by the server, so the
+  // branch picker is only useful for org/super admins.
+  const isOrgOrSuperAdmin = hasRole("org_admin", "super_admin");
+
+  const branchesQuery = useQuery<Branch[]>({
+    queryKey: ["admin-branches"],
+    queryFn: () => jsonFetch<Branch[]>("/admin/branches"),
+    enabled: isOrgOrSuperAdmin,
+  });
+
+  const branches: Branch[] = useMemo(() => {
+    if (isOrgOrSuperAdmin) return branchesQuery.data ?? [];
+    if (user?.branchId != null) {
+      return [{ id: user.branchId, name: user.branchName ?? `Branch #${user.branchId}` }];
+    }
+    return [];
+  }, [isOrgOrSuperAdmin, branchesQuery.data, user?.branchId, user?.branchName]);
+
+  // Default to "last 30 days" so admins clicking "Run plan" on first
+  // load get a representative window without having to fill in dates.
+  const today = new Date();
+  const thirtyDaysAgo = new Date(today.getTime() - 30 * 24 * 60 * 60 * 1000);
+  const fmt = (d: Date) => d.toISOString().slice(0, 10);
+  const [from, setFrom] = useState<string>(fmt(thirtyDaysAgo));
+  const [to, setTo] = useState<string>(fmt(today));
+  const [branchId, setBranchId] = useState<string>("any");
+  const [category, setCategory] = useState<string>("any");
+  const [limit, setLimit] = useState<string>("50");
+  const [showRawPlan, setShowRawPlan] = useState(false);
+
+  const explain = useMutation<ExplainResponse, Error, void>({
+    mutationFn: () => {
+      const qs = new URLSearchParams();
+      if (from.trim()) qs.set("from", from.trim());
+      if (to.trim()) qs.set("to", to.trim());
+      if (branchId !== "any") qs.set("branchId", branchId);
+      if (category !== "any") qs.set("category", category);
+      const lim = Number(limit);
+      if (Number.isFinite(lim) && lim > 0) qs.set("limit", String(Math.min(lim, 200)));
+      const q = qs.toString();
+      return jsonFetch<ExplainResponse>(
+        `/public-api/bills/explain${q ? `?${q}` : ""}`,
+      );
+    },
+  });
+
+  if (!isAdmin) {
+    return (
+      <div className="p-6">
+        <Card>
+          <CardContent className="p-6 text-sm text-muted-foreground">
+            You don't have permission to view the bills query plan page.
+          </CardContent>
+        </Card>
+      </div>
+    );
+  }
+
+  const result = explain.data;
+  const summary = result?.summary;
+
+  return (
+    <div className="p-4 lg:p-6 space-y-4 max-w-5xl">
+      <div className="flex items-start justify-between gap-3 flex-wrap">
+        <div>
+          <Link
+            href="/admin/webhooks"
+            className="inline-flex items-center gap-1 text-sm text-muted-foreground hover:text-foreground mb-1"
+            data-testid="link-back-to-webhooks"
+          >
+            <ChevronLeft className="h-4 w-4" /> Back to webhooks
+          </Link>
+          <h1 className="text-xl font-semibold text-foreground flex items-center gap-2">
+            <Activity className="h-5 w-5" aria-hidden="true" />
+            Bills query plan
+          </h1>
+          <p className="text-sm text-muted-foreground mt-1">
+            Run <code className="text-xs">EXPLAIN&nbsp;ANALYZE</code> against the canonical
+            <code className="text-xs"> /v1/bills?from=&amp;to=</code> partner query for the
+            current org. Use this to confirm the date-range index is being used and to
+            spot regressions before partners do.
+          </p>
+        </div>
+      </div>
+
+      <Card>
+        <CardHeader>
+          <CardTitle className="text-base">Filters</CardTitle>
+          <CardDescription>
+            Pick the same window and scope a partner key would. Branch admins are
+            automatically pinned to their own branch.
+          </CardDescription>
+        </CardHeader>
+        <CardContent>
+          <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-5 gap-3">
+            <div className="space-y-1">
+              <Label htmlFor="bills-explain-from">From</Label>
+              <Input
+                id="bills-explain-from"
+                type="date"
+                value={from}
+                onChange={(e) => setFrom(e.target.value)}
+                data-testid="input-from"
+              />
+            </div>
+            <div className="space-y-1">
+              <Label htmlFor="bills-explain-to">To</Label>
+              <Input
+                id="bills-explain-to"
+                type="date"
+                value={to}
+                onChange={(e) => setTo(e.target.value)}
+                data-testid="input-to"
+              />
+            </div>
+            <div className="space-y-1">
+              <Label htmlFor="bills-explain-branch">Branch</Label>
+              {isOrgOrSuperAdmin ? (
+                <Select value={branchId} onValueChange={setBranchId}>
+                  <SelectTrigger id="bills-explain-branch" data-testid="select-branch">
+                    <SelectValue placeholder="All branches" />
+                  </SelectTrigger>
+                  <SelectContent>
+                    <SelectItem value="any">All branches (org-wide)</SelectItem>
+                    {branches.map((b) => (
+                      <SelectItem key={b.id} value={String(b.id)}>{b.name}</SelectItem>
+                    ))}
+                  </SelectContent>
+                </Select>
+              ) : (
+                <Input
+                  id="bills-explain-branch"
+                  value={branches[0]?.name ?? "Your branch"}
+                  disabled
+                  data-testid="input-branch-pinned"
+                />
+              )}
+            </div>
+            <div className="space-y-1">
+              <Label htmlFor="bills-explain-category">Cancellation category</Label>
+              <Select value={category} onValueChange={setCategory}>
+                <SelectTrigger id="bills-explain-category" data-testid="select-category">
+                  <SelectValue placeholder="Any" />
+                </SelectTrigger>
+                <SelectContent>
+                  <SelectItem value="any">Any (no category filter)</SelectItem>
+                  {BUILTIN_CATEGORIES.map((c) => (
+                    <SelectItem key={c} value={c}>{c}</SelectItem>
+                  ))}
+                </SelectContent>
+              </Select>
+            </div>
+            <div className="space-y-1">
+              <Label htmlFor="bills-explain-limit">Row limit</Label>
+              <Input
+                id="bills-explain-limit"
+                type="number"
+                min={1}
+                max={200}
+                value={limit}
+                onChange={(e) => setLimit(e.target.value)}
+                data-testid="input-limit"
+              />
+            </div>
+          </div>
+          <div className="mt-4 flex items-center gap-2">
+            <Button
+              onClick={() => explain.mutate()}
+              disabled={explain.isPending}
+              data-testid="button-run-explain"
+            >
+              <Play className="h-4 w-4 mr-1" />
+              {explain.isPending ? "Running…" : "Run plan"}
+            </Button>
+            {explain.isError ? (
+              <span
+                className="inline-flex items-center gap-1 text-sm text-destructive"
+                data-testid="text-explain-error"
+              >
+                <AlertTriangle className="h-4 w-4" /> {explain.error.message}
+              </span>
+            ) : null}
+          </div>
+        </CardContent>
+      </Card>
+
+      {summary ? (
+        <Card data-testid="card-explain-summary">
+          <CardHeader>
+            <CardTitle className="text-base flex items-center gap-2">
+              <Database className="h-4 w-4" /> Plan summary
+            </CardTitle>
+            <CardDescription>
+              org #{result?.orgId}
+              {result?.branchId != null ? <> · branch #{result.branchId}</> : <> · all branches</>}
+              {" "}· limit {result?.filters.limit}
+            </CardDescription>
+          </CardHeader>
+          <CardContent className="space-y-4">
+            <div className="flex flex-wrap gap-2">
+              {summary.usesBillsDateRangeIndex ? (
+                <Badge
+                  className="bg-emerald-100 text-emerald-800 border border-emerald-300 dark:bg-emerald-900/30 dark:text-emerald-300 dark:border-emerald-800 inline-flex items-center gap-1"
+                  data-testid="badge-uses-date-range-index"
+                >
+                  <CheckCircle2 className="h-3 w-3" /> Uses bills date-range index
+                </Badge>
+              ) : (
+                <Badge
+                  variant="destructive"
+                  className="inline-flex items-center gap-1"
+                  data-testid="badge-uses-date-range-index"
+                >
+                  <XCircle className="h-3 w-3" /> Date-range index NOT used
+                </Badge>
+              )}
+            </div>
+
+            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
+              <div className="rounded-md border p-3" data-testid="stat-top-node">
+                <div className="text-xs text-muted-foreground flex items-center gap-1">
+                  <Layers className="h-3 w-3" /> Top node type
+                </div>
+                <div className="text-lg font-semibold mt-1">{summary.topNodeType ?? "—"}</div>
+              </div>
+              <div className="rounded-md border p-3" data-testid="stat-planning-time">
+                <div className="text-xs text-muted-foreground flex items-center gap-1">
+                  <Clock className="h-3 w-3" /> Planning time
+                </div>
+                <div className="text-lg font-semibold mt-1">{formatMs(summary.planningTimeMs)}</div>
+              </div>
+              <div className="rounded-md border p-3" data-testid="stat-execution-time">
+                <div className="text-xs text-muted-foreground flex items-center gap-1">
+                  <Clock className="h-3 w-3" /> Execution time
+                </div>
+                <div className="text-lg font-semibold mt-1">{formatMs(summary.executionTimeMs)}</div>
+              </div>
+              <div className="rounded-md border p-3" data-testid="stat-total-rows">
+                <div className="text-xs text-muted-foreground">Top-node rows</div>
+                <div className="text-lg font-semibold mt-1">
+                  {summary.totalRows == null ? "—" : summary.totalRows.toLocaleString()}
+                </div>
+              </div>
+            </div>
+
+            <div>
+              <div className="text-xs text-muted-foreground mb-1">Indexes used</div>
+              {summary.indexesUsed.length === 0 ? (
+                <div className="text-sm text-muted-foreground" data-testid="text-no-indexes">
+                  None — the planner did not pick up any index for this query.
+                </div>
+              ) : (
+                <div className="flex flex-wrap gap-1.5" data-testid="list-indexes">
+                  {summary.indexesUsed.map((name) => (
+                    <Badge
+                      key={name}
+                      variant="secondary"
+                      className="font-mono text-xs"
+                      data-testid={`chip-index-${name}`}
+                    >
+                      {name}
+                    </Badge>
+                  ))}
+                </div>
+              )}
+            </div>
+
+            <div>
+              <Button
+                variant="outline"
+                size="sm"
+                onClick={() => setShowRawPlan((v) => !v)}
+                data-testid="button-toggle-raw-plan"
+                aria-expanded={showRawPlan}
+              >
+                {showRawPlan ? "Hide raw plan JSON" : "Show raw plan JSON"}
+              </Button>
+              {showRawPlan ? (
+                <pre
+                  className="mt-2 p-3 rounded-md border bg-muted text-xs overflow-x-auto max-h-[480px]"
+                  data-testid="pre-raw-plan"
+                >
+                  {JSON.stringify(result?.plan, null, 2)}
+                </pre>
+              ) : null}
+            </div>
+          </CardContent>
+        </Card>
+      ) : null}
+    </div>
+  );
+}

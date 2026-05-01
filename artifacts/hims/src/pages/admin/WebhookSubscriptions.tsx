@@ -9215,11 +9215,26 @@ export default function WebhookSubscriptions() {
           </p>
         </div>
         {isOrgAdmin ? (
-          <Link href="/admin/webhooks/cancellation-mappings">
-            <Button variant="outline" size="sm" data-testid="link-cancellation-mappings">
-              <Tags className="h-4 w-4 mr-1" /> Cancellation phrase mappings
-            </Button>
-          </Link>
+          <div className="flex items-center gap-2">
+            <Link href="/admin/webhooks/cancellation-mappings">
+              <Button variant="outline" size="sm" data-testid="link-cancellation-mappings">
+                <Tags className="h-4 w-4 mr-1" /> Cancellation phrase mappings
+              </Button>
+            </Link>
+            {/*
+              Task #249 — discoverability for /api/public-api/bills/explain.
+              The explain endpoint already powered curl-based incident triage,
+              but operators don't always have a shell handy when a partner
+              flags a slow /v1/bills query. Link sits next to the cancellation
+              mappings link so both Public-API admin tools live in the same
+              header row.
+            */}
+            <Link href="/admin/webhooks/bills-explain">
+              <Button variant="outline" size="sm" data-testid="link-bills-explain">
+                <Database className="h-4 w-4 mr-1" /> Bills query plan
+              </Button>
+            </Link>
+          </div>
         ) : null}
       </div>
 
