@@ -64,6 +64,8 @@ let returnAId = 0;
 let returnBId = 0;
 let dispenseAId = 0;
 let dispenseBId = 0;
+let indentAId = 0;
+let indentBId = 0;
 let labReportAId = 0;
 let labReportBId = 0;
 let preauthAId = 0;
@@ -345,6 +347,20 @@ beforeAll(async () => {
     INSERT INTO dispense_items (dispense_order_id, drug_master_id, brand_name, generic_name, qty_dispensed, mrp)
     VALUES (${dispenseBId}, ${drugMasterId}, ${TAG + "-drug"}, ${TAG + "-gen"}, 5, 10)
   `);
+
+  // ── Pharmacy indents (one per branch) ─────────────────────────────────
+  // Used by the cross-branch 404-not-500 contract test (task #192) for
+  // PATCH /pharmacy/inventory/indents/:id/status.
+  const indA = await exec(sql`
+    INSERT INTO pharmacy_indent (indent_number, branch_id, requested_by, items, status)
+    VALUES (${TAG + "-piA"}, ${branchAId}, ${TAG + "-reqA"}, '[]'::jsonb, 'submitted') RETURNING id
+  `);
+  indentAId = Number((indA.rows[0] as any).id);
+  const indB = await exec(sql`
+    INSERT INTO pharmacy_indent (indent_number, branch_id, requested_by, items, status)
+    VALUES (${TAG + "-piB"}, ${branchBId}, ${TAG + "-reqB"}, '[]'::jsonb, 'submitted') RETURNING id
+  `);
+  indentBId = Number((indB.rows[0] as any).id);
 
   // ── TPA preauth requests (branch-scoped via preauth_requests.branch_id) ─
   // Make sure the column exists; the bootstrap is idempotent and may not have
@@ -795,6 +811,7 @@ afterAll(async () => {
     sql`DELETE FROM pharm_patients WHERE name LIKE ${TAG + "%"}`,
     sql`DELETE FROM pharmacy_returns WHERE id IN (${returnAId}, ${returnBId})`,
     sql`DELETE FROM pharmacy_bills WHERE id IN (${pharmBillAId}, ${pharmBillBId})`,
+    sql`DELETE FROM pharmacy_indent WHERE id IN (${indentAId}, ${indentBId})`,
     sql`DELETE FROM payment_receipts WHERE id IN (${receiptAId}, ${receiptBId})`,
     sql`DELETE FROM patient_bills WHERE id IN (${billAId}, ${billBId})`,
     sql`DELETE FROM opd_visits WHERE id IN (${opdVisitAId}, ${opdVisitBId})`,
@@ -1305,6 +1322,128 @@ describe("branch isolation: pharmacy dispensing (/pharmacy/dispensing/orders)", 
   it("branch A user cannot fetch a branch B dispense order by id", async () => {
     const r = await get(`/api/pharmacy/dispensing/orders/${dispenseBId}`, aToken);
     expect(r.status).toBe(404);
+  });
+});
+
+/**
+ * Cross-branch pharmacy reads must return HTTP 404 — never 500 (task #192).
+ *
+ * The pharmacy GET-by-id and PATCH-by-id endpoints (pharmacy_bills,
+ * dispense_orders, pharmacy_returns, pharmacy_indent) build their WHERE
+ * clause with `branchScopeSql(resolveRequestBranchScope(req), "alias.branch_id")`.
+ * A regression in the lib helper signature (e.g. swapping the first arg from
+ * `BranchScope` back to `Request`, or changing the return type so the `??
+ * sql\`TRUE\`` fallback is no longer reached) historically blew up at SQL
+ * compile time and surfaced to the caller as a 500. After task #169 these
+ * routes reliably return 404 instead.
+ *
+ * These assertions intentionally check the EXACT status code rather than
+ * `[403, 404]`, and explicitly assert `not 500`, so any future regression
+ * that re-introduces a server error (or accidentally widens the scope to
+ * make the cross-branch row visible with 200) fails loudly here.
+ */
+describe("branch isolation: cross-branch pharmacy reads return 404 (not 500)", () => {
+  it("GET /pharmacy/billing/bills/:id from another branch is exactly 404", async () => {
+    const r = await get(`/api/pharmacy/billing/bills/${pharmBillBId}`, aToken);
+    expect(r.status).not.toBe(500);
+    expect(r.status).toBe(404);
+  });
+
+  it("PATCH /pharmacy/billing/bills/:id/payment from another branch is exactly 404", async () => {
+    const r = await patch(`/api/pharmacy/billing/bills/${pharmBillBId}/payment`, aToken, {
+      payment_status: "paid",
+      payment_mode: "cash",
+    });
+    expect(r.status).not.toBe(500);
+    expect(r.status).toBe(404);
+  });
+
+  it("GET /pharmacy/dispensing/orders/:id from another branch is exactly 404", async () => {
+    const r = await get(`/api/pharmacy/dispensing/orders/${dispenseBId}`, aToken);
+    expect(r.status).not.toBe(500);
+    expect(r.status).toBe(404);
+  });
+
+  it("PATCH /pharmacy/dispensing/orders/:id from another branch is exactly 404", async () => {
+    const r = await patch(`/api/pharmacy/dispensing/orders/${dispenseBId}`, aToken, {
+      status: "in_progress",
+      notes: TAG + "-cross",
+    });
+    expect(r.status).not.toBe(500);
+    expect(r.status).toBe(404);
+  });
+
+  it("GET /pharmacy/returns/:id from another branch is exactly 404", async () => {
+    const r = await get(`/api/pharmacy/returns/${returnBId}`, aToken);
+    expect(r.status).not.toBe(500);
+    expect(r.status).toBe(404);
+  });
+
+  it("PATCH /pharmacy/returns/:id/status from another branch is exactly 404", async () => {
+    const r = await patch(`/api/pharmacy/returns/${returnBId}/status`, aToken, {
+      status: "completed",
+      approved_by: TAG + "-cross",
+    });
+    expect(r.status).not.toBe(500);
+    expect(r.status).toBe(404);
+  });
+
+  it("PATCH /pharmacy/inventory/indents/:id/status from another branch is exactly 404", async () => {
+    const r = await patch(`/api/pharmacy/inventory/indents/${indentBId}/status`, aToken, {
+      status: "approved",
+      approved_by: TAG + "-cross",
+    });
+    expect(r.status).not.toBe(500);
+    expect(r.status).toBe(404);
+  });
+
+  it("branch B user reciprocally hits 404 (not 500) when targeting branch A pharmacy ids", async () => {
+    // Mirror the above with the opposite scope so a regression that only
+    // breaks one direction (e.g. a hard-coded fallback to branch 1) is also
+    // caught.
+    const calls = [
+      get(`/api/pharmacy/billing/bills/${pharmBillAId}`, bToken),
+      get(`/api/pharmacy/dispensing/orders/${dispenseAId}`, bToken),
+      get(`/api/pharmacy/returns/${returnAId}`, bToken),
+      patch(`/api/pharmacy/billing/bills/${pharmBillAId}/payment`, bToken, {
+        payment_status: "paid", payment_mode: "cash",
+      }),
+      patch(`/api/pharmacy/dispensing/orders/${dispenseAId}`, bToken, {
+        status: "in_progress", notes: TAG + "-cross",
+      }),
+      patch(`/api/pharmacy/returns/${returnAId}/status`, bToken, {
+        status: "completed", approved_by: TAG + "-cross",
+      }),
+      patch(`/api/pharmacy/inventory/indents/${indentAId}/status`, bToken, {
+        status: "approved", approved_by: TAG + "-cross",
+      }),
+    ];
+    const results = await Promise.all(calls);
+    for (const r of results) {
+      expect(r.status).not.toBe(500);
+      expect(r.status).toBe(404);
+    }
+  });
+
+  it("org_admin can still read/update each pharmacy entity across branches (helper returns 'no filter' for nulls)", async () => {
+    // Sanity check on the other half of the helper contract: when scope is
+    // null (org/super admin), branchScopeSql must return undefined so the
+    // `?? sql\`TRUE\`` fallback drops the WHERE clause. Without this the
+    // admin paths would return 404 instead of 200 and we'd not catch it.
+    const billA = await get(`/api/pharmacy/billing/bills/${pharmBillBId}`, orgToken);
+    expect(billA.status).toBe(200);
+    const dispB = await get(`/api/pharmacy/dispensing/orders/${dispenseAId}`, orgToken);
+    expect(dispB.status).toBe(200);
+    const dispPatch = await patch(`/api/pharmacy/dispensing/orders/${dispenseAId}`, orgToken, {
+      notes: TAG + "-org-touch",
+    });
+    expect(dispPatch.status).toBe(200);
+    const retB = await get(`/api/pharmacy/returns/${returnAId}`, orgToken);
+    expect(retB.status).toBe(200);
+    const indPatch = await patch(`/api/pharmacy/inventory/indents/${indentBId}/status`, orgToken, {
+      status: "submitted",
+    });
+    expect(indPatch.status).toBe(200);
   });
 });
 

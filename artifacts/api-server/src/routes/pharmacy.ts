@@ -1409,7 +1409,7 @@ router.patch("/pharmacy/dispensing/orders/:id", requireAuth, requireRbac("pharma
       }
     }
 
-    const result = await db.execute(sql`UPDATE dispense_orders SET ${sql.join(sets, sql`, `)} WHERE id = ${id} RETURNING *`);
+    const result = await db.execute(sql`UPDATE dispense_orders SET ${sql.join(sets, sql`, `)} WHERE id = ${id} AND ${branchScopeSql(resolveRequestBranchScope(req), "branch_id") ?? sql`TRUE`} RETURNING *`);
     if (!result.rows.length) { res.status(404).json({ error: "Not found" }); return; }
 
     if (d.status === 'dispensed' || d.status === 'partially_dispensed') {
