@@ -339,19 +339,27 @@ export const SYSTEM_ROLES_SEED: SeedRole[] = [
   { role_key: "hospital_admin", role_name: "Hospital Admin", description: "Full access except delete + RBAC config", is_system_role: true, color: "#7C3AED", grant_all_except: ["delete", "configure"] },
   { role_key: "medical_superintendent", role_name: "Medical Superintendent", description: "All clinical modules full access incl. cancellations", is_system_role: true, color: "#0369A1",
     grant_modules: ["opd", "ipd", "lab", "radiology", "procedures", "pharmacy"], actions: ["view", "create", "edit", "approve", "export", "void"] },
-  { role_key: "doctor", role_name: "Doctor", description: "OPD + IPD clinical access incl. cancel orders/appointments", is_system_role: true, color: "#0891B2",
+  { role_key: "doctor", role_name: "Doctor", description: "OPD + IPD clinical access incl. cancel orders/appointments + Virtual Consultation rooms / notes / prescriptions", is_system_role: true, color: "#0891B2",
     grant_screens: {
       opd: ["opd_appointments", "opd_consultation"], ipd: ["ipd_patient_chart", "ipd_discharge"],
       lab: ["lab_orders", "lab_results"], radiology: ["rad_orders", "rad_reporting"],
       procedures: ["proc_scheduling"], referral: ["referral_outgoing"],
+      // VC §9 spec: doctor inherits VC dashboard, slots, appointments,
+      // sessions and prescriptions. No new role needed — this matches
+      // the spec's exact role mapping.
+      vc: ["vc_dashboard", "vc_slots", "vc_appointments", "vc_sessions", "vc_prescriptions"],
     }, actions: ["view", "create", "edit", "void"] },
   { role_key: "nurse", role_name: "Nurse", description: "IPD nursing + vitals access incl. void mistaken entries", is_system_role: true, color: "#059669",
     grant_screens: { ipd: ["ipd_patient_chart", "ipd_admission"], pharmacy: ["pharmacy_dispensing"] },
     actions: ["view", "create", "edit", "void"] },
-  { role_key: "receptionist", role_name: "Receptionist", description: "Patient registration + appointments incl. cancel", is_system_role: true, color: "#D97706",
+  { role_key: "receptionist", role_name: "Receptionist", description: "Patient registration + appointments incl. cancel + Virtual Consultation booking and waiting-room admission", is_system_role: true, color: "#D97706",
     grant_screens: {
       opd: ["opd_patients", "opd_appointments", "opd_billing"], ipd: ["ipd_admission"],
       billing: ["billing_counter"], ambulance: ["ambulance_dispatch"],
+      // VC §9 spec: receptionist inherits VC dashboard, slots,
+      // appointments and sessions (waiting-room admit). No new role
+      // needed — this matches the spec's exact role mapping.
+      vc: ["vc_dashboard", "vc_slots", "vc_appointments", "vc_sessions"],
     }, actions: ["view", "create", "edit", "void"] },
   { role_key: "pharmacist", role_name: "Pharmacist", description: "Full pharmacy access incl. returns/voids", is_system_role: true, color: "#7C3AED",
     grant_modules: ["pharmacy"], actions: ["view", "create", "edit", "export", "void"] },
@@ -395,20 +403,10 @@ export const SYSTEM_ROLES_SEED: SeedRole[] = [
   { role_key: "vc_coordinator", role_name: "VC Coordinator", description: "End-to-end Virtual Consultation operations: slots, sessions, subscriptions, corporate plans.", is_system_role: true, color: "#0EA5E9",
     grant_modules: ["vc"], actions: ["view", "create", "edit", "approve", "export", "void", "configure"] },
 
-  // VC overlays for existing roles. We extend (not replace) by emitting
-  // additional grants — the seed runner unions module/screen entries
-  // for the same role across multiple SeedRole rows is not the pattern,
-  // so we instead append per-screen grants to the canonical role above
-  // by adding a parent_role_key-style overlay role. To keep the matrix
-  // unsurprising for admins reading the role list, we model VC access
-  // for clinical roles via two purpose-named roles instead of mutating
-  // existing ones in place.
-  { role_key: "vc_doctor", role_name: "VC Doctor", description: "Doctor with Virtual Consultation rights: live rooms, notes, prescriptions.", is_system_role: true, color: "#0891B2",
-    parent_role_key: "doctor",
-    grant_screens: { vc: ["vc_dashboard", "vc_slots", "vc_appointments", "vc_sessions", "vc_prescriptions"] },
-    actions: ["view", "create", "edit", "void"] },
-  { role_key: "vc_receptionist", role_name: "VC Receptionist", description: "Receptionist with VC booking + waiting-room access.", is_system_role: true, color: "#D97706",
-    parent_role_key: "receptionist",
-    grant_screens: { vc: ["vc_dashboard", "vc_slots", "vc_appointments", "vc_sessions"] },
-    actions: ["view", "create", "edit", "void"] },
+  // VC overlays for existing clinical roles are NOT modeled as separate
+  // roles — per spec §9, the existing `doctor` and `receptionist` roles
+  // are extended in-place with the appropriate vc_* screens (see their
+  // `grant_screens.vc` entries above). super_admin and hospital_admin
+  // already inherit VC because their grants are module-agnostic
+  // (`grant_all` / `grant_all_except`).
 ];

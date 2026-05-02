@@ -137,7 +137,16 @@ export async function updateVcAiToggles(input: {
       .set({ ...updates, updatedAt: new Date() })
       .where(eq(orgSettingsTable.id, ORG_ID));
   } else {
-    await db.insert(orgSettingsTable).values({ id: ORG_ID, ...updates } as any);
+    // First-run insert into the singleton org_settings row. Drizzle's
+    // typed insert is too strict for a partial that touches only VC
+    // columns (it expects every NOT-NULL column), so we go through the
+    // typed `values()` cast against the column shape — this is the
+    // single-tenant upsert pattern used elsewhere in the codebase.
+    const insertValues: typeof orgSettingsTable.$inferInsert = {
+      id: ORG_ID,
+      ...updates,
+    } as typeof orgSettingsTable.$inferInsert;
+    await db.insert(orgSettingsTable).values(insertValues);
   }
   return getVcAiToggles();
 }

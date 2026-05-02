@@ -60,8 +60,10 @@ export async function vcFeatureGuard(
     // Two-pass resolve so we can issue the granular error code.
     const orgEnabled = await resolveModuleEnabled(ORG_ID, null, VC_MODULE_KEY);
     if (!orgEnabled) {
+      // Spec §4 mandates `{ code: "VC_MODULE_DISABLED" }` exactly so the
+      // React client can route the user to the addon-purchase flow.
       res.status(403).json({
-        error: "VC_MODULE_DISABLED",
+        code: "VC_MODULE_DISABLED",
         moduleKey: VC_MODULE_KEY,
         message: "Virtual Consultation is not enabled for your organisation. Contact your account manager to add the addon.",
       });
@@ -71,7 +73,7 @@ export async function vcFeatureGuard(
       const branchEnabled = await resolveModuleEnabled(ORG_ID, branchId, VC_MODULE_KEY);
       if (!branchEnabled) {
         res.status(403).json({
-          error: "BRANCH_VC_DISABLED",
+          code: "BRANCH_VC_DISABLED",
           moduleKey: VC_MODULE_KEY,
           message: "Virtual Consultation is disabled for your branch. Contact your Org Admin to enable it from Settings → Modules.",
         });

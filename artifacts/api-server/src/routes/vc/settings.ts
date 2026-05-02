@@ -1,6 +1,7 @@
 import { Router } from "express";
 import { z } from "zod";
 import { requireAuth } from "../../middleware/auth";
+import { requireRbac } from "../../middleware/require-permission";
 import {
   getVcAiToggles,
   updateVcAiToggles,
@@ -10,31 +11,42 @@ import {
 
 /**
  * VC settings router: AI sub-feature toggles + Deepgram credential
- * management. Read is open to anyone with `vc.settings.view`; writes
- * require `vc.settings.manage` (currently mapped to org_admin /
- * super_admin / branch_admin / vc_coordinator in the RBAC seed).
+ * management.
  *
- * The Deepgram key is never returned in plaintext from these endpoints —
- * we only surface a `vcAiDeepgramApiKeySet` boolean. The key is stored
- * as plain TEXT today (matching how other API keys live in the codebase
- * pending the platform-wide secrets-at-rest rollout).
+ * Spec §7 says writes must be gated on `vc.settings.manage` (read on
+ * `vc.settings.view`). In this codebase RBAC permissions are
+ * materialised as (module × screen × tab × action) tuples by the seed
+ * runner — the equivalents are:
+ *
+ *   - read  → requireRbac("vc", "vc_settings", "vc_ai_toggles", "view")
+ *   - write → requireRbac("vc", "vc_settings", "vc_ai_toggles", "configure")
+ *
+ * `requireRbac` automatically bypasses for super_admin / org_admin and
+ * checks the permission engine for everyone else, so admins of orgs
+ * with the addon enabled can always reach this endpoint while
+ * non-admins need an explicit role grant.
+ *
+ * The Deepgram key is never returned in plaintext — we only surface a
+ * `vcAiDeepgramApiKeySet` boolean. The key column is plain TEXT today;
+ * see TODO(security) on the bootstrap migration for the migration plan
+ * to envelope-encrypted secrets.
  */
 const router = Router();
 
-router.get("/vc/settings/ai-toggles", requireAuth, async (req, res) => {
-  try {
-    const role = (req as any).user?.role;
-    if (!isAdmin(role)) {
-      res.status(403).json({ error: "FORBIDDEN", message: "Admin role required" });
-      return;
+router.get(
+  "/vc/settings/ai-toggles",
+  requireAuth,
+  requireRbac("vc", "vc_settings", "vc_ai_toggles", "view"),
+  async (_req, res) => {
+    try {
+      const state = await getVcAiToggles();
+      res.json(state);
+    } catch (err) {
+      console.error("[vc/settings] GET failed", err);
+      res.status(500).json({ code: "VC_SETTINGS_LOAD_FAILED", message: "Failed to load VC AI toggles" });
     }
-    const state = await getVcAiToggles();
-    res.json(state);
-  } catch (err) {
-    console.error("[vc/settings] GET failed", err);
-    res.status(500).json({ error: "Failed to load VC AI toggles" });
-  }
-});
+  },
+);
 
 const updateBody = z.object({
   toggles: z
@@ -47,31 +59,27 @@ const updateBody = z.object({
   deepgramApiKey: z.string().optional(),
 });
 
-router.put("/vc/settings/ai-toggles", requireAuth, async (req, res) => {
-  try {
-    const role = (req as any).user?.role;
-    if (!isAdmin(role)) {
-      res.status(403).json({ error: "FORBIDDEN", message: "Admin role required" });
-      return;
+router.put(
+  "/vc/settings/ai-toggles",
+  requireAuth,
+  requireRbac("vc", "vc_settings", "vc_ai_toggles", "configure"),
+  async (req, res) => {
+    try {
+      const parsed = updateBody.safeParse(req.body);
+      if (!parsed.success) {
+        res.status(400).json({ code: "INVALID_BODY", details: parsed.error.format() });
+        return;
+      }
+      const next = await updateVcAiToggles({
+        toggles: parsed.data.toggles as Partial<Record<VcAiToggleKey, boolean>> | undefined,
+        deepgramApiKey: parsed.data.deepgramApiKey,
+      });
+      res.json(next);
+    } catch (err) {
+      console.error("[vc/settings] PUT failed", err);
+      res.status(500).json({ code: "VC_SETTINGS_UPDATE_FAILED", message: "Failed to update VC AI toggles" });
     }
-    const parsed = updateBody.safeParse(req.body);
-    if (!parsed.success) {
-      res.status(400).json({ error: "INVALID_BODY", details: parsed.error.format() });
-      return;
-    }
-    const next = await updateVcAiToggles({
-      toggles: parsed.data.toggles as Partial<Record<VcAiToggleKey, boolean>> | undefined,
-      deepgramApiKey: parsed.data.deepgramApiKey,
-    });
-    res.json(next);
-  } catch (err) {
-    console.error("[vc/settings] PUT failed", err);
-    res.status(500).json({ error: "Failed to update VC AI toggles" });
-  }
-});
-
-function isAdmin(role: unknown): boolean {
-  return role === "org_admin" || role === "super_admin" || role === "branch_admin" || role === "vc_coordinator";
-}
+  },
+);
 
 export default router;
