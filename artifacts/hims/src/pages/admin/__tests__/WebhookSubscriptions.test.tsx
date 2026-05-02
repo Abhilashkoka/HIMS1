@@ -5744,7 +5744,11 @@ describe("WebhookSubscriptions retention staleness", () => {
       expect(confirmSpy).toHaveBeenCalledTimes(1);
       const promptText = String(confirmSpy.mock.calls[0]?.[0] ?? "");
       expect(promptText).toContain("3");
-      expect(promptText).toMatch(/cannot be recovered/i);
+      // Task #883: the prompt now ends with the undo affordance hint
+      // ("You'll have a few seconds to undo") instead of the older
+      // "cannot be recovered" wording — the discard is recoverable
+      // for the brief UndoCountdownAction window.
+      expect(promptText).toMatch(/undo/i);
 
       // Indicator clears (queue is empty) and every optimistic chip
       // is rolled back — same per-type contract as the per-row
@@ -5899,6 +5903,561 @@ describe("WebhookSubscriptions retention staleness", () => {
       expect(cancelAllToast).toBeUndefined();
     } finally {
       confirmSpy.mockRestore();
+      window.localStorage.clear();
+      window.history.replaceState(null, "", "/");
+    }
+  });
+
+  it("Task #883: cancelling a queued op surfaces an Undo toast that re-queues the op + restores the optimistic chip when clicked", async () => {
+    // Companion coverage to the per-op Cancel test above (Task #373).
+    // The reflexive-confirm UX gap is closed by attaching an
+    // UndoCountdownAction to the discard toast — clicking Undo must:
+    //   1. Re-add the cancelled op to pendingSyncOps so the backoff
+    //      retry resumes (queue indicator + count come back).
+    //   2. Restore the optimistic chip the cancel rolled off-screen.
+    // Without this affordance, an admin who confirmed the prompt by
+    // mistake silently loses their edit.
+    retentionStats = {
+      ...baseRetentionStats,
+      retentionDays: 30,
+      lastPurgeAt: new Date(NOW - 5 * 60_000).toISOString(),
+      lastPurgeCleared: 0,
+      purgeIntervalMs: 30 * 60_000,
+      purgedCount: 0,
+      totalDeliveries: 0,
+    };
+
+    window.history.replaceState(null, "", "/?subSort=bytes_desc");
+    // Permanently failing POST so the op stays queued indefinitely.
+    // Single failure quota is enough — once we click Undo, the
+    // resumed retry will hit the same fixture and re-queue, but the
+    // assertions only care that the queue count + chip return.
+    savedViewsPostFailures = 1;
+
+    const confirmSpy = vi
+      .spyOn(window, "confirm")
+      .mockImplementation(() => true);
+
+    // Toast spy must return a useToast-shaped result here because the
+    // page's `const t = toast({...})` calls `t.dismiss()` from inside
+    // the UndoCountdownAction's onUndo. The default no-op spy
+    // returns undefined and would NPE.
+    toastSpy.mockImplementation(() => ({
+      id: "toast-id",
+      dismiss: vi.fn(),
+      update: vi.fn(),
+    }));
+
+    // jsdom doesn't implement the Pointer Events APIs Radix's
+    // ToastAction relies on. Same polyfill the realtime-offline
+    // describe block installs in its beforeEach — without it the
+    // test still passes but Radix logs an unhandled exception that
+    // pollutes the suite report.
+    const protoAny = Element.prototype as unknown as Record<
+      string,
+      unknown
+    >;
+    if (typeof protoAny.hasPointerCapture !== "function") {
+      protoAny.hasPointerCapture = () => false;
+    }
+    if (typeof protoAny.releasePointerCapture !== "function") {
+      protoAny.releasePointerCapture = () => {};
+    }
+
+    try {
+      vi.useRealTimers();
+      const user = userEvent.setup();
+      renderPage();
+
+      await screen.findByTestId("text-retention-last-purge-relative");
+
+      // Queue a failing save so the op lands in pendingSyncOps.
+      await user.click(await screen.findByTestId("button-save-subs-view"));
+      const nameInput = await screen.findByTestId("input-saved-view-name");
+      await user.type(nameInput, "OopsView");
+      await user.click(await screen.findByTestId("button-saved-view-confirm"));
+
+      await screen.findByTestId("status-saved-views-sync-failed");
+      expect(
+        screen.getByTestId("chip-saved-view-OopsView"),
+      ).toBeInTheDocument();
+
+      // Cancel the queued op via the popover.
+      await user.click(
+        await screen.findByTestId("button-show-pending-saved-views-sync-ops"),
+      );
+      await user.click(
+        await screen.findByTestId(
+          "button-cancel-pending-sync-op-upsert:OopsView|user",
+        ),
+      );
+
+      // Sanity: the cancel committed — chip + indicator are gone.
+      await waitFor(() => {
+        expect(
+          screen.queryByTestId("status-saved-views-sync-failed"),
+        ).not.toBeInTheDocument();
+      });
+      await waitFor(() => {
+        expect(
+          screen.queryByTestId("chip-saved-view-OopsView"),
+        ).not.toBeInTheDocument();
+      });
+
+      // Pull the discard toast out of the spy and verify the action
+      // is the shared UndoCountdownAction. The toast's `action`
+      // closure carries the snapshot we need to replay.
+      const cancelToastCall = toastSpy.mock.calls.find(
+        ([arg]: [{ title?: string } | undefined]) =>
+          arg?.title === "Pending change discarded",
+      );
+      expect(cancelToastCall).toBeDefined();
+      const cancelToastOpts = cancelToastCall![0] as {
+        action?: ReactNode;
+      };
+      expect(cancelToastOpts.action).toBeTruthy();
+
+      // Mount the toast action under a Radix Toast harness so the
+      // ToastAction inside UndoCountdownAction renders, then click
+      // the Undo button.
+      const ToastPrimitives = await import("@radix-ui/react-toast");
+      const action = render(
+        <ToastPrimitives.Provider>
+          <ToastPrimitives.Root open>
+            {cancelToastOpts.action as ReactElement}
+          </ToastPrimitives.Root>
+          <ToastPrimitives.Viewport />
+        </ToastPrimitives.Provider>,
+      );
+      const undoBtn = action.getByTestId(
+        "button-undo-cancel-pending-sync-op-upsert:OopsView|user",
+      );
+      expect(undoBtn.textContent ?? "").toMatch(/Undo/);
+      await user.click(undoBtn);
+      action.unmount();
+
+      // The op is re-queued (indicator returns with count 1) and the
+      // optimistic chip pops back into the chip row.
+      const indicator = await screen.findByTestId(
+        "status-saved-views-sync-failed",
+      );
+      expect(indicator).toHaveAttribute("data-pending-count", "1");
+      expect(
+        await screen.findByTestId("chip-saved-view-OopsView"),
+      ).toBeInTheDocument();
+    } finally {
+      confirmSpy.mockRestore();
+      toastSpy.mockReset();
+      window.localStorage.clear();
+      window.history.replaceState(null, "", "/");
+    }
+  });
+
+  it("Task #883: Cancel all surfaces an Undo toast that re-queues every op + restores every optimistic chip when clicked", async () => {
+    // Bulk companion to the per-op Undo test above. The reflexive-
+    // confirm UX gap on the bulk path is identical: a misclick on
+    // the Cancel-all confirmation drops every queued change and
+    // every optimistic chip in one shot. The undo affordance must
+    // re-arm the whole batch from the same single click.
+    retentionStats = {
+      ...baseRetentionStats,
+      retentionDays: 30,
+      lastPurgeAt: new Date(NOW - 5 * 60_000).toISOString(),
+      lastPurgeCleared: 0,
+      purgeIntervalMs: 30 * 60_000,
+      purgedCount: 0,
+      totalDeliveries: 0,
+    };
+
+    window.history.replaceState(null, "", "/?subSort=bytes_desc");
+    // Three failures up front so the queue piles up to three ops,
+    // mirroring the Cancel-all happy-path test's setup.
+    savedViewsPostFailures = 3;
+
+    const confirmSpy = vi
+      .spyOn(window, "confirm")
+      .mockImplementation(() => true);
+
+    toastSpy.mockImplementation(() => ({
+      id: "toast-id",
+      dismiss: vi.fn(),
+      update: vi.fn(),
+    }));
+
+    // jsdom Pointer Events polyfill — see the per-op Undo test above
+    // for rationale.
+    const protoAny = Element.prototype as unknown as Record<
+      string,
+      unknown
+    >;
+    if (typeof protoAny.hasPointerCapture !== "function") {
+      protoAny.hasPointerCapture = () => false;
+    }
+    if (typeof protoAny.releasePointerCapture !== "function") {
+      protoAny.releasePointerCapture = () => {};
+    }
+
+    try {
+      vi.useRealTimers();
+      const user = userEvent.setup();
+      renderPage();
+
+      await screen.findByTestId("text-retention-last-purge-relative");
+
+      for (const name of ["Alpha", "Bravo", "Charlie"]) {
+        await user.click(await screen.findByTestId("button-save-subs-view"));
+        const input = await screen.findByTestId("input-saved-view-name");
+        await user.clear(input);
+        await user.type(input, name);
+        await user.click(
+          await screen.findByTestId("button-saved-view-confirm"),
+        );
+      }
+
+      await waitFor(() => {
+        expect(
+          screen.getByTestId("status-saved-views-sync-failed"),
+        ).toHaveAttribute("data-pending-count", "3");
+      });
+
+      // Cancel-all via the popover.
+      await user.click(
+        await screen.findByTestId("button-show-pending-saved-views-sync-ops"),
+      );
+      await user.click(
+        await screen.findByTestId(
+          "button-cancel-all-pending-saved-views-sync-ops",
+        ),
+      );
+
+      // Sanity: the bulk cancel committed.
+      await waitFor(() => {
+        expect(
+          screen.queryByTestId("status-saved-views-sync-failed"),
+        ).not.toBeInTheDocument();
+      });
+      for (const name of ["Alpha", "Bravo", "Charlie"]) {
+        await waitFor(() => {
+          expect(
+            screen.queryByTestId(`chip-saved-view-${name}`),
+          ).not.toBeInTheDocument();
+        });
+      }
+
+      const cancelAllToastCall = toastSpy.mock.calls.find(
+        ([arg]: [{ title?: string } | undefined]) =>
+          arg?.title === "3 pending changes discarded",
+      );
+      expect(cancelAllToastCall).toBeDefined();
+      const cancelAllToastOpts = cancelAllToastCall![0] as {
+        action?: ReactNode;
+      };
+      expect(cancelAllToastOpts.action).toBeTruthy();
+
+      const ToastPrimitives = await import("@radix-ui/react-toast");
+      const action = render(
+        <ToastPrimitives.Provider>
+          <ToastPrimitives.Root open>
+            {cancelAllToastOpts.action as ReactElement}
+          </ToastPrimitives.Root>
+          <ToastPrimitives.Viewport />
+        </ToastPrimitives.Provider>,
+      );
+      const undoBtn = action.getByTestId(
+        "button-undo-cancel-all-pending-saved-views-sync-ops",
+      );
+      expect(undoBtn.textContent ?? "").toMatch(/Undo/);
+      await user.click(undoBtn);
+      action.unmount();
+
+      // Every op comes back, every optimistic chip is restored.
+      const indicator = await screen.findByTestId(
+        "status-saved-views-sync-failed",
+      );
+      expect(indicator).toHaveAttribute("data-pending-count", "3");
+      for (const name of ["Alpha", "Bravo", "Charlie"]) {
+        expect(
+          await screen.findByTestId(`chip-saved-view-${name}`),
+        ).toBeInTheDocument();
+      }
+    } finally {
+      confirmSpy.mockRestore();
+      toastSpy.mockReset();
+      window.localStorage.clear();
+      window.history.replaceState(null, "", "/");
+    }
+  });
+
+  it("Task #883: undoing a per-op Cancel does NOT clobber a fresh re-save the admin queued during the undo window", async () => {
+    // Edge case: admin cancels op A on view "Race", then re-saves the
+    // same view as op B before clicking Undo. Op B is the most
+    // recent intent and must win — re-arming A's older queued input
+    // would silently overwrite B's payload (and effectively undo B).
+    // Hardening lives in restoreCancelledSyncOps's byId.has() check.
+    retentionStats = {
+      ...baseRetentionStats,
+      retentionDays: 30,
+      lastPurgeAt: new Date(NOW - 5 * 60_000).toISOString(),
+      lastPurgeCleared: 0,
+      purgeIntervalMs: 30 * 60_000,
+      purgedCount: 0,
+      totalDeliveries: 0,
+    };
+
+    window.history.replaceState(null, "", "/?subSort=bytes_desc");
+    // Two armed failures: first Save (A) fails, then Save B (re-save
+    // of the same name) also fails so the fresh op is queued.
+    savedViewsPostFailures = 2;
+
+    const confirmSpy = vi
+      .spyOn(window, "confirm")
+      .mockImplementation(() => true);
+
+    toastSpy.mockImplementation(() => ({
+      id: "toast-id",
+      dismiss: vi.fn(),
+      update: vi.fn(),
+    }));
+
+    // jsdom Pointer Events polyfill — see the per-op Undo test above
+    // for rationale.
+    const protoAny = Element.prototype as unknown as Record<
+      string,
+      unknown
+    >;
+    if (typeof protoAny.hasPointerCapture !== "function") {
+      protoAny.hasPointerCapture = () => false;
+    }
+    if (typeof protoAny.releasePointerCapture !== "function") {
+      protoAny.releasePointerCapture = () => {};
+    }
+
+    try {
+      vi.useRealTimers();
+      const user = userEvent.setup();
+      renderPage();
+
+      await screen.findByTestId("text-retention-last-purge-relative");
+
+      // Save A.
+      await user.click(await screen.findByTestId("button-save-subs-view"));
+      const nameA = await screen.findByTestId("input-saved-view-name");
+      await user.type(nameA, "Race");
+      await user.click(await screen.findByTestId("button-saved-view-confirm"));
+      await screen.findByTestId("status-saved-views-sync-failed");
+
+      // Cancel A.
+      await user.click(
+        await screen.findByTestId("button-show-pending-saved-views-sync-ops"),
+      );
+      await user.click(
+        await screen.findByTestId(
+          "button-cancel-pending-sync-op-upsert:Race|user",
+        ),
+      );
+
+      // Wait for the cancel to commit.
+      await waitFor(() => {
+        expect(
+          screen.queryByTestId("status-saved-views-sync-failed"),
+        ).not.toBeInTheDocument();
+      });
+
+      // Capture the cancel toast's action BEFORE we re-save — once
+      // the fresh op is queued, the Undo click must NOT clobber it.
+      const cancelToastCall = toastSpy.mock.calls.find(
+        ([arg]: [{ title?: string } | undefined]) =>
+          arg?.title === "Pending change discarded",
+      );
+      expect(cancelToastCall).toBeDefined();
+      const cancelToastOpts = cancelToastCall![0] as { action?: ReactNode };
+
+      // Save B — same view name, different filter intent. With the
+      // fixture URL set to `?subSort=bytes_desc`, both saves capture
+      // the same shape, but we differentiate them by the local edit
+      // state: the OOPS-undo path would replace B's queue entry with
+      // A's, leaving B's optimistic chip mismatched.
+      await user.click(await screen.findByTestId("button-save-subs-view"));
+      const nameB = await screen.findByTestId("input-saved-view-name");
+      await user.clear(nameB);
+      await user.type(nameB, "Race");
+      await user.click(await screen.findByTestId("button-saved-view-confirm"));
+
+      // Wait for B to land in the queue.
+      await waitFor(() => {
+        expect(
+          screen.getByTestId("status-saved-views-sync-failed"),
+        ).toHaveAttribute("data-pending-count", "1");
+      });
+
+      // Now click Undo on the (stale) Cancel toast.
+      const ToastPrimitives = await import("@radix-ui/react-toast");
+      const action = render(
+        <ToastPrimitives.Provider>
+          <ToastPrimitives.Root open>
+            {cancelToastOpts.action as ReactElement}
+          </ToastPrimitives.Root>
+          <ToastPrimitives.Viewport />
+        </ToastPrimitives.Provider>,
+      );
+      await user.click(
+        action.getByTestId(
+          "button-undo-cancel-pending-sync-op-upsert:Race|user",
+        ),
+      );
+      action.unmount();
+
+      // The queue still has exactly one op (B), not two — the stale
+      // restore correctly skipped the existing entry. The chip is
+      // still on screen.
+      expect(
+        screen.getByTestId("status-saved-views-sync-failed"),
+      ).toHaveAttribute("data-pending-count", "1");
+      expect(screen.getByTestId("chip-saved-view-Race")).toBeInTheDocument();
+    } finally {
+      confirmSpy.mockRestore();
+      toastSpy.mockReset();
+      window.localStorage.clear();
+      window.history.replaceState(null, "", "/");
+    }
+  });
+
+  it("Task #883: undoing a per-op Cancel preserves unrelated saved-view edits queued during the undo window", async () => {
+    // Code-review hardening for Task #883: previously the restore
+    // path did `setSavedViews(snap.savedViews)` wholesale, which
+    // would silently roll back any unrelated saved-view edits the
+    // admin made between Cancel and Undo. Now restoreCancelledSyncOps
+    // re-merges only the affected view(s), leaving every other
+    // entry in `current` (including a brand-new optimistic chip
+    // queued during the undo window) intact.
+    retentionStats = {
+      ...baseRetentionStats,
+      retentionDays: 30,
+      lastPurgeAt: new Date(NOW - 5 * 60_000).toISOString(),
+      lastPurgeCleared: 0,
+      purgeIntervalMs: 30 * 60_000,
+      purgedCount: 0,
+      totalDeliveries: 0,
+    };
+
+    window.history.replaceState(null, "", "/?subSort=bytes_desc");
+    // Two independent failing saves — Alpha (cancelled) and Beta
+    // (unrelated edit during the undo window). Both must remain
+    // queued + visible on screen after Undo.
+    savedViewsPostFailures = 2;
+
+    const confirmSpy = vi
+      .spyOn(window, "confirm")
+      .mockImplementation(() => true);
+
+    toastSpy.mockImplementation(() => ({
+      id: "toast-id",
+      dismiss: vi.fn(),
+      update: vi.fn(),
+    }));
+
+    const protoAny = Element.prototype as unknown as Record<
+      string,
+      unknown
+    >;
+    if (typeof protoAny.hasPointerCapture !== "function") {
+      protoAny.hasPointerCapture = () => false;
+    }
+    if (typeof protoAny.releasePointerCapture !== "function") {
+      protoAny.releasePointerCapture = () => {};
+    }
+
+    try {
+      vi.useRealTimers();
+      const user = userEvent.setup();
+      renderPage();
+
+      await screen.findByTestId("text-retention-last-purge-relative");
+
+      // Save Alpha — fails, op A queued.
+      await user.click(await screen.findByTestId("button-save-subs-view"));
+      const nameA = await screen.findByTestId("input-saved-view-name");
+      await user.type(nameA, "Alpha");
+      await user.click(await screen.findByTestId("button-saved-view-confirm"));
+      await screen.findByTestId("status-saved-views-sync-failed");
+
+      // Cancel op A — chip + queue clear.
+      await user.click(
+        await screen.findByTestId("button-show-pending-saved-views-sync-ops"),
+      );
+      await user.click(
+        await screen.findByTestId(
+          "button-cancel-pending-sync-op-upsert:Alpha|user",
+        ),
+      );
+      await waitFor(() => {
+        expect(
+          screen.queryByTestId("status-saved-views-sync-failed"),
+        ).not.toBeInTheDocument();
+      });
+      expect(
+        screen.queryByTestId("chip-saved-view-Alpha"),
+      ).not.toBeInTheDocument();
+
+      // Capture A's Undo toast action — we'll fire it AFTER queuing
+      // the unrelated Beta edit to verify the restore is targeted.
+      const cancelToastCall = toastSpy.mock.calls.find(
+        ([arg]: [{ title?: string } | undefined]) =>
+          arg?.title === "Pending change discarded",
+      );
+      expect(cancelToastCall).toBeDefined();
+      const cancelToastOpts = cancelToastCall![0] as { action?: ReactNode };
+
+      // Save Beta — unrelated view, also fails, op B queued. This
+      // is the "edit made during the undo window" the wholesale
+      // restore would have clobbered.
+      await user.click(await screen.findByTestId("button-save-subs-view"));
+      const nameB = await screen.findByTestId("input-saved-view-name");
+      await user.clear(nameB);
+      await user.type(nameB, "Beta");
+      await user.click(await screen.findByTestId("button-saved-view-confirm"));
+      await waitFor(() => {
+        expect(
+          screen.getByTestId("status-saved-views-sync-failed"),
+        ).toHaveAttribute("data-pending-count", "1");
+      });
+      expect(
+        screen.getByTestId("chip-saved-view-Beta"),
+      ).toBeInTheDocument();
+
+      // Click Undo on A's toast.
+      const ToastPrimitives = await import("@radix-ui/react-toast");
+      const action = render(
+        <ToastPrimitives.Provider>
+          <ToastPrimitives.Root open>
+            {cancelToastOpts.action as ReactElement}
+          </ToastPrimitives.Root>
+          <ToastPrimitives.Viewport />
+        </ToastPrimitives.Provider>,
+      );
+      await user.click(
+        action.getByTestId(
+          "button-undo-cancel-pending-sync-op-upsert:Alpha|user",
+        ),
+      );
+      action.unmount();
+
+      // BOTH ops are queued and BOTH chips are on screen — the
+      // wholesale-restore regression would have wiped Beta.
+      await waitFor(() => {
+        expect(
+          screen.getByTestId("status-saved-views-sync-failed"),
+        ).toHaveAttribute("data-pending-count", "2");
+      });
+      expect(
+        await screen.findByTestId("chip-saved-view-Alpha"),
+      ).toBeInTheDocument();
+      expect(
+        screen.getByTestId("chip-saved-view-Beta"),
+      ).toBeInTheDocument();
+    } finally {
+      confirmSpy.mockRestore();
+      toastSpy.mockReset();
       window.localStorage.clear();
       window.history.replaceState(null, "", "/");
     }

@@ -4409,23 +4409,168 @@ export default function WebhookSubscriptions() {
   // status badge until the admin chooses to drill in. Task #373
   // added the per-row Cancel control inside the same popover.
   const [syncOpsListOpen, setSyncOpsListOpen] = useState(false);
+  // Task #883: shared restore path used by the per-op and bulk
+  // Cancel undo toasts. Replays the snapshot captured immediately
+  // before cancelSyncOp(s) ran:
+  //   1. Restore savedViews to its pre-cancellation shape so any
+  //      optimistic chip the cancel rolled off-screen pops back
+  //      into place. The snapshot was taken in the same React tick
+  //      as the cancel(s), so a single setSavedViews(snapshot) is
+  //      enough — no per-op merge gymnastics required.
+  //   2. Re-add any pending-delete tombstones that cancelSyncOp
+  //      released, so a refetch landing while the resumed delete
+  //      retries can't briefly resurrect the chip we still want
+  //      gone.
+  //   3. Re-queue each cancelled op (preserving its `attempts` so
+  //      the backoff ladder doesn't reset and hammer a still-down
+  //      endpoint), but skip any op id that the admin has already
+  //      re-saved during the undo window — clobbering a fresher
+  //      queue entry with the cancelled one would silently wipe
+  //      whatever new intent the admin captured between Cancel
+  //      and Undo.
+  //   4. Drop each restored op's cancellation marker so the next
+  //      noteSyncFailure for this id fires normally instead of
+  //      being suppressed (mirrors the same marker-clear the
+  //      mutationFn does on a fresh dispatch — see Task #373).
+  // The setPendingSyncOps below also re-arms the backoff retry
+  // effect, which dispatches each restored op afresh — no need
+  // to call mutateAsync ourselves.
+  type SyncCancelSnapshot = {
+    savedViews: SavedView[];
+    tombstoneKeys: string[];
+    queued: QueuedSyncOp;
+  };
+  const restoreCancelledSyncOps = (snapshots: SyncCancelSnapshot[]) => {
+    if (snapshots.length === 0) return;
+    // All snapshots in a single bulk batch share the same pre-
+    // cancellation savedViews/tombstone state (they were captured
+    // in the same tick before the cancel loop ran), so reading
+    // from snapshots[0] is correct for both the per-op and bulk
+    // entry points.
+    for (const key of snapshots[0].tombstoneKeys) {
+      if (!pendingDeleteKeysRef.current.has(key)) {
+        addPendingDeleteTombstone(key);
+      }
+    }
+    // Targeted savedViews restore. We deliberately avoid a wholesale
+    // `setSavedViews(snapshots[0].savedViews)` here so that any
+    // unrelated saved-view edits the admin made during the brief
+    // undo window are NOT silently rolled back along with the
+    // cancelled change(s) (raised in code review for Task #883).
+    //
+    // Per-op-type strategy:
+    //   - replace: the cancelled change WAS the whole savedViews
+    //     array (bulk rename / reorder), so unrelated edits to other
+    //     entries are not a coherent concept — fall back to the full
+    //     snapshot restore.
+    //   - upsert: re-add ONLY the affected view's pre-cancel
+    //     optimistic row, identified by its (name|scope) key, while
+    //     leaving every other entry in `current` alone. If the
+    //     admin already re-saved the same view during the undo
+    //     window, current will hold a fresh `__optimistic` row for
+    //     that key — skip the restore so the most recent intent
+    //     wins (mirrors the byId guard on the queue side below).
+    //   - delete: pure tombstone restoration above — no savedViews
+    //     mutation needed (the chip stays visible while a delete is
+    //     pending).
+    //   - sharedPref: no optimistic local mutation to undo (the
+    //     chip's pinned/hidden flags only change on server success).
+    const hasReplace = snapshots.some(
+      (s) => s.queued.op.type === "replace",
+    );
+    if (hasReplace) {
+      setSavedViews(snapshots[0].savedViews);
+    } else {
+      const upsertKeys: string[] = [];
+      for (const snap of snapshots) {
+        if (snap.queued.op.type === "upsert") {
+          upsertKeys.push(SAVED_VIEW_KEY_OF(snap.queued.op.input.view));
+        }
+      }
+      if (upsertKeys.length > 0) {
+        const snapByKey = new Map<string, SavedView>();
+        for (const v of snapshots[0].savedViews) {
+          snapByKey.set(SAVED_VIEW_KEY_OF(v), v);
+        }
+        setSavedViews((current) => {
+          const currentByKey = new Map<string, SavedView>();
+          for (const v of current) {
+            currentByKey.set(SAVED_VIEW_KEY_OF(v), v);
+          }
+          let changed = false;
+          for (const key of upsertKeys) {
+            // Fresh re-save during the undo window? Skip — the
+            // admin's most recent intent wins.
+            const existing = currentByKey.get(key);
+            if (existing && existing.__optimistic) continue;
+            const snapView = snapByKey.get(key);
+            if (!snapView) continue;
+            currentByKey.set(key, snapView);
+            changed = true;
+          }
+          return changed ? Array.from(currentByKey.values()) : current;
+        });
+      }
+    }
+    setPendingSyncOps((prev) => {
+      const byId = new Map<string, QueuedSyncOp>(prev.map((q) => [q.id, q]));
+      let changed = false;
+      for (const snap of snapshots) {
+        cancelledOpKeysRef.current.delete(snap.queued.id);
+        // If a fresh edit on the same op id was queued during the
+        // undo window, leave THAT entry alone — its input reflects
+        // the admin's most recent intent and re-arming the older
+        // cancelled op would clobber it.
+        if (byId.has(snap.queued.id)) continue;
+        byId.set(snap.queued.id, snap.queued);
+        changed = true;
+      }
+      return changed ? Array.from(byId.values()) : prev;
+    });
+  };
   // Task #373: confirmation prompt before discarding a queued op.
   // Cancelling rolls back the admin's optimistic local change, so a
   // misclick would silently wipe an edit they may not realise is
   // still queued. Use the same window.confirm pattern as the rest
   // of the admin pages (Administration.tsx, CancellationMappings.tsx).
+  //
+  // Task #883: pair the discard toast with an UndoCountdownAction so
+  // an admin who reflexively confirmed the prompt has the same
+  // recovery affordance as the other destructive actions on this
+  // page (delete-saved-view, unhide-all-shared-views, clear-default-
+  // view-history). Snapshot the pre-cancellation savedViews +
+  // tombstone state BEFORE calling cancelSyncOp so the closure
+  // captures the rollback target, not the post-cancel emptied state.
   const handleCancelSyncOp = (queued: QueuedSyncOp) => {
     const desc = describePendingOp(queued.op);
     const ok = window.confirm(
       `Discard the pending "${desc.action}" of "${desc.target}"?\n\n` +
       `This drops the queued change and rolls your local view back to ` +
-      `the version on the server. The edit cannot be recovered.`,
+      `the version on the server. You'll have a few seconds to undo.`,
     );
     if (!ok) return;
+    const snapshot: SyncCancelSnapshot = {
+      savedViews: savedViews.slice(),
+      tombstoneKeys: [...pendingDeleteKeysRef.current],
+      queued,
+    };
     cancelSyncOp(queued.op);
-    toast({
+    const t = toast({
       title: "Pending change discarded",
       description: `"${desc.action} ${desc.target}" was removed from the retry queue.`,
+      action: (
+        <UndoCountdownAction
+          seconds={UNDO_COUNTDOWN_SECONDS}
+          dismissMs={UNDO_TOAST_DISMISS_MS}
+          altText={`Undo discarding the pending ${desc.action} of ${desc.target}`}
+          onUndo={() => {
+            t.dismiss();
+            restoreCancelledSyncOps([snapshot]);
+          }}
+          onDismiss={() => t.dismiss()}
+          testId={`button-undo-cancel-pending-sync-op-${queued.id}`}
+        />
+      ),
     });
   };
   // Task #342: bulk-abandon every queued saved-views sync op in one
@@ -4439,6 +4584,11 @@ export default function WebhookSubscriptions() {
   // UX than one bulk discard. Snapshots `pendingSyncOps` before the
   // loop so the array reference change inside cancelSyncOp doesn't
   // cut the iteration short.
+  //
+  // Task #883: same UndoCountdownAction recovery as the per-op
+  // Cancel — one toast covers the whole batch and a single Undo
+  // re-queues every cancelled op while restoring the pre-cancel
+  // optimistic chip row.
   const handleCancelAllSyncOps = () => {
     if (pendingSyncOps.length === 0) return;
     const count = pendingSyncOps.length;
@@ -4446,15 +4596,26 @@ export default function WebhookSubscriptions() {
       `Discard all ${count} pending saved-views ` +
       `${count === 1 ? "change" : "changes"}?\n\n` +
       `Every queued change will be dropped and your local edits will ` +
-      `be rolled back to the version on the server. The edits cannot ` +
-      `be recovered.`,
+      `be rolled back to the version on the server. You'll have a few ` +
+      `seconds to undo.`,
     );
     if (!ok) return;
     const ops = pendingSyncOps.slice();
+    // Snapshot ONCE before the cancel loop — every snapshot shares
+    // the same pre-cancellation savedViews / tombstone state (the
+    // restore reads only snapshots[0] for both fields) so this
+    // can't drift mid-loop as cancelSyncOp mutates state.
+    const baseSavedViews = savedViews.slice();
+    const baseTombstones = [...pendingDeleteKeysRef.current];
+    const snapshots: SyncCancelSnapshot[] = ops.map((queued) => ({
+      savedViews: baseSavedViews,
+      tombstoneKeys: baseTombstones,
+      queued,
+    }));
     for (const queued of ops) {
       cancelSyncOp(queued.op);
     }
-    toast({
+    const t = toast({
       title:
         count === 1
           ? "Pending change discarded"
@@ -4463,6 +4624,23 @@ export default function WebhookSubscriptions() {
         count === 1
           ? "The queued saved-views change was removed from the retry queue."
           : `${count} queued saved-views changes were removed from the retry queue.`,
+      action: (
+        <UndoCountdownAction
+          seconds={UNDO_COUNTDOWN_SECONDS}
+          dismissMs={UNDO_TOAST_DISMISS_MS}
+          altText={
+            count === 1
+              ? "Undo discarding the pending saved-views change"
+              : `Undo discarding all ${count} pending saved-views changes`
+          }
+          onUndo={() => {
+            t.dismiss();
+            restoreCancelledSyncOps(snapshots);
+          }}
+          onDismiss={() => t.dismiss()}
+          testId="button-undo-cancel-all-pending-saved-views-sync-ops"
+        />
+      ),
     });
     // Close the popover — with the queue empty the indicator (and
     // therefore the popover trigger) is about to unmount anyway, but
