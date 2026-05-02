@@ -29,7 +29,7 @@ import {
   AlertDialogHeader,
   AlertDialogTitle,
 } from "@/components/ui/alert-dialog";
-import { Webhook, Plus, Trash2, GitBranch, Globe, Send, RotateCw, RotateCcw, ChevronRight, Copy, Tags, Database, Info, AlertTriangle, LineChart as LineChartIcon, ArrowDown, ArrowUp, ArrowUpDown, Bookmark, X, GripVertical, Users, Pin, PinOff, EyeOff, Eye, Share2, Bell, BellOff, Download, Clock, Filter } from "lucide-react";
+import { Webhook, Plus, Trash2, GitBranch, Globe, Send, RotateCw, RotateCcw, ChevronRight, Copy, Tags, Database, Info, AlertTriangle, LineChart as LineChartIcon, ArrowDown, ArrowUp, ArrowUpDown, Bookmark, X, GripVertical, Users, Pin, PinOff, EyeOff, Eye, Share2, Bell, BellOff, Download, Clock, Filter, Pencil } from "lucide-react";
 import {
   ComposedChart, Bar, Line, XAxis, YAxis, Tooltip, ResponsiveContainer,
   CartesianGrid, ReferenceLine, Cell, Legend,
@@ -7971,6 +7971,110 @@ export default function WebhookSubscriptions() {
     enabled: historyTarget !== null,
   });
 
+  // Edit dialog (Task #392). State is held outside the dialog markup so
+  // the inputs can be pre-seeded from a row before the dialog renders
+  // (otherwise the controlled inputs would briefly flash empty values
+  // on first open). `editTarget !== null` drives the dialog's open
+  // prop; the URL/events/active fields are local copies of the row's
+  // current state that the admin can edit before saving. Event types
+  // are kept as a comma-separated string to mirror the create form's
+  // input UX (single text field) — the mutation splits on commas at
+  // submit time. `editError` surfaces the server's validation error
+  // (invalid URL, unknown event name, retired event alias, ...) inline
+  // inside the dialog so the admin can correct without losing the
+  // partially-edited values to a transient toast.
+  const [editTarget, setEditTarget] = useState<Subscription | null>(null);
+  const [editUrl, setEditUrl] = useState("");
+  const [editEventsRaw, setEditEventsRaw] = useState("");
+  const [editActive, setEditActive] = useState(true);
+  const [editError, setEditError] = useState<string | null>(null);
+
+  function onClickEdit(sub: Subscription) {
+    const events = sub.event_types ?? sub.eventTypes ?? [];
+    const activeFlag = (sub.active ?? sub.is_active ?? sub.isActive ?? true) === true;
+    setEditUrl(sub.url);
+    setEditEventsRaw(events.join(", "));
+    setEditActive(activeFlag);
+    setEditError(null);
+    setEditTarget(sub);
+  }
+
+  // Branch admins can only edit subscriptions in their own branch. The
+  // server already enforces this in `updateSubscription` via branchScope,
+  // and `listSubscriptions` already hides org-wide (NULL branch_id) rows
+  // from branch admins, so visible rows are normally already in scope.
+  // We still gate the button defensively so a future server change that
+  // surfaces a peer-branch row to a branch admin (e.g. via a new
+  // realtime push) can't accidentally expose an Edit affordance that
+  // would 404 on save.
+  function canEditSubscription(sub: Subscription): boolean {
+    if (isOrgAdmin) return true;
+    if (sub.branch_id == null) return false;
+    return user?.branchId != null && sub.branch_id === user.branchId;
+  }
+
+  const updateSubscriptionMut = useMutation({
+    mutationFn: (vars: {
+      id: number;
+      url: string;
+      eventTypes: string[];
+      active: boolean;
+    }) => {
+      const body: Record<string, unknown> = {
+        url: vars.url,
+        eventTypes: vars.eventTypes,
+        active: vars.active,
+      };
+      return jsonFetch<Subscription>(`/public-api/webhooks/${vars.id}`, {
+        method: "PATCH",
+        body: JSON.stringify(body),
+      });
+    },
+    onSuccess: () => {
+      setEditTarget(null);
+      setEditError(null);
+      qc.invalidateQueries({ queryKey: ["public-api-webhooks"] });
+      // Refresh the History dialog inline if the same subscription is open
+      // there so an admin who just edited a row sees their entry land in
+      // the audit list without needing to close + reopen.
+      if (editTarget) {
+        qc.invalidateQueries({
+          queryKey: ["public-api-webhook-subscription-audit", editTarget.id],
+        });
+      }
+      toast({ title: "Subscription updated" });
+    },
+    onError: (e: Error) => {
+      // Keep the dialog open so the admin can correct the bad URL /
+      // event name without losing the rest of their typed-in changes.
+      setEditError(e.message);
+    },
+  });
+
+  function onClickSaveEdit() {
+    if (!editTarget) return;
+    const trimmedUrl = editUrl.trim();
+    if (!trimmedUrl) {
+      setEditError("Destination URL can't be empty.");
+      return;
+    }
+    const eventTypes = editEventsRaw
+      .split(",")
+      .map((s) => s.trim())
+      .filter(Boolean);
+    if (eventTypes.length === 0) {
+      setEditError("At least one event type is required.");
+      return;
+    }
+    setEditError(null);
+    updateSubscriptionMut.mutate({
+      id: editTarget.id,
+      url: trimmedUrl,
+      eventTypes,
+      active: editActive,
+    });
+  }
+
   // Test-event dialog. testBranch: "" = org-wide, otherwise stringified
   // branch id (org-admin-only field).
   const [testTarget, setTestTarget] = useState<Subscription | null>(null);
@@ -13686,6 +13790,17 @@ export default function WebhookSubscriptions() {
                             >
                               <Clock className="h-4 w-4" />
                             </Button>
+                            {canEditSubscription(s) ? (
+                              <Button
+                                size="sm"
+                                variant="ghost"
+                                onClick={() => onClickEdit(s)}
+                                title="Edit this subscription's URL, event types, or active flag."
+                                data-testid={`button-edit-webhook-${s.id}`}
+                              >
+                                <Pencil className="h-4 w-4" />
+                              </Button>
+                            ) : null}
                             <Button
                               size="sm"
                               variant="ghost"
@@ -16920,6 +17035,106 @@ export default function WebhookSubscriptions() {
               data-testid="button-bulk-retry-confirm"
             >
               {bulkRetry.isPending ? "Re-queueing..." : `Yes, retry ${bulkConfirm?.matched ?? 0}`}
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
+
+      {/* Per-subscription edit dialog (Task #392). PATCH-backed; the
+          server emits a realtime "updated" frame on save so peer admins
+          on the same page see the row update + a toast within seconds.
+          We deliberately keep the inputs un-disabled while
+          updateSubscriptionMut is pending so the admin can read what
+          they typed if the server rejects it; the Save button itself is
+          disabled to prevent double-submit. */}
+      <Dialog
+        open={editTarget !== null}
+        onOpenChange={(open) => {
+          if (!open && !updateSubscriptionMut.isPending) {
+            setEditTarget(null);
+            setEditError(null);
+          }
+        }}
+      >
+        <DialogContent data-testid="dialog-edit-subscription">
+          <DialogHeader>
+            <DialogTitle>Edit subscription</DialogTitle>
+            <DialogDescription>
+              Update this subscription's destination URL, the events it
+              receives, or whether it's actively delivering. Saving
+              records an audit row and notifies peer admins viewing this
+              page in real time.
+            </DialogDescription>
+          </DialogHeader>
+          {editTarget ? (
+            <div className="space-y-4">
+              <div className="space-y-2">
+                <Label htmlFor="input-edit-webhook-url">Destination URL</Label>
+                <Input
+                  id="input-edit-webhook-url"
+                  value={editUrl}
+                  onChange={(e) => setEditUrl(e.target.value)}
+                  placeholder="https://example.com/hooks/hims"
+                  data-testid="input-edit-webhook-url"
+                />
+              </div>
+              <div className="space-y-2">
+                <Label htmlFor="input-edit-webhook-events">
+                  Event types (comma separated)
+                </Label>
+                <Input
+                  id="input-edit-webhook-events"
+                  value={editEventsRaw}
+                  onChange={(e) => setEditEventsRaw(e.target.value)}
+                  placeholder="patient.created, visit.updated"
+                  data-testid="input-edit-webhook-events"
+                />
+              </div>
+              <div className="flex items-center gap-2">
+                <Checkbox
+                  id="checkbox-edit-webhook-active"
+                  checked={editActive}
+                  onCheckedChange={(v) => setEditActive(v === true)}
+                  data-testid="checkbox-edit-webhook-active"
+                />
+                <Label
+                  htmlFor="checkbox-edit-webhook-active"
+                  className="text-sm font-normal cursor-pointer"
+                >
+                  Active — uncheck to stop delivering events without
+                  removing the subscription.
+                </Label>
+              </div>
+              {editError ? (
+                <p
+                  className="text-xs text-destructive"
+                  data-testid="text-edit-webhook-error"
+                >
+                  {editError}
+                </p>
+              ) : null}
+            </div>
+          ) : null}
+          <DialogFooter>
+            <Button
+              variant="ghost"
+              onClick={() => {
+                if (!updateSubscriptionMut.isPending) {
+                  setEditTarget(null);
+                  setEditError(null);
+                }
+              }}
+              disabled={updateSubscriptionMut.isPending}
+              data-testid="button-cancel-edit-webhook"
+            >
+              Cancel
+            </Button>
+            <Button
+              onClick={onClickSaveEdit}
+              disabled={updateSubscriptionMut.isPending}
+              data-testid="button-save-edit-webhook"
+            >
+              {updateSubscriptionMut.isPending ? "Saving..." : "Save changes"}
             </Button>
           </DialogFooter>
         </DialogContent>
