@@ -1,5 +1,6 @@
 import { test, expect, type Page } from "@playwright/test";
 import { pool } from "@workspace/db";
+import { login } from "./_helpers/auth";
 
 // Task #430 — end-to-end coverage for the audit panel's "Load older"
 // pagination. The cursor math (`?beforeId=<oldest visible id>` against
@@ -199,24 +200,6 @@ test.afterAll(async () => {
   }
 });
 
-async function login(page: Page) {
-  await page.goto("/login");
-  await page.getByLabel(/username/i).fill(USERNAME);
-  await page.getByLabel(/password/i).fill(PASSWORD);
-  const loginResp = page.waitForResponse(
-    (r) =>
-      r.url().endsWith("/api/auth/login")
-      && r.request().method() === "POST",
-    { timeout: 15_000 },
-  );
-  await page.getByRole("button", { name: /sign in/i }).click();
-  const resp = await loginResp;
-  expect(resp.status()).toBe(200);
-  await page.waitForURL((url) => !url.pathname.endsWith("/login"), {
-    timeout: 15_000,
-  });
-}
-
 // Read the visible audit-row ids (in DOM order) by parsing the
 // `row-shared-view-history-<id>` testid attribute on every row inside
 // the panel. The panel renders newest-first, so the returned array
@@ -241,7 +224,7 @@ async function readVisibleRowIds(page: Page): Promise<number[]> {
 test("'Load older' pages backwards through real history without gaps or duplicates, then retires", async ({
   page,
 }) => {
-  await login(page);
+  await login(page, { username: USERNAME, password: PASSWORD });
 
   // Wait for the audit-panel slice of the page to mount. The panel's
   // initial `useQuery` fires as soon as the page resolves the active

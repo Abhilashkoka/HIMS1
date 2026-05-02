@@ -1,5 +1,6 @@
 import { test, expect, type BrowserContext, type Page } from "@playwright/test";
 import { pool } from "@workspace/db";
+import { login } from "./_helpers/auth";
 
 // End-to-end coverage for the opportunistic reconnect path on the
 // `/audit-history/filters/stream` SSE channel (Task #616). The
@@ -176,21 +177,6 @@ test.afterAll(async () => {
   }
 });
 
-async function login(page: Page, username: string) {
-  await page.goto("/login");
-  await page.getByLabel(/username/i).fill(username);
-  await page.getByLabel(/password/i).fill(PASSWORD);
-  const loginResp = page.waitForResponse(
-    (r) =>
-      r.url().endsWith("/api/auth/login")
-      && r.request().method() === "POST",
-    { timeout: 15_000 },
-  );
-  await page.getByRole("button", { name: /sign in/i }).click();
-  const resp = await loginResp;
-  expect(resp.status()).toBe(200);
-}
-
 // The audit-filters stream useEffect gates on `auditFiltersHydrated`,
 // which only flips true after the mount-time GET on
 // `/audit-history/filters` resolves. Wait for the GET first, then
@@ -276,8 +262,8 @@ for (const scenario of SCENARIOS) {
 
     try {
       await Promise.all([
-        login(pageA, fx.adminUsername),
-        login(pageB, fx.adminUsername),
+        login(pageA, { username: fx.adminUsername, password: PASSWORD }),
+        login(pageB, { username: fx.adminUsername, password: PASSWORD }),
       ]);
 
       await openSubscriptionsPage(pageB);

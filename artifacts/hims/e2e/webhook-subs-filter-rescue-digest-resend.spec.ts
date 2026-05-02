@@ -1,5 +1,6 @@
 import { test, expect, type Page } from "@playwright/test";
 import { pool } from "@workspace/db";
+import { login } from "./_helpers/auth";
 
 // Task #697 — end-to-end coverage for the per-row "Resend" action on the
 // Filter dead-end digest history table on the admin Webhooks page. Task
@@ -213,23 +214,6 @@ test.afterAll(async () => {
   }
 });
 
-async function login(page: Page) {
-  await page.goto("/login");
-  await page.getByLabel(/username/i).fill(USERNAME);
-  await page.getByLabel(/password/i).fill(PASSWORD);
-  const loginResp = page.waitForResponse(
-    (r) =>
-      r.url().endsWith("/api/auth/login") && r.request().method() === "POST",
-    { timeout: 15_000 },
-  );
-  await page.getByRole("button", { name: /sign in/i }).click();
-  const resp = await loginResp;
-  expect(resp.status()).toBe(200);
-  await page.waitForURL((url) => !url.pathname.endsWith("/login"), {
-    timeout: 15_000,
-  });
-}
-
 // Wait for the next GET that loads the digest history. The query is
 // invalidated by the resend mutation, so anchoring on this round-trip
 // avoids racing the React Query refetch.
@@ -270,7 +254,7 @@ async function findRowIndexByPeriod(
 test("admin Webhooks page resends a recoverable digest row, the AlertDialog confirm hits the admin endpoint, and the manual-resend row lands in the table after the refetch", async ({
   page,
 }) => {
-  await login(page);
+  await login(page, { username: USERNAME, password: PASSWORD });
 
   // Navigate and wait for the first digest log fetch so we don't
   // assert on a half-rendered table.
@@ -386,7 +370,7 @@ test("admin Webhooks page resends a recoverable digest row, the AlertDialog conf
 test("rows whose status is not recoverable (sent / skipped_no_events / skipped_already_sent) render the em-dash placeholder instead of a Resend button", async ({
   page,
 }) => {
-  await login(page);
+  await login(page, { username: USERNAME, password: PASSWORD });
 
   const initialFetch = waitForDigestLogRefetch(page);
   await page.goto("/admin/webhooks");

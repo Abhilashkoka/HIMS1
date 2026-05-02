@@ -1,5 +1,6 @@
 import { test, expect, type BrowserContext, type Page } from "@playwright/test";
 import { pool } from "@workspace/db";
+import { login } from "./_helpers/auth";
 
 // End-to-end coverage for the opportunistic reconnect path on the
 // `/subscriptions/stream` SSE channel (Task #616). The neighbouring
@@ -166,21 +167,6 @@ test.afterAll(async () => {
   }
 });
 
-async function login(page: Page, username: string) {
-  await page.goto("/login");
-  await page.getByLabel(/username/i).fill(username);
-  await page.getByLabel(/password/i).fill(PASSWORD);
-  const loginResp = page.waitForResponse(
-    (r) =>
-      r.url().endsWith("/api/auth/login")
-      && r.request().method() === "POST",
-    { timeout: 15_000 },
-  );
-  await page.getByRole("button", { name: /sign in/i }).click();
-  const resp = await loginResp;
-  expect(resp.status()).toBe(200);
-}
-
 async function openSubscriptionsPage(page: Page) {
   const sseConnected = page.waitForResponse(
     (r) =>
@@ -254,8 +240,8 @@ for (const scenario of SCENARIOS) {
 
     try {
       await Promise.all([
-        login(pageA, fx.adminAUsername),
-        login(pageB, fx.adminBUsername),
+        login(pageA, { username: fx.adminAUsername, password: PASSWORD }),
+        login(pageB, { username: fx.adminBUsername, password: PASSWORD }),
       ]);
 
       await openSubscriptionsPage(pageB);

@@ -28,6 +28,7 @@
  */
 import { test, expect, type Page, type Route } from "@playwright/test";
 import { pool } from "@workspace/db";
+import { login } from "./_helpers/auth";
 
 const TAG = `crm${Math.random().toString(36).slice(2, 8)}`;
 const PASSWORD = "TestPass123!";
@@ -135,14 +136,6 @@ test.afterAll(async () => {
     console.warn("[crm-smoke] cleanup failed", err);
   }
 });
-
-async function login(page: Page) {
-  await page.goto("/login");
-  await page.getByLabel(/username/i).fill(USERNAME);
-  await page.getByLabel(/password/i).fill(PASSWORD);
-  await page.getByRole("button", { name: /sign in/i }).click();
-  await expect(page).not.toHaveURL(/\/login$/, { timeout: 15_000 });
-}
 
 /**
  * Perform a real pointer drag on a kanban deal card so dnd-kit fires
@@ -389,7 +382,7 @@ test("[mocked UI] CRM operator flow: create lead → convert → kanban drag →
   page,
 }) => {
   const store = await installCrmMockBackend(page);
-  await login(page);
+  await login(page, { username: USERNAME, password: PASSWORD });
 
   // ── 1. Lead create ──────────────────────────────────────────────────────
   await page.goto("/crm/leads");
@@ -506,7 +499,7 @@ test("[mocked UI] Reports forecast renders with rule-based fallback when AI is o
     }),
   );
 
-  await login(page);
+  await login(page, { username: USERNAME, password: PASSWORD });
   await page.goto("/crm/reports");
   await expect(
     page.getByTestId("page-title").filter({ hasText: /reports/i }),
@@ -525,7 +518,7 @@ test("[mocked UI] Reports forecast renders with rule-based fallback when AI is o
 test("[real integration] /api/crm/bootstrap responds 200 over the live API", async ({
   page,
 }) => {
-  await login(page);
+  await login(page, { username: USERNAME, password: PASSWORD });
   // Auth uses Bearer tokens in localStorage, so issue the request from inside
   // the browser context where the token is available.
   const result = await page.evaluate(async () => {

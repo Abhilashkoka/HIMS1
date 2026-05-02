@@ -1,5 +1,6 @@
 import { test, expect, type BrowserContext, type Page } from "@playwright/test";
 import { pool } from "@workspace/db";
+import { login } from "./_helpers/auth";
 
 // End-to-end coverage for the OPPORTUNISTIC reconnect path on the
 // Webhook Subscriptions page (Task #547). The neighbouring spec
@@ -264,21 +265,6 @@ test.afterAll(async () => {
   }
 });
 
-async function login(page: Page, username: string) {
-  await page.goto("/login");
-  await page.getByLabel(/username/i).fill(username);
-  await page.getByLabel(/password/i).fill(PASSWORD);
-  const loginResp = page.waitForResponse(
-    (r) =>
-      r.url().endsWith("/api/auth/login")
-      && r.request().method() === "POST",
-    { timeout: 15_000 },
-  );
-  await page.getByRole("button", { name: /sign in/i }).click();
-  const resp = await loginResp;
-  expect(resp.status()).toBe(200);
-}
-
 // Navigate to the Webhook Subscriptions page AND wait for the SSE
 // stream that carries presence pushes to be attached before
 // returning. The waitForResponse must be set up BEFORE goto() so we
@@ -378,8 +364,8 @@ for (const scenario of SCENARIOS) {
 
     try {
       await Promise.all([
-        login(pageA, fx.adminAUsername),
-        login(pageB, fx.adminBUsername),
+        login(pageA, { username: fx.adminAUsername, password: PASSWORD }),
+        login(pageB, { username: fx.adminBUsername, password: PASSWORD }),
       ]);
 
       // Admin B opens the page first and waits for the chip to hydrate.

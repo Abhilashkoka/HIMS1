@@ -1,5 +1,6 @@
 import { test, expect, type Page } from "@playwright/test";
 import { pool } from "@workspace/db";
+import { login } from "./_helpers/auth";
 
 // End-to-end coverage for the chip-row insertion-line indicator that
 // Task #344 added to the saved-views chip row in the Webhook
@@ -203,14 +204,6 @@ test.afterAll(async () => {
   }
 });
 
-async function login(page: Page, username: string) {
-  await page.goto("/login");
-  await page.getByLabel(/username/i).fill(username);
-  await page.getByLabel(/password/i).fill(PASSWORD);
-  await page.getByRole("button", { name: /sign in/i }).click();
-  await expect(page).not.toHaveURL(/\/login$/, { timeout: 15_000 });
-}
-
 // Synthesises the dragstart→dragover sequence that the chip render
 // listens for. We share a single DataTransfer across both events so
 // the chip's `setData("text/plain", ...)` in dragstart and the
@@ -293,7 +286,7 @@ async function endChipDrag(page: Page, sourceName: string) {
 }
 
 test("personal chip drag renders the insertion line on the correct side and clears it on drag end", async ({ page }) => {
-  await login(page, ADMIN_USERNAME);
+  await login(page, { username: ADMIN_USERNAME, password: PASSWORD });
   await page.goto("/admin/webhooks");
 
   // Wait for the saved-views toolbar to render — the Active
@@ -371,7 +364,7 @@ test("Task #436: keyboard reorder renders the insertion line on the would-land n
   //     the mouse-drag rightward case produces.
   //   - Escape clears the cue and the grabbed flag together so the
   //     row returns to its idle state.
-  await login(page, ADMIN_USERNAME);
+  await login(page, { username: ADMIN_USERNAME, password: PASSWORD });
   await page.goto("/admin/webhooks");
 
   await expect(page.getByTestId("button-save-subs-view")).toBeVisible({ timeout: 15_000 });
@@ -464,7 +457,7 @@ test("Task #436: keyboard reorder renders the insertion line on the would-land n
 });
 
 test("cross-bucket guard: dragging a personal chip over a pinned-shared chip never renders the insertion line", async ({ page }) => {
-  await login(page, ADMIN_USERNAME);
+  await login(page, { username: ADMIN_USERNAME, password: PASSWORD });
   await page.goto("/admin/webhooks");
 
   await expect(page.getByTestId("button-save-subs-view")).toBeVisible({ timeout: 15_000 });

@@ -1,5 +1,6 @@
 import { test, expect, type Page } from "@playwright/test";
 import { pool } from "@workspace/db";
+import { login } from "./_helpers/auth";
 
 // Task #502 — end-to-end coverage for the admin Webhooks page's
 // shared-view-events purger failure surface (Task #428). Task #428
@@ -173,23 +174,6 @@ test.afterAll(async () => {
   }
 });
 
-async function login(page: Page) {
-  await page.goto("/login");
-  await page.getByLabel(/username/i).fill(USERNAME);
-  await page.getByLabel(/password/i).fill(PASSWORD);
-  const loginResp = page.waitForResponse(
-    (r) =>
-      r.url().endsWith("/api/auth/login") && r.request().method() === "POST",
-    { timeout: 15_000 },
-  );
-  await page.getByRole("button", { name: /sign in/i }).click();
-  const resp = await loginResp;
-  expect(resp.status()).toBe(200);
-  await page.waitForURL((url) => !url.pathname.endsWith("/login"), {
-    timeout: 15_000,
-  });
-}
-
 test("admin Webhooks page surfaces a seeded failed shared-view-events tick as a red banner and a red bar with the captured error in its tooltip", async ({
   page,
 }) => {
@@ -222,7 +206,7 @@ test("admin Webhooks page surfaces a seeded failed shared-view-events tick as a 
     fixtures.historyRowId = id;
   }
 
-  await login(page);
+  await login(page, { username: USERNAME, password: PASSWORD });
 
   // Wait for the retention-stats and purge-history responses to land
   // before asserting on the rendered surface — both are independent

@@ -32,6 +32,7 @@
  */
 import { test, expect, type Page } from "@playwright/test";
 import { pool } from "@workspace/db";
+import { login } from "./_helpers/auth";
 
 const TAG = `chx${Math.random().toString(36).slice(2, 8)}`;
 const PASSWORD = "TestPass123!";
@@ -188,14 +189,6 @@ test.afterAll(async () => {
   }
 });
 
-async function login(page: Page) {
-  await page.goto("/login");
-  await page.getByLabel(/username/i).fill(USERNAME);
-  await page.getByLabel(/password/i).fill(PASSWORD);
-  await page.getByRole("button", { name: /sign in/i }).click();
-  await expect(page).not.toHaveURL(/\/login$/, { timeout: 15_000 });
-}
-
 async function gotoCustomerHealth(page: Page) {
   await page.goto("/crm/customer-health");
   // The card mounts immediately, but the rows are React-Query driven —
@@ -214,7 +207,7 @@ async function gotoCustomerHealth(page: Page) {
 test("expanding an account with prior history renders the biggest-delta callout, 5 sub-score cards and the AI summary", async ({
   page,
 }) => {
-  await login(page);
+  await login(page, { username: USERNAME, password: PASSWORD });
   await gotoCustomerHealth(page);
 
   const acmeId = fixtures.acmeId!;
@@ -281,7 +274,7 @@ test("expanding an account with prior history renders the biggest-delta callout,
 test("clicking the account-name link navigates to the account detail page and does NOT toggle the row open", async ({
   page,
 }) => {
-  await login(page);
+  await login(page, { username: USERNAME, password: PASSWORD });
   await gotoCustomerHealth(page);
 
   const acmeId = fixtures.acmeId!;
@@ -328,7 +321,7 @@ test("clicking the account-name link navigates to the account detail page and do
 test("a row whose account has no previous snapshot renders the 'first snapshot' empty-state copy in the detail panel", async ({
   page,
 }) => {
-  await login(page);
+  await login(page, { username: USERNAME, password: PASSWORD });
   await gotoCustomerHealth(page);
 
   const soloId = fixtures.soloId!;

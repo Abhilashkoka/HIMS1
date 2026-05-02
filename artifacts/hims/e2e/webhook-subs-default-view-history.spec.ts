@@ -1,5 +1,6 @@
 import { test, expect, type Page } from "@playwright/test";
 import { pool } from "@workspace/db";
+import { login } from "./_helpers/auth";
 
 // Task #371 — end-to-end coverage for the "Recent Default view changes"
 // section of the Manage views dialog (Task #328) and its one-click
@@ -205,16 +206,6 @@ test.afterAll(async () => {
   }
 });
 
-async function login(page: Page) {
-  await page.goto("/login");
-  await page.getByLabel(/username/i).fill(USERNAME);
-  await page.getByLabel(/password/i).fill(PASSWORD);
-  await page.getByRole("button", { name: /sign in/i }).click();
-  await page.waitForURL((url) => !url.pathname.endsWith("/login"), {
-    timeout: 15_000,
-  });
-}
-
 // Drive the toolbar inputs to a specific bundle. The storage sort
 // cycles desc → asc → none on each click of the same header, so we
 // click as many times as needed to land on the requested direction
@@ -241,7 +232,7 @@ async function applyBundleToToolbar(
 }
 
 test("history list shows previous defaults and Restore re-saves the bundle", async ({ page }) => {
-  await login(page);
+  await login(page, { username: USERNAME, password: PASSWORD });
   await page.goto("/admin/webhooks");
 
   // Wait for the toolbar to settle. The seeded saved view also needs

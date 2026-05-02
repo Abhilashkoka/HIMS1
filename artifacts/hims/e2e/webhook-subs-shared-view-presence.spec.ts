@@ -1,5 +1,6 @@
 import { test, expect, type BrowserContext, type Page } from "@playwright/test";
 import { pool } from "@workspace/db";
+import { login } from "./_helpers/auth";
 
 // End-to-end coverage for the shared-view editor presence indicator
 // (Task #324 / #349). Two distinct admin sessions in the same org
@@ -192,26 +193,6 @@ test.afterAll(async () => {
   }
 });
 
-async function login(page: Page, username: string) {
-  // The Login page doesn't redirect after a successful sign-in — it
-  // just flips `isAuthenticated` in context and lets the protected
-  // route tree re-render whatever route the URL currently points at.
-  // Wait on the auth POST response itself rather than a URL change;
-  // the openSubscriptionsPage() call below drives the actual nav.
-  await page.goto("/login");
-  await page.getByLabel(/username/i).fill(username);
-  await page.getByLabel(/password/i).fill(PASSWORD);
-  const loginResp = page.waitForResponse(
-    (r) =>
-      r.url().endsWith("/api/auth/login")
-      && r.request().method() === "POST",
-    { timeout: 15_000 },
-  );
-  await page.getByRole("button", { name: /sign in/i }).click();
-  const resp = await loginResp;
-  expect(resp.status()).toBe(200);
-}
-
 // Navigate to the Webhook Subscriptions page AND wait for the SSE
 // stream that carries presence pushes to be attached before
 // returning. The wait matters because admin A's POST /presence
@@ -260,8 +241,8 @@ test("admin B's chip row surfaces the editing indicator while admin A has the Sa
 
   try {
     await Promise.all([
-      login(pageA, ADMIN_A_USERNAME),
-      login(pageB, ADMIN_B_USERNAME),
+      login(pageA, { username: ADMIN_A_USERNAME, password: PASSWORD }),
+      login(pageB, { username: ADMIN_B_USERNAME, password: PASSWORD }),
     ]);
 
     // Both admins land on the Webhook Subscriptions page and wait

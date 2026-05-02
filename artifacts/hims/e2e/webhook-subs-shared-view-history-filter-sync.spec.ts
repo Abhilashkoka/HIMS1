@@ -1,5 +1,6 @@
 import { test, expect, type BrowserContext, type Page } from "@playwright/test";
 import { pool } from "@workspace/db";
+import { login } from "./_helpers/auth";
 
 // Task #487 — end-to-end coverage for the audit panel's cross-device
 // filter sync (Task #417). The integration suite at
@@ -235,24 +236,6 @@ test.afterAll(async () => {
   }
 });
 
-async function login(page: Page) {
-  await page.goto("/login");
-  await page.getByLabel(/username/i).fill(ADMIN_USERNAME);
-  await page.getByLabel(/password/i).fill(PASSWORD);
-  const loginResp = page.waitForResponse(
-    (r) =>
-      r.url().endsWith("/api/auth/login")
-      && r.request().method() === "POST",
-    { timeout: 15_000 },
-  );
-  await page.getByRole("button", { name: /sign in/i }).click();
-  const resp = await loginResp;
-  expect(resp.status()).toBe(200);
-  await page.waitForURL((url) => !url.pathname.endsWith("/login"), {
-    timeout: 15_000,
-  });
-}
-
 // Open /admin/webhooks AND wait for the audit panel's mount-time
 // GET on the per-user filter set to resolve. Pinning the predicate
 // BEFORE goto() means we can't miss the response on a fast machine.
@@ -303,7 +286,7 @@ test("session B hydrates the audit-panel filters session A set, and clearing on 
   const pageB = await ctxB.newPage();
 
   try {
-    await Promise.all([login(pageA), login(pageB)]);
+    await Promise.all([login(pageA, { username: ADMIN_USERNAME, password: PASSWORD }), login(pageB, { username: ADMIN_USERNAME, password: PASSWORD })]);
 
     // Both sessions land on the page with an empty server bundle
     // (the beforeAll clean-slate) so the test starts from a known
@@ -486,7 +469,7 @@ test("session B hydrates the editor filter session A picks, and a clear on A bla
       );
     }
 
-    await Promise.all([login(pageA), login(pageB)]);
+    await Promise.all([login(pageA, { username: ADMIN_USERNAME, password: PASSWORD }), login(pageB, { username: ADMIN_USERNAME, password: PASSWORD })]);
 
     // Baseline: both sessions land on the page with a blank server
     // bundle (the self-reset above guarantees this regardless of
@@ -643,7 +626,7 @@ test("session B hydrates the date-range filter session A picks, and a clear on A
       );
     }
 
-    await Promise.all([login(pageA), login(pageB)]);
+    await Promise.all([login(pageA, { username: ADMIN_USERNAME, password: PASSWORD }), login(pageB, { username: ADMIN_USERNAME, password: PASSWORD })]);
 
     const seedA = await openSubscriptionsPageAndReadServerFilters(pageA);
     expect(seedA).toEqual({

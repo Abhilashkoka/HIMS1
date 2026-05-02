@@ -1,5 +1,6 @@
 import { test, expect, type Page } from "@playwright/test";
 import { pool } from "@workspace/db";
+import { login } from "./_helpers/auth";
 
 // Task #633 — end-to-end coverage for the on-call snooze control on the
 // admin Webhooks page's filter-rescue retention sub-card. The unit suite
@@ -329,23 +330,6 @@ test.afterAll(async () => {
   }
 });
 
-async function login(page: Page) {
-  await page.goto("/login");
-  await page.getByLabel(/username/i).fill(USERNAME);
-  await page.getByLabel(/password/i).fill(PASSWORD);
-  const loginResp = page.waitForResponse(
-    (r) =>
-      r.url().endsWith("/api/auth/login") && r.request().method() === "POST",
-    { timeout: 15_000 },
-  );
-  await page.getByRole("button", { name: /sign in/i }).click();
-  const resp = await loginResp;
-  expect(resp.status()).toBe(200);
-  await page.waitForURL((url) => !url.pathname.endsWith("/login"), {
-    timeout: 15_000,
-  });
-}
-
 // Wait for the next purger-alerts GET (the parent invalidates the query
 // after each snooze/unsnooze mutation, and the page also polls every
 // 60s). We use this to anchor assertions on the re-rendered control
@@ -364,7 +348,7 @@ function waitForPurgerAlertsRefetch(page: Page) {
 test("admin Webhooks page snoozes the filter-rescue on-call alert, mutes out-of-band paging during the snooze window, and unsnoozing restores the warning banner on the next stalled tick", async ({
   page,
 }) => {
-  await login(page);
+  await login(page, { username: USERNAME, password: PASSWORD });
 
   // Wait for the three queries the snooze control + warning banner
   // depend on so we don't assert on a half-rendered page.

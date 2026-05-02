@@ -1,5 +1,6 @@
 import { test, expect, type Page } from "@playwright/test";
 import { pool } from "@workspace/db";
+import { login } from "./_helpers/auth";
 
 // Task #499 — verify that the audit panel's "Load older" cursor
 // request preserves the active filter set (editor, view-name
@@ -258,24 +259,6 @@ test.afterAll(async () => {
   }
 });
 
-async function login(page: Page) {
-  await page.goto("/login");
-  await page.getByLabel(/username/i).fill(ADMIN_A_USERNAME);
-  await page.getByLabel(/password/i).fill(PASSWORD);
-  const loginResp = page.waitForResponse(
-    (r) =>
-      r.url().endsWith("/api/auth/login")
-      && r.request().method() === "POST",
-    { timeout: 15_000 },
-  );
-  await page.getByRole("button", { name: /sign in/i }).click();
-  const resp = await loginResp;
-  expect(resp.status()).toBe(200);
-  await page.waitForURL((url) => !url.pathname.endsWith("/login"), {
-    timeout: 15_000,
-  });
-}
-
 // Read the visible audit-row ids (in DOM order) by parsing the
 // `row-shared-view-history-<id>` testid on every row. The panel
 // renders newest-first, so the returned array is strictly
@@ -298,7 +281,7 @@ async function readVisibleRowIds(page: Page): Promise<number[]> {
 test("'Load older' re-passes the active filter set on the cursor request", async ({
   page,
 }) => {
-  await login(page);
+  await login(page, { username: ADMIN_A_USERNAME, password: PASSWORD });
 
   // Wait for the FIRST (unfiltered) audit-panel fetch so the panel
   // is mounted and hydrated before we touch any filter input. The

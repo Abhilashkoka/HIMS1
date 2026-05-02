@@ -26,6 +26,7 @@
  */
 import { test, expect, type Page, type Route } from "@playwright/test";
 import { pool } from "@workspace/db";
+import { login } from "./_helpers/auth";
 
 const TAG = `crmpg${Math.random().toString(36).slice(2, 8)}`;
 const PASSWORD = "TestPass123!";
@@ -148,14 +149,6 @@ test.afterAll(async () => {
     console.warn("[crm-pages-smoke] cleanup failed", err);
   }
 });
-
-async function login(page: Page, username: string) {
-  await page.goto("/login");
-  await page.getByLabel(/username/i).fill(username);
-  await page.getByLabel(/password/i).fill(PASSWORD);
-  await page.getByRole("button", { name: /sign in/i }).click();
-  await expect(page).not.toHaveURL(/\/login$/, { timeout: 15_000 });
-}
 
 async function logout(page: Page) {
   // The auth context keeps the access/refresh token in localStorage and
@@ -639,7 +632,7 @@ test("[mocked UI] sidebar CRM nav is visible to branch_admin and hidden from nur
   await installCrmMockBackend(page);
 
   // Branch admin → CRM group present.
-  await login(page, ADMIN_USERNAME);
+  await login(page, { username: ADMIN_USERNAME, password: PASSWORD });
   // Wait for the shell to mount before asserting sidebar.
   const crmGroup = page.getByTestId("nav-group-crm");
   await expect(crmGroup).toBeVisible({ timeout: 15_000 });
@@ -654,7 +647,7 @@ test("[mocked UI] sidebar CRM nav is visible to branch_admin and hidden from nur
   await logout(page);
 
   // Nurse → no `crm` permission, group should be absent.
-  await login(page, NURSE_USERNAME);
+  await login(page, { username: NURSE_USERNAME, password: PASSWORD });
   // Dashboard nav is always present — wait for the shell, then assert
   // CRM is not rendered.
   await expect(page.locator("nav, [role='navigation']").first()).toBeVisible({
@@ -667,7 +660,7 @@ test("[mocked UI] /crm/leads — create a lead and convert it to account+deal", 
   page,
 }) => {
   const store = await installCrmMockBackend(page);
-  await login(page, ADMIN_USERNAME);
+  await login(page, { username: ADMIN_USERNAME, password: PASSWORD });
 
   await page.goto("/crm/leads");
   await expect(
@@ -704,7 +697,7 @@ test("[mocked UI] /crm/deals — create a deal via dialog and move it across sta
   page,
 }) => {
   const store = await installCrmMockBackend(page);
-  await login(page, ADMIN_USERNAME);
+  await login(page, { username: ADMIN_USERNAME, password: PASSWORD });
 
   await page.goto("/crm/deals");
   await expect(
@@ -757,7 +750,7 @@ test("[mocked UI] /crm/pipelines — add a new stage to an existing pipeline", a
   page,
 }) => {
   const store = await installCrmMockBackend(page);
-  await login(page, ADMIN_USERNAME);
+  await login(page, { username: ADMIN_USERNAME, password: PASSWORD });
 
   await page.goto("/crm/pipelines");
   await expect(
@@ -784,7 +777,7 @@ test("[mocked UI] /crm/proposals — create proposals and exercise send + accept
   page,
 }) => {
   const store = await installCrmMockBackend(page);
-  await login(page, ADMIN_USERNAME);
+  await login(page, { username: ADMIN_USERNAME, password: PASSWORD });
 
   await page.goto("/crm/proposals");
   await expect(
@@ -886,7 +879,7 @@ test("[mocked UI] /crm/onboarding — create an onboarding project for a seeded 
   page,
 }) => {
   const store = await installCrmMockBackend(page);
-  await login(page, ADMIN_USERNAME);
+  await login(page, { username: ADMIN_USERNAME, password: PASSWORD });
 
   await page.goto("/crm/onboarding");
   await expect(
@@ -912,7 +905,7 @@ test("[mocked UI] /crm/partners — create a channel partner and see it in the l
   page,
 }) => {
   const store = await installCrmMockBackend(page);
-  await login(page, ADMIN_USERNAME);
+  await login(page, { username: ADMIN_USERNAME, password: PASSWORD });
 
   await page.goto("/crm/partners");
   await expect(
@@ -943,7 +936,7 @@ test("[mocked UI] /crm/reports — page mounts with catalog and forecast pane", 
   page,
 }) => {
   await installCrmMockBackend(page);
-  await login(page, ADMIN_USERNAME);
+  await login(page, { username: ADMIN_USERNAME, password: PASSWORD });
 
   await page.goto("/crm/reports");
   await expect(

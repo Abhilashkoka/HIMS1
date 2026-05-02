@@ -1,5 +1,6 @@
 import { test, expect, type BrowserContext, type Page } from "@playwright/test";
 import { pool } from "@workspace/db";
+import { login } from "./_helpers/auth";
 
 // End-to-end coverage for the shared-view PRESENCE indicator's
 // resilience to a dropped SSE connection on the CLEAR side
@@ -216,21 +217,6 @@ test.afterAll(async () => {
   }
 });
 
-async function login(page: Page, username: string) {
-  await page.goto("/login");
-  await page.getByLabel(/username/i).fill(username);
-  await page.getByLabel(/password/i).fill(PASSWORD);
-  const loginResp = page.waitForResponse(
-    (r) =>
-      r.url().endsWith("/api/auth/login")
-      && r.request().method() === "POST",
-    { timeout: 15_000 },
-  );
-  await page.getByRole("button", { name: /sign in/i }).click();
-  const resp = await loginResp;
-  expect(resp.status()).toBe(200);
-}
-
 // Navigate to the Webhook Subscriptions page AND wait for the SSE
 // stream that carries presence pushes to be attached before
 // returning. The waitForResponse must be set up BEFORE goto() so we
@@ -323,8 +309,8 @@ test("admin B's chip presence indicator drains within ~20s of the SSE re-attachi
 
   try {
     await Promise.all([
-      login(pageA, ADMIN_A_USERNAME),
-      login(pageB, ADMIN_B_USERNAME),
+      login(pageA, { username: ADMIN_A_USERNAME, password: PASSWORD }),
+      login(pageB, { username: ADMIN_B_USERNAME, password: PASSWORD }),
     ]);
 
     // Both admins land on the page; admin B going first ensures the

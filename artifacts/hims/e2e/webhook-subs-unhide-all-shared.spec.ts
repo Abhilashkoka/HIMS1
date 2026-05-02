@@ -1,5 +1,6 @@
 import { test, expect, type Page } from "@playwright/test";
 import { pool } from "@workspace/db";
+import { login } from "./_helpers/auth";
 
 // End-to-end coverage for the bulk "Unhide all" affordance on the
 // Manage views dialog (Task #353). The integration suite covers the
@@ -249,16 +250,6 @@ test.afterAll(async () => {
   }
 });
 
-async function login(page: Page, username: string) {
-  await page.goto("/login");
-  await page.getByLabel(/username/i).fill(username);
-  await page.getByLabel(/password/i).fill(PASSWORD);
-  await page.getByRole("button", { name: /sign in/i }).click();
-  await page.waitForURL((url) => !url.pathname.endsWith("/login"), {
-    timeout: 15_000,
-  });
-}
-
 // Returns the visible shared-chip names from the chip row, in
 // document order. Filters to the seeded TAG so unrelated chips left
 // behind by other tests in the same dev DB can't pollute the
@@ -281,7 +272,7 @@ async function chipRowOrder(page: Page): Promise<string[]> {
 }
 
 test("admin with multiple hidden shared chips can restore every one with a single click", async ({ page }) => {
-  await login(page, ADMIN_MULTI_USERNAME);
+  await login(page, { username: ADMIN_MULTI_USERNAME, password: PASSWORD });
   await page.goto("/admin/webhooks");
 
   // Wait for the toolbar to render — the Active subscriptions card
@@ -389,7 +380,7 @@ test("admin with multiple hidden shared chips can restore every one with a singl
 });
 
 test("admin with a single hidden shared chip does not see the Unhide all bulk affordance", async ({ page }) => {
-  await login(page, ADMIN_SINGLE_USERNAME);
+  await login(page, { username: ADMIN_SINGLE_USERNAME, password: PASSWORD });
   await page.goto("/admin/webhooks");
 
   await expect(page.getByTestId("button-save-subs-view")).toBeVisible({
