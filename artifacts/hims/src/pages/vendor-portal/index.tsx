@@ -1,4 +1,5 @@
-import { Switch, Route } from "wouter";
+import { useEffect } from "react";
+import { Switch, Route, useLocation } from "wouter";
 import { VendorAuthProvider, useVendorAuth } from "@/contexts/VendorAuthContext";
 import { VendorLayout } from "@/components/vendor-portal/VendorLayout";
 import VendorLogin from "./VendorLogin";
@@ -9,6 +10,24 @@ import VendorPODetail from "./VendorPODetail";
 import VendorQRGenerator from "./VendorQRGenerator";
 import VendorDispatchNotes from "./VendorDispatchNotes";
 import VendorProfile from "./VendorProfile";
+
+// Mirror of `AuthenticatedLoginRedirect` in App.tsx (Task #394). When a
+// vendor who is already signed in revisits `/vendor-portal/login` directly
+// (bookmark, back button, deep link), we have to bounce them to the vendor
+// dashboard — otherwise the page just shows the sign-in form again, which
+// looks broken. `replace: true` keeps the back button from snapping them
+// straight back to /vendor-portal/login.
+//
+// `/vendor-portal/accept-invite` is intentionally NOT redirected here: that
+// route creates a brand-new vendor account from an invite token, so we let
+// it render even when another vendor session happens to be active.
+function AuthenticatedVendorLoginRedirect() {
+  const [, setLocation] = useLocation();
+  useEffect(() => {
+    setLocation("/vendor-portal", { replace: true });
+  }, [setLocation]);
+  return null;
+}
 
 function VendorPortalRoutes() {
   const { isAuthenticated, isLoading } = useVendorAuth();
@@ -26,7 +45,9 @@ function VendorPortalRoutes() {
 
   return (
     <Switch>
-      <Route path="/vendor-portal/login" component={VendorLogin} />
+      <Route path="/vendor-portal/login">
+        {isAuthenticated ? <AuthenticatedVendorLoginRedirect /> : <VendorLogin />}
+      </Route>
       <Route path="/vendor-portal/accept-invite" component={VendorAcceptInvite} />
       <Route>
         {isAuthenticated ? (

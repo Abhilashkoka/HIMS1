@@ -1,4 +1,5 @@
-import { Switch, Route, Router as WouterRouter } from "wouter";
+import { useEffect } from "react";
+import { Switch, Route, Router as WouterRouter, useLocation, useSearch } from "wouter";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { Toaster } from "@/components/ui/toaster";
 import { TooltipProvider } from "@/components/ui/tooltip";
@@ -8,6 +9,7 @@ import { AuthProvider, useAuth } from "@/contexts/AuthContext";
 import { AppearanceProvider } from "@/contexts/AppearanceContext";
 import { BranchProvider } from "@/contexts/BranchContext";
 import { EntityProvider } from "@/contexts/EntityContext";
+import { getSafeRedirectFromSearch } from "@/lib/loginRedirect";
 import { setAuthTokenGetter } from "@workspace/api-client-react";
 
 setAuthTokenGetter(() =>
@@ -80,6 +82,21 @@ const queryClient = new QueryClient({
   },
 });
 
+// When an already-signed-in admin lands on `/login` (bookmark, back button,
+// stale deep link, etc.) the protected route tree has no `/login` entry, so
+// without this it would fall through to the catch-all NotFound page. Bounce
+// them to the dashboard instead — honouring any safe `?redirect=<path>` so
+// links like `/login?redirect=/admin/webhooks` still route correctly.
+function AuthenticatedLoginRedirect() {
+  const [, setLocation] = useLocation();
+  const search = useSearch();
+  useEffect(() => {
+    const target = getSafeRedirectFromSearch(search) || "/";
+    setLocation(target, { replace: true });
+  }, [search, setLocation]);
+  return null;
+}
+
 function ProtectedRoutes() {
   const { isAuthenticated, isLoading } = useAuth();
 
@@ -100,6 +117,7 @@ function ProtectedRoutes() {
 
   return (
     <Switch>
+      <Route path="/login" component={AuthenticatedLoginRedirect} />
       <Route path="/mobile" component={Mobile} />
       <Route>
         <Layout>
