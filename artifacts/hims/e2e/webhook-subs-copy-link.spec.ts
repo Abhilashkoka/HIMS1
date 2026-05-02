@@ -46,7 +46,29 @@ const fixtures: {
   branchId?: number;
   userId?: number;
   subscriptionId?: number;
+  deliveryIds?: number[];
 } = {};
+
+// The first test applies minMb=1.5 and minRows=5 in both the original and
+// the otherPage contexts, then asserts that the storage column header
+// (`button-sort-webhook-storage`) actually carries `data-sort="bytes_desc"`
+// after restoring the copied URL. The server's threshold filter is strict
+// `>` (bytes_held > floor(minMb * 1024 * 1024) AND delivery_rows > minRows
+// — see artifacts/api-server/src/services/public-api/webhooks.ts ~L1020),
+// so the seeded subscription must clear BOTH thresholds for the table —
+// and therefore the column headers — to render. Without enough rows the
+// "filter-hidden" banner (block-subs-filter-hidden-banner, Task #356)
+// replaces the entire table and silently strips the headers we want to
+// assert against (Task #447).
+//
+// 6 rows × 300_000 response_body bytes = 1_800_000 bytes total, which
+// satisfies bytes_held > floor(1.5 * 1024 * 1024) = 1_572_864 and
+// delivery_rows > 5. Using a comfortable margin on both sides so a
+// future tweak to the bytes accounting (e.g. adding response_headers
+// into bytes_held — already counted) doesn't push us back under the
+// threshold.
+const DELIVERY_ROW_COUNT = 6;
+const DELIVERY_BODY_BYTES = 300_000;
 
 async function q<T = any>(sql: string, params: any[] = []): Promise<T[]> {
   const r = await pool.query(sql, params);
@@ -132,6 +154,61 @@ test.beforeAll(async () => {
   );
   fixtures.subscriptionId = subscriptionId;
 
+  // Pre-create webhook_deliveries to mirror the API server's
+  // bootstrap (artifacts/api-server/src/services/public-api/webhooks.ts
+  // ~L318) so the seed below doesn't race the bootstrap. Only the
+  // columns the seed touches need to exist; the API server's
+  // bootstrap will ALTER in any other columns it expects on first
+  // request. Cascading FK keeps the rows tied to the subscription so
+  // the afterAll teardown can rely on either path (explicit DELETE
+  // or cascading from the subscription delete).
+  await q(`
+    CREATE TABLE IF NOT EXISTS webhook_deliveries (
+      id              BIGSERIAL PRIMARY KEY,
+      subscription_id BIGINT NOT NULL REFERENCES webhook_subscriptions(id) ON DELETE CASCADE,
+      event_id        TEXT NOT NULL,
+      event_type      TEXT NOT NULL,
+      payload         JSONB NOT NULL,
+      status          TEXT NOT NULL DEFAULT 'pending',
+      attempts        INTEGER NOT NULL DEFAULT 0,
+      last_error      TEXT,
+      response_code   INTEGER,
+      next_attempt_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+      delivered_at    TIMESTAMPTZ,
+      created_at      TIMESTAMPTZ NOT NULL DEFAULT NOW()
+    );
+    ALTER TABLE webhook_deliveries ADD COLUMN IF NOT EXISTS response_body TEXT;
+    CREATE UNIQUE INDEX IF NOT EXISTS webhook_deliv_subevent_uq
+      ON webhook_deliveries (subscription_id, event_id);
+  `);
+
+  // Seed enough delivery rows that the seeded subscription clears the
+  // minMb=1.5 + minRows=5 thresholds the first test applies. See the
+  // DELIVERY_ROW_COUNT / DELIVERY_BODY_BYTES comment near the top of
+  // this file for why these specific values. Without these rows the
+  // table — and the storage column header — collapse into the
+  // filter-hidden banner and the otherPage block can't make a true
+  // DOM-level assertion about sort restoration (Task #447).
+  const body = "x".repeat(DELIVERY_BODY_BYTES);
+  const deliveryIds: number[] = [];
+  for (let i = 0; i < DELIVERY_ROW_COUNT; i++) {
+    const [{ id: deliveryId }] = await q<{ id: number }>(
+      `INSERT INTO webhook_deliveries
+         (subscription_id, event_id, event_type, payload, status, response_body)
+       VALUES ($1, $2, $3, $4::jsonb, 'delivered', $5)
+       RETURNING id`,
+      [
+        subscriptionId,
+        `${TAG}-evt-${i}`,
+        "patient.created",
+        "{}",
+        body,
+      ],
+    );
+    deliveryIds.push(deliveryId);
+  }
+  fixtures.deliveryIds = deliveryIds;
+
   // Pre-seed the saved view used by the `?view=<known name>` test on
   // the SERVER side (Task #420). Originally that test seeded the chip
   // via `addInitScript` into localStorage so the in-memory list was
@@ -162,6 +239,18 @@ test.beforeAll(async () => {
 
 test.afterAll(async () => {
   try {
+    // Delete the seeded delivery rows explicitly. The FK is
+    // ON DELETE CASCADE, so dropping the subscription below would
+    // also clean these up, but an explicit DELETE here keeps the
+    // teardown honest about what this spec wrote — and survives a
+    // future change to the subscription cleanup that no longer
+    // cascades (e.g. a switch to soft-delete).
+    if (fixtures.deliveryIds && fixtures.deliveryIds.length > 0) {
+      await q(
+        `DELETE FROM webhook_deliveries WHERE id = ANY($1::bigint[])`,
+        [fixtures.deliveryIds],
+      ).catch(() => undefined);
+    }
     if (fixtures.subscriptionId) {
       await q(`DELETE FROM webhook_subscriptions WHERE id = $1`, [fixtures.subscriptionId]);
     }
@@ -288,17 +377,20 @@ test("copy-link button shares the exact filtered subscriptions view", async ({ p
   await otherPage.goto(copied);
 
   // The page should restore the exact filters from the URL — the inputs
-  // hold the same values. We deliberately don't probe the storage
-  // column header's data-sort attribute here: the seeded subscription
-  // (zero delivery rows) is filtered out by the API once minMb=1.5
-  // and minRows=5 are applied, so the table — and therefore every
-  // sort header — collapse into the "filter-hidden" banner that
-  // Task #356 added (block-subs-filter-hidden-banner). Same proof
-  // for the sort restoration is observed instead through the URL
-  // mirror below: the effect only writes subSort=bytes_desc when the
-  // underlying state actually round-tripped to that value.
+  // hold the same values, and the storage column header advertises the
+  // restored sort direction. The seeded subscription clears both
+  // thresholds (DELIVERY_ROW_COUNT rows × DELIVERY_BODY_BYTES bytes
+  // each — see the constant block at the top of this file), so the
+  // table renders here rather than collapsing into the "filter-hidden"
+  // banner that Task #356 added (block-subs-filter-hidden-banner) —
+  // which is why the data-sort probe below is a real DOM-level
+  // regression guard for the sort header restoration, not just a
+  // URL-mirror echo (Task #447).
   await expect(otherPage.getByTestId("input-filter-min-mb")).toHaveValue(MIN_MB);
   await expect(otherPage.getByTestId("input-filter-min-rows")).toHaveValue(MIN_ROWS);
+  await expect(
+    otherPage.getByTestId("button-sort-webhook-storage"),
+  ).toHaveAttribute("data-sort", "bytes_desc", { timeout: 10_000 });
 
   // And the URL the fresh page settles on still carries our params
   // (the mirror-to-URL effect must not have stripped them).
