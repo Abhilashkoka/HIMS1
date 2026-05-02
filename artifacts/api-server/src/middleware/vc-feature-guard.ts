@@ -9,8 +9,17 @@ import {
 // claim (matches the `?? 1` pattern used in middleware/auth.ts and
 // every other module gate in this codebase).
 const ORG_ID_FALLBACK = 1;
-const JWT_SECRET = process.env.SESSION_SECRET || "fallback-dev-secret";
 const VC_MODULE_KEY = "vc";
+
+/**
+ * Read the JWT signing secret per request rather than at module load.
+ * Otherwise tests that set `process.env.SESSION_SECRET` in `beforeAll`
+ * silently pick up the captured-at-import default and verify with the
+ * wrong key, causing the gate to fall through (200 instead of 403).
+ */
+function jwtSecret(): string {
+  return process.env.SESSION_SECRET || "fallback-dev-secret";
+}
 
 interface DecodedTokenLite {
   role?: string;
@@ -52,7 +61,7 @@ export async function vcFeatureGuard(
 
   let payload: DecodedTokenLite | null = null;
   try {
-    payload = jwt.verify(auth.slice("Bearer ".length), JWT_SECRET) as DecodedTokenLite;
+    payload = jwt.verify(auth.slice("Bearer ".length), jwtSecret()) as DecodedTokenLite;
   } catch {
     return next();
   }

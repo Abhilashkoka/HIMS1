@@ -40,28 +40,32 @@ function tokenFor(orgId: number, role: string, branchId: number | null) {
   return jwt.sign({ role, branchId, userId: 1, orgId }, JWT_SECRET);
 }
 
+// Both unique indexes on `module_toggles` are PARTIAL — one for the
+// org-scope row (`WHERE branch_id IS NULL`) and one for branch-scope
+// rows (`WHERE branch_id IS NOT NULL`). Postgres requires the partial
+// predicate in the ON CONFLICT inference clause to match exactly,
+// otherwise it errors with `42P10`. We just delete + insert to side-
+// step that brittleness — these helpers are test-only.
 async function setOrgToggle(orgId: number, enabled: boolean) {
   await db.execute(sql`
+    DELETE FROM module_toggles
+    WHERE org_id = ${orgId} AND branch_id IS NULL AND module_key = 'vc';
+  `);
+  await db.execute(sql`
     INSERT INTO module_toggles (org_id, branch_id, module_key, is_enabled, updated_at)
-    VALUES (${orgId}, NULL, 'vc', ${enabled}, NOW())
-    ON CONFLICT (org_id, module_key) WHERE branch_id IS NULL
-    DO UPDATE SET is_enabled = EXCLUDED.is_enabled, updated_at = NOW();
+    VALUES (${orgId}, NULL, 'vc', ${enabled}, NOW());
   `);
 }
 
 async function setBranchToggle(orgId: number, branchId: number, enabled: boolean | null) {
-  if (enabled === null) {
-    await db.execute(sql`
-      DELETE FROM module_toggles
-      WHERE org_id = ${orgId} AND branch_id = ${branchId} AND module_key = 'vc';
-    `);
-    return;
-  }
+  await db.execute(sql`
+    DELETE FROM module_toggles
+    WHERE org_id = ${orgId} AND branch_id = ${branchId} AND module_key = 'vc';
+  `);
+  if (enabled === null) return;
   await db.execute(sql`
     INSERT INTO module_toggles (org_id, branch_id, module_key, is_enabled, updated_at)
-    VALUES (${orgId}, ${branchId}, 'vc', ${enabled}, NOW())
-    ON CONFLICT (org_id, branch_id, module_key)
-    DO UPDATE SET is_enabled = EXCLUDED.is_enabled, updated_at = NOW();
+    VALUES (${orgId}, ${branchId}, 'vc', ${enabled}, NOW());
   `);
 }
 

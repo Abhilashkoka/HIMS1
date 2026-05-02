@@ -286,6 +286,10 @@ export const ROLES = [
   "driver",
   "radiology_admin",
   "radiology_technician",
+  // Virtual Consultation addon (spec §9). Coordinator manages VC
+  // ops (slots, waiting room, prescriptions QA, subscriptions) but
+  // cannot finalise clinical notes — that stays with `doctor`.
+  "vc_coordinator",
 ] as const;
 
 export type UserRole = (typeof ROLES)[number];
@@ -301,9 +305,9 @@ export const ROLE_PERMISSIONS: Record<UserRole, string[]> = {
   billing_executive: ["dashboard", "billing", "tpa_billing"],
   accounts_executive: ["dashboard", "tpa_reconciliation", "tpa_reports"],
   medical_director: ["dashboard", "patients", "opd", "ipd", "tpa_preauth", "tpa_fraud", "tpa_reports"],
-  doctor: ["dashboard", "patients", "opd", "ipd", "appointments", "pathology", "radiology", "lab_reports", "prescriptions", "pharmacy", "ot", "tpa_preauth"],
+  doctor: ["dashboard", "patients", "opd", "ipd", "appointments", "pathology", "radiology", "lab_reports", "prescriptions", "pharmacy", "ot", "tpa_preauth", "vc"],
   nurse: ["dashboard", "patients", "ipd", "opd", "vitals", "appointments", "pharmacy", "duty_roster"],
-  receptionist: ["dashboard", "patients", "opd", "appointments", "billing"],
+  receptionist: ["dashboard", "patients", "opd", "appointments", "billing", "vc"],
   front_desk: ["dashboard", "patients", "tpa_registration"],
   pharmacist: ["dashboard", "prescriptions", "inventory", "pharmacy"],
   pharmacy_manager: ["dashboard", "prescriptions", "inventory", "pharmacy", "hr", "settings"],
@@ -319,6 +323,7 @@ export const ROLE_PERMISSIONS: Record<UserRole, string[]> = {
   driver: ["dashboard", "fleet"],
   radiology_admin: ["dashboard", "radiology", "radiology_admin", "patients"],
   radiology_technician: ["dashboard", "radiology", "patients"],
+  vc_coordinator: ["dashboard", "appointments", "patients", "vc"],
 };
 
 export const insertAuthBranchSchema = createInsertSchema(authBranchesTable).omit({ id: true, createdAt: true });
