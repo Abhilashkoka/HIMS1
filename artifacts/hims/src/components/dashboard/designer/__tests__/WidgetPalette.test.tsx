@@ -110,3 +110,67 @@ describe("WidgetPalette item keyboard accessibility", () => {
     expect(liveRegion().textContent).toBe("");
   });
 });
+
+describe("WidgetPalette AI suggestion keyboard accessibility", () => {
+  const SUGGESTIONS = [
+    { widget_key: "kpi_revenue", reason: "Top metric for finance leads" },
+    { widget_key: "kpi_patients", reason: "Tracks daily OPD throughput" },
+  ];
+
+  it("renders AI suggestion cards as focusable buttons with reason in aria-label and proper draggable hints", () => {
+    renderPalette({ aiSuggestions: SUGGESTIONS });
+    const card = screen.getByTestId("palette-ai-suggestion-kpi_revenue");
+    expect(card).toHaveAttribute("tabIndex", "0");
+    expect(card).toHaveAttribute("role", "button");
+    expect(card).toHaveAttribute("aria-pressed", "false");
+    expect(card).toHaveAttribute("aria-roledescription", "draggable widget");
+    expect(card.getAttribute("aria-keyshortcuts") || "").toContain("Space");
+    expect(card.getAttribute("aria-keyshortcuts") || "").toContain("Escape");
+    expect(card.getAttribute("aria-label") || "").toMatch(/Revenue KPI/);
+    expect(card.getAttribute("aria-label") || "").toMatch(/Top metric for finance leads/);
+  });
+
+  it("Space pickup on an AI suggestion announces via the same live region and toggles aria-pressed", () => {
+    renderPalette({ aiSuggestions: SUGGESTIONS });
+    const card = screen.getByTestId("palette-ai-suggestion-kpi_revenue");
+    fireEvent.keyDown(card, { key: " " });
+    expect(card).toHaveAttribute("aria-pressed", "true");
+    expect(liveRegion().textContent).toMatch(/Picked up Revenue KPI/i);
+    expect(liveRegion().textContent).toMatch(/column 1, row 6/i);
+  });
+
+  it("Arrow + Space drop on an AI suggestion calls onKeyboardAdd with the chosen position", () => {
+    const { onKeyboardAdd } = renderPalette({ aiSuggestions: SUGGESTIONS });
+    const card = screen.getByTestId("palette-ai-suggestion-kpi_revenue");
+    fireEvent.keyDown(card, { key: " " });
+    fireEvent.keyDown(card, { key: "ArrowRight" });
+    fireEvent.keyDown(card, { key: " " });
+    expect(card).toHaveAttribute("aria-pressed", "false");
+    expect(onKeyboardAdd).toHaveBeenCalledTimes(1);
+    const [addedItem, position] = onKeyboardAdd.mock.calls[0];
+    expect(addedItem.widget_key).toBe("kpi_revenue");
+    expect(position).toEqual({ x: 1, y: 5, w: 4, h: 2 });
+    expect(liveRegion().textContent).toMatch(/Added Revenue KPI at column 2, row 6/i);
+  });
+
+  it("Escape on an AI suggestion cancels without calling onKeyboardAdd and announces", () => {
+    const { onKeyboardAdd } = renderPalette({ aiSuggestions: SUGGESTIONS });
+    const card = screen.getByTestId("palette-ai-suggestion-kpi_revenue");
+    fireEvent.keyDown(card, { key: " " });
+    fireEvent.keyDown(card, { key: "ArrowRight" });
+    fireEvent.keyDown(card, { key: "Escape" });
+    expect(card).toHaveAttribute("aria-pressed", "false");
+    expect(onKeyboardAdd).not.toHaveBeenCalled();
+    expect(liveRegion().textContent).toMatch(/Cancelled.*Revenue KPI not added/i);
+  });
+
+  it("Arrow keys without a grabbed item move focus across AI suggestion cards (and into main palette items)", () => {
+    renderPalette({ aiSuggestions: SUGGESTIONS });
+    const cardA = screen.getByTestId("palette-ai-suggestion-kpi_revenue");
+    const cardB = screen.getByTestId("palette-ai-suggestion-kpi_patients");
+    cardA.focus();
+    fireEvent.keyDown(cardA, { key: "ArrowDown" });
+    expect(document.activeElement).toBe(cardB);
+    expect(liveRegion().textContent).toBe("");
+  });
+});

@@ -220,7 +220,9 @@ export default function WidgetPalette({
       const root = target.closest("[data-palette-root]");
       if (!root) return;
       const items = Array.from(
-        root.querySelectorAll<HTMLElement>('[data-testid^="palette-item-"]'),
+        root.querySelectorAll<HTMLElement>(
+          '[data-testid^="palette-item-"], [data-testid^="palette-ai-suggestion-"]',
+        ),
       );
       const idx = items.indexOf(target);
       if (idx === -1) return;
@@ -279,13 +281,44 @@ export default function WidgetPalette({
               {aiSuggestions.slice(0, 3).map((s: any, i: number) => {
                 const item = widgetLibrary.find(w => w.widget_key === s.widget_key);
                 if (!item) return null;
+                const isGrabbed = kbGrabbedKey === item.widget_key;
+                const reasonText = s.reason ? String(s.reason) : "";
+                const dropPosLabel = dropLabel(item);
                 return (
-                  <div key={i} draggable onDragStart={e => { e.dataTransfer.setData("application/widget-palette", JSON.stringify(item)); onDragStart?.(item); }}
-                    className="flex items-center gap-2 bg-white rounded-lg p-1.5 border border-purple-100 cursor-grab hover:border-purple-300 transition-colors">
+                  <div
+                    key={i}
+                    role="button"
+                    tabIndex={0}
+                    draggable
+                    onDragStart={e => {
+                      e.dataTransfer.setData("application/widget-palette", JSON.stringify(item));
+                      e.dataTransfer.effectAllowed = "copy";
+                      onDragStart?.(item);
+                    }}
+                    onKeyDown={(e) => handleItemKeyDown(e, item)}
+                    className={`flex items-center gap-2 bg-white rounded-lg p-1.5 border cursor-grab hover:border-purple-300 transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-purple-500 ${
+                      isGrabbed ? "border-purple-500 ring-2 ring-purple-500" : "border-purple-100"
+                    }`}
+                    aria-label={
+                      isGrabbed
+                        ? `AI suggestion ${i + 1}: ${item.widget_name}.${reasonText ? ` Reason: ${reasonText}.` : ""} Picked up.${dropPosLabel ? ` ${dropPosLabel}.` : ""} Use arrow keys to move, Space or Enter to drop, Escape to cancel.`
+                        : `AI suggestion ${i + 1}: ${item.widget_name}.${reasonText ? ` Reason: ${reasonText}.` : ""} Press Space to pick up and add to the dashboard.`
+                    }
+                    aria-pressed={isGrabbed}
+                    aria-roledescription="draggable widget"
+                    aria-keyshortcuts="Space Enter Escape ArrowUp ArrowDown ArrowLeft ArrowRight"
+                    title={
+                      isGrabbed
+                        ? "Use arrow keys to move, Space or Enter to drop, Escape to cancel"
+                        : reasonText || item.widget_name
+                    }
+                    data-testid={`palette-ai-suggestion-${item.widget_key}`}
+                    data-keyboard-grabbed={isGrabbed ? "1" : "0"}
+                  >
                     <span className="text-[10px] font-bold text-gray-500">{getWidgetIcon(item.widget_category)}</span>
                     <div className="flex-1 min-w-0">
                       <p className="text-[10px] font-medium text-gray-700 truncate">{item.widget_name}</p>
-                      <p className="text-[9px] text-purple-500 truncate">{s.reason?.slice(0, 40)}...</p>
+                      <p className="text-[9px] text-purple-500 truncate">{reasonText.slice(0, 40)}...</p>
                     </div>
                     <span className="text-[10px] text-purple-400">#{i + 1}</span>
                   </div>
