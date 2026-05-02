@@ -41,6 +41,30 @@ const BUNDLE_B = {
   url: `${TAG}-b`,
 };
 
+// Task #455 — bundles for the second test which exercises the
+// min-mb / min-rows path that the bundles above intentionally avoid.
+// The seeded subscription gets chunky webhook_deliveries rows below
+// (~1.5 MB across 3 rows) so both thresholds clear the strict ">"
+// the listSubscriptions service applies. URL needles match the seeded
+// subscription's URL (which contains both `${TAG}-a` and `${TAG}-b`)
+// so neither bundle hides the row mid-test.
+const BUNDLE_C = {
+  // Strict ">" on bytes — 1 MB requires bytes_held > 1048576. The
+  // seeded deliveries hold ~1.5 MB so this clears with margin.
+  minMb: "1",
+  // Strict ">" on rows — 2 requires delivery_rows > 2. The seeded
+  // deliveries are 3 rows.
+  minRows: "2",
+  url: `${TAG}-a`,
+};
+const BUNDLE_D = {
+  // Looser thresholds so BUNDLE_D also keeps the seeded subscription
+  // visible after the overwrite that archives BUNDLE_C.
+  minMb: "0.1",
+  minRows: "1",
+  url: `${TAG}-b`,
+};
+
 // A pre-seeded personal saved view exists purely so the "Manage
 // views" button renders — the toolbar gates that affordance behind
 // `savedViews.length > 0`. The view's name carries the tag so a
@@ -132,6 +156,31 @@ test.beforeAll(async () => {
       set_at        TIMESTAMPTZ
     );
   `);
+  // Task #455 — bootstrap webhook_deliveries explicitly (rather than
+  // relying on the API server's lazy bootstrap) so the chunky-delivery
+  // seed below can race the very first /public-api/webhooks/... request
+  // without hitting "relation does not exist". Schema mirrors the
+  // service's own bootstrap in artifacts/api-server/src/services/public-api/webhooks.ts
+  // — only the columns the threshold listSubscriptions query touches
+  // (response_body, response_headers) are required for this spec.
+  await q(`
+    CREATE TABLE IF NOT EXISTS webhook_deliveries (
+      id              BIGSERIAL PRIMARY KEY,
+      subscription_id BIGINT NOT NULL REFERENCES webhook_subscriptions(id) ON DELETE CASCADE,
+      event_id        TEXT NOT NULL,
+      event_type      TEXT NOT NULL,
+      payload         JSONB NOT NULL,
+      status          TEXT NOT NULL DEFAULT 'pending',
+      attempts        INTEGER NOT NULL DEFAULT 0,
+      last_error      TEXT,
+      response_code   INTEGER,
+      next_attempt_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+      delivered_at    TIMESTAMPTZ,
+      created_at      TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+      response_body   TEXT,
+      response_headers JSONB
+    );
+  `);
 
   const [{ id: userId }] = await q<{ id: number }>(
     `INSERT INTO auth_users (org_id, username, password_hash, full_name, role, branch_id, is_active)
@@ -155,6 +204,26 @@ test.beforeAll(async () => {
     ],
   );
   fixtures.subscriptionId = subscriptionId;
+
+  // Task #455 — give the seeded subscription enough simulated storage
+  // and delivery rows to clear the second test's BUNDLE_C / BUNDLE_D
+  // thresholds (minMb=1 → bytes_held > 1048576 strict; minRows=2 →
+  // delivery_rows > 2 strict). Three rows × 512 KiB of response_body
+  // = ~1.5 MB across 3 rows, which clears both with margin.
+  // listSubscriptions sums octet_length(response_body) +
+  // octet_length(response_headers::text) per row, so the body alone
+  // is enough — no headers needed. Inserted in beforeAll (rather than
+  // per-test) because deliveries don't affect the FIRST test's
+  // bundles, which only sort by bytes/rows and never filter on them.
+  const RESPONSE_BODY_BYTES = 524_288; // 512 KiB
+  for (let i = 0; i < 3; i++) {
+    await q(
+      `INSERT INTO webhook_deliveries
+         (subscription_id, event_id, event_type, payload, status, response_body)
+       VALUES ($1, $2, 'patient.created', '{}'::jsonb, 'delivered', repeat('a', $3))`,
+      [subscriptionId, `${TAG}-evt-${i}`, RESPONSE_BODY_BYTES],
+    );
+  }
 
   // Seed one personal saved view so the "Manage views" button
   // renders (the toolbar gates that button behind a non-empty
@@ -489,4 +558,187 @@ test("history list shows previous defaults and Restore re-saves the bundle", asy
   expect(dbRows).toHaveLength(2);
   expect(dbRows[0].sub_url_query).toBe(BUNDLE_B.url);
   expect(dbRows[1].sub_url_query).toBe(BUNDLE_A.url);
+});
+
+// Task #455 — the spec above intentionally uses bundles with no
+// min-mb / min-rows thresholds because those filters would have
+// hidden the only seeded subscription (and with it the storage-sort
+// header it depends on). This second test fills the gap: a bundle
+// with non-trivial thresholds is saved, archived, and restored, and
+// the test asserts that BOTH the toolbar inputs AND the dialog's
+// summary string surface the "≥X MB" / "≥N rows" pieces verbatim.
+// The seeded subscription gets chunky webhook_deliveries rows in
+// beforeAll above so it survives the threshold filters across the
+// save → archive → restore round-trip.
+test("history summary and Restore preserve min-mb / min-rows thresholds", async ({ page }) => {
+  // The first test left a live default + history rows behind.
+  // Wipe just the Default-view tables for this user so this test
+  // owns its own slate without disturbing the seeded subscription,
+  // saved view, or webhook_deliveries fixtures.
+  await q(
+    `DELETE FROM webhook_default_view_history WHERE org_id = $1 AND user_id = $2`,
+    [fixtures.orgId, fixtures.userId],
+  );
+  await q(
+    `DELETE FROM webhook_default_views WHERE org_id = $1 AND user_id = $2`,
+    [fixtures.orgId, fixtures.userId],
+  );
+
+  await login(page, { username: USERNAME, password: PASSWORD });
+  await page.goto("/admin/webhooks");
+
+  // Wait for the toolbar to settle. The seeded saved view also needs
+  // to be visible so we know the saved-views query has hydrated and
+  // the Manage views button is mountable.
+  await expect(page.getByTestId("button-set-default-view"))
+    .toBeVisible({ timeout: 15_000 });
+  await expect(page.getByTestId(`chip-saved-view-${SEED_VIEW_NAME}`))
+    .toBeVisible({ timeout: 10_000 });
+
+  // ── Save BUNDLE_C (the non-trivial threshold bundle) as the first
+  //    default. setCurrentAsDefault reads minMb.trim() / minRows.trim()
+  //    / subUrlQuery.trim() straight off React state, so filling the
+  //    inputs directly is enough — no debounce timing to wait on.
+  await page.getByTestId("input-filter-min-mb").fill(BUNDLE_C.minMb);
+  await page.getByTestId("input-filter-min-rows").fill(BUNDLE_C.minRows);
+  await page.getByTestId("input-filter-sub-url").fill(BUNDLE_C.url);
+
+  const firstSaveResp = page.waitForResponse(
+    (r) =>
+      r.url().includes("/public-api/webhooks/default-view")
+      && !r.url().includes("/history")
+      && r.request().method() === "PUT",
+    { timeout: 10_000 },
+  );
+  await page.getByTestId("button-set-default-view").click();
+  expect((await firstSaveResp).status()).toBe(200);
+
+  // ── Overwrite with BUNDLE_D so BUNDLE_C is archived. fill() on a
+  //    controlled input replaces the previous value, so this clears
+  //    BUNDLE_C's "1" / "2" before typing BUNDLE_D's looser values.
+  await page.getByTestId("input-filter-min-mb").fill(BUNDLE_D.minMb);
+  await page.getByTestId("input-filter-min-rows").fill(BUNDLE_D.minRows);
+  await page.getByTestId("input-filter-sub-url").fill(BUNDLE_D.url);
+
+  const secondSaveResp = page.waitForResponse(
+    (r) =>
+      r.url().includes("/public-api/webhooks/default-view")
+      && !r.url().includes("/history")
+      && r.request().method() === "PUT",
+    { timeout: 10_000 },
+  );
+  await page.getByTestId("button-set-default-view").click();
+  expect((await secondSaveResp).status()).toBe(200);
+
+  // The DB has the live default = BUNDLE_D and exactly one history row
+  // carrying BUNDLE_C's thresholds — sanity-check the archive ran with
+  // the right payload before we drive the dialog.
+  await expect.poll(
+    async () => {
+      const r = await q<{
+        min_mb: string; min_rows: string; sub_url_query: string;
+      }>(
+        `SELECT min_mb, min_rows, sub_url_query
+         FROM webhook_default_view_history
+         WHERE org_id = $1 AND user_id = $2`,
+        [fixtures.orgId, fixtures.userId],
+      );
+      return r;
+    },
+    { timeout: 5_000 },
+  ).toEqual([
+    {
+      min_mb: BUNDLE_C.minMb,
+      min_rows: BUNDLE_C.minRows,
+      sub_url_query: BUNDLE_C.url,
+    },
+  ]);
+
+  // ── Open the Manage views dialog so the dialog's history query
+  //    actually fetches (it's gated on `manageViewsOpen`).
+  const historyResp = page.waitForResponse(
+    (r) =>
+      r.url().includes("/public-api/webhooks/default-view/history")
+      && r.request().method() === "GET",
+    { timeout: 10_000 },
+  );
+  await page.getByTestId("button-manage-saved-views").click();
+  expect((await historyResp).status()).toBe(200);
+
+  const historyBlock = page.getByTestId("block-default-view-history");
+  await expect(historyBlock).toBeVisible({ timeout: 10_000 });
+  const historyRows = historyBlock.locator(
+    '[data-testid^="row-default-view-history-"]',
+  );
+  await expect(historyRows).toHaveCount(1, { timeout: 10_000 });
+
+  const archivedRow = historyRows.first();
+  const archivedTestId = (await archivedRow.getAttribute("data-testid")) ?? "";
+  const archivedRowId = archivedTestId.replace(
+    "row-default-view-history-",
+    "",
+  );
+  expect(archivedRowId).toMatch(/^\d+$/);
+
+  // The summary string is built from `parts` joined with " · " in the
+  // exact "≥${minMb}MB" / "≥${minRows} rows" shape the component emits
+  // (WebhookSubscriptions.tsx). Asserting the substrings (rather than
+  // an exact join) keeps the test robust against the trailing
+  // pageSize segment whose value depends on the toolbar's current
+  // page-size selection.
+  const summaryText = await page
+    .getByTestId(`text-default-view-history-summary-${archivedRowId}`)
+    .innerText();
+  expect(summaryText).toContain(`≥${BUNDLE_C.minMb}MB`);
+  expect(summaryText).toContain(`≥${BUNDLE_C.minRows} rows`);
+  expect(summaryText).toContain(`url:${BUNDLE_C.url}`);
+
+  // ── Click Restore on the BUNDLE_C archive row ───────────────────
+  // The handler calls applyDefaultView(entry.view), which both pushes
+  // the bundle into React state (so the toolbar inputs flip) AND
+  // fires a PUT to re-save the bundle as the live default.
+  const restoreResp = page.waitForResponse(
+    (r) =>
+      r.url().includes("/public-api/webhooks/default-view")
+      && !r.url().includes("/history")
+      && r.request().method() === "PUT",
+    { timeout: 10_000 },
+  );
+  await page.getByTestId(`button-restore-default-view-${archivedRowId}`)
+    .click();
+  expect((await restoreResp).status()).toBe(200);
+
+  // (a) Toolbar threshold inputs snap back to BUNDLE_C — this is the
+  // user-visible signal that Restore re-applied the bundle. The URL
+  // input is asserted too so a regression that only restores subSort
+  // (Task #371's path) and silently drops min-mb / min-rows would
+  // fail here, not in a looser DB-only check.
+  await expect(page.getByTestId("input-filter-min-mb"))
+    .toHaveValue(BUNDLE_C.minMb);
+  await expect(page.getByTestId("input-filter-min-rows"))
+    .toHaveValue(BUNDLE_C.minRows);
+  await expect(page.getByTestId("input-filter-sub-url"))
+    .toHaveValue(BUNDLE_C.url);
+
+  // (b) The live default in the DB matches BUNDLE_C — proves the
+  // restore PUT carried the entry's full bundle (including the
+  // thresholds), not an empty body or just the sort.
+  await expect.poll(
+    async () => {
+      const r = await q<{
+        min_mb: string; min_rows: string; sub_url_query: string;
+      }>(
+        `SELECT min_mb, min_rows, sub_url_query
+         FROM webhook_default_views
+         WHERE org_id = $1 AND user_id = $2`,
+        [fixtures.orgId, fixtures.userId],
+      );
+      return r[0];
+    },
+    { timeout: 10_000 },
+  ).toEqual({
+    min_mb: BUNDLE_C.minMb,
+    min_rows: BUNDLE_C.minRows,
+    sub_url_query: BUNDLE_C.url,
+  });
 });
