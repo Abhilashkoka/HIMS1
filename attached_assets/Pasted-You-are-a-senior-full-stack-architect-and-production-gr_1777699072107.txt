@@ -1,0 +1,913 @@
+You are a senior full-stack architect and production-grade engineer.
+Build a Virtual Consultation (VC) addon module for an existing HMIS
+platform. This must be modular, installable as an addon, and
+disable-able with one click from the Settings module without deleting
+historical data.
+
+════════════════════════════════════════════════
+PROJECT CONTEXT
+════════════════════════════════════════════════
+
+Existing HMIS stack:
+- Backend: Node.js + Express
+- Frontend: React
+- Database: PostgreSQL
+- Existing modules: Patient Registration, OPD, Billing, Pharmacy,
+  Notifications, Settings, RBAC, Reports, CRM, Document Management
+- Multi-organisation, multi-branch architecture already in place
+
+AI models already deployed locally on this system:
+- MedASR (Google Health AI, Conformer 105M params)
+  → Medical speech-to-text, ~4.6–5.8% WER
+  → Accepts 16kHz mono WAV audio
+  → Returns accurate medical transcript text
+  → Endpoint: http://localhost:8001/transcribe (POST, multipart audio)
+
+- MedGemma 1.5 (Google Health AI, 4B and 27B variants)
+  → Multimodal medical language + vision model
+  → Handles: SOAP generation, triage analysis, ICD-10 suggestions,
+    differential diagnosis, clinical QA, medical image analysis
+  → Endpoint: http://localhost:8002/generate (POST, JSON)
+  → Image analysis endpoint: http://localhost:8002/analyse-image (POST)
+
+- Gemma 4 (Google, general purpose LLM)
+  → Handles: plain language summaries, follow-up letters,
+    upsell messages, notification drafts, HR report narratives
+  → Endpoint: http://localhost:8003/generate (POST, JSON)
+
+All three models run locally. No audio, text, or images should be
+sent to any external API for AI processing. All AI is fully on-prem.
+
+For live real-time captions during active sessions only, optionally
+integrate Deepgram Nova-3 Medical via WebSocket streaming as a
+configurable add-on (disabled by default, toggle in AI Settings).
+
+════════════════════════════════════════════════
+MAIN OBJECTIVE
+════════════════════════════════════════════════
+
+Build a production-ready VC addon module integrated into the existing
+HMIS with:
+- Backend APIs
+- Database schema and migrations
+- React UI
+- RBAC integration
+- Settings-based enable/disable (one-click)
+- WebRTC video/audio/chat with fallback chain
+- Subscription billing with zero-amount invoices
+- Corporate employer plan
+- Full AI pipeline using MedASR + MedGemma + Gemma 4
+
+════════════════════════════════════════════════
+TECHNICAL CONSTRAINTS
+════════════════════════════════════════════════
+
+- All VC code isolated under /src/modules/vc/ (backend) and
+  /client/src/modules/vc/ (frontend)
+- All VC tables prefixed vc_
+- All VC APIs under /api/vc/
+- Never rewrite existing HMIS modules — additive integration only
+- Use service-controller-route pattern
+- All queries must be org_id and branch_id scoped
+- Use database transactions for booking, billing, and usage deduction
+- AI failures must NEVER block any consultation workflow
+- All AI calls must be async with timeout (default 8 seconds)
+- All AI results must be logged to vc_ai_logs
+- AI features must be individually toggleable from Settings
+
+════════════════════════════════════════════════
+SECTION 1 — ADDON ARCHITECTURE AND FEATURE FLAGS
+════════════════════════════════════════════════
+
+Create VC as an independent addon:
+
+Add to org_settings table:
+  vc_module_enabled          BOOLEAN DEFAULT false
+  vc_enabled_branches        JSONB DEFAULT '[]'
+  vc_enabled_at              TIMESTAMP
+  vc_disabled_at             TIMESTAMP
+  vc_enabled_by              INTEGER
+
+Create middleware: /src/modules/vc/middleware/vcFeatureGuard.js
+- All /api/vc/* routes pass through this middleware
+- Returns 403 {code: 'VC_MODULE_DISABLED'} if org has VC disabled
+- Returns 403 {code: 'BRANCH_VC_DISABLED'} if branch not enabled
+
+Settings toggle behaviour when disabled:
+- All /api/vc/* routes return 403
+- All VC sidebar items hidden in frontend
+- All active slots suspended
+- Upcoming appointments sent cancellation notifications
+- Active subscriptions paused (days added to end_date on re-enable)
+- All VC cron schedulers halted
+- All historical data fully preserved — nothing deleted
+
+Branch types to support:
+  standard   normal hospital branch with VC as addition
+  hybrid     VC + physical OPD on separate schedules
+  vc_only    dedicated virtual clinic — no physical OPD/IPD
+  spoke      patients at this branch consult hub specialists virtually
+
+════════════════════════════════════════════════
+SECTION 2 — DATABASE SCHEMA (all vc_ tables)
+════════════════════════════════════════════════
+
+Create migrations and models for all tables below. Every table must
+include org_id, timestamps (created_at, updated_at), and relevant
+indexes.
+
+Core tables:
+  vc_slots                  doctor VC schedule
+  vc_appointments           booking records
+  vc_sessions               live session state
+  vc_triage_forms           pre-consultation questionnaire
+  vc_clinical_notes         SOAP notes and diagnosis
+  vc_prescriptions          e-prescriptions
+  vc_prescription_items     line items per prescription
+  vc_consents               patient consent per session
+  vc_waiting_room           live queue state
+  vc_feedback               post-session patient ratings
+  vc_compliance_log         MoH India compliance audit per consultation
+  vc_notifications_log      all notification dispatch records
+  vc_ai_logs                every AI call log (model, function, latency,
+                            success, response preview)
+
+Subscription tables:
+  vc_subscription_plans     org-configured plan tiers
+  vc_patient_subscriptions  per-patient subscription records
+  vc_subscription_members   family plan member records
+  vc_subscription_usage     per-consultation usage deduction log
+
+Corporate tables:
+  vc_corporate_plans        company-level bulk plan
+  vc_corporate_employees    individual employee enrollment
+  vc_corporate_invoices     consolidated monthly company invoices
+
+Key fields for vc_appointments:
+  subscription_id, subscription_covered, fee_charged, original_fee,
+  corporate_plan_id, join_token (unique), ai_triage_flag,
+  ai_in_person_recommended, ai_soap_generated, ai_soap_confirmed
+
+Key fields for vc_sessions:
+  webrtc_room_id, session_status, recording_enabled,
+  recording_consent, audio_file_path, transcript_file_path,
+  medasr_transcript_status, medasr_transcript_text,
+  medgemma_soap_status, technical_issues (JSONB),
+  fallback_mode (video/audio/chat)
+
+Key fields for vc_ai_logs:
+  org_id, appointment_id, ai_function, model_used, endpoint_called,
+  latency_ms, success, error_message, response_preview, created_at
+
+════════════════════════════════════════════════
+SECTION 3 — AI PIPELINE ARCHITECTURE
+════════════════════════════════════════════════
+
+Create: /src/modules/vc/services/vcAiService.js
+
+This service is the ONLY file that calls AI endpoints. All AI
+functions must follow this pattern:
+
+  async function callAi(endpoint, payload, timeoutMs = 8000) {
+    try {
+      const response = await axios.post(endpoint, payload,
+        { timeout: timeoutMs })
+      return { success: true, data: response.data }
+    } catch (err) {
+      logAiFailure(endpoint, err)
+      return { success: false, data: null }
+    }
+  }
+
+Never let an AI failure throw to the calling workflow. Always return
+a graceful fallback. Log every call to vc_ai_logs.
+
+Implement ALL of the following AI functions:
+
+──────────────────────────────────────────────
+AI FUNCTION 1: analyseTriageRisk
+──────────────────────────────────────────────
+Trigger: patient submits triage form
+Model: MedGemma 1.5 (localhost:8002)
+Input: chief_complaint, symptoms, duration, severity, current_medications,
+       known_allergies, relevant_history
+Prompt template:
+  "You are a clinical triage assistant. Based on the following patient
+   triage data, assess risk level and determine if this consultation
+   can safely proceed as a telemedicine appointment or if in-person
+   assessment is required. Return JSON with fields:
+   risk_level (low/medium/high/emergency),
+   key_findings (array of strings),
+   red_flags (array of strings),
+   in_person_required (boolean),
+   in_person_reason (string),
+   triage_summary (2–3 sentence clinical summary)"
+Output stored in:
+  vc_triage_forms.ai_triage_summary
+  vc_triage_forms.ai_risk_flag
+  vc_triage_forms.ai_in_person_needed
+  vc_appointments.ai_triage_flag
+  vc_appointments.ai_in_person_recommended
+Fallback: store null, show doctor generic triage form without AI summary
+Doctor sees: risk badge (colour coded) + summary on appointment card
+
+──────────────────────────────────────────────
+AI FUNCTION 2: generatePatientContextBrief
+──────────────────────────────────────────────
+Trigger: doctor opens appointment card (pre-session view)
+Model: Gemma 4 (localhost:8003)
+Input: last 5 OPD visits, current medications, known allergies,
+       chronic conditions, recent lab flags — all fetched from HMIS
+Prompt template:
+  "Summarise this patient's recent medical history in 3 bullet points
+   that a doctor needs to know before starting a virtual consultation.
+   Keep it clinical, concise, and under 60 words total."
+Output: shown as "AI Pre-Brief" card on doctor VC dashboard
+Fallback: show raw patient history without summary
+
+──────────────────────────────────────────────
+AI FUNCTION 3: generateSoapNotes
+──────────────────────────────────────────────
+This is the AMBIENT AI SCRIBE — highest priority feature.
+
+Trigger: session ends (session_status changes to 'completed')
+Pipeline:
+  Step 1 — MedASR transcription
+    Input: audio file saved at vc_sessions.audio_file_path (16kHz WAV)
+    Endpoint: http://localhost:8001/transcribe (POST multipart)
+    Output: transcript text
+    Stored in: vc_sessions.medasr_transcript_text
+              vc_sessions.medasr_transcript_status = 'completed'
+
+  Step 2 — MedGemma SOAP generation
+    Input: transcript text + patient context + triage summary
+    Endpoint: http://localhost:8002/generate
+    Prompt template:
+      "You are a clinical documentation assistant. Based on the
+       following transcribed doctor-patient consultation, generate a
+       structured SOAP note. Return JSON with fields:
+       subjective (patient's reported symptoms and history),
+       objective (clinical observations and exam findings mentioned),
+       assessment (diagnosis or differential diagnosis),
+       plan (treatment, prescriptions, referrals, follow-up),
+       icd10_suggestion (most likely ICD-10 code and description),
+       icd10_secondary (optional secondary code),
+       follow_up_required (boolean),
+       follow_up_days (integer, suggested days until next review)"
+    Output stored in:
+      vc_clinical_notes.ai_notes_draft
+      vc_clinical_notes.ai_notes_generated = true
+      vc_appointments.ai_soap_generated = true
+    Doctor action required: must review + edit + confirm before signing
+    vc_appointments.ai_soap_confirmed = true on doctor confirmation
+Fallback (MedASR fails): show blank SOAP template to doctor
+Fallback (MedGemma fails): show raw transcript only, no SOAP draft
+
+──────────────────────────────────────────────
+AI FUNCTION 4: checkDrugInteractions
+──────────────────────────────────────────────
+Trigger: each time doctor adds a drug item to prescription builder
+Model: MedGemma 1.5 (localhost:8002)
+Input: new drug name + patient's current active medications list
+Prompt template:
+  "Check for clinically significant drug interactions between the
+   newly prescribed drug and the patient's current medications.
+   Return JSON with:
+   interaction_found (boolean),
+   severity (none/mild/moderate/severe),
+   interactions (array of {drug_a, drug_b, description, recommendation})"
+Response: if interaction_found = true, show non-blocking warning popup
+Doctor can dismiss with reason (logged) or remove the drug
+Fallback: no warning shown, interaction check skipped silently
+
+──────────────────────────────────────────────
+AI FUNCTION 5: suggestIcd10Code
+──────────────────────────────────────────────
+Trigger: doctor types in diagnosis field (debounced, 600ms)
+Model: MedGemma 1.5 (localhost:8002)
+Input: free text diagnosis + patient age + chief complaint
+Prompt template:
+  "Suggest the top 3 most likely ICD-10 codes for the following
+   clinical diagnosis description. Return JSON array with:
+   [{code, description, confidence_pct}] sorted by confidence."
+Output: dropdown suggestions below diagnosis field
+Doctor selects one or continues typing
+Fallback: no suggestions shown
+
+──────────────────────────────────────────────
+AI FUNCTION 6: checkPrescriptionCompliance
+──────────────────────────────────────────────
+Trigger: doctor clicks Sign Prescription
+Model: Rule engine + MedGemma 1.5 for edge cases
+Input: all prescription items + consultation type (first/follow-up)
+       + patient age + session type (video/audio/chat)
+Rules to enforce (India Telemedicine Guidelines 2020):
+  - Schedule X drugs: BLOCK entirely, cannot be prescribed via VC
+  - Schedule H/H1 drugs: BLOCK on first consultation only
+  - Chat-only mode: no Schedule H/H1 drugs allowed
+  - No narcotics or controlled substances
+  - Teratogenic drugs require additional confirmation
+MedGemma used for drug classification if not in local rules DB
+Output: if violation found, block signing with clear reason message
+        if compliant, allow signing to proceed
+All compliance checks logged to vc_compliance_log
+Fallback: manual compliance checklist shown to doctor
+
+──────────────────────────────────────────────
+AI FUNCTION 7: generateDifferentialDiagnosis
+──────────────────────────────────────────────
+Trigger: doctor clicks "AI Differentials" button (optional, on demand)
+Model: MedGemma 27B (localhost:8002, model variant param = '27b')
+Input: chief complaint + symptoms + triage data + patient age/gender
+Prompt template:
+  "List the top 5 differential diagnoses for the following clinical
+   presentation in order of likelihood. For each, provide:
+   diagnosis name, brief reasoning (1 sentence), and recommended
+   confirmatory investigation. Mark the most likely as primary.
+   Return as JSON array."
+Output: shown in a side panel with disclaimer
+  "AI suggestion only — for clinical consideration, not directive"
+Fallback: button shows "AI unavailable" state
+
+──────────────────────────────────────────────
+AI FUNCTION 8: generatePatientSummary
+──────────────────────────────────────────────
+Trigger: SOAP notes confirmed by doctor
+Model: Gemma 4 (localhost:8003)
+Input: confirmed SOAP notes + prescription + follow-up instructions
+Prompt template:
+  "Convert the following clinical consultation notes into a
+   patient-friendly summary in plain English. Avoid medical jargon.
+   Explain what the doctor found, what medicines to take and how,
+   and what the patient should do next. Keep it under 150 words.
+   Use a warm, reassuring tone."
+Output: PDF attached to WhatsApp/Email notification to patient
+Stored in vc_clinical_notes.patient_summary_text
+Multilingual extension: add language param — "respond in Telugu" or
+  "respond in Hindi" based on patient's preferred language from
+  patient registration profile
+Fallback: clinical notes PDF sent directly without plain summary
+
+──────────────────────────────────────────────
+AI FUNCTION 9: generateFollowUpLetter
+──────────────────────────────────────────────
+Trigger: doctor enables "Generate Follow-Up Letter" toggle
+Model: Gemma 4 (localhost:8003)
+Input: SOAP notes + doctor details + patient details + date
+Prompt template:
+  "Generate a formal medical consultation letter for the patient's
+   records. Include: consultation date, doctor name and registration,
+   reason for consultation, clinical findings, treatment given,
+   advice provided, and follow-up instructions. Professional tone,
+   suitable for insurance or workplace submission. Under 200 words."
+Output: letter PDF attached to patient document in HMIS
+Fallback: blank letter template opened for doctor to fill manually
+
+──────────────────────────────────────────────
+AI FUNCTION 10: predictNoShow
+──────────────────────────────────────────────
+Trigger: nightly cron job T-24h before each upcoming appointment
+Model: lightweight logistic regression model trained on HMIS data
+       (initially use heuristic rules, replace with trained model
+        once sufficient data collected)
+Input: patient_id, booking_lead_time_hours, past_no_show_count,
+       appointment_hour, day_of_week, is_first_consult,
+       subscription_covered (subscribed patients show less)
+Output: no_show_risk_score 0–100 stored in vc_appointments
+Action:
+  - score >= 70: send extra WhatsApp reminder + mark high risk
+  - score 40–69: standard reminder
+  - score < 40: no extra action
+Fallback: standard reminder sent to all appointments
+
+──────────────────────────────────────────────
+AI FUNCTION 11: suggestSubscriptionUpsell
+──────────────────────────────────────────────
+Trigger: post-billing hook — fires after any pay-per-session invoice
+Model: Gemma 4 (localhost:8003)
+Input: patient_id, org_id, consultations_last_30_days (count),
+       total_spent_last_30_days, available_plans
+Logic:
+  if consultations_last_30_days >= 4:
+    find cheapest plan that covers their usage
+    calculate savings = total_spent - plan_price
+    generate personalised message
+Prompt template:
+  "Write a friendly WhatsApp message (under 60 words) for a patient
+   who has spent ₹{total_spent} on virtual consultations this month.
+   Tell them they could save ₹{savings} by subscribing to the
+   {plan_name} plan at ₹{plan_price}/month. Warm, not pushy tone."
+Output: message sent via notifications module
+Fallback: static template message used if Gemma 4 unavailable
+
+──────────────────────────────────────────────
+AI FUNCTION 12: optimiseSlotSchedule
+──────────────────────────────────────────────
+Trigger: weekly cron job (Sunday midnight)
+Model: Gemma 4 (localhost:8003) for narrative generation
+       + SQL analytics query for pattern detection
+Input: appointment data grouped by specialty/doctor/time/day
+       for last 4 weeks, with slot utilisation rates
+Logic:
+  detect underutilised slots (< 30% booking rate)
+  detect high-demand time windows with no slots
+  detect specialty-specific peak patterns
+Prompt template (for recommendation text only):
+  "Based on the following VC appointment utilisation data, write
+   3 actionable scheduling recommendations for the admin team.
+   Keep each under 25 words. Focus on adding slots where demand
+   is unmet and removing slots with consistent low utilisation."
+Output: weekly AI insight card on VC admin dashboard
+        recommendations stored in vc_ai_logs for audit
+
+──────────────────────────────────────────────
+AI FUNCTION 13: flagCorporateUtilisationRisk
+──────────────────────────────────────────────
+Trigger: monthly corporate report cron job
+Model: Gemma 4 (localhost:8003)
+Input: corporate_plan_id, seats_purchased, seats_used_this_month,
+       consultations_this_month, company_name, plan_end_date
+Logic:
+  utilisation_rate = consultations_this_month /
+                     (seats_purchased * plan_limit_per_seat)
+  if utilisation_rate < 0.30:
+    flag account for CRM team
+    generate re-engagement suggestion
+Prompt template:
+  "Corporate client {company_name} has only used {utilisation_pct}%
+   of their VC plan this month ({consultations_used} of
+   {consultations_total} available consultations). Write a short
+   internal CRM note for the account manager (under 50 words)
+   suggesting an employee re-engagement action."
+Output: CRM task auto-created with AI-generated note
+Fallback: static flag created in CRM without AI note
+
+──────────────────────────────────────────────
+AI FUNCTION 14: analyseChronicDiseaseTrajectory
+──────────────────────────────────────────────
+Trigger: pre-session, if patient has 3+ prior VC consultations with
+         same chronic condition (diabetes, hypertension, COPD, thyroid)
+Model: MedGemma 1.5 (localhost:8002)
+Input: last 6 consultation SOAP notes for this patient + condition
+Prompt template:
+  "Review the following series of consultation notes for a patient
+   with {condition}. Identify if the condition is: improving,
+   stable, or deteriorating. Highlight any concerning trends the
+   doctor should specifically address in today's session. Return
+   JSON: {trajectory, key_trend_summary, alert_points (array)}"
+Output: "Trend Alert" card shown on doctor's pre-session dashboard
+Fallback: no trend card shown
+
+──────────────────────────────────────────────
+AI FUNCTION 15: analyseUploadedMedicalImage
+──────────────────────────────────────────────
+Trigger: patient uploads image via patient portal (skin, wound, eye,
+         throat, rash) before or during consultation
+Model: MedGemma 27B multimodal (localhost:8002, image-analyse endpoint)
+Input: image file (JPEG/PNG, max 5MB) + body region + patient context
+Prompt template:
+  "Analyse this medical image. Describe visible findings objectively.
+   Suggest possible differential diagnoses for doctor consideration.
+   Note: this is a pre-assessment tool only — not diagnostic. Return
+   JSON: {findings, differentials (array), urgency_flag (boolean),
+   urgency_reason, disclaimer}"
+Output: Image Analysis card on doctor dashboard with findings
+Stored: image saved to document management module,
+        findings stored in vc_triage_forms.ai_image_analysis
+Always shown with disclaimer:
+  "AI pre-assessment — verify clinically. Not diagnostic."
+Fallback: image displayed to doctor without AI analysis
+
+──────────────────────────────────────────────
+AI FUNCTION 16: generateMultilingualPatientSummary
+──────────────────────────────────────────────
+This is an extension of AI Function 8.
+Trigger: patient's preferred_language in registration is not English
+Model: Gemma 4 (localhost:8003)
+Supported languages: Telugu, Hindi, Tamil, Kannada, Malayalam
+Input: English SOAP notes + target language code
+Prompt template:
+  "Translate the following patient-friendly consultation summary
+   into {language}. Keep the medical advice accurate. Use simple
+   everyday language that a non-medical person understands."
+Output: multilingual summary PDF sent to patient
+Fallback: English summary sent
+
+══════════════════════════════════════════════
+AI SETTINGS — all toggles in Settings module
+══════════════════════════════════════════════
+
+Add these to org_settings (all boolean, default true):
+
+  vc_ai_enabled                    master AI toggle (off = disables all)
+  vc_ai_triage_analysis            function 1
+  vc_ai_patient_brief              function 2
+  vc_ai_ambient_scribe             function 3 (MedASR + MedGemma SOAP)
+  vc_ai_drug_interaction           function 4
+  vc_ai_icd10_suggestions          function 5
+  vc_ai_prescription_compliance    function 6
+  vc_ai_differentials              function 7
+  vc_ai_patient_summary            function 8
+  vc_ai_followup_letter            function 9
+  vc_ai_noshow_prediction          function 10
+  vc_ai_subscription_upsell        function 11
+  vc_ai_slot_optimiser             function 12
+  vc_ai_corporate_utilisation      function 13
+  vc_ai_chronic_trajectory         function 14
+  vc_ai_image_analysis             function 15
+  vc_ai_multilingual_summary       function 16
+  vc_ai_live_captions_deepgram     live Deepgram streaming (optional)
+  vc_ai_deepgram_api_key           string (only used if above = true)
+
+════════════════════════════════════════════════
+SECTION 4 — BOOKING AND CONSULTATION WORKFLOWS
+════════════════════════════════════════════════
+
+A. Booking Flow
+  1. Patient selects branch, specialty, doctor, slot
+  2. Check existing UHID or quick registration
+  3. checkActiveSubscription(patientId, orgId):
+     - If subscribed and limit available:
+         fee_charged = 0, subscription_covered = true
+         deduct usage, generate zero invoice after consultation
+     - If limit exhausted:
+         show upgrade or pay-per-session option
+     - If no subscription:
+         show plan options and normal booking option
+  4. Send triage form link and consent form link
+  5. Generate unique join_token (UUID) — one-time use
+  6. Send booking confirmation via SMS/WhatsApp/Email with join link
+
+B. Pre-Consultation
+  1. Patient submits triage form (AI Function 1 fires async)
+  2. If ai_in_person_required = true:
+       notify doctor and patient — suggest rerouting
+       doctor can override and proceed
+  3. If image upload enabled, AI Function 15 fires on upload
+  4. Patient OTP verified before entering waiting room
+  5. Doctor sees: patient history, current meds, AI pre-brief (Fn 2),
+     triage summary, risk badge, image analysis (if any)
+
+C. Live Consultation
+  1. Doctor clicks Start — session created in vc_sessions
+  2. Socket.IO signals patient to be admitted from waiting room
+  3. WebRTC peer connection established (STUN/TURN config in env)
+  4. Fallback chain:
+       video → audio → chat
+     Each fallback logs to vc_sessions.technical_issues
+     Chat-only mode: prescription rights limited per India guidelines
+  5. If Deepgram live captions enabled: WebSocket stream to Deepgram,
+     chunks emitted to doctor screen via socket
+  6. Doctor has split screen:
+       Left: video feed
+       Right: patient EMR (read-only), SOAP form, prescription builder
+  7. AI Functions 4, 5, 7 available during session (on-demand)
+  8. If recording enabled and consent given:
+       audio saved to vc_sessions.audio_file_path on session end
+
+D. Post-Consultation (auto-pipeline, fires within 60 seconds)
+  1. Session status set to completed
+  2. If recording consent + ai_ambient_scribe enabled:
+       MedASR transcription triggered (AI Function 3 Step 1)
+       On transcript complete: MedGemma SOAP triggered (Step 2)
+       Doctor notified: "AI notes draft ready — please review"
+       Doctor reviews, edits, confirms, signs
+     Else: blank SOAP template opened for doctor
+  3. Prescription: if created → sign → pharmacy push
+  4. Billing: invoice generated
+       if subscription_covered = true → zero invoice format
+       if pay-per-session → normal invoice with GST
+  5. AI Function 8: patient summary generated and sent
+  6. AI Function 9: follow-up letter if toggled
+  7. Compliance log record created (AI Function 6 results saved)
+  8. AI Function 11: upsell check fires async if pay-per-session
+  9. Patient feedback survey sent (5 min delay)
+  10. AI Function 14: chronic trajectory check if eligible
+
+════════════════════════════════════════════════
+SECTION 5 — WEBRTC AND SIGNALLING
+════════════════════════════════════════════════
+
+Signalling server: Socket.IO integrated into HMIS Express backend
+WebRTC: Browser native API + simple-peer library on frontend
+STUN: Google public STUN in dev (stun:stun.l.google.com:19302)
+TURN: Coturn server — config via env vars
+      TURN_URL, TURN_USERNAME, TURN_CREDENTIAL
+
+Events:
+  doctor-ready         → emits when doctor starts session
+  patient-join         → emits when patient loads join page
+  patient-in-waiting   → emits to doctor when patient is ready
+  admit-patient        → doctor admits patient from waiting room
+  session-start        → emitted to both peers
+  webrtc-offer         → SDP offer from initiator
+  webrtc-answer        → SDP answer
+  ice-candidate        → ICE candidate exchange
+  end-session          → either party ends session
+  reconnect-attempt    → patient or doctor lost connection
+  fallback-to-audio    → video failed, downgrade
+  fallback-to-chat     → audio failed, downgrade
+
+Session state machine:
+  scheduled → waiting → active → completed/dropped/no_show
+
+Recording flow (if enabled + consent given):
+  MediaRecorder API captures audio track
+  Chunked upload to server every 30 seconds via POST
+  Final chunk assembled to complete WAV file
+  Stored at: /uploads/vc-recordings/{org_id}/{date}/{appointmentId}.wav
+  Path saved to vc_sessions.audio_file_path
+  MedASR triggered on file save event
+
+════════════════════════════════════════════════
+SECTION 6 — SUBSCRIPTION MODEL
+════════════════════════════════════════════════
+
+Implement full subscription system:
+
+Plans table: vc_subscription_plans
+  plan_type: individual / family / corporate
+  billing_cycle: monthly / quarterly / annual
+  consultation_limit: integer or NULL (unlimited)
+  specialties_allowed: JSONB (empty = all)
+  max_family_members: integer default 1
+  priority_queue: boolean
+  carry_forward: boolean
+  carry_forward_max: integer
+
+Patient subscription flow:
+  checkActiveSubscription(patientId, orgId) returns:
+  { subscribed, plan, consultationsRemaining, coveragePct }
+
+Zero invoice format (subscription_covered = true):
+  Line 1: VC Consultation Fee        original_fee
+  Line 2: Plan Discount              - original_fee
+  Total:                             ₹0.00
+  Status: PLAN_COVERED
+  Shows: plan name, validity, consultations used / limit
+
+Cron jobs (node-cron):
+  JOB 1: Daily midnight — flag subscriptions expiring in 7 days
+         → send renewal WhatsApp + Email
+  JOB 2: Daily midnight — auto-expire past end_date subscriptions
+         → if auto_renew = true: attempt renewal, generate invoice
+  JOB 3: Daily midnight — handle carry-forward on renewal
+  JOB 4: Post-billing — upsell check (AI Function 11)
+  JOB 5: Weekly — slot optimiser (AI Function 12)
+  JOB 6: Monthly — corporate utilisation (AI Function 13)
+
+════════════════════════════════════════════════
+SECTION 7 — CORPORATE EMPLOYER PLAN
+════════════════════════════════════════════════
+
+Tables: vc_corporate_plans, vc_corporate_employees,
+        vc_corporate_invoices
+
+Features:
+- Company linked to crm_accounts
+- Bulk seat purchase with per-seat pricing
+- Employee self-enrollment via unique company_code
+- Individual vc_patient_subscriptions record per employee
+- Usage tracked per employee per billing cycle
+- Monthly consolidated invoice to company (with GST)
+- Individual zero invoices per employee consultation
+- HR portal: utilisation dashboard (read-only, token-based access)
+
+HR portal data:
+  seats purchased vs enrolled
+  consultations used by month
+  top specialties
+  employees with 0 usage
+  downloadable PDF/Excel report
+
+════════════════════════════════════════════════
+SECTION 8 — FRONTEND PAGES
+════════════════════════════════════════════════
+
+Admin/Doctor pages under /client/src/modules/vc/pages/:
+
+  VcDashboard.jsx
+    - Today's appointments with AI risk badges
+    - AI Pre-Brief cards per patient
+    - Live waiting room count
+    - AI insights panel (slot optimiser, upsell count, risk alerts)
+
+  VcConsultationRoom.jsx
+    - Split screen: video left, EMR right
+    - Live transcript panel (if Deepgram enabled)
+    - SOAP notes panel (AI draft shown after session)
+    - Prescription builder with real-time AI drug check
+    - ICD-10 suggester in diagnosis field
+    - AI Differentials side panel button
+    - Session timer and fallback status badge
+
+  VcAiReview.jsx
+    - Doctor reviews AI-generated SOAP draft
+    - Side-by-side: AI draft vs. original transcript
+    - Edit and confirm interface
+    - Sign button (locked until confirmed)
+
+  VcSchedule.jsx
+    - Calendar with AI slot recommendations highlighted
+
+  VcAppointmentList.jsx
+  VcWaitingRoom.jsx
+  VcClinicalNotes.jsx
+  VcPrescription.jsx
+  VcSubscriptions.jsx
+  VcCorporatePlans.jsx
+  VcReports.jsx          (includes AI analytics cards)
+  VcCompliance.jsx       (AI compliance audit per consultation)
+  VcSettings.jsx         (full AI feature toggles)
+
+Patient portal under /client/src/modules/vc/patient-portal/:
+
+  JoinConsultation.jsx   (OTP verify → waiting room → video room)
+  TriageForm.jsx         (questionnaire + optional image upload)
+  ConsentForm.jsx        (digital consent with recording consent)
+  FeedbackForm.jsx
+  SubscribePage.jsx      (plan selection + payment)
+  HrPortal.jsx           (corporate HR utilisation dashboard)
+
+════════════════════════════════════════════════
+SECTION 9 — RBAC PERMISSIONS
+════════════════════════════════════════════════
+
+Create VC permissions:
+  vc.dashboard.view
+  vc.slots.manage
+  vc.appointments.book
+  vc.appointments.view
+  vc.session.start
+  vc.notes.edit
+  vc.prescription.create
+  vc.waitingroom.manage
+  vc.reports.view
+  vc.compliance.view
+  vc.subscriptions.manage
+  vc.corporate.manage
+  vc.settings.manage
+  vc.module.toggle
+  vc.ai.view
+  vc.ai.configure
+
+Role mapping:
+  super_admin      → all permissions
+  org_admin        → all except vc.session.start, vc.notes.edit,
+                     vc.prescription.create
+  branch_admin     → branch-scoped: most view + manage permissions
+  doctor           → vc.session.start, vc.notes.edit,
+                     vc.prescription.create, vc.dashboard.view,
+                     vc.appointments.view (own patients only)
+  vc_coordinator   → vc.appointments.book, vc.waitingroom.manage,
+                     vc.subscriptions.manage, vc.reports.view
+  receptionist     → vc.appointments.book, vc.dashboard.view
+
+════════════════════════════════════════════════
+SECTION 10 — COMPLIANCE (India 2020 Guidelines)
+════════════════════════════════════════════════
+
+Enforce at the code level:
+  - Doctor reg number mandatory before any VC activation
+  - Consent captured per session (hard block if missing)
+  - OTP verification before patient joins
+  - Session type tracked (video/audio/chat)
+    → first_consult + chat_only = restricted prescription rights
+  - Schedule X: blocked in prescription builder
+  - Schedule H/H1: blocked on first consultation
+  - All blocks logged to vc_compliance_log with rule code
+  - in_person_referral_flag when AI or doctor advises in-person
+  - Compliance report: per doctor, per branch, exportable PDF
+
+════════════════════════════════════════════════
+SECTION 11 — NOTIFICATIONS
+════════════════════════════════════════════════
+
+Integrate with existing HMIS notifications module.
+Trigger notifications at:
+
+  booking_confirmed       SMS + WhatsApp    patient
+  reminder_24h            SMS + WhatsApp    patient
+  reminder_1h             WhatsApp          patient
+  ready_15min             WhatsApp          patient
+  doctor_delayed          SMS               patient
+  cancelled               SMS + Email       patient + doctor
+  prescription_ready      WhatsApp          patient (PDF link)
+  invoice_generated       Email             patient (PDF)
+  follow_up_due           SMS               patient
+  no_show_reschedule      WhatsApp          patient
+  recording_ready         Email             patient (if consented)
+  ai_notes_ready          In-app            doctor
+  subscription_expiry_7d  WhatsApp + Email  patient
+  subscription_exhausted  WhatsApp          patient
+  subscription_upsell     WhatsApp          patient (AI Function 11)
+  corporate_seat_added    Email             employee
+
+════════════════════════════════════════════════
+SECTION 12 — REPORTS
+════════════════════════════════════════════════
+
+Build report endpoints and frontend for:
+  VC Revenue (pay-per-session + subscription + corporate)
+  Session Volume (completed/cancelled/no-show/dropped)
+  Doctor Performance (sessions, avg duration, satisfaction, no-show)
+  Patient Satisfaction (NPS, ratings, feedback themes)
+  Compliance Audit (per doctor, per branch, MoH adherence)
+  AI Performance (SOAP accuracy rate, triage flags, drug warnings)
+  Subscription Analytics (MRR, active plans, churn, carry-forward)
+  Corporate Utilisation (per company, seats used, ROI)
+  Slot Optimisation (utilisation rates, AI recommendations)
+  Cross-Branch Consultations (spoke model metrics)
+
+VC-Only Branch: enhanced real-time dashboard with:
+  Live active session count
+  Hourly volume heatmap
+  Doctor utilisation rate
+  Patient geography map (city/pincode)
+
+════════════════════════════════════════════════
+SECTION 13 — INTEGRATION POINTS INTO EXISTING HMIS
+════════════════════════════════════════════════
+
+Show exact file-level changes (diffs) needed for:
+
+  Settings module:
+    Add VC toggle section under Modules
+    Add all AI feature toggles
+
+  Billing module:
+    Add invoice type 'vc_consultation'
+    Add zero-invoice generation logic
+    Add corporate consolidated invoice type
+
+  Pharmacy module:
+    Add handler for incoming vc_prescription push
+    Respect drug restriction flags
+
+  RBAC middleware:
+    Register all vc.* permissions
+    Seed role-permission mappings
+
+  Notifications module:
+    Register all VC notification event types
+    Add template slots for VC messages
+
+  Reports module:
+    Add VC report section to org dashboard
+
+  CRM module:
+    Link vc_patient_subscriptions to crm_contracts
+    Link vc_corporate_plans to crm_accounts
+    Add renewal task triggers
+
+  Sidebar/Navigation:
+    Add VC menu items with feature flag gate
+
+════════════════════════════════════════════════
+SECTION 14 — CODE OUTPUT REQUIREMENTS
+════════════════════════════════════════════════
+
+Generate:
+  /src/modules/vc/
+    routes/         all API route files
+    controllers/    request handlers
+    services/       business logic including vcAiService.js
+    models/         ORM model definitions
+    middleware/     vcFeatureGuard.js, vcPermissions.js
+    schedulers/     all cron jobs
+    validators/     request validation schemas
+    migrations/     all SQL migration files
+
+  /client/src/modules/vc/
+    pages/          all React page files
+    components/     all reusable component files
+    patient-portal/ all patient-facing pages
+    hooks/          useVcSession, useVcSubscription, useVcAi
+    api/            vcApi.js (all Axios API calls)
+
+Also generate:
+  README-vc-module.md       setup, env vars, AI model endpoints
+  INTEGRATION-GUIDE.md      exact changes needed in existing HMIS files
+  AI-PIPELINE-GUIDE.md      how MedASR → MedGemma → SOAP pipeline works
+  ENV-TEMPLATE.md           all required environment variables
+
+════════════════════════════════════════════════
+EXECUTION PLAN — follow this order strictly
+════════════════════════════════════════════════
+
+Step 1: Analyse and summarise assumed existing HMIS structure
+Step 2: Propose complete folder/file plan for VC addon
+Step 3: Generate all database migrations (19 vc_ tables)
+Step 4: Build vcAiService.js with all 16 AI functions
+Step 5: Build backend routes, controllers, services, validators
+Step 6: Build WebRTC signalling server (Socket.IO events)
+Step 7: Build cron schedulers
+Step 8: Build React pages and components
+Step 9: Build patient portal pages
+Step 10: Show integration diffs for all existing HMIS modules
+Step 11: Generate README, integration guide, AI pipeline guide
+
+Do not skip steps.
+Generate real working code scaffolding.
+Use TODO markers only where an existing HMIS file reference is unknown.
+Do not generate pseudocode — generate actual code structure.
