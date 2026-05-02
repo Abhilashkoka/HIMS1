@@ -284,6 +284,32 @@ let sharedPrefHandler:
     }) => Promise<Response>)
   | null = null;
 
+// Task #453: per-test fixtures for the GET /hiders endpoint that
+// powers the HiddenBySharedChipPopover (Task #403). The popover is
+// only covered by backend integration tests today, so the
+// frontend-side contracts — lazy fetch on first open, query key
+// includes the count so a teammate's hide/unhide refreshes the
+// list, gating on (count > 0) AND (author || org admin) — get pinned
+// here. `hidersFetchCount` lets tests assert how many round-trips
+// the popover actually triggered (so a regression that turned the
+// `enabled` gate inside out, or dropped the count from the query
+// key, fails loudly). `hidersResponse` is the payload served by
+// default; `hidersHandler` is an opt-in override that lets a single
+// test return a 500 for the error-branch assertion or vary the
+// payload across reopens. `hidersResponseDelayMs` keeps the loading
+// branch observable from a synchronous assertion (without it the
+// query resolves on the same microtask as the click and the
+// loading text never lands in the DOM long enough to assert on).
+// All four are reset in afterEach so the next test starts clean.
+let hidersFetchCount = 0;
+let hidersResponse: {
+  hiders: Array<{ userId: number; name: string | null; hiddenAt: string }>;
+} = { hiders: [] };
+let hidersHandler:
+  | ((url: string) => Promise<Response>)
+  | null = null;
+let hidersResponseDelayMs = 0;
+
 // Task #480: mock-owned store of shared (org-scope) saved views,
 // mirroring the real server's separate shared-rows table. The
 // page's localStorage write-through cache only owns personal rows
@@ -716,6 +742,24 @@ vi.mock("@/lib/authFetch", () => ({
         hidden: typeof body.hidden === "boolean" ? body.hidden : undefined,
       });
     }
+    // Task #453: HiddenBySharedChipPopover drill-down endpoint —
+    // GET /public-api/webhooks/saved-views/<name>/hiders. Match
+    // BEFORE the generic /saved-views handler below since the URL
+    // also contains "/saved-views"; the count is bumped on every
+    // call so tests can assert the popover only fetches lazily on
+    // first open and re-fetches when the chip's hiddenByCount
+    // changes (because the count is part of the React Query key).
+    if (
+      method === "GET" &&
+      /\/public-api\/webhooks\/saved-views\/[^/?]+\/hiders(\?|$)/.test(url)
+    ) {
+      hidersFetchCount += 1;
+      if (hidersResponseDelayMs > 0) {
+        await new Promise((r) => setTimeout(r, hidersResponseDelayMs));
+      }
+      if (hidersHandler) return hidersHandler(url);
+      return json(hidersResponse);
+    }
     // Task #315: shared-view audit history endpoint. Match before the
     // generic /saved-views handler below so the events sub-path doesn't
     // get swallowed by the localStorage-driven CRUD branch.
@@ -1068,6 +1112,14 @@ describe("WebhookSubscriptions retention staleness", () => {
     // but resetting here keeps the contract symmetric with the
     // other per-test fixtures).
     topBytesHeldResponse = { limit: 5, rows: [] };
+    // Task #453: reset the HiddenBySharedChipPopover fixtures so a
+    // test that opted into a non-empty response, an error handler,
+    // or a delay doesn't leak its setup into unrelated cases that
+    // happen to render a shared chip with hiddenByCount > 0.
+    hidersFetchCount = 0;
+    hidersResponse = { hiders: [] };
+    hidersHandler = null;
+    hidersResponseDelayMs = 0;
   });
 
   it("shows a relative time alongside the absolute timestamp when the purger is healthy", async () => {
@@ -9141,6 +9193,366 @@ describe("WebhookSubscriptions retention staleness", () => {
       window.localStorage.clear();
       window.history.replaceState(null, "", "/");
     }
+  });
+
+  // ── Task #453: HiddenBySharedChipPopover frontend coverage ────────
+  // The hider drill-down popover (added in Task #403) is only covered
+  // by backend integration tests today, so a future UI refactor could
+  // silently break the lazy-fetch + refresh-on-count-change contracts
+  // it relies on. The five tests below pin those contracts:
+  //
+  //   1. Trigger gating — the button only renders for chips the
+  //      caller is allowed to drill into (count > 0 AND author/org
+  //      admin), and no /hiders fetch fires for any other chip.
+  //   2. First-open lazy fetch + cached re-open — opening fires
+  //      exactly one round-trip through the loading → populated
+  //      transition; closing and re-opening with the same count is
+  //      served from React Query's cache.
+  //   3. Server error surfaces the explicit error branch instead of
+  //      a blank panel.
+  //   4. Stale-count empty array surfaces the explicit empty branch
+  //      ("Nobody else currently has this chip hidden") instead of
+  //      a blank panel.
+  //   5. Refresh-on-count-change — bumping the chip's hiddenByCount
+  //      (which a teammate's hide/unhide does in production via the
+  //      saved-views payload) bumps the React Query key, so the
+  //      open popover refetches and renders the new list.
+  //
+  // The helpers below seed a default chip-row fixture so each test
+  // only spells out the override that actually matters.
+  function seedHiderChips(rows: Array<{
+    name: string;
+    authorUserId: number;
+    authorName: string;
+    hiddenByCount: number;
+  }>): void {
+    const seeded: Array<Record<string, unknown>> = rows.map((r) => ({
+      name: r.name,
+      subSort: null,
+      minMb: "",
+      minRows: "",
+      subUrlQuery: "",
+      scope: "org",
+      authorUserId: r.authorUserId,
+      authorName: r.authorName,
+      pinned: false,
+      hidden: false,
+      updatedAt: new Date(NOW - 60_000).toISOString(),
+      hiddenByCount: r.hiddenByCount,
+    }));
+    window.localStorage.setItem(
+      "hims.webhookSubs.savedViews",
+      JSON.stringify(seeded),
+    );
+    sharedViewsRows = seeded;
+  }
+
+  it("Task #453: popover trigger only renders for chips the caller can drill into, and never fires the /hiders fetch in any other case", async () => {
+    retentionStats = baseRetention();
+    // Same three-chip arrangement as the Task #352 tooltip-gating
+    // test, but here we read the trigger-button presence (and the
+    // fetch counter) instead of the chip's tooltip copy. Branch
+    // admin role + isOrgAdmin = false (the default `mockedRoles`
+    // is empty, see Task #484) is exactly the "peer admin" surface
+    // we need to lock the trigger out of.
+    seedHiderChips([
+      { name: "Authored", authorUserId: 1, authorName: "Branch Admin", hiddenByCount: 3 },
+      { name: "Quiet",    authorUserId: 1, authorName: "Branch Admin", hiddenByCount: 0 },
+      { name: "Peer",     authorUserId: 99, authorName: "Other Admin", hiddenByCount: 2 },
+    ]);
+
+    renderPage();
+
+    // Wait for the chip-row to settle so the saved-views query has
+    // had a chance to land — otherwise the absent-trigger assertions
+    // could pass against the pre-hydration empty row.
+    await screen.findByTestId("chip-saved-view-Authored");
+
+    // Author of a chip with peers hiding it sees the trigger.
+    expect(
+      screen.getByTestId("button-hidden-by-saved-view-Authored"),
+    ).toBeInTheDocument();
+    expect(
+      screen.getByTestId("button-hidden-by-saved-view-Authored"),
+    ).toHaveAttribute("data-count", "3");
+
+    // Author of a chip nobody has hidden gets no trigger at all —
+    // the rendering is gated on showHiddenByHint (count > 0 AND
+    // author/org admin), so a count===0 chip stays uncluttered and
+    // we never even render the lazy-fetch button.
+    expect(
+      screen.queryByTestId("button-hidden-by-saved-view-Quiet"),
+    ).not.toBeInTheDocument();
+
+    // Peer admin viewing someone else's chip never sees the trigger
+    // even though the server told them count=2; the server-side
+    // route gates the names too, but the frontend gate keeps the
+    // button out of the DOM in the first place so a peer admin
+    // can't even attempt the fetch.
+    expect(
+      screen.queryByTestId("button-hidden-by-saved-view-Peer"),
+    ).not.toBeInTheDocument();
+
+    // Lazy-fetch invariant: with no popover ever opened and two of
+    // the three triggers gated out entirely, the /hiders endpoint
+    // must not have been hit a single time on initial render.
+    expect(hidersFetchCount).toBe(0);
+  });
+
+  it("Task #453: opening the popover lazily fetches the hiders list once (loading → populated), and re-opening with the same count is served from cache", async () => {
+    retentionStats = baseRetention();
+    seedHiderChips([
+      { name: "Authored", authorUserId: 1, authorName: "Branch Admin", hiddenByCount: 2 },
+    ]);
+    // Two named hiders + a tiny artificial delay so the loading
+    // branch lands in the DOM long enough to assert on (without
+    // the delay, the mock resolves on the same microtask as the
+    // popover open and React renders the populated branch first).
+    hidersResponse = {
+      hiders: [
+        {
+          userId: 17,
+          name: "Riya Shah",
+          hiddenAt: new Date(NOW - 3 * 24 * 60 * 60_000).toISOString(),
+        },
+        {
+          userId: 23,
+          name: "Vikram Iyer",
+          hiddenAt: new Date(NOW - 10 * 24 * 60 * 60_000).toISOString(),
+        },
+      ],
+    };
+    // Bigger than the default findByTestId poll interval (50ms) so
+    // the loading branch is reliably caught by the first poll
+    // before the fetch resolves and the list takes over.
+    hidersResponseDelayMs = 250;
+
+    vi.useRealTimers();
+    const user = userEvent.setup();
+    renderPage();
+
+    await screen.findByTestId("chip-saved-view-Authored");
+
+    // Pre-open: the lazy-fetch contract means the /hiders endpoint
+    // hasn't been hit yet even though the trigger is rendered.
+    expect(hidersFetchCount).toBe(0);
+
+    const trigger = screen.getByTestId("button-hidden-by-saved-view-Authored");
+    await user.click(trigger);
+
+    // Loading branch lands first while the (delayed) mock is in
+    // flight — without it the popover would show a blank panel
+    // for ~250ms before the list arrives.
+    expect(
+      await screen.findByTestId("text-hidden-by-loading-Authored"),
+    ).toBeInTheDocument();
+
+    // List populates once the fetch resolves. Each row carries the
+    // user id as a data attribute so we can assert on the rendered
+    // names without depending on row order. We deliberately don't
+    // pin the "Hidden N <unit> ago" copy here because that
+    // formatter reads `Date.now()` (real time) while our fixture
+    // timestamps anchor to `NOW`; vi.useRealTimers() above means the
+    // two clocks no longer match, so the bucketed copy would be
+    // brittle. The fact that a `text-hidden-at-...` testid renders
+    // at all is what locks down "the timestamp slot is wired up".
+    const list = await screen.findByTestId(
+      "list-hidden-by-saved-view-Authored",
+    );
+    const riyaRow = await within(list).findByTestId(
+      "row-hidden-by-Authored-17",
+    );
+    expect(riyaRow).toHaveTextContent("Riya Shah");
+    expect(
+      within(riyaRow).getByTestId("text-hidden-at-Authored-17"),
+    ).toBeInTheDocument();
+    const vikramRow = within(list).getByTestId("row-hidden-by-Authored-23");
+    expect(vikramRow).toHaveTextContent("Vikram Iyer");
+    expect(
+      within(vikramRow).getByTestId("text-hidden-at-Authored-23"),
+    ).toBeInTheDocument();
+
+    // Loading branch unmounts once the data lands.
+    expect(
+      screen.queryByTestId("text-hidden-by-loading-Authored"),
+    ).not.toBeInTheDocument();
+
+    // Exactly one round-trip for the first open — the popover is
+    // not allowed to refetch on every render or every focus change.
+    expect(hidersFetchCount).toBe(1);
+
+    // Close the popover (Escape is the documented way; clicking the
+    // trigger again would also work but this avoids the tiny risk
+    // of it being interpreted as a re-open in the same tick).
+    await user.keyboard("{Escape}");
+    await waitFor(() => {
+      expect(
+        screen.queryByTestId("list-hidden-by-saved-view-Authored"),
+      ).not.toBeInTheDocument();
+    });
+
+    // Re-open — the React Query cache is fresh (staleTime = 30s
+    // and we haven't moved the clock), so the same key must be
+    // served from cache without a second round-trip.
+    await user.click(trigger);
+    await screen.findByTestId("list-hidden-by-saved-view-Authored");
+    expect(hidersFetchCount).toBe(1);
+  });
+
+  it("Task #453: a 500 from the /hiders endpoint surfaces the popover's error branch instead of a blank panel", async () => {
+    retentionStats = baseRetention();
+    seedHiderChips([
+      { name: "Authored", authorUserId: 1, authorName: "Branch Admin", hiddenByCount: 4 },
+    ]);
+    // jsonFetch surfaces `body.error` as the thrown Error message,
+    // which the popover then renders verbatim — pin both halves of
+    // that contract by checking the rendered copy below.
+    hidersHandler = async () =>
+      new Response(
+        JSON.stringify({ error: "Couldn't reach hiders service" }),
+        { status: 500, headers: { "Content-Type": "application/json" } },
+      );
+
+    vi.useRealTimers();
+    const user = userEvent.setup();
+    renderPage();
+
+    await screen.findByTestId("chip-saved-view-Authored");
+    await user.click(
+      screen.getByTestId("button-hidden-by-saved-view-Authored"),
+    );
+
+    const errorText = await screen.findByTestId(
+      "text-hidden-by-error-Authored",
+    );
+    expect(errorText).toHaveTextContent("Couldn't reach hiders service");
+
+    // The error branch is mutually exclusive with the populated /
+    // empty branches — none of those should also be in the DOM
+    // (otherwise the panel would render a confusing mix).
+    expect(
+      screen.queryByTestId("list-hidden-by-saved-view-Authored"),
+    ).not.toBeInTheDocument();
+    expect(
+      screen.queryByTestId("text-hidden-by-empty-Authored"),
+    ).not.toBeInTheDocument();
+    expect(hidersFetchCount).toBe(1);
+  });
+
+  it("Task #453: when the count was stale and the server returns no hiders, the popover surfaces the explicit empty branch (not a blank panel)", async () => {
+    retentionStats = baseRetention();
+    // Trigger renders because hiddenByCount=2 from the saved-views
+    // payload, but by the time the popover fetches the names every
+    // hider has unhidden — `hidersResponse` defaults to an empty
+    // `{ hiders: [] }`, so this is exactly the stale-count race the
+    // popover's empty branch was added to handle.
+    seedHiderChips([
+      { name: "Authored", authorUserId: 1, authorName: "Branch Admin", hiddenByCount: 2 },
+    ]);
+
+    vi.useRealTimers();
+    const user = userEvent.setup();
+    renderPage();
+
+    await screen.findByTestId("chip-saved-view-Authored");
+    await user.click(
+      screen.getByTestId("button-hidden-by-saved-view-Authored"),
+    );
+
+    const empty = await screen.findByTestId("text-hidden-by-empty-Authored");
+    expect(empty).toHaveTextContent(/Nobody else currently has this chip hidden/i);
+    // No list, no error — the empty branch is mutually exclusive
+    // with the other two so a regression that double-rendered them
+    // would fail this test.
+    expect(
+      screen.queryByTestId("list-hidden-by-saved-view-Authored"),
+    ).not.toBeInTheDocument();
+    expect(
+      screen.queryByTestId("text-hidden-by-error-Authored"),
+    ).not.toBeInTheDocument();
+  });
+
+  it("Task #453: when a teammate's hide bumps the chip's hiddenByCount, the query key changes and the open popover refetches with the new list", async () => {
+    retentionStats = baseRetention();
+    seedHiderChips([
+      { name: "Authored", authorUserId: 1, authorName: "Branch Admin", hiddenByCount: 2 },
+    ]);
+    hidersResponse = {
+      hiders: [
+        {
+          userId: 17,
+          name: "Riya Shah",
+          hiddenAt: new Date(NOW - 3 * 24 * 60 * 60_000).toISOString(),
+        },
+        {
+          userId: 23,
+          name: "Vikram Iyer",
+          hiddenAt: new Date(NOW - 10 * 24 * 60 * 60_000).toISOString(),
+        },
+      ],
+    };
+
+    vi.useRealTimers();
+    const user = userEvent.setup();
+    const { qc } = renderPage();
+
+    const chip = await screen.findByTestId("chip-saved-view-Authored");
+    expect(chip).toHaveAttribute("data-hidden-by-count", "2");
+
+    // Open the popover and wait for the initial two-name list.
+    const trigger = screen.getByTestId("button-hidden-by-saved-view-Authored");
+    await user.click(trigger);
+
+    const list = await screen.findByTestId("list-hidden-by-saved-view-Authored");
+    await within(list).findByTestId("row-hidden-by-Authored-17");
+    within(list).getByTestId("row-hidden-by-Authored-23");
+    expect(hidersFetchCount).toBe(1);
+
+    // Simulate the production flow: a teammate hides the chip on
+    // another tab → next saved-views payload bumps hiddenByCount,
+    // and the corresponding /hiders payload now carries the third
+    // name. We mutate the same fixture array (so the closure in the
+    // authFetch mock sees the new value) and force a refetch of
+    // the saved-views query so the page re-derives the chip's
+    // count prop.
+    sharedViewsRows[0].hiddenByCount = 3;
+    hidersResponse = {
+      hiders: [
+        ...hidersResponse.hiders,
+        {
+          userId: 31,
+          name: "Anita Menon",
+          hiddenAt: new Date(NOW - 1 * 24 * 60 * 60_000).toISOString(),
+        },
+      ],
+    };
+    await act(async () => {
+      await qc.refetchQueries({
+        queryKey: ["public-api-webhooks-saved-views"],
+      });
+    });
+
+    // The chip's data-hidden-by-count attribute reflects the new
+    // server value, which means the popover's `count` prop has
+    // changed too — and because the query key includes `count`, a
+    // fresh fetch must fire even though the popover is still open.
+    await waitFor(() => {
+      expect(chip).toHaveAttribute("data-hidden-by-count", "3");
+    });
+    await waitFor(() => {
+      expect(hidersFetchCount).toBe(2);
+    });
+
+    // The new third name lands in the still-open popover without
+    // an extra trigger click — that's the whole point of keying
+    // the query off the count.
+    const refreshedList = await screen.findByTestId(
+      "list-hidden-by-saved-view-Authored",
+    );
+    await within(refreshedList).findByTestId("row-hidden-by-Authored-31");
+    expect(
+      within(refreshedList).getByTestId("row-hidden-by-Authored-31"),
+    ).toHaveTextContent("Anita Menon");
   });
 });
 
