@@ -261,7 +261,7 @@ test.afterAll(async () => {
       await q(`DELETE FROM auth_organizations WHERE id = $1`, [fx.orgId]).catch(() => undefined);
     }
   } finally {
-    await pool.end().catch(() => undefined);
+    // pool.end() intentionally omitted: pool is a process-singleton from @workspace/db and is shared across every spec in the same Playwright worker. Closing it here would break every spec that runs after this one. Playwright tears the worker down when the suite ends, which closes the pool implicitly.
   }
 });
 
@@ -296,16 +296,47 @@ async function openSubscriptionsPage(page: Page) {
 // gate depends on) wouldn't kick in. (Lifted from the sibling
 // presence-reconnect specs so any future adjustment to the harness
 // can be made in one place if the specs are unified.)
+// See the matching harness in
+// webhook-subs-realtime-opportunistic-reconnect.spec.ts for the full
+// rationale on why we sabotage in JS instead of routing in Playwright
+// (Playwright's page.route does not intercept EventSource handshake
+// requests, so a route-based abort lets the browser silently
+// re-establish the SSE during the sanity wait — which leaves the
+// app's `sharedSseConnected = true` and the opportunistic reconnect
+// correctly short-circuits, masking the path the test is exercising).
+//
+// NOTE: this harness is unfiltered (captures every EventSource the
+// page constructs) — that's intentional and matches the original
+// behaviour of this spec, which needs to drop the saved-views/events
+// stream that the indicator-presence flow rides on. The audit /
+// subscriptions sibling specs filter to one path only because they
+// run alongside the saved-views stream and forcing an error on it
+// would cloud their signal; here, the saved-views stream IS the
+// signal.
 const SSE_HARNESS = `
 (() => {
   const RealES = window.EventSource;
   if (!RealES) return;
   const captured = new Set();
+  let blocked = false;
   window.__capturedSSE = captured;
   class WrappedES extends RealES {
     constructor(url, opts) {
       super(url, opts);
       captured.add(this);
+      if (blocked) {
+        queueMicrotask(() => {
+          try { super.close(); } catch (_) {}
+          captured.delete(this);
+          try {
+            if (typeof this.onerror === 'function') {
+              this.onerror(new Event('error'));
+            } else {
+              this.dispatchEvent(new Event('error'));
+            }
+          } catch (_) {}
+        });
+      }
     }
     close() {
       captured.delete(this);
@@ -331,6 +362,8 @@ const SSE_HARNESS = `
     captured.clear();
     return n;
   };
+  window.__blockSSE = () => { blocked = true; };
+  window.__unblockSSE = () => { blocked = false; };
 })();
 `;
 
@@ -397,8 +430,8 @@ for (const scenario of SCENARIOS) {
       await expect(chipA).toHaveAttribute("data-scope", "org");
 
       // ── Drop admin B's SSE connection ────────────────────────────
-      // Step 1: route any future SSE handshake to abort. This serves
-      // two purposes:
+      // Step 1: block any future SSE handshake via the in-page
+      // harness. This serves two purposes:
       //   (a) holds the socket DOWN while we verify the indicator
       //       stays dark, and
       //   (b) lets the timer-driven retries fire-and-fail repeatedly
@@ -407,16 +440,25 @@ for (const scenario of SCENARIOS) {
       //       signal. Without (b), a successful reconnect within
       //       5s of the signal could plausibly be the timer rather
       //       than the opportunistic path.
-      const SSE_URL_RE = /\/public-api\/webhooks\/saved-views\/events\/stream(?:\?|$)/;
-      await pageB.route(SSE_URL_RE, (route) => route.abort());
+      // We sabotage in JS rather than via page.route because
+      // Playwright's network interception does not catch
+      // EventSource handshake requests — a route-based abort would
+      // let the browser silently re-establish the SSE during the
+      // sanity wait, leaving the app `sharedSseConnected = true` so
+      // opportunistic reconnect would correctly short-circuit and
+      // the test would never see the indicator change it asserts on.
+      await pageB.evaluate(() =>
+        (window as unknown as { __blockSSE?: () => void }).__blockSSE?.(),
+      );
 
       // Step 2: synthesize an `error` on the live EventSource so the
       // app's onerror handler runs (close + sharedSseConnected=false +
-      // schedule retry). The retries that fire afterwards bounce off
-      // the route we just installed and grow the backoff each time:
+      // schedule retry). The retries that fire afterwards run into
+      // the harness sabotage installed in step 1 and grow the
+      // backoff each time:
       //   t=0   first error → retries=1, next attempt at t=5
-      //   t=5   abort        → retries=2, next attempt at t=15
-      //   t=15  abort        → retries=3, next attempt at t=35
+      //   t=5   sabotaged   → retries=2, next attempt at t=15
+      //   t=15  sabotaged   → retries=3, next attempt at t=35
       //   …
       const closedCount = await pageB.evaluate(
         () => (window as unknown as { __forceCloseAllSSE?: () => number })
@@ -495,13 +537,15 @@ for (const scenario of SCENARIOS) {
       ).toHaveCount(0);
       await expect(chipB).toHaveAttribute("data-editing", "0");
 
-      // ── Re-attach SSE: unblock the URL FIRST, then dispatch ─────
-      // Order matters: if we dispatch before unrouting, the
+      // ── Re-attach SSE: unblock the harness FIRST, then dispatch ──
+      // Order matters: if we dispatch before unblocking, the
       // opportunistic connect() call would itself bounce off the
-      // route, trip onerror, and re-enter the backoff — which would
-      // make the test pass via the very timer path we're trying to
-      // exclude.
-      await pageB.unroute(SSE_URL_RE);
+      // harness sabotage, trip onerror, and re-enter the backoff —
+      // which would make the test pass via the very timer path we're
+      // trying to exclude.
+      await pageB.evaluate(() =>
+        (window as unknown as { __unblockSSE?: () => void }).__unblockSSE?.(),
+      );
 
       // SLA enforcement — Task #547 spec calls out "within ~3s" as
       // the user-visible budget the opportunistic path is supposed to

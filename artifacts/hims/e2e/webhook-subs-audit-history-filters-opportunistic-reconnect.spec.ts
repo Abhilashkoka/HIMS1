@@ -173,7 +173,7 @@ test.afterAll(async () => {
       await q(`DELETE FROM auth_organizations WHERE id = $1`, [fx.orgId]).catch(() => undefined);
     }
   } finally {
-    await pool.end().catch(() => undefined);
+    // pool.end() intentionally omitted: pool is a process-singleton from @workspace/db and is shared across every spec in the same Playwright worker. Closing it here would break every spec that runs after this one. Playwright tears the worker down when the suite ends, which closes the pool implicitly.
   }
 });
 
@@ -206,17 +206,39 @@ async function openSubscriptionsPage(page: Page) {
 // Filtered to /audit-history/filters/stream only so forcing an
 // error doesn't also trip the saved-views or subscriptions streams'
 // opportunistic paths and cloud the signal.
+// See the matching harness in
+// webhook-subs-realtime-opportunistic-reconnect.spec.ts for the full
+// rationale on why we sabotage in JS instead of routing in Playwright
+// (Playwright's page.route does not intercept EventSource handshake
+// requests, so a route-based abort lets the browser silently
+// re-establish the SSE during the sanity wait — which leaves
+// `isConnected = true` and the opportunistic reconnect correctly
+// short-circuits, masking the path the test is trying to exercise).
 const SSE_HARNESS = `
 (() => {
   const RealES = window.EventSource;
   if (!RealES) return;
   const captured = new Set();
+  let blocked = false;
   class WrappedES extends RealES {
     constructor(url, opts) {
       super(url, opts);
       if (typeof url === 'string'
           && url.indexOf('/audit-history/filters/stream') >= 0) {
         captured.add(this);
+        if (blocked) {
+          queueMicrotask(() => {
+            try { super.close(); } catch (_) {}
+            captured.delete(this);
+            try {
+              if (typeof this.onerror === 'function') {
+                this.onerror(new Event('error'));
+              } else {
+                this.dispatchEvent(new Event('error'));
+              }
+            } catch (_) {}
+          });
+        }
       }
     }
     close() {
@@ -243,6 +265,8 @@ const SSE_HARNESS = `
     captured.clear();
     return n;
   };
+  window.__blockSSE = () => { blocked = true; };
+  window.__unblockSSE = () => { blocked = false; };
 })();
 `;
 
@@ -276,13 +300,22 @@ for (const scenario of SCENARIOS) {
         .toHaveValue("");
 
       // ── Drop session B's audit-filters stream ───────────────────
-      // (a) abort future handshakes so timer-driven retries bounce
-      //     off and the backoff grows past the 5s base before we
-      //     dispatch our opportunistic signal.
+      // (a) block future handshakes via the in-page harness so the
+      //     timer-driven retries fire-and-fail and the backoff
+      //     grows past the 5s base before we dispatch our
+      //     opportunistic signal. We sabotage in JS rather than
+      //     via page.route because Playwright's network
+      //     interception does not catch EventSource handshakes —
+      //     a route-based abort would let the browser silently
+      //     re-establish the SSE during the sanity wait below,
+      //     leaving the app `isConnected = true` so opportunistic
+      //     reconnect would correctly short-circuit and the test
+      //     would never see the reconnect handshake it asserts on.
       // (b) synthesize an error on the live ES so the app's onerror
       //     runs (close + isConnected=false + schedule retry).
-      const SSE_URL_RE = /\/public-api\/webhooks\/audit-history\/filters\/stream(?:\?|$)/;
-      await pageB.route(SSE_URL_RE, (route) => route.abort());
+      await pageB.evaluate(() =>
+        (window as unknown as { __blockSSE?: () => void }).__blockSSE?.(),
+      );
       const closedCount = await pageB.evaluate(
         () => (window as unknown as { __forceCloseAllSSE?: () => number })
           .__forceCloseAllSSE?.() ?? 0,
@@ -294,8 +327,14 @@ for (const scenario of SCENARIOS) {
       // attributable to the opportunistic path.
       await pageB.waitForTimeout(17_000);
 
-      // ── Re-attach SSE: unblock route FIRST, then dispatch ───────
-      await pageB.unroute(SSE_URL_RE);
+      // ── Re-attach SSE: unblock the harness FIRST, then dispatch ─
+      // Order matters: dispatching before unblocking would make the
+      // opportunistic connect() bounce off the harness sabotage and
+      // re-enter the backoff — making the test pass via the very
+      // timer path we're trying to exclude.
+      await pageB.evaluate(() =>
+        (window as unknown as { __unblockSSE?: () => void }).__unblockSSE?.(),
+      );
 
       const RECONNECT_BUDGET_MS = 6_000;
       const sseReconnected = pageB.waitForResponse(

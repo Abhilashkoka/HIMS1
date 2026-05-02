@@ -1,12 +1,25 @@
 import rateLimit, { ipKeyGenerator } from "express-rate-limit";
 import type { Request } from "express";
 
+// Test runners (Playwright e2e suite) sign in dozens of times in quick
+// succession from a single IP and would otherwise saturate the
+// per-IP+username login bucket halfway through the suite, surfacing
+// 429s as cascading "spec failed at sign-in" errors instead of the
+// real product bugs they were trying to exercise. Allow the api-server
+// process to opt out of HTTP-layer rate limiting via an explicit env
+// flag so production deployments stay protected by default.
+const RATE_LIMIT_DISABLED =
+  process.env.DISABLE_RATE_LIMIT === "1"
+  || process.env.DISABLE_RATE_LIMIT === "true";
+const skipWhenDisabled = () => RATE_LIMIT_DISABLED;
+
 export const globalApiLimiter = rateLimit({
   windowMs: 60 * 1000,
   limit: 600,
   standardHeaders: "draft-7",
   legacyHeaders: false,
   message: { error: "Too many requests, please slow down." },
+  skip: skipWhenDisabled,
 });
 
 export const loginLimiter = rateLimit({
@@ -20,6 +33,7 @@ export const loginLimiter = rateLimit({
     return `${ip}|${id}`;
   },
   message: { error: "Too many login attempts. Try again in a few minutes." },
+  skip: skipWhenDisabled,
 });
 
 export const passwordChangeLimiter = rateLimit({

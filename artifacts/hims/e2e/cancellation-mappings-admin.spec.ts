@@ -89,7 +89,7 @@ test.afterAll(async () => {
       ]).catch(() => undefined);
     }
   } finally {
-    await pool.end().catch(() => undefined);
+    // pool.end() intentionally omitted: pool is a process-singleton from @workspace/db and is shared across every spec in the same Playwright worker. Closing it here would break every spec that runs after this one. Playwright tears the worker down when the suite ends, which closes the pool implicitly.
   }
 });
 
@@ -131,8 +131,11 @@ test("admin can add, edit, and delete a mapping", async ({ page }) => {
   await page.getByTestId("input-mapping-category").fill(CATEGORY_INITIAL);
   await page.getByTestId("button-add-mapping").click();
 
-  // Success toast from the create mutation.
-  await expect(page.getByText("Mapping added")).toBeVisible();
+  // Success toast from the create mutation. Match by exact text so we
+  // hit the visible ToastTitle ("Mapping added") and not Radix's
+  // sr-only announce mirror ("Notification Mapping added"), which
+  // would otherwise trip strict-mode (Task #396).
+  await expect(page.getByText("Mapping added", { exact: true })).toBeVisible();
 
   // The new row appears in the active-mappings table.
   const addedRow = rowForPhrase(page, PHRASE_INITIAL);
@@ -161,7 +164,7 @@ test("admin can add, edit, and delete a mapping", async ({ page }) => {
   await editCategory.fill(CATEGORY_EDITED);
   await page.getByTestId(`button-save-mapping-${mappingId}`).click();
 
-  await expect(page.getByText("Mapping updated")).toBeVisible();
+  await expect(page.getByText("Mapping updated", { exact: true })).toBeVisible();
   const editedRow = rowForPhrase(page, PHRASE_EDITED);
   await expect(editedRow).toBeVisible();
   await expect(editedRow).toContainText(CATEGORY_EDITED);
@@ -174,7 +177,7 @@ test("admin can add, edit, and delete a mapping", async ({ page }) => {
   page.once("dialog", (d) => d.accept());
   await page.getByTestId(`button-delete-mapping-${mappingId}`).click();
 
-  await expect(page.getByText("Mapping removed")).toBeVisible();
+  await expect(page.getByText("Mapping removed", { exact: true })).toBeVisible();
   await expect(rowForPhrase(page, PHRASE_EDITED)).toHaveCount(0);
 });
 
@@ -191,7 +194,7 @@ test("admin can bulk-preview a list of reasons (Task #257)", async ({ page }) =>
   await page.getByTestId("input-mapping-phrase").fill(mappingPhrase);
   await page.getByTestId("input-mapping-category").fill(mappingCategory);
   await page.getByTestId("button-add-mapping").click();
-  await expect(page.getByText("Mapping added")).toBeVisible();
+  await expect(page.getByText("Mapping added", { exact: true })).toBeVisible();
 
   // Compose a batch covering every result branch. The blank row sits
   // in the *middle* (rather than as a trailing newline) because the
@@ -256,7 +259,7 @@ test("admin can bulk-preview a list of reasons (Task #257)", async ({ page }) =>
     .filter({ hasText: mappingPhrase })
     .locator(`button[data-testid^="button-delete-mapping-"]`)
     .click();
-  await expect(page.getByText("Mapping removed")).toBeVisible();
+  await expect(page.getByText("Mapping removed", { exact: true })).toBeVisible();
 });
 
 test("admin can map an `other` row directly from the bulk preview (Task #865)", async ({
@@ -352,9 +355,12 @@ test("validation errors surface as destructive toasts", async ({ page }) => {
   await expect(addBtn).toBeEnabled();
   await addBtn.click();
 
-  await expect(page.getByText("Could not add")).toBeVisible();
+  await expect(page.getByText("Could not add", { exact: true })).toBeVisible();
+  // Anchor the regex so we hit the visible ToastDescription and not
+  // Radix's announce mirror, which prefixes "Notification " + title
+  // ahead of the description text and would otherwise trip strict-mode.
   await expect(
-    page.getByText(/category must be lowercase letters, digits, _ or -/i),
+    page.getByText(/^category must be lowercase letters, digits, _ or -/i),
   ).toBeVisible();
 
   // The bad row must not have been persisted.

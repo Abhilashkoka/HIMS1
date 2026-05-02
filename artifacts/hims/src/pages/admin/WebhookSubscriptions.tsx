@@ -6053,7 +6053,43 @@ export default function WebhookSubscriptions() {
     setMinMb(v.minMb);
     setMinRows(v.minRows);
     setSubUrlQuery(v.subUrlQuery);
-    setSubPageSize(v.pageSize);
+    // Push the entire bundle (sort + thresholds + url filter + page/
+    // pageSize) into the URL in a single navigate call. The piecemeal
+    // alternative — set the React state for sort/filter/url and then
+    // call setSubPageSize() (which only touches page/pageSize in the
+    // URL) — leaves the URL's stale subSort/minMb/minRows/url params
+    // pointing at whatever the admin had typed before. The URL-parse
+    // effect would then re-read those stale values and overwrite the
+    // freshly-applied bundle, while the URL-mirror effect would write
+    // the bundle back to the URL — flipping URL ↔ state every render
+    // until React's max-update-depth kicks in. Atomic write here
+    // keeps both effects in agreement on the very first commit.
+    if (typeof window === "undefined") {
+      setSubPageSize(v.pageSize);
+      return;
+    }
+    const params = new URLSearchParams(window.location.search);
+    params.delete("view");
+    if (v.subSort) params.set("subSort", v.subSort);
+    else params.delete("subSort");
+    if (v.minMb) params.set("minMb", v.minMb);
+    else params.delete("minMb");
+    if (v.minRows) params.set("minRows", v.minRows);
+    else params.delete("minRows");
+    if (v.subUrlQuery) params.set("url", v.subUrlQuery);
+    else params.delete("url");
+    if (v.pageSize === DEFAULT_SUB_PAGE_SIZE) params.delete("pageSize");
+    else params.set("pageSize", String(v.pageSize));
+    // Reset to page 1 — same rationale as setSubPageSize: changing the
+    // filter combo invalidates whatever offset the admin was sitting
+    // on, and the clamp effect would just race the pager URL update
+    // anyway.
+    params.delete("page");
+    // Mirror to localStorage so the admin's preferred size still
+    // sticks across a hard reload (consistent with setSubPageSize).
+    writeLS(SUB_PAGE_SIZE_KEY, String(v.pageSize));
+    const qs = params.toString();
+    navigate(qs ? `${location}?${qs}` : location, { replace: true });
   }
   // Task #310: roll up the server's `updatedAt` + `deviceLabel` into
   // the human sentence the chip's `title` renders. We mirror the
@@ -7445,7 +7481,14 @@ export default function WebhookSubscriptions() {
       .filter((v) => (v.scope ?? "user") === "org")
       .map((v) => v.name);
     setSavedViews([...nextPersonal, ...sharedReordered]);
-    replaceViewsMut.mutate(nextPersonal);
+    // Skip the personal-replace POST when there's nothing personal to
+    // save — Task #319 added a path where the dialog is opened solely
+    // to reorder pinned shared chips. Firing replace with an empty
+    // array would issue a needless wipe-then-restore round-trip and
+    // could race a concurrent personal upsert from another tab.
+    if (nextPersonal.length > 0) {
+      replaceViewsMut.mutate(nextPersonal);
+    }
     // Only fire the pinned-shared reorder if the order actually
     // changed — re-saving the dialog with no pin reshuffle shouldn't
     // generate a needless round-trip (or a "Couldn't reorder pinned
@@ -12104,7 +12147,7 @@ export default function WebhookSubscriptions() {
                   data-testid="text-confirm-filter-rescue-digest-resend-description"
                 >
                   {resendConfirm
-                    ? `Re-runs the digest pipeline for ${resendConfirm.orgName ?? `#${resendConfirm.orgId} (deleted)`} (period ${resendConfirm.periodId}, original status "${resendConfirm.status}"). One email per current admin recipient will be sent if there are events in the last 7 days. A new row will be added to this history table.`
+                    ? `Re-runs the digest pipeline for ${resendConfirm.orgName ? `${resendConfirm.orgName} (org #${resendConfirm.orgId})` : `org #${resendConfirm.orgId} (deleted)`} (period ${resendConfirm.periodId}, original status "${resendConfirm.status}"). One email per current admin recipient will be sent if there are events in the last 7 days. A new row will be added to this history table.`
                     : ""}
                 </AlertDialogDescription>
               </AlertDialogHeader>
@@ -12314,7 +12357,10 @@ export default function WebhookSubscriptions() {
                       {purgeChartData.length} ticks cleared at or near
                       the batch cap. If this is sustained, raise the
                       cap using the editor at the top of this card so
-                      the purger can drain the backlog faster.
+                      the purger can drain the backlog faster — or
+                      bump the{" "}
+                      <code>WEBHOOK_DELIVERY_BODY_PURGE_BATCH</code>{" "}
+                      env fallback if you'd rather change the default.
                     </span>
                   </div>
                 ) : null}
@@ -17821,7 +17867,10 @@ export default function WebhookSubscriptions() {
             </Button>
             <Button
               onClick={commitManageViews}
-              disabled={manageDraftOrder.length === 0}
+              disabled={
+                manageDraftOrder.length === 0
+                && pinnedSharedDraftOrder.length === 0
+              }
               data-testid="button-manage-views-save"
             >
               Save changes

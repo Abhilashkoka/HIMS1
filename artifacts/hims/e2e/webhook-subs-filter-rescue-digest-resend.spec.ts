@@ -210,7 +210,7 @@ test.afterAll(async () => {
       ]).catch(() => undefined);
     }
   } finally {
-    await pool.end().catch(() => undefined);
+    // pool.end() intentionally omitted: pool is a process-singleton from @workspace/db and is shared across every spec in the same Playwright worker. Closing it here would break every spec that runs after this one. Playwright tears the worker down when the suite ends, which closes the pool implicitly.
   }
 });
 

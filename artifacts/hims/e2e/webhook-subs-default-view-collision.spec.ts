@@ -181,7 +181,7 @@ test.afterAll(async () => {
       await q(`DELETE FROM auth_organizations WHERE id = $1`, [fixtures.orgId]).catch(() => undefined);
     }
   } finally {
-    await pool.end().catch(() => undefined);
+    // pool.end() intentionally omitted: pool is a process-singleton from @workspace/db and is shared across every spec in the same Playwright worker. Closing it here would break every spec that runs after this one. Playwright tears the worker down when the suite ends, which closes the pool implicitly.
   }
 });
 
@@ -193,14 +193,15 @@ test.afterAll(async () => {
 async function reseedDefaultView() {
   await q(
     `INSERT INTO webhook_default_views
-       (org_id, user_id, sub_sort, min_mb, min_rows, sub_url_query, page_size, updated_at)
-     VALUES ($1, $2, $3, $4, $5, $6, $7, NOW())
+       (org_id, user_id, sub_sort, min_mb, min_rows, sub_url_query, page_size, device_label, updated_at)
+     VALUES ($1, $2, $3, $4, $5, $6, $7, $8, NOW())
      ON CONFLICT (org_id, user_id) DO UPDATE SET
        sub_sort      = EXCLUDED.sub_sort,
        min_mb        = EXCLUDED.min_mb,
        min_rows      = EXCLUDED.min_rows,
        sub_url_query = EXCLUDED.sub_url_query,
        page_size     = EXCLUDED.page_size,
+       device_label  = EXCLUDED.device_label,
        updated_at    = NOW()`,
     [
       fixtures.orgId,
@@ -210,6 +211,7 @@ async function reseedDefaultView() {
       SEED.minRows,
       SEED.subUrlQuery,
       SEED.pageSize,
+      "Chrome on Linux",
     ],
   );
   // Also clear any history rows the previous test's PUT may have

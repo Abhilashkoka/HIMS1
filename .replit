@@ -50,6 +50,10 @@ args = "typecheck-hims"
 task = "workflow.run"
 args = "build-hims"
 
+[[workflows.workflow.tasks]]
+task = "workflow.run"
+args = "e2e-runner"
+
 [[workflows.workflow]]
 name = "AI Service (Python FastAPI)"
 author = "agent"
@@ -130,6 +134,17 @@ args = "pnpm --filter @workspace/hims build"
 
 [workflows.workflow.metadata]
 isValidation = true
+
+[[workflows.workflow]]
+name = "e2e-runner"
+author = "agent"
+
+[[workflows.workflow.tasks]]
+task = "shell.exec"
+args = "bash /tmp/run-pw.sh"
+
+[workflows.workflow.metadata]
+outputType = "console"
 
 [agent]
 stack = "PNPM_WORKSPACE"

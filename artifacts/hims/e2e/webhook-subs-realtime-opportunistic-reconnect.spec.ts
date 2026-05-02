@@ -163,7 +163,7 @@ test.afterAll(async () => {
       await q(`DELETE FROM auth_organizations WHERE id = $1`, [fx.orgId]).catch(() => undefined);
     }
   } finally {
-    await pool.end().catch(() => undefined);
+    // pool.end() intentionally omitted: pool is a process-singleton from @workspace/db and is shared across every spec in the same Playwright worker. Closing it here would break every spec that runs after this one. Playwright tears the worker down when the suite ends, which closes the pool implicitly.
   }
 });
 
@@ -182,19 +182,56 @@ async function openSubscriptionsPage(page: Page) {
 }
 
 // Wraps EventSource so we can synthesize an `error` on the live
-// subscriptions stream. Filtered to /subscriptions/stream only so
-// forcing an error doesn't also trip the saved-views or audit
-// streams' opportunistic paths and cloud the signal.
+// subscriptions stream AND block any subsequent reconnect attempts
+// from succeeding. Filtered to /subscriptions/stream only so we
+// don't also trip the saved-views or audit streams' opportunistic
+// paths and cloud the signal.
+//
+// Why we sabotage in JS instead of routing in Playwright: page.route
+// does not intercept EventSource handshake requests in Playwright at
+// the time of writing (the regex matches but the handler is never
+// invoked), so a page.route-based "abort" leaves the browser free
+// to silently re-establish the SSE during the test's sanity wait.
+// The app then sees `isConnected = true` by the time we dispatch
+// online/visibilitychange and the opportunistic reconnect correctly
+// short-circuits — making the assertion that we DID reconnect look
+// like a regression even though the path is healthy.
+//
+// Sabotaging in the WrappedES constructor closes the under-test
+// path's escape hatch: every fresh EventSource the app constructs
+// while blocked is closed in a microtask and onerror is fired,
+// which drives the app's retry timer just like a real network drop
+// while the connection genuinely stays down. Calling __unblockSSE
+// before the test dispatches the opportunistic signal lets the very
+// next connect() succeed.
 const SSE_HARNESS = `
 (() => {
   const RealES = window.EventSource;
   if (!RealES) return;
   const captured = new Set();
+  let blocked = false;
   class WrappedES extends RealES {
     constructor(url, opts) {
       super(url, opts);
       if (typeof url === 'string' && url.indexOf('/subscriptions/stream') >= 0) {
         captured.add(this);
+        if (blocked) {
+          // queueMicrotask so the EventSource constructor returns to
+          // the app first — onerror handlers run on a fully-built
+          // instance the app has had a chance to wire its listeners
+          // onto.
+          queueMicrotask(() => {
+            try { super.close(); } catch (_) {}
+            captured.delete(this);
+            try {
+              if (typeof this.onerror === 'function') {
+                this.onerror(new Event('error'));
+              } else {
+                this.dispatchEvent(new Event('error'));
+              }
+            } catch (_) {}
+          });
+        }
       }
     }
     close() {
@@ -221,6 +258,8 @@ const SSE_HARNESS = `
     captured.clear();
     return n;
   };
+  window.__blockSSE = () => { blocked = true; };
+  window.__unblockSSE = () => { blocked = false; };
 })();
 `;
 
@@ -255,15 +294,24 @@ for (const scenario of SCENARIOS) {
       });
 
       // ── Drop admin B's subscriptions stream ──────────────────────
-      // (a) abort future handshakes so the timer-driven retries
-      //     bounce off and the backoff grows past the 5s base
-      //     before we dispatch our opportunistic signal — without
-      //     that growth, a sub-5s reconnect could plausibly be the
-      //     timer rather than the opportunistic path.
+      // (a) block future handshakes via the in-page harness so the
+      //     timer-driven retries fire-and-fail and the backoff grows
+      //     past the 5s base before we dispatch our opportunistic
+      //     signal — without that growth, a sub-5s reconnect could
+      //     plausibly be the timer rather than the opportunistic
+      //     path. We block in JS rather than via page.route because
+      //     Playwright's network interception does not catch
+      //     EventSource handshake requests; a route-based abort
+      //     would leave the browser free to silently re-establish
+      //     the SSE during the sanity wait below, leaving the app
+      //     `isConnected = true` so opportunistic reconnect would
+      //     correctly short-circuit and the test would never see
+      //     the reconnect handshake it is asserting on.
       // (b) synthesize an error on the live ES so the app's onerror
       //     runs (close + isConnected=false + schedule retry).
-      const SSE_URL_RE = /\/public-api\/webhooks\/subscriptions\/stream(?:\?|$)/;
-      await pageB.route(SSE_URL_RE, (route) => route.abort());
+      await pageB.evaluate(() =>
+        (window as unknown as { __blockSSE?: () => void }).__blockSSE?.(),
+      );
       const closedCount = await pageB.evaluate(
         () => (window as unknown as { __forceCloseAllSSE?: () => number })
           .__forceCloseAllSSE?.() ?? 0,
@@ -276,12 +324,14 @@ for (const scenario of SCENARIOS) {
       // path, not a timer that happened to fire at the same moment.
       await pageB.waitForTimeout(17_000);
 
-      // ── Re-attach SSE: unblock route FIRST, then dispatch ───────
-      // Order matters: dispatching before unrouting would make the
-      // opportunistic connect() bounce off the route and re-enter
-      // the backoff — making the test pass via the very timer path
-      // we're trying to exclude.
-      await pageB.unroute(SSE_URL_RE);
+      // ── Re-attach SSE: unblock the harness FIRST, then dispatch ─
+      // Order matters: dispatching before unblocking would make the
+      // opportunistic connect() bounce off the harness sabotage and
+      // re-enter the backoff — making the test pass via the very
+      // timer path we're trying to exclude.
+      await pageB.evaluate(() =>
+        (window as unknown as { __unblockSSE?: () => void }).__unblockSSE?.(),
+      );
 
       // SLA for the reconnect handshake itself — Task #616 calls
       // out "within ~5s" as the user-visible target. 6s wall-clock

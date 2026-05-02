@@ -17,6 +17,7 @@ const FY = (() => {
 })();
 
 const fixtures: {
+  orgId?: number;
   branchId?: number;
   itemId?: number;
   deptOkId?: number;
@@ -32,11 +33,29 @@ async function q<T = any>(sql: string, params: any[] = []): Promise<T[]> {
 
 test.describe.configure({ mode: "serial" });
 
+// The seeded department list is long; Radix Select's popper places its
+// later options below the default 720px viewport edge, which makes the
+// option click fail the actionability gate. A taller viewport keeps the
+// whole list inside the page viewport.
+test.beforeEach(async ({ page }) => {
+  await page.setViewportSize({ width: 1280, height: 2400 });
+});
+
 test.beforeAll(async () => {
+  // Phase 2c (auth.ts) refuses any non-GET write whose JWT lacks `orgId`
+  // (TOKEN_MISSING_ORG → 401). The seeded branch + user must therefore
+  // belong to a real org so login emits an org-scoped token.
+  const [{ id: orgId }] = await q<{ id: number }>(
+    `INSERT INTO auth_organizations (name, short_code, is_active)
+     VALUES ($1, $2, true) RETURNING id`,
+    [`${TAG} Org`, `${TAG.slice(0, 12)}o`],
+  );
+  fixtures.orgId = orgId;
+
   const [{ id: branchId }] = await q<{ id: number }>(
-    `INSERT INTO auth_branches (code, name, branch_type, is_active)
-     VALUES ($1, $2, 'branch', true) RETURNING id`,
-    [`${TAG}-br`, `${TAG} branch`],
+    `INSERT INTO auth_branches (org_id, code, name, branch_type, is_active)
+     VALUES ($1, $2, $3, 'branch', true) RETURNING id`,
+    [orgId, `${TAG}-br`, `${TAG} branch`],
   );
   fixtures.branchId = branchId;
 
@@ -72,9 +91,9 @@ test.beforeAll(async () => {
   );
 
   const [{ id: userId }] = await q<{ id: number }>(
-    `INSERT INTO auth_users (username, password_hash, full_name, role, branch_id, is_active)
-     VALUES ($1, $2, $3, 'org_admin', $4, true) RETURNING id`,
-    [USERNAME, PASSWORD_HASH, `${TAG} Admin`, branchId],
+    `INSERT INTO auth_users (org_id, username, password_hash, full_name, role, branch_id, is_active)
+     VALUES ($1, $2, $3, $4, 'org_admin', $5, true) RETURNING id`,
+    [orgId, USERNAME, PASSWORD_HASH, `${TAG} Admin`, branchId],
   );
   fixtures.userId = userId;
 });
@@ -111,8 +130,13 @@ test.afterAll(async () => {
     }
     await q(`DELETE FROM auth_users WHERE username = $1`, [USERNAME]);
     await q(`DELETE FROM auth_branches WHERE code = $1`, [`${TAG}-br`]);
+    if (fixtures.orgId) {
+      await q(`DELETE FROM auth_organizations WHERE id = $1`, [
+        fixtures.orgId,
+      ]).catch(() => undefined);
+    }
   } finally {
-    await pool.end().catch(() => undefined);
+    // pool.end() intentionally omitted: pool is a process-singleton from @workspace/db and is shared across every spec in the same Playwright worker. Closing it here would break every spec that runs after this one. Playwright tears the worker down when the suite ends, which closes the pool implicitly.
   }
 });
 
@@ -133,13 +157,21 @@ async function fillIndentForm(
 
   await page.getByPlaceholder(/Name of requester/i).fill(opts.requestedBy);
 
-  // Department select
-  await page.getByRole("combobox").nth(0).click();
-  await page.getByRole("option", { name: opts.departmentName }).click();
+  // Scope to the form region so the layout-level Branch/Entity switchers
+  // (also `role=combobox`) don't shift the positional indices below.
+  const form = page.locator("xpath=//h3[normalize-space()='Create Indent / Purchase Requisition']/../..");
 
-  // Branch select
-  await page.getByRole("combobox").nth(1).click();
-  await page.getByRole("option", { name: opts.branchName }).click();
+  async function pickFromSelect(triggerIdx: number, optionName: string) {
+    // Open the Select. The test viewport is sized tall (2400px) at the
+    // call site so the popper's full list fits inside the page viewport,
+    // which lets Playwright's standard click work even on options near
+    // the bottom of the 60+ entry department list.
+    await form.getByRole("combobox").nth(triggerIdx).click();
+    await page.getByRole("option", { name: optionName }).click();
+  }
+
+  await pickFromSelect(0, opts.departmentName);
+  await pickFromSelect(1, opts.branchName);
 
   // Add item via search dropdown.
   await page.getByPlaceholder(/Search items or scan barcode/i).fill(`${TAG}-it`);
@@ -258,7 +290,10 @@ test("indent flow: budget-blocked approve shows panel; org_admin can override", 
   await expect(
     page.getByText(/Budget Exceeded.*Approval Blocked/i),
   ).toBeVisible({ timeout: 10_000 });
-  await expect(page.getByText(`${TAG}-head`)).toBeVisible();
+  // The head label appears twice in the gate panel: as the budget head
+  // title and again in the per-line utilisation summary. Match the title
+  // exactly so the strict mode locator stays unique.
+  await expect(page.getByText(`${TAG}-head`, { exact: true })).toBeVisible();
 
   // Override via the destructive Org Admin button.
   await page.getByRole("button", { name: /Override \(Org Admin\)/i }).click();
