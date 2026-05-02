@@ -205,6 +205,18 @@ export async function bootstrapSavedViews(): Promise<void> {
     UPDATE webhook_shared_view_prefs
       SET hidden_at = updated_at
       WHERE hidden = true AND hidden_at IS NULL;
+    -- Task #451: optional one-line "why" the hider supplied when they
+    -- soft-suppressed this shared chip. Captured at hide time so the
+    -- author can see WHY their teammates disengaged ("query is stale",
+    -- "wrong use case", …) -- the count + names alone leave the most
+    -- actionable signal on the table. Nullable + no length constraint
+    -- here (the route layer truncates to HIDE_REASON_MAX_LEN before the
+    -- INSERT lands so user input can't bloat the row); cleared back to
+    -- NULL on the hide=false transition in executeSharedPrefUpsert so
+    -- a future re-hide starts from a clean slate rather than reviving a
+    -- stale rationale the admin no longer endorses.
+    ALTER TABLE webhook_shared_view_prefs
+      ADD COLUMN IF NOT EXISTS hide_reason TEXT;
     CREATE INDEX IF NOT EXISTS webhook_shared_view_prefs_owner_idx
       ON webhook_shared_view_prefs (org_id, user_id);
   `));
@@ -632,9 +644,20 @@ async function executeSharedPrefUpsert(
     orgId: number; userId: number; name: string;
     pinned: boolean | undefined; hidden: boolean | undefined;
     nextPinOrder: number | null;
+    // Task #451: optional one-line "why" the hider supplied. Only
+    // meaningful on the hide=true transition; ignored when hidden is
+    // undefined (pin/reorder writes leave the existing reason alone)
+    // and explicitly cleared to NULL when hidden=false so a future
+    // re-hide doesn't revive a stale rationale. `undefined` means
+    // "caller didn't supply one" (skipped textarea) — we still write
+    // NULL on a fresh hide so the column reflects the new
+    // (no-reason) state rather than carrying over a previous run's
+    // explanation. The route layer is responsible for trimming and
+    // truncating to HIDE_REASON_MAX_LEN before calling in.
+    hideReason?: string | null;
   },
 ): Promise<void> {
-  const { orgId, userId, name, pinned, hidden, nextPinOrder } = args;
+  const { orgId, userId, name, pinned, hidden, nextPinOrder, hideReason } = args;
   // Build the UPSERT column list dynamically so unspecified fields
   // keep their previous value on conflict (rather than being reset to
   // the table default).
@@ -666,21 +689,43 @@ async function executeSharedPrefUpsert(
     : hidden
       ? sql`COALESCE(webhook_shared_view_prefs.hidden_at, NOW())`
       : sql`NULL`;
+  // Task #451: hide_reason follows hidden's lead --
+  //   - hidden === undefined  → preserve (pin/reorder writes never
+  //     touch the rationale)
+  //   - hidden === true       → write the supplied reason (or NULL if
+  //     the hider skipped the textarea); a fresh hide always
+  //     overwrites the previous run's value so the displayed reason
+  //     reflects this hide, not a stale earlier one
+  //   - hidden === false      → clear to NULL (unhide drops the
+  //     rationale; future re-hide starts fresh)
+  // The supplied reason is treated as a literal — the route layer is
+  // the single chokepoint that trims + length-caps before this runs.
+  const reasonValue: string | null =
+    typeof hideReason === "string" && hideReason.length > 0
+      ? hideReason
+      : null;
+  const hideReasonSql = hidden === undefined
+    ? sql`webhook_shared_view_prefs.hide_reason`
+    : hidden
+      ? sql`${reasonValue}`
+      : sql`NULL`;
   const insertPinnedAt = pinned === true ? sql`NOW()` : sql`NULL`;
   const insertPinOrder = pinned === true ? sql`${nextPinOrder}` : sql`NULL`;
   const insertHidden = hidden === true ? sql`true` : sql`false`;
   const insertHiddenAt = hidden === true ? sql`NOW()` : sql`NULL`;
+  const insertHideReason = hidden === true ? sql`${reasonValue}` : sql`NULL`;
   await exec.execute(sql`
     INSERT INTO webhook_shared_view_prefs
-      (org_id, user_id, name, hidden, pinned_at, pin_sort_order, hidden_at)
+      (org_id, user_id, name, hidden, pinned_at, pin_sort_order, hidden_at, hide_reason)
     VALUES
       (${orgId}, ${userId}, ${name}, ${insertHidden},
-       ${insertPinnedAt}, ${insertPinOrder}, ${insertHiddenAt})
+       ${insertPinnedAt}, ${insertPinOrder}, ${insertHiddenAt}, ${insertHideReason})
     ON CONFLICT (org_id, user_id, name) DO UPDATE SET
       pinned_at      = ${pinnedSql},
       pin_sort_order = ${pinOrderSql},
       hidden         = ${hiddenSql},
       hidden_at      = ${hiddenAtSql},
+      hide_reason    = ${hideReasonSql},
       updated_at     = NOW()
   `);
 }
@@ -695,9 +740,15 @@ async function executeSharedPrefUpsert(
 export async function setSharedViewPref(opts: {
   orgId: number; userId: number; name: string;
   pinned?: boolean; hidden?: boolean;
+  // Task #451: optional one-line "why" the hider supplied. Only
+  // consulted on the hide=true path; pin-only and hide=false writes
+  // ignore it (the upsert helper preserves or clears the column
+  // accordingly). Caller passes the raw value; the route layer is the
+  // single chokepoint that trims + length-caps.
+  hideReason?: string | null;
 }): Promise<boolean> {
   await bootstrapSavedViews();
-  const { orgId, userId, name, pinned, hidden } = opts;
+  const { orgId, userId, name, pinned, hidden, hideReason } = opts;
   if (pinned === undefined && hidden === undefined) return true;
   // Look up the shared chip and the caller's existing pref row in
   // the same round-trip so we can both:
@@ -764,7 +815,7 @@ export async function setSharedViewPref(opts: {
     );
   }
   await executeSharedPrefUpsert(db, {
-    orgId, userId, name, pinned, hidden, nextPinOrder,
+    orgId, userId, name, pinned, hidden, nextPinOrder, hideReason,
   });
   // Hide-heads-up event (Task #404). Recorded AFTER the upsert
   // commits so a failure to record the event can't roll back the
@@ -874,6 +925,11 @@ interface PriorHiddenSnapshot {
   // NOW(). ISO-8601 string; null on the rare legacy row that never
   // recorded one (predates the column's backfill).
   hiddenAt: string | null;
+  // Task #451: original `hide_reason` so undo restores the rationale
+  // the hider typed alongside the hide rather than collapsing it to
+  // NULL on the round-trip. Null on rows that never had one (the
+  // hider skipped the textarea, or the row predates the column).
+  hideReason: string | null;
 }
 export async function setSharedViewPrefsBulk(opts: {
   orgId: number; userId: number; names: string[]; hidden: boolean;
@@ -940,17 +996,29 @@ export async function setSharedViewPrefsBulk(opts: {
         updated.map((n) => sql`${n}`), sql`, `,
       )}]::text[]`;
       const priorRows = await tx.execute(sql`
-        SELECT name, hidden_at
+        SELECT name, hidden_at, hide_reason
         FROM webhook_shared_view_prefs
         WHERE org_id = ${orgId} AND user_id = ${userId}
           AND name = ANY(${updatedArray})
           AND hidden = true
       `);
       prior = ((priorRows as unknown as {
-        rows: Array<{ name: string; hidden_at: unknown }>;
+        rows: Array<{
+          name: string;
+          hidden_at: unknown;
+          // Task #451: snapshot the rationale alongside the timestamp
+          // so the undo round-trip can restore the same drill-down
+          // copy the author saw before the unhide. Plain string |
+          // null — the column is TEXT and never JSON.
+          hide_reason: string | null;
+        }>;
       }).rows).map((r) => ({
         name: r.name,
         hiddenAt: hiddenAtToIsoOrNull(r.hidden_at),
+        hideReason:
+          typeof r.hide_reason === "string" && r.hide_reason.length > 0
+            ? r.hide_reason
+            : null,
       }));
     }
     for (const name of updated) {
@@ -1143,17 +1211,29 @@ export async function undoSharedViewPrefsBulk(
       // hidden_at that's already in place.
       await tx.execute(sql`
         INSERT INTO webhook_shared_view_prefs
-          (org_id, user_id, name, hidden, pinned_at, pin_sort_order, hidden_at)
+          (org_id, user_id, name, hidden, pinned_at, pin_sort_order,
+           hidden_at, hide_reason)
         VALUES
           (${orgId}, ${userId}, ${snap.name}, true,
            NULL, NULL,
-           ${snap.hiddenAt}::timestamptz)
+           ${snap.hiddenAt}::timestamptz,
+           ${snap.hideReason})
         ON CONFLICT (org_id, user_id, name) DO UPDATE SET
           hidden     = true,
           hidden_at  = COALESCE(
             webhook_shared_view_prefs.hidden_at,
             EXCLUDED.hidden_at,
             NOW()
+          ),
+          -- Task #451: same COALESCE-keep-the-fresher-value rule as
+          -- hidden_at -- a chip the admin manually re-hid in
+          -- another tab (with a new rationale) during the undo
+          -- window shouldn't have its fresh hide_reason clobbered
+          -- by the snapshot's older one. Only restore the snapshot
+          -- reason when the conflict row has nothing in the column.
+          hide_reason = COALESCE(
+            webhook_shared_view_prefs.hide_reason,
+            EXCLUDED.hide_reason
           ),
           updated_at = NOW()
       `);
@@ -1267,6 +1347,12 @@ export interface SharedViewHider {
   userId: number;
   name: string | null;
   hiddenAt: string;
+  // Task #451: optional one-line "why" the hider supplied at hide
+  // time. Null when the hider skipped the textarea OR when the row
+  // predates the column. Surfaced inline under the hider's name in
+  // the chip's drill-down popover so the author can see WHY their
+  // teammates disengaged, not just who.
+  reason: string | null;
 }
 
 /**
@@ -1312,6 +1398,7 @@ export async function listSharedViewHiders(opts: {
   const rows = await db.execute(sql`
     SELECT hp.user_id,
            COALESCE(hp.hidden_at, hp.updated_at) AS hidden_at,
+           hp.hide_reason,
            u.full_name
     FROM webhook_shared_view_prefs hp
     LEFT JOIN auth_users u ON u.id = hp.user_id
@@ -1323,6 +1410,7 @@ export async function listSharedViewHiders(opts: {
   `);
   const list = (rows as unknown as { rows: Array<{
     user_id: number; hidden_at: string | Date | null; full_name: string | null;
+    hide_reason: string | null;
   }> }).rows;
   const hiders: SharedViewHider[] = list.map((r) => ({
     userId: Number(r.user_id),
@@ -1333,6 +1421,13 @@ export async function listSharedViewHiders(opts: {
     // shift the apparent age. COALESCE protects legacy rows whose
     // backfill somehow missed (defensive; bootstrap backfills them).
     hiddenAt: toIsoString(r.hidden_at),
+    // Task #451: per-hider rationale captured at hide time. Empty
+    // strings collapse to null so the popover's "render only when
+    // present" check is a single truthy guard.
+    reason:
+      typeof r.hide_reason === "string" && r.hide_reason.length > 0
+        ? r.hide_reason
+        : null,
   }));
   return { ok: true, hiders };
 }
@@ -1656,6 +1751,12 @@ interface SavedViewSharedPrefSnapshot {
   pinnedAt: string | null;
   pinSortOrder: number | null;
   hiddenAt: string | null;
+  // Task #451: each per-user pref row may carry a one-line "why I
+  // hid this" the cascade-undo needs to round-trip exactly so the
+  // restored chip's drill-down looks byte-identical to its pre-
+  // delete state. Null when the hider never typed one (or the row
+  // wasn't hidden in the first place).
+  hideReason: string | null;
   updatedAt: string | null;
 }
 
@@ -1823,7 +1924,7 @@ export async function deleteSharedSavedView(
       DELETE FROM webhook_shared_view_prefs
       WHERE org_id = ${orgId} AND name = ${name}
       RETURNING user_id, hidden, pinned_at, pin_sort_order,
-                hidden_at, updated_at
+                hidden_at, hide_reason, updated_at
     `);
     const prefRows = (prefsResult as unknown as { rows: Array<{
       user_id: number;
@@ -1831,6 +1932,10 @@ export async function deleteSharedSavedView(
       pinned_at: unknown;
       pin_sort_order: number | null;
       hidden_at: unknown;
+      // Task #451: cascade-undo round-trips the rationale alongside
+      // hidden / hidden_at so a restored chip's drill-down reads
+      // identical to its pre-delete state.
+      hide_reason: string | null;
       updated_at: unknown;
     }> }).rows;
     // Opportunistic sweep, same reasoning as the personal-delete path.
@@ -1857,6 +1962,14 @@ export async function deleteSharedSavedView(
         pinnedAt: toIsoForUndo(p.pinned_at),
         pinSortOrder: p.pin_sort_order,
         hiddenAt: toIsoForUndo(p.hidden_at),
+        // Task #451: capture the rationale verbatim — empty string
+        // collapses to null so the restore INSERT writes NULL
+        // (same shape the chip Hide popover sends when the admin
+        // skipped the textarea).
+        hideReason:
+          typeof p.hide_reason === "string" && p.hide_reason.length > 0
+            ? p.hide_reason
+            : null,
         updatedAt: toIsoForUndo(p.updated_at),
       })),
     };
@@ -2050,11 +2163,12 @@ export async function undoDeleteSavedView(
           await tx.execute(sql`
             INSERT INTO webhook_shared_view_prefs
               (org_id, user_id, name, hidden, pinned_at,
-               pin_sort_order, hidden_at, updated_at)
+               pin_sort_order, hidden_at, hide_reason, updated_at)
             VALUES
               (${orgId}, ${p.userId}, ${snapshot.name},
                ${p.hidden}, ${p.pinnedAt}::timestamptz,
                ${p.pinSortOrder}, ${p.hiddenAt}::timestamptz,
+               ${p.hideReason},
                COALESCE(${p.updatedAt}::timestamptz, NOW()))
           `);
         }

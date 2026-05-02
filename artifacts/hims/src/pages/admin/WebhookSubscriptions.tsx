@@ -718,11 +718,16 @@ function HiddenBySharedChipPopover({
   // every hide/unhide mutation.
   const hidersQuery = useQuery<{ hiders: Array<{
     userId: number; name: string | null; hiddenAt: string;
+    // Task #451: optional one-line "why" each hider supplied. Null
+    // when the hider skipped the textarea OR when the row predates
+    // the column. Surfaced inline under their name below.
+    reason: string | null;
   }> }>({
     queryKey: ["public-api-webhooks-saved-view-hiders", viewName, count],
     queryFn: () =>
       jsonFetch<{ hiders: Array<{
         userId: number; name: string | null; hiddenAt: string;
+        reason: string | null;
       }> }>(
         `/public-api/webhooks/saved-views/${encodeURIComponent(viewName)}/hiders`,
       ),
@@ -796,26 +801,201 @@ function HiddenBySharedChipPopover({
           >
             {hiders.map((h) => {
               const display = (h.name ?? "").trim() || "Unknown admin";
+              // Task #451: render the per-hider rationale on its own
+              // line beneath the name when present. We deliberately
+              // keep the reason inline (not behind a hover/expand)
+              // because the WHOLE point of the column is to make the
+              // signal scannable — making the author hover each row
+              // would defeat the purpose. Italic + muted matches the
+              // "secondary metadata" treatment used elsewhere on this
+              // surface; word-break protects against pathological
+              // pastes (URLs, no-space strings) bursting the popover.
+              const reason = (h.reason ?? "").trim();
               return (
                 <li
                   key={h.userId}
-                  className="flex items-center justify-between gap-3 px-2 py-1.5 rounded hover:bg-muted/50"
+                  className="flex flex-col gap-0.5 px-2 py-1.5 rounded hover:bg-muted/50"
                   data-testid={`row-hidden-by-${viewName}-${h.userId}`}
                   data-user-id={h.userId}
                 >
-                  <span className="truncate" title={display}>{display}</span>
-                  <span
-                    className="text-muted-foreground whitespace-nowrap"
-                    title={new Date(h.hiddenAt).toLocaleString()}
-                    data-testid={`text-hidden-at-${viewName}-${h.userId}`}
-                  >
-                    {formatHiddenAgo(h.hiddenAt)}
-                  </span>
+                  <div className="flex items-center justify-between gap-3">
+                    <span className="truncate" title={display}>{display}</span>
+                    <span
+                      className="text-muted-foreground whitespace-nowrap"
+                      title={new Date(h.hiddenAt).toLocaleString()}
+                      data-testid={`text-hidden-at-${viewName}-${h.userId}`}
+                    >
+                      {formatHiddenAgo(h.hiddenAt)}
+                    </span>
+                  </div>
+                  {reason && (
+                    <p
+                      className="italic text-muted-foreground break-words pl-0.5"
+                      data-testid={`text-hide-reason-${viewName}-${h.userId}`}
+                      title={reason}
+                    >
+                      &ldquo;{reason}&rdquo;
+                    </p>
+                  )}
                 </li>
               );
             })}
           </ul>
         )}
+      </PopoverContent>
+    </Popover>
+  );
+}
+
+// Task #451: server-side cap on the optional "why" textarea. Mirrors
+// HIDE_REASON_MAX_LEN in the API route so the live counter matches
+// where the server truncates.
+const HIDE_REASON_MAX_LEN = 200;
+
+/**
+ * Inline popover that wraps the chip's Hide button (Task #451). Lets
+ * the hider optionally tag the soft-hide with a one-line "why" the
+ * author can see in the existing hider drill-down ("query is stale",
+ * "wrong use case", …) — the count + names alone left the most
+ * actionable signal on the table.
+ *
+ * Designed as a thin enhancement around the existing one-click hide:
+ *   - The textarea is OPTIONAL. The Hide button always works without
+ *     it; "Skip" is just an alias for an empty submission so the
+ *     keyboard path doesn't force the admin to clear the field by
+ *     hand to bail out.
+ *   - Submitting closes the popover and fires the same
+ *     `sharedPrefMut.mutate({ name, hidden: true, hideReason })`
+ *     the previous one-click button used, so the offline-sync queue,
+ *     conflict surfaces, and refetch wiring all keep working
+ *     unchanged.
+ *   - Length-capped to HIDE_REASON_MAX_LEN with a live counter so
+ *     the admin sees they're nearing the limit before the server
+ *     silently truncates. Trim happens client-side too so an "all
+ *     spaces" entry collapses to no reason rather than a meaningless
+ *     blank line in the drill-down.
+ */
+function HideSharedChipPopover({
+  viewName,
+  disabled,
+  onConfirm,
+}: {
+  viewName: string;
+  disabled: boolean;
+  // Caller fires the actual mutation. Keeps this component free of
+  // queue / mutation wiring and lets the same hide path stay
+  // canonical across the chip row, the bulk dialog, etc. Receives
+  // null when the admin skipped the textarea so the route's
+  // null-vs-undefined contract is preserved.
+  onConfirm: (hideReason: string | null) => void;
+}) {
+  const [open, setOpen] = useState(false);
+  const [reason, setReason] = useState("");
+  // Reset the textarea every time the popover closes so re-opening
+  // it on a different chip (or after a successful hide) starts clean
+  // instead of resurrecting a stale draft. We also reset on a
+  // successful submit (handleSubmit below) so the next open is a
+  // pristine field.
+  const handleOpenChange = (next: boolean) => {
+    setOpen(next);
+    if (!next) setReason("");
+  };
+  const handleSubmit = () => {
+    const trimmed = reason.trim().slice(0, HIDE_REASON_MAX_LEN);
+    onConfirm(trimmed.length > 0 ? trimmed : null);
+    setOpen(false);
+    setReason("");
+  };
+  const remaining = HIDE_REASON_MAX_LEN - reason.length;
+  return (
+    <Popover open={open} onOpenChange={handleOpenChange}>
+      <PopoverTrigger asChild>
+        <button
+          type="button"
+          disabled={disabled}
+          className="px-1.5 py-1 text-muted-foreground hover:text-foreground border-l border-inherit"
+          title={`Hide "${viewName}" from your chip row. Other admins still see it; restore from Manage views.`}
+          data-testid={`button-hide-saved-view-${viewName}`}
+          aria-label={`Hide shared view ${viewName}`}
+          aria-haspopup="dialog"
+          aria-expanded={open}
+        >
+          <EyeOff className="h-3 w-3" />
+        </button>
+      </PopoverTrigger>
+      <PopoverContent
+        align="end"
+        className="w-72 text-xs space-y-2"
+        data-testid={`popover-hide-saved-view-${viewName}`}
+      >
+        <div className="space-y-1">
+          <div className="font-medium text-sm">
+            Hide &ldquo;{viewName}&rdquo; from your chip row
+          </div>
+          <p className="text-muted-foreground">
+            Optional: tell the chip&rsquo;s author why so they can decide
+            whether to retire or rename it.
+          </p>
+        </div>
+        <Textarea
+          value={reason}
+          onChange={(e) => {
+            // Hard-cap on the way in so paste-of-a-paragraph doesn't
+            // briefly flash a 1500-char counter — matches the
+            // server's slice and keeps the popover tidy.
+            const v = e.target.value.slice(0, HIDE_REASON_MAX_LEN);
+            setReason(v);
+          }}
+          onKeyDown={(e) => {
+            // Cmd/Ctrl+Enter submits — small power-user nicety so the
+            // keyboard path is faster than clicking the button.
+            // Plain Enter inserts a newline so a multi-line paste
+            // doesn't accidentally fire a partial submit.
+            if ((e.metaKey || e.ctrlKey) && e.key === "Enter") {
+              e.preventDefault();
+              handleSubmit();
+            }
+          }}
+          rows={2}
+          maxLength={HIDE_REASON_MAX_LEN}
+          placeholder="e.g. query is stale, wrong use case, duplicates ‘Heavy partners’"
+          data-testid={`textarea-hide-reason-${viewName}`}
+          aria-label={`Optional reason for hiding ${viewName}`}
+          className="text-xs resize-none"
+        />
+        <div
+          className="text-muted-foreground text-[10px] text-right"
+          data-testid={`text-hide-reason-counter-${viewName}`}
+        >
+          {remaining} character{remaining === 1 ? "" : "s"} left
+        </div>
+        <div className="flex justify-end gap-2 pt-1">
+          <Button
+            type="button"
+            variant="ghost"
+            size="sm"
+            onClick={() => {
+              // Skip = hide with no reason. Same code path as Hide
+              // with an empty textarea — just an explicit, labelled
+              // affordance for admins who want to bail out of typing
+              // without manually clearing the field first.
+              setReason("");
+              onConfirm(null);
+              setOpen(false);
+            }}
+            data-testid={`button-hide-skip-reason-${viewName}`}
+          >
+            Skip
+          </Button>
+          <Button
+            type="button"
+            size="sm"
+            onClick={handleSubmit}
+            data-testid={`button-hide-confirm-${viewName}`}
+          >
+            Hide
+          </Button>
+        </div>
       </PopoverContent>
     </Popover>
   );
@@ -4169,7 +4349,18 @@ export default function WebhookSubscriptions() {
     | { type: "upsert"; input: { view: SavedView; expectedUpdatedAt?: string } }
     | { type: "replace"; views: SavedView[] }
     | { type: "delete"; name: string; scope: "user" | "org" }
-    | { type: "sharedPref"; name: string; pinned?: boolean; hidden?: boolean };
+    | {
+        type: "sharedPref"; name: string;
+        pinned?: boolean; hidden?: boolean;
+        // Task #451: optional one-line "why" the hider supplied. Only
+        // meaningful on hide=true ops; pin-only and unhide ops carry
+        // it as undefined (the server preserves / clears the column
+        // accordingly). The latest queued hide for a given chip wins
+        // — same dedupe semantics as the existing pin/hide flags via
+        // syncOpId — so a re-Hide overwrites whatever rationale was
+        // stuck in the queue for an earlier failed attempt.
+        hideReason?: string | null;
+      };
   // Task #326: every queued op is stored independently with its own
   // attempt counter so a later mutation succeeding can clear ONLY its
   // own entry instead of nuking the whole queue. The `id` is a stable
@@ -5096,8 +5287,15 @@ export default function WebhookSubscriptions() {
   // independent and scoped to the calling admin — the underlying
   // shared row (and every teammate's view of it) is left alone.
   const sharedPrefMut = useMutation({
-    mutationFn: ({ name, pinned, hidden }: {
+    mutationFn: ({ name, pinned, hidden, hideReason }: {
       name: string; pinned?: boolean; hidden?: boolean;
+      // Task #451: optional one-line "why" supplied via the chip's
+      // hide popover. Only meaningful on hide=true; ignored by the
+      // server on pin-only and unhide writes (the upsert helper
+      // preserves or clears the column accordingly), but plumbed
+      // through every code path so a queued retry round-trip
+      // captures the same rationale the admin originally typed.
+      hideReason?: string | null;
     }) => {
       // Task #373: see upsertViewMut.mutationFn — a fresh shared-pref
       // dispatch supersedes any earlier cancelled in-flight pref op
@@ -5108,6 +5306,12 @@ export default function WebhookSubscriptions() {
       const body: Record<string, unknown> = {};
       if (pinned !== undefined) body.pinned = pinned;
       if (hidden !== undefined) body.hidden = hidden;
+      // Send the rationale only when the admin actually typed one for
+      // this hide. Skipping the textarea (`hideReason` undefined) keeps
+      // the field off the wire so the server falls back to the upsert
+      // helper's "no caller-supplied reason → write NULL" branch on a
+      // fresh hide. Explicit null also writes NULL.
+      if (hideReason !== undefined) body.hideReason = hideReason;
       return jsonFetch<{ rows: SavedView[] }>(
         `/public-api/webhooks/saved-views/shared-prefs/${encodeURIComponent(name)}`,
         {
@@ -5122,6 +5326,14 @@ export default function WebhookSubscriptions() {
       // overwritten by this pin/hide round-trip (Task #307).
       setSavedViews((prev) => mergeSavedViews(prev, data.rows));
       qc.invalidateQueries({ queryKey: ["public-api-webhooks-saved-views"] });
+      // Also bust the hider drill-down cache for this chip — the
+      // popover keys on (viewName, count) so a fresh hide whose
+      // count delta hasn't propagated yet would otherwise render a
+      // stale list. Cheap broad invalidate (one chip's drill-down
+      // is small) keeps the popover honest after every pref write.
+      qc.invalidateQueries({
+        queryKey: ["public-api-webhooks-saved-view-hiders", vars.name],
+      });
       // Task #326: clear ONLY this op — concurrent failed saves on
       // other chips must keep retrying.
       clearSyncOp({
@@ -5129,6 +5341,7 @@ export default function WebhookSubscriptions() {
         name: vars.name,
         pinned: vars.pinned,
         hidden: vars.hidden,
+        hideReason: vars.hideReason,
       });
     },
     onError: (_e: Error, vars) => {
@@ -5139,6 +5352,7 @@ export default function WebhookSubscriptions() {
         name: vars.name,
         pinned: vars.pinned,
         hidden: vars.hidden,
+        hideReason: vars.hideReason,
       });
     },
   });
@@ -5476,6 +5690,11 @@ export default function WebhookSubscriptions() {
                 name: op.name,
                 pinned: op.pinned,
                 hidden: op.hidden,
+                // Task #451: replay the same rationale the admin
+                // originally typed so the queued retry round-trip
+                // doesn't silently downgrade a hide-with-reason into
+                // a hide-without-reason against the column.
+                hideReason: op.hideReason,
               })
               .catch(() => {}),
           );
@@ -5525,6 +5744,11 @@ export default function WebhookSubscriptions() {
               name: op.name,
               pinned: op.pinned,
               hidden: op.hidden,
+              // Task #451: see retrySavedViewsSyncNow — backoff path
+              // also has to replay the original rationale, otherwise
+              // a transiently failed hide would land server-side
+              // without the "why" the admin actually typed.
+              hideReason: op.hideReason,
             });
             break;
         }
@@ -13931,19 +14155,24 @@ export default function WebhookSubscriptions() {
                       </button>
                     )}
                     {isShared && (
-                      <button
-                        type="button"
-                        onClick={() =>
-                          sharedPrefMut.mutate({ name: v.name, hidden: true })
-                        }
+                      // Task #451: the chip's Hide button now opens a
+                      // small popover so the hider can optionally tag
+                      // the soft-hide with a one-line "why" the
+                      // author can see in the existing drill-down.
+                      // The textarea is OPTIONAL — Skip (or Hide
+                      // with an empty field) preserves the original
+                      // one-click hide behaviour.
+                      <HideSharedChipPopover
+                        viewName={v.name}
                         disabled={sharedPrefMut.isPending}
-                        className="px-1.5 py-1 text-muted-foreground hover:text-foreground border-l border-inherit"
-                        title={`Hide "${v.name}" from your chip row. Other admins still see it; restore from Manage views.`}
-                        data-testid={`button-hide-saved-view-${v.name}`}
-                        aria-label={`Hide shared view ${v.name}`}
-                      >
-                        <EyeOff className="h-3 w-3" />
-                      </button>
+                        onConfirm={(hideReason) =>
+                          sharedPrefMut.mutate({
+                            name: v.name,
+                            hidden: true,
+                            hideReason,
+                          })
+                        }
+                      />
                     )}
                     {isShared && isAuthor && (() => {
                       // Per-chip "notify me when admins hide this"

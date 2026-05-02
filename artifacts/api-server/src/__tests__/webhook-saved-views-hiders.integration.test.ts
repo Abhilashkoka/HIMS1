@@ -334,6 +334,34 @@ describe("Task #403: shared-view hiders drill-down", () => {
     expect(ageSeconds).toBeLessThan(60);
   });
 
+  // Task #451: hider drill-down now also surfaces the optional
+  // one-line "why" each hider supplied alongside the chip's hide.
+  // Reason is org-scoped (same auth surface as the rest of the
+  // drill-down) and shows up as `reason: string|null` on each row.
+  it("returns each hider's optional reason alongside their name", async () => {
+    await exec(sql`DELETE FROM webhook_shared_view_prefs WHERE org_id = ${ORG_ID}`);
+    // peerOne hides without a reason; peerTwo hides with one.
+    const noReason = await request()
+      .put(`/api/public-api/webhooks/saved-views/shared-prefs/${encodeURIComponent("Heavy partners")}`)
+      .set("Authorization", `Bearer ${peerOneToken}`)
+      .send({ hidden: true });
+    expect(noReason.status).toBe(200);
+    const withReason = await request()
+      .put(`/api/public-api/webhooks/saved-views/shared-prefs/${encodeURIComponent("Heavy partners")}`)
+      .set("Authorization", `Bearer ${peerTwoToken}`)
+      .send({ hidden: true, hideReason: "duplicates Acme" });
+    expect(withReason.status).toBe(200);
+
+    const r = await request()
+      .get(`/api/public-api/webhooks/saved-views/${encodeURIComponent("Heavy partners")}/hiders`)
+      .set("Authorization", `Bearer ${authorToken}`);
+    expect(r.status).toBe(200);
+    const hiders = (r.body.hiders as Array<Hider & { reason: string | null }>);
+    const byUser = new Map(hiders.map((h) => [h.userId, h] as const));
+    expect(byUser.get(peerOneId)?.reason).toBeNull();
+    expect(byUser.get(peerTwoId)?.reason).toBe("duplicates Acme");
+  });
+
   it("requires authentication", async () => {
     const r = await request()
       .get(`/api/public-api/webhooks/saved-views/${encodeURIComponent("Heavy partners")}/hiders`);

@@ -178,6 +178,16 @@ void Promise.all([
   console.error("[PublicAPI] bootstrap error:", e),
 );
 
+// Task #451: server-side cap on the optional "why I hid this shared
+// chip" textarea. 200 chars is the same cap subUrlQuery uses on this
+// surface — comfortably more than the "one line" the textarea hints
+// at, while keeping the column small enough to render inline under
+// each name in the hider drill-down popover without wrap-induced
+// layout jumps. The route layer truncates oversized input rather
+// than 400ing so a slightly long paste from another tab doesn't
+// block the hide.
+const HIDE_REASON_MAX_LEN = 200;
+
 const orgIdOf = (req: Express.Request): number => {
   const u = (req as { user?: { orgId?: number; org_id?: number } }).user;
   return Number(u?.orgId ?? u?.org_id ?? 0);
@@ -664,8 +674,30 @@ router.put(
       res.status(400).json({ error: "no_changes" });
       return;
     }
+    // Task #451: optional one-line "why" the hider supplied. Only
+    // meaningful on the hide=true path; we still parse it on every
+    // request so a stray field on a pin-only PUT silently no-ops
+    // rather than 400ing (the upsert helper preserves the existing
+    // reason when hidden is undefined). Trim + length-cap here so
+    // the service layer + DB never see oversized input — 200 chars
+    // matches the cap on subUrlQuery elsewhere on this surface and
+    // is comfortably more than the "one line" the textarea hints at,
+    // while keeping the column small enough to stay inline in the
+    // popover without wrap-induced layout jumps. An empty trimmed
+    // string collapses to null so the upsert writes NULL (not "")
+    // — the popover's "render only when present" check stays a
+    // single truthy guard.
+    let hideReason: string | null | undefined;
+    if (typeof body.hideReason === "string") {
+      const trimmed = body.hideReason.trim().slice(0, HIDE_REASON_MAX_LEN);
+      hideReason = trimmed.length > 0 ? trimmed : null;
+    } else if (body.hideReason === null) {
+      hideReason = null;
+    } else {
+      hideReason = undefined;
+    }
     const ok = await setSharedViewPref({
-      orgId: orgIdOf(req), userId, name, pinned, hidden,
+      orgId: orgIdOf(req), userId, name, pinned, hidden, hideReason,
     });
     if (!ok) { res.status(404).json({ error: "not_found" }); return; }
     res.json({ rows: await listSavedViews(orgIdOf(req), userId) });

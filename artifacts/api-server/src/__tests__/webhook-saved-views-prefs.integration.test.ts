@@ -187,6 +187,110 @@ describe("Task #312: per-user prefs for shared chips", () => {
     expect(r.status).toBe(400);
   });
 
+  // Task #451: optional one-line "why" the hider supplied. Stored
+  // on webhook_shared_view_prefs.hide_reason and surfaced through
+  // the existing hider drill-down. Server-side cap is 200 chars
+  // and a whitespace-only entry collapses to NULL so the drill-down
+  // doesn't render a blank line.
+  describe("Task #451: hide_reason capture and trim/cap behaviour", () => {
+    const HIDE_URL = (n: string) =>
+      `/api/public-api/webhooks/saved-views/shared-prefs/${encodeURIComponent(n)}`;
+
+    async function dbReason(name: string, userId: number): Promise<string | null> {
+      const r = await exec<{ hide_reason: string | null }>(sql`
+        SELECT hide_reason FROM webhook_shared_view_prefs
+        WHERE org_id = ${ORG_ID} AND user_id = ${userId} AND name = ${name}
+      `);
+      return r.rows[0]?.hide_reason ?? null;
+    }
+
+    it("PUT { hidden: true, hideReason } persists the trimmed reason", async () => {
+      await exec(sql`DELETE FROM webhook_shared_view_prefs WHERE org_id = ${ORG_ID} AND user_id = ${adminBId}`);
+      const r = await request()
+        .put(HIDE_URL("Heavy partners"))
+        .set("Authorization", `Bearer ${adminBToken}`)
+        .send({ hidden: true, hideReason: "  query is stale  " });
+      expect(r.status).toBe(200);
+      expect(await dbReason("Heavy partners", adminBId)).toBe("query is stale");
+    });
+
+    it("PUT { hidden: true } with no reason field writes NULL", async () => {
+      await exec(sql`DELETE FROM webhook_shared_view_prefs WHERE org_id = ${ORG_ID} AND user_id = ${adminBId}`);
+      const r = await request()
+        .put(HIDE_URL("Heavy partners"))
+        .set("Authorization", `Bearer ${adminBToken}`)
+        .send({ hidden: true });
+      expect(r.status).toBe(200);
+      expect(await dbReason("Heavy partners", adminBId)).toBeNull();
+    });
+
+    it("explicit null hideReason on hide writes NULL (Skip in the popover)", async () => {
+      await exec(sql`DELETE FROM webhook_shared_view_prefs WHERE org_id = ${ORG_ID} AND user_id = ${adminBId}`);
+      const r = await request()
+        .put(HIDE_URL("Heavy partners"))
+        .set("Authorization", `Bearer ${adminBToken}`)
+        .send({ hidden: true, hideReason: null });
+      expect(r.status).toBe(200);
+      expect(await dbReason("Heavy partners", adminBId)).toBeNull();
+    });
+
+    it("whitespace-only hideReason collapses to NULL", async () => {
+      await exec(sql`DELETE FROM webhook_shared_view_prefs WHERE org_id = ${ORG_ID} AND user_id = ${adminBId}`);
+      const r = await request()
+        .put(HIDE_URL("Heavy partners"))
+        .set("Authorization", `Bearer ${adminBToken}`)
+        .send({ hidden: true, hideReason: "    \t   " });
+      expect(r.status).toBe(200);
+      expect(await dbReason("Heavy partners", adminBId)).toBeNull();
+    });
+
+    it("hideReason longer than 200 chars is truncated server-side", async () => {
+      await exec(sql`DELETE FROM webhook_shared_view_prefs WHERE org_id = ${ORG_ID} AND user_id = ${adminBId}`);
+      const longish = "x".repeat(500);
+      const r = await request()
+        .put(HIDE_URL("Heavy partners"))
+        .set("Authorization", `Bearer ${adminBToken}`)
+        .send({ hidden: true, hideReason: longish });
+      expect(r.status).toBe(200);
+      const stored = await dbReason("Heavy partners", adminBId);
+      expect(stored).not.toBeNull();
+      expect(stored!.length).toBe(200);
+    });
+
+    it("unhide clears any previously-stored reason", async () => {
+      await exec(sql`DELETE FROM webhook_shared_view_prefs WHERE org_id = ${ORG_ID} AND user_id = ${adminBId}`);
+      // Hide with reason, then unhide → row should keep the soft-state
+      // bookkeeping but drop the rationale.
+      await request()
+        .put(HIDE_URL("Heavy partners"))
+        .set("Authorization", `Bearer ${adminBToken}`)
+        .send({ hidden: true, hideReason: "wrong filters" });
+      expect(await dbReason("Heavy partners", adminBId)).toBe("wrong filters");
+      const u = await request()
+        .put(HIDE_URL("Heavy partners"))
+        .set("Authorization", `Bearer ${adminBToken}`)
+        .send({ hidden: false });
+      expect(u.status).toBe(200);
+      expect(await dbReason("Heavy partners", adminBId)).toBeNull();
+    });
+
+    it("pin-only PUT (no hidden field) preserves an existing reason", async () => {
+      await exec(sql`DELETE FROM webhook_shared_view_prefs WHERE org_id = ${ORG_ID} AND user_id = ${adminBId}`);
+      // Hide with reason, then toggle pin separately — the rationale
+      // shouldn't be dropped just because the admin pinned the chip.
+      await request()
+        .put(HIDE_URL("Heavy partners"))
+        .set("Authorization", `Bearer ${adminBToken}`)
+        .send({ hidden: true, hideReason: "duplicate of Acme" });
+      const p = await request()
+        .put(HIDE_URL("Heavy partners"))
+        .set("Authorization", `Bearer ${adminBToken}`)
+        .send({ pinned: true });
+      expect(p.status).toBe(200);
+      expect(await dbReason("Heavy partners", adminBId)).toBe("duplicate of Acme");
+    });
+  });
+
   it("multiple pins preserve pin order (oldest pinned first)", async () => {
     // Reset prefs for B then pin two in sequence.
     await exec(sql`DELETE FROM webhook_shared_view_prefs WHERE org_id = ${ORG_ID} AND user_id = ${adminBId}`);
@@ -728,6 +832,50 @@ describe("Task #615: undo bulk-unhide of shared chips", () => {
       .send({});
     expect(r.status).toBe(400);
     expect(r.body.error).toBe("token_required");
+  });
+
+  // Task #451: bulk-undo of an unhide must round-trip the hider's
+  // optional rationale alongside hidden_at — otherwise a recovery
+  // click would silently strip the "why" the admin originally typed
+  // and the chip's drill-down would no longer match its pre-unhide
+  // state.
+  it("undo restores the hide_reason that was on the chip pre-unhide", async () => {
+    await exec(sql`DELETE FROM webhook_shared_view_prefs WHERE org_id = ${ORG_ID} AND user_id = ${adminBId}`);
+    // Hide with a reason via the canonical PUT so we exercise the
+    // same code path the chip's popover uses.
+    await request()
+      .put(`/api/public-api/webhooks/saved-views/shared-prefs/${encodeURIComponent("Heavy partners")}`)
+      .set("Authorization", `Bearer ${adminBToken}`)
+      .send({ hidden: true, hideReason: "stale query" });
+
+    // Bulk-unhide → row's hide_reason should clear, undo token issued.
+    const put = await request()
+      .put(bulkUrl)
+      .set("Authorization", `Bearer ${adminBToken}`)
+      .send({ names: ["Heavy partners"], hidden: false });
+    expect(put.status).toBe(200);
+    const token = put.body.undoToken as string;
+    expect(typeof token).toBe("string");
+    const cleared = await exec<{ hide_reason: string | null }>(sql`
+      SELECT hide_reason FROM webhook_shared_view_prefs
+      WHERE org_id = ${ORG_ID} AND user_id = ${adminBId}
+        AND name = ${"Heavy partners"}
+    `);
+    expect(cleared.rows[0]?.hide_reason ?? null).toBeNull();
+
+    // Undo restores both the hidden flag AND the original rationale.
+    const undo = await request()
+      .post(undoUrl)
+      .set("Authorization", `Bearer ${adminBToken}`)
+      .send({ token });
+    expect(undo.status).toBe(200);
+    const restored = await exec<{ hide_reason: string | null; hidden: boolean }>(sql`
+      SELECT hidden, hide_reason FROM webhook_shared_view_prefs
+      WHERE org_id = ${ORG_ID} AND user_id = ${adminBId}
+        AND name = ${"Heavy partners"}
+    `);
+    expect(restored.rows[0]?.hidden).toBe(true);
+    expect(restored.rows[0]?.hide_reason).toBe("stale query");
   });
 
   it("undo preserves the original hidden_at timestamp", async () => {
