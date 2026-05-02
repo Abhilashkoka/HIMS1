@@ -788,6 +788,14 @@ export default function CancellationMappings() {
     category: string;
     status: "inserted" | "updated" | "error";
     error?: string;
+    /**
+     * Task #939 — dry-run only: existing category that this row would
+     * overwrite. Set on `status: "updated"` rows from the preview
+     * endpoint so the UI can render an `oldCat -> newCat` diff and
+     * flag no-ops (when previousCategory equals category) so admins
+     * can spot accidental reclassifications from a stale spreadsheet.
+     */
+    previousCategory?: string;
   }
   interface ImportSummary {
     inserted: number;
@@ -804,6 +812,18 @@ export default function CancellationMappings() {
   // detour of "save as CSV → file picker". A textarea wired to the same
   // import endpoint lets them paste straight in.
   const [pastedCsv, setPastedCsv] = useState("");
+  // Task #880 — preview / dry-run of the pasted CSV before committing.
+  // Uses the live import endpoint with `?dryRun=1` so the validation,
+  // duplicate-detection and insert-vs-update classification are
+  // guaranteed to match the actual import. The UI relabels the
+  // identical response as "would insert / would update / errors" so
+  // admins can sanity-check a 200-row paste before clicking Apply.
+  // The preview is cached against the exact CSV text it was generated
+  // from so any edit hides the stale summary — admins should never
+  // Apply a batch that doesn't match what they previewed.
+  const [importPreview, setImportPreview] = useState<
+    { csv: string; summary: ImportSummary } | null
+  >(null);
 
   const exportCsv = useMutation({
     mutationFn: async () => {
@@ -846,6 +866,9 @@ export default function CancellationMappings() {
       }),
     onSuccess: (s) => {
       setImportSummary(s);
+      // The preview (if any) belongs to the just-applied batch — drop
+      // it so the admin doesn't see two summaries side-by-side.
+      setImportPreview(null);
       const ok = s.inserted + s.updated;
       toast({
         title: s.errors > 0 ? "Import finished with errors" : "Import complete",
@@ -864,6 +887,37 @@ export default function CancellationMappings() {
       setImportSummary(null);
       toast({
         title: "Could not import",
+        description: e.message,
+        variant: "destructive",
+      });
+    },
+  });
+
+  // Task #880 — dry-run preview of the pasted CSV. Hits the same
+  // import endpoint with `?dryRun=1` so the server runs the same
+  // validation / dedup / insert-vs-update classification without
+  // writing. The response shape is identical to the live import so
+  // the preview table can use the same rendering code.
+  const previewImportCsv = useMutation({
+    mutationFn: (csv: string) =>
+      jsonFetch<ImportSummary>(
+        "/public-api/cancellation-mappings/import?dryRun=1",
+        {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ csv }),
+        },
+      ),
+    onSuccess: (s, csv) => {
+      setImportPreview({ csv, summary: s });
+      // Clear any stale committed-import summary so the two panels
+      // don't fight for the admin's attention.
+      setImportSummary(null);
+    },
+    onError: (e: Error) => {
+      setImportPreview(null);
+      toast({
+        title: "Could not preview import",
         description: e.message,
         variant: "destructive",
       });
@@ -983,7 +1037,13 @@ export default function CancellationMappings() {
             <Textarea
               id="textarea-paste-csv"
               value={pastedCsv}
-              onChange={(e) => setPastedCsv(e.target.value)}
+              onChange={(e) => {
+                setPastedCsv(e.target.value);
+                // Task #880 — any keystroke in the textarea invalidates
+                // a previously-generated preview so the admin can never
+                // Apply a batch that doesn't match what they previewed.
+                if (importPreview) setImportPreview(null);
+              }}
               placeholder={
                 "phrase,category\nre-billed,re_billed\nPT walked out,walked_out"
               }
@@ -991,11 +1051,31 @@ export default function CancellationMappings() {
               className="font-mono text-xs"
               data-testid="textarea-paste-mappings-csv"
             />
-            <div className="flex items-center gap-2">
+            <div className="flex flex-wrap items-center gap-2">
+              <Button
+                variant="outline"
+                onClick={() =>
+                  previewImportCsv.mutate(normalisePastedCsv(pastedCsv))
+                }
+                disabled={
+                  previewImportCsv.isPending ||
+                  importCsv.isPending ||
+                  !pastedCsv.trim()
+                }
+                data-testid="button-preview-pasted-csv"
+                title="Run the same validation and dedup as a real import without writing anything — see what would change before committing."
+              >
+                <ListChecks className="h-4 w-4 mr-1" />
+                {previewImportCsv.isPending ? "Previewing…" : "Preview"}
+              </Button>
               <Button
                 variant="outline"
                 onClick={() => importCsv.mutate(normalisePastedCsv(pastedCsv))}
-                disabled={importCsv.isPending || !pastedCsv.trim()}
+                disabled={
+                  importCsv.isPending ||
+                  previewImportCsv.isPending ||
+                  !pastedCsv.trim()
+                }
                 data-testid="button-import-pasted-csv"
               >
                 <ClipboardPaste className="h-4 w-4 mr-1" />
@@ -1004,8 +1084,11 @@ export default function CancellationMappings() {
               {pastedCsv.trim() && (
                 <Button
                   variant="ghost"
-                  onClick={() => setPastedCsv("")}
-                  disabled={importCsv.isPending}
+                  onClick={() => {
+                    setPastedCsv("");
+                    setImportPreview(null);
+                  }}
+                  disabled={importCsv.isPending || previewImportCsv.isPending}
                   data-testid="button-clear-pasted-csv"
                 >
                   Clear
@@ -1013,6 +1096,223 @@ export default function CancellationMappings() {
               )}
             </div>
           </div>
+          {importPreview &&
+            importPreview.csv === normalisePastedCsv(pastedCsv) && (
+              <div
+                className="rounded-md border border-dashed p-3 text-sm space-y-2"
+                data-testid="import-preview"
+              >
+                <div className="flex flex-wrap items-center gap-2">
+                  <Badge variant="outline" className="uppercase text-xs">
+                    Preview
+                  </Badge>
+                  <Badge
+                    variant="secondary"
+                    data-testid="import-preview-would-insert"
+                  >
+                    {importPreview.summary.inserted} would insert
+                  </Badge>
+                  <Badge
+                    variant="secondary"
+                    data-testid="import-preview-would-update"
+                  >
+                    {importPreview.summary.updated} would update
+                  </Badge>
+                  <Badge
+                    variant={
+                      importPreview.summary.errors > 0
+                        ? "destructive"
+                        : "secondary"
+                    }
+                    data-testid="import-preview-errors"
+                  >
+                    {importPreview.summary.errors} error
+                    {importPreview.summary.errors === 1 ? "" : "s"}
+                  </Badge>
+                </div>
+                <p className="text-xs text-muted-foreground">
+                  Nothing has been saved yet. Review the rows below, then
+                  click <strong>Apply previewed batch</strong> to commit.
+                </p>
+                <div className="overflow-x-auto">
+                  <table className="w-full text-xs">
+                    <thead className="text-muted-foreground">
+                      <tr>
+                        <th className="text-left font-medium px-2 py-1 w-10">
+                          Row
+                        </th>
+                        <th className="text-left font-medium px-2 py-1">
+                          Phrase
+                        </th>
+                        <th className="text-left font-medium px-2 py-1">
+                          Category
+                        </th>
+                        <th className="text-left font-medium px-2 py-1">
+                          Outcome
+                        </th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {importPreview.summary.results.map((r) => (
+                        <tr
+                          key={r.row}
+                          className="border-t"
+                          data-testid={`import-preview-row-${r.row}`}
+                        >
+                          <td className="px-2 py-1 font-mono text-muted-foreground">
+                            {r.row}
+                          </td>
+                          <td className="px-2 py-1 font-mono break-words max-w-md">
+                            {r.phrase || (
+                              <span className="text-muted-foreground italic">
+                                (blank)
+                              </span>
+                            )}
+                          </td>
+                          <td className="px-2 py-1 font-mono">
+                            {r.category || (
+                              <span className="text-muted-foreground italic">
+                                (blank)
+                              </span>
+                            )}
+                          </td>
+                          <td className="px-2 py-1">
+                            {r.status === "inserted" ? (
+                              <Badge
+                                variant="default"
+                                data-testid={`import-preview-status-${r.row}`}
+                              >
+                                would insert
+                              </Badge>
+                            ) : r.status === "updated" ? (
+                              // Task #939 — for "would update" rows, show
+                              // the previousCategory → category diff so
+                              // admins can sanity-check that they're not
+                              // silently reclassifying a phrase they
+                              // didn't mean to touch (a common pitfall
+                              // when re-uploading an old export). When
+                              // the category is unchanged we mark it as
+                              // "(no change)" so admins can scan past
+                              // benign rows.
+                              <div
+                                className="flex items-center gap-1 flex-wrap"
+                                data-testid={`import-preview-status-${r.row}`}
+                              >
+                                <Badge variant="secondary">
+                                  would update
+                                </Badge>
+                                {r.previousCategory !== undefined &&
+                                  (r.previousCategory === r.category ? (
+                                    <span
+                                      className="text-xs text-muted-foreground"
+                                      data-testid={`import-preview-noop-${r.row}`}
+                                    >
+                                      (no change)
+                                    </span>
+                                  ) : (
+                                    <span
+                                      className="text-xs font-mono text-muted-foreground"
+                                      data-testid={`import-preview-diff-${r.row}`}
+                                    >
+                                      <span className="line-through">
+                                        {r.previousCategory}
+                                      </span>{" "}
+                                      <ArrowRight className="inline h-3 w-3 align-text-bottom" />{" "}
+                                      <span className="text-foreground">
+                                        {r.category}
+                                      </span>
+                                    </span>
+                                  ))}
+                              </div>
+                            ) : (
+                              <span
+                                className="text-destructive"
+                                data-testid={`import-preview-status-${r.row}`}
+                              >
+                                {r.error || "error"}
+                              </span>
+                            )}
+                          </td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+                <div className="flex flex-wrap items-center gap-2">
+                  <Button
+                    onClick={() => importCsv.mutate(importPreview.csv)}
+                    disabled={
+                      importCsv.isPending ||
+                      previewImportCsv.isPending ||
+                      // Block Apply when literally every row would
+                      // error — there's nothing to commit and the
+                      // toast would be misleading. Mixed batches are
+                      // still allowed (live import already reports
+                      // per-row errors without aborting).
+                      importPreview.summary.inserted +
+                        importPreview.summary.updated ===
+                        0
+                    }
+                    data-testid="button-apply-previewed-import"
+                  >
+                    <Check className="h-4 w-4 mr-1" />
+                    {importCsv.isPending
+                      ? "Applying…"
+                      : "Apply previewed batch"}
+                  </Button>
+                  {importPreview.summary.errors > 0 &&
+                    importPreview.summary.inserted +
+                      importPreview.summary.updated >
+                      0 && (
+                      // Task #940 — when some rows would error, give the
+                      // admin an explicit "skip the bad ones" button.
+                      // The live import also reports per-row errors
+                      // without aborting, so DB state is the same as
+                      // clicking "Apply previewed batch", but the
+                      // resulting summary panel only shows the rows
+                      // they actually wanted to commit (no destructive
+                      // "X errors" badge). Rebuilds the CSV from the
+                      // preview's non-error rows so server-side
+                      // validation reruns on the trimmed batch.
+                      <Button
+                        variant="secondary"
+                        onClick={() => {
+                          const validRows =
+                            importPreview.summary.results.filter(
+                              (r) => r.status !== "error",
+                            );
+                          if (validRows.length === 0) return;
+                          const lines = ["phrase,category"];
+                          for (const r of validRows) {
+                            lines.push(
+                              `${escapeCsvCell(r.phrase)},${escapeCsvCell(r.category)}`,
+                            );
+                          }
+                          importCsv.mutate(lines.join("\n") + "\n");
+                        }}
+                        disabled={
+                          importCsv.isPending || previewImportCsv.isPending
+                        }
+                        data-testid="button-apply-valid-rows-only"
+                        title="Skip the rows that would error and commit only the would-insert / would-update rows."
+                      >
+                        Apply valid rows only (
+                        {importPreview.summary.inserted +
+                          importPreview.summary.updated}
+                        )
+                      </Button>
+                    )}
+                  <Button
+                    variant="ghost"
+                    onClick={() => setImportPreview(null)}
+                    disabled={importCsv.isPending}
+                    data-testid="button-discard-import-preview"
+                  >
+                    Discard preview
+                  </Button>
+                </div>
+              </div>
+            )}
           {importSummary && (
             <div
               className="rounded-md border p-3 text-sm space-y-2"

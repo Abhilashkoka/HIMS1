@@ -268,6 +268,25 @@ vi.mock("@workspace/db", () => ({
             .map((r) => ({ phrase: r.phrase, category: r.category })),
         };
       }
+      if (
+        upper.startsWith("SELECT LOWER(PHRASE)") &&
+        upper.includes("FROM CANCELLATION_CATEGORY_MAPPINGS")
+      ) {
+        // Task #880 — dry-run snapshot of existing phrases used by
+        // bulkUpsertMappings({ dryRun: true }) to classify each row as
+        // "would insert" vs "would update" without writing.
+        // Task #939 — also surfaces `category` so dry-run "updated"
+        // rows can carry `previousCategory` for the on-screen diff.
+        const [orgId] = params;
+        return {
+          rows: store.rows
+            .filter((r) => r.org_id === orgId)
+            .map((r) => ({
+              phrase_lower: r.phrase.toLowerCase(),
+              category: r.category,
+            })),
+        };
+      }
       if (upper.startsWith("SELECT ID, ORG_ID, PHRASE, CATEGORY")) {
         const [orgId] = params;
         return {
@@ -767,6 +786,161 @@ describe("cancellation-categories", () => {
       const rows = await listMappings(7);
       expect(rows).toHaveLength(1);
       expect(rows[0]?.category).toBe("re_billed");
+    });
+
+    describe("dryRun (Task #880)", () => {
+      it("classifies brand-new and existing phrases without writing or invalidating the cache", async () => {
+        // Seed an existing mapping the dry-run can match against.
+        await createMapping({
+          orgId: 7,
+          phrase: "Re-Billed",
+          category: "re_billed",
+        });
+        // Prime the matcher cache so we can confirm dry-run does NOT
+        // invalidate it (its sole purpose is "tell me what would
+        // happen" — anything else is a side effect).
+        expect(
+          await lookupCancellationCategoryFromMappings(7, "patient was re-billed"),
+        ).toBe("re_billed");
+
+        const out = await bulkUpsertMappings({
+          orgId: 7,
+          rows: [
+            { phrase: "re-billed", category: "duplicate" },
+            { phrase: "PT walked out", category: "walked_out" },
+          ],
+          dryRun: true,
+        });
+        expect(out.inserted).toBe(1);
+        expect(out.updated).toBe(1);
+        expect(out.errors).toBe(0);
+        expect(out.results[0]).toMatchObject({ row: 1, status: "updated" });
+        expect(out.results[1]).toMatchObject({ row: 2, status: "inserted" });
+
+        // Nothing should have been persisted: only the seeded mapping
+        // remains, with its original category intact.
+        const rows = await listMappings(7);
+        expect(rows).toHaveLength(1);
+        expect(rows[0]?.category).toBe("re_billed");
+      });
+
+      it("reports per-row validation errors and in-upload duplicates the same as a live import", async () => {
+        const out = await bulkUpsertMappings({
+          orgId: 7,
+          rows: [
+            { phrase: "good one", category: "ok" },
+            { phrase: "", category: "ok" },
+            { phrase: "bad cat", category: "Has Spaces" },
+            { phrase: "good one", category: "duplicate" },
+          ],
+          dryRun: true,
+        });
+        expect(out.inserted).toBe(1);
+        expect(out.updated).toBe(0);
+        expect(out.errors).toBe(3);
+        expect(out.results[0]).toMatchObject({ row: 1, status: "inserted" });
+        expect(out.results[1]).toMatchObject({ row: 2, status: "error" });
+        expect(out.results[1].error).toMatch(/required/);
+        expect(out.results[2]).toMatchObject({ row: 3, status: "error" });
+        expect(out.results[2].error).toMatch(/lowercase/);
+        expect(out.results[3]).toMatchObject({ row: 4, status: "error" });
+        expect(out.results[3].error).toMatch(/duplicate phrase/i);
+        // Nothing persisted.
+        expect((await listMappings(7)).length).toBe(0);
+      });
+
+      it("attaches previousCategory on would-update rows so the preview can render a diff (Task #939)", async () => {
+        // Seed an existing mapping with a *different* category than what
+        // the dry-run will overwrite — that's the diff admins want to
+        // spot ("oh wait, this row would silently reclassify
+        // walked_out → patient_request, that's wrong").
+        await createMapping({
+          orgId: 7,
+          phrase: "PT walked out",
+          category: "patient_request",
+        });
+
+        const out = await bulkUpsertMappings({
+          orgId: 7,
+          rows: [
+            { phrase: "PT walked out", category: "walked_out" },
+            { phrase: "re-billed", category: "re_billed" },
+          ],
+          dryRun: true,
+        });
+        expect(out.results[0]).toMatchObject({
+          row: 1,
+          status: "updated",
+          previousCategory: "patient_request",
+        });
+        // Insert rows must NOT carry a previousCategory — there's no
+        // existing row to diff against.
+        expect(out.results[1]).toMatchObject({
+          row: 2,
+          status: "inserted",
+        });
+        expect(out.results[1].previousCategory).toBeUndefined();
+      });
+
+      it("flags no-op updates (same category) by reporting previousCategory equal to category (Task #939)", async () => {
+        await createMapping({
+          orgId: 7,
+          phrase: "PT walked out",
+          category: "walked_out",
+        });
+        const out = await bulkUpsertMappings({
+          orgId: 7,
+          rows: [{ phrase: "PT walked out", category: "walked_out" }],
+          dryRun: true,
+        });
+        // Still reported as "updated" — the live import would still
+        // bump updated_at — but the diff data lets the UI flag it as
+        // "(no change)" so admins can ignore it.
+        expect(out.results[0]).toMatchObject({
+          row: 1,
+          status: "updated",
+          previousCategory: "walked_out",
+          category: "walked_out",
+        });
+      });
+
+      it("leaves previousCategory undefined on the live (non-dryRun) import path so the response stays cheap", async () => {
+        await createMapping({
+          orgId: 7,
+          phrase: "PT walked out",
+          category: "patient_request",
+        });
+        const out = await bulkUpsertMappings({
+          orgId: 7,
+          rows: [{ phrase: "PT walked out", category: "walked_out" }],
+        });
+        expect(out.results[0]).toMatchObject({ row: 1, status: "updated" });
+        // Live path deliberately does not snapshot existing rows; the
+        // diff is a preview-time aid only.
+        expect(out.results[0].previousCategory).toBeUndefined();
+      });
+
+      it("does not invalidate the matcher cache (preview is read-only)", async () => {
+        await createMapping({
+          orgId: 7,
+          phrase: "walked out",
+          category: "walked_out",
+        });
+        // Warm the cache.
+        await lookupCancellationCategoryFromMappings(7, "PT walked out");
+        // A dry-run for a brand-new phrase shouldn't shape the cache.
+        await bulkUpsertMappings({
+          orgId: 7,
+          rows: [{ phrase: "re-billed", category: "re_billed" }],
+          dryRun: true,
+        });
+        // The new phrase was never written, so the matcher still
+        // returns null for it (would be "re_billed" if dry-run had
+        // leaked into the DB).
+        expect(
+          await lookupCancellationCategoryFromMappings(7, "patient was re-billed"),
+        ).toBeNull();
+      });
     });
 
     it("invalidates the cache so freshly-imported mappings take effect immediately", async () => {

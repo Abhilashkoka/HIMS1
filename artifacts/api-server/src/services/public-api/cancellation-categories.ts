@@ -405,6 +405,15 @@ export interface BulkRowResult {
   category: string;
   status: "inserted" | "updated" | "error";
   error?: string;
+  /**
+   * Task #939 — dry-run only: the category of the row that would be
+   * overwritten, so the admin can see a `previousCategory -> category`
+   * diff in the preview panel before committing. Set on `status:
+   * "updated"` rows only; absent for inserts and errors. The live
+   * import path leaves it undefined to avoid a second SELECT round
+   * trip on the hot import path — the diff is a preview-time aid.
+   */
+  previousCategory?: string;
 }
 export interface BulkUpsertResult {
   results: BulkRowResult[];
@@ -417,6 +426,23 @@ export async function bulkUpsertMappings(opts: {
   orgId: number;
   rows: BulkRowInput[];
   createdBy?: number | null;
+  /**
+   * Task #880 — dry-run / preview mode. When true, the function runs
+   * the *exact* same validation, in-upload duplicate-detection and
+   * insert-vs-update classification as the live path, but issues no
+   * INSERTs and skips the post-run cache invalidation. Result rows
+   * still carry `status: "inserted" | "updated" | "error"` (i.e.
+   * "would-insert" / "would-update" semantics) so the admin UI can
+   * render the preview with the same shape as the live response.
+   *
+   * To classify each row without touching the DB, we snapshot the org's
+   * existing lower-cased phrases up front and check against the set as
+   * we walk the upload. New phrases also get added to the set so a row
+   * pasted twice in the same upload is reported once as "would insert"
+   * and once as "duplicate phrase in upload" — matching what the live
+   * path does (the second occurrence errors before reaching ON CONFLICT).
+   */
+  dryRun?: boolean;
 }): Promise<BulkUpsertResult> {
   await bootstrapCancellationCategoryMappings();
   const results: BulkRowResult[] = [];
@@ -427,6 +453,25 @@ export async function bulkUpsertMappings(opts: {
   // flag in-file duplicates rather than letting a later row silently
   // overwrite an earlier one via ON CONFLICT.
   const seenLower = new Map<string, number>();
+
+  // Dry-run only: snapshot the org's existing phrases (lower-cased) so
+  // we can decide insert vs update without writing. We deliberately
+  // re-query rather than reuse the matcher cache because the cache
+  // sorts/filters for the longest-match lookup and may exclude empty
+  // phrases — for the upsert pipeline we just need the raw phrase
+  // → category map. The `category` is needed by Task #939 so updated
+  // rows can carry `previousCategory` for the on-screen diff.
+  let existingByLower: Map<string, string> | null = null;
+  if (opts.dryRun) {
+    const existing = (await db.execute(sql`
+      SELECT lower(phrase) AS phrase_lower, category
+      FROM cancellation_category_mappings
+      WHERE org_id = ${opts.orgId}
+    `)) as unknown as { rows: { phrase_lower: string; category: string }[] };
+    existingByLower = new Map(
+      existing.rows.map((r) => [r.phrase_lower, r.category]),
+    );
+  }
 
   for (let i = 0; i < opts.rows.length; i++) {
     const raw = opts.rows[i]!;
@@ -472,6 +517,34 @@ export async function bulkUpsertMappings(opts: {
     }
     seenLower.set(lower, rowNum);
 
+    if (opts.dryRun) {
+      // Classify against the snapshot WITHOUT mutating the DB. Update
+      // the snapshot too so a row that "would insert" is treated as
+      // existing for any later rows that depend on it (irrelevant
+      // today since duplicate detection short-circuits earlier, but
+      // keeps the snapshot self-consistent for future use).
+      const previousCategory = existingByLower!.get(lower);
+      if (previousCategory !== undefined) {
+        updated++;
+        // Task #939 — surface the row that would be overwritten so the
+        // preview panel can render `oldCat -> newCat` and flag no-ops
+        // (same category) so admins can spot accidental reclassifications
+        // from a stale spreadsheet.
+        results.push({
+          row: rowNum,
+          phrase,
+          category,
+          status: "updated",
+          previousCategory,
+        });
+      } else {
+        inserted++;
+        results.push({ row: rowNum, phrase, category, status: "inserted" });
+        existingByLower!.set(lower, category);
+      }
+      continue;
+    }
+
     try {
       // Postgres handles the case-insensitive uniqueness via the
       // `lower(phrase)` unique index. The `xmax = 0` trick on the
@@ -509,7 +582,9 @@ export async function bulkUpsertMappings(opts: {
   }
 
   // Invalidate once at the end so the next emit reloads the merged set.
-  invalidateCache(opts.orgId);
+  // Dry runs never mutate the DB so there's nothing to invalidate; we
+  // skip the call to keep "preview" cheap and side-effect-free.
+  if (!opts.dryRun) invalidateCache(opts.orgId);
   return { results, inserted, updated, errors };
 }
 

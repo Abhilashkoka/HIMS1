@@ -3896,10 +3896,22 @@ router.post(
       res.status(400).json({ error: "csv has no data rows" });
       return;
     }
+    // Task #880 — `?dryRun=1` (or `?dryRun=true`) runs the same
+    // validation / dedup / insert-vs-update classification as the live
+    // import without writing anything. Lets admins paste a 200-row
+    // spreadsheet, see exactly which rows would insert / update / error,
+    // fix typos, and only then commit. The response shape is identical
+    // so the UI can render preview and live results with the same
+    // table.
+    const dryRunRaw = String(
+      (req.query as { dryRun?: unknown }).dryRun ?? "",
+    ).toLowerCase();
+    const dryRun = dryRunRaw === "1" || dryRunRaw === "true";
     const out = await bulkUpsertCancellationMappings({
       orgId: orgIdOf(req),
       rows: inputs,
       createdBy: userIdOf(req),
+      dryRun,
     });
     res.json(out);
   },
