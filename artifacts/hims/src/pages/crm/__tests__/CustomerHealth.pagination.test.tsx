@@ -171,6 +171,14 @@ function jsonResponse(body: unknown, status = 200): Response {
 
 beforeEach(() => {
   healthCalls = [];
+  // CustomerHealth persists its search / risk / grade / page state in
+  // the URL via wouter's navigate(). jsdom keeps a single window.location
+  // for the whole test file, so without an explicit reset the URL the
+  // previous test left behind (e.g. ?q=Account+003 from the search spec)
+  // would seed the next test's initial render — silently filtering out
+  // the rows the helper is waiting for and tripping the 4s timeout in a
+  // way that looked like flake. Reset to a clean URL before each test.
+  window.history.replaceState(null, "", "/crm/customer-health");
   vi.stubGlobal(
     "fetch",
     vi.fn(async (input: RequestInfo | URL) => {
@@ -229,8 +237,11 @@ function renderPage() {
 
 async function waitForFirstPage() {
   // The first page renders rows 1–50; assert on the last one so we
-  // know the table is fully populated before continuing.
-  await screen.findByTestId("health-row-50", undefined, { timeout: 4000 });
+  // know the table is fully populated before continuing. The 8s ceiling
+  // (up from 4s) gives slow CI runs comfortable headroom while still
+  // being tight enough that a real regression in the first-page fetch
+  // surfaces as a failed test rather than hanging the suite.
+  await screen.findByTestId("health-row-50", undefined, { timeout: 8000 });
 }
 
 describe("Task #628: Customer Health pagination", () => {
