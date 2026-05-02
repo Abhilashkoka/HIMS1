@@ -4164,6 +4164,21 @@ router.get(
     const branchFilter = k.branchId != null
       ? sql`AND p.org_id = ${k.orgId} AND p.registration_branch_id = ${k.branchId}`
       : sql`AND p.org_id = ${k.orgId}`;
+    // Task #266: redundant `v.branch_id = $1` predicate for branch-scoped
+    // partner keys. `opd_visits.branch_id` is denormalised on insert so
+    // it agrees with the patient's `registration_branch_id`; adding the
+    // direct predicate lets the planner use the composite
+    // `opd_visits (branch_id, visit_date)` index (created by
+    // `bootstrapVisitsPatientsIndexes`) and do a tight index range scan
+    // keyed on (this branch, this date window) before the join to
+    // `patients`. Without this, large multi-tenant installs touch every
+    // visit in the date window across every tenant before the join
+    // filters them down. Org-scoped keys (no branchId) keep using the
+    // plain `opd_visits (visit_date)` index — there is no per-branch
+    // narrowing to do.
+    const visitBranchFilter = k.branchId != null
+      ? sql`AND v.branch_id = ${k.branchId}`
+      : sql``;
     // Optional `from=` / `to=` ISO date bounds on the visit date
     // (`opd_visits.visit_date`). Same validation rules as the bills
     // route — see ../lib/iso-date-range.
@@ -4211,6 +4226,7 @@ router.get(
         ${doctorId  ? sql`AND v.doctor_id  = ${doctorId}`  : sql``}
         ${fromFilter}
         ${toFilter}
+        ${visitBranchFilter}
         ${branchFilter}
       ORDER BY v.id ASC
       LIMIT ${limit}
