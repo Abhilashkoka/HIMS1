@@ -1,6 +1,7 @@
 import { Fragment, useEffect, useMemo, useRef, useState } from "react";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import { authFetch } from "@/lib/authFetch";
+import { SharedViewOverflowEditorBubble } from "@/components/admin/SharedViewOverflowEditorBubble";
 import { useAuth } from "@/contexts/AuthContext";
 import { useToast } from "@/hooks/use-toast";
 import { ToastAction } from "@/components/ui/toast";
@@ -14101,13 +14102,24 @@ export default function WebhookSubscriptions() {
                             );
                           })}
                           {liveEditors.length > 2 && (
-                            <span
-                              aria-hidden="true"
-                              className="inline-flex h-4 min-w-4 items-center justify-center rounded-full bg-amber-100 px-1 text-[9px] font-semibold leading-none text-amber-900 ring-2 ring-background dark:bg-amber-900/70 dark:text-amber-100"
-                              data-testid={`avatar-overflow-editing-saved-view-${v.name}`}
-                            >
-                              +{liveEditors.length - 2}
-                            </span>
+                            // Task #450: the "+N" overflow bubble
+                            // has to mirror the active/idle mix of
+                            // the editors hidden behind it. The
+                            // first two bubbles already fade to
+                            // amber when their editor goes idle
+                            // (Task #400), so a chip with three
+                            // editors where the only *active* one is
+                            // the third would misleadingly read as
+                            // "everyone is idle" unless the overflow
+                            // bubble carries the same signal. The
+                            // sub-component handles the active vs
+                            // faded styling and the per-editor
+                            // "(~Xm, idle?)" tooltip so it can be
+                            // covered by a focused component test.
+                            <SharedViewOverflowEditorBubble
+                              viewName={v.name}
+                              hidden={liveEditors.slice(2)}
+                            />
                           )}
                         </span>
                       )}
