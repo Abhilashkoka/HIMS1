@@ -1,5 +1,6 @@
-import { useRef, useState } from "react";
+import { useMemo, useRef, useState } from "react";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
+import { useLocation, useSearch } from "wouter";
 import { authFetch } from "@/lib/authFetch";
 import { useToast } from "@/hooks/use-toast";
 import {
@@ -14,6 +15,13 @@ import { Textarea } from "@/components/ui/textarea";
 import { Label } from "@/components/ui/label";
 import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
+import {
+  Select,
+  SelectContent,
+  SelectItem,
+  SelectTrigger,
+  SelectValue,
+} from "@/components/ui/select";
 import {
   Dialog,
   DialogContent,
@@ -221,13 +229,71 @@ export default function CancellationMappings() {
       ),
   });
 
+  // Task #879 — admin-selectable trailing window for the per-mapping
+  // usage stats. The backend already accepts any 1–365 day window; the
+  // UI restricts to a small canonical set so the dropdown stays a
+  // glance-and-pick affordance and admins can spot recently-dead vs.
+  // seasonal mappings without typing a number. Stored in the URL
+  // (`?usageDays=…`) so a chosen window survives reloads and can be
+  // shared via copy-link, with localStorage as a fallback so the
+  // *next* visit (bare URL) opens on the previously-picked window.
+  const USAGE_WINDOW_OPTIONS = [7, 30, 90] as const;
+  type UsageWindowDays = (typeof USAGE_WINDOW_OPTIONS)[number];
+  const DEFAULT_USAGE_WINDOW_DAYS: UsageWindowDays = 30;
+  const USAGE_WINDOW_LS_KEY = "hims.cancellationMappings.usageDays";
+  const search = useSearch();
+  const [, navigate] = useLocation();
+  const usageDays = useMemo<UsageWindowDays>(() => {
+    const fromUrl = Number(new URLSearchParams(search).get("usageDays"));
+    if ((USAGE_WINDOW_OPTIONS as readonly number[]).includes(fromUrl)) {
+      return fromUrl as UsageWindowDays;
+    }
+    if (typeof window !== "undefined") {
+      try {
+        const ls = Number(window.localStorage.getItem(USAGE_WINDOW_LS_KEY));
+        if ((USAGE_WINDOW_OPTIONS as readonly number[]).includes(ls)) {
+          return ls as UsageWindowDays;
+        }
+      } catch {
+        /* localStorage disabled — fall through to default */
+      }
+    }
+    return DEFAULT_USAGE_WINDOW_DAYS;
+  }, [search]);
+  function setUsageDays(next: UsageWindowDays) {
+    // Mirror to localStorage immediately so a bare next-visit honours
+    // the picked window. URL stays the source of truth for the current
+    // tab (shareable, survives back/forward).
+    if (typeof window !== "undefined") {
+      try {
+        window.localStorage.setItem(USAGE_WINDOW_LS_KEY, String(next));
+      } catch {
+        /* quota / disabled — fall back to URL-only persistence */
+      }
+    }
+    const params = new URLSearchParams(window.location.search);
+    if (next === DEFAULT_USAGE_WINDOW_DAYS) {
+      params.delete("usageDays");
+    } else {
+      params.set("usageDays", String(next));
+    }
+    const qs = params.toString();
+    navigate(qs ? `${window.location.pathname}?${qs}` : window.location.pathname, {
+      replace: true,
+    });
+  }
+
   // Task #258 — per-mapping usage counts over the trailing window.
   // Merged into the Active mappings table by id; mappings absent from
   // the response render as 0 so admins can spot dead rows to prune.
+  // Task #879 — `days` is part of the queryKey so changing the window
+  // refetches (and caches) per-window separately.
   const usageQuery = useQuery<MappingUsageResponse>({
-    queryKey: ["cancellation-mappings", "usage"],
+    queryKey: ["cancellation-mappings", "usage", usageDays],
     queryFn: () =>
-      jsonFetch<MappingUsageResponse>("/public-api/cancellation-mappings/usage"),
+      jsonFetch<MappingUsageResponse>(
+        `/public-api/cancellation-mappings/usage?days=${usageDays}`,
+      ),
   });
 
   const [phrase, setPhrase] = useState("");
@@ -840,7 +906,11 @@ export default function CancellationMappings() {
   const usageById = new Map<number, MappingUsageStat>(
     (usageQuery.data?.rows ?? []).map((u) => [u.mappingId, u]),
   );
-  const usageWindowDays = usageQuery.data?.days ?? 30;
+  // Prefer the chosen window for the labels — `usageQuery.data?.days`
+  // would lag behind by one fetch on every change and flicker the
+  // header back to the previous value. Fall back to the chosen value
+  // before the first response lands.
+  const usageWindowDays = usageQuery.data?.days ?? usageDays;
 
   return (
     <div className="p-8 max-w-5xl space-y-6">
@@ -1588,17 +1658,64 @@ export default function CancellationMappings() {
 
       <Card>
         <CardHeader>
-          <CardTitle>Active mappings</CardTitle>
-          <CardDescription>
-            {listQuery.isLoading
-              ? "Loading…"
-              : `${rows.length} mapping${rows.length === 1 ? "" : "s"}.`}{" "}
-            <span className="text-xs">
-              Usage column shows how many cancellations in the last{" "}
-              {usageWindowDays} days each mapping matched — handy for
-              spotting mappings that are no longer pulling their weight.
-            </span>
-          </CardDescription>
+          <div className="flex items-start justify-between gap-4 flex-wrap">
+            <div className="space-y-1.5">
+              <CardTitle>Active mappings</CardTitle>
+              <CardDescription>
+                {listQuery.isLoading
+                  ? "Loading…"
+                  : `${rows.length} mapping${rows.length === 1 ? "" : "s"}.`}{" "}
+                <span className="text-xs">
+                  Usage column shows how many cancellations in the last{" "}
+                  {usageWindowDays} days each mapping matched — handy for
+                  spotting mappings that are no longer pulling their weight.
+                </span>
+              </CardDescription>
+            </div>
+            {/* Task #879 — admin-selectable trailing window for the
+                Usage column. Re-fetches `/usage?days=…` and updates the
+                column header label. Selection mirrored to the URL +
+                localStorage so it survives reloads and link-sharing. */}
+            <div className="flex items-center gap-2 shrink-0">
+              <Label
+                htmlFor="select-usage-window"
+                className="text-xs text-muted-foreground whitespace-nowrap"
+              >
+                Window
+              </Label>
+              <Select
+                value={String(usageDays)}
+                onValueChange={(v) => {
+                  const n = Number(v);
+                  if (
+                    (USAGE_WINDOW_OPTIONS as readonly number[]).includes(n)
+                  ) {
+                    setUsageDays(n as UsageWindowDays);
+                  }
+                }}
+              >
+                <SelectTrigger
+                  id="select-usage-window"
+                  className="h-8 w-[120px]"
+                  data-testid="select-usage-window"
+                  aria-label="Usage window in days"
+                >
+                  <SelectValue />
+                </SelectTrigger>
+                <SelectContent>
+                  {USAGE_WINDOW_OPTIONS.map((d) => (
+                    <SelectItem
+                      key={d}
+                      value={String(d)}
+                      data-testid={`select-usage-window-option-${d}`}
+                    >
+                      Last {d} days
+                    </SelectItem>
+                  ))}
+                </SelectContent>
+              </Select>
+            </div>
+          </div>
         </CardHeader>
         <CardContent className="p-0">
           {rows.length === 0 && !listQuery.isLoading ? (
