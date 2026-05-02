@@ -762,6 +762,131 @@ export async function getMappingUsageStats(opts: {
   return { rows, days };
 }
 
+/**
+ * Admin-facing: given a candidate phrase, replay it against the org's
+ * recent cancellation history and report how many past cancel reasons it
+ * would have matched, plus a small sample. Lets an admin sanity-check a
+ * new mapping ("would this phrase be too broad and accidentally catch
+ * dozens of unrelated reasons?") before committing it.
+ *
+ * Read-only: never writes a mapping. Matching uses the *exact* same
+ * case-insensitive substring rule the live categoriser applies in
+ * `findMappingMatch` so the preview is faithful to what the live
+ * `billing.cancelled` webhook would emit.
+ *
+ * Aggregates `patient_bills` over a trailing window (default 30 days)
+ * by lower-cased trimmed reason — so casing and whitespace variants
+ * collapse to one sample row but their occurrences all roll into the
+ * total `matchCount`. The sample is bounded so an org with thousands of
+ * matching reasons can't blow up the response.
+ */
+export interface PreviewMatchesSample {
+  reason: string;
+  count: number;
+  lastSeenAt: string;
+}
+
+export interface PreviewMatchesResult {
+  phrase: string;
+  matchCount: number;
+  distinctReasonCount: number;
+  sample: PreviewMatchesSample[];
+  days: number;
+  sampleLimit: number;
+}
+
+const PREVIEW_MATCHES_DEFAULT_DAYS = 30;
+const PREVIEW_MATCHES_DEFAULT_SAMPLE = 5;
+const PREVIEW_MATCHES_MAX_SAMPLE = 25;
+const PREVIEW_MATCHES_MAX_DAYS = 365;
+
+export async function previewPhraseMatches(opts: {
+  orgId: number;
+  phrase: string;
+  days?: number;
+  sampleLimit?: number;
+}): Promise<PreviewMatchesResult> {
+  await bootstrapCancellationCategoryMappings();
+  // Same defensive column-add as `listUnmappedRecentReasons`. Latched at
+  // module scope so we don't issue DDL on every preview click.
+  if (!patientBillsColumnsEnsured) {
+    await db.execute(sql`
+      ALTER TABLE patient_bills
+        ADD COLUMN IF NOT EXISTS cancelled_at timestamptz,
+        ADD COLUMN IF NOT EXISTS cancellation_reason text
+    `);
+    patientBillsColumnsEnsured = true;
+  }
+
+  const phrase = normalisePhrase(opts.phrase);
+  const phraseErr = validatePhrase(phrase);
+  if (phraseErr) throw new Error(phraseErr);
+  const days = clampInt(
+    opts.days,
+    PREVIEW_MATCHES_DEFAULT_DAYS,
+    1,
+    PREVIEW_MATCHES_MAX_DAYS,
+  );
+  const sampleLimit = clampInt(
+    opts.sampleLimit,
+    PREVIEW_MATCHES_DEFAULT_SAMPLE,
+    1,
+    PREVIEW_MATCHES_MAX_SAMPLE,
+  );
+  const phraseLower = phrase.toLowerCase();
+
+  // POSITION(needle IN haystack) > 0 mirrors JS `text.includes(needle)`
+  // exactly — including matches that span leading/trailing whitespace —
+  // so the preview agrees with `findMappingMatch` byte-for-byte. We
+  // group by the lower-cased trimmed reason so casing/whitespace
+  // variants collapse into a single sample row whose `count` includes
+  // every occurrence. Display reason picks the most-recent casing so
+  // the admin sees the phrase as it most recently appeared in the wild.
+  const aggregated = (await db.execute(sql`
+    SELECT
+      LOWER(TRIM(cancellation_reason))                              AS key,
+      (ARRAY_AGG(cancellation_reason ORDER BY cancelled_at DESC))[1] AS display_reason,
+      COUNT(*)::int                                                 AS count,
+      MAX(cancelled_at)::text                                       AS last_seen_at
+    FROM patient_bills
+    WHERE org_id = ${opts.orgId}
+      AND is_cancelled = true
+      AND cancelled_at IS NOT NULL
+      AND cancelled_at >= NOW() - (${days}::int * INTERVAL '1 day')
+      AND cancellation_reason IS NOT NULL
+      AND LENGTH(TRIM(cancellation_reason)) > 0
+      AND POSITION(${phraseLower} IN LOWER(cancellation_reason)) > 0
+    GROUP BY LOWER(TRIM(cancellation_reason))
+    ORDER BY COUNT(*) DESC, MAX(cancelled_at) DESC
+  `)) as unknown as {
+    rows: {
+      key: string;
+      display_reason: string;
+      count: number;
+      last_seen_at: string;
+    }[];
+  };
+
+  let matchCount = 0;
+  for (const r of aggregated.rows) matchCount += Number(r.count) || 0;
+  const sample: PreviewMatchesSample[] = aggregated.rows
+    .slice(0, sampleLimit)
+    .map((r) => ({
+      reason: String(r.display_reason ?? "").trim(),
+      count: Number(r.count) || 0,
+      lastSeenAt: String(r.last_seen_at),
+    }));
+
+  return {
+    phrase,
+    matchCount,
+    distinctReasonCount: aggregated.rows.length,
+    sample,
+    days,
+    sampleLimit,
+  };
+}
+
 function clampInt(
   raw: number | undefined,
   fallback: number,

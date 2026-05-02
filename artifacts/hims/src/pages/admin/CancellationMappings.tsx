@@ -207,6 +207,48 @@ export default function CancellationMappings() {
     }, 0);
   }
 
+  // "Preview matches" affordance on the Add mapping form: replays the
+  // candidate phrase against the org's recent cancellation history so the
+  // admin can spot a too-broad phrase BEFORE saving the mapping. Result
+  // is keyed to the exact phrase that was previewed so the count never
+  // drifts from what the input box currently shows — if the admin keeps
+  // typing after a preview, the stale result is hidden.
+  interface PreviewMatchSample {
+    reason: string;
+    count: number;
+    lastSeenAt: string;
+  }
+  interface PreviewMatchesResult {
+    phrase: string;
+    matchCount: number;
+    distinctReasonCount: number;
+    sample: PreviewMatchSample[];
+    days: number;
+    sampleLimit: number;
+  }
+  const [previewMatches, setPreviewMatches] =
+    useState<PreviewMatchesResult | null>(null);
+  const previewMatchesMutation = useMutation({
+    mutationFn: (p: string) =>
+      jsonFetch<PreviewMatchesResult>(
+        "/public-api/cancellation-mappings/preview-matches",
+        {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ phrase: p }),
+        },
+      ),
+    onSuccess: (r) => setPreviewMatches(r),
+    onError: (e: Error) => {
+      setPreviewMatches(null);
+      toast({
+        title: "Could not preview matches",
+        description: e.message,
+        variant: "destructive",
+      });
+    },
+  });
+
   const [previewReason, setPreviewReason] = useState("");
   const [previewResult, setPreviewResult] = useState<
     | { source: "mapping"; matchedPhrase: string; category: string }
@@ -413,6 +455,7 @@ export default function CancellationMappings() {
       toast({ title: "Mapping added" });
       setPhrase("");
       setCategory("");
+      setPreviewMatches(null);
       // Invalidate the list AND the unmapped suggestions: the new mapping
       // may now match one of the rows we were just suggesting, so the
       // suggestions list should shrink accordingly.
@@ -773,7 +816,13 @@ export default function CancellationMappings() {
               <Input
                 ref={phraseInputRef}
                 value={phrase}
-                onChange={(e) => setPhrase(e.target.value)}
+                onChange={(e) => {
+                  setPhrase(e.target.value);
+                  // Hide a stale preview as soon as the phrase changes
+                  // so the count never disagrees with what's currently
+                  // in the input.
+                  if (previewMatches) setPreviewMatches(null);
+                }}
                 placeholder='e.g. "re-billed" or "PT walked out"'
                 data-testid="input-mapping-phrase"
               />
@@ -789,14 +838,119 @@ export default function CancellationMappings() {
               />
             </div>
           </div>
-          <Button
-            onClick={() => create.mutate()}
-            disabled={create.isPending || !phrase.trim() || !category.trim()}
-            data-testid="button-add-mapping"
-          >
-            <Plus className="h-4 w-4 mr-1" />
-            {create.isPending ? "Adding…" : "Add mapping"}
-          </Button>
+          <div className="flex flex-wrap items-center gap-2">
+            <Button
+              onClick={() => create.mutate()}
+              disabled={create.isPending || !phrase.trim() || !category.trim()}
+              data-testid="button-add-mapping"
+            >
+              <Plus className="h-4 w-4 mr-1" />
+              {create.isPending ? "Adding…" : "Add mapping"}
+            </Button>
+            <Button
+              type="button"
+              variant="outline"
+              onClick={() => previewMatchesMutation.mutate(phrase)}
+              disabled={previewMatchesMutation.isPending || !phrase.trim()}
+              data-testid="button-preview-matches"
+              title="Replay this phrase against your recent cancellation history without saving the mapping"
+            >
+              {previewMatchesMutation.isPending
+                ? "Checking matches…"
+                : "Preview matches"}
+            </Button>
+          </div>
+          {previewMatches && previewMatches.phrase === phrase.trim() && (
+            <div
+              className="rounded-md border p-3 text-sm space-y-2"
+              data-testid="preview-matches-result"
+            >
+              {previewMatches.matchCount === 0 ? (
+                <p data-testid="preview-matches-empty">
+                  No cancellations in the last {previewMatches.days} days
+                  contain{" "}
+                  <span className="font-mono text-xs bg-muted px-1 py-0.5 rounded">
+                    {previewMatches.phrase}
+                  </span>
+                  . Saving this mapping won't change any past categorisations,
+                  but it'll catch future ones.
+                </p>
+              ) : (
+                <>
+                  <div className="flex flex-wrap items-center gap-2">
+                    <Badge
+                      variant="default"
+                      data-testid="preview-matches-count"
+                    >
+                      {previewMatches.matchCount} cancellation
+                      {previewMatches.matchCount === 1 ? "" : "s"}
+                    </Badge>
+                    <span className="text-muted-foreground">
+                      across{" "}
+                      <span data-testid="preview-matches-distinct">
+                        {previewMatches.distinctReasonCount}
+                      </span>{" "}
+                      distinct reason
+                      {previewMatches.distinctReasonCount === 1 ? "" : "s"} in
+                      the last {previewMatches.days} days would have matched{" "}
+                      <span className="font-mono text-xs bg-muted px-1 py-0.5 rounded">
+                        {previewMatches.phrase}
+                      </span>
+                      .
+                    </span>
+                  </div>
+                  {previewMatches.sample.length > 0 && (
+                    <div className="space-y-1">
+                      <p className="text-xs uppercase tracking-wide text-muted-foreground">
+                        Sample reasons
+                      </p>
+                      <ul className="space-y-1">
+                        {previewMatches.sample.map((s, idx) => (
+                          <li
+                            key={`${s.reason}-${idx}`}
+                            className="flex items-start gap-2"
+                            data-testid={`preview-matches-sample-${idx}`}
+                          >
+                            <Badge
+                              variant="secondary"
+                              className="shrink-0"
+                              data-testid={`preview-matches-sample-count-${idx}`}
+                            >
+                              ×{s.count}
+                            </Badge>
+                            <span className="font-mono text-xs break-words">
+                              {s.reason}
+                            </span>
+                            <span className="ml-auto text-xs text-muted-foreground whitespace-nowrap">
+                              {formatLastSeen(s.lastSeenAt)}
+                            </span>
+                          </li>
+                        ))}
+                      </ul>
+                      {previewMatches.distinctReasonCount >
+                        previewMatches.sample.length && (
+                        <p className="text-xs text-muted-foreground">
+                          …and{" "}
+                          {previewMatches.distinctReasonCount -
+                            previewMatches.sample.length}{" "}
+                          more distinct reason
+                          {previewMatches.distinctReasonCount -
+                            previewMatches.sample.length ===
+                          1
+                            ? ""
+                            : "s"}{" "}
+                          not shown.
+                        </p>
+                      )}
+                    </div>
+                  )}
+                  <p className="text-xs text-muted-foreground">
+                    Preview only — no mapping has been saved yet.
+                  </p>
+                </>
+              )}
+            </div>
+          )}
         </CardContent>
       </Card>
 

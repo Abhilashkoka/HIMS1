@@ -145,6 +145,7 @@ import {
   type BulkRowInput as CancellationBulkRowInput,
   listUnmappedRecentReasons,
   getMappingUsageStats,
+  previewPhraseMatches,
 } from "../services/public-api/cancellation-categories";
 import { bootstrapPatientBillsIndexes } from "../services/public-api/bills-indexes";
 import { bootstrapVisitsPatientsIndexes } from "../services/public-api/visits-patients-indexes";
@@ -3524,6 +3525,62 @@ router.get(
       days,
     });
     res.json(result);
+  }
+);
+
+// Admin "preview matches" affordance on the Add mapping form: given a
+// candidate phrase, replay it against the org's recent cancel reasons
+// and report how many would have matched (with a small sample). Lets
+// admins iterate on phrasing — catch a too-broad phrase that would
+// accidentally bucket dozens of unrelated reasons — *before* committing
+// the mapping. Read-only; never writes a mapping. Uses the exact same
+// case-insensitive substring rule as the live categoriser so the
+// preview is faithful.
+router.post(
+  "/public-api/cancellation-mappings/preview-matches",
+  requireAuth,
+  requireRole("org_admin", "super_admin"),
+  async (req, res) => {
+    const phrase = String(req.body?.phrase ?? "");
+    if (!phrase.trim()) {
+      res.status(400).json({ error: "phrase required" });
+      return;
+    }
+    const daysRaw = req.body?.days;
+    const sampleRaw = req.body?.sampleLimit;
+    const days =
+      daysRaw === undefined || daysRaw === null ? undefined : Number(daysRaw);
+    const sampleLimit =
+      sampleRaw === undefined || sampleRaw === null
+        ? undefined
+        : Number(sampleRaw);
+    if (
+      daysRaw !== undefined &&
+      daysRaw !== null &&
+      !Number.isFinite(days)
+    ) {
+      res.status(400).json({ error: "invalid days" });
+      return;
+    }
+    if (
+      sampleRaw !== undefined &&
+      sampleRaw !== null &&
+      !Number.isFinite(sampleLimit)
+    ) {
+      res.status(400).json({ error: "invalid sampleLimit" });
+      return;
+    }
+    try {
+      const result = await previewPhraseMatches({
+        orgId: orgIdOf(req),
+        phrase,
+        days,
+        sampleLimit,
+      });
+      res.json(result);
+    } catch (e) {
+      res.status(400).json({ error: (e as Error).message || "invalid phrase" });
+    }
   }
 );
 

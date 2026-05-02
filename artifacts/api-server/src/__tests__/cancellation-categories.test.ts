@@ -73,11 +73,19 @@ vi.mock("@workspace/db", () => ({
         upper.includes("FROM PATIENT_BILLS") &&
         upper.includes("LOWER(TRIM(CANCELLATION_REASON))")
       ) {
-        // Aggregation params (in order): orgId, days. The candidate-pool
-        // LIMIT is inlined into the SQL and not bound, so it's not in
-        // `params`.
+        // Two callers share this aggregation shape:
+        //  - listUnmappedRecentReasons → params: orgId, days
+        //  - previewPhraseMatches      → params: orgId, days, phraseLower
+        // Both bind the candidate-pool LIMIT inline, so it's never in
+        // `params`. Detect the preview variant by the presence of a
+        // POSITION(...) substring filter, which the unmapped query
+        // never emits.
+        const hasPositionFilter = upper.includes("POSITION(?");
         const orgId = Number(params[0]);
         const days = Number(params[1]);
+        const phraseLower = hasPositionFilter
+          ? String(params[2] ?? "").toLowerCase()
+          : null;
         const cutoff = Date.now() - days * 24 * 60 * 60 * 1000;
         const groups = new Map<
           string,
@@ -90,6 +98,12 @@ vi.mock("@workspace/db", () => ({
           if (b.cancelled_at.getTime() < cutoff) continue;
           const reason = (b.cancellation_reason ?? "").trim();
           if (!reason) continue;
+          if (
+            phraseLower !== null &&
+            !(b.cancellation_reason ?? "").toLowerCase().includes(phraseLower)
+          ) {
+            continue;
+          }
           const key = reason.toLowerCase();
           const at = b.cancelled_at.getTime();
           const existing = groups.get(key);
@@ -106,15 +120,20 @@ vi.mock("@workspace/db", () => ({
             }
           }
         }
-        const rows = Array.from(groups.entries())
+        const sortedRows = Array.from(groups.entries())
           .map(([, v]) => ({
             key: v.display.toLowerCase(),
             display_reason: v.display,
             count: v.count,
             last_seen_at: new Date(v.lastAt).toISOString(),
           }))
-          .sort((a, b) => b.count - a.count || b.last_seen_at.localeCompare(a.last_seen_at))
-          .slice(0, 200);
+          .sort((a, b) => b.count - a.count || b.last_seen_at.localeCompare(a.last_seen_at));
+        // Only the unmapped query inlines a LIMIT 200 candidate-pool cap;
+        // the preview query returns every matching reason so the
+        // matchCount sum is exact.
+        const rows = upper.includes("LIMIT 200")
+          ? sortedRows.slice(0, 200)
+          : sortedRows;
         return { rows };
       }
       if (upper.startsWith("INSERT INTO CANCELLATION_CATEGORY_MAPPINGS")) {
@@ -230,6 +249,7 @@ import {
   bulkPreviewCancellationMatches,
   listUnmappedRecentReasons,
   getMappingUsageStats,
+  previewPhraseMatches,
   validateCategory,
   validatePhrase,
   bulkUpsertMappings,
@@ -936,6 +956,173 @@ describe("cancellation-categories", () => {
       await deleteMapping(7, m.id);
       r = await getMappingUsageStats({ orgId: 7 });
       expect(r.rows).toEqual([]);
+    });
+  });
+
+  describe("previewPhraseMatches", () => {
+    it("returns zero matches when no recent cancellations contain the phrase", async () => {
+      seedBill({ orgId: 7, reason: "duplicate bill", cancelledDaysAgo: 1 });
+      seedBill({ orgId: 7, reason: "appointment cancelled", cancelledDaysAgo: 2 });
+      const r = await previewPhraseMatches({ orgId: 7, phrase: "walked out" });
+      expect(r.matchCount).toBe(0);
+      expect(r.distinctReasonCount).toBe(0);
+      expect(r.sample).toEqual([]);
+      expect(r.phrase).toBe("walked out");
+      expect(r.days).toBe(30);
+      expect(r.sampleLimit).toBe(5);
+    });
+
+    it("counts every matching cancellation and groups by reason", async () => {
+      // Three rows that all match "walked out" — two share the same
+      // casing, the third differs only by case so they all collapse into
+      // one sample row but the matchCount stays at 3.
+      seedBill({ orgId: 7, reason: "PT walked out before billing", cancelledDaysAgo: 1 });
+      seedBill({ orgId: 7, reason: "PT walked out before billing", cancelledDaysAgo: 2 });
+      seedBill({ orgId: 7, reason: "patient WALKED OUT mid-visit", cancelledDaysAgo: 3 });
+      // A non-matching row should be ignored.
+      seedBill({ orgId: 7, reason: "duplicate bill", cancelledDaysAgo: 1 });
+      const r = await previewPhraseMatches({ orgId: 7, phrase: "walked out" });
+      expect(r.matchCount).toBe(3);
+      expect(r.distinctReasonCount).toBe(2);
+      expect(r.sample).toHaveLength(2);
+      // Highest-count reason first.
+      expect(r.sample[0]!.reason).toBe("PT walked out before billing");
+      expect(r.sample[0]!.count).toBe(2);
+      expect(r.sample[1]!.count).toBe(1);
+    });
+
+    it("matches case-insensitively to mirror the live categoriser", async () => {
+      seedBill({ orgId: 7, reason: "Bill RE-Billed by mistake", cancelledDaysAgo: 1 });
+      const r = await previewPhraseMatches({ orgId: 7, phrase: "re-billed" });
+      expect(r.matchCount).toBe(1);
+      // And the same phrase typed in different casing should produce the
+      // identical match — the live matcher lower-cases both sides.
+      const r2 = await previewPhraseMatches({ orgId: 7, phrase: "RE-BILLED" });
+      expect(r2.matchCount).toBe(1);
+    });
+
+    it("excludes bills outside the time window, in other orgs, or not cancelled", async () => {
+      seedBill({ orgId: 7, reason: "PT walked out", cancelledDaysAgo: 60 });
+      seedBill({ orgId: 9, reason: "PT walked out", cancelledDaysAgo: 1 });
+      seedBill({
+        orgId: 7,
+        reason: "PT walked out",
+        cancelledDaysAgo: 1,
+        isCancelled: false,
+      });
+      seedBill({ orgId: 7, reason: "PT walked out yesterday", cancelledDaysAgo: 1 });
+      const r = await previewPhraseMatches({ orgId: 7, phrase: "walked out" });
+      expect(r.matchCount).toBe(1);
+      expect(r.sample[0]!.reason).toBe("PT walked out yesterday");
+    });
+
+    it("respects a wider days window when requested", async () => {
+      seedBill({ orgId: 7, reason: "old walked out reason", cancelledDaysAgo: 60 });
+      const r = await previewPhraseMatches({
+        orgId: 7,
+        phrase: "walked out",
+        days: 90,
+      });
+      expect(r.matchCount).toBe(1);
+      expect(r.days).toBe(90);
+    });
+
+    it("caps the sample to sampleLimit but keeps the full match counts", async () => {
+      // 8 distinct reasons, all containing "walked out".
+      for (let i = 0; i < 8; i++) {
+        seedBill({
+          orgId: 7,
+          reason: `walked out variation ${i}`,
+          cancelledDaysAgo: 1,
+        });
+      }
+      const r = await previewPhraseMatches({
+        orgId: 7,
+        phrase: "walked out",
+        sampleLimit: 3,
+      });
+      expect(r.matchCount).toBe(8);
+      expect(r.distinctReasonCount).toBe(8);
+      expect(r.sample).toHaveLength(3);
+      expect(r.sampleLimit).toBe(3);
+    });
+
+    it("clamps absurd days/sampleLimit inputs to safe bounds", async () => {
+      seedBill({ orgId: 7, reason: "walked out", cancelledDaysAgo: 1 });
+      const tooSmall = await previewPhraseMatches({
+        orgId: 7,
+        phrase: "walked out",
+        days: -5,
+        sampleLimit: 0,
+      });
+      expect(tooSmall.days).toBe(1);
+      expect(tooSmall.sampleLimit).toBe(1);
+
+      const tooBig = await previewPhraseMatches({
+        orgId: 7,
+        phrase: "walked out",
+        days: 9999,
+        sampleLimit: 9999,
+      });
+      expect(tooBig.days).toBe(365);
+      expect(tooBig.sampleLimit).toBe(25);
+    });
+
+    it("rejects empty / whitespace-only phrases without hitting the DB", async () => {
+      await expect(
+        previewPhraseMatches({ orgId: 7, phrase: "" }),
+      ).rejects.toThrow(/required/);
+      await expect(
+        previewPhraseMatches({ orgId: 7, phrase: "   " }),
+      ).rejects.toThrow(/required/);
+    });
+
+    it("rejects phrases longer than the validation cap", async () => {
+      await expect(
+        previewPhraseMatches({ orgId: 7, phrase: "x".repeat(201) }),
+      ).rejects.toThrow(/too long/);
+    });
+
+    it("does not write a mapping (read-only)", async () => {
+      seedBill({ orgId: 7, reason: "walked out", cancelledDaysAgo: 1 });
+      const before = await listMappings(7);
+      await previewPhraseMatches({ orgId: 7, phrase: "walked out" });
+      const after = await listMappings(7);
+      expect(after).toEqual(before);
+      expect(after).toHaveLength(0);
+    });
+
+    it("produces a count consistent with what lookupCancellationCategoryFromMappings would do for each reason", async () => {
+      // Sanity-check that the preview agrees with the live matcher on a
+      // mix of edge-case reasons (extra whitespace, mixed case,
+      // substring match in the middle of a longer reason).
+      const reasons = [
+        "  PT walked out before billing  ",
+        "patient WALKED OUT mid-visit",
+        "PT eventually walked out, no charge",
+        "duplicate bill",
+        "appointment cancelled",
+      ];
+      for (const r of reasons) {
+        seedBill({ orgId: 7, reason: r, cancelledDaysAgo: 1 });
+      }
+      // A mapping must exist for `lookupCancellationCategoryFromMappings`
+      // to find a hit — wire one up that uses the same phrase.
+      await createMapping({
+        orgId: 7,
+        phrase: "walked out",
+        category: "walked_out",
+      });
+      const preview = await previewPhraseMatches({
+        orgId: 7,
+        phrase: "walked out",
+      });
+      let liveMatches = 0;
+      for (const r of reasons) {
+        const cat = await lookupCancellationCategoryFromMappings(7, r);
+        if (cat === "walked_out") liveMatches++;
+      }
+      expect(preview.matchCount).toBe(liveMatches);
     });
   });
 });
