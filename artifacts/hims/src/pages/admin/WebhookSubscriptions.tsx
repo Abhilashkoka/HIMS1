@@ -18,6 +18,7 @@ import { Badge } from "@/components/ui/badge";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { Checkbox } from "@/components/ui/checkbox";
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
+import { ConflictDiffDialog, type ConflictDiffField } from "@/components/ConflictDiffDialog";
 import {
   AlertDialog,
   AlertDialogAction,
@@ -15657,279 +15658,87 @@ export default function WebhookSubscriptions() {
         dialog intentionally suppresses Escape / outside-click
         dismiss: the only way to close it is to choose "Use theirs"
         or "Keep mine" so neither edit is lost by accident.
+
+        Task #383 — both this dialog and the Default-view collision
+        dialog below are thin wrappers around the shared
+        ConflictDiffDialog component (3-column diff grid, per-row
+        mine/theirs toggles, merge-hint footer, Use theirs / Save
+        merged / Keep mine buttons). They differ only in the field
+        list (saved-view excludes pageSize) and the resolver
+        callbacks. The bulk-reset row is gated on showBulkReset so
+        the saved-view dialog keeps its Task #379 affordance and the
+        Default-view dialog keeps its slimmer footer.
       */}
-      <Dialog
-        open={staleViewConflict !== null}
-        onOpenChange={(open) => {
-          // Block silent dismiss — both Esc and outside-click are
-          // already prevented below, but onOpenChange also fires for
-          // Radix's internal close paths (e.g. focus-trap escape).
-          // Keep the modal open until the admin makes an explicit
-          // choice so we never silently lose either edit.
-          if (!open) return;
-        }}
-      >
-        <DialogContent
-          data-testid="dialog-saved-view-conflict"
-          onEscapeKeyDown={(e) => e.preventDefault()}
-          onPointerDownOutside={(e) => e.preventDefault()}
-          onInteractOutside={(e) => e.preventDefault()}
-        >
-          <DialogHeader>
-            <DialogTitle>View was updated elsewhere</DialogTitle>
-            <DialogDescription>
-              {staleViewConflict ? (
+      {(() => {
+        const sortLabel = (s: SavedView["subSort"]): string => {
+          switch (s) {
+            case "bytes_desc": return "Storage size, largest first";
+            case "bytes_asc": return "Storage size, smallest first";
+            case "rows_desc": return "Row count, largest first";
+            case "rows_asc": return "Row count, smallest first";
+            case "url_asc": return "URL, A→Z";
+            case "url_desc": return "URL, Z→A";
+            case "branch_asc": return "Branch, A→Z";
+            case "branch_desc": return "Branch, Z→A";
+            case "events_asc": return "Event count, fewest first";
+            case "events_desc": return "Event count, most first";
+            default: return "Default";
+          }
+        };
+        const dash = (v: string): string => (v.trim() === "" ? "—" : v);
+        const pending = staleViewConflict?.pending;
+        const current = staleViewConflict?.current;
+        const fields: ConflictDiffField[] = pending && current ? [
+          {
+            key: "sort",
+            label: "Sort",
+            mine: sortLabel(pending.subSort),
+            theirs: sortLabel(current.subSort),
+          },
+          {
+            key: "minMb",
+            label: "Min storage (MB)",
+            mine: dash(pending.minMb),
+            theirs: dash(current.minMb),
+          },
+          {
+            key: "minRows",
+            label: "Min rows",
+            mine: dash(pending.minRows),
+            theirs: dash(current.minRows),
+          },
+          {
+            key: "subUrlQuery",
+            label: "URL contains",
+            mine: dash(pending.subUrlQuery),
+            theirs: dash(current.subUrlQuery),
+          },
+        ] : [];
+        return (
+          <ConflictDiffDialog
+            open={staleViewConflict !== null}
+            testIdPrefix="saved-view-conflict"
+            title="View was updated elsewhere"
+            description={
+              pending ? (
                 <>
-                  "{staleViewConflict.pending.name}" changed in another tab
-                  while you were editing. Pick which version to keep — your
-                  edit is still here until you decide.
+                  "{pending.name}" changed in another tab while you were
+                  editing. Pick which version to keep — your edit is still
+                  here until you decide.
                 </>
-              ) : null}
-            </DialogDescription>
-          </DialogHeader>
-          {staleViewConflict ? (() => {
-            // Inline diff renderer (kept inside the dialog so it can
-            // close over the SavedView interface defined inside this
-            // component). Each row shows one filter field; rows where
-            // the two sides agree are de-emphasised so the differing
-            // fields pop visually.
-            const sortLabel = (s: SavedView["subSort"]): string => {
-              switch (s) {
-                case "bytes_desc": return "Storage size, largest first";
-                case "bytes_asc": return "Storage size, smallest first";
-                case "rows_desc": return "Row count, largest first";
-                case "rows_asc": return "Row count, smallest first";
-                case "url_asc": return "URL, A→Z";
-                case "url_desc": return "URL, Z→A";
-                case "branch_asc": return "Branch, A→Z";
-                case "branch_desc": return "Branch, Z→A";
-                case "events_asc": return "Event count, fewest first";
-                case "events_desc": return "Event count, most first";
-                default: return "Default";
-              }
-            };
-            const dash = (v: string): string => (v.trim() === "" ? "—" : v);
-            const { pending, current } = staleViewConflict;
-            const fields: Array<{
-              key: string;
-              label: string;
-              mine: string;
-              theirs: string;
-            }> = [
-              {
-                key: "sort",
-                label: "Sort",
-                mine: sortLabel(pending.subSort),
-                theirs: sortLabel(current.subSort),
-              },
-              {
-                key: "minMb",
-                label: "Min storage (MB)",
-                mine: dash(pending.minMb),
-                theirs: dash(current.minMb),
-              },
-              {
-                key: "minRows",
-                label: "Min rows",
-                mine: dash(pending.minRows),
-                theirs: dash(current.minRows),
-              },
-              {
-                key: "subUrlQuery",
-                label: "URL contains",
-                mine: dash(pending.subUrlQuery),
-                theirs: dash(current.subUrlQuery),
-              },
-            ];
-            const anyDiff = fields.some((f) => f.mine !== f.theirs);
-            return (
-              <div
-                className="rounded-md border border-input"
-                data-testid="saved-view-conflict-diff"
-              >
-                <div className="grid grid-cols-[minmax(0,1fr)_minmax(0,1fr)_minmax(0,1fr)] gap-px bg-muted text-xs font-medium">
-                  <div className="bg-background px-3 py-2">Field</div>
-                  <div className="bg-background px-3 py-2">Your edit</div>
-                  <div className="bg-background px-3 py-2">Other tab</div>
-                </div>
-                {fields.map((f) => {
-                  const differs = f.mine !== f.theirs;
-                  // Task #345 — per-row toggle. Only differing rows
-                  // need a choice; agreeing rows have nothing to pick
-                  // between, so we render them flat (and exclude them
-                  // from the merge map so a stray "theirs" wouldn't
-                  // do anything anyway). The choice defaults to
-                  // "mine" (seeded when the dialog opens) so an admin
-                  // who hits "Save merged" without touching the
-                  // toggles gets the same outcome as "Keep mine".
-                  const choice = mergeChoices[f.key] === "theirs" ? "theirs" : "mine";
-                  const setChoice = (next: "mine" | "theirs") => {
-                    setMergeChoices((prev) => ({ ...prev, [f.key]: next }));
-                  };
-                  return (
-                    <div
-                      key={f.key}
-                      className="grid grid-cols-[minmax(0,1fr)_minmax(0,1fr)_minmax(0,1fr)] gap-px bg-muted text-sm border-t border-input"
-                      data-testid={`saved-view-conflict-row-${f.key}`}
-                      data-differs={differs ? "true" : "false"}
-                      data-merge-choice={differs ? choice : undefined}
-                    >
-                      <div className="bg-background px-3 py-2 font-medium text-muted-foreground">
-                        {f.label}
-                      </div>
-                      <button
-                        type="button"
-                        disabled={!differs}
-                        onClick={() => setChoice("mine")}
-                        aria-pressed={differs ? choice === "mine" : undefined}
-                        className={
-                          differs
-                            ? choice === "mine"
-                              ? "bg-amber-100 dark:bg-amber-900/60 px-3 py-2 break-all text-left ring-2 ring-inset ring-amber-500 cursor-pointer"
-                              : "bg-amber-50/40 dark:bg-amber-950/20 px-3 py-2 break-all text-left text-muted-foreground hover:bg-amber-50 dark:hover:bg-amber-950/40 cursor-pointer"
-                            : "bg-background px-3 py-2 text-muted-foreground break-all text-left cursor-default"
-                        }
-                        title={
-                          differs
-                            ? choice === "mine"
-                              ? "Using your edit for this field. Click the other side to switch."
-                              : "Click to use your edit for this field."
-                            : "Both sides have the same value for this field."
-                        }
-                        data-testid={`saved-view-conflict-mine-${f.key}`}
-                        data-selected={differs ? (choice === "mine" ? "true" : "false") : undefined}
-                      >
-                        {f.mine}
-                      </button>
-                      <button
-                        type="button"
-                        disabled={!differs}
-                        onClick={() => setChoice("theirs")}
-                        aria-pressed={differs ? choice === "theirs" : undefined}
-                        className={
-                          differs
-                            ? choice === "theirs"
-                              ? "bg-amber-100 dark:bg-amber-900/60 px-3 py-2 break-all text-left ring-2 ring-inset ring-amber-500 cursor-pointer"
-                              : "bg-amber-50/40 dark:bg-amber-950/20 px-3 py-2 break-all text-left text-muted-foreground hover:bg-amber-50 dark:hover:bg-amber-950/40 cursor-pointer"
-                            : "bg-background px-3 py-2 text-muted-foreground break-all text-left cursor-default"
-                        }
-                        title={
-                          differs
-                            ? choice === "theirs"
-                              ? "Using the other tab's value for this field. Click your edit to switch back."
-                              : "Click to use the other tab's value for this field."
-                            : "Both sides have the same value for this field."
-                        }
-                        data-testid={`saved-view-conflict-theirs-${f.key}`}
-                        data-selected={differs ? (choice === "theirs" ? "true" : "false") : undefined}
-                      >
-                        {f.theirs}
-                      </button>
-                    </div>
-                  );
-                })}
-                {!anyDiff && (
-                  <div
-                    className="border-t border-input bg-background px-3 py-2 text-xs text-muted-foreground"
-                    data-testid="saved-view-conflict-no-diff"
-                  >
-                    Both versions have the same filter values, but the
-                    other tab saved them after you started editing.
-                  </div>
-                )}
-                {anyDiff && (
-                  // Task #379 — bulk reset of every differing row's
-                  // per-field choice. After toggling several rows the
-                  // admin may want a clean slate; clicking each one
-                  // back is tedious and easy to miss a row, leading
-                  // to a half-merged save. The two buttons rebuild
-                  // the mergeChoices map from scratch, seeding only
-                  // rows that ACTUALLY differ — identical rows stay
-                  // out of the map (they're rendered flat and the
-                  // commit path ignores them anyway, so a stray
-                  // entry would be a no-op but it'd still be wrong
-                  // shape-wise). Hidden when there's no diff because
-                  // there's nothing to reset and the buttons would
-                  // be a confusing no-op.
-                  <div
-                    className="border-t border-input bg-background px-3 py-2 flex flex-wrap items-center gap-2"
-                    data-testid="saved-view-conflict-bulk-reset"
-                  >
-                    <span className="text-xs text-muted-foreground mr-auto">
-                      Reset every differing row to one side:
-                    </span>
-                    <Button
-                      type="button"
-                      variant="outline"
-                      size="sm"
-                      onClick={() => {
-                        const next: Record<string, "mine" | "theirs"> = {};
-                        for (const f of fields) {
-                          if (f.mine !== f.theirs) next[f.key] = "mine";
-                        }
-                        setMergeChoices(next);
-                      }}
-                      data-testid="button-saved-view-conflict-reset-mine"
-                      title="Set every differing row back to your edit. Rows where both sides agree are left untouched."
-                    >
-                      Reset all to mine
-                    </Button>
-                    <Button
-                      type="button"
-                      variant="outline"
-                      size="sm"
-                      onClick={() => {
-                        const next: Record<string, "mine" | "theirs"> = {};
-                        for (const f of fields) {
-                          if (f.mine !== f.theirs) next[f.key] = "theirs";
-                        }
-                        setMergeChoices(next);
-                      }}
-                      data-testid="button-saved-view-conflict-reset-theirs"
-                      title="Set every differing row to the other tab's value. Rows where both sides agree are left untouched."
-                    >
-                      Reset all to theirs
-                    </Button>
-                  </div>
-                )}
-                {anyDiff && (
-                  <div
-                    className="border-t border-input bg-background px-3 py-2 text-xs text-muted-foreground"
-                    data-testid="saved-view-conflict-merge-hint"
-                  >
-                    Pick a side per row, then click Save merged to commit
-                    just those fields. Save merged uses the other tab's
-                    fresh save token, so neither edit is lost silently.
-                  </div>
-                )}
-              </div>
-            );
-          })() : null}
-          <DialogFooter className="gap-2 sm:gap-2">
-            <Button
-              variant="outline"
-              onClick={resolveStaleViewUseTheirs}
-              data-testid="button-saved-view-conflict-use-theirs"
-            >
-              Use theirs
-            </Button>
-            <Button
-              variant="outline"
-              onClick={resolveStaleViewMerge}
-              data-testid="button-saved-view-conflict-save-merged"
-              title="Save a merged result using whichever side you picked per row."
-            >
-              Save merged
-            </Button>
-            <Button
-              onClick={resolveStaleViewKeepMine}
-              data-testid="button-saved-view-conflict-keep-mine"
-            >
-              Keep mine
-            </Button>
-          </DialogFooter>
-        </DialogContent>
-      </Dialog>
+              ) : null
+            }
+            fields={fields}
+            mergeChoices={mergeChoices}
+            onMergeChoicesChange={setMergeChoices}
+            noDiffMessage="Both versions have the same filter values, but the other tab saved them after you started editing."
+            showBulkReset
+            onKeepMine={resolveStaleViewKeepMine}
+            onUseTheirs={resolveStaleViewUseTheirs}
+            onSaveMerged={resolveStaleViewMerge}
+          />
+        );
+      })()}
 
       {/*
         Task #346 — Default-view collision resolver. Renders when the
@@ -15941,219 +15750,92 @@ export default function WebhookSubscriptions() {
         toggles, three explicit resolve buttons. Esc + outside-click are
         suppressed so neither edit is silently lost.
       */}
-      <Dialog
-        open={staleDefaultViewConflict !== null}
-        onOpenChange={(open) => {
-          if (!open) return;
-        }}
-      >
-        <DialogContent
-          data-testid="dialog-default-view-conflict"
-          onEscapeKeyDown={(e) => e.preventDefault()}
-          onPointerDownOutside={(e) => e.preventDefault()}
-          onInteractOutside={(e) => e.preventDefault()}
-        >
-          <DialogHeader>
-            <DialogTitle>Default view was updated elsewhere</DialogTitle>
-            <DialogDescription>
-              Your personal default changed in another tab while you were
-              editing. Pick which version to keep — your edit is still here
-              until you decide.
-            </DialogDescription>
-          </DialogHeader>
-          {staleDefaultViewConflict ? (() => {
-            const sortLabel = (s: DefaultView["subSort"]): string => {
-              switch (s) {
-                case "bytes_desc": return "Storage size, largest first";
-                case "bytes_asc": return "Storage size, smallest first";
-                case "rows_desc": return "Row count, largest first";
-                case "rows_asc": return "Row count, smallest first";
-                case "url_asc": return "URL, A→Z";
-                case "url_desc": return "URL, Z→A";
-                case "branch_asc": return "Branch, A→Z";
-                case "branch_desc": return "Branch, Z→A";
-                case "events_asc": return "Event count, fewest first";
-                case "events_desc": return "Event count, most first";
-                default: return "Default";
-              }
-            };
-            const dash = (v: string): string => (v.trim() === "" ? "—" : v);
-            const { pending, current } = staleDefaultViewConflict;
-            // Treat a deleted server row as the diff-baseline empty
-            // bundle so the dialog still renders something coherent
-            // (otherwise every "theirs" cell would be blank with no
-            // hint that the row is gone).
-            const cur = current.view ?? {
+      {(() => {
+        const sortLabel = (s: DefaultView["subSort"]): string => {
+          switch (s) {
+            case "bytes_desc": return "Storage size, largest first";
+            case "bytes_asc": return "Storage size, smallest first";
+            case "rows_desc": return "Row count, largest first";
+            case "rows_asc": return "Row count, smallest first";
+            case "url_asc": return "URL, A→Z";
+            case "url_desc": return "URL, Z→A";
+            case "branch_asc": return "Branch, A→Z";
+            case "branch_desc": return "Branch, Z→A";
+            case "events_asc": return "Event count, fewest first";
+            case "events_desc": return "Event count, most first";
+            default: return "Default";
+          }
+        };
+        const dash = (v: string): string => (v.trim() === "" ? "—" : v);
+        const pending = staleDefaultViewConflict?.pending;
+        const current = staleDefaultViewConflict?.current;
+        // Treat a deleted server row as the diff-baseline empty
+        // bundle so the dialog still renders something coherent
+        // (otherwise every "theirs" cell would be blank with no
+        // hint that the row is gone).
+        const cur = pending
+          ? current?.view ?? {
               subSort: null as DefaultView["subSort"],
               minMb: "",
               minRows: "",
               subUrlQuery: "",
               pageSize: pending.pageSize,
-            };
-            const fields: Array<{
-              key: string;
-              label: string;
-              mine: string;
-              theirs: string;
-            }> = [
-              {
-                key: "sort",
-                label: "Sort",
-                mine: sortLabel(pending.subSort),
-                theirs: sortLabel(cur.subSort),
-              },
-              {
-                key: "minMb",
-                label: "Min storage (MB)",
-                mine: dash(pending.minMb),
-                theirs: dash(cur.minMb),
-              },
-              {
-                key: "minRows",
-                label: "Min rows",
-                mine: dash(pending.minRows),
-                theirs: dash(cur.minRows),
-              },
-              {
-                key: "subUrlQuery",
-                label: "URL contains",
-                mine: dash(pending.subUrlQuery),
-                theirs: dash(cur.subUrlQuery),
-              },
-              {
-                key: "pageSize",
-                label: "Page size",
-                mine: String(pending.pageSize),
-                theirs: String(cur.pageSize),
-              },
-            ];
-            const anyDiff = fields.some((f) => f.mine !== f.theirs);
-            return (
-              <div
-                className="rounded-md border border-input"
-                data-testid="default-view-conflict-diff"
-              >
-                <div className="grid grid-cols-[minmax(0,1fr)_minmax(0,1fr)_minmax(0,1fr)] gap-px bg-muted text-xs font-medium">
-                  <div className="bg-background px-3 py-2">Field</div>
-                  <div className="bg-background px-3 py-2">Your edit</div>
-                  <div className="bg-background px-3 py-2">Other tab</div>
-                </div>
-                {fields.map((f) => {
-                  const differs = f.mine !== f.theirs;
-                  const choice =
-                    defaultMergeChoices[f.key] === "theirs" ? "theirs" : "mine";
-                  const setChoice = (next: "mine" | "theirs") => {
-                    setDefaultMergeChoices((prev) => ({ ...prev, [f.key]: next }));
-                  };
-                  return (
-                    <div
-                      key={f.key}
-                      className="grid grid-cols-[minmax(0,1fr)_minmax(0,1fr)_minmax(0,1fr)] gap-px bg-muted text-sm border-t border-input"
-                      data-testid={`default-view-conflict-row-${f.key}`}
-                      data-differs={differs ? "true" : "false"}
-                      data-merge-choice={differs ? choice : undefined}
-                    >
-                      <div className="bg-background px-3 py-2 font-medium text-muted-foreground">
-                        {f.label}
-                      </div>
-                      <button
-                        type="button"
-                        disabled={!differs}
-                        onClick={() => setChoice("mine")}
-                        aria-pressed={differs ? choice === "mine" : undefined}
-                        className={
-                          differs
-                            ? choice === "mine"
-                              ? "bg-amber-100 dark:bg-amber-900/60 px-3 py-2 break-all text-left ring-2 ring-inset ring-amber-500 cursor-pointer"
-                              : "bg-amber-50/40 dark:bg-amber-950/20 px-3 py-2 break-all text-left text-muted-foreground hover:bg-amber-50 dark:hover:bg-amber-950/40 cursor-pointer"
-                            : "bg-background px-3 py-2 text-muted-foreground break-all text-left cursor-default"
-                        }
-                        title={
-                          differs
-                            ? choice === "mine"
-                              ? "Using your edit for this field. Click the other side to switch."
-                              : "Click to use your edit for this field."
-                            : "Both sides have the same value for this field."
-                        }
-                        data-testid={`default-view-conflict-mine-${f.key}`}
-                        data-selected={differs ? (choice === "mine" ? "true" : "false") : undefined}
-                      >
-                        {f.mine}
-                      </button>
-                      <button
-                        type="button"
-                        disabled={!differs}
-                        onClick={() => setChoice("theirs")}
-                        aria-pressed={differs ? choice === "theirs" : undefined}
-                        className={
-                          differs
-                            ? choice === "theirs"
-                              ? "bg-amber-100 dark:bg-amber-900/60 px-3 py-2 break-all text-left ring-2 ring-inset ring-amber-500 cursor-pointer"
-                              : "bg-amber-50/40 dark:bg-amber-950/20 px-3 py-2 break-all text-left text-muted-foreground hover:bg-amber-50 dark:hover:bg-amber-950/40 cursor-pointer"
-                            : "bg-background px-3 py-2 text-muted-foreground break-all text-left cursor-default"
-                        }
-                        title={
-                          differs
-                            ? choice === "theirs"
-                              ? "Using the other tab's value for this field. Click your edit to switch back."
-                              : "Click to use the other tab's value for this field."
-                            : "Both sides have the same value for this field."
-                        }
-                        data-testid={`default-view-conflict-theirs-${f.key}`}
-                        data-selected={differs ? (choice === "theirs" ? "true" : "false") : undefined}
-                      >
-                        {f.theirs}
-                      </button>
-                    </div>
-                  );
-                })}
-                {!anyDiff && (
-                  <div
-                    className="border-t border-input bg-background px-3 py-2 text-xs text-muted-foreground"
-                    data-testid="default-view-conflict-no-diff"
-                  >
-                    Both versions have the same values, but the other tab
-                    saved them after you started editing.
-                  </div>
-                )}
-                {anyDiff && (
-                  <div
-                    className="border-t border-input bg-background px-3 py-2 text-xs text-muted-foreground"
-                    data-testid="default-view-conflict-merge-hint"
-                  >
-                    Pick a side per row, then click Save merged to commit
-                    just those fields. Save merged uses the other tab's
-                    fresh save token, so neither edit is lost silently.
-                  </div>
-                )}
-              </div>
-            );
-          })() : null}
-          <DialogFooter className="gap-2 sm:gap-2">
-            <Button
-              variant="outline"
-              onClick={resolveStaleDefaultViewUseTheirs}
-              data-testid="button-default-view-conflict-use-theirs"
-            >
-              Use theirs
-            </Button>
-            <Button
-              variant="outline"
-              onClick={resolveStaleDefaultViewMerge}
-              data-testid="button-default-view-conflict-save-merged"
-              title="Save a merged result using whichever side you picked per row."
-            >
-              Save merged
-            </Button>
-            <Button
-              onClick={resolveStaleDefaultViewKeepMine}
-              data-testid="button-default-view-conflict-keep-mine"
-            >
-              Keep mine
-            </Button>
-          </DialogFooter>
-        </DialogContent>
-      </Dialog>
+            }
+          : null;
+        const fields: ConflictDiffField[] = pending && cur ? [
+          {
+            key: "sort",
+            label: "Sort",
+            mine: sortLabel(pending.subSort),
+            theirs: sortLabel(cur.subSort),
+          },
+          {
+            key: "minMb",
+            label: "Min storage (MB)",
+            mine: dash(pending.minMb),
+            theirs: dash(cur.minMb),
+          },
+          {
+            key: "minRows",
+            label: "Min rows",
+            mine: dash(pending.minRows),
+            theirs: dash(cur.minRows),
+          },
+          {
+            key: "subUrlQuery",
+            label: "URL contains",
+            mine: dash(pending.subUrlQuery),
+            theirs: dash(cur.subUrlQuery),
+          },
+          {
+            key: "pageSize",
+            label: "Page size",
+            mine: String(pending.pageSize),
+            theirs: String(cur.pageSize),
+          },
+        ] : [];
+        return (
+          <ConflictDiffDialog
+            open={staleDefaultViewConflict !== null}
+            testIdPrefix="default-view-conflict"
+            title="Default view was updated elsewhere"
+            description={
+              <>
+                Your personal default changed in another tab while you were
+                editing. Pick which version to keep — your edit is still here
+                until you decide.
+              </>
+            }
+            fields={fields}
+            mergeChoices={defaultMergeChoices}
+            onMergeChoicesChange={setDefaultMergeChoices}
+            noDiffMessage="Both versions have the same values, but the other tab saved them after you started editing."
+            onKeepMine={resolveStaleDefaultViewKeepMine}
+            onUseTheirs={resolveStaleDefaultViewUseTheirs}
+            onSaveMerged={resolveStaleDefaultViewMerge}
+          />
+        );
+      })()}
 
       <Dialog open={manageViewsOpen} onOpenChange={(open) => { if (!open) { setManageViewsOpen(false); setManageViewsError(null); setKeyboardDragOriginal(null); setKeyboardDragOrigIndex(null); setSrAnnouncement(""); setPinnedKeyboardDragOriginal(null); setPinnedKeyboardDragOrigIndex(null); setPinnedSrAnnouncement(""); setScrollToHiddenSharedOnOpen(false); setConfirmUnhideAllShared(false); setHistoryExpanded(false); } }}>
         <DialogContent
