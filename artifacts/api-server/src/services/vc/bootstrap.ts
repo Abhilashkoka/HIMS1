@@ -130,11 +130,16 @@ async function runVcDdl(): Promise<void> {
     CREATE INDEX IF NOT EXISTS vc_appt_status_idx ON vc_appointments(status);
     CREATE UNIQUE INDEX IF NOT EXISTS vc_appt_join_token_uq ON vc_appointments(join_token);
     CREATE INDEX IF NOT EXISTS vc_appt_slot_idx ON vc_appointments(slot_id);
-    -- Idempotent column add for installations whose vc_appointments row
-    -- pre-dates the public patient portal (Task #958). The column is
-    -- set when the patient enters the waiting room, "burning" the join
-    -- token so it can't be reused for a second session.
-    ALTER TABLE vc_appointments ADD COLUMN IF NOT EXISTS join_token_used_at TIMESTAMPTZ;
+    -- Idempotent column adds for installations whose vc_appointments row
+    -- pre-dates the public patient portal (Task #958) and the booking
+    -- flow (Task #957). join_token_used_at is set when the patient
+    -- enters the waiting room, burning the join token so it can not be
+    -- reused for a second session. ai_triage_flag mirrors the AI
+    -- urgency from vc_triage_forms so the admin appointment list can
+    -- colour-code without a JOIN.
+    ALTER TABLE vc_appointments
+      ADD COLUMN IF NOT EXISTS join_token_used_at TIMESTAMPTZ,
+      ADD COLUMN IF NOT EXISTS ai_triage_flag VARCHAR(25);
   `);
 
   // ── Public patient-portal OTP table (Task #958) ──
@@ -666,6 +671,28 @@ async function runVcDdl(): Promise<void> {
     CREATE INDEX IF NOT EXISTS vc_nlog_status_idx ON vc_notifications_log(status);
     CREATE INDEX IF NOT EXISTS vc_nlog_type_idx ON vc_notifications_log(notification_type);
     CREATE INDEX IF NOT EXISTS vc_nlog_org_branch_idx ON vc_notifications_log(org_id, branch_id);
+    -- Task #957: race-safe reminder dedup. enqueueIfNotSent() in
+    -- services/vc/notifications.ts uses
+    --   INSERT ... ON CONFLICT ON CONSTRAINT vc_notifications_log_appt_type_channel_uq
+    --   DO NOTHING
+    -- so two concurrent reminder-cron workers never enqueue the same
+    -- (appointment_id, notification_type, channel) tuple twice. The
+    -- partial index keeps the constraint scoped to rows that actually
+    -- have an appointment_id (the column is nullable for non-appointment
+    -- transactional notifications, e.g. password resets).
+    DO $$
+    BEGIN
+      IF NOT EXISTS (
+        SELECT 1 FROM pg_constraint WHERE conname = 'vc_notifications_log_appt_type_channel_uq'
+      ) THEN
+        BEGIN
+          ALTER TABLE vc_notifications_log
+            ADD CONSTRAINT vc_notifications_log_appt_type_channel_uq
+            UNIQUE (appointment_id, notification_type, channel);
+        EXCEPTION WHEN duplicate_table OR duplicate_object THEN NULL;
+        END;
+      END IF;
+    END$$;
   `);
 
   // ── Foreign-key constraints ──

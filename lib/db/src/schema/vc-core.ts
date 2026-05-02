@@ -82,8 +82,18 @@ export const vcAppointmentsTable = pgTable("vc_appointments", {
    * and the post-consult feedback form) reject further use of the
    * same token. Pre-waiting-room steps (triage, consent, OTP) do NOT
    * burn the token so the patient can navigate back/forward freely.
+   * Owned by the public patient portal (Task #958) / live-room task;
+   * the booking flow (Task #957) only writes the token, never burns it.
    */
   joinTokenUsedAt: timestamp("join_token_used_at", { withTimezone: true }),
+  /**
+   * AI triage urgency mirrored from vc_triage_forms.ai_urgency so the
+   * admin appointment list can colour-code without a JOIN. Written
+   * asynchronously by vcAiService.analyseTriageRisk after the patient
+   * submits the triage form. Null until the AI call completes.
+   * Values: low | medium | high | redirect_in_person.
+   */
+  aiTriageFlag: varchar("ai_triage_flag", { length: 25 }),
   cancelledAt: timestamp("cancelled_at", { withTimezone: true }),
   cancelReason: text("cancel_reason"),
   cancelledBy: integer("cancelled_by"),

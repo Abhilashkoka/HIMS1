@@ -30,6 +30,8 @@ import IpdModule from "@/pages/IpdModule";
 import Settings from "@/pages/Settings";
 import VcDashboard from "@/pages/VcDashboard";
 import VcSettings from "@/pages/VcSettings";
+import VcSchedule from "@/pages/VcSchedule";
+import VcAppointmentList from "@/pages/VcAppointmentList";
 import Consultation from "@/pages/Consultation";
 import Pathology from "@/pages/Pathology";
 import Radiology from "@/pages/Radiology";
@@ -157,6 +159,8 @@ function ProtectedRoutes() {
             <Route path="/tpa-insurance" component={TpaInsurance} />
             <Route path="/billing" component={Billing} />
             <Route path="/vc" component={VcDashboard} />
+            <Route path="/vc/schedule" component={VcSchedule} />
+            <Route path="/vc/appointments" component={VcAppointmentList} />
             <Route path="/vc/settings" component={VcSettings} />
             <Route path="/finance" component={Finance} />
             <Route path="/financial-reports" component={FinancialReports} />

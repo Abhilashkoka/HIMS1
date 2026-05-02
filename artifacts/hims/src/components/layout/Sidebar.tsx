@@ -122,7 +122,15 @@ const navigation: NavItem[] = [
   { i18nKey: "nav.referral", name: "Referral Mgmt", href: "/referral-management", icon: GitBranch },
   // VC addon — opt-in. Gated by MODULE_REGISTRY ("vc" defaultEnabled:false),
   // so this entry only renders when the org has the addon turned on.
-  { i18nKey: "nav.vc", name: "Virtual Consult", href: "/vc", icon: Video },
+  {
+    i18nKey: "nav.vc", name: "Virtual Consult", href: "/vc", icon: Video,
+    children: [
+      { i18nKey: "nav.vcDashboard", name: "Dashboard", href: "/vc" },
+      { i18nKey: "nav.vcSchedule", name: "Schedule", href: "/vc/schedule" },
+      { i18nKey: "nav.vcAppointments", name: "Appointments", href: "/vc/appointments" },
+      { i18nKey: "nav.vcSettings", name: "Settings", href: "/vc/settings" },
+    ],
+  },
   {
     i18nKey: "nav.crm", name: "CRM", href: "/crm", icon: Briefcase,
     children: [

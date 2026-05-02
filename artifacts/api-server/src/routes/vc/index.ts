@@ -2,6 +2,10 @@ import { Router } from "express";
 import { requireAuth } from "../../middleware/auth";
 import settingsRouter from "./settings";
 import aiLogsRouter from "./ai-logs";
+import slotsRouter from "./slots";
+import appointmentsRouter from "./appointments";
+import triageRouter from "./triage";
+import consentRouter from "./consent";
 import { ensureVcTables } from "../../services/vc/bootstrap";
 
 /**
@@ -13,20 +17,27 @@ import { ensureVcTables } from "../../services/vc/bootstrap";
  * `requireAuth` since the gate intentionally doesn't 401 on missing
  * tokens (so the gate's responsibility stays narrow).
  *
- * The `healthz` route exists today as a smoke test for the gate wiring;
- * future tasks will hang booking/session/AI/subscription/corporate routes
- * off this same router.
+ * Public token-gated routers (`triage`, `consent`) are mounted FIRST.
+ * They authenticate via the appointment's `joinToken` rather than a
+ * Bearer JWT, so they have no `requireAuth` middleware. The
+ * `vcFeatureGuard` upstream lets requests through when there's no
+ * Bearer header — that's the path patient-portal calls take.
  */
 const router = Router();
 
 router.get("/vc/healthz", requireAuth, async (_req, res) => {
-  // Touch the bootstrap so the first call also triggers DDL when the
-  // server has been up but the addon is freshly enabled.
   await ensureVcTables();
   res.json({ vc: "ok" });
 });
 
+// Public (token-gated) routers — no requireAuth.
+router.use(triageRouter);
+router.use(consentRouter);
+
+// Authenticated routers.
 router.use(settingsRouter);
 router.use(aiLogsRouter);
+router.use(slotsRouter);
+router.use(appointmentsRouter);
 
 export default router;

@@ -19,6 +19,7 @@ import pharmacy from "./pharmacy.manifest";
 import procedures from "./procedures.manifest";
 import radiology from "./radiology.manifest";
 import referral from "./referral.manifest";
+import vc from "./vc.manifest";
 
 export const ALL_MANIFESTS: RbacManifest[] = [
   admin,
@@ -35,4 +36,5 @@ export const ALL_MANIFESTS: RbacManifest[] = [
   procedures,
   radiology,
   referral,
+  vc,
 ];

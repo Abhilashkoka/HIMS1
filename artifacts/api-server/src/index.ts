@@ -72,6 +72,7 @@ import { bootstrapFinancialEntityIdColumns } from "./services/entity-id-bootstra
 import { bootstrapNarcoticTables } from "./services/narcotic-bootstrap";
 import { bootstrapCrmSeed } from "./services/crm-seed";
 import { startCrmSchedulers } from "./services/crm";
+import { startVcReminderScheduler } from "./services/vc/reminders";
 import { startAdminAlertDigestScheduler } from "./services/admin-alert-digest";
 import { startFinanceOverrideDigestScheduler } from "./services/finance-override-digest";
 import { startPurgerDigestScheduler } from "./services/webhook-purger-digest";
@@ -108,6 +109,7 @@ bootstrapFinancialEntityIdColumns().catch(e => console.error("[Financial Entity-
 bootstrapNarcoticTables().catch(e => console.error("[Narcotic Bootstrap] Failed:", e));
 bootstrapCrmSeed();
 startCrmSchedulers();
+startVcReminderScheduler();
 startAdminAlertDigestScheduler();
 startFinanceOverrideDigestScheduler();
 startPurgerDigestScheduler();
