@@ -391,6 +391,25 @@ let purgeHistoryRunsOverride:
     }
   | null = null;
 
+// Task #874: same per-test override but for the shared-view-events
+// purger's history endpoint. Lets the new shared-view-events
+// diagnostics-dialog test drive its own non-empty + mixed payload
+// independently from the delivery-body fixture above so the two
+// dialogs' tests don't accidentally share state.
+let sharedViewEventsPurgeHistoryRunsOverride:
+  | {
+      runs: Array<{
+        ranAt: string;
+        cleared: number;
+        durationMs: number;
+        status: "ok" | "error";
+        error: string | null;
+      }>;
+      cap: number;
+      batchCap: number;
+    }
+  | null = null;
+
 vi.mock("@/lib/authFetch", () => ({
   authFetch: vi.fn(async (url: string, init?: RequestInit) => {
     const json = (data: unknown, status = 200) =>
@@ -770,6 +789,14 @@ vi.mock("@/lib/authFetch", () => ({
       ) {
         return json(purgeHistoryRunsOverride);
       }
+      // Task #874: same hook for the shared-view-events purger so the
+      // mirror diagnostics-dialog test can drive its own fixture.
+      if (
+        sharedViewEventsPurgeHistoryRunsOverride &&
+        url.includes("/public-api/webhooks/shared-view-events/purge-history")
+      ) {
+        return json(sharedViewEventsPurgeHistoryRunsOverride);
+      }
       return json({ runs: [], cap: 0, batchCap: 0 });
     }
     // Org-admin only purger-digest activity card. Returns the same
@@ -957,6 +984,10 @@ describe("WebhookSubscriptions retention staleness", () => {
     // Task #264: clear the purge-history override so the diagnostics
     // dialog test's fixture doesn't leak into unrelated tests.
     purgeHistoryRunsOverride = null;
+    // Task #874: same reset for the shared-view-events purge-history
+    // override so the new mirror diagnostics-dialog test's fixture
+    // doesn't leak either.
+    sharedViewEventsPurgeHistoryRunsOverride = null;
   });
 
   it("shows a relative time alongside the absolute timestamp when the purger is healthy", async () => {
@@ -8891,6 +8922,7 @@ describe("Task #264: purge tick diagnostics dialog", () => {
     toastSpy.mockClear();
     mockedRoles.length = 0;
     purgeHistoryRunsOverride = null;
+    sharedViewEventsPurgeHistoryRunsOverride = null;
     if (prevResizeObserver === undefined) {
       delete (globalThis as { ResizeObserver?: unknown }).ResizeObserver;
     } else {
@@ -9018,6 +9050,240 @@ describe("Task #264: purge tick diagnostics dialog", () => {
     for (const row of failedRows) {
       expect(row).toHaveAttribute("data-status", "error");
     }
+  });
+
+  // ── Task #874 ────────────────────────────────────────────────────
+  // Mirror coverage for the new shared-view-events purger
+  // diagnostics dialog. Same structure as the delivery-body test
+  // above (open trigger → paginated table → failed-only filter)
+  // but driven through the new
+  //   /public-api/webhooks/shared-view-events/purge-history?limit=200
+  // fixture and the new
+  //   button-open-shared-view-events-purge-tick-diagnostics /
+  //   dialog-shared-view-events-purge-tick-diagnostics
+  // testid scope so we also pin that the two dialogs' testids
+  // don't collide.
+  it("opens a paginated diagnostics table for the shared-view-events purger and filters down to failed-only", async () => {
+    mockedRoles.push("org_admin");
+
+    // 60 ticks total → 3 pages at PURGE_DIAGNOSTICS_PAGE_SIZE = 25.
+    // Fail every 10th tick so the "Show failed ticks only" filter
+    // narrows to 6 rows, exactly as the delivery-body coverage does.
+    const runs = Array.from({ length: 60 }, (_, i) => ({
+      ranAt: new Date(NOW - (i + 1) * 60_000).toISOString(),
+      cleared: i % 10 === 0 ? 0 : 12,
+      durationMs: 50 + i,
+      status: (i % 10 === 0 ? "error" : "ok") as "ok" | "error",
+      error: i % 10 === 0 ? `shared-view tick #${i} failed` : null,
+    }));
+    sharedViewEventsPurgeHistoryRunsOverride = {
+      runs,
+      cap: 200,
+      // shared-view DELETE has no per-tick batch cap — keep the
+      // chart fixture consistent with the production payload.
+      batchCap: 0,
+    };
+
+    renderPage();
+
+    const openButton = await screen.findByTestId(
+      "button-open-shared-view-events-purge-tick-diagnostics",
+    );
+    fireEvent.click(openButton);
+
+    const dialog = await screen.findByTestId(
+      "dialog-shared-view-events-purge-tick-diagnostics",
+    );
+    expect(dialog).toBeInTheDocument();
+
+    await waitFor(() => {
+      expect(
+        within(dialog).getByTestId("text-shared-view-events-purge-diagnostics-page"),
+      ).toHaveTextContent("Page 1 of 3");
+    });
+    expect(
+      within(dialog).getByTestId(
+        "text-shared-view-events-purge-diagnostics-page-info",
+      ),
+    ).toHaveTextContent("Showing 1–25 of 60");
+    expect(
+      within(dialog).getByTestId(
+        "text-shared-view-events-purge-diagnostics-totals",
+      ),
+    ).toHaveTextContent("6 failed of 60 loaded");
+    expect(
+      within(dialog).getByTestId(
+        "text-shared-view-events-purge-diagnostics-error-0",
+      ),
+    ).toHaveTextContent("shared-view tick #0 failed");
+    expect(
+      within(dialog).getByTestId(
+        "row-shared-view-events-purge-diagnostics-0",
+      ),
+    ).toHaveAttribute("data-status", "error");
+
+    // Page through to verify the global-index testids tick over.
+    fireEvent.click(
+      within(dialog).getByTestId(
+        "button-shared-view-events-purge-diagnostics-next",
+      ),
+    );
+    await waitFor(() => {
+      expect(
+        within(dialog).getByTestId(
+          "text-shared-view-events-purge-diagnostics-page",
+        ),
+      ).toHaveTextContent("Page 2 of 3");
+    });
+    expect(
+      within(dialog).queryByTestId(
+        "row-shared-view-events-purge-diagnostics-0",
+      ),
+    ).not.toBeInTheDocument();
+    expect(
+      within(dialog).getByTestId(
+        "row-shared-view-events-purge-diagnostics-25",
+      ),
+    ).toBeInTheDocument();
+
+    // Failed-only filter narrows to the 6 failed ticks and disables
+    // both pagination buttons (under one page).
+    fireEvent.click(
+      within(dialog).getByTestId(
+        "checkbox-shared-view-events-purge-diagnostics-failed-only",
+      ),
+    );
+    await waitFor(() => {
+      expect(
+        within(dialog).getByTestId(
+          "text-shared-view-events-purge-diagnostics-page",
+        ),
+      ).toHaveTextContent("Page 1 of 1");
+    });
+    expect(
+      within(dialog).getByTestId(
+        "text-shared-view-events-purge-diagnostics-page-info",
+      ),
+    ).toHaveTextContent("Showing 1–6 of 6");
+    expect(
+      within(dialog).getByTestId(
+        "button-shared-view-events-purge-diagnostics-next",
+      ),
+    ).toBeDisabled();
+    expect(
+      within(dialog).getByTestId(
+        "button-shared-view-events-purge-diagnostics-prev",
+      ),
+    ).toBeDisabled();
+    const failedRows = within(dialog).getAllByTestId(
+      /^row-shared-view-events-purge-diagnostics-/,
+    );
+    expect(failedRows).toHaveLength(6);
+    for (const row of failedRows) {
+      expect(row).toHaveAttribute("data-status", "error");
+    }
+  });
+
+  // Task #874 — pins that the two dialogs' testids stay disjoint so a
+  // future refactor that accidentally drops the per-purger scope from
+  // either dialog's testids fails loudly here instead of silently
+  // double-matching across both. Both fixtures are seeded with a
+  // distinct first-row error message so the per-dialog assertion can
+  // distinguish them.
+  it("renders the delivery-body and shared-view-events diagnostics dialogs side-by-side without testid collisions", async () => {
+    mockedRoles.push("org_admin");
+
+    retentionStats = {
+      ...baseRetentionStats,
+      retentionDays: 30,
+      lastPurgeAt: new Date(NOW - 5 * 60_000).toISOString(),
+      lastPurgeCleared: 7,
+      purgeIntervalMs: 30 * 60_000,
+      purgedCount: 100,
+      totalDeliveries: 500,
+      recentTicks: [
+        {
+          ranAt: new Date(NOW - 60_000).toISOString(),
+          cleared: 7,
+          durationMs: 42,
+          success: true,
+        },
+      ],
+    };
+
+    purgeHistoryRunsOverride = {
+      runs: [
+        {
+          ranAt: new Date(NOW - 60_000).toISOString(),
+          cleared: 0,
+          durationMs: 11,
+          status: "error",
+          error: "delivery-body marker",
+        },
+      ],
+      cap: 200,
+      batchCap: 1000,
+    };
+    sharedViewEventsPurgeHistoryRunsOverride = {
+      runs: [
+        {
+          ranAt: new Date(NOW - 30_000).toISOString(),
+          cleared: 0,
+          durationMs: 22,
+          status: "error",
+          error: "shared-view marker",
+        },
+      ],
+      cap: 200,
+      batchCap: 0,
+    };
+
+    renderPage();
+
+    fireEvent.click(
+      await screen.findByTestId("button-open-purge-tick-diagnostics"),
+    );
+    fireEvent.click(
+      await screen.findByTestId(
+        "button-open-shared-view-events-purge-tick-diagnostics",
+      ),
+    );
+
+    const deliveryDialog = await screen.findByTestId(
+      "dialog-purge-tick-diagnostics",
+    );
+    const sharedDialog = await screen.findByTestId(
+      "dialog-shared-view-events-purge-tick-diagnostics",
+    );
+    expect(deliveryDialog).toBeInTheDocument();
+    expect(sharedDialog).toBeInTheDocument();
+    expect(deliveryDialog).not.toBe(sharedDialog);
+
+    await waitFor(() => {
+      expect(
+        within(deliveryDialog).getByTestId("text-purge-diagnostics-error-0"),
+      ).toHaveTextContent("delivery-body marker");
+    });
+    await waitFor(() => {
+      expect(
+        within(sharedDialog).getByTestId(
+          "text-shared-view-events-purge-diagnostics-error-0",
+        ),
+      ).toHaveTextContent("shared-view marker");
+    });
+
+    // Each dialog's error column is scoped to its own testid only —
+    // a regression that re-collapsed the scope would surface as a
+    // duplicate `text-purge-diagnostics-error-0` across both dialogs
+    // and either of these queries would fail.
+    expect(
+      within(sharedDialog).queryByTestId("text-purge-diagnostics-error-0"),
+    ).not.toBeInTheDocument();
+    expect(
+      within(deliveryDialog).queryByTestId(
+        "text-shared-view-events-purge-diagnostics-error-0",
+      ),
+    ).not.toBeInTheDocument();
   });
 });
 

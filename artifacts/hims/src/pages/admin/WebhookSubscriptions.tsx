@@ -1094,6 +1094,11 @@ function PurgeTickHistory({
         <PurgeTickDiagnosticsDialog
           open={diagnosticsOpen}
           onOpenChange={setDiagnosticsOpen}
+          endpoint="/public-api/webhooks/purge-history?limit=200"
+          queryKey={["public-api-webhook-purge-history-diagnostics"]}
+          dialogTitle="Purge tick diagnostics"
+          dialogDescriptionPrefix="Every recorded delivery-body purge tick, newest first."
+          testIdScope="purge"
         />
       ) : null}
     </div>
@@ -1113,14 +1118,46 @@ function PurgeTickHistory({
 // `enabled: open` so the heavier 200-row fetch doesn't fire until the
 // admin opens the dialog. When open, a 60s refetch keeps a recurring
 // failure visible without an explicit reload.
+//
+// Task #874 — generalised so the shared-view-events purger sub-card
+// can reuse the same dialog UI with its own endpoint and testid
+// scope. The two dialogs render side-by-side without testid
+// collisions because every testid is suffixed/prefixed by the
+// caller-supplied `testIdScope`.
 const PURGE_DIAGNOSTICS_PAGE_SIZE = 25;
 
 function PurgeTickDiagnosticsDialog({
   open,
   onOpenChange,
+  endpoint,
+  queryKey,
+  dialogTitle,
+  dialogDescriptionPrefix,
+  testIdScope,
 }: {
   open: boolean;
   onOpenChange: (open: boolean) => void;
+  // Backing fetch — the route must respond with the same shape the
+  // delivery-body endpoint does (`{ runs, cap, batchCap }`); both
+  // existing endpoints (`/public-api/webhooks/purge-history` and
+  // `/public-api/webhooks/shared-view-events/purge-history`) already
+  // do. The caller provides the full path including any query string
+  // so the dialog can stay agnostic to per-purger query knobs.
+  endpoint: string;
+  // Distinct React Query cache key per purger so opening one dialog
+  // doesn't invalidate (or reuse) the other's cached page.
+  queryKey: readonly unknown[];
+  dialogTitle: string;
+  // Sentence prefix surfacing what kind of tick this dialog lists.
+  // The dialog appends the rolling cap suffix ("Capped at the rolling
+  // history limit of N entries.") so callers don't have to repeat it.
+  dialogDescriptionPrefix: string;
+  // Slug folded into every testid (e.g. "purge" or
+  // "shared-view-events-purge"). Keeps both dialog instances'
+  // testids unique when they happen to be open at the same time and
+  // preserves the original delivery-body testids for the existing
+  // suite.
+  testIdScope: string;
 }) {
   const [failedOnly, setFailedOnly] = useState(false);
   const [page, setPage] = useState(1);
@@ -1136,8 +1173,8 @@ function PurgeTickDiagnosticsDialog({
     cap: number;
     batchCap: number;
   }>({
-    queryKey: ["public-api-webhook-purge-history-diagnostics"],
-    queryFn: () => jsonFetch("/public-api/webhooks/purge-history?limit=200"),
+    queryKey,
+    queryFn: () => jsonFetch(endpoint),
     enabled: open,
     refetchInterval: open ? 60_000 : false,
   });
@@ -1175,31 +1212,30 @@ function PurgeTickDiagnosticsDialog({
     <Dialog open={open} onOpenChange={onOpenChange}>
       <DialogContent
         className="max-w-3xl"
-        data-testid="dialog-purge-tick-diagnostics"
+        data-testid={`dialog-${testIdScope}-tick-diagnostics`}
       >
         <DialogHeader>
-          <DialogTitle>Purge tick diagnostics</DialogTitle>
+          <DialogTitle>{dialogTitle}</DialogTitle>
           <DialogDescription>
-            Every recorded delivery-body purge tick, newest first. Capped
-            at the rolling history limit
+            {dialogDescriptionPrefix} Capped at the rolling history limit
             {query.data?.cap ? ` of ${query.data.cap.toLocaleString()} entries` : ""}.
           </DialogDescription>
         </DialogHeader>
         <div className="flex items-center justify-between gap-3 flex-wrap">
           <label
             className="flex items-center gap-2 text-sm"
-            data-testid="label-purge-diagnostics-failed-only"
+            data-testid={`label-${testIdScope}-diagnostics-failed-only`}
           >
             <Checkbox
               checked={failedOnly}
               onCheckedChange={(v) => setFailedOnly(v === true)}
-              data-testid="checkbox-purge-diagnostics-failed-only"
+              data-testid={`checkbox-${testIdScope}-diagnostics-failed-only`}
             />
             Show failed ticks only
           </label>
           <div
             className="text-xs text-muted-foreground"
-            data-testid="text-purge-diagnostics-totals"
+            data-testid={`text-${testIdScope}-diagnostics-totals`}
           >
             {failedTotal} failed of {allRuns.length} loaded
           </div>
@@ -1207,21 +1243,21 @@ function PurgeTickDiagnosticsDialog({
         {query.isLoading ? (
           <p
             className="text-sm text-muted-foreground py-6 text-center"
-            data-testid="text-purge-diagnostics-loading"
+            data-testid={`text-${testIdScope}-diagnostics-loading`}
           >
             Loading purge tick history…
           </p>
         ) : query.isError ? (
           <p
             className="text-sm text-destructive py-6 text-center"
-            data-testid="text-purge-diagnostics-error"
+            data-testid={`text-${testIdScope}-diagnostics-error`}
           >
             Failed to load purge tick history.
           </p>
         ) : filtered.length === 0 ? (
           <p
             className="text-sm text-muted-foreground py-6 text-center"
-            data-testid="text-purge-diagnostics-empty"
+            data-testid={`text-${testIdScope}-diagnostics-empty`}
           >
             {failedOnly && allRuns.length > 0
               ? "No failed ticks in the retained window."
@@ -1230,7 +1266,7 @@ function PurgeTickDiagnosticsDialog({
         ) : (
           <div
             className="max-h-[50vh] overflow-auto border rounded-md"
-            data-testid="region-purge-diagnostics-table"
+            data-testid={`region-${testIdScope}-diagnostics-table`}
           >
             <table className="w-full text-xs">
               <thead className="bg-muted/50 sticky top-0">
@@ -1255,7 +1291,7 @@ function PurgeTickDiagnosticsDialog({
                     <tr
                       key={`${run.ranAt}-${globalIdx}`}
                       className="border-t border-border"
-                      data-testid={`row-purge-diagnostics-${globalIdx}`}
+                      data-testid={`row-${testIdScope}-diagnostics-${globalIdx}`}
                       data-status={run.status}
                     >
                       <td className="px-2 py-1.5 font-mono whitespace-nowrap">
@@ -1280,7 +1316,7 @@ function PurgeTickDiagnosticsDialog({
                       </td>
                       <td
                         className="px-2 py-1.5 text-destructive break-words max-w-[280px]"
-                        data-testid={`text-purge-diagnostics-error-${globalIdx}`}
+                        data-testid={`text-${testIdScope}-diagnostics-error-${globalIdx}`}
                       >
                         {failed ? run.error ?? "(no error message recorded)" : ""}
                       </td>
@@ -1294,7 +1330,7 @@ function PurgeTickDiagnosticsDialog({
         <DialogFooter className="flex items-center justify-between gap-3 sm:justify-between">
           <div
             className="text-xs text-muted-foreground"
-            data-testid="text-purge-diagnostics-page-info"
+            data-testid={`text-${testIdScope}-diagnostics-page-info`}
           >
             {filtered.length === 0
               ? "—"
@@ -1307,13 +1343,13 @@ function PurgeTickDiagnosticsDialog({
               size="sm"
               disabled={safePage <= 1}
               onClick={() => setPage((p) => Math.max(1, p - 1))}
-              data-testid="button-purge-diagnostics-prev"
+              data-testid={`button-${testIdScope}-diagnostics-prev`}
             >
               Previous
             </Button>
             <span
               className="text-xs text-muted-foreground"
-              data-testid="text-purge-diagnostics-page"
+              data-testid={`text-${testIdScope}-diagnostics-page`}
             >
               Page {safePage} of {totalPages}
             </span>
@@ -1323,7 +1359,7 @@ function PurgeTickDiagnosticsDialog({
               size="sm"
               disabled={safePage >= totalPages}
               onClick={() => setPage((p) => Math.min(totalPages, p + 1))}
-              data-testid="button-purge-diagnostics-next"
+              data-testid={`button-${testIdScope}-diagnostics-next`}
             >
               Next
             </Button>
@@ -1331,6 +1367,41 @@ function PurgeTickDiagnosticsDialog({
         </DialogFooter>
       </DialogContent>
     </Dialog>
+  );
+}
+
+// Task #874 — small wrapper that pairs the "View full history"
+// trigger with a configured `PurgeTickDiagnosticsDialog` for the
+// shared-view-events purger. The trigger and dialog state are kept
+// local so the giant WebhookSubscriptions component doesn't need yet
+// another `useState` threaded through it. The wrapper takes the
+// shared-view-events endpoint and a distinct testid scope so the two
+// dialogs (delivery-body + shared-view-events) can render
+// side-by-side without testid collisions.
+function SharedViewEventsPurgeDiagnostics() {
+  const [open, setOpen] = useState(false);
+  return (
+    <>
+      <Button
+        type="button"
+        variant="outline"
+        size="sm"
+        className="h-7 px-2 text-xs"
+        onClick={() => setOpen(true)}
+        data-testid="button-open-shared-view-events-purge-tick-diagnostics"
+      >
+        View full history
+      </Button>
+      <PurgeTickDiagnosticsDialog
+        open={open}
+        onOpenChange={setOpen}
+        endpoint="/public-api/webhooks/shared-view-events/purge-history?limit=200"
+        queryKey={["public-api-shared-view-events-purge-history-diagnostics"]}
+        dialogTitle="Shared-view events prune tick diagnostics"
+        dialogDescriptionPrefix="Every recorded shared-view-events prune tick, newest first."
+        testIdScope="shared-view-events-purge"
+      />
+    </>
   );
 }
 
@@ -10774,18 +10845,30 @@ export default function WebhookSubscriptions() {
                       <div className="flex items-center gap-2 text-xs font-medium uppercase tracking-wide text-muted-foreground">
                         <LineChartIcon className="h-3.5 w-3.5" /> Recent prune ticks
                       </div>
-                      {/* Task #504 — server-side export with an admin-
-                          picked date range so quarterly capacity-planning
-                          reviews aren't capped by the rolling 60-tick
-                          chart window. The button is enabled even when
-                          the chart hasn't loaded yet because the export
-                          hits its own endpoint, not the React Query
-                          state. */}
-                      <PurgeHistoryCsvExportButton
-                        endpoint="shared-view-events/purge-history.csv"
-                        filenamePrefix="shared-view-events-purge-history"
-                        testIdPrefix="shared-view-events-purge-history"
-                      />
+                      <div className="flex items-center gap-2">
+                        {/* Task #874 — full-history diagnostics dialog
+                            mirroring the one Task #264 added to the
+                            delivery-body sub-card. The chart above is
+                            intentionally lossy (no exact timestamps,
+                            no error message); admins debugging a
+                            recurring stall on the shared-view prune
+                            need a fuller view they can scroll, filter
+                            to failed-only, and page through the 200-
+                            row rolling cap. */}
+                        <SharedViewEventsPurgeDiagnostics />
+                        {/* Task #504 — server-side export with an admin-
+                            picked date range so quarterly capacity-planning
+                            reviews aren't capped by the rolling 60-tick
+                            chart window. The button is enabled even when
+                            the chart hasn't loaded yet because the export
+                            hits its own endpoint, not the React Query
+                            state. */}
+                        <PurgeHistoryCsvExportButton
+                          endpoint="shared-view-events/purge-history.csv"
+                          filenamePrefix="shared-view-events-purge-history"
+                          testIdPrefix="shared-view-events-purge-history"
+                        />
+                      </div>
                     </div>
                     {sharedViewEventsPurgeHistoryQuery.isLoading ? (
                       <p
