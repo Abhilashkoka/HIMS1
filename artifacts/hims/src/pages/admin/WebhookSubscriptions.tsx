@@ -7258,6 +7258,19 @@ export default function WebhookSubscriptions() {
   // single live region get coalesced or dropped by some readers.
   const [chipRowSrAnnouncementPersonal, setChipRowSrAnnouncementPersonal] = useState("");
   const [chipRowSrAnnouncementPinnedShared, setChipRowSrAnnouncementPinnedShared] = useState("");
+  // Task #391 — third bucket-scoped polite live region for the
+  // UNPINNED shared chip affordance. Unpinned shared chips have no
+  // per-user pin order so they aren't part of the keyboard-drag state
+  // machine the personal / pinned-shared buckets share, but org
+  // admins can still pick a focused unpinned chip up with Space (to
+  // pin-and-place it inline so the existing pinned-shared drag from
+  // Task #343 takes over for further reordering) or hop into the
+  // Manage views dialog with "m". Their announcements get their own
+  // region for the same reason the personal / pinned-shared regions
+  // were split (Task #491) — back-to-back updates on a single live
+  // region get coalesced or dropped by some readers, and the three
+  // affordances each have their own SR copy that mustn't collide.
+  const [chipRowSrAnnouncementUnpinnedShared, setChipRowSrAnnouncementUnpinnedShared] = useState("");
   // Task #319: per-user reorder of PINNED shared chips. Only chips the
   // caller has actually pinned are listed here — unpinned shared chips
   // have no per-user order. The original snapshot is held alongside so
@@ -12692,6 +12705,26 @@ export default function WebhookSubscriptions() {
               >
                 {chipRowSrAnnouncementPinnedShared}
               </div>
+              {/*
+                Task #391 — third polite live region for the
+                unpinned-shared chip affordance. Org admins can pin
+                a focused unpinned shared chip with Space (so the
+                existing pinned-shared keyboard drag from Task #343
+                picks up reordering on the next render) or open the
+                Manage views dialog with "m"; the resulting SR
+                narration lands here so it can't collide with a
+                concurrent personal- or pinned-shared-bucket
+                announcement in either of the regions above.
+              */}
+              <div
+                role="status"
+                aria-live="polite"
+                aria-atomic="true"
+                className="sr-only"
+                data-testid="sr-chip-row-unpinned-shared-announcement"
+              >
+                {chipRowSrAnnouncementUnpinnedShared}
+              </div>
               <span className="text-xs uppercase tracking-wide text-muted-foreground mr-1">
                 Saved views
               </span>
@@ -13123,6 +13156,45 @@ export default function WebhookSubscriptions() {
                   isChipKeyboardDraggable
                   && chipRowKeyboardDragName === v.name
                   && chipRowKeyboardDragKind === chipDragKind;
+                // Task #391 — unpinned shared chips have no per-user
+                // pin order, so they're not part of the keyboard-drag
+                // state machine the personal / pinned-shared buckets
+                // share. To keep the chip row's a11y story consistent
+                // with the other two buckets, expose a focusable
+                // affordance for org admins so a focused unpinned
+                // shared chip isn't a dead end on the keyboard:
+                //   - Space / Enter pin-and-place the chip inline
+                //     (flips the per-user pinned pref via the same
+                //     `sharedPrefMut` the Pin button uses, after which
+                //     the optimistic update lifts the chip into the
+                //     pinned-shared bucket and the existing Task #343
+                //     handler picks up Space/Arrow/Escape from there).
+                //   - "m" / "M" hops straight into the Manage views
+                //     dialog (the same `openManageViewsDialog` the
+                //     toolbar's Manage button calls) so admins who'd
+                //     rather reorder from the dialog can bypass the
+                //     in-row flow entirely.
+                // Gated on `isOrgAdmin` because the downstream pin-
+                // then-reorder flow is org-admin-only (the underlying
+                // pinned-reorder PUT is gated server-side too) — a
+                // branch admin focusing an unpinned shared chip would
+                // pin it but immediately hit the same "no in-row
+                // reorder" wall they have today, so the affordance
+                // would be misleading. The Pin button on the chip
+                // remains available to non-admins via mouse / Tab as
+                // before, so this gate doesn't strip any existing
+                // keyboard path.
+                const isChipUnpinnedSharedKeyboardActionable =
+                  isShared && !isPinned && isOrgAdmin;
+                // Combined focusability — used only for shared a11y
+                // affordances (tabIndex, role, focus-visible ring).
+                // The keyboard-drag-specific aria props (aria-pressed,
+                // aria-keyshortcuts, the Space/Arrow/Escape handler)
+                // still gate on the narrower `isChipKeyboardDraggable`
+                // so the personal / pinned-shared keyboard behaviour
+                // stays byte-equivalent.
+                const isChipKeyboardFocusable =
+                  isChipKeyboardDraggable || isChipUnpinnedSharedKeyboardActionable;
                 const sharedTitle = isShared
                   ? v.authorName
                     ? `Shared with org by ${v.authorName}`
@@ -13181,7 +13253,14 @@ export default function WebhookSubscriptions() {
                     ? isChipKeyboardGrabbed
                       ? `${sharedTitle}. Picked up — use Arrow Left/Right to move, Space to drop, Escape to cancel.`
                       : `${sharedTitle}. Drag to reorder pinned shared chips, or focus and press Space to pick up with the keyboard.`
-                    : undefined;
+                    : isChipUnpinnedSharedKeyboardActionable
+                      // Task #391: discoverable hint for org admins on
+                      // a focused unpinned shared chip — Space pins it
+                      // (after which the existing pinned-shared
+                      // keyboard drag takes over) and "m" hops to the
+                      // Manage views dialog.
+                      ? `${sharedTitle}. Focus and press Space to pin this view to the front of your row and start reordering, or press M to open Manage views.`
+                      : undefined;
                 return (
                   <span
                     key={`${v.scope ?? "user"}::${v.name}`}
@@ -13229,18 +13308,42 @@ export default function WebhookSubscriptions() {
                     } : undefined}
                     // Task #343: make the chip itself a focus target
                     // for pinned-shared chips so keyboard users can
-                    // tab to it and pick it up. Other chips stay
-                    // non-focusable to avoid adding extra tab stops
-                    // that aren't keyboard-actionable.
-                    tabIndex={isChipKeyboardDraggable ? 0 : undefined}
-                    role={isChipKeyboardDraggable ? "button" : undefined}
-                    aria-roledescription={isChipKeyboardDraggable
+                    // tab to it and pick it up. Task #377 extended
+                    // this to personal chips. Task #391 also makes
+                    // unpinned shared chips focusable for org admins
+                    // so the row's a11y story stays consistent — the
+                    // attributes below branch on the wider
+                    // `isChipKeyboardFocusable` for tabIndex/role and
+                    // the narrower `isChipKeyboardDraggable` for the
+                    // grab-specific aria props (aria-pressed,
+                    // aria-keyshortcuts) so personal / pinned-shared
+                    // semantics stay byte-equivalent. Other chips
+                    // stay non-focusable to avoid adding extra tab
+                    // stops that aren't keyboard-actionable.
+                    tabIndex={isChipKeyboardFocusable ? 0 : undefined}
+                    role={isChipKeyboardFocusable ? "button" : undefined}
+                    aria-roledescription={isChipKeyboardFocusable
                       ? (chipDragKind === "personal"
                           ? "draggable personal saved view"
-                          : "draggable pinned shared view")
+                          : chipDragKind === "pinned-shared"
+                            ? "draggable pinned shared view"
+                            // Task #391: unpinned shared chips aren't
+                            // draggable — the affordance is "pin and
+                            // place" — so the role description
+                            // mirrors the action rather than claiming
+                            // draggability.
+                            : "shared saved view, press Space to pin")
                       : undefined}
                     aria-pressed={isChipKeyboardDraggable ? isChipKeyboardGrabbed : undefined}
-                    aria-keyshortcuts={isChipKeyboardDraggable ? "Space Enter ArrowLeft ArrowRight Escape" : undefined}
+                    aria-keyshortcuts={isChipKeyboardDraggable
+                      ? "Space Enter ArrowLeft ArrowRight Escape"
+                      : isChipUnpinnedSharedKeyboardActionable
+                        // Task #391: unpinned shared chips publish a
+                        // narrower shortcut list (Space/Enter to pin,
+                        // M to open Manage views) — no Arrow/Escape
+                        // since there's nothing to move locally.
+                        ? "Space Enter M"
+                        : undefined}
                     aria-label={isChipKeyboardDraggable
                       ? (chipDragKind === "personal"
                           ? (isChipKeyboardGrabbed
@@ -13249,8 +13352,70 @@ export default function WebhookSubscriptions() {
                           : (isChipKeyboardGrabbed
                               ? `Pinned shared view ${v.name}, grabbed. Use Arrow Left and Arrow Right to move, Space to drop, Escape to cancel.`
                               : `Pinned shared view ${v.name}. Press Space to pick up and reorder with the arrow keys.`))
-                      : undefined}
-                    onKeyDown={isChipKeyboardDraggable ? (e) => {
+                      : isChipUnpinnedSharedKeyboardActionable
+                        // Task #391: unpinned shared chip label spells
+                        // out both affordances so screen-reader users
+                        // discover them on focus without having to
+                        // hover the title attribute.
+                        ? `Shared saved view ${v.name}. Press Space to pin to the front of your row and start reordering, or press M to open Manage views.`
+                        : undefined}
+                    onKeyDown={isChipKeyboardFocusable ? (e) => {
+                      // Task #391: route unpinned-shared focus events
+                      // through their own Space/Enter/"m" branch
+                      // before falling into the personal /
+                      // pinned-shared keyboard-drag handler. Same
+                      // bubbling guard the draggable branch uses —
+                      // Space/Enter on the inner Apply / Pin / Hide
+                      // / Delete buttons must not be hijacked.
+                      if (
+                        isChipUnpinnedSharedKeyboardActionable
+                        && !isChipKeyboardDraggable
+                      ) {
+                        if (e.target !== e.currentTarget) return;
+                        if (e.key === " " || e.key === "Enter") {
+                          // PIN-AND-PLACE: flip the per-user pinned
+                          // pref via the same `sharedPrefMut` the
+                          // mouse-driven Pin button on the chip
+                          // uses, so we share its optimistic merge,
+                          // its retry-on-failure backoff (Task #301)
+                          // and its "supersede an earlier cancelled
+                          // op" handling (Task #373). Once the
+                          // optimistic update lifts the chip into
+                          // the pinned-shared bucket on the next
+                          // render, the existing Task #343 handler
+                          // picks up Space/Arrow/Escape from there
+                          // — we deliberately don't try to chain
+                          // into pickup mode in this same keydown
+                          // because the chip's `chipDragKind` is
+                          // still "null" at this point and the
+                          // pickup branch keys off it. The follow-
+                          // up Space press the admin can issue once
+                          // the chip has flipped to pinned does the
+                          // pickup naturally.
+                          e.preventDefault();
+                          e.stopPropagation();
+                          sharedPrefMut.mutate({ name: v.name, pinned: true });
+                          setChipRowSrAnnouncementUnpinnedShared(
+                            `Pinned shared view ${v.name} to the front of your chip row. Press Space again to pick up and reorder, or press M to open Manage views.`,
+                          );
+                          return;
+                        }
+                        if (e.key === "m" || e.key === "M") {
+                          // SEND TO DIALOG: dedicated key opens the
+                          // Manage views dialog (the same path the
+                          // toolbar's Manage button takes) so admins
+                          // who'd rather reorder from the dialog can
+                          // bypass the in-row pin-and-place flow.
+                          e.preventDefault();
+                          e.stopPropagation();
+                          openManageViewsDialog();
+                          setChipRowSrAnnouncementUnpinnedShared(
+                            `Opened Manage views to reorder shared view ${v.name}.`,
+                          );
+                          return;
+                        }
+                        return;
+                      }
                       // Task #343 / #377 — keyboard drag for pinned
                       // shared chips and personal chips. The handler
                       // is on the chip span (not the inner Apply
@@ -13521,7 +13686,16 @@ export default function WebhookSubscriptions() {
                       // users never lose the "where am I?" cue.
                       isChipDragging || isChipKeyboardGrabbed ? "opacity-50" : ""
                     } ${
-                      isChipKeyboardDraggable ? "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-1" : ""
+                      // Task #391: extend the focus-visible ring to
+                      // every keyboard-focusable chip — including the
+                      // unpinned shared chip's pin-and-place / Manage
+                      // affordance — so a focused chip always shows
+                      // the same "where am I?" outline regardless of
+                      // bucket. Personal / pinned-shared chips kept
+                      // their existing treatment because
+                      // `isChipKeyboardFocusable` is a strict
+                      // superset of `isChipKeyboardDraggable`.
+                      isChipKeyboardFocusable ? "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-1" : ""
                     }`}
                     title={dragHint}
                     data-testid={`chip-saved-view-${v.name}`}

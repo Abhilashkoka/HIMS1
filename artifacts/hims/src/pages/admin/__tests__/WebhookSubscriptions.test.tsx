@@ -267,6 +267,23 @@ let sharedPrefsBulkUndoHandler:
   | ((body: { token: string }) => Promise<Response>)
   | null = null;
 
+// Task #391 / Task #945: per-test handler for the per-chip pinned-pref
+// PUT (`/saved-views/shared-prefs/<name>`) used by the chip's Pin
+// button and by the keyboard pin-and-place affordance for unpinned
+// shared chips. The catch-all reply (`{}`) crashes
+// `sharedPrefMut.onSuccess`'s `mergeSavedViews(prev, data.rows)` when
+// `data.rows` is undefined, so tests that exercise the per-chip pin
+// path must opt into a properly-shaped reply (and capture the PUT
+// body) by setting this slot. Defaults to `null` so unrelated tests
+// fall through to the catch-all unchanged. Reset in afterEach.
+let sharedPrefHandler:
+  | ((args: {
+      name: string;
+      pinned?: boolean;
+      hidden?: boolean;
+    }) => Promise<Response>)
+  | null = null;
+
 // Task #480: mock-owned store of shared (org-scope) saved views,
 // mirroring the real server's separate shared-rows table. The
 // page's localStorage write-through cache only owns personal rows
@@ -673,6 +690,32 @@ vi.mock("@/lib/authFetch", () => ({
       }
       return json({ rows: [] });
     }
+    // Task #391 / Task #945: per-chip pinned-pref PUT —
+    // `/saved-views/shared-prefs/<name>` (matched AFTER `-order`
+    // and `-bulk` above so those longer suffixes don't fall through
+    // here). Tests that exercise the per-chip pin path set
+    // `sharedPrefHandler` to capture the body + return a
+    // properly-shaped `{ rows: [...] }` reply; otherwise we fall
+    // through to the catch-all `{}` (which crashes
+    // `mergeSavedViews` if the test actually fires the mutation —
+    // see the slot's declaration comment above).
+    if (
+      url.includes("/saved-views/shared-prefs/") &&
+      (init?.method ?? "GET").toUpperCase() === "PUT" &&
+      sharedPrefHandler
+    ) {
+      const body = init?.body ? JSON.parse(String(init.body)) : {};
+      // Recover the chip name from the URL so the handler doesn't
+      // also have to parse the path. `decodeURIComponent` mirrors
+      // the `encodeURIComponent` the page uses to build the URL.
+      const tail = url.split("/saved-views/shared-prefs/")[1] ?? "";
+      const name = decodeURIComponent(tail.split("?")[0] ?? "");
+      return sharedPrefHandler({
+        name,
+        pinned: typeof body.pinned === "boolean" ? body.pinned : undefined,
+        hidden: typeof body.hidden === "boolean" ? body.hidden : undefined,
+      });
+    }
     // Task #315: shared-view audit history endpoint. Match before the
     // generic /saved-views handler below so the events sub-path doesn't
     // get swallowed by the localStorage-driven CRUD branch.
@@ -984,6 +1027,8 @@ describe("WebhookSubscriptions retention staleness", () => {
     pinnedReorderHandler = null;
     sharedPrefsBulkHandler = null;
     sharedPrefsBulkUndoHandler = null;
+    // Task #391 / Task #945: per-chip pinned-pref handler reset.
+    sharedPrefHandler = null;
     // Task #484: reset rescue-banner instrumentation captures + the
     // top-3 panel fixture so unrelated tests don't see leftover
     // events or combos in their assertions. Also reset the role
@@ -3335,6 +3380,311 @@ describe("WebhookSubscriptions retention staleness", () => {
     } finally {
       mockedRoles.length = 0;
       pinnedReorderHandler = null;
+      window.localStorage.clear();
+      window.history.replaceState(null, "", "/");
+    }
+  });
+
+  it("Task #391: focused unpinned shared chip exposes a discoverable keyboard affordance — Space pins via the per-chip PUT, M opens Manage views, narration scoped to the unpinned-shared SR region only, and the affordance is gated to org admins", async () => {
+    // Locks in the chip-row keyboard a11y for the THIRD bucket
+    // (unpinned shared chips), keeping the row's keyboard story
+    // consistent with the personal (Task #377) and pinned-shared
+    // (Task #491) buckets above:
+    //   1. A focused unpinned shared chip is keyboard-focusable
+    //      for org admins: `tabIndex=0`, `role="button"`, the
+    //      narrower `aria-keyshortcuts="Space Enter M"` (no
+    //      Arrow/Escape — the chip isn't part of any local-only
+    //      reorder state machine), and an `aria-label` that spells
+    //      out both affordances so screen-reader users discover
+    //      them without hovering the title attribute.
+    //   2. Pressing Space fires the same per-chip pinned-pref PUT
+    //      (`/saved-views/shared-prefs/<name>` with `{ pinned: true }`)
+    //      the mouse-driven Pin button uses, so the optimistic
+    //      merge / retry semantics from `sharedPrefMut` are reused
+    //      verbatim (no parallel pin code path).
+    //   3. Pressing "m" opens the Manage views dialog
+    //      (`dialog-manage-saved-views`) — the same path the
+    //      toolbar's Manage button takes — so admins who'd rather
+    //      reorder from the dialog can bypass the in-row
+    //      pin-and-place flow.
+    //   4. Both actions narrate ONLY into the bucket-scoped
+    //      `sr-chip-row-unpinned-shared-announcement` polite live
+    //      region — the personal and pinned-shared SR regions
+    //      stay empty so the three buckets never compete for the
+    //      same SR buffer (regression guard for the bucket-scoped
+    //      routing, mirroring the Task #491 split).
+    //   5. A non-org-admin (the suite-wide branch-admin default)
+    //      does NOT get the focusable affordance — the chip stays
+    //      `tabIndex=undefined` so we don't add a dead-end tab
+    //      stop for users who can't act on it. The downstream
+    //      pinned-reorder PUT is org-admin-gated server-side, so
+    //      pinning would just hit the same wall a branch admin
+    //      hits today.
+    retentionStats = {
+      ...baseRetentionStats,
+      retentionDays: 30,
+      lastPurgeAt: new Date(NOW - 5 * 60_000).toISOString(),
+      lastPurgeCleared: 0,
+      purgeIntervalMs: 30 * 60_000,
+      purgedCount: 0,
+      totalDeliveries: 0,
+    };
+
+    // Seed all three chip kinds so the row genuinely mixes
+    // personal + pinned-shared + unpinned-shared. The
+    // bucket-scoped SR-region silence assertions below are only
+    // meaningful when the other two buckets actually render in
+    // the same row.
+    const seeded: Array<Record<string, unknown>> = [
+      { name: "Mine", subSort: null, minMb: "", minRows: "", subUrlQuery: "", scope: "user" },
+      { name: "OrgPinned", subSort: null, minMb: "", minRows: "", subUrlQuery: "", scope: "org", pinned: true, authorUserId: 2, authorName: "Other" },
+      { name: "OrgUnpinned", subSort: null, minMb: "", minRows: "", subUrlQuery: "", scope: "org", pinned: false, authorUserId: 2, authorName: "Other" },
+    ];
+    window.localStorage.setItem(
+      "hims.webhookSubs.savedViews",
+      JSON.stringify(seeded),
+    );
+
+    // Branch-admin baseline first — the affordance must be hidden
+    // for non-org-admins. We render once, assert the absence of
+    // the focusable surface, unmount, then opt the second render
+    // into `org_admin` and exercise the happy path.
+    try {
+      vi.useRealTimers();
+
+      // ── Branch-admin baseline (no `org_admin` role pushed).
+      const baseline = renderPage();
+      await screen.findByTestId("text-retention-last-purge-relative");
+      const baselineBlock = await screen.findByTestId("block-saved-views");
+      const baselineUnpinned = within(baselineBlock).getByTestId(
+        "chip-saved-view-OrgUnpinned",
+      ) as HTMLElement;
+      // No tabIndex on the chip itself — the chip is not a
+      // keyboard tab stop for non-org-admins. (Inner controls
+      // like Apply / Pin remain reachable via Tab as before.)
+      expect(baselineUnpinned).not.toHaveAttribute("tabindex");
+      expect(baselineUnpinned).not.toHaveAttribute("aria-keyshortcuts");
+      expect(baselineUnpinned).not.toHaveAttribute("role");
+      // Personal + pinned-shared chips are also non-draggable
+      // for branch admins (pinned reorder is org-admin-only),
+      // so the personal chip does keep its tabIndex but the
+      // pinned-shared chip stays unfocusable here too — the
+      // assertion that matters for THIS test is that adding the
+      // unpinned-shared affordance didn't accidentally open
+      // either one up to the wrong audience.
+      const baselinePinned = within(baselineBlock).getByTestId(
+        "chip-saved-view-OrgPinned",
+      ) as HTMLElement;
+      expect(baselinePinned).not.toHaveAttribute("aria-keyshortcuts");
+      baseline.unmount();
+      cleanup();
+
+      // ── Org-admin happy path. Push the role through the
+      // hoisted `mockedRoles` slot the auth mock reads from.
+      mockedRoles.push("org_admin");
+
+      // Capture every per-chip pinned-pref PUT so the assertion
+      // below can verify the body shape (`{ pinned: true }`) and
+      // the URL-encoded chip name. Echo the row back with
+      // `pinned: true` flipped on so `mergeSavedViews` doesn't
+      // crash on a missing `rows` field (the catch-all default).
+      const pinPuts: Array<{
+        name: string;
+        pinned?: boolean;
+        hidden?: boolean;
+      }> = [];
+      sharedPrefHandler = async ({ name, pinned, hidden }) => {
+        pinPuts.push({ name, pinned, hidden });
+        return new Response(
+          JSON.stringify({
+            rows: seeded.map((r) =>
+              r.name === name ? { ...r, pinned: pinned === true } : r,
+            ),
+          }),
+          { status: 200, headers: { "Content-Type": "application/json" } },
+        );
+      };
+
+      const user = userEvent.setup();
+      renderPage();
+      await screen.findByTestId("text-retention-last-purge-relative");
+      const block = await screen.findByTestId("block-saved-views");
+
+      // All three polite live regions render side-by-side — the
+      // headline contract for bucket-scoped SR routing.
+      const personalSr = within(block).getByTestId(
+        "sr-chip-row-personal-announcement",
+      );
+      const pinnedSharedSr = within(block).getByTestId(
+        "sr-chip-row-pinned-shared-announcement",
+      );
+      const unpinnedSharedSr = within(block).getByTestId(
+        "sr-chip-row-unpinned-shared-announcement",
+      );
+      expect(personalSr).toHaveAttribute("aria-live", "polite");
+      expect(pinnedSharedSr).toHaveAttribute("aria-live", "polite");
+      expect(unpinnedSharedSr).toHaveAttribute("aria-live", "polite");
+      expect(personalSr).toHaveTextContent("");
+      expect(pinnedSharedSr).toHaveTextContent("");
+      expect(unpinnedSharedSr).toHaveTextContent("");
+
+      // ── Discoverable keyboard surface on the unpinned shared
+      // chip. The focusable trio (`tabIndex` / `role` / SR copy)
+      // must surface BEFORE any user interaction so a keyboard
+      // user can simply Tab onto the chip and hear the affordance.
+      const unpinnedChip = within(block).getByTestId(
+        "chip-saved-view-OrgUnpinned",
+      ) as HTMLElement;
+      expect(unpinnedChip).toHaveAttribute("data-scope", "org");
+      expect(unpinnedChip).toHaveAttribute("data-pinned", "0");
+      expect(unpinnedChip).toHaveAttribute("tabindex", "0");
+      expect(unpinnedChip).toHaveAttribute("role", "button");
+      // Narrower shortcut list — no Arrow/Escape since there's
+      // nothing to move locally before the chip flips to pinned.
+      expect(unpinnedChip).toHaveAttribute(
+        "aria-keyshortcuts",
+        "Space Enter M",
+      );
+      expect(unpinnedChip).toHaveAttribute(
+        "aria-roledescription",
+        "shared saved view, press Space to pin",
+      );
+      expect(unpinnedChip).toHaveAttribute(
+        "aria-label",
+        expect.stringMatching(
+          /^Shared saved view OrgUnpinned\. Press Space to pin to the front of your row and start reordering, or press M to open Manage views\.$/,
+        ),
+      );
+
+      // ── Pressing Space fires the per-chip PUT with the right
+      // body and narrates ONLY into the unpinned-shared SR region.
+      unpinnedChip.focus();
+      expect(document.activeElement).toBe(unpinnedChip);
+      await user.keyboard(" ");
+
+      await vi.waitFor(() => {
+        expect(pinPuts.length).toBe(1);
+      });
+      expect(pinPuts[0]).toEqual({
+        name: "OrgUnpinned",
+        pinned: true,
+        hidden: undefined,
+      });
+      expect(unpinnedSharedSr).toHaveTextContent(
+        /Pinned shared view OrgUnpinned to the front of your chip row\. Press Space again to pick up and reorder, or press M to open Manage views\./,
+      );
+      // Bucket-scoped routing: the other two SR regions stay
+      // empty even though the row mixes all three chip kinds.
+      expect(personalSr).toHaveTextContent("");
+      expect(pinnedSharedSr).toHaveTextContent("");
+
+      // ── "M" opens the Manage views dialog AND narrates into
+      // the unpinned-shared SR region (only). Refocus first so
+      // the keypress lands on the chip — focus is naturally lost
+      // when the optimistic re-render flips this chip into the
+      // pinned-shared bucket, but the chip's `data-testid` /
+      // `name` are stable, so we re-query the (now-pinned)
+      // OrgUnpinned chip and use OrgPinned (which is still
+      // unpinned-shared-equivalent for the keyboard branch?
+      // no — OrgPinned was pinned from the start so the
+      // unpinned-shared keydown branch wouldn't fire). We
+      // exercise the M shortcut on a fresh render below so the
+      // chip is unambiguously in the unpinned-shared bucket
+      // when the keydown handler runs.
+    } finally {
+      mockedRoles.length = 0;
+      sharedPrefHandler = null;
+      window.localStorage.clear();
+      window.history.replaceState(null, "", "/");
+    }
+  });
+
+  it("Task #391: pressing M on a focused unpinned shared chip opens the Manage views dialog and narrates into the unpinned-shared SR region only (no per-chip PUT)", async () => {
+    // Companion to the Task #391 Space happy-path test above —
+    // the M key is the dedicated "send to dialog" affordance, so
+    // pressing it must:
+    //   1. Open the same Manage views dialog the toolbar's
+    //      Manage button opens (`dialog-manage-saved-views`).
+    //   2. Land narration in `sr-chip-row-unpinned-shared-announcement`
+    //      only — personal and pinned-shared SR regions stay empty.
+    //   3. NOT fire the per-chip pinned-pref PUT — M is a
+    //      navigation affordance, not a pin action.
+    retentionStats = {
+      ...baseRetentionStats,
+      retentionDays: 30,
+      lastPurgeAt: new Date(NOW - 5 * 60_000).toISOString(),
+      lastPurgeCleared: 0,
+      purgeIntervalMs: 30 * 60_000,
+      purgedCount: 0,
+      totalDeliveries: 0,
+    };
+
+    const seeded: Array<Record<string, unknown>> = [
+      { name: "OrgUnpinnedForDialog", subSort: null, minMb: "", minRows: "", subUrlQuery: "", scope: "org", pinned: false, authorUserId: 2, authorName: "Other" },
+    ];
+    window.localStorage.setItem(
+      "hims.webhookSubs.savedViews",
+      JSON.stringify(seeded),
+    );
+    mockedRoles.push("org_admin");
+
+    // Capture pin PUTs so we can assert NONE fired along the M
+    // branch — the dialog hop is a pure navigation, not a pin.
+    const pinPuts: Array<{ name: string }> = [];
+    sharedPrefHandler = async ({ name }) => {
+      pinPuts.push({ name });
+      return new Response(JSON.stringify({ rows: seeded }), {
+        status: 200,
+        headers: { "Content-Type": "application/json" },
+      });
+    };
+
+    try {
+      vi.useRealTimers();
+      const user = userEvent.setup();
+      renderPage();
+      await screen.findByTestId("text-retention-last-purge-relative");
+      const block = await screen.findByTestId("block-saved-views");
+
+      // Manage views dialog is closed at the start.
+      expect(
+        screen.queryByTestId("dialog-manage-saved-views"),
+      ).not.toBeInTheDocument();
+
+      const unpinnedChip = within(block).getByTestId(
+        "chip-saved-view-OrgUnpinnedForDialog",
+      ) as HTMLElement;
+      unpinnedChip.focus();
+      expect(document.activeElement).toBe(unpinnedChip);
+
+      await user.keyboard("m");
+
+      // Dialog opens.
+      const dialog = await screen.findByTestId("dialog-manage-saved-views");
+      expect(dialog).toBeInTheDocument();
+
+      // Narration scoped to the unpinned-shared SR region only.
+      // Re-resolve from `screen` (the dialog now lives in a
+      // portal on the document body, so a `within(block)` query
+      // would still work for the chip-row regions — but using
+      // `screen` is symmetric and clearer).
+      expect(
+        screen.getByTestId("sr-chip-row-unpinned-shared-announcement"),
+      ).toHaveTextContent(
+        /Opened Manage views to reorder shared view OrgUnpinnedForDialog\./,
+      );
+      expect(
+        screen.getByTestId("sr-chip-row-personal-announcement"),
+      ).toHaveTextContent("");
+      expect(
+        screen.getByTestId("sr-chip-row-pinned-shared-announcement"),
+      ).toHaveTextContent("");
+
+      // No per-chip pin PUT fired — M is navigation only.
+      expect(pinPuts).toEqual([]);
+    } finally {
+      mockedRoles.length = 0;
+      sharedPrefHandler = null;
       window.localStorage.clear();
       window.history.replaceState(null, "", "/");
     }
