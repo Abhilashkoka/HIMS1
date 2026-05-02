@@ -1,7 +1,8 @@
 import { useEffect, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { useAuth } from "@/contexts/AuthContext";
-import { useLocation } from "wouter";
+import { useLocation, useSearch } from "wouter";
+import { getSafeRedirectFromSearch } from "@/lib/loginRedirect";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
@@ -14,6 +15,7 @@ export default function Login() {
   const { t } = useTranslation();
   const { login, loginWithMfa } = useAuth();
   const [location, setLocation] = useLocation();
+  const search = useSearch();
   const [username, setUsername] = useState("");
   const [password, setPassword] = useState("");
   const [showPassword, setShowPassword] = useState(false);
@@ -61,11 +63,23 @@ export default function Login() {
 
   // After a successful sign-in we have to push the URL away from the
   // standalone /login route so the protected route tree (which has no
-  // /login entry) can match a real page. If the admin landed on Login
-  // because they hit a protected URL while unauthenticated, the URL
-  // already points at that target — leave it alone so they end up on
-  // the page they were trying to reach.
+  // /login entry) can match a real page.
+  //
+  // Priority for where to send the admin:
+  //   1. A safe `?redirect=<in-app path>` carries explicit intent — used by
+  //      logout links, session-expiry kick-outs, and bookmarks like
+  //      `/login?redirect=/admin/webhooks`. We always honour this when
+  //      present, even if the URL pathname itself happens to be a real route.
+  //   2. Otherwise, if the admin landed here because they hit a protected
+  //      URL while unauthenticated, the URL already points at that target —
+  //      leave it alone so they end up on the page they were trying to reach.
+  //   3. Otherwise (bare `/login`, `/`, or empty location), fall back to `/`.
   const redirectAfterLogin = () => {
+    const target = getSafeRedirectFromSearch(search);
+    if (target) {
+      setLocation(target);
+      return;
+    }
     if (location === "/login" || location === "" || location === "/") {
       setLocation("/");
     }

@@ -1,4 +1,9 @@
 import { createContext, useContext, useState, useEffect, useCallback, useRef, type ReactNode } from "react";
+import {
+  ROUTER_BASE,
+  buildLoginRedirectPath,
+  getCurrentInAppPath,
+} from "@/lib/loginRedirect";
 
 const API = import.meta.env.VITE_API_URL || "/api";
 const INACTIVITY_TIMEOUT = 30 * 60 * 1000;
@@ -37,7 +42,21 @@ const WRITE_ROLES: Record<string, string[]> = {
 interface AuthContextType extends AuthState {
   login: (username: string, password: string) => Promise<{ success: boolean; error?: string; mfaRequired?: boolean; mfaToken?: string }>;
   loginWithMfa: (mfaToken: string, code: string) => Promise<{ success: boolean; error?: string }>;
-  logout: () => Promise<void>;
+  /**
+   * Sign the current user out and send them to `/login`.
+   *
+   * - When called with no arguments (the UI "Logout" button) the user goes
+   *   to a bare `/login` so the next sign-in lands on the dashboard.
+   * - Internal callers (inactivity timer, refresh-token failure) pass
+   *   `{ keepIntent: true }` so the current URL is preserved as a
+   *   `?redirect=` param. After signing back in we send the admin to
+   *   wherever they were trying to go before being kicked out.
+   *
+   * The optional first arg is typed loosely so existing usages like
+   * `onClick={logout}` (which would pass a MouseEvent) keep working — only
+   * an explicit `{ keepIntent: true }` opts in to redirect capture.
+   */
+  logout: (opts?: { keepIntent?: boolean }) => Promise<void>;
   hasPermission: (module: string) => boolean;
   hasRole: (...roles: string[]) => boolean;
   canWriteModule: (module: string) => boolean;
@@ -108,7 +127,14 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     } catch {}
   }, []);
 
-  const logout = useCallback(async () => {
+  const logout = useCallback(async (opts?: { keepIntent?: boolean }) => {
+    // Optional-chained access keeps DOM event handlers safe: `onClick={logout}`
+    // resolves to a structurally-compatible MouseEvent that simply doesn't
+    // carry a `keepIntent` property, so `keepIntent` evaluates to false.
+    // Only explicit `{ keepIntent: true }` from the inactivity timer / the
+    // refresh-token failure path opts in to capturing the current URL.
+    const keepIntent = opts?.keepIntent === true;
+
     const token = localStorage.getItem("hims_access_token");
     if (token) {
       try {
@@ -119,6 +145,24 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       } catch {}
     }
     clearStored();
+
+    // Move the URL bar to `/login` (optionally with `?redirect=<current>`)
+    // before flipping React state. We use `replaceState` so the current
+    // protected URL doesn't end up in the back-button history. Wouter v3
+    // patches `replaceState` to dispatch its own event, so the in-app router
+    // re-renders with the new location automatically.
+    if (typeof window !== "undefined") {
+      const intent = keepIntent ? getCurrentInAppPath() : null;
+      const target = keepIntent ? buildLoginRedirectPath(intent) : "/login";
+      const fullPath = `${ROUTER_BASE}${target}`;
+      const currentFull = `${window.location.pathname}${window.location.search}`;
+      if (currentFull !== fullPath) {
+        try {
+          window.history.replaceState(null, "", fullPath);
+        } catch {}
+      }
+    }
+
     setRbacAdmin(false); setRbacPermissions({});
     setAllowedBranchIds(null); setAllowedBranches([]);
     setState({ user: null, accessToken: null, refreshToken: null, isAuthenticated: false, isLoading: false });
@@ -131,21 +175,21 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     if (refreshingRef.current) return refreshingRef.current;
     const promise = (async () => {
       const stored = getStored();
-      if (!stored.refreshToken) { await logout(); return false; }
+      if (!stored.refreshToken) { await logout({ keepIntent: true }); return false; }
       try {
         const res = await fetch(`${API}/auth/refresh`, {
           method: "POST",
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify({ refreshToken: stored.refreshToken }),
         });
-        if (!res.ok) { await logout(); return false; }
+        if (!res.ok) { await logout({ keepIntent: true }); return false; }
         const data = await res.json();
         localStorage.setItem("hims_access_token", data.accessToken);
         localStorage.setItem("hims_refresh_token", data.refreshToken);
         setState(prev => ({ ...prev, accessToken: data.accessToken, refreshToken: data.refreshToken }));
         scheduleTokenRefresh();
         return true;
-      } catch { await logout(); return false; }
+      } catch { await logout({ keepIntent: true }); return false; }
       finally { refreshingRef.current = null; }
     })();
     refreshingRef.current = promise;
@@ -160,7 +204,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   const resetInactivityTimer = useCallback(() => {
     if (inactivityTimerRef.current) clearTimeout(inactivityTimerRef.current);
     if (!state.isAuthenticated && !getStored().accessToken) return;
-    inactivityTimerRef.current = setTimeout(() => { logout(); }, INACTIVITY_TIMEOUT);
+    inactivityTimerRef.current = setTimeout(() => { logout({ keepIntent: true }); }, INACTIVITY_TIMEOUT);
   }, [state.isAuthenticated, logout]);
 
   useEffect(() => {
