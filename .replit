@@ -165,28 +165,12 @@ AI_SERVICE_PORT = "8000"
 PROD_DATABASE_URL = "postgresql://neondb_owner:npg_Wlg9PJ5euLrk@ep-square-butterfly-aom1c5of.c-2.ap-southeast-1.aws.neon.tech/neondb?sslmode=require"
 
 [[ports]]
-localPort = 8000
-externalPort = 8000
-
-[[ports]]
-localPort = 8001
-externalPort = 3001
-
-[[ports]]
-localPort = 8002
-externalPort = 3002
-
-[[ports]]
 localPort = 8080
 externalPort = 8080
 
 [[ports]]
 localPort = 8081
 externalPort = 80
-
-[[ports]]
-localPort = 8099
-externalPort = 8099
 
 [[ports]]
 localPort = 21597
