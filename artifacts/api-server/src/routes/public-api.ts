@@ -2272,10 +2272,14 @@ router.get(
       `attachment; filename="webhook-${subId}-deliveries-${stamp}.csv"`,
     );
     // UTF-8 BOM so Excel auto-detects encoding for non-Latin error strings.
+    // Task #833: `request_body_bytes` is appended at the end of the
+    // header so existing CSV consumers that read by leading column
+    // index don't break. Empty string for legacy rows that pre-date
+    // the byte-counter backfill.
     const header = [
       "id", "subscription_id", "event_id", "event_type", "status",
       "attempts", "response_code", "created_at", "next_attempt_at",
-      "delivered_at", "last_error",
+      "delivered_at", "last_error", "request_body_bytes",
     ].join(",");
     await writeChunk("\uFEFF" + header + "\n");
 
@@ -2304,6 +2308,7 @@ router.get(
           row.next_attempt_at ?? "",
           row.delivered_at ?? "",
           csvCell(row.last_error),
+          row.request_body_bytes ?? "",
         ].join(","));
       }
       await writeChunk(lines.join("\n") + "\n");

@@ -1400,6 +1400,10 @@ export async function* streamDeliveriesForSubscription(
   next_attempt_at: string | null;
   delivered_at: string | null;
   created_at: string;
+  // Task #833: surfaced in the deliveries CSV export so admins can
+  // sort and audit large payloads without opening every drawer.
+  // BIGINT in Postgres → number | null after coercion.
+  request_body_bytes: number | null;
 }>> {
   await bootstrapWebhooks();
   const batchSize = Math.min(Math.max(Number(opts.batchSize) || 500, 1), 1000);
@@ -1441,6 +1445,10 @@ export async function* streamDeliveriesForSubscription(
     next_attempt_at: string | Date | null;
     delivered_at: string | Date | null;
     created_at: string | Date;
+    // BIGINT — pg returns either a JS number (when it fits in
+    // Number.MAX_SAFE_INTEGER) or a string. NULL on legacy rows that
+    // pre-date the request_body_bytes backfill.
+    request_body_bytes: number | string | null;
   };
   for (let i = 0; i < MAX_BATCHES; i++) {
     const cursorClause: SQL = beforeId !== null
@@ -1449,7 +1457,8 @@ export async function* streamDeliveriesForSubscription(
     const r = await db.execute(sql`
       SELECT id, subscription_id, event_id, event_type, status,
              attempts, response_code, last_error,
-             next_attempt_at, delivered_at, created_at
+             next_attempt_at, delivered_at, created_at,
+             request_body_bytes
       FROM webhook_deliveries
       WHERE subscription_id = ${subscriptionId}
         AND subscription_id IN (SELECT id FROM webhook_subscriptions WHERE org_id = ${orgId})
@@ -1485,6 +1494,15 @@ export async function* streamDeliveriesForSubscription(
       created_at: row.created_at instanceof Date
         ? row.created_at.toISOString()
         : new Date(row.created_at).toISOString(),
+      // Coerce BIGINT — pg may hand back a string when the value
+      // exceeds Number.MAX_SAFE_INTEGER. Realistically request bodies
+      // fit in a JS number, but coerce defensively and fall back to
+      // null if the conversion produces NaN.
+      request_body_bytes: (() => {
+        if (row.request_body_bytes == null) return null;
+        const n = Number(row.request_body_bytes);
+        return Number.isFinite(n) ? n : null;
+      })(),
     }));
     if (rows.length < batchSize) break;
     beforeId = Number(rows[rows.length - 1]!.id);

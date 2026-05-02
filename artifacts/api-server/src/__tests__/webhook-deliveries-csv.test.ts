@@ -36,6 +36,9 @@ type Delivery = {
   response_code: number | null; last_error: string | null;
   next_attempt_at: string; delivered_at: string | null;
   created_at: string;
+  // Task #833: BIGINT in Postgres → string from pg in production.
+  // null on legacy rows that pre-date the byte-counter backfill.
+  request_body_bytes: number | string | null;
 };
 
 const subs: Sub[] = [];
@@ -165,6 +168,7 @@ function seedDelivery(
     next_attempt_at: "2026-01-01T00:00:00.000Z",
     delivered_at: "2026-01-01T00:00:01.000Z",
     created_at: "2026-01-01T00:00:00.000Z",
+    request_body_bytes: null,
     ...overrides,
   };
   deliveries.push(d);
@@ -211,7 +215,7 @@ describe("GET /public-api/webhooks/:id/deliveries.csv", () => {
     const text = r.body.toString("utf8").slice(1); // strip BOM for line parsing
     const lines = text.split("\n").filter(l => l.length > 0);
     expect(lines[0]).toBe(
-      "id,subscription_id,event_id,event_type,status,attempts,response_code,created_at,next_attempt_at,delivered_at,last_error",
+      "id,subscription_id,event_id,event_type,status,attempts,response_code,created_at,next_attempt_at,delivered_at,last_error,request_body_bytes",
     );
     // Newest-first ordering — id=2 (appointment.created) before id=1.
     expect(lines[1]?.startsWith("2,")).toBe(true);
@@ -356,6 +360,31 @@ describe("GET /public-api/webhooks/:id/deliveries.csv", () => {
     // The escaped cell wraps the value in quotes and doubles internal
     // quotes per RFC-4180.
     expect(text).toContain('"partner said: ""bad request"", line\nbreak"');
+  });
+
+  // Task #833: payload size in the deliveries CSV export so admins
+  // can sort/audit large payloads without opening every drawer.
+  it("includes request_body_bytes from webhook_deliveries and emits empty for legacy NULL rows", async () => {
+    const s = seedSub(10, null);
+    // Mix: numeric BIGINT, string BIGINT (pg returns oversize as
+    // string), and legacy NULL — covers the full coercion path.
+    seedDelivery(s.id, { request_body_bytes: 4321 });
+    seedDelivery(s.id, { request_body_bytes: "987654" });
+    seedDelivery(s.id, { request_body_bytes: null });
+
+    const r = await getCsv(`/api/public-api/webhooks/${s.id}/deliveries.csv`);
+    expect(r.status).toBe(200);
+    const lines = r.body.toString("utf8").slice(1).split("\n").filter(l => l.length > 0);
+    // Header carries the new column at the end so existing index-
+    // based consumers don't shift.
+    const header = lines[0]!.split(",");
+    expect(header[header.length - 1]).toBe("request_body_bytes");
+    const sizeIdx = header.indexOf("request_body_bytes");
+    expect(sizeIdx).toBeGreaterThan(-1);
+    // Newest-first: id=3 (NULL), id=2 ("987654"), id=1 (4321).
+    expect(lines[1]!.split(",")[sizeIdx]).toBe("");
+    expect(lines[2]!.split(",")[sizeIdx]).toBe("987654");
+    expect(lines[3]!.split(",")[sizeIdx]).toBe("4321");
   });
 
   it("preserves multibyte UTF-8 (non-Latin error strings) thanks to the BOM + utf-8 charset header", async () => {
