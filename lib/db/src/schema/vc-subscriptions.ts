@@ -114,6 +114,8 @@ export const vcSubscriptionMembersTable = pgTable("vc_subscription_members", {
 export const vcSubscriptionUsageTable = pgTable("vc_subscription_usage", {
   id: serial("id").primaryKey(),
   orgId: integer("org_id").notNull().default(1),
+  /** Branch the redemption was consumed at (= the appointment's branch). */
+  branchId: integer("branch_id"),
   subscriptionId: integer("subscription_id").notNull(),
   appointmentId: integer("appointment_id").notNull(),
   patientId: integer("patient_id").notNull(),
@@ -127,8 +129,12 @@ export const vcSubscriptionUsageTable = pgTable("vc_subscription_usage", {
   refundedAt: timestamp("refunded_at", { withTimezone: true }),
   refundReason: text("refund_reason"),
   createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+  // Append-only ledger row, but kept for baseline-column-contract
+  // consistency with the rest of the vc_* schema.
+  updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
 }, (t) => ({
   subIdx: index("vc_susg_sub_idx").on(t.subscriptionId),
   appointmentUq: uniqueIndex("vc_susg_appt_uq").on(t.appointmentId),
   patientIdx: index("vc_susg_patient_idx").on(t.patientId),
+  orgBranchIdx: index("vc_susg_org_branch_idx").on(t.orgId, t.branchId),
 }));

@@ -42,6 +42,9 @@ export const vcAiLogsTable = pgTable("vc_ai_logs", {
   outputSnapshot: jsonb("output_snapshot"),
   invokedAt: timestamp("invoked_at", { withTimezone: true }).notNull().defaultNow(),
   createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+  // Append-only by design, but kept for baseline-column-contract
+  // consistency with the rest of the vc_* schema.
+  updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
 }, (t) => ({
   fnIdx: index("vc_ailog_fn_idx").on(t.functionKey, t.invokedAt),
   appointmentIdx: index("vc_ailog_appt_idx").on(t.appointmentId),
@@ -71,6 +74,9 @@ export const vcComplianceLogTable = pgTable("vc_compliance_log", {
   meta: jsonb("meta"),
   occurredAt: timestamp("occurred_at", { withTimezone: true }).notNull().defaultNow(),
   createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+  // Append-only by design, but kept for baseline-column-contract
+  // consistency with the rest of the vc_* schema.
+  updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
 }, (t) => ({
   orgEventIdx: index("vc_clog_org_event_idx").on(t.orgId, t.eventType, t.occurredAt),
   appointmentIdx: index("vc_clog_appt_idx").on(t.appointmentId),

@@ -302,8 +302,10 @@ async function runVcDdl(): Promise<void> {
       signed_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
       ip_address VARCHAR(50),
       user_agent TEXT,
-      created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+      created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+      updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
     );
+    ALTER TABLE vc_consents ADD COLUMN IF NOT EXISTS updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW();
     CREATE UNIQUE INDEX IF NOT EXISTS vc_consent_appt_type_uq ON vc_consents(appointment_id, consent_type);
     CREATE INDEX IF NOT EXISTS vc_consent_patient_idx ON vc_consents(patient_id);
     CREATE INDEX IF NOT EXISTS vc_consent_org_branch_idx ON vc_consents(org_id, branch_id);
@@ -324,8 +326,10 @@ async function runVcDdl(): Promise<void> {
       comments TEXT,
       issue_tags JSONB DEFAULT '[]',
       submitted_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
-      created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+      created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+      updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
     );
+    ALTER TABLE vc_feedback ADD COLUMN IF NOT EXISTS updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW();
     CREATE UNIQUE INDEX IF NOT EXISTS vc_feedback_appt_uq ON vc_feedback(appointment_id);
     CREATE INDEX IF NOT EXISTS vc_feedback_doctor_idx ON vc_feedback(doctor_id);
     CREATE INDEX IF NOT EXISTS vc_feedback_org_branch_idx ON vc_feedback(org_id, branch_id);
@@ -407,6 +411,7 @@ async function runVcDdl(): Promise<void> {
     CREATE TABLE IF NOT EXISTS vc_subscription_usage (
       id SERIAL PRIMARY KEY,
       org_id INTEGER NOT NULL DEFAULT 1,
+      branch_id INTEGER,
       subscription_id INTEGER NOT NULL,
       appointment_id INTEGER NOT NULL,
       patient_id INTEGER NOT NULL,
@@ -416,11 +421,15 @@ async function runVcDdl(): Promise<void> {
       currency VARCHAR(5) NOT NULL DEFAULT 'INR',
       refunded_at TIMESTAMPTZ,
       refund_reason TEXT,
-      created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+      created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+      updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
     );
+    ALTER TABLE vc_subscription_usage ADD COLUMN IF NOT EXISTS branch_id INTEGER;
+    ALTER TABLE vc_subscription_usage ADD COLUMN IF NOT EXISTS updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW();
     CREATE INDEX IF NOT EXISTS vc_susg_sub_idx ON vc_subscription_usage(subscription_id);
     CREATE UNIQUE INDEX IF NOT EXISTS vc_susg_appt_uq ON vc_subscription_usage(appointment_id);
     CREATE INDEX IF NOT EXISTS vc_susg_patient_idx ON vc_subscription_usage(patient_id);
+    CREATE INDEX IF NOT EXISTS vc_susg_org_branch_idx ON vc_subscription_usage(org_id, branch_id);
   `);
 
   // ── Corporate plan tables ──
@@ -540,8 +549,10 @@ async function runVcDdl(): Promise<void> {
       input_snapshot JSONB,
       output_snapshot JSONB,
       invoked_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
-      created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+      created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+      updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
     );
+    ALTER TABLE vc_ai_logs ADD COLUMN IF NOT EXISTS updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW();
     CREATE INDEX IF NOT EXISTS vc_ailog_fn_idx ON vc_ai_logs(function_key, invoked_at);
     CREATE INDEX IF NOT EXISTS vc_ailog_appt_idx ON vc_ai_logs(appointment_id);
     CREATE INDEX IF NOT EXISTS vc_ailog_org_branch_idx ON vc_ai_logs(org_id, branch_id);
@@ -567,8 +578,10 @@ async function runVcDdl(): Promise<void> {
       user_agent TEXT,
       meta JSONB,
       occurred_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
-      created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+      created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+      updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
     );
+    ALTER TABLE vc_compliance_log ADD COLUMN IF NOT EXISTS updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW();
     CREATE INDEX IF NOT EXISTS vc_clog_org_event_idx ON vc_compliance_log(org_id, event_type, occurred_at);
     CREATE INDEX IF NOT EXISTS vc_clog_appt_idx ON vc_compliance_log(appointment_id);
     CREATE INDEX IF NOT EXISTS vc_clog_patient_idx ON vc_compliance_log(patient_id);

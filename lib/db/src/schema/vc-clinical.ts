@@ -165,6 +165,9 @@ export const vcConsentsTable = pgTable("vc_consents", {
   ipAddress: varchar("ip_address", { length: 50 }),
   userAgent: text("user_agent"),
   createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+  // Consents are immutable once signed, but kept for baseline-column
+  // contract consistency with the rest of the vc_* schema.
+  updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
 }, (t) => ({
   appointmentTypeUq: uniqueIndex("vc_consent_appt_type_uq").on(t.appointmentId, t.consentType),
   patientIdx: index("vc_consent_patient_idx").on(t.patientId),
@@ -193,6 +196,9 @@ export const vcFeedbackTable = pgTable("vc_feedback", {
   issueTags: jsonb("issue_tags").default([]),
   submittedAt: timestamp("submitted_at", { withTimezone: true }).notNull().defaultNow(),
   createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+  // Patients can amend a submission within a short window, so keep an
+  // updated_at; also satisfies the baseline-column contract.
+  updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
 }, (t) => ({
   appointmentUq: uniqueIndex("vc_feedback_appt_uq").on(t.appointmentId),
   doctorIdx: index("vc_feedback_doctor_idx").on(t.doctorId),
