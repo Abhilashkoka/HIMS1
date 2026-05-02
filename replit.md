@@ -79,19 +79,26 @@ A self-contained, gateway-agnostic payments module that fail-closes when no gate
 Every navigable module is declared once in the shared registry at
 `lib/shared/src/module-registry.ts` (`MODULE_REGISTRY` + `MODULE_CATEGORY_ORDER`).
 Each entry carries `key`, human-readable `label`, `category`
-(`clinical | operations | billing | crm | admin`), `defaultEnabled`, and a
+(`clinical | operations | billing | crm | admin`), `defaultEnabled`, a
 `required` flag for modules that must never be disabled (currently `settings`
-and `dashboard`). `module_toggles` (see `lib/db/src/schema/module-toggles.ts`)
-stores override rows scoped by `(org_id, branch_id?, module_key)` with two
-partial unique indexes so the org-level row (NULL branch) and branch overrides
-coexist.
+and `dashboard`), and `paths`: the URL prefixes the module owns. From that
+single declaration the platform automatically derives the Settings toggle
+list, the Sidebar `MODULE_MAP` (so disabled modules vanish from the nav),
+the backend `moduleGate` middleware path map, and the frontend
+`<ModuleGate>` route guard. `module_toggles` (see
+`lib/db/src/schema/module-toggles.ts`) stores override rows scoped by
+`(org_id, branch_id?, module_key)` with two partial unique indexes so the
+org-level row (NULL branch) and branch overrides coexist.
 
 The resolver in `artifacts/api-server/src/services/module-toggles.ts` returns
 the effective state with **branch override > org override > registry default**
 precedence, and `disabledModulesForCaller` is what `/api/auth/permissions`
-returns to the client. The Sidebar (`artifacts/hims/src/components/layout/Sidebar.tsx`)
-uses that list to hide nav items for non-admins; org/super admins always still
-see them so they can navigate to **Settings → Modules** and flip them back on.
+returns to the client. Org/super admins always pass every gate (sidebar,
+`<ModuleGate>`, `moduleGate` API middleware) so they can navigate to
+**Settings → Modules** and flip a disabled module back on. The API gate
+is mounted globally in `routes/index.ts` AFTER auth/admin/toggle routers
+and 403s non-admins with `{ error: "MODULE_DISABLED", moduleKey, message }`
+on any request to a disabled module's path.
 
 Admin REST surface (gated to `org_admin` / `super_admin` only — branch admins
 are explicitly excluded by `requireOrgOrSuperAdmin`):
@@ -99,11 +106,11 @@ are explicitly excluded by `requireOrgOrSuperAdmin`):
 - `PUT /api/admin/module-toggles` — `{ moduleKey, branchId|null, isEnabled }` upsert
 - `DELETE /api/admin/module-toggles?moduleKey=…&branchId=…` — clear an override
 
-**Adding a new module**: append an entry to `MODULE_REGISTRY` (pick the right
-`category`, set `required: true` only if the app would break without it), and —
-if the module has a sidebar entry — wire its `href → moduleKey` mapping in
-`MODULE_MAP` inside `Sidebar.tsx`. No schema or backend changes needed; the
-toggles UI picks it up automatically.
+**Adding a new module**: append a single entry to `MODULE_REGISTRY` with
+its `key`, `label`, `category`, `defaultEnabled`, and the `paths` it owns
+(e.g. `paths: ["/my-module"]`). The toggle UI, sidebar gating, route guard,
+and API enforcement all pick it up automatically — no extra wiring needed.
+Set `required: true` only if the app would break without the module.
 
 ## Testing
 
