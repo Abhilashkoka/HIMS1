@@ -40,6 +40,8 @@ import type {
   GatewayAdapter,
   GatewayCredentials,
   ParsedWebhookEvent,
+  ReconcileInput,
+  ReconcileResult,
   VerifyCredentialsResult,
 } from "./types";
 
@@ -362,6 +364,101 @@ export const payuAdapter: GatewayAdapter = {
       status: "processing",
       raw: json as unknown as Record<string, unknown>,
     };
+  },
+
+  async reconcileOrder(input: ReconcileInput, creds: GatewayCredentials): Promise<ReconcileResult> {
+    // PayU's verify_payment command takes a comma-separated list of `txnid`s
+    // (the merchant-side id we minted in createOrder and stored on
+    // `payment_intents.gateway_order_id`). On success the response carries a
+    // `transaction_details` map keyed by txnid; on a never-attempted txnid
+    // the same shape comes back with an empty inner object — treat that as
+    // "unknown" rather than "failed" so we don't flip a still-pending intent.
+    const txnid = input.intent.gatewayOrderId;
+    if (!txnid) {
+      return {
+        status: "unknown",
+        raw: { reason: "Intent has no gateway_order_id; nothing to reconcile." },
+      };
+    }
+    const command = "verify_payment";
+    const hash = computeCommandHash(creds.keyId, command, txnid, creds.keySecret);
+    const formBody = encodeForm({ key: creds.keyId, command, var1: txnid, hash });
+    const r = await fetch(`${payuBase(creds)}/merchant/postservice.php?form=2`, {
+      method: "POST",
+      headers: { "Content-Type": "application/x-www-form-urlencoded" },
+      body: formBody,
+    });
+    const text = await r.text();
+    if (!r.ok) {
+      throw new Error(`PayU verify_payment failed: ${r.status} ${text.slice(0, 200)}`);
+    }
+    let json: {
+      status?: number;
+      msg?: string;
+      transaction_details?: Record<string, Record<string, unknown>>;
+    };
+    try {
+      json = JSON.parse(text);
+    } catch {
+      throw new Error(`PayU verify_payment returned non-JSON: ${text.slice(0, 200)}`);
+    }
+    // status:0 with "Invalid Hash"/"Invalid Key" → credential issue, surface
+    // as a thrown error so the caller's catch records it on the row.
+    if (json.status !== 1) {
+      const msg = (json.msg ?? "").toLowerCase();
+      if (msg.includes("invalid hash") || msg.includes("invalid key") || msg.includes("invalid merchant")) {
+        throw new Error(`PayU verify_payment rejected credentials: ${json.msg ?? text.slice(0, 200)}`);
+      }
+      // Other status:0 (e.g. "No transaction found for the txn id") simply
+      // means PayU has no record yet — treat as pending rather than failed.
+      return { status: "pending", raw: json as unknown as Record<string, unknown> };
+    }
+    const details = json.transaction_details?.[txnid] ?? {};
+    const detailsKeys = Object.keys(details);
+    if (detailsKeys.length === 0) {
+      // PayU returned status:1 with an empty details object — order exists
+      // but no transaction has been attempted yet (user hasn't completed
+      // hosted checkout). Pending, no state change.
+      return { status: "pending", raw: json as unknown as Record<string, unknown> };
+    }
+    const payuStatus = String(details.status ?? "").toLowerCase();
+    const mihpayid = (details.mihpayid as string | undefined) ?? undefined;
+    const amountMajor = details.amount as string | number | undefined;
+    const amountMinor =
+      amountMajor != null && amountMajor !== ""
+        ? Math.round(Number(amountMajor) * 100)
+        : undefined;
+    const failureReason =
+      (details.error_Message as string | undefined) ??
+      (details.error_message as string | undefined) ??
+      undefined;
+
+    let normalised: ReconcileResult["status"];
+    if (payuStatus === "success" || payuStatus === "captured") {
+      normalised = "succeeded";
+    } else if (
+      payuStatus === "failure" ||
+      payuStatus === "failed" ||
+      payuStatus === "usercancelled" ||
+      payuStatus === "cancel"
+    ) {
+      normalised = "failed";
+    } else if (payuStatus === "pending" || payuStatus === "in progress" || payuStatus === "initiated" || payuStatus === "") {
+      normalised = "pending";
+    } else {
+      // Any unrecognised status — including refund-related ones, which
+      // shouldn't surface here because reconcile only fires on intents that
+      // never reached a terminal state — pass through as unknown so we
+      // don't accidentally rewrite the intent.
+      normalised = "unknown";
+    }
+
+    const result: ReconcileResult = { status: normalised, raw: details };
+    if (mihpayid) result.gatewayTxnId = mihpayid;
+    if (amountMinor != null && Number.isFinite(amountMinor)) result.amount = amountMinor;
+    if (details.mode) result.method = String(details.mode);
+    if (failureReason && normalised === "failed") result.failureReason = failureReason;
+    return result;
   },
 
   async verifyCredentials(creds): Promise<VerifyCredentialsResult> {

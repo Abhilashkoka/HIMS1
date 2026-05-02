@@ -11,6 +11,7 @@ import { getCacheAdapter } from "./lib/cache";
 import { shutdownQueue } from "./lib/queue";
 import { initJobHandlers } from "./services/jobs";
 import { startBackupScheduler, stopBackupScheduler } from "./services/backup-scheduler";
+import { startPaymentReconciler, stopPaymentReconciler } from "./services/payment-reconciler";
 import {
   startWebhookFlusher,
   startWebhookDeliveryBodyPurger,
@@ -28,6 +29,10 @@ assertSessionSecret();
 getCacheAdapter();
 initJobHandlers();
 startBackupScheduler();
+// Task #873: catch payment intents whose webhook never arrived AND whose
+// patient never finished the client-side polling cycle. Reconciler scans
+// for non-terminal intents stuck >10min and re-queries the gateway.
+startPaymentReconciler();
 startWebhookFlusher();
 startWebhookDeliveryBodyPurger();
 startSharedViewEventsPurger();
@@ -137,6 +142,7 @@ async function shutdown(signal: string) {
   try {
     httpServer.close();
     stopBackupScheduler();
+    stopPaymentReconciler();
     await shutdownQueue();
     await shutdownPresenceBus();
     await getCacheAdapter().close();

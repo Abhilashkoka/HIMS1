@@ -753,6 +753,171 @@ export async function verifyGatewayCredentials(args: {
 }
 
 /**
+ * Statuses that don't need (and shouldn't be touched by) reconcile —
+ * the gateway has already given a terminal answer or the refund pipeline
+ * is in charge of the row.
+ */
+const NON_RECONCILABLE_STATUSES: ReadonlySet<string> = new Set([
+  "succeeded",
+  "captured",
+  "failed",
+  "cancelled",
+  "expired",
+  "refunded",
+  "partially_refunded",
+]);
+
+export interface ReconcileIntentResult {
+  /** The intent row after any reconcile-driven update. */
+  intent: PaymentIntent;
+  /** Outcome of the gateway query: did it actually move us forward? */
+  outcome: "succeeded" | "failed" | "pending" | "unknown" | "already_terminal" | "unsupported";
+  /**
+   * Human-readable message for the UI, e.g. "Still pending at the gateway"
+   * or "Gateway reports the payment failed: <reason>".
+   */
+  message: string;
+}
+
+/**
+ * Ask the gateway out-of-band what the current state of `intentId` is,
+ * and apply any terminal answer to the local intent row. Used by the
+ * patient-facing landing page when polling hits its deadline, and by
+ * the periodic reconciler for stuck intents older than ~10 minutes.
+ *
+ * Safety properties:
+ *   - Already-terminal intents short-circuit (no gateway call). This makes
+ *     the endpoint cheap to call repeatedly from the UI's "Check again"
+ *     button.
+ *   - Adapters that don't implement reconcileOrder return `unsupported`
+ *     rather than mutating anything.
+ *   - On a pending/unknown response we leave the row untouched; it stays
+ *     in `requires_action` so the next reconcile attempt picks it up.
+ *   - On succeeded/failed we synthesise a ParsedWebhookEvent and feed it
+ *     through `applyWebhookToIntent` so the same idempotent capture-row
+ *     insert + intent state transition runs that a real webhook would.
+ */
+export async function reconcileIntent(args: {
+  intentId: number;
+  orgId?: number;
+}): Promise<ReconcileIntentResult> {
+  const conds = [eq(paymentIntentsTable.id, args.intentId)];
+  if (args.orgId != null) conds.push(eq(paymentIntentsTable.orgId, args.orgId));
+  const [intent] = await db.select().from(paymentIntentsTable).where(and(...conds));
+  if (!intent) {
+    throw new Error(`Intent ${args.intentId} not found`);
+  }
+
+  if (NON_RECONCILABLE_STATUSES.has(intent.status)) {
+    return {
+      intent,
+      outcome: "already_terminal",
+      message: `Intent already ${intent.status}; no reconcile needed.`,
+    };
+  }
+
+  const resolved = await resolveGateway({
+    orgId: intent.orgId,
+    branchId: intent.branchId,
+    currency: intent.currency,
+    preferredGateway: intent.gateway as PaymentGateway,
+  });
+  if (!resolved) {
+    return {
+      intent,
+      outcome: "unsupported",
+      message:
+        `No payment gateway is currently configured for ${intent.currency} — ` +
+        `cannot reconcile intent ${intent.id}. Ask an admin to re-enable the gateway.`,
+    };
+  }
+  if (typeof resolved.adapter.reconcileOrder !== "function") {
+    return {
+      intent,
+      outcome: "unsupported",
+      message: `Gateway "${resolved.adapter.gateway}" does not support reconcile.`,
+    };
+  }
+
+  const result = await resolved.adapter.reconcileOrder({ intent }, resolved.creds);
+  if (result.status === "pending") {
+    return {
+      intent,
+      outcome: "pending",
+      message: "Gateway still reports this payment as pending — try again in a moment.",
+    };
+  }
+  if (result.status === "unknown") {
+    return {
+      intent,
+      outcome: "unknown",
+      message: "Gateway has no record of this payment yet — try again later.",
+    };
+  }
+
+  // Terminal answer (succeeded or failed). Synthesise a ParsedWebhookEvent
+  // and run it through the same applyWebhookToIntent that real webhooks use,
+  // so the transaction-row insert + capturedAt + metadata stamping all stay
+  // consistent. The synthetic eventId is namespaced with `_reconcile_` so a
+  // genuine webhook with its own event id can still arrive afterwards
+  // without colliding (the unique index is (gateway, event_id)).
+  const gateway = intent.gateway as PaymentGateway;
+  const eventType = result.status === "succeeded" ? "payment.captured" : "payment.failed";
+  const event: ParsedWebhookEvent = {
+    eventId: `${gateway}_reconcile_${intent.id}_${result.status}_${result.gatewayTxnId ?? "no_txn"}`,
+    eventType,
+    raw: {
+      reconciled: true,
+      reconciledAt: new Date().toISOString(),
+      ...result.raw,
+    } as Record<string, unknown>,
+  };
+  if (intent.gatewayOrderId) event.gatewayOrderId = intent.gatewayOrderId;
+  if (result.gatewayTxnId) event.gatewayTxnId = result.gatewayTxnId;
+  if (result.amount != null) event.amount = result.amount;
+  if (result.currency) event.currency = result.currency;
+  if (result.method) event.method = result.method;
+  if (result.failureReason) event.failureReason = result.failureReason;
+
+  await applyWebhookToIntent(intent.id, gateway, event);
+
+  // Audit trail of the reconcile attempt itself. Insert into the webhook
+  // events table so it shows up in the admin's "Webhook events" view next
+  // to real callbacks — same eventId namespace, signatureVerified=true
+  // (we just authenticated via the gateway's status API directly).
+  try {
+    await db.insert(paymentWebhookEventsTable).values({
+      gateway,
+      eventId: event.eventId,
+      eventType,
+      signatureVerified: true,
+      orgId: intent.orgId,
+      branchId: intent.branchId,
+      intentId: intent.id,
+      payload: event.raw,
+      processingStatus: "processed",
+      processedAt: new Date(),
+    });
+  } catch (e: unknown) {
+    const msg = e instanceof Error ? e.message : String(e);
+    // A duplicate from a back-to-back reconcile is harmless — the row
+    // already records the same outcome.
+    if (!msg.includes("payment_webhook_events_uniq_gateway_event")) throw e;
+  }
+
+  const [updated] = await db.select().from(paymentIntentsTable).where(eq(paymentIntentsTable.id, intent.id));
+  const outIntent = updated ?? intent;
+  return {
+    intent: outIntent,
+    outcome: result.status,
+    message:
+      result.status === "succeeded"
+        ? "Gateway confirmed the payment was captured."
+        : `Gateway reported the payment failed${result.failureReason ? `: ${result.failureReason}` : "."}`,
+  };
+}
+
+/**
  * Internal helpers exposed for unit tests only. Do not import from
  * application code — the public API is `createIntent` etc.
  */

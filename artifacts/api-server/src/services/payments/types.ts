@@ -17,6 +17,10 @@ import type {
   PaymentLinkedEntityType,
 } from "@workspace/db";
 
+// Re-export so callers/tests can pull the row type from the same module
+// they pull GatewayAdapter from, without reaching into @workspace/db.
+export type { PaymentIntent };
+
 export interface CreateOrderInput {
   amount: number;                     // integer minor units (e.g. 49900 = ₹499.00)
   currency: string;                   // ISO-4217, e.g. "INR"
@@ -100,6 +104,36 @@ export interface VerifyCredentialsResult {
 }
 
 /**
+ * Outcome of asking the gateway "what's the current state of this order?"
+ * out-of-band — used by the reconcile flow when the webhook never arrives.
+ *
+ * `status` is normalised to the same vocabulary the rest of the payments
+ * module uses internally:
+ *   - "succeeded": gateway confirmed capture. Caller should mark the intent
+ *     succeeded and (where available) record the transaction.
+ *   - "failed":    gateway confirmed terminal failure / decline / cancel.
+ *   - "pending":   gateway still processing — no state change to apply.
+ *   - "unknown":   gateway returned a response we can't classify (e.g. a
+ *     "transaction not found" the gateway emits when the order id was
+ *     never registered). Caller should NOT mutate the intent.
+ */
+export interface ReconcileResult {
+  status: "succeeded" | "failed" | "pending" | "unknown";
+  /** Gateway-side transaction id (mihpayid / phonepe transactionId) when known. */
+  gatewayTxnId?: string;
+  amount?: number;                     // integer minor units, when reported
+  currency?: string;
+  method?: string;
+  failureReason?: string;
+  /** Raw response body, stored verbatim for audit/debug. */
+  raw: Record<string, unknown>;
+}
+
+export interface ReconcileInput {
+  intent: PaymentIntent;
+}
+
+/**
  * Adapter interface that every gateway implementation must satisfy.
  *
  * `creds` carries the resolved-from-secrets credentials. Adapters MUST NOT
@@ -132,6 +166,15 @@ export interface GatewayAdapter {
    * gateway with the configured credentials and return ok:true if accepted.
    */
   verifyCredentials(creds: GatewayCredentials): Promise<VerifyCredentialsResult>;
+
+  /**
+   * Out-of-band status query — ask the gateway for the current state of a
+   * specific order. Used by the reconcile flow when the webhook never
+   * arrives or the browser-redirect handoff was lost. Optional: adapters
+   * for gateways that have no equivalent endpoint should leave this
+   * undefined and the service layer treats reconcile as a no-op.
+   */
+  reconcileOrder?(input: ReconcileInput, creds: GatewayCredentials): Promise<ReconcileResult>;
 }
 
 export interface GatewayCredentials {

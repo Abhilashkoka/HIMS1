@@ -1,7 +1,20 @@
-import { describe, it, expect, beforeEach, afterEach } from "vitest";
+import { describe, it, expect, beforeEach, afterEach, vi } from "vitest";
 import crypto from "crypto";
 import { phonepeAdapter, __testing as phonepeT } from "../../services/payments/phonepe-adapter";
-import type { GatewayCredentials } from "../../services/payments/types";
+import type { GatewayCredentials, PaymentIntent } from "../../services/payments/types";
+
+function fakeIntent(over: Partial<PaymentIntent> = {}): PaymentIntent {
+  return {
+    id: 1, orgId: 1, branchId: null, status: "requires_action",
+    amount: 49900, currency: "INR", gateway: "phonepe",
+    gatewayOrderId: "MERCHANT_TXN_001", description: null,
+    failureReason: null, metadata: null, capturedAt: null,
+    createdBy: null, createdAt: new Date(), updatedAt: new Date(),
+    patientId: null, linkedEntityType: null, linkedEntityId: null,
+    publicKeyId: "PGTESTPAYUAT",
+    ...over,
+  } as unknown as PaymentIntent;
+}
 
 const SALT_KEY = "salt_key_unit";
 const WEBHOOK_SECRET = "salt_key_unit"; // PhonePe convention: webhook secret == salt key
@@ -20,6 +33,8 @@ beforeEach(() => {
 
 afterEach(() => {
   delete process.env.PHONEPE_SALT_INDEX;
+  vi.unstubAllGlobals();
+  vi.restoreAllMocks();
 });
 
 /** Build a synthetic PhonePe S2S envelope with a valid X-VERIFY header. */
@@ -308,5 +323,112 @@ describe("phonepeAdapter — refund preconditions", () => {
         creds,
       ),
     ).rejects.toThrow(/merchantTransactionId/);
+  });
+});
+
+describe("phonepeAdapter.reconcileOrder", () => {
+  it("returns 'unknown' without calling the gateway when intent has no gatewayOrderId", async () => {
+    const fetchSpy = vi.fn();
+    vi.stubGlobal("fetch", fetchSpy);
+    const out = await phonepeAdapter.reconcileOrder!(
+      { intent: fakeIntent({ gatewayOrderId: null as unknown as string }) },
+      creds,
+    );
+    expect(out.status).toBe("unknown");
+    expect(fetchSpy).not.toHaveBeenCalled();
+  });
+
+  it("normalises PAYMENT_SUCCESS to 'succeeded' with txn id and amount", async () => {
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async () =>
+        new Response(
+          JSON.stringify({
+            success: true,
+            code: "PAYMENT_SUCCESS",
+            data: {
+              merchantTransactionId: "MERCHANT_TXN_001",
+              transactionId: "T2401010000000001",
+              amount: 49900,
+              state: "COMPLETED",
+              paymentInstrument: { type: "UPI" },
+            },
+          }),
+          { status: 200 },
+        ),
+      ),
+    );
+    const out = await phonepeAdapter.reconcileOrder!({ intent: fakeIntent() }, creds);
+    expect(out.status).toBe("succeeded");
+    expect(out.gatewayTxnId).toBe("T2401010000000001");
+    expect(out.amount).toBe(49900);
+    expect(out.method).toBe("UPI");
+  });
+
+  it("normalises PAYMENT_PENDING to 'pending' (no state change applied)", async () => {
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async () =>
+        new Response(
+          JSON.stringify({
+            success: true,
+            code: "PAYMENT_PENDING",
+            data: { merchantTransactionId: "MERCHANT_TXN_001" },
+          }),
+          { status: 200 },
+        ),
+      ),
+    );
+    const out = await phonepeAdapter.reconcileOrder!({ intent: fakeIntent() }, creds);
+    expect(out.status).toBe("pending");
+  });
+
+  it("normalises PAYMENT_ERROR to 'failed' and surfaces message as failureReason", async () => {
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async () =>
+        new Response(
+          JSON.stringify({
+            success: false,
+            code: "PAYMENT_ERROR",
+            message: "Bank declined",
+            data: { merchantTransactionId: "MERCHANT_TXN_001" },
+          }),
+          { status: 200 },
+        ),
+      ),
+    );
+    const out = await phonepeAdapter.reconcileOrder!({ intent: fakeIntent() }, creds);
+    expect(out.status).toBe("failed");
+    expect(out.failureReason).toBe("Bank declined");
+  });
+
+  it("returns 'unknown' for TRANSACTION_NOT_FOUND so caller doesn't flip the intent", async () => {
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async () =>
+        new Response(
+          JSON.stringify({ success: false, code: "TRANSACTION_NOT_FOUND", data: {} }),
+          { status: 200 },
+        ),
+      ),
+    );
+    const out = await phonepeAdapter.reconcileOrder!({ intent: fakeIntent() }, creds);
+    expect(out.status).toBe("unknown");
+  });
+
+  it("throws on 401 so the caller records a credential failure", async () => {
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async () =>
+        new Response(
+          JSON.stringify({ code: "BAD_REQUEST", message: "X-VERIFY header is invalid" }),
+          { status: 401 },
+        ),
+      ),
+    );
+    await expect(
+      phonepeAdapter.reconcileOrder!({ intent: fakeIntent() }, creds),
+    ).rejects.toThrow(/rejected credentials|401/i);
   });
 });

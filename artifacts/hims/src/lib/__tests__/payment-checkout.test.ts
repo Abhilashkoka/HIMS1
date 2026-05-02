@@ -5,6 +5,7 @@ import {
   createPaymentIntent,
   launchHostedCheckout,
   pollPaymentIntent,
+  reconcilePaymentIntent,
   redirectToPhonePe,
   submitPayuForm,
   type CreateIntentResponse,
@@ -342,6 +343,152 @@ describe("pollPaymentIntent", () => {
     await expect(pollPaymentIntent(99, { intervalMs: 1 })).rejects.toThrow(
       /not found/i,
     );
+  });
+
+  it("calls reconcile when the deadline elapses and returns the reconciled snapshot", async () => {
+    // Task #873: instead of throwing on deadline, pollPaymentIntent
+    // POSTs to /reconcile once and returns whatever that gives back.
+    // Here the gateway's reconcile flips the intent to succeeded.
+    const calls: Array<{ url: string; method: string }> = [];
+    const fetchSpy = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = typeof input === "string" ? input : input.toString();
+      const method = (init?.method ?? "GET").toUpperCase();
+      calls.push({ url, method });
+      if (method === "POST" && url.endsWith("/reconcile")) {
+        return new Response(
+          JSON.stringify({
+            intent: {
+              id: 7, status: "succeeded", amount: 100, currency: "INR",
+              gateway: "payu", gatewayOrderId: "g7",
+            },
+            transactions: [], refunds: [],
+            reconcile: { outcome: "succeeded", message: "ok" },
+          }),
+          { status: 200, headers: { "content-type": "application/json" } },
+        );
+      }
+      return new Response(
+        JSON.stringify({
+          intent: {
+            id: 7, status: "requires_action", amount: 100, currency: "INR",
+            gateway: "payu", gatewayOrderId: "g7",
+          },
+        }),
+        { status: 200, headers: { "content-type": "application/json" } },
+      );
+    });
+    vi.stubGlobal("fetch", fetchSpy);
+
+    // Tiny deadline + interval so the loop exits to reconcile fast.
+    const snap = await pollPaymentIntent(7, { intervalMs: 5, timeoutMs: 12 });
+    expect(snap.status).toBe("succeeded");
+    // At least one GET poll, then exactly one POST reconcile.
+    const reconcileCalls = calls.filter(
+      (c) => c.method === "POST" && c.url.endsWith("/reconcile"),
+    );
+    expect(reconcileCalls).toHaveLength(1);
+  });
+
+  it("returns the still-pending snapshot if reconcile also reports pending", async () => {
+    // Patient-facing: gateway hasn't resolved yet. We still want a
+    // snapshot back (so the UI can render the still-pending card)
+    // rather than a thrown error.
+    const fetchSpy = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = typeof input === "string" ? input : input.toString();
+      const method = (init?.method ?? "GET").toUpperCase();
+      const body = {
+        intent: {
+          id: 8, status: "requires_action", amount: 100, currency: "INR",
+          gateway: "phonepe", gatewayOrderId: "g8",
+        },
+      };
+      if (method === "POST" && url.endsWith("/reconcile")) {
+        return new Response(
+          JSON.stringify({
+            ...body,
+            transactions: [], refunds: [],
+            reconcile: { outcome: "pending", message: "Still pending" },
+          }),
+          { status: 200, headers: { "content-type": "application/json" } },
+        );
+      }
+      return new Response(JSON.stringify(body), { status: 200 });
+    });
+    vi.stubGlobal("fetch", fetchSpy);
+
+    const snap = await pollPaymentIntent(8, { intervalMs: 5, timeoutMs: 12 });
+    // Status remains non-terminal — UI uses classifyStatus → "pending"
+    // and renders the retry surface.
+    expect(snap.status).toBe("requires_action");
+    expect(classifyStatus(snap.status)).toBe("pending");
+  });
+
+  it("falls back to the last polled snapshot if reconcile errors", async () => {
+    // Server-side reconcile may throw 502 if the gateway is hard down.
+    // We swallow the error and return the last-polled snapshot rather
+    // than regressing to a generic error UI.
+    const fetchSpy = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = typeof input === "string" ? input : input.toString();
+      const method = (init?.method ?? "GET").toUpperCase();
+      if (method === "POST" && url.endsWith("/reconcile")) {
+        return new Response(
+          JSON.stringify({ error: "gateway timeout", code: "RECONCILE_FAILED" }),
+          { status: 502 },
+        );
+      }
+      return new Response(
+        JSON.stringify({
+          intent: {
+            id: 9, status: "requires_action", amount: 100, currency: "INR",
+            gateway: "payu", gatewayOrderId: "g9",
+          },
+        }),
+        { status: 200 },
+      );
+    });
+    vi.stubGlobal("fetch", fetchSpy);
+
+    const snap = await pollPaymentIntent(9, { intervalMs: 5, timeoutMs: 12 });
+    expect(snap.status).toBe("requires_action");
+  });
+});
+
+describe("reconcilePaymentIntent", () => {
+  it("POSTs to /api/payments/intents/:id/reconcile with auth header", async () => {
+    let captured: { url: string; init: RequestInit | undefined } | null = null;
+    const fetchSpy = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      captured = { url: typeof input === "string" ? input : input.toString(), init };
+      return new Response(
+        JSON.stringify({
+          intent: {
+            id: 11, status: "succeeded", amount: 100, currency: "INR",
+            gateway: "phonepe", gatewayOrderId: "g11",
+          },
+          transactions: [], refunds: [],
+          reconcile: { outcome: "succeeded", message: "ok" },
+        }),
+        { status: 200 },
+      );
+    });
+    vi.stubGlobal("fetch", fetchSpy);
+    const snap = await reconcilePaymentIntent(11);
+    expect(snap.status).toBe("succeeded");
+    expect(captured!.url).toMatch(/\/api\/payments\/intents\/11\/reconcile$/);
+    expect((captured!.init?.method ?? "GET").toUpperCase()).toBe("POST");
+    // authFetch merges its computed Authorization header into a Headers
+    // instance — read it via Headers.get() rather than dotted property.
+    const headers = captured!.init?.headers as Headers;
+    expect(headers.get("Authorization")).toBe("Bearer test-token");
+  });
+
+  it("throws a friendly error on non-2xx", async () => {
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async () =>
+        new Response(JSON.stringify({ error: "boom" }), { status: 502 }),
+      ),
+    );
+    await expect(reconcilePaymentIntent(12)).rejects.toThrow(/boom/);
   });
 });
 

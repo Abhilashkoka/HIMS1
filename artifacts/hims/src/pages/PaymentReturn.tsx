@@ -6,6 +6,7 @@ import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import {
   classifyStatus,
   pollPaymentIntent,
+  reconcilePaymentIntent,
   type PaymentIntentSnapshot,
 } from "@/lib/payment-checkout";
 
@@ -29,6 +30,20 @@ export default function PaymentReturn({ expected }: { expected: "success" | "fai
   const [snapshot, setSnapshot] = useState<PaymentIntentSnapshot | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [stillPolling, setStillPolling] = useState(true);
+  // Bumping `pollAttempt` re-runs the polling effect — that's how the
+  // "Check again" retry button kicks off a fresh poll + reconcile cycle
+  // without remounting the component (which would lose the `intentId`
+  // we already parsed from the URL).
+  const [pollAttempt, setPollAttempt] = useState(0);
+  // Distinct from the generic `error`: when the deadline elapsed and
+  // the gateway still says pending, we want a different (calmer) UI
+  // than a hard error. `deadlineHit` flips to true once a poll cycle
+  // returns without a terminal status.
+  const [deadlineHit, setDeadlineHit] = useState(false);
+  // While the user is hitting "Check again" we drive a one-shot
+  // reconcile call rather than a fresh poll loop — much faster
+  // feedback (one HTTP round-trip vs up to 90s of polling).
+  const [reconciling, setReconciling] = useState(false);
 
   useEffect(() => {
     const params = new URLSearchParams(window.location.search);
@@ -40,6 +55,9 @@ export default function PaymentReturn({ expected }: { expected: "success" | "fai
       return;
     }
     setIntentId(id);
+    setError(null);
+    setDeadlineHit(false);
+    setStillPolling(true);
 
     // AbortController unmounts cleanly cancel the polling loop; React 18
     // strict-mode double-mount in dev would otherwise leave a phantom
@@ -52,6 +70,13 @@ export default function PaymentReturn({ expected }: { expected: "success" | "fai
       .then((s) => {
         setSnapshot(s);
         setStillPolling(false);
+        // pollPaymentIntent now performs the deadline-reconcile
+        // internally — if it returns a non-terminal snapshot we know
+        // the gateway said "still pending" and the UI should show the
+        // retry surface instead of spinning forever.
+        if (classifyStatus(s.status) === "pending") {
+          setDeadlineHit(true);
+        }
       })
       .catch((e: unknown) => {
         if ((e as Error)?.name === "AbortError") return;
@@ -60,12 +85,48 @@ export default function PaymentReturn({ expected }: { expected: "success" | "fai
       });
 
     return () => ctl.abort();
-  }, []);
+    // pollAttempt drives the retry — every increment re-runs polling
+    // for the same intent id we already have.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [pollAttempt]);
 
   const bucket = snapshot ? classifyStatus(snapshot.status) : null;
   // Trust the polled status when present; otherwise fall back to the
   // route hint while the first poll is in flight.
   const outcome = bucket ?? (expected === "success" ? "pending" : "failed");
+
+  // "Still pending" is a distinct UI state from "currently polling":
+  // we've finished a polling cycle (or a manual reconcile) and the
+  // gateway has confirmed the payment really hasn't resolved yet.
+  const stillPending = outcome === "pending" && deadlineHit && !stillPolling;
+
+  async function handleRetry() {
+    if (intentId == null || reconciling) return;
+    setReconciling(true);
+    setError(null);
+    try {
+      // One-shot reconcile: cheaper than restarting a 90s poll loop,
+      // and since reconcile is idempotent server-side this is safe to
+      // tap repeatedly.
+      const s = await reconcilePaymentIntent(intentId);
+      setSnapshot(s);
+      const next = classifyStatus(s.status);
+      if (next !== "pending") {
+        // Terminal — clear the still-pending banner, the regular
+        // success/failure UI takes over.
+        setDeadlineHit(false);
+      }
+    } catch (e: unknown) {
+      setError(e instanceof Error ? e.message : String(e));
+    } finally {
+      setReconciling(false);
+    }
+  }
+
+  function handleResumePolling() {
+    // Bump the attempt counter to re-trigger the polling effect.
+    setPollAttempt((n) => n + 1);
+  }
 
   return (
     <div className="min-h-[60vh] flex items-center justify-center p-4">
@@ -79,6 +140,10 @@ export default function PaymentReturn({ expected }: { expected: "success" | "fai
             ) : outcome === "failed" ? (
               <>
                 <XCircle className="h-5 w-5 text-red-600" /> Payment did not complete
+              </>
+            ) : stillPending ? (
+              <>
+                <AlertCircle className="h-5 w-5 text-amber-600" /> Payment still pending
               </>
             ) : (
               <>
@@ -115,7 +180,34 @@ export default function PaymentReturn({ expected }: { expected: "success" | "fai
             </div>
           ) : null}
 
-          {outcome === "pending" ? (
+          {stillPending ? (
+            // The gateway has confirmed (via the just-now reconcile call
+            // baked into pollPaymentIntent) that this payment is genuinely
+            // unresolved at their end. Most often the user closed the
+            // hosted checkout window before completing, or the bank's OTP
+            // step is still outstanding. We tell them what we know rather
+            // than what we'd like to know.
+            <div className="space-y-2">
+              <p className="text-muted-foreground">
+                We checked with the gateway and the payment hasn't been
+                confirmed yet. This can happen when the bank takes a few
+                extra minutes to authorise, or if the checkout window was
+                closed before completion.
+              </p>
+              <p className="text-muted-foreground">
+                <strong>No charge has been finalised.</strong> If money was
+                deducted from your account, it will be auto-reversed within
+                a few business days. You can also tap "Check again" to
+                re-query the gateway.
+              </p>
+              <p className="text-muted-foreground text-sm">
+                It's safe to close this page — our system will keep
+                checking with the gateway in the background and the
+                payment will appear in your billing history once the
+                bank confirms the outcome.
+              </p>
+            </div>
+          ) : outcome === "pending" ? (
             <p className="text-muted-foreground">
               Hold tight — the gateway sometimes takes a few seconds to
               confirm. We'll update this page automatically.
@@ -131,6 +223,32 @@ export default function PaymentReturn({ expected }: { expected: "success" | "fai
               can retry from the billing screen.
             </p>
           )}
+
+          {stillPending ? (
+            <div className="flex gap-2">
+              <Button
+                onClick={handleRetry}
+                disabled={reconciling}
+                className="flex-1"
+              >
+                {reconciling ? (
+                  <>
+                    <Loader2 className="h-4 w-4 mr-2 animate-spin" /> Checking…
+                  </>
+                ) : (
+                  "Check again"
+                )}
+              </Button>
+              <Button
+                variant="outline"
+                onClick={handleResumePolling}
+                disabled={reconciling}
+                className="flex-1"
+              >
+                Keep waiting
+              </Button>
+            </div>
+          ) : null}
 
           <div className="flex gap-2">
             <Button asChild variant="outline" className="flex-1">

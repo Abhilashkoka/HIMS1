@@ -39,6 +39,7 @@ import {
   ingestWebhook,
   issueRefund,
   PaymentsNotConfiguredError,
+  reconcileIntent,
 } from "../services/payments/service";
 import {
   isValidSecretRef,
@@ -625,6 +626,65 @@ router.get("/payments/intents/:id", requireAuth, requireRbac("billing", null, nu
   const refunds = await db.select().from(paymentRefundsTable).where(eq(paymentRefundsTable.intentId, id));
   res.json({ intent, transactions: txns, refunds });
 });
+
+/**
+ * POST /payments/intents/:id/reconcile
+ *
+ * Re-query the gateway directly for the current state of this intent and
+ * apply any terminal answer. Called by the patient-facing PaymentReturn
+ * page when client-side polling hits its 90s deadline (the webhook never
+ * arrived or the browser-redirect handoff dropped the verification ping)
+ * and by the periodic reconciler worker.
+ *
+ * Authentication mirrors GET /payments/intents/:id — billing:view, plus
+ * branch-scope enforcement so a user in branch A can't reconcile an intent
+ * that belongs to branch B (cross-branch IDOR).
+ *
+ * The handler is intentionally idempotent and cheap to call repeatedly:
+ * already-terminal intents short-circuit before any gateway call. That's
+ * what powers the "Check again" retry button on the still-pending UI.
+ */
+router.post(
+  "/payments/intents/:id/reconcile",
+  requireAuth,
+  requireRbac("billing", null, null, "view"),
+  async (req, res): Promise<void> => {
+    const id = Number(req.params.id);
+    if (!Number.isFinite(id) || id <= 0) { res.status(400).json({ error: "invalid id" }); return; }
+    const orgId = getOrgId(req);
+    const scope = resolveRequestBranchScope(req);
+    const branchClause = branchScopeWhere(paymentIntentsTable.branchId, scope);
+    const conds = [eq(paymentIntentsTable.id, id), eq(paymentIntentsTable.orgId, orgId)];
+    if (branchClause) conds.push(branchClause);
+    const [pre] = await db.select().from(paymentIntentsTable).where(and(...conds));
+    if (!pre) { res.status(404).json({ error: "Not found" }); return; }
+
+    try {
+      const r = await reconcileIntent({ intentId: id, orgId });
+      // Return the full intent + transactions/refunds in the same shape as
+      // GET /payments/intents/:id so the client can drop the response
+      // straight into its existing snapshot state without a follow-up GET.
+      const txns = await db
+        .select()
+        .from(paymentTransactionsTable)
+        .where(eq(paymentTransactionsTable.intentId, id));
+      const refunds = await db
+        .select()
+        .from(paymentRefundsTable)
+        .where(eq(paymentRefundsTable.intentId, id));
+      res.json({
+        intent: r.intent,
+        transactions: txns,
+        refunds,
+        reconcile: { outcome: r.outcome, message: r.message },
+      });
+    } catch (e: unknown) {
+      const msg = e instanceof Error ? e.message : String(e);
+      req.log.warn({ err: e, intentId: id }, "reconcile-intent failed");
+      res.status(502).json({ error: msg, code: "RECONCILE_FAILED" });
+    }
+  },
+);
 
 router.post("/payments/intents/:id/refund", requireAuth, requireRbac("billing", null, null, "edit"), async (req, res): Promise<void> => {
   const id = Number(req.params.id);

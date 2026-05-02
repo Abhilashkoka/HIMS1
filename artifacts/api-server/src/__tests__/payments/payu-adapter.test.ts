@@ -1,6 +1,24 @@
-import { describe, it, expect } from "vitest";
+import { describe, it, expect, vi, afterEach } from "vitest";
 import { payuAdapter, __testing as payuT } from "../../services/payments/payu-adapter";
-import type { GatewayCredentials } from "../../services/payments/types";
+import type { GatewayCredentials, PaymentIntent } from "../../services/payments/types";
+
+afterEach(() => {
+  vi.unstubAllGlobals();
+  vi.restoreAllMocks();
+});
+
+function fakeIntent(over: Partial<PaymentIntent> = {}): PaymentIntent {
+  return {
+    id: 1, orgId: 1, branchId: null, status: "requires_action",
+    amount: 49900, currency: "INR", gateway: "payu",
+    gatewayOrderId: "txn_demo_1", description: null,
+    failureReason: null, metadata: null, capturedAt: null,
+    createdBy: null, createdAt: new Date(), updatedAt: new Date(),
+    patientId: null, linkedEntityType: null, linkedEntityId: null,
+    publicKeyId: "merchant_test",
+    ...over,
+  } as unknown as PaymentIntent;
+}
 
 const SECRET = "salt_test_unit";
 const creds: GatewayCredentials = {
@@ -308,5 +326,103 @@ describe("payuAdapter — refund preconditions", () => {
         creds,
       ),
     ).rejects.toThrow(/mihpayid/);
+  });
+});
+
+describe("payuAdapter.reconcileOrder", () => {
+  it("returns 'unknown' without calling the gateway when intent has no gatewayOrderId", async () => {
+    const fetchSpy = vi.fn();
+    vi.stubGlobal("fetch", fetchSpy);
+    const out = await payuAdapter.reconcileOrder!(
+      { intent: fakeIntent({ gatewayOrderId: null as unknown as string }) },
+      creds,
+    );
+    expect(out.status).toBe("unknown");
+    expect(fetchSpy).not.toHaveBeenCalled();
+  });
+
+  it("normalises a successful PayU verify_payment response to 'succeeded'", async () => {
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async () =>
+        new Response(
+          JSON.stringify({
+            status: 1,
+            msg: "1 OK",
+            transaction_details: {
+              txn_demo_1: {
+                txnid: "txn_demo_1",
+                mihpayid: "PAYU_999",
+                status: "success",
+                amount: "499.00",
+                mode: "CC",
+              },
+            },
+          }),
+          { status: 200, headers: { "content-type": "application/json" } },
+        ),
+      ),
+    );
+    const out = await payuAdapter.reconcileOrder!({ intent: fakeIntent() }, creds);
+    expect(out.status).toBe("succeeded");
+    expect(out.gatewayTxnId).toBe("PAYU_999");
+    expect(out.amount).toBe(49900); // major→minor
+    expect(out.method).toBe("CC");
+  });
+
+  it("normalises a 'failure' status to 'failed' and surfaces error_Message", async () => {
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async () =>
+        new Response(
+          JSON.stringify({
+            status: 1,
+            transaction_details: {
+              txn_demo_1: {
+                status: "failure",
+                error_Message: "Insufficient funds",
+              },
+            },
+          }),
+          { status: 200 },
+        ),
+      ),
+    );
+    const out = await payuAdapter.reconcileOrder!({ intent: fakeIntent() }, creds);
+    expect(out.status).toBe("failed");
+    expect(out.failureReason).toBe("Insufficient funds");
+  });
+
+  it("treats 'No transaction found' (status:0) as pending, not failed", async () => {
+    // PayU returns status:0 with msg "No transaction found for the txn id"
+    // when the user opened checkout but never submitted. Flipping the
+    // intent to failed in that case would lose the still-pending state
+    // that the periodic reconciler should re-check later.
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async () =>
+        new Response(
+          JSON.stringify({ status: 0, msg: "No transaction found for the txn id." }),
+          { status: 200 },
+        ),
+      ),
+    );
+    const out = await payuAdapter.reconcileOrder!({ intent: fakeIntent() }, creds);
+    expect(out.status).toBe("pending");
+  });
+
+  it("throws on Invalid Hash so the caller can record a credential failure", async () => {
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async () =>
+        new Response(
+          JSON.stringify({ status: 0, msg: "Invalid Hash." }),
+          { status: 200 },
+        ),
+      ),
+    );
+    await expect(
+      payuAdapter.reconcileOrder!({ intent: fakeIntent() }, creds),
+    ).rejects.toThrow(/Invalid Hash|rejected credentials/i);
   });
 });

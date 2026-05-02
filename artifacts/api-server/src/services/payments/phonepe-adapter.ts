@@ -50,6 +50,8 @@ import type {
   GatewayAdapter,
   GatewayCredentials,
   ParsedWebhookEvent,
+  ReconcileInput,
+  ReconcileResult,
   VerifyCredentialsResult,
 } from "./types";
 import { readSecretOptional } from "./secret-store";
@@ -404,6 +406,85 @@ export const phonepeAdapter: GatewayAdapter = {
             : "processing",
       raw: json as unknown as Record<string, unknown>,
     };
+  },
+
+  async reconcileOrder(input: ReconcileInput, creds: GatewayCredentials): Promise<ReconcileResult> {
+    // PhonePe's status check: GET /pg/v1/status/{merchantId}/{merchantTxnId}
+    // — exactly the same shape verifyCredentials probes, but with the real
+    // merchantTransactionId we minted in createOrder (stored on
+    // `payment_intents.gateway_order_id`). Auth uses the X-VERIFY scheme
+    // computed over the api path + salt key.
+    const merchantTxnId = input.intent.gatewayOrderId;
+    if (!merchantTxnId) {
+      return {
+        status: "unknown",
+        raw: { reason: "Intent has no gateway_order_id; nothing to reconcile." },
+      };
+    }
+    const apiPath = `${STATUS_PATH}/${creds.keyId}/${merchantTxnId}`;
+    const saltIndex = saltIndexFor(creds);
+    const xVerify = `${sha256Hex(apiPath + creds.keySecret)}###${saltIndex}`;
+    const r = await fetch(`${phonepeBase(creds)}${apiPath}`, {
+      method: "GET",
+      headers: {
+        accept: "application/json",
+        "X-VERIFY": xVerify,
+        "X-MERCHANT-ID": creds.keyId,
+      },
+    });
+    const text = await r.text();
+    let json: {
+      success?: boolean;
+      code?: string;
+      message?: string;
+      data?: {
+        merchantTransactionId?: string;
+        transactionId?: string;
+        amount?: number;
+        state?: string;
+        responseCode?: string;
+        paymentInstrument?: { type?: string };
+      };
+    };
+    try {
+      json = JSON.parse(text);
+    } catch {
+      throw new Error(`PhonePe status returned non-JSON: ${text.slice(0, 200)}`);
+    }
+    // 401 with BAD_REQUEST means our X-VERIFY is wrong — that's a credential
+    // problem, throw so the caller marks it on the row instead of silently
+    // flipping status.
+    if (r.status === 401) {
+      throw new Error(`PhonePe status rejected credentials (401): ${json.message ?? json.code ?? text.slice(0, 200)}`);
+    }
+
+    const code = (json.code ?? "").toUpperCase();
+    const data = json.data ?? {};
+    const phonepeTxnId = data.transactionId;
+    const amount = typeof data.amount === "number" ? data.amount : undefined;
+
+    let normalised: ReconcileResult["status"];
+    if (code === "PAYMENT_SUCCESS") {
+      normalised = "succeeded";
+    } else if (code === "PAYMENT_ERROR" || code === "PAYMENT_DECLINED" || code === "TIMED_OUT") {
+      normalised = "failed";
+    } else if (code === "PAYMENT_PENDING") {
+      normalised = "pending";
+    } else if (code === "TRANSACTION_NOT_FOUND") {
+      // Order id was never registered — likely the createOrder call
+      // succeeded locally but PhonePe never accepted it. Treat as unknown
+      // so we don't mistakenly flip the intent to failed.
+      normalised = "unknown";
+    } else {
+      normalised = "unknown";
+    }
+
+    const result: ReconcileResult = { status: normalised, raw: data as Record<string, unknown> };
+    if (phonepeTxnId) result.gatewayTxnId = phonepeTxnId;
+    if (amount != null && Number.isFinite(amount)) result.amount = amount;
+    if (data.paymentInstrument?.type) result.method = data.paymentInstrument.type;
+    if (normalised === "failed") result.failureReason = json.message ?? code;
+    return result;
   },
 
   async verifyCredentials(creds): Promise<VerifyCredentialsResult> {

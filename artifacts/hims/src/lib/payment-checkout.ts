@@ -293,6 +293,18 @@ const TERMINAL_STATUSES = new Set([
  * Poll `GET /api/payments/intents/:id` until it reaches a terminal state
  * or the deadline elapses. The success/failure landing pages call this
  * to keep the UI honest even when the webhook is delayed.
+ *
+ * When the deadline elapses without a terminal status, instead of
+ * throwing or returning a stale `requires_action` snapshot, this calls
+ * `POST /api/payments/intents/:id/reconcile` once. The reconcile
+ * endpoint re-queries the gateway directly (PayU verify_payment /
+ * PhonePe status API) and either lands the intent on a terminal status
+ * or confirms it really is still pending. The post-reconcile snapshot
+ * is returned, so the caller can inspect `classifyStatus(snap.status)`
+ * to render either the success/failure or the "still pending" UI.
+ *
+ * The function therefore never throws on timeout — only on network/HTTP
+ * errors against the polling or reconcile endpoints, or on AbortSignal.
  */
 export async function pollPaymentIntent(
   intentId: number,
@@ -339,7 +351,54 @@ export async function pollPaymentIntent(
     });
   }
   if (!last) throw new Error(`Payment intent ${intentId} could not be loaded.`);
+
+  // Deadline elapsed with the intent still non-terminal. Ask the server
+  // to re-query the gateway directly; either it lands us on a terminal
+  // status or confirms the payment is genuinely still pending. We
+  // intentionally swallow reconcile failures here — the caller already
+  // has a `last` snapshot to render, and surfacing a 502 from reconcile
+  // as a thrown error would regress to the same generic-error UX this
+  // change is meant to replace. A failed reconcile is logged on the
+  // server and surfaced through the periodic worker on its next tick.
+  try {
+    const reconciled = await reconcilePaymentIntent(intentId, { signal: opts.signal });
+    last = reconciled;
+    opts.onUpdate?.(last);
+  } catch (e) {
+    if (e instanceof DOMException && e.name === "AbortError") throw e;
+    // Otherwise: fall through with the last polled snapshot.
+  }
   return last;
+}
+
+/**
+ * Trigger an out-of-band reconciliation of `intentId` and return the
+ * resulting intent snapshot. Used internally by {@link pollPaymentIntent}
+ * when its deadline elapses, and exposed for the "Check again" retry
+ * button on the still-pending UI.
+ *
+ * The endpoint is idempotent server-side, so the retry button can be
+ * tapped freely without risking duplicate gateway calls for already-
+ * terminal intents.
+ */
+export async function reconcilePaymentIntent(
+  intentId: number,
+  opts: { signal?: AbortSignal } = {},
+): Promise<PaymentIntentSnapshot> {
+  const res = await authFetch(`${PAYMENTS_BASE}/intents/${intentId}/reconcile`, {
+    method: "POST",
+    headers: authHeaders(),
+    signal: opts.signal,
+  });
+  if (res.status === 404) {
+    throw new Error(`Payment intent ${intentId} not found.`);
+  }
+  if (!res.ok) {
+    const j = (await res.json().catch(() => ({}))) as { error?: string };
+    throw new Error(j.error || `Reconcile failed (HTTP ${res.status})`);
+  }
+  const json = (await res.json()) as { intent: PaymentIntentSnapshot };
+  return json.intent;
 }
 
 /** Map an intent status to a human-readable outcome bucket. */
