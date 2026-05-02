@@ -31,6 +31,7 @@ import {
   Download,
   Upload,
   ClipboardPaste,
+  ClipboardCopy,
   Inbox,
   ArrowRight,
   ListChecks,
@@ -474,6 +475,146 @@ export default function CancellationMappings() {
       return;
     }
     bulkPreview.mutate(reasons);
+  }
+
+  // Task #864 — admins batch-test 200+ reasons and want to share or
+  // filter the on-screen results offline. Build the CSV client-side
+  // straight off `bulkResult` so the export matches exactly what the
+  // admin is looking at (same row order, same matcher decisions) with
+  // no extra round trip. Columns are intentionally fixed and
+  // snake_case to match the rest of the mappings CSV exports so a
+  // spreadsheet recipient sees a familiar shape.
+  // Neutralise spreadsheet formula injection (CWE-1236). Cancel
+  // reasons are typed by external billing operators and could start
+  // with `=`, `+`, `-`, `@` (or `\t`/`\r` after which Excel still
+  // treats the cell as a formula); opening the export in Excel /
+  // Sheets / Numbers would then evaluate them. Prefixing with a
+  // single quote tells the spreadsheet to render the cell verbatim
+  // and the leading quote itself is hidden in the on-screen value.
+  function neutraliseFormula(value: string): string {
+    if (/^[\s]*[=+\-@\t\r]/.test(value)) return "'" + value;
+    return value;
+  }
+  function escapeCsvCell(value: string): string {
+    // RFC 4180-ish: wrap in quotes when the cell contains a comma,
+    // quote, CR, or LF; double any embedded quotes. Excel and Sheets
+    // both parse this cleanly. Formula-neutralise *before* quoting
+    // so the leading `'` lives inside the quoted string.
+    const safe = neutraliseFormula(value);
+    if (/[",\r\n]/.test(safe)) {
+      return `"${safe.replace(/"/g, '""')}"`;
+    }
+    return safe;
+  }
+  function downloadBulkPreviewCsv() {
+    if (!bulkResult) return;
+    const header = ["row", "reason", "source", "matched_phrase", "category"];
+    const lines = [header.join(",")];
+    for (const r of bulkResult.rows) {
+      const reason = r.source === "empty" ? "" : r.reason;
+      const matchedPhrase = r.source === "mapping" ? r.matchedPhrase : "";
+      const category = r.source === "empty" ? "" : r.category;
+      lines.push(
+        [
+          String(r.row),
+          escapeCsvCell(reason),
+          r.source,
+          escapeCsvCell(matchedPhrase),
+          escapeCsvCell(category),
+        ].join(","),
+      );
+    }
+    // CRLF line endings + UTF-8 BOM so Excel on Windows opens
+    // unicode reasons (and any future emoji in operator vocab)
+    // without mojibake.
+    const csv = "\ufeff" + lines.join("\r\n") + "\r\n";
+    const blob = new Blob([csv], { type: "text/csv;charset=utf-8" });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement("a");
+    a.href = url;
+    const stamp = new Date().toISOString().slice(0, 10);
+    a.download = `cancel-reason-preview-${stamp}.csv`;
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    URL.revokeObjectURL(url);
+  }
+
+  // Follow-up to Task #864 — admins who just want to forward the
+  // report into Slack, an email, or a single spreadsheet cell don't
+  // want the file detour at all. Build a TSV with the same five
+  // columns and shove it onto the clipboard so a single Cmd/Ctrl-V
+  // into Excel/Sheets fans the rows out into proper cells.
+  function escapeTsvCell(value: string): string {
+    // TSV has no formal escape, but Excel and Sheets both honour
+    // RFC 4180-style quoting when they see a quote at the start of a
+    // cell — we apply the same rule whenever the content contains a
+    // tab, quote, CR, or LF so the paste round-trips without
+    // collapsing rows. Same formula-injection neutralisation as the
+    // CSV path so the clipboard route is no less safe than the file
+    // download.
+    const safe = neutraliseFormula(value);
+    if (/[\t",\r\n]/.test(safe)) {
+      return `"${safe.replace(/"/g, '""')}"`;
+    }
+    return safe;
+  }
+  function buildBulkPreviewTsv(): string {
+    if (!bulkResult) return "";
+    const header = ["row", "reason", "source", "matched_phrase", "category"];
+    const lines = [header.join("\t")];
+    for (const r of bulkResult.rows) {
+      const reason = r.source === "empty" ? "" : r.reason;
+      const matchedPhrase = r.source === "mapping" ? r.matchedPhrase : "";
+      const category = r.source === "empty" ? "" : r.category;
+      lines.push(
+        [
+          String(r.row),
+          escapeTsvCell(reason),
+          r.source,
+          escapeTsvCell(matchedPhrase),
+          escapeTsvCell(category),
+        ].join("\t"),
+      );
+    }
+    // No BOM, no trailing newline — pasting into a single
+    // spreadsheet cell shouldn't leave a blank row beneath the data.
+    return lines.join("\n");
+  }
+  async function copyBulkPreviewTsv() {
+    if (!bulkResult) return;
+    const text = buildBulkPreviewTsv();
+    try {
+      // Modern path. Same fallback shape as `copyDefaultViewShareLink`
+      // in WebhookSubscriptions so corp browsers without the async
+      // Clipboard API (older Safari, locked-down kiosks) still work.
+      if (navigator?.clipboard?.writeText) {
+        await navigator.clipboard.writeText(text);
+      } else {
+        const ta = document.createElement("textarea");
+        ta.value = text;
+        ta.setAttribute("readonly", "");
+        ta.style.position = "absolute";
+        ta.style.left = "-9999px";
+        document.body.appendChild(ta);
+        ta.select();
+        document.execCommand("copy");
+        document.body.removeChild(ta);
+      }
+      toast({
+        title: "Results copied",
+        description:
+          `${bulkResult.rows.length} row${bulkResult.rows.length === 1 ? "" : "s"} on the clipboard — paste into a spreadsheet cell to fan them out into columns.`,
+      });
+    } catch (e) {
+      toast({
+        title: "Could not copy results",
+        description:
+          (e as Error)?.message ||
+          "Clipboard access was denied — try the Download CSV button instead.",
+        variant: "destructive",
+      });
+    }
   }
 
   const onPickBulkFile = (e: React.ChangeEvent<HTMLInputElement>) => {
@@ -1200,6 +1341,27 @@ export default function CancellationMappings() {
                     {bulkResult.emptyCount === 1 ? "" : "s"} skipped
                   </Badge>
                 )}
+                <Button
+                  type="button"
+                  variant="outline"
+                  size="sm"
+                  className="ml-auto"
+                  onClick={copyBulkPreviewTsv}
+                  data-testid="button-bulk-preview-copy-tsv"
+                >
+                  <ClipboardCopy className="h-4 w-4 mr-1" />
+                  Copy as TSV
+                </Button>
+                <Button
+                  type="button"
+                  variant="outline"
+                  size="sm"
+                  onClick={downloadBulkPreviewCsv}
+                  data-testid="button-bulk-preview-download-csv"
+                >
+                  <Download className="h-4 w-4 mr-1" />
+                  Download results as CSV
+                </Button>
               </div>
               <div className="overflow-x-auto">
                 <table className="w-full text-xs">
