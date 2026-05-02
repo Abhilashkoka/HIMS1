@@ -4445,6 +4445,301 @@ describe("WebhookSubscriptions retention staleness", () => {
     }
   });
 
+  it("Task #448: keyboard reorder in the Manage views dialog renders an insertion line on the just-passed neighbour row so the landing spot is visible from outside the moved row, clearing on Space/Escape", async () => {
+    retentionStats = {
+      ...baseRetentionStats,
+      retentionDays: 30,
+      lastPurgeAt: new Date(NOW - 5 * 60_000).toISOString(),
+      lastPurgeCleared: 0,
+      purgeIntervalMs: 30 * 60_000,
+      purgedCount: 0,
+      totalDeliveries: 0,
+    };
+
+    const seeded = [
+      { name: "Alpha", subSort: "bytes_desc", minMb: "", minRows: "", subUrlQuery: "" },
+      { name: "Bravo", subSort: "rows_desc", minMb: "", minRows: "", subUrlQuery: "" },
+      { name: "Charlie", subSort: null, minMb: "1", minRows: "", subUrlQuery: "" },
+    ];
+    window.localStorage.setItem(
+      "hims.webhookSubs.savedViews",
+      JSON.stringify(seeded),
+    );
+
+    try {
+      vi.useRealTimers();
+      const user = userEvent.setup();
+      renderPage();
+
+      await screen.findByTestId("text-retention-last-purge-relative");
+      await user.click(await screen.findByTestId("button-manage-saved-views"));
+
+      const dialog = await screen.findByTestId("dialog-manage-saved-views");
+
+      // Pick up Bravo (the middle row).
+      const bravoHandle = within(dialog).getByTestId(
+        "drag-handle-view-Bravo",
+      ) as HTMLButtonElement;
+      bravoHandle.focus();
+      await user.keyboard(" ");
+
+      // Pickup itself does not move the row, so no neighbour cue
+      // appears yet. Other rows' neighbour-side stays empty and
+      // their drop-line element is not in the DOM.
+      let alphaRow = within(dialog).getByTestId("row-manage-view-Alpha");
+      let charlieRow = within(dialog).getByTestId("row-manage-view-Charlie");
+      expect(alphaRow).toHaveAttribute("data-keyboard-drop-neighbor-side", "");
+      expect(charlieRow).toHaveAttribute("data-keyboard-drop-neighbor-side", "");
+      expect(
+        within(dialog).queryByTestId("row-drop-line-Alpha"),
+      ).not.toBeInTheDocument();
+      expect(
+        within(dialog).queryByTestId("row-drop-line-Charlie"),
+      ).not.toBeInTheDocument();
+
+      // ArrowDown: Bravo slides past Charlie. Charlie now sits ABOVE
+      // Bravo, so the gap (where Space would drop Bravo) is on
+      // Charlie's BOTTOM edge. The line renders on Charlie with
+      // side="below"; Alpha stays clear.
+      await user.keyboard("{ArrowDown}");
+      let order = within(dialog)
+        .getAllByTestId(/^row-manage-view-/)
+        .map((el) => el.getAttribute("data-testid"));
+      expect(order).toEqual([
+        "row-manage-view-Alpha",
+        "row-manage-view-Charlie",
+        "row-manage-view-Bravo",
+      ]);
+      charlieRow = within(dialog).getByTestId("row-manage-view-Charlie");
+      alphaRow = within(dialog).getByTestId("row-manage-view-Alpha");
+      expect(charlieRow).toHaveAttribute(
+        "data-keyboard-drop-neighbor-side",
+        "below",
+      );
+      expect(alphaRow).toHaveAttribute("data-keyboard-drop-neighbor-side", "");
+      const charlieLine = within(dialog).getByTestId("row-drop-line-Charlie");
+      expect(charlieLine).toHaveAttribute("data-side", "below");
+      expect(charlieLine.className).toContain("-bottom-1");
+      expect(charlieLine.className).toContain("bg-primary");
+      expect(charlieLine.getAttribute("aria-hidden")).toBe("true");
+      expect(
+        within(dialog).queryByTestId("row-drop-line-Alpha"),
+      ).not.toBeInTheDocument();
+      // The grabbed row itself does NOT render its own drop-line —
+      // the cue lives on the neighbour, in the gap, not on Bravo.
+      expect(
+        within(dialog).queryByTestId("row-drop-line-Bravo"),
+      ).not.toBeInTheDocument();
+
+      // ArrowUp twice: Bravo slides past Charlie back to its origin
+      // (line moves to Charlie's TOP edge — "above" — since Charlie
+      // is now BELOW Bravo), then past Alpha (line jumps to Alpha
+      // with side="above").
+      await user.keyboard("{ArrowUp}");
+      charlieRow = within(dialog).getByTestId("row-manage-view-Charlie");
+      expect(charlieRow).toHaveAttribute(
+        "data-keyboard-drop-neighbor-side",
+        "above",
+      );
+      const charlieLineAbove = within(dialog).getByTestId(
+        "row-drop-line-Charlie",
+      );
+      expect(charlieLineAbove).toHaveAttribute("data-side", "above");
+      expect(charlieLineAbove.className).toContain("-top-1");
+
+      await user.keyboard("{ArrowUp}");
+      order = within(dialog)
+        .getAllByTestId(/^row-manage-view-/)
+        .map((el) => el.getAttribute("data-testid"));
+      expect(order).toEqual([
+        "row-manage-view-Bravo",
+        "row-manage-view-Alpha",
+        "row-manage-view-Charlie",
+      ]);
+      alphaRow = within(dialog).getByTestId("row-manage-view-Alpha");
+      charlieRow = within(dialog).getByTestId("row-manage-view-Charlie");
+      expect(alphaRow).toHaveAttribute(
+        "data-keyboard-drop-neighbor-side",
+        "above",
+      );
+      // Previous neighbour (Charlie) clears its data-side when the
+      // cue jumps to Alpha — only one neighbour can be lit at a time.
+      expect(charlieRow).toHaveAttribute(
+        "data-keyboard-drop-neighbor-side",
+        "",
+      );
+      expect(
+        within(dialog).queryByTestId("row-drop-line-Charlie"),
+      ).not.toBeInTheDocument();
+      const alphaLine = within(dialog).getByTestId("row-drop-line-Alpha");
+      expect(alphaLine).toHaveAttribute("data-side", "above");
+
+      // Space drops: neighbour cue clears across all rows.
+      await user.keyboard(" ");
+      alphaRow = within(dialog).getByTestId("row-manage-view-Alpha");
+      charlieRow = within(dialog).getByTestId("row-manage-view-Charlie");
+      const bravoRow = within(dialog).getByTestId("row-manage-view-Bravo");
+      expect(alphaRow).toHaveAttribute("data-keyboard-drop-neighbor-side", "");
+      expect(charlieRow).toHaveAttribute(
+        "data-keyboard-drop-neighbor-side",
+        "",
+      );
+      expect(bravoRow).toHaveAttribute("data-keyboard-drop-neighbor-side", "");
+      expect(
+        within(dialog).queryByTestId("row-drop-line-Alpha"),
+      ).not.toBeInTheDocument();
+      expect(
+        within(dialog).queryByTestId("row-drop-line-Charlie"),
+      ).not.toBeInTheDocument();
+      expect(
+        within(dialog).queryByTestId("row-drop-line-Bravo"),
+      ).not.toBeInTheDocument();
+
+      // Re-grab Bravo, move it once, then Escape — the cue must
+      // clear on cancel too, mirroring the chip-row behaviour.
+      const bravoHandleAgain = within(dialog).getByTestId(
+        "drag-handle-view-Bravo",
+      ) as HTMLButtonElement;
+      bravoHandleAgain.focus();
+      await user.keyboard(" ");
+      await user.keyboard("{ArrowDown}");
+      expect(within(dialog).getByTestId("row-drop-line-Alpha")).toHaveAttribute(
+        "data-side",
+        "below",
+      );
+      await user.keyboard("{Escape}");
+      expect(
+        within(dialog).queryByTestId("row-drop-line-Alpha"),
+      ).not.toBeInTheDocument();
+      expect(
+        within(dialog).queryByTestId("row-drop-line-Charlie"),
+      ).not.toBeInTheDocument();
+      // Dialog stayed open (Escape was swallowed by the drag-cancel
+      // path), and the order was restored.
+      expect(
+        screen.queryByTestId("dialog-manage-saved-views"),
+      ).toBeInTheDocument();
+      const restored = within(dialog)
+        .getAllByTestId(/^row-manage-view-/)
+        .map((el) => el.getAttribute("data-testid"));
+      expect(restored).toEqual([
+        "row-manage-view-Bravo",
+        "row-manage-view-Alpha",
+        "row-manage-view-Charlie",
+      ]);
+    } finally {
+      window.localStorage.clear();
+      window.history.replaceState(null, "", "/");
+    }
+  });
+
+  it("Task #448: keyboard reorder in the pinned-shared block of the Manage views dialog renders an insertion line on the just-passed pinned neighbour row, clearing on Space/Escape", async () => {
+    retentionStats = {
+      ...baseRetentionStats,
+      retentionDays: 30,
+      lastPurgeAt: new Date(NOW - 5 * 60_000).toISOString(),
+      lastPurgeCleared: 0,
+      purgeIntervalMs: 30 * 60_000,
+      purgedCount: 0,
+      totalDeliveries: 0,
+    };
+
+    const seededRows: Array<Record<string, unknown>> = [
+      {
+        name: "OrgAlpha", subSort: null, minMb: "", minRows: "", subUrlQuery: "",
+        scope: "org", pinned: true, authorUserId: 2, authorName: "Other",
+      },
+      {
+        name: "OrgBeta", subSort: null, minMb: "", minRows: "", subUrlQuery: "",
+        scope: "org", pinned: true, authorUserId: 2, authorName: "Other",
+      },
+      {
+        name: "OrgGamma", subSort: null, minMb: "", minRows: "", subUrlQuery: "",
+        scope: "org", pinned: true, authorUserId: 2, authorName: "Other",
+      },
+    ];
+    window.localStorage.setItem(
+      "hims.webhookSubs.savedViews",
+      JSON.stringify(seededRows),
+    );
+
+    try {
+      vi.useRealTimers();
+      const user = userEvent.setup();
+      renderPage();
+
+      await screen.findByTestId("text-retention-last-purge-relative");
+      await user.click(await screen.findByTestId("button-manage-saved-views"));
+
+      const dialog = await screen.findByTestId("dialog-manage-saved-views");
+      await within(dialog).findByTestId("block-pinned-shared-views");
+
+      // Pick up OrgBeta (middle pinned row). Pickup alone produces
+      // no neighbour cue.
+      const betaHandle = within(dialog).getByTestId(
+        "drag-handle-pinned-shared-view-OrgBeta",
+      ) as HTMLButtonElement;
+      betaHandle.focus();
+      await user.keyboard(" ");
+
+      let alphaRow = within(dialog).getByTestId(
+        "row-pinned-shared-view-OrgAlpha",
+      );
+      let gammaRow = within(dialog).getByTestId(
+        "row-pinned-shared-view-OrgGamma",
+      );
+      expect(alphaRow).toHaveAttribute("data-keyboard-drop-neighbor-side", "");
+      expect(gammaRow).toHaveAttribute("data-keyboard-drop-neighbor-side", "");
+      expect(
+        within(dialog).queryByTestId("row-drop-line-pinned-shared-OrgAlpha"),
+      ).not.toBeInTheDocument();
+      expect(
+        within(dialog).queryByTestId("row-drop-line-pinned-shared-OrgGamma"),
+      ).not.toBeInTheDocument();
+
+      // ArrowUp: OrgBeta slides past OrgAlpha. OrgAlpha now sits
+      // BELOW OrgBeta, so the gap is on OrgAlpha's TOP edge —
+      // "above".
+      await user.keyboard("{ArrowUp}");
+      alphaRow = within(dialog).getByTestId(
+        "row-pinned-shared-view-OrgAlpha",
+      );
+      expect(alphaRow).toHaveAttribute(
+        "data-keyboard-drop-neighbor-side",
+        "above",
+      );
+      const alphaLine = within(dialog).getByTestId(
+        "row-drop-line-pinned-shared-OrgAlpha",
+      );
+      expect(alphaLine).toHaveAttribute("data-side", "above");
+      expect(alphaLine.className).toContain("-top-1");
+      expect(alphaLine.className).toContain("bg-primary");
+      expect(alphaLine.getAttribute("aria-hidden")).toBe("true");
+      // Other pinned rows stay clear.
+      gammaRow = within(dialog).getByTestId(
+        "row-pinned-shared-view-OrgGamma",
+      );
+      expect(gammaRow).toHaveAttribute("data-keyboard-drop-neighbor-side", "");
+      // The grabbed row itself does NOT carry its own drop-line.
+      expect(
+        within(dialog).queryByTestId("row-drop-line-pinned-shared-OrgBeta"),
+      ).not.toBeInTheDocument();
+
+      // Escape: cue clears on cancel.
+      await user.keyboard("{Escape}");
+      expect(
+        within(dialog).queryByTestId("row-drop-line-pinned-shared-OrgAlpha"),
+      ).not.toBeInTheDocument();
+      alphaRow = within(dialog).getByTestId(
+        "row-pinned-shared-view-OrgAlpha",
+      );
+      expect(alphaRow).toHaveAttribute("data-keyboard-drop-neighbor-side", "");
+    } finally {
+      window.localStorage.clear();
+      window.history.replaceState(null, "", "/");
+    }
+  });
+
   it("Task #423: pinned-shared block supports Space-to-pick-up / Arrow / Space-to-drop with insertion-line cue and a separate live region", async () => {
     retentionStats = {
       ...baseRetentionStats,

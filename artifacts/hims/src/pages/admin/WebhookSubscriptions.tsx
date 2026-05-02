@@ -7241,6 +7241,28 @@ export default function WebhookSubscriptions() {
   const [pinnedKeyboardDragOriginal, setPinnedKeyboardDragOriginal] = useState<string | null>(null);
   const [pinnedKeyboardDragOrigIndex, setPinnedKeyboardDragOrigIndex] = useState<number | null>(null);
   const [pinnedSrAnnouncement, setPinnedSrAnnouncement] = useState("");
+  // Task #448 — extend the chip-row insertion-line cue (Task #436) to
+  // the Manage views dialog so sighted keyboard users see WHERE the
+  // grabbed row will land instead of just a top/bottom border on the
+  // grabbed row itself. The cue attaches to the neighbour the grabbed
+  // row just slid past — for ArrowUp the previously-above neighbour
+  // is now BELOW the grabbed row so the gap (and Space-to-drop slot)
+  // is on that neighbour's TOP edge ("above"); for ArrowDown the
+  // previously-below neighbour is now ABOVE the grabbed row so the
+  // gap is on its BOTTOM edge ("below"). Both reset to null on
+  // pickup (no movement yet), drop, Escape, blur out of the dialog,
+  // and dialog close so the indicator only renders while the row has
+  // been actively moved by the keyboard. Mirrors the chip-row's
+  // `chipRowKeyboardDropNeighbor*` pair (see Task #436) so both
+  // surfaces use the same visual + state pattern.
+  const [manageKbDropNeighborOriginal, setManageKbDropNeighborOriginal] = useState<string | null>(null);
+  const [manageKbDropNeighborSide, setManageKbDropNeighborSide] = useState<"above" | "below" | null>(null);
+  // Task #448 — same neighbour-line state for the pinned-shared
+  // block. Kept distinct from the personal block's pair so a drag in
+  // one block can't accidentally light up a neighbour in the other
+  // (single-active-drag invariant from Task #423 also applies).
+  const [pinnedKbDropNeighborOriginal, setPinnedKbDropNeighborOriginal] = useState<string | null>(null);
+  const [pinnedKbDropNeighborSide, setPinnedKbDropNeighborSide] = useState<"above" | "below" | null>(null);
   // Manage-views dialog edits PERSONAL chips for renames/reorders, and
   // (since Task #319) the per-user order of PINNED shared chips. The
   // shared chip *content* and global ordering remain author-owned and
@@ -16442,7 +16464,7 @@ export default function WebhookSubscriptions() {
         );
       })()}
 
-      <Dialog open={manageViewsOpen} onOpenChange={(open) => { if (!open) { setManageViewsOpen(false); setManageViewsError(null); setKeyboardDragOriginal(null); setKeyboardDragOrigIndex(null); setSrAnnouncement(""); setPinnedKeyboardDragOriginal(null); setPinnedKeyboardDragOrigIndex(null); setPinnedSrAnnouncement(""); setScrollToHiddenSharedOnOpen(false); setConfirmUnhideAllShared(false); setHistoryExpanded(false); } }}>
+      <Dialog open={manageViewsOpen} onOpenChange={(open) => { if (!open) { setManageViewsOpen(false); setManageViewsError(null); setKeyboardDragOriginal(null); setKeyboardDragOrigIndex(null); setSrAnnouncement(""); setPinnedKeyboardDragOriginal(null); setPinnedKeyboardDragOrigIndex(null); setPinnedSrAnnouncement(""); setManageKbDropNeighborOriginal(null); setManageKbDropNeighborSide(null); setPinnedKbDropNeighborOriginal(null); setPinnedKbDropNeighborSide(null); setScrollToHiddenSharedOnOpen(false); setConfirmUnhideAllShared(false); setHistoryExpanded(false); } }}>
         <DialogContent
           data-testid="dialog-manage-saved-views"
           onEscapeKeyDown={(e) => {
@@ -16467,6 +16489,11 @@ export default function WebhookSubscriptions() {
               );
               setKeyboardDragOriginal(null);
               setKeyboardDragOrigIndex(null);
+              // Task #448 — Escape clears the neighbour insertion-line
+              // cue along with the rest of the grab state so the next
+              // pickup starts from a clean slate.
+              setManageKbDropNeighborOriginal(null);
+              setManageKbDropNeighborSide(null);
             }
             // Task #423 — same Escape-to-cancel behaviour for the
             // pinned-shared block. Independent of the personal drag
@@ -16488,6 +16515,10 @@ export default function WebhookSubscriptions() {
               );
               setPinnedKeyboardDragOriginal(null);
               setPinnedKeyboardDragOrigIndex(null);
+              // Task #448 — same Escape clearing as the personal block
+              // above so the pinned-shared neighbour cue resets too.
+              setPinnedKbDropNeighborOriginal(null);
+              setPinnedKbDropNeighborSide(null);
             }
           }}
         >
@@ -16544,10 +16575,34 @@ export default function WebhookSubscriptions() {
                   && idx > keyboardDragOrigIndex;
                 const showBorderTop = dropAbove || kbDropAbove;
                 const showBorderBottom = dropBelow || kbDropBelow;
+                // Task #448 — neighbour insertion-line cue. Mirrors
+                // the chip-row's `chip-drop-line-<name>` indicator
+                // (Task #436): the line attaches to the neighbour
+                // the grabbed row just slid past so the landing-spot
+                // is visible from outside the moved row itself.
+                // Side "above" → line on the neighbour's TOP edge,
+                // "below" → bottom edge. Only fires when there's an
+                // active personal-block keyboard drag and this row
+                // is the recorded neighbour, so a same-named pinned-
+                // shared row can't accidentally light up here.
+                const isKbDropNeighbor =
+                  keyboardDragOriginal !== null
+                  && keyboardDragOriginal !== original
+                  && manageKbDropNeighborOriginal === original
+                  && manageKbDropNeighborSide !== null;
+                const kbNeighborAbove =
+                  isKbDropNeighbor && manageKbDropNeighborSide === "above";
+                const kbNeighborBelow =
+                  isKbDropNeighbor && manageKbDropNeighborSide === "below";
+                const neighborSideLabel: "above" | "below" | "" = kbNeighborAbove
+                  ? "above"
+                  : kbNeighborBelow
+                    ? "below"
+                    : "";
                 return (
                   <div
                     key={original}
-                    className={`flex items-center gap-2 rounded-sm transition-colors ${
+                    className={`relative flex items-center gap-2 rounded-sm transition-colors ${
                       isDragging || isKeyboardGrabbed ? "opacity-50" : ""
                     } ${showBorderTop ? "border-t-2 border-primary" : ""} ${
                       showBorderBottom ? "border-b-2 border-primary" : ""
@@ -16558,6 +16613,7 @@ export default function WebhookSubscriptions() {
                     data-keyboard-drop-side={
                       kbDropAbove ? "above" : kbDropBelow ? "below" : ""
                     }
+                    data-keyboard-drop-neighbor-side={neighborSideLabel}
                     onDragOver={(e) => {
                       if (dragIndex === null) return;
                       e.preventDefault();
@@ -16572,6 +16628,27 @@ export default function WebhookSubscriptions() {
                       setDragOverIndex(null);
                     }}
                   >
+                    {isKbDropNeighbor && (
+                      // Task #448 — insertion-line indicator. Sits at
+                      // the very top or bottom edge of this neighbour
+                      // row so it visually reads as "the grabbed row
+                      // will land HERE in this gap," not "this row
+                      // is the target." aria-hidden because the
+                      // grabbed row already exposes aria-grabbed and
+                      // the SR live region narrates each position
+                      // change — a parallel visual marker would
+                      // duplicate the cue without adding semantic
+                      // value. Mirrors the chip-row's
+                      // `chip-drop-line-<name>` pattern (Task #436).
+                      <span
+                        aria-hidden="true"
+                        className={`pointer-events-none absolute left-0 right-0 h-0.5 rounded-full bg-primary ${
+                          kbNeighborAbove ? "-top-1" : "-bottom-1"
+                        }`}
+                        data-testid={`row-drop-line-${original}`}
+                        data-side={neighborSideLabel}
+                      />
+                    )}
                     <button
                       type="button"
                       draggable
@@ -16606,6 +16683,11 @@ export default function WebhookSubscriptions() {
                           if (isKeyboardGrabbed) {
                             setKeyboardDragOriginal(null);
                             setKeyboardDragOrigIndex(null);
+                            // Task #448 — drop clears the neighbour
+                            // insertion-line cue so the indicator
+                            // doesn't linger after the row settles.
+                            setManageKbDropNeighborOriginal(null);
+                            setManageKbDropNeighborSide(null);
                             setSrAnnouncement(
                               `Dropped ${original} at position ${currentIdx + 1} of ${total}.`,
                             );
@@ -16623,6 +16705,14 @@ export default function WebhookSubscriptions() {
                             // Escape able to cancel either drag.
                             setKeyboardDragOriginal(original);
                             setKeyboardDragOrigIndex(currentIdx);
+                            // Task #448 — pickup itself doesn't move
+                            // the row, so there's no neighbour to
+                            // hint at yet. The cue lights up only
+                            // once the user actually presses an
+                            // Arrow key — same shape as the
+                            // chip-row indicator (Task #436).
+                            setManageKbDropNeighborOriginal(null);
+                            setManageKbDropNeighborSide(null);
                             setSrAnnouncement(
                               `Picked up ${original}. Current position ${currentIdx + 1} of ${total}. Use arrow keys to move, Space to drop, Escape to cancel.`,
                             );
@@ -16630,7 +16720,21 @@ export default function WebhookSubscriptions() {
                         } else if (e.key === "ArrowUp" && isKeyboardGrabbed) {
                           e.preventDefault();
                           if (currentIdx > 0) {
+                            // Task #448 — capture the neighbour BEFORE
+                            // the reorder so its identity matches the
+                            // pre-swap order: the row currently at
+                            // currentIdx-1 is what the grabbed row
+                            // slides past, and after the swap that
+                            // neighbour will sit BELOW the grabbed
+                            // row. Side "above" means the line
+                            // renders on the neighbour's TOP edge,
+                            // i.e. in the gap between the grabbed
+                            // row (now at currentIdx-1) and the
+                            // neighbour (now at currentIdx).
+                            const neighborName = manageDraftOrder[currentIdx - 1] ?? null;
                             reorderManageDraft(currentIdx, currentIdx - 1);
+                            setManageKbDropNeighborOriginal(neighborName);
+                            setManageKbDropNeighborSide(neighborName ? "above" : null);
                             setSrAnnouncement(
                               `${original}, position ${currentIdx} of ${total}.`,
                             );
@@ -16638,7 +16742,16 @@ export default function WebhookSubscriptions() {
                         } else if (e.key === "ArrowDown" && isKeyboardGrabbed) {
                           e.preventDefault();
                           if (currentIdx < total - 1) {
+                            // Task #448 — mirror of the ArrowUp
+                            // branch: the row currently at
+                            // currentIdx+1 will sit ABOVE the grabbed
+                            // row after the swap, so the gap (and
+                            // Space-to-drop slot) is on that
+                            // neighbour's BOTTOM edge ("below").
+                            const neighborName = manageDraftOrder[currentIdx + 1] ?? null;
                             reorderManageDraft(currentIdx, currentIdx + 1);
+                            setManageKbDropNeighborOriginal(neighborName);
+                            setManageKbDropNeighborSide(neighborName ? "below" : null);
                             setSrAnnouncement(
                               `${original}, position ${currentIdx + 2} of ${total}.`,
                             );
@@ -16781,10 +16894,29 @@ export default function WebhookSubscriptions() {
                     && idx > pinnedKeyboardDragOrigIndex;
                   const showBorderTop = dropAbove || kbDropAbove;
                   const showBorderBottom = dropBelow || kbDropBelow;
+                  // Task #448 — same neighbour insertion-line cue as
+                  // the personal block above. Gated on
+                  // `pinnedKeyboardDragOriginal !== null` so a
+                  // personal-block drag can't accidentally light up
+                  // a same-named pinned-shared row (and vice versa).
+                  const isKbDropNeighbor =
+                    pinnedKeyboardDragOriginal !== null
+                    && pinnedKeyboardDragOriginal !== name
+                    && pinnedKbDropNeighborOriginal === name
+                    && pinnedKbDropNeighborSide !== null;
+                  const kbNeighborAbove =
+                    isKbDropNeighbor && pinnedKbDropNeighborSide === "above";
+                  const kbNeighborBelow =
+                    isKbDropNeighbor && pinnedKbDropNeighborSide === "below";
+                  const neighborSideLabel: "above" | "below" | "" = kbNeighborAbove
+                    ? "above"
+                    : kbNeighborBelow
+                      ? "below"
+                      : "";
                   return (
                     <div
                       key={`pinned-shared::${name}`}
-                      className={`flex items-center gap-2 rounded-sm transition-colors ${
+                      className={`relative flex items-center gap-2 rounded-sm transition-colors ${
                         isDragging || isPinnedKeyboardGrabbed ? "opacity-50" : ""
                       } ${showBorderTop ? "border-t-2 border-primary" : ""} ${
                         showBorderBottom ? "border-b-2 border-primary" : ""
@@ -16795,6 +16927,7 @@ export default function WebhookSubscriptions() {
                       data-keyboard-drop-side={
                         kbDropAbove ? "above" : kbDropBelow ? "below" : ""
                       }
+                      data-keyboard-drop-neighbor-side={neighborSideLabel}
                       onDragOver={(e) => {
                         if (pinnedDragIndex === null) return;
                         e.preventDefault();
@@ -16809,6 +16942,24 @@ export default function WebhookSubscriptions() {
                         setPinnedDragOverIndex(null);
                       }}
                     >
+                      {isKbDropNeighbor && (
+                        // Task #448 — same neighbour insertion-line
+                        // marker as the personal block above. Mirrors
+                        // the chip-row's `chip-drop-line-<name>`
+                        // pattern (Task #436) so sighted keyboard
+                        // users get an in-the-gap landing-spot cue
+                        // here too. aria-hidden because the SR live
+                        // region already narrates each position
+                        // change.
+                        <span
+                          aria-hidden="true"
+                          className={`pointer-events-none absolute left-0 right-0 h-0.5 rounded-full bg-primary ${
+                            kbNeighborAbove ? "-top-1" : "-bottom-1"
+                          }`}
+                          data-testid={`row-drop-line-pinned-shared-${name}`}
+                          data-side={neighborSideLabel}
+                        />
+                      )}
                       <button
                         type="button"
                         draggable
@@ -16838,6 +16989,11 @@ export default function WebhookSubscriptions() {
                             if (isPinnedKeyboardGrabbed) {
                               setPinnedKeyboardDragOriginal(null);
                               setPinnedKeyboardDragOrigIndex(null);
+                              // Task #448 — drop clears the pinned
+                              // neighbour cue so the line doesn't
+                              // linger after the row settles.
+                              setPinnedKbDropNeighborOriginal(null);
+                              setPinnedKbDropNeighborSide(null);
                               setPinnedSrAnnouncement(
                                 `Dropped ${name} at position ${currentIdx + 1} of ${total}.`,
                               );
@@ -16853,6 +17009,12 @@ export default function WebhookSubscriptions() {
                               // keyboard drags.
                               setPinnedKeyboardDragOriginal(name);
                               setPinnedKeyboardDragOrigIndex(currentIdx);
+                              // Task #448 — pickup itself doesn't
+                              // move the row, so no neighbour cue
+                              // until the user actually presses an
+                              // Arrow key.
+                              setPinnedKbDropNeighborOriginal(null);
+                              setPinnedKbDropNeighborSide(null);
                               setPinnedSrAnnouncement(
                                 `Picked up ${name}. Current position ${currentIdx + 1} of ${total}. Use arrow keys to move, Space to drop, Escape to cancel.`,
                               );
@@ -16860,7 +17022,12 @@ export default function WebhookSubscriptions() {
                           } else if (e.key === "ArrowUp" && isPinnedKeyboardGrabbed) {
                             e.preventDefault();
                             if (currentIdx > 0) {
+                              // Task #448 — same neighbour-line math
+                              // as the personal block above.
+                              const neighborName = pinnedSharedDraftOrder[currentIdx - 1] ?? null;
                               reorderPinnedSharedDraft(currentIdx, currentIdx - 1);
+                              setPinnedKbDropNeighborOriginal(neighborName);
+                              setPinnedKbDropNeighborSide(neighborName ? "above" : null);
                               setPinnedSrAnnouncement(
                                 `${name}, position ${currentIdx} of ${total}.`,
                               );
@@ -16868,7 +17035,10 @@ export default function WebhookSubscriptions() {
                           } else if (e.key === "ArrowDown" && isPinnedKeyboardGrabbed) {
                             e.preventDefault();
                             if (currentIdx < total - 1) {
+                              const neighborName = pinnedSharedDraftOrder[currentIdx + 1] ?? null;
                               reorderPinnedSharedDraft(currentIdx, currentIdx + 1);
+                              setPinnedKbDropNeighborOriginal(neighborName);
+                              setPinnedKbDropNeighborSide(neighborName ? "below" : null);
                               setPinnedSrAnnouncement(
                                 `${name}, position ${currentIdx + 2} of ${total}.`,
                               );
