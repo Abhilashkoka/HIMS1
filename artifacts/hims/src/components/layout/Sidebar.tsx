@@ -170,9 +170,17 @@ export function Sidebar({ collapsed, onToggle, mobileOpen, onMobileClose }: Side
   // Org/super admins still see disabled modules in the sidebar so they can
   // navigate to Settings → Modules and flip them back on. Everyone else has
   // disabled modules hidden from nav entirely.
+  //
+  // Exception: paid addons listed in STRICT_TOGGLE_MODULES are hidden for
+  // EVERYONE (including admins) when disabled. Without this, an admin in
+  // an org that has not purchased the VC addon would still see the
+  // "Virtual Consult" entry and hit a backend 403. The org-level toggle
+  // is exposed instead in Settings → Modules → "Subscribe to VC".
+  const STRICT_TOGGLE_MODULES = new Set(["vc"]);
   const isAdminViewer = hasRole("org_admin", "super_admin");
   const isModuleEnabled = (moduleKey: string | undefined) => {
     if (!moduleKey) return true;
+    if (disabledSet.has(moduleKey) && STRICT_TOGGLE_MODULES.has(moduleKey)) return false;
     if (isAdminViewer) return true;
     return !disabledSet.has(moduleKey);
   };

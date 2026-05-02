@@ -22,15 +22,28 @@ export function ModuleGate({ children }: { children: React.ReactNode }) {
   const [location] = useLocation();
   const { disabledModules, hasRole, isAuthenticated } = useAuth();
 
+  // Modules that are billed addons rather than free-tier features. The
+  // admin bypass below does NOT apply to these — even an org_admin in an
+  // org that has not subscribed to the addon must see the "module
+  // unavailable" screen at /vc, otherwise the page would just spin on
+  // 403s from the API edge guard.
+  const STRICT_TOGGLE_MODULES = new Set(["vc"]);
+
   // Don't gate before auth resolves — Login is rendered above this anyway.
   if (!isAuthenticated) return <>{children}</>;
 
-  // Admins bypass the gate so they can administer/re-enable.
-  if (hasRole("org_admin", "super_admin")) return <>{children}</>;
-
   const moduleKey = findModuleForPath(location);
   if (!moduleKey) return <>{children}</>;
-  if (!disabledModules.includes(moduleKey)) return <>{children}</>;
+  const disabled = disabledModules.includes(moduleKey);
+
+  // Admins bypass the gate so they can administer/re-enable —
+  // EXCEPT for strict-toggle (paid-addon) modules, which they must
+  // subscribe to before accessing.
+  if (hasRole("org_admin", "super_admin") && !STRICT_TOGGLE_MODULES.has(moduleKey)) {
+    return <>{children}</>;
+  }
+
+  if (!disabled) return <>{children}</>;
 
   return (
     <div className="p-8 flex items-start justify-center" data-testid="module-disabled-screen">
