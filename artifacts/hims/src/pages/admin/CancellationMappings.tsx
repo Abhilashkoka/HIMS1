@@ -668,6 +668,17 @@ export default function CancellationMappings() {
       // may now match one of the rows we were just suggesting, so the
       // suggestions list should shrink accordingly.
       qc.invalidateQueries({ queryKey: ["cancellation-mappings"] });
+      // Task #865 — if the admin reached the Add form via "Map this"
+      // on a bulk-preview row, the table is still on screen showing
+      // the old `other` fallback. Re-run the same batch automatically
+      // so the row they just fixed flips to a mapping hit without
+      // them having to scroll back down and click "Preview all" again.
+      if (bulkResult) {
+        const reasons = parseTextareaReasons(bulkInput);
+        if (reasons.length > 0 && reasons.length <= BULK_PREVIEW_MAX_ROWS) {
+          bulkPreview.mutate(reasons);
+        }
+      }
     },
     onError: (e: Error) =>
       toast({ title: "Could not add", description: e.message, variant: "destructive" }),
@@ -1382,6 +1393,10 @@ export default function CancellationMappings() {
                       <th className="text-left font-medium px-2 py-1">
                         Category
                       </th>
+                      <th
+                        className="text-right font-medium px-2 py-1 w-px"
+                        aria-label="Action"
+                      ></th>
                     </tr>
                   </thead>
                   <tbody>
@@ -1440,6 +1455,26 @@ export default function CancellationMappings() {
                                 {r.category}
                               </Badge>
                             )}
+                          </td>
+                          <td className="px-2 py-1 text-right whitespace-nowrap">
+                            {/* Task #865 — only the `other` fallback rows
+                                get a one-click jump back to the Add form;
+                                rows that already matched a mapping or
+                                built-in keyword don't need re-mapping and
+                                we keep the action column quiet for them.
+                                `isOther` already implies source === "builtin"
+                                so r.reason is guaranteed defined here. */}
+                            {isOther ? (
+                              <Button
+                                size="sm"
+                                variant="outline"
+                                onClick={() => startMapping(r.reason)}
+                                data-testid={`button-map-bulk-preview-${r.row}`}
+                              >
+                                Map this
+                                <ArrowRight className="h-4 w-4 ml-1" />
+                              </Button>
+                            ) : null}
                           </td>
                         </tr>
                       );

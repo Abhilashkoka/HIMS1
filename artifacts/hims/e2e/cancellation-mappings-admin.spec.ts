@@ -259,6 +259,74 @@ test("admin can bulk-preview a list of reasons (Task #257)", async ({ page }) =>
   await expect(page.getByText("Mapping removed")).toBeVisible();
 });
 
+test("admin can map an `other` row directly from the bulk preview (Task #865)", async ({
+  page,
+}) => {
+  await login(page, { username: USERNAME, password: PASSWORD });
+  await page.goto("/admin/webhooks/cancellation-mappings");
+
+  // A reason that won't match any mapping or built-in keyword so the
+  // bulk preview is guaranteed to show it as `other`. The `${TAG}`
+  // prefix keeps it unique across concurrent runs.
+  const otherReason = `${TAG} weather event closure`;
+  const newCategory = `${TAG.toLowerCase()}_weather`;
+
+  await page.getByTestId("textarea-bulk-preview").fill(otherReason);
+  await page.getByTestId("button-bulk-preview").click();
+
+  const result = page.getByTestId("bulk-preview-result");
+  await expect(result).toBeVisible();
+  // Sanity: the row landed in the `other` bucket, which is what
+  // unlocks the new "Map this" button on this row.
+  await expect(page.getByTestId("bulk-preview-other-count")).toHaveText(
+    /1 fell back to/,
+  );
+  await expect(page.getByTestId("bulk-preview-category-1")).toHaveText("other");
+
+  // The action only appears on `other` rows — clicking it pre-fills
+  // the Add form's phrase input and focuses the category input.
+  const mapBtn = page.getByTestId("button-map-bulk-preview-1");
+  await expect(mapBtn).toBeVisible();
+  await mapBtn.click();
+
+  await expect(page.getByTestId("input-mapping-phrase")).toHaveValue(
+    otherReason,
+  );
+  // Category input is the focused element after startMapping().
+  await expect(page.getByTestId("input-mapping-category")).toBeFocused();
+
+  // Finish the mapping. The success path should auto re-run the
+  // bulk preview against the same batch so the row flips from
+  // `other` → the new category without the admin re-clicking
+  // "Preview all".
+  await page.getByTestId("input-mapping-category").fill(newCategory);
+  await page.getByTestId("button-add-mapping").click();
+  await expect(page.getByText("Mapping added")).toBeVisible();
+
+  await expect(page.getByTestId("bulk-preview-mapping-count")).toHaveText(
+    /1 matched a mapping/,
+  );
+  await expect(page.getByTestId("bulk-preview-other-count")).toHaveText(
+    /0 fell back to/,
+  );
+  await expect(page.getByTestId("bulk-preview-category-1")).toHaveText(
+    newCategory,
+  );
+  // Once the row matches a mapping, the per-row action goes away —
+  // there's nothing left to fix on this line.
+  await expect(page.getByTestId("button-map-bulk-preview-1")).toHaveCount(0);
+
+  // Cleanup: remove the mapping we just created so a re-run starts
+  // from a clean slate.
+  page.once("dialog", (d) => d.accept());
+  await page
+    .locator(`tr[data-testid^="row-mapping-"]`)
+    .filter({ hasText: otherReason })
+    .locator(`button[data-testid^="button-delete-mapping-"]`)
+    .click();
+  await expect(page.getByText("Mapping removed")).toBeVisible();
+});
+
 test("validation errors surface as destructive toasts", async ({ page }) => {
   await login(page, { username: USERNAME, password: PASSWORD });
   await page.goto("/admin/webhooks/cancellation-mappings");
