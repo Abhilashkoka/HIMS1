@@ -177,7 +177,17 @@ interface SidebarProps {
 
 export function Sidebar({ collapsed, onToggle, mobileOpen, onMobileClose }: SidebarProps) {
   const [location] = useLocation();
-  const { user, logout, hasPermission, hasRole } = useAuth();
+  const { user, logout, hasPermission, hasRole, disabledModules } = useAuth();
+  const disabledSet = new Set(disabledModules);
+  // Org/super admins still see disabled modules in the sidebar so they can
+  // navigate to Settings → Modules and flip them back on. Everyone else has
+  // disabled modules hidden from nav entirely.
+  const isAdminViewer = hasRole("org_admin", "super_admin");
+  const isModuleEnabled = (moduleKey: string | undefined) => {
+    if (!moduleKey) return true;
+    if (isAdminViewer) return true;
+    return !disabledSet.has(moduleKey);
+  };
   const appearance = useAppearance();
   const { t } = useTranslation();
   const navLabel = (item: NavItem) => t(item.i18nKey, { defaultValue: item.name });
@@ -215,6 +225,7 @@ export function Sidebar({ collapsed, onToggle, mobileOpen, onMobileClose }: Side
     }
     const mod = MODULE_MAP[childHref];
     if (!mod) return true;
+    if (!isModuleEnabled(mod)) return false;
     // CRM children are gated on screen-specific tokens (e.g. crm_leads).
     // Operators with the umbrella `crm` permission see everything.
     if (mod.startsWith("crm_") && hasPermission("crm")) return true;
@@ -229,9 +240,11 @@ export function Sidebar({ collapsed, onToggle, mobileOpen, onMobileClose }: Side
     })
     .filter(item => {
       if (item.href === "/tpa-insurance") {
+        if (!isModuleEnabled("tpa_master")) return false;
         return TPA_PERMISSIONS.some(p => hasPermission(p));
       }
       if (item.href === "/crm") {
+        if (!isModuleEnabled("crm")) return false;
         // Show the CRM group when the user has any CRM permission AND at
         // least one child screen survived per-item gating.
         return CRM_PERMISSIONS.some(p => hasPermission(p)) && (item.children?.length ?? 0) > 0;
@@ -243,6 +256,7 @@ export function Sidebar({ collapsed, onToggle, mobileOpen, onMobileClose }: Side
         return (item.children?.length ?? 0) > 0;
       }
       const mod = MODULE_MAP[item.href];
+      if (!isModuleEnabled(mod)) return false;
       // For grouped items, hide the group when no children remain visible
       // even if the group's own permission gate is open.
       if (item.children) {

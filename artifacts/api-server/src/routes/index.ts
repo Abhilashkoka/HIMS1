@@ -97,6 +97,7 @@ import rbacRouter from "./rbac";
 import brandingRouter from "./branding";
 import crmRouter from "./crm";
 import paymentsRouter from "./payments";
+import moduleTogglesRouter from "./module-toggles";
 
 const router: IRouter = Router();
 
@@ -206,4 +207,5 @@ router.use(vendorPortalRouter);
 router.use(inventoryAiRouter);
 router.use(rbacRouter);
 router.use(crmRouter);
+router.use(moduleTogglesRouter);
 export default router;

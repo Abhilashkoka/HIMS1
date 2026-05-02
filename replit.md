@@ -74,6 +74,37 @@ A self-contained, gateway-agnostic payments module that fail-closes when no gate
 
 **Concurrency**: `issueRefund` uses a two-phase pattern — a transaction with `SELECT … FOR UPDATE` on the parent intent runs the idempotency check + SUM-bound + INSERT of a `requested` row, then the gateway call happens outside the lock. Prevents over-refunding under concurrent requests.
 
+## Module On/Off Toggles (Settings → Modules)
+
+Every navigable module is declared once in the shared registry at
+`lib/shared/src/module-registry.ts` (`MODULE_REGISTRY` + `MODULE_CATEGORY_ORDER`).
+Each entry carries `key`, human-readable `label`, `category`
+(`clinical | operations | billing | crm | admin`), `defaultEnabled`, and a
+`required` flag for modules that must never be disabled (currently `settings`
+and `dashboard`). `module_toggles` (see `lib/db/src/schema/module-toggles.ts`)
+stores override rows scoped by `(org_id, branch_id?, module_key)` with two
+partial unique indexes so the org-level row (NULL branch) and branch overrides
+coexist.
+
+The resolver in `artifacts/api-server/src/services/module-toggles.ts` returns
+the effective state with **branch override > org override > registry default**
+precedence, and `disabledModulesForCaller` is what `/api/auth/permissions`
+returns to the client. The Sidebar (`artifacts/hims/src/components/layout/Sidebar.tsx`)
+uses that list to hide nav items for non-admins; org/super admins always still
+see them so they can navigate to **Settings → Modules** and flip them back on.
+
+Admin REST surface (gated to `org_admin` / `super_admin` only — branch admins
+are explicitly excluded by `requireOrgOrSuperAdmin`):
+- `GET /api/admin/module-toggles` — registry, branches, current overrides, effective state
+- `PUT /api/admin/module-toggles` — `{ moduleKey, branchId|null, isEnabled }` upsert
+- `DELETE /api/admin/module-toggles?moduleKey=…&branchId=…` — clear an override
+
+**Adding a new module**: append an entry to `MODULE_REGISTRY` (pick the right
+`category`, set `required: true` only if the app would break without it), and —
+if the module has a sidebar entry — wire its `href → moduleKey` mapping in
+`MODULE_MAP` inside `Sidebar.tsx`. No schema or backend changes needed; the
+toggles UI picks it up automatically.
+
 ## Testing
 
 The `hims` artifact ships with a Vitest + React Testing Library suite (`artifacts/hims/vitest.config.ts`, jsdom). Run it locally with `pnpm --filter @workspace/hims test`.

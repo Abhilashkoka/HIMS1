@@ -32,3 +32,4 @@ export * from "./branding";
 export * from "./webhook-default-views";
 export * from "./crm";
 export * from "./payments";
+export * from "./module-toggles";

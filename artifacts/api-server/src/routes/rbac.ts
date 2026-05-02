@@ -12,6 +12,7 @@ import {
   getUserPermissionMap, invalidateUserCache, invalidateAllCaches,
   getRecentAuditLogs, logAdminMutation, getUserBranchScope,
 } from "../services/rbac/engine";
+import { disabledModulesForCaller, ensureModuleTogglesTable } from "../services/module-toggles";
 
 const ORG_ID = 1;
 const router: IRouter = Router();
@@ -43,20 +44,32 @@ router.get("/auth/permissions", requireAuth, async (req: Request, res: Response)
     if (!req.user) { res.status(401).json({ error: "Auth required" }); return; }
     const allBranches = await db.select({ id: authBranchesTable.id, name: authBranchesTable.name })
       .from(authBranchesTable).where(eq(authBranchesTable.isActive, true)).orderBy(asc(authBranchesTable.name));
+    await ensureModuleTogglesTable();
     if (isAdmin(req)) {
+      // Admins see every module so they can flip toggles back on, but we
+      // still surface the disabled list so the sidebar can render a
+      // "(disabled)" hint and tests can assert the field is present.
+      const disabledModules = await disabledModulesForCaller(ORG_ID, allBranches.map(b => b.id));
       res.json({
         admin: true, permissions: {},
         allowedBranchIds: null, // null = all branches
         branches: allBranches,
+        disabledModules,
       });
       return;
     }
     const perms = await getUserPermissionMap(req.user.userId, ORG_ID);
     const scope = await getUserBranchScope(req.user.userId, ORG_ID);
+    const visibleBranches = scope === null ? allBranches : allBranches.filter(b => scope.includes(b.id));
+    const disabledModules = await disabledModulesForCaller(
+      ORG_ID,
+      scope === null ? null : scope,
+    );
     res.json({
       admin: false, permissions: perms,
       allowedBranchIds: scope, // null = all, else int[]
-      branches: scope === null ? allBranches : allBranches.filter(b => scope.includes(b.id)),
+      branches: visibleBranches,
+      disabledModules,
     });
   } catch (e: any) { res.status(500).json({ error: e.message }); }
 });

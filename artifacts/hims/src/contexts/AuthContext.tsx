@@ -66,6 +66,13 @@ interface AuthContextType extends AuthState {
   allowedBranchIds: number[] | null;
   /** Branches the user is allowed to see (id+name pairs) */
   allowedBranches: { id: number; name: string }[];
+  /**
+   * Module keys that are turned OFF for the caller's tenant/branch via
+   * Settings → Modules. The Sidebar filters nav items whose MODULE_MAP key
+   * is in this list. Org/super admins still see the entries (so they can
+   * flip them back on) but other roles do not.
+   */
+  disabledModules: string[];
   refreshPermissions: () => Promise<void>;
 }
 
@@ -112,6 +119,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   const [rbacPermissions, setRbacPermissions] = useState<Record<string, boolean>>({});
   const [allowedBranchIds, setAllowedBranchIds] = useState<number[] | null>(null);
   const [allowedBranches, setAllowedBranches] = useState<{ id: number; name: string }[]>([]);
+  const [disabledModules, setDisabledModules] = useState<string[]>([]);
 
   const refreshPermissions = useCallback(async () => {
     const t = localStorage.getItem("hims_access_token");
@@ -124,6 +132,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       setRbacPermissions(data.permissions || {});
       setAllowedBranchIds(data.allowedBranchIds === undefined ? null : data.allowedBranchIds);
       setAllowedBranches(Array.isArray(data.branches) ? data.branches : []);
+      setDisabledModules(Array.isArray(data.disabledModules) ? data.disabledModules : []);
     } catch {}
   }, []);
 
@@ -329,7 +338,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   };
 
   return (
-    <AuthContext.Provider value={{ ...state, login, loginWithMfa, logout, hasPermission, hasRole, canWriteModule, rbacAdmin, rbacPermissions, allowedBranchIds, allowedBranches, refreshPermissions }}>
+    <AuthContext.Provider value={{ ...state, login, loginWithMfa, logout, hasPermission, hasRole, canWriteModule, rbacAdmin, rbacPermissions, allowedBranchIds, allowedBranches, disabledModules, refreshPermissions }}>
       {children}
     </AuthContext.Provider>
   );
