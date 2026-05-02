@@ -114,6 +114,7 @@ async function runVcDdl(): Promise<void> {
       currency VARCHAR(5) NOT NULL DEFAULT 'INR',
       join_token VARCHAR(80) NOT NULL,
       join_token_expires_at TIMESTAMPTZ,
+      join_token_used_at TIMESTAMPTZ,
       cancelled_at TIMESTAMPTZ,
       cancel_reason TEXT,
       cancelled_by INTEGER,
@@ -129,6 +130,36 @@ async function runVcDdl(): Promise<void> {
     CREATE INDEX IF NOT EXISTS vc_appt_status_idx ON vc_appointments(status);
     CREATE UNIQUE INDEX IF NOT EXISTS vc_appt_join_token_uq ON vc_appointments(join_token);
     CREATE INDEX IF NOT EXISTS vc_appt_slot_idx ON vc_appointments(slot_id);
+    -- Idempotent column add for installations whose vc_appointments row
+    -- pre-dates the public patient portal (Task #958). The column is
+    -- set when the patient enters the waiting room, "burning" the join
+    -- token so it can't be reused for a second session.
+    ALTER TABLE vc_appointments ADD COLUMN IF NOT EXISTS join_token_used_at TIMESTAMPTZ;
+  `);
+
+  // ── Public patient-portal OTP table (Task #958) ──
+  // One row per OTP send attempt. We keep the hash, not the plaintext
+  // code, so a DB read can't reveal in-flight codes. `attempts` tracks
+  // wrong guesses so we can lock the row after N failures without
+  // needing a separate audit table for this transient artefact.
+  await db.execute(sql`
+    CREATE TABLE IF NOT EXISTS vc_join_otp (
+      id SERIAL PRIMARY KEY,
+      org_id INTEGER NOT NULL DEFAULT 1,
+      branch_id INTEGER,
+      appointment_id INTEGER NOT NULL,
+      patient_id INTEGER NOT NULL,
+      channel VARCHAR(15) NOT NULL,
+      destination VARCHAR(120) NOT NULL,
+      code_hash VARCHAR(120) NOT NULL,
+      attempts INTEGER NOT NULL DEFAULT 0,
+      max_attempts INTEGER NOT NULL DEFAULT 5,
+      verified_at TIMESTAMPTZ,
+      expires_at TIMESTAMPTZ NOT NULL,
+      created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+    );
+    CREATE INDEX IF NOT EXISTS vc_join_otp_appt_idx ON vc_join_otp(appointment_id);
+    CREATE INDEX IF NOT EXISTS vc_join_otp_expires_idx ON vc_join_otp(expires_at);
   `);
 
   await db.execute(sql`
@@ -333,6 +364,27 @@ async function runVcDdl(): Promise<void> {
     CREATE UNIQUE INDEX IF NOT EXISTS vc_feedback_appt_uq ON vc_feedback(appointment_id);
     CREATE INDEX IF NOT EXISTS vc_feedback_doctor_idx ON vc_feedback(doctor_id);
     CREATE INDEX IF NOT EXISTS vc_feedback_org_branch_idx ON vc_feedback(org_id, branch_id);
+  `);
+
+  // ── Patient-portal triage image uploads (Task #958) ──
+  // Holds raw image bytes (JPEG/PNG, ≤5MB) the patient uploads from
+  // the public `/triage/:token/upload` endpoint. Lives on its own
+  // table (NOT the EHR `attachments` table) so storage policy and
+  // retention can be tuned independently of clinical records.
+  await db.execute(sql`
+    CREATE TABLE IF NOT EXISTS vc_portal_uploads (
+      id SERIAL PRIMARY KEY,
+      org_id INTEGER NOT NULL DEFAULT 1,
+      branch_id INTEGER,
+      appointment_id INTEGER NOT NULL,
+      patient_id INTEGER NOT NULL,
+      mime VARCHAR(40) NOT NULL,
+      byte_size INTEGER NOT NULL,
+      data BYTEA NOT NULL,
+      created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+    );
+    CREATE INDEX IF NOT EXISTS vc_portal_uploads_appt_idx ON vc_portal_uploads(appointment_id);
+    CREATE INDEX IF NOT EXISTS vc_portal_uploads_org_branch_idx ON vc_portal_uploads(org_id, branch_id);
   `);
 
   // ── Subscription tables ──

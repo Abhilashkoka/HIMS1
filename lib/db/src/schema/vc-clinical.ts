@@ -204,3 +204,36 @@ export const vcFeedbackTable = pgTable("vc_feedback", {
   doctorIdx: index("vc_feedback_doctor_idx").on(t.doctorId),
   orgBranchIdx: index("vc_feedback_org_branch_idx").on(t.orgId, t.branchId),
 }));
+
+/**
+ * One-time-passcode rows for the VC patient portal join flow (Task #958).
+ *
+ * Each row represents a single OTP send attempt for an appointment. We
+ * store ONLY the bcrypt-style hash of the code so a database read can't
+ * reveal in-flight codes. `attempts` lets the route lock a row after N
+ * wrong guesses without needing a separate audit table for this
+ * transient artefact. `expires_at` is set to ~10 minutes after `created_at`.
+ */
+export const vcJoinOtpTable = pgTable("vc_join_otp", {
+  id: serial("id").primaryKey(),
+  orgId: integer("org_id").notNull().default(1),
+  branchId: integer("branch_id"),
+  appointmentId: integer("appointment_id").notNull(),
+  patientId: integer("patient_id").notNull(),
+  /** "sms" | "whatsapp" | "email" */
+  channel: varchar("channel", { length: 15 }).notNull(),
+  /** Phone number (E.164) or email address — for audit only. */
+  destination: varchar("destination", { length: 120 }).notNull(),
+  /** SHA-256 hex of the 6-digit code; never the code itself. */
+  codeHash: varchar("code_hash", { length: 120 }).notNull(),
+  attempts: integer("attempts").notNull().default(0),
+  maxAttempts: integer("max_attempts").notNull().default(5),
+  verifiedAt: timestamp("verified_at", { withTimezone: true }),
+  expiresAt: timestamp("expires_at", { withTimezone: true }).notNull(),
+  createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+}, (t) => ({
+  appointmentIdx: index("vc_join_otp_appt_idx").on(t.appointmentId),
+  expiresIdx: index("vc_join_otp_expires_idx").on(t.expiresAt),
+}));
+
+export type VcJoinOtpRow = typeof vcJoinOtpTable.$inferSelect;

@@ -99,6 +99,7 @@ import crmRouter from "./crm";
 import paymentsRouter from "./payments";
 import moduleTogglesRouter from "./module-toggles";
 import vcRouter from "./vc";
+import vcPublicRouter from "./vc-public";
 import { moduleGate } from "../middleware/module-gate";
 import { vcFeatureGuard } from "../middleware/vc-feature-guard";
 
@@ -112,6 +113,14 @@ const router: IRouter = Router();
 // payments is consulted. Mounting first also ensures webhook processing isn't
 // gated by RBAC or branch-scope middleware that other routers attach.
 router.use(paymentsRouter);
+
+// VC public patient portal (Task #958). Mounted BEFORE the staff auth
+// router so the patient-facing routes (`/api/public/vc/*`) never see
+// `requireAuth`. Each route inside `vcPublicRouter` validates a
+// one-time `join_token` URL param via `requireValidJoinToken`, which
+// also re-checks the org/branch VC module toggle so this surface
+// can NOT be used to side-step `vcFeatureGuard`.
+router.use(vcPublicRouter);
 
 router.use(authRouter);
 router.use(adminRouter);

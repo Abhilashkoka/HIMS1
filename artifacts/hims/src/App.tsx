@@ -62,6 +62,12 @@ import ReferralManagement from "@/pages/ReferralManagement";
 import Finance from "@/pages/Finance";
 import DashboardManagement from "@/pages/DashboardManagement";
 import VendorPortal from "@/pages/vendor-portal";
+import VcJoinConsultation from "@/pages/vc-portal/JoinConsultation";
+import VcTriageForm from "@/pages/vc-portal/TriageForm";
+import VcConsentForm from "@/pages/vc-portal/ConsentForm";
+import VcOtpVerify from "@/pages/vc-portal/OtpVerify";
+import VcWaitingRoomLanding from "@/pages/vc-portal/WaitingRoomLanding";
+import VcFeedbackForm from "@/pages/vc-portal/FeedbackForm";
 import CrmLeads from "@/pages/crm/Leads";
 import CrmAccounts from "@/pages/crm/Accounts";
 import CrmAccountDetail from "@/pages/crm/AccountDetail";
@@ -199,6 +205,15 @@ function AppRoutes() {
   return (
     <Switch>
       <Route path="/vendor-portal/*?" component={VendorPortal} />
+      {/* VC patient portal (Task #958). These routes live OUTSIDE the
+          authenticated HMS shell — the patient identifies via the
+          one-time `:token` URL param validated by the public API. */}
+      <Route path="/vc/join/:token" component={VcJoinConsultation} />
+      <Route path="/vc/triage/:token" component={VcTriageForm} />
+      <Route path="/vc/consent/:token" component={VcConsentForm} />
+      <Route path="/vc/otp/:token" component={VcOtpVerify} />
+      <Route path="/vc/waiting-room/:token" component={VcWaitingRoomLanding} />
+      <Route path="/vc/feedback/:token" component={VcFeedbackForm} />
       <Route>
         <ProtectedRoutes />
       </Route>

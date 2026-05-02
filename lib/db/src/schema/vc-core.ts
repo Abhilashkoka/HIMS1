@@ -75,6 +75,15 @@ export const vcAppointmentsTable = pgTable("vc_appointments", {
   /** Public token for the patient join link; never log this. */
   joinToken: varchar("join_token", { length: 80 }).notNull(),
   joinTokenExpiresAt: timestamp("join_token_expires_at", { withTimezone: true }),
+  /**
+   * Set when the patient successfully passes through OTP + consent and
+   * lands in the waiting room. Once set the join_token is "burned" and
+   * the public portal endpoints (other than the waiting-room itself
+   * and the post-consult feedback form) reject further use of the
+   * same token. Pre-waiting-room steps (triage, consent, OTP) do NOT
+   * burn the token so the patient can navigate back/forward freely.
+   */
+  joinTokenUsedAt: timestamp("join_token_used_at", { withTimezone: true }),
   cancelledAt: timestamp("cancelled_at", { withTimezone: true }),
   cancelReason: text("cancel_reason"),
   cancelledBy: integer("cancelled_by"),
