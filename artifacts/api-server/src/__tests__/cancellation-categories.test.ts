@@ -15,12 +15,21 @@ const store: { rows: MappingRow[]; nextId: number } = { rows: [], nextId: 1 };
 // Separate in-memory bills store used by the unmapped-reasons aggregation
 // tests. Each entry mimics the columns the SQL aggregation reads.
 type BillRow = {
+  // Synthetic ids for the matched-bills drill-down (Task #878). The
+  // older aggregation queries (unmapped reasons, usage stats) don't
+  // care about these and only ever group by reason.
+  id: number;
   org_id: number;
   is_cancelled: boolean;
   cancelled_at: Date | null;
   cancellation_reason: string | null;
+  bill_number: string | null;
+  branch_id: number | null;
+  branch_name: string | null;
+  net_amount: string | null;
 };
 const billsStore: BillRow[] = [];
+let nextBillId = 1;
 
 // Tiny SQL-template recogniser. We don't need to actually parse SQL — the
 // service performs a small fixed set of statements (CREATE TABLE, SELECT,
@@ -183,6 +192,74 @@ vi.mock("@workspace/db", () => ({
             .map((r) => ({ id: r.id, phrase: r.phrase })),
         };
       }
+      if (upper.startsWith("SELECT ID, PHRASE, CATEGORY")
+          && upper.includes("FROM CANCELLATION_CATEGORY_MAPPINGS")) {
+        // listMatchedBillsForMapping (Task #878) loads the mapping
+        // header by (id, org_id) so it can return null on miss.
+        const [id, orgId] = params;
+        const row = store.rows.find(
+          (r) => r.id === Number(id) && r.org_id === Number(orgId),
+        );
+        if (!row) return { rows: [] };
+        return {
+          rows: [{ id: row.id, phrase: row.phrase, category: row.category }],
+        };
+      }
+      if (
+        upper.startsWith("SELECT")
+        && upper.includes("FROM PATIENT_BILLS B")
+        && upper.includes("LEFT JOIN AUTH_BRANCHES")
+        && upper.includes("NOT EXISTS")
+      ) {
+        // listMatchedBillsForMapping (Task #878). Params, in order:
+        //   [orgId, days, phraseLower, orgId(NOT EXISTS),
+        //    phraseLen(NOT EXISTS), limit]. The query uses the same
+        //   longest-wins attribution as getMappingUsageStats so we
+        //   reproduce it here against the in-memory mapping store.
+        const orgId = Number(params[0]);
+        const days = Number(params[1]);
+        const phraseLower = String(params[2] ?? "").toLowerCase();
+        const phraseLen = Number(params[4]);
+        const limit = Number(params[5]);
+        const cutoff = Date.now() - days * 24 * 60 * 60 * 1000;
+        const longerMappings = store.rows.filter(
+          (m) => m.org_id === orgId && m.phrase.length > phraseLen,
+        );
+        const matched = billsStore
+          .filter((b) => b.org_id === orgId)
+          .filter((b) => b.is_cancelled)
+          .filter((b) => b.cancelled_at && b.cancelled_at.getTime() >= cutoff)
+          .filter((b) => (b.cancellation_reason ?? "") !== "")
+          .filter((b) =>
+            (b.cancellation_reason ?? "").toLowerCase().includes(phraseLower),
+          )
+          .filter((b) => {
+            const lower = (b.cancellation_reason ?? "").toLowerCase();
+            return !longerMappings.some((m) =>
+              lower.includes(m.phrase.toLowerCase()),
+            );
+          });
+        matched.sort((a, b) => {
+          const at = a.cancelled_at?.getTime() ?? 0;
+          const bt = b.cancelled_at?.getTime() ?? 0;
+          if (bt !== at) return bt - at;
+          return b.id - a.id;
+        });
+        const total = matched.length;
+        const sliced = matched.slice(0, limit);
+        return {
+          rows: sliced.map((b) => ({
+            id: b.id,
+            bill_number: b.bill_number,
+            branch_id: b.branch_id,
+            branch_name: b.branch_name,
+            net_amount: b.net_amount,
+            cancelled_at: b.cancelled_at?.toISOString() ?? null,
+            cancellation_reason: b.cancellation_reason,
+            total_count: total,
+          })),
+        };
+      }
       if (upper.startsWith("SELECT PHRASE, CATEGORY")) {
         const [orgId] = params;
         return {
@@ -249,6 +326,7 @@ import {
   bulkPreviewCancellationMatches,
   listUnmappedRecentReasons,
   getMappingUsageStats,
+  listMatchedBillsForMapping,
   previewPhraseMatches,
   validateCategory,
   validatePhrase,
@@ -260,6 +338,7 @@ beforeEach(() => {
   store.rows = [];
   store.nextId = 1;
   billsStore.length = 0;
+  nextBillId = 1;
   _resetCacheForTests();
 });
 
@@ -268,17 +347,29 @@ function seedBill(opts: {
   reason: string | null;
   cancelledDaysAgo: number;
   isCancelled?: boolean;
-}): void {
+  billNumber?: string | null;
+  branchId?: number | null;
+  branchName?: string | null;
+  netAmount?: string | null;
+}): BillRow {
   const cancelled = opts.isCancelled ?? true;
   const at = cancelled
     ? new Date(Date.now() - opts.cancelledDaysAgo * 24 * 60 * 60 * 1000)
     : null;
-  billsStore.push({
+  const id = nextBillId++;
+  const row: BillRow = {
+    id,
     org_id: opts.orgId,
     is_cancelled: cancelled,
     cancelled_at: at,
     cancellation_reason: opts.reason,
-  });
+    bill_number: opts.billNumber ?? `BILL-${id}`,
+    branch_id: opts.branchId ?? null,
+    branch_name: opts.branchName ?? null,
+    net_amount: opts.netAmount ?? null,
+  };
+  billsStore.push(row);
+  return row;
 }
 
 describe("cancellation-categories", () => {
@@ -956,6 +1047,227 @@ describe("cancellation-categories", () => {
       await deleteMapping(7, m.id);
       r = await getMappingUsageStats({ orgId: 7 });
       expect(r.rows).toEqual([]);
+    });
+  });
+
+  describe("listMatchedBillsForMapping (Task #878)", () => {
+    it("returns null when the mapping does not exist", async () => {
+      const r = await listMatchedBillsForMapping({
+        orgId: 7,
+        mappingId: 999,
+      });
+      expect(r).toBeNull();
+    });
+
+    it("returns null when the mapping belongs to another org", async () => {
+      const m = await createMapping({
+        orgId: 7,
+        phrase: "walked out",
+        category: "walked_out",
+      });
+      const r = await listMatchedBillsForMapping({
+        orgId: 9,
+        mappingId: m.id,
+      });
+      expect(r).toBeNull();
+    });
+
+    it("returns the mapping header and an empty rows[] when nothing matched", async () => {
+      const m = await createMapping({
+        orgId: 7,
+        phrase: "walked out",
+        category: "walked_out",
+      });
+      seedBill({ orgId: 7, reason: "totally unrelated", cancelledDaysAgo: 1 });
+      const r = await listMatchedBillsForMapping({
+        orgId: 7,
+        mappingId: m.id,
+      });
+      expect(r).not.toBeNull();
+      expect(r!.mapping).toEqual({
+        id: m.id,
+        phrase: "walked out",
+        category: "walked_out",
+      });
+      expect(r!.rows).toEqual([]);
+      expect(r!.totalCount).toBe(0);
+      expect(r!.days).toBe(30);
+    });
+
+    it("returns matched bills with reason, branch, amount and bill #", async () => {
+      const m = await createMapping({
+        orgId: 7,
+        phrase: "walked out",
+        category: "walked_out",
+      });
+      seedBill({
+        orgId: 7,
+        reason: "PT walked out before billing",
+        cancelledDaysAgo: 1,
+        billNumber: "BILL/2026/X/0001",
+        branchId: 5,
+        branchName: "Main Branch",
+        netAmount: "1234.50",
+      });
+      const r = await listMatchedBillsForMapping({
+        orgId: 7,
+        mappingId: m.id,
+      });
+      expect(r!.rows).toHaveLength(1);
+      expect(r!.totalCount).toBe(1);
+      const row = r!.rows[0]!;
+      expect(row.billNumber).toBe("BILL/2026/X/0001");
+      expect(row.branchId).toBe(5);
+      expect(row.branchName).toBe("Main Branch");
+      expect(row.netAmount).toBe("1234.50");
+      expect(row.cancellationReason).toBe("PT walked out before billing");
+      expect(row.cancelledAt).toBeTruthy();
+    });
+
+    it("attributes a bill to the LONGEST matching mapping only", async () => {
+      // Both mappings would substring-match the broader reason; the
+      // drill-down for the SHORTER one must omit it.
+      const broad = await createMapping({
+        orgId: 7,
+        phrase: "wrong dept",
+        category: "wrong_dept",
+      });
+      await createMapping({
+        orgId: 7,
+        phrase: "wrong dept billing",
+        category: "wrong_dept_billing",
+      });
+      // Bill A — only matches broad ("wrong dept" substring), not the
+      // longer "wrong dept billing", so it belongs to broad.
+      const aBill = seedBill({
+        orgId: 7,
+        reason: "wrong dept only",
+        cancelledDaysAgo: 1,
+      });
+      // Bill B — matches both. Longest wins, so it does NOT show up
+      // under broad.
+      seedBill({
+        orgId: 7,
+        reason: "Booked under WRONG dept billing",
+        cancelledDaysAgo: 2,
+      });
+      const r = await listMatchedBillsForMapping({
+        orgId: 7,
+        mappingId: broad.id,
+      });
+      expect(r!.rows.map((x) => x.id)).toEqual([aBill.id]);
+      expect(r!.totalCount).toBe(1);
+    });
+
+    it("excludes bills outside the trailing window and from other orgs", async () => {
+      const m = await createMapping({
+        orgId: 7,
+        phrase: "walked out",
+        category: "walked_out",
+      });
+      const recent = seedBill({
+        orgId: 7,
+        reason: "PT walked out",
+        cancelledDaysAgo: 1,
+      });
+      seedBill({
+        orgId: 7,
+        reason: "PT walked out long ago",
+        cancelledDaysAgo: 60,
+      });
+      seedBill({
+        orgId: 9,
+        reason: "PT walked out elsewhere",
+        cancelledDaysAgo: 1,
+      });
+      const r = await listMatchedBillsForMapping({
+        orgId: 7,
+        mappingId: m.id,
+        days: 30,
+      });
+      expect(r!.rows.map((x) => x.id)).toEqual([recent.id]);
+      expect(r!.totalCount).toBe(1);
+    });
+
+    it("ignores non-cancelled bills even when the reason matches", async () => {
+      const m = await createMapping({
+        orgId: 7,
+        phrase: "walked out",
+        category: "walked_out",
+      });
+      seedBill({
+        orgId: 7,
+        reason: "PT walked out",
+        cancelledDaysAgo: 1,
+        isCancelled: false,
+      });
+      const matched = seedBill({
+        orgId: 7,
+        reason: "PT walked out",
+        cancelledDaysAgo: 1,
+      });
+      const r = await listMatchedBillsForMapping({
+        orgId: 7,
+        mappingId: m.id,
+      });
+      expect(r!.rows.map((x) => x.id)).toEqual([matched.id]);
+    });
+
+    it("orders by cancelled_at DESC and reports totalCount past the limit", async () => {
+      const m = await createMapping({
+        orgId: 7,
+        phrase: "walked out",
+        category: "walked_out",
+      });
+      seedBill({
+        orgId: 7,
+        reason: "PT walked out (oldest)",
+        cancelledDaysAgo: 5,
+      });
+      const middle = seedBill({
+        orgId: 7,
+        reason: "PT walked out (middle)",
+        cancelledDaysAgo: 2,
+      });
+      const newest = seedBill({
+        orgId: 7,
+        reason: "PT walked out (newest)",
+        cancelledDaysAgo: 1,
+      });
+      const r = await listMatchedBillsForMapping({
+        orgId: 7,
+        mappingId: m.id,
+        limit: 2,
+      });
+      // Newest first, oldest dropped by limit; total still reflects the
+      // unbounded match count so the UI can show "Showing 2 of 3".
+      expect(r!.rows.map((x) => x.id)).toEqual([newest.id, middle.id]);
+      expect(r!.totalCount).toBe(3);
+      expect(r!.limit).toBe(2);
+    });
+
+    it("clamps absurd days/limit inputs to safe bounds", async () => {
+      const m = await createMapping({
+        orgId: 7,
+        phrase: "walked out",
+        category: "walked_out",
+      });
+      const tooSmall = await listMatchedBillsForMapping({
+        orgId: 7,
+        mappingId: m.id,
+        days: -5,
+        limit: 0,
+      });
+      expect(tooSmall!.days).toBe(1);
+      expect(tooSmall!.limit).toBe(1);
+      const tooBig = await listMatchedBillsForMapping({
+        orgId: 7,
+        mappingId: m.id,
+        days: 9999,
+        limit: 99999,
+      });
+      expect(tooBig!.days).toBe(365);
+      expect(tooBig!.limit).toBe(500);
     });
   });
 

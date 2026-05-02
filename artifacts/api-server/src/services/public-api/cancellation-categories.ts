@@ -887,6 +887,176 @@ export async function previewPhraseMatches(opts: {
   };
 }
 
+/**
+ * Task #878 — drill-down list of cancelled bills attributed to a single
+ * mapping in the trailing window. Lets admins click the "Usage (Nd)"
+ * badge in the Active mappings table and see exactly which bills were
+ * counted, so they can sanity-check coverage before pruning a mapping
+ * (or spot a too-broad phrase that's vacuuming up unrelated reasons).
+ *
+ * Attribution mirrors `getMappingUsageStats` and the live categoriser
+ * (`findMappingMatch`): a bill is credited to this mapping only when no
+ * *longer* phrase from the same org also matches the reason text. That
+ * way the row count the admin sees in the drill-down agrees with the
+ * badge count they just clicked. Equal-length ties break the same way
+ * as the production matcher's stable sort — either mapping may win, but
+ * no bill is double-counted.
+ *
+ * Returns `null` when the mapping does not exist (or belongs to another
+ * org) so the route can render 404 without having to re-check.
+ *
+ * Hard-capped output. Admins who need every match for a busy mapping
+ * can widen the window via `days`, but pagination intentionally stays
+ * out of scope here — the drill-down is a sanity-check, not a CSV
+ * export. `totalCount` is reported separately via a `COUNT(*) OVER ()`
+ * window so the UI can show "Showing 100 of 432 matches" without us
+ * paying for two scans.
+ */
+export interface MatchedBillRow {
+  id: number;
+  billNumber: string | null;
+  branchId: number | null;
+  branchName: string | null;
+  netAmount: string | null;
+  cancelledAt: string | null;
+  cancellationReason: string | null;
+}
+
+export interface MatchedBillsResult {
+  mapping: { id: number; phrase: string; category: string };
+  rows: MatchedBillRow[];
+  totalCount: number;
+  days: number;
+  limit: number;
+}
+
+const MATCHED_BILLS_DEFAULT_DAYS = UNMAPPED_DEFAULT_DAYS;
+const MATCHED_BILLS_MAX_DAYS = UNMAPPED_MAX_DAYS;
+const MATCHED_BILLS_DEFAULT_LIMIT = 100;
+const MATCHED_BILLS_MAX_LIMIT = 500;
+
+export async function listMatchedBillsForMapping(opts: {
+  orgId: number;
+  mappingId: number;
+  days?: number;
+  limit?: number;
+}): Promise<MatchedBillsResult | null> {
+  await bootstrapCancellationCategoryMappings();
+  if (!patientBillsColumnsEnsured) {
+    await db.execute(sql`
+      ALTER TABLE patient_bills
+        ADD COLUMN IF NOT EXISTS cancelled_at timestamptz,
+        ADD COLUMN IF NOT EXISTS cancellation_reason text
+    `);
+    patientBillsColumnsEnsured = true;
+  }
+  if (!Number.isInteger(opts.mappingId) || opts.mappingId <= 0) return null;
+  if (!Number.isInteger(opts.orgId) || opts.orgId <= 0) return null;
+
+  const mappingRes = (await db.execute(sql`
+    SELECT id, phrase, category
+    FROM cancellation_category_mappings
+    WHERE id = ${opts.mappingId} AND org_id = ${opts.orgId}
+  `)) as unknown as {
+    rows: { id: number; phrase: string; category: string }[];
+  };
+  const mapping = mappingRes.rows[0];
+  if (!mapping) return null;
+
+  const days = clampInt(
+    opts.days,
+    MATCHED_BILLS_DEFAULT_DAYS,
+    1,
+    MATCHED_BILLS_MAX_DAYS,
+  );
+  const limit = clampInt(
+    opts.limit,
+    MATCHED_BILLS_DEFAULT_LIMIT,
+    1,
+    MATCHED_BILLS_MAX_LIMIT,
+  );
+
+  // Phrases are normalised on save (`normalisePhrase` trims whitespace),
+  // so a plain LOWER() comparison agrees with the production matcher
+  // without us re-trimming here. An empty/whitespace-only stored phrase
+  // would short-circuit attribution to nothing, mirroring how the in-
+  // memory matcher skips zero-length `phraseLower` entries.
+  const phraseLower = String(mapping.phrase).toLowerCase();
+  if (phraseLower.length === 0) {
+    return { mapping, rows: [], totalCount: 0, days, limit };
+  }
+  const phraseLen = phraseLower.length;
+
+  // Single round-trip: rows + total via COUNT(*) OVER (). Longest-wins
+  // attribution lives in the NOT EXISTS subquery — strictly `>`, never
+  // `>=`, so this mapping itself doesn't disqualify its own bills.
+  const rowsRes = (await db.execute(sql`
+    SELECT
+      b.id,
+      b.bill_number,
+      b.branch_id,
+      br.name                AS branch_name,
+      b.net_amount::text     AS net_amount,
+      b.cancelled_at::text   AS cancelled_at,
+      b.cancellation_reason,
+      COUNT(*) OVER ()       AS total_count
+    FROM patient_bills b
+    LEFT JOIN auth_branches br ON br.id = b.branch_id
+    WHERE b.org_id = ${opts.orgId}
+      AND b.is_cancelled = true
+      AND b.cancelled_at IS NOT NULL
+      AND b.cancelled_at >= NOW() - (${days}::int * INTERVAL '1 day')
+      AND b.cancellation_reason IS NOT NULL
+      AND POSITION(${phraseLower} IN LOWER(b.cancellation_reason)) > 0
+      AND NOT EXISTS (
+        SELECT 1
+        FROM cancellation_category_mappings m2
+        WHERE m2.org_id = ${opts.orgId}
+          AND LENGTH(m2.phrase) > ${phraseLen}
+          AND POSITION(LOWER(m2.phrase) IN LOWER(b.cancellation_reason)) > 0
+      )
+    ORDER BY b.cancelled_at DESC, b.id DESC
+    LIMIT ${limit}
+  `)) as unknown as {
+    rows: {
+      id: number;
+      bill_number: string | null;
+      branch_id: number | null;
+      branch_name: string | null;
+      net_amount: string | null;
+      cancelled_at: string | null;
+      cancellation_reason: string | null;
+      total_count: number | string;
+    }[];
+  };
+
+  const totalCount =
+    rowsRes.rows.length === 0
+      ? 0
+      : Number(rowsRes.rows[0]!.total_count) || 0;
+  const rows: MatchedBillRow[] = rowsRes.rows.map((r) => ({
+    id: Number(r.id),
+    billNumber: r.bill_number,
+    branchId: r.branch_id == null ? null : Number(r.branch_id),
+    branchName: r.branch_name,
+    netAmount: r.net_amount,
+    cancelledAt: r.cancelled_at,
+    cancellationReason: r.cancellation_reason,
+  }));
+
+  return {
+    mapping: {
+      id: Number(mapping.id),
+      phrase: String(mapping.phrase),
+      category: String(mapping.category),
+    },
+    rows,
+    totalCount,
+    days,
+    limit,
+  };
+}
+
 function clampInt(
   raw: number | undefined,
   fallback: number,

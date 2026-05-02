@@ -14,7 +14,13 @@ import { Textarea } from "@/components/ui/textarea";
 import { Label } from "@/components/ui/label";
 import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
-import { Textarea } from "@/components/ui/textarea";
+import {
+  Dialog,
+  DialogContent,
+  DialogDescription,
+  DialogHeader,
+  DialogTitle,
+} from "@/components/ui/dialog";
 import {
   Tags,
   Plus,
@@ -69,6 +75,47 @@ interface MappingUsageStat {
 interface MappingUsageResponse {
   rows: MappingUsageStat[];
   days: number;
+}
+
+// Task #878 — drill-down behind the Usage badge in the Active mappings
+// table. Mirrors the API shape returned by
+// `GET /public-api/cancellation-mappings/:id/matched-bills`.
+interface MatchedBillRow {
+  id: number;
+  billNumber: string | null;
+  branchId: number | null;
+  branchName: string | null;
+  netAmount: string | null;
+  cancelledAt: string | null;
+  cancellationReason: string | null;
+}
+
+interface MatchedBillsResponse {
+  mapping: { id: number; phrase: string; category: string };
+  rows: MatchedBillRow[];
+  totalCount: number;
+  days: number;
+  limit: number;
+}
+
+function formatBillDate(iso: string | null): string {
+  if (!iso) return "—";
+  const t = Date.parse(iso);
+  if (!Number.isFinite(t)) return iso;
+  return new Date(t).toLocaleString();
+}
+
+function formatAmount(raw: string | null): string {
+  if (raw == null || raw === "") return "—";
+  const n = Number(raw);
+  if (!Number.isFinite(n)) return raw;
+  // Indian Rupee — same locale used elsewhere in the admin pages; we
+  // intentionally don't pull in a heavyweight i18n dep just for this.
+  return n.toLocaleString("en-IN", {
+    style: "currency",
+    currency: "INR",
+    maximumFractionDigits: 2,
+  });
 }
 
 function formatLastSeen(iso: string): string {
@@ -187,6 +234,26 @@ export default function CancellationMappings() {
   const [editId, setEditId] = useState<number | null>(null);
   const [editPhrase, setEditPhrase] = useState("");
   const [editCategory, setEditCategory] = useState("");
+
+  // Task #878 — id of the mapping whose drill-down dialog is open. Null
+  // means closed; the matched-bills query is gated on this so we don't
+  // pre-fetch every drill-down up-front. Cleared by the Dialog's
+  // `onOpenChange` callback when the admin closes it.
+  const [matchedBillsMappingId, setMatchedBillsMappingId] = useState<
+    number | null
+  >(null);
+  const matchedBillsQuery = useQuery<MatchedBillsResponse>({
+    queryKey: [
+      "cancellation-mappings",
+      "matched-bills",
+      matchedBillsMappingId,
+    ],
+    queryFn: () =>
+      jsonFetch<MatchedBillsResponse>(
+        `/public-api/cancellation-mappings/${matchedBillsMappingId}/matched-bills`,
+      ),
+    enabled: matchedBillsMappingId != null,
+  });
 
   // Used by the "Map this" buttons in the unmapped-reasons card to scroll
   // back up to the create form and focus the category input — the phrase
@@ -1402,21 +1469,41 @@ export default function CancellationMappings() {
                             <span className="text-xs text-muted-foreground">
                               …
                             </span>
-                          ) : usageCount > 0 ? (
-                            <Badge
-                              variant="secondary"
-                              data-testid={`mapping-usage-${m.id}`}
-                            >
-                              {usageCount}
-                            </Badge>
                           ) : (
-                            <span
-                              className="text-xs text-muted-foreground"
-                              title="No cancellations matched this mapping in the window — consider removing it."
+                            // Task #878 — clickable for ALL mappings
+                            // (including zero-usage). Zero-count rows
+                            // open the drill-down too so admins see the
+                            // empty state and can confirm the mapping
+                            // is dead before pruning it.
+                            <button
+                              type="button"
+                              onClick={() => setMatchedBillsMappingId(m.id)}
+                              className="rounded-sm focus:outline-none focus:ring-2 focus:ring-ring"
+                              title={
+                                usageCount > 0
+                                  ? "Show the cancelled bills credited to this mapping in the trailing window."
+                                  : "No cancellations matched this mapping in the window — open to confirm or prune."
+                              }
+                              aria-label={
+                                usageCount > 0
+                                  ? `Show ${usageCount} matched bills for ${m.phrase}`
+                                  : `Open empty match list for ${m.phrase}`
+                              }
                               data-testid={`mapping-usage-${m.id}`}
                             >
-                              0
-                            </span>
+                              {usageCount > 0 ? (
+                                <Badge
+                                  variant="secondary"
+                                  className="cursor-pointer hover:bg-secondary/80"
+                                >
+                                  {usageCount}
+                                </Badge>
+                              ) : (
+                                <span className="text-xs text-muted-foreground underline-offset-2 hover:underline">
+                                  0
+                                </span>
+                              )}
+                            </button>
                           )}
                         </td>
                         <td className="px-4 py-2 text-xs text-muted-foreground whitespace-nowrap">
@@ -1496,6 +1583,161 @@ export default function CancellationMappings() {
           )}
         </CardContent>
       </Card>
+
+      {/* Task #878 — drill-down dialog for the Usage badge. The query is
+          gated on `matchedBillsMappingId` so this is a no-op until the
+          admin actually clicks a badge. Closing the dialog clears the
+          id, which both hides the modal and invalidates the gate so a
+          subsequent open re-fetches (the mapping's match list could
+          have changed in the interim). */}
+      <Dialog
+        open={matchedBillsMappingId != null}
+        onOpenChange={(open) => {
+          if (!open) setMatchedBillsMappingId(null);
+        }}
+      >
+        <DialogContent
+          className="max-w-3xl"
+          data-testid="dialog-matched-bills"
+        >
+          <DialogHeader>
+            <DialogTitle>Matched cancellations</DialogTitle>
+            <DialogDescription>
+              {matchedBillsQuery.data ? (
+                <>
+                  Cancelled bills credited to{" "}
+                  <span className="font-mono">
+                    {matchedBillsQuery.data.mapping.phrase}
+                  </span>{" "}
+                  →{" "}
+                  <Badge variant="outline" className="text-xs">
+                    {matchedBillsQuery.data.mapping.category}
+                  </Badge>{" "}
+                  in the last {matchedBillsQuery.data.days} days.
+                </>
+              ) : (
+                "Cancelled bills credited to this mapping in the trailing window."
+              )}
+            </DialogDescription>
+          </DialogHeader>
+
+          {matchedBillsQuery.isLoading ? (
+            <div
+              className="py-8 text-center text-sm text-muted-foreground"
+              data-testid="dialog-matched-bills-loading"
+            >
+              Loading matched bills…
+            </div>
+          ) : matchedBillsQuery.isError ? (
+            <div
+              className="py-8 text-center text-sm text-destructive"
+              data-testid="dialog-matched-bills-error"
+            >
+              Could not load matched bills.{" "}
+              {(matchedBillsQuery.error as Error | undefined)?.message ?? ""}
+            </div>
+          ) : matchedBillsQuery.data?.rows.length === 0 ? (
+            <div
+              className="py-8 text-center text-sm text-muted-foreground"
+              data-testid="dialog-matched-bills-empty"
+            >
+              No cancelled bills matched this mapping in the last{" "}
+              {matchedBillsQuery.data.days} days. The mapping is still
+              active but unused — consider removing it if this stays at
+              zero.
+            </div>
+          ) : matchedBillsQuery.data ? (
+            <div className="space-y-3">
+              <div
+                className="text-xs text-muted-foreground"
+                data-testid="dialog-matched-bills-summary"
+              >
+                Showing {matchedBillsQuery.data.rows.length} of{" "}
+                {matchedBillsQuery.data.totalCount} match
+                {matchedBillsQuery.data.totalCount === 1 ? "" : "es"}
+                {matchedBillsQuery.data.totalCount >
+                matchedBillsQuery.data.rows.length
+                  ? " (most recent first)"
+                  : ""}
+                .
+              </div>
+              <div className="overflow-x-auto border rounded-md">
+                <table className="w-full text-sm">
+                  <thead className="bg-muted">
+                    <tr>
+                      <th className="text-left font-medium px-3 py-2 whitespace-nowrap">
+                        Cancelled
+                      </th>
+                      <th className="text-left font-medium px-3 py-2">
+                        Reason
+                      </th>
+                      <th className="text-left font-medium px-3 py-2 whitespace-nowrap">
+                        Branch
+                      </th>
+                      <th className="text-left font-medium px-3 py-2 whitespace-nowrap">
+                        Bill #
+                      </th>
+                      <th className="text-right font-medium px-3 py-2 whitespace-nowrap">
+                        Amount
+                      </th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {matchedBillsQuery.data.rows.map((b) => (
+                      <tr
+                        key={b.id}
+                        className="border-t align-top"
+                        data-testid={`matched-bill-row-${b.id}`}
+                      >
+                        <td className="px-3 py-2 whitespace-nowrap text-xs text-muted-foreground">
+                          {formatBillDate(b.cancelledAt)}
+                        </td>
+                        <td className="px-3 py-2">
+                          <span className="break-words">
+                            {b.cancellationReason ?? "—"}
+                          </span>
+                        </td>
+                        <td className="px-3 py-2 whitespace-nowrap text-xs">
+                          {b.branchName ??
+                            (b.branchId != null
+                              ? `Branch #${b.branchId}`
+                              : "—")}
+                        </td>
+                        <td className="px-3 py-2 whitespace-nowrap font-mono text-xs">
+                          {b.billNumber ? (
+                            // Task #878 — bill # opens the Billing
+                            // module in a new tab with the bill number
+                            // pre-filled as a query param so the admin
+                            // can land on the right context without
+                            // losing the drill-down. Opens in a new
+                            // tab so the modal stays put for further
+                            // auditing.
+                            <a
+                              href={`/billing?bill=${encodeURIComponent(b.billNumber)}`}
+                              target="_blank"
+                              rel="noreferrer"
+                              className="text-primary underline underline-offset-2 hover:text-primary/80"
+                              title={`Open bill ${b.billNumber} in a new tab`}
+                              data-testid={`matched-bill-link-${b.id}`}
+                            >
+                              {b.billNumber}
+                            </a>
+                          ) : (
+                            "—"
+                          )}
+                        </td>
+                        <td className="px-3 py-2 text-right whitespace-nowrap font-mono text-xs">
+                          {formatAmount(b.netAmount)}
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            </div>
+          ) : null}
+        </DialogContent>
+      </Dialog>
     </div>
   );
 }

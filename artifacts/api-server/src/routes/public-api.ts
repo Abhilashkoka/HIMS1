@@ -146,6 +146,7 @@ import {
   listUnmappedRecentReasons,
   getMappingUsageStats,
   previewPhraseMatches,
+  listMatchedBillsForMapping,
 } from "../services/public-api/cancellation-categories";
 import { bootstrapPatientBillsIndexes } from "../services/public-api/bills-indexes";
 import { bootstrapVisitsPatientsIndexes } from "../services/public-api/visits-patients-indexes";
@@ -3529,6 +3530,48 @@ router.get(
       orgId: orgIdOf(req),
       days,
     });
+    res.json(result);
+  }
+);
+
+// Task #878 — drill-down behind the "Usage (Nd)" badge in the Active
+// mappings table. Returns the cancelled bills attributed to a single
+// mapping in the trailing window using the same longest-wins
+// attribution as `/usage`, so the row count here matches the badge the
+// admin clicked. 404 when the mapping does not exist (or belongs to
+// another org); empty `rows[]` when nothing matched in the window.
+router.get(
+  "/public-api/cancellation-mappings/:id/matched-bills",
+  requireAuth,
+  requireRole("org_admin", "super_admin"),
+  async (req, res) => {
+    const id = Number(req.params.id);
+    if (!Number.isInteger(id) || id <= 0) {
+      res.status(400).json({ error: "invalid id" });
+      return;
+    }
+    const daysRaw = req.query.days;
+    const limitRaw = req.query.limit;
+    const days = daysRaw === undefined ? undefined : Number(daysRaw);
+    const limit = limitRaw === undefined ? undefined : Number(limitRaw);
+    if (daysRaw !== undefined && !Number.isFinite(days)) {
+      res.status(400).json({ error: "invalid days" });
+      return;
+    }
+    if (limitRaw !== undefined && !Number.isFinite(limit)) {
+      res.status(400).json({ error: "invalid limit" });
+      return;
+    }
+    const result = await listMatchedBillsForMapping({
+      orgId: orgIdOf(req),
+      mappingId: id,
+      days,
+      limit,
+    });
+    if (!result) {
+      res.status(404).json({ error: "mapping not found" });
+      return;
+    }
     res.json(result);
   }
 );
