@@ -6,9 +6,13 @@
  * the browser handle the gateway-specific UX. Each gateway needs a
  * different launch:
  *
- *   - Razorpay → inline checkout SDK (window.Razorpay).
- *   - Stripe   → Payment Element (handled by the caller; not in this file
- *                because it needs React).
+ *   - Razorpay → inline checkout SDK (window.Razorpay) — modal opened
+ *                in-page via {@link openRazorpayCheckout}; webhook on the
+ *                server captures `payment.captured` and updates the intent.
+ *   - Stripe   → Payment Element mounted into a caller-provided container
+ *                via {@link mountStripePaymentElement}; the returned handle
+ *                exposes `confirm()` so the dialog can wire it to its own
+ *                "Pay" button. Webhook ingests `payment_intent.succeeded`.
  *   - PayU     → POST a hidden HTML <form> to PayU's hosted checkout, with
  *                signed `extra.formFields`.
  *   - PhonePe  → redirect the browser to `extra.redirectUrl` returned by
@@ -23,7 +27,9 @@
  *
  * NOTE: this module deliberately does NO React-specific work — it's pure
  * DOM/window manipulation so it can be unit-tested with jsdom without
- * pulling in component frameworks.
+ * pulling in component frameworks. Razorpay's modal and Stripe's Payment
+ * Element are both rendered by their own SDKs into a DOM container; React
+ * is only ever the *caller* that supplies that container ref.
  */
 
 import { authFetch } from "./authFetch";
@@ -225,17 +231,41 @@ export function redirectToPhonePe(redirectUrl: string, opts?: { method?: string 
   window.location.assign(redirectUrl);
 }
 
+export interface LaunchHostedCheckoutOptions {
+  /**
+   * Fired synchronously when the gateway is Razorpay or Stripe — i.e. the
+   * caller has to mount an inline widget. The callback receives the same
+   * intent that was passed in so it can pull the gateway-specific fields
+   * out of `intent.extra` (clientSecret, razorpayOrderId, …) without
+   * re-creating the order.
+   *
+   * The callback runs synchronously so the caller can open a sub-dialog
+   * or trigger a state update on the same tick — this keeps the UX feel
+   * consistent with the redirected flows where the navigation also
+   * happens synchronously.
+   */
+  onInlineMount?: (intent: CreateIntentResponse) => void;
+}
+
 /**
  * Single entry point that branches on the gateway in the intent and
- * launches the right hosted-checkout flow. Razorpay/Stripe inline flows
- * are NOT handled here — they need React state for the modal/element and
- * live in component-level wrappers.
+ * launches the right hosted-checkout flow.
  *
  * Returns a discriminator so the caller can decide what to render after
  * the launch (e.g. a "Redirecting…" placeholder while the browser
- * navigates away).
+ * navigates away, or a sub-dialog for the Razorpay/Stripe inline widget).
+ *
+ * For Razorpay/Stripe — gateways with no top-level navigation — the
+ * caller can pass {@link LaunchHostedCheckoutOptions.onInlineMount} to be
+ * notified that it now needs to mount the SDK (via
+ * {@link openRazorpayCheckout} or {@link mountStripePaymentElement}).
+ * Returning `{ kind: "inline" }` gives the same signal back to callers
+ * that prefer to branch on the gateway themselves.
  */
-export function launchHostedCheckout(intent: CreateIntentResponse): { kind: "redirected" | "inline" } {
+export function launchHostedCheckout(
+  intent: CreateIntentResponse,
+  opts: LaunchHostedCheckoutOptions = {},
+): { kind: "redirected" | "inline" } {
   switch (intent.gateway) {
     case "payu": {
       const ff = (intent.extra?.formFields as Record<string, string> | undefined) ?? {};
@@ -255,12 +285,336 @@ export function launchHostedCheckout(intent: CreateIntentResponse): { kind: "red
     case "razorpay":
     case "stripe":
       // The Razorpay SDK and Stripe Payment Element each need React state
-      // and a DOM container; the caller wires those up. We return "inline"
-      // so it knows not to expect a navigation away.
+      // and a DOM container; the caller wires those up. Fire the
+      // onInlineMount callback so the dialog can transition into its
+      // gateway-specific UI on the same tick the click handler runs.
+      opts.onInlineMount?.(intent);
       return { kind: "inline" };
     default:
       throw new Error(`launchHostedCheckout: unsupported gateway "${(intent as { gateway: string }).gateway}"`);
   }
+}
+
+/**
+ * Cache of in-flight script loads, keyed by URL, so concurrent callers
+ * (e.g. a user mashing the Pay button) don't end up with duplicate
+ * `<script>` tags racing each other to attach `window.Razorpay`/
+ * `window.Stripe`. The promise resolves once the script's `load` event
+ * fires; if a previous load failed we drop the entry so the next caller
+ * can retry.
+ */
+const scriptCache = new Map<string, Promise<void>>();
+
+/**
+ * Lazily inject a `<script src=…>` into the document head and resolve
+ * once it has loaded. Idempotent — calling twice for the same URL
+ * returns the same promise instead of re-fetching.
+ *
+ * Exported for tests; production code should call the gateway-specific
+ * helpers below.
+ */
+export function loadExternalScript(src: string): Promise<void> {
+  if (typeof document === "undefined") {
+    return Promise.reject(new Error("loadExternalScript requires a DOM (document is unavailable)."));
+  }
+  const existing = scriptCache.get(src);
+  if (existing) return existing;
+  const promise = new Promise<void>((resolve, reject) => {
+    // If a script with the same src already exists in the DOM (server-rendered
+    // or injected by another module), trust it and resolve immediately.
+    const prior = document.querySelector(`script[src="${src}"]`);
+    if (prior && prior.getAttribute("data-loaded") === "true") {
+      resolve();
+      return;
+    }
+    const tag = document.createElement("script");
+    tag.src = src;
+    tag.async = true;
+    tag.addEventListener(
+      "load",
+      () => {
+        tag.setAttribute("data-loaded", "true");
+        resolve();
+      },
+      { once: true },
+    );
+    tag.addEventListener(
+      "error",
+      () => {
+        // Drop from cache so a retry can re-inject.
+        scriptCache.delete(src);
+        tag.remove();
+        reject(new Error(`Failed to load external script: ${src}`));
+      },
+      { once: true },
+    );
+    document.head.appendChild(tag);
+  });
+  scriptCache.set(src, promise);
+  return promise;
+}
+
+/**
+ * Test-only: clear the script-load cache so `loadExternalScript` will
+ * re-inject a tag on the next call. Production code never needs this.
+ */
+export function __resetScriptCacheForTests(): void {
+  scriptCache.clear();
+}
+
+/** Razorpay Checkout SDK URL. Versioned `v1` is the only supported channel. */
+export const RAZORPAY_SCRIPT_URL = "https://checkout.razorpay.com/v1/checkout.js";
+/** Stripe.js loader URL — the SDK fingerprints the page so we MUST use this exact path. */
+export const STRIPE_SCRIPT_URL = "https://js.stripe.com/v3/";
+
+/**
+ * Subset of the Razorpay handler-success payload we care about. Razorpay
+ * also sends a `razorpay_signature` field; we forward it but never trust
+ * it client-side — the webhook re-verifies the HMAC on the server before
+ * marking the intent succeeded.
+ */
+export interface RazorpaySuccessPayload {
+  razorpay_payment_id: string;
+  razorpay_order_id: string;
+  razorpay_signature: string;
+}
+
+export interface RazorpayLaunchOptions {
+  /** Hospital/branch name shown in the modal header. Defaults to "Payment". */
+  name?: string;
+  /** Free-text description shown to the patient (e.g. "Bed advance — Room 304"). */
+  description?: string;
+  /** Pre-fill the contact form so the patient doesn't have to retype. */
+  prefill?: { name?: string; email?: string; contact?: string };
+  /** Razorpay-themed accent colour (hex), defaults to a neutral blue. */
+  themeColor?: string;
+  /**
+   * Fired when Razorpay's modal reports a successful capture. The webhook
+   * is the source of truth — callers should still poll the intent — but
+   * this fires *before* the network webhook arrives, giving the UI a
+   * chance to flip to "Confirming…" instead of leaving the user staring
+   * at a closed modal.
+   */
+  onSuccess?: (payload: RazorpaySuccessPayload) => void;
+  /** Fired when the patient closes the modal without paying. */
+  onDismiss?: () => void;
+  /**
+   * Fired when Razorpay's `payment.failed` event fires inside the modal.
+   * Payload mirrors Razorpay's `response.error.*` shape.
+   */
+  onError?: (err: { code?: string; description?: string; reason?: string }) => void;
+}
+
+/**
+ * Minimal type for the constructor that Razorpay attaches to `window`.
+ * We deliberately keep this narrow — we only call the methods we use.
+ */
+interface RazorpayWindowApi {
+  new (options: Record<string, unknown>): {
+    open: () => void;
+    on: (event: string, handler: (resp: { error?: { code?: string; description?: string; reason?: string } }) => void) => void;
+  };
+}
+
+/**
+ * Open the Razorpay Checkout modal for the given intent.
+ *
+ * Pulls `razorpayOrderId`, `razorpayKeyId`, `amount` and `currency` out
+ * of `intent.extra` (populated by `razorpayAdapter.createOrder` on the
+ * server) and hands them to `new window.Razorpay({...}).open()`.
+ *
+ * The handler/dismiss callbacks are wired into Razorpay's options so the
+ * caller doesn't have to manage event listeners directly.
+ */
+export async function openRazorpayCheckout(
+  intent: CreateIntentResponse,
+  opts: RazorpayLaunchOptions = {},
+): Promise<void> {
+  if (intent.gateway !== "razorpay") {
+    throw new Error(`openRazorpayCheckout: intent gateway is "${intent.gateway}", expected "razorpay".`);
+  }
+  const orderId =
+    (intent.extra?.razorpayOrderId as string | undefined) ?? intent.gatewayOrderId;
+  const keyId =
+    (intent.extra?.razorpayKeyId as string | undefined) ?? intent.publicKeyId;
+  const amount =
+    (intent.extra?.amount as number | undefined) ??
+    (typeof intent.amount === "number" ? intent.amount : Number(intent.amount));
+  const currency =
+    (intent.extra?.currency as string | undefined) ?? intent.currency ?? "INR";
+
+  if (!orderId) throw new Error("openRazorpayCheckout: razorpayOrderId is missing from intent.extra.");
+  if (!keyId) throw new Error("openRazorpayCheckout: razorpayKeyId is missing from intent.extra.");
+
+  await loadExternalScript(RAZORPAY_SCRIPT_URL);
+  const RazorpayCtor = (window as unknown as { Razorpay?: RazorpayWindowApi }).Razorpay;
+  if (!RazorpayCtor) {
+    throw new Error("openRazorpayCheckout: window.Razorpay was not defined after the SDK loaded.");
+  }
+
+  const rzp = new RazorpayCtor({
+    key: keyId,
+    order_id: orderId,
+    amount,
+    currency: currency.toUpperCase(),
+    name: opts.name ?? "Payment",
+    description: opts.description,
+    prefill: opts.prefill,
+    theme: { color: opts.themeColor ?? "#2563eb" },
+    // Razorpay's `handler` fires on a successful capture. The webhook
+    // remains the source of truth, so the caller still polls the intent
+    // — this just lets the dialog transition out of the loading state
+    // immediately rather than waiting for the slow webhook fan-out.
+    handler: (resp: RazorpaySuccessPayload) => opts.onSuccess?.(resp),
+    modal: {
+      ondismiss: () => opts.onDismiss?.(),
+    },
+    // Notes round-trip back into the webhook payload — useful for
+    // support staff cross-referencing dashboards.
+    notes: { intentId: String(intent.intentId) },
+  });
+
+  // `payment.failed` fires inside the modal when the gateway rejects the
+  // attempt (declined card, OTP timeout, …). Attach a separate listener
+  // so the dialog can show a precise reason instead of "Payment did not
+  // complete".
+  rzp.on("payment.failed", (resp) => {
+    const err = resp?.error;
+    if (err) opts.onError?.(err);
+  });
+
+  rzp.open();
+}
+
+/**
+ * Caller-provided handle returned from {@link mountStripePaymentElement}.
+ * The dialog wires `confirm()` to its "Pay" button and `unmount()` to
+ * its close handler so the Element doesn't leak after the dialog is torn
+ * down.
+ */
+export interface StripePaymentElementHandle {
+  /**
+   * Submit the Element's collected card data to Stripe and confirm the
+   * PaymentIntent. Resolves on success, rejects with the Stripe error
+   * message on validation/auth failure. Uses `redirect: "if_required"`
+   * so 3DS challenges open in a popup instead of nuking the dialog.
+   */
+  confirm: () => Promise<void>;
+  /** Tear down the Element + Elements group. Idempotent. */
+  unmount: () => void;
+}
+
+export interface StripeMountOptions {
+  /** DOM node the Payment Element is mounted into. Required. */
+  container: HTMLElement;
+  /** Optional `appearance` overrides forwarded to `stripe.elements({appearance})`. */
+  appearance?: Record<string, unknown>;
+}
+
+/**
+ * Minimal type for `window.Stripe` — narrow on purpose.
+ */
+interface StripeWindowApi {
+  (publishableKey: string): StripeInstance;
+}
+
+interface StripeInstance {
+  elements: (opts: { clientSecret: string; appearance?: Record<string, unknown> }) => StripeElements;
+  confirmPayment: (opts: {
+    elements: StripeElements;
+    redirect?: "always" | "if_required";
+    confirmParams?: Record<string, unknown>;
+  }) => Promise<{ error?: { message?: string; type?: string }; paymentIntent?: { status?: string } }>;
+}
+
+interface StripeElements {
+  create: (type: "payment", options?: Record<string, unknown>) => StripePaymentElement;
+}
+
+interface StripePaymentElement {
+  mount: (containerOrSelector: HTMLElement | string) => void;
+  unmount: () => void;
+  destroy?: () => void;
+}
+
+/**
+ * Load Stripe.js (cached) and mount a Payment Element bound to the
+ * server-issued `clientSecret`. The returned handle's `confirm()` is
+ * what the dialog's "Pay" button should call.
+ */
+export async function mountStripePaymentElement(
+  intent: CreateIntentResponse,
+  opts: StripeMountOptions,
+): Promise<StripePaymentElementHandle> {
+  if (intent.gateway !== "stripe") {
+    throw new Error(`mountStripePaymentElement: intent gateway is "${intent.gateway}", expected "stripe".`);
+  }
+  const clientSecret = intent.extra?.clientSecret as string | undefined;
+  const publishableKey =
+    (intent.extra?.stripePublishableKey as string | undefined) ?? intent.publicKeyId;
+  if (!clientSecret) {
+    throw new Error("mountStripePaymentElement: clientSecret is missing from intent.extra.");
+  }
+  if (!publishableKey) {
+    throw new Error("mountStripePaymentElement: publishableKey is missing from intent.extra.");
+  }
+  if (!opts.container) {
+    throw new Error("mountStripePaymentElement: container element is required.");
+  }
+
+  await loadExternalScript(STRIPE_SCRIPT_URL);
+  const StripeFactory = (window as unknown as { Stripe?: StripeWindowApi }).Stripe;
+  if (!StripeFactory) {
+    throw new Error("mountStripePaymentElement: window.Stripe was not defined after Stripe.js loaded.");
+  }
+
+  const stripe = StripeFactory(publishableKey);
+  const elements = stripe.elements({ clientSecret, appearance: opts.appearance });
+  const element = elements.create("payment");
+  element.mount(opts.container);
+
+  let mounted = true;
+
+  return {
+    async confirm(): Promise<void> {
+      if (!mounted) {
+        throw new Error("Stripe Payment Element has been unmounted; cannot confirm.");
+      }
+      // `redirect: "if_required"` keeps inline flows in-page; only 3DS
+      // and similar challenges navigate away, in which case the user
+      // returns through the success URL we built into the order's
+      // metadata.
+      const result = await stripe.confirmPayment({
+        elements,
+        redirect: "if_required",
+      });
+      if (result.error) {
+        throw new Error(result.error.message ?? "Stripe declined the payment.");
+      }
+      // status = succeeded | processing | requires_action | …
+      // `requires_action` should not happen with redirect:if_required —
+      // Stripe handles 3DS internally — but we surface anything that
+      // isn't success-like as an error so the caller's poll doesn't
+      // hang waiting for a webhook that won't come.
+      const status = result.paymentIntent?.status;
+      if (status && status !== "succeeded" && status !== "processing") {
+        throw new Error(`Stripe returned non-success status "${status}".`);
+      }
+    },
+    unmount(): void {
+      if (!mounted) return;
+      mounted = false;
+      try {
+        // Some SDK versions expose `destroy()` instead of `unmount()`.
+        if (element.destroy) element.destroy();
+        else element.unmount();
+      } catch {
+        // The Element may already be detached if the dialog ripped its
+        // container out of the DOM; swallow so the caller's cleanup
+        // doesn't throw on unmount.
+      }
+    },
+  };
 }
 
 export interface PollOptions {

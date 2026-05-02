@@ -1,12 +1,18 @@
 import { describe, it, expect, beforeEach, afterEach, vi } from "vitest";
 import {
+  __resetScriptCacheForTests,
   buildReturnUrls,
   classifyStatus,
   createPaymentIntent,
   launchHostedCheckout,
+  loadExternalScript,
+  mountStripePaymentElement,
+  openRazorpayCheckout,
   pollPaymentIntent,
+  RAZORPAY_SCRIPT_URL,
   reconcilePaymentIntent,
   redirectToPhonePe,
+  STRIPE_SCRIPT_URL,
   submitPayuForm,
   type CreateIntentResponse,
 } from "../payment-checkout";
@@ -501,5 +507,400 @@ describe("classifyStatus", () => {
     expect(classifyStatus("expired")).toBe("failed");
     expect(classifyStatus("created")).toBe("pending");
     expect(classifyStatus("processing")).toBe("pending");
+  });
+});
+
+/**
+ * Task #872 — inline-checkout SDK loading.
+ *
+ * jsdom doesn't dispatch the script `load` event when we inject a
+ * `<script>` tag (it can't actually fetch the URL), so we rig the test
+ * to fire `load` ourselves AFTER intercepting the appended node. The
+ * key invariants pinned here are:
+ *
+ *   1. `loadExternalScript` injects exactly one tag per src and caches
+ *      the resulting promise.
+ *   2. `loadExternalScript` rejects on `error` and drops the cache so a
+ *      retry can succeed.
+ *   3. `openRazorpayCheckout` reads `extra.razorpayOrderId` /
+ *      `razorpayKeyId` / amount / currency and instantiates
+ *      `window.Razorpay` with them.
+ *   4. `mountStripePaymentElement` reads `extra.clientSecret` /
+ *      `stripePublishableKey`, calls `Stripe(pk).elements({clientSecret})`,
+ *      mounts the Element, and `handle.confirm()` calls
+ *      `stripe.confirmPayment` with `redirect: "if_required"`.
+ *   5. `launchHostedCheckout({onInlineMount})` fires the callback for
+ *      Razorpay/Stripe and STILL returns `{kind: "inline"}`.
+ */
+
+/**
+ * Replace `document.head.appendChild` so any `<script>` tag injected by
+ * the helper immediately resolves with a synthetic `load` event. Returns
+ * the list of injected nodes for assertions.
+ */
+function fakeScriptLoader(opts: { fail?: boolean } = {}): { nodes: HTMLScriptElement[] } {
+  const nodes: HTMLScriptElement[] = [];
+  const realAppend = document.head.appendChild.bind(document.head);
+  vi.spyOn(document.head, "appendChild").mockImplementation((node: Node) => {
+    const result = realAppend(node);
+    if (node instanceof HTMLScriptElement) {
+      nodes.push(node);
+      // Defer to a microtask so the helper has a chance to attach its
+      // listeners before we fire the synthetic event.
+      queueMicrotask(() => {
+        node.dispatchEvent(new Event(opts.fail ? "error" : "load"));
+      });
+    }
+    return result;
+  });
+  return { nodes };
+}
+
+beforeEach(() => {
+  __resetScriptCacheForTests();
+  // Strip any global state previous tests may have left on `window`.
+  delete (window as unknown as { Razorpay?: unknown }).Razorpay;
+  delete (window as unknown as { Stripe?: unknown }).Stripe;
+});
+
+describe("loadExternalScript", () => {
+  it("injects exactly one <script> tag per src and resolves on load", async () => {
+    const { nodes } = fakeScriptLoader();
+    await loadExternalScript("https://cdn.example/widget.js");
+    expect(nodes).toHaveLength(1);
+    expect(nodes[0]!.src).toBe("https://cdn.example/widget.js");
+    expect(nodes[0]!.async).toBe(true);
+  });
+
+  it("returns the same promise on subsequent calls (no duplicate tags)", async () => {
+    const { nodes } = fakeScriptLoader();
+    const p1 = loadExternalScript("https://cdn.example/once.js");
+    const p2 = loadExternalScript("https://cdn.example/once.js");
+    expect(p1).toBe(p2);
+    await Promise.all([p1, p2]);
+    expect(nodes).toHaveLength(1);
+  });
+
+  it("rejects on the script's error event and clears the cache so a retry can succeed", async () => {
+    const fail = fakeScriptLoader({ fail: true });
+    await expect(loadExternalScript("https://cdn.example/broken.js")).rejects.toThrow(
+      /Failed to load external script/,
+    );
+    fail.nodes.length = 0;
+    vi.restoreAllMocks();
+    const ok = fakeScriptLoader();
+    await loadExternalScript("https://cdn.example/broken.js");
+    expect(ok.nodes).toHaveLength(1);
+  });
+});
+
+/**
+ * Build a minimal CreateIntentResponse for a Razorpay or Stripe intent.
+ * Pulled into a helper because every test below needs the same shape.
+ */
+function razorpayIntent(extra: Partial<CreateIntentResponse["extra"]> = {}): CreateIntentResponse {
+  return {
+    intentId: 123,
+    gateway: "razorpay",
+    gatewayOrderId: "order_R1",
+    publicKeyId: "rzp_test_key",
+    amount: 49900,
+    currency: "INR",
+    status: "created",
+    extra: {
+      razorpayOrderId: "order_R1",
+      razorpayKeyId: "rzp_test_key",
+      amount: 49900,
+      currency: "INR",
+      ...extra,
+    },
+  };
+}
+
+function stripeIntent(extra: Partial<CreateIntentResponse["extra"]> = {}): CreateIntentResponse {
+  return {
+    intentId: 456,
+    gateway: "stripe",
+    gatewayOrderId: "pi_S1",
+    publicKeyId: "pk_test_key",
+    amount: 2500,
+    currency: "USD",
+    status: "created",
+    extra: {
+      stripePaymentIntentId: "pi_S1",
+      stripePublishableKey: "pk_test_key",
+      clientSecret: "pi_S1_secret_abc",
+      amount: 2500,
+      currency: "USD",
+      ...extra,
+    },
+  };
+}
+
+describe("openRazorpayCheckout", () => {
+  it("loads the Razorpay SDK and instantiates window.Razorpay with order/key/amount", async () => {
+    const { nodes } = fakeScriptLoader();
+    const openSpy = vi.fn();
+    const onSpy = vi.fn();
+    const ctorSpy = vi.fn().mockImplementation(() => ({ open: openSpy, on: onSpy }));
+    (window as unknown as { Razorpay: unknown }).Razorpay = ctorSpy;
+
+    await openRazorpayCheckout(razorpayIntent(), {
+      name: "Hospital A",
+      description: "Bed advance",
+      prefill: { name: "Anya", email: "a@x.com", contact: "+919999900000" },
+      themeColor: "#0f172a",
+    });
+
+    expect(nodes[0]!.src).toBe(RAZORPAY_SCRIPT_URL);
+    expect(ctorSpy).toHaveBeenCalledTimes(1);
+    const passed = ctorSpy.mock.calls[0]![0] as Record<string, unknown>;
+    expect(passed.key).toBe("rzp_test_key");
+    expect(passed.order_id).toBe("order_R1");
+    expect(passed.amount).toBe(49900);
+    expect(passed.currency).toBe("INR");
+    expect(passed.name).toBe("Hospital A");
+    expect(passed.description).toBe("Bed advance");
+    expect(passed.prefill).toEqual({ name: "Anya", email: "a@x.com", contact: "+919999900000" });
+    expect((passed.theme as { color: string }).color).toBe("#0f172a");
+    expect((passed.notes as { intentId: string }).intentId).toBe("123");
+    expect(typeof passed.handler).toBe("function");
+    expect(((passed.modal as { ondismiss: unknown }).ondismiss)).toBeTypeOf("function");
+    expect(openSpy).toHaveBeenCalledTimes(1);
+    // The `payment.failed` listener is attached via `.on(...)`.
+    expect(onSpy).toHaveBeenCalledWith("payment.failed", expect.any(Function));
+  });
+
+  it("forwards the success/dismiss/error callbacks through to the Razorpay options", async () => {
+    fakeScriptLoader();
+    let capturedHandler!: (resp: unknown) => void;
+    let capturedDismiss!: () => void;
+    let failHandler!: (resp: { error?: unknown }) => void;
+    const ctorSpy = vi.fn().mockImplementation((opts: Record<string, unknown>) => {
+      capturedHandler = opts.handler as typeof capturedHandler;
+      capturedDismiss = (opts.modal as { ondismiss: () => void }).ondismiss;
+      return {
+        open: () => undefined,
+        on: (_event: string, h: typeof failHandler) => {
+          failHandler = h;
+        },
+      };
+    });
+    (window as unknown as { Razorpay: unknown }).Razorpay = ctorSpy;
+
+    const onSuccess = vi.fn();
+    const onDismiss = vi.fn();
+    const onError = vi.fn();
+    await openRazorpayCheckout(razorpayIntent(), { onSuccess, onDismiss, onError });
+
+    capturedHandler({
+      razorpay_payment_id: "pay_X",
+      razorpay_order_id: "order_R1",
+      razorpay_signature: "sig",
+    });
+    expect(onSuccess).toHaveBeenCalledWith({
+      razorpay_payment_id: "pay_X",
+      razorpay_order_id: "order_R1",
+      razorpay_signature: "sig",
+    });
+
+    capturedDismiss();
+    expect(onDismiss).toHaveBeenCalledTimes(1);
+
+    failHandler({ error: { code: "BAD_REQUEST_ERROR", description: "Card declined" } });
+    expect(onError).toHaveBeenCalledWith({
+      code: "BAD_REQUEST_ERROR",
+      description: "Card declined",
+    });
+  });
+
+  it("throws when the SDK loaded but window.Razorpay is missing (broken CDN)", async () => {
+    fakeScriptLoader();
+    // Don't set window.Razorpay — simulates a broken CDN response.
+    await expect(openRazorpayCheckout(razorpayIntent())).rejects.toThrow(
+      /window\.Razorpay was not defined/,
+    );
+  });
+
+  it("throws when the intent is missing the order id (server-side bug guard)", async () => {
+    fakeScriptLoader();
+    await expect(
+      openRazorpayCheckout({
+        ...razorpayIntent(),
+        gatewayOrderId: "",
+        extra: {
+          razorpayKeyId: "rzp_test_key",
+          amount: 100,
+          currency: "INR",
+        },
+      }),
+    ).rejects.toThrow(/razorpayOrderId is missing/);
+  });
+
+  it("refuses to launch a non-Razorpay intent (caller bug guard)", async () => {
+    await expect(
+      openRazorpayCheckout({ ...razorpayIntent(), gateway: "stripe" }),
+    ).rejects.toThrow(/expected "razorpay"/);
+  });
+});
+
+describe("mountStripePaymentElement", () => {
+  /**
+   * Build a fake Stripe.js shape: `Stripe(pk)` returns an instance with
+   * `.elements({clientSecret})` → factory with `.create('payment')` →
+   * Element with `.mount(el)`. `confirmPayment` is a jest spy by default.
+   */
+  function installFakeStripe() {
+    const elementMount = vi.fn();
+    const elementUnmount = vi.fn();
+    const elementCreate = vi.fn().mockReturnValue({
+      mount: elementMount,
+      unmount: elementUnmount,
+    });
+    const elementsFactory = vi.fn().mockReturnValue({ create: elementCreate });
+    const confirmPayment = vi
+      .fn()
+      .mockResolvedValue({ paymentIntent: { status: "succeeded" } });
+    const stripeFactory = vi.fn().mockImplementation((_pk: string) => ({
+      elements: elementsFactory,
+      confirmPayment,
+    }));
+    (window as unknown as { Stripe: unknown }).Stripe = stripeFactory;
+    return { stripeFactory, elementsFactory, elementCreate, elementMount, elementUnmount, confirmPayment };
+  }
+
+  it("loads Stripe.js, builds Elements with the clientSecret, and mounts a payment Element", async () => {
+    const { nodes } = fakeScriptLoader();
+    const fake = installFakeStripe();
+    const container = document.createElement("div");
+    document.body.appendChild(container);
+
+    const handle = await mountStripePaymentElement(stripeIntent(), { container });
+
+    expect(nodes[0]!.src).toBe(STRIPE_SCRIPT_URL);
+    expect(fake.stripeFactory).toHaveBeenCalledWith("pk_test_key");
+    expect(fake.elementsFactory).toHaveBeenCalledWith({
+      clientSecret: "pi_S1_secret_abc",
+      appearance: undefined,
+    });
+    expect(fake.elementCreate).toHaveBeenCalledWith("payment");
+    expect(fake.elementMount).toHaveBeenCalledWith(container);
+
+    // confirm() forwards the elements + the redirect:if_required option.
+    await handle.confirm();
+    expect(fake.confirmPayment).toHaveBeenCalledTimes(1);
+    const arg = fake.confirmPayment.mock.calls[0]![0];
+    expect(arg.redirect).toBe("if_required");
+    expect(arg.elements).toBeDefined();
+
+    // unmount() tears the Element down.
+    handle.unmount();
+    expect(fake.elementUnmount).toHaveBeenCalledTimes(1);
+  });
+
+  it("forwards `appearance` overrides to elements()", async () => {
+    fakeScriptLoader();
+    const fake = installFakeStripe();
+    const container = document.createElement("div");
+    await mountStripePaymentElement(stripeIntent(), {
+      container,
+      appearance: { theme: "night" },
+    });
+    expect(fake.elementsFactory).toHaveBeenCalledWith({
+      clientSecret: "pi_S1_secret_abc",
+      appearance: { theme: "night" },
+    });
+  });
+
+  it("rejects confirm() when Stripe surfaces an error (declined card, validation, …)", async () => {
+    fakeScriptLoader();
+    const fake = installFakeStripe();
+    fake.confirmPayment.mockResolvedValueOnce({
+      error: { message: "Your card was declined.", type: "card_error" },
+    });
+    const handle = await mountStripePaymentElement(stripeIntent(), {
+      container: document.createElement("div"),
+    });
+    await expect(handle.confirm()).rejects.toThrow(/Your card was declined/);
+  });
+
+  it("rejects confirm() if Stripe returns an unexpected non-success status", async () => {
+    fakeScriptLoader();
+    const fake = installFakeStripe();
+    fake.confirmPayment.mockResolvedValueOnce({
+      paymentIntent: { status: "requires_action" },
+    });
+    const handle = await mountStripePaymentElement(stripeIntent(), {
+      container: document.createElement("div"),
+    });
+    await expect(handle.confirm()).rejects.toThrow(/non-success status "requires_action"/);
+  });
+
+  it("throws when the SDK loaded but window.Stripe is missing (broken CDN)", async () => {
+    fakeScriptLoader();
+    // Don't set window.Stripe.
+    await expect(
+      mountStripePaymentElement(stripeIntent(), { container: document.createElement("div") }),
+    ).rejects.toThrow(/window\.Stripe was not defined/);
+  });
+
+  it("throws when the intent is missing clientSecret (server-side bug guard)", async () => {
+    fakeScriptLoader();
+    installFakeStripe();
+    await expect(
+      mountStripePaymentElement(
+        {
+          ...stripeIntent(),
+          extra: { stripePublishableKey: "pk_test_key" },
+        },
+        { container: document.createElement("div") },
+      ),
+    ).rejects.toThrow(/clientSecret is missing/);
+  });
+
+  it("refuses to launch a non-Stripe intent (caller bug guard)", async () => {
+    await expect(
+      mountStripePaymentElement(
+        { ...stripeIntent(), gateway: "razorpay" },
+        { container: document.createElement("div") },
+      ),
+    ).rejects.toThrow(/expected "stripe"/);
+  });
+});
+
+describe("launchHostedCheckout — inline-mount callback", () => {
+  it("fires onInlineMount for Razorpay and still returns {kind: 'inline'}", () => {
+    const onInlineMount = vi.fn();
+    const intent = razorpayIntent();
+    const out = launchHostedCheckout(intent, { onInlineMount });
+    expect(out).toEqual({ kind: "inline" });
+    expect(onInlineMount).toHaveBeenCalledWith(intent);
+  });
+
+  it("fires onInlineMount for Stripe and still returns {kind: 'inline'}", () => {
+    const onInlineMount = vi.fn();
+    const intent = stripeIntent();
+    const out = launchHostedCheckout(intent, { onInlineMount });
+    expect(out).toEqual({ kind: "inline" });
+    expect(onInlineMount).toHaveBeenCalledWith(intent);
+  });
+
+  it("does NOT fire onInlineMount for redirected gateways (PayU/PhonePe)", () => {
+    vi.spyOn(HTMLFormElement.prototype, "submit").mockImplementation(() => undefined);
+    const onInlineMount = vi.fn();
+    launchHostedCheckout(
+      {
+        intentId: 1,
+        gateway: "payu",
+        gatewayOrderId: "g",
+        publicKeyId: "k",
+        amount: 100,
+        currency: "INR",
+        status: "created",
+        extra: { checkoutUrl: "https://payu.test", formFields: { key: "K" } },
+      },
+      { onInlineMount },
+    );
+    expect(onInlineMount).not.toHaveBeenCalled();
   });
 });
