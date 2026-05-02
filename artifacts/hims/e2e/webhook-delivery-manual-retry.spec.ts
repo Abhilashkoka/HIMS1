@@ -1,5 +1,6 @@
 import { test, expect } from "@playwright/test";
 import { login } from "./_helpers/auth";
+import { expectToast } from "./_helpers/toast";
 import { pool } from "@workspace/db";
 
 /**
@@ -236,11 +237,11 @@ test("Retry now on a failed delivery re-queues the row, fires a toast, and write
   // Toast appears with the canonical title + description from the
   // retry mutation handler in WebhookSubscriptions.tsx. Description
   // text comes from the API response, which always reports the
-  // post-reset row state (status='pending').
-  await expect(
-    page.getByText("Delivery re-queued", { exact: true }).first(),
-  ).toBeVisible({ timeout: 10_000 });
-  await expect(page.getByText(/New status:\s*pending/i).first()).toBeVisible();
+  // post-reset row state (status='pending'). Scoped via expectToast
+  // so the Radix announce mirror (a separate sr-only DOM copy) can't
+  // flake the description match — see _helpers/toast.ts.
+  const retryToast = await expectToast(page, /^Delivery re-queued$/);
+  await expect(retryToast).toContainText(/New status:\s*pending/i);
 
   // Drawer refetches via query invalidation; status badge must leave
   // /failed/i. The async background flusher may have already moved

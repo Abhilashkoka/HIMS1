@@ -1,6 +1,7 @@
 import { test, expect, type BrowserContext, type Page } from "@playwright/test";
 import { pool } from "@workspace/db";
 import { login } from "./_helpers/auth";
+import { expectToast } from "./_helpers/toast";
 
 // End-to-end coverage for the opportunistic reconnect path on the
 // `/subscriptions/stream` SSE channel (Task #616). The neighbouring
@@ -373,13 +374,18 @@ for (const scenario of SCENARIOS) {
 
       // The toast title is the cheapest signal; the actor-name match
       // locks in the payload shape; the row highlight is the visual
-      // cue admins actually see in the table.
-      await expect(
-        pageB.getByText(/Subscription removed/i).first(),
-      ).toBeVisible({ timeout: 10_000 });
-      await expect(
-        pageB.getByText(new RegExp(fx.adminAFullName)).first(),
-      ).toBeVisible({ timeout: 10_000 });
+      // cue admins actually see in the table. Scope through
+      // expectToast (role="status") because Radix's hidden announce
+      // mirror duplicates the title + description in the DOM and
+      // would otherwise force `.first()` workarounds — see
+      // _helpers/toast.ts.
+      const removedToast = await expectToast(
+        pageB,
+        /Subscription removed/i,
+      );
+      await expect(removedToast).toContainText(
+        new RegExp(fx.adminAFullName),
+      );
       await expect(rowB).toHaveAttribute("data-recent-change", "deleted", {
         timeout: 5_000,
       });

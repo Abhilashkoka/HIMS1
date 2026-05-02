@@ -1,6 +1,7 @@
 import { test, expect, type Page } from "@playwright/test";
 import { pool } from "@workspace/db";
 import { login } from "./_helpers/auth";
+import { expectToast } from "./_helpers/toast";
 
 const TAG = `ccm${Math.random().toString(36).slice(2, 8)}`;
 const PASSWORD = "TestPass123!";
@@ -131,11 +132,10 @@ test("admin can add, edit, and delete a mapping", async ({ page }) => {
   await page.getByTestId("input-mapping-category").fill(CATEGORY_INITIAL);
   await page.getByTestId("button-add-mapping").click();
 
-  // Success toast from the create mutation. Match by exact text so we
-  // hit the visible ToastTitle ("Mapping added") and not Radix's
-  // sr-only announce mirror ("Notification Mapping added"), which
-  // would otherwise trip strict-mode (Task #396).
-  await expect(page.getByText("Mapping added", { exact: true })).toBeVisible();
+  // Success toast from the create mutation. Scoped through the
+  // shared expectToast helper because the Radix announce mirror
+  // duplicates toast copy in the DOM (see _helpers/toast.ts).
+  await expectToast(page, "Mapping added");
 
   // The new row appears in the active-mappings table.
   const addedRow = rowForPhrase(page, PHRASE_INITIAL);
@@ -164,7 +164,7 @@ test("admin can add, edit, and delete a mapping", async ({ page }) => {
   await editCategory.fill(CATEGORY_EDITED);
   await page.getByTestId(`button-save-mapping-${mappingId}`).click();
 
-  await expect(page.getByText("Mapping updated", { exact: true })).toBeVisible();
+  await expectToast(page, "Mapping updated");
   const editedRow = rowForPhrase(page, PHRASE_EDITED);
   await expect(editedRow).toBeVisible();
   await expect(editedRow).toContainText(CATEGORY_EDITED);
@@ -177,7 +177,7 @@ test("admin can add, edit, and delete a mapping", async ({ page }) => {
   page.once("dialog", (d) => d.accept());
   await page.getByTestId(`button-delete-mapping-${mappingId}`).click();
 
-  await expect(page.getByText("Mapping removed", { exact: true })).toBeVisible();
+  await expectToast(page, "Mapping removed");
   await expect(rowForPhrase(page, PHRASE_EDITED)).toHaveCount(0);
 });
 
@@ -194,7 +194,7 @@ test("admin can bulk-preview a list of reasons (Task #257)", async ({ page }) =>
   await page.getByTestId("input-mapping-phrase").fill(mappingPhrase);
   await page.getByTestId("input-mapping-category").fill(mappingCategory);
   await page.getByTestId("button-add-mapping").click();
-  await expect(page.getByText("Mapping added", { exact: true })).toBeVisible();
+  await expectToast(page, "Mapping added");
 
   // Compose a batch covering every result branch. The blank row sits
   // in the *middle* (rather than as a trailing newline) because the
@@ -259,7 +259,7 @@ test("admin can bulk-preview a list of reasons (Task #257)", async ({ page }) =>
     .filter({ hasText: mappingPhrase })
     .locator(`button[data-testid^="button-delete-mapping-"]`)
     .click();
-  await expect(page.getByText("Mapping removed", { exact: true })).toBeVisible();
+  await expectToast(page, "Mapping removed");
 });
 
 test("admin can map an `other` row directly from the bulk preview (Task #865)", async ({
@@ -304,7 +304,7 @@ test("admin can map an `other` row directly from the bulk preview (Task #865)", 
   // "Preview all".
   await page.getByTestId("input-mapping-category").fill(newCategory);
   await page.getByTestId("button-add-mapping").click();
-  await expect(page.getByText("Mapping added")).toBeVisible();
+  await expectToast(page, "Mapping added");
 
   await expect(page.getByTestId("bulk-preview-mapping-count")).toHaveText(
     /1 matched a mapping/,
@@ -327,7 +327,7 @@ test("admin can map an `other` row directly from the bulk preview (Task #865)", 
     .filter({ hasText: otherReason })
     .locator(`button[data-testid^="button-delete-mapping-"]`)
     .click();
-  await expect(page.getByText("Mapping removed")).toBeVisible();
+  await expectToast(page, "Mapping removed");
 });
 
 test("validation errors surface as destructive toasts", async ({ page }) => {
@@ -355,13 +355,15 @@ test("validation errors surface as destructive toasts", async ({ page }) => {
   await expect(addBtn).toBeEnabled();
   await addBtn.click();
 
-  await expect(page.getByText("Could not add", { exact: true })).toBeVisible();
-  // Anchor the regex so we hit the visible ToastDescription and not
-  // Radix's announce mirror, which prefixes "Notification " + title
-  // ahead of the description text and would otherwise trip strict-mode.
-  await expect(
-    page.getByText(/^category must be lowercase letters, digits, _ or -/i),
-  ).toBeVisible();
+  // Destructive variant still mounts with role="status" (Radix only
+  // toggles the className via cva, not the underlying ARIA role), so
+  // the same expectToast scoping works here. Asserting the title and
+  // the description body in one scoped locator avoids the announce-
+  // mirror duplicate match for the description regex.
+  const errorToast = await expectToast(page, "Could not add");
+  await expect(errorToast).toContainText(
+    /category must be lowercase letters, digits, _ or -/i,
+  );
 
   // The bad row must not have been persisted.
   await expect(rowForPhrase(page, `${TAG} bad-input`)).toHaveCount(0);

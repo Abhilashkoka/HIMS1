@@ -1,6 +1,7 @@
 import { test, expect, type BrowserContext, type Page } from "@playwright/test";
 import { pool } from "@workspace/db";
 import { login } from "./_helpers/auth";
+import { expectToast } from "./_helpers/toast";
 
 // End-to-end coverage for the realtime "peer admin changed a partner
 // subscription" flow added in task #323. The unit suite already
@@ -198,12 +199,14 @@ test("two admin sessions see partner subscription create + delete in real time",
     // (no DB-id dependency) and gives a clearer failure message if
     // the SSE never reached B at all. The actor-name match locks in
     // that the payload shape we send hasn't drifted.
-    await expect(
-      pageB.getByText(/New subscription added/i).first(),
-    ).toBeVisible({ timeout: 10_000 });
-    await expect(
-      pageB.getByText(new RegExp(ADMIN_A_FULL_NAME)).first(),
-    ).toBeVisible({ timeout: 10_000 });
+    // Scope through the role="status" filter (see _helpers/toast.ts)
+    // because Radix's hidden announce mirror duplicates both the
+    // title and the actor-name description in the DOM. We assert the
+    // actor name on the SAME scoped toast so a future regression
+    // that splits the actor into a separate non-toast surface is
+    // loud rather than silently passing on the announce mirror.
+    const newSubToast = await expectToast(pageB, /New subscription added/i);
+    await expect(newSubToast).toContainText(new RegExp(ADMIN_A_FULL_NAME));
 
     const rowB = pageB.getByTestId(`row-webhook-${newId}`);
     await expect(rowB).toBeVisible({ timeout: 10_000 });
@@ -245,9 +248,7 @@ test("two admin sessions see partner subscription create + delete in real time",
     // tint via `data-recent-change="deleted"`. Asserting the
     // attribute is what locks in the SSE→state→render path for
     // deletions in a way unit tests can't see.
-    await expect(
-      pageB.getByText(/Subscription removed/i).first(),
-    ).toBeVisible({ timeout: 10_000 });
+    await expectToast(pageB, /Subscription removed/i);
     await expect(rowB).toHaveAttribute("data-recent-change", "deleted", {
       timeout: 5_000,
     });

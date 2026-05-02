@@ -9,7 +9,8 @@
     "serve": "vite preview --config vite.config.ts --host 0.0.0.0",
     "typecheck": "tsc -p tsconfig.json --noEmit",
     "test": "vitest run",
-    "test:e2e": "playwright test"
+    "test:e2e": "playwright test",
+    "lint:toast-assertions": "node ./scripts/lint-toast-assertions.mjs"
   },
   "devDependencies": {
     "@hookform/resolvers": "^3.10.0",

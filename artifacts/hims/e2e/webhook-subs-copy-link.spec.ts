@@ -1,5 +1,6 @@
 import { test, expect, type BrowserContext, type Page } from "@playwright/test";
 import { login } from "./_helpers/auth";
+import { expectToast } from "./_helpers/toast";
 import { pool } from "@workspace/db";
 
 // Exercises the "Copy link" button on the Active subscriptions card
@@ -331,16 +332,16 @@ test("copy-link button shares the exact filtered subscriptions view", async ({ p
   expect(copiedUrl.searchParams.get("minRows")).toBe(MIN_ROWS);
 
   // ── Confirmation toast surfaces the copied URL ─────────────────────
-  // Scope to the visible Toast root (role="status" on the default
-  // variant). Radix mirrors the title + description into a separate
-  // sr-only "announce" live region for screen readers, so a plain
-  // getByText would resolve to two elements and trip strict-mode.
-  // The announce mirror has no role="status", so this locator stays
-  // unique to the visible toast.
-  const toast = page
-    .getByRole("status")
-    .filter({ hasText: /Link to this filtered view copied:/i });
-  await expect(toast).toBeVisible({ timeout: 5_000 });
+  // Routed through the shared expectToast helper which scopes to the
+  // visible Toast root (role="status"). Radix mirrors the title +
+  // description into an sr-only "announce" live region for screen
+  // readers, so a plain getByText would resolve to two elements and
+  // trip strict-mode — see _helpers/toast.ts.
+  const toast = await expectToast(
+    page,
+    /Link to this filtered view copied:/i,
+    { timeout: 5_000 },
+  );
   await expect(toast).toContainText(copied);
 
   // ── Fresh context: the copied URL reproduces the same filters ──────

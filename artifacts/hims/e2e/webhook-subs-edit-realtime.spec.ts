@@ -1,5 +1,6 @@
 import { test, expect, type BrowserContext, type Page } from "@playwright/test";
 import { pool } from "@workspace/db";
+import { expectToast } from "./_helpers/toast";
 
 // End-to-end coverage for the "edit subscription" UI added in task
 // #392. The PATCH /public-api/webhooks/:id endpoint and its realtime
@@ -228,12 +229,15 @@ test("admin can edit a subscription from the row; peer admin sees the realtime u
     //   2. The handler invalidated `public-api-webhooks` and the
     //      refetch surfaced the new URL,
     //   3. The toast pipeline showed admin A's name + URL snippet.
-    await expect(
-      pageB.getByText(/Subscription updated/i).first(),
-    ).toBeVisible({ timeout: 10_000 });
-    await expect(
-      pageB.getByText(new RegExp(ADMIN_A_FULL_NAME)).first(),
-    ).toBeVisible({ timeout: 10_000 });
+    // Scope through expectToast (role="status") so the Radix
+    // announce mirror — a hidden sr-only DOM copy of the title +
+    // description — can't trip strict-mode and force `.first()`
+    // workarounds. See _helpers/toast.ts for the gotcha.
+    const updatedToast = await expectToast(
+      pageB,
+      /Subscription updated/i,
+    );
+    await expect(updatedToast).toContainText(new RegExp(ADMIN_A_FULL_NAME));
     await expect(rowB).toContainText(newUrl, { timeout: 10_000 });
     // The "updated" highlight is the data-recent-change attribute
     // the table reads from `recentlyChangedSubs`. Asserting it (not

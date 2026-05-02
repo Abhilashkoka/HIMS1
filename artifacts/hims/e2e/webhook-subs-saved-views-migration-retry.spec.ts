@@ -1,5 +1,6 @@
 import { test, expect, type Page } from "@playwright/test";
 import { login } from "./_helpers/auth";
+import { expectToast } from "./_helpers/toast";
 import { pool } from "@workspace/db";
 
 // End-to-end coverage for the device-local saved-views migration
@@ -219,20 +220,21 @@ test("the saved-views migration backs off after 3 failed attempts and stops POST
   // The give-up toast is the user-facing signal that we've stopped
   // trying. Title text matches the literal copy in the component so
   // a wording change without an accompanying test update is loud.
-  // The toast renders the title twice — once as the visible
-  // ToastTitle div and once inside an aria-live status region for
-  // screen readers — so `getByText` would match in strict mode.
-  // Scope to the visible ToastTitle by walking up to the toast root
-  // (region.role="status") and asserting it's visible.
+  // The toast renders the title twice — once in the visible Toast
+  // root and once inside Radix's sr-only announce mirror — so
+  // a bare `getByText` would match twice in strict mode. Scope via
+  // the shared expectToast helper (role="status" filter); see
+  // _helpers/toast.ts for the gotcha.
+  const giveUpToast = await expectToast(
+    page,
+    "Couldn't sync your saved views",
+  );
+  // The Retry action is rendered as a button INSIDE the toast — its
+  // presence is the precondition for Test 2. Scoping the lookup to
+  // the toast locator avoids matching unrelated "Retry" buttons that
+  // may exist elsewhere on the page.
   await expect(
-    page.locator('[data-component-name="ToastTitle"]', {
-      hasText: "Couldn't sync your saved views",
-    }),
-  ).toBeVisible({ timeout: 10_000 });
-  // The Retry action is rendered as a button inside the toast — its
-  // presence is the precondition for Test 2.
-  await expect(
-    page.getByRole("button", { name: /^Retry$/ }),
+    giveUpToast.getByRole("button", { name: /^Retry$/ }),
   ).toBeVisible();
 
   // Snapshot the count BEFORE the next reload so we can assert
@@ -290,11 +292,13 @@ test("clicking Retry on the give-up toast against a healthy endpoint completes t
   await page.goto("/admin/webhooks");
   await page.reload();
   await page.reload();
-  await expect(
-    page.locator('[data-component-name="ToastTitle"]', {
-      hasText: "Couldn't sync your saved views",
-    }),
-  ).toBeVisible({ timeout: 10_000 });
+  // Same scoping as Test 1 — the toast title is mirrored into the
+  // sr-only announce region by Radix, so we filter through
+  // role="status" via the shared expectToast helper.
+  const giveUpToast = await expectToast(
+    page,
+    "Couldn't sync your saved views",
+  );
 
   // Sanity: the route handler really did fail 3 times. If
   // `failuresLeft` were still > 0 here the next click below could
@@ -331,18 +335,18 @@ test("clicking Retry on the give-up toast against a healthy endpoint completes t
 
   // Click Retry. The handler resets the per-user attempt counter,
   // clears the notified flag and bumps `migrationRetryNonce` so the
-  // migration effect re-runs against the now-healthy endpoint.
-  await page.getByRole("button", { name: /^Retry$/ }).click();
+  // migration effect re-runs against the now-healthy endpoint. The
+  // Retry button only renders inside the give-up toast, so scoping
+  // the lookup keeps us from accidentally matching some other
+  // "Retry" affordance that appears later in the suite's evolution.
+  await giveUpToast.getByRole("button", { name: /^Retry$/ }).click();
 
   // Success toast confirms the .then() branch fired — that is, the
   // POST returned 200, the rows were merged into local state and
   // the success copy was shown. This is the literal title used in
-  // the component.
-  await expect(
-    page.locator('[data-component-name="ToastTitle"]', {
-      hasText: "Saved views synced",
-    }),
-  ).toBeVisible({ timeout: 15_000 });
+  // the component. Scoped via expectToast for the same Radix
+  // announce-mirror reason as above.
+  await expectToast(page, "Saved views synced", { timeout: 15_000 });
 
   // Belt-and-braces: the DB now holds the migrated row for our
   // admin. Without this, a regression that swallowed the POST body
