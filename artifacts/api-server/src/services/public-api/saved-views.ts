@@ -3161,6 +3161,16 @@ export async function replaceSavedViews(opts: {
 type PresenceEntry = {
   userId: number;
   actorName: string | null;
+  // Profile photo URL for the editor (Task #399). Resolved on first
+  // ping for a (view, user) pair from the linked `hr_employees.photo`
+  // column (auth_users.employee_id → hr_employees.id) — auth_users
+  // itself doesn't carry an avatar, so we follow the existing
+  // employee link rather than introducing a new column. Null when
+  // the admin has no linked employee, no photo on the employee row,
+  // or the photo column is blank. Carried across heartbeats so the
+  // heartbeat path stays a pure in-memory bump, mirroring how
+  // `actorName` is cached.
+  avatarUrl: string | null;
   // Wall-clock instant the editor first joined the live editor set for
   // this (org, view) pair. Stays put across heartbeats so the chip
   // tooltip / Save dialog banner can render "Bailey has been editing
@@ -3197,6 +3207,12 @@ type PresenceEntry = {
 export type SharedViewPresenceEditor = {
   userId: number;
   actorName: string | null;
+  // Profile photo URL for the editor (Task #399). Null when the admin
+  // has no linked employee row or the employee row's `photo` column is
+  // blank — the chip renderer falls back to the existing initials
+  // bubble in that case so the wire shape stays forward-compatible
+  // with admins who simply don't have a photo on file.
+  avatarUrl: string | null;
   firstSeenAt: string;
   lastSeenAt: string;
   lastActivityAt: string;
@@ -3307,6 +3323,7 @@ function presenceEntryToWire(e: PresenceEntry): SharedViewPresenceEditor {
   return {
     userId: e.userId,
     actorName: e.actorName,
+    avatarUrl: e.avatarUrl,
     firstSeenAt: new Date(e.firstSeenAt).toISOString(),
     lastSeenAt: new Date(e.lastSeenAt).toISOString(),
     lastActivityAt: new Date(e.lastActivityAt).toISOString(),
@@ -3374,6 +3391,13 @@ function applyLocalPresencePing(opts: {
   userId: number;
   viewName: string;
   actorName: string | null;
+  // Optional caller-supplied profile photo URL (Task #399). Threaded
+  // by the route entry-point on first-ping (resolved from the linked
+  // hr_employees row) and by the cross-replica bus subscriber so a
+  // receiving replica doesn't have to re-resolve from the DB. Falls
+  // back to whatever the local entry already had so a heartbeat or
+  // bus op without a value never blanks out a known photo.
+  avatarUrl?: string | null;
   // Optional caller-supplied "started editing at" instant (Task #400).
   // The route entry-point computes this from the existing local entry
   // (or seeds it to `now` for a brand-new editor) and threads the same
@@ -3394,8 +3418,15 @@ function applyLocalPresencePing(opts: {
   // future than the inbound op (handles out-of-order delivery).
   lastActivityAt?: number;
 }): boolean {
-  const { orgId, userId, viewName, actorName, firstSeenAt, lastActivityAt } =
-    opts;
+  const {
+    orgId,
+    userId,
+    viewName,
+    actorName,
+    avatarUrl,
+    firstSeenAt,
+    lastActivityAt,
+  } = opts;
   const key = presenceKey(orgId, viewName);
   let m = presenceMap.get(key);
   if (!m) {
@@ -3448,9 +3479,19 @@ function applyLocalPresencePing(opts: {
   // carrying a name); fall back to whatever this replica already had
   // for the same user across heartbeats (so we don't blank out a name
   // when a future op arrives without one).
+  // Avatar precedence mirrors `actorName`: a freshly-resolved value
+  // (first ping / cross-replica op carrying the URL) wins, then the
+  // previously-cached one for this user on this replica, then null.
+  // This means a stale bus op or heartbeat without an avatarUrl can
+  // never blank out a photo we've already resolved locally.
+  const resolvedAvatarUrl: string | null =
+    avatarUrl !== undefined && avatarUrl !== null
+      ? avatarUrl
+      : (existing?.avatarUrl ?? null);
   m.set(userId, {
     userId,
     actorName: actorName ?? existing?.actorName ?? null,
+    avatarUrl: resolvedAvatarUrl,
     firstSeenAt: resolvedFirstSeenAt,
     lastSeenAt: now,
     lastActivityAt: resolvedLastActivityAt,
@@ -3519,13 +3560,34 @@ export async function pingSharedViewPresence(opts: {
   // applyLocalPresencePing so the bus-subscribe path can reuse it.
   const existing = presenceMap.get(presenceKey(orgId, viewName))?.get(userId);
   let actorName: string | null = existing?.actorName ?? null;
+  // Resolved on first ping (or first re-ping after the sweeper evicted
+  // the entry). auth_users itself doesn't carry a profile photo column,
+  // so we LEFT JOIN onto hr_employees via auth_users.employee_id and
+  // pick up `hr_employees.photo` — the same column the HR pages use to
+  // render employee avatars elsewhere in the app (Task #399). The
+  // joined row is null for admins without a linked employee, and the
+  // photo column is null/blank for admins who have never uploaded one;
+  // both cases collapse to null here so the chip renderer falls back
+  // to the existing initials bubble.
+  let avatarUrl: string | null = existing?.avatarUrl ?? null;
   if (!existing) {
-    const nameRow = await db.execute(sql`
-      SELECT full_name FROM auth_users WHERE id = ${userId} LIMIT 1
+    const userRow = await db.execute(sql`
+      SELECT u.full_name, e.photo
+        FROM auth_users u
+        LEFT JOIN hr_employees e ON e.id = u.employee_id
+       WHERE u.id = ${userId}
+       LIMIT 1
     `);
-    actorName =
-      (nameRow as unknown as { rows: Array<{ full_name: string | null }> }).rows[0]
-        ?.full_name ?? null;
+    const row =
+      (userRow as unknown as {
+        rows: Array<{ full_name: string | null; photo: string | null }>;
+      }).rows[0];
+    actorName = row?.full_name ?? null;
+    const rawPhoto = row?.photo;
+    avatarUrl =
+      typeof rawPhoto === "string" && rawPhoto.trim().length > 0
+        ? rawPhoto
+        : null;
   }
   // Compute the firstSeenAt + lastActivityAt references once on the
   // entry-point replica and thread the same values through both the
@@ -3557,6 +3619,7 @@ export async function pingSharedViewPresence(opts: {
     userId,
     viewName,
     actorName,
+    avatarUrl,
     firstSeenAt,
     lastActivityAt,
   });
@@ -3572,6 +3635,7 @@ export async function pingSharedViewPresence(opts: {
     userId,
     viewName,
     actorName,
+    avatarUrl,
     firstSeenAt,
     lastActivityAt,
   });
@@ -3671,6 +3735,13 @@ export function applyRemotePresenceOp(op: PresenceOp): void {
       userId: op.userId,
       viewName: op.viewName,
       actorName: op.actorName,
+      // Thread the publisher's resolved profile photo URL through
+      // (Task #399) so a receiving replica doesn't have to re-resolve
+      // from auth_users / hr_employees on every cross-replica join.
+      // Optional on the wire — a stale event from before the upgrade
+      // collapses to `null` here and applyLocalPresencePing preserves
+      // any existing local value for the same user.
+      avatarUrl: op.avatarUrl,
       // Thread the publisher's firstSeenAt + lastActivityAt through
       // so this replica's chip-tooltip duration copy and faded-amber
       // idle treatment agree with every other replica (Task #400).

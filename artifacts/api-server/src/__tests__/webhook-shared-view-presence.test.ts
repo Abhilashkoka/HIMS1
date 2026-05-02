@@ -514,6 +514,179 @@ describe("Task #351: shared-view presence service", () => {
     ).toEqual([userBId]);
   });
 
+  // Task #399 — chip-row bubbles render a profile photo when one is
+  // available on the linked employee row, falling back to initials
+  // otherwise. The presence wire shape carries `avatarUrl` per editor:
+  //   - non-null when auth_users.employee_id points at an
+  //     hr_employees row whose `photo` column has a non-empty URL,
+  //   - null when the admin has no linked employee, the linked
+  //     employee row has no photo, or the photo column is blank.
+  // Resolution happens once on first ping (joined LEFT JOIN auth_users
+  // → hr_employees) and is cached across heartbeats so a busy chip
+  // row doesn't re-query the DB on every 5s tick.
+  describe("avatarUrl resolution (Task #399)", () => {
+    let userWithPhotoId = 0;
+    let userBlankPhotoId = 0;
+    let userNoEmployeeId = 0;
+    let employeeWithPhotoId = 0;
+    let employeeBlankPhotoId = 0;
+    const PHOTO_URL = "https://cdn.example.invalid/avatars/alice.png";
+
+    beforeAll(async () => {
+      // auth_branches.code and hr_employees.employee_code are
+      // varchar(20), so we keep the per-process suffix small enough
+      // to fit. process.pid is short and stable across the suite.
+      const shortTag = `t399_${process.pid}`.slice(0, 16);
+
+      const branch = await db.execute(sql`
+        INSERT INTO auth_branches (code, name)
+        VALUES (${shortTag}, ${`${TAG}-branch`})
+        RETURNING id
+      `);
+      const branchId = Number(
+        (branch as unknown as { rows: Array<{ id: number }> }).rows[0]!.id,
+      );
+
+      const empA = await db.execute(sql`
+        INSERT INTO hr_employees
+          (branch_id, employee_code, first_name, last_name, date_of_joining, photo)
+        VALUES
+          (${branchId}, ${`${shortTag}eA`}, 'Photo', 'Editor',
+           CURRENT_DATE, ${PHOTO_URL})
+        RETURNING id
+      `);
+      employeeWithPhotoId = Number(
+        (empA as unknown as { rows: Array<{ id: number }> }).rows[0]!.id,
+      );
+
+      const empB = await db.execute(sql`
+        INSERT INTO hr_employees
+          (branch_id, employee_code, first_name, last_name, date_of_joining, photo)
+        VALUES
+          (${branchId}, ${`${shortTag}eB`}, 'Blank', 'Photo',
+           CURRENT_DATE, ${"   "})
+        RETURNING id
+      `);
+      employeeBlankPhotoId = Number(
+        (empB as unknown as { rows: Array<{ id: number }> }).rows[0]!.id,
+      );
+
+      const u1 = await db.execute(sql`
+        INSERT INTO auth_users
+          (username, password_hash, full_name, role, branch_id, employee_id, is_active)
+        VALUES
+          (${`${TAG}-u1`}, 'x', 'Photo Editor', 'org_admin',
+           ${branchId}, ${employeeWithPhotoId}, true)
+        RETURNING id
+      `);
+      userWithPhotoId = Number(
+        (u1 as unknown as { rows: Array<{ id: number }> }).rows[0]!.id,
+      );
+
+      const u2 = await db.execute(sql`
+        INSERT INTO auth_users
+          (username, password_hash, full_name, role, branch_id, employee_id, is_active)
+        VALUES
+          (${`${TAG}-u2`}, 'x', 'Blank Photo Editor', 'org_admin',
+           ${branchId}, ${employeeBlankPhotoId}, true)
+        RETURNING id
+      `);
+      userBlankPhotoId = Number(
+        (u2 as unknown as { rows: Array<{ id: number }> }).rows[0]!.id,
+      );
+
+      const u3 = await db.execute(sql`
+        INSERT INTO auth_users
+          (username, password_hash, full_name, role, branch_id, employee_id, is_active)
+        VALUES
+          (${`${TAG}-u3`}, 'x', 'No Employee Editor', 'org_admin',
+           ${branchId}, NULL, true)
+        RETURNING id
+      `);
+      userNoEmployeeId = Number(
+        (u3 as unknown as { rows: Array<{ id: number }> }).rows[0]!.id,
+      );
+    });
+
+    it("emits avatarUrl from hr_employees.photo when the admin has a linked employee with a photo", async () => {
+      const events = await collectPresence(["With Photo"], async () => {
+        await svc.pingSharedViewPresence({
+          orgId: ORG_A,
+          userId: userWithPhotoId,
+          viewName: "With Photo",
+        });
+      });
+      expect(events).toHaveLength(1);
+      const editor = events[0]!.editors[0]! as unknown as {
+        avatarUrl: string | null;
+      };
+      expect(editor.avatarUrl).toBe(PHOTO_URL);
+
+      const snap = svc
+        .listSharedViewPresenceForOrg(ORG_A)
+        .find((r) => r.viewName === "With Photo")!.editors[0]! as unknown as {
+        avatarUrl: string | null;
+      };
+      expect(snap.avatarUrl).toBe(PHOTO_URL);
+    });
+
+    it("emits avatarUrl=null when the admin has no linked employee", async () => {
+      const events = await collectPresence(["No Employee"], async () => {
+        await svc.pingSharedViewPresence({
+          orgId: ORG_A,
+          userId: userNoEmployeeId,
+          viewName: "No Employee",
+        });
+      });
+      expect(events).toHaveLength(1);
+      const editor = events[0]!.editors[0]! as unknown as {
+        avatarUrl: string | null;
+      };
+      expect(editor.avatarUrl).toBeNull();
+    });
+
+    it("emits avatarUrl=null when the linked employee row's photo is blank", async () => {
+      // Touch the variable so the lint config doesn't complain that
+      // the seeded employee id is unused — the row is referenced
+      // implicitly via the linked auth_users row.
+      void employeeBlankPhotoId;
+      const events = await collectPresence(["Blank Photo"], async () => {
+        await svc.pingSharedViewPresence({
+          orgId: ORG_A,
+          userId: userBlankPhotoId,
+          viewName: "Blank Photo",
+        });
+      });
+      expect(events).toHaveLength(1);
+      const editor = events[0]!.editors[0]! as unknown as {
+        avatarUrl: string | null;
+      };
+      expect(editor.avatarUrl).toBeNull();
+    });
+
+    it("preserves a previously-resolved avatarUrl across heartbeats without re-querying", async () => {
+      await svc.pingSharedViewPresence({
+        orgId: ORG_A,
+        userId: userWithPhotoId,
+        viewName: "Heartbeat Photo",
+      });
+      // A subsequent heartbeat on the same (view, user) is a silent
+      // in-memory bump; the cached avatarUrl must still be present
+      // on the snapshot, otherwise a long-lived edit session would
+      // lose the photo treatment between heartbeats.
+      await svc.pingSharedViewPresence({
+        orgId: ORG_A,
+        userId: userWithPhotoId,
+        viewName: "Heartbeat Photo",
+      });
+      const snap = svc
+        .listSharedViewPresenceForOrg(ORG_A)
+        .find((r) => r.viewName === "Heartbeat Photo")!
+        .editors[0]! as unknown as { avatarUrl: string | null };
+      expect(snap.avatarUrl).toBe(PHOTO_URL);
+    });
+  });
+
   it("startSharedViewPresenceSweeper is idempotent — calling twice does not double-sweep", async () => {
     await svc.pingSharedViewPresence({
       orgId: ORG_A, userId: userAId, viewName: "Idempotent Sweep",

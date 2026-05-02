@@ -47,6 +47,16 @@ export type PresenceOp =
       viewName: string;
       userId: number;
       actorName: string | null;
+      // Resolved profile photo URL for the editor (Task #399).
+      // Resolved on the publishing replica from
+      // `hr_employees.photo` via `auth_users.employee_id`, then
+      // carried across the bus so receiving replicas don't have to
+      // re-query the DB on every cross-replica join. Optional so a
+      // stale event from before the upgrade still applies — receivers
+      // fall back to whatever they already had locally for the same
+      // user, and ultimately to `null` (the chip renderer treats
+      // null as "fall back to the initials bubble").
+      avatarUrl?: string | null;
       // Wall-clock instant the editor first joined the live editor
       // set on the publishing replica (Task #400). Carried across the
       // bus so every replica's `presenceMap` agrees on a single
@@ -197,7 +207,19 @@ function isValidOp(op: unknown): op is PresenceOp {
   if (typeof o.orgId !== "number" || !Number.isFinite(o.orgId)) return false;
   if (typeof o.userId !== "number" || !Number.isFinite(o.userId)) return false;
   if (o.kind === "ping") {
-    return o.actorName === null || typeof o.actorName === "string";
+    if (o.actorName !== null && typeof o.actorName !== "string") return false;
+    // avatarUrl is optional; reject only an explicit non-null,
+    // non-string value (a malformed publisher trying to inject a
+    // non-URL payload). Missing/null/string all pass — receivers
+    // collapse missing/null to the local fallback.
+    if (
+      o.avatarUrl !== undefined &&
+      o.avatarUrl !== null &&
+      typeof o.avatarUrl !== "string"
+    ) {
+      return false;
+    }
+    return true;
   }
   if (o.kind === "clear") return true;
   return false;

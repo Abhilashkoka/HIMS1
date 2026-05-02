@@ -2833,6 +2833,15 @@ export default function WebhookSubscriptions() {
   type SharedViewPresenceEditor = {
     userId: number;
     actorName: string | null;
+    // Optional profile photo URL for the editor (Task #399). Resolved
+    // server-side from the linked `hr_employees.photo` column when the
+    // admin has one — null/missing for admins without a linked
+    // employee or with no photo on file. The chip-row bubble renders
+    // a circular image when this is a non-empty string and falls back
+    // to the existing initials bubble otherwise, so the wire shape
+    // stays forward-compatible with old snapshots that didn't carry
+    // it at all.
+    avatarUrl?: string | null;
     // ISO 8601 timestamps from the server (Task #400). `firstSeenAt`
     // pins the moment the editor first joined the live editor set so
     // we can render "has been editing for ~3m"; `lastSeenAt` is the
@@ -13250,27 +13259,58 @@ export default function WebhookSubscriptions() {
                         >
                           {liveEditors.slice(0, 2).map((editor) => {
                             const idle = isEditorIdle(editor);
+                            // Task #399: prefer a real face when one
+                            // is available — admins recognise a photo
+                            // faster than initials, especially when
+                            // multiple teammates share the same
+                            // initials. We treat any non-empty string
+                            // as a renderable URL; null/empty falls
+                            // back to the original initials bubble.
+                            // The same wrapper carries the testid +
+                            // tooltip + idle styling either way so
+                            // chip-row tests and the amber accent
+                            // palette work identically for image and
+                            // initials editors mixed in one stack.
+                            const avatarUrl = editor.avatarUrl?.trim()
+                              ? editor.avatarUrl.trim()
+                              : null;
+                            const titleText = (() => {
+                              const who = editor.actorName?.trim() || "Another admin";
+                              const elapsed = formatEditingFor(editor.firstSeenAt);
+                              if (idle && elapsed) return `${who} has had this open for ${elapsed} (idle)`;
+                              if (idle) return `${who} is idle`;
+                              if (elapsed) return `${who} has been editing for ${elapsed}`;
+                              return who;
+                            })();
+                            const baseClass =
+                              "inline-flex h-4 w-4 items-center justify-center rounded-full ring-2 ring-background";
+                            const imageWrapperClass = idle
+                              ? `${baseClass} overflow-hidden bg-amber-200 opacity-70 dark:bg-amber-900/50`
+                              : `${baseClass} overflow-hidden bg-amber-500 dark:bg-amber-400`;
+                            const initialsWrapperClass = idle
+                              ? `${baseClass} bg-amber-200 text-[9px] font-semibold leading-none text-amber-900 opacity-70 dark:bg-amber-900/50 dark:text-amber-200`
+                              : `${baseClass} bg-amber-500 text-[9px] font-semibold leading-none text-white dark:bg-amber-400 dark:text-amber-950`;
                             return (
                               <span
                                 key={editor.userId}
                                 aria-hidden="true"
-                                className={
-                                  idle
-                                    ? "inline-flex h-4 w-4 items-center justify-center rounded-full bg-amber-200 text-[9px] font-semibold leading-none text-amber-900 opacity-70 ring-2 ring-background dark:bg-amber-900/50 dark:text-amber-200"
-                                    : "inline-flex h-4 w-4 items-center justify-center rounded-full bg-amber-500 text-[9px] font-semibold leading-none text-white ring-2 ring-background dark:bg-amber-400 dark:text-amber-950"
-                                }
+                                className={avatarUrl ? imageWrapperClass : initialsWrapperClass}
                                 data-testid={`avatar-editing-saved-view-${v.name}-${editor.userId}`}
                                 data-editor-idle={idle ? "1" : "0"}
-                                title={(() => {
-                                  const who = editor.actorName?.trim() || "Another admin";
-                                  const elapsed = formatEditingFor(editor.firstSeenAt);
-                                  if (idle && elapsed) return `${who} has had this open for ${elapsed} (idle)`;
-                                  if (idle) return `${who} is idle`;
-                                  if (elapsed) return `${who} has been editing for ${elapsed}`;
-                                  return who;
-                                })()}
+                                data-editor-has-photo={avatarUrl ? "1" : "0"}
+                                title={titleText}
                               >
-                                {editorInitials(editor.actorName)}
+                                {avatarUrl ? (
+                                  <img
+                                    src={avatarUrl}
+                                    alt=""
+                                    aria-hidden="true"
+                                    referrerPolicy="no-referrer"
+                                    className="h-full w-full object-cover"
+                                  />
+                                ) : (
+                                  editorInitials(editor.actorName)
+                                )}
                               </span>
                             );
                           })}
