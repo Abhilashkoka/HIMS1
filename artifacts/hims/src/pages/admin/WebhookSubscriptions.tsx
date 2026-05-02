@@ -2426,6 +2426,17 @@ export default function WebhookSubscriptions() {
     action: "updated" | "deleted" | "hidden_by";
     createdAt: string;
     snapshot?: SharedViewEventSnapshotDTO | null;
+    // Task #439 — provenance of `snapshot`. True when the snapshot
+    // was reconstructed by the Task #435 backfill from the live
+    // shared view's CURRENT filters (best-effort approximation that
+    // may have drifted from the actual edit-time filters); false on
+    // event-time inserts (the snapshot is the post-edit state
+    // captured at the moment of the click) AND on rows with no
+    // snapshot at all. Optional on the wire for forward-compat with
+    // an older API server that doesn't yet send the field — treated
+    // as `false` (the safe default: no "approximated" badge) when
+    // missing.
+    snapshotIsBackfilled?: boolean;
     // Optional addressee echo (Task #404). Non-null on targeted
     // events; null on the existing broadcast edit/delete log entries.
     targetUserId?: number | null;
@@ -14934,6 +14945,31 @@ export default function WebhookSubscriptions() {
                         )
                       ) : null}
                     </div>
+                    {snapshot && ev.snapshotIsBackfilled === true && (
+                      // Task #439: the snapshot for this row was NOT
+                      // captured at the moment of the edit — it was
+                      // back-filled from the live shared view's
+                      // CURRENT filters by the Task #435 one-shot
+                      // migration, so the per-row diff summary AND
+                      // the Apply behaviour are best-effort
+                      // approximations that may have drifted from
+                      // the actual edit-time filters. The badge sits
+                      // next to the action/name/who metadata (not
+                      // tucked inside the summary line below) so an
+                      // admin sees the caveat BEFORE reading the
+                      // summary it qualifies. The `title` carries
+                      // the longer-form explanation for hover; the
+                      // visible label stays terse so it doesn't
+                      // steal width on narrow viewports.
+                      <Badge
+                        variant="outline"
+                        className="border-amber-300 bg-amber-50 text-amber-800 dark:border-amber-700 dark:bg-amber-950/40 dark:text-amber-200"
+                        title="Filters approximated from the shared view's current values — this row pre-dates the per-event snapshot, so the summary and Apply may not match the exact state at the moment of that edit."
+                        data-testid={`badge-shared-view-history-backfilled-${ev.id}`}
+                      >
+                        Approximated
+                      </Badge>
+                    )}
                     {snapshot && (
                       // Compact filter summary lives on its own row
                       // beneath the metadata so it doesn't steal width

@@ -69,6 +69,30 @@ export async function bootstrapSavedViews(): Promise<void> {
     -- on edits/deletes rather than per-author hide notifications.
     ALTER TABLE webhook_shared_view_events
       ADD COLUMN IF NOT EXISTS target_user_id INTEGER;
+    -- Provenance of filters_snapshot (Task #439). Event-time inserts
+    -- (recordSharedViewEvent) write FALSE here -- the snapshot is the
+    -- post-edit state captured at the moment of the click and is
+    -- accurate to that historical edit. The Task #435 backfill UPDATE
+    -- writes TRUE -- the snapshot was copied from the matching live
+    -- shared view's CURRENT filters as a best-effort approximation
+    -- and may have drifted from the actual edit-time filters. The
+    -- audit panel surfaces this as a small "approximated" badge on
+    -- backfilled rows so admins do not mistakenly believe an old row
+    -- faithfully restores the state at the moment of that edit. The
+    -- column DEFAULT is FALSE so:
+    --   * already-present event-time rows (post-#359 inserts) keep
+    --     their accurate provenance, and
+    --   * new event-time inserts that omit the column would still
+    --     fall on the safe side (we set it explicitly anyway).
+    -- Note: rows that were backfilled by an EARLIER deploy (i.e. the
+    -- Task #435 UPDATE ran BEFORE this column existed) cannot be
+    -- distinguished here and will be labelled FALSE. There is no
+    -- write-time signal to recover for them -- the spec is "captured
+    -- at write time, not inferred", so we accept that one-time gap
+    -- rather than guess. Future backfills will populate the flag
+    -- correctly.
+    ALTER TABLE webhook_shared_view_events
+      ADD COLUMN IF NOT EXISTS snapshot_is_backfilled BOOLEAN NOT NULL DEFAULT false;
     CREATE INDEX IF NOT EXISTS webhook_shared_view_events_org_idx
       ON webhook_shared_view_events (org_id, created_at DESC);
     CREATE INDEX IF NOT EXISTS webhook_shared_view_events_target_idx
@@ -299,14 +323,24 @@ export async function bootstrapSavedViews(): Promise<void> {
  * — bootstrap calls it on first run for free.
  */
 export async function backfillSharedViewEventSnapshots(): Promise<number> {
+  // Task #439: stamp `snapshot_is_backfilled = true` in the same UPDATE
+  // so the audit panel can render an "approximated" badge on rows
+  // whose snapshot was reconstructed from the live chip rather than
+  // captured at edit time. The flag is written here (alongside the
+  // snapshot itself) — never inferred at read time — so the
+  // distinction survives a re-run of the backfill: the WHERE clause
+  // only matches rows whose snapshot is still NULL, so an earlier
+  // event-time insert (which carries `snapshot_is_backfilled = false`
+  // and a real snapshot) is never re-stamped.
   const res = await db.execute(sql`
     UPDATE webhook_shared_view_events e
     SET filters_snapshot = jsonb_build_object(
-      'subSort',     v.sub_sort,
-      'minMb',       v.min_mb,
-      'minRows',     v.min_rows,
-      'subUrlQuery', v.sub_url_query
-    )
+          'subSort',     v.sub_sort,
+          'minMb',       v.min_mb,
+          'minRows',     v.min_rows,
+          'subUrlQuery', v.sub_url_query
+        ),
+        snapshot_is_backfilled = true
     FROM ${tableExpr()} v
     WHERE e.filters_snapshot IS NULL
       AND v.org_id = e.org_id
@@ -2138,6 +2172,18 @@ export interface SharedViewEvent {
   // future event that genuinely has no filter state to record) come
   // back as null so the client can degrade gracefully.
   snapshot: SharedViewEventSnapshot | null;
+  // Provenance of `snapshot` (Task #439). True when the snapshot was
+  // populated by the Task #435 backfill (i.e. copied from the live
+  // shared view's CURRENT filters as a best-effort approximation —
+  // the row pre-dates the per-event snapshot column and may have
+  // drifted from the actual edit-time filters). False on event-time
+  // inserts (the snapshot is the post-edit state captured at the
+  // moment of the click — accurate to that historical edit) AND on
+  // rows that have no snapshot at all (`snapshot === null`). The
+  // audit panel uses this to flag backfilled rows so admins don't
+  // mistakenly believe an old row faithfully restores the state at
+  // the moment of that edit.
+  snapshotIsBackfilled: boolean;
   // Optional addressee (Task #404). Non-null events are private
   // notifications routed to a single user — currently only the
   // chip-author "your shared chip was hidden by <admin>" heads-up.
@@ -2665,13 +2711,19 @@ export async function recordSharedViewEvent(opts: {
   // objects. `null` is passed through unchanged so the column stores
   // SQL NULL on legacy / metadata-only callers.
   const snapshotJson = snapshot ? JSON.stringify(snapshot) : null;
+  // Task #439: stamp `snapshot_is_backfilled = false` explicitly on
+  // every event-time insert. The column has a FALSE default so an
+  // omitted value would be safe, but writing it explicitly here keeps
+  // the contract obvious at the call-site and means a future schema
+  // change to the default can't silently flip new event-time inserts
+  // to "approximated".
   const inserted = await db.execute(sql`
     INSERT INTO webhook_shared_view_events
       (org_id, actor_user_id, actor_name, view_name, action, filters_snapshot,
-       target_user_id)
+       target_user_id, snapshot_is_backfilled)
     VALUES
       (${orgId}, ${actorUserId}, ${actorName}, ${viewName}, ${action},
-       ${snapshotJson}::jsonb, ${targetUserId})
+       ${snapshotJson}::jsonb, ${targetUserId}, false)
     RETURNING id
   `);
   const eventId = Number(
@@ -2694,6 +2746,11 @@ export async function recordSharedViewEvent(opts: {
     action,
     eventId,
     snapshot,
+    // Task #439: every event-time emit is by definition NOT
+    // backfilled. Hard-coded here (rather than read from the row we
+    // just inserted) so the SSE payload is consistent with the DB
+    // write above without an extra round-trip.
+    snapshotIsBackfilled: false,
     targetUserId,
   });
 }
@@ -2841,7 +2898,7 @@ export async function listSharedViewEvents(opts: {
       : sql``;
   const rows = await db.execute(sql`
     SELECT id, actor_user_id, actor_name, view_name, action, created_at,
-           filters_snapshot, target_user_id
+           filters_snapshot, target_user_id, snapshot_is_backfilled
     FROM webhook_shared_view_events
     WHERE org_id = ${orgId}
       ${excludeSql}
@@ -2861,30 +2918,42 @@ export async function listSharedViewEvents(opts: {
     view_name: string; action: string; created_at: string | Date;
     filters_snapshot: SharedViewEventSnapshot | string | null;
     target_user_id: number | null;
+    snapshot_is_backfilled: boolean | null;
   }> }).rows;
   const events = list
-    .map((r) => ({
-      id: Number(r.id),
-      actorUserId: Number(r.actor_user_id),
-      actorName: r.actor_name,
-      viewName: r.view_name,
-      action: (
-        r.action === "deleted"
-          ? "deleted"
-          : r.action === "hidden_by"
-            ? "hidden_by"
-            : "updated"
-      ) as SharedViewEventAction,
-      createdAt: r.created_at instanceof Date
-        ? r.created_at.toISOString()
-        : String(r.created_at),
-      // The driver may return JSONB pre-parsed (object) or as a raw
-      // string depending on configuration; normalise to a plain object
-      // so wire shape is stable. Anything that doesn't parse cleanly
-      // collapses to null — same fallback contract as legacy rows.
-      snapshot: parseSnapshot(r.filters_snapshot),
-      targetUserId: r.target_user_id != null ? Number(r.target_user_id) : null,
-    }))
+    .map((r) => {
+      // Task #439: only the parsed snapshot can be "approximated"; if
+      // the snapshot collapsed to null (legacy row with no snapshot,
+      // or a corrupt jsonb literal that didn't parse) the flag has
+      // nothing to qualify and we surface false uniformly so the UI
+      // doesn't render an "approximated" badge on a row that has no
+      // summary line in the first place.
+      const parsedSnapshot = parseSnapshot(r.filters_snapshot);
+      return {
+        id: Number(r.id),
+        actorUserId: Number(r.actor_user_id),
+        actorName: r.actor_name,
+        viewName: r.view_name,
+        action: (
+          r.action === "deleted"
+            ? "deleted"
+            : r.action === "hidden_by"
+              ? "hidden_by"
+              : "updated"
+        ) as SharedViewEventAction,
+        createdAt: r.created_at instanceof Date
+          ? r.created_at.toISOString()
+          : String(r.created_at),
+        // The driver may return JSONB pre-parsed (object) or as a raw
+        // string depending on configuration; normalise to a plain object
+        // so wire shape is stable. Anything that doesn't parse cleanly
+        // collapses to null — same fallback contract as legacy rows.
+        snapshot: parsedSnapshot,
+        snapshotIsBackfilled:
+          parsedSnapshot !== null && r.snapshot_is_backfilled === true,
+        targetUserId: r.target_user_id != null ? Number(r.target_user_id) : null,
+      };
+    })
     .sort((a, b) => a.id - b.id);
   const nextCursor = events.length > 0
     ? events[events.length - 1]!.id
@@ -2985,7 +3054,7 @@ export async function* streamSharedViewEvents(opts: {
     const beforeSql = beforeId !== null ? sql`AND id < ${beforeId}` : sql``;
     const rows = await db.execute(sql`
       SELECT id, actor_user_id, actor_name, view_name, action, created_at,
-             filters_snapshot, target_user_id
+             filters_snapshot, target_user_id, snapshot_is_backfilled
       FROM webhook_shared_view_events
       WHERE org_id = ${orgId}
         ${excludeSql}
@@ -3004,26 +3073,36 @@ export async function* streamSharedViewEvents(opts: {
       view_name: string; action: string; created_at: string | Date;
       filters_snapshot: SharedViewEventSnapshot | string | null;
       target_user_id: number | null;
+      snapshot_is_backfilled: boolean | null;
     }> }).rows;
     if (list.length === 0) break;
-    const events: SharedViewEvent[] = list.map((r) => ({
-      id: Number(r.id),
-      actorUserId: Number(r.actor_user_id),
-      actorName: r.actor_name,
-      viewName: r.view_name,
-      action: (
-        r.action === "deleted"
-          ? "deleted"
-          : r.action === "hidden_by"
-            ? "hidden_by"
-            : "updated"
-      ) as SharedViewEventAction,
-      createdAt: r.created_at instanceof Date
-        ? r.created_at.toISOString()
-        : new Date(String(r.created_at)).toISOString(),
-      snapshot: parseSnapshot(r.filters_snapshot),
-      targetUserId: r.target_user_id != null ? Number(r.target_user_id) : null,
-    }));
+    const events: SharedViewEvent[] = list.map((r) => {
+      // Task #439: see the matching comment in `listSharedViewEvents` —
+      // the "approximated" flag only qualifies a real (parsed)
+      // snapshot, so a row whose JSONB collapsed to null surfaces as
+      // `snapshotIsBackfilled: false` regardless of the column value.
+      const parsedSnapshot = parseSnapshot(r.filters_snapshot);
+      return {
+        id: Number(r.id),
+        actorUserId: Number(r.actor_user_id),
+        actorName: r.actor_name,
+        viewName: r.view_name,
+        action: (
+          r.action === "deleted"
+            ? "deleted"
+            : r.action === "hidden_by"
+              ? "hidden_by"
+              : "updated"
+        ) as SharedViewEventAction,
+        createdAt: r.created_at instanceof Date
+          ? r.created_at.toISOString()
+          : new Date(String(r.created_at)).toISOString(),
+        snapshot: parsedSnapshot,
+        snapshotIsBackfilled:
+          parsedSnapshot !== null && r.snapshot_is_backfilled === true,
+        targetUserId: r.target_user_id != null ? Number(r.target_user_id) : null,
+      };
+    });
     yield events;
     if (list.length < batchSize) break;
     // Rows came back DESC (newest first); the smallest id in the

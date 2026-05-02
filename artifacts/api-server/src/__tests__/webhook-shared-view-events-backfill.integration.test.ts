@@ -107,6 +107,18 @@ async function readSnapshot(eventId: number): Promise<unknown> {
   return raw;
 }
 
+// Task #439: read the per-row provenance flag so the tests can assert
+// the backfill stamps `snapshot_is_backfilled = true` at write time
+// (not inferred at read time) and that an event-time insert leaves
+// the column FALSE — i.e. the distinction survives a re-run of the
+// backfill.
+async function readSnapshotIsBackfilled(eventId: number): Promise<boolean> {
+  const r = await exec<{ snapshot_is_backfilled: boolean | null }>(sql`
+    SELECT snapshot_is_backfilled FROM webhook_shared_view_events WHERE id = ${eventId}
+  `);
+  return r.rows[0]?.snapshot_is_backfilled === true;
+}
+
 describe("Task #435: backfillSharedViewEventSnapshots", () => {
   it("populates filters_snapshot from the matching live shared view", async () => {
     await clearOrgState();
@@ -121,6 +133,10 @@ describe("Task #435: backfillSharedViewEventSnapshots", () => {
       viewName: "Backfill view A", action: "updated",
     });
     expect(await readSnapshot(eventId)).toBeNull();
+    // Task #439: pre-backfill the row sits at the column DEFAULT
+    // (false). Asserting this baseline isolates "the backfill flipped
+    // it to true" from "the column defaults to true and we missed it".
+    expect(await readSnapshotIsBackfilled(eventId)).toBe(false);
 
     const sv = await import("../services/public-api/saved-views");
     const updated = await sv.backfillSharedViewEventSnapshots();
@@ -132,6 +148,12 @@ describe("Task #435: backfillSharedViewEventSnapshots", () => {
       minRows: "5",
       subUrlQuery: "stripe.com",
     });
+    // Task #439: the same UPDATE that populated the snapshot also
+    // stamped `snapshot_is_backfilled = true` so the audit panel can
+    // render the "approximated" badge. Captured at write time
+    // (not inferred from snapshot+timestamp on the read path), so
+    // the column directly reflects the row's provenance.
+    expect(await readSnapshotIsBackfilled(eventId)).toBe(true);
   });
 
   it("leaves snapshot NULL when the matching shared view no longer exists", async () => {
@@ -187,6 +209,14 @@ describe("Task #435: backfillSharedViewEventSnapshots", () => {
     await sv.backfillSharedViewEventSnapshots();
 
     expect(await readSnapshot(eventId)).toEqual(captured);
+    // Task #439: the idempotency guarantee also covers the new
+    // provenance flag — a row that already had a real snapshot must
+    // never be re-stamped as "approximated", even after multiple
+    // backfill runs. The WHERE clause's `filters_snapshot IS NULL`
+    // guard is what enforces this; the assertion locks the
+    // behaviour in so a future refactor of the UPDATE can't quietly
+    // mark all rows backfilled.
+    expect(await readSnapshotIsBackfilled(eventId)).toBe(false);
   });
 
   it("skips events whose matching saved view is scope='user' (personal chips never log audit events but the WHERE guard must still hold)", async () => {

@@ -67,6 +67,14 @@ interface EventRow {
     minRows: string;
     subUrlQuery: string;
   } | null;
+  // Task #439: provenance of `snapshot` — `true` when the snapshot
+  // was reconstructed by the Task #435 backfill from the live
+  // shared view's CURRENT filters, `false` on event-time inserts
+  // (the seeded events here all go through `recordSharedViewEvent`
+  // so they MUST come back as `false`) and on snapshot-less rows.
+  // Always present on the wire — the route writes the column
+  // explicitly so the frontend never has to special-case "missing".
+  snapshotIsBackfilled: boolean;
 }
 
 beforeAll(async () => {
@@ -253,6 +261,12 @@ describe("Task #315: shared-view audit history endpoint params", () => {
       || e.snapshot === null);
     expect(legacy.length).toBeGreaterThan(0);
     expect(legacy.every((e) => e.snapshot === null)).toBe(true);
+    // Task #439: legacy / snapshot-less rows must surface a concrete
+    // `false` (not undefined) so the frontend's `=== true` guard for
+    // the "approximated" badge never trips on a missing field. The
+    // server gates the flag on `parsedSnapshot !== null`, so a row
+    // with `snapshot: null` is explicitly NOT backfilled here.
+    expect(legacy.every((e) => e.snapshotIsBackfilled === false)).toBe(true);
     // The freshly-recorded event with a snapshot should be present
     // and its snapshot should match byte-for-byte.
     const withSnap = events.find((e) =>
@@ -260,5 +274,10 @@ describe("Task #315: shared-view audit history endpoint params", () => {
     );
     expect(withSnap).toBeDefined();
     expect(withSnap!.snapshot).toEqual(fullSnapshot);
+    // Task #439: the snapshot was captured at event time by
+    // `recordSharedViewEvent` (not by the Task #435 backfill), so the
+    // wire field must be `false` — anything else would mean the
+    // INSERT path is incorrectly marking new edits as "approximated".
+    expect(withSnap!.snapshotIsBackfilled).toBe(false);
   });
 });
