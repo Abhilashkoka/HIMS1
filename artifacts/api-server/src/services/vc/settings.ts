@@ -3,7 +3,11 @@ import { orgSettingsTable } from "@workspace/db";
 import { eq } from "drizzle-orm";
 import { ensureVcTables } from "./bootstrap";
 
-const ORG_ID = 1;
+// Single-tenant fallback for legacy tokens that pre-date the orgId
+// claim. All public functions in this module accept `orgId` as their
+// first argument so the route layer can thread `req.user.orgId` from
+// the JWT and we are multi-tenant-ready.
+const ORG_ID_FALLBACK = 1;
 
 /**
  * Typed accessor for the VC AI sub-feature toggles persisted on the
@@ -54,14 +58,21 @@ export interface VcAiToggleState {
   vcAiDeepgramApiKeySet: boolean;
 }
 
+function resolveOrgId(orgId: number | null | undefined): number {
+  return typeof orgId === "number" && orgId > 0 ? orgId : ORG_ID_FALLBACK;
+}
+
 /**
  * Fetch VC toggles + a "deepgram key set?" flag (we never return the
  * key itself from the API; we only say whether it's configured).
  * Returns sensible defaults when no `org_settings` row exists yet.
+ *
+ * `orgId` should come from `req.user.orgId` so per-org isolation holds.
  */
-export async function getVcAiToggles(): Promise<VcAiToggleState> {
+export async function getVcAiToggles(orgId: number | null | undefined): Promise<VcAiToggleState> {
   await ensureVcTables();
-  const [row] = await db.select().from(orgSettingsTable).where(eq(orgSettingsTable.id, ORG_ID)).limit(1);
+  const id = resolveOrgId(orgId);
+  const [row] = await db.select().from(orgSettingsTable).where(eq(orgSettingsTable.id, id)).limit(1);
   if (!row) {
     return {
       vcAiEnabled: true,
@@ -112,13 +123,17 @@ export async function getVcAiToggles(): Promise<VcAiToggleState> {
  * pass a non-empty string to set it.
  *
  * Creates the `org_settings` row if it didn't exist (matches how the
- * rest of the codebase upserts to id=1 for the single-tenant org).
+ * rest of the codebase upserts to id=<orgId> for the per-tenant org).
  */
-export async function updateVcAiToggles(input: {
-  toggles?: Partial<Record<VcAiToggleKey, boolean>>;
-  deepgramApiKey?: string;
-}): Promise<VcAiToggleState> {
+export async function updateVcAiToggles(
+  orgId: number | null | undefined,
+  input: {
+    toggles?: Partial<Record<VcAiToggleKey, boolean>>;
+    deepgramApiKey?: string;
+  },
+): Promise<VcAiToggleState> {
   await ensureVcTables();
+  const id = resolveOrgId(orgId);
   const updates: Record<string, unknown> = {};
   for (const key of VC_AI_TOGGLE_KEYS) {
     const v = input.toggles?.[key];
@@ -128,25 +143,25 @@ export async function updateVcAiToggles(input: {
     updates["vcAiDeepgramApiKey"] = input.deepgramApiKey === "" ? null : input.deepgramApiKey;
   }
   if (Object.keys(updates).length === 0) {
-    return getVcAiToggles();
+    return getVcAiToggles(id);
   }
-  // Upsert into the singleton row.
-  const [exists] = await db.select({ id: orgSettingsTable.id }).from(orgSettingsTable).where(eq(orgSettingsTable.id, ORG_ID)).limit(1);
+  // Upsert into the per-org row.
+  const [exists] = await db.select({ id: orgSettingsTable.id }).from(orgSettingsTable).where(eq(orgSettingsTable.id, id)).limit(1);
   if (exists) {
     await db.update(orgSettingsTable)
       .set({ ...updates, updatedAt: new Date() })
-      .where(eq(orgSettingsTable.id, ORG_ID));
+      .where(eq(orgSettingsTable.id, id));
   } else {
-    // First-run insert into the singleton org_settings row. Drizzle's
+    // First-run insert into the per-org org_settings row. Drizzle's
     // typed insert is too strict for a partial that touches only VC
     // columns (it expects every NOT-NULL column), so we go through the
     // typed `values()` cast against the column shape — this is the
-    // single-tenant upsert pattern used elsewhere in the codebase.
+    // upsert pattern used elsewhere in the codebase.
     const insertValues: typeof orgSettingsTable.$inferInsert = {
-      id: ORG_ID,
+      id,
       ...updates,
     } as typeof orgSettingsTable.$inferInsert;
     await db.insert(orgSettingsTable).values(insertValues);
   }
-  return getVcAiToggles();
+  return getVcAiToggles(id);
 }

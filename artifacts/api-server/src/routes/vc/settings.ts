@@ -37,9 +37,9 @@ router.get(
   "/vc/settings/ai-toggles",
   requireAuth,
   requireRbac("vc", "vc_settings", "vc_ai_toggles", "view"),
-  async (_req, res) => {
+  async (req, res) => {
     try {
-      const state = await getVcAiToggles();
+      const state = await getVcAiToggles(req.user?.orgId);
       res.json(state);
     } catch (err) {
       console.error("[vc/settings] GET failed", err);
@@ -70,7 +70,7 @@ router.put(
         res.status(400).json({ code: "INVALID_BODY", details: parsed.error.format() });
         return;
       }
-      const next = await updateVcAiToggles({
+      const next = await updateVcAiToggles(req.user?.orgId, {
         toggles: parsed.data.toggles as Partial<Record<VcAiToggleKey, boolean>> | undefined,
         deepgramApiKey: parsed.data.deepgramApiKey,
       });

@@ -5,13 +5,17 @@ import {
   resolveModuleEnabled,
 } from "../services/module-toggles";
 
-const ORG_ID = 1;
+// Single-tenant fallback for legacy tokens that pre-date the orgId
+// claim (matches the `?? 1` pattern used in middleware/auth.ts and
+// every other module gate in this codebase).
+const ORG_ID_FALLBACK = 1;
 const JWT_SECRET = process.env.SESSION_SECRET || "fallback-dev-secret";
 const VC_MODULE_KEY = "vc";
 
 interface DecodedTokenLite {
   role?: string;
   branchId?: number | null;
+  orgId?: number | null;
 }
 
 /**
@@ -56,9 +60,10 @@ export async function vcFeatureGuard(
 
   try {
     await ensureModuleTogglesTable();
+    const orgId = typeof payload.orgId === "number" ? payload.orgId : ORG_ID_FALLBACK;
     const branchId = payload.branchId ?? null;
     // Two-pass resolve so we can issue the granular error code.
-    const orgEnabled = await resolveModuleEnabled(ORG_ID, null, VC_MODULE_KEY);
+    const orgEnabled = await resolveModuleEnabled(orgId, null, VC_MODULE_KEY);
     if (!orgEnabled) {
       // Spec §4 mandates `{ code: "VC_MODULE_DISABLED" }` exactly so the
       // React client can route the user to the addon-purchase flow.
@@ -70,7 +75,7 @@ export async function vcFeatureGuard(
       return;
     }
     if (branchId != null) {
-      const branchEnabled = await resolveModuleEnabled(ORG_ID, branchId, VC_MODULE_KEY);
+      const branchEnabled = await resolveModuleEnabled(orgId, branchId, VC_MODULE_KEY);
       if (!branchEnabled) {
         res.status(403).json({
           code: "BRANCH_VC_DISABLED",
