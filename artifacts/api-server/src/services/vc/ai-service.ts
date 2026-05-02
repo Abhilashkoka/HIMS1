@@ -32,6 +32,15 @@
  *   - Image       → new       POST {AI_SERVICE_URL}/ai/analyse-image (multipart)
  * Single port; AI_SERVICE_URL has the same default as the rest of the
  * api-server (`routes/ai.ts`), and is overridden in production.
+ *
+ * vc_ai_logs row contract:
+ *   Every call writes one row carrying `endpoint_called` (the HTTP
+ *   path we POSTed to), `success` (boolean — true iff status='ok'),
+ *   and `response_preview` (≤500-char redacted projection of the
+ *   parsed payload OR the failure message). These three columns are
+ *   what the admin AI-Logs view filters and renders; the existing
+ *   categorical `status` enum and the JSONB snapshots remain for
+ *   deeper analysis.
  */
 
 import axios, { AxiosError } from "axios";
@@ -47,6 +56,19 @@ const AI_SERVICE_URL = process.env.AI_SERVICE_URL || "http://localhost:8000";
 // Keeps the table from blowing up on long transcripts; the full
 // transcript is already on the session row that the log links to.
 const SNAPSHOT_PREVIEW_CHARS = 500;
+
+/**
+ * Build the `response_preview` column value: a length-capped string
+ * derived from the already-redacted output snapshot (success path) or
+ * from the failure message (error paths). Always ≤ SNAPSHOT_PREVIEW_CHARS;
+ * never reflects raw model output, since the snapshot it consumes has
+ * already been format-guarded by `redactOutputForLog`.
+ */
+function buildResponsePreview(source: unknown): string {
+  if (source === null || source === undefined) return "";
+  const str = typeof source === "string" ? source : JSON.stringify(source);
+  return str.length > SNAPSHOT_PREVIEW_CHARS ? str.slice(0, SNAPSHOT_PREVIEW_CHARS) : str;
+}
 
 /**
  * Discriminated result from every public function in this module.
@@ -242,8 +264,6 @@ function redactSchemaIssues(issues: ReadonlyArray<{ path: ReadonlyArray<string |
   return issues.slice(0, 8).map((i) => ({ path: i.path.join("."), code: i.code }));
 }
 
-void SNAPSHOT_PREVIEW_CHARS; // Retained for future use; current redactors don't need it.
-
 /**
  * Internal: write one row to `vc_ai_logs`. Never throws — a logging
  * failure must not turn a successful AI call into a caller-visible
@@ -319,6 +339,9 @@ export async function callAi<TPayload, TOut>(
       doctorId: opts.ctx.doctorId ?? null,
       invokedBy: opts.ctx.invokedBy ?? null,
       status: "disabled",
+      success: false,
+      endpointCalled: opts.endpoint,
+      responsePreview: buildResponsePreview(disabledReason),
       errorMessage: disabledReason,
       latencyMs: Date.now() - startedAt,
       inputSnapshot: redactInputForLog(opts.payload),
@@ -334,9 +357,15 @@ export async function callAi<TPayload, TOut>(
   // ── 2. HTTP call (timeout-bounded) ────────────────────────────────
   let raw: unknown;
   try {
+    // The image-analysis function passes a pre-built FormData payload
+    // (multipart per spec); axios infers the multipart boundary from
+    // the body and sets the right Content-Type header automatically,
+    // so we only force application/json for the JSON wrappers.
+    const isFormData =
+      typeof FormData !== "undefined" && opts.payload instanceof FormData;
     const resp = await axios.post(`${AI_SERVICE_URL}${opts.endpoint}`, opts.payload, {
       timeout: opts.timeoutMs ?? 8000,
-      headers: { "Content-Type": "application/json" },
+      headers: isFormData ? undefined : { "Content-Type": "application/json" },
     });
     raw = resp.data;
   } catch (e) {
@@ -353,6 +382,9 @@ export async function callAi<TPayload, TOut>(
       doctorId: opts.ctx.doctorId ?? null,
       invokedBy: opts.ctx.invokedBy ?? null,
       status: reason === "timeout" ? "rate_limited" : "error",
+      success: false,
+      endpointCalled: opts.endpoint,
+      responsePreview: buildResponsePreview(message),
       errorMessage: message,
       latencyMs: Date.now() - startedAt,
       inputSnapshot: redactInputForLog(opts.payload),
@@ -378,6 +410,8 @@ export async function callAi<TPayload, TOut>(
       doctorId: opts.ctx.doctorId ?? null,
       invokedBy: opts.ctx.invokedBy ?? null,
       status: "error",
+      success: false,
+      endpointCalled: opts.endpoint,
       // Build the message from issue PATHS only — never include the
       // offending value, which often quotes back PHI from the AI's reply.
       errorMessage:
@@ -387,6 +421,13 @@ export async function callAi<TPayload, TOut>(
           .map((i) => `${i.path.join(".") || "(root)"}=${i.code}`)
           .join("; ")
           .slice(0, 500),
+      responsePreview: buildResponsePreview(
+        "schema_error: " +
+          parsed.error.issues
+            .slice(0, 8)
+            .map((i) => `${i.path.join(".") || "(root)"}=${i.code}`)
+            .join("; "),
+      ),
       latencyMs: Date.now() - startedAt,
       inputSnapshot: redactInputForLog(opts.payload),
       outputSnapshot: { _redacted: true, schemaIssues: redactSchemaIssues(parsed.error.issues) },
@@ -401,6 +442,7 @@ export async function callAi<TPayload, TOut>(
 
   // ── 4. Success path ──────────────────────────────────────────────
   const latencyMs = Date.now() - startedAt;
+  const successOutputSnapshot = redactOutputForLog(opts.functionKey, parsed.data);
   await writeLog({
     orgId: opts.ctx.orgId,
     branchId: opts.ctx.branchId ?? null,
@@ -413,9 +455,14 @@ export async function callAi<TPayload, TOut>(
     doctorId: opts.ctx.doctorId ?? null,
     invokedBy: opts.ctx.invokedBy ?? null,
     status: "ok",
+    success: true,
+    endpointCalled: opts.endpoint,
+    // Preview is derived from the already-redacted snapshot, never
+    // from the raw model output. ≤500 chars to fit the column hint.
+    responsePreview: buildResponsePreview(successOutputSnapshot),
     latencyMs,
     inputSnapshot: redactInputForLog(opts.payload),
-    outputSnapshot: redactOutputForLog(opts.functionKey, parsed.data),
+    outputSnapshot: successOutputSnapshot,
   });
 
   return { success: true, data: parsed.data, modelUsed: model, latencyMs };
@@ -631,6 +678,11 @@ export async function generatePatientContextBrief(input: PatientContextBriefInpu
 export interface SoapNotesInput {
   transcript: string;
   patientContext?: string;
+  /** Pre-consult triage summary (chief complaint, red flags, …)
+   *  passed straight through to the SOAP author so the model can
+   *  reconcile what triage flagged before the visit with what the
+   *  doctor actually heard. Optional — older callers can omit it. */
+  triageSummary?: string;
 }
 /** Function 3 — SOAP notes from a consultation transcript.
  *  Routes to the existing /medasr/summarize-consultation endpoint.
@@ -639,7 +691,11 @@ export interface SoapNotesInput {
 export async function generateSoapNotes(input: SoapNotesInput, ctx: VcAiCallContext) {
   return callAi({
     endpoint: "/medasr/summarize-consultation",
-    payload: { transcript: input.transcript, patient_context: input.patientContext ?? null },
+    payload: {
+      transcript: input.transcript,
+      patient_context: input.patientContext ?? null,
+      triage_summary: input.triageSummary ?? null,
+    },
     toggleKey: "vcAiClinicalSummary",
     functionKey: "soap_notes",
     responseSchema: soapNotesSchema,
@@ -840,17 +896,37 @@ export async function analyseChronicDiseaseTrajectory(input: ChronicTrajectoryIn
 }
 
 export interface AnalyseImageInput {
-  /** Base64-encoded image (PNG / JPG). The Python side accepts a
-   *  multipart upload too; the JS service uses the base64 path so we
-   *  stay on the same axios JSON pipeline as every other function. */
+  /** Base64-encoded image bytes (PNG / JPG). The api-server decodes
+   *  this, wraps it in a multipart/form-data body, and POSTs to the
+   *  Python `/ai/analyse-image` endpoint. The wire format is multipart
+   *  per spec; the base64 input here is purely a convenience for HTTP
+   *  callers that don't want to assemble multipart on their side. */
   imageBase64: string;
+  /** Optional MIME type for the file part. Defaults to image/png. */
+  imageMime?: string;
+  /** Optional original filename (also forwarded as the multipart name). */
+  imageFilename?: string;
   bodyRegion?: string;
 }
-/** Function 15 — describe an uploaded image (NOT diagnose). 30s timeout. */
+/** Function 15 — describe an uploaded image (NOT diagnose). 30s timeout.
+ *  Uses native FormData (Node ≥ 18) so axios sets the multipart
+ *  Content-Type with its own boundary. The base64 string is decoded
+ *  to a Buffer before being wrapped in a Blob — never sent to the
+ *  Python side as JSON. */
 export async function analyseUploadedMedicalImage(input: AnalyseImageInput, ctx: VcAiCallContext) {
+  const buf = Buffer.from(input.imageBase64, "base64");
+  const mime = input.imageMime ?? "image/png";
+  const filename = input.imageFilename ?? "upload.png";
+  const form = new FormData();
+  // Wrap the Buffer in a Blob so undici/axios serialise it as the
+  // file part. Using Buffer directly works in some axios versions
+  // but Blob is the documented contract for native FormData.
+  form.append("image", new Blob([new Uint8Array(buf)], { type: mime }), filename);
+  form.append("body_region", input.bodyRegion ?? "");
+  form.append("system_prompt", VC_AI_PROMPTS.analyse_image);
   return callAi({
     endpoint: "/ai/analyse-image",
-    payload: { ...input, system_prompt: VC_AI_PROMPTS.analyse_image },
+    payload: form,
     toggleKey: "vcAiEligibilityExtract",
     functionKey: "analyse_image",
     responseSchema: analyseImageSchema,

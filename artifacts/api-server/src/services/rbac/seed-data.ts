@@ -293,6 +293,14 @@ export const RBAC_STRUCTURE: SeedModule[] = [
       t("vc_utilisation", "Utilisation", 1), t("vc_revenue", "Revenue", 2),
       t("vc_compliance", "Compliance", 3), t("vc_ai_usage", "AI Usage", 4),
     ]),
+    // Dedicated permission for the raw vc_ai_logs feed (admin AI-Logs
+    // page + GET /api/vc/admin/ai-logs). Kept distinct from the AI
+    // Usage rollup above so broad reports-viewer roles don't get the
+    // raw log feed by accident — only roles explicitly granted
+    // `vc.vc_ai.view:view` can read individual call rows.
+    s("vc_ai", "VC AI Logs", "/vc/admin/ai-logs", 10, [
+      t("vc_ai_view", "View", 1),
+    ]),
   ]},
   { module_key: "admin", module_name: "Administration", icon: "⚙️", display_order: 14, screens: [
     s("admin_rbac", "RBAC & Permissions", "/admin/rbac", 1, [

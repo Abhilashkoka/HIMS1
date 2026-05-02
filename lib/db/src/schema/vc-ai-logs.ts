@@ -31,6 +31,21 @@ export const vcAiLogsTable = pgTable("vc_ai_logs", {
   invokedBy: integer("invoked_by"),
   /** ok | error | rate_limited | disabled. */
   status: varchar("status", { length: 20 }).notNull().default("ok"),
+  /** Boolean projection of `status` for the admin/report filters and
+   *  the AI-usage dashboard. `true` iff status='ok'; `false` for every
+   *  other value (error, rate_limited, disabled). Stored alongside
+   *  `status` so the existing categorical filter still works. */
+  success: boolean("success").notNull().default(true),
+  /** Full URL path the api-server hit for this call (e.g.
+   *  `/medasr/summarize-consultation`, `/ai/triage-risk`). Lets the
+   *  AI-usage report group by endpoint without joining function_key
+   *  to a static map. */
+  endpointCalled: varchar("endpoint_called", { length: 200 }),
+  /** PHI-redacted, length-capped (≤500 chars) string projection of the
+   *  response payload (or the failure message). Read by the admin AI
+   *  Logs view as the at-a-glance "what happened" column without
+   *  needing to expand the full output_snapshot JSONB. */
+  responsePreview: text("response_preview"),
   errorMessage: text("error_message"),
   latencyMs: integer("latency_ms"),
   promptTokens: integer("prompt_tokens"),

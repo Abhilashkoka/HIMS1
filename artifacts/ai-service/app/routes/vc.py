@@ -7,25 +7,23 @@ endpoint accepts a free-form payload that *includes* a
 so iteration on prompt wording stays close to the contract tests, and
 this Python module remains a thin LLM-shim.
 
-Why all 14 endpoints look the same: the contract is "given system +
-free-form context, return JSON with a fixed shape".  Each handler
-therefore renders the user-side context to a plain string, calls
-``chat_completion_json``, and returns the parsed JSON straight back to
-the api-server which Zod-validates it.
-
-If the OpenAI call fails or returns malformed JSON, every endpoint
-returns an HTTP 200 with a *deterministic stub* matching the documented
-output shape.  The api-server's Zod validator then accepts it and the
-caller renders the documented graceful fallback (see spec §3).  We
-deliberately do NOT raise here — the api-server already has retry,
-timeout, and per-function logging; surfacing 5xx would only thrash it.
+Failure semantics
+-----------------
+If the upstream LLM call fails or returns malformed JSON, every
+endpoint raises ``HTTPException(502)`` rather than returning a
+success-shaped stub.  This is deliberate: the api-server's
+``callAi`` is the single point that owns *both* per-function logging
+to ``vc_ai_logs`` AND the deterministic fallback the documentation
+guarantees to callers.  If we returned a stub here with HTTP 200, the
+api-server would log it as ``status='ok'`` and the compliance
+dashboard / cost rollup would understate real failure rates.
 """
 
 import json
 import logging
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, Optional
 
-from fastapi import APIRouter, File, Form, UploadFile
+from fastapi import APIRouter, File, Form, HTTPException, UploadFile
 from pydantic import BaseModel
 
 from app.services.llm import chat_completion_json
@@ -39,16 +37,20 @@ log = logging.getLogger("vc-ai")
 # ---------------------------------------------------------------------------
 
 
-def _safe_json(system_prompt: str, user_message: str) -> Optional[Dict[str, Any]]:
-    """Wrap ``chat_completion_json`` so the LLM call never raises out of
-    a route handler.  Returns ``None`` on any failure — each handler
-    then renders its own deterministic stub so the api-server's Zod
-    validator still accepts the response shape."""
+def _llm_or_502(system_prompt: str, user_message: str) -> Dict[str, Any]:
+    """Call the LLM and surface failures as HTTP 502 so the api-server's
+    ``callAi`` can classify the call as ``http_error``, write the
+    ``vc_ai_logs`` row with ``success=false``, and render the documented
+    fallback for the caller.  Returning a stub with HTTP 200 here would
+    silently log every LLM outage as ``status='ok'``."""
     try:
-        return chat_completion_json(system_prompt, user_message, temperature=0.3)
-    except Exception as exc:  # noqa: BLE001 — we intentionally swallow + log
+        result = chat_completion_json(system_prompt, user_message, temperature=0.3)
+    except Exception as exc:  # noqa: BLE001 — we intentionally translate to HTTP 502
         log.warning("VC LLM call failed: %s", exc)
-        return None
+        raise HTTPException(status_code=502, detail="ai_upstream_failure") from exc
+    if not result or not isinstance(result, dict):
+        raise HTTPException(status_code=502, detail="ai_empty_or_malformed")
+    return result
 
 
 class _PayloadWithPrompt(BaseModel):
@@ -77,16 +79,7 @@ def _user_message(payload: _PayloadWithPrompt) -> str:
 
 @router.post("/triage-risk")
 def triage_risk(payload: _PayloadWithPrompt) -> Dict[str, Any]:
-    data = _safe_json(payload.system_prompt, _user_message(payload))
-    if not data:
-        return {
-            "risk_level": "medium",
-            "rationale": "AI unavailable; defaulting to medium so a clinician reviews.",
-            "red_flags": [],
-            "recommended_consult_minutes": 15,
-            "escalate_to_in_person": False,
-        }
-    return data
+    return _llm_or_502(payload.system_prompt, _user_message(payload))
 
 
 # ---------------------------------------------------------------------------
@@ -96,15 +89,7 @@ def triage_risk(payload: _PayloadWithPrompt) -> Dict[str, Any]:
 
 @router.post("/patient-context-brief")
 def patient_context_brief(payload: _PayloadWithPrompt) -> Dict[str, Any]:
-    data = _safe_json(payload.system_prompt, _user_message(payload))
-    if not data:
-        return {
-            "one_line_summary": "Patient context summary unavailable.",
-            "key_history_bullets": [],
-            "active_meds_summary": "",
-            "allergies_summary": "",
-        }
-    return data
+    return _llm_or_502(payload.system_prompt, _user_message(payload))
 
 
 # ---------------------------------------------------------------------------
@@ -114,10 +99,7 @@ def patient_context_brief(payload: _PayloadWithPrompt) -> Dict[str, Any]:
 
 @router.post("/drug-interactions")
 def drug_interactions(payload: _PayloadWithPrompt) -> Dict[str, Any]:
-    data = _safe_json(payload.system_prompt, _user_message(payload))
-    if not data:
-        return {"interactions": [], "overall_safe": True, "summary": "Interaction check unavailable; please verify manually."}
-    return data
+    return _llm_or_502(payload.system_prompt, _user_message(payload))
 
 
 # ---------------------------------------------------------------------------
@@ -127,14 +109,7 @@ def drug_interactions(payload: _PayloadWithPrompt) -> Dict[str, Any]:
 
 @router.post("/icd10-suggest")
 def icd10_suggest(payload: _PayloadWithPrompt) -> Dict[str, Any]:
-    data = _safe_json(payload.system_prompt, _user_message(payload))
-    if not data:
-        return {
-            "primary": {"code": "Z00.0", "description": "Encounter for general examination", "confidence": 0.0},
-            "secondary": [],
-            "needs_doctor_review": True,
-        }
-    return data
+    return _llm_or_502(payload.system_prompt, _user_message(payload))
 
 
 # ---------------------------------------------------------------------------
@@ -144,10 +119,7 @@ def icd10_suggest(payload: _PayloadWithPrompt) -> Dict[str, Any]:
 
 @router.post("/prescription-compliance")
 def prescription_compliance(payload: _PayloadWithPrompt) -> Dict[str, Any]:
-    data = _safe_json(payload.system_prompt, _user_message(payload))
-    if not data:
-        return {"issues": [], "block_dispense": False, "summary": "Compliance check unavailable; please verify manually."}
-    return data
+    return _llm_or_502(payload.system_prompt, _user_message(payload))
 
 
 # ---------------------------------------------------------------------------
@@ -157,13 +129,7 @@ def prescription_compliance(payload: _PayloadWithPrompt) -> Dict[str, Any]:
 
 @router.post("/differentials")
 def differentials(payload: _PayloadWithPrompt) -> Dict[str, Any]:
-    data = _safe_json(payload.system_prompt, _user_message(payload))
-    if not data:
-        return {
-            "differentials": [],
-            "recommended_next_step": "AI differentials unavailable; rely on clinical judgement.",
-        }
-    return data
+    return _llm_or_502(payload.system_prompt, _user_message(payload))
 
 
 # ---------------------------------------------------------------------------
@@ -173,16 +139,7 @@ def differentials(payload: _PayloadWithPrompt) -> Dict[str, Any]:
 
 @router.post("/patient-summary")
 def patient_summary(payload: _PayloadWithPrompt) -> Dict[str, Any]:
-    data = _safe_json(payload.system_prompt, _user_message(payload))
-    if not data:
-        return {
-            "greeting": "Hello,",
-            "what_we_discussed": "Your visit summary will be shared by your clinician shortly.",
-            "your_plan_bullets": [],
-            "when_to_seek_help": ["Contact us if symptoms worsen or new symptoms appear."],
-            "closing": "Take care.",
-        }
-    return data
+    return _llm_or_502(payload.system_prompt, _user_message(payload))
 
 
 # ---------------------------------------------------------------------------
@@ -192,14 +149,7 @@ def patient_summary(payload: _PayloadWithPrompt) -> Dict[str, Any]:
 
 @router.post("/followup-letter")
 def followup_letter(payload: _PayloadWithPrompt) -> Dict[str, Any]:
-    data = _safe_json(payload.system_prompt, _user_message(payload))
-    if not data:
-        return {
-            "subject": "Follow-up from your recent consultation",
-            "body_html": "<p>Thank you for your recent consultation. Your clinician will follow up if needed.</p>",
-            "followup_date_suggested": "",
-        }
-    return data
+    return _llm_or_502(payload.system_prompt, _user_message(payload))
 
 
 # ---------------------------------------------------------------------------
@@ -209,21 +159,7 @@ def followup_letter(payload: _PayloadWithPrompt) -> Dict[str, Any]:
 
 @router.post("/no-show-predict")
 def no_show_predict(payload: _PayloadWithPrompt) -> Dict[str, Any]:
-    """Cheap fallback uses the patient stats directly when the LLM is
-    unavailable so the operations dashboard never goes blank."""
-    data = _safe_json(payload.system_prompt, _user_message(payload))
-    if data:
-        return data
-    extras = payload.model_extra or {}
-    stats = extras.get("patientStats") or {}
-    total = max(int(stats.get("totalAppointments") or 0), 1)
-    no_shows = int(stats.get("noShows") or 0)
-    p = min(max(no_shows / total, 0.05), 0.85)
-    return {
-        "no_show_probability": round(p, 2),
-        "top_factors": ["historical no-show rate"],
-        "recommended_action": "send_extra_reminder" if p >= 0.3 else "none",
-    }
+    return _llm_or_502(payload.system_prompt, _user_message(payload))
 
 
 # ---------------------------------------------------------------------------
@@ -233,10 +169,7 @@ def no_show_predict(payload: _PayloadWithPrompt) -> Dict[str, Any]:
 
 @router.post("/upsell-message")
 def upsell_message(payload: _PayloadWithPrompt) -> Dict[str, Any]:
-    data = _safe_json(payload.system_prompt, _user_message(payload))
-    if not data:
-        return {"should_upsell": False, "target_tier": "", "patient_message": "", "internal_notes": "AI upsell unavailable."}
-    return data
+    return _llm_or_502(payload.system_prompt, _user_message(payload))
 
 
 # ---------------------------------------------------------------------------
@@ -246,10 +179,7 @@ def upsell_message(payload: _PayloadWithPrompt) -> Dict[str, Any]:
 
 @router.post("/slot-optimiser")
 def slot_optimiser(payload: _PayloadWithPrompt) -> Dict[str, Any]:
-    data = _safe_json(payload.system_prompt, _user_message(payload))
-    if not data:
-        return {"suggestions": [], "expected_load_change_pct": 0, "summary": "AI slot optimiser unavailable."}
-    return data
+    return _llm_or_502(payload.system_prompt, _user_message(payload))
 
 
 # ---------------------------------------------------------------------------
@@ -259,15 +189,7 @@ def slot_optimiser(payload: _PayloadWithPrompt) -> Dict[str, Any]:
 
 @router.post("/corporate-utilisation")
 def corporate_utilisation(payload: _PayloadWithPrompt) -> Dict[str, Any]:
-    data = _safe_json(payload.system_prompt, _user_message(payload))
-    if not data:
-        return {
-            "risk": "low",
-            "top_factors": [],
-            "recommended_action": "monitor",
-            "summary": "AI corporate utilisation flag unavailable.",
-        }
-    return data
+    return _llm_or_502(payload.system_prompt, _user_message(payload))
 
 
 # ---------------------------------------------------------------------------
@@ -277,59 +199,35 @@ def corporate_utilisation(payload: _PayloadWithPrompt) -> Dict[str, Any]:
 
 @router.post("/chronic-trajectory")
 def chronic_trajectory(payload: _PayloadWithPrompt) -> Dict[str, Any]:
-    data = _safe_json(payload.system_prompt, _user_message(payload))
-    if not data:
-        return {
-            "trajectory": "stable",
-            "key_changes": [],
-            "recommended_action": "Continue current monitoring cadence.",
-            "next_review_in_days": 30,
-        }
-    return data
+    return _llm_or_502(payload.system_prompt, _user_message(payload))
 
 
 # ---------------------------------------------------------------------------
-# Function 15 — analyse uploaded image (JSON path; multipart variant below)
+# Function 15 — analyse uploaded image (multipart per spec)
 # ---------------------------------------------------------------------------
 
 
 @router.post("/analyse-image")
-def analyse_image(payload: _PayloadWithPrompt) -> Dict[str, Any]:
-    """JSON path for vcAiService — the api-server sends the image as a
-    base64 string in the payload so it stays on the same axios JSON
-    pipeline as every other function."""
-    data = _safe_json(payload.system_prompt, _user_message(payload))
-    if not data:
-        return {
-            "description": "AI image analysis unavailable.",
-            "notable_findings": [],
-            "requires_in_person_review": True,
-            "safety_disclaimer": "AI image analysis is informational only and is not a diagnosis.",
-        }
-    # Always force the safety disclaimer to be present.
-    data.setdefault("safety_disclaimer", "AI image analysis is informational only and is not a diagnosis.")
-    return data
-
-
-@router.post("/analyse-image-multipart")
-async def analyse_image_multipart(
+async def analyse_image(
     image: UploadFile = File(...),
     body_region: str = Form(default=""),
     system_prompt: str = Form(default=""),
 ) -> Dict[str, Any]:
-    """Multipart variant for direct browser uploads (kept available
-    even though the api-server uses the JSON variant)."""
+    """Multipart image upload — the api-server forwards a
+    ``multipart/form-data`` body with ``image`` (file), ``body_region``
+    (optional string), and ``system_prompt`` (string).  Failures raise
+    HTTP 502 so the api-server logs them; success returns the model's
+    JSON, with ``safety_disclaimer`` defaulted if the model omits it."""
     raw = await image.read()
-    user = json.dumps({"body_region": body_region, "image_bytes": len(raw)}, ensure_ascii=False)
-    data = _safe_json(system_prompt or "Describe the medical image briefly.", user)
-    if not data:
-        return {
-            "description": "AI image analysis unavailable.",
-            "notable_findings": [],
-            "requires_in_person_review": True,
-            "safety_disclaimer": "AI image analysis is informational only and is not a diagnosis.",
-        }
-    data.setdefault("safety_disclaimer", "AI image analysis is informational only and is not a diagnosis.")
+    user = json.dumps(
+        {"body_region": body_region, "image_bytes": len(raw)}, ensure_ascii=False
+    )
+    prompt = system_prompt or "Describe the medical image briefly."
+    data = _llm_or_502(prompt, user)
+    data.setdefault(
+        "safety_disclaimer",
+        "AI image analysis is informational only and is not a diagnosis.",
+    )
     return data
 
 
@@ -340,18 +238,7 @@ async def analyse_image_multipart(
 
 @router.post("/multilingual-summary")
 def multilingual_summary(payload: _PayloadWithPrompt) -> Dict[str, Any]:
-    data = _safe_json(payload.system_prompt, _user_message(payload))
-    if not data:
-        extras = payload.model_extra or {}
-        target = str(extras.get("targetLanguage") or "en")
-        eng = (extras.get("englishSummary") or {}) if isinstance(extras.get("englishSummary"), dict) else {}
-        return {
-            "target_language_code": target,
-            "translated_greeting": str(eng.get("greeting") or ""),
-            "translated_body": str(eng.get("body") or ""),
-            "translated_closing": str(eng.get("closing") or ""),
-        }
-    return data
+    return _llm_or_502(payload.system_prompt, _user_message(payload))
 
 
 @router.get("/vc/health")

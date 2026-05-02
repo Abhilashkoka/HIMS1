@@ -3,13 +3,17 @@
  *
  * Read-only window into `vc_ai_logs` for the future compliance
  * dashboard (Task #6) and AI-usage report (Task #9). Filters are
- * intentionally narrow — function key, success/error status, date
- * range, optional appointment_id — to match the queries those views
- * actually need; richer slicing can grow on demand.
+ * intentionally narrow — function key, success boolean, status enum,
+ * date range, optional appointment_id — to match the queries those
+ * views actually need; richer slicing can grow on demand.
  *
- * RBAC: gated on `vc.vc_reports.vc_ai_usage:view` so the existing
- * VC-coordinator + reports-viewer roles already have it (super_admin
- * and hospital_admin inherit via `grant_all` / `grant_all_except`).
+ * RBAC: gated on `vc.vc_ai.view:view` (the dedicated AI-logs
+ * permission seeded under the `vc` module). Super-admin and
+ * org/hospital-admin bypass this check via the role short-circuit
+ * in `requireRbac`; the legacy `vc.vc_reports.vc_ai_usage:view`
+ * permission is still seeded for the AI-usage rollup, but the raw
+ * log feed lives behind its own permission so reports-viewer roles
+ * don't pick it up by accident.
  */
 import { Router } from "express";
 import { z } from "zod";
@@ -27,6 +31,14 @@ const querySchema = z.object({
   // Filters — all optional
   functionKey: z.string().min(1).max(50).optional(),
   status: z.enum(["ok", "error", "rate_limited", "disabled"]).optional(),
+  /** Boolean projection of `status`. Accepts `true`/`false` as either
+   *  literal booleans or the strings `"true"`/`"false"` from query
+   *  strings. Use this when you only care about the success-vs-failure
+   *  axis (e.g. compliance dashboard "% successful AI calls"). */
+  success: z
+    .union([z.boolean(), z.enum(["true", "false"])])
+    .transform((v) => (typeof v === "boolean" ? v : v === "true"))
+    .optional(),
   appointmentId: z.coerce.number().int().min(1).optional(),
   /** ISO-8601 inclusive lower bound on `invoked_at`. */
   fromDate: z.string().datetime().optional(),
@@ -45,7 +57,7 @@ const querySchema = z.object({
 router.get(
   "/vc/admin/ai-logs",
   requireAuth,
-  requireRbac("vc", "vc_reports", "vc_ai_usage", "view"),
+  requireRbac("vc", "vc_ai", "vc_ai_view", "view"),
   async (req, res) => {
     const parsed = querySchema.safeParse(req.query);
     if (!parsed.success) {
@@ -55,12 +67,22 @@ router.get(
       });
       return;
     }
-    const { limit, offset, functionKey, status, appointmentId, fromDate, toDate } = parsed.data;
+    const {
+      limit,
+      offset,
+      functionKey,
+      status,
+      success,
+      appointmentId,
+      fromDate,
+      toDate,
+    } = parsed.data;
     const orgId = req.user?.orgId ?? 1;
 
     const filters = [eq(vcAiLogsTable.orgId, orgId)];
     if (functionKey) filters.push(eq(vcAiLogsTable.functionKey, functionKey));
     if (status) filters.push(eq(vcAiLogsTable.status, status));
+    if (typeof success === "boolean") filters.push(eq(vcAiLogsTable.success, success));
     if (typeof appointmentId === "number") filters.push(eq(vcAiLogsTable.appointmentId, appointmentId));
     if (fromDate) filters.push(gte(vcAiLogsTable.invokedAt, new Date(fromDate)));
     if (toDate) filters.push(lte(vcAiLogsTable.invokedAt, new Date(toDate)));
@@ -87,6 +109,9 @@ router.get(
           doctorId: vcAiLogsTable.doctorId,
           invokedBy: vcAiLogsTable.invokedBy,
           status: vcAiLogsTable.status,
+          success: vcAiLogsTable.success,
+          endpointCalled: vcAiLogsTable.endpointCalled,
+          responsePreview: vcAiLogsTable.responsePreview,
           latencyMs: vcAiLogsTable.latencyMs,
           promptTokens: vcAiLogsTable.promptTokens,
           completionTokens: vcAiLogsTable.completionTokens,

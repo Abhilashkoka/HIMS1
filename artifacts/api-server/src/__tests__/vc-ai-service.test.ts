@@ -152,7 +152,7 @@ describe("vcAiService — 16 happy paths", () => {
     expect((await readLogs("patient_context_brief"))[0]?.status).toBe("ok");
   });
 
-  it("generateSoapNotes uses the 60s timeout and the medasr endpoint", async () => {
+  it("generateSoapNotes uses the 60s timeout, medasr endpoint, and forwards triage_summary", async () => {
     mockedAxios.post.mockResolvedValueOnce({
       data: {
         subjective: "s",
@@ -167,12 +167,23 @@ describe("vcAiService — 16 happy paths", () => {
         follow_up_notes: "",
       },
     });
-    const r = await vcAiService.generateSoapNotes({ transcript: "doctor: ...", patientContext: "ctx" }, ctx);
+    const r = await vcAiService.generateSoapNotes(
+      {
+        transcript: "doctor: ...",
+        patientContext: "ctx",
+        triageSummary: "Triage flagged red-flag chest pain.",
+      },
+      ctx,
+    );
     expect(r.success).toBe(true);
     const url = mockedAxios.post.mock.calls[0]?.[0];
+    const body = mockedAxios.post.mock.calls[0]?.[1] as Record<string, unknown>;
     const opts = mockedAxios.post.mock.calls[0]?.[2];
     expect(url).toContain("/medasr/summarize-consultation");
     expect(opts?.timeout).toBe(60_000);
+    // Camel→snake conversion for the Python contract.
+    expect(body.triage_summary).toBe("Triage flagged red-flag chest pain.");
+    expect(body.patient_context).toBe("ctx");
   });
 
   it("checkDrugInteractions", async () => {
@@ -328,7 +339,7 @@ describe("vcAiService — 16 happy paths", () => {
     expect(r.success).toBe(true);
   });
 
-  it("analyseUploadedMedicalImage uses 30s timeout + local_vision tier", async () => {
+  it("analyseUploadedMedicalImage posts multipart form-data, uses 30s timeout + local_vision tier", async () => {
     mockedAxios.post.mockResolvedValueOnce({
       data: {
         description: "shows a rash",
@@ -337,15 +348,35 @@ describe("vcAiService — 16 happy paths", () => {
         safety_disclaimer: "informational only",
       },
     });
+    // Use a real PNG-looking base64 — the wrapper decodes it into a
+    // Buffer/Blob, so passing garbage is fine for the mock but a
+    // realistic byte string makes the FormData field reflect actual
+    // image bytes.
     const r = await vcAiService.analyseUploadedMedicalImage(
-      { imageBase64: "iVBOR...", bodyRegion: "forearm" },
+      { imageBase64: "iVBORw0KGgoAAAANSUhEUg==", bodyRegion: "forearm" },
       ctx,
     );
     expect(r.success).toBe(true);
+    const url = mockedAxios.post.mock.calls[0]?.[0];
+    const body = mockedAxios.post.mock.calls[0]?.[1];
     const opts = mockedAxios.post.mock.calls[0]?.[2];
+    expect(url).toContain("/ai/analyse-image");
     expect(opts?.timeout).toBe(30_000);
+    // Multipart per spec — body is a FormData, NOT a JSON object.
+    expect(body).toBeInstanceOf(FormData);
+    expect((body as FormData).get("body_region")).toBe("forearm");
+    // The file part is a Blob/File; either is acceptable on Node 18+.
+    const filePart = (body as FormData).get("image");
+    expect(filePart).toBeTruthy();
+    expect(typeof (filePart as Blob).size).toBe("number");
+    // axios picks the multipart Content-Type (with boundary) itself —
+    // we must NOT have forced application/json on this request.
+    const headers = (opts?.headers ?? {}) as Record<string, string>;
+    expect(headers["Content-Type"]).toBeUndefined();
     const log = (await readLogs("analyse_image"))[0];
     expect(log?.modelTier).toBe("local_vision");
+    expect(log?.endpointCalled).toBe("/ai/analyse-image");
+    expect(log?.success).toBe(true);
   });
 
   it("generateMultilingualPatientSummary", async () => {
@@ -463,6 +494,59 @@ describe("vcAiService — failure modes (shared callAi core)", () => {
 describe("vc_ai_logs row shape", () => {
   beforeEach(async () => {
     await purgeLogs();
+  });
+
+  it("populates the success/endpoint_called/response_preview columns on the happy path", async () => {
+    mockedAxios.post.mockResolvedValueOnce({
+      data: {
+        risk_level: "low",
+        rationale: "ok",
+        red_flags: [],
+        recommended_consult_minutes: 10,
+        escalate_to_in_person: false,
+      },
+    });
+    await vcAiService.analyseTriageRisk({ chiefComplaint: "x" }, ctx);
+    const log = (await readLogs("smart_triage"))[0];
+    expect(log?.success).toBe(true);
+    expect(log?.endpointCalled).toBe("/ai/triage-risk");
+    expect(typeof log?.responsePreview).toBe("string");
+    // Preview is derived from the redacted snapshot — it must NOT
+    // contain narrative fields like `rationale` (those get dropped
+    // from the snapshot) and must be ≤ 500 chars.
+    expect((log?.responsePreview ?? "").length).toBeLessThanOrEqual(500);
+    expect(log?.responsePreview ?? "").not.toContain("ok");
+  });
+
+  it("populates success=false + response_preview on the disabled path", async () => {
+    mockedToggles.mockResolvedValueOnce({ ...ALL_TOGGLES_ON, vcAiEnabled: false });
+    await vcAiService.analyseTriageRisk({ chiefComplaint: "x" }, ctx);
+    const log = (await readLogs("smart_triage"))[0];
+    expect(log?.success).toBe(false);
+    expect(log?.endpointCalled).toBe("/ai/triage-risk");
+    expect(log?.responsePreview).toContain("vcAiEnabled");
+  });
+
+  it("populates success=false + response_preview on the http-error path", async () => {
+    const err = Object.assign(new Error("Request failed"), {
+      isAxiosError: true,
+      response: { status: 503, statusText: "x", data: {}, headers: {}, config: {} },
+    });
+    mockedAxios.post.mockRejectedValueOnce(err);
+    await vcAiService.analyseTriageRisk({ chiefComplaint: "x" }, ctx);
+    const log = (await readLogs("smart_triage"))[0];
+    expect(log?.success).toBe(false);
+    expect(log?.endpointCalled).toBe("/ai/triage-risk");
+    expect(log?.responsePreview).toContain("503");
+  });
+
+  it("populates success=false + response_preview on the schema-error path", async () => {
+    mockedAxios.post.mockResolvedValueOnce({ data: { risk_level: "BAD" } });
+    await vcAiService.analyseTriageRisk({ chiefComplaint: "x" }, ctx);
+    const log = (await readLogs("smart_triage"))[0];
+    expect(log?.success).toBe(false);
+    expect(log?.endpointCalled).toBe("/ai/triage-risk");
+    expect(log?.responsePreview).toContain("schema_error");
   });
 
   it("threads context fields (branchId, patientId, doctorId, invokedBy) through to the log row", async () => {

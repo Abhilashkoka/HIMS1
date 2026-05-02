@@ -43,6 +43,10 @@ class SOAPSummary(BaseModel):
 class SummarizeRequest(BaseModel):
     transcript: str
     patient_context: Optional[str] = None
+    # Optional pre-consult triage summary (chief complaint, red flags, …)
+    # forwarded by the api-server's vcAiService.generateSoapNotes so the
+    # SOAP author can see what the triage layer flagged before the visit.
+    triage_summary: Optional[str] = None
 
 
 @router.post("/transcribe", response_model=TranscribeResponse)
@@ -83,6 +87,8 @@ Transcript:
 {transcript}
 
 {f"Patient Context: {req.patient_context}" if req.patient_context else ""}
+
+{f"Pre-consult Triage Summary: {req.triage_summary}" if req.triage_summary else ""}
 
 Respond in JSON format:
 {{

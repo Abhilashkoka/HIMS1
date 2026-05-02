@@ -598,6 +598,9 @@ async function runVcDdl(): Promise<void> {
       doctor_id INTEGER,
       invoked_by INTEGER,
       status VARCHAR(20) NOT NULL DEFAULT 'ok',
+      success BOOLEAN NOT NULL DEFAULT TRUE,
+      endpoint_called VARCHAR(200),
+      response_preview TEXT,
       error_message TEXT,
       latency_ms INTEGER,
       prompt_tokens INTEGER,
@@ -610,6 +613,13 @@ async function runVcDdl(): Promise<void> {
       updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
     );
     ALTER TABLE vc_ai_logs ADD COLUMN IF NOT EXISTS updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW();
+    -- Idempotent ADDs for the success/endpoint/preview columns the
+    -- vcAiService writes on every path. Older deployments that
+    -- bootstrapped before these columns existed pick them up here.
+    ALTER TABLE vc_ai_logs ADD COLUMN IF NOT EXISTS success BOOLEAN NOT NULL DEFAULT TRUE;
+    ALTER TABLE vc_ai_logs ADD COLUMN IF NOT EXISTS endpoint_called VARCHAR(200);
+    ALTER TABLE vc_ai_logs ADD COLUMN IF NOT EXISTS response_preview TEXT;
+    CREATE INDEX IF NOT EXISTS vc_ailog_success_idx ON vc_ai_logs(success, invoked_at);
     CREATE INDEX IF NOT EXISTS vc_ailog_fn_idx ON vc_ai_logs(function_key, invoked_at);
     CREATE INDEX IF NOT EXISTS vc_ailog_appt_idx ON vc_ai_logs(appointment_id);
     CREATE INDEX IF NOT EXISTS vc_ailog_org_branch_idx ON vc_ai_logs(org_id, branch_id);
