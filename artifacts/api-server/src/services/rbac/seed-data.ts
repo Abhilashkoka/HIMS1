@@ -253,6 +253,47 @@ export const RBAC_STRUCTURE: SeedModule[] = [
       t("theme_config", "Theme Config", 3), t("publish_dashboard", "Publish Dashboard", 4), t("assign_dashboard", "Assign to Roles", 5),
     ]),
   ]},
+  // Virtual Consultation (VC) addon — opt-in, sold separately. Roles
+  // that should see VC are wired up below in SYSTEM_ROLES_SEED via
+  // grant_modules / grant_screens. The 16 vc.* permissions per spec
+  // §9 are materialised as (screen × action) rows by the seed runner.
+  { module_key: "vc", module_name: "Virtual Consultation", icon: "📹", display_order: 13, screens: [
+    s("vc_dashboard", "VC Dashboard", "/vc", 1, [
+      t("vc_today", "Today's Consults", 1), t("vc_kpis", "KPIs", 2), t("vc_alerts", "Alerts", 3),
+    ]),
+    s("vc_slots", "Slots & Scheduling", "/vc/slots", 2, [
+      t("vc_publish_slots", "Publish Slots", 1), t("vc_recurring_slots", "Recurring Rules", 2),
+      t("vc_block_slots", "Block / Cancel", 3), t("vc_calendar", "Calendar View", 4),
+    ]),
+    s("vc_appointments", "VC Appointments", "/vc/appointments", 3, [
+      t("vc_upcoming", "Upcoming", 1), t("vc_history", "History", 2),
+      t("vc_no_shows", "No-shows", 3), t("vc_cancellations", "Cancellations", 4),
+    ]),
+    s("vc_sessions", "Live Sessions", "/vc/sessions", 4, [
+      t("vc_waiting_room", "Waiting Room", 1), t("vc_active_sessions", "Active Sessions", 2),
+      t("vc_session_history", "Session History", 3), t("vc_recordings", "Recordings", 4),
+    ]),
+    s("vc_prescriptions", "VC Prescriptions", "/vc/prescriptions", 5, [
+      t("vc_rx_drafts", "Drafts", 1), t("vc_rx_issued", "Issued", 2),
+      t("vc_rx_interactions", "Interaction Alerts", 3),
+    ]),
+    s("vc_subscriptions", "Patient Subscriptions", "/vc/subscriptions", 6, [
+      t("vc_sub_plans", "Plans", 1), t("vc_sub_active", "Active Subscriptions", 2),
+      t("vc_sub_usage", "Usage", 3),
+    ]),
+    s("vc_corporate", "Corporate Plans", "/vc/corporate", 7, [
+      t("vc_corp_contracts", "Contracts", 1), t("vc_corp_employees", "Employees", 2),
+      t("vc_corp_invoices", "Invoices", 3), t("vc_corp_hr_portal", "HR Portal Admin", 4),
+    ]),
+    s("vc_settings", "VC Settings", "/vc/settings", 8, [
+      t("vc_ai_toggles", "AI Toggles", 1), t("vc_consent_templates", "Consent Templates", 2),
+      t("vc_pricing", "Pricing", 3),
+    ]),
+    s("vc_reports", "VC Reports", "/vc/reports", 9, [
+      t("vc_utilisation", "Utilisation", 1), t("vc_revenue", "Revenue", 2),
+      t("vc_compliance", "Compliance", 3), t("vc_ai_usage", "AI Usage", 4),
+    ]),
+  ]},
   { module_key: "admin", module_name: "Administration", icon: "⚙️", display_order: 14, screens: [
     s("admin_rbac", "RBAC & Permissions", "/admin/rbac", 1, [
       t("role_manager", "Role Manager", 1), t("permission_matrix", "Permission Matrix", 2),
@@ -345,4 +386,29 @@ export const SYSTEM_ROLES_SEED: SeedRole[] = [
     grant_modules: ["dashboard"], actions: ["view", "create", "edit", "configure", "assign", "void"] },
   { role_key: "reports_viewer", role_name: "Reports Viewer", description: "View and export reports only", is_system_role: true, color: "#6B7280",
     grant_all_modules: true, actions: ["view", "export"] },
+
+  // ── Virtual Consultation (VC) addon role ──
+  // The dedicated coordinator role for the VC addon. Has full module
+  // access; existing clinical roles get tactical VC screens layered in
+  // below. super_admin / hospital_admin already inherit VC because their
+  // grants are module-agnostic (`grant_all` / `grant_all_except`).
+  { role_key: "vc_coordinator", role_name: "VC Coordinator", description: "End-to-end Virtual Consultation operations: slots, sessions, subscriptions, corporate plans.", is_system_role: true, color: "#0EA5E9",
+    grant_modules: ["vc"], actions: ["view", "create", "edit", "approve", "export", "void", "configure"] },
+
+  // VC overlays for existing roles. We extend (not replace) by emitting
+  // additional grants — the seed runner unions module/screen entries
+  // for the same role across multiple SeedRole rows is not the pattern,
+  // so we instead append per-screen grants to the canonical role above
+  // by adding a parent_role_key-style overlay role. To keep the matrix
+  // unsurprising for admins reading the role list, we model VC access
+  // for clinical roles via two purpose-named roles instead of mutating
+  // existing ones in place.
+  { role_key: "vc_doctor", role_name: "VC Doctor", description: "Doctor with Virtual Consultation rights: live rooms, notes, prescriptions.", is_system_role: true, color: "#0891B2",
+    parent_role_key: "doctor",
+    grant_screens: { vc: ["vc_dashboard", "vc_slots", "vc_appointments", "vc_sessions", "vc_prescriptions"] },
+    actions: ["view", "create", "edit", "void"] },
+  { role_key: "vc_receptionist", role_name: "VC Receptionist", description: "Receptionist with VC booking + waiting-room access.", is_system_role: true, color: "#D97706",
+    parent_role_key: "receptionist",
+    grant_screens: { vc: ["vc_dashboard", "vc_slots", "vc_appointments", "vc_sessions"] },
+    actions: ["view", "create", "edit", "void"] },
 ];

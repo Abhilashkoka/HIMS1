@@ -31,6 +31,7 @@ import {
   ChevronsRight,
   ChevronDown,
   ChevronRight,
+  Video,
   X,
 } from "lucide-react";
 import { useState } from "react";
@@ -119,6 +120,9 @@ const navigation: NavItem[] = [
   { i18nKey: "nav.pharmacy", name: "Pharmacy", href: "/pharmacy", icon: Pill },
   { i18nKey: "nav.tpaInsurance", name: "TPA / Insurance", href: "/tpa-insurance", icon: FileCheck },
   { i18nKey: "nav.referral", name: "Referral Mgmt", href: "/referral-management", icon: GitBranch },
+  // VC addon — opt-in. Gated by MODULE_REGISTRY ("vc" defaultEnabled:false),
+  // so this entry only renders when the org has the addon turned on.
+  { i18nKey: "nav.vc", name: "Virtual Consult", href: "/vc", icon: Video },
   {
     i18nKey: "nav.crm", name: "CRM", href: "/crm", icon: Briefcase,
     children: [

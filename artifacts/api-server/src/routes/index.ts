@@ -98,7 +98,9 @@ import brandingRouter from "./branding";
 import crmRouter from "./crm";
 import paymentsRouter from "./payments";
 import moduleTogglesRouter from "./module-toggles";
+import vcRouter from "./vc";
 import { moduleGate } from "../middleware/module-gate";
+import { vcFeatureGuard } from "../middleware/vc-feature-guard";
 
 const router: IRouter = Router();
 
@@ -121,6 +123,18 @@ router.use(healthRouter);
 // /admin/module-toggles itself, health) so admins can still manage and
 // re-enable disabled modules. For any module-scoped path the middleware
 // 403s non-admin callers when the module is disabled for their branch.
+// Virtual Consultation addon — mounted BEFORE the generic `moduleGate`
+// so VC-specific error envelopes (`VC_MODULE_DISABLED`, `BRANCH_VC_DISABLED`)
+// are emitted instead of the generic `MODULE_DISABLED` from `moduleGate`.
+// `vcFeatureGuard` is path-scoped to `/vc/*` (which arrives here without
+// the `/api` prefix because that's stripped upstream). Unlike `moduleGate`
+// this guard does NOT exempt admins — VC is a paid addon, so orgs that
+// haven't bought it are blocked at the API edge regardless of caller role.
+// `vcRouter` is mounted (no path prefix) right after so the guard fires
+// for every `/vc/*` route the router registers.
+router.use("/vc", vcFeatureGuard);
+router.use(vcRouter);
+
 router.use(moduleGate);
 router.use(casesRouter);
 router.use(otRouter);

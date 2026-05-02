@@ -83,6 +83,31 @@ export const orgSettingsTable = pgTable("org_settings", {
   phone: varchar("phone", { length: 20 }),
   email: varchar("email", { length: 200 }),
   website: varchar("website", { length: 300 }),
+  // ── Virtual Consultation (VC) AI sub-feature toggles ──
+  // Master switch + 16 per-function toggles. Defaults are all `true`
+  // EXCEPT live captions which require an external Deepgram key and so
+  // ships off until the org has supplied one. Wiring of these flags
+  // happens in VC Task #2 (AI Service Layer); this task only persists
+  // their state and exposes the toggles UI.
+  vcAiEnabled: boolean("vc_ai_enabled").notNull().default(true),
+  vcAiSmartTriage: boolean("vc_ai_smart_triage").notNull().default(true),
+  vcAiSymptomQa: boolean("vc_ai_symptom_qa").notNull().default(true),
+  vcAiFaceMatch: boolean("vc_ai_face_match").notNull().default(true),
+  vcAiIdCardOcr: boolean("vc_ai_id_card_ocr").notNull().default(true),
+  vcAiEligibilityExtract: boolean("vc_ai_eligibility_extract").notNull().default(true),
+  vcAiLiveCaptionsDeepgram: boolean("vc_ai_live_captions_deepgram").notNull().default(false),
+  vcAiTranslation: boolean("vc_ai_translation").notNull().default(true),
+  vcAiSessionTranscription: boolean("vc_ai_session_transcription").notNull().default(true),
+  vcAiClinicalSummary: boolean("vc_ai_clinical_summary").notNull().default(true),
+  vcAiDiagnosisSuggest: boolean("vc_ai_diagnosis_suggest").notNull().default(true),
+  vcAiPrescriptionSuggest: boolean("vc_ai_prescription_suggest").notNull().default(true),
+  vcAiDrugInteraction: boolean("vc_ai_drug_interaction").notNull().default(true),
+  vcAiRedFlagAlerts: boolean("vc_ai_red_flag_alerts").notNull().default(true),
+  vcAiFollowupPlanner: boolean("vc_ai_followup_planner").notNull().default(true),
+  vcAiPatientSummaryEmail: boolean("vc_ai_patient_summary_email").notNull().default(true),
+  vcAiNoShowPredictor: boolean("vc_ai_no_show_predictor").notNull().default(true),
+  /** Deepgram API key for live captions; required when vcAiLiveCaptionsDeepgram=true. */
+  vcAiDeepgramApiKey: text("vc_ai_deepgram_api_key"),
   updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
 });
 

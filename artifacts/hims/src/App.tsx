@@ -26,6 +26,8 @@ import VisitHistory from "@/pages/VisitHistory";
 import Prescriptions from "@/pages/Prescriptions";
 import IpdModule from "@/pages/IpdModule";
 import Settings from "@/pages/Settings";
+import VcDashboard from "@/pages/VcDashboard";
+import VcSettings from "@/pages/VcSettings";
 import Consultation from "@/pages/Consultation";
 import Pathology from "@/pages/Pathology";
 import Radiology from "@/pages/Radiology";
@@ -130,6 +132,8 @@ function ProtectedRoutes() {
             <Route path="/pharmacy" component={Pharmacy} />
             <Route path="/tpa-insurance" component={TpaInsurance} />
             <Route path="/billing" component={Billing} />
+            <Route path="/vc" component={VcDashboard} />
+            <Route path="/vc/settings" component={VcSettings} />
             <Route path="/finance" component={Finance} />
             <Route path="/financial-reports" component={FinancialReports} />
             <Route path="/blood-bank" component={BloodBank} />

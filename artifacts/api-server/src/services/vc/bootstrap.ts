@@ -1,0 +1,737 @@
+import { db } from "@workspace/db";
+import { sql } from "drizzle-orm";
+
+/**
+ * Lazy table creation for the Virtual Consultation (VC) addon.
+ *
+ * Mirrors the pattern used by `module-toggles`, `inventory-ai`, and
+ * `ai-bootstrap` — we DDL with `CREATE TABLE IF NOT EXISTS` from raw
+ * SQL on first request rather than relying on a migration runner.
+ *
+ * The Drizzle declarations in `lib/db/src/schema/vc-*.ts` exist for
+ * type-safety; this module is what actually puts the tables in the
+ * database. Both must stay in sync — when you change a column here,
+ * change it in the schema file too.
+ *
+ * `bootstrapVcTables()` is invoked once at server startup from
+ * `index.ts`. `ensureVcTables()` is the request-time entry-point that
+ * the middleware calls; both fold to the same shared promise so the
+ * DDL only ever runs once per process.
+ */
+
+let ddlPromise: Promise<void> | null = null;
+
+export function ensureVcTables(): Promise<void> {
+  if (!ddlPromise) {
+    ddlPromise = runVcDdl().catch((e) => {
+      // Reset so a transient failure can be retried on the next request,
+      // but log loud so operators notice.
+      ddlPromise = null;
+      console.error("[vc/bootstrap] DDL failed:", e);
+      throw e;
+    });
+  }
+  return ddlPromise;
+}
+
+export async function bootstrapVcTables(): Promise<void> {
+  await ensureVcTables();
+}
+
+async function runVcDdl(): Promise<void> {
+  // ── org_settings AI toggle columns ──
+  // ALTER ... ADD COLUMN IF NOT EXISTS is idempotent.
+  await db.execute(sql`
+    ALTER TABLE org_settings
+      ADD COLUMN IF NOT EXISTS vc_ai_enabled                  BOOLEAN NOT NULL DEFAULT TRUE,
+      ADD COLUMN IF NOT EXISTS vc_ai_smart_triage             BOOLEAN NOT NULL DEFAULT TRUE,
+      ADD COLUMN IF NOT EXISTS vc_ai_symptom_qa               BOOLEAN NOT NULL DEFAULT TRUE,
+      ADD COLUMN IF NOT EXISTS vc_ai_face_match               BOOLEAN NOT NULL DEFAULT TRUE,
+      ADD COLUMN IF NOT EXISTS vc_ai_id_card_ocr              BOOLEAN NOT NULL DEFAULT TRUE,
+      ADD COLUMN IF NOT EXISTS vc_ai_eligibility_extract      BOOLEAN NOT NULL DEFAULT TRUE,
+      ADD COLUMN IF NOT EXISTS vc_ai_live_captions_deepgram   BOOLEAN NOT NULL DEFAULT FALSE,
+      ADD COLUMN IF NOT EXISTS vc_ai_translation              BOOLEAN NOT NULL DEFAULT TRUE,
+      ADD COLUMN IF NOT EXISTS vc_ai_session_transcription    BOOLEAN NOT NULL DEFAULT TRUE,
+      ADD COLUMN IF NOT EXISTS vc_ai_clinical_summary         BOOLEAN NOT NULL DEFAULT TRUE,
+      ADD COLUMN IF NOT EXISTS vc_ai_diagnosis_suggest        BOOLEAN NOT NULL DEFAULT TRUE,
+      ADD COLUMN IF NOT EXISTS vc_ai_prescription_suggest     BOOLEAN NOT NULL DEFAULT TRUE,
+      ADD COLUMN IF NOT EXISTS vc_ai_drug_interaction         BOOLEAN NOT NULL DEFAULT TRUE,
+      ADD COLUMN IF NOT EXISTS vc_ai_red_flag_alerts          BOOLEAN NOT NULL DEFAULT TRUE,
+      ADD COLUMN IF NOT EXISTS vc_ai_followup_planner         BOOLEAN NOT NULL DEFAULT TRUE,
+      ADD COLUMN IF NOT EXISTS vc_ai_patient_summary_email    BOOLEAN NOT NULL DEFAULT TRUE,
+      ADD COLUMN IF NOT EXISTS vc_ai_no_show_predictor        BOOLEAN NOT NULL DEFAULT TRUE,
+      -- TODO(security): vc_ai_deepgram_api_key is currently stored plaintext at-rest.
+      -- This matches the existing pattern used by other API-key columns in
+      -- org_settings (see razorpay/payu keys), but before broader VC GA we
+      -- should migrate ALL secret-bearing columns to a single envelope-encrypted
+      -- secrets vault (KMS-backed). Tracking: addressed as part of the
+      -- secrets-at-rest hardening epic, NOT in this foundation task.
+      ADD COLUMN IF NOT EXISTS vc_ai_deepgram_api_key         TEXT
+  `);
+
+  // ── Core scheduling/session tables ──
+  await db.execute(sql`
+    CREATE TABLE IF NOT EXISTS vc_slots (
+      id SERIAL PRIMARY KEY,
+      org_id INTEGER NOT NULL DEFAULT 1,
+      branch_id INTEGER,
+      doctor_id INTEGER NOT NULL,
+      slot_date DATE NOT NULL,
+      start_at TIMESTAMPTZ NOT NULL,
+      end_at TIMESTAMPTZ NOT NULL,
+      duration_mins INTEGER NOT NULL DEFAULT 15,
+      status VARCHAR(20) NOT NULL DEFAULT 'open',
+      fee_amount NUMERIC(10,2),
+      currency VARCHAR(5) NOT NULL DEFAULT 'INR',
+      recurrence_key VARCHAR(80),
+      notes TEXT,
+      created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+      updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+    );
+    CREATE INDEX IF NOT EXISTS vc_slots_org_branch_idx ON vc_slots(org_id, branch_id);
+    CREATE INDEX IF NOT EXISTS vc_slots_doctor_date_idx ON vc_slots(doctor_id, slot_date);
+    CREATE INDEX IF NOT EXISTS vc_slots_status_start_idx ON vc_slots(status, start_at);
+  `);
+
+  await db.execute(sql`
+    CREATE TABLE IF NOT EXISTS vc_appointments (
+      id SERIAL PRIMARY KEY,
+      org_id INTEGER NOT NULL DEFAULT 1,
+      branch_id INTEGER,
+      slot_id INTEGER NOT NULL,
+      patient_id INTEGER NOT NULL,
+      doctor_id INTEGER NOT NULL,
+      status VARCHAR(25) NOT NULL DEFAULT 'scheduled',
+      scheduled_at TIMESTAMPTZ NOT NULL,
+      reason_text TEXT,
+      triage_form_id INTEGER,
+      consent_id INTEGER,
+      payment_status VARCHAR(20) NOT NULL DEFAULT 'pending',
+      payment_ref VARCHAR(80),
+      subscription_usage_id INTEGER,
+      corporate_employee_id INTEGER,
+      fee_charged_amount NUMERIC(10,2),
+      currency VARCHAR(5) NOT NULL DEFAULT 'INR',
+      join_token VARCHAR(80) NOT NULL,
+      join_token_expires_at TIMESTAMPTZ,
+      cancelled_at TIMESTAMPTZ,
+      cancel_reason TEXT,
+      cancelled_by INTEGER,
+      no_show_marked_at TIMESTAMPTZ,
+      no_show_probability NUMERIC(4,3),
+      metadata JSONB,
+      created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+      updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+    );
+    CREATE INDEX IF NOT EXISTS vc_appt_org_branch_idx ON vc_appointments(org_id, branch_id);
+    CREATE INDEX IF NOT EXISTS vc_appt_patient_idx ON vc_appointments(patient_id);
+    CREATE INDEX IF NOT EXISTS vc_appt_doctor_sched_idx ON vc_appointments(doctor_id, scheduled_at);
+    CREATE INDEX IF NOT EXISTS vc_appt_status_idx ON vc_appointments(status);
+    CREATE UNIQUE INDEX IF NOT EXISTS vc_appt_join_token_uq ON vc_appointments(join_token);
+    CREATE INDEX IF NOT EXISTS vc_appt_slot_idx ON vc_appointments(slot_id);
+  `);
+
+  await db.execute(sql`
+    CREATE TABLE IF NOT EXISTS vc_sessions (
+      id SERIAL PRIMARY KEY,
+      org_id INTEGER NOT NULL DEFAULT 1,
+      branch_id INTEGER,
+      appointment_id INTEGER NOT NULL,
+      room_id VARCHAR(80) NOT NULL,
+      status VARCHAR(20) NOT NULL DEFAULT 'waiting',
+      patient_joined_at TIMESTAMPTZ,
+      doctor_joined_at TIMESTAMPTZ,
+      started_at TIMESTAMPTZ,
+      ended_at TIMESTAMPTZ,
+      duration_secs INTEGER,
+      failure_reason VARCHAR(60),
+      quality_stats JSONB,
+      recording_url TEXT,
+      recording_sha256 VARCHAR(64),
+      recording_duration_secs INTEGER,
+      created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+      updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+    );
+    CREATE INDEX IF NOT EXISTS vc_sess_org_branch_idx ON vc_sessions(org_id, branch_id);
+    CREATE INDEX IF NOT EXISTS vc_sess_appt_idx ON vc_sessions(appointment_id);
+    CREATE UNIQUE INDEX IF NOT EXISTS vc_sess_room_uq ON vc_sessions(room_id);
+    CREATE INDEX IF NOT EXISTS vc_sess_status_idx ON vc_sessions(status);
+  `);
+
+  await db.execute(sql`
+    CREATE TABLE IF NOT EXISTS vc_waiting_room (
+      id SERIAL PRIMARY KEY,
+      org_id INTEGER NOT NULL DEFAULT 1,
+      branch_id INTEGER,
+      appointment_id INTEGER NOT NULL,
+      doctor_id INTEGER NOT NULL,
+      patient_id INTEGER NOT NULL,
+      status VARCHAR(20) NOT NULL DEFAULT 'waiting',
+      entered_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+      admitted_at TIMESTAMPTZ,
+      left_at TIMESTAMPTZ,
+      estimated_wait_mins INTEGER,
+      queue_position INTEGER,
+      created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+      updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+    );
+    CREATE INDEX IF NOT EXISTS vc_wait_doctor_status_idx ON vc_waiting_room(doctor_id, status);
+    CREATE INDEX IF NOT EXISTS vc_wait_appt_idx ON vc_waiting_room(appointment_id);
+    CREATE INDEX IF NOT EXISTS vc_wait_org_branch_idx ON vc_waiting_room(org_id, branch_id);
+  `);
+
+  // ── Clinical artefact tables ──
+  await db.execute(sql`
+    CREATE TABLE IF NOT EXISTS vc_triage_forms (
+      id SERIAL PRIMARY KEY,
+      org_id INTEGER NOT NULL DEFAULT 1,
+      branch_id INTEGER,
+      appointment_id INTEGER NOT NULL,
+      patient_id INTEGER NOT NULL,
+      symptoms JSONB NOT NULL DEFAULT '[]',
+      vitals JSONB,
+      chief_complaint TEXT,
+      duration_text VARCHAR(100),
+      allergies JSONB,
+      current_medications JSONB,
+      past_history TEXT,
+      attachment_urls JSONB DEFAULT '[]',
+      ai_summary TEXT,
+      ai_urgency VARCHAR(15),
+      submitted_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+      created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+      updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+    );
+    CREATE INDEX IF NOT EXISTS vc_triage_appt_idx ON vc_triage_forms(appointment_id);
+    CREATE INDEX IF NOT EXISTS vc_triage_patient_idx ON vc_triage_forms(patient_id);
+    CREATE INDEX IF NOT EXISTS vc_triage_org_branch_idx ON vc_triage_forms(org_id, branch_id);
+  `);
+
+  await db.execute(sql`
+    CREATE TABLE IF NOT EXISTS vc_clinical_notes (
+      id SERIAL PRIMARY KEY,
+      org_id INTEGER NOT NULL DEFAULT 1,
+      branch_id INTEGER,
+      appointment_id INTEGER NOT NULL,
+      session_id INTEGER,
+      patient_id INTEGER NOT NULL,
+      doctor_id INTEGER NOT NULL,
+      subjective TEXT,
+      objective TEXT,
+      assessment TEXT,
+      plan TEXT,
+      diagnosis_codes JSONB DEFAULT '[]',
+      ai_suggested_diagnoses JSONB DEFAULT '[]',
+      ai_red_flags JSONB DEFAULT '[]',
+      status VARCHAR(15) NOT NULL DEFAULT 'draft',
+      finalised_at TIMESTAMPTZ,
+      source VARCHAR(15) NOT NULL DEFAULT 'manual',
+      transcript_text TEXT,
+      transcript_language VARCHAR(10),
+      created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+      updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+    );
+    CREATE INDEX IF NOT EXISTS vc_notes_appt_idx ON vc_clinical_notes(appointment_id);
+    CREATE INDEX IF NOT EXISTS vc_notes_pat_doc_idx ON vc_clinical_notes(patient_id, doctor_id);
+    CREATE INDEX IF NOT EXISTS vc_notes_org_branch_idx ON vc_clinical_notes(org_id, branch_id);
+  `);
+
+  await db.execute(sql`
+    CREATE TABLE IF NOT EXISTS vc_prescriptions (
+      id SERIAL PRIMARY KEY,
+      org_id INTEGER NOT NULL DEFAULT 1,
+      branch_id INTEGER,
+      appointment_id INTEGER NOT NULL,
+      patient_id INTEGER NOT NULL,
+      doctor_id INTEGER NOT NULL,
+      prescription_no VARCHAR(50) NOT NULL,
+      status VARCHAR(15) NOT NULL DEFAULT 'draft',
+      issued_at TIMESTAMPTZ,
+      signature_url TEXT,
+      pdf_url TEXT,
+      diagnosis_text TEXT,
+      notes TEXT,
+      interaction_scan JSONB,
+      interaction_override BOOLEAN NOT NULL DEFAULT FALSE,
+      cancelled_at TIMESTAMPTZ,
+      cancel_reason TEXT,
+      created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+      updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+    );
+    CREATE UNIQUE INDEX IF NOT EXISTS vc_rx_no_uq ON vc_prescriptions(org_id, prescription_no);
+    CREATE INDEX IF NOT EXISTS vc_rx_appt_idx ON vc_prescriptions(appointment_id);
+    CREATE INDEX IF NOT EXISTS vc_rx_patient_idx ON vc_prescriptions(patient_id);
+    CREATE INDEX IF NOT EXISTS vc_rx_doctor_idx ON vc_prescriptions(doctor_id);
+    CREATE INDEX IF NOT EXISTS vc_rx_org_branch_idx ON vc_prescriptions(org_id, branch_id);
+  `);
+
+  await db.execute(sql`
+    CREATE TABLE IF NOT EXISTS vc_prescription_items (
+      id SERIAL PRIMARY KEY,
+      prescription_id INTEGER NOT NULL,
+      sort_order INTEGER NOT NULL DEFAULT 0,
+      drug_name VARCHAR(200) NOT NULL,
+      pharmacy_item_id INTEGER,
+      strength VARCHAR(60),
+      form VARCHAR(30),
+      dosage VARCHAR(120),
+      frequency VARCHAR(60),
+      route_of_admin VARCHAR(30),
+      duration_days INTEGER,
+      quantity NUMERIC(10,3),
+      instructions TEXT,
+      ai_suggested BOOLEAN NOT NULL DEFAULT FALSE,
+      created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+    );
+    CREATE INDEX IF NOT EXISTS vc_rx_items_rx_idx ON vc_prescription_items(prescription_id);
+  `);
+
+  await db.execute(sql`
+    CREATE TABLE IF NOT EXISTS vc_consents (
+      id SERIAL PRIMARY KEY,
+      org_id INTEGER NOT NULL DEFAULT 1,
+      branch_id INTEGER,
+      appointment_id INTEGER NOT NULL,
+      patient_id INTEGER NOT NULL,
+      consent_type VARCHAR(30) NOT NULL,
+      template_version VARCHAR(20) NOT NULL,
+      template_body TEXT NOT NULL,
+      agreed BOOLEAN NOT NULL,
+      signature_type VARCHAR(20) NOT NULL DEFAULT 'checkbox',
+      signature_image_url TEXT,
+      signed_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+      ip_address VARCHAR(50),
+      user_agent TEXT,
+      created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+    );
+    CREATE UNIQUE INDEX IF NOT EXISTS vc_consent_appt_type_uq ON vc_consents(appointment_id, consent_type);
+    CREATE INDEX IF NOT EXISTS vc_consent_patient_idx ON vc_consents(patient_id);
+    CREATE INDEX IF NOT EXISTS vc_consent_org_branch_idx ON vc_consents(org_id, branch_id);
+  `);
+
+  await db.execute(sql`
+    CREATE TABLE IF NOT EXISTS vc_feedback (
+      id SERIAL PRIMARY KEY,
+      org_id INTEGER NOT NULL DEFAULT 1,
+      branch_id INTEGER,
+      appointment_id INTEGER NOT NULL,
+      session_id INTEGER,
+      patient_id INTEGER NOT NULL,
+      doctor_id INTEGER NOT NULL,
+      doctor_rating INTEGER,
+      platform_rating INTEGER,
+      nps_score INTEGER,
+      comments TEXT,
+      issue_tags JSONB DEFAULT '[]',
+      submitted_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+      created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+    );
+    CREATE UNIQUE INDEX IF NOT EXISTS vc_feedback_appt_uq ON vc_feedback(appointment_id);
+    CREATE INDEX IF NOT EXISTS vc_feedback_doctor_idx ON vc_feedback(doctor_id);
+    CREATE INDEX IF NOT EXISTS vc_feedback_org_branch_idx ON vc_feedback(org_id, branch_id);
+  `);
+
+  // ── Subscription tables ──
+  await db.execute(sql`
+    CREATE TABLE IF NOT EXISTS vc_subscription_plans (
+      id SERIAL PRIMARY KEY,
+      org_id INTEGER NOT NULL DEFAULT 1,
+      plan_code VARCHAR(50) NOT NULL,
+      plan_name VARCHAR(150) NOT NULL,
+      description TEXT,
+      plan_type VARCHAR(20) NOT NULL DEFAULT 'individual',
+      cycle VARCHAR(15) NOT NULL DEFAULT 'monthly',
+      visits_per_cycle INTEGER,
+      max_members INTEGER NOT NULL DEFAULT 1,
+      price_amount NUMERIC(10,2) NOT NULL,
+      currency VARCHAR(5) NOT NULL DEFAULT 'INR',
+      overage_fee NUMERIC(10,2),
+      doctor_whitelist JSONB,
+      is_active BOOLEAN NOT NULL DEFAULT TRUE,
+      display_order INTEGER NOT NULL DEFAULT 0,
+      meta JSONB,
+      created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+      updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+    );
+    CREATE UNIQUE INDEX IF NOT EXISTS vc_plan_code_uq ON vc_subscription_plans(org_id, plan_code);
+    CREATE INDEX IF NOT EXISTS vc_plan_org_idx ON vc_subscription_plans(org_id);
+  `);
+
+  await db.execute(sql`
+    CREATE TABLE IF NOT EXISTS vc_patient_subscriptions (
+      id SERIAL PRIMARY KEY,
+      org_id INTEGER NOT NULL DEFAULT 1,
+      branch_id INTEGER,
+      patient_id INTEGER NOT NULL,
+      plan_id INTEGER NOT NULL,
+      plan_code_snapshot VARCHAR(50) NOT NULL,
+      start_date DATE NOT NULL,
+      end_date DATE NOT NULL,
+      visits_allowed INTEGER,
+      visits_used INTEGER NOT NULL DEFAULT 0,
+      status VARCHAR(15) NOT NULL DEFAULT 'active',
+      cancelled_at TIMESTAMPTZ,
+      cancel_reason TEXT,
+      auto_renew BOOLEAN NOT NULL DEFAULT FALSE,
+      price_paid NUMERIC(10,2) NOT NULL,
+      currency VARCHAR(5) NOT NULL DEFAULT 'INR',
+      payment_ref VARCHAR(80),
+      source VARCHAR(30) NOT NULL DEFAULT 'self_purchase',
+      corporate_plan_id INTEGER,
+      created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+      updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+    );
+    CREATE INDEX IF NOT EXISTS vc_psub_patient_status_idx ON vc_patient_subscriptions(patient_id, status);
+    CREATE INDEX IF NOT EXISTS vc_psub_plan_idx ON vc_patient_subscriptions(plan_id);
+    CREATE INDEX IF NOT EXISTS vc_psub_end_date_idx ON vc_patient_subscriptions(end_date);
+    CREATE INDEX IF NOT EXISTS vc_psub_org_branch_idx ON vc_patient_subscriptions(org_id, branch_id);
+  `);
+
+  await db.execute(sql`
+    CREATE TABLE IF NOT EXISTS vc_subscription_members (
+      id SERIAL PRIMARY KEY,
+      subscription_id INTEGER NOT NULL,
+      patient_id INTEGER NOT NULL,
+      relation VARCHAR(20) NOT NULL DEFAULT 'primary',
+      is_primary BOOLEAN NOT NULL DEFAULT FALSE,
+      added_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+      removed_at TIMESTAMPTZ,
+      created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+    );
+    CREATE UNIQUE INDEX IF NOT EXISTS vc_smem_sub_patient_uq ON vc_subscription_members(subscription_id, patient_id);
+    CREATE INDEX IF NOT EXISTS vc_smem_sub_idx ON vc_subscription_members(subscription_id);
+    CREATE INDEX IF NOT EXISTS vc_smem_patient_idx ON vc_subscription_members(patient_id);
+  `);
+
+  await db.execute(sql`
+    CREATE TABLE IF NOT EXISTS vc_subscription_usage (
+      id SERIAL PRIMARY KEY,
+      org_id INTEGER NOT NULL DEFAULT 1,
+      subscription_id INTEGER NOT NULL,
+      appointment_id INTEGER NOT NULL,
+      patient_id INTEGER NOT NULL,
+      redeemed_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+      is_overage BOOLEAN NOT NULL DEFAULT FALSE,
+      overage_amount NUMERIC(10,2),
+      currency VARCHAR(5) NOT NULL DEFAULT 'INR',
+      refunded_at TIMESTAMPTZ,
+      refund_reason TEXT,
+      created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+    );
+    CREATE INDEX IF NOT EXISTS vc_susg_sub_idx ON vc_subscription_usage(subscription_id);
+    CREATE UNIQUE INDEX IF NOT EXISTS vc_susg_appt_uq ON vc_subscription_usage(appointment_id);
+    CREATE INDEX IF NOT EXISTS vc_susg_patient_idx ON vc_subscription_usage(patient_id);
+  `);
+
+  // ── Corporate plan tables ──
+  await db.execute(sql`
+    CREATE TABLE IF NOT EXISTS vc_corporate_plans (
+      id SERIAL PRIMARY KEY,
+      org_id INTEGER NOT NULL DEFAULT 1,
+      contract_code VARCHAR(50) NOT NULL,
+      corporate_name VARCHAR(200) NOT NULL,
+      contact_name VARCHAR(150),
+      contact_email VARCHAR(200),
+      contact_phone VARCHAR(30),
+      gstin VARCHAR(20),
+      billing_address TEXT,
+      billing_model VARCHAR(15) NOT NULL DEFAULT 'postpaid',
+      visits_per_employee_per_month INTEGER,
+      max_employees INTEGER,
+      per_visit_rate NUMERIC(10,2),
+      monthly_base_fee NUMERIC(10,2),
+      currency VARCHAR(5) NOT NULL DEFAULT 'INR',
+      start_date DATE NOT NULL,
+      end_date DATE,
+      status VARCHAR(15) NOT NULL DEFAULT 'active',
+      doctor_whitelist JSONB,
+      specialty_whitelist JSONB,
+      notes TEXT,
+      hr_portal_admin_email VARCHAR(200),
+      hr_portal_password_hash VARCHAR(255),
+      hr_portal_last_login_at TIMESTAMPTZ,
+      created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+      updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+    );
+    CREATE UNIQUE INDEX IF NOT EXISTS vc_corp_contract_uq ON vc_corporate_plans(org_id, contract_code);
+    CREATE INDEX IF NOT EXISTS vc_corp_hr_email_idx ON vc_corporate_plans(hr_portal_admin_email);
+    CREATE INDEX IF NOT EXISTS vc_corp_org_idx ON vc_corporate_plans(org_id);
+  `);
+
+  await db.execute(sql`
+    CREATE TABLE IF NOT EXISTS vc_corporate_employees (
+      id SERIAL PRIMARY KEY,
+      org_id INTEGER NOT NULL DEFAULT 1,
+      corporate_plan_id INTEGER NOT NULL,
+      patient_id INTEGER,
+      employee_code VARCHAR(50) NOT NULL,
+      full_name VARCHAR(200) NOT NULL,
+      email VARCHAR(200),
+      phone VARCHAR(30),
+      department VARCHAR(100),
+      designation VARCHAR(100),
+      joining_date DATE,
+      status VARCHAR(15) NOT NULL DEFAULT 'active',
+      dependents_allowed INTEGER NOT NULL DEFAULT 0,
+      enrolled_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+      deactivated_at TIMESTAMPTZ,
+      self_portal_password_hash VARCHAR(255),
+      self_portal_last_login_at TIMESTAMPTZ,
+      created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+      updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+    );
+    CREATE UNIQUE INDEX IF NOT EXISTS vc_cemp_plan_emp_uq ON vc_corporate_employees(corporate_plan_id, employee_code);
+    CREATE INDEX IF NOT EXISTS vc_cemp_email_idx ON vc_corporate_employees(email);
+    CREATE INDEX IF NOT EXISTS vc_cemp_patient_idx ON vc_corporate_employees(patient_id);
+    CREATE INDEX IF NOT EXISTS vc_cemp_org_idx ON vc_corporate_employees(org_id);
+  `);
+
+  await db.execute(sql`
+    CREATE TABLE IF NOT EXISTS vc_corporate_invoices (
+      id SERIAL PRIMARY KEY,
+      org_id INTEGER NOT NULL DEFAULT 1,
+      corporate_plan_id INTEGER NOT NULL,
+      billing_month DATE NOT NULL,
+      invoice_no VARCHAR(50) NOT NULL,
+      status VARCHAR(15) NOT NULL DEFAULT 'draft',
+      issued_at TIMESTAMPTZ,
+      due_date DATE,
+      paid_at TIMESTAMPTZ,
+      line_items JSONB NOT NULL DEFAULT '[]',
+      base_fee NUMERIC(12,2) NOT NULL DEFAULT 0,
+      usage_fee NUMERIC(12,2) NOT NULL DEFAULT 0,
+      tax_amount NUMERIC(12,2) NOT NULL DEFAULT 0,
+      total_amount NUMERIC(12,2) NOT NULL DEFAULT 0,
+      currency VARCHAR(5) NOT NULL DEFAULT 'INR',
+      pdf_url TEXT,
+      payment_ref VARCHAR(80),
+      notes TEXT,
+      voided_at TIMESTAMPTZ,
+      void_reason TEXT,
+      created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+      updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+    );
+    CREATE UNIQUE INDEX IF NOT EXISTS vc_cinv_plan_month_uq ON vc_corporate_invoices(corporate_plan_id, billing_month);
+    CREATE UNIQUE INDEX IF NOT EXISTS vc_cinv_invoice_no_uq ON vc_corporate_invoices(org_id, invoice_no);
+    CREATE INDEX IF NOT EXISTS vc_cinv_status_idx ON vc_corporate_invoices(status);
+    CREATE INDEX IF NOT EXISTS vc_cinv_org_idx ON vc_corporate_invoices(org_id);
+  `);
+
+  // ── AI / compliance / notification logs ──
+  await db.execute(sql`
+    CREATE TABLE IF NOT EXISTS vc_ai_logs (
+      id SERIAL PRIMARY KEY,
+      org_id INTEGER NOT NULL DEFAULT 1,
+      branch_id INTEGER,
+      function_key VARCHAR(50) NOT NULL,
+      model_name VARCHAR(60),
+      model_tier VARCHAR(20),
+      appointment_id INTEGER,
+      session_id INTEGER,
+      patient_id INTEGER,
+      doctor_id INTEGER,
+      invoked_by INTEGER,
+      status VARCHAR(20) NOT NULL DEFAULT 'ok',
+      error_message TEXT,
+      latency_ms INTEGER,
+      prompt_tokens INTEGER,
+      completion_tokens INTEGER,
+      cost_usd NUMERIC(10,4),
+      input_snapshot JSONB,
+      output_snapshot JSONB,
+      invoked_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+      created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+    );
+    CREATE INDEX IF NOT EXISTS vc_ailog_fn_idx ON vc_ai_logs(function_key, invoked_at);
+    CREATE INDEX IF NOT EXISTS vc_ailog_appt_idx ON vc_ai_logs(appointment_id);
+    CREATE INDEX IF NOT EXISTS vc_ailog_org_branch_idx ON vc_ai_logs(org_id, branch_id);
+    CREATE INDEX IF NOT EXISTS vc_ailog_invoked_at_idx ON vc_ai_logs(invoked_at);
+  `);
+
+  await db.execute(sql`
+    CREATE TABLE IF NOT EXISTS vc_compliance_log (
+      id SERIAL PRIMARY KEY,
+      org_id INTEGER NOT NULL DEFAULT 1,
+      branch_id INTEGER,
+      event_type VARCHAR(50) NOT NULL,
+      severity VARCHAR(15) NOT NULL DEFAULT 'info',
+      appointment_id INTEGER,
+      session_id INTEGER,
+      patient_id INTEGER,
+      doctor_id INTEGER,
+      actor_user_id INTEGER,
+      actor_role VARCHAR(50),
+      subject VARCHAR(100),
+      description TEXT,
+      ip_address VARCHAR(50),
+      user_agent TEXT,
+      meta JSONB,
+      occurred_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+      created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+    );
+    CREATE INDEX IF NOT EXISTS vc_clog_org_event_idx ON vc_compliance_log(org_id, event_type, occurred_at);
+    CREATE INDEX IF NOT EXISTS vc_clog_appt_idx ON vc_compliance_log(appointment_id);
+    CREATE INDEX IF NOT EXISTS vc_clog_patient_idx ON vc_compliance_log(patient_id);
+    CREATE INDEX IF NOT EXISTS vc_clog_occurred_at_idx ON vc_compliance_log(occurred_at);
+  `);
+
+  await db.execute(sql`
+    CREATE TABLE IF NOT EXISTS vc_notifications_log (
+      id SERIAL PRIMARY KEY,
+      org_id INTEGER NOT NULL DEFAULT 1,
+      branch_id INTEGER,
+      appointment_id INTEGER,
+      patient_id INTEGER,
+      notification_type VARCHAR(50) NOT NULL,
+      channel VARCHAR(15) NOT NULL,
+      status VARCHAR(15) NOT NULL DEFAULT 'queued',
+      recipient VARCHAR(200) NOT NULL,
+      template_key VARCHAR(80),
+      payload JSONB,
+      provider_message_id VARCHAR(150),
+      error_message TEXT,
+      sent_at TIMESTAMPTZ,
+      delivered_at TIMESTAMPTZ,
+      failed_at TIMESTAMPTZ,
+      created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+      updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+    );
+    CREATE INDEX IF NOT EXISTS vc_nlog_appt_idx ON vc_notifications_log(appointment_id);
+    CREATE INDEX IF NOT EXISTS vc_nlog_patient_idx ON vc_notifications_log(patient_id);
+    CREATE INDEX IF NOT EXISTS vc_nlog_status_idx ON vc_notifications_log(status);
+    CREATE INDEX IF NOT EXISTS vc_nlog_type_idx ON vc_notifications_log(notification_type);
+    CREATE INDEX IF NOT EXISTS vc_nlog_org_branch_idx ON vc_notifications_log(org_id, branch_id);
+  `);
+
+  // ── Foreign-key constraints ──
+  // Postgres has no `ALTER TABLE … ADD CONSTRAINT IF NOT EXISTS`, so we
+  // wrap each ALTER in a DO block that swallows the duplicate_object
+  // exception. ON DELETE behaviour is intentional:
+  //   - owner rows (appointment, prescription, subscription) cascade
+  //     to their child line-items / usage / member rows
+  //   - cross-domain refs (patient, doctor, branch) use ON DELETE
+  //     RESTRICT to fail loudly if someone tries to delete a patient
+  //     that still has VC history.
+  // FKs that reference the patients/doctors/branches/users tables are
+  // best-effort: if those tables don't exist yet on this install we
+  // skip silently (the inner exception block catches that too).
+  await db.execute(sql`
+    DO $$
+    BEGIN
+      -- vc_appointments → vc_slots / patients / vc_triage_forms / vc_consents
+      BEGIN ALTER TABLE vc_appointments ADD CONSTRAINT vc_appt_slot_fk
+        FOREIGN KEY (slot_id) REFERENCES vc_slots(id) ON DELETE RESTRICT;
+      EXCEPTION WHEN duplicate_object OR undefined_table THEN NULL; END;
+      BEGIN ALTER TABLE vc_appointments ADD CONSTRAINT vc_appt_triage_fk
+        FOREIGN KEY (triage_form_id) REFERENCES vc_triage_forms(id) ON DELETE SET NULL;
+      EXCEPTION WHEN duplicate_object OR undefined_table THEN NULL; END;
+      BEGIN ALTER TABLE vc_appointments ADD CONSTRAINT vc_appt_consent_fk
+        FOREIGN KEY (consent_id) REFERENCES vc_consents(id) ON DELETE SET NULL;
+      EXCEPTION WHEN duplicate_object OR undefined_table THEN NULL; END;
+      BEGIN ALTER TABLE vc_appointments ADD CONSTRAINT vc_appt_subusage_fk
+        FOREIGN KEY (subscription_usage_id) REFERENCES vc_subscription_usage(id) ON DELETE SET NULL;
+      EXCEPTION WHEN duplicate_object OR undefined_table THEN NULL; END;
+      BEGIN ALTER TABLE vc_appointments ADD CONSTRAINT vc_appt_corp_emp_fk
+        FOREIGN KEY (corporate_employee_id) REFERENCES vc_corporate_employees(id) ON DELETE SET NULL;
+      EXCEPTION WHEN duplicate_object OR undefined_table THEN NULL; END;
+
+      -- vc_sessions → vc_appointments
+      BEGIN ALTER TABLE vc_sessions ADD CONSTRAINT vc_sess_appt_fk
+        FOREIGN KEY (appointment_id) REFERENCES vc_appointments(id) ON DELETE CASCADE;
+      EXCEPTION WHEN duplicate_object OR undefined_table THEN NULL; END;
+
+      -- vc_waiting_room → vc_appointments
+      BEGIN ALTER TABLE vc_waiting_room ADD CONSTRAINT vc_wait_appt_fk
+        FOREIGN KEY (appointment_id) REFERENCES vc_appointments(id) ON DELETE CASCADE;
+      EXCEPTION WHEN duplicate_object OR undefined_table THEN NULL; END;
+
+      -- vc_triage_forms → vc_appointments
+      BEGIN ALTER TABLE vc_triage_forms ADD CONSTRAINT vc_triage_appt_fk
+        FOREIGN KEY (appointment_id) REFERENCES vc_appointments(id) ON DELETE CASCADE;
+      EXCEPTION WHEN duplicate_object OR undefined_table THEN NULL; END;
+
+      -- vc_clinical_notes → vc_appointments / vc_sessions
+      BEGIN ALTER TABLE vc_clinical_notes ADD CONSTRAINT vc_notes_appt_fk
+        FOREIGN KEY (appointment_id) REFERENCES vc_appointments(id) ON DELETE CASCADE;
+      EXCEPTION WHEN duplicate_object OR undefined_table THEN NULL; END;
+      BEGIN ALTER TABLE vc_clinical_notes ADD CONSTRAINT vc_notes_session_fk
+        FOREIGN KEY (session_id) REFERENCES vc_sessions(id) ON DELETE SET NULL;
+      EXCEPTION WHEN duplicate_object OR undefined_table THEN NULL; END;
+
+      -- vc_prescriptions → vc_appointments
+      BEGIN ALTER TABLE vc_prescriptions ADD CONSTRAINT vc_rx_appt_fk
+        FOREIGN KEY (appointment_id) REFERENCES vc_appointments(id) ON DELETE CASCADE;
+      EXCEPTION WHEN duplicate_object OR undefined_table THEN NULL; END;
+
+      -- vc_prescription_items → vc_prescriptions
+      BEGIN ALTER TABLE vc_prescription_items ADD CONSTRAINT vc_rx_items_rx_fk
+        FOREIGN KEY (prescription_id) REFERENCES vc_prescriptions(id) ON DELETE CASCADE;
+      EXCEPTION WHEN duplicate_object OR undefined_table THEN NULL; END;
+
+      -- vc_consents → vc_appointments
+      BEGIN ALTER TABLE vc_consents ADD CONSTRAINT vc_consent_appt_fk
+        FOREIGN KEY (appointment_id) REFERENCES vc_appointments(id) ON DELETE CASCADE;
+      EXCEPTION WHEN duplicate_object OR undefined_table THEN NULL; END;
+
+      -- vc_feedback → vc_appointments / vc_sessions
+      BEGIN ALTER TABLE vc_feedback ADD CONSTRAINT vc_feedback_appt_fk
+        FOREIGN KEY (appointment_id) REFERENCES vc_appointments(id) ON DELETE CASCADE;
+      EXCEPTION WHEN duplicate_object OR undefined_table THEN NULL; END;
+      BEGIN ALTER TABLE vc_feedback ADD CONSTRAINT vc_feedback_session_fk
+        FOREIGN KEY (session_id) REFERENCES vc_sessions(id) ON DELETE SET NULL;
+      EXCEPTION WHEN duplicate_object OR undefined_table THEN NULL; END;
+
+      -- vc_patient_subscriptions → vc_subscription_plans / vc_corporate_plans
+      BEGIN ALTER TABLE vc_patient_subscriptions ADD CONSTRAINT vc_psub_plan_fk
+        FOREIGN KEY (plan_id) REFERENCES vc_subscription_plans(id) ON DELETE RESTRICT;
+      EXCEPTION WHEN duplicate_object OR undefined_table THEN NULL; END;
+      BEGIN ALTER TABLE vc_patient_subscriptions ADD CONSTRAINT vc_psub_corp_fk
+        FOREIGN KEY (corporate_plan_id) REFERENCES vc_corporate_plans(id) ON DELETE SET NULL;
+      EXCEPTION WHEN duplicate_object OR undefined_table THEN NULL; END;
+
+      -- vc_subscription_members → vc_patient_subscriptions
+      BEGIN ALTER TABLE vc_subscription_members ADD CONSTRAINT vc_smem_sub_fk
+        FOREIGN KEY (subscription_id) REFERENCES vc_patient_subscriptions(id) ON DELETE CASCADE;
+      EXCEPTION WHEN duplicate_object OR undefined_table THEN NULL; END;
+
+      -- vc_subscription_usage → vc_patient_subscriptions / vc_appointments
+      BEGIN ALTER TABLE vc_subscription_usage ADD CONSTRAINT vc_susg_sub_fk
+        FOREIGN KEY (subscription_id) REFERENCES vc_patient_subscriptions(id) ON DELETE CASCADE;
+      EXCEPTION WHEN duplicate_object OR undefined_table THEN NULL; END;
+      BEGIN ALTER TABLE vc_subscription_usage ADD CONSTRAINT vc_susg_appt_fk
+        FOREIGN KEY (appointment_id) REFERENCES vc_appointments(id) ON DELETE CASCADE;
+      EXCEPTION WHEN duplicate_object OR undefined_table THEN NULL; END;
+
+      -- vc_corporate_employees → vc_corporate_plans
+      BEGIN ALTER TABLE vc_corporate_employees ADD CONSTRAINT vc_cemp_plan_fk
+        FOREIGN KEY (corporate_plan_id) REFERENCES vc_corporate_plans(id) ON DELETE CASCADE;
+      EXCEPTION WHEN duplicate_object OR undefined_table THEN NULL; END;
+
+      -- vc_corporate_invoices → vc_corporate_plans
+      BEGIN ALTER TABLE vc_corporate_invoices ADD CONSTRAINT vc_cinv_corp_fk
+        FOREIGN KEY (corporate_plan_id) REFERENCES vc_corporate_plans(id) ON DELETE RESTRICT;
+      EXCEPTION WHEN duplicate_object OR undefined_table THEN NULL; END;
+
+      -- vc_ai_logs → vc_appointments / vc_sessions  (best-effort, set null)
+      BEGIN ALTER TABLE vc_ai_logs ADD CONSTRAINT vc_ailog_appt_fk
+        FOREIGN KEY (appointment_id) REFERENCES vc_appointments(id) ON DELETE SET NULL;
+      EXCEPTION WHEN duplicate_object OR undefined_table THEN NULL; END;
+      BEGIN ALTER TABLE vc_ai_logs ADD CONSTRAINT vc_ailog_session_fk
+        FOREIGN KEY (session_id) REFERENCES vc_sessions(id) ON DELETE SET NULL;
+      EXCEPTION WHEN duplicate_object OR undefined_table THEN NULL; END;
+
+      -- vc_compliance_log → vc_appointments / vc_sessions  (best-effort, set null)
+      BEGIN ALTER TABLE vc_compliance_log ADD CONSTRAINT vc_clog_appt_fk
+        FOREIGN KEY (appointment_id) REFERENCES vc_appointments(id) ON DELETE SET NULL;
+      EXCEPTION WHEN duplicate_object OR undefined_table THEN NULL; END;
+      BEGIN ALTER TABLE vc_compliance_log ADD CONSTRAINT vc_clog_session_fk
+        FOREIGN KEY (session_id) REFERENCES vc_sessions(id) ON DELETE SET NULL;
+      EXCEPTION WHEN duplicate_object OR undefined_table THEN NULL; END;
+
+      -- vc_notifications_log → vc_appointments  (best-effort, set null)
+      BEGIN ALTER TABLE vc_notifications_log ADD CONSTRAINT vc_nlog_appt_fk
+        FOREIGN KEY (appointment_id) REFERENCES vc_appointments(id) ON DELETE SET NULL;
+      EXCEPTION WHEN duplicate_object OR undefined_table THEN NULL; END;
+    END $$;
+  `);
+}

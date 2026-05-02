@@ -1,0 +1,143 @@
+import { db } from "@workspace/db";
+import { orgSettingsTable } from "@workspace/db";
+import { eq } from "drizzle-orm";
+import { ensureVcTables } from "./bootstrap";
+
+const ORG_ID = 1;
+
+/**
+ * Typed accessor for the VC AI sub-feature toggles persisted on the
+ * `org_settings` row. Other modules should NEVER read/write these
+ * columns directly — call these helpers so the column list and the
+ * "missing row → defaults" behaviour stay in one place.
+ */
+export const VC_AI_TOGGLE_KEYS = [
+  "vcAiEnabled",
+  "vcAiSmartTriage",
+  "vcAiSymptomQa",
+  "vcAiFaceMatch",
+  "vcAiIdCardOcr",
+  "vcAiEligibilityExtract",
+  "vcAiLiveCaptionsDeepgram",
+  "vcAiTranslation",
+  "vcAiSessionTranscription",
+  "vcAiClinicalSummary",
+  "vcAiDiagnosisSuggest",
+  "vcAiPrescriptionSuggest",
+  "vcAiDrugInteraction",
+  "vcAiRedFlagAlerts",
+  "vcAiFollowupPlanner",
+  "vcAiPatientSummaryEmail",
+  "vcAiNoShowPredictor",
+] as const;
+
+export type VcAiToggleKey = (typeof VC_AI_TOGGLE_KEYS)[number];
+
+export interface VcAiToggleState {
+  vcAiEnabled: boolean;
+  vcAiSmartTriage: boolean;
+  vcAiSymptomQa: boolean;
+  vcAiFaceMatch: boolean;
+  vcAiIdCardOcr: boolean;
+  vcAiEligibilityExtract: boolean;
+  vcAiLiveCaptionsDeepgram: boolean;
+  vcAiTranslation: boolean;
+  vcAiSessionTranscription: boolean;
+  vcAiClinicalSummary: boolean;
+  vcAiDiagnosisSuggest: boolean;
+  vcAiPrescriptionSuggest: boolean;
+  vcAiDrugInteraction: boolean;
+  vcAiRedFlagAlerts: boolean;
+  vcAiFollowupPlanner: boolean;
+  vcAiPatientSummaryEmail: boolean;
+  vcAiNoShowPredictor: boolean;
+  vcAiDeepgramApiKeySet: boolean;
+}
+
+/**
+ * Fetch VC toggles + a "deepgram key set?" flag (we never return the
+ * key itself from the API; we only say whether it's configured).
+ * Returns sensible defaults when no `org_settings` row exists yet.
+ */
+export async function getVcAiToggles(): Promise<VcAiToggleState> {
+  await ensureVcTables();
+  const [row] = await db.select().from(orgSettingsTable).where(eq(orgSettingsTable.id, ORG_ID)).limit(1);
+  if (!row) {
+    return {
+      vcAiEnabled: true,
+      vcAiSmartTriage: true,
+      vcAiSymptomQa: true,
+      vcAiFaceMatch: true,
+      vcAiIdCardOcr: true,
+      vcAiEligibilityExtract: true,
+      vcAiLiveCaptionsDeepgram: false,
+      vcAiTranslation: true,
+      vcAiSessionTranscription: true,
+      vcAiClinicalSummary: true,
+      vcAiDiagnosisSuggest: true,
+      vcAiPrescriptionSuggest: true,
+      vcAiDrugInteraction: true,
+      vcAiRedFlagAlerts: true,
+      vcAiFollowupPlanner: true,
+      vcAiPatientSummaryEmail: true,
+      vcAiNoShowPredictor: true,
+      vcAiDeepgramApiKeySet: false,
+    };
+  }
+  return {
+    vcAiEnabled: row.vcAiEnabled,
+    vcAiSmartTriage: row.vcAiSmartTriage,
+    vcAiSymptomQa: row.vcAiSymptomQa,
+    vcAiFaceMatch: row.vcAiFaceMatch,
+    vcAiIdCardOcr: row.vcAiIdCardOcr,
+    vcAiEligibilityExtract: row.vcAiEligibilityExtract,
+    vcAiLiveCaptionsDeepgram: row.vcAiLiveCaptionsDeepgram,
+    vcAiTranslation: row.vcAiTranslation,
+    vcAiSessionTranscription: row.vcAiSessionTranscription,
+    vcAiClinicalSummary: row.vcAiClinicalSummary,
+    vcAiDiagnosisSuggest: row.vcAiDiagnosisSuggest,
+    vcAiPrescriptionSuggest: row.vcAiPrescriptionSuggest,
+    vcAiDrugInteraction: row.vcAiDrugInteraction,
+    vcAiRedFlagAlerts: row.vcAiRedFlagAlerts,
+    vcAiFollowupPlanner: row.vcAiFollowupPlanner,
+    vcAiPatientSummaryEmail: row.vcAiPatientSummaryEmail,
+    vcAiNoShowPredictor: row.vcAiNoShowPredictor,
+    vcAiDeepgramApiKeySet: !!row.vcAiDeepgramApiKey,
+  };
+}
+
+/**
+ * Update a subset of VC AI toggles + optionally set/clear the Deepgram
+ * key. Pass `deepgramApiKey: ""` to clear it; omit to leave unchanged;
+ * pass a non-empty string to set it.
+ *
+ * Creates the `org_settings` row if it didn't exist (matches how the
+ * rest of the codebase upserts to id=1 for the single-tenant org).
+ */
+export async function updateVcAiToggles(input: {
+  toggles?: Partial<Record<VcAiToggleKey, boolean>>;
+  deepgramApiKey?: string;
+}): Promise<VcAiToggleState> {
+  await ensureVcTables();
+  const updates: Record<string, unknown> = {};
+  for (const key of VC_AI_TOGGLE_KEYS) {
+    const v = input.toggles?.[key];
+    if (typeof v === "boolean") updates[key] = v;
+  }
+  if (input.deepgramApiKey !== undefined) {
+    updates["vcAiDeepgramApiKey"] = input.deepgramApiKey === "" ? null : input.deepgramApiKey;
+  }
+  if (Object.keys(updates).length === 0) {
+    return getVcAiToggles();
+  }
+  // Upsert into the singleton row.
+  const [exists] = await db.select({ id: orgSettingsTable.id }).from(orgSettingsTable).where(eq(orgSettingsTable.id, ORG_ID)).limit(1);
+  if (exists) {
+    await db.update(orgSettingsTable)
+      .set({ ...updates, updatedAt: new Date() })
+      .where(eq(orgSettingsTable.id, ORG_ID));
+  } else {
+    await db.insert(orgSettingsTable).values({ id: ORG_ID, ...updates } as any);
+  }
+  return getVcAiToggles();
+}

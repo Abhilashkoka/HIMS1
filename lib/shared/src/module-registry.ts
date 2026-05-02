@@ -77,6 +77,11 @@ export const MODULE_REGISTRY: ReadonlyArray<ModuleRegistryEntry> = [
   { key: "doctors", label: "Doctors", description: "Doctor master and schedules.", category: "clinical", defaultEnabled: true, paths: ["/doctors"] },
   { key: "pharmacy", label: "Pharmacy", description: "Dispensing, returns, formulary, MTM.", category: "clinical", defaultEnabled: true, paths: ["/pharmacy"] },
   { key: "referral", label: "Referral Management", description: "Inbound/outbound referrals and tracking.", category: "clinical", defaultEnabled: true, paths: ["/referral-management", "/referral"] },
+  // Addon — opt-in. The vc gate in `vcFeatureGuard` is stricter than the
+  // generic moduleGate (admins are NOT exempted) because VC is sold as a
+  // paid addon: orgs that haven't enabled it must be blocked at the API
+  // edge regardless of caller role.
+  { key: "vc", label: "Virtual Consultation", description: "Telemedicine: video consultations, AI assist, subscriptions, corporate plans.", category: "clinical", defaultEnabled: false, paths: ["/vc"] },
 
   // Operations
   { key: "inventory", label: "Inventory", description: "Stock, indents, GRN, vendor portal.", category: "operations", defaultEnabled: true, paths: ["/inventory", "/budget-control"] },

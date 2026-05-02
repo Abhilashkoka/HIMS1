@@ -51,6 +51,7 @@ startUndoStagingJanitor();
 // last 30 days, so anything older is dead weight.
 startFilterRescueEventsPurger();
 import { bootstrapAiTables, bootstrapVendorPortalTables } from "./services/ai-bootstrap";
+import { bootstrapVcTables } from "./services/vc/bootstrap";
 import { bootstrapMfaColumns } from "./services/mfa-bootstrap";
 import { bootstrapRbac } from "./services/rbac/seed-runner";
 import { backfillUserRoleBranches } from "./services/rbac/branch-backfill";
@@ -81,6 +82,7 @@ import sseRouter from "./realtime/sseRouter";
 bootstrapMfaColumns().catch(e => console.error("[MFA] Bootstrap failed:", e));
 bootstrapAiTables().catch(e => console.error("[AI Hub] Bootstrap failed:", e));
 bootstrapVendorPortalTables().catch(e => console.error("[VendorPortal] Bootstrap failed:", e));
+bootstrapVcTables().catch(e => console.error("[VC] Bootstrap failed:", e));
 // Bootstrap order matters: seed-runner creates tables + base modules/roles/permissions,
 // then auto-register picks up any drop-in manifests (new modules) and syncs them.
 bootstrapRbac()
