@@ -80,6 +80,13 @@ The `hims` artifact ships with a Vitest + React Testing Library suite (`artifact
 
 It is also wired into CI-style validation as the `test-hims` validation step (see the validation skill), so it runs alongside `typecheck` / `build` and will catch frontend regressions in components like `WebhookSubscriptions`, `CrmCustomerHealth`, and the dashboard designer.
 
+Two companion validation steps cover the rest of the artifact's quality gates:
+
+- `typecheck-hims` runs `pnpm --filter @workspace/hims typecheck` so TypeScript errors in the artifact fail the validation run.
+- `build-hims` runs `pnpm --filter @workspace/hims build` so anything that compiles under Vite's loose dev pipeline but breaks the production build is caught too.
+
+Run all three together with `startValidationRun({ commandIds: ["test-hims", "typecheck-hims", "build-hims"] })`.
+
 # External Dependencies
 
 - **AI Provider**: OpenAI (via Replit AI Integrations)

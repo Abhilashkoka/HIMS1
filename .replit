@@ -42,6 +42,14 @@ args = "ML Prediction Service"
 task = "workflow.run"
 args = "test-hims"
 
+[[workflows.workflow.tasks]]
+task = "workflow.run"
+args = "typecheck-hims"
+
+[[workflows.workflow.tasks]]
+task = "workflow.run"
+args = "build-hims"
+
 [[workflows.workflow]]
 name = "AI Service (Python FastAPI)"
 author = "agent"
@@ -97,6 +105,28 @@ author = "agent"
 [[workflows.workflow.tasks]]
 task = "shell.exec"
 args = "pnpm --filter @workspace/hims test"
+
+[workflows.workflow.metadata]
+isValidation = true
+
+[[workflows.workflow]]
+name = "typecheck-hims"
+author = "agent"
+
+[[workflows.workflow.tasks]]
+task = "shell.exec"
+args = "pnpm --filter @workspace/hims typecheck"
+
+[workflows.workflow.metadata]
+isValidation = true
+
+[[workflows.workflow]]
+name = "build-hims"
+author = "agent"
+
+[[workflows.workflow.tasks]]
+task = "shell.exec"
+args = "pnpm --filter @workspace/hims build"
 
 [workflows.workflow.metadata]
 isValidation = true
