@@ -1646,6 +1646,7 @@ export default function Administration() {
         <div className="space-y-6">
           <PurgerDigestTab />
           <PurgerAlertTab />
+          <PurgerStallCountAlertCard />
           <PurgerDigestLogTab />
         </div>
       )}
@@ -1923,6 +1924,24 @@ interface PurgerAlertStateRow {
   updatedAt: string;
 }
 
+interface StallCountAlertStateDTO {
+  state: "healthy" | "alerting";
+  stateSince: string;
+  lastCount: number;
+  lastThreshold: number;
+  lastWindowHours: number;
+  lastAlertSentAt: string | null;
+  lastRecoverySentAt: string | null;
+  updatedAt: string;
+}
+
+interface StallCountAlertDTO {
+  alertEnabled: boolean;
+  threshold: number;
+  windowHours: number;
+  state: StallCountAlertStateDTO;
+}
+
 interface PurgerAlertSettingsResponse {
   alertEnabled: boolean;
   stallMinutes: number;
@@ -1930,6 +1949,7 @@ interface PurgerAlertSettingsResponse {
   extraRecipients: string[];
   smtpConfigured: boolean;
   state: PurgerAlertStateRow[];
+  stallCountAlert: StallCountAlertDTO;
 }
 
 const PURGER_LABEL: Record<PurgerAlertStateRow["purgerType"], string> = {
@@ -2177,6 +2197,231 @@ function PurgerAlertTab() {
           >
             <Send className="h-3.5 w-3.5 mr-1.5" />
             {sendTest.isPending ? "Sending..." : "Send test alert"}
+          </Button>
+        </div>
+      </CardContent>
+    </Card>
+  );
+}
+
+function fmtAgo(iso: string | null | undefined): string {
+  if (!iso) return "Never";
+  const t = new Date(iso).getTime();
+  if (!Number.isFinite(t) || t <= 0) return "Never";
+  const mins = Math.max(0, Math.floor((Date.now() - t) / 60_000));
+  if (mins < 1) return "Just now";
+  if (mins < 60) return `${mins} min ago`;
+  const hours = Math.floor(mins / 60);
+  if (hours < 24) return `${hours} h ${mins % 60} min ago`;
+  const days = Math.floor(hours / 24);
+  return `${days} day${days === 1 ? "" : "s"} ago`;
+}
+
+function PurgerStallCountAlertCard() {
+  const { data, isLoading, error } = useQuery<PurgerAlertSettingsResponse>({
+    queryKey: ["admin-purger-alert-settings"],
+    queryFn: async () => {
+      const r = await authFetch(`${API}/admin/webhook-purger-alert-settings`);
+      if (r.status === 401 || r.status === 403) {
+        throw new Error("You don't have permission to view purger alert settings.");
+      }
+      if (!r.ok) {
+        const body = await r.json().catch(() => ({}));
+        throw new Error(body?.error || `Failed to load (HTTP ${r.status}).`);
+      }
+      return r.json();
+    },
+    refetchInterval: 60_000,
+    retry: false,
+  });
+
+  const qc = useQueryClient();
+  const { toast } = useToast();
+  const [form, setForm] = useState<Partial<StallCountAlertDTO>>({});
+
+  useEffect(() => {
+    if (data) setForm({});
+  }, [data]);
+
+  const merged: StallCountAlertDTO | null = useMemo(() => {
+    if (!data?.stallCountAlert) return null;
+    return { ...data.stallCountAlert, ...form };
+  }, [data, form]);
+
+  const save = useMutation({
+    mutationFn: async (patch: Partial<StallCountAlertDTO>) => {
+      const r = await authFetch(`${API}/admin/webhook-purger-alert-settings/stall-count`, {
+        method: "PATCH",
+        headers: getAuthHeaders(),
+        body: JSON.stringify(patch),
+      });
+      if (!r.ok) throw new Error((await r.json().catch(() => ({}))).error || "Failed to save");
+      return r.json();
+    },
+    onSuccess: () => {
+      qc.invalidateQueries({ queryKey: ["admin-purger-alert-settings"] });
+      setForm({});
+      toast({ title: "Saved", description: "Stall-count alert settings updated." });
+    },
+    onError: (e: Error) => toast({ title: "Error", description: e.message, variant: "destructive" }),
+  });
+
+  if (isLoading) {
+    return <div className="h-48 bg-muted animate-pulse rounded-lg" />;
+  }
+  if (error || !merged || !data) {
+    return (
+      <Card data-testid="card-purger-stall-count-alert-error">
+        <CardHeader>
+          <CardTitle>Rolling Stall-Count Alert</CardTitle>
+          <CardDescription className="text-destructive">
+            {error instanceof Error ? error.message : "Could not load stall-count alert settings."}
+          </CardDescription>
+        </CardHeader>
+      </Card>
+    );
+  }
+
+  const state = merged.state;
+  const isAlerting = state.state === "alerting";
+  const handleSave = () => {
+    const patch: Partial<StallCountAlertDTO> = {};
+    if (form.alertEnabled !== undefined) patch.alertEnabled = form.alertEnabled;
+    if (form.threshold !== undefined) patch.threshold = form.threshold;
+    if (form.windowHours !== undefined) patch.windowHours = form.windowHours;
+    if (Object.keys(patch).length === 0) {
+      toast({ title: "No changes", description: "Nothing to save." });
+      return;
+    }
+    if (
+      patch.threshold !== undefined &&
+      (!Number.isInteger(patch.threshold) || patch.threshold < 1 || patch.threshold > 1000)
+    ) {
+      toast({ title: "Error", description: "Threshold must be an integer between 1 and 1000.", variant: "destructive" });
+      return;
+    }
+    if (
+      patch.windowHours !== undefined &&
+      (!Number.isInteger(patch.windowHours) || patch.windowHours < 1 || patch.windowHours > 7 * 24)
+    ) {
+      toast({ title: "Error", description: "Window must be an integer between 1 and 168 hours.", variant: "destructive" });
+      return;
+    }
+    save.mutate(patch);
+  };
+
+  return (
+    <Card data-testid="card-purger-stall-count-alert">
+      <CardHeader>
+        <CardTitle>Rolling Stall-Count Alert</CardTitle>
+        <CardDescription>
+          Catches the slow-burn pattern the real-time alert misses: the delivery-body purger keeps ticking, but several ticks within a rolling window stall (errored, or a gap larger than 2× the configured interval). Sends one email plus an in-app alert when the count crosses the threshold, and a recovery email once it drops back below.
+        </CardDescription>
+      </CardHeader>
+      <CardContent className="space-y-6">
+        <div
+          className={`rounded-md border px-3 py-3 ${
+            isAlerting
+              ? "border-destructive/40 bg-destructive/5"
+              : "border-emerald-300 bg-emerald-50"
+          }`}
+          data-testid="block-purger-stall-count-status"
+        >
+          <div className="flex items-start justify-between gap-3 flex-wrap">
+            <div className="flex items-center gap-2">
+              {isAlerting ? (
+                <Badge variant="destructive" data-testid="badge-purger-stall-count-state">Alerting</Badge>
+              ) : (
+                <Badge
+                  variant="outline"
+                  className="text-emerald-700 border-emerald-300"
+                  data-testid="badge-purger-stall-count-state"
+                >
+                  Healthy
+                </Badge>
+              )}
+              <span className="text-xs text-muted-foreground" data-testid="text-purger-stall-count-state-since">
+                Since {fmtAgo(state.stateSince)}
+              </span>
+            </div>
+            <div className="text-sm" data-testid="text-purger-stall-count-current">
+              <span className={`font-semibold ${isAlerting ? "text-destructive" : ""}`}>
+                {state.lastCount}
+              </span>
+              <span className="text-muted-foreground">
+                {" "}/ {state.lastThreshold || merged.threshold} stalls
+              </span>
+              <span className="text-xs text-muted-foreground">
+                {" "}in the last {state.lastWindowHours || merged.windowHours} h
+              </span>
+            </div>
+          </div>
+          <div className="mt-2 grid grid-cols-1 sm:grid-cols-2 gap-x-4 gap-y-1 text-xs text-muted-foreground">
+            <div data-testid="text-purger-stall-count-last-alert">
+              Last alert email:{" "}
+              <span className="text-foreground">{fmtAgo(state.lastAlertSentAt)}</span>
+              {state.lastAlertSentAt && (
+                <span className="ml-1">({new Date(state.lastAlertSentAt).toLocaleString()})</span>
+              )}
+            </div>
+            <div data-testid="text-purger-stall-count-last-recovery">
+              Last recovery email:{" "}
+              <span className="text-foreground">{fmtAgo(state.lastRecoverySentAt)}</span>
+              {state.lastRecoverySentAt && (
+                <span className="ml-1">({new Date(state.lastRecoverySentAt).toLocaleString()})</span>
+              )}
+            </div>
+          </div>
+        </div>
+
+        <div className="flex items-center justify-between" data-testid="toggle-purger-stall-count-enabled">
+          <div>
+            <p className="font-medium">Enable rolling stall-count alerting</p>
+            <p className="text-sm text-muted-foreground">
+              When off, the rolling count is still tracked but no email or in-app alert is raised when it crosses the threshold.
+            </p>
+          </div>
+          <Switch
+            checked={merged.alertEnabled}
+            onCheckedChange={(v) => setForm((p) => ({ ...p, alertEnabled: v }))}
+            data-testid="switch-purger-stall-count-enabled"
+          />
+        </div>
+
+        <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+          <div className="space-y-2">
+            <Label>Stall threshold (count)</Label>
+            <Input
+              type="number" min={1} max={1000}
+              value={merged.threshold}
+              onChange={(e) => setForm((p) => ({ ...p, threshold: parseInt(e.target.value || "0", 10) }))}
+              data-testid="input-purger-stall-count-threshold"
+            />
+            <p className="text-xs text-muted-foreground">
+              Alert fires when this many stalled ticks occur inside the rolling window.
+            </p>
+          </div>
+          <div className="space-y-2">
+            <Label>Rolling window (hours)</Label>
+            <Input
+              type="number" min={1} max={7 * 24}
+              value={merged.windowHours}
+              onChange={(e) => setForm((p) => ({ ...p, windowHours: parseInt(e.target.value || "0", 10) }))}
+              data-testid="input-purger-stall-count-window-hours"
+            />
+            <p className="text-xs text-muted-foreground">
+              How far back the rolling count looks. Capped at 7 days.
+            </p>
+          </div>
+        </div>
+
+        <div className="flex flex-wrap gap-2 pt-2">
+          <Button
+            onClick={handleSave}
+            disabled={save.isPending || Object.keys(form).length === 0}
+            data-testid="button-save-purger-stall-count"
+          >
+            {save.isPending ? "Saving..." : "Save settings"}
           </Button>
         </div>
       </CardContent>
