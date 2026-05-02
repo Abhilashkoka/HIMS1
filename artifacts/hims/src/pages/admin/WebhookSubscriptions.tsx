@@ -5565,6 +5565,17 @@ export default function WebhookSubscriptions() {
     updatedAt: string | null;
     deviceLabel: string | null;
   }>({ updatedAt: null, deviceLabel: null });
+  // Task #911 — the per-segment "Use prior" Undo handler is captured
+  // in the toast closure at apply-time, but the watermark it needs
+  // for the OCC `expectedUpdatedAt` keeps advancing as the apply
+  // mutation lands. A ref that mirrors the latest meta lets the Undo
+  // handler read the freshest watermark instead of the one that was
+  // current when the toast was first rendered, which would otherwise
+  // 409 against itself.
+  const defaultViewMetaRef = useRef(defaultViewMeta);
+  useEffect(() => {
+    defaultViewMetaRef.current = defaultViewMeta;
+  }, [defaultViewMeta]);
   // Reconcile server value -> local state, and run the one-shot
   // migration of the device-local default the first time this admin
   // loads the page after the server-side store rolled out. Mirrors the
@@ -6824,6 +6835,105 @@ export default function WebhookSubscriptions() {
     // control. A shorter delay (rAF) sometimes loses the race on
     // first paint right after a route transition.
     setTimeout(apply, 200);
+  }
+  // Task #911 — opt-in single-field revert. Companion to
+  // `focusToolbarField` above: that helper is non-destructive
+  // (focuses the matching toolbar control so the admin can edit it
+  // themselves), this one writes the prior value AND saves a new
+  // Default-view bundle that differs from the current one only in
+  // that single field. Mirrors the persistence path of
+  // `restoreDefaultViewHistoryEntry` (whole-bundle Restore) so the
+  // chip metadata, the OCC watermark, and the history list all
+  // reconcile through the same `setDefaultViewMut` plumbing. The
+  // Undo affordance lives in the success toast and rolls the field
+  // back through the same mutation so the recovery itself survives
+  // reload — no special-case server hop needed.
+  function applyPriorDefaultViewField(
+    field: keyof DefaultView,
+    priorValue: DefaultView[keyof DefaultView],
+    fieldLabel: string,
+  ): void {
+    // Patching a single field only makes sense when there's a live
+    // bundle to merge into. If the admin has cleared their default
+    // since the row was archived, the only honest move is to point
+    // them at the whole-bundle Restore button — patching `null` with
+    // one field would silently invent a fresh default with the other
+    // four fields blanked out.
+    if (!defaultView) {
+      toast({
+        title: `Couldn't apply ${fieldLabel}`,
+        description:
+          "Your Default view is currently cleared, so there's no bundle to patch. Use Restore on this row to bring the whole baseline back instead.",
+        variant: "destructive",
+      });
+      return;
+    }
+    const rollbackView = defaultView;
+    const patched: DefaultView = { ...defaultView, [field]: priorValue };
+    // No-op guard: if the toolbar (and live default) already match
+    // the prior value — for example two segments both render but the
+    // admin already manually reverted one — round-tripping the
+    // server would log a confusing "no changes" history row and
+    // burn an updated_at watermark for nothing.
+    if (
+      patched.subSort === defaultView.subSort &&
+      patched.minMb === defaultView.minMb &&
+      patched.minRows === defaultView.minRows &&
+      patched.subUrlQuery === defaultView.subUrlQuery &&
+      patched.pageSize === defaultView.pageSize
+    ) {
+      toast({
+        title: `${fieldLabel} already matches`,
+        description:
+          "Your Default view is already on this prior value — nothing to apply.",
+      });
+      return;
+    }
+    // Close the dialog so the toolbar update is visible (otherwise
+    // the modal sits in front of the very control the admin came
+    // here to revert) and so the focus trap doesn't fight the
+    // optimistic re-render.
+    setManageViewsOpen(false);
+    setDefaultView(patched);
+    applyDefaultView(patched);
+    setDefaultViewMut.mutate({
+      view: patched,
+      // Use the live watermark — same OCC contract as
+      // restoreDefaultViewHistoryEntry — so a concurrent edit from
+      // another tab/device is rejected with a 409 instead of
+      // silently clobbering it.
+      expectedUpdatedAt: defaultViewMeta.updatedAt ?? undefined,
+      previousView: rollbackView,
+    });
+    const t = toast({
+      title: `Reverted ${fieldLabel}`,
+      description:
+        "Just this one field is back to its prior value — your Default view has been re-saved.",
+      action: (
+        <ToastAction
+          altText={`Undo reverting ${fieldLabel}`}
+          // Read the watermark off the ref, not the closure: the
+          // apply mutation's onSuccess advances `defaultViewMeta` a
+          // few hundred ms after the toast renders, so the closure-
+          // captured value would 409 against itself when the admin
+          // clicks Undo.
+          onClick={() => {
+            t.dismiss();
+            setDefaultView(rollbackView);
+            applyDefaultView(rollbackView);
+            setDefaultViewMut.mutate({
+              view: rollbackView,
+              expectedUpdatedAt:
+                defaultViewMetaRef.current.updatedAt ?? undefined,
+              previousView: patched,
+            });
+          }}
+          data-testid={`button-undo-default-view-history-diff-segment-apply-${field}`}
+        >
+          Undo
+        </ToastAction>
+      ),
+    });
   }
   // Drag-to-reorder state for the Manage views dialog. `dragIndex` is the
   // row currently being dragged; `dragOverIndex` is the row the cursor is
@@ -16871,6 +16981,14 @@ export default function WebhookSubscriptions() {
                         field: keyof DefaultView;
                         label: string;
                         targetTestId: string | null;
+                        // Task #911 — keep the prior (archived) value
+                        // alongside the rendered label so the per-
+                        // segment "Use prior" button can patch the
+                        // live default with it without re-deriving
+                        // the value from the formatter (which is
+                        // lossy: "default" / "—" can't be parsed
+                        // back into the typed shape).
+                        priorValue: DefaultView[keyof DefaultView];
                       };
                       const diffParts: DiffSegment[] = [];
                       if (next !== null) {
@@ -16888,6 +17006,7 @@ export default function WebhookSubscriptions() {
                                 a,
                                 b,
                               ),
+                              priorValue: a,
                             });
                           }
                         }
@@ -16934,17 +17053,25 @@ export default function WebhookSubscriptions() {
                             ) : (
                               // Task #437 — each diff segment is a
                               // clickable affordance that focuses the
-                              // matching toolbar control. We keep the
-                              // outer <p> for the parent's truncate +
-                              // text-color treatment; segments whose
-                              // target control isn't in the live
-                              // toolbar (future-proofing) gracefully
-                              // degrade to a non-clickable label.
-                              // `truncate` only applies to the outer
-                              // line, and the buttons are phrasing
-                              // content so they still flow inline.
-                              <p
-                                className="text-xs text-muted-foreground truncate"
+                              // matching toolbar control. Segments
+                              // whose target control isn't in the
+                              // live toolbar (future-proofing)
+                              // gracefully degrade to a non-clickable
+                              // label.
+                              //
+                              // Task #911 — wrap with flex/flex-wrap
+                              // instead of the previous
+                              // `<p class="truncate">` (which clipped
+                              // anything past the first line behind
+                              // overflow:hidden). The new "Use prior"
+                              // button doubles each segment's width,
+                              // so a single-line clipped row would
+                              // hide the very affordance the admin
+                              // came here to use. Keeping `title`
+                              // preserves the at-a-glance hover
+                              // summary.
+                              <div
+                                className="text-xs text-muted-foreground flex flex-wrap items-center gap-x-1 gap-y-0.5"
                                 title={diffParts.map((p) => p.label).join(" · ")}
                                 data-testid={`text-default-view-history-diff-${entry.id}`}
                                 data-diff-kind="changes"
@@ -16980,9 +17107,43 @@ export default function WebhookSubscriptions() {
                                         {part.label}
                                       </span>
                                     )}
+                                    {/* Task #911 — opt-in per-segment
+                                        "Use prior" affordance. The
+                                        segment itself stays focus-
+                                        only (Task #437) so a misclick
+                                        never silently mutates a saved
+                                        Default; this small adjacent
+                                        button writes the prior value
+                                        AND saves a new Default-view
+                                        bundle that differs from the
+                                        live one only in this single
+                                        field. Hidden when the live
+                                        Default is cleared (no bundle
+                                        to patch) so admins aren't
+                                        offered an action that can
+                                        only fail. */}
+                                    {defaultView !== null && (
+                                      <button
+                                        type="button"
+                                        onClick={() =>
+                                          applyPriorDefaultViewField(
+                                            part.field,
+                                            part.priorValue,
+                                            FIELD_LABELS[part.field],
+                                          )
+                                        }
+                                        disabled={setDefaultViewMut.isPending}
+                                        className="ml-1 rounded-sm px-1 py-0 text-[10px] uppercase tracking-wide border border-dashed border-muted-foreground/40 hover:bg-muted hover:text-foreground focus:outline-none focus-visible:ring-1 focus-visible:ring-ring disabled:opacity-50 disabled:cursor-not-allowed"
+                                        title={`Revert just ${FIELD_LABELS[part.field]} to its prior value (${fmt(part.field, part.priorValue)}) and save the new Default view.`}
+                                        aria-label={`Revert ${FIELD_LABELS[part.field]} to its prior value and save`}
+                                        data-testid={`button-default-view-history-diff-segment-apply-${part.field}-${entry.id}`}
+                                      >
+                                        Use prior
+                                      </button>
+                                    )}
                                   </Fragment>
                                 ))}
-                              </p>
+                              </div>
                             )}
                           </div>
                           <Button
