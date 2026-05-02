@@ -222,6 +222,36 @@ describe("/api/admin/module-toggles PUT/DELETE", () => {
       .set("Authorization", `Bearer ${adminToken}`);
   });
 
+  it("moduleGate 403s a non-admin API request when the module is disabled org-wide", async () => {
+    // Disable patients org-wide.
+    const put = await request()
+      .put("/api/admin/module-toggles")
+      .set("Authorization", `Bearer ${adminToken}`)
+      .send({ moduleKey: "patients", branchId: null, isEnabled: false });
+    expect(put.status).toBe(200);
+
+    // Non-admin (doctor) hitting any /api/patients path now gets 403 with
+    // the MODULE_DISABLED contract code, regardless of what the route's
+    // own RBAC would have returned. This is the route-edge enforcement
+    // the architect's review required.
+    const blocked = await request()
+      .get("/api/patients")
+      .set("Authorization", `Bearer ${doctorToken}`);
+    expect(blocked.status).toBe(403);
+    expect(blocked.body).toMatchObject({ error: "MODULE_DISABLED", moduleKey: "patients" });
+
+    // Admins always pass the gate so they can re-enable / administer.
+    const adminThrough = await request()
+      .get("/api/patients")
+      .set("Authorization", `Bearer ${adminToken}`);
+    expect(adminThrough.status).not.toBe(403);
+
+    // Cleanup.
+    await request()
+      .delete(`/api/admin/module-toggles?moduleKey=patients`)
+      .set("Authorization", `Bearer ${adminToken}`);
+  });
+
   it("DELETE for the org row reverts to the registry default (enabled)", async () => {
     const del = await request()
       .delete(`/api/admin/module-toggles?moduleKey=${TEST_MODULE}`)

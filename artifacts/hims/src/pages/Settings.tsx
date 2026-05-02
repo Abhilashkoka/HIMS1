@@ -48,7 +48,7 @@ interface NotificationPrefs {
 }
 
 function MyNotificationPreferences() {
-  const { isAuthenticated } = useAuth();
+  const { isAuthenticated, hasRole } = useAuth();
   const { toast } = useToast();
   const [prefs, setPrefs] = useState<NotificationPrefs | null>(null);
   const [savingFollowup, setSavingFollowup] = useState(false);
@@ -319,6 +319,12 @@ export default function Settings() {
   const updateSettings = useUpdateSettings();
   const queryClient = useQueryClient();
   const { toast } = useToast();
+  const { hasRole: settingsHasRole } = useAuth();
+  // Per Task #943: only Org Admin / Super Admin may see (or open) the
+  // Modules toggle tab. The page itself also renders a Restricted card
+  // for deep-link safety, but the trigger is hidden so non-admins never
+  // see the option in the Settings tab strip.
+  const canManageModules = settingsHasRole("org_admin", "super_admin");
 
   const [form, setForm] = useState<Record<string, unknown>>({});
 
@@ -424,10 +430,12 @@ export default function Settings() {
             <ClipboardList className="h-3.5 w-3.5 mr-1.5" />
             Procedure Masters
           </TabsTrigger>
-          <TabsTrigger value="modules" className="text-xs" data-testid="tab-modules">
-            <Power className="h-3.5 w-3.5 mr-1.5" />
-            Modules
-          </TabsTrigger>
+          {canManageModules && (
+            <TabsTrigger value="modules" className="text-xs" data-testid="tab-modules">
+              <Power className="h-3.5 w-3.5 mr-1.5" />
+              Modules
+            </TabsTrigger>
+          )}
         </TabsList>
 
         <TabsContent value="organization">

@@ -3,6 +3,7 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { Toaster } from "@/components/ui/toaster";
 import { TooltipProvider } from "@/components/ui/tooltip";
 import { Layout } from "@/components/layout/Layout";
+import { ModuleGate } from "@/components/ModuleGate";
 import { AuthProvider, useAuth } from "@/contexts/AuthContext";
 import { AppearanceProvider } from "@/contexts/AppearanceContext";
 import { BranchProvider } from "@/contexts/BranchContext";
@@ -100,6 +101,7 @@ function ProtectedRoutes() {
       <Route path="/mobile" component={Mobile} />
       <Route>
         <Layout>
+          <ModuleGate>
           <Switch>
             <Route path="/" component={Dashboard} />
             <Route path="/patients" component={Patients} />
@@ -164,6 +166,7 @@ function ProtectedRoutes() {
             <Route path="/settings" component={Settings} />
             <Route component={NotFound} />
           </Switch>
+          </ModuleGate>
         </Layout>
       </Route>
     </Switch>

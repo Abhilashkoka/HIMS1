@@ -98,6 +98,7 @@ import brandingRouter from "./branding";
 import crmRouter from "./crm";
 import paymentsRouter from "./payments";
 import moduleTogglesRouter from "./module-toggles";
+import { moduleGate } from "../middleware/module-gate";
 
 const router: IRouter = Router();
 
@@ -112,7 +113,15 @@ router.use(paymentsRouter);
 
 router.use(authRouter);
 router.use(adminRouter);
+router.use(moduleTogglesRouter);
 router.use(healthRouter);
+
+// Module on/off enforcement (Task #943). Mounted AFTER the routers that
+// must always be reachable (payments webhooks, auth, admin including
+// /admin/module-toggles itself, health) so admins can still manage and
+// re-enable disabled modules. For any module-scoped path the middleware
+// 403s non-admin callers when the module is disabled for their branch.
+router.use(moduleGate);
 router.use(casesRouter);
 router.use(otRouter);
 router.use(patientsRouter);
@@ -207,5 +216,4 @@ router.use(vendorPortalRouter);
 router.use(inventoryAiRouter);
 router.use(rbacRouter);
 router.use(crmRouter);
-router.use(moduleTogglesRouter);
 export default router;
