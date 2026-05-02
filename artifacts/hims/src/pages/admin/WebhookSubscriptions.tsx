@@ -5864,6 +5864,17 @@ export default function WebhookSubscriptions() {
     // and surface the same compare-and-pick modal the saved-view chip
     // uses.
     mutationFn: async (
+      // Input contract — DO NOT pass a bare DefaultView here. The body
+      // we PUT spreads `input.view` and tacks on `expectedUpdatedAt`,
+      // so a bare view ends up sending `{ expectedUpdatedAt: undefined }`
+      // (i.e. an empty body) and the server's PUT handler treats every
+      // missing field as "leave as-is" → silent no-op (Task #371). All
+      // seven call sites in this file have been audited (Task #454)
+      // and pass `{ view, expectedUpdatedAt?, previousView? }`. New
+      // call sites must follow the same shape; the e2e specs in
+      // `webhook-subs-default-view-history*.spec.ts` poll the live
+      // default row in the DB after each mutation precisely to catch
+      // a regression to the empty-body bug.
       input: {
         view: DefaultView;
         expectedUpdatedAt?: string;

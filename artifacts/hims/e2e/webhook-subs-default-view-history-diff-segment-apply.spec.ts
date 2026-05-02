@@ -324,9 +324,81 @@ test("clicking Use prior on a single segment patches that one field, persists a 
 
   // (c) The success toast carries an Undo affordance — proves the
   //     recovery path the task spec required is wired up.
-  await expect(
-    page.getByTestId("button-undo-default-view-history-diff-segment-apply-subUrlQuery"),
-  ).toBeVisible({ timeout: 5_000 });
+  const undoBtn = page.getByTestId(
+    "button-undo-default-view-history-diff-segment-apply-subUrlQuery",
+  );
+  await expect(undoBtn).toBeVisible({ timeout: 5_000 });
+
+  // (c.1) Task #454 — clicking Undo must actually roll the live
+  //     default back to the pre-apply value (BUNDLE_B.url) via a
+  //     fresh PUT with the rollback bundle. This catches the same
+  //     "popular helper called with the wrong shape → empty body
+  //     → silent server no-op" bug pattern Task #371 fixed on the
+  //     Restore button: if the Undo handler ever regressed to
+  //     `setDefaultViewMut.mutate(rollbackView)` (bare view) the
+  //     server would receive `{ expectedUpdatedAt: ... }` only and
+  //     the live default would still read BUNDLE_A.url after the
+  //     PUT, even though the toolbar optimistically snapped back.
+  //     We assert against the DB row directly so the assertion
+  //     can't be satisfied by the optimistic local rollback alone.
+  const undoPutResp = page.waitForResponse(
+    (r) =>
+      r.url().includes("/public-api/webhooks/default-view")
+      && !r.url().includes("/history")
+      && r.request().method() === "PUT",
+    { timeout: 10_000 },
+  );
+  await undoBtn.click();
+  expect((await undoPutResp).status()).toBe(200);
+
+  // Toolbar URL input snaps back to BUNDLE_B (the rollback view).
+  await expect(urlInput).toHaveValue(BUNDLE_B.url);
+
+  // The live default in the DB is now BUNDLE_B again — proves the
+  // Undo PUT carried the rollback bundle, not an empty body.
+  await expect.poll(
+    async () => {
+      const r = await q<{ sub_url_query: string }>(
+        `SELECT sub_url_query FROM webhook_default_views
+         WHERE org_id = $1 AND user_id = $2`,
+        [fixtures.orgId, fixtures.userId],
+      );
+      return r[0]?.sub_url_query;
+    },
+    { timeout: 10_000 },
+  ).toBe(BUNDLE_B.url);
+
+  // Re-apply BUNDLE_A's url segment so the rest of the test (the
+  // reload + persistence assertions below) continues to verify the
+  // patched-default state it was written for. Open the dialog
+  // again, wait for history, click "Use prior" on subUrlQuery a
+  // second time. The history list now has TWO rows because the
+  // Undo PUT archived the patched default — pick the row that
+  // still carries BUNDLE_A's url-needle to drive the apply.
+  const reopenHistoryResp = page.waitForResponse(
+    (r) =>
+      r.url().includes("/public-api/webhooks/default-view/history")
+      && r.request().method() === "GET",
+    { timeout: 10_000 },
+  );
+  await page.getByTestId("button-manage-saved-views").click();
+  expect((await reopenHistoryResp).status()).toBe(200);
+  const replayApply = page
+    .getByTestId("block-default-view-history")
+    .locator(
+      `[data-testid$="-subUrlQuery-${firstRowId}"][data-testid^="button-default-view-history-diff-segment-apply-"]`,
+    );
+  await expect(replayApply).toBeVisible({ timeout: 10_000 });
+  const replayPutResp = page.waitForResponse(
+    (r) =>
+      r.url().includes("/public-api/webhooks/default-view")
+      && !r.url().includes("/history")
+      && r.request().method() === "PUT",
+    { timeout: 10_000 },
+  );
+  await replayApply.click();
+  expect((await replayPutResp).status()).toBe(200);
+  await expect(urlInput).toHaveValue(BUNDLE_A.url);
 
   // (d) Server's live default is now the patched bundle (BUNDLE_A
   //     url + BUNDLE_B sort), and updated_at advanced.
