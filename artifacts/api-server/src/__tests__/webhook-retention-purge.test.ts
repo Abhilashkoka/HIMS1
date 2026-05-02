@@ -37,10 +37,16 @@ const adminAlertCalls: Array<{ kind: "upsert" | "resolve"; code: string }> = [];
 // to the env var / compiled default exactly like before.
 let purgeSettings: {
   delivery_body_batch_override: number | null;
+  // Task #270 — singleton row also carries the admin override for
+  // the soft-warning bytes-held threshold. null means "fall through
+  // to the env var (or 0 / disabled)" — keeps the existing tests
+  // behaviorally identical.
+  body_bytes_warn_override: number | null;
   updated_at: Date | null;
   updated_by: number | null;
 } = {
   delivery_body_batch_override: null,
+  body_bytes_warn_override: null,
   updated_at: null,
   updated_by: null,
 };
@@ -242,10 +248,19 @@ vi.mock("@workspace/db", () => ({
       if (text.includes("insert into webhook_purge_settings")) {
         const override = params[0];
         const updatedBy = params[1];
+        // Both Task #255 (batch override) and Task #270 (bytes-warn
+        // override) write to the same singleton row through INSERT …
+        // ON CONFLICT, but they each write a different column —
+        // disambiguate by the column name in the SQL text so we
+        // don't clobber the unrelated knob on every PATCH.
+        const isBytesWarn = text.includes("body_bytes_warn_override");
         purgeSettings = {
-          delivery_body_batch_override: override == null
-            ? null
-            : Number(override),
+          delivery_body_batch_override: isBytesWarn
+            ? purgeSettings.delivery_body_batch_override
+            : (override == null ? null : Number(override)),
+          body_bytes_warn_override: isBytesWarn
+            ? (override == null ? null : Number(override))
+            : purgeSettings.body_bytes_warn_override,
           updated_at: new Date(),
           updated_by: updatedBy == null ? null : Number(updatedBy),
         };
@@ -255,6 +270,7 @@ vi.mock("@workspace/db", () => ({
         return {
           rows: [{
             delivery_body_batch_override: purgeSettings.delivery_body_batch_override,
+            body_bytes_warn_override: purgeSettings.body_bytes_warn_override,
             updated_at: purgeSettings.updated_at,
             updated_by: purgeSettings.updated_by,
           }],
@@ -302,6 +318,12 @@ import {
   DEFAULT_WEBHOOK_DELIVERY_BODY_PURGE_BATCH,
   MIN_DELIVERY_BODY_PURGE_BATCH,
   MAX_DELIVERY_BODY_PURGE_BATCH,
+  getBytesHeldWarnThresholdSetting,
+  setBytesHeldWarnOverride,
+  InvalidBytesHeldWarnOverrideError,
+  _resetBytesHeldWarnOverrideCacheForTests,
+  MIN_BODY_BYTES_WARN_OVERRIDE,
+  MAX_BODY_BYTES_WARN_OVERRIDE,
 } from "../services/public-api/webhooks";
 
 function seed(daysAgo: number, hasBody = true): Delivery {
@@ -330,11 +352,14 @@ beforeEach(() => {
   failNextPurge = false;
   purgeSettings = {
     delivery_body_batch_override: null,
+    body_bytes_warn_override: null,
     updated_at: null,
     updated_by: null,
   };
   _resetDeliveryBodyPurgeBatchCacheForTests();
+  _resetBytesHeldWarnOverrideCacheForTests();
   delete process.env["WEBHOOK_DELIVERY_BODY_PURGE_BATCH"];
+  delete process.env["WEBHOOK_DELIVERY_BODY_BYTES_WARN"];
 });
 
 describe("purgeOldDeliveryBodies", () => {
@@ -783,5 +808,93 @@ describe("delivery body purge batch override", () => {
     await setDeliveryBodyPurgeBatchOverride({ override: 2500, actorUserId: 1 });
     const history = await getDeliveryBodyPurgeHistory();
     expect(history.batchCap).toBe(2500);
+  });
+});
+
+// Task #270 — admin-editable soft-warning threshold (in bytes) for
+// the un-purged response body + header storage held by the
+// webhook_deliveries table. The override lives on the same
+// singleton webhook_purge_settings row as the batch cap and falls
+// back to the WEBHOOK_DELIVERY_BODY_BYTES_WARN env var when unset
+// so the env keeps acting as the seed default for backward compat.
+describe("delivery body bytes-held warn threshold override", () => {
+  it("falls back to 0 (disabled) when no override and no env var are set", async () => {
+    const setting = await getBytesHeldWarnThresholdSetting();
+    expect(setting.override).toBeNull();
+    expect(setting.envValue).toBe(0);
+    expect(setting.effective).toBe(0);
+    expect(setting.min).toBe(MIN_BODY_BYTES_WARN_OVERRIDE);
+    expect(setting.max).toBe(MAX_BODY_BYTES_WARN_OVERRIDE);
+  });
+
+  it("prefers the env var when no admin override is set", async () => {
+    process.env["WEBHOOK_DELIVERY_BODY_BYTES_WARN"] = "5000000";
+    const setting = await getBytesHeldWarnThresholdSetting();
+    expect(setting.envValue).toBe(5_000_000);
+    expect(setting.override).toBeNull();
+    expect(setting.effective).toBe(5_000_000);
+  });
+
+  it("prefers the admin override over the env var", async () => {
+    process.env["WEBHOOK_DELIVERY_BODY_BYTES_WARN"] = "5000000";
+    const setting = await setBytesHeldWarnOverride({
+      override: 12_345_678,
+      actorUserId: 7,
+    });
+    expect(setting.override).toBe(12_345_678);
+    expect(setting.envValue).toBe(5_000_000);
+    expect(setting.effective).toBe(12_345_678);
+    expect(setting.updatedBy).toBe(7);
+    expect(setting.updatedAt).not.toBeNull();
+  });
+
+  it("clears the override when null is passed in", async () => {
+    process.env["WEBHOOK_DELIVERY_BODY_BYTES_WARN"] = "5000000";
+    await setBytesHeldWarnOverride({ override: 99_999_999, actorUserId: 1 });
+    let setting = await getBytesHeldWarnThresholdSetting();
+    expect(setting.override).toBe(99_999_999);
+    setting = await setBytesHeldWarnOverride({ override: null, actorUserId: 1 });
+    expect(setting.override).toBeNull();
+    // Cleared override should reveal the env var again.
+    expect(setting.effective).toBe(5_000_000);
+  });
+
+  it("rejects values outside the [MIN, MAX] window", async () => {
+    await expect(
+      setBytesHeldWarnOverride({ override: MIN_BODY_BYTES_WARN_OVERRIDE - 1 }),
+    ).rejects.toBeInstanceOf(InvalidBytesHeldWarnOverrideError);
+    await expect(
+      setBytesHeldWarnOverride({ override: MAX_BODY_BYTES_WARN_OVERRIDE + 1 }),
+    ).rejects.toBeInstanceOf(InvalidBytesHeldWarnOverrideError);
+    await expect(
+      setBytesHeldWarnOverride({ override: 1024.5 }),
+    ).rejects.toBeInstanceOf(InvalidBytesHeldWarnOverrideError);
+  });
+
+  it("surfaces the resolved threshold on the retention-stats payload", async () => {
+    process.env["WEBHOOK_DELIVERY_BODY_BYTES_WARN"] = "5000000";
+    // The retention-stats reader is keyed by orgId — the in-memory
+    // mock ignores org joins so any number works, but match the
+    // service signature so the call typechecks.
+    let stats = await getDeliveryBodyRetentionStats(1);
+    expect(stats.bytesHeldWarnThreshold).toBe(5_000_000);
+    await setBytesHeldWarnOverride({ override: 7_777_777, actorUserId: 1 });
+    stats = await getDeliveryBodyRetentionStats(1);
+    // The override should win on the very next stats fetch — that's
+    // the whole point of dropping the redeploy requirement.
+    expect(stats.bytesHeldWarnThreshold).toBe(7_777_777);
+  });
+
+  it("does not clobber the unrelated batch-cap override on the same row", async () => {
+    // PATCH the batch cap first, then PATCH the bytes-warn override.
+    // Both knobs share the singleton webhook_purge_settings row but
+    // independent columns — the second write must not reset the
+    // first.
+    await setDeliveryBodyPurgeBatchOverride({ override: 4321, actorUserId: 1 });
+    await setBytesHeldWarnOverride({ override: 9_999_999, actorUserId: 1 });
+    const batch = await getDeliveryBodyPurgeBatchSetting();
+    const warn = await getBytesHeldWarnThresholdSetting();
+    expect(batch.override).toBe(4321);
+    expect(warn.override).toBe(9_999_999);
   });
 });

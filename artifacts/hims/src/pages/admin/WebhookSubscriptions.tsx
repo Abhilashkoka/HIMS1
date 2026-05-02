@@ -9485,6 +9485,122 @@ export default function WebhookSubscriptions() {
     },
   });
 
+  // Task #270 — admin-editable soft-warning threshold (in bytes) for
+  // the un-purged response body + header storage. Mirrors the
+  // purge-batch setting pattern: GET surfaces the resolved value plus
+  // the override / env / 0 (disabled) precedence so the editor can
+  // show "would fall back to N" when the override is cleared. PATCH
+  // body is `{ override: number | null }`. The stats card invalidates
+  // the retention-stats query on save so the warn badge / banner
+  // re-evaluates immediately without waiting for the next refetch.
+  const bytesWarnSettingQuery = useQuery<{
+    effective: number;
+    override: number | null;
+    envValue: number;
+    min: number;
+    max: number;
+    updatedAt: string | null;
+    updatedBy: number | null;
+  }>({
+    queryKey: ["public-api-webhook-bytes-warn-threshold-setting"],
+    queryFn: () => jsonFetch("/public-api/webhooks/bytes-warn-threshold-setting"),
+    enabled: isOrgAdmin,
+    refetchInterval: 60_000,
+  });
+
+  // Local input state for the bytes-warn editor. The value is a
+  // number-of-units (e.g. 5) and the unit is selected separately
+  // (B / KB / MB / GB) so admins can type in human-friendly amounts.
+  // We bytes-multiply only when calling the mutation; everything else
+  // (validation, placeholder fallback, clear-to-default) stays in the
+  // displayed unit so the input doesn't jitter between unit changes.
+  const [bytesWarnInput, setBytesWarnInput] = useState<string>("");
+  const [bytesWarnUnit, setBytesWarnUnit] = useState<"B" | "KB" | "MB" | "GB">("MB");
+  const [bytesWarnInputDirty, setBytesWarnInputDirty] = useState(false);
+
+  // Mirror the server-side override into the input whenever the
+  // query refreshes — but only when the admin hasn't started typing,
+  // so a refetch never clobbers an in-progress edit. Picks the
+  // largest unit that still represents the override as a whole
+  // number so the displayed value is the most readable form.
+  useEffect(() => {
+    if (bytesWarnInputDirty) return;
+    const override = bytesWarnSettingQuery.data?.override;
+    if (override == null) {
+      setBytesWarnInput("");
+      return;
+    }
+    if (override % (1024 * 1024 * 1024) === 0) {
+      setBytesWarnUnit("GB");
+      setBytesWarnInput(String(override / (1024 * 1024 * 1024)));
+    } else if (override % (1024 * 1024) === 0) {
+      setBytesWarnUnit("MB");
+      setBytesWarnInput(String(override / (1024 * 1024)));
+    } else if (override % 1024 === 0) {
+      setBytesWarnUnit("KB");
+      setBytesWarnInput(String(override / 1024));
+    } else {
+      setBytesWarnUnit("B");
+      setBytesWarnInput(String(override));
+    }
+  }, [bytesWarnSettingQuery.data?.override, bytesWarnInputDirty]);
+
+  const bytesWarnSettingMut = useMutation<
+    {
+      effective: number;
+      override: number | null;
+      envValue: number;
+      min: number;
+      max: number;
+      updatedAt: string | null;
+      updatedBy: number | null;
+    },
+    Error,
+    { override: number | null }
+  >({
+    mutationFn: (body) =>
+      jsonFetch("/public-api/webhooks/bytes-warn-threshold-setting", {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(body),
+      }),
+    onSuccess: (data) => {
+      // Prime the cache before invalidation so the editor stops
+      // showing the old override for a frame.
+      qc.setQueryData(
+        ["public-api-webhook-bytes-warn-threshold-setting"],
+        data,
+      );
+      setBytesWarnInputDirty(false);
+      // The retention card's bytes-held badge / banner reads the
+      // resolved threshold from /retention-stats — refetch it so the
+      // warning re-evaluates immediately on save instead of waiting
+      // up to 30s for the next polling refetch.
+      qc.invalidateQueries({
+        queryKey: ["public-api-webhook-retention-stats"],
+      });
+      qc.invalidateQueries({
+        queryKey: ["public-api-webhook-bytes-warn-threshold-setting"],
+      });
+      toast({
+        title: "Bytes-held warning updated",
+        description:
+          data.override == null
+            ? data.envValue > 0
+              ? `Override cleared — warning fires at ~${formatBytes(data.envValue)} (env fallback).`
+              : "Override cleared — warning is disabled (no env fallback set)."
+            : `Warning fires at ~${formatBytes(data.effective)}.`,
+      });
+    },
+    onError: (e) => {
+      toast({
+        title: "Couldn't update warning threshold",
+        description: e.message ?? "Unknown error",
+        variant: "destructive",
+      });
+    },
+  });
+
   // Recent shared-view-events prune ticks (Task #365). Mirrors the
   // delivery-body purgeHistoryQuery above so the shared-view sub-card
   // can render the same multi-tick trend chart and admins can spot a
@@ -9948,6 +10064,196 @@ export default function WebhookSubscriptions() {
                   </div>
                 </div>
               </div>
+              {/*
+                Task #270 — admin-editable bytes-held warning
+                threshold. Sits inside the retention card so the
+                input is visible right next to the stat it governs
+                ("Storage held by un-purged bodies"). Save invalidates
+                the retention-stats query so the badge / banner
+                re-evaluates immediately without waiting for the next
+                30s polling refetch. Org/super admins only — same gate
+                as the per-tick batch cap editor lower in the card.
+              */}
+              {isOrgAdmin
+                ? (() => {
+                    const setting = bytesWarnSettingQuery.data;
+                    const min = setting?.min ?? 1024;
+                    const max = setting?.max ?? 1_000_000_000_000_000;
+                    // Fallback chain shown in the placeholder + helper
+                    // text. Env value of 0 means "feature disabled" —
+                    // surface that explicitly so an admin clearing
+                    // the override knows the warning will go silent.
+                    const envValue = setting?.envValue ?? 0;
+                    const unitMul = bytesWarnUnit === "B"
+                      ? 1
+                      : bytesWarnUnit === "KB"
+                        ? 1024
+                        : bytesWarnUnit === "MB"
+                          ? 1024 * 1024
+                          : 1024 * 1024 * 1024;
+                    const trimmed = bytesWarnInput.trim();
+                    // Empty input means "clear override"; otherwise
+                    // we parse, multiply by the selected unit, and
+                    // validate against the [min, max] bounds. Floats
+                    // are rejected at the unit level (e.g. "0.5 KB"
+                    // → 512, accepted) only after multiplication so
+                    // the displayed unit doesn't constrain the
+                    // achievable byte values. Decimal results that
+                    // aren't integers fail the integer check below.
+                    let parsedBytes: number | null = null;
+                    let parsedValid = true;
+                    if (trimmed === "") {
+                      parsedBytes = null;
+                    } else {
+                      const n = Number(trimmed);
+                      if (!Number.isFinite(n) || n <= 0) {
+                        parsedValid = false;
+                      } else {
+                        const bytes = n * unitMul;
+                        if (
+                          !Number.isInteger(bytes)
+                          || bytes < min
+                          || bytes > max
+                        ) {
+                          parsedValid = false;
+                        } else {
+                          parsedBytes = bytes;
+                        }
+                      }
+                    }
+                    const currentOverride = setting?.override ?? null;
+                    const hasChange = parsedBytes !== currentOverride;
+                    const canReset = currentOverride !== null
+                      && !bytesWarnSettingMut.isPending;
+                    const canSave = parsedValid
+                      && hasChange
+                      && !bytesWarnSettingMut.isPending;
+                    return (
+                      <div
+                        className="mt-4 rounded-md border bg-muted/20 p-3 space-y-2"
+                        data-testid="block-bytes-warn-editor"
+                      >
+                        <div className="flex items-baseline justify-between gap-2 flex-wrap">
+                          <div className="text-sm font-medium">
+                            Bytes-held warning threshold
+                          </div>
+                          <div
+                            className="text-xs text-muted-foreground"
+                            data-testid="text-bytes-warn-effective"
+                          >
+                            {setting?.effective && setting.effective > 0 ? (
+                              <>
+                                Warning fires at{" "}
+                                <strong className="text-foreground">
+                                  ~{formatBytes(setting.effective)}
+                                </strong>
+                                {setting?.override == null
+                                  ? " (env fallback)"
+                                  : " (admin override)"}
+                              </>
+                            ) : (
+                              <>
+                                Warning is{" "}
+                                <strong className="text-foreground">disabled</strong>
+                                {" "}— set an override to enable it.
+                              </>
+                            )}
+                          </div>
+                        </div>
+                        <div className="flex items-center gap-2 flex-wrap">
+                          <Label
+                            htmlFor="input-bytes-warn-override"
+                            className="text-xs text-muted-foreground"
+                          >
+                            Override
+                          </Label>
+                          <Input
+                            id="input-bytes-warn-override"
+                            type="number"
+                            inputMode="decimal"
+                            min={0}
+                            step="any"
+                            placeholder={
+                              envValue > 0
+                                ? `fallback ~${formatBytes(envValue)}`
+                                : "disabled when cleared"
+                            }
+                            className="h-8 w-32"
+                            value={bytesWarnInput}
+                            disabled={
+                              !setting || bytesWarnSettingMut.isPending
+                            }
+                            onChange={(e) => {
+                              setBytesWarnInput(e.target.value);
+                              setBytesWarnInputDirty(true);
+                            }}
+                            data-testid="input-bytes-warn-override"
+                          />
+                          <Select
+                            value={bytesWarnUnit}
+                            onValueChange={(v) => {
+                              setBytesWarnUnit(v as "B" | "KB" | "MB" | "GB");
+                              setBytesWarnInputDirty(true);
+                            }}
+                            disabled={
+                              !setting || bytesWarnSettingMut.isPending
+                            }
+                          >
+                            <SelectTrigger
+                              className="h-8 w-20"
+                              data-testid="select-bytes-warn-unit"
+                            >
+                              <SelectValue />
+                            </SelectTrigger>
+                            <SelectContent>
+                              <SelectItem value="B">B</SelectItem>
+                              <SelectItem value="KB">KB</SelectItem>
+                              <SelectItem value="MB">MB</SelectItem>
+                              <SelectItem value="GB">GB</SelectItem>
+                            </SelectContent>
+                          </Select>
+                          <Button
+                            type="button"
+                            size="sm"
+                            onClick={() =>
+                              bytesWarnSettingMut.mutate({ override: parsedBytes })
+                            }
+                            disabled={!canSave}
+                            data-testid="button-bytes-warn-save"
+                          >
+                            Save
+                          </Button>
+                          <Button
+                            type="button"
+                            size="sm"
+                            variant="outline"
+                            onClick={() => {
+                              setBytesWarnInput("");
+                              setBytesWarnInputDirty(false);
+                              bytesWarnSettingMut.mutate({ override: null });
+                            }}
+                            disabled={!canReset}
+                            data-testid="button-bytes-warn-reset"
+                          >
+                            Reset to default
+                          </Button>
+                          <span className="text-xs text-muted-foreground">
+                            {formatBytes(min)}–{formatBytes(max)}
+                          </span>
+                        </div>
+                        {!parsedValid ? (
+                          <p
+                            className="text-xs text-destructive"
+                            data-testid="text-bytes-warn-error"
+                          >
+                            Value must resolve to a whole number of bytes between{" "}
+                            {formatBytes(min)} and {formatBytes(max)}.
+                          </p>
+                        ) : null}
+                      </div>
+                    );
+                  })()
+                : null}
             </div>
           ) : null}
           {retentionQuery.data &&

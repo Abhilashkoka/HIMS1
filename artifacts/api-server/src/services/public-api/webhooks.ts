@@ -580,6 +580,17 @@ export async function bootstrapWebhooks(): Promise<void> {
     );
     INSERT INTO webhook_purge_settings (id) VALUES (1)
       ON CONFLICT (id) DO NOTHING;
+    -- Task #270 — admin-editable override for the soft-warning
+    -- threshold (in bytes) on un-purged response body + header
+    -- storage. Previously the only knob was the
+    -- WEBHOOK_DELIVERY_BODY_BYTES_WARN env var, which required a
+    -- redeploy to tweak. Stored in the same singleton settings row
+    -- as the purge-batch override so a single GET / PATCH can
+    -- surface every retention knob the page exposes. Nullable so an
+    -- unset override falls through to the env var (or the
+    -- compiled-in "feature off" default).
+    ALTER TABLE webhook_purge_settings
+      ADD COLUMN IF NOT EXISTS body_bytes_warn_override BIGINT;
   `);
 
   // Functional index on auth_branches(lower(name)) — companion to the
@@ -2906,11 +2917,228 @@ export async function setDeliveryBodyPurgeBatchOverride(opts: {
 // raised so it shows up in the alert digest. 0 / unset disables the
 // feature entirely. Hard ceiling at ~1 PB so a misconfigured env can't
 // silently overflow Number arithmetic later.
-function readBytesHeldWarnThreshold(): number {
+//
+// Task #270 — the resolver is now `resolveBytesHeldWarnThreshold()`
+// (async) which prefers an admin override stored in
+// webhook_purge_settings, falling back to this env reader and finally
+// to 0 (feature disabled). The env reader is exported as
+// readBytesHeldWarnThresholdEnv so the GET endpoint can surface the
+// fallback chain to the editor.
+export function readBytesHeldWarnThresholdEnv(): number {
   const raw = process.env["WEBHOOK_DELIVERY_BODY_BYTES_WARN"];
   const n = Number(raw);
   if (!Number.isFinite(n) || n <= 0) return 0;
   return Math.min(Math.floor(n), Number.MAX_SAFE_INTEGER);
+}
+
+// Bounds for the admin-editable override. Lower bound matches the
+// smallest sensible warning (~1 KB — anything smaller fires
+// constantly on a healthy system); upper bound at 1 PB caps the
+// arithmetic so a malformed PATCH can't overflow Number math.
+export const MIN_BODY_BYTES_WARN_OVERRIDE = 1024;
+export const MAX_BODY_BYTES_WARN_OVERRIDE = 1_000_000_000_000_000; // 1 PB
+
+// Mirrors the purge-batch override cache pattern — short TTL so
+// admin tweaks take effect well within the next purge tick without
+// hammering the DB on the hot reconcile path. 30s aligns with the
+// purge-batch cache so both knobs respond on the same cadence.
+//
+// Multi-replica note: the cache is per-process. The replica that
+// served the PATCH gets the new value on the very next call (the
+// setter clears its own cache). Other replicas pick it up within
+// the TTL — typically <= 30s. Acceptable for an alerting threshold
+// that's evaluated once per purge tick (default 6h), but worth
+// documenting for operators who expect globally-immediate effect.
+const BYTES_WARN_OVERRIDE_CACHE_TTL_MS = 30_000;
+let bytesWarnOverrideCache: { value: number | null; loadedAt: number } | null = null;
+
+/**
+ * Test-only: clear the cached override so a unit test can flip the
+ * stored value and observe the next read pick it up immediately.
+ */
+export function _resetBytesHeldWarnOverrideCacheForTests(): void {
+  bytesWarnOverrideCache = null;
+}
+
+async function readBytesHeldWarnOverride(): Promise<number | null> {
+  const now = Date.now();
+  if (
+    bytesWarnOverrideCache !== null
+    && now - bytesWarnOverrideCache.loadedAt < BYTES_WARN_OVERRIDE_CACHE_TTL_MS
+  ) {
+    return bytesWarnOverrideCache.value;
+  }
+  try {
+    const r = await db.execute(sql`
+      SELECT body_bytes_warn_override
+        FROM webhook_purge_settings
+        WHERE id = 1
+    `);
+    const row = (r as unknown as {
+      rows: { body_bytes_warn_override: number | string | null }[];
+    }).rows[0];
+    const raw = row?.body_bytes_warn_override;
+    let value: number | null = null;
+    if (raw !== null && raw !== undefined) {
+      const n = Number(raw);
+      if (Number.isFinite(n) && n > 0) {
+        // Defensive clamp matches the PATCH validator. A hand-edited
+        // row could fall outside the declared window — keep the
+        // resolver honest so the alerting path can never see a 0 or
+        // a value larger than the declared upper bound.
+        value = Math.min(
+          Math.max(Math.floor(n), MIN_BODY_BYTES_WARN_OVERRIDE),
+          MAX_BODY_BYTES_WARN_OVERRIDE,
+        );
+      }
+    }
+    bytesWarnOverrideCache = { value, loadedAt: now };
+    return value;
+  } catch (e) {
+    // Best-effort: a fresh deployment that hasn't yet bootstrapped
+    // the table, or a transient DB blip, must not break the alert
+    // path. Fall back to the env var.
+    console.error("[Webhooks] failed to read bytes-warn override:", e);
+    return null;
+  }
+}
+
+/**
+ * Resolve the effective soft-warning threshold (in bytes) the
+ * reconcile path and the retention-stats payload should use.
+ * Precedence: admin override (if set) → env var → 0 (feature off).
+ */
+export async function resolveBytesHeldWarnThreshold(): Promise<number> {
+  const override = await readBytesHeldWarnOverride();
+  if (override !== null) return override;
+  return readBytesHeldWarnThresholdEnv();
+}
+
+export interface BytesHeldWarnThresholdSetting {
+  /** The threshold (in bytes) the alerting/UI path will use. 0 when disabled. */
+  effective: number;
+  /** Admin override stored in the DB, or null when unset. */
+  override: number | null;
+  /** Resolved env var value (after clamping), or 0 when unset/invalid. */
+  envValue: number;
+  /** Min/max bounds the editor and resolver enforce on overrides. */
+  min: number;
+  max: number;
+  /** When the override was last written (ISO), or null if never. */
+  updatedAt: string | null;
+  /** Auth user id of the last admin to write the override, or null. */
+  updatedBy: number | null;
+}
+
+export async function getBytesHeldWarnThresholdSetting(): Promise<BytesHeldWarnThresholdSetting> {
+  await bootstrapWebhooks();
+  const r = await db.execute(sql`
+    SELECT body_bytes_warn_override, updated_at, updated_by
+      FROM webhook_purge_settings
+      WHERE id = 1
+  `);
+  const row = (r as unknown as {
+    rows: {
+      body_bytes_warn_override: number | string | null;
+      updated_at: string | Date | null;
+      updated_by: number | string | null;
+    }[];
+  }).rows[0];
+  let override: number | null = null;
+  if (row?.body_bytes_warn_override != null) {
+    const n = Number(row.body_bytes_warn_override);
+    if (Number.isFinite(n) && n > 0) {
+      override = Math.min(
+        Math.max(Math.floor(n), MIN_BODY_BYTES_WARN_OVERRIDE),
+        MAX_BODY_BYTES_WARN_OVERRIDE,
+      );
+    }
+  }
+  const envValue = readBytesHeldWarnThresholdEnv();
+  // Effective is the override first, then env var, then 0 (disabled).
+  // Note: the updated_at/updated_by columns are shared with the
+  // purge-batch override on the same singleton row — they reflect
+  // whichever knob was written most recently, not specifically this
+  // override. The editor surfaces them as a "last touched" hint
+  // rather than "last touched THIS field"; good enough for an audit
+  // breadcrumb without adding per-field timestamps.
+  const effective = override ?? envValue;
+  let updatedAt: string | null = null;
+  if (row?.updated_at) {
+    updatedAt = row.updated_at instanceof Date
+      ? row.updated_at.toISOString()
+      : new Date(row.updated_at).toISOString();
+  }
+  const updatedBy = row?.updated_by != null && Number.isFinite(Number(row.updated_by))
+    ? Number(row.updated_by)
+    : null;
+  return {
+    effective,
+    override,
+    envValue,
+    min: MIN_BODY_BYTES_WARN_OVERRIDE,
+    max: MAX_BODY_BYTES_WARN_OVERRIDE,
+    updatedAt,
+    updatedBy,
+  };
+}
+
+export class InvalidBytesHeldWarnOverrideError extends Error {
+  readonly code = "invalid_bytes_held_warn_override" as const;
+  constructor(message: string) {
+    super(message);
+    this.name = "InvalidBytesHeldWarnOverrideError";
+  }
+}
+
+/**
+ * Update (or clear, when `override` is null) the admin-editable
+ * soft-warning threshold (in bytes) for un-purged response body +
+ * header storage. Validates the requested value against the declared
+ * [MIN, MAX] window so a bad PATCH can't park the warning at 0 (which
+ * would silently disable the feature) or set it to an absurd value
+ * that overflows arithmetic. Bumps the cache TTL so the next
+ * reconcile tick (and the GET that probably follows the PATCH) picks
+ * up the new value immediately instead of waiting up to 30 s.
+ */
+export async function setBytesHeldWarnOverride(opts: {
+  override: number | null;
+  actorUserId?: number | null;
+}): Promise<BytesHeldWarnThresholdSetting> {
+  await bootstrapWebhooks();
+  let nextOverride: number | null = null;
+  if (opts.override !== null && opts.override !== undefined) {
+    const n = Number(opts.override);
+    if (!Number.isFinite(n) || !Number.isInteger(n)) {
+      throw new InvalidBytesHeldWarnOverrideError(
+        "override must be an integer (bytes) or null",
+      );
+    }
+    if (n < MIN_BODY_BYTES_WARN_OVERRIDE || n > MAX_BODY_BYTES_WARN_OVERRIDE) {
+      throw new InvalidBytesHeldWarnOverrideError(
+        `override must be between ${MIN_BODY_BYTES_WARN_OVERRIDE} and ${MAX_BODY_BYTES_WARN_OVERRIDE} bytes`,
+      );
+    }
+    nextOverride = n;
+  }
+  const actor = opts.actorUserId != null && Number.isFinite(Number(opts.actorUserId))
+    ? Number(opts.actorUserId)
+    : null;
+  // INSERT … ON CONFLICT keeps this idempotent and lets the singleton
+  // row be created on first PATCH if bootstrap was racing. We touch
+  // updated_at/updated_by even when only this column changed so the
+  // editor's "last touched" hint reflects the most recent admin
+  // action on the row (consistent with the purge-batch path).
+  await db.execute(sql`
+    INSERT INTO webhook_purge_settings (id, body_bytes_warn_override, updated_at, updated_by)
+    VALUES (1, ${nextOverride}, NOW(), ${actor})
+    ON CONFLICT (id) DO UPDATE
+      SET body_bytes_warn_override = EXCLUDED.body_bytes_warn_override,
+          updated_at = EXCLUDED.updated_at,
+          updated_by = EXCLUDED.updated_by
+  `);
+  bytesWarnOverrideCache = null;
+  return await getBytesHeldWarnThresholdSetting();
 }
 
 const BYTES_HELD_ALERT_CODE = "webhooks.delivery_body_bytes_over_threshold";
@@ -2925,7 +3153,11 @@ const BYTES_HELD_ALERT_CODE = "webhooks.delivery_body_bytes_over_threshold";
  * swallowed: alerting is best-effort and must never break the purge.
  */
 async function reconcileBytesHeldAlert(): Promise<void> {
-  const threshold = readBytesHeldWarnThreshold();
+  // Task #270 — prefer the admin-editable override stored in
+  // webhook_purge_settings, then fall back to the env var. Async so
+  // a fresh PATCH takes effect on the next tick (within the 30s
+  // cache TTL) without needing a redeploy.
+  const threshold = await resolveBytesHeldWarnThreshold();
   if (threshold <= 0) {
     // Threshold was disabled (env unset or 0). Make sure any previously
     // raised alert is resolved so the digest doesn't keep showing a
@@ -3492,7 +3724,11 @@ export async function getDeliveryBodyRetentionStats(orgId: number): Promise<{
     purgedCount: Number(row?.purged ?? 0),
     totalDeliveries: Number(row?.total ?? 0),
     bytesHeld,
-    bytesHeldWarnThreshold: readBytesHeldWarnThreshold(),
+    // Task #270: prefer the admin override (if set), else fall back
+    // to the env reader. Async so the retention card immediately
+    // re-evaluates the warning after a PATCH (within the 30s cache
+    // TTL of the resolver) without a redeploy.
+    bytesHeldWarnThreshold: await resolveBytesHeldWarnThreshold(),
     requestBodyMaxBytes: readRequestBodyMaxBytes(),
     stalls24h,
     recentTicks,

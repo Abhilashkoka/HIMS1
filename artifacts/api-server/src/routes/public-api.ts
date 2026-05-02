@@ -19,7 +19,7 @@
  * The partner API is intentionally read-only in this phase. Mutations
  * stay on the staff surface where workflow + audit trail are richer.
  */
-import express, { Router, type IRouter } from "express";
+import express, { Router, type IRouter, type Request, type Response } from "express";
 import { promises as fs } from "fs";
 import path from "path";
 import { db } from "@workspace/db";
@@ -45,6 +45,9 @@ import {
   getDeliveryBodyPurgeBatchSetting,
   setDeliveryBodyPurgeBatchOverride,
   InvalidPurgeBatchOverrideError,
+  getBytesHeldWarnThresholdSetting,
+  setBytesHeldWarnOverride,
+  InvalidBytesHeldWarnOverrideError,
   streamDeliveryBodyPurgeHistory,
   listDeliveryAudit,
   listSubscriptionAudit,
@@ -3056,6 +3059,84 @@ router.put(
       throw e;
     }
   }
+);
+
+// Task #270 — admin-editable soft-warning threshold (in bytes) for
+// the un-purged response body + header storage held by the
+// webhook_deliveries table. Previously the only knob was the
+// WEBHOOK_DELIVERY_BODY_BYTES_WARN env var, which required a redeploy
+// to change. The retention card on the Webhooks page surfaces a
+// warning badge + a global admin alert when bytesHeld crosses this
+// value; admins should be able to tune it from the same screen
+// without filing an ops ticket. GET surfaces the resolved value plus
+// the override / env / 0 (disabled) precedence so the editor can
+// show what the threshold reverts to when the override is cleared.
+// Org/super admin only — same gate as the rest of the page.
+router.get(
+  "/public-api/webhooks/bytes-warn-threshold-setting",
+  requireAuth,
+  requireRole("org_admin", "super_admin"),
+  async (_req, res) => {
+    res.json(await getBytesHeldWarnThresholdSetting());
+  }
+);
+
+// PATCH body shape: `{ override: number | null }`. `null` clears the
+// override so the env var (or 0 / disabled) takes over again.
+// Numeric values are validated against [MIN, MAX] server-side so a
+// hand-crafted request can't park the warning at 0 (silently
+// disabling the feature) or set it to an absurd value that would
+// overflow the arithmetic in the alert reconcile path. We accept
+// both PATCH (RESTful "partial update") and PUT (matches the
+// purge-batch-setting endpoint above) so the frontend can use
+// whichever feels more natural.
+const handleBytesWarnThresholdWrite = async (
+  req: Request,
+  res: Response,
+): Promise<Response> => {
+  const raw = (req.body ?? {}) as { override?: unknown };
+  let override: number | null;
+  if (raw.override === null || raw.override === undefined) {
+    override = null;
+  } else if (typeof raw.override === "number" || typeof raw.override === "string") {
+    // Don't silently floor decimals — the service-side validator
+    // enforces integers, so a "1234.5" PATCH should bounce back as
+    // a 400 rather than be accepted as 1234. Coerce strings to
+    // numbers but otherwise leave the value as-is and let the
+    // service-side validator do the bounds + integer check (so
+    // rejection messaging stays in one place).
+    const n = Number(raw.override);
+    if (!Number.isFinite(n)) {
+      return res.status(400).json({ error: "override must be an integer (bytes) or null" });
+    }
+    override = n;
+  } else {
+    return res.status(400).json({ error: "override must be an integer (bytes) or null" });
+  }
+  try {
+    const next = await setBytesHeldWarnOverride({
+      override,
+      actorUserId: userIdOf(req),
+    });
+    return res.json(next);
+  } catch (e) {
+    if (e instanceof InvalidBytesHeldWarnOverrideError) {
+      return res.status(400).json({ error: e.message });
+    }
+    throw e;
+  }
+};
+router.patch(
+  "/public-api/webhooks/bytes-warn-threshold-setting",
+  requireAuth,
+  requireRole("org_admin", "super_admin"),
+  handleBytesWarnThresholdWrite,
+);
+router.put(
+  "/public-api/webhooks/bytes-warn-threshold-setting",
+  requireAuth,
+  requireRole("org_admin", "super_admin"),
+  handleBytesWarnThresholdWrite,
 );
 
 // Shared-view-events prune tick history (Task #365). Mirrors the
