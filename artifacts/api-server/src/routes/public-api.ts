@@ -4136,23 +4136,26 @@ router.get(
     const cursor = Number(req.query.cursor) || 0;
     const scope = orgScopeClause(req);
     // Optional `from=` / `to=` ISO date bounds on the patient's
-    // registration date (`created_at`). Same validation rules as the
-    // bills route — see ../lib/iso-date-range.
+    // registration date (`registered_at`, see the `dateField=` toggle
+    // below). Same validation rules as the bills route — see
+    // ../lib/iso-date-range.
     const range = parseDateRangeQuery(req.query.from, req.query.to);
     if (!range.ok) {
       res.status(range.status).json({ error: range.error });
       return;
     }
     // Optional `dateField=` toggle, mirroring the `/v1/bills` vocabulary
-    // pattern. `registered_at` (default) is the semantic name for the
-    // patient's registration timestamp; `created_at` is the explicit
-    // "system landed-on" alias partners use for reconciliation jobs.
-    // Both currently map to `patients.created_at` — the schema has no
-    // separate registration column, so registration-time and
-    // system-insert time are the same value today. Exposing the toggle
-    // keeps the partner contract symmetric with `/v1/visits` and
-    // `/v1/bills` and lets us add a distinct registration column later
-    // without breaking the API.
+    // pattern. `registered_at` (default) is the patient's registration
+    // moment — distinct from `created_at` (the row's system insert time)
+    // for patients backfilled from a legacy EMR with their original
+    // registration date preserved. `created_at` is the explicit "system
+    // landed-on" semantic partners use for reconciliation jobs.
+    //
+    // Task #868: these used to share the `patients.created_at` column,
+    // making the toggle a no-op for orgs that had imported historical
+    // patients. They now bind to the real `patients.registered_at`
+    // column (added + backfilled by
+    // `services/patients-registered-at-bootstrap.ts`).
     const dateFieldRes = parseDateFieldQuery(
       req.query.dateField,
       ["registered_at", "created_at"] as const,
@@ -4165,7 +4168,9 @@ router.get(
       });
       return;
     }
-    const dateColumn = sql`p.created_at`;
+    const dateColumn = dateFieldRes.value === "created_at"
+      ? sql`p.created_at`
+      : sql`p.registered_at`;
     const fromFilter = range.from
       ? sql`AND ${dateColumn} >= ${range.from.toISOString()}`
       : sql``;
@@ -4174,7 +4179,8 @@ router.get(
       : sql``;
     const rows = await db.execute(sql`
       SELECT p.id, p.mrn, p.first_name, p.last_name, p.date_of_birth, p.gender,
-             p.phone, p.email, p.blood_group, p.abha_id, p.status, p.created_at
+             p.phone, p.email, p.blood_group, p.abha_id, p.status,
+             p.registered_at, p.created_at
       FROM patients p
       WHERE p.id > ${cursor} ${scope}
         ${fromFilter}
@@ -4201,7 +4207,8 @@ router.get(
     const rows = await db.execute(sql`
       SELECT p.id, p.mrn, p.first_name, p.last_name, p.date_of_birth, p.gender,
              p.phone, p.email, p.address, p.blood_group, p.abha_id, p.status,
-             p.allergies, p.medical_history, p.created_at, p.updated_at
+             p.allergies, p.medical_history,
+             p.registered_at, p.created_at, p.updated_at
       FROM patients p WHERE p.id = ${id} ${scope} LIMIT 1
     `);
     const row = (rows as unknown as { rows: unknown[] }).rows[0];

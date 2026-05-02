@@ -39,15 +39,24 @@ const seededVisitIds: number[] = [];
 
 async function exec(q: ReturnType<typeof sql>) { return db.execute(q); }
 
-async function insertPatient(opts: { createdAt: string }): Promise<number> {
+async function insertPatient(opts: {
+  createdAt: string;
+  registeredAt?: string;
+}): Promise<number> {
+  // Task #868: `registered_at` is a real column distinct from
+  // `created_at`. We default it to `createdAt` so existing test cases —
+  // which only ever cared about a single registration timestamp —
+  // continue to behave the same way. Cases that need the two to diverge
+  // (the backfilled-migration scenario) pass `registeredAt` explicitly.
   const mrn = `p${seededPatientIds.length}_${Math.random().toString(36).slice(2, 12)}`.slice(0, 20);
+  const registeredAt = opts.registeredAt ?? opts.createdAt;
   const r = await exec(sql`
     INSERT INTO patients
       (mrn, first_name, last_name, date_of_birth, gender, phone, status,
-       registration_branch_id, created_at)
+       registration_branch_id, registered_at, created_at)
     VALUES
       (${mrn}, 'DR', 'Range', '1990-01-01', 'M', '0000000000', 'active',
-       ${branchId}, ${opts.createdAt}::timestamptz)
+       ${branchId}, ${registeredAt}::timestamptz, ${opts.createdAt}::timestamptz)
     RETURNING id
   `);
   const id = Number((r.rows[0] as any).id);
@@ -87,11 +96,23 @@ function seededIds(body: { data: Array<{ id: number }> }, mineSet: Set<number>):
   return body.data.map((r) => Number(r.id)).filter((id) => mineSet.has(id));
 }
 
-// Patients (by created_at)
-let pat_jan = 0;          // created_at 2026-01-15
-let pat_feb = 0;          // created_at 2026-02-20
-let pat_apr = 0;          // created_at 2026-04-15T12:00:00Z
-let pat_apr30_late = 0;   // created_at 2026-04-30T23:30:00Z (proves end-of-day)
+// Patients (by registered_at; created_at == registered_at for this group)
+let pat_jan = 0;          // registered_at 2026-01-15
+let pat_feb = 0;          // registered_at 2026-02-20
+let pat_apr = 0;          // registered_at 2026-04-15T12:00:00Z
+let pat_apr30_late = 0;   // registered_at 2026-04-30T23:30:00Z (proves end-of-day)
+
+// Task #868: patients whose `registered_at` and `created_at` deliberately
+// diverge so `dateField=registered_at` (default) and
+// `dateField=created_at` produce different result sets.
+//   - pat_backfilled_legacy: a legacy migration — registered with the
+//     hospital long ago (Jun 2025) but the row was inserted into HIMS
+//     much later (May 2026 system-time).
+//   - pat_fresh_today: a brand-new walk-in registered the same day the
+//     row landed in HIMS (May 2026), used as the control alongside the
+//     backfilled patient to prove the toggle is bucket-by-bucket.
+let pat_backfilled_legacy = 0;
+let pat_fresh_today = 0;
 
 // Visits (by visit_date) — share a single patient anchor
 let visitAnchorPatient = 0;
@@ -105,6 +126,15 @@ let vis_apr30_late = 0;   // visit_date 2026-04-30T23:30:00Z
 let vis_late_entry = 0;
 
 beforeAll(async () => {
+  // Task #868: ensure `patients.registered_at` exists before the very
+  // first INSERT — older databases may pre-date the schema change, and
+  // the bootstrap (which runs in src/index.ts, not src/app.ts) might
+  // not have executed yet in this test process.
+  await exec(sql`
+    ALTER TABLE patients
+      ADD COLUMN IF NOT EXISTS registered_at timestamptz
+  `);
+
   const mod = await import("../app");
   app = mod.default;
   app.use((err: any, _req: any, res: any, _next: any) => {
@@ -149,6 +179,17 @@ beforeAll(async () => {
   pat_feb = await insertPatient({ createdAt: "2026-02-20T10:00:00Z" });
   pat_apr = await insertPatient({ createdAt: "2026-04-15T12:00:00Z" });
   pat_apr30_late = await insertPatient({ createdAt: "2026-04-30T23:30:00Z" });
+
+  // Task #868: divergent registered_at / created_at pair — proves the
+  // toggle now binds to a real, separate column.
+  pat_backfilled_legacy = await insertPatient({
+    registeredAt: "2025-06-15T10:00:00Z",
+    createdAt:    "2026-05-10T09:00:00Z",
+  });
+  pat_fresh_today = await insertPatient({
+    registeredAt: "2026-05-10T09:00:00Z",
+    createdAt:    "2026-05-10T09:00:00Z",
+  });
 
   // ── Visits all hang off a single anchor patient so patientId filters
   // don't accidentally narrow the test set ──────────────────────────────
@@ -490,10 +531,11 @@ describe("Task #265: GET /api/v1/visits dateField=", () => {
 describe("Task #265: GET /api/v1/patients dateField=", () => {
   const mine = () => new Set(seededPatientIds);
 
-  it("default (no dateField) and dateField=registered_at and dateField=created_at all return the same rows", async () => {
-    // patients has no separate registration column today, so all three
-    // forms must be identity-equivalent. The toggle is a contractual
-    // alias added for symmetry with /v1/visits and /v1/bills.
+  it("default (no dateField), dateField=registered_at and dateField=created_at agree on the April window for patients whose two timestamps coincide", async () => {
+    // pat_apr and pat_apr30_late are seeded with registered_at ==
+    // created_at, so all three toggle forms must return the same rows
+    // for the April window. (The Task #868 block below covers the case
+    // where the two timestamps deliberately diverge.)
     const a = await request()
       .get("/api/v1/patients")
       .query({ from: "2026-04-01", to: "2026-04-30", limit: 500 })
@@ -549,5 +591,118 @@ describe("Task #265: GET /api/v1/patients dateField=", () => {
       .set("X-Api-Key", apiKey);
     expect(r.status).toBe(200);
     expect(seededIds(r.body, mine()).sort()).toEqual([pat_apr, pat_apr30_late].sort());
+  });
+});
+
+describe("Task #868: GET /api/v1/patients dateField= now binds to the real registered_at column", () => {
+  const mine = () => new Set(seededPatientIds);
+
+  it("default (no dateField) buckets by registered_at — Jun-2025 window picks up the backfilled legacy patient even though the row was inserted in May 2026", async () => {
+    // pat_backfilled_legacy: registered_at 2025-06-15, created_at 2026-05-10.
+    // Without a real registered_at column the route used to fall back to
+    // created_at, and this window would have been empty.
+    const r = await request()
+      .get("/api/v1/patients")
+      .query({ from: "2025-06-01", to: "2025-06-30", limit: 500 })
+      .set("X-Api-Key", apiKey);
+    expect(r.status).toBe(200);
+    const ids = seededIds(r.body, mine());
+    expect(ids).toContain(pat_backfilled_legacy);
+    expect(ids).not.toContain(pat_fresh_today);
+    // None of the other seeded patients have registered_at in Jun 2025.
+    expect(ids).not.toContain(pat_jan);
+    expect(ids).not.toContain(pat_feb);
+    expect(ids).not.toContain(pat_apr);
+    expect(ids).not.toContain(pat_apr30_late);
+  });
+
+  it("dateField=registered_at is the explicit form of the default — same Jun-2025 result set", async () => {
+    const a = await request()
+      .get("/api/v1/patients")
+      .query({ from: "2025-06-01", to: "2025-06-30", limit: 500 })
+      .set("X-Api-Key", apiKey);
+    const b = await request()
+      .get("/api/v1/patients")
+      .query({ from: "2025-06-01", to: "2025-06-30", dateField: "registered_at", limit: 500 })
+      .set("X-Api-Key", apiKey);
+    expect(a.status).toBe(200);
+    expect(b.status).toBe(200);
+    expect(seededIds(a.body, mine()).sort()).toEqual(seededIds(b.body, mine()).sort());
+  });
+
+  it("dateField=created_at on the same Jun-2025 window EXCLUDES the backfilled legacy patient", async () => {
+    // The backfilled patient's row was inserted in May 2026, so a Jun
+    // 2025 window on the system insert column must drop it. This is
+    // the assertion that proves the toggle now changes the bucketing
+    // column rather than aliasing both names to created_at.
+    const r = await request()
+      .get("/api/v1/patients")
+      .query({
+        from: "2025-06-01",
+        to:   "2025-06-30",
+        dateField: "created_at",
+        limit: 500,
+      })
+      .set("X-Api-Key", apiKey);
+    expect(r.status).toBe(200);
+    const ids = seededIds(r.body, mine());
+    expect(ids).not.toContain(pat_backfilled_legacy);
+  });
+
+  it("dateField=created_at on the May-2026 window picks up BOTH the backfilled patient and the fresh walk-in (they were both inserted then)", async () => {
+    const r = await request()
+      .get("/api/v1/patients")
+      .query({
+        from: "2026-05-01",
+        to:   "2026-05-31",
+        dateField: "created_at",
+        limit: 500,
+      })
+      .set("X-Api-Key", apiKey);
+    expect(r.status).toBe(200);
+    const ids = seededIds(r.body, mine()).sort((a, b) => a - b);
+    expect(ids).toEqual([pat_backfilled_legacy, pat_fresh_today].sort((a, b) => a - b));
+  });
+
+  it("dateField=registered_at on the May-2026 window picks up ONLY the fresh walk-in — the backfilled patient registered last year", async () => {
+    // This is the partner-facing money shot for the task: "patients
+    // newly registered this week" reports get the right answer even
+    // when the org has imported historical records with their original
+    // registration dates preserved.
+    const r = await request()
+      .get("/api/v1/patients")
+      .query({
+        from: "2026-05-01",
+        to:   "2026-05-31",
+        dateField: "registered_at",
+        limit: 500,
+      })
+      .set("X-Api-Key", apiKey);
+    expect(r.status).toBe(200);
+    const ids = seededIds(r.body, mine());
+    expect(ids).toContain(pat_fresh_today);
+    expect(ids).not.toContain(pat_backfilled_legacy);
+  });
+
+  it("response payload exposes the new registered_at field alongside created_at", async () => {
+    const r = await request()
+      .get("/api/v1/patients")
+      .query({
+        from: "2026-05-01",
+        to:   "2026-05-31",
+        dateField: "created_at",
+        limit: 500,
+      })
+      .set("X-Api-Key", apiKey);
+    expect(r.status).toBe(200);
+    const row = r.body.data.find((x: { id: number }) => Number(x.id) === pat_backfilled_legacy);
+    expect(row).toBeTruthy();
+    expect(typeof row.registered_at).toBe("string");
+    expect(typeof row.created_at).toBe("string");
+    // The two columns are independent for this row, so their string
+    // values must differ — proves the SELECT actually reads both.
+    expect(row.registered_at).not.toEqual(row.created_at);
+    expect(new Date(row.registered_at).toISOString()).toBe("2025-06-15T10:00:00.000Z");
+    expect(new Date(row.created_at).toISOString()).toBe("2026-05-10T09:00:00.000Z");
   });
 });

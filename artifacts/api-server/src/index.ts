@@ -56,6 +56,7 @@ import { backfillWardBranches } from "./services/ipd-branch-backfill";
 import { backfillOpdQueueBranches } from "./services/opd-queue-branch-backfill";
 import { backfillBillCancellationCategories } from "./services/cancellation-category-backfill";
 import { backfillBillCancelledAt } from "./services/bill-cancelled-at-backfill";
+import { bootstrapPatientsRegisteredAt } from "./services/patients-registered-at-bootstrap";
 import { backfillWebhookSignedAtTs } from "./services/webhook-signed-at-backfill";
 import { bootstrapTpaBranchColumns } from "./services/tpa-branch-bootstrap";
 import { backfillHrBranches } from "./services/hr-branch-backfill";
@@ -89,6 +90,7 @@ backfillWardBranches().catch(e => console.error("[IPD Branch Backfill] Failed:",
 backfillOpdQueueBranches().catch(e => console.error("[OPD Queue Branch Backfill] Failed:", e));
 backfillBillCancellationCategories().catch(e => console.error("[Bill Cancellation Category Backfill] Failed:", e));
 backfillBillCancelledAt().catch(e => console.error("[Bill cancelled_at Backfill] Failed:", e));
+bootstrapPatientsRegisteredAt().catch(e => console.error("[Patients registered_at Bootstrap] Failed:", e));
 backfillWebhookSignedAtTs().catch(e => console.error("[Webhook signed_at_ts Backfill] Failed:", e));
 bootstrapTpaBranchColumns()
   .then(() => bootstrapGovFraudBranchColumns())

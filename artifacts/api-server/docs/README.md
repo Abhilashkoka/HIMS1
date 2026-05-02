@@ -92,7 +92,7 @@ apply to is endpoint-specific:
 
 | Endpoint              | Bucketed by                                                                    |
 | --------------------- | ------------------------------------------------------------------------------ |
-| `GET /api/v1/patients`| Patient registration date (`patients.created_at`).                             |
+| `GET /api/v1/patients`| Patient registration date (`patients.registered_at`).                          |
 | `GET /api/v1/visits`  | Visit date (`opd_visits.visit_date`).                                          |
 | `GET /api/v1/bills`   | Bill effective date — `COALESCE(cancelled_at, bill_date)` — so cancellations bucket by when the cancellation happened, not when the original bill was raised. |
 
@@ -106,7 +106,7 @@ endpoint they're paginating.
 
 | Endpoint              | `dateField=` (default first)         | Bucketed by                                        |
 | --------------------- | ------------------------------------ | -------------------------------------------------- |
-| `GET /api/v1/patients`| `registered_at`, `created_at`        | `patients.created_at` for both — patients have no separate registration column today, so the toggle is a contractual alias. Pass `created_at` if you want the explicit "system landed-on" semantic in your code. |
+| `GET /api/v1/patients`| `registered_at`, `created_at`        | `patients.registered_at` (default — the patient's registration moment, which can be earlier than the row's system insert time for patients backfilled from a legacy EMR) or `patients.created_at` (system landed-on time). Existing rows are backfilled so `registered_at` defaults to `created_at` until your hospital starts setting it explicitly, so integrations that don't opt in see no behaviour change. |
 | `GET /api/v1/visits`  | `visit_date`, `created_at`           | `opd_visits.visit_date` (default — when the visit happened) or `opd_visits.created_at` (when the row landed in HIMS). |
 | `GET /api/v1/bills`   | `effective`, `created_at`            | `COALESCE(cancelled_at, bill_date)` (default — cancellations bucket by when the cancellation happened) or `patient_bills.created_at` (system landed-on time). |
 

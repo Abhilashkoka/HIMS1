@@ -23,10 +23,18 @@ export const patientsTable = pgTable("patients", {
   insuranceId: varchar("insurance_id", { length: 50 }),
   status: varchar("status", { length: 20 }).notNull().default("active"),
   registrationBranchId: integer("registration_branch_id"),
+  // Task #868: distinct from `created_at` (the system insert time) so a
+  // patient migrated from a legacy system can carry their original
+  // registration moment forward. New rows default to NOW(); historical
+  // rows are backfilled to `created_at` by
+  // `services/patients-registered-at-bootstrap.ts` so the partner
+  // /v1/patients?dateField=registered_at toggle is meaningful without
+  // breaking integrations that haven't opted in yet.
+  registeredAt: timestamp("registered_at", { withTimezone: true }).notNull().defaultNow(),
   createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
   updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow().$onUpdate(() => new Date()),
 });
 
-export const insertPatientSchema = createInsertSchema(patientsTable).omit({ id: true, createdAt: true, updatedAt: true });
+export const insertPatientSchema = createInsertSchema(patientsTable).omit({ id: true, registeredAt: true, createdAt: true, updatedAt: true });
 export type InsertPatient = z.infer<typeof insertPatientSchema>;
 export type Patient = typeof patientsTable.$inferSelect;
