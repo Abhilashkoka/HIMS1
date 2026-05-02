@@ -6676,6 +6676,75 @@ export default function WebhookSubscriptions() {
         "Your toolbar and Default view chip are now using this baseline again.",
     });
   }
+  // Task #437 — jump from a Default-view history diff segment to the
+  // matching toolbar control. Restore is all-or-nothing; this gives
+  // admins a precise alternative when only ONE knob actually needs
+  // reverting. Behaviour is intentionally non-destructive: we focus
+  // (and pre-select) the field so the next keystroke can overwrite
+  // the current value, but we don't mutate state — the admin reads
+  // the prior value off the segment they just clicked. A toast spells
+  // out the no-mutation contract so a click never feels like a Restore
+  // misclick. The lookup uses a `data-testid` to stay decoupled from
+  // ref plumbing (the toolbar inputs already carry stable ones for
+  // Playwright); falling back to a destructive toast when the control
+  // is missing covers the future-proofing case where a layout change
+  // moves it out of the toolbar.
+  function focusToolbarField(targetTestId: string, fieldLabel: string): void {
+    if (typeof document === "undefined") return;
+    // The Manage views dialog is a Radix modal that traps focus, so
+    // calling focus() on a control underneath it would silently bounce
+    // back into the dialog. Close the dialog first, then defer the
+    // focus to the next frame so the dialog has actually unmounted
+    // before we look for the control. We don't await the close
+    // animation explicitly — a single rAF is enough for Radix to
+    // remove the focus trap; the toast confirms what just happened
+    // either way.
+    setManageViewsOpen(false);
+    const apply = () => {
+      const el = document.querySelector<HTMLElement>(
+        `[data-testid="${targetTestId}"]`,
+      );
+      if (!el) {
+        toast({
+          title: "Couldn't focus this field",
+          description:
+            "The matching toolbar control isn't on the page right now. Reset the filters and try again.",
+          variant: "destructive",
+        });
+        return;
+      }
+      // Center the control so a focus ring under the fold is visible.
+      // smooth scrolling is a nicety, not a correctness requirement.
+      try {
+        el.scrollIntoView({ behavior: "smooth", block: "center" });
+      } catch {
+        el.scrollIntoView();
+      }
+      // focus() so the focus ring + keyboard caret land on the right
+      // input. select() pre-selects the existing value on text/number
+      // inputs so a single keystroke can replace it without a manual
+      // select-all — this is the closest the focus-only design gets to
+      // "make it easy to revert just this knob".
+      try {
+        el.focus({ preventScroll: true });
+      } catch {
+        el.focus();
+      }
+      if (el instanceof HTMLInputElement) {
+        try { el.select(); } catch { /* number inputs may throw on some browsers */ }
+      }
+      toast({
+        title: `Focused ${fieldLabel}`,
+        description:
+          "Edit the value to revert just this one field. Use Restore if you'd rather roll the whole bundle back.",
+      });
+    };
+    // 200ms covers the shadcn/Radix dialog close animation so the
+    // focus trap is fully torn down before we look for the toolbar
+    // control. A shorter delay (rAF) sometimes loses the race on
+    // first paint right after a route transition.
+    setTimeout(apply, 200);
+  }
   // Drag-to-reorder state for the Manage views dialog. `dragIndex` is the
   // row currently being dragged; `dragOverIndex` is the row the cursor is
   // hovering over so we can show a drop indicator. Both reset on drag end.
@@ -16600,7 +16669,77 @@ export default function WebhookSubscriptions() {
                       };
                       const next: DefaultView | null =
                         idx === 0 ? defaultView : rows[idx - 1].view;
-                      const diffParts: string[] = [];
+                      // Task #437 — diff segments are now clickable so
+                      // an admin who only wants to revert ONE field can
+                      // jump straight to the matching toolbar control
+                      // (instead of clicking Restore, which is all-or-
+                      // nothing). Each segment carries the test id of
+                      // the control it focuses; for sort that's
+                      // resolved by category from the prior value (the
+                      // value the admin is reading off the segment).
+                      // If neither side resolves to a known control —
+                      // e.g. a future-archived field that's been
+                      // removed from the toolbar — `targetTestId` is
+                      // null and the segment renders as plain text so
+                      // it gracefully degrades to a label.
+                      const diffSegmentTargetTestId = (
+                        field: keyof DefaultView,
+                        priorValue: DefaultView[keyof DefaultView],
+                        nextValue: DefaultView[keyof DefaultView],
+                      ): string | null => {
+                        switch (field) {
+                          case "minMb":
+                            return "input-filter-min-mb";
+                          case "minRows":
+                            return "input-filter-min-rows";
+                          case "subUrlQuery":
+                            return "input-filter-sub-url";
+                          case "pageSize":
+                            return "select-subs-page-size";
+                          case "subSort": {
+                            // Pick the sort header that hosts the
+                            // PRIOR value first (the admin is reading
+                            // "default" or "bytes desc" off the
+                            // segment, so they expect to land on that
+                            // control). When prior is null/default we
+                            // fall back to the NEXT value's header so
+                            // the admin still lands on the control
+                            // they need to interact with to undo.
+                            const sortToTestId = (
+                              s: DefaultView["subSort"],
+                            ): string | null => {
+                              if (!s) return null;
+                              const v = String(s);
+                              if (v.startsWith("url_"))
+                                return "button-sort-webhook-url";
+                              if (v.startsWith("branch_"))
+                                return "button-sort-webhook-branch";
+                              if (v.startsWith("events_"))
+                                return "button-sort-webhook-events";
+                              if (
+                                v.startsWith("bytes_") ||
+                                v.startsWith("rows_")
+                              )
+                                return "button-sort-webhook-storage";
+                              return null;
+                            };
+                            return (
+                              sortToTestId(
+                                priorValue as DefaultView["subSort"],
+                              ) ??
+                              sortToTestId(
+                                nextValue as DefaultView["subSort"],
+                              )
+                            );
+                          }
+                        }
+                      };
+                      type DiffSegment = {
+                        field: keyof DefaultView;
+                        label: string;
+                        targetTestId: string | null;
+                      };
+                      const diffParts: DiffSegment[] = [];
                       if (next !== null) {
                         for (const field of Object.keys(
                           FIELD_LABELS,
@@ -16608,9 +16747,15 @@ export default function WebhookSubscriptions() {
                           const a = v[field];
                           const b = next[field];
                           if (a !== b) {
-                            diffParts.push(
-                              `${FIELD_LABELS[field]} ${fmt(field, a)} → ${fmt(field, b)}`,
-                            );
+                            diffParts.push({
+                              field,
+                              label: `${FIELD_LABELS[field]} ${fmt(field, a)} → ${fmt(field, b)}`,
+                              targetTestId: diffSegmentTargetTestId(
+                                field,
+                                a,
+                                b,
+                              ),
+                            });
                           }
                         }
                       }
@@ -16654,13 +16799,56 @@ export default function WebhookSubscriptions() {
                                 No changes
                               </p>
                             ) : (
+                              // Task #437 — each diff segment is a
+                              // clickable affordance that focuses the
+                              // matching toolbar control. We keep the
+                              // outer <p> for the parent's truncate +
+                              // text-color treatment; segments whose
+                              // target control isn't in the live
+                              // toolbar (future-proofing) gracefully
+                              // degrade to a non-clickable label.
+                              // `truncate` only applies to the outer
+                              // line, and the buttons are phrasing
+                              // content so they still flow inline.
                               <p
                                 className="text-xs text-muted-foreground truncate"
-                                title={diffParts.join(" · ")}
+                                title={diffParts.map((p) => p.label).join(" · ")}
                                 data-testid={`text-default-view-history-diff-${entry.id}`}
                                 data-diff-kind="changes"
                               >
-                                {diffParts.join(" · ")}
+                                {diffParts.map((part, partIdx) => (
+                                  <Fragment key={part.field}>
+                                    {partIdx > 0 && (
+                                      <span aria-hidden="true">{" · "}</span>
+                                    )}
+                                    {part.targetTestId ? (
+                                      <button
+                                        type="button"
+                                        onClick={() =>
+                                          focusToolbarField(
+                                            part.targetTestId!,
+                                            FIELD_LABELS[part.field],
+                                          )
+                                        }
+                                        className="rounded-sm px-0.5 -mx-0.5 underline decoration-dotted underline-offset-2 hover:bg-muted hover:text-foreground focus:outline-none focus-visible:ring-1 focus-visible:ring-ring"
+                                        title="Click to focus this field — does NOT change the value yet."
+                                        aria-label={`Focus ${FIELD_LABELS[part.field]} in the toolbar — does not change the value`}
+                                        data-testid={`button-default-view-history-diff-segment-${part.field}-${entry.id}`}
+                                        data-target-testid={part.targetTestId}
+                                      >
+                                        {part.label}
+                                      </button>
+                                    ) : (
+                                      <span
+                                        title="This field isn't editable from the current toolbar."
+                                        data-testid={`text-default-view-history-diff-segment-${part.field}-${entry.id}`}
+                                        data-clickable="false"
+                                      >
+                                        {part.label}
+                                      </span>
+                                    )}
+                                  </Fragment>
+                                ))}
                               </p>
                             )}
                           </div>
