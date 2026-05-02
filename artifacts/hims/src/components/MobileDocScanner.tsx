@@ -1,4 +1,4 @@
-import { useState, useRef, useCallback } from "react";
+import { useState, useRef, useCallback, useEffect } from "react";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { Camera, RotateCw, X, Check, Loader2, FlipHorizontal, Crop, Move } from "lucide-react";
@@ -34,11 +34,13 @@ export function MobileDocScanner({
   const [cropping, setCropping] = useState(false);
   const [cropBox, setCropBox] = useState<CropBox | null>(null);
   const [dragStart, setDragStart] = useState<{ x: number; y: number; handle: string } | null>(null);
+  const [cropAnnouncement, setCropAnnouncement] = useState("");
   const videoRef = useRef<HTMLVideoElement>(null);
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const streamRef = useRef<MediaStream | null>(null);
   const imgContainerRef = useRef<HTMLDivElement>(null);
   const imgRef = useRef<HTMLImageElement>(null);
+  const moveHandleRef = useRef<HTMLDivElement>(null);
 
   const stopCamera = useCallback(() => {
     if (streamRef.current) {
@@ -125,18 +127,31 @@ export function MobileDocScanner({
     img.src = captured;
   };
 
+  const formatCropAnnouncement = (box: CropBox, prefix = "Crop area") =>
+    `${prefix}: ${Math.round(box.w)} by ${Math.round(box.h)} pixels at ${Math.round(box.x)}, ${Math.round(box.y)}.`;
+
   const startCrop = () => {
     if (!imgContainerRef.current) return;
     const rect = imgContainerRef.current.getBoundingClientRect();
     const pad = 20;
-    setCropBox({
+    const initial: CropBox = {
       x: pad,
       y: pad,
       w: rect.width - pad * 2,
       h: rect.height - pad * 2,
-    });
+    };
+    setCropBox(initial);
     setCropping(true);
+    setCropAnnouncement(
+      `${formatCropAnnouncement(initial, "Crop mode on")} Use Tab to move between handles, arrow keys to nudge by 4 pixels, Shift plus arrow keys to nudge by 16 pixels.`,
+    );
   };
+
+  useEffect(() => {
+    if (cropping && moveHandleRef.current) {
+      moveHandleRef.current.focus();
+    }
+  }, [cropping]);
 
   const applyCrop = () => {
     if (!captured || !cropBox || !canvasRef.current || !imgContainerRef.current || !imgRef.current) return;
@@ -169,6 +184,7 @@ export function MobileDocScanner({
       setCaptured(canvas.toDataURL("image/jpeg", 0.85));
       setCropping(false);
       setCropBox(null);
+      setCropAnnouncement("Crop applied.");
     };
     img.src = captured;
   };
@@ -176,6 +192,7 @@ export function MobileDocScanner({
   const cancelCrop = () => {
     setCropping(false);
     setCropBox(null);
+    setCropAnnouncement("Crop cancelled.");
   };
 
   const handleCropPointerDown = (e: React.PointerEvent, handle: string) => {
@@ -227,6 +244,61 @@ export function MobileDocScanner({
 
   const handleCropPointerUp = () => {
     setDragStart(null);
+  };
+
+  const nudgeCropBox = (handle: string, dx: number, dy: number) => {
+    if (!cropBox || !imgContainerRef.current) return;
+    const rect = imgContainerRef.current.getBoundingClientRect();
+    const maxW = rect.width;
+    const maxH = rect.height;
+    const minSize = 30;
+
+    let { x, y, w, h } = cropBox;
+
+    if (handle === "move") {
+      x = Math.max(0, Math.min(maxW - w, x + dx));
+      y = Math.max(0, Math.min(maxH - h, y + dy));
+    } else if (handle === "tl") {
+      const newX = Math.max(0, Math.min(x + w - minSize, x + dx));
+      const newY = Math.max(0, Math.min(y + h - minSize, y + dy));
+      w = w - (newX - x);
+      h = h - (newY - y);
+      x = newX;
+      y = newY;
+    } else if (handle === "tr") {
+      const newY = Math.max(0, Math.min(y + h - minSize, y + dy));
+      h = h - (newY - y);
+      y = newY;
+      w = Math.max(minSize, Math.min(maxW - x, w + dx));
+    } else if (handle === "bl") {
+      const newX = Math.max(0, Math.min(x + w - minSize, x + dx));
+      w = w - (newX - x);
+      x = newX;
+      h = Math.max(minSize, Math.min(maxH - y, h + dy));
+    } else if (handle === "br") {
+      w = Math.max(minSize, Math.min(maxW - x, w + dx));
+      h = Math.max(minSize, Math.min(maxH - y, h + dy));
+    }
+
+    const next = { x, y, w, h };
+    setCropBox(next);
+    setCropAnnouncement(formatCropAnnouncement(next));
+  };
+
+  const handleCropKeyDown = (e: React.KeyboardEvent, handle: string) => {
+    if (!cropBox) return;
+    const arrowKeys = ["ArrowUp", "ArrowDown", "ArrowLeft", "ArrowRight"];
+    if (!arrowKeys.includes(e.key)) return;
+    e.preventDefault();
+    e.stopPropagation();
+    const step = e.shiftKey ? 16 : 4;
+    let dx = 0;
+    let dy = 0;
+    if (e.key === "ArrowLeft") dx = -step;
+    else if (e.key === "ArrowRight") dx = step;
+    else if (e.key === "ArrowUp") dy = -step;
+    else if (e.key === "ArrowDown") dy = step;
+    nudgeCropBox(handle, dx, dy);
   };
 
   const confirm = () => {
@@ -325,6 +397,15 @@ export function MobileDocScanner({
             ) : (
               <>
                 <div
+                  role="status"
+                  aria-live="polite"
+                  aria-atomic="true"
+                  className="sr-only"
+                  data-testid="sr-doc-scanner-crop-announcement"
+                >
+                  {cropAnnouncement}
+                </div>
+                <div
                   ref={imgContainerRef}
                   className="bg-gray-100 rounded-lg overflow-hidden flex items-center justify-center relative"
                   style={{ minHeight: 300 }}
@@ -347,15 +428,58 @@ export function MobileDocScanner({
                         style={{ left: cropBox.x, top: cropBox.y, width: cropBox.w, height: cropBox.h }}
                       >
                         <div
-                          className="absolute inset-0 cursor-move"
+                          ref={moveHandleRef}
+                          role="button"
+                          tabIndex={0}
+                          aria-label={`Move crop area. Currently ${Math.round(cropBox.w)} by ${Math.round(cropBox.h)} pixels at ${Math.round(cropBox.x)}, ${Math.round(cropBox.y)}.`}
+                          aria-keyshortcuts="ArrowUp ArrowDown ArrowLeft ArrowRight Shift+ArrowUp Shift+ArrowDown Shift+ArrowLeft Shift+ArrowRight"
+                          data-testid="crop-handle-move"
+                          className="absolute inset-0 cursor-move focus:outline-none focus-visible:ring-2 focus-visible:ring-yellow-300 focus-visible:ring-offset-1"
                           onPointerDown={(e) => handleCropPointerDown(e, "move")}
+                          onKeyDown={(e) => handleCropKeyDown(e, "move")}
                         >
                           <Move className="h-5 w-5 text-white/70 absolute top-1/2 left-1/2 -translate-x-1/2 -translate-y-1/2" />
                         </div>
-                        <div className="absolute -top-2 -left-2 w-5 h-5 bg-blue-500 rounded-full cursor-nw-resize" onPointerDown={(e) => handleCropPointerDown(e, "tl")} />
-                        <div className="absolute -top-2 -right-2 w-5 h-5 bg-blue-500 rounded-full cursor-ne-resize" onPointerDown={(e) => handleCropPointerDown(e, "tr")} />
-                        <div className="absolute -bottom-2 -left-2 w-5 h-5 bg-blue-500 rounded-full cursor-sw-resize" onPointerDown={(e) => handleCropPointerDown(e, "bl")} />
-                        <div className="absolute -bottom-2 -right-2 w-5 h-5 bg-blue-500 rounded-full cursor-se-resize" onPointerDown={(e) => handleCropPointerDown(e, "br")} />
+                        <div
+                          role="button"
+                          tabIndex={0}
+                          aria-label="Resize crop from top-left corner"
+                          aria-keyshortcuts="ArrowUp ArrowDown ArrowLeft ArrowRight Shift+ArrowUp Shift+ArrowDown Shift+ArrowLeft Shift+ArrowRight"
+                          data-testid="crop-handle-tl"
+                          className="absolute -top-2 -left-2 w-5 h-5 bg-blue-500 rounded-full cursor-nw-resize focus:outline-none focus-visible:ring-2 focus-visible:ring-yellow-300 focus-visible:ring-offset-1"
+                          onPointerDown={(e) => handleCropPointerDown(e, "tl")}
+                          onKeyDown={(e) => handleCropKeyDown(e, "tl")}
+                        />
+                        <div
+                          role="button"
+                          tabIndex={0}
+                          aria-label="Resize crop from top-right corner"
+                          aria-keyshortcuts="ArrowUp ArrowDown ArrowLeft ArrowRight Shift+ArrowUp Shift+ArrowDown Shift+ArrowLeft Shift+ArrowRight"
+                          data-testid="crop-handle-tr"
+                          className="absolute -top-2 -right-2 w-5 h-5 bg-blue-500 rounded-full cursor-ne-resize focus:outline-none focus-visible:ring-2 focus-visible:ring-yellow-300 focus-visible:ring-offset-1"
+                          onPointerDown={(e) => handleCropPointerDown(e, "tr")}
+                          onKeyDown={(e) => handleCropKeyDown(e, "tr")}
+                        />
+                        <div
+                          role="button"
+                          tabIndex={0}
+                          aria-label="Resize crop from bottom-left corner"
+                          aria-keyshortcuts="ArrowUp ArrowDown ArrowLeft ArrowRight Shift+ArrowUp Shift+ArrowDown Shift+ArrowLeft Shift+ArrowRight"
+                          data-testid="crop-handle-bl"
+                          className="absolute -bottom-2 -left-2 w-5 h-5 bg-blue-500 rounded-full cursor-sw-resize focus:outline-none focus-visible:ring-2 focus-visible:ring-yellow-300 focus-visible:ring-offset-1"
+                          onPointerDown={(e) => handleCropPointerDown(e, "bl")}
+                          onKeyDown={(e) => handleCropKeyDown(e, "bl")}
+                        />
+                        <div
+                          role="button"
+                          tabIndex={0}
+                          aria-label="Resize crop from bottom-right corner"
+                          aria-keyshortcuts="ArrowUp ArrowDown ArrowLeft ArrowRight Shift+ArrowUp Shift+ArrowDown Shift+ArrowLeft Shift+ArrowRight"
+                          data-testid="crop-handle-br"
+                          className="absolute -bottom-2 -right-2 w-5 h-5 bg-blue-500 rounded-full cursor-se-resize focus:outline-none focus-visible:ring-2 focus-visible:ring-yellow-300 focus-visible:ring-offset-1"
+                          onPointerDown={(e) => handleCropPointerDown(e, "br")}
+                          onKeyDown={(e) => handleCropKeyDown(e, "br")}
+                        />
                       </div>
                       <div
                         className="absolute bg-transparent"
