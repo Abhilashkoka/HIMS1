@@ -25,6 +25,7 @@
     "@workspace/api-zod": "workspace:*",
     "@workspace/db": "workspace:*",
     "@workspace/shared": "workspace:*",
+    "axios": "^1.15.2",
     "bcryptjs": "^3.0.3",
     "bullmq": "^5.74.1",
     "bwip-js": "^4.9.0",

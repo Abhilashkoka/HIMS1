@@ -1,6 +1,7 @@
 import { Router } from "express";
 import { requireAuth } from "../../middleware/auth";
 import settingsRouter from "./settings";
+import aiLogsRouter from "./ai-logs";
 import { ensureVcTables } from "../../services/vc/bootstrap";
 
 /**
@@ -26,5 +27,6 @@ router.get("/vc/healthz", requireAuth, async (_req, res) => {
 });
 
 router.use(settingsRouter);
+router.use(aiLogsRouter);
 
 export default router;

@@ -15,6 +15,7 @@ from app.routes.unified_query import router as unified_query_router
 from app.routes.discharge import router as discharge_router
 from app.routes.triage import router as triage_router
 from app.routes.crm_score import router as crm_score_router
+from app.routes.vc import router as vc_router
 from app.services.llm import MODEL as CHAT_MODEL
 from app.services.embeddings import EMBEDDING_DIM, EMBEDDING_MODEL
 
@@ -45,6 +46,7 @@ app.include_router(unified_query_router)
 app.include_router(discharge_router)
 app.include_router(triage_router)
 app.include_router(crm_score_router)
+app.include_router(vc_router)
 
 
 def _build_service_info():
