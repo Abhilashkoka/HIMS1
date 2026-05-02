@@ -477,7 +477,10 @@ router.get(
   async (req, res) => {
     const userId = userIdOf(req);
     if (userId == null) { res.status(401).json({ error: "no_user" }); return; }
-    res.json({ rows: await listSavedViews(orgIdOf(req), userId) });
+    const callerRole = (req as { user?: { role?: string } }).user?.role ?? "";
+    res.json({
+      rows: await listSavedViews(orgIdOf(req), userId, { callerRole }),
+    });
   }
 );
 
@@ -562,7 +565,7 @@ router.post(
       const personalised = accepted.map((v) => ({ ...v, scope: "user" as const }));
       try {
         const rows = await replaceSavedViews({
-          orgId: orgIdOf(req), userId, views: personalised,
+          orgId: orgIdOf(req), userId, views: personalised, callerRole,
         });
         res.json({ rows });
       } catch (e) {
@@ -642,7 +645,9 @@ router.post(
       }
       throw e;
     }
-    res.json({ rows: await listSavedViews(orgIdOf(req), userId) });
+    res.json({
+      rows: await listSavedViews(orgIdOf(req), userId, { callerRole }),
+    });
   }
 );
 
@@ -700,7 +705,10 @@ router.put(
       orgId: orgIdOf(req), userId, name, pinned, hidden, hideReason,
     });
     if (!ok) { res.status(404).json({ error: "not_found" }); return; }
-    res.json({ rows: await listSavedViews(orgIdOf(req), userId) });
+    const callerRole = (req as { user?: { role?: string } }).user?.role ?? "";
+    res.json({
+      rows: await listSavedViews(orgIdOf(req), userId, { callerRole }),
+    });
   }
 );
 
@@ -748,8 +756,9 @@ router.put(
     const result = await setSharedViewPrefsBulk({
       orgId: orgIdOf(req), userId, names, hidden: body.hidden,
     });
+    const callerRole = (req as { user?: { role?: string } }).user?.role ?? "";
     res.json({
-      rows: await listSavedViews(orgIdOf(req), userId),
+      rows: await listSavedViews(orgIdOf(req), userId, { callerRole }),
       updated: result.updated,
       skipped: result.skipped,
       // Task #615: companion to the chip-row "Unhide all" toast. The
@@ -802,10 +811,11 @@ router.post(
     // Echo the refreshed saved-views list so the chip row reconciles
     // in a single round-trip — same shape as the bulk PUT above so
     // the client uses the same `mergeSavedViews` reducer.
+    const callerRole = (req as { user?: { role?: string } }).user?.role ?? "";
     res.json({
       ok: true,
       restored: result.restored,
-      rows: await listSavedViews(orgIdOf(req), userId),
+      rows: await listSavedViews(orgIdOf(req), userId, { callerRole }),
     });
   }
 );
@@ -891,7 +901,10 @@ router.put(
       notifyOnHide: body.notifyOnHide,
     });
     if (!ok) { res.status(404).json({ error: "not_found" }); return; }
-    res.json({ rows: await listSavedViews(orgIdOf(req), userId) });
+    const callerRole = (req as { user?: { role?: string } }).user?.role ?? "";
+    res.json({
+      rows: await listSavedViews(orgIdOf(req), userId, { callerRole }),
+    });
   }
 );
 
@@ -929,7 +942,10 @@ router.put(
     await reorderPinnedSharedViews({
       orgId: orgIdOf(req), userId, names,
     });
-    res.json({ rows: await listSavedViews(orgIdOf(req), userId) });
+    const callerRole = (req as { user?: { role?: string } }).user?.role ?? "";
+    res.json({
+      rows: await listSavedViews(orgIdOf(req), userId, { callerRole }),
+    });
   }
 );
 

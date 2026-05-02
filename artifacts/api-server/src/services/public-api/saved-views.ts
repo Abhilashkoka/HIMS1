@@ -412,6 +412,18 @@ export interface SavedViewWithAuthor extends SavedView {
   // without an extra round-trip; the frontend gates visibility to the
   // author or any org admin.
   hiddenByCount: number;
+  // Up to the three most-recent hiders of this shared chip (Task #452),
+  // pre-joined into the saved-views payload so the chip's hover
+  // tooltip can render names inline without a per-chip drill-in
+  // round-trip. Same access gate as the `/hiders` route: only the
+  // chip's author or an org admin gets a non-empty array; every
+  // other caller (including peer branch admins who CAN see the
+  // aggregate `hiddenByCount`) gets an empty array. Always empty for
+  // personal chips since they can't have prefs rows. Sorted
+  // hiddenAt DESC so the freshest disengagement leads, matching the
+  // popover's order; the caller's own user is excluded so the inline
+  // names mirror the count exactly.
+  hiddenBySample: SharedViewHider[];
   // Per-chip "notify me when admins hide this" toggle (Task #404).
   // Only meaningful for org-shared chips authored by the caller — for
   // every other row this is the column default (true) and the UI
@@ -476,8 +488,22 @@ export function normalizeView(input: unknown): SavedView | null {
  */
 export async function listSavedViews(
   orgId: number, userId: number,
+  // Caller's session role (Task #452). Used to gate the per-row
+  // `hidden_by_sample` join: org admins see the inline names for every
+  // shared chip; everyone else only sees them for chips they authored
+  // themselves. Optional so the small handful of internal callers
+  // that don't have an HTTP-request role to hand (the
+  // `StaleSavedViewError` fallback in `upsertSavedView`,
+  // `replaceSavedViews`'s personal-chip refresh) can keep their
+  // existing call sites — both paths surface samples that are either
+  // empty (replace touches only personal chips) or already known to
+  // the caller (the row whose stale-edit conflict triggered the
+  // fallback is one the caller authored).
+  opts?: { callerRole?: string },
 ): Promise<SavedViewWithAuthor[]> {
   await bootstrapSavedViews();
+  const callerIsOrgAdmin =
+    opts?.callerRole === "org_admin" || opts?.callerRole === "super_admin";
   // Caller-scoped prefs (Task #312) for org-shared chips: a left join
   // exposes the per-user `hidden` flag and `pinned_at` timestamp. The
   // ORDER BY puts pinned shared chips ahead of everything else (in the
@@ -496,6 +522,15 @@ export async function listSavedViews(
   // unaffected. Personal chips never have shared-prefs rows, so the
   // CASE short-circuits to 0 to keep the subquery cost off the hot
   // path for orgs with mostly personal chips.
+  // `hidden_by_sample` (Task #452) returns up to the 3 most-recent
+  // hiders' names + timestamps so the chip tooltip can list them
+  // inline, removing the click required by the older drill-in
+  // popover for the common 1-3 hider case. Same author/org-admin
+  // gate as the `/hiders` route: the JSON aggregation only runs for
+  // rows the caller is authorised to see names for, and short-
+  // circuits to '[]' otherwise. Limit 3 keeps the per-row subquery
+  // bounded; the popover continues to fetch the full list lazily on
+  // click for chips with more than 3 hiders.
   const rows = await db.execute(sql`
     SELECT v.name, v.sub_sort, v.min_mb, v.min_rows, v.sub_url_query,
            v.scope, v.user_id AS author_user_id,
@@ -511,7 +546,36 @@ export async function listSavedViews(
                AND hp.name = v.name
                AND hp.hidden = true
                AND hp.user_id <> ${userId}
-           ), 0) ELSE 0 END AS hidden_by_count
+           ), 0) ELSE 0 END AS hidden_by_count,
+           CASE
+             WHEN v.scope = 'org'
+                  AND (${callerIsOrgAdmin} OR v.user_id = ${userId})
+             THEN COALESCE((
+               SELECT json_agg(
+                        json_build_object(
+                          'userId', sub.user_id,
+                          'name', sub.full_name,
+                          'hiddenAt', sub.hidden_at
+                        )
+                        ORDER BY sub.hidden_at DESC, sub.user_id ASC
+                      )
+               FROM (
+                 SELECT hp.user_id,
+                        u2.full_name,
+                        COALESCE(hp.hidden_at, hp.updated_at) AS hidden_at
+                 FROM webhook_shared_view_prefs hp
+                 LEFT JOIN auth_users u2 ON u2.id = hp.user_id
+                 WHERE hp.org_id = v.org_id
+                   AND hp.name = v.name
+                   AND hp.hidden = true
+                   AND hp.user_id <> ${userId}
+                 ORDER BY COALESCE(hp.hidden_at, hp.updated_at) DESC,
+                          hp.user_id ASC
+                 LIMIT 3
+               ) sub
+             ), '[]'::json)
+             ELSE '[]'::json
+           END AS hidden_by_sample
     FROM ${tableExpr()} v
     LEFT JOIN auth_users u ON u.id = v.user_id
     LEFT JOIN webhook_shared_view_prefs p
@@ -544,6 +608,7 @@ export async function listSavedViews(
     pinned_at: string | null; hidden: boolean | null;
     updated_at: string | Date | null;
     hidden_by_count: number | string | null;
+    hidden_by_sample: unknown;
     notify_on_hide: boolean | null;
   }> }).rows;
   return list.map((r) => ({
@@ -563,12 +628,46 @@ export async function listSavedViews(
     // personal chips since the SELECT's CASE already short-circuits
     // them, but the Number() cast keeps the wire shape uniform.
     hiddenByCount: r.scope === "org" ? Number(r.hidden_by_count ?? 0) : 0,
+    hiddenBySample: parseHidersSample(r.hidden_by_sample),
     // Default to true for legacy rows where the column was added by
     // ALTER TABLE (the column default covers fresh inserts; this
     // coalesce handles drivers that surface a missing column as null
     // on cached metadata).
     notifyOnHide: r.notify_on_hide !== false,
   }));
+}
+
+// Coerces whatever shape the driver hands back for the `hidden_by_sample`
+// JSON aggregation (Task #452) into a typed `SharedViewHider[]`.
+// node-postgres may return either a parsed array (when the JSON type
+// parser is registered) or the raw string literal — we accept both
+// and validate each entry's three fields rather than trust the shape
+// blindly so a corrupt row can't crash a chip render. Anything
+// non-conforming collapses to an empty array; the chip falls back to
+// the count-only tooltip, matching the gracefulness the popover
+// already shows for the same shape on `/hiders` errors.
+function parseHidersSample(raw: unknown): SharedViewHider[] {
+  if (raw === null || raw === undefined) return [];
+  let arr: unknown = raw;
+  if (typeof raw === "string") {
+    try { arr = JSON.parse(raw); } catch { return []; }
+  }
+  if (!Array.isArray(arr)) return [];
+  const out: SharedViewHider[] = [];
+  for (const e of arr) {
+    if (!e || typeof e !== "object") continue;
+    const o = e as Record<string, unknown>;
+    const userId = Number(o.userId);
+    if (!Number.isFinite(userId) || userId <= 0) continue;
+    const name = typeof o.name === "string" ? o.name : null;
+    const hiddenAt = toIsoString(
+      typeof o.hiddenAt === "string" || o.hiddenAt instanceof Date
+        ? (o.hiddenAt as string | Date)
+        : null,
+    );
+    out.push({ userId, name, hiddenAt });
+  }
+  return out;
 }
 
 // Coerce whatever shape the driver hands back for the JSONB
@@ -1562,6 +1661,11 @@ export async function upsertSavedView(opts: {
           // shared row is missing — no prefs row can outlive the chip
           // it points at.
           hiddenByCount: 0,
+          // Same "row is gone" fallback for the inline hider sample
+          // (Task #452). With no underlying chip there are no prefs
+          // rows to sample from, and the conflicting tab will refresh
+          // the saved-views list on the next render anyway.
+          hiddenBySample: [],
           // Synthetic fallback for the deleted-row branch (Task #404).
           // True is the column default and the chip is gone anyway,
           // so this value never round-trips through any real opt-out
@@ -3294,9 +3398,16 @@ export async function listSharedViewEventActors(opts: {
 
 export async function replaceSavedViews(opts: {
   orgId: number; userId: number; views: SavedView[];
+  // Caller's session role (Task #452). Threaded into the post-
+  // replace `listSavedViews` so the response carries `hiddenBySample`
+  // names for org-admin callers viewing shared chips they didn't
+  // author. Without this the manage-views dialog's "Save All"
+  // response would temporarily collapse those tooltips to count-only
+  // until the next saved-views poll backfilled the sample.
+  callerRole?: string;
 }): Promise<SavedViewWithAuthor[]> {
   await bootstrapSavedViews();
-  const { orgId, userId, views } = opts;
+  const { orgId, userId, views, callerRole } = opts;
   // Pre-validate duplicates so the route can return a deterministic 400
   // instead of a generic 500 from the (org_id, user_id, name) PK
   // violation that the INSERT loop below would otherwise raise.
@@ -3324,7 +3435,7 @@ export async function replaceSavedViews(opts: {
       `);
     }
   });
-  return listSavedViews(orgId, userId);
+  return listSavedViews(orgId, userId, { callerRole });
 }
 
 // ── Shared-view "presence" (Task #324) ────────────────────────────────────

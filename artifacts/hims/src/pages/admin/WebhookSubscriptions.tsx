@@ -2001,6 +2001,24 @@ export default function WebhookSubscriptions() {
     // written before this task don't carry it; the per-row merge
     // naturally backfills from the next server response.
     hiddenByCount?: number;
+    // Sample of up to the 3 most-recent hiders (Task #452) so the
+    // chip's hover tooltip can list names + "Hidden N days ago"
+    // inline, removing the click required by the older drill-in
+    // popover for the common 1–3 hider case. The popover/drill-down
+    // continues to render as a "+N more" affordance when
+    // `hiddenByCount > hiddenBySample.length`. Same author/org-admin
+    // gate as `hiddenByCount` — for any other caller the server
+    // returns an empty array even if the chip has hiders.
+    // Optional + not persisted to localStorage: legacy LS rows from
+    // before #452 don't carry it, and a refresh will quietly start
+    // with the count-only tooltip until the next saved-views poll
+    // backfills the sample. That's an intentional graceful
+    // degradation rather than a bug.
+    hiddenBySample?: Array<{
+      userId: number;
+      name: string | null;
+      hiddenAt: string;
+    }>;
     // Per-chip "notify me when admins hide this" toggle (Task #404).
     // Only meaningful for org-shared chips authored by the caller —
     // for every other row this defaults to true (the column default
@@ -13450,10 +13468,49 @@ export default function WebhookSubscriptions() {
                   : 0;
                 const showHiddenByHint =
                   hiddenByCount > 0 && (isAuthor || isOrgAdmin);
+                // Task #452: server returns up to 3 most-recent hider
+                // names + timestamps inline with the saved-views
+                // payload (gated by the same author/org-admin
+                // predicate the SQL applies). For chips with 1–3
+                // hiders we lift the names directly into the chip
+                // tooltip so the author can answer "who hid this"
+                // without clicking the popover at all. For chips
+                // with more than 3 hiders the tooltip still shows
+                // the sampled names AND a "+N more" hint, with the
+                // popover acting as the drill-down for the full
+                // list. Empty/undefined sample gracefully degrades
+                // to the count-only hint (matches behaviour for
+                // legacy LS-cached rows on cold load before the
+                // first server poll backfills the sample).
+                const hiddenBySample = showHiddenByHint
+                  ? (v.hiddenBySample ?? [])
+                  : [];
+                const hiddenByExtra = Math.max(
+                  0,
+                  hiddenByCount - hiddenBySample.length,
+                );
+                const hiddenBySampleSummary = hiddenBySample
+                  .map((h) => {
+                    const who = (h.name ?? "").trim() || "Unknown admin";
+                    // Lowercase the formatHiddenAgo output and strip
+                    // its leading "Hidden " so it reads naturally as
+                    // a parenthetical: "Alice (2 days ago)" instead
+                    // of "Alice (Hidden 2 days ago)". The standalone
+                    // popover keeps the original capitalised form.
+                    const ago = formatHiddenAgo(h.hiddenAt)
+                      .replace(/^Hidden /, "")
+                      .toLowerCase();
+                    return `${who} (${ago})`;
+                  })
+                  .join(", ");
                 const hiddenByHint = showHiddenByHint
-                  ? `${hiddenByCount} ${
-                      hiddenByCount === 1 ? "admin has" : "admins have"
-                    } hidden this`
+                  ? hiddenBySample.length > 0
+                    ? hiddenByExtra > 0
+                      ? `Hidden by ${hiddenBySampleSummary}, +${hiddenByExtra} more`
+                      : `Hidden by ${hiddenBySampleSummary}`
+                    : `${hiddenByCount} ${
+                        hiddenByCount === 1 ? "admin has" : "admins have"
+                      } hidden this`
                   : "";
                 // Task #324: subtle "someone else is editing this shared
                 // view right now" hint on the chip itself, so an admin
@@ -14124,7 +14181,7 @@ export default function WebhookSubscriptions() {
                         </span>
                       )}
                     </button>
-                    {showHiddenByHint && (
+                    {showHiddenByHint && hiddenByExtra > 0 && (
                       // Task #403: clickable drill-down for the
                       // "N admins have hidden this" tooltip. Lazily
                       // fetches the names + per-user "hidden N days
@@ -14135,6 +14192,13 @@ export default function WebhookSubscriptions() {
                       // peer branch admin's chip row stays uncluttered
                       // and the trigger only renders for people who
                       // are actually allowed to see the names.
+                      // Task #452: additionally gated on
+                      // `hiddenByExtra > 0` (count exceeds the inline
+                      // sample) — the chip tooltip already lists every
+                      // hider's name + timestamp inline for the common
+                      // 1–3 case, so the click-through popover is only
+                      // worth surfacing as a "+N more" affordance when
+                      // the full list outgrows the sample.
                       <HiddenBySharedChipPopover
                         viewName={v.name}
                         count={hiddenByCount}
