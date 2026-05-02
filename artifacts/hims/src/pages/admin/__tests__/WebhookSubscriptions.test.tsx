@@ -8113,6 +8113,352 @@ describe("WebhookSubscriptions retention staleness", () => {
     ).toHaveTextContent("Added");
   });
 
+  // ── Task #445: page-boundary hint on the audit summary line ────────
+  // `auditPriorSnapshots` only walks the rows currently in
+  // `combinedAuditEvents`, so when the oldest visible event for a
+  // given view sits at the bottom of the page its prior snapshot is
+  // null even though one almost certainly exists on a deeper page.
+  // The "From earlier" pill now flags those boundary rows so admins
+  // know to click "Load older" before assuming they're staring at
+  // the very first edit. Once the deeper page arrives, the pill goes
+  // away and the diff materialises in place.
+  it("Task #445: surfaces a 'From earlier' hint when the prior snapshot is missing only because it sits on a deeper page, then clears it after Load older", async () => {
+    retentionStats = baseRetention();
+    // Build a full HISTORY_PAGE_SIZE (= 50) head page so the
+    // historyHasMoreOlder gate stays true on first paint. The first
+    // 49 rows all share a single view name ("Routine refresh") so
+    // they chain together — every row except the OLDEST "Routine
+    // refresh" finds its prior in window, which proves the hint is
+    // gated on per-view boundary detection, not blanket "every row
+    // when more pages exist". The 50th row (id 151) is the only
+    // "Storage rollup" event in the head — its prior lives on the
+    // older page that "Load older" will fetch.
+    const headEvents: SharedViewEventDTO[] = [];
+    for (let i = 0; i < 49; i++) {
+      const id = 200 - i; // 200..152
+      headEvents.push({
+        id,
+        actorUserId: 9,
+        actorName: "Alex Author",
+        viewName: "Routine refresh",
+        action: "updated",
+        createdAt: new Date(NOW - i * 60_000).toISOString(),
+        snapshot: {
+          subSort: "bytes_desc",
+          minMb: "5",
+          minRows: "",
+          subUrlQuery: "",
+        },
+      });
+    }
+    headEvents.push({
+      id: 151,
+      actorUserId: 9,
+      actorName: "Alex Author",
+      viewName: "Storage rollup",
+      action: "updated",
+      createdAt: new Date(NOW - 49 * 60_000).toISOString(),
+      snapshot: {
+        subSort: "bytes_desc",
+        minMb: "25",
+        minRows: "",
+        subUrlQuery: "",
+      },
+    });
+    sharedViewEventsHead = { events: headEvents, nextCursor: 200, oldestId: 151 };
+    // Deeper page carries the "Storage rollup" prior the boundary
+    // row needs to render its diff. Short of HISTORY_PAGE_SIZE so
+    // Load older retires after one click.
+    sharedViewEventsOlder["151"] = {
+      events: [
+        {
+          id: 100,
+          actorUserId: 9,
+          actorName: "Alex Author",
+          viewName: "Storage rollup",
+          action: "updated",
+          createdAt: new Date(NOW - 90 * 60_000).toISOString(),
+          snapshot: {
+            subSort: null,
+            minMb: "10",
+            minRows: "",
+            subUrlQuery: "",
+          },
+        },
+      ],
+      nextCursor: 100,
+      oldestId: 100,
+    };
+
+    renderPage();
+
+    // Boundary row for "Storage rollup" carries the hint; the
+    // unchanged-fields render path means minMb has no -prior /
+    // -current children before the deeper page lands.
+    const hint = await screen.findByTestId(
+      "badge-shared-view-history-prior-from-earlier-151",
+    );
+    expect(hint).toHaveTextContent(/from earlier/i);
+    expect(hint.getAttribute("title") ?? "").toMatch(/load older/i);
+
+    const summaryBefore = screen.getByTestId(
+      "text-shared-view-history-summary-151",
+    );
+    const minMbBefore = within(summaryBefore).getByTestId(
+      "text-shared-view-history-field-minMb-151",
+    );
+    expect(minMbBefore).not.toHaveAttribute("data-changed");
+    expect(
+      within(summaryBefore).queryByTestId(
+        "text-shared-view-history-field-minMb-151-prior",
+      ),
+    ).not.toBeInTheDocument();
+
+    // The newest "Routine refresh" row (id 200) chains to id 199 in
+    // window, so its prior is known and the boundary hint must NOT
+    // fire — proves the gate is per-view boundary detection rather
+    // than "blanket-flag every row whenever more pages exist".
+    expect(
+      screen.queryByTestId("badge-shared-view-history-prior-from-earlier-200"),
+    ).not.toBeInTheDocument();
+    const summary200 = screen.getByTestId(
+      "text-shared-view-history-summary-200",
+    );
+    // And because the prior IS known, the unchanged minMb field is
+    // collapsed to a plain token (no -prior child) — i.e. the panel
+    // diffed against row 199 and found nothing to surface.
+    expect(
+      within(summary200).queryByTestId(
+        "text-shared-view-history-field-minMb-200-prior",
+      ),
+    ).not.toBeInTheDocument();
+
+    // Click Load older — the deeper "Storage rollup" prior arrives
+    // and the boundary hint should retire while the diff lights up.
+    fireEvent.click(
+      screen.getByTestId("button-shared-view-history-load-older"),
+    );
+    await screen.findByTestId("row-shared-view-history-100");
+
+    expect(
+      screen.queryByTestId("badge-shared-view-history-prior-from-earlier-151"),
+    ).not.toBeInTheDocument();
+    const minMbAfter = within(
+      screen.getByTestId("text-shared-view-history-summary-151"),
+    ).getByTestId("text-shared-view-history-field-minMb-151");
+    expect(minMbAfter).toHaveAttribute("data-changed", "true");
+    expect(
+      within(minMbAfter).getByTestId(
+        "text-shared-view-history-field-minMb-151-prior",
+      ),
+    ).toHaveTextContent("≥10 MB");
+    expect(
+      within(minMbAfter).getByTestId(
+        "text-shared-view-history-field-minMb-151-current",
+      ),
+    ).toHaveTextContent("≥25 MB");
+  });
+
+  it("Task #445: does NOT surface the boundary hint when no older history can possibly exist", async () => {
+    retentionStats = baseRetention();
+    // Single-row head, fewer than HISTORY_PAGE_SIZE — the load-older
+    // effect retires the cursor button so historyHasMoreOlder flips
+    // to false. The row truly is the first edit for "Solo view" and
+    // we must not pretend otherwise.
+    sharedViewEventsHead = {
+      events: [
+        {
+          id: 91,
+          actorUserId: 9,
+          actorName: "Alex Author",
+          viewName: "Solo view",
+          action: "updated",
+          createdAt: new Date(NOW - 60_000).toISOString(),
+          snapshot: {
+            subSort: "bytes_desc",
+            minMb: "5",
+            minRows: "",
+            subUrlQuery: "errors",
+          },
+        },
+      ],
+      nextCursor: 91,
+      oldestId: 91,
+    };
+
+    renderPage();
+
+    await screen.findByTestId("text-shared-view-history-summary-91");
+    expect(
+      screen.queryByTestId("badge-shared-view-history-prior-from-earlier-91"),
+    ).not.toBeInTheDocument();
+    expect(
+      screen.queryByTestId("button-shared-view-history-load-older"),
+    ).not.toBeInTheDocument();
+  });
+
+  // ── Task #950: legacy snapshot-less prior surfaces a distinct hint ─
+  // Sister case to the Task #445 boundary hint. When the immediately
+  // preceding event for the same view IS in the loaded window but
+  // predates per-event snapshots (a pre-#359 legacy row that
+  // backfill couldn't recover), `auditPriorSnapshots` returns
+  // `prior=null` even though `hasOlderInWindow` is true. Loading
+  // older history won't help — the prior is right there but
+  // un-diffable. The "Pre-snapshot prior" pill spells that out
+  // honestly so admins don't waste a Load older click.
+  it("Task #950: surfaces a 'Pre-snapshot prior' hint when the in-window prior predates snapshots and no further pages remain", async () => {
+    retentionStats = baseRetention();
+    // Two events for the SAME view, head page short of
+    // HISTORY_PAGE_SIZE so historyHasMoreOlder flips to false on
+    // first paint — we're certain Load older has nothing to give.
+    // Newer row carries a snapshot; older row is a legacy event with
+    // `snapshot: null`, simulating a pre-#359 write whose live view
+    // had already been deleted by the time Task #435 backfill ran.
+    sharedViewEventsHead = {
+      events: [
+        {
+          id: 72,
+          actorUserId: 9,
+          actorName: "Alex Author",
+          viewName: "Storage rollup",
+          action: "updated",
+          createdAt: new Date(NOW - 60_000).toISOString(),
+          snapshot: {
+            subSort: "bytes_desc",
+            minMb: "25",
+            minRows: "",
+            subUrlQuery: "",
+          },
+        },
+        {
+          id: 71,
+          actorUserId: 9,
+          actorName: "Alex Author",
+          viewName: "Storage rollup",
+          action: "updated",
+          createdAt: new Date(NOW - 5 * 60_000).toISOString(),
+          // snapshot deliberately omitted — this is the legacy row.
+        },
+      ],
+      nextCursor: 72,
+      oldestId: 71,
+    };
+
+    renderPage();
+
+    // The legacy-prior hint fires on the snapshotted row.
+    const hint = await screen.findByTestId(
+      "badge-shared-view-history-prior-pre-snapshot-72",
+    );
+    expect(hint).toHaveTextContent(/pre-snapshot prior/i);
+    expect(hint.getAttribute("title") ?? "").toMatch(/before per-event snapshots/i);
+
+    // The boundary "From earlier" hint must NOT also fire — the two
+    // gates are disjoint and Load older is provably empty here.
+    expect(
+      screen.queryByTestId(
+        "badge-shared-view-history-prior-from-earlier-72",
+      ),
+    ).not.toBeInTheDocument();
+
+    // Diff fields render their POST values without -prior children
+    // (no usable diff possible against a legacy prior).
+    const summary = screen.getByTestId("text-shared-view-history-summary-72");
+    const minMbField = within(summary).getByTestId(
+      "text-shared-view-history-field-minMb-72",
+    );
+    expect(minMbField).not.toHaveAttribute("data-changed");
+    expect(
+      within(summary).queryByTestId(
+        "text-shared-view-history-field-minMb-72-prior",
+      ),
+    ).not.toBeInTheDocument();
+
+    // The legacy row itself (id 71) has no snapshot so it doesn't
+    // render the summary block at all — neither hint should appear
+    // for it.
+    expect(
+      screen.queryByTestId("text-shared-view-history-summary-71"),
+    ).not.toBeInTheDocument();
+    expect(
+      screen.queryByTestId(
+        "badge-shared-view-history-prior-pre-snapshot-71",
+      ),
+    ).not.toBeInTheDocument();
+    expect(
+      screen.queryByTestId(
+        "badge-shared-view-history-prior-from-earlier-71",
+      ),
+    ).not.toBeInTheDocument();
+  });
+
+  it("Task #950: prefers the boundary hint while older pages might still surface a usable prior", async () => {
+    retentionStats = baseRetention();
+    // Same legacy-prior shape as above, but this time the head page
+    // is full (HISTORY_PAGE_SIZE) so historyHasMoreOlder stays true.
+    // The legacy hint must STAY OFF (Load older might recover a
+    // snapshotted ancestor) and the boundary hint must fire instead.
+    // Pad with unrelated rows that chain together so they don't
+    // each pick up their own boundary pill — this isolates the
+    // assertion to the "Storage rollup" row under test.
+    const headEvents: SharedViewEventDTO[] = [];
+    for (let i = 0; i < 48; i++) {
+      const id = 200 - i; // 200..153
+      headEvents.push({
+        id,
+        actorUserId: 9,
+        actorName: "Alex Author",
+        viewName: "Routine refresh",
+        action: "updated",
+        createdAt: new Date(NOW - i * 60_000).toISOString(),
+        snapshot: {
+          subSort: "bytes_desc",
+          minMb: "5",
+          minRows: "",
+          subUrlQuery: "",
+        },
+      });
+    }
+    headEvents.push({
+      id: 152,
+      actorUserId: 9,
+      actorName: "Alex Author",
+      viewName: "Storage rollup",
+      action: "updated",
+      createdAt: new Date(NOW - 48 * 60_000).toISOString(),
+      snapshot: {
+        subSort: "bytes_desc",
+        minMb: "25",
+        minRows: "",
+        subUrlQuery: "",
+      },
+    });
+    headEvents.push({
+      id: 151,
+      actorUserId: 9,
+      actorName: "Alex Author",
+      viewName: "Storage rollup",
+      action: "updated",
+      createdAt: new Date(NOW - 49 * 60_000).toISOString(),
+      // legacy: snapshot omitted on purpose
+    });
+    sharedViewEventsHead = { events: headEvents, nextCursor: 200, oldestId: 151 };
+
+    renderPage();
+
+    // Boundary hint fires (more pages might exist), legacy hint
+    // does not — even though the in-window prior right now is the
+    // legacy row 151.
+    await screen.findByTestId(
+      "badge-shared-view-history-prior-from-earlier-152",
+    );
+    expect(
+      screen.queryByTestId(
+        "badge-shared-view-history-prior-pre-snapshot-152",
+      ),
+    ).not.toBeInTheDocument();
+  });
+
   it("Task #331: confirms a successful pinned-shared reorder with a toast", async () => {
     retentionStats = {
       ...baseRetentionStats,

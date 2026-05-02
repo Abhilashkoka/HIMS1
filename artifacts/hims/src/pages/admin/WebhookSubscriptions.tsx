@@ -4165,19 +4165,35 @@ export default function WebhookSubscriptions() {
   // no prior event in our window — typical for the oldest entry of
   // each view, or when the prior event was a legacy snapshot-less
   // row that we can't usefully diff against.
+  //
+  // Task #445 — also tracks whether ANY older event for the same view
+  // exists later in the window (`hasOlderInWindow`). Combined with
+  // `historyHasMoreOlder` at render time, that lets us tell apart
+  // "this really is the first edit ever for this view" from "the
+  // prior almost certainly exists, just on a deeper page". The audit
+  // row uses the distinction to surface a "From earlier" hint on
+  // boundary rows so admins reading the bottom of a page don't
+  // mistake a missing diff for "nothing to diff against".
   const auditPriorSnapshots = useMemo(() => {
-    const map = new Map<number, SharedViewEventSnapshotDTO | null>();
+    const map = new Map<
+      number,
+      { prior: SharedViewEventSnapshotDTO | null; hasOlderInWindow: boolean }
+    >();
     for (let i = 0; i < combinedAuditEvents.length; i++) {
       const cur = combinedAuditEvents[i]!;
       let prior: SharedViewEventSnapshotDTO | null = null;
+      let hasOlderInWindow = false;
       for (let j = i + 1; j < combinedAuditEvents.length; j++) {
         const candidate = combinedAuditEvents[j]!;
-        if (candidate.viewName === cur.viewName && candidate.snapshot) {
-          prior = candidate.snapshot;
-          break;
+        if (candidate.viewName === cur.viewName) {
+          hasOlderInWindow = true;
+          if (candidate.snapshot) {
+            prior = candidate.snapshot;
+            break;
+          }
         }
       }
-      map.set(cur.id, prior);
+      map.set(cur.id, { prior, hasOlderInWindow });
     }
     return map;
   }, [combinedAuditEvents]);
@@ -15320,7 +15336,50 @@ export default function WebhookSubscriptions() {
                 // un-Applyable in that case because we have no filters
                 // to restore.
                 const snapshot = ev.snapshot ?? null;
-                const priorSnapshot = auditPriorSnapshots.get(ev.id) ?? null;
+                const priorInfo = auditPriorSnapshots.get(ev.id) ?? null;
+                const priorSnapshot = priorInfo?.prior ?? null;
+                // Task #445 / #950 — two reasons the diff for a
+                // snapshot-bearing row might be missing, surfaced as
+                // mutually-exclusive hints so the admin knows what
+                // (if anything) to do next:
+                //
+                //   * `priorMaybeOnDeeperPage` ("From earlier") fires
+                //     while there could still be older history to
+                //     fetch. Whether or not an older event for this
+                //     view already sits in the loaded window doesn't
+                //     matter — if the only in-window prior is a
+                //     legacy snapshot-less row, the next page might
+                //     still bring a snapshotted ancestor that lets
+                //     us draw the diff. Concrete action: click
+                //     "Load older". Once the prior arrives,
+                //     `priorSnapshot` becomes non-null and the pill
+                //     retires on its own.
+                //   * `priorIsLegacySnapshotless` ("Pre-snapshot
+                //     prior") only fires AFTER we've exhausted the
+                //     server's older history. If `prior` is still
+                //     null at that point but at least one older
+                //     same-view event is in window, the immediately
+                //     preceding edit predated per-event snapshots
+                //     (typically a pre-#359 row that backfill
+                //     couldn't recover). Load older won't help —
+                //     the hint is honest about that limitation.
+                //
+                // The two gates are disjoint by construction: the
+                // boundary hint requires `historyHasMoreOlder`, the
+                // legacy hint requires the inverse. As pages stream
+                // in, a row can degrade from boundary → legacy if
+                // deeper history surfaces no snapshotted prior, or
+                // disappear entirely once a snapshotted prior is
+                // found.
+                const priorMaybeOnDeeperPage =
+                  snapshot !== null
+                  && priorSnapshot === null
+                  && historyHasMoreOlder;
+                const priorIsLegacySnapshotless =
+                  snapshot !== null
+                  && priorSnapshot === null
+                  && !historyHasMoreOlder
+                  && (priorInfo?.hasOlderInWindow ?? false);
                 const snapshotFieldEntries = snapshot
                   ? buildSnapshotFieldEntries(snapshot, priorSnapshot)
                   : [];
@@ -15478,6 +15537,36 @@ export default function WebhookSubscriptions() {
                         className="basis-full flex flex-wrap items-baseline gap-x-2 gap-y-0.5 pl-1 text-xs text-muted-foreground"
                         data-testid={`text-shared-view-history-summary-${ev.id}`}
                       >
+                        {priorMaybeOnDeeperPage && (
+                          // Task #445 — boundary hint. Tooltip spells
+                          // out the action so admins know the diff
+                          // isn't really missing, the prior is just
+                          // one page deeper.
+                          <span
+                            className="rounded-sm bg-sky-100 px-1 text-[10px] font-semibold uppercase tracking-wide text-sky-800 dark:bg-sky-900/40 dark:text-sky-200"
+                            title="First edit shown for this view — click 'Load older' to see what changed."
+                            data-testid={`badge-shared-view-history-prior-from-earlier-${ev.id}`}
+                          >
+                            From earlier
+                          </span>
+                        )}
+                        {priorIsLegacySnapshotless && (
+                          // Task #950 — legacy-prior hint. Distinct
+                          // colour (slate) from the sky boundary pill
+                          // so admins can see at a glance that "Load
+                          // older" won't recover this diff: the prior
+                          // is in window already, it just predates
+                          // per-event snapshots. Phrasing is honest
+                          // about the limitation rather than implying
+                          // a fix is one click away.
+                          <span
+                            className="rounded-sm bg-slate-200 px-1 text-[10px] font-semibold uppercase tracking-wide text-slate-700 dark:bg-slate-800 dark:text-slate-200"
+                            title="The previous edit for this view was recorded before per-event snapshots, so we can't show what changed."
+                            data-testid={`badge-shared-view-history-prior-pre-snapshot-${ev.id}`}
+                          >
+                            Pre-snapshot prior
+                          </span>
+                        )}
                         {snapshotFieldEntries.map((entry, idx) => (
                           <Fragment key={entry.key}>
                             {idx > 0 && (
