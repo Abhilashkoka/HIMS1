@@ -36,6 +36,7 @@ import {
 import { useState } from "react";
 import { useTranslation } from "react-i18next";
 import { cn } from "@/lib/utils";
+import { MODULE_REGISTRY } from "@workspace/shared";
 import { useAuth } from "@/contexts/AuthContext";
 import { useAppearance } from "@/contexts/AppearanceContext";
 import { isSafeImageDataUrl } from "@/lib/appearance";
@@ -77,45 +78,28 @@ const ROLE_LABELS: Record<string, string> = {
   accountant: "Accountant",
 };
 
-const MODULE_MAP: Record<string, string> = {
-  "/": "dashboard",
-  "/patients": "patients",
-  "/opd/module": "opd",
-  "/ipd": "ipd",
-  "/ipd/advance-deposits": "ipd",
-  "/operation-theater": "ot",
-  "/book-appointments": "opd",
-  "/pathology": "pathology",
-  "/radiology": "radiology",
-  "/doctors": "doctors",
-  "/inventory": "inventory",
-  "/pharmacy": "pharmacy",
-  "/tpa-insurance": "tpa_master",
-  "/billing": "billing",
-  "/finance": "billing",
-  "/financial-reports": "billing",
-  "/blood-bank": "blood_bank",
-  "/fleet": "fleet",
-  "/duty-roster": "duty_roster",
-  "/budget-control": "inventory",
-  "/hr": "hr",
-  "/admin": "settings",
-  "/admin/rbac": "settings",
-  "/admin/webhooks": "settings",
-  "/referral-management": "referral",
-  "/crm": "crm",
-  "/crm/leads": "crm_leads",
-  "/crm/accounts": "crm_accounts",
-  "/crm/pipelines": "crm_pipelines",
-  "/crm/deals": "crm_deals",
-  "/crm/campaigns": "crm_campaigns",
-  "/crm/proposals": "crm_proposals",
-  "/crm/onboarding": "crm_onboarding",
-  "/crm/partners": "crm_partners",
-  "/crm/reports": "crm_reports",
-  "/dashboard-management": "settings",
-  "/settings": "settings",
-};
+/**
+ * Sidebar href → module key map. Derived from the canonical MODULE_REGISTRY
+ * so adding a new module's entry there (with its `paths`) automatically
+ * causes its sidebar item to be hidden when the toggle is off — no manual
+ * sync required. The few sidebar-only entries (root dashboard, settings,
+ * admin sub-pages) that don't belong to a regular module's `paths` list
+ * are layered on as overrides.
+ */
+const MODULE_MAP: Record<string, string> = (() => {
+  const map: Record<string, string> = {};
+  for (const m of MODULE_REGISTRY) {
+    for (const p of m.paths ?? []) map[p] = m.key;
+  }
+  // Sidebar-only routes that are not part of any module's gated `paths`.
+  map["/"] = "dashboard";
+  map["/admin"] = "settings";
+  map["/admin/rbac"] = "settings";
+  map["/admin/webhooks"] = "settings";
+  map["/dashboard-management"] = "settings";
+  map["/settings"] = "settings";
+  return map;
+})();
 
 const navigation: NavItem[] = [
   { i18nKey: "nav.dashboard", name: "Dashboard", href: "/", icon: LayoutDashboard },

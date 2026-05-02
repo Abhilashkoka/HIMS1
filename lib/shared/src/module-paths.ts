@@ -1,74 +1,29 @@
 /**
- * Shared URL-prefix → module-key map used by:
- *   - the frontend `<ModuleGate>` route guard, to render a friendly
- *     "module disabled" screen on direct navigation.
- *   - the backend `requireModuleEnabled` middleware, to 403 API requests
- *     for disabled modules with `{ error: "MODULE_DISABLED", … }`.
+ * Path → moduleKey resolver, derived from the canonical MODULE_REGISTRY.
  *
- * Both consumers strip the API mount prefix (`/api`) before matching, so
- * the same prefixes work for client routes (`/patients`) and for the
- * Express router that lives under `/api/patients`.
+ * Both consumers — the frontend `<ModuleGate>` route guard AND the backend
+ * `moduleGate` Express middleware — use `findModuleForPath` so the same
+ * data drives both gates. Adding a new module only requires adding one
+ * entry to MODULE_REGISTRY (with its `paths`); no separate map to keep
+ * in sync.
  *
- * Order matters: the longest matching prefix wins (e.g. `/ipd/advance-…`
- * is checked before `/ipd`). Keep more specific entries above more
- * general ones, OR rely on `findModuleForPath` which sorts by length.
+ * Backend usage: strip the API mount prefix (`/api`) before calling, so
+ * `/api/patients/123` becomes `/patients/123` and matches the `patients`
+ * module's `["/patients"]` prefix list.
  *
- * Adding a new module:
- *   1. Add a row to MODULE_REGISTRY in `module-registry.ts`.
- *   2. Add the URL prefixes here so the gate can find it.
- *   3. (Frontend only) ensure Sidebar's MODULE_MAP also covers the
- *      sidebar item href so the menu hides when disabled.
+ * Resolution is longest-prefix-wins so `/ipd/advance-deposits` beats
+ * `/ipd`, regardless of declaration order in the registry.
  */
+import { MODULE_REGISTRY } from "./module-registry";
+
 export interface ModulePathEntry {
   prefix: string;
   moduleKey: string;
 }
 
-export const MODULE_PATH_MAP: ReadonlyArray<ModulePathEntry> = [
-  // IPD must come before nothing here, but the longest-match resolver
-  // handles ordering; this is purely for readability.
-  { prefix: "/ipd/advance-deposits", moduleKey: "ipd" },
-  { prefix: "/ipd/patient", moduleKey: "ipd" },
-  { prefix: "/ipd/admissions", moduleKey: "ipd" },
-  { prefix: "/ipd", moduleKey: "ipd" },
-  { prefix: "/opd/module", moduleKey: "opd" },
-  { prefix: "/opd/consultation", moduleKey: "opd" },
-  { prefix: "/opd/visits", moduleKey: "opd" },
-  { prefix: "/opd/prescriptions", moduleKey: "opd" },
-  { prefix: "/opd", moduleKey: "opd" },
-  { prefix: "/book-appointments", moduleKey: "opd" },
-  { prefix: "/appointments", moduleKey: "opd" },
-  { prefix: "/operation-theater", moduleKey: "ot" },
-  { prefix: "/ot", moduleKey: "ot" },
-  { prefix: "/pathology", moduleKey: "pathology" },
-  { prefix: "/radiology", moduleKey: "radiology" },
-  { prefix: "/doctors", moduleKey: "doctors" },
-  { prefix: "/inventory", moduleKey: "inventory" },
-  { prefix: "/budget-control", moduleKey: "inventory" },
-  { prefix: "/pharmacy", moduleKey: "pharmacy" },
-  { prefix: "/tpa-insurance", moduleKey: "tpa_master" },
-  { prefix: "/billing", moduleKey: "billing" },
-  { prefix: "/finance", moduleKey: "billing" },
-  { prefix: "/financial-reports", moduleKey: "billing" },
-  { prefix: "/blood-bank", moduleKey: "blood_bank" },
-  { prefix: "/fleet", moduleKey: "fleet" },
-  { prefix: "/duty-roster", moduleKey: "duty_roster" },
-  { prefix: "/roster", moduleKey: "duty_roster" },
-  { prefix: "/hr", moduleKey: "hr" },
-  { prefix: "/referral-management", moduleKey: "referral" },
-  { prefix: "/referral", moduleKey: "referral" },
-  { prefix: "/crm/leads", moduleKey: "crm_leads" },
-  { prefix: "/crm/accounts", moduleKey: "crm_accounts" },
-  { prefix: "/crm/pipelines", moduleKey: "crm_pipelines" },
-  { prefix: "/crm/deals", moduleKey: "crm_deals" },
-  { prefix: "/crm/campaigns", moduleKey: "crm_campaigns" },
-  { prefix: "/crm/proposals", moduleKey: "crm_proposals" },
-  { prefix: "/crm/onboarding", moduleKey: "crm_onboarding" },
-  { prefix: "/crm/partners", moduleKey: "crm_partners" },
-  { prefix: "/crm/reports", moduleKey: "crm_reports" },
-  { prefix: "/crm", moduleKey: "crm" },
-  { prefix: "/patients", moduleKey: "patients" },
-];
+/** Flat (prefix, moduleKey) list expanded from `MODULE_REGISTRY[].paths`. */
+export const MODULE_PATH_MAP: ReadonlyArray<ModulePathEntry> = MODULE_REGISTRY
+  .flatMap((m) => (m.paths ?? []).map((prefix) => ({ prefix, moduleKey: m.key })));
 
 const SORTED_PATHS: ReadonlyArray<ModulePathEntry> = [...MODULE_PATH_MAP].sort(
   (a, b) => b.prefix.length - a.prefix.length,
@@ -77,8 +32,8 @@ const SORTED_PATHS: ReadonlyArray<ModulePathEntry> = [...MODULE_PATH_MAP].sort(
 /**
  * Match a URL path to a module key, longest-prefix-wins. Returns null when
  * the path doesn't belong to a gateable module (e.g. `/auth/login`,
- * `/admin/module-toggles`, the dashboard root). Callers MUST pass the path
- * without any `/api` prefix.
+ * `/admin/module-toggles`, the dashboard root, `/settings`). Callers MUST
+ * pass the path without any `/api` prefix.
  */
 export function findModuleForPath(path: string): string | null {
   for (const entry of SORTED_PATHS) {

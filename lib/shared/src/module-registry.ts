@@ -1,19 +1,28 @@
 /**
- * Shared registry of toggleable HMS modules.
+ * Shared registry of toggleable HMS modules — the SINGLE SOURCE OF TRUTH.
  *
- * Single source of truth for the org/branch on/off switches in Settings → Modules.
- * The frontend Sidebar, the backend `/auth/permissions` endpoint, the admin
- * "Modules" tab, and any future `requireModuleEnabled()` middleware all read
- * from this list so a new module gets a switch automatically by adding one
- * entry here.
+ * Adding a new module means adding **one entry** here. From this entry the
+ * platform automatically derives:
+ *   - The Settings → Modules toggle list (Org/Branch on/off switch).
+ *   - The frontend sidebar gating (`MODULE_MAP` is derived from `paths`).
+ *   - The backend `moduleGate` middleware path map (also from `paths`),
+ *     which 403s non-admin API requests when the module is disabled.
+ *   - The frontend `<ModuleGate>` route guard for direct navigation.
+ *   - `/auth/permissions` → `disabledModules` for the caller.
  *
- * `key` MUST match the RBAC `module_key` used in `MODULE_MAP` on the sidebar
- * and the permissions returned by `/auth/permissions` so disabling a module
- * here also hides it from the navigation for non-admin users.
+ * `key` MUST match the RBAC `module_key` returned by `/auth/permissions`
+ * so disabling a module here also revokes any per-permission grant on it.
+ *
+ * `paths` lists the URL prefixes that belong to the module. These work
+ * for BOTH the client-side router (e.g. `/patients`, `/patients/:id`) and
+ * the Express API router under `/api` (e.g. a request to `/api/patients`
+ * is matched as `/patients` after the `/api` prefix is stripped). List
+ * the most specific prefixes first if any other module nests under a
+ * common parent — `findModuleForPath` resolves longest-prefix-wins.
  *
  * `defaultEnabled` is the value used when neither an org-level nor a
- * branch-level row exists in `module_toggles`. New tenants see all modules
- * enabled by default — no migration is needed when this list grows.
+ * branch-level row exists in `module_toggles`. New tenants see all
+ * modules enabled by default — no migration is needed when this list grows.
  */
 
 export type ModuleCategory =
@@ -43,43 +52,54 @@ export interface ModuleRegistryEntry {
    * surfaces). The toggle is rendered as disabled with a tooltip.
    */
   required?: boolean;
+  /**
+   * URL prefixes owned by this module. The first entry (if present) is
+   * also treated as the canonical sidebar href so the Sidebar can derive
+   * its `MODULE_MAP` from this list. List specific prefixes first; the
+   * longest-match resolver handles ordering across modules.
+   *
+   * Required modules and modules that aren't surfaced as routes at all
+   * (e.g. `dashboard` shares the root `/` route which is not gated) may
+   * omit this field.
+   */
+  paths?: ReadonlyArray<string>;
 }
 
 export const MODULE_REGISTRY: ReadonlyArray<ModuleRegistryEntry> = [
   // Clinical
-  { key: "patients", label: "Patients", description: "Patient registration, demographics, and history.", category: "clinical", defaultEnabled: true },
-  { key: "opd", label: "OPD", description: "Outpatient queues, consultations, prescriptions.", category: "clinical", defaultEnabled: true },
-  { key: "ipd", label: "IPD", description: "Inpatient admissions, ward stays, deposits.", category: "clinical", defaultEnabled: true },
-  { key: "ot", label: "Operation Theater", description: "OT scheduling and rooms.", category: "clinical", defaultEnabled: true },
-  { key: "pathology", label: "Pathology", description: "Lab orders, samples, results.", category: "clinical", defaultEnabled: true },
-  { key: "radiology", label: "Radiology", description: "Imaging orders and reports.", category: "clinical", defaultEnabled: true },
-  { key: "blood_bank", label: "Blood Bank", description: "Donor and inventory management.", category: "clinical", defaultEnabled: true },
-  { key: "doctors", label: "Doctors", description: "Doctor master and schedules.", category: "clinical", defaultEnabled: true },
-  { key: "pharmacy", label: "Pharmacy", description: "Dispensing, returns, formulary, MTM.", category: "clinical", defaultEnabled: true },
-  { key: "referral", label: "Referral Management", description: "Inbound/outbound referrals and tracking.", category: "clinical", defaultEnabled: true },
+  { key: "patients", label: "Patients", description: "Patient registration, demographics, and history.", category: "clinical", defaultEnabled: true, paths: ["/patients"] },
+  { key: "opd", label: "OPD", description: "Outpatient queues, consultations, prescriptions.", category: "clinical", defaultEnabled: true, paths: ["/opd/module", "/opd/consultation", "/opd/visits", "/opd/prescriptions", "/opd", "/book-appointments", "/appointments"] },
+  { key: "ipd", label: "IPD", description: "Inpatient admissions, ward stays, deposits.", category: "clinical", defaultEnabled: true, paths: ["/ipd/advance-deposits", "/ipd/patient", "/ipd/admissions", "/ipd"] },
+  { key: "ot", label: "Operation Theater", description: "OT scheduling and rooms.", category: "clinical", defaultEnabled: true, paths: ["/operation-theater", "/ot"] },
+  { key: "pathology", label: "Pathology", description: "Lab orders, samples, results.", category: "clinical", defaultEnabled: true, paths: ["/pathology"] },
+  { key: "radiology", label: "Radiology", description: "Imaging orders and reports.", category: "clinical", defaultEnabled: true, paths: ["/radiology"] },
+  { key: "blood_bank", label: "Blood Bank", description: "Donor and inventory management.", category: "clinical", defaultEnabled: true, paths: ["/blood-bank"] },
+  { key: "doctors", label: "Doctors", description: "Doctor master and schedules.", category: "clinical", defaultEnabled: true, paths: ["/doctors"] },
+  { key: "pharmacy", label: "Pharmacy", description: "Dispensing, returns, formulary, MTM.", category: "clinical", defaultEnabled: true, paths: ["/pharmacy"] },
+  { key: "referral", label: "Referral Management", description: "Inbound/outbound referrals and tracking.", category: "clinical", defaultEnabled: true, paths: ["/referral-management", "/referral"] },
 
   // Operations
-  { key: "inventory", label: "Inventory", description: "Stock, indents, GRN, vendor portal.", category: "operations", defaultEnabled: true },
-  { key: "fleet", label: "Fleet & Ambulance", description: "Vehicles, dispatch, fuel logs.", category: "operations", defaultEnabled: true },
-  { key: "duty_roster", label: "Duty Roster", description: "Shifts, attendance, locum coverage.", category: "operations", defaultEnabled: true },
-  { key: "hr", label: "Human Resources", description: "Staff records, payroll inputs.", category: "operations", defaultEnabled: true },
+  { key: "inventory", label: "Inventory", description: "Stock, indents, GRN, vendor portal.", category: "operations", defaultEnabled: true, paths: ["/inventory", "/budget-control"] },
+  { key: "fleet", label: "Fleet & Ambulance", description: "Vehicles, dispatch, fuel logs.", category: "operations", defaultEnabled: true, paths: ["/fleet"] },
+  { key: "duty_roster", label: "Duty Roster", description: "Shifts, attendance, locum coverage.", category: "operations", defaultEnabled: true, paths: ["/duty-roster", "/roster"] },
+  { key: "hr", label: "Human Resources", description: "Staff records, payroll inputs.", category: "operations", defaultEnabled: true, paths: ["/hr"] },
   { key: "dashboard", label: "Dashboard", description: "Real-time operational dashboards.", category: "operations", defaultEnabled: true, required: true },
 
   // Billing & finance
-  { key: "billing", label: "Billing", description: "Invoices, receipts, refunds.", category: "billing", defaultEnabled: true },
-  { key: "tpa_master", label: "TPA / Insurance", description: "TPA master, preauth, claims.", category: "billing", defaultEnabled: true },
+  { key: "billing", label: "Billing", description: "Invoices, receipts, refunds.", category: "billing", defaultEnabled: true, paths: ["/billing", "/finance", "/financial-reports"] },
+  { key: "tpa_master", label: "TPA / Insurance", description: "TPA master, preauth, claims.", category: "billing", defaultEnabled: true, paths: ["/tpa-insurance"] },
 
   // CRM
-  { key: "crm", label: "CRM (umbrella)", description: "Enables the full CRM workspace.", category: "crm", defaultEnabled: true },
-  { key: "crm_leads", label: "CRM • Leads", description: "Lead capture and qualification.", category: "crm", defaultEnabled: true },
-  { key: "crm_accounts", label: "CRM • Accounts", description: "Customer accounts and health.", category: "crm", defaultEnabled: true },
-  { key: "crm_pipelines", label: "CRM • Pipelines", description: "Pipeline configuration.", category: "crm", defaultEnabled: true },
-  { key: "crm_deals", label: "CRM • Deals", description: "Deals, stages, AI win probability.", category: "crm", defaultEnabled: true },
-  { key: "crm_campaigns", label: "CRM • Campaigns", description: "Outbound campaigns and lists.", category: "crm", defaultEnabled: true },
-  { key: "crm_proposals", label: "CRM • Proposals", description: "Proposal builder and approvals.", category: "crm", defaultEnabled: true },
-  { key: "crm_onboarding", label: "CRM • Onboarding", description: "Account onboarding workflows.", category: "crm", defaultEnabled: true },
-  { key: "crm_partners", label: "CRM • Partners", description: "Partner directory and incentives.", category: "crm", defaultEnabled: true },
-  { key: "crm_reports", label: "CRM • Reports", description: "CRM analytics and reports.", category: "crm", defaultEnabled: true },
+  { key: "crm", label: "CRM (umbrella)", description: "Enables the full CRM workspace.", category: "crm", defaultEnabled: true, paths: ["/crm"] },
+  { key: "crm_leads", label: "CRM • Leads", description: "Lead capture and qualification.", category: "crm", defaultEnabled: true, paths: ["/crm/leads"] },
+  { key: "crm_accounts", label: "CRM • Accounts", description: "Customer accounts and health.", category: "crm", defaultEnabled: true, paths: ["/crm/accounts"] },
+  { key: "crm_pipelines", label: "CRM • Pipelines", description: "Pipeline configuration.", category: "crm", defaultEnabled: true, paths: ["/crm/pipelines"] },
+  { key: "crm_deals", label: "CRM • Deals", description: "Deals, stages, AI win probability.", category: "crm", defaultEnabled: true, paths: ["/crm/deals"] },
+  { key: "crm_campaigns", label: "CRM • Campaigns", description: "Outbound campaigns and lists.", category: "crm", defaultEnabled: true, paths: ["/crm/campaigns"] },
+  { key: "crm_proposals", label: "CRM • Proposals", description: "Proposal builder and approvals.", category: "crm", defaultEnabled: true, paths: ["/crm/proposals"] },
+  { key: "crm_onboarding", label: "CRM • Onboarding", description: "Account onboarding workflows.", category: "crm", defaultEnabled: true, paths: ["/crm/onboarding"] },
+  { key: "crm_partners", label: "CRM • Partners", description: "Partner directory and incentives.", category: "crm", defaultEnabled: true, paths: ["/crm/partners"] },
+  { key: "crm_reports", label: "CRM • Reports", description: "CRM analytics and reports.", category: "crm", defaultEnabled: true, paths: ["/crm/reports"] },
 
   // Admin (cannot be disabled — required to manage other toggles)
   { key: "settings", label: "Settings & Administration", description: "Required to manage all other toggles. Cannot be disabled.", category: "admin", defaultEnabled: true, required: true },
