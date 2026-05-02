@@ -10576,13 +10576,23 @@ export default function WebhookSubscriptions() {
                       data-testid={`row-retention-top-bytes-held-${r.id}`}
                     >
                       <div className="min-w-0 flex-1">
-                        <div
-                          className="truncate font-mono text-xs"
-                          data-testid={`text-retention-top-bytes-url-${r.id}`}
-                          title={r.url}
+                        {/* Task #881 — make the URL itself a link to
+                            the subscription detail page so admins can
+                            jump straight from the noisiest panel to
+                            the offending integration without copying
+                            the URL into the table filter. Uses the
+                            subscription id already returned by
+                            /top-bytes-held so no extra request fires. */}
+                        <Link
+                          href={`/admin/webhooks/${r.id}`}
+                          className="block truncate font-mono text-xs text-primary underline-offset-2 hover:underline focus-visible:underline focus-visible:outline-none"
+                          data-testid={`link-retention-top-bytes-url-${r.id}`}
+                          title={`Open subscription · ${r.url}`}
                         >
-                          {r.url}
-                        </div>
+                          <span data-testid={`text-retention-top-bytes-url-${r.id}`}>
+                            {r.url}
+                          </span>
+                        </Link>
                         <div className="text-[11px] text-muted-foreground tabular-nums">
                           {r.deliveryRows.toLocaleString()} delivery
                           {r.deliveryRows === 1 ? "" : "s"}

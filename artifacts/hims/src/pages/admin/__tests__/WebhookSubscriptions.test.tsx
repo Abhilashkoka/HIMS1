@@ -134,6 +134,26 @@ let sharedViewEventsStats: {
   processUptimeMs: 0,
 };
 
+// Task #881: per-test fixture for the GET
+// /public-api/webhooks/top-bytes-held endpoint that powers the
+// noisiest-subscriptions panel on the retention card. Defaults to an
+// empty rows array so unrelated tests render the panel as the
+// "no un-purged bytes" empty state when their fixture happens to
+// trip the bytesHeld threshold. The new link-target test sets a
+// non-empty rows array so it can assert each row links to
+// `/admin/webhooks/<id>`. Reset to the empty default in afterEach.
+let topBytesHeldResponse: {
+  limit: number;
+  rows: Array<{
+    id: number;
+    url: string;
+    branchId: number | null;
+    bytesHeld: number;
+    deliveryRows: number;
+    lastDeliveryAt: string | null;
+  }>;
+} = { limit: 5, rows: [] };
+
 // Task #310: tests can populate this to make the mocked GET
 // /public-api/webhooks/default-view return a saved view plus the
 // "when + from where" metadata that the chip's tooltip surfaces.
@@ -553,6 +573,14 @@ vi.mock("@/lib/authFetch", () => ({
       });
     }
     if (url.includes("/retention-stats")) return json(retentionStats);
+    // Task #881 — noisiest-subscriptions panel feed. Match BEFORE the
+    // generic /public-api/webhooks branch so the new link-target test
+    // can drive a non-empty `rows` payload through the panel without
+    // the URL falling through to the catch-all `{}` reply (which
+    // would hydrate as an empty list and skip the link assertions).
+    if (url.includes("/public-api/webhooks/top-bytes-held")) {
+      return json(topBytesHeldResponse);
+    }
     // Task #250: slow `/v1/bills` audit log + per-org config. The card
     // sits next to Recent deliveries, so every renderPage() now hits
     // these two URLs on mount. Defaults match the server: empty log +
@@ -988,6 +1016,13 @@ describe("WebhookSubscriptions retention staleness", () => {
     // override so the new mirror diagnostics-dialog test's fixture
     // doesn't leak either.
     sharedViewEventsPurgeHistoryRunsOverride = null;
+    // Task #881: reset the noisiest-subscriptions fixture so the new
+    // link-target test's non-empty rows payload doesn't leak into
+    // any unrelated tests that happen to trip the bytesHeld
+    // threshold (the panel only fires when the warning is active,
+    // but resetting here keeps the contract symmetric with the
+    // other per-test fixtures).
+    topBytesHeldResponse = { limit: 5, rows: [] };
   });
 
   it("shows a relative time alongside the absolute timestamp when the purger is healthy", async () => {
@@ -1041,6 +1076,69 @@ describe("WebhookSubscriptions retention staleness", () => {
     // 90 minutes rolls up to "1 hour ago" via the relative-time formatter.
     expect(warning).toHaveTextContent("1 hour ago");
     expect(warning).toHaveAttribute("role", "status");
+  });
+
+  it("Task #881: each row in the noisiest-subscriptions panel links to /admin/webhooks/<id> using the id from the top-bytes-held payload", async () => {
+    // Trip the bytesHeld warning so the panel actually renders, then
+    // hand the panel two rows with distinct ids + URLs so we can pin
+    // each row's link target. Pre-#881 the URL was a static <div>;
+    // the regression we're guarding against is anyone reverting the
+    // anchor wrapper or building the href off the URL string instead
+    // of the subscription id.
+    retentionStats = {
+      ...baseRetentionStats,
+      retentionDays: 30,
+      lastPurgeAt: new Date(NOW - 60_000).toISOString(),
+      lastPurgeCleared: 0,
+      purgeIntervalMs: 30 * 60_000,
+      purgedCount: 0,
+      totalDeliveries: 0,
+      // Push bytesHeld above the warn threshold so
+      // `bytesHeldOverThreshold` flips true and the noisiest panel
+      // (and its top-bytes-held query) actually mount.
+      bytesHeld: 2_000_000_000,
+      bytesHeldWarnThreshold: 1_000_000_000,
+    };
+    topBytesHeldResponse = {
+      limit: 5,
+      rows: [
+        {
+          id: 4242,
+          url: "https://hooks.example.com/loud-integration",
+          branchId: null,
+          bytesHeld: 1_500_000_000,
+          deliveryRows: 1234,
+          lastDeliveryAt: new Date(NOW - 90_000).toISOString(),
+        },
+        {
+          id: 99,
+          url: "https://hooks.example.com/quiet-but-bulky",
+          branchId: null,
+          bytesHeld: 500_000_000,
+          deliveryRows: 7,
+          lastDeliveryAt: null,
+        },
+      ],
+    };
+
+    renderPage();
+
+    // Wait for the panel + its first row to hydrate, then assert
+    // both anchor wrappers carry the subscription-id-keyed href and
+    // the inner URL text is unchanged. The inner span keeps the
+    // legacy `text-retention-top-bytes-url-<id>` testid so any other
+    // assertion that relied on the URL text still matches.
+    const firstLink = await screen.findByTestId("link-retention-top-bytes-url-4242");
+    expect(firstLink).toHaveAttribute("href", "/admin/webhooks/4242");
+    expect(
+      within(firstLink).getByTestId("text-retention-top-bytes-url-4242"),
+    ).toHaveTextContent("https://hooks.example.com/loud-integration");
+
+    const secondLink = screen.getByTestId("link-retention-top-bytes-url-99");
+    expect(secondLink).toHaveAttribute("href", "/admin/webhooks/99");
+    expect(
+      within(secondLink).getByTestId("text-retention-top-bytes-url-99"),
+    ).toHaveTextContent("https://hooks.example.com/quiet-but-bulky");
   });
 
   it("Task #426: suppresses the delivery-body no-tick stall warning when the purge interval is shorter than the 5-minute startup floor, even if uptime exceeds 2× the interval", async () => {
