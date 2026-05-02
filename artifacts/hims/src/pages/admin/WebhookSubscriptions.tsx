@@ -6981,6 +6981,25 @@ export default function WebhookSubscriptions() {
     if (!saveViewOpen) return;
     lastActivityRef.current = Date.now();
   }, [saveViewOpen, saveViewShared, saveViewName]);
+  // Task #449 — wall-clock moment the Save dialog was last opened.
+  // Drives the in-dialog "You've been editing this view for ~Xm"
+  // self-nudge so an editor who left the dialog open can see their
+  // own elapsed time the same way teammates already do on the chip
+  // tooltip (Task #400). Mirrors `dialogOpenedSinceRef` (which
+  // tracks event ids for the OCC stale-peer warning) — different
+  // axis (wall clock vs event cursor), same lifecycle: set on open,
+  // cleared on close, so the nudge dismisses cleanly when the
+  // dialog goes away. Ref instead of state because the existing
+  // `presenceClockTick` already drives a re-render every 30s, which
+  // is exactly the cadence the task asks for.
+  const dialogOpenedAtRef = useRef<number | null>(null);
+  useEffect(() => {
+    if (saveViewOpen) {
+      dialogOpenedAtRef.current = Date.now();
+    } else {
+      dialogOpenedAtRef.current = null;
+    }
+  }, [saveViewOpen]);
   useEffect(() => {
     if (!presencePingTarget) return;
     if (userIdForMigration == null) return;
@@ -16853,6 +16872,54 @@ export default function WebhookSubscriptions() {
                       ? `${namesWithDuration} is currently editing this shared view. Save now and you may overwrite their change.`
                       : `${namesWithDuration} are currently editing this shared view. Save now and you may overwrite their changes.`}
                   </span>
+                </p>
+              );
+            })()}
+            {(() => {
+              // Task #449 — gentle in-dialog self-nudge. While the
+              // Save dialog is open against a shared view, show the
+              // editor a subtle footnote with their own elapsed time
+              // so an admin who left the dialog open by accident can
+              // see what their teammates already see (chip avatar
+              // fades to amber after PRESENCE_IDLE_AFTER_MS — Task
+              // #400). Once the same idle threshold trips, the copy
+              // upgrades to a closing/saving prompt that mirrors what
+              // peers now visualise.
+              //
+              // Scoped to shared org saves to match the rest of the
+              // presence machinery — there's no peer to nudge for a
+              // personal-scope save, and the chip-avatar idle
+              // treatment doesn't exist outside the shared world, so
+              // an "others see you as idle" string would lie there.
+              //
+              // First minute is intentionally silent: a fresh
+              // "You've been editing for ~5s" is more noise than
+              // nudge, and the elapsed copy on the chip tooltip uses
+              // the same coarse minute granularity. Reading
+              // `presenceClockTick` keeps this expression in the 30s
+              // re-render set the rest of the presence UI uses.
+              if (!saveViewShared || !isOrgAdmin) return null;
+              const openedAt = dialogOpenedAtRef.current;
+              if (openedAt == null) return null;
+              void presenceClockTick;
+              const now = Date.now();
+              const elapsedMs = Math.max(0, now - openedAt);
+              if (elapsedMs < 60_000) return null;
+              const elapsed = formatEditingFor(new Date(openedAt).toISOString());
+              if (!elapsed) return null;
+              const idle = now - lastActivityRef.current > PRESENCE_IDLE_AFTER_MS;
+              return (
+                <p
+                  className="text-xs text-muted-foreground"
+                  role="status"
+                  aria-live="polite"
+                  data-testid="text-saved-view-self-nudge"
+                  data-self-idle={idle ? "1" : "0"}
+                  data-elapsed={elapsed}
+                >
+                  {idle
+                    ? `Others now see you as idle — close or save soon (you've had this open for ${elapsed}).`
+                    : `You've been editing this view for ${elapsed} — others can see you here.`}
                 </p>
               );
             })()}

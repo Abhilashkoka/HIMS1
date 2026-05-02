@@ -9900,6 +9900,148 @@ describe("WebhookSubscriptions retention staleness", () => {
       within(refreshedList).getByTestId("row-hidden-by-Authored-31"),
     ).toHaveTextContent("Anita Menon");
   });
+
+  it("Task #449: shared Save dialog renders a self-nudge after 1m, upgrades to the idle warning past the 2m threshold, and dismisses cleanly on close", async () => {
+    // Org-admin role so isOrgAdmin flips true and the share-with-org
+    // toggle is rendered (the nudge is gated on the same shared scope
+    // as the rest of the presence machinery).
+    mockedRoles.push("org_admin");
+    retentionStats = {
+      ...baseRetentionStats,
+      retentionDays: 30,
+      lastPurgeAt: new Date(NOW - 5 * 60_000).toISOString(),
+      lastPurgeCleared: 0,
+      purgeIntervalMs: 30 * 60_000,
+      purgedCount: 0,
+      totalDeliveries: 0,
+    };
+    // The Save button is gated on having at least one filter set,
+    // so seed the URL with a sort to enable it.
+    window.history.replaceState(null, "", "/?subSort=bytes_desc");
+
+    try {
+      // Wire userEvent into the suite-wide fake timers so per-key
+      // delays don't hang the test, then control time deterministically
+      // for the 1m floor and 2m idle threshold below.
+      const user = userEvent.setup({
+        advanceTimers: (ms) => {
+          vi.advanceTimersByTime(ms);
+        },
+      });
+      renderPage();
+      await screen.findByTestId("text-retention-last-purge-relative");
+
+      // Open the Save dialog, name a shared view, flip the share
+      // toggle. After this the heartbeat target is set and the
+      // self-nudge eligibility conditions are all true except for
+      // the 1-minute "first minute silent" floor.
+      await user.click(await screen.findByTestId("button-save-subs-view"));
+      const nameInput = await screen.findByTestId("input-saved-view-name");
+      await user.type(nameInput, "OperationsView");
+      await user.click(await screen.findByTestId("checkbox-saved-view-share"));
+
+      // Sub-1m: nothing rendered yet (a fresh "~5s" footnote is more
+      // noise than nudge — the chip tooltip uses the same coarseness).
+      expect(
+        screen.queryByTestId("text-saved-view-self-nudge"),
+      ).not.toBeInTheDocument();
+
+      // Cross the 1-minute floor → active form of the nudge appears.
+      // 70s > 60s, and 70s < 120s so still NOT idle.
+      await act(async () => {
+        vi.advanceTimersByTime(70_000);
+      });
+      const active = await screen.findByTestId(
+        "text-saved-view-self-nudge",
+      );
+      expect(active).toHaveAttribute("data-self-idle", "0");
+      expect(active).toHaveAttribute("role", "status");
+      expect(active.textContent ?? "").toMatch(
+        /You've been editing this view/,
+      );
+      expect(active.textContent ?? "").toMatch(/others can see you here/);
+      expect(active.textContent ?? "").not.toMatch(/idle/);
+
+      // Cross the 2-minute idle threshold WITHOUT touching the dialog
+      // (no keystrokes, no share-toggle clicks) so lastActivityRef
+      // stays put. Total elapsed = 130s, lastActivity = 0s ago at
+      // dialog-open and never bumped since → idle = (130s - 0s) > 120s.
+      await act(async () => {
+        vi.advanceTimersByTime(60_000);
+      });
+      await waitFor(() => {
+        expect(
+          screen.getByTestId("text-saved-view-self-nudge"),
+        ).toHaveAttribute("data-self-idle", "1");
+      });
+      const idle = screen.getByTestId("text-saved-view-self-nudge");
+      expect(idle.textContent ?? "").toMatch(/Others now see you as idle/);
+      expect(idle.textContent ?? "").toMatch(/close or save soon/);
+
+      // Closing the dialog clears the nudge cleanly — the
+      // dialogOpenedAtRef resets and the conditional unmounts.
+      await user.click(
+        await screen.findByTestId("button-saved-view-cancel"),
+      );
+      await waitFor(() => {
+        expect(
+          screen.queryByTestId("text-saved-view-self-nudge"),
+        ).not.toBeInTheDocument();
+      });
+    } finally {
+      window.localStorage.clear();
+      window.history.replaceState(null, "", "/");
+    }
+  });
+
+  it("Task #449: personal-scope Save dialog never shows the self-nudge even after a long idle interval", async () => {
+    // The footnote is intentionally scoped to shared-org saves —
+    // there's no peer to nudge when the view is private and the
+    // chip-avatar idle treatment doesn't exist outside the shared
+    // world, so an "others see you as idle" string would lie.
+    // This test pins that scope by holding the share toggle OFF
+    // (the default) and verifying the nudge never surfaces even
+    // after the same 130s window the shared-flow test exercises.
+    mockedRoles.push("org_admin");
+    retentionStats = {
+      ...baseRetentionStats,
+      retentionDays: 30,
+      lastPurgeAt: new Date(NOW - 5 * 60_000).toISOString(),
+      lastPurgeCleared: 0,
+      purgeIntervalMs: 30 * 60_000,
+      purgedCount: 0,
+      totalDeliveries: 0,
+    };
+    window.history.replaceState(null, "", "/?subSort=bytes_desc");
+
+    try {
+      const user = userEvent.setup({
+        advanceTimers: (ms) => {
+          vi.advanceTimersByTime(ms);
+        },
+      });
+      renderPage();
+      await screen.findByTestId("text-retention-last-purge-relative");
+
+      await user.click(await screen.findByTestId("button-save-subs-view"));
+      const nameInput = await screen.findByTestId("input-saved-view-name");
+      await user.type(nameInput, "PersonalView");
+      // Deliberately do NOT toggle the share checkbox — leaves the
+      // save scoped to "user".
+
+      await act(async () => {
+        vi.advanceTimersByTime(130_000);
+      });
+
+      // No nudge at any point during the personal-scope dialog.
+      expect(
+        screen.queryByTestId("text-saved-view-self-nudge"),
+      ).not.toBeInTheDocument();
+    } finally {
+      window.localStorage.clear();
+      window.history.replaceState(null, "", "/");
+    }
+  });
 });
 
 // ── Task #498 ────────────────────────────────────────────────────────
