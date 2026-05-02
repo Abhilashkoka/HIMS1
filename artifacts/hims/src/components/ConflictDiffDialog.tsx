@@ -214,6 +214,39 @@ export function ConflictDiffDialog({
               {mergeHintMessage}
             </div>
           )}
+          {anyDiff && (() => {
+            // Task #398 — live tally of which side each differing
+            // row will commit to. The per-row toggles and bulk-reset
+            // buttons are easy to miss on a many-row diff; this
+            // single line right above Save merged catches "I forgot
+            // to flip that one" before it lands in the DB. Only
+            // differing rows are counted (identical rows have no
+            // choice and are ignored by the commit path either way).
+            // Mirrors the same `=== "theirs" ? "theirs" : "mine"`
+            // resolution the row buttons use, so the numbers can
+            // never disagree with the row indicators. Lives in the
+            // shared dialog so both the saved-view and Default-view
+            // collision flows pick it up automatically.
+            const differingKeys = fields
+              .filter((f) => f.mine !== f.theirs)
+              .map((f) => f.key);
+            const theirsCount = differingKeys.filter(
+              (k) => mergeChoices[k] === "theirs",
+            ).length;
+            const mineCount = differingKeys.length - theirsCount;
+            const fieldWord = (n: number) => (n === 1 ? "field" : "fields");
+            return (
+              <div
+                className="border-t border-input bg-background px-3 py-2 text-xs font-medium"
+                data-testid={`${testIdPrefix}-merge-summary`}
+                data-mine-count={mineCount}
+                data-theirs-count={theirsCount}
+              >
+                Saving {mineCount} {fieldWord(mineCount)} from your edit
+                and {theirsCount} from the other tab.
+              </div>
+            );
+          })()}
         </div>
         <DialogFooter className="gap-2 sm:gap-2">
           <Button

@@ -640,10 +640,33 @@ test("Reset all to mine/theirs bulk-flips every differing row in the collision d
   await expect(minMbRow).toHaveAttribute("data-merge-choice", "mine");
   await expect(minRowsRow).toHaveAttribute("data-merge-choice", "mine");
 
+  // Task #398 — the merge-summary line tallies the live "mine vs
+  // theirs" split across differing rows. With both rows defaulting
+  // to "mine" we should see 2-and-0, and the wording should
+  // pluralise correctly ("fields" not "field"). It also mirrors the
+  // count via data attributes so the assertions don't depend on
+  // whitespace or copy tweaks. The summary is gated behind the same
+  // `anyDiff` guard the merge-hint uses, so it stays hidden when
+  // both versions agree.
+  const mergeSummary = tabB.getByTestId("saved-view-conflict-merge-summary");
+  await expect(mergeSummary).toBeVisible();
+  await expect(mergeSummary).toHaveAttribute("data-mine-count", "2");
+  await expect(mergeSummary).toHaveAttribute("data-theirs-count", "0");
+  await expect(mergeSummary).toContainText(
+    "Saving 2 fields from your edit and 0 from the other tab",
+  );
+
   // Toggle one row to "theirs" so the reset has something to undo.
   await tabB.getByTestId("saved-view-conflict-theirs-minMb").click();
   await expect(minMbRow).toHaveAttribute("data-merge-choice", "theirs");
   await expect(minRowsRow).toHaveAttribute("data-merge-choice", "mine");
+  // The summary should track the toggle: 1 mine, 1 theirs, both
+  // singular ("field", not "fields").
+  await expect(mergeSummary).toHaveAttribute("data-mine-count", "1");
+  await expect(mergeSummary).toHaveAttribute("data-theirs-count", "1");
+  await expect(mergeSummary).toContainText(
+    "Saving 1 field from your edit and 1 from the other tab",
+  );
 
   // ── Reset all to theirs ────────────────────────────────────────
   // Every differing row should flip to "theirs"; the sort row (no
@@ -653,6 +676,12 @@ test("Reset all to mine/theirs bulk-flips every differing row in the collision d
   await expect(minRowsRow).toHaveAttribute("data-merge-choice", "theirs");
   await expect(sortRow).toHaveAttribute("data-differs", "false");
   await expect(sortRow).not.toHaveAttribute("data-merge-choice", /.*/);
+  // Summary follows the bulk reset: 0 mine, 2 theirs.
+  await expect(mergeSummary).toHaveAttribute("data-mine-count", "0");
+  await expect(mergeSummary).toHaveAttribute("data-theirs-count", "2");
+  await expect(mergeSummary).toContainText(
+    "Saving 0 fields from your edit and 2 from the other tab",
+  );
 
   // ── Reset all to mine ──────────────────────────────────────────
   // And back the other way — the inverse of the previous bulk action.
@@ -661,15 +690,22 @@ test("Reset all to mine/theirs bulk-flips every differing row in the collision d
   await expect(minRowsRow).toHaveAttribute("data-merge-choice", "mine");
   await expect(sortRow).toHaveAttribute("data-differs", "false");
   await expect(sortRow).not.toHaveAttribute("data-merge-choice", /.*/);
+  // Summary mirrors the inverse bulk reset: 2 mine, 0 theirs.
+  await expect(mergeSummary).toHaveAttribute("data-mine-count", "2");
+  await expect(mergeSummary).toHaveAttribute("data-theirs-count", "0");
 
   // Per-field toggles must keep working after a bulk reset — flip
   // one row by hand to confirm the click handlers haven't been
   // shadowed by the new buttons.
   await tabB.getByTestId("saved-view-conflict-theirs-minRows").click();
   await expect(minRowsRow).toHaveAttribute("data-merge-choice", "theirs");
+  await expect(mergeSummary).toHaveAttribute("data-mine-count", "1");
+  await expect(mergeSummary).toHaveAttribute("data-theirs-count", "1");
   // Reset back to all-mine for the commit assertion below.
   await tabB.getByTestId("button-saved-view-conflict-reset-mine").click();
   await expect(minRowsRow).toHaveAttribute("data-merge-choice", "mine");
+  await expect(mergeSummary).toHaveAttribute("data-mine-count", "2");
+  await expect(mergeSummary).toHaveAttribute("data-theirs-count", "0");
 
   // Commit the merge with everything set to "mine". Both differing
   // rows take B's local value: minMb stays at the seed (B never
