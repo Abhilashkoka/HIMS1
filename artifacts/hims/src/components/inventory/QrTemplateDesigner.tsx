@@ -135,7 +135,7 @@ const defaultTemplate = (): TemplateData => ({
   },
 });
 
-function TemplateDesigner({ existingTemplate, onSave, onCancel }: { existingTemplate?: TemplateData | null; onSave: () => void; onCancel: () => void }) {
+export function TemplateDesigner({ existingTemplate, onSave, onCancel }: { existingTemplate?: TemplateData | null; onSave: () => void; onCancel: () => void }) {
   const [template, setTemplate] = useState<TemplateData>(existingTemplate || defaultTemplate());
   const [selectedElementId, setSelectedElementId] = useState<string | null>(null);
   const [activePanel, setActivePanel] = useState<"canvas" | "fields" | "settings">("canvas");
@@ -143,6 +143,7 @@ function TemplateDesigner({ existingTemplate, onSave, onCancel }: { existingTemp
   const [isDragging, setIsDragging] = useState(false);
   const [dragOffset, setDragOffset] = useState({ x: 0, y: 0 });
   const [showColorPicker, setShowColorPicker] = useState<string | null>(null);
+  const [nudgeAnnouncement, setNudgeAnnouncement] = useState("");
   const canvasRef = useRef<HTMLDivElement>(null);
 
   const canvasW = template.label_width_mm * MM_TO_PX;
@@ -222,6 +223,52 @@ function TemplateDesigner({ existingTemplate, onSave, onCancel }: { existingTemp
 
   const handleMouseUp = () => setIsDragging(false);
 
+  const elementLabel = (el: TemplateElement): string => {
+    if (el.type === "text") {
+      const allFields = [...FIELD_LIBRARY.auto_fields, ...FIELD_LIBRARY.vendor_fields];
+      const field = allFields.find((f) => f.key === el.field_key);
+      return field?.label || el.field_key || "Text field";
+    }
+    if (el.type === "static_text") return el.text || "Static text";
+    return ELEMENT_TYPES[el.type]?.label || el.type;
+  };
+
+  const nudgeElement = (id: string, dx: number, dy: number) => {
+    const el = elements.find((e) => e.id === id);
+    if (!el) return;
+    const newX = parseFloat(Math.max(0, Math.min(el.x_mm + dx, template.label_width_mm - 5)).toFixed(1));
+    const newY = parseFloat(Math.max(0, Math.min(el.y_mm + dy, template.label_height_mm - 3)).toFixed(1));
+    if (newX === el.x_mm && newY === el.y_mm) return;
+    updateElement(id, { x_mm: newX, y_mm: newY });
+    setNudgeAnnouncement(`${elementLabel(el)} at X ${newX.toFixed(1)}mm, Y ${newY.toFixed(1)}mm.`);
+  };
+
+  const handleElementKeyDown = (e: React.KeyboardEvent<HTMLDivElement>, elId: string) => {
+    const step = e.shiftKey ? 5 : 1;
+    if (e.key === "ArrowLeft") { e.preventDefault(); e.stopPropagation(); nudgeElement(elId, -step, 0); return; }
+    if (e.key === "ArrowRight") { e.preventDefault(); e.stopPropagation(); nudgeElement(elId, step, 0); return; }
+    if (e.key === "ArrowUp") { e.preventDefault(); e.stopPropagation(); nudgeElement(elId, 0, -step); return; }
+    if (e.key === "ArrowDown") { e.preventDefault(); e.stopPropagation(); nudgeElement(elId, 0, step); return; }
+    if (e.key === "Escape") {
+      e.preventDefault();
+      e.stopPropagation();
+      setSelectedElementId(null);
+      setNudgeAnnouncement("");
+      (e.currentTarget as HTMLDivElement).blur();
+    }
+  };
+
+  const a11yProps = (el: TemplateElement) => ({
+    tabIndex: 0,
+    role: "button" as const,
+    "aria-label": `${elementLabel(el)} at X ${el.x_mm.toFixed(1)}mm, Y ${el.y_mm.toFixed(1)}mm. Use arrow keys to nudge by 1mm, Shift+arrow by 5mm, Escape to deselect.`,
+    "aria-pressed": el.id === selectedElementId,
+    "aria-keyshortcuts": "ArrowUp ArrowDown ArrowLeft ArrowRight Shift+ArrowUp Shift+ArrowDown Shift+ArrowLeft Shift+ArrowRight Escape",
+    onFocus: () => setSelectedElementId(el.id),
+    onKeyDown: (e: React.KeyboardEvent<HTMLDivElement>) => handleElementKeyDown(e, el.id),
+    "data-testid": `qr-canvas-element-${el.id}`,
+  });
+
   const renderCanvasElement = (el: TemplateElement) => {
     const isSelected = el.id === selectedElementId;
     const left = el.x_mm * MM_TO_PX;
@@ -231,7 +278,7 @@ function TemplateDesigner({ existingTemplate, onSave, onCancel }: { existingTemp
     if (el.type === "qr_code") {
       const sz = (el.size_mm || 20) * MM_TO_PX;
       return (
-        <div key={el.id} style={{ position: "absolute", left, top, width: sz, height: sz, background: el.background || "#FFF", border: "1px solid #ddd", display: "flex", alignItems: "center", justifyContent: "center", cursor: isDragging ? "grabbing" : "grab", ...selStyle }} onMouseDown={(e) => handleMouseDown(e, el.id)}>
+        <div key={el.id} {...a11yProps(el)} style={{ position: "absolute", left, top, width: sz, height: sz, background: el.background || "#FFF", border: "1px solid #ddd", display: "flex", alignItems: "center", justifyContent: "center", cursor: isDragging ? "grabbing" : "grab", ...selStyle }} onMouseDown={(e) => handleMouseDown(e, el.id)}>
           <QrCode size={Math.max(16, (el.size_mm! - 4) * MM_TO_PX)} color={el.color || "#000"} />
         </div>
       );
@@ -241,17 +288,17 @@ function TemplateDesigner({ existingTemplate, onSave, onCancel }: { existingTemp
       const field = allFields.find((f) => f.key === el.field_key);
       const displayText = el.type === "static_text" ? el.text : (el.prefix || "") + (field?.label || el.field_key || "Field") + (el.suffix || "");
       return (
-        <div key={el.id} style={{ position: "absolute", left, top, width: (el.width_mm || 30) * MM_TO_PX, fontSize: `${el.font_size || 7}pt`, fontWeight: el.font_weight || "normal", color: el.color || "#000", cursor: isDragging ? "grabbing" : "grab", whiteSpace: "nowrap", overflow: "hidden", userSelect: "none", ...selStyle }} onMouseDown={(e) => handleMouseDown(e, el.id)}>
+        <div key={el.id} {...a11yProps(el)} style={{ position: "absolute", left, top, width: (el.width_mm || 30) * MM_TO_PX, fontSize: `${el.font_size || 7}pt`, fontWeight: el.font_weight || "normal", color: el.color || "#000", cursor: isDragging ? "grabbing" : "grab", whiteSpace: "nowrap", overflow: "hidden", userSelect: "none", ...selStyle }} onMouseDown={(e) => handleMouseDown(e, el.id)}>
           {displayText}
         </div>
       );
     }
     if (el.type === "divider") {
-      return <div key={el.id} style={{ position: "absolute", left, top, width: (el.width_mm || 40) * MM_TO_PX, height: Math.max(1, (el.line_width || 0.5) * MM_TO_PX), background: el.color || "#CCC", cursor: "grab", ...selStyle }} onMouseDown={(e) => handleMouseDown(e, el.id)} />;
+      return <div key={el.id} {...a11yProps(el)} style={{ position: "absolute", left, top, width: (el.width_mm || 40) * MM_TO_PX, height: Math.max(1, (el.line_width || 0.5) * MM_TO_PX), background: el.color || "#CCC", cursor: "grab", ...selStyle }} onMouseDown={(e) => handleMouseDown(e, el.id)} />;
     }
     if (el.type === "logo") {
       return (
-        <div key={el.id} style={{ position: "absolute", left, top, width: (el.width_mm || 20) * MM_TO_PX, height: (el.height_mm || 10) * MM_TO_PX, border: "1px dashed #9CA3AF", display: "flex", alignItems: "center", justifyContent: "center", cursor: "grab", ...selStyle }} onMouseDown={(e) => handleMouseDown(e, el.id)}>
+        <div key={el.id} {...a11yProps(el)} style={{ position: "absolute", left, top, width: (el.width_mm || 20) * MM_TO_PX, height: (el.height_mm || 10) * MM_TO_PX, border: "1px dashed #9CA3AF", display: "flex", alignItems: "center", justifyContent: "center", cursor: "grab", ...selStyle }} onMouseDown={(e) => handleMouseDown(e, el.id)}>
           <Image size={14} className="text-gray-400" />
         </div>
       );
@@ -526,6 +573,15 @@ function TemplateDesigner({ existingTemplate, onSave, onCancel }: { existingTemp
         )}
 
         <div className="flex-1 flex items-center justify-center bg-gray-50 overflow-auto p-8" onMouseMove={handleMouseMove} onMouseUp={handleMouseUp} onMouseLeave={handleMouseUp}>
+          <div
+            role="status"
+            aria-live="polite"
+            aria-atomic="true"
+            className="sr-only"
+            data-testid="sr-qr-template-designer-announcement"
+          >
+            {nudgeAnnouncement}
+          </div>
           <div
             ref={canvasRef}
             style={{

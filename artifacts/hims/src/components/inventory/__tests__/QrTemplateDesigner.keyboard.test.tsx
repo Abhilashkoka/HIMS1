@@ -1,0 +1,163 @@
+import { describe, it, expect, vi, afterEach } from "vitest";
+import { render, screen, cleanup, fireEvent } from "@testing-library/react";
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+
+vi.mock("@/lib/authFetch", () => ({
+  authFetch: vi.fn(async () => ({ ok: true, json: async () => ({}) })),
+}));
+
+vi.mock("react-colorful", () => ({
+  HexColorPicker: () => <div data-testid="color-picker" />,
+}));
+
+import { TemplateDesigner } from "../QrTemplateDesigner";
+
+const baseTemplate = () => ({
+  template_name: "Test",
+  product_category: "medicine",
+  label_width_mm: 70,
+  label_height_mm: 40,
+  sticker_count_rule: "per_batch",
+  print_format: "A4_sheet",
+  labels_per_row: 3,
+  labels_per_page: 12,
+  gs1_compliant: false,
+  qr_data_fields: [],
+  label_layout: {
+    background_color: "#FFFFFF",
+    border: true,
+    border_color: "#CCCCCC",
+    border_width: 0.5,
+    elements: [
+      {
+        id: "el_qr",
+        type: "qr_code",
+        x_mm: 10,
+        y_mm: 8,
+        size_mm: 20,
+        error_correction: "M",
+        color: "#000000",
+        background: "#FFFFFF",
+      },
+      {
+        id: "el_text",
+        type: "static_text",
+        x_mm: 5,
+        y_mm: 5,
+        text: "Hello",
+        font_size: 7,
+        color: "#000000",
+        width_mm: 30,
+      },
+    ],
+  },
+});
+
+function renderDesigner(overrides: any = {}) {
+  const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  return render(
+    <QueryClientProvider client={qc}>
+      <TemplateDesigner
+        existingTemplate={{ ...baseTemplate(), ...overrides }}
+        onSave={vi.fn()}
+        onCancel={vi.fn()}
+      />
+    </QueryClientProvider>,
+  );
+}
+
+const liveRegion = () =>
+  screen.getByTestId("sr-qr-template-designer-announcement");
+
+afterEach(cleanup);
+
+describe("QrTemplateDesigner keyboard nudge accessibility", () => {
+  it("renders each canvas element as a focusable button with aria-keyshortcuts", () => {
+    renderDesigner();
+    const qrEl = screen.getByTestId("qr-canvas-element-el_qr");
+    expect(qrEl).toHaveAttribute("tabindex", "0");
+    expect(qrEl).toHaveAttribute("role", "button");
+    expect(qrEl.getAttribute("aria-keyshortcuts") || "").toContain("ArrowUp");
+    expect(qrEl.getAttribute("aria-keyshortcuts") || "").toContain("Shift+ArrowLeft");
+    expect(qrEl.getAttribute("aria-keyshortcuts") || "").toContain("Escape");
+    expect(qrEl.getAttribute("aria-label") || "").toMatch(/QR Code at X 10\.0mm, Y 8\.0mm/);
+    expect(liveRegion().textContent).toBe("");
+  });
+
+  it("focusing an element selects it (aria-pressed=true)", () => {
+    renderDesigner();
+    fireEvent.focus(screen.getByTestId("qr-canvas-element-el_qr"));
+    expect(screen.getByTestId("qr-canvas-element-el_qr")).toHaveAttribute("aria-pressed", "true");
+    expect(screen.getByTestId("qr-canvas-element-el_text")).toHaveAttribute("aria-pressed", "false");
+  });
+
+  it("ArrowRight nudges the focused element by 1mm and announces the new X,Y", () => {
+    renderDesigner();
+    const qrEl = screen.getByTestId("qr-canvas-element-el_qr");
+    qrEl.focus();
+    fireEvent.keyDown(qrEl, { key: "ArrowRight" });
+    expect(liveRegion().textContent).toMatch(/QR Code at X 11\.0mm, Y 8\.0mm/);
+  });
+
+  it("ArrowDown nudges the focused element by 1mm in the Y direction", () => {
+    renderDesigner();
+    const qrEl = screen.getByTestId("qr-canvas-element-el_qr");
+    qrEl.focus();
+    fireEvent.keyDown(qrEl, { key: "ArrowDown" });
+    expect(liveRegion().textContent).toMatch(/QR Code at X 10\.0mm, Y 9\.0mm/);
+  });
+
+  it("Shift+ArrowLeft nudges by 5mm", () => {
+    renderDesigner();
+    const qrEl = screen.getByTestId("qr-canvas-element-el_qr");
+    qrEl.focus();
+    fireEvent.keyDown(qrEl, { key: "ArrowLeft", shiftKey: true });
+    expect(liveRegion().textContent).toMatch(/QR Code at X 5\.0mm, Y 8\.0mm/);
+  });
+
+  it("Shift+ArrowUp nudges by 5mm in the Y direction", () => {
+    renderDesigner();
+    const qrEl = screen.getByTestId("qr-canvas-element-el_qr");
+    qrEl.focus();
+    fireEvent.keyDown(qrEl, { key: "ArrowUp", shiftKey: true });
+    expect(liveRegion().textContent).toMatch(/QR Code at X 10\.0mm, Y 3\.0mm/);
+  });
+
+  it("clamps X at the left edge (does not go negative) and skips the announcement when no movement happens", () => {
+    renderDesigner({
+      label_layout: { ...baseTemplate().label_layout, elements: [{
+        id: "el_qr", type: "qr_code", x_mm: 0, y_mm: 0, size_mm: 20,
+      }] },
+    });
+    const qrEl = screen.getByTestId("qr-canvas-element-el_qr");
+    qrEl.focus();
+    fireEvent.keyDown(qrEl, { key: "ArrowLeft" });
+    expect(liveRegion().textContent).toBe("");
+  });
+
+  it("Escape clears selection (aria-pressed=false) and resets the announcement", () => {
+    renderDesigner();
+    screen.getByTestId("qr-canvas-element-el_qr").focus();
+    fireEvent.keyDown(screen.getByTestId("qr-canvas-element-el_qr"), { key: "ArrowRight" });
+    expect(screen.getByTestId("qr-canvas-element-el_qr")).toHaveAttribute("aria-pressed", "true");
+    expect(liveRegion().textContent).not.toBe("");
+    fireEvent.keyDown(screen.getByTestId("qr-canvas-element-el_qr"), { key: "Escape" });
+    expect(screen.getByTestId("qr-canvas-element-el_qr")).toHaveAttribute("aria-pressed", "false");
+    expect(liveRegion().textContent).toBe("");
+  });
+
+  it("static_text elements are also focusable and nudgeable, announcing their text label", () => {
+    renderDesigner();
+    const textEl = screen.getByTestId("qr-canvas-element-el_text");
+    textEl.focus();
+    fireEvent.keyDown(textEl, { key: "ArrowRight" });
+    expect(liveRegion().textContent).toMatch(/Hello at X 6\.0mm, Y 5\.0mm/);
+  });
+
+  it("arrow keys do nothing when nothing is focused (no announcement)", () => {
+    renderDesigner();
+    expect(liveRegion().textContent).toBe("");
+    fireEvent.keyDown(document.body, { key: "ArrowRight" });
+    expect(liveRegion().textContent).toBe("");
+  });
+});
