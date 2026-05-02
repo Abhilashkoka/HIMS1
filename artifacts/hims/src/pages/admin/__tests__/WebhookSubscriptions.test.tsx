@@ -160,6 +160,29 @@ let defaultViewPutHandler:
   | ((body: Record<string, unknown>) => Promise<Response>)
   | null = null;
 
+// Task #438: per-test fixture for the GET /public-api/webhooks/default-view/history
+// endpoint that the Manage views dialog hits. Defaults to an empty
+// archive so the pre-#438 tests (which never opened the dialog with
+// a non-empty default-view history in mind) keep seeing the same
+// "no recent changes" rendering. The diff-fragment tests overwrite
+// this with a populated `rows` array to drive the per-row diff
+// branches added in Task #370 (cleared / none / changes).
+let defaultViewHistoryResponse: {
+  rows: Array<{
+    id: number;
+    view: {
+      subSort: string | null;
+      minMb: string;
+      minRows: string;
+      subUrlQuery: string;
+      pageSize: number;
+    };
+    deviceLabel: string | null;
+    setAt: string | null;
+  }>;
+  total?: number;
+} = { rows: [], total: 0 };
+
 // Task #327: counter that lets a test fail the next N saved-views POST
 // requests so we can pin the inline-indicator + optimistic-chip
 // behaviour added in Task #301. Reset to 0 in afterEach so unrelated
@@ -555,6 +578,18 @@ vi.mock("@/lib/authFetch", () => ({
         processUptimeMs: 0,
       });
     }
+    // Task #438: serve the dialog's archive list from a dedicated
+    // fixture so the diff-fragment tests can pin per-row comparisons.
+    // Matched BEFORE the generic `/default-view` branch below since
+    // its URL also contains "/default-view"; restricted to GET so the
+    // POST `/default-view/history/undo` path still falls through to
+    // the catch-all (which echoes a benign 200).
+    if (
+      url.includes("/default-view/history") &&
+      (init?.method ?? "GET").toUpperCase() === "GET"
+    ) {
+      return json(defaultViewHistoryResponse);
+    }
     if (url.includes("/default-view")) {
       const method = (init?.method ?? "GET").toUpperCase();
       if (method === "PUT" && defaultViewPutHandler) {
@@ -853,6 +888,10 @@ describe("WebhookSubscriptions retention staleness", () => {
     // Task #440: clear the per-test PUT override so the next test
     // starts from the default 200-reply behaviour.
     defaultViewPutHandler = null;
+    // Task #438: reset the default-view history fixture so the next
+    // test starts with an empty archive (matching the pre-#438
+    // behaviour where the dialog never surfaced the history block).
+    defaultViewHistoryResponse = { rows: [], total: 0 };
     // Task #327: clear any saved-views POST-failure quota and the
     // toast call history so the next test starts from a clean slate.
     savedViewsPostFailures = 0;
@@ -8979,5 +9018,271 @@ describe("Task #264: purge tick diagnostics dialog", () => {
     for (const row of failedRows) {
       expect(row).toHaveAttribute("data-status", "error");
     }
+  });
+});
+
+// ── Task #438 ────────────────────────────────────────────────────────
+// Task #370 added a per-row diff fragment under "Recent Default view
+// changes" in the Manage views dialog so admins can see at a glance
+// which field actually changed between an archived baseline and the
+// snapshot that came after it. The comparison target is:
+//   - the LIVE default for the topmost (newest) archive row, and
+//   - the next-newer archive row (rows[i-1]) for every other row.
+// When the live default has been cleared, the topmost row collapses
+// to a single "Default later cleared" hint instead of emitting a
+// per-field "→ cleared" diff. When two consecutive archive snapshots
+// are byte-identical (a no-op overwrite that re-saved the same
+// view), the row renders "No changes" so it isn't mysteriously
+// empty. None of these branches had test coverage; a regression in
+// the rows.map idx arithmetic or the equality check would silently
+// ship the wrong comparison without anything failing.
+describe("Task #438: Default-view history diff fragment in the Manage views dialog", () => {
+  beforeEach(() => {
+    // userEvent needs real timers for typeahead-free clicks.
+    vi.useRealTimers();
+    vi.setSystemTime(NOW);
+  });
+
+  afterEach(() => {
+    cleanup();
+    vi.useRealTimers();
+    vi.clearAllMocks();
+    defaultViewResponse = { view: null, updatedAt: null, deviceLabel: null };
+    defaultViewHistoryResponse = { rows: [], total: 0 };
+    toastSpy.mockClear();
+    mockedRoles.length = 0;
+    window.localStorage.clear();
+    window.history.replaceState(null, "", "/");
+  });
+
+  // Common seed: a single saved view in LS so the chip row renders
+  // the "Manage views" button (it's gated on savedViews.length > 0).
+  // The view itself is irrelevant to the diff fragment under test
+  // — we just need the dialog trigger to exist.
+  function seedSavedViewSoManageButtonRenders() {
+    window.localStorage.setItem(
+      "hims.webhookSubs.savedViews",
+      JSON.stringify([
+        { name: "Triage", subSort: "rows_desc", minMb: "", minRows: "", subUrlQuery: "" },
+      ]),
+    );
+  }
+
+  it("compares each archive row against the next-newer entry (or the live default for the topmost row), and renders 'No changes' when two consecutive snapshots are byte-identical", async () => {
+    retentionStats = {
+      ...baseRetentionStats,
+      retentionDays: 30,
+      lastPurgeAt: new Date(NOW - 5 * 60_000).toISOString(),
+      lastPurgeCleared: 0,
+      purgeIntervalMs: 30 * 60_000,
+      purgedCount: 0,
+      totalDeliveries: 0,
+    };
+
+    seedSavedViewSoManageButtonRenders();
+
+    // Live default the topmost archive row will diff against. The
+    // topmost row below differs ONLY in `minMb` (50 vs 100), so the
+    // expected diff fragment for the newest archive is the canonical
+    // "min_mb 50 → 100" example called out in the task brief.
+    defaultViewResponse = {
+      view: {
+        subSort: "rows_desc",
+        minMb: "100",
+        minRows: "",
+        subUrlQuery: "",
+        pageSize: 25,
+      },
+      updatedAt: new Date(NOW - 60 * 60_000).toISOString(),
+      deviceLabel: "Chrome on macOS",
+    };
+
+    // Four archived snapshots, newest-first. Each row should diff
+    // against the entry IMMEDIATELY ABOVE it (rows[i-1]) — which for
+    // row 0 is the live default. The middle no-op duplicate (row 2 ==
+    // row 1) pins the "No changes" branch.
+    //
+    //   live    : sort=rows_desc, minMb=100, url=""        ← target for r0
+    //   r0 (10) : sort=rows_desc, minMb=50,  url=""        → vs live  → "min_mb 50 → 100"
+    //   r1 (9)  : sort=rows_desc, minMb=50,  url="stripe"  → vs r0    → "url stripe → —"
+    //   r2 (8)  : sort=rows_desc, minMb=50,  url="stripe"  → vs r1    → "No changes"
+    //   r3 (7)  : sort=bytes_desc,minMb=50,  url="stripe"  → vs r2    → "sort bytes desc → rows desc"
+    defaultViewHistoryResponse = {
+      rows: [
+        {
+          id: 10,
+          view: {
+            subSort: "rows_desc",
+            minMb: "50",
+            minRows: "",
+            subUrlQuery: "",
+            pageSize: 25,
+          },
+          deviceLabel: "Chrome on macOS",
+          setAt: new Date(NOW - 2 * 60 * 60_000).toISOString(),
+        },
+        {
+          id: 9,
+          view: {
+            subSort: "rows_desc",
+            minMb: "50",
+            minRows: "",
+            subUrlQuery: "stripe",
+            pageSize: 25,
+          },
+          deviceLabel: "Chrome on macOS",
+          setAt: new Date(NOW - 3 * 60 * 60_000).toISOString(),
+        },
+        {
+          id: 8,
+          view: {
+            subSort: "rows_desc",
+            minMb: "50",
+            minRows: "",
+            subUrlQuery: "stripe",
+            pageSize: 25,
+          },
+          deviceLabel: "Chrome on macOS",
+          setAt: new Date(NOW - 4 * 60 * 60_000).toISOString(),
+        },
+        {
+          id: 7,
+          view: {
+            subSort: "bytes_desc",
+            minMb: "50",
+            minRows: "",
+            subUrlQuery: "stripe",
+            pageSize: 25,
+          },
+          deviceLabel: "Chrome on macOS",
+          setAt: new Date(NOW - 5 * 60 * 60_000).toISOString(),
+        },
+      ],
+      total: 4,
+    };
+
+    const user = userEvent.setup();
+    renderPage();
+
+    const manageBtn = await screen.findByTestId("button-manage-saved-views");
+    await user.click(manageBtn);
+
+    const dialog = await screen.findByTestId("dialog-manage-saved-views");
+
+    // The history block only renders once the GET resolves with a
+    // non-empty `rows` payload, so wait for the first diff testid to
+    // mount before asserting on each row.
+    const r0Diff = await within(dialog).findByTestId(
+      "text-default-view-history-diff-10",
+    );
+    expect(r0Diff).toHaveAttribute("data-diff-kind", "changes");
+    expect(r0Diff).toHaveTextContent("min_mb 50 → 100");
+
+    const r1Diff = within(dialog).getByTestId(
+      "text-default-view-history-diff-9",
+    );
+    expect(r1Diff).toHaveAttribute("data-diff-kind", "changes");
+    expect(r1Diff).toHaveTextContent("url stripe → —");
+
+    // Byte-identical to row 1 → "No changes" branch.
+    const r2Diff = within(dialog).getByTestId(
+      "text-default-view-history-diff-8",
+    );
+    expect(r2Diff).toHaveAttribute("data-diff-kind", "none");
+    expect(r2Diff).toHaveTextContent("No changes");
+
+    const r3Diff = within(dialog).getByTestId(
+      "text-default-view-history-diff-7",
+    );
+    expect(r3Diff).toHaveAttribute("data-diff-kind", "changes");
+    expect(r3Diff).toHaveTextContent("sort bytes desc → rows desc");
+
+    // None of the rows should claim "cleared" — the live default is
+    // populated, so that branch belongs to the cleared-default test
+    // below, not this one. Pinning it here catches a regression that
+    // accidentally re-routes the topmost row to the cleared branch
+    // when `defaultView` is non-null.
+    for (const id of [10, 9, 8, 7]) {
+      expect(
+        within(dialog).getByTestId(`text-default-view-history-diff-${id}`),
+      ).not.toHaveAttribute("data-diff-kind", "cleared");
+    }
+  });
+
+  it("renders 'Default later cleared' on the topmost archive row when the live default is null", async () => {
+    retentionStats = {
+      ...baseRetentionStats,
+      retentionDays: 30,
+      lastPurgeAt: new Date(NOW - 5 * 60_000).toISOString(),
+      lastPurgeCleared: 0,
+      purgeIntervalMs: 30 * 60_000,
+      purgedCount: 0,
+      totalDeliveries: 0,
+    };
+
+    seedSavedViewSoManageButtonRenders();
+
+    // No live default — the admin cleared it after the most recent
+    // archive was captured. Per the comment block in WebhookSubscriptions
+    // around line 16770, the topmost row should collapse to a single
+    // "Default later cleared" hint instead of emitting a per-field
+    // "→ cleared" diff for every column.
+    defaultViewResponse = { view: null, updatedAt: null, deviceLabel: null };
+
+    // Two archived snapshots so we can also check that ONLY the
+    // topmost row is special-cased on the cleared branch — the
+    // second row still diffs normally against the first.
+    defaultViewHistoryResponse = {
+      rows: [
+        {
+          id: 22,
+          view: {
+            subSort: "rows_desc",
+            minMb: "75",
+            minRows: "",
+            subUrlQuery: "",
+            pageSize: 25,
+          },
+          deviceLabel: "Chrome on macOS",
+          setAt: new Date(NOW - 2 * 60 * 60_000).toISOString(),
+        },
+        {
+          id: 21,
+          view: {
+            subSort: "rows_desc",
+            minMb: "50",
+            minRows: "",
+            subUrlQuery: "",
+            pageSize: 25,
+          },
+          deviceLabel: "Chrome on macOS",
+          setAt: new Date(NOW - 3 * 60 * 60_000).toISOString(),
+        },
+      ],
+      total: 2,
+    };
+
+    const user = userEvent.setup();
+    renderPage();
+
+    const manageBtn = await screen.findByTestId("button-manage-saved-views");
+    await user.click(manageBtn);
+
+    const dialog = await screen.findByTestId("dialog-manage-saved-views");
+
+    const topmostDiff = await within(dialog).findByTestId(
+      "text-default-view-history-diff-22",
+    );
+    expect(topmostDiff).toHaveAttribute("data-diff-kind", "cleared");
+    expect(topmostDiff).toHaveTextContent("Default later cleared");
+
+    // The next-newer (older) row still gets its normal field-by-field
+    // diff against the row above it — the cleared-default branch
+    // applies ONLY to the topmost row, not the whole list.
+    const olderDiff = within(dialog).getByTestId(
+      "text-default-view-history-diff-21",
+    );
+    expect(olderDiff).toHaveAttribute("data-diff-kind", "changes");
+    expect(olderDiff).toHaveTextContent("min_mb 50 → 75");
   });
 });
