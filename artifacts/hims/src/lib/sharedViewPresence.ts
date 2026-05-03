@@ -15,10 +15,26 @@ export const PRESENCE_IDLE_AFTER_MS = 120_000;
 export type SharedViewPresenceEditorLike = {
   userId: number;
   actorName?: string | null;
+  avatarUrl?: string | null;
   firstSeenAt?: string | null;
   lastSeenAt?: string | null;
   lastActivityAt?: string | null;
 };
+
+// Mirrors the chip-row helper in WebhookSubscriptions.tsx so the
+// Save-dialog banner can render the same initials fallback when an
+// editor has no `avatarUrl`. Kept here (instead of duplicated inline)
+// so chip-row and dialog stay in lockstep if the rule changes.
+export function editorInitialsFromName(name: string | null | undefined): string {
+  const trimmed = (name ?? "").trim();
+  if (!trimmed) return "?";
+  const parts = trimmed.split(/\s+/).filter(Boolean);
+  if (parts.length === 0) return "?";
+  if (parts.length === 1) {
+    return parts[0].slice(0, 2).toUpperCase();
+  }
+  return (parts[0][0] + parts[parts.length - 1][0]).toUpperCase();
+}
 
 export function isEditorIdleAt(
   editor: SharedViewPresenceEditorLike,

@@ -182,6 +182,83 @@ describe("SaveDialogPresenceBanner (Task #964)", () => {
     expect(banner.className).toContain("bg-amber-50/60");
   });
 
+  it("renders a profile photo when an editor has avatarUrl, falling back to initials otherwise (Task #926)", () => {
+    const others = [
+      editor({
+        userId: 1,
+        actorName: "Pat Active",
+        avatarUrl: "https://example.com/pat.jpg",
+        firstSeenAt: minutesAgo(1),
+        lastActivityAt: minutesAgo(0.2),
+      }),
+      editor({
+        userId: 2,
+        actorName: "Sam Idle",
+        avatarUrl: null,
+        firstSeenAt: minutesAgo(5),
+        lastActivityAt: minutesAgo(5),
+      }),
+    ];
+    render(<SaveDialogPresenceBanner others={others} nowMs={NOW} />);
+
+    const patBubble = screen.getByTestId("avatar-saved-view-presence-1");
+    expect(patBubble.getAttribute("data-editor-has-photo")).toBe("1");
+    expect(patBubble.getAttribute("data-editor-idle")).toBe("0");
+    expect(patBubble.getAttribute("title")).toBe("Pat Active");
+    const img = patBubble.querySelector("img");
+    expect(img).not.toBeNull();
+    expect(img?.getAttribute("src")).toBe("https://example.com/pat.jpg");
+    expect(img?.getAttribute("alt")).toBe("");
+
+    const samBubble = screen.getByTestId("avatar-saved-view-presence-2");
+    expect(samBubble.getAttribute("data-editor-has-photo")).toBe("0");
+    expect(samBubble.getAttribute("data-editor-idle")).toBe("1");
+    expect(samBubble.querySelector("img")).toBeNull();
+    expect(samBubble.textContent).toBe("SI");
+  });
+
+  it("stacks multiple editor avatars in their respective active/idle rows (Task #926)", () => {
+    const others = [
+      editor({
+        userId: 1,
+        actorName: "Pat Active",
+        firstSeenAt: minutesAgo(1),
+        lastActivityAt: minutesAgo(0.2),
+      }),
+      editor({
+        userId: 2,
+        actorName: "Quinn Active",
+        firstSeenAt: minutesAgo(2),
+        lastActivityAt: minutesAgo(0.3),
+      }),
+      editor({
+        userId: 3,
+        actorName: "Sam Idle",
+        firstSeenAt: minutesAgo(5),
+        lastActivityAt: minutesAgo(5),
+      }),
+    ];
+    render(<SaveDialogPresenceBanner others={others} nowMs={NOW} />);
+
+    const stacks = screen.getAllByTestId("text-saved-view-presence-avatars");
+    expect(stacks).toHaveLength(2);
+    const [activeStack, idleStack] = stacks;
+    expect(activeStack.getAttribute("data-editor-count")).toBe("2");
+    expect(activeStack.getAttribute("data-editor-idle")).toBe("0");
+    expect(activeStack.className).toContain("-space-x-1");
+    expect(idleStack.getAttribute("data-editor-count")).toBe("1");
+    expect(idleStack.getAttribute("data-editor-idle")).toBe("1");
+
+    expect(screen.getByTestId("avatar-saved-view-presence-1")).toBeTruthy();
+    expect(screen.getByTestId("avatar-saved-view-presence-2")).toBeTruthy();
+    expect(screen.getByTestId("avatar-saved-view-presence-3")).toBeTruthy();
+
+    const idleBubble = screen.getByTestId("avatar-saved-view-presence-3");
+    expect(idleBubble.className).toContain("amber-200");
+    const activeBubble = screen.getByTestId("avatar-saved-view-presence-1");
+    expect(activeBubble.className).toContain("amber-500");
+  });
+
   it("falls back to 'Another admin' when an editor's name is missing", () => {
     const others = [
       editor({
