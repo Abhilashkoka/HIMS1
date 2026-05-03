@@ -8,7 +8,8 @@ import { Badge } from "@/components/ui/badge";
 import { Separator } from "@/components/ui/separator";
 import { useToast } from "@/hooks/use-toast";
 import { authFetch } from "@/lib/authFetch";
-import { Sparkles, Mic, Eye, Brain, AlertTriangle, Save, KeyRound } from "lucide-react";
+import { Sparkles, Mic, Eye, Brain, AlertTriangle, Save, KeyRound, Server, ArrowRight } from "lucide-react";
+import { Link } from "wouter";
 
 const API = import.meta.env.VITE_API_URL || "/api";
 
@@ -231,6 +232,30 @@ export default function VcSettings() {
           {saving ? "Saving…" : "Save changes"}
         </Button>
       </div>
+
+      <Card>
+        <CardHeader>
+          <div className="flex items-center justify-between gap-3">
+            <div>
+              <CardTitle className="flex items-center gap-2 text-base">
+                <Server className="h-4 w-4" />
+                TURN / STUN servers
+              </CardTitle>
+              <CardDescription>
+                Per-org WebRTC ICE-server configuration for the consultation
+                room. Add a TURN relay if your users have trouble connecting
+                from strict corporate networks.
+              </CardDescription>
+            </div>
+            <Link href="/vc/settings/ice-servers">
+              <Button variant="outline" data-testid="btn-vc-ice-servers">
+                Manage servers
+                <ArrowRight className="h-4 w-4 ml-1" />
+              </Button>
+            </Link>
+          </div>
+        </CardHeader>
+      </Card>
 
       <Card className={state.vcAiEnabled ? "border-sky-300 bg-sky-50/30" : "border-slate-300 bg-slate-50/40"}>
         <CardHeader>

@@ -30,6 +30,7 @@ import IpdModule from "@/pages/IpdModule";
 import Settings from "@/pages/Settings";
 import VcDashboard from "@/pages/VcDashboard";
 import VcSettings from "@/pages/VcSettings";
+import VcIceServers from "@/pages/VcIceServers";
 import VcSchedule from "@/pages/VcSchedule";
 import VcAppointmentList from "@/pages/VcAppointmentList";
 import VcSubscriptions from "@/pages/VcSubscriptions";
@@ -175,6 +176,7 @@ function ProtectedRoutes() {
             <Route path="/vc/post-consult/:sessionId" component={VcPostConsult} />
             <Route path="/vc/settings" component={VcSettings} />
             <Route path="/vc/corporate" component={VcCorporatePlans} />
+            <Route path="/vc/settings/ice-servers" component={VcIceServers} />
             <Route path="/finance" component={Finance} />
             <Route path="/financial-reports" component={FinancialReports} />
             <Route path="/blood-bank" component={BloodBank} />

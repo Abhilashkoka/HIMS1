@@ -26,6 +26,7 @@ import {
   isJoinOtpVerified,
   type OtpChannel,
 } from "../services/vc/portal-otp";
+import { getActiveIceServersForOrg } from "../services/vc/ice-servers";
 
 /**
  * Read at request time (NOT module load) so the integration test
@@ -734,8 +735,11 @@ router.get(
     const roomId: string | null = sess?.roomId ?? null;
 
     // Mirrors the doctor's `start` ICE config so both peers use the
-    // same TURN/STUN. Env contract: STUN_URL / TURN_URL /
-    // TURN_USERNAME / TURN_CREDENTIAL (legacy `VC_*` accepted).
+    // same TURN/STUN. Per-org rows in `vc_ice_servers` (Task #981)
+    // take precedence; the env-configured set is appended as a
+    // fallback. Env contract: STUN_URL / TURN_URL / TURN_USERNAME /
+    // TURN_CREDENTIAL (legacy `VC_*` accepted).
+    const dbServers = await getActiveIceServersForOrg(appt.orgId);
     const stun = (
       process.env.STUN_URL ??
       process.env.VC_STUN_URL ??
@@ -744,7 +748,9 @@ router.get(
       .split(",").map((s) => s.trim()).filter(Boolean);
     const turn = (process.env.TURN_URL ?? process.env.VC_TURN_URL ?? "")
       .split(",").map((s) => s.trim()).filter(Boolean);
-    const iceServers: Array<{ urls: string[]; username?: string; credential?: string }> = [];
+    const iceServers: Array<{ urls: string[]; username?: string; credential?: string }> = [
+      ...dbServers,
+    ];
     if (stun.length) iceServers.push({ urls: stun });
     if (turn.length) {
       const entry: { urls: string[]; username?: string; credential?: string } = { urls: turn };

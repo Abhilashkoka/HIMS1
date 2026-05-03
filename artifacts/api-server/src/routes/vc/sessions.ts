@@ -30,6 +30,7 @@ import {
   type VcSessionEndReason,
 } from "../../services/vc/sessions";
 import { uploadChunk, finalizeRecording } from "../../services/vc/recording";
+import { getActiveIceServersForOrg } from "../../services/vc/ice-servers";
 import { db } from "@workspace/db";
 import { sql } from "drizzle-orm";
 
@@ -51,7 +52,7 @@ interface IceServer {
   username?: string;
   credential?: string;
 }
-function getIceServers(): IceServer[] {
+function getEnvIceServers(): IceServer[] {
   const servers: IceServer[] = [];
   const stunRaw =
     process.env.STUN_URL ??
@@ -71,6 +72,19 @@ function getIceServers(): IceServer[] {
     servers.push(entry);
   }
   return servers;
+}
+
+/**
+ * Merge per-org configured ICE servers (Task #981) ahead of the env
+ * defaults. If the org has any active rows in `vc_ice_servers`, those
+ * become the primary set and the env-configured STUN/TURN is appended
+ * as fallback so the call still works when the operator-configured
+ * relay is misconfigured.
+ */
+async function getIceServers(orgId: number | null | undefined): Promise<IceServer[]> {
+  const dbServers = await getActiveIceServersForOrg(orgId);
+  const envServers = getEnvIceServers();
+  return [...dbServers, ...envServers];
 }
 
 const startParams = z.object({
@@ -156,7 +170,7 @@ router.post(
       // Spec §5: clients consume these directly to construct the
       // RTCPeerConnection on the doctor side. Patient gets the same
       // set via the public portal (vc-public.ts → /portal/start).
-      iceServers: getIceServers(),
+      iceServers: await getIceServers(orgId),
       // Socket.IO connection coordinates: the VC signaller is mounted
       // as a NAMESPACE on the existing dashboards Engine.IO server.
       socketPath: "/api/dashboards/ws",

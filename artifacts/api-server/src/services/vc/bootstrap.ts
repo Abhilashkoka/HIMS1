@@ -73,6 +73,31 @@ async function runVcDdl(): Promise<void> {
       ADD COLUMN IF NOT EXISTS vc_ai_deepgram_api_key         TEXT
   `);
 
+  // ── Per-org ICE-server config (Task #981) ──
+  // Operators behind strict NATs / corporate firewalls can register
+  // their own STUN/TURN servers per-org so the VC room hook can hand
+  // them to simple-peer instead of relying on the public Google STUN
+  // default. `urls` is a JSONB array of strings to mirror the WebRTC
+  // RTCIceServer.urls shape exactly. Only rows with `is_active = TRUE`
+  // are returned by the join-time fetch; inactive rows are kept around
+  // as drafts/history so an admin can flip them back on without
+  // re-typing credentials.
+  await db.execute(sql`
+    CREATE TABLE IF NOT EXISTS vc_ice_servers (
+      id SERIAL PRIMARY KEY,
+      org_id INTEGER NOT NULL DEFAULT 1,
+      label VARCHAR(120),
+      urls JSONB NOT NULL,
+      username VARCHAR(200),
+      credential VARCHAR(400),
+      is_active BOOLEAN NOT NULL DEFAULT TRUE,
+      created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+      updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+    );
+    CREATE INDEX IF NOT EXISTS vc_ice_servers_org_active_idx
+      ON vc_ice_servers(org_id, is_active);
+  `);
+
   // ── Core scheduling/session tables ──
   await db.execute(sql`
     CREATE TABLE IF NOT EXISTS vc_slots (

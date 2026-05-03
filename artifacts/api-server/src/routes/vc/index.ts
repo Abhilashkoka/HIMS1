@@ -1,6 +1,7 @@
 import { Router } from "express";
 import { requireAuth } from "../../middleware/auth";
 import settingsRouter from "./settings";
+import iceServersRouter from "./ice-servers";
 import aiLogsRouter from "./ai-logs";
 import slotsRouter from "./slots";
 import appointmentsRouter from "./appointments";
@@ -43,6 +44,7 @@ router.use(consentRouter);
 
 // Authenticated routers.
 router.use(settingsRouter);
+router.use(iceServersRouter);
 router.use(aiLogsRouter);
 router.use(slotsRouter);
 router.use(appointmentsRouter);
