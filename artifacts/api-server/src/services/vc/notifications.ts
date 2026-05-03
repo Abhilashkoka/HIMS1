@@ -55,6 +55,11 @@ export const VC_NOTIFICATION_TYPES = [
   // `(appointment_id, notification_type, channel)` unique index.
   "vc_patient_summary",
   "vc_followup_letter",
+  // High-risk no-show extra confirmation. Distinct from the standard
+  // 24h reminder so the `(appointment_id, type, channel)` unique
+  // index does not swallow it when the normal reminder has already
+  // been queued.
+  "vc_high_risk_confirm",
 ] as const;
 
 export type VcNotificationType = (typeof VC_NOTIFICATION_TYPES)[number];

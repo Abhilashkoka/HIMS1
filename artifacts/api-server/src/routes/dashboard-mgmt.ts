@@ -668,6 +668,54 @@ const queryEngine: Record<string, (filters: any) => Promise<any>> = {
       return { rows: r.rows, x_key: "week", y_key: "rate", format: "line_chart", label: "Referral Conversion Trend" };
     } catch { return { rows: [], format: "line_chart", label: "Referral Conversion Trend" }; }
   },
+
+  // ── Virtual Consultation realtime widgets (Task #963) ──
+  vc_waiting_room_count: async (f) => {
+    try {
+      const params: any[] = [];
+      let where = `status='waiting'`;
+      if (f?.branch_id) { params.push(f.branch_id); where += ` AND branch_id=$${params.length}`; }
+      const r = await pool.query(`SELECT COUNT(*)::int as value FROM vc_waiting_room WHERE ${where}`, params);
+      return { value: parseInt(r.rows[0]?.value || 0), label: "VC Waiting Room", format: "number" };
+    } catch { return { value: 0, label: "VC Waiting Room", format: "number" }; }
+  },
+  vc_active_sessions_count: async (f) => {
+    try {
+      const params: any[] = [];
+      let where = `status='active'`;
+      if (f?.branch_id) { params.push(f.branch_id); where += ` AND branch_id=$${params.length}`; }
+      const r = await pool.query(`SELECT COUNT(*)::int as value FROM vc_sessions WHERE ${where}`, params);
+      return { value: parseInt(r.rows[0]?.value || 0), label: "VC Active Sessions", format: "number" };
+    } catch { return { value: 0, label: "VC Active Sessions", format: "number" }; }
+  },
+  vc_today_appointments: async (f) => {
+    try {
+      const params: any[] = [];
+      let where = `DATE(scheduled_at AT TIME ZONE 'UTC')=CURRENT_DATE`;
+      if (f?.branch_id) { params.push(f.branch_id); where += ` AND branch_id=$${params.length}`; }
+      const r = await pool.query(`SELECT
+          COUNT(*)::int as value,
+          COUNT(CASE WHEN status='completed' THEN 1 END)::int as completed,
+          COUNT(CASE WHEN status IN ('scheduled','checked_in') THEN 1 END)::int as upcoming,
+          COUNT(CASE WHEN status='in_consultation' THEN 1 END)::int as in_consultation,
+          COUNT(CASE WHEN status='cancelled' THEN 1 END)::int as cancelled,
+          COUNT(CASE WHEN status='no_show' THEN 1 END)::int as no_show
+        FROM vc_appointments WHERE ${where}`, params);
+      const row = r.rows[0] || {};
+      return {
+        value: parseInt(row.value || 0),
+        breakdown: {
+          completed: parseInt(row.completed || 0),
+          upcoming: parseInt(row.upcoming || 0),
+          in_consultation: parseInt(row.in_consultation || 0),
+          cancelled: parseInt(row.cancelled || 0),
+          no_show: parseInt(row.no_show || 0),
+        },
+        label: "VC Appointments Today",
+        format: "number",
+      };
+    } catch { return { value: 0, label: "VC Appointments Today", format: "number" }; }
+  },
 };
 
 async function seedWidgetLibrary() {

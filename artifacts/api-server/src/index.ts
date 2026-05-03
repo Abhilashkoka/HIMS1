@@ -116,6 +116,9 @@ startVcReminderScheduler();
 import("./services/vc/subscription-cron").then(({ startVcSubscriptionScheduler }) => {
   startVcSubscriptionScheduler();
 }).catch(e => console.error("[VC Sub Cron] bootstrap failed:", e));
+import("./services/vc/operational-cron").then(({ startVcOperationalScheduler }) => {
+  startVcOperationalScheduler();
+}).catch((e) => console.error("[VC Ops Cron] failed to start:", e));
 import("./services/vc/corporate-cron").then(({ startVcCorporateScheduler }) => {
   startVcCorporateScheduler();
 }).catch(e => console.error("[VC Corp Cron] bootstrap failed:", e));

@@ -8,6 +8,9 @@ export const SOCKET_WIDGETS = new Set([
   "pharmacy_low_stock_alerts",
   "anomaly_feed",
   "hospital_score_card",
+  "vc_waiting_room_count",
+  "vc_active_sessions_count",
+  "vc_today_appointments",
 ]);
 
 export const SOCKET_PUSH_INTERVAL: Record<string, number> = {
@@ -20,6 +23,9 @@ export const SOCKET_PUSH_INTERVAL: Record<string, number> = {
   pharmacy_low_stock_alerts: 60000,
   anomaly_feed: 30000,
   hospital_score_card: 15000,
+  vc_waiting_room_count: 5000,
+  vc_active_sessions_count: 10000,
+  vc_today_appointments: 30000,
 };
 
 export const SSE_WIDGETS = new Set([

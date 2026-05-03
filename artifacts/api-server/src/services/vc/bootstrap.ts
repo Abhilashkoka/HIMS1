@@ -1064,4 +1064,38 @@ async function runVcDdl(): Promise<void> {
     CREATE INDEX IF NOT EXISTS vc_pharmacy_in_rx_org_branch_idx
       ON vc_pharmacy_incoming_rx(org_id, branch_id);
   `);
+
+  // Task #963: weekly slot-optimiser recommendations + pre-brief cache.
+  await db.execute(sql`
+    CREATE TABLE IF NOT EXISTS vc_slot_recommendations (
+      id SERIAL PRIMARY KEY,
+      org_id INTEGER NOT NULL DEFAULT 1,
+      branch_id INTEGER,
+      doctor_id INTEGER NOT NULL,
+      week_starts_on DATE NOT NULL,
+      suggestions JSONB NOT NULL DEFAULT '[]'::jsonb,
+      expected_load_change_pct INTEGER,
+      summary TEXT,
+      status VARCHAR(15) NOT NULL DEFAULT 'pending',
+      created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+      updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+    );
+    CREATE UNIQUE INDEX IF NOT EXISTS vc_slot_rec_doctor_week_uq
+      ON vc_slot_recommendations(doctor_id, week_starts_on);
+    CREATE INDEX IF NOT EXISTS vc_slot_rec_org_branch_idx
+      ON vc_slot_recommendations(org_id, branch_id, week_starts_on);
+
+    CREATE TABLE IF NOT EXISTS vc_ai_prebrief_cache (
+      id SERIAL PRIMARY KEY,
+      appointment_id INTEGER NOT NULL,
+      org_id INTEGER NOT NULL DEFAULT 1,
+      brief JSONB NOT NULL,
+      generated_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+      expires_at TIMESTAMPTZ NOT NULL
+    );
+    CREATE UNIQUE INDEX IF NOT EXISTS vc_ai_prebrief_appt_uq
+      ON vc_ai_prebrief_cache(appointment_id);
+    CREATE INDEX IF NOT EXISTS vc_ai_prebrief_expires_idx
+      ON vc_ai_prebrief_cache(expires_at);
+  `);
 }
