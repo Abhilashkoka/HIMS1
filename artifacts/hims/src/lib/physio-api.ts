@@ -166,4 +166,201 @@ export const physioApi = {
         body: JSON.stringify(body),
       }),
     ),
+
+  // Assessments (Phase 2)
+  listAssessments: async (episodeId: number) =>
+    jsonOrThrow<{ assessments: PhysioAssessment[] }>(
+      await authFetch(`/api/physio/assessments/episode/${episodeId}`),
+    ),
+  getAssessment: async (id: number) =>
+    jsonOrThrow<PhysioAssessment>(await authFetch(`/api/physio/assessments/${id}`)),
+  createAssessment: async (body: Record<string, unknown>) =>
+    jsonOrThrow<PhysioAssessment>(
+      await authFetch(`/api/physio/assessments`, {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify(body),
+      }),
+    ),
+  updateAssessment: async (id: number, body: Record<string, unknown>) =>
+    jsonOrThrow<PhysioAssessment>(
+      await authFetch(`/api/physio/assessments/${id}`, {
+        method: "PUT",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify(body),
+      }),
+    ),
+  signAssessment: async (id: number) =>
+    jsonOrThrow<PhysioAssessment>(
+      await authFetch(`/api/physio/assessments/${id}/sign`, { method: "POST" }),
+    ),
+
+  // Treatment Plans (Phase 3)
+  listPlans: async (episodeId: number) =>
+    jsonOrThrow<{ plans: PhysioPlan[] }>(
+      await authFetch(`/api/physio/plans/episode/${episodeId}`),
+    ),
+  getPlan: async (id: number) =>
+    jsonOrThrow<PhysioPlan>(await authFetch(`/api/physio/plans/${id}`)),
+  createPlan: async (body: Record<string, unknown>) =>
+    jsonOrThrow<PhysioPlan>(
+      await authFetch(`/api/physio/plans`, {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify(body),
+      }),
+    ),
+  updatePlan: async (id: number, body: Record<string, unknown>) =>
+    jsonOrThrow<PhysioPlan>(
+      await authFetch(`/api/physio/plans/${id}`, {
+        method: "PUT",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify(body),
+      }),
+    ),
+  consentPlan: async (id: number, consent: boolean) =>
+    jsonOrThrow<PhysioPlan>(
+      await authFetch(`/api/physio/plans/${id}/consent`, {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ consent }),
+      }),
+    ),
+  cancelPlan: async (id: number) =>
+    jsonOrThrow<PhysioPlan>(
+      await authFetch(`/api/physio/plans/${id}/cancel`, { method: "POST" }),
+    ),
+
+  // Session Notes (Phase 4)
+  listSessions: async (episodeId: number) =>
+    jsonOrThrow<{ sessions: PhysioSession[] }>(
+      await authFetch(`/api/physio/sessions/episode/${episodeId}`),
+    ),
+  getSession: async (id: number) =>
+    jsonOrThrow<PhysioSession>(await authFetch(`/api/physio/sessions/${id}`)),
+  createSession: async (body: Record<string, unknown>) =>
+    jsonOrThrow<PhysioSession>(
+      await authFetch(`/api/physio/sessions`, {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify(body),
+      }),
+    ),
+  updateSession: async (id: number, body: Record<string, unknown>) =>
+    jsonOrThrow<PhysioSession>(
+      await authFetch(`/api/physio/sessions/${id}`, {
+        method: "PUT",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify(body),
+      }),
+    ),
+  signSession: async (id: number) =>
+    jsonOrThrow<PhysioSession>(
+      await authFetch(`/api/physio/sessions/${id}/sign`, { method: "POST" }),
+    ),
 };
+
+// ── Phase 2 — Assessments ────────────────────────────────────────
+export type AssessmentType = "initial" | "progress" | "discharge";
+export interface PhysioAssessment {
+  id: number;
+  orgId: number;
+  episodeId: number;
+  patientId: number;
+  physioId: number | null;
+  assessmentDate: string;
+  assessmentType: AssessmentType;
+  chiefComplaint: string | null;
+  onsetDate: string | null;
+  onsetType: string | null;
+  durationWeeks: number | null;
+  painScoreNrs: number | null;
+  bodyChartData: unknown;
+  aggravatingFactors: string | null;
+  easingFactors: string | null;
+  redFlags: unknown;
+  yellowFlags: unknown;
+  posturalFindings: string | null;
+  gaitFindings: string | null;
+  romMeasurements: unknown;
+  strengthTesting: unknown;
+  specialTests: unknown;
+  functionalScores: unknown;
+  clinicalImpression: string | null;
+  physioDiagnosis: string | null;
+  icd10Suggestion: string | null;
+  precautions: string | null;
+  contraindications: string | null;
+  signedAt: string | null;
+  createdAt: string;
+  updatedAt: string;
+}
+
+// ── Phase 3 — Treatment Plans ───────────────────────────────────
+export type PlanStatus = "active" | "completed" | "cancelled";
+export interface PhysioPlan {
+  id: number;
+  orgId: number;
+  episodeId: number;
+  patientId: number;
+  physioId: number | null;
+  planVersion: number;
+  planStatus: PlanStatus;
+  problemsList: unknown;
+  shortTermGoals: unknown;
+  longTermGoals: unknown;
+  plannedInterventions: unknown;
+  sessionFrequency: number | null;
+  programmeDurationWeeks: number | null;
+  totalSessionsPlanned: number | null;
+  reviewIntervalSessions: number;
+  hepIncluded: boolean;
+  precautions: string | null;
+  patientConsent: boolean;
+  patientConsentAt: string | null;
+  aiPlanGenerated: boolean;
+  aiPlanDraft: unknown;
+  therapistModified: boolean;
+  ipdProtocolId: number | null;
+  ipdCurrentPhase: number | null;
+  createdAt: string;
+  updatedAt: string;
+}
+
+// ── Phase 4 — Session Notes ─────────────────────────────────────
+export type AttendanceStatus = "present" | "cancelled" | "no_show" | "late_cancel";
+export type HepCompliance = "done" | "partial" | "not_done" | "no_hep";
+export type ProgressStatus = "on_track" | "ahead" | "behind" | "plateau" | "deteriorating";
+export interface PhysioSession {
+  id: number;
+  orgId: number;
+  branchId: number | null;
+  episodeId: number;
+  patientId: number;
+  physioId: number | null;
+  planId: number | null;
+  sessionNumber: number | null;
+  sessionDate: string | null;
+  sessionTime: string | null;
+  durationMinutes: number | null;
+  attendanceStatus: AttendanceStatus;
+  cancellationReason: string | null;
+  painScore: number | null;
+  hepCompliance: HepCompliance | null;
+  subjectiveNotes: string | null;
+  responseToTreatment: string | null;
+  adverseReaction: boolean;
+  adverseReactionDetail: string | null;
+  assessmentNotes: string | null;
+  progressStatus: ProgressStatus | null;
+  planNextSession: string | null;
+  soapSubjective: string | null;
+  soapObjective: string | null;
+  soapAssessment: string | null;
+  soapPlan: string | null;
+  aiSoapGenerated: boolean;
+  aiSoapConfirmed: boolean;
+  signedAt: string | null;
+  createdAt: string;
+  updatedAt: string;
+}

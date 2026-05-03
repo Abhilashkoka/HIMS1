@@ -178,6 +178,12 @@ async function runPhysioDdl(): Promise<void> {
     CREATE INDEX IF NOT EXISTS physio_ia_episode_idx ON physio_initial_assessments(episode_id);
     CREATE INDEX IF NOT EXISTS physio_ia_patient_idx ON physio_initial_assessments(patient_id);
   `);
+  // Phase 2: ensure signed_at column exists on legacy DBs that ran the
+  // older DDL before the schema declaration grew the column.
+  await db.execute(sql`
+    ALTER TABLE physio_initial_assessments
+      ADD COLUMN IF NOT EXISTS signed_at TIMESTAMPTZ
+  `);
 
   // ── physio_treatment_plans ──
   await db.execute(sql`
@@ -210,6 +216,18 @@ async function runPhysioDdl(): Promise<void> {
       updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
     );
     CREATE INDEX IF NOT EXISTS physio_plans_episode_idx ON physio_treatment_plans(episode_id);
+  `);
+  // Phase 3: invariants — at most one active plan per episode, and
+  // plan_version is unique within an episode. Both indexes are created
+  // idempotently so the bootstrap stays safe across re-runs.
+  await db.execute(sql`
+    CREATE UNIQUE INDEX IF NOT EXISTS physio_plans_one_active_uq
+      ON physio_treatment_plans(org_id, episode_id)
+      WHERE plan_status = 'active'
+  `);
+  await db.execute(sql`
+    CREATE UNIQUE INDEX IF NOT EXISTS physio_plans_version_uq
+      ON physio_treatment_plans(org_id, episode_id, plan_version)
   `);
 
   // ── physio_session_notes ──
@@ -260,6 +278,11 @@ async function runPhysioDdl(): Promise<void> {
     CREATE INDEX IF NOT EXISTS physio_sessions_episode_date_idx ON physio_session_notes(episode_id, session_date);
     CREATE INDEX IF NOT EXISTS physio_sessions_physio_date_idx ON physio_session_notes(physio_id, session_date);
     CREATE INDEX IF NOT EXISTS physio_sessions_patient_idx ON physio_session_notes(patient_id);
+  `);
+  // Phase 4: signed_at column for session-note sign-off (idempotent).
+  await db.execute(sql`
+    ALTER TABLE physio_session_notes
+      ADD COLUMN IF NOT EXISTS signed_at TIMESTAMPTZ
   `);
 
   // ── physio_progress_reviews ──

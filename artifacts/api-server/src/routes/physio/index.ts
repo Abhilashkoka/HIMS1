@@ -3,6 +3,9 @@ import { requireAuth } from "../../middleware/auth";
 import settingsRouter from "./settings";
 import referralsRouter from "./referrals";
 import episodesRouter from "./episodes";
+import assessmentsRouter from "./assessments";
+import plansRouter from "./plans";
+import sessionsRouter from "./sessions";
 import { ensurePhysioTables } from "../../services/physio/bootstrap";
 
 /**
@@ -22,6 +25,9 @@ router.get("/physio/healthz", requireAuth, async (_req, res) => {
 
 router.use(referralsRouter);
 router.use(episodesRouter);
+router.use(assessmentsRouter);
+router.use(plansRouter);
+router.use(sessionsRouter);
 
 export default router;
 export { settingsRouter as physioSettingsRouter };
