@@ -1,7 +1,7 @@
 import { useEffect, useState } from "react";
 import { Link } from "wouter";
-import { Activity, ClipboardList, Folder, ArrowRight } from "lucide-react";
-import { physioApi, type PhysioReferral } from "@/lib/physio-api";
+import { Activity, ClipboardList, Folder, ArrowRight, BarChart3 } from "lucide-react";
+import { physioApi, type PhysioReferral, type PhysioReportSummary } from "@/lib/physio-api";
 
 /**
  * Physio dashboard — landing page for the Physiotherapy & Rehab module.
@@ -9,6 +9,7 @@ import { physioApi, type PhysioReferral } from "@/lib/physio-api";
  */
 export default function PhysioDashboard() {
   const [queue, setQueue] = useState<PhysioReferral[]>([]);
+  const [summary, setSummary] = useState<PhysioReportSummary | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
 
@@ -16,10 +17,16 @@ export default function PhysioDashboard() {
     let cancelled = false;
     (async () => {
       try {
-        const r = await physioApi.queueReferrals();
-        if (!cancelled) setQueue(r.referrals);
-      } catch (e) {
-        if (!cancelled) setError((e as Error).message);
+        // Fire both in parallel — KPI bar is a "best effort" addition;
+        // a failure there must not blank the queue list.
+        const [r, sRes] = await Promise.allSettled([
+          physioApi.queueReferrals(),
+          physioApi.reportSummary(),
+        ]);
+        if (cancelled) return;
+        if (r.status === "fulfilled") setQueue(r.value.referrals);
+        else setError((r.reason as Error).message);
+        if (sRes.status === "fulfilled") setSummary(sRes.value);
       } finally {
         if (!cancelled) setLoading(false);
       }
@@ -41,7 +48,16 @@ export default function PhysioDashboard() {
         Triaged referral queue, ongoing care episodes, and clinical workflow tools.
       </p>
 
-      <div className="grid sm:grid-cols-2 gap-3 mb-6">
+      {summary ? (
+        <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 mb-6" data-testid="row-physio-dashboard-kpis">
+          <DashKpi label="Active episodes" value={summary.episodes.active} testid="kpi-physio-dashboard-episodes-active" />
+          <DashKpi label="Pending referrals" value={summary.referrals.pending} testid="kpi-physio-dashboard-referrals-pending" />
+          <DashKpi label="Attendance" value={`${summary.sessions.attendanceRate}%`} testid="kpi-physio-dashboard-attendance" />
+          <DashKpi label="Avg pain" value={summary.sessions.avgPainScore} testid="kpi-physio-dashboard-avg-pain" />
+        </div>
+      ) : null}
+
+      <div className="grid sm:grid-cols-3 gap-3 mb-6">
         <Link href="/physio/referrals">
           <a className="rounded-md border bg-card p-4 hover:bg-accent flex items-center gap-3" data-testid="link-physio-referrals">
             <ClipboardList className="h-5 w-5 text-emerald-600" />
@@ -58,6 +74,16 @@ export default function PhysioDashboard() {
             <div className="flex-1">
               <div className="text-sm font-medium">Care Episodes</div>
               <div className="text-xs text-muted-foreground">Active &amp; discharged episodes</div>
+            </div>
+            <ArrowRight className="h-4 w-4 text-muted-foreground" />
+          </a>
+        </Link>
+        <Link href="/physio/reports">
+          <a className="rounded-md border bg-card p-4 hover:bg-accent flex items-center gap-3" data-testid="link-physio-reports">
+            <BarChart3 className="h-5 w-5 text-emerald-600" />
+            <div className="flex-1">
+              <div className="text-sm font-medium">Reports &amp; analytics</div>
+              <div className="text-xs text-muted-foreground">Outcomes, attendance, AI recap</div>
             </div>
             <ArrowRight className="h-4 w-4 text-muted-foreground" />
           </a>
@@ -109,6 +135,15 @@ export default function PhysioDashboard() {
           </ul>
         )}
       </div>
+    </div>
+  );
+}
+
+function DashKpi({ label, value, testid }: { label: string; value: number | string; testid: string }) {
+  return (
+    <div className="rounded-md border bg-card p-3" data-testid={testid}>
+      <div className="text-xs uppercase tracking-wide text-muted-foreground">{label}</div>
+      <div className="mt-0.5 text-xl font-semibold">{value}</div>
     </div>
   );
 }

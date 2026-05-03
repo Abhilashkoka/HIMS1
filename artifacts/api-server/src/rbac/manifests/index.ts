@@ -16,6 +16,7 @@ import ipd from "./ipd.manifest";
 import lab from "./lab.manifest";
 import opd from "./opd.manifest";
 import pharmacy from "./pharmacy.manifest";
+import physio from "./physio.manifest";
 import procedures from "./procedures.manifest";
 import radiology from "./radiology.manifest";
 import referral from "./referral.manifest";
@@ -33,6 +34,7 @@ export const ALL_MANIFESTS: RbacManifest[] = [
   lab,
   opd,
   pharmacy,
+  physio,
   procedures,
   radiology,
   referral,

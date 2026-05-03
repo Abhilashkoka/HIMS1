@@ -25,6 +25,9 @@ The system employs a hybrid architecture, combining a React frontend with an Exp
 ## Database ID Convention
 BIGINT columns are globally parsed as JavaScript `number`s to ensure consistency across Drizzle, SSE, and JSON payloads, preventing type mismatches.
 
+## Physiotherapy & Rehabilitation Module
+A 12-phase Physio module is implemented end-to-end across `artifacts/api-server` (routes under `/api/physio/*`) and `artifacts/hims` (pages under `/physio/*`). Phases 10–12 add: AI assists (16 functions) backed by a separate Python FastAPI artifact at `artifacts/physio-ai/` (port 8003), with a per-org settings panel (`physioAiMasterEnabled` + 16 per-function flags) and an in-process rule-engine fallback so every AI route still returns a structured response when the Python service is unreachable; a reports/analytics surface (`/api/physio/reports/*` and `/physio/reports`) covering summary KPIs, outcomes/MCID, attendance, IPD-rehab, HEP compliance, per-physio performance, and a weekly AI recap; and an hourly scheduler that drives no-show risk scoring, HEP nudges, review reminders, and weekly population analytics. Outcome scoring is direction-aware per instrument (NPRS/ODI/NDI/DASH/TUG decrease-is-better; KOOS/OKS/LEFS/BBS increase-is-better) so deterioration is never flagged as MCID-positive. The Python `physio-ai` service is started manually (`cd artifacts/physio-ai && python main.py`) — workflow registration is currently blocked by an unrelated tooling cache bug.
+
 ## Branch Isolation
 All new modules, tables, endpoints, jobs, reports, AI features, and webhooks must enforce branch scoping by default, including a `branch_id` column with a foreign key. Exceptions are made for system-wide resources like `auth_users` and `branches`.
 

@@ -48,7 +48,28 @@ async function runPhysioDdl(): Promise<void> {
       ADD COLUMN IF NOT EXISTS physio_enabled_by           INTEGER,
       ADD COLUMN IF NOT EXISTS physio_ipd_integration      BOOLEAN NOT NULL DEFAULT FALSE,
       ADD COLUMN IF NOT EXISTS physio_hep_portal_enabled   BOOLEAN NOT NULL DEFAULT TRUE,
-      ADD COLUMN IF NOT EXISTS physio_tele_physio_enabled  BOOLEAN NOT NULL DEFAULT FALSE
+      ADD COLUMN IF NOT EXISTS physio_tele_physio_enabled  BOOLEAN NOT NULL DEFAULT FALSE,
+      -- Phase 10: per-org AI feature toggles. Master flag gates the
+      -- whole physio AI surface; per-function flags allow Org Admins
+      -- to selectively turn off generative features (e.g. SOAP draft)
+      -- while keeping deterministic ones (MCID interpretation) on.
+      ADD COLUMN IF NOT EXISTS physio_ai_master_enabled        BOOLEAN NOT NULL DEFAULT TRUE,
+      ADD COLUMN IF NOT EXISTS physio_ai_assessment_tools_enabled BOOLEAN NOT NULL DEFAULT TRUE,
+      ADD COLUMN IF NOT EXISTS physio_ai_treatment_plan_enabled   BOOLEAN NOT NULL DEFAULT TRUE,
+      ADD COLUMN IF NOT EXISTS physio_ai_soap_enabled             BOOLEAN NOT NULL DEFAULT TRUE,
+      ADD COLUMN IF NOT EXISTS physio_ai_trajectory_enabled       BOOLEAN NOT NULL DEFAULT TRUE,
+      ADD COLUMN IF NOT EXISTS physio_ai_ipd_protocol_enabled     BOOLEAN NOT NULL DEFAULT TRUE,
+      ADD COLUMN IF NOT EXISTS physio_ai_phase_advance_enabled    BOOLEAN NOT NULL DEFAULT TRUE,
+      ADD COLUMN IF NOT EXISTS physio_ai_no_show_enabled          BOOLEAN NOT NULL DEFAULT TRUE,
+      ADD COLUMN IF NOT EXISTS physio_ai_hep_compliance_enabled   BOOLEAN NOT NULL DEFAULT TRUE,
+      ADD COLUMN IF NOT EXISTS physio_ai_outcome_interpret_enabled BOOLEAN NOT NULL DEFAULT TRUE,
+      ADD COLUMN IF NOT EXISTS physio_ai_discharge_enabled        BOOLEAN NOT NULL DEFAULT TRUE,
+      ADD COLUMN IF NOT EXISTS physio_ai_recovery_timeline_enabled BOOLEAN NOT NULL DEFAULT TRUE,
+      ADD COLUMN IF NOT EXISTS physio_ai_hep_suggest_enabled      BOOLEAN NOT NULL DEFAULT TRUE,
+      ADD COLUMN IF NOT EXISTS physio_ai_movement_video_enabled   BOOLEAN NOT NULL DEFAULT FALSE,
+      ADD COLUMN IF NOT EXISTS physio_ai_translate_enabled        BOOLEAN NOT NULL DEFAULT FALSE,
+      ADD COLUMN IF NOT EXISTS physio_ai_surgeon_alert_enabled    BOOLEAN NOT NULL DEFAULT TRUE,
+      ADD COLUMN IF NOT EXISTS physio_ai_analytics_enabled        BOOLEAN NOT NULL DEFAULT TRUE
   `);
 
   // ── physio_referrals ──
@@ -586,6 +607,10 @@ async function runPhysioDdl(): Promise<void> {
     CREATE INDEX IF NOT EXISTS physio_ai_logs_function_idx ON physio_ai_logs(ai_function, created_at);
     CREATE INDEX IF NOT EXISTS physio_ai_logs_org_idx ON physio_ai_logs(org_id, created_at);
   `);
+  // org_id is NULLABLE post-Phase-12: cross-tenant scheduler ticks
+  // log under NULL so they don't get misattributed to the default org.
+  // Idempotent — safe on fresh installs and on existing tables alike.
+  await db.execute(sql`ALTER TABLE physio_ai_logs ALTER COLUMN org_id DROP NOT NULL`);
 
   // ── Phase 6 invariants: at most one active HEP version per
   // (org, episode); unique (org, episode, version) for audit.

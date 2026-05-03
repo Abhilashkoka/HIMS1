@@ -11,6 +11,8 @@ import hepRouter from "./hep";
 import dischargeRouter from "./discharge";
 import outcomesRouter from "./outcomes";
 import libraryRouter from "./library";
+import aiRouter from "./ai";
+import reportsRouter from "./reports";
 import { ensurePhysioTables } from "../../services/physio/bootstrap";
 
 /**
@@ -38,6 +40,8 @@ router.use(hepRouter);
 router.use(dischargeRouter);
 router.use(outcomesRouter);
 router.use(libraryRouter);
+router.use(aiRouter);
+router.use(reportsRouter);
 
 export default router;
 export { settingsRouter as physioSettingsRouter };

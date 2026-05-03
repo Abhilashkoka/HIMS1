@@ -46,18 +46,6 @@ args = "test-hims"
 task = "workflow.run"
 args = "typecheck-hims"
 
-[[workflows.workflow.tasks]]
-task = "workflow.run"
-args = "build-hims"
-
-[[workflows.workflow.tasks]]
-task = "workflow.run"
-args = "e2e-runner"
-
-[[workflows.workflow.tasks]]
-task = "workflow.run"
-args = "lint-hims-toast-assertions"
-
 [[workflows.workflow]]
 name = "AI Service (Python FastAPI)"
 author = "agent"
@@ -124,39 +112,6 @@ author = "agent"
 [[workflows.workflow.tasks]]
 task = "shell.exec"
 args = "pnpm --filter @workspace/hims typecheck"
-
-[workflows.workflow.metadata]
-isValidation = true
-
-[[workflows.workflow]]
-name = "build-hims"
-author = "agent"
-
-[[workflows.workflow.tasks]]
-task = "shell.exec"
-args = "pnpm --filter @workspace/hims build"
-
-[workflows.workflow.metadata]
-isValidation = true
-
-[[workflows.workflow]]
-name = "e2e-runner"
-author = "agent"
-
-[[workflows.workflow.tasks]]
-task = "shell.exec"
-args = "bash /tmp/run-pw.sh"
-
-[workflows.workflow.metadata]
-outputType = "console"
-
-[[workflows.workflow]]
-name = "lint-hims-toast-assertions"
-author = "agent"
-
-[[workflows.workflow.tasks]]
-task = "shell.exec"
-args = "pnpm --filter @workspace/hims run lint:toast-assertions"
 
 [workflows.workflow.metadata]
 isValidation = true

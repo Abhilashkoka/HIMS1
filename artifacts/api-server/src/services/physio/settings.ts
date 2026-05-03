@@ -14,9 +14,34 @@ import { ensurePhysioTables } from "./bootstrap";
  *   - physio_ipd_integration       opt-in IPD post-surgical integration
  *   - physio_hep_portal_enabled    home exercise programme portal
  *   - physio_tele_physio_enabled   teleconsultation for physio
+ *
+ * AI flags (Phase 10):
+ *   - physio_ai_master_enabled              org-wide AI kill switch
+ *   - physio_ai_<function>_enabled          one per AI function
  */
 
 const ORG_ID_FALLBACK = 1;
+
+const AI_FLAG_KEYS = [
+  "physioAiMasterEnabled",
+  "physioAiAssessmentToolsEnabled",
+  "physioAiTreatmentPlanEnabled",
+  "physioAiSoapEnabled",
+  "physioAiTrajectoryEnabled",
+  "physioAiIpdProtocolEnabled",
+  "physioAiPhaseAdvanceEnabled",
+  "physioAiNoShowEnabled",
+  "physioAiHepComplianceEnabled",
+  "physioAiOutcomeInterpretEnabled",
+  "physioAiDischargeEnabled",
+  "physioAiRecoveryTimelineEnabled",
+  "physioAiHepSuggestEnabled",
+  "physioAiMovementVideoEnabled",
+  "physioAiTranslateEnabled",
+  "physioAiSurgeonAlertEnabled",
+  "physioAiAnalyticsEnabled",
+] as const;
+export type PhysioAiFlagKey = (typeof AI_FLAG_KEYS)[number];
 
 export interface PhysioSettings {
   physioModuleEnabled: boolean;
@@ -27,6 +52,24 @@ export interface PhysioSettings {
   physioIpdIntegration: boolean;
   physioHepPortalEnabled: boolean;
   physioTelePhysioEnabled: boolean;
+  // ── AI flags (Phase 10) ──
+  physioAiMasterEnabled: boolean;
+  physioAiAssessmentToolsEnabled: boolean;
+  physioAiTreatmentPlanEnabled: boolean;
+  physioAiSoapEnabled: boolean;
+  physioAiTrajectoryEnabled: boolean;
+  physioAiIpdProtocolEnabled: boolean;
+  physioAiPhaseAdvanceEnabled: boolean;
+  physioAiNoShowEnabled: boolean;
+  physioAiHepComplianceEnabled: boolean;
+  physioAiOutcomeInterpretEnabled: boolean;
+  physioAiDischargeEnabled: boolean;
+  physioAiRecoveryTimelineEnabled: boolean;
+  physioAiHepSuggestEnabled: boolean;
+  physioAiMovementVideoEnabled: boolean;
+  physioAiTranslateEnabled: boolean;
+  physioAiSurgeonAlertEnabled: boolean;
+  physioAiAnalyticsEnabled: boolean;
 }
 
 const DEFAULTS: PhysioSettings = {
@@ -38,6 +81,23 @@ const DEFAULTS: PhysioSettings = {
   physioIpdIntegration: false,
   physioHepPortalEnabled: true,
   physioTelePhysioEnabled: false,
+  physioAiMasterEnabled: true,
+  physioAiAssessmentToolsEnabled: true,
+  physioAiTreatmentPlanEnabled: true,
+  physioAiSoapEnabled: true,
+  physioAiTrajectoryEnabled: true,
+  physioAiIpdProtocolEnabled: true,
+  physioAiPhaseAdvanceEnabled: true,
+  physioAiNoShowEnabled: true,
+  physioAiHepComplianceEnabled: true,
+  physioAiOutcomeInterpretEnabled: true,
+  physioAiDischargeEnabled: true,
+  physioAiRecoveryTimelineEnabled: true,
+  physioAiHepSuggestEnabled: true,
+  physioAiMovementVideoEnabled: false,
+  physioAiTranslateEnabled: false,
+  physioAiSurgeonAlertEnabled: true,
+  physioAiAnalyticsEnabled: true,
 };
 
 interface RawRow {
@@ -49,6 +109,23 @@ interface RawRow {
   physio_ipd_integration: boolean | null;
   physio_hep_portal_enabled: boolean | null;
   physio_tele_physio_enabled: boolean | null;
+  physio_ai_master_enabled: boolean | null;
+  physio_ai_assessment_tools_enabled: boolean | null;
+  physio_ai_treatment_plan_enabled: boolean | null;
+  physio_ai_soap_enabled: boolean | null;
+  physio_ai_trajectory_enabled: boolean | null;
+  physio_ai_ipd_protocol_enabled: boolean | null;
+  physio_ai_phase_advance_enabled: boolean | null;
+  physio_ai_no_show_enabled: boolean | null;
+  physio_ai_hep_compliance_enabled: boolean | null;
+  physio_ai_outcome_interpret_enabled: boolean | null;
+  physio_ai_discharge_enabled: boolean | null;
+  physio_ai_recovery_timeline_enabled: boolean | null;
+  physio_ai_hep_suggest_enabled: boolean | null;
+  physio_ai_movement_video_enabled: boolean | null;
+  physio_ai_translate_enabled: boolean | null;
+  physio_ai_surgeon_alert_enabled: boolean | null;
+  physio_ai_analytics_enabled: boolean | null;
 }
 
 function rowToSettings(row: RawRow | undefined): PhysioSettings {
@@ -58,17 +135,55 @@ function rowToSettings(row: RawRow | undefined): PhysioSettings {
     : [];
   const toIso = (v: Date | string | null): string | null =>
     v == null ? null : v instanceof Date ? v.toISOString() : String(v);
+  const b = (v: boolean | null, def: boolean) => (v == null ? def : v);
   return {
-    physioModuleEnabled: row.physio_module_enabled ?? DEFAULTS.physioModuleEnabled,
+    physioModuleEnabled: b(row.physio_module_enabled, DEFAULTS.physioModuleEnabled),
     physioEnabledBranches: branches,
     physioEnabledAt: toIso(row.physio_enabled_at),
     physioDisabledAt: toIso(row.physio_disabled_at),
     physioEnabledBy: row.physio_enabled_by,
-    physioIpdIntegration: row.physio_ipd_integration ?? DEFAULTS.physioIpdIntegration,
-    physioHepPortalEnabled: row.physio_hep_portal_enabled ?? DEFAULTS.physioHepPortalEnabled,
-    physioTelePhysioEnabled: row.physio_tele_physio_enabled ?? DEFAULTS.physioTelePhysioEnabled,
+    physioIpdIntegration: b(row.physio_ipd_integration, DEFAULTS.physioIpdIntegration),
+    physioHepPortalEnabled: b(row.physio_hep_portal_enabled, DEFAULTS.physioHepPortalEnabled),
+    physioTelePhysioEnabled: b(row.physio_tele_physio_enabled, DEFAULTS.physioTelePhysioEnabled),
+    physioAiMasterEnabled: b(row.physio_ai_master_enabled, DEFAULTS.physioAiMasterEnabled),
+    physioAiAssessmentToolsEnabled: b(row.physio_ai_assessment_tools_enabled, DEFAULTS.physioAiAssessmentToolsEnabled),
+    physioAiTreatmentPlanEnabled: b(row.physio_ai_treatment_plan_enabled, DEFAULTS.physioAiTreatmentPlanEnabled),
+    physioAiSoapEnabled: b(row.physio_ai_soap_enabled, DEFAULTS.physioAiSoapEnabled),
+    physioAiTrajectoryEnabled: b(row.physio_ai_trajectory_enabled, DEFAULTS.physioAiTrajectoryEnabled),
+    physioAiIpdProtocolEnabled: b(row.physio_ai_ipd_protocol_enabled, DEFAULTS.physioAiIpdProtocolEnabled),
+    physioAiPhaseAdvanceEnabled: b(row.physio_ai_phase_advance_enabled, DEFAULTS.physioAiPhaseAdvanceEnabled),
+    physioAiNoShowEnabled: b(row.physio_ai_no_show_enabled, DEFAULTS.physioAiNoShowEnabled),
+    physioAiHepComplianceEnabled: b(row.physio_ai_hep_compliance_enabled, DEFAULTS.physioAiHepComplianceEnabled),
+    physioAiOutcomeInterpretEnabled: b(row.physio_ai_outcome_interpret_enabled, DEFAULTS.physioAiOutcomeInterpretEnabled),
+    physioAiDischargeEnabled: b(row.physio_ai_discharge_enabled, DEFAULTS.physioAiDischargeEnabled),
+    physioAiRecoveryTimelineEnabled: b(row.physio_ai_recovery_timeline_enabled, DEFAULTS.physioAiRecoveryTimelineEnabled),
+    physioAiHepSuggestEnabled: b(row.physio_ai_hep_suggest_enabled, DEFAULTS.physioAiHepSuggestEnabled),
+    physioAiMovementVideoEnabled: b(row.physio_ai_movement_video_enabled, DEFAULTS.physioAiMovementVideoEnabled),
+    physioAiTranslateEnabled: b(row.physio_ai_translate_enabled, DEFAULTS.physioAiTranslateEnabled),
+    physioAiSurgeonAlertEnabled: b(row.physio_ai_surgeon_alert_enabled, DEFAULTS.physioAiSurgeonAlertEnabled),
+    physioAiAnalyticsEnabled: b(row.physio_ai_analytics_enabled, DEFAULTS.physioAiAnalyticsEnabled),
   };
 }
+
+const AI_COLUMN_BY_KEY: Record<PhysioAiFlagKey, string> = {
+  physioAiMasterEnabled: "physio_ai_master_enabled",
+  physioAiAssessmentToolsEnabled: "physio_ai_assessment_tools_enabled",
+  physioAiTreatmentPlanEnabled: "physio_ai_treatment_plan_enabled",
+  physioAiSoapEnabled: "physio_ai_soap_enabled",
+  physioAiTrajectoryEnabled: "physio_ai_trajectory_enabled",
+  physioAiIpdProtocolEnabled: "physio_ai_ipd_protocol_enabled",
+  physioAiPhaseAdvanceEnabled: "physio_ai_phase_advance_enabled",
+  physioAiNoShowEnabled: "physio_ai_no_show_enabled",
+  physioAiHepComplianceEnabled: "physio_ai_hep_compliance_enabled",
+  physioAiOutcomeInterpretEnabled: "physio_ai_outcome_interpret_enabled",
+  physioAiDischargeEnabled: "physio_ai_discharge_enabled",
+  physioAiRecoveryTimelineEnabled: "physio_ai_recovery_timeline_enabled",
+  physioAiHepSuggestEnabled: "physio_ai_hep_suggest_enabled",
+  physioAiMovementVideoEnabled: "physio_ai_movement_video_enabled",
+  physioAiTranslateEnabled: "physio_ai_translate_enabled",
+  physioAiSurgeonAlertEnabled: "physio_ai_surgeon_alert_enabled",
+  physioAiAnalyticsEnabled: "physio_ai_analytics_enabled",
+};
 
 export async function getPhysioSettings(orgId?: number | null): Promise<PhysioSettings> {
   await ensurePhysioTables();
@@ -76,7 +191,16 @@ export async function getPhysioSettings(orgId?: number | null): Promise<PhysioSe
   const result = await db.execute(sql`
     SELECT physio_module_enabled, physio_enabled_branches, physio_enabled_at,
            physio_disabled_at, physio_enabled_by, physio_ipd_integration,
-           physio_hep_portal_enabled, physio_tele_physio_enabled
+           physio_hep_portal_enabled, physio_tele_physio_enabled,
+           physio_ai_master_enabled, physio_ai_assessment_tools_enabled,
+           physio_ai_treatment_plan_enabled, physio_ai_soap_enabled,
+           physio_ai_trajectory_enabled, physio_ai_ipd_protocol_enabled,
+           physio_ai_phase_advance_enabled, physio_ai_no_show_enabled,
+           physio_ai_hep_compliance_enabled, physio_ai_outcome_interpret_enabled,
+           physio_ai_discharge_enabled, physio_ai_recovery_timeline_enabled,
+           physio_ai_hep_suggest_enabled, physio_ai_movement_video_enabled,
+           physio_ai_translate_enabled, physio_ai_surgeon_alert_enabled,
+           physio_ai_analytics_enabled
     FROM org_settings WHERE org_id = ${id} LIMIT 1
   `);
   const row = (result as unknown as { rows: RawRow[] }).rows?.[0];
@@ -89,16 +213,27 @@ export interface PhysioSettingsUpdate {
   physioIpdIntegration?: boolean;
   physioHepPortalEnabled?: boolean;
   physioTelePhysioEnabled?: boolean;
+  physioAiMasterEnabled?: boolean;
+  physioAiAssessmentToolsEnabled?: boolean;
+  physioAiTreatmentPlanEnabled?: boolean;
+  physioAiSoapEnabled?: boolean;
+  physioAiTrajectoryEnabled?: boolean;
+  physioAiIpdProtocolEnabled?: boolean;
+  physioAiPhaseAdvanceEnabled?: boolean;
+  physioAiNoShowEnabled?: boolean;
+  physioAiHepComplianceEnabled?: boolean;
+  physioAiOutcomeInterpretEnabled?: boolean;
+  physioAiDischargeEnabled?: boolean;
+  physioAiRecoveryTimelineEnabled?: boolean;
+  physioAiHepSuggestEnabled?: boolean;
+  physioAiMovementVideoEnabled?: boolean;
+  physioAiTranslateEnabled?: boolean;
+  physioAiSurgeonAlertEnabled?: boolean;
+  physioAiAnalyticsEnabled?: boolean;
   /** User id performing the toggle; recorded on enable/disable. */
   actingUserId?: number | null;
 }
 
-/**
- * One-click enable/disable. When `physioModuleEnabled` flips, we also
- * stamp `physio_enabled_at` / `physio_disabled_at` and `physio_enabled_by`
- * for audit. Historical data is never touched — disable is a flag flip
- * only, per spec §1 ("All historical data preserved — nothing deleted").
- */
 export async function updatePhysioSettings(
   orgId: number | null | undefined,
   patch: PhysioSettingsUpdate,
@@ -106,8 +241,6 @@ export async function updatePhysioSettings(
   await ensurePhysioTables();
   const id = typeof orgId === "number" ? orgId : ORG_ID_FALLBACK;
 
-  // Ensure the row exists; INSERT-on-conflict keeps the call idempotent
-  // for fresh orgs that haven't materialised an org_settings row yet.
   await db.execute(sql`
     INSERT INTO org_settings (org_id) VALUES (${id})
     ON CONFLICT (org_id) DO NOTHING
@@ -139,6 +272,13 @@ export async function updatePhysioSettings(
   if (patch.physioTelePhysioEnabled !== undefined) {
     setFragments.push(sql`physio_tele_physio_enabled = ${patch.physioTelePhysioEnabled}`);
   }
+  // AI flags — generic loop, all share the same on-off pattern.
+  for (const k of AI_FLAG_KEYS) {
+    const v = patch[k];
+    if (v === undefined) continue;
+    const col = AI_COLUMN_BY_KEY[k];
+    setFragments.push(sql.raw(`${col} = ${v ? "TRUE" : "FALSE"}`));
+  }
 
   if (setFragments.length > 0) {
     await db.execute(
@@ -149,13 +289,6 @@ export async function updatePhysioSettings(
   return getPhysioSettings(id);
 }
 
-/**
- * Cheap path used by the per-request feature guard. Returns `{org, branch}`
- * gates without ever throwing — consumers decide which 403 envelope to
- * emit. Branch gate is `true` when the org-level flag is on AND either
- * (a) `enabled_branches` is empty (= all branches) OR (b) the branch_id
- * is explicitly listed.
- */
 export async function resolvePhysioGate(
   orgId: number | null | undefined,
   branchId: number | null | undefined,

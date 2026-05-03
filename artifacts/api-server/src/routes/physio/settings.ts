@@ -47,6 +47,24 @@ const updateBody = z
     physioIpdIntegration: z.boolean().optional(),
     physioHepPortalEnabled: z.boolean().optional(),
     physioTelePhysioEnabled: z.boolean().optional(),
+    // Phase 10 — AI feature toggles
+    physioAiMasterEnabled: z.boolean().optional(),
+    physioAiAssessmentToolsEnabled: z.boolean().optional(),
+    physioAiTreatmentPlanEnabled: z.boolean().optional(),
+    physioAiSoapEnabled: z.boolean().optional(),
+    physioAiTrajectoryEnabled: z.boolean().optional(),
+    physioAiIpdProtocolEnabled: z.boolean().optional(),
+    physioAiPhaseAdvanceEnabled: z.boolean().optional(),
+    physioAiNoShowEnabled: z.boolean().optional(),
+    physioAiHepComplianceEnabled: z.boolean().optional(),
+    physioAiOutcomeInterpretEnabled: z.boolean().optional(),
+    physioAiDischargeEnabled: z.boolean().optional(),
+    physioAiRecoveryTimelineEnabled: z.boolean().optional(),
+    physioAiHepSuggestEnabled: z.boolean().optional(),
+    physioAiMovementVideoEnabled: z.boolean().optional(),
+    physioAiTranslateEnabled: z.boolean().optional(),
+    physioAiSurgeonAlertEnabled: z.boolean().optional(),
+    physioAiAnalyticsEnabled: z.boolean().optional(),
   })
   .strict();
 

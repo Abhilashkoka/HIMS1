@@ -11,6 +11,7 @@ import { getCacheAdapter } from "./lib/cache";
 import { shutdownQueue } from "./lib/queue";
 import { initJobHandlers } from "./services/jobs";
 import { startBackupScheduler, stopBackupScheduler } from "./services/backup-scheduler";
+import { startPhysioScheduler, stopPhysioScheduler } from "./services/physio/scheduler";
 import { startPaymentReconciler, stopPaymentReconciler } from "./services/payment-reconciler";
 import {
   startWebhookFlusher,
@@ -32,6 +33,9 @@ assertSessionSecret();
 getCacheAdapter();
 initJobHandlers();
 startBackupScheduler();
+// Phase 11 — physio HEP/review/no-show/weekly-analytics ticks.
+// Idempotent; intervals are unref'd so they don't block shutdown.
+startPhysioScheduler();
 // Task #873: catch payment intents whose webhook never arrived AND whose
 // patient never finished the client-side polling cycle. Reconciler scans
 // for non-terminal intents stuck >10min and re-queries the gateway.
@@ -178,6 +182,7 @@ async function shutdown(signal: string) {
   try {
     httpServer.close();
     stopBackupScheduler();
+    stopPhysioScheduler();
     stopPaymentReconciler();
     await shutdownQueue();
     await shutdownPresenceBus();

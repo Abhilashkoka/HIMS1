@@ -1,0 +1,424 @@
+/**
+ * Physiotherapy & Rehab addon — Reports & Analytics router (Phase 12).
+ *
+ * Endpoints (Section 9 of the spec):
+ *   GET /api/physio/reports/summary           — KPI cards for the dashboard
+ *   GET /api/physio/reports/outcomes          — outcome score aggregates
+ *   GET /api/physio/reports/attendance        — attendance / no-show
+ *   GET /api/physio/reports/ipd-rehab         — IPD post-surgical rehab
+ *   GET /api/physio/reports/hep-compliance    — HEP compliance distribution
+ *   GET /api/physio/reports/physio-performance — per-physio KPI table
+ *   GET /api/physio/reports/ai-weekly         — AI-generated weekly recap
+ *
+ * All endpoints accept `?from=ISO&to=ISO` (default last 30 days) and
+ * are scoped to the caller's org_id. Branch scoping mirrors the rest
+ * of the addon. Numeric outputs round to 1 decimal so the UI can
+ * render them directly.
+ */
+import { Router } from "express";
+import { db } from "@workspace/db";
+import { sql } from "drizzle-orm";
+import { requireAuth } from "../../middleware/auth";
+import { requireRbac } from "../../middleware/require-permission";
+import { ensurePhysioTables } from "../../services/physio/bootstrap";
+import { callPhysioAi } from "../../services/physio/aiService";
+
+const router = Router();
+
+interface PeriodInput {
+  from: string;
+  to: string;
+}
+
+function getOrgId(req: any): number {
+  const id = Number(req.user?.orgId);
+  if (!Number.isFinite(id) || id <= 0) return 1;
+  return id;
+}
+
+function parsePeriod(req: any): PeriodInput {
+  const now = new Date();
+  const def = new Date(now.getTime() - 30 * 24 * 60 * 60 * 1000);
+  const from = typeof req.query?.from === "string" && req.query.from ? new Date(req.query.from) : def;
+  const to = typeof req.query?.to === "string" && req.query.to ? new Date(req.query.to) : now;
+  return {
+    from: (Number.isNaN(from.getTime()) ? def : from).toISOString(),
+    to: (Number.isNaN(to.getTime()) ? now : to).toISOString(),
+  };
+}
+
+function rows<T>(r: unknown): T[] {
+  return (r as { rows?: T[] })?.rows ?? [];
+}
+
+// ── GET /reports/summary ────────────────────────────────────────
+router.get(
+  "/physio/reports/summary",
+  requireAuth,
+  requireRbac("physio", "physio_dashboard", "physio_dashboard", "view"),
+  async (req, res) => {
+    try {
+      await ensurePhysioTables();
+      const org = getOrgId(req);
+      const { from, to } = parsePeriod(req);
+
+      const [refs, eps, sess, disc, alerts] = await Promise.all([
+        db.execute(sql`
+          SELECT
+            COUNT(*) FILTER (WHERE referral_status='pending')      AS pending,
+            COUNT(*) FILTER (WHERE referral_status='accepted')     AS accepted,
+            COUNT(*) FILTER (WHERE referral_status='in_progress')  AS in_progress,
+            COUNT(*) FILTER (WHERE created_at >= ${from} AND created_at <= ${to}) AS new_in_period
+          FROM physio_referrals WHERE org_id=${org}
+        `),
+        db.execute(sql`
+          SELECT
+            COUNT(*) FILTER (WHERE episode_status='active')      AS active,
+            COUNT(*) FILTER (WHERE episode_status='discharged')  AS discharged,
+            COUNT(*) FILTER (WHERE episode_status='on_hold')     AS on_hold,
+            COUNT(*) FILTER (WHERE start_date >= ${from})        AS started_in_period
+          FROM physio_care_episodes WHERE org_id=${org}
+        `),
+        db.execute(sql`
+          SELECT
+            COUNT(*) FILTER (WHERE attendance_status='present')      AS attended,
+            COUNT(*) FILTER (WHERE attendance_status='no_show')      AS no_shows,
+            COUNT(*) FILTER (WHERE attendance_status='cancelled')    AS cancelled,
+            COUNT(*) FILTER (WHERE attendance_status='late_cancel')  AS late_cancels,
+            AVG(pain_score)::float                                   AS avg_pain
+          FROM physio_session_notes
+          WHERE org_id=${org} AND session_date BETWEEN ${from}::date AND ${to}::date
+        `),
+        // Average episode duration: discharge.signed_at − episode.start_date
+        // (NOT discharge.created_at, which would only measure how long the
+        // physio took to type the discharge note — clinically meaningless).
+        db.execute(sql`
+          SELECT
+            COUNT(*)                                                 AS total,
+            AVG(GREATEST(0, EXTRACT(EPOCH FROM (d.signed_at - e.start_date::timestamptz)) / 86400))::float AS avg_episode_days
+          FROM physio_discharge_summaries d
+          JOIN physio_care_episodes e ON e.id = d.episode_id
+          WHERE d.org_id=${org} AND d.signed_at IS NOT NULL
+            AND d.signed_at BETWEEN ${from} AND ${to}
+        `),
+        db.execute(sql`
+          SELECT COUNT(*) AS open_alerts
+          FROM physio_session_notes
+          WHERE org_id=${org} AND adverse_reaction = TRUE
+            AND session_date BETWEEN ${from}::date AND ${to}::date
+        `),
+      ]);
+
+      const refRow = rows<any>(refs)[0] ?? {};
+      const epRow = rows<any>(eps)[0] ?? {};
+      const sessRow = rows<any>(sess)[0] ?? {};
+      const discRow = rows<any>(disc)[0] ?? {};
+      const alertRow = rows<any>(alerts)[0] ?? {};
+
+      const totalSessions =
+        Number(sessRow.attended ?? 0) +
+        Number(sessRow.no_shows ?? 0) +
+        Number(sessRow.cancelled ?? 0) +
+        Number(sessRow.late_cancels ?? 0);
+      const attendanceRate =
+        totalSessions > 0 ? round1((Number(sessRow.attended ?? 0) / totalSessions) * 100) : 0;
+      const noShowRate =
+        totalSessions > 0 ? round1((Number(sessRow.no_shows ?? 0) / totalSessions) * 100) : 0;
+
+      res.json({
+        period: { from, to },
+        referrals: {
+          pending: Number(refRow.pending ?? 0),
+          accepted: Number(refRow.accepted ?? 0),
+          inProgress: Number(refRow.in_progress ?? 0),
+          newInPeriod: Number(refRow.new_in_period ?? 0),
+        },
+        episodes: {
+          active: Number(epRow.active ?? 0),
+          discharged: Number(epRow.discharged ?? 0),
+          onHold: Number(epRow.on_hold ?? 0),
+          startedInPeriod: Number(epRow.started_in_period ?? 0),
+        },
+        sessions: {
+          total: totalSessions,
+          attended: Number(sessRow.attended ?? 0),
+          noShows: Number(sessRow.no_shows ?? 0),
+          cancelled: Number(sessRow.cancelled ?? 0),
+          attendanceRate,
+          noShowRate,
+          avgPainScore: round1(Number(sessRow.avg_pain ?? 0)),
+        },
+        discharges: {
+          total: Number(discRow.total ?? 0),
+          avgEpisodeDays: round1(Number(discRow.avg_episode_days ?? 0)),
+        },
+        safety: {
+          openAlerts: Number(alertRow.open_alerts ?? 0),
+        },
+      });
+    } catch (err) {
+      console.error("[physio/reports/summary] failed", err);
+      res.status(500).json({ code: "PHYSIO_REPORT_FAILED", message: "Failed to load summary" });
+    }
+  },
+);
+
+// ── GET /reports/outcomes ───────────────────────────────────────
+router.get(
+  "/physio/reports/outcomes",
+  requireAuth,
+  requireRbac("physio", "physio_reports", "physio_reports", "view"),
+  async (req, res) => {
+    try {
+      await ensurePhysioTables();
+      const org = getOrgId(req);
+      const { from, to } = parsePeriod(req);
+      const r = await db.execute(sql`
+        SELECT
+          score_name,
+          COUNT(*)                                       AS samples,
+          AVG(raw_score)::float                          AS avg_score,
+          AVG(change_from_baseline)::float               AS avg_change,
+          COUNT(*) FILTER (WHERE mcid_achieved IS TRUE)  AS mcid_count
+        FROM physio_outcome_scores
+        WHERE org_id=${org} AND measured_at BETWEEN ${from} AND ${to}
+        GROUP BY score_name
+        ORDER BY samples DESC
+      `);
+      const byScore = rows<any>(r).map((row) => ({
+        scoreName: row.score_name,
+        samples: Number(row.samples ?? 0),
+        avgScore: round1(Number(row.avg_score ?? 0)),
+        avgChange: round1(Number(row.avg_change ?? 0)),
+        mcidAchievementRate:
+          Number(row.samples ?? 0) > 0
+            ? round1((Number(row.mcid_count ?? 0) / Number(row.samples)) * 100)
+            : 0,
+      }));
+      res.json({ period: { from, to }, byScore });
+    } catch (err) {
+      console.error("[physio/reports/outcomes] failed", err);
+      res.status(500).json({ code: "PHYSIO_REPORT_FAILED", message: "Failed to load outcomes report" });
+    }
+  },
+);
+
+// ── GET /reports/attendance ─────────────────────────────────────
+router.get(
+  "/physio/reports/attendance",
+  requireAuth,
+  requireRbac("physio", "physio_reports", "physio_reports", "view"),
+  async (req, res) => {
+    try {
+      await ensurePhysioTables();
+      const org = getOrgId(req);
+      const { from, to } = parsePeriod(req);
+      const r = await db.execute(sql`
+        SELECT
+          session_date,
+          COUNT(*) FILTER (WHERE attendance_status='present')      AS attended,
+          COUNT(*) FILTER (WHERE attendance_status='no_show')      AS no_shows,
+          COUNT(*) FILTER (WHERE attendance_status='cancelled')    AS cancelled,
+          COUNT(*) FILTER (WHERE attendance_status='late_cancel')  AS late_cancels
+        FROM physio_session_notes
+        WHERE org_id=${org} AND session_date BETWEEN ${from}::date AND ${to}::date
+        GROUP BY session_date
+        ORDER BY session_date
+      `);
+      const byDay = rows<any>(r).map((row) => ({
+        date: row.session_date,
+        attended: Number(row.attended ?? 0),
+        noShows: Number(row.no_shows ?? 0),
+        cancelled: Number(row.cancelled ?? 0),
+        lateCancels: Number(row.late_cancels ?? 0),
+      }));
+      res.json({ period: { from, to }, byDay });
+    } catch (err) {
+      console.error("[physio/reports/attendance] failed", err);
+      res.status(500).json({ code: "PHYSIO_REPORT_FAILED", message: "Failed to load attendance report" });
+    }
+  },
+);
+
+// ── GET /reports/ipd-rehab ──────────────────────────────────────
+router.get(
+  "/physio/reports/ipd-rehab",
+  requireAuth,
+  requireRbac("physio", "physio_reports", "physio_reports", "view"),
+  async (req, res) => {
+    try {
+      await ensurePhysioTables();
+      const org = getOrgId(req);
+      const r = await db.execute(sql`
+        SELECT
+          episode_type,
+          COUNT(*)                                          AS episodes,
+          AVG(sessions_completed)::float                    AS avg_sessions
+        FROM physio_care_episodes
+        WHERE org_id=${org}
+        GROUP BY episode_type
+        ORDER BY episodes DESC
+      `);
+      const byType = rows<any>(r).map((row) => ({
+        episodeType: row.episode_type,
+        episodes: Number(row.episodes ?? 0),
+        avgSessions: round1(Number(row.avg_sessions ?? 0)),
+      }));
+      res.json({ byType });
+    } catch (err) {
+      console.error("[physio/reports/ipd-rehab] failed", err);
+      res.status(500).json({ code: "PHYSIO_REPORT_FAILED", message: "Failed to load IPD rehab report" });
+    }
+  },
+);
+
+// ── GET /reports/hep-compliance ─────────────────────────────────
+router.get(
+  "/physio/reports/hep-compliance",
+  requireAuth,
+  requireRbac("physio", "physio_reports", "physio_reports", "view"),
+  async (req, res) => {
+    try {
+      await ensurePhysioTables();
+      const org = getOrgId(req);
+      const { from, to } = parsePeriod(req);
+      const r = await db.execute(sql`
+        SELECT
+          hep_compliance,
+          COUNT(*)::int AS sessions
+        FROM physio_session_notes
+        WHERE org_id=${org} AND session_date BETWEEN ${from}::date AND ${to}::date
+          AND hep_compliance IS NOT NULL
+        GROUP BY hep_compliance
+        ORDER BY sessions DESC
+      `);
+      const distribution = rows<any>(r).map((row) => ({
+        compliance: row.hep_compliance,
+        sessions: Number(row.sessions ?? 0),
+      }));
+      const total = distribution.reduce((s, d) => s + d.sessions, 0);
+      const done = distribution.find((d) => d.compliance === "done")?.sessions ?? 0;
+      const partial = distribution.find((d) => d.compliance === "partial")?.sessions ?? 0;
+      const complianceRate = total > 0 ? round1(((done + partial * 0.5) / total) * 100) : 0;
+      res.json({ period: { from, to }, distribution, complianceRate });
+    } catch (err) {
+      console.error("[physio/reports/hep-compliance] failed", err);
+      res.status(500).json({ code: "PHYSIO_REPORT_FAILED", message: "Failed to load HEP compliance report" });
+    }
+  },
+);
+
+// ── GET /reports/physio-performance ─────────────────────────────
+router.get(
+  "/physio/reports/physio-performance",
+  requireAuth,
+  requireRbac("physio", "physio_reports", "physio_reports", "view"),
+  async (req, res) => {
+    try {
+      await ensurePhysioTables();
+      const org = getOrgId(req);
+      const { from, to } = parsePeriod(req);
+      const r = await db.execute(sql`
+        SELECT
+          physio_id,
+          COUNT(*)                                              AS sessions_total,
+          COUNT(*) FILTER (WHERE attendance_status='present')   AS sessions_attended,
+          COUNT(DISTINCT episode_id)                            AS episodes,
+          AVG(pain_score)::float                                AS avg_pain
+        FROM physio_session_notes
+        WHERE org_id=${org} AND physio_id IS NOT NULL
+          AND session_date BETWEEN ${from}::date AND ${to}::date
+        GROUP BY physio_id
+        ORDER BY sessions_total DESC
+        LIMIT 50
+      `);
+      const byPhysio = rows<any>(r).map((row) => ({
+        physioId: Number(row.physio_id),
+        sessionsTotal: Number(row.sessions_total ?? 0),
+        sessionsAttended: Number(row.sessions_attended ?? 0),
+        episodes: Number(row.episodes ?? 0),
+        attendanceRate:
+          Number(row.sessions_total ?? 0) > 0
+            ? round1((Number(row.sessions_attended ?? 0) / Number(row.sessions_total)) * 100)
+            : 0,
+        avgPain: round1(Number(row.avg_pain ?? 0)),
+      }));
+      res.json({ period: { from, to }, byPhysio });
+    } catch (err) {
+      console.error("[physio/reports/physio-performance] failed", err);
+      res.status(500).json({ code: "PHYSIO_REPORT_FAILED", message: "Failed to load physio performance" });
+    }
+  },
+);
+
+// ── GET /reports/ai-weekly ──────────────────────────────────────
+router.get(
+  "/physio/reports/ai-weekly",
+  requireAuth,
+  requireRbac("physio", "physio_reports", "physio_reports", "view"),
+  async (req, res) => {
+    try {
+      await ensurePhysioTables();
+      const org = getOrgId(req);
+      const now = new Date();
+      const from = new Date(now.getTime() - 7 * 24 * 60 * 60 * 1000).toISOString();
+      const to = now.toISOString();
+
+      const sessRow = rows<any>(
+        await db.execute(sql`
+          SELECT
+            COUNT(*)                                              AS total,
+            COUNT(*) FILTER (WHERE attendance_status='present')   AS attended,
+            COUNT(*) FILTER (WHERE hep_compliance IN ('done','partial')) AS hep_ok
+          FROM physio_session_notes
+          WHERE org_id=${org} AND session_date BETWEEN ${from}::date AND ${to}::date
+        `),
+      )[0] ?? {};
+      const total = Number(sessRow.total ?? 0);
+      const attendance = total > 0 ? Number(sessRow.attended ?? 0) / total : 0;
+      const hep = total > 0 ? Number(sessRow.hep_ok ?? 0) / total : 0;
+      const topDx =
+        rows<any>(
+          await db.execute(sql`
+            SELECT diagnosis, COUNT(*) AS n FROM physio_referrals
+            WHERE org_id=${org} AND created_at BETWEEN ${from} AND ${to}
+              AND diagnosis IS NOT NULL
+            GROUP BY diagnosis ORDER BY n DESC LIMIT 1
+          `),
+        )[0]?.diagnosis ?? "most diagnoses";
+
+      const ai = await callPhysioAi(
+        "generatePopulationAnalytics",
+        {
+          period_label: "this week",
+          attendance_rate: attendance,
+          hep_compliance_rate: hep,
+          top_diagnosis: topDx,
+        },
+        { orgId: req.user?.orgId ?? null },
+      );
+      res.json({
+        period: { from, to },
+        metrics: {
+          totalSessions: total,
+          attendanceRate: round1(attendance * 100),
+          hepComplianceRate: round1(hep * 100),
+          topDiagnosis: topDx,
+        },
+        insights: (ai.data as any)?.insights ?? [],
+        modelUsed: ai.modelUsed,
+        source: ai.source,
+      });
+    } catch (err) {
+      console.error("[physio/reports/ai-weekly] failed", err);
+      res.status(500).json({ code: "PHYSIO_REPORT_FAILED", message: "Failed to generate weekly recap" });
+    }
+  },
+);
+
+function round1(n: number): number {
+  if (!Number.isFinite(n)) return 0;
+  return Math.round(n * 10) / 10;
+}
+
+export default router;

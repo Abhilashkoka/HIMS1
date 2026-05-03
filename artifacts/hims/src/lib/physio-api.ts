@@ -378,7 +378,101 @@ export const physioApi = {
         body: JSON.stringify(body),
       }),
     ),
+
+  // ── Phase 10 — AI proxy ─────────────────────────────────────────
+  ai: async <T = unknown>(fn: string, body: Record<string, unknown>) => {
+    const res = await authFetch(`/api/physio/ai/${fn}`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify(body ?? {}),
+    });
+    return jsonOrThrow<{ data: T; source: string; modelUsed: string; latencyMs: number }>(res);
+  },
+  aiHealth: async () =>
+    jsonOrThrow<{ reachable: boolean; latencyMs: number | null; url: string; info: unknown; error: string | null }>(
+      await authFetch(`/api/physio/ai/health`),
+    ),
+
+  // ── Phase 12 — Reports ──────────────────────────────────────────
+  reportSummary: async (period: { from?: string; to?: string } = {}) => {
+    const qs = buildQs(period);
+    return jsonOrThrow<PhysioReportSummary>(
+      await authFetch(`/api/physio/reports/summary${qs}`),
+    );
+  },
+  reportOutcomes: async (period: { from?: string; to?: string } = {}) =>
+    jsonOrThrow<PhysioReportOutcomes>(
+      await authFetch(`/api/physio/reports/outcomes${buildQs(period)}`),
+    ),
+  reportAttendance: async (period: { from?: string; to?: string } = {}) =>
+    jsonOrThrow<PhysioReportAttendance>(
+      await authFetch(`/api/physio/reports/attendance${buildQs(period)}`),
+    ),
+  reportIpdRehab: async () =>
+    jsonOrThrow<PhysioReportIpdRehab>(
+      await authFetch(`/api/physio/reports/ipd-rehab`),
+    ),
+  reportHepCompliance: async (period: { from?: string; to?: string } = {}) =>
+    jsonOrThrow<PhysioReportHep>(
+      await authFetch(`/api/physio/reports/hep-compliance${buildQs(period)}`),
+    ),
+  reportPhysioPerformance: async (period: { from?: string; to?: string } = {}) =>
+    jsonOrThrow<PhysioReportPerformance>(
+      await authFetch(`/api/physio/reports/physio-performance${buildQs(period)}`),
+    ),
+  reportAiWeekly: async () =>
+    jsonOrThrow<PhysioReportAiWeekly>(
+      await authFetch(`/api/physio/reports/ai-weekly`),
+    ),
 };
+
+function buildQs(p: { from?: string; to?: string }): string {
+  const qs = new URLSearchParams();
+  if (p.from) qs.set("from", p.from);
+  if (p.to) qs.set("to", p.to);
+  const s = qs.toString();
+  return s ? `?${s}` : "";
+}
+
+// ── Phase 12 — Report shapes ────────────────────────────────────────
+export interface PhysioReportSummary {
+  period: { from: string; to: string };
+  referrals: { pending: number; accepted: number; inProgress: number; newInPeriod: number };
+  episodes: { active: number; discharged: number; onHold: number; startedInPeriod: number };
+  sessions: {
+    total: number; attended: number; noShows: number; cancelled: number;
+    attendanceRate: number; noShowRate: number; avgPainScore: number;
+  };
+  discharges: { total: number; avgEpisodeDays: number };
+  safety: { openAlerts: number };
+}
+export interface PhysioReportOutcomes {
+  period: { from: string; to: string };
+  byScore: { scoreName: string; samples: number; avgScore: number; avgChange: number; mcidAchievementRate: number }[];
+}
+export interface PhysioReportAttendance {
+  period: { from: string; to: string };
+  byDay: { date: string; attended: number; noShows: number; cancelled: number; lateCancels: number }[];
+}
+export interface PhysioReportIpdRehab {
+  byType: { episodeType: string; episodes: number; avgSessions: number }[];
+}
+export interface PhysioReportHep {
+  period: { from: string; to: string };
+  distribution: { compliance: string; sessions: number }[];
+  complianceRate: number;
+}
+export interface PhysioReportPerformance {
+  period: { from: string; to: string };
+  byPhysio: { physioId: number; sessionsTotal: number; sessionsAttended: number; episodes: number; attendanceRate: number; avgPain: number }[];
+}
+export interface PhysioReportAiWeekly {
+  period: { from: string; to: string };
+  metrics: { totalSessions: number; attendanceRate: number; hepComplianceRate: number; topDiagnosis: string };
+  insights: string[];
+  modelUsed: string;
+  source: string;
+}
 
 // ── Phase 5 — Progress Reviews ──────────────────────────────────
 export type ReviewTrajectory = "improving" | "static" | "deteriorating" | "mixed";

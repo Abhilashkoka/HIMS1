@@ -46,6 +46,7 @@ import PhysioReferrals from "@/pages/physio/PhysioReferrals";
 import PhysioReferralDetail from "@/pages/physio/PhysioReferralDetail";
 import PhysioEpisodes from "@/pages/physio/PhysioEpisodes";
 import PhysioEpisodeDetail from "@/pages/physio/PhysioEpisodeDetail";
+import PhysioReports from "@/pages/physio/PhysioReports";
 import Consultation from "@/pages/Consultation";
 import Pathology from "@/pages/Pathology";
 import Radiology from "@/pages/Radiology";
@@ -192,6 +193,7 @@ function ProtectedRoutes() {
             <Route path="/physio/referrals/:id" component={PhysioReferralDetail} />
             <Route path="/physio/episodes" component={PhysioEpisodes} />
             <Route path="/physio/episodes/:id" component={PhysioEpisodeDetail} />
+            <Route path="/physio/reports" component={PhysioReports} />
             <Route path="/finance" component={Finance} />
             <Route path="/financial-reports" component={FinancialReports} />
             <Route path="/blood-bank" component={BloodBank} />
