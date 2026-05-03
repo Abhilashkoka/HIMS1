@@ -20,6 +20,29 @@
  */
 import { db, vcNotificationsLogTable } from "@workspace/db";
 import { sql } from "drizzle-orm";
+import { getQueueAdapter, JOB_NAMES } from "../../lib/queue";
+
+/**
+ * Enqueue a `vc:notification-dispatch` background job for a freshly
+ * inserted log row. Failures are swallowed — the row stays `queued` and
+ * the polling reminder tick will pick it up on the next pass, so a
+ * Redis outage does NOT break the booking HTTP request.
+ */
+async function enqueueDispatchJob(logId: number): Promise<void> {
+  try {
+    await getQueueAdapter().enqueue(
+      JOB_NAMES.VC_NOTIFICATION_DISPATCH,
+      { logId },
+      { attempts: 3, backoffMs: 2000 },
+    );
+  } catch (e) {
+    // eslint-disable-next-line no-console
+    console.error(
+      `[VC] failed to enqueue dispatch job for notifications_log id=${logId}:`,
+      (e as Error)?.message ?? e,
+    );
+  }
+}
 
 export const VC_NOTIFICATION_TYPES = [
   "vc_booking_confirmed",
@@ -72,7 +95,9 @@ export async function enqueueNotification(input: EnqueueVcNotificationInput): Pr
       payload: input.payload ?? {},
     })
     .returning({ id: vcNotificationsLogTable.id });
-  return row!.id;
+  const id = row!.id;
+  await enqueueDispatchJob(id);
+  return id;
 }
 
 /**
@@ -109,7 +134,10 @@ export async function enqueueIfNotSent(input: EnqueueVcNotificationInput): Promi
     RETURNING id
   `);
   const rows = (r as unknown as { rows: Array<{ id: number }> }).rows;
-  return rows.length > 0 ? rows[0]!.id : null;
+  if (rows.length === 0) return null;
+  const id = rows[0]!.id;
+  await enqueueDispatchJob(id);
+  return id;
 }
 
 /**

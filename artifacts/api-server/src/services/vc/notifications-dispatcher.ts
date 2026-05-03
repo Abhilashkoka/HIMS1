@@ -168,6 +168,15 @@ export function resetSmsProvider(): void {
 
 // ── Row + render plumbing ─────────────────────────────────────────────
 
+/**
+ * Read-only accessor for the active WhatsApp provider. Used by the
+ * booking-notifications dispatcher (Task #979) so it shares the same
+ * (mockable) seam without needing its own provider variable.
+ */
+export function getWhatsAppProvider(): WhatsAppProvider {
+  return whatsappProvider;
+}
+
 interface QueuedRow {
   id: number;
   org_id: number;

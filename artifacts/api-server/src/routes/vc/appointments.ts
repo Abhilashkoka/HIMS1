@@ -23,6 +23,7 @@ import {
 import { resolveRequestBranchScope } from "../../lib/branch-scope";
 import { db, vcNotificationsLogTable } from "@workspace/db";
 import { eq, and, desc } from "drizzle-orm";
+import { enqueueVcReminder15Min } from "../../services/jobs";
 
 const router = Router();
 
@@ -75,6 +76,25 @@ router.post(
       // eslint-disable-next-line no-console
       console.error("[VC] sendBookingConfirmedNotifications failed:", e);
     });
+    // Task #979 — schedule the 15-minute "ready" reminder as a delayed
+    // background job at booking time so SMS/email reminders fire even
+    // if the polling reminder cron is disabled. Idempotent at fire
+    // time: the handler uses `enqueueIfNotSent` so re-running (e.g.
+    // because the cron also enqueues the row) is a no-op.
+    {
+      const leadMs = result.scheduledAt.getTime() - Date.now() - 15 * 60 * 1000;
+      // Skip when the appointment is already <15min away (cron will
+      // catch it) or in the past.
+      if (leadMs > 0) {
+        void enqueueVcReminder15Min(
+          { appointmentId: result.appointmentId },
+          { delayMs: leadMs, attempts: 5, backoffMs: 60_000 },
+        ).catch((e) => {
+          // eslint-disable-next-line no-console
+          console.error("[VC] enqueueVcReminder15Min failed:", e);
+        });
+      }
+    }
     // NOTE: vc_consultation invoice is intentionally NOT generated
     // here. Per task #961, billing happens at consultation completion
     // — see `POST /vc/appointments/:id/complete` which calls

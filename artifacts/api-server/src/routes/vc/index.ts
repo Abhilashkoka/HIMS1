@@ -14,6 +14,7 @@ import corporatePlansRouter from "./corporate-plans";
 import aiRouter from "./ai";
 import clinicalRouter from "./clinical";
 import pharmacyIncomingRouter from "./pharmacy-incoming";
+import notificationsRouter from "./notifications";
 import { ensureVcTables } from "../../services/vc/bootstrap";
 
 /**
@@ -55,5 +56,6 @@ router.use(corporatePlansRouter);
 router.use(aiRouter);
 router.use(clinicalRouter);
 router.use(pharmacyIncomingRouter);
+router.use(notificationsRouter);
 
 export default router;

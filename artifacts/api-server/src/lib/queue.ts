@@ -449,4 +449,6 @@ export const JOB_NAMES = {
   EMAIL_SEND: "email:send",
   PDF_LAB_REPORT: "pdf:lab-report",
   ABDM_DELIVER_HI: "abdm:deliver-hi",
+  VC_NOTIFICATION_DISPATCH: "vc:notification-dispatch",
+  VC_REMINDER_15MIN: "vc:reminder-15min",
 } as const;

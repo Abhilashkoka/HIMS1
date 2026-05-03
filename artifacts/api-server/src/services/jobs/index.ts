@@ -12,6 +12,19 @@ import { getQueueAdapter, JOB_NAMES, type JobOptions } from "../../lib/queue";
 import { sendMail, type MailMessage } from "../email";
 import { runLabReportPdfJob, type LabReportPdfJobPayload } from "./labReportPdfJob";
 import { runHiDeliveryJob, type DeliverHiPayload } from "../abdm/deliver";
+import {
+  dispatchNotificationById,
+} from "../vc/booking-notifications-dispatcher";
+import { enqueueIfNotSent } from "../vc/notifications";
+import { db, vcAppointmentsTable, patientsTable } from "@workspace/db";
+import { eq } from "drizzle-orm";
+
+export interface VcNotificationDispatchPayload {
+  logId: number;
+}
+export interface VcReminder15MinPayload {
+  appointmentId: number;
+}
 
 let initialised = false;
 
@@ -47,6 +60,95 @@ export function initJobHandlers(): void {
     /* concurrency */ 2
   );
 
+  // Task #979 — drain a single vc_notifications_log row.
+  q.registerHandler<VcNotificationDispatchPayload>(
+    JOB_NAMES.VC_NOTIFICATION_DISPATCH,
+    async ({ logId }) => {
+      const r = await dispatchNotificationById(logId);
+      if (r.sent) return { sent: true };
+      if (r.reason === "not_queued") return { skipped: true, status: r.status };
+      // Reset the row back to `queued` so the queue's automatic retry
+      // (with backoff) picks it up again. dispatchOne already wrote
+      // the latest error_message + failed_at for the coordinator's
+      // visibility log. After the queue exhausts its retries the row
+      // stays in its last `failed` state.
+      const { db } = await import("@workspace/db");
+      const { sql } = await import("drizzle-orm");
+      await db.execute(sql`
+        UPDATE vc_notifications_log
+           SET status = 'queued', updated_at = NOW()
+         WHERE id = ${logId} AND status = 'failed'
+      `);
+      throw new Error(`vc dispatch failed (logId=${logId}): ${r.error}`);
+    },
+    /* concurrency */ 4
+  );
+
+  // Task #979 — delayed 15-minute reminder. At fire time, look up the
+  // appointment + patient contact, insert vc_ready_15min log rows for
+  // SMS + email (idempotent via the partial unique index), and the
+  // dispatch job chain handles the actual send.
+  q.registerHandler<VcReminder15MinPayload>(
+    JOB_NAMES.VC_REMINDER_15MIN,
+    async ({ appointmentId }) => {
+      const [appt] = await db
+        .select({
+          id: vcAppointmentsTable.id,
+          orgId: vcAppointmentsTable.orgId,
+          branchId: vcAppointmentsTable.branchId,
+          patientId: vcAppointmentsTable.patientId,
+          status: vcAppointmentsTable.status,
+          scheduledAt: vcAppointmentsTable.scheduledAt,
+        })
+        .from(vcAppointmentsTable)
+        .where(eq(vcAppointmentsTable.id, appointmentId))
+        .limit(1);
+      if (!appt) return { skipped: "appointment_missing" };
+      if (appt.status !== "scheduled") {
+        return { skipped: `status=${appt.status}` };
+      }
+      const [pat] = await db
+        .select({ email: patientsTable.email, phone: patientsTable.phone })
+        .from(patientsTable)
+        .where(eq(patientsTable.id, appt.patientId))
+        .limit(1);
+      const payload = {
+        appointmentId: appt.id,
+        scheduledAt: appt.scheduledAt.toISOString(),
+        leadMinutes: 15,
+      };
+      let inserted = 0;
+      if (pat?.phone) {
+        const id = await enqueueIfNotSent({
+          orgId: appt.orgId,
+          branchId: appt.branchId ?? null,
+          appointmentId: appt.id,
+          patientId: appt.patientId,
+          notificationType: "vc_ready_15min",
+          channel: "sms",
+          recipient: pat.phone,
+          payload,
+        });
+        if (id != null) inserted += 1;
+      }
+      if (pat?.email) {
+        const id = await enqueueIfNotSent({
+          orgId: appt.orgId,
+          branchId: appt.branchId ?? null,
+          appointmentId: appt.id,
+          patientId: appt.patientId,
+          notificationType: "vc_ready_15min",
+          channel: "email",
+          recipient: pat.email,
+          payload,
+        });
+        if (id != null) inserted += 1;
+      }
+      return { inserted };
+    },
+    /* concurrency */ 2
+  );
+
   console.log(
     `[Jobs] Handlers registered: ${q.listQueues().join(", ")} (backend=${q.kind})`
   );
@@ -75,4 +177,22 @@ export async function enqueueAbdmHiDelivery(
   opts?: JobOptions
 ): Promise<string> {
   return getQueueAdapter().enqueue(JOB_NAMES.ABDM_DELIVER_HI, payload, opts);
+}
+
+export async function enqueueVcNotificationDispatch(
+  payload: VcNotificationDispatchPayload,
+  opts?: JobOptions
+): Promise<string> {
+  return getQueueAdapter().enqueue(
+    JOB_NAMES.VC_NOTIFICATION_DISPATCH,
+    payload,
+    opts,
+  );
+}
+
+export async function enqueueVcReminder15Min(
+  payload: VcReminder15MinPayload,
+  opts?: JobOptions
+): Promise<string> {
+  return getQueueAdapter().enqueue(JOB_NAMES.VC_REMINDER_15MIN, payload, opts);
 }

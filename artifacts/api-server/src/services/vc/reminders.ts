@@ -25,7 +25,14 @@ import {
   findScheduledAppointmentsInWindow,
 } from "./appointments";
 import { enqueueIfNotSent, VC_REMINDER_RULES } from "./notifications";
-import { dispatchPendingReminderNotifications } from "./notifications-dispatcher";
+// Task #979 — drain booking-lifecycle rows after each tick. We use
+// the booking-specific dispatcher (rather than the unified
+// `dispatchPendingReminderNotifications` in `notifications-dispatcher.ts`)
+// because it renders the patient join URL into the SMS/email/WhatsApp
+// body, which is the core deliverable of Task #979. The upstream
+// dispatcher remains available (and its own tests still cover it),
+// but the cron call must be the join-URL-aware variant.
+import { dispatchPendingBookingNotifications } from "./booking-notifications-dispatcher";
 
 const TICK_MINUTES = Number(process.env["VC_REMINDER_TICK_MINUTES"] ?? "5");
 const TICK_MS = TICK_MINUTES * 60 * 1000;
@@ -37,7 +44,8 @@ export interface ReminderTickResult {
   scanned: number;
   enqueued: number;
   skipped: number;
-  /** Provider-dispatch outcomes for rows drained in this same tick. */
+  /** Booking-notification dispatch counts (Task #979). Provider-dispatch
+   *  outcomes for rows drained in this same tick. */
   dispatched?: { scanned: number; sent: number; failed: number };
 }
 
@@ -106,16 +114,16 @@ export async function runReminderTick(now: Date = new Date()): Promise<ReminderT
     }
   }
 
-  // Drain anything we just enqueued (and any leftover queued rows
-  // from prior ticks, including booking-confirmation + cancellation
-  // notifications written by the booking flow). Failures are caught
-  // so a flaky provider doesn't break the cron loop.
+  // Drain any rows we just enqueued (plus anything from the booking +
+  // cancel flows that hasn't been picked up yet) so the patient
+  // actually receives the message in the same tick. Failures are
+  // caught so a flaky provider doesn't break the cron loop.
   let dispatched: { scanned: number; sent: number; failed: number } | undefined;
   try {
-    dispatched = await dispatchPendingReminderNotifications();
+    dispatched = await dispatchPendingBookingNotifications();
   } catch (e) {
     // eslint-disable-next-line no-console
-    console.error("[VC Scheduler] reminder dispatch failed:", e);
+    console.error("[VC Scheduler] Booking notification dispatch failed:", e);
   }
 
   return { scanned, enqueued, skipped, dispatched };
