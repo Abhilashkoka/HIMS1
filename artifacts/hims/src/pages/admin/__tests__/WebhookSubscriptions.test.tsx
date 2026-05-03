@@ -1241,6 +1241,25 @@ describe("WebhookSubscriptions retention staleness", () => {
     expect(
       within(secondLink).getByTestId("text-retention-top-bytes-url-99"),
     ).toHaveTextContent("https://hooks.example.com/quiet-but-bulky");
+
+    const firstNewTab = screen.getByTestId(
+      "link-retention-top-bytes-url-newtab-4242",
+    );
+    expect(firstNewTab.tagName).toBe("A");
+    expect(firstNewTab).toHaveAttribute("href", "/admin/webhooks/4242");
+    expect(firstNewTab).toHaveAttribute("target", "_blank");
+    const firstRel = firstNewTab.getAttribute("rel") ?? "";
+    expect(firstRel).toMatch(/noopener/);
+    expect(firstRel).toMatch(/noreferrer/);
+
+    const secondNewTab = screen.getByTestId(
+      "link-retention-top-bytes-url-newtab-99",
+    );
+    expect(secondNewTab).toHaveAttribute("href", "/admin/webhooks/99");
+    expect(secondNewTab).toHaveAttribute("target", "_blank");
+    const secondRel = secondNewTab.getAttribute("rel") ?? "";
+    expect(secondRel).toMatch(/noopener/);
+    expect(secondRel).toMatch(/noreferrer/);
   });
 
   it("Task #426: suppresses the delivery-body no-tick stall warning when the purge interval is shorter than the 5-minute startup floor, even if uptime exceeds 2× the interval", async () => {

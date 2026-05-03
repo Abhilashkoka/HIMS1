@@ -30,7 +30,7 @@ import {
   AlertDialogHeader,
   AlertDialogTitle,
 } from "@/components/ui/alert-dialog";
-import { Webhook, Plus, Trash2, GitBranch, Globe, Send, RotateCw, RotateCcw, ChevronRight, Copy, Tags, Database, Info, AlertTriangle, LineChart as LineChartIcon, ArrowDown, ArrowUp, ArrowUpDown, Bookmark, X, GripVertical, Users, Pin, PinOff, EyeOff, Eye, Share2, Bell, BellOff, Download, Clock, Filter, Pencil } from "lucide-react";
+import { Webhook, Plus, Trash2, GitBranch, Globe, Send, RotateCw, RotateCcw, ChevronRight, Copy, Tags, Database, Info, AlertTriangle, LineChart as LineChartIcon, ArrowDown, ArrowUp, ArrowUpDown, Bookmark, X, GripVertical, Users, Pin, PinOff, EyeOff, Eye, Share2, Bell, BellOff, Download, Clock, Filter, Pencil, ExternalLink } from "lucide-react";
 import {
   ComposedChart, Bar, Line, XAxis, YAxis, Tooltip, ResponsiveContainer,
   CartesianGrid, ReferenceLine, Cell, Legend,
@@ -11565,12 +11565,12 @@ export default function WebhookSubscriptions() {
                   {topBytesHeldQuery.data.rows.map((r) => (
                     <li
                       key={r.id}
-                      className="border-b border-amber-100 last:border-b-0 dark:border-amber-900"
+                      className="flex items-stretch gap-1 border-b border-amber-100 last:border-b-0 dark:border-amber-900"
                       data-testid={`row-retention-top-bytes-held-${r.id}`}
                     >
                       <Link
                         href={`/admin/webhooks/${r.id}`}
-                        className="group -mx-1 flex items-baseline justify-between gap-3 rounded px-1 pb-1.5 hover:bg-amber-100/60 focus-visible:bg-amber-100/60 focus-visible:outline-none dark:hover:bg-amber-900/40 dark:focus-visible:bg-amber-900/40"
+                        className="group -mx-1 flex flex-1 items-baseline justify-between gap-3 rounded px-1 pb-1.5 hover:bg-amber-100/60 focus-visible:bg-amber-100/60 focus-visible:outline-none dark:hover:bg-amber-900/40 dark:focus-visible:bg-amber-900/40"
                         data-testid={`link-retention-top-bytes-row-${r.id}`}
                         title={`Open subscription · ${r.url}`}
                       >
@@ -11604,6 +11604,17 @@ export default function WebhookSubscriptions() {
                           ~{formatBytes(r.bytesHeld)}
                         </div>
                       </Link>
+                      <a
+                        href={`/admin/webhooks/${r.id}`}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        className="shrink-0 self-center rounded p-0.5 text-muted-foreground hover:text-primary focus-visible:text-primary focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-primary"
+                        data-testid={`link-retention-top-bytes-url-newtab-${r.id}`}
+                        title="Open in new tab (keeps retention card visible)"
+                        aria-label={`Open ${r.url} in a new tab`}
+                      >
+                        <ExternalLink className="h-3.5 w-3.5" aria-hidden="true" />
+                      </a>
                     </li>
                   ))}
                 </ol>
