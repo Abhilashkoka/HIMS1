@@ -39,6 +39,19 @@ import {
 } from "recharts";
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
 import { Link, useLocation, useSearch } from "wouter";
+import {
+  useSavedViewEvents,
+} from "./webhook-subscriptions/useSavedViewEvents";
+import {
+  useSavedViewPresence,
+  PRESENCE_IDLE_AFTER_MS,
+} from "./webhook-subscriptions/useSavedViewPresence";
+import type {
+  SharedViewEventDTO,
+  SharedViewEventSnapshotDTO,
+  SharedViewPresenceEditor,
+} from "./webhook-subscriptions/types";
+import { SaveViewDialog } from "./webhook-subscriptions/SaveViewDialog";
 
 const API = import.meta.env.VITE_API_URL || "/api";
 
@@ -3101,303 +3114,71 @@ export default function WebhookSubscriptions() {
   // same view was edited multiple times in a row). `null` on legacy
   // rows that pre-date the snapshot column — the UI degrades to the
   // pre-#359 behaviour (Apply uses the live chip; no summary line).
-  interface SharedViewEventSnapshotDTO {
-    subSort: SubSort;
-    minMb: string;
-    minRows: string;
-    subUrlQuery: string;
-  }
-  interface SharedViewEventDTO {
-    id: number;
-    actorUserId: number;
-    actorName: string | null;
-    viewName: string;
-    // Task #404: "hidden_by" is a targeted heads-up to the chip's
-    // author when a peer admin hides their shared chip. Only the
-    // author receives it (the server filters by `targetUserId`); the
-    // org-wide audit history panel never sees it.
-    action: "updated" | "deleted" | "hidden_by";
-    createdAt: string;
-    snapshot?: SharedViewEventSnapshotDTO | null;
-    // Task #439 — provenance of `snapshot`. True when the snapshot
-    // was reconstructed by the Task #435 backfill from the live
-    // shared view's CURRENT filters (best-effort approximation that
-    // may have drifted from the actual edit-time filters); false on
-    // event-time inserts (the snapshot is the post-edit state
-    // captured at the moment of the click) AND on rows with no
-    // snapshot at all. Optional on the wire for forward-compat with
-    // an older API server that doesn't yet send the field — treated
-    // as `false` (the safe default: no "approximated" badge) when
-    // missing.
-    snapshotIsBackfilled?: boolean;
-    // Task #941 — provenance refinement on top of #439. True when the
-    // server replaced the live-chip approximation with a snapshot it
-    // *inferred* by walking the audit log: the most recent real
-    // (event-time) snapshot for the same view from before this row.
-    // Closer to the actual edit-time state than the live chip, so the
-    // UI swaps the amber "Approximated" badge for a calmer slate
-    // "Inferred from history" pill. When this flag is true, the
-    // server guarantees `snapshotIsBackfilled` is false on the same
-    // row — the two badges are mutually exclusive by construction.
-    // Optional on the wire for forward-compat with an older API
-    // server that doesn't yet send the field.
-    snapshotInferredFromHistory?: boolean;
-    // Optional addressee echo (Task #404). Non-null on targeted
-    // events; null on the existing broadcast edit/delete log entries.
-    targetUserId?: number | null;
-  }
-  const SUB_SHARED_VIEW_EVENTS_SINCE_KEY = "hims.webhookSubs.sharedViewEvents.sinceId";
-  const readSharedSince = (): number => {
-    if (userIdForMigration == null) return 0;
-    const raw = readLS(SUB_SHARED_VIEW_EVENTS_SINCE_KEY);
-    try {
-      const parsed = raw ? JSON.parse(raw) : {};
-      const n = Number(
-        parsed && typeof parsed === "object"
-          ? (parsed as Record<string, unknown>)[String(userIdForMigration)]
-          : 0,
-      );
-      // 0 = "first poll for this admin"; the server interprets this as
-      // "return the most recent capped batch" so a brand-new visit
-      // doesn't silently swallow events that happened pre-load.
-      return Number.isFinite(n) && n > 0 ? n : 0;
-    } catch { return 0; }
-  };
-  const writeSharedSince = (nextId: number) => {
-    if (userIdForMigration == null) return;
-    const raw = readLS(SUB_SHARED_VIEW_EVENTS_SINCE_KEY);
-    let obj: Record<string, number> = {};
-    try {
-      const parsed = raw ? JSON.parse(raw) : {};
-      if (parsed && typeof parsed === "object") obj = parsed as Record<string, number>;
-    } catch { /* corrupt — start fresh */ }
-    obj[String(userIdForMigration)] = nextId;
-    writeLS(SUB_SHARED_VIEW_EVENTS_SINCE_KEY, JSON.stringify(obj));
-  };
-  // Keep the cursor in a ref so the polling query reads the latest
-  // value without re-creating the queryFn on every render.
-  const sharedViewSinceRef = useRef<number>(0);
-  // De-dupe toast IDs across renders so a re-render with the same
-  // events array doesn't fire the toast twice. Declared up here so
-  // we can reset it whenever the active admin changes (shared
-  // browser / user switch) — otherwise the next admin's legitimate
-  // toasts would be suppressed by the previous admin's seen-id set.
-  const sharedEventToastIds = useRef<Set<number>>(new Set());
-  useEffect(() => {
-    sharedViewSinceRef.current = readSharedSince();
-    sharedEventToastIds.current = new Set();
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [userIdForMigration]);
-  // Realtime SSE connection state (Task #316). When the push channel
-  // is live we stretch the REST poll to a much longer interval so the
-  // server doesn't get hit every minute per open tab — the SSE handles
-  // sub-second delivery. The poll stays in place as a safety net for
-  // dropped sockets, proxy misconfig, or long-running tabs whose SSE
-  // got torn down without a clean close event.
-  const [sharedSseConnected, setSharedSseConnected] = useState(false);
-  const sharedViewEventsQuery = useQuery<{
-    events: SharedViewEventDTO[];
-    nextCursor: number;
-  }>({
-    queryKey: ["public-api-webhooks-shared-view-events", userIdForMigration],
-    queryFn: () =>
-      jsonFetch<{ events: SharedViewEventDTO[]; nextCursor: number }>(
-        `/public-api/webhooks/saved-views/events?sinceId=${encodeURIComponent(
-          String(sharedViewSinceRef.current),
-        )}`,
-      ),
-    enabled: userIdForMigration != null,
-    refetchOnWindowFocus: true,
-    // 60s while we're falling back to polling only; 10 minutes once the
-    // realtime push channel is live (it covers the latency requirement,
-    // poll just guards against a silently-dropped socket).
-    refetchInterval: sharedSseConnected ? 600_000 : 60_000,
-    staleTime: 30_000,
+  //
+  // The realtime pipeline (events query + SSE connection + per-admin
+  // since-cursor + presence query + presence clock-tick) is owned by
+  // two focused hooks under ./webhook-subscriptions/. Splitting them
+  // out keeps the unrelated re-renders on this giant page from
+  // perturbing those hooks' effects (the root cause of Task #350's
+  // infinite-loop trap) and lets future SSE/saved-view features land
+  // their own useEffects without piggybacking on existing ones.
+  const sseConnectedRef = useRef(false);
+  const {
+    sharedViewPresence,
+    setSharedViewPresence,
+    presenceClockTick,
+    formatEditingFor,
+    isEditorIdle,
+  } = useSavedViewPresence({
+    userIdForMigration,
+    sseConnectedRef,
+    jsonFetch,
   });
-  // EventSource subscription: when another admin in the org edits or
-  // deletes a shared view, the server emits on the realtime channel
-  // and pushes a `shared_view_event` to this connection within seconds.
-  // We don't toast off the SSE payload directly — instead we trigger a
-  // refetch of the events query so the existing cursor / dedupe / toast
-  // pipeline (which also handles the offline-load case) runs once and
-  // owns toast presentation. That keeps SSE and poll paths consistent.
-  useEffect(() => {
-    if (userIdForMigration == null) return;
-    if (!accessToken) return;
-    let es: EventSource | null = null;
-    let retryTimer: number | null = null;
-    let retries = 0;
-    let cancelled = false;
-    // Tracks whether the stream is currently live (the server has
-    // emitted `ready`). Kept as a local variable rather than reading
-    // the React state because the opportunistic-reconnect handlers
-    // below need the freshest value within the same effect closure.
-    let isConnected = false;
-    const SSE_RETRY_BASE_MS = 5_000;
-    const SSE_RETRY_MAX_MS = 60_000;
-
-    const connect = () => {
-      if (cancelled) return;
-      try {
-        const url = `${API}/public-api/webhooks/saved-views/events/stream?token=${encodeURIComponent(
-          accessToken,
-        )}`;
-        es = new EventSource(url);
-      } catch {
-        return;
-      }
-      es.addEventListener("ready", () => {
-        retries = 0;
-        isConnected = true;
-        setSharedSseConnected(true);
-      });
-      es.addEventListener("shared_view_event", () => {
-        // Refetch the poll-shaped events feed; its onSuccess handler
-        // owns dedupe + toast presentation + cursor advancement.
-        qc.invalidateQueries({
-          queryKey: [
-            "public-api-webhooks-shared-view-events",
-            userIdForMigration,
-          ],
-        });
-        // Task #315 — also refresh the audit history panel so a
-        // teammate's just-saved edit appears at the top within
-        // seconds without waiting for the panel's own poll.
-        qc.invalidateQueries({
-          queryKey: [
-            "public-api-webhooks-shared-view-events-history",
-            userIdForMigration,
-          ],
-        });
-      });
-      // Presence pushes (Task #324). The payload is the full editors
-      // snapshot for one shared view; we replace just that view's slot
-      // in the local presence map so chip badges and the Save dialog
-      // indicator update within seconds of the editor opening or
-      // closing their dialog.
-      es.addEventListener("shared_view_presence", (msg: MessageEvent) => {
-        try {
-          const data = JSON.parse(msg.data) as {
-            viewName?: string;
-            editors?: SharedViewPresenceEditor[];
-          };
-          const viewName = String(data?.viewName ?? "");
-          if (!viewName) return;
-          const editors = Array.isArray(data.editors) ? data.editors : [];
-          setSharedViewPresence((prev) => {
-            const next = new Map(prev);
-            if (editors.length === 0) next.delete(viewName);
-            else next.set(viewName, editors);
-            return next;
-          });
-        } catch {
-          /* malformed payload — ignore rather than blow up the SSE loop */
-        }
-      });
-      es.onerror = () => {
-        es?.close();
-        es = null;
-        isConnected = false;
-        setSharedSseConnected(false);
-        if (cancelled) return;
-        retries += 1;
-        const delay = Math.min(
-          SSE_RETRY_BASE_MS * Math.pow(2, retries - 1),
-          SSE_RETRY_MAX_MS,
-        );
-        retryTimer = window.setTimeout(connect, delay);
-      };
-    };
-    // Opportunistic reconnect: when the tab regains focus or the
-    // browser reports the network came back, short-circuit any
-    // in-flight exponential-backoff timer and try a fresh connect
-    // immediately. Without this, an admin returning to the tab
-    // after a long outage (e.g. proxy maintenance) can sit on the
-    // 60s retry ceiling for nearly a full minute before realtime
-    // updates resume — even though the network is already healthy.
-    // The gate is `isConnected`, which only flips true after the
-    // server emits `ready` — so a pre-ready EventSource is treated
-    // as "not connected" and may be recycled here. That's
-    // intentional: a stuck handshake is exactly the case where an
-    // online/focus signal is the most useful "try again now" prompt.
-    const opportunisticReconnect = () => {
-      if (cancelled) return;
-      if (isConnected) return;
-      if (retryTimer !== null) {
-        window.clearTimeout(retryTimer);
-        retryTimer = null;
-      }
-      // Reset the backoff counter — this isn't another failed retry,
-      // it's an externally-signalled "the network is probably back
-      // now" prompt, so the next attempt should fire immediately and
-      // (if it fails) start the backoff over from the base delay.
-      retries = 0;
-      // Tear down any half-open ES so connect() can construct a
-      // fresh one rather than racing two sockets.
-      if (es) {
-        try {
-          es.close();
-        } catch {
-          /* close() is safe to call repeatedly; ignore errors */
-        }
-        es = null;
-      }
-      connect();
-    };
-    const onOnline = () => opportunisticReconnect();
-    const onVisibilityChange = () => {
-      if (typeof document === "undefined") return;
-      if (document.visibilityState === "visible") opportunisticReconnect();
-    };
-    if (typeof window !== "undefined") {
-      window.addEventListener("online", onOnline);
-    }
-    if (typeof document !== "undefined") {
-      document.addEventListener("visibilitychange", onVisibilityChange);
-    }
-    connect();
-    return () => {
-      cancelled = true;
-      setSharedSseConnected(false);
-      if (retryTimer !== null) window.clearTimeout(retryTimer);
-      es?.close();
-      es = null;
-      if (typeof window !== "undefined") {
-        window.removeEventListener("online", onOnline);
-      }
-      if (typeof document !== "undefined") {
-        document.removeEventListener("visibilitychange", onVisibilityChange);
-      }
-    };
-  }, [userIdForMigration, accessToken, qc]);
-  useEffect(() => {
-    const data = sharedViewEventsQuery.data;
-    if (!data) return;
-    const events = data.events ?? [];
-    // Always advance the cursor to the server's reported watermark —
-    // it's the highest event id that was actually returned (or our
-    // own cursor if the result was empty), so we never advance past
-    // a row the server hasn't shown us.
-    const advance = Number(data.nextCursor) || 0;
-    if (events.length === 0) {
-      if (advance > sharedViewSinceRef.current) {
-        sharedViewSinceRef.current = advance;
-        writeSharedSince(advance);
-      }
-      return;
-    }
-    // Task #350 — find the highest-id "updated" event matching the
-    // currently open Save dialog's view name and stash it as the
-    // stale-peer warning. Done in one pass over the same events the
-    // toast loop iterates so we don't spawn a second effect that
-    // tracks `sharedViewEventsQuery.data` (which would loop in this
-    // very large component because the data ref settles to a fresh
-    // object across many ambient re-renders).
+  const {
+    sharedSseConnected,
+    sharedViewEventsQuery,
+    sharedViewSinceRef,
+    sharedEventToastIds,
+    readSharedSince,
+    writeSharedSince,
+  } = useSavedViewEvents({
+    userIdForMigration,
+    accessToken,
+    apiBase: API,
+    jsonFetch,
+    setSharedViewPresence,
+    // The hook stashes this callback in an internal ref, so we can
+    // pass a thin shim here that forwards to a parent-owned ref. This
+    // lets the hook's effect run with a fully exhaustive dep list
+    // (no eslint-disable) while the actual handler body — which
+    // closes over saveViewOpen / saveViewName / savedViews / etc.
+    // declared later in this component — is assigned during render
+    // below and always sees the freshest closure values.
+    onEventsBatch: (events) =>
+      sharedViewEventsBatchHandlerRef.current(events),
+  });
+  const sharedViewEventsBatchHandlerRef = useRef<
+    (events: SharedViewEventDTO[]) => void
+  >(() => {});
+  // Mirror the events hook's connected flag into the ref the presence
+  // hook reads from inside its query refetchInterval callback. This
+  // happens during render which is fine — the ref is only read when
+  // the next interval fires, after commit.
+  sseConnectedRef.current = sharedSseConnected;
+  // Used by `presenceClockTick`-aware nodes — referencing it here keeps
+  // the symbol live for the JSX below while the actual interval lives
+  // inside the hook.
+  void presenceClockTick;
+  // Bind the freshest event-batch handler closure to the ref the
+  // useSavedViewEvents hook reads (see onEventsBatch shim above). The
+  // assignment runs each render so the closure captures live values
+  // of saveViewOpen / saveViewName / savedViews / etc. without
+  // forcing the hook's effect to retrigger.
+  sharedViewEventsBatchHandlerRef.current = (events) => {
     if (saveViewOpen && saveViewShared && isOrgAdmin) {
       const trimmedDialogName = saveViewName.trim();
       if (trimmedDialogName) {
-        let stalest: { actorName: string | null; eventId: number } | null =
-          null;
+        let stalest: { actorName: string | null; eventId: number } | null = null;
         for (const ev of events) {
           if (ev.action !== "updated") continue;
           if (ev.viewName !== trimmedDialogName) continue;
@@ -3407,8 +3188,9 @@ export default function WebhookSubscriptions() {
           }
         }
         if (stalest) {
+          const captured = stalest;
           setStaleSavePeer((prev) =>
-            prev && prev.eventId >= stalest.eventId ? prev : stalest,
+            prev && prev.eventId >= captured.eventId ? prev : captured,
           );
         }
       }
@@ -3417,14 +3199,6 @@ export default function WebhookSubscriptions() {
       if (sharedEventToastIds.current.has(ev.id)) continue;
       sharedEventToastIds.current.add(ev.id);
       const who = ev.actorName?.trim() || "Another admin";
-      // Task #404 — targeted "your shared chip was hidden by <admin>"
-      // heads-up. Only the chip's author receives this on the wire
-      // (server filters by `targetUserId`), so the toast just renders
-      // the heads-up plainly: there's nothing to Apply (the actor's
-      // hide is a per-user pref change on their own row, not an edit
-      // to the shared chip itself), and we explicitly skip the
-      // saved-views invalidation below to avoid a needless refetch
-      // for an event that doesn't change the author's chip list.
       if (ev.action === "hidden_by") {
         toast({
           title: "Heads-up: shared view hidden",
@@ -3432,22 +3206,11 @@ export default function WebhookSubscriptions() {
         });
         continue;
       }
-      // Task #434: when the SSE event carries a post-edit filter
-      // snapshot, surface it inside the toast so admins can decide
-      // whether the change is worth applying without first opening
-      // the audit panel. If the receiving admin already has the
-      // shared chip hydrated locally we additionally diff the
-      // incoming snapshot against their local copy and append a
-      // "(changed: sort, minMb)" hint — same vocabulary the audit
-      // panel uses, so the two surfaces read consistently. Legacy
-      // events that arrive without a `snapshot` (rows pre-#359)
-      // fall through to the original single-line toast unchanged.
       const newSnapshot = ev.snapshot ?? null;
       const localChip =
         ev.action === "updated"
           ? savedViews.find(
-              (v) =>
-                v.name === ev.viewName && (v.scope ?? "user") === "org",
+              (v) => v.name === ev.viewName && (v.scope ?? "user") === "org",
             )
           : undefined;
       const localSnapshot: SharedViewEventSnapshotDTO | null = localChip
@@ -3494,15 +3257,11 @@ export default function WebhookSubscriptions() {
             ? `Shared view removed`
             : `Shared view updated`,
         description,
-        // Only the "updated" path gets an Apply action — there's
-        // nothing to apply for a deleted view.
         action:
           ev.action === "updated" ? (
             <ToastAction
               altText={`Apply ${ev.viewName}`}
               onClick={() => {
-                // Refetch the chip list so the apply lands on the
-                // freshest server truth, then apply by name.
                 qc
                   .invalidateQueries({ queryKey: ["public-api-webhooks-saved-views"] })
                   .finally(() => {
@@ -3523,166 +3282,17 @@ export default function WebhookSubscriptions() {
           ) : undefined,
       });
     }
-    // Refresh the chip list so deletions/edits show up immediately
-    // even before the admin clicks Apply on the toast.
-    qc.invalidateQueries({ queryKey: ["public-api-webhooks-saved-views"] });
-    if (advance > sharedViewSinceRef.current) {
-      sharedViewSinceRef.current = advance;
-      writeSharedSince(advance);
-    }
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [sharedViewEventsQuery.data]);
+  };
 
   // ── Shared-view editor presence (Task #324) ───────────────────────────
   //
   // Lightweight "Bailey is currently editing this shared view…" hint
   // that prevents two admins from silently overwriting each other when
-  // they hit Save at almost the same instant. The server keeps the
-  // canonical, in-memory presence map; we mirror its current snapshot
-  // here keyed by view name so the chip badge and Save dialog can read
-  // it synchronously.
-  //
-  // Initial load comes from a one-shot GET; subsequent changes arrive
-  // on the same SSE channel as the edit/delete pushes. The poll-shaped
-  // GET also runs as a low-frequency safety net so a dropped socket
-  // doesn't leave the indicator wedged in a stale state.
-  type SharedViewPresenceEditor = {
-    userId: number;
-    actorName: string | null;
-    // Optional profile photo URL for the editor (Task #399). Resolved
-    // server-side from the linked `hr_employees.photo` column when the
-    // admin has one — null/missing for admins without a linked
-    // employee or with no photo on file. The chip-row bubble renders
-    // a circular image when this is a non-empty string and falls back
-    // to the existing initials bubble otherwise, so the wire shape
-    // stays forward-compatible with old snapshots that didn't carry
-    // it at all.
-    avatarUrl?: string | null;
-    // ISO 8601 timestamps from the server (Task #400). `firstSeenAt`
-    // pins the moment the editor first joined the live editor set so
-    // we can render "has been editing for ~3m"; `lastSeenAt` is the
-    // most recent heartbeat (drives presence row eviction);
-    // `lastActivityAt` is the most recent moment the editor actually
-    // touched the dialog (typed in the name field, toggled the share
-    // checkbox, etc.) and drives the faded-amber chip-row "idle"
-    // treatment — separate from `lastSeenAt` so an editor who has the
-    // dialog open but hasn't touched it in a couple of minutes can
-    // still be flagged as stepped-away while the heartbeat keeps the
-    // presence row alive. All three are optional so a stale cached
-    // snapshot from before the upgrade still parses without crashing.
-    firstSeenAt?: string;
-    lastSeenAt?: string;
-    lastActivityAt?: string;
-  };
-  const [sharedViewPresence, setSharedViewPresence] = useState<
-    Map<string, SharedViewPresenceEditor[]>
-  >(() => new Map());
-  // Coarse "now" tick (Task #400). The presence elapsed-time copy on
-  // the chip tooltip and the Save dialog banner depends on the wall
-  // clock, so we bump this counter every 30 seconds to nudge React
-  // into re-rendering the affected nodes. 30s gives "~3m" copy that
-  // is never more than 30s stale while staying out of every other
-  // render pass on the page. The interval is set up here (rather than
-  // inside the chip mapper) so a single timer serves the whole page.
-  const [presenceClockTick, setPresenceClockTick] = useState(0);
-  useEffect(() => {
-    const id = window.setInterval(() => {
-      setPresenceClockTick((n) => (n + 1) % 1_000_000);
-    }, 30_000);
-    return () => window.clearInterval(id);
-  }, []);
-  // How long an editor must be idle (no heartbeat) before the chip
-  // avatar fades to indicate "probably stepped away" rather than
-  // "actively typing" (Task #400). Sits comfortably above the 12s
-  // server-side TTL so a single missed heartbeat doesn't flip the
-  // bubble; admins only see the stale treatment when an editor has
-  // genuinely been quiet for a couple of minutes.
-  const PRESENCE_IDLE_AFTER_MS = 120_000;
-  // Render-friendly "Bailey has been editing for ~3m" copy. Returns
-  // an empty string if we don't yet have a `firstSeenAt` (e.g. an
-  // older cached snapshot from before the wire shape carried it),
-  // letting callers fall back to the original name-only message.
-  // Recompute is driven by the parent component's re-render whenever
-  // `presenceClockTick` advances, so this function stays pure.
-  const formatEditingFor = (sinceIso: string | null | undefined): string => {
-    if (!sinceIso) return "";
-    const t = new Date(sinceIso).getTime();
-    if (!Number.isFinite(t)) return "";
-    const diffMs = Math.max(0, Date.now() - t);
-    const sec = Math.floor(diffMs / 1000);
-    if (sec < 10) return "just now";
-    if (sec < 60) return `~${sec}s`;
-    const min = Math.floor(sec / 60);
-    if (min < 60) return `~${min}m`;
-    const hr = Math.floor(min / 60);
-    return `~${hr}h`;
-  };
-  // True when the editor hasn't done anything in the Save dialog
-  // (typed, toggled the share checkbox, etc.) for longer than the
-  // idle threshold — the chip avatar uses this to render a faded
-  // amber bubble (Task #400) so admins can tell at a glance who is
-  // still actively typing vs. who left the dialog open. We read
-  // `lastActivityAt` rather than `lastSeenAt` because the heartbeat
-  // keeps `lastSeenAt` fresh as long as the dialog is open, but only
-  // a real interaction bumps `lastActivityAt` — the exact distinction
-  // the idle treatment is meant to surface. Stale snapshots from
-  // before the upgrade only carry `lastSeenAt`, so we fall back to
-  // it; on those snapshots the editor will simply never appear idle
-  // (the conservative outcome).
-  const isEditorIdle = (
-    editor: SharedViewPresenceEditor | null | undefined,
-  ): boolean => {
-    if (!editor) return false;
-    const ref = editor.lastActivityAt ?? editor.lastSeenAt;
-    if (!ref) return false;
-    const t = new Date(ref).getTime();
-    if (!Number.isFinite(t)) return false;
-    return Date.now() - t > PRESENCE_IDLE_AFTER_MS;
-  };
-  // Poll interval mirrors the events query: a tight 60s when SSE isn't
-  // confirmed live, a much looser 10 minutes once the push channel is
-  // proven up so we don't hammer the API for a feature that only
-  // matters during the few seconds a Save dialog is open.
-  const presenceQuery = useQuery<{
-    rows: Array<{ viewName: string; editors: SharedViewPresenceEditor[] }>;
-  }>({
-    queryKey: ["public-api-webhooks-shared-view-presence", userIdForMigration],
-    queryFn: () =>
-      jsonFetch<{
-        rows: Array<{ viewName: string; editors: SharedViewPresenceEditor[] }>;
-      }>("/public-api/webhooks/saved-views/presence"),
-    enabled: userIdForMigration != null,
-    refetchOnWindowFocus: true,
-    refetchInterval: sharedSseConnected ? 600_000 : 60_000,
-    staleTime: 30_000,
-  });
-  useEffect(() => {
-    const data = presenceQuery.data;
-    if (!data) return;
-    // Replace the local snapshot wholesale — the GET returns the
-    // authoritative current presence for the org, so any view name
-    // not in the response no longer has anyone editing.
-    const next = new Map<string, SharedViewPresenceEditor[]>();
-    for (const row of data.rows ?? []) {
-      const name = String(row?.viewName ?? "");
-      if (!name) continue;
-      const editors = Array.isArray(row.editors) ? row.editors : [];
-      if (editors.length > 0) next.set(name, editors);
-    }
-    setSharedViewPresence(next);
-  }, [presenceQuery.data]);
-  // When the SSE connection comes up (initial connect or reconnect),
-  // re-pull the presence snapshot so any editors who joined while we
-  // were disconnected aren't missed.
-  useEffect(() => {
-    if (!sharedSseConnected) return;
-    qc.invalidateQueries({
-      queryKey: [
-        "public-api-webhooks-shared-view-presence",
-        userIdForMigration,
-      ],
-    });
-  }, [sharedSseConnected, userIdForMigration, qc]);
+  // they hit Save at almost the same instant. The presence state +
+  // poll + the coarse "now" clock-tick that drives the elapsed-time
+  // copy live in `useSavedViewPresence`; the SSE push channel that
+  // streams updates lives in `useSavedViewEvents`. Both are wired up
+  // earlier in this component.
 
   // ── Active-subscriptions realtime change feed (Task #323) ─────────────
   //
@@ -9230,6 +8840,39 @@ export default function WebhookSubscriptions() {
         : `"${name}" is now a quick-pick chip on every device you sign in to.`,
     });
   }
+
+  // Stable callback wrappers for the extracted SaveViewDialog.
+  // The dialog is React.memo'd so unrelated parent re-renders (e.g.
+  // deliveries refetches, system-status polls, retention staleness
+  // ticks) don't cascade into it. The parent helpers below
+  // (commitSavedView, reloadLatestForSaveDialog, otherEditorsFor) are
+  // recreated each render and would defeat memoization if passed
+  // directly, so we route through a mutable ref + useCallback so the
+  // dialog sees a referentially-stable function while still calling
+  // the latest closure on click.
+  const saveDialogHandlersRef = useRef({
+    commitSavedView,
+    reloadLatestForSaveDialog,
+    otherEditorsFor,
+  });
+  saveDialogHandlersRef.current = {
+    commitSavedView,
+    reloadLatestForSaveDialog,
+    otherEditorsFor,
+  };
+  const stableCommitSavedView = useCallback(() => {
+    saveDialogHandlersRef.current.commitSavedView();
+  }, []);
+  const stableReloadLatestForSaveDialog = useCallback(() => {
+    return saveDialogHandlersRef.current.reloadLatestForSaveDialog();
+  }, []);
+  const stableOtherEditorsFor = useCallback((viewName: string) => {
+    return saveDialogHandlersRef.current.otherEditorsFor(viewName);
+  }, []);
+  const onCloseSaveViewDialog = useCallback(() => {
+    setSaveViewOpen(false);
+    setSaveViewForceScope(null);
+  }, []);
 
   // Task #334 — resolve a stale-view collision by force-overwriting
   // the server's current row with the admin's pending edit. We
@@ -18130,234 +17773,31 @@ export default function WebhookSubscriptions() {
         </DialogContent>
       </Dialog>
 
-      <Dialog open={saveViewOpen} onOpenChange={(open) => { if (!open) { setSaveViewOpen(false); setSaveViewForceScope(null); } }}>
-        <DialogContent data-testid="dialog-save-subs-view">
-          <DialogHeader>
-            <DialogTitle>Save filter view</DialogTitle>
-            <DialogDescription>
-              Give this combination of sort + thresholds a friendly name.
-              It will appear as a quick-pick chip above the filter row, and
-              the copy-link button will use the name (e.g. <code>?view={saveViewName.trim() || "Heavy webhooks"}</code>) so the shared link reads cleanly.
-            </DialogDescription>
-          </DialogHeader>
-          <div className="space-y-2">
-            <Label htmlFor="input-saved-view-name">View name</Label>
-            <Input
-              id="input-saved-view-name"
-              value={saveViewName}
-              onChange={(e) => { setSaveViewName(e.target.value); setSaveViewError(null); }}
-              placeholder="Heavy webhooks > 50MB"
-              maxLength={60}
-              data-testid="input-saved-view-name"
-              onKeyDown={(e) => {
-                if (e.key === "Enter") { e.preventDefault(); commitSavedView(); }
-              }}
-            />
-            <div className="text-xs text-muted-foreground">
-              Captures sort: <strong>{subSort ?? "default"}</strong>
-              {minMb.trim() && <>; storage &gt; <strong>{minMb.trim()} MB</strong></>}
-              {minRows.trim() && <>; rows &gt; <strong>{minRows.trim()}</strong></>}.
-            </div>
-            {saveViewError && (
-              <p className="text-sm text-destructive" data-testid="text-saved-view-error">
-                {saveViewError}
-              </p>
-            )}
-            {savedViews.some((v) =>
-              v.name === saveViewName.trim()
-              && (v.scope ?? "user") === (saveViewShared && isOrgAdmin ? "org" : "user"),
-            ) && saveViewName.trim() !== "" && (
-              <p className="text-xs text-amber-600 dark:text-amber-400" data-testid="text-saved-view-overwrite">
-                A view named "{saveViewName.trim()}" already exists. Saving will update it.
-              </p>
-            )}
-            {(() => {
-              // Task #324: when another admin in the org currently has
-              // this same shared view's Save dialog open, surface that
-              // here so the editor can wait or coordinate before hitting
-              // Save instead of silently overwriting their teammate's
-              // change. Only meaningful when the toggle is on (this is
-              // a shared save) and a name is entered.
-              if (!saveViewShared || !isOrgAdmin) return null;
-              const trimmed = saveViewName.trim();
-              if (!trimmed) return null;
-              const others = otherEditorsFor(trimmed);
-              if (others.length === 0) return null;
-              // Task #400: each name carries a "(~3m)" elapsed-editing
-              // suffix, so the admin about to click Save can tell a
-              // teammate who started seconds ago apart from one who
-              // probably stepped away. `presenceClockTick` is touched
-              // here so the formatted copy refreshes on the 30s tick
-              // alongside the chip tooltip — without it React would
-              // only re-render the dialog when its own state changes.
-              void presenceClockTick;
-              const names = others
-                .map((e) => e.actorName?.trim() || "Another admin")
-                .join(", ");
-              const namesWithDuration = others
-                .map((e) => {
-                  const who = e.actorName?.trim() || "Another admin";
-                  const elapsed = formatEditingFor(e.firstSeenAt);
-                  const idle = isEditorIdle(e);
-                  if (!elapsed) return who;
-                  return idle ? `${who} (${elapsed}, idle)` : `${who} (${elapsed})`;
-                })
-                .join(", ");
-              const anyActive = others.some((e) => !isEditorIdle(e));
-              return (
-                <p
-                  className="flex items-start gap-2 rounded-md border border-amber-300 bg-amber-50 px-2 py-1.5 text-xs text-amber-900 dark:border-amber-700 dark:bg-amber-950 dark:text-amber-200"
-                  role="status"
-                  data-testid="text-saved-view-presence"
-                  data-editor-count={others.length}
-                  data-editor-any-active={anyActive ? "1" : "0"}
-                  // Surface the bare name list too (Task #349 callers
-                  // already key on it). The duration-annotated string
-                  // is the new Task #400 copy that humans actually
-                  // read; the original `names` value is kept around
-                  // for any tests / tooling pinned to the old shape.
-                  data-editor-names={names}
-                >
-                  <span
-                    className="mt-1 inline-block h-2 w-2 flex-shrink-0 rounded-full bg-amber-500 animate-pulse"
-                    aria-hidden="true"
-                  />
-                  <span>
-                    {others.length === 1
-                      ? `${namesWithDuration} is currently editing this shared view. Save now and you may overwrite their change.`
-                      : `${namesWithDuration} are currently editing this shared view. Save now and you may overwrite their changes.`}
-                  </span>
-                </p>
-              );
-            })()}
-            {(() => {
-              // Task #449 — gentle in-dialog self-nudge. While the
-              // Save dialog is open against a shared view, show the
-              // editor a subtle footnote with their own elapsed time
-              // so an admin who left the dialog open by accident can
-              // see what their teammates already see (chip avatar
-              // fades to amber after PRESENCE_IDLE_AFTER_MS — Task
-              // #400). Once the same idle threshold trips, the copy
-              // upgrades to a closing/saving prompt that mirrors what
-              // peers now visualise.
-              //
-              // Scoped to shared org saves to match the rest of the
-              // presence machinery — there's no peer to nudge for a
-              // personal-scope save, and the chip-avatar idle
-              // treatment doesn't exist outside the shared world, so
-              // an "others see you as idle" string would lie there.
-              //
-              // First minute is intentionally silent: a fresh
-              // "You've been editing for ~5s" is more noise than
-              // nudge, and the elapsed copy on the chip tooltip uses
-              // the same coarse minute granularity. Reading
-              // `presenceClockTick` keeps this expression in the 30s
-              // re-render set the rest of the presence UI uses.
-              if (!saveViewShared || !isOrgAdmin) return null;
-              const openedAt = dialogOpenedAtRef.current;
-              if (openedAt == null) return null;
-              void presenceClockTick;
-              const now = Date.now();
-              const elapsedMs = Math.max(0, now - openedAt);
-              if (elapsedMs < 60_000) return null;
-              const elapsed = formatEditingFor(new Date(openedAt).toISOString());
-              if (!elapsed) return null;
-              const idle = now - lastActivityRef.current > PRESENCE_IDLE_AFTER_MS;
-              return (
-                <p
-                  className="text-xs text-muted-foreground"
-                  role="status"
-                  aria-live="polite"
-                  data-testid="text-saved-view-self-nudge"
-                  data-self-idle={idle ? "1" : "0"}
-                  data-elapsed={elapsed}
-                >
-                  {idle
-                    ? `Others now see you as idle — close or save soon (you've had this open for ${elapsed}).`
-                    : `You've been editing this view for ${elapsed} — others can see you here.`}
-                </p>
-              );
-            })()}
-            {/*
-              Task #350 — proactive "teammate just saved" warning. When
-              an inbound shared_view_event for the same view name lands
-              while this dialog is open, surface a stronger banner than
-              the presence hint above (because the teammate isn't just
-              editing — they've already committed). The banner persists
-              until the admin either clicks Reload latest (which pulls
-              the new server copy into the live filter inputs) or Save
-              (which is then captured by the OCC modal if it actually
-              races). It will not clear on simple input changes, so
-              there's no way to dismiss it accidentally.
-            */}
-            {staleSavePeer && saveViewOpen && saveViewShared && isOrgAdmin && (
-              <div
-                data-testid="block-saved-view-stale-warning"
-                className="mt-2 flex items-start gap-2 rounded-md border border-amber-300 bg-amber-50 p-2 text-xs text-amber-900 dark:border-amber-800 dark:bg-amber-950/40 dark:text-amber-100"
-                role="alert"
-              >
-                <AlertTriangle className="h-4 w-4 mt-0.5 shrink-0" aria-hidden="true" />
-                <div className="flex-1 min-w-0">
-                  <div className="font-medium">A teammate just saved this view</div>
-                  <div className="mt-0.5">
-                    <span data-testid="text-saved-view-stale-actor">
-                      {staleSavePeer.actorName?.trim() || "Another admin"}
-                    </span>
-                    {" "}updated "{saveViewName.trim()}" while you were editing.
-                    Saving now will replace their changes — reload to see the latest first.
-                  </div>
-                  <div className="mt-2">
-                    <Button
-                      type="button"
-                      size="sm"
-                      variant="outline"
-                      onClick={() => {
-                        void reloadLatestForSaveDialog();
-                      }}
-                      data-testid="button-saved-view-reload-latest"
-                    >
-                      <RotateCw className="h-3.5 w-3.5 mr-1" aria-hidden="true" />
-                      Reload latest
-                    </Button>
-                  </div>
-                </div>
-              </div>
-            )}
-            {isOrgAdmin && (
-              <label
-                className="flex items-start gap-2 mt-2 rounded-md border border-input p-2 cursor-pointer"
-                data-testid="label-saved-view-share"
-              >
-                <input
-                  type="checkbox"
-                  checked={saveViewShared}
-                  onChange={(e) => setSaveViewShared(e.target.checked)}
-                  className="mt-0.5"
-                  data-testid="checkbox-saved-view-share"
-                />
-                <span className="text-xs">
-                  <span className="inline-flex items-center gap-1 font-medium">
-                    <Users className="h-3.5 w-3.5" /> Share with my org
-                  </span>
-                  <span className="block text-muted-foreground">
-                    Every admin in your org will see this chip. Other org admins
-                    can edit or remove it; everyone else will see it as read-only
-                    until you publish updates.
-                  </span>
-                </span>
-              </label>
-            )}
-          </div>
-          <DialogFooter>
-            <Button variant="ghost" onClick={() => { setSaveViewOpen(false); setSaveViewForceScope(null); }} data-testid="button-saved-view-cancel">
-              Cancel
-            </Button>
-            <Button onClick={commitSavedView} data-testid="button-saved-view-confirm">
-              Save view
-            </Button>
-          </DialogFooter>
-        </DialogContent>
-      </Dialog>
+      <SaveViewDialog
+        open={saveViewOpen}
+        onClose={onCloseSaveViewDialog}
+        saveViewName={saveViewName}
+        setSaveViewName={setSaveViewName}
+        saveViewError={saveViewError}
+        setSaveViewError={setSaveViewError}
+        saveViewShared={saveViewShared}
+        setSaveViewShared={setSaveViewShared}
+        savedViews={savedViews}
+        subSort={subSort}
+        minMb={minMb}
+        minRows={minRows}
+        isOrgAdmin={isOrgAdmin}
+        staleSavePeer={staleSavePeer}
+        presenceClockTick={presenceClockTick}
+        sharedViewPresence={sharedViewPresence}
+        dialogOpenedAtRef={dialogOpenedAtRef}
+        lastActivityRef={lastActivityRef}
+        otherEditorsFor={stableOtherEditorsFor}
+        formatEditingFor={formatEditingFor}
+        isEditorIdle={isEditorIdle}
+        commitSavedView={stableCommitSavedView}
+        reloadLatestForSaveDialog={stableReloadLatestForSaveDialog}
+      />
 
       {/*
         Task #334 — saved-view collision resolver. Renders when the
