@@ -50,3 +50,7 @@ artifacts/api-server/reports/
 # Replit
 .cache/
 .local/
+
+# VC recording chunk staging (Task #959)
+artifacts/api-server/vc-recordings/
+vc-recordings/
