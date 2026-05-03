@@ -62,13 +62,20 @@ const fixtures: {
 // replaces the entire table and silently strips the headers we want to
 // assert against (Task #447).
 //
-// 6 rows × 300_000 response_body bytes = 1_800_000 bytes total, which
-// satisfies bytes_held > floor(1.5 * 1024 * 1024) = 1_572_864 and
-// delivery_rows > 5. Using a comfortable margin on both sides so a
-// future tweak to the bytes accounting (e.g. adding response_headers
-// into bytes_held — already counted) doesn't push us back under the
-// threshold.
-const DELIVERY_ROW_COUNT = 6;
+// The "URL with only minRows=10" partial-link test below applies the
+// stricter minRows=10 threshold, so the seed has to clear that too —
+// strict `>` means we need at least 11 delivery rows. Sharing one seed
+// across every test in this file keeps the fixtures cheap and the
+// teardown simple (one DELETE-by-id list), so we size the seed to the
+// strictest threshold any test in this file applies (Task #952).
+//
+// 11 rows × 300_000 response_body bytes = 3_300_000 bytes total, which
+// satisfies bytes_held > floor(1.5 * 1024 * 1024) = 1_572_864 AND
+// delivery_rows > 10 (and trivially delivery_rows > 5). Using a
+// comfortable margin on both sides so a future tweak to the bytes
+// accounting (e.g. adding response_headers into bytes_held — already
+// counted) doesn't push us back under the threshold.
+const DELIVERY_ROW_COUNT = 11;
 const DELIVERY_BODY_BYTES = 300_000;
 
 async function q<T = any>(sql: string, params: any[] = []): Promise<T[]> {
@@ -480,14 +487,28 @@ test("URL with only minRows=10 populates just the rows input, sort stays at defa
   await expect(minRowsInput).toHaveValue("10");
   await expect(page.getByTestId("input-filter-min-mb")).toHaveValue("");
 
-  // Sort-state assertion: we deliberately can't probe the column
-  // headers' data-sort attribute here because the seeded subscription
-  // (zero delivery rows) is filtered out by minRows=10, so the table
-  // — and therefore the column headers — collapse to the empty state.
-  // Instead, prove subSort stayed at the default (null) by asserting
-  // the mirror-to-URL effect did NOT add a subSort param to the
-  // address bar: it only writes subSort= when the underlying state
-  // is non-null. Same proof, just observed through the URL contract.
+  // Sort-state assertion: every column header should carry the
+  // default `data-sort="none"` because the URL only set minRows, not
+  // subSort. This is the DOM-level proof we want — a regression that
+  // silently dropped a sort default would surface here as a per-header
+  // mismatch, not just as a missing URL param.
+  //
+  // The seed in beforeAll provisions DELIVERY_ROW_COUNT=11 delivery
+  // rows on the subscription, which clears the strict `delivery_rows
+  // > 10` server filter (see webhooks.ts ~L1020). Without that seed
+  // the subscription would be hidden by the filter-hidden banner
+  // (Task #356), the table would collapse, and the headers we want to
+  // probe wouldn't exist in the DOM (Task #952).
+  for (const headerKey of ["url", "branch", "events", "storage"] as const) {
+    await expect(
+      page.getByTestId(`button-sort-webhook-${headerKey}`),
+    ).toHaveAttribute("data-sort", "none");
+  }
+
+  // The mirror-to-URL effect should have written minRows=10 back to
+  // the address bar without smuggling in subSort or minMb — the URL
+  // contract is the indirect proof that complements the DOM check
+  // above.
   await expect
     .poll(() => new URL(page.url()).searchParams.get("minRows"), { timeout: 5_000 })
     .toBe("10");
