@@ -598,6 +598,23 @@ export function useVcRoom(opts: UseVcRoomOptions): UseVcRoomResult {
     setStatus("ended");
   }, [cleanupReconnect]);
 
+  // Dev/test seam: expose the internal stats observer so Playwright
+  // specs can drive it with a stub peer that returns canned getStats()
+  // reports. Gated on `import.meta.env.DEV` so the production bundle
+  // never carries this hook.
+  useEffect(() => {
+    if (import.meta.env.DEV) {
+      (
+        window as unknown as {
+          __vcRoomTest?: {
+            startStatsObserver: typeof startStatsObserver;
+            startBothObservers: typeof startBothObservers;
+          };
+        }
+      ).__vcRoomTest = { startStatsObserver, startBothObservers };
+    }
+  }, [startStatsObserver, startBothObservers]);
+
   // Cleanup on unmount.
   useEffect(() => {
     return () => {
