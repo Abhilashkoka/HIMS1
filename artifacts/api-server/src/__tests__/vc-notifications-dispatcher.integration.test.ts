@@ -217,6 +217,7 @@ describe("VC notifications dispatcher", () => {
       id,
       org_id: ORG,
       branch_id: null,
+      appointment_id: null,
       patient_id: 1,
       notification_type: "vc_subscription_expiry_7d",
       channel: "email",

@@ -21,6 +21,8 @@ import {
   sendCancelledNotifications,
 } from "../../services/vc/appointments";
 import { resolveRequestBranchScope } from "../../lib/branch-scope";
+import { db, vcNotificationsLogTable } from "@workspace/db";
+import { eq, and, desc } from "drizzle-orm";
 
 const router = Router();
 
@@ -231,6 +233,60 @@ router.post(
       console.error("[VC] sendCancelledNotifications failed:", e);
     });
     res.json({ cancelled: true });
+  },
+);
+
+/**
+ * Admin: list every notification dispatch attempt for an appointment
+ * (24h/1h/15-minute reminders + booking confirmation + cancellation).
+ * Returns one row per (notification_type, channel) tuple with the
+ * current delivery status (`queued | sending | sent | failed`),
+ * timestamps, and provider message id / error message. Use to triage
+ * "did the reminder actually go out?" support questions.
+ */
+router.get(
+  "/vc/appointments/:id/notifications",
+  requireAuth,
+  requireRbac("vc", "vc_appointments", null, "view"),
+  async (req, res) => {
+    const id = Number(req.params["id"]);
+    if (!Number.isFinite(id) || id <= 0) {
+      res.status(400).json({ code: "INVALID_ID" });
+      return;
+    }
+    const orgId = req.user?.orgId ?? 1;
+    const scope = resolveRequestBranchScope(req);
+    // Org+branch scope check via the appointment record so we don't
+    // leak notification rows across tenants.
+    const appt = await getAppointmentById(orgId, id, scope);
+    if (!appt) {
+      res.status(404).json({ code: "APPOINTMENT_NOT_FOUND" });
+      return;
+    }
+    const rows = await db
+      .select({
+        id: vcNotificationsLogTable.id,
+        notificationType: vcNotificationsLogTable.notificationType,
+        channel: vcNotificationsLogTable.channel,
+        status: vcNotificationsLogTable.status,
+        recipient: vcNotificationsLogTable.recipient,
+        providerMessageId: vcNotificationsLogTable.providerMessageId,
+        errorMessage: vcNotificationsLogTable.errorMessage,
+        sentAt: vcNotificationsLogTable.sentAt,
+        deliveredAt: vcNotificationsLogTable.deliveredAt,
+        failedAt: vcNotificationsLogTable.failedAt,
+        createdAt: vcNotificationsLogTable.createdAt,
+        updatedAt: vcNotificationsLogTable.updatedAt,
+      })
+      .from(vcNotificationsLogTable)
+      .where(
+        and(
+          eq(vcNotificationsLogTable.orgId, orgId),
+          eq(vcNotificationsLogTable.appointmentId, id),
+        ),
+      )
+      .orderBy(desc(vcNotificationsLogTable.createdAt));
+    res.json({ appointmentId: id, rows });
   },
 );
 
