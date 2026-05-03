@@ -237,6 +237,10 @@ interface SharedViewEventDTO {
     minRows: string;
     subUrlQuery: string;
   } | null;
+  // Task #439: marks rows whose snapshot was back-filled rather than
+  // captured at edit time, so the audit panel renders the
+  // "Approximated" badge.
+  snapshotIsBackfilled?: boolean;
 }
 let sharedViewEventsHead: { events: SharedViewEventDTO[]; nextCursor: number; oldestId: number | null } = {
   events: [],
@@ -8629,6 +8633,96 @@ describe("WebhookSubscriptions retention staleness", () => {
       screen.queryByTestId(
         "badge-shared-view-history-prior-pre-snapshot-152",
       ),
+    ).not.toBeInTheDocument();
+  });
+
+  // Task #439: pin the rendered "Approximated" badge so a layout or
+  // CSS regression can't silently drop the amber caveat.
+  it("Task #439: back-filled rows render the amber 'Approximated' badge with its tooltip", async () => {
+    retentionStats = baseRetention();
+    sharedViewEventsHead = {
+      events: [
+        {
+          id: 77,
+          actorUserId: 9,
+          actorName: "Alex Author",
+          viewName: "Storage rollup",
+          action: "updated",
+          createdAt: new Date(NOW - 5 * 60_000).toISOString(),
+          snapshot: {
+            subSort: "bytes_desc",
+            minMb: "10",
+            minRows: "",
+            subUrlQuery: "",
+          },
+          snapshotIsBackfilled: true,
+        },
+      ],
+      nextCursor: 77,
+      oldestId: 77,
+    };
+
+    renderPage();
+
+    await screen.findByTestId("row-shared-view-history-77");
+    const badge = screen.getByTestId("badge-shared-view-history-backfilled-77");
+    expect(badge).toBeVisible();
+    expect(badge).toHaveTextContent("Approximated");
+    const title = badge.getAttribute("title") ?? "";
+    expect(title).toMatch(/approximated/i);
+    expect(title).toMatch(/pre-dates the per-event snapshot/i);
+    expect(badge.className).toMatch(/border-amber-300/);
+    expect(badge.className).toMatch(/bg-amber-50/);
+    expect(badge.className).toMatch(/text-amber-800/);
+  });
+
+  it("Task #439: non-backfilled rows do NOT render the 'Approximated' badge", async () => {
+    retentionStats = baseRetention();
+    sharedViewEventsHead = {
+      events: [
+        {
+          id: 88,
+          actorUserId: 9,
+          actorName: "Alex Author",
+          viewName: "Storage rollup",
+          action: "updated",
+          createdAt: new Date(NOW - 5 * 60_000).toISOString(),
+          snapshot: {
+            subSort: "bytes_desc",
+            minMb: "10",
+            minRows: "",
+            subUrlQuery: "",
+          },
+        },
+        {
+          id: 87,
+          actorUserId: 9,
+          actorName: "Alex Author",
+          viewName: "Storage rollup",
+          action: "updated",
+          createdAt: new Date(NOW - 6 * 60_000).toISOString(),
+          snapshot: {
+            subSort: "bytes_desc",
+            minMb: "10",
+            minRows: "",
+            subUrlQuery: "",
+          },
+          snapshotIsBackfilled: false,
+        },
+      ],
+      nextCursor: 88,
+      oldestId: 87,
+    };
+
+    renderPage();
+
+    await screen.findByTestId("row-shared-view-history-88");
+    await screen.findByTestId("row-shared-view-history-87");
+    expect(
+      screen.queryByTestId("badge-shared-view-history-backfilled-88"),
+    ).not.toBeInTheDocument();
+    expect(
+      screen.queryByTestId("badge-shared-view-history-backfilled-87"),
     ).not.toBeInTheDocument();
   });
 
