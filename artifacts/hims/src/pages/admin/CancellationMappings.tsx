@@ -309,15 +309,19 @@ export default function CancellationMappings() {
   const [matchedBillsMappingId, setMatchedBillsMappingId] = useState<
     number | null
   >(null);
+  // Task #933 — pass the chosen Usage window to the drill-down so the
+  // bills shown agree with the badge count. `usageDays` is part of the
+  // queryKey so flipping the window while the dialog is open refetches.
   const matchedBillsQuery = useQuery<MatchedBillsResponse>({
     queryKey: [
       "cancellation-mappings",
       "matched-bills",
       matchedBillsMappingId,
+      usageDays,
     ],
     queryFn: () =>
       jsonFetch<MatchedBillsResponse>(
-        `/public-api/cancellation-mappings/${matchedBillsMappingId}/matched-bills`,
+        `/public-api/cancellation-mappings/${matchedBillsMappingId}/matched-bills?days=${usageDays}`,
       ),
     enabled: matchedBillsMappingId != null,
   });
