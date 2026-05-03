@@ -19,6 +19,7 @@ import {
   type Cycle,
 } from "./subscriptions";
 import { runUpsellSweep } from "./billing";
+import { dispatchPendingSubscriptionNotifications } from "./notifications-dispatcher";
 
 const TICK_MINUTES = Number(process.env["VC_SUB_CRON_MINUTES"] ?? "60");
 const TICK_MS = Math.max(1, TICK_MINUTES) * 60 * 1000;
@@ -44,6 +45,27 @@ export async function runExpiryWarning(now: Date = new Date()): Promise<{ scanne
     if (contact?.phone) channels.push({ channel: "whatsapp", recipient: contact.phone });
     if (contact?.email) channels.push({ channel: "email", recipient: contact.email });
     if (channels.length === 0) continue;
+    // Pull plan price + currency so the dispatcher can render them in
+    // the WhatsApp + email body. The expiry SELECT above doesn't carry
+    // them so we look them up once per subscription here.
+    let priceAmount: string | null = null;
+    let currency: string | null = null;
+    try {
+      const pr = await db.execute(sql`
+        SELECT p.price_amount, p.currency
+          FROM vc_subscription_plans p
+          JOIN vc_patient_subscriptions s ON s.plan_id = p.id
+         WHERE s.id = ${subId}
+         LIMIT 1
+      `);
+      const prRow = (pr as unknown as { rows: Array<Record<string, unknown>> }).rows[0];
+      if (prRow) {
+        priceAmount = prRow.price_amount == null ? null : String(prRow.price_amount);
+        currency = prRow.currency == null ? null : String(prRow.currency);
+      }
+    } catch {
+      /* best-effort; the dispatcher tolerates missing price */
+    }
     for (const c of channels) {
       try {
         const existing = await db.execute(sql`
@@ -70,6 +92,8 @@ export async function runExpiryWarning(now: Date = new Date()): Promise<{ scanne
                planName: r.plan_name,
                endDate: r.end_date,
                autoRenew: r.auto_renew,
+               priceAmount,
+               currency,
              })}::jsonb)
           RETURNING id
         `);
@@ -203,6 +227,15 @@ export async function runVcSubscriptionTick(now: Date = new Date()) {
   } catch (e) {
     // eslint-disable-next-line no-console
     console.error("[VC Sub Cron] missed-billing tick failed:", e);
+  }
+  // Drain any rows the expiry/upsell sweeps just enqueued so the
+  // patient actually receives the message in the same tick. Failures
+  // are caught so a flaky provider doesn't break the cron loop.
+  try {
+    results.dispatch = await dispatchPendingSubscriptionNotifications();
+  } catch (e) {
+    // eslint-disable-next-line no-console
+    console.error("[VC Sub Cron] notification dispatch failed:", e);
   }
   return results;
 }

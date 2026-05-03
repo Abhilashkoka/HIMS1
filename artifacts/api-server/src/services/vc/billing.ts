@@ -314,7 +314,14 @@ async function triggerPostBillingUpsell(args: {
       (${args.orgId}, ${args.branchId}, NULL, ${args.patientId},
        'vc_subscription_upsell', 'whatsapp', 'queued', ${contact.phone},
        'vc_subscription_upsell',
-       ${JSON.stringify({ planId: plan.id, planName: plan.planName, message })}::jsonb)
+       ${JSON.stringify({
+         planId: plan.id,
+         planName: plan.planName,
+         priceAmount: String(plan.priceAmount),
+         currency: plan.currency,
+         talkingPoints: talkingPoints,
+         message,
+       })}::jsonb)
   `);
 }
 
