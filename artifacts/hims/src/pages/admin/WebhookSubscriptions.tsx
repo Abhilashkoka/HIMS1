@@ -4974,6 +4974,58 @@ export default function WebhookSubscriptions() {
     tombstoneKeys: string[];
     queued: QueuedSyncOp;
   };
+  // Task #938: registry of every currently-mounted cancel-undo toast
+  // so any unrelated saved-views edit the admin makes during the
+  // brief undo window can dismiss every still-actionable Undo
+  // (turning each pending cancel into a permanent commit) instead of
+  // letting a later Undo click silently roll that fresh edit back
+  // along with the cancellation snapshot. Each snapshot only
+  // captures the savedViews/tombstone state at its Cancel time, so
+  // any newer optimistic edit would be wiped out by
+  // restoreCancelledSyncOps replaying it.
+  //
+  // We use a Set rather than a single ref because two cancel toasts
+  // can briefly coexist (e.g. admin cancels op A on view "Alpha",
+  // then immediately cancels op B on view "Beta" before A's window
+  // expires). A single-slot ref would silently drop A on B's
+  // creation and leave A's stale Undo unguarded against later edits.
+  // Each entry is identity-gated: A's own onUndo/onDismiss only
+  // removes its own entry, so it can never wipe out B's guard.
+  //
+  // `baseline === null` is the sentinel for "the cancel's own state
+  // mutation has not yet been observed by the watcher effect below"
+  // — the first effect run after a fresh entry is registered adopts
+  // the post-cancel state as that entry's baseline so cancelSyncOp's
+  // own setSavedViews/setPendingSyncOps don't self-dismiss the toast
+  // on creation. cancelSyncOp ALWAYS at least mutates pendingSyncOps
+  // (it filters out the just-cancelled op id) regardless of op type,
+  // so the watcher is guaranteed to fire at least once and seed the
+  // baseline before any later admin edit can be misclassified as
+  // part of the cancel.
+  type CancelUndoEntry = {
+    dismiss: () => void;
+    baseline: { sv: SavedView[] } | null;
+  };
+  const cancelUndoToastsRef = useRef<Set<CancelUndoEntry>>(new Set());
+  useEffect(() => {
+    const entries = cancelUndoToastsRef.current;
+    if (entries.size === 0) return;
+    for (const entry of Array.from(entries)) {
+      if (entry.baseline === null) {
+        entry.baseline = { sv: savedViews };
+        continue;
+      }
+      // Only savedViews changes count as "an admin edit that Undo
+      // would silently revert" — pendingSyncOps churn from background
+      // sync success/failure of unrelated ops does NOT introduce a
+      // fresh optimistic chip the snapshot would clobber, so we leave
+      // unrelated cancel toasts alone in that case.
+      if (entry.baseline.sv !== savedViews) {
+        entry.dismiss();
+        entries.delete(entry);
+      }
+    }
+  }, [savedViews, pendingSyncOps]);
   const restoreCancelledSyncOps = (snapshots: SyncCancelSnapshot[]) => {
     if (snapshots.length === 0) return;
     // All snapshots in a single bulk batch share the same pre-
@@ -5089,6 +5141,11 @@ export default function WebhookSubscriptions() {
       queued,
     };
     cancelSyncOp(queued.op);
+    // Task #938: per-toast registry entry, identity-gated so this
+    // toast's onUndo/onDismiss only removes ITS OWN guard — wiping
+    // a coexisting cancel toast's entry would leave that toast
+    // unguarded against later saved-views edits.
+    const entry: CancelUndoEntry = { dismiss: () => {}, baseline: null };
     const t = toast({
       title: "Pending change discarded",
       description: `"${desc.action} ${desc.target}" was removed from the retry queue.`,
@@ -5098,14 +5155,32 @@ export default function WebhookSubscriptions() {
           dismissMs={UNDO_TOAST_DISMISS_MS}
           altText={`Undo discarding the pending ${desc.action} of ${desc.target}`}
           onUndo={() => {
+            // Task #938: drop only THIS entry from the registry
+            // BEFORE replaying the snapshot so restoreCancelledSyncOps'
+            // setSavedViews can't trip the auto-dismiss path and
+            // double-fire dismiss on a toast we're already tearing
+            // down. Other still-active cancel toasts remain guarded.
+            cancelUndoToastsRef.current.delete(entry);
             t.dismiss();
             restoreCancelledSyncOps([snapshot]);
           }}
-          onDismiss={() => t.dismiss()}
+          onDismiss={() => {
+            cancelUndoToastsRef.current.delete(entry);
+            t.dismiss();
+          }}
           testId={`button-undo-cancel-pending-sync-op-${queued.id}`}
         />
       ),
     });
+    // Some tests stub `toast` with a bare vi.fn() that returns
+    // undefined; only register the guard when we got a real handle
+    // back so production callers (and tests that mock the full
+    // useToast result shape) get the auto-dismiss behaviour without
+    // breaking the lighter-weight stubs.
+    if (t) {
+      entry.dismiss = t.dismiss;
+      cancelUndoToastsRef.current.add(entry);
+    }
   };
   // Task #342: bulk-abandon every queued saved-views sync op in one
   // shot. Same per-op rollback contract as handleCancelSyncOp (each
@@ -5149,6 +5224,8 @@ export default function WebhookSubscriptions() {
     for (const queued of ops) {
       cancelSyncOp(queued.op);
     }
+    // Task #938: identity-gated entry — see handleCancelSyncOp.
+    const entry: CancelUndoEntry = { dismiss: () => {}, baseline: null };
     const t = toast({
       title:
         count === 1
@@ -5168,14 +5245,24 @@ export default function WebhookSubscriptions() {
               : `Undo discarding all ${count} pending saved-views changes`
           }
           onUndo={() => {
+            // Task #938: drop only THIS entry — see handleCancelSyncOp.
+            cancelUndoToastsRef.current.delete(entry);
             t.dismiss();
             restoreCancelledSyncOps(snapshots);
           }}
-          onDismiss={() => t.dismiss()}
+          onDismiss={() => {
+            cancelUndoToastsRef.current.delete(entry);
+            t.dismiss();
+          }}
           testId="button-undo-cancel-all-pending-saved-views-sync-ops"
         />
       ),
     });
+    // See handleCancelSyncOp for the t-undefined guard rationale.
+    if (t) {
+      entry.dismiss = t.dismiss;
+      cancelUndoToastsRef.current.add(entry);
+    }
     // Close the popover — with the queue empty the indicator (and
     // therefore the popover trigger) is about to unmount anyway, but
     // closing explicitly avoids a brief flash of the now-empty list.

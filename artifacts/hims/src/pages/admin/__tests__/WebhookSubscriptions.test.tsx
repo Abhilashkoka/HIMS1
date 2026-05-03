@@ -7188,6 +7188,318 @@ describe("WebhookSubscriptions retention staleness", () => {
     }
   });
 
+  it("Task #938: an unrelated saved-views edit during the undo window auto-dismisses the cancel-undo toast so the snapshot can't silently roll the new edit back", async () => {
+    // Without this guard, an admin who cancels op A on view "Alpha"
+    // and then immediately queues an unrelated save of view "Beta"
+    // could click Undo on A's toast and silently lose Beta — the
+    // cancel snapshot only captures pre-cancel savedViews, so
+    // restoreCancelledSyncOps replaying it would clobber any newer
+    // optimistic chip. We mitigate by dismissing the cancel-undo
+    // toast the moment any savedViews mutation lands during the
+    // undo window, which makes the cancellation permanent and hides
+    // the (now-misleading) Undo button before the admin can press it.
+    retentionStats = {
+      ...baseRetentionStats,
+      retentionDays: 30,
+      lastPurgeAt: new Date(NOW - 5 * 60_000).toISOString(),
+      lastPurgeCleared: 0,
+      purgeIntervalMs: 30 * 60_000,
+      purgedCount: 0,
+      totalDeliveries: 0,
+    };
+
+    window.history.replaceState(null, "", "/?subSort=bytes_desc");
+    // Two failing saves: Alpha (cancelled) and Beta (the unrelated
+    // edit fired during the undo window).
+    savedViewsPostFailures = 2;
+
+    const confirmSpy = vi
+      .spyOn(window, "confirm")
+      .mockImplementation(() => true);
+
+    // Per-call toast handles so we can pin "did THIS specific toast
+    // get dismissed?" assertions on the cancel toast in particular.
+    // The default suite mock collapses every call onto a single
+    // shared dismiss vi.fn, which would conflate the cancel toast
+    // with later unrelated toasts.
+    const toastResults: Array<{
+      title?: string;
+      dismiss: ReturnType<typeof vi.fn>;
+    }> = [];
+    toastSpy.mockImplementation((arg: { title?: string } | undefined) => {
+      const dismiss = vi.fn();
+      toastResults.push({ title: arg?.title, dismiss });
+      return { id: "toast-id", dismiss, update: vi.fn() };
+    });
+
+    const protoAny = Element.prototype as unknown as Record<
+      string,
+      unknown
+    >;
+    if (typeof protoAny.hasPointerCapture !== "function") {
+      protoAny.hasPointerCapture = () => false;
+    }
+    if (typeof protoAny.releasePointerCapture !== "function") {
+      protoAny.releasePointerCapture = () => {};
+    }
+
+    try {
+      vi.useRealTimers();
+      const user = userEvent.setup();
+      renderPage();
+
+      await screen.findByTestId("text-retention-last-purge-relative");
+
+      // Queue a failing save of Alpha so an op lands in
+      // pendingSyncOps + the optimistic chip mounts.
+      await user.click(await screen.findByTestId("button-save-subs-view"));
+      const nameA = await screen.findByTestId("input-saved-view-name");
+      await user.type(nameA, "Alpha");
+      await user.click(await screen.findByTestId("button-saved-view-confirm"));
+      await screen.findByTestId("status-saved-views-sync-failed");
+
+      // Cancel Alpha via the popover — surfaces the cancel-undo
+      // toast we expect to be auto-dismissed by Beta's save below.
+      await user.click(
+        await screen.findByTestId("button-show-pending-saved-views-sync-ops"),
+      );
+      await user.click(
+        await screen.findByTestId(
+          "button-cancel-pending-sync-op-upsert:Alpha|user",
+        ),
+      );
+      await waitFor(() => {
+        expect(
+          screen.queryByTestId("status-saved-views-sync-failed"),
+        ).not.toBeInTheDocument();
+      });
+
+      const cancelToast = toastResults.find(
+        (r) => r.title === "Pending change discarded",
+      );
+      expect(cancelToast).toBeDefined();
+      // Sanity: cancelSyncOp's own setState round-trip must NOT
+      // self-dismiss the toast. The watcher seeds its baseline
+      // from the post-cancel state, so dismiss should still be
+      // untouched at this point.
+      expect(cancelToast!.dismiss).not.toHaveBeenCalled();
+
+      // Now make an unrelated saved-views edit during the undo
+      // window — Beta's optimistic chip is exactly the kind of
+      // edit Undo would silently revert if the toast stayed up.
+      await user.click(await screen.findByTestId("button-save-subs-view"));
+      const nameB = await screen.findByTestId("input-saved-view-name");
+      await user.clear(nameB);
+      await user.type(nameB, "Beta");
+      await user.click(await screen.findByTestId("button-saved-view-confirm"));
+      // Beta's optimistic chip lands → savedViews ref changes →
+      // the cancel-undo watcher dismisses the cancel toast.
+      await waitFor(() => {
+        expect(cancelToast!.dismiss).toHaveBeenCalled();
+      });
+      // Beta itself is a fresh queued op + chip on screen — the
+      // dismiss must not have impacted the unrelated edit.
+      expect(
+        screen.getByTestId("status-saved-views-sync-failed"),
+      ).toHaveAttribute("data-pending-count", "1");
+      expect(
+        await screen.findByTestId("chip-saved-view-Beta"),
+      ).toBeInTheDocument();
+    } finally {
+      confirmSpy.mockRestore();
+      toastSpy.mockReset();
+      window.localStorage.clear();
+      window.history.replaceState(null, "", "/");
+    }
+  });
+
+  it("Task #938: TWO coexisting cancel-undo toasts are BOTH auto-dismissed by a later unrelated saved-views edit", async () => {
+    // Reviewer hardening for Task #938: a single-slot ref would
+    // silently drop the older cancel toast when a second cancel
+    // arrives, leaving its stale Undo unguarded against later
+    // edits. Two delete-op cancels are the simplest way to keep
+    // both toasts coexisting in the registry — cancelSyncOp's
+    // delete branch only releases a tombstone, it doesn't mutate
+    // savedViews, so cancelling B does NOT itself dismiss A's
+    // cancel toast. Then a fresh upsert lands a savedViews change
+    // that the watcher must apply to BOTH entries at once.
+    retentionStats = {
+      ...baseRetentionStats,
+      retentionDays: 30,
+      lastPurgeAt: new Date(NOW - 5 * 60_000).toISOString(),
+      lastPurgeCleared: 0,
+      purgeIntervalMs: 30 * 60_000,
+      purgedCount: 0,
+      totalDeliveries: 0,
+    };
+
+    // Two pre-seeded saved views — both will be deleted, both
+    // DELETEs will 500, both ops will land in pendingSyncOps.
+    const seededA = {
+      name: "DelAlpha",
+      subSort: "rows_desc",
+      minMb: "",
+      minRows: "",
+      subUrlQuery: "",
+      scope: "user" as const,
+    };
+    const seededB = {
+      name: "DelBeta",
+      subSort: "rows_desc",
+      minMb: "",
+      minRows: "",
+      subUrlQuery: "",
+      scope: "user" as const,
+    };
+    window.localStorage.setItem(
+      "hims.webhookSubs.savedViews",
+      JSON.stringify([seededA, seededB]),
+    );
+    // Active subSort so "Save view" surfaces a fresh filter shape
+    // distinct from the seeded views — otherwise the Save dialog
+    // never opens (matches the Task #883 + #938 single-toast tests).
+    window.history.replaceState(null, "", "/?subSort=bytes_desc");
+    // Two armed DELETE failures — one per click — then a single
+    // POST failure for the trailing unrelated upsert that should
+    // dismiss BOTH cancel toasts.
+    savedViewsDeleteFailures = 2;
+    savedViewsPostFailures = 1;
+
+    const confirmSpy = vi
+      .spyOn(window, "confirm")
+      .mockImplementation(() => true);
+
+    const toastResults: Array<{
+      title?: string;
+      description?: string;
+      dismiss: ReturnType<typeof vi.fn>;
+    }> = [];
+    toastSpy.mockImplementation(
+      (arg: { title?: string; description?: string } | undefined) => {
+        const dismiss = vi.fn();
+        toastResults.push({
+          title: arg?.title,
+          description: arg?.description,
+          dismiss,
+        });
+        return { id: "toast-id", dismiss, update: vi.fn() };
+      },
+    );
+
+    const protoAny = Element.prototype as unknown as Record<
+      string,
+      unknown
+    >;
+    if (typeof protoAny.hasPointerCapture !== "function") {
+      protoAny.hasPointerCapture = () => false;
+    }
+    if (typeof protoAny.releasePointerCapture !== "function") {
+      protoAny.releasePointerCapture = () => {};
+    }
+
+    try {
+      vi.useRealTimers();
+      const user = userEvent.setup();
+      renderPage();
+
+      await screen.findByTestId("text-retention-last-purge-relative");
+
+      // Trigger DELETE A → fails → op queued.
+      await user.click(
+        await screen.findByTestId("button-delete-saved-view-DelAlpha"),
+      );
+      await screen.findByTestId("status-saved-views-sync-failed");
+
+      // Trigger DELETE B → fails → second op queued (count 2).
+      await user.click(
+        await screen.findByTestId("button-delete-saved-view-DelBeta"),
+      );
+      await waitFor(() => {
+        expect(
+          screen.getByTestId("status-saved-views-sync-failed"),
+        ).toHaveAttribute("data-pending-count", "2");
+      });
+
+      // Cancel A.
+      await user.click(
+        await screen.findByTestId("button-show-pending-saved-views-sync-ops"),
+      );
+      await user.click(
+        await screen.findByTestId(
+          "button-cancel-pending-sync-op-delete:DelAlpha|user",
+        ),
+      );
+      // Sanity: A's queue entry is gone but B's is still there.
+      await waitFor(() => {
+        expect(
+          screen.getByTestId("status-saved-views-sync-failed"),
+        ).toHaveAttribute("data-pending-count", "1");
+      });
+
+      // Cancel B.
+      await user.click(
+        await screen.findByTestId(
+          "button-cancel-pending-sync-op-delete:DelBeta|user",
+        ),
+      );
+      await waitFor(() => {
+        expect(
+          screen.queryByTestId("status-saved-views-sync-failed"),
+        ).not.toBeInTheDocument();
+      });
+
+      // Both cancel-undo toasts were spawned.
+      const cancelToasts = toastResults.filter(
+        (r) => r.title === "Pending change discarded",
+      );
+      expect(cancelToasts.length).toBeGreaterThanOrEqual(2);
+      const cancelA = cancelToasts.find((r) =>
+        (r.description ?? "").includes("DelAlpha"),
+      );
+      const cancelB = cancelToasts.find((r) =>
+        (r.description ?? "").includes("DelBeta"),
+      );
+      expect(cancelA).toBeDefined();
+      expect(cancelB).toBeDefined();
+      // Neither toast was self-dismissed by the OTHER cancel —
+      // delete cancels don't mutate savedViews, so both entries
+      // happily coexist in the registry until the trailing edit
+      // below.
+      expect(cancelA!.dismiss).not.toHaveBeenCalled();
+      expect(cancelB!.dismiss).not.toHaveBeenCalled();
+
+      // Now make an unrelated saved-views edit during the (now
+      // doubly-stacked) undo window — Gamma's optimistic chip
+      // mutates savedViews, which must auto-dismiss BOTH cancel
+      // toasts so neither stale Undo can roll Gamma back.
+      await user.click(await screen.findByTestId("button-save-subs-view"));
+      const nameG = await screen.findByTestId("input-saved-view-name");
+      await user.clear(nameG);
+      await user.type(nameG, "Gamma");
+      await user.click(await screen.findByTestId("button-saved-view-confirm"));
+
+      await waitFor(() => {
+        expect(cancelA!.dismiss).toHaveBeenCalled();
+      });
+      await waitFor(() => {
+        expect(cancelB!.dismiss).toHaveBeenCalled();
+      });
+      // Gamma's queued op is on screen and the (now-permanent)
+      // cancellations did not interfere with it.
+      expect(
+        screen.getByTestId("status-saved-views-sync-failed"),
+      ).toHaveAttribute("data-pending-count", "1");
+      expect(
+        await screen.findByTestId("chip-saved-view-Gamma"),
+      ).toBeInTheDocument();
+    } finally {
+      confirmSpy.mockRestore();
+      toastSpy.mockReset();
+      window.localStorage.clear();
+      window.history.replaceState(null, "", "/");
+    }
+  });
+
   it("Task #373: cancelling a queued op + immediately re-saving the same view does not silently swallow the fresh failure", async () => {
     // Race the reviewer flagged: admin cancels op A (which adds a
     // suppression marker for the op id), then re-saves the same view
