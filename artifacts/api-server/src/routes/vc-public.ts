@@ -310,7 +310,23 @@ const triageSchema = z.object({
       spo2Pct: z.number().int().min(50).max(100).optional(),
     })
     .optional(),
-  attachmentUrls: z.array(z.string().url().max(500)).max(5).default([]),
+  // Accepts either an absolute http(s) URL (for future object-storage
+  // backends) or the token-scoped relative path returned by the upload
+  // endpoint, e.g. `/api/public/vc/triage/<token>/upload/<id>`.
+  attachmentUrls: z
+    .array(
+      z
+        .string()
+        .max(500)
+        .refine(
+          (s) =>
+            /^https?:\/\//i.test(s) ||
+            /^\/api\/public\/vc\/triage\/[A-Za-z0-9_-]{9,80}\/upload\/\d+$/.test(s),
+          { message: "must be an http(s) URL or a token-scoped upload path" },
+        ),
+    )
+    .max(5)
+    .default([]),
 });
 
 router.post(

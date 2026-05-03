@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { useParams, useLocation } from "wouter";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -24,9 +24,11 @@ interface UploadedAttachment {
   url: string;
   name: string;
   byteSize: number;
+  /** Local blob: URL for the thumbnail preview. Revoked on remove/unmount. */
+  previewUrl: string;
 }
 
-const MAX_ATTACHMENTS = 3;
+const MAX_ATTACHMENTS = 5;
 const MAX_BYTES = 5 * 1024 * 1024;
 const ALLOWED_MIMES = ["image/jpeg", "image/png"] as const;
 
@@ -35,12 +37,11 @@ const ALLOWED_MIMES = ["image/jpeg", "image/png"] as const;
  *
  * Sends a single POST to `/api/public/vc/triage/:token` which upserts
  * (one triage form per appointment) so the patient may revisit and
- * resubmit before entering the waiting room.
- *
- * Image upload is deliberately out of scope for this iteration — the
- * server's `attachmentUrls` field accepts a (currently empty) string
- * array so a future task can plug in direct-to-storage signed URLs
- * without changing this page's contract.
+ * resubmit before entering the waiting room. Patients can also attach
+ * up to MAX_ATTACHMENTS JPEG/PNG photos (rashes, wounds, prescription
+ * bottles, etc.) which upload directly to the token-scoped
+ * `/triage/:token/upload` endpoint and are forwarded as
+ * `attachmentUrls` on submit.
  */
 export default function TriageForm() {
   const params = useParams<{ token: string }>();
@@ -90,9 +91,10 @@ export default function TriageForm() {
         `api/public/vc/triage/${params.token}/upload`,
         file,
       );
+      const previewUrl = URL.createObjectURL(file);
       setAttachments((prev) => [
         ...prev,
-        { url: r.url, name: file.name, byteSize: r.byteSize },
+        { url: r.url, name: file.name, byteSize: r.byteSize, previewUrl },
       ]);
     } catch (err) {
       const pe = err as PortalApiError;
@@ -103,8 +105,25 @@ export default function TriageForm() {
   }
 
   function removeAttachment(idx: number) {
-    setAttachments((prev) => prev.filter((_, i) => i !== idx));
+    setAttachments((prev) => {
+      const removed = prev[idx];
+      if (removed) URL.revokeObjectURL(removed.previewUrl);
+      return prev.filter((_, i) => i !== idx);
+    });
   }
+
+  // Revoke any outstanding blob URLs on unmount.
+  const attachmentsRef = useRef(attachments);
+  useEffect(() => {
+    attachmentsRef.current = attachments;
+  }, [attachments]);
+  useEffect(() => {
+    return () => {
+      for (const a of attachmentsRef.current) {
+        URL.revokeObjectURL(a.previewUrl);
+      }
+    };
+  }, []);
 
   useEffect(() => {
     let cancelled = false;
@@ -334,31 +353,36 @@ export default function TriageForm() {
             Add photos that may help your doctor (e.g. a rash, a wound, or a medication
             label). Max 5MB each.
           </p>
-          <ul className="mb-2 space-y-1" data-testid="attachment-list">
-            {attachments.map((a, idx) => (
-              <li
-                key={idx}
-                className="flex items-center justify-between rounded-md border border-slate-200 px-2 py-1 text-xs"
-                data-testid={`attachment-${idx}`}
-              >
-                <span className="truncate">
-                  {a.name}{" "}
-                  <span className="text-slate-400">
-                    ({Math.round(a.byteSize / 1024)} KB)
-                  </span>
-                </span>
-                <Button
-                  type="button"
-                  variant="ghost"
-                  size="sm"
-                  onClick={() => removeAttachment(idx)}
-                  data-testid={`button-remove-attachment-${idx}`}
+          {attachments.length > 0 ? (
+            <ul
+              className="mb-2 flex flex-wrap gap-2"
+              data-testid="attachment-list"
+            >
+              {attachments.map((a, idx) => (
+                <li
+                  key={idx}
+                  className="relative h-20 w-20 overflow-hidden rounded-md border border-slate-200 bg-slate-50"
+                  data-testid={`attachment-${idx}`}
+                  title={`${a.name} (${Math.round(a.byteSize / 1024)} KB)`}
                 >
-                  Remove
-                </Button>
-              </li>
-            ))}
-          </ul>
+                  <img
+                    src={a.previewUrl}
+                    alt={a.name}
+                    className="h-full w-full object-cover"
+                  />
+                  <button
+                    type="button"
+                    onClick={() => removeAttachment(idx)}
+                    aria-label={`Remove ${a.name}`}
+                    className="absolute right-0.5 top-0.5 flex h-5 w-5 items-center justify-center rounded-full bg-black/70 text-xs leading-none text-white hover:bg-black"
+                    data-testid={`button-remove-attachment-${idx}`}
+                  >
+                    ×
+                  </button>
+                </li>
+              ))}
+            </ul>
+          ) : null}
           {attachments.length < MAX_ATTACHMENTS ? (
             <input
               type="file"
