@@ -3885,6 +3885,7 @@ router.get(
     }
     const daysRaw = req.query.days;
     const limitRaw = req.query.limit;
+    const cursorRaw = req.query.cursor;
     const days = daysRaw === undefined ? undefined : Number(daysRaw);
     const limit = limitRaw === undefined ? undefined : Number(limitRaw);
     if (daysRaw !== undefined && !Number.isFinite(days)) {
@@ -3895,11 +3896,19 @@ router.get(
       res.status(400).json({ error: "invalid limit" });
       return;
     }
+    // Task #928 — `cursor` is opaque to the route layer; the service
+    // parses + validates it and falls back to "first page" on a
+    // malformed value so a stale URL doesn't 4xx the admin.
+    const cursor =
+      typeof cursorRaw === "string" && cursorRaw.length > 0
+        ? cursorRaw
+        : undefined;
     const result = await listMatchedBillsForMapping({
       orgId: orgIdOf(req),
       mappingId: id,
       days,
       limit,
+      cursor,
     });
     if (!result) {
       res.status(404).json({ error: "mapping not found" });

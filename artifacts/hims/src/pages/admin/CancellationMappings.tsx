@@ -1,5 +1,10 @@
 import { useMemo, useRef, useState } from "react";
-import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
+import {
+  useQuery,
+  useMutation,
+  useQueryClient,
+  useInfiniteQuery,
+} from "@tanstack/react-query";
 import { useLocation, useSearch } from "wouter";
 import { authFetch } from "@/lib/authFetch";
 import { useToast } from "@/hooks/use-toast";
@@ -102,7 +107,13 @@ interface MatchedBillRow {
 interface MatchedBillsResponse {
   mapping: { id: number; phrase: string; category: string };
   rows: MatchedBillRow[];
-  totalCount: number;
+  // Task #928 — only populated on the first page; null on
+  // subsequent "Load more" pages so we don't pay for a redundant
+  // COUNT every time. The UI keeps the value from the first page.
+  totalCount: number | null;
+  // Task #928 — opaque cursor for the next page, null when the
+  // current page is the last one. Pass back verbatim.
+  nextCursor: string | null;
   days: number;
   limit: number;
 }
@@ -364,19 +375,40 @@ export default function CancellationMappings() {
   // Task #933 — pass the chosen Usage window to the drill-down so the
   // bills shown agree with the badge count. `usageDays` is part of the
   // queryKey so flipping the window while the dialog is open refetches.
-  const matchedBillsQuery = useQuery<MatchedBillsResponse>({
+  // Task #928 — use an infinite query so admins can page through long
+  // match lists with a "Load more" button instead of being capped at
+  // the first 100/500. Each page request passes the previous page's
+  // `nextCursor`; `totalCount` only comes back on the first page.
+  const matchedBillsQuery = useInfiniteQuery({
     queryKey: [
       "cancellation-mappings",
       "matched-bills",
       matchedBillsMappingId,
       usageDays,
     ],
-    queryFn: () =>
-      jsonFetch<MatchedBillsResponse>(
-        `/public-api/cancellation-mappings/${matchedBillsMappingId}/matched-bills?days=${usageDays}`,
-      ),
+    initialPageParam: null as string | null,
+    queryFn: ({ pageParam }: { pageParam: string | null }) => {
+      const params = new URLSearchParams({ days: String(usageDays) });
+      if (pageParam) params.set("cursor", pageParam);
+      return jsonFetch<MatchedBillsResponse>(
+        `/public-api/cancellation-mappings/${matchedBillsMappingId}/matched-bills?${params.toString()}`,
+      );
+    },
+    getNextPageParam: (lastPage: MatchedBillsResponse) =>
+      lastPage.nextCursor ?? undefined,
     enabled: matchedBillsMappingId != null,
   });
+
+  // Flatten all loaded pages into a single rendered list. The first
+  // page carries `totalCount` and `mapping` / `days` for the header;
+  // subsequent pages just append rows. Memoised so the table only
+  // re-renders when a new page lands.
+  const matchedBillsPages = matchedBillsQuery.data?.pages;
+  const matchedBillsFirstPage = matchedBillsPages?.[0];
+  const matchedBillsAllRows = useMemo<MatchedBillRow[]>(
+    () => matchedBillsPages?.flatMap((p) => p.rows) ?? [],
+    [matchedBillsPages],
+  );
 
   // Used by the "Map this" buttons in the unmapped-reasons card to scroll
   // back up to the create form and focus the category input — the phrase
@@ -2343,17 +2375,17 @@ export default function CancellationMappings() {
           <DialogHeader>
             <DialogTitle>Matched cancellations</DialogTitle>
             <DialogDescription>
-              {matchedBillsQuery.data ? (
+              {matchedBillsFirstPage ? (
                 <>
                   Cancelled bills credited to{" "}
                   <span className="font-mono">
-                    {matchedBillsQuery.data.mapping.phrase}
+                    {matchedBillsFirstPage.mapping.phrase}
                   </span>{" "}
                   →{" "}
                   <Badge variant="outline" className="text-xs">
-                    {matchedBillsQuery.data.mapping.category}
+                    {matchedBillsFirstPage.mapping.category}
                   </Badge>{" "}
-                  in the last {matchedBillsQuery.data.days} days.
+                  in the last {matchedBillsFirstPage.days} days.
                 </>
               ) : (
                 "Cancelled bills credited to this mapping in the trailing window."
@@ -2376,27 +2408,31 @@ export default function CancellationMappings() {
               Could not load matched bills.{" "}
               {(matchedBillsQuery.error as Error | undefined)?.message ?? ""}
             </div>
-          ) : matchedBillsQuery.data?.rows.length === 0 ? (
+          ) : matchedBillsAllRows.length === 0 && matchedBillsFirstPage ? (
             <div
               className="py-8 text-center text-sm text-muted-foreground"
               data-testid="dialog-matched-bills-empty"
             >
               No cancelled bills matched this mapping in the last{" "}
-              {matchedBillsQuery.data.days} days. The mapping is still
+              {matchedBillsFirstPage.days} days. The mapping is still
               active but unused — consider removing it if this stays at
               zero.
             </div>
-          ) : matchedBillsQuery.data ? (
+          ) : matchedBillsFirstPage ? (
             <div className="space-y-3">
               <div
                 className="text-xs text-muted-foreground"
                 data-testid="dialog-matched-bills-summary"
               >
-                Showing {matchedBillsQuery.data.rows.length} of{" "}
-                {matchedBillsQuery.data.totalCount} match
-                {matchedBillsQuery.data.totalCount === 1 ? "" : "es"}
-                {matchedBillsQuery.data.totalCount >
-                matchedBillsQuery.data.rows.length
+                Showing {matchedBillsAllRows.length} of{" "}
+                {matchedBillsFirstPage.totalCount ?? matchedBillsAllRows.length}{" "}
+                match
+                {(matchedBillsFirstPage.totalCount ??
+                  matchedBillsAllRows.length) === 1
+                  ? ""
+                  : "es"}
+                {(matchedBillsFirstPage.totalCount ?? 0) >
+                matchedBillsAllRows.length
                   ? " (most recent first)"
                   : ""}
                 .
@@ -2423,7 +2459,7 @@ export default function CancellationMappings() {
                     </tr>
                   </thead>
                   <tbody>
-                    {matchedBillsQuery.data.rows.map((b) => (
+                    {matchedBillsAllRows.map((b) => (
                       <tr
                         key={b.id}
                         className="border-t align-top"
@@ -2474,6 +2510,30 @@ export default function CancellationMappings() {
                   </tbody>
                 </table>
               </div>
+              {/* Task #928 — "Load more" pager. Visible whenever the
+                  service reported a `nextCursor` on the most recent
+                  page; clicking fetches the next page and appends it
+                  to the table. Disabled while the request is in
+                  flight so a double-click can't queue redundant
+                  fetches. The button hides itself once we hit the
+                  last page (no nextCursor). */}
+              {matchedBillsQuery.hasNextPage ? (
+                <div className="flex justify-center pt-1">
+                  <Button
+                    variant="outline"
+                    size="sm"
+                    onClick={() => {
+                      void matchedBillsQuery.fetchNextPage();
+                    }}
+                    disabled={matchedBillsQuery.isFetchingNextPage}
+                    data-testid="dialog-matched-bills-load-more"
+                  >
+                    {matchedBillsQuery.isFetchingNextPage
+                      ? "Loading…"
+                      : "Load more"}
+                  </Button>
+                </div>
+              ) : null}
             </div>
           ) : null}
         </DialogContent>

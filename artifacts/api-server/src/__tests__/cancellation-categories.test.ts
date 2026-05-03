@@ -211,16 +211,35 @@ vi.mock("@workspace/db", () => ({
         && upper.includes("LEFT JOIN AUTH_BRANCHES")
         && upper.includes("NOT EXISTS")
       ) {
-        // listMatchedBillsForMapping (Task #878). Params, in order:
-        //   [orgId, days, phraseLower, orgId(NOT EXISTS),
-        //    phraseLen(NOT EXISTS), limit]. The query uses the same
-        //   longest-wins attribution as getMappingUsageStats so we
-        //   reproduce it here against the in-memory mapping store.
+        // listMatchedBillsForMapping (Task #878 / #928). Params order:
+        //   without cursor: [orgId, days, phraseLower,
+        //                    orgId(NOT EXISTS), phraseLen, fetchLimit]
+        //   with cursor:    [orgId, days, phraseLower,
+        //                    cursorAt, cursorId,
+        //                    orgId(NOT EXISTS), phraseLen, fetchLimit]
+        // We detect the cursor variant by the presence of the
+        // `(B.CANCELLED_AT, B.ID) <` tuple comparison in the SQL text.
+        // The cursor variant also replaces `COUNT(*) OVER ()` with
+        // `NULL::bigint`, but the routing logic doesn't need that
+        // distinction — the service ignores `total_count` on cursor
+        // pages anyway.
+        const hasCursor = upper.includes("(B.CANCELLED_AT, B.ID) <");
         const orgId = Number(params[0]);
         const days = Number(params[1]);
         const phraseLower = String(params[2] ?? "").toLowerCase();
-        const phraseLen = Number(params[4]);
-        const limit = Number(params[5]);
+        let cursorAt: number | null = null;
+        let cursorId: number | null = null;
+        let phraseLen: number;
+        let limit: number;
+        if (hasCursor) {
+          cursorAt = Date.parse(String(params[3]));
+          cursorId = Number(params[4]);
+          phraseLen = Number(params[6]);
+          limit = Number(params[7]);
+        } else {
+          phraseLen = Number(params[4]);
+          limit = Number(params[5]);
+        }
         const cutoff = Date.now() - days * 24 * 60 * 60 * 1000;
         const longerMappings = store.rows.filter(
           (m) => m.org_id === orgId && m.phrase.length > phraseLen,
@@ -238,6 +257,15 @@ vi.mock("@workspace/db", () => ({
             return !longerMappings.some((m) =>
               lower.includes(m.phrase.toLowerCase()),
             );
+          })
+          .filter((b) => {
+            if (!hasCursor) return true;
+            const at = b.cancelled_at?.getTime() ?? 0;
+            // Tuple-style strict-less-than: older timestamp, or same
+            // timestamp with a smaller id.
+            if (at < cursorAt!) return true;
+            if (at === cursorAt!) return b.id < cursorId!;
+            return false;
           });
         matched.sort((a, b) => {
           const at = a.cancelled_at?.getTime() ?? 0;
@@ -256,7 +284,7 @@ vi.mock("@workspace/db", () => ({
             net_amount: b.net_amount,
             cancelled_at: b.cancelled_at?.toISOString() ?? null,
             cancellation_reason: b.cancellation_reason,
-            total_count: total,
+            total_count: hasCursor ? null : total,
           })),
         };
       }
@@ -1418,6 +1446,88 @@ describe("cancellation-categories", () => {
       expect(r!.rows.map((x) => x.id)).toEqual([newest.id, middle.id]);
       expect(r!.totalCount).toBe(3);
       expect(r!.limit).toBe(2);
+    });
+
+    it("paginates with a cursor and returns nextCursor when more rows remain (Task #928)", async () => {
+      const m = await createMapping({
+        orgId: 7,
+        phrase: "walked out",
+        category: "walked_out",
+      });
+      // Five matches; two pages of 2 then a final page of 1.
+      const a = seedBill({ orgId: 7, reason: "PT walked out 1", cancelledDaysAgo: 1 });
+      const b = seedBill({ orgId: 7, reason: "PT walked out 2", cancelledDaysAgo: 2 });
+      const c = seedBill({ orgId: 7, reason: "PT walked out 3", cancelledDaysAgo: 3 });
+      const d = seedBill({ orgId: 7, reason: "PT walked out 4", cancelledDaysAgo: 4 });
+      const e = seedBill({ orgId: 7, reason: "PT walked out 5", cancelledDaysAgo: 5 });
+
+      // Page 1: no cursor → totalCount populated, nextCursor set.
+      const p1 = await listMatchedBillsForMapping({
+        orgId: 7,
+        mappingId: m.id,
+        limit: 2,
+      });
+      expect(p1!.rows.map((x) => x.id)).toEqual([a.id, b.id]);
+      expect(p1!.totalCount).toBe(5);
+      expect(p1!.nextCursor).toBeTruthy();
+
+      // Page 2: pass nextCursor → next 2 rows, totalCount null.
+      const p2 = await listMatchedBillsForMapping({
+        orgId: 7,
+        mappingId: m.id,
+        limit: 2,
+        cursor: p1!.nextCursor!,
+      });
+      expect(p2!.rows.map((x) => x.id)).toEqual([c.id, d.id]);
+      expect(p2!.totalCount).toBeNull();
+      expect(p2!.nextCursor).toBeTruthy();
+
+      // Page 3: final page → no nextCursor.
+      const p3 = await listMatchedBillsForMapping({
+        orgId: 7,
+        mappingId: m.id,
+        limit: 2,
+        cursor: p2!.nextCursor!,
+      });
+      expect(p3!.rows.map((x) => x.id)).toEqual([e.id]);
+      expect(p3!.totalCount).toBeNull();
+      expect(p3!.nextCursor).toBeNull();
+    });
+
+    it("nextCursor is null when the first page is also the last (Task #928)", async () => {
+      const m = await createMapping({
+        orgId: 7,
+        phrase: "walked out",
+        category: "walked_out",
+      });
+      seedBill({ orgId: 7, reason: "PT walked out", cancelledDaysAgo: 1 });
+      const r = await listMatchedBillsForMapping({
+        orgId: 7,
+        mappingId: m.id,
+        limit: 10,
+      });
+      expect(r!.rows).toHaveLength(1);
+      expect(r!.totalCount).toBe(1);
+      expect(r!.nextCursor).toBeNull();
+    });
+
+    it("treats a malformed cursor as the start of the list (Task #928)", async () => {
+      const m = await createMapping({
+        orgId: 7,
+        phrase: "walked out",
+        category: "walked_out",
+      });
+      seedBill({ orgId: 7, reason: "PT walked out A", cancelledDaysAgo: 1 });
+      seedBill({ orgId: 7, reason: "PT walked out B", cancelledDaysAgo: 2 });
+      const r = await listMatchedBillsForMapping({
+        orgId: 7,
+        mappingId: m.id,
+        cursor: "not-a-real-cursor",
+      });
+      // Malformed cursor → service drops the cursor filter and runs the
+      // first-page query, including the COUNT.
+      expect(r!.rows).toHaveLength(2);
+      expect(r!.totalCount).toBe(2);
     });
 
     it("clamps absurd days/limit inputs to safe bounds", async () => {

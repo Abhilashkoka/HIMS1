@@ -1000,7 +1000,22 @@ export interface MatchedBillRow {
 export interface MatchedBillsResult {
   mapping: { id: number; phrase: string; category: string };
   rows: MatchedBillRow[];
-  totalCount: number;
+  /**
+   * Total number of matches in the trailing window, ignoring the
+   * cursor. Computed only on the first page (when no cursor is
+   * supplied) — subsequent "Load more" pages return `null` here so
+   * we don't pay for a redundant COUNT on every page. The UI keeps
+   * the value from the first response and reuses it for the
+   * "Showing N of M" label.
+   */
+  totalCount: number | null;
+  /**
+   * Opaque cursor to fetch the next page, or `null` when the current
+   * page is the last one. Format is `${cancelled_at}|${id}` of the
+   * last row returned — callers should treat it as opaque and pass
+   * it back verbatim. Task #928.
+   */
+  nextCursor: string | null;
   days: number;
   limit: number;
 }
@@ -1010,11 +1025,42 @@ const MATCHED_BILLS_MAX_DAYS = UNMAPPED_MAX_DAYS;
 const MATCHED_BILLS_DEFAULT_LIMIT = 100;
 const MATCHED_BILLS_MAX_LIMIT = 500;
 
+/**
+ * Parse an opaque page cursor produced by {@link listMatchedBillsForMapping}.
+ * Returns `null` for invalid input — callers treat that as "start from
+ * the beginning" rather than a 4xx so a stale/corrupt cursor degrades
+ * gracefully (matches how saved-views' polling cursors are handled).
+ */
+function parseMatchedBillsCursor(
+  raw: string | undefined | null,
+): { cancelledAt: string; id: number } | null {
+  if (raw === undefined || raw === null) return null;
+  const s = String(raw);
+  const idx = s.lastIndexOf("|");
+  if (idx <= 0 || idx === s.length - 1) return null;
+  const cancelledAt = s.slice(0, idx);
+  const id = Number(s.slice(idx + 1));
+  if (!Number.isInteger(id) || id <= 0) return null;
+  // Sanity check the timestamp is parseable; we pass it through to
+  // Postgres as a string anyway but a malformed value would cause a
+  // SQL error, and we'd rather bail to "start from the top" early.
+  if (!Number.isFinite(Date.parse(cancelledAt))) return null;
+  return { cancelledAt, id };
+}
+
 export async function listMatchedBillsForMapping(opts: {
   orgId: number;
   mappingId: number;
   days?: number;
   limit?: number;
+  /**
+   * Task #928 — opaque cursor from a previous response's
+   * `nextCursor`. When omitted, returns the first page along with
+   * `totalCount` for the "Showing N of M" label. When provided,
+   * returns the following page (rows strictly older than the cursor
+   * row) and skips the COUNT.
+   */
+  cursor?: string | null;
 }): Promise<MatchedBillsResult | null> {
   await bootstrapCancellationCategoryMappings();
   if (!patientBillsColumnsEnsured) {
@@ -1058,13 +1104,37 @@ export async function listMatchedBillsForMapping(opts: {
   // memory matcher skips zero-length `phraseLower` entries.
   const phraseLower = String(mapping.phrase).toLowerCase();
   if (phraseLower.length === 0) {
-    return { mapping, rows: [], totalCount: 0, days, limit };
+    return {
+      mapping,
+      rows: [],
+      totalCount: opts.cursor ? null : 0,
+      nextCursor: null,
+      days,
+      limit,
+    };
   }
   const phraseLen = phraseLower.length;
 
-  // Single round-trip: rows + total via COUNT(*) OVER (). Longest-wins
-  // attribution lives in the NOT EXISTS subquery — strictly `>`, never
-  // `>=`, so this mapping itself doesn't disqualify its own bills.
+  // Task #928 — cursor-based pagination. Cursor encodes the
+  // (cancelled_at, id) of the last row from the previous page so we
+  // page strictly *older* than that boundary, matching the
+  // ORDER BY cancelled_at DESC, id DESC. We fetch `limit + 1` rows
+  // to detect whether a further page exists without a second COUNT.
+  // The `totalCount` window function only runs on the first page;
+  // subsequent pages return `totalCount: null` and the UI keeps the
+  // value from the first response.
+  const cursor = parseMatchedBillsCursor(opts.cursor ?? null);
+  const cursorClause = cursor
+    ? sql`AND (b.cancelled_at, b.id) < (${cursor.cancelledAt}::timestamptz, ${cursor.id}::int)`
+    : sql``;
+  const totalCountSelect = cursor
+    ? sql`NULL::bigint AS total_count`
+    : sql`COUNT(*) OVER () AS total_count`;
+  const fetchLimit = limit + 1;
+
+  // Longest-wins attribution lives in the NOT EXISTS subquery —
+  // strictly `>`, never `>=`, so this mapping itself doesn't
+  // disqualify its own bills.
   const rowsRes = (await db.execute(sql`
     SELECT
       b.id,
@@ -1074,7 +1144,7 @@ export async function listMatchedBillsForMapping(opts: {
       b.net_amount::text     AS net_amount,
       b.cancelled_at::text   AS cancelled_at,
       b.cancellation_reason,
-      COUNT(*) OVER ()       AS total_count
+      ${totalCountSelect}
     FROM patient_bills b
     LEFT JOIN auth_branches br ON br.id = b.branch_id
     WHERE b.org_id = ${opts.orgId}
@@ -1083,6 +1153,7 @@ export async function listMatchedBillsForMapping(opts: {
       AND b.cancelled_at >= NOW() - (${days}::int * INTERVAL '1 day')
       AND b.cancellation_reason IS NOT NULL
       AND POSITION(${phraseLower} IN LOWER(b.cancellation_reason)) > 0
+      ${cursorClause}
       AND NOT EXISTS (
         SELECT 1
         FROM cancellation_category_mappings m2
@@ -1091,7 +1162,7 @@ export async function listMatchedBillsForMapping(opts: {
           AND POSITION(LOWER(m2.phrase) IN LOWER(b.cancellation_reason)) > 0
       )
     ORDER BY b.cancelled_at DESC, b.id DESC
-    LIMIT ${limit}
+    LIMIT ${fetchLimit}
   `)) as unknown as {
     rows: {
       id: number;
@@ -1101,15 +1172,25 @@ export async function listMatchedBillsForMapping(opts: {
       net_amount: string | null;
       cancelled_at: string | null;
       cancellation_reason: string | null;
-      total_count: number | string;
+      total_count: number | string | null;
     }[];
   };
 
-  const totalCount =
-    rowsRes.rows.length === 0
-      ? 0
-      : Number(rowsRes.rows[0]!.total_count) || 0;
-  const rows: MatchedBillRow[] = rowsRes.rows.map((r) => ({
+  const fetched = rowsRes.rows;
+  const hasMore = fetched.length > limit;
+  const pageRows = hasMore ? fetched.slice(0, limit) : fetched;
+
+  let totalCount: number | null;
+  if (cursor) {
+    totalCount = null;
+  } else {
+    totalCount =
+      fetched.length === 0
+        ? 0
+        : Number(fetched[0]!.total_count) || 0;
+  }
+
+  const rows: MatchedBillRow[] = pageRows.map((r) => ({
     id: Number(r.id),
     billNumber: r.bill_number,
     branchId: r.branch_id == null ? null : Number(r.branch_id),
@@ -1119,6 +1200,15 @@ export async function listMatchedBillsForMapping(opts: {
     cancellationReason: r.cancellation_reason,
   }));
 
+  // Build the cursor from the last row we kept. Empty pages → null
+  // (nothing to page past). The cursor is opaque to callers; format
+  // documented on the return type.
+  const last = pageRows[pageRows.length - 1];
+  const nextCursor =
+    hasMore && last && last.cancelled_at
+      ? `${last.cancelled_at}|${Number(last.id)}`
+      : null;
+
   return {
     mapping: {
       id: Number(mapping.id),
@@ -1127,6 +1217,7 @@ export async function listMatchedBillsForMapping(opts: {
     },
     rows,
     totalCount,
+    nextCursor,
     days,
     limit,
   };
