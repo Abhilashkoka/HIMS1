@@ -3,6 +3,7 @@ import * as React from "react";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import { authFetch } from "@/lib/authFetch";
 import { SharedViewOverflowEditorBubble } from "@/components/admin/SharedViewOverflowEditorBubble";
+import { useCachedImageSrc } from "@/hooks/useCachedImageSrc";
 import { useAuth } from "@/contexts/AuthContext";
 import { useToast } from "@/hooks/use-toast";
 import { ToastAction } from "@/components/ui/toast";
@@ -682,6 +683,22 @@ function defaultPayloadFor(eventType: string): Record<string, unknown> {
 
 function defaultPayloadJsonFor(eventType: string): string {
   return JSON.stringify(defaultPayloadFor(eventType), null, 2);
+}
+
+// Wrapper around `<img>` that warms an in-memory image cache so chip-
+// row photos paint instantly on revisits (Task #927). Extracted because
+// hooks can't be called inside the `liveEditors.map(...)` callback.
+function CachedEditorAvatarImg({ url }: { url: string }) {
+  const src = useCachedImageSrc(url);
+  return (
+    <img
+      src={src ?? url}
+      alt=""
+      aria-hidden="true"
+      referrerPolicy="no-referrer"
+      className="h-full w-full object-cover"
+    />
+  );
 }
 
 function BranchCell({ branchId, branches }: { branchId: number | null; branches: Branch[] }) {
@@ -15197,13 +15214,7 @@ export default function WebhookSubscriptions() {
                                 title={titleText}
                               >
                                 {avatarUrl ? (
-                                  <img
-                                    src={avatarUrl}
-                                    alt=""
-                                    aria-hidden="true"
-                                    referrerPolicy="no-referrer"
-                                    className="h-full w-full object-cover"
-                                  />
+                                  <CachedEditorAvatarImg url={avatarUrl} />
                                 ) : (
                                   editorInitials(editor.actorName)
                                 )}
