@@ -520,6 +520,51 @@ describe("Task #306: per-user webhook default view", () => {
       expect([200, 204]).toContain(r.status);
     });
   });
+
+  // Task #463: Task #354 added Branch and Event-count column sorts to the
+  // Active subscriptions table on top of the existing Storage / URL sorts.
+  // Task #410 fixed the shared-views allow-list for both new sorts and
+  // covered them with a round-trip test in
+  // `webhook-saved-views-shared.integration.test.ts`, but the personal
+  // default-view normalize was only updated for `branch_*` — `events_*`
+  // was silently dropped to null on PUT, so an admin who set their default
+  // while sorted by Event count landed on the table's fallback sort the
+  // next time they opened the page on a fresh device. Round-trip both
+  // `branch_*` and `events_*` through PUT (save) -> GET (reload on a
+  // second device) so a future trim of `VALID_SORTS` fails loudly here.
+  it("Branch and Events default-view sorts round-trip through PUT -> GET", async () => {
+    const sorts = ["branch_asc", "branch_desc", "events_asc", "events_desc"] as const;
+
+    for (const subSort of sorts) {
+      // Start clean so each iteration's GET reflects this iteration's PUT
+      // and not a leftover row from an earlier loop.
+      await exec(sql`
+        DELETE FROM webhook_default_views
+        WHERE org_id = ${ORG_ID} AND user_id = ${userAId}
+      `);
+
+      const put = await request()
+        .put("/api/public-api/webhooks/default-view")
+        .set("Authorization", `Bearer ${userATokenLaptop}`)
+        .send({
+          subSort,
+          minMb: "",
+          minRows: "",
+          subUrlQuery: "",
+          pageSize: 25,
+        });
+      expect(put.status).toBe(200);
+      expect(put.body.view?.subSort, `PUT must preserve ${subSort}`).toBe(subSort);
+
+      // Re-read from a different session for the same admin — this is the
+      // "open the Webhooks page on a new device" path the bug describes.
+      const get = await request()
+        .get("/api/public-api/webhooks/default-view")
+        .set("Authorization", `Bearer ${userATokenTablet}`);
+      expect(get.status).toBe(200);
+      expect(get.body.view?.subSort, `GET must restore ${subSort}`).toBe(subSort);
+    }
+  });
 });
 
 /**

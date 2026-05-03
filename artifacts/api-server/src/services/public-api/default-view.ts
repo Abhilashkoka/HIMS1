@@ -178,11 +178,22 @@ export interface DefaultViewWithMeta {
   deviceLabel: string | null;
 }
 
+// Task #463: keep this allow-list in lockstep with the Active subscriptions
+// table's sort options on the client (`WebhookSubscriptions.tsx`). Task #354
+// added Branch and Event-count column sorts; the shared-views normalize was
+// updated for both in Task #410, but this personal-default normalize was
+// only updated for `branch_*`. The result was that an admin who set their
+// per-account default while sorted by Event count would land on the table's
+// fallback sort the next time they opened the page on a fresh device,
+// because the server silently dropped `events_*` to null on PUT. Adding the
+// values here closes that gap; the round-trip integration test guards
+// against a future trim re-introducing the regression.
 const VALID_SORTS = new Set([
   "bytes_desc", "bytes_asc",
   "rows_desc", "rows_asc",
   "url_asc", "url_desc",
   "branch_asc", "branch_desc",
+  "events_asc", "events_desc",
 ]);
 
 const VALID_PAGE_SIZES = new Set([10, 25, 50, 100]);
