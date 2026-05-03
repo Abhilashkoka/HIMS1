@@ -102,9 +102,11 @@ import vcRouter from "./vc";
 import vcPublicRouter from "./vc-public";
 import vcPortalAuthPublicRouter from "./vc-portal-auth-public";
 import physioRouter, { physioSettingsRouter } from "./physio";
+import mchRouter, { mchSettingsRouter } from "./mch";
 import { moduleGate } from "../middleware/module-gate";
 import { vcFeatureGuard } from "../middleware/vc-feature-guard";
 import { physioFeatureGuard } from "../middleware/physio-feature-guard";
+import { mchFeatureGuard } from "../middleware/mch-feature-guard";
 
 const router: IRouter = Router();
 
@@ -155,6 +157,14 @@ router.use(vcRouter);
 router.use(physioSettingsRouter);
 router.use("/physio", physioFeatureGuard);
 router.use(physioRouter);
+
+// Mother & Child Care (MCH). Same pattern as physio: settings router
+// is mounted OUTSIDE the gate so Org Admins can re-enable the module
+// while it is disabled. The generic moduleGate (`/api/mch/*`) is
+// inherited from MODULE_REGISTRY auto-wiring.
+router.use(mchSettingsRouter);
+router.use("/mch", mchFeatureGuard);
+router.use(mchRouter);
 
 router.use(moduleGate);
 router.use(casesRouter);

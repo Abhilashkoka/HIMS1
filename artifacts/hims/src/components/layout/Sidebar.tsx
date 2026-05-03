@@ -32,6 +32,7 @@ import {
   ChevronDown,
   ChevronRight,
   Video,
+  Heart,
   X,
 } from "lucide-react";
 import { useState } from "react";
@@ -157,6 +158,24 @@ const navigation: NavItem[] = [
       { i18nKey: "nav.physioDashboard", name: "Dashboard", href: "/physio" },
       { i18nKey: "nav.physioReferrals", name: "Referrals", href: "/physio/referrals" },
       { i18nKey: "nav.physioEpisodes", name: "Care Episodes", href: "/physio/episodes" },
+    ],
+  },
+  // Mother & Child Care (MCH). Sub-items are rendered for everyone with
+  // module access; per-user RBAC further hides screens that the caller's
+  // role isn't granted (e.g. pediatricians don't see fertility/ANC entries).
+  {
+    i18nKey: "nav.mch", name: "Mother & Child", href: "/mch", icon: Heart,
+    children: [
+      { i18nKey: "nav.mchDashboard", name: "Dashboard", href: "/mch" },
+      { i18nKey: "nav.mchCouples", name: "Couples", href: "/mch/couples" },
+      { i18nKey: "nav.mchCycles", name: "Fertility Cycles", href: "/mch/fertility-cycles" },
+      { i18nKey: "nav.mchPregnancies", name: "Pregnancies", href: "/mch/pregnancies" },
+      { i18nKey: "nav.mchAnc", name: "ANC Visits", href: "/mch/anc" },
+      { i18nKey: "nav.mchLabor", name: "Labor & Delivery", href: "/mch/labor" },
+      { i18nKey: "nav.mchNewborns", name: "Newborns", href: "/mch/newborns" },
+      { i18nKey: "nav.mchNicu", name: "NICU", href: "/mch/nicu" },
+      { i18nKey: "nav.mchPediatrics", name: "Pediatric Visits", href: "/mch/pediatrics" },
+      { i18nKey: "nav.mchVaccinations", name: "Vaccinations", href: "/mch/vaccinations" },
     ],
   },
   { i18nKey: "nav.billing", name: "Billing", href: "/billing", icon: CreditCard },

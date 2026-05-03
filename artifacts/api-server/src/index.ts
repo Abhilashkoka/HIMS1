@@ -101,6 +101,12 @@ bootstrapVcTables().catch(e => console.error("[VC] Bootstrap failed:", e));
 import("./services/physio/bootstrap").then(({ bootstrapPhysioTables }) => {
   bootstrapPhysioTables().catch(e => console.error("[Physio] Bootstrap failed:", e));
 }).catch(e => console.error("[Physio] Bootstrap import failed:", e));
+import("./services/mch/bootstrap").then(({ bootstrapMchTables }) => {
+  bootstrapMchTables()
+    .then(() => import("./seed/mch-seed"))
+    .then(({ seedMch }) => seedMch())
+    .catch(e => console.error("[MCH] Bootstrap/seed failed:", e));
+}).catch(e => console.error("[MCH] Bootstrap import failed:", e));
 import("./services/vc/postSessionPipeline").then(({ registerPostSessionPipeline }) => {
   registerPostSessionPipeline();
 }).catch(e => console.error("[VC PostSession] register failed:", e));

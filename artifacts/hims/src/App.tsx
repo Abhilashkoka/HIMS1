@@ -47,6 +47,12 @@ import PhysioReferralDetail from "@/pages/physio/PhysioReferralDetail";
 import PhysioEpisodes from "@/pages/physio/PhysioEpisodes";
 import PhysioEpisodeDetail from "@/pages/physio/PhysioEpisodeDetail";
 import PhysioReports from "@/pages/physio/PhysioReports";
+import MchDashboard from "@/pages/mch/MchDashboard";
+import MchCouples from "@/pages/mch/MchCouples";
+import MchPregnancies from "@/pages/mch/MchPregnancies";
+import MchNicu from "@/pages/mch/MchNicu";
+import MchVaccinations from "@/pages/mch/MchVaccinations";
+import MchPlaceholder from "@/pages/mch/MchPlaceholder";
 import Consultation from "@/pages/Consultation";
 import Pathology from "@/pages/Pathology";
 import Radiology from "@/pages/Radiology";
@@ -194,6 +200,29 @@ function ProtectedRoutes() {
             <Route path="/physio/episodes" component={PhysioEpisodes} />
             <Route path="/physio/episodes/:id" component={PhysioEpisodeDetail} />
             <Route path="/physio/reports" component={PhysioReports} />
+            <Route path="/mch" component={MchDashboard} />
+            <Route path="/mch/couples" component={MchCouples} />
+            <Route path="/mch/fertility-cycles">
+              {() => <MchPlaceholder title="Fertility Cycles" description="IUI / IVF / ICSI / FET cycle tracking. Stimulation monitoring, embryology, and outcome capture flows ship in Phase 2." />}
+            </Route>
+            <Route path="/mch/embryology">
+              {() => <MchPlaceholder title="Embryology Lab" description="Oocyte retrieval, fertilization, embryo grading, and cryopreservation inventory. Live API; UI ships in Phase 2." />}
+            </Route>
+            <Route path="/mch/pregnancies" component={MchPregnancies} />
+            <Route path="/mch/anc">
+              {() => <MchPlaceholder title="ANC Visits" description="Trimester-based antenatal visits with auto-investigation templates. Per-pregnancy ANC view is reachable from the Pregnancies list; cross-patient ANC dashboard ships in Phase 2." />}
+            </Route>
+            <Route path="/mch/labor">
+              {() => <MchPlaceholder title="Labor & Delivery" description="Active labor list, partograph, and delivery records. Live API; partograph charting UI ships in Phase 2." />}
+            </Route>
+            <Route path="/mch/newborns">
+              {() => <MchPlaceholder title="Newborns" description="Birth records, APGAR, neonatal handover. Live API; richer UI ships in Phase 2." />}
+            </Route>
+            <Route path="/mch/nicu" component={MchNicu} />
+            <Route path="/mch/pediatrics">
+              {() => <MchPlaceholder title="Pediatric Visits" description="Well-child visits, growth charts, milestones. Live API; growth-chart UI ships in Phase 2." />}
+            </Route>
+            <Route path="/mch/vaccinations" component={MchVaccinations} />
             <Route path="/finance" component={Finance} />
             <Route path="/financial-reports" component={FinancialReports} />
             <Route path="/blood-bank" component={BloodBank} />

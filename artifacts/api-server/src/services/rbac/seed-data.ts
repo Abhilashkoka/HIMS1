@@ -298,6 +298,47 @@ export const RBAC_STRUCTURE: SeedModule[] = [
       t("physio_module", "Module Toggles", 1),
     ]),
   ]},
+  // Mother & Child Care (MCH) — fertility → pregnancy → delivery → NICU → pediatrics.
+  // Screen-level RBAC enforces sub-scope: fertility roles see fertility/anc/delivery
+  // screens; pediatrician/neonatologist roles see neonatal+pediatrics screens only.
+  { module_key: "mch", module_name: "Mother & Child Care", icon: "👶", display_order: 15, screens: [
+    s("mch_dashboard", "MCH Dashboard", "/mch", 1, [
+      t("mch_overview", "Overview", 1), t("mch_high_risk", "High Risk", 2),
+    ]),
+    s("mch_couples", "Couples (Fertility)", "/mch/couples", 2, [
+      t("mch_couples_active", "Active", 1), t("mch_couples_intake", "Intake", 2),
+    ]),
+    s("mch_cycles", "Fertility Cycles", "/mch/fertility-cycles", 3, [
+      t("mch_cycles_active", "Active", 1), t("mch_cycles_history", "History", 2),
+    ]),
+    s("mch_embryology", "Embryology Lab", "/mch/embryology", 4, [
+      t("mch_emb_lab", "Lab Records", 1), t("mch_emb_cryo", "Cryopreservation", 2),
+    ]),
+    s("mch_pregnancies", "Pregnancies", "/mch/pregnancies", 5, [
+      t("mch_preg_active", "Active", 1), t("mch_preg_high_risk", "High Risk", 2),
+    ]),
+    s("mch_anc", "ANC Visits", "/mch/anc", 6, [
+      t("mch_anc_due", "Due", 1), t("mch_anc_history", "History", 2),
+    ]),
+    s("mch_labor", "Labor & Delivery", "/mch/labor", 7, [
+      t("mch_labor_active", "Active Labor", 1), t("mch_labor_partograph", "Partograph", 2),
+    ]),
+    s("mch_newborns", "Newborns", "/mch/newborns", 8, [
+      t("mch_nb_recent", "Recent", 1), t("mch_nb_handover", "Handover", 2),
+    ]),
+    s("mch_nicu", "NICU", "/mch/nicu", 9, [
+      t("mch_nicu_active", "Admitted", 1), t("mch_nicu_vitals", "Vitals Charts", 2),
+    ]),
+    s("mch_pediatrics", "Pediatric Visits", "/mch/pediatrics", 10, [
+      t("mch_ped_well_child", "Well-Child", 1), t("mch_ped_growth", "Growth Charts", 2),
+    ]),
+    s("mch_vaccinations", "Vaccinations", "/mch/vaccinations", 11, [
+      t("mch_vac_due", "Due", 1), t("mch_vac_given", "Given", 2),
+    ]),
+    s("mch_settings", "MCH Settings", "/mch/settings", 12, [
+      t("mch_module_toggles", "Module Toggles", 1), t("mch_templates", "Templates", 2),
+    ]),
+  ]},
   { module_key: "vc", module_name: "Virtual Consultation", icon: "📹", display_order: 13, screens: [
     s("vc_dashboard", "VC Dashboard", "/vc", 1, [
       t("vc_today", "Today's Consults", 1), t("vc_kpis", "KPIs", 2), t("vc_alerts", "Alerts", 3),
@@ -462,6 +503,27 @@ export const SYSTEM_ROLES_SEED: SeedRole[] = [
     grant_modules: ["physio"], actions: ["view", "create", "edit", "approve", "export", "void", "configure"] },
   { role_key: "physio_assistant", role_name: "Physio Assistant", description: "Read-only access to physio sessions, assessments and HEP for assistive support.", is_system_role: true, color: "#6EE7B7",
     grant_screens: { physio: ["physio_sessions", "physio_assessments", "physio_hep"] }, actions: ["view"] },
+
+  // ── Mother & Child Care (MCH) addon roles ──
+  // Auto-activation by specialty is handled in /auth/permissions: when a
+  // doctor's department contains "Fertility", "Obstetrics & Gynecology",
+  // or "Pediatrics/Neonatology", the user is auto-tagged with the
+  // appropriate scope (fertility / anc_delivery / neonatal_pediatrics).
+  { role_key: "fertility_specialist", role_name: "Fertility Specialist (IVF)", description: "End-to-end fertility care: couples intake, IUI/IVF cycles, embryology, cryopreservation, and onward pregnancy/ANC handover.", is_system_role: true, color: "#EC4899",
+    grant_screens: { mch: ["mch_dashboard", "mch_couples", "mch_cycles", "mch_embryology", "mch_pregnancies", "mch_anc"] }, actions: ["view", "create", "edit", "approve", "export"] },
+  { role_key: "embryologist", role_name: "Embryologist", description: "Embryology lab records, oocyte/embryo grading, cryopreservation inventory.", is_system_role: true, color: "#F472B6",
+    grant_screens: { mch: ["mch_embryology", "mch_cycles"] }, actions: ["view", "create", "edit"] },
+  { role_key: "gynecologist_obstetrician", role_name: "Gynecologist / Obstetrician", description: "ANC visits, investigations, labor & delivery, partograph, newborn handover.", is_system_role: true, color: "#A855F7",
+    grant_screens: { mch: ["mch_dashboard", "mch_pregnancies", "mch_anc", "mch_labor", "mch_newborns", "mch_couples", "mch_cycles"] }, actions: ["view", "create", "edit", "approve", "export"] },
+  // Pediatrician / Neonatologist scope: explicitly excludes fertility & ANC.
+  { role_key: "pediatrician", role_name: "Pediatrician", description: "Newborn care, NICU, well-child visits, growth, vaccinations. No fertility/ANC scope.", is_system_role: true, color: "#3B82F6",
+    grant_screens: { mch: ["mch_newborns", "mch_nicu", "mch_pediatrics", "mch_vaccinations"] }, actions: ["view", "create", "edit", "approve", "export"] },
+  { role_key: "neonatologist", role_name: "Neonatologist", description: "NICU-focused neonatal intensive care.", is_system_role: true, color: "#2563EB",
+    grant_screens: { mch: ["mch_newborns", "mch_nicu"] }, actions: ["view", "create", "edit", "approve"] },
+  { role_key: "nicu_nurse", role_name: "NICU Nurse", description: "NICU vitals charting and feed/output records.", is_system_role: true, color: "#60A5FA",
+    grant_screens: { mch: ["mch_nicu"] }, actions: ["view", "create", "edit"] },
+  { role_key: "mch_coordinator", role_name: "MCH Coordinator", description: "Cross-phase MCH coordinator: schedules ANC visits, vaccinations, follow-ups.", is_system_role: true, color: "#F59E0B",
+    grant_modules: ["mch"], actions: ["view", "create", "edit", "export"] },
 
   // VC overlays for existing clinical roles are NOT modeled as separate
   // roles — per spec §9, the existing `doctor` and `receptionist` roles
