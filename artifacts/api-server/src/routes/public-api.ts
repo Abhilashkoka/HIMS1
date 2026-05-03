@@ -25,6 +25,11 @@ import path from "path";
 import { db } from "@workspace/db";
 import { sql } from "drizzle-orm";
 import { requireAuth, requireRole } from "../middleware/auth";
+import {
+  getAuthorDigestPreference,
+  setAuthorDigestPreference,
+  type AuthorDigestFrequency,
+} from "../services/public-api/saved-views-author-digest";
 import { requireApiKey, requireScope } from "../middleware/api-key";
 import { requireUserBranchId, resolveRequestBranchScope } from "../lib/branch-scope";
 import { parseDateRangeQuery, parseDateFieldQuery } from "../lib/iso-date-range";
@@ -1010,6 +1015,53 @@ router.put(
     });
     res.json({ notifyOnHide: body.notifyOnHide });
   }
+);
+
+// Per-author opt-in for the daily/weekly hide-notification digest
+// (Task #462). Returns the caller's current preference plus the
+// derived `lastSentAt` / `lastPeriodId` so the UI can show "last
+// digest sent X ago, next one in Y". User-scoped — there is no
+// admin override here because the digest is the author's personal
+// inbox preference, parallel to the per-chip notify_on_hide
+// toggle but rolled up across every chip they own.
+router.get(
+  "/public-api/webhooks/saved-views/hide-digest-preference",
+  requireAuth,
+  requireRole("org_admin", "super_admin", "branch_admin"),
+  async (req, res) => {
+    const userId = userIdOf(req);
+    if (userId == null) { res.status(401).json({ error: "no_user" }); return; }
+    const pref = await getAuthorDigestPreference(userId);
+    res.json({ preference: pref });
+  },
+);
+
+router.put(
+  "/public-api/webhooks/saved-views/hide-digest-preference",
+  requireAuth,
+  requireRole("org_admin", "super_admin", "branch_admin"),
+  async (req, res) => {
+    const userId = userIdOf(req);
+    if (userId == null) { res.status(401).json({ error: "no_user" }); return; }
+    const body = req.body ?? {};
+    const patch: { enabled?: boolean; frequency?: AuthorDigestFrequency } = {};
+    if (body.enabled !== undefined) {
+      if (typeof body.enabled !== "boolean") {
+        res.status(400).json({ error: "enabled_must_be_boolean" });
+        return;
+      }
+      patch.enabled = body.enabled;
+    }
+    if (body.frequency !== undefined) {
+      if (body.frequency !== "daily" && body.frequency !== "weekly") {
+        res.status(400).json({ error: "frequency_invalid" });
+        return;
+      }
+      patch.frequency = body.frequency;
+    }
+    const pref = await setAuthorDigestPreference(userId, patch);
+    res.json({ preference: pref });
+  },
 );
 
 // Bulk reorder for the caller's pinned shared chips (Task #319). The

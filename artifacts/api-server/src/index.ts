@@ -22,6 +22,7 @@ import {
   startSharedViewPresenceSweeper,
 } from "./services/public-api/saved-views";
 import { startSharedViewHideDigestScheduler } from "./services/public-api/saved-views-hide-digest";
+import { startAuthorHideDigestScheduler } from "./services/public-api/saved-views-author-digest";
 import { startUndoStagingJanitor } from "./services/public-api/undo-staging-janitor";
 import { shutdownPresenceBus } from "./realtime/presenceBus";
 import { shutdownSharedViewEventsBus } from "./realtime/sharedViewEventsBus";
@@ -40,6 +41,11 @@ startWebhookDeliveryBodyPurger();
 startSharedViewEventsPurger();
 startSharedViewPresenceSweeper();
 startSharedViewHideDigestScheduler();
+// Task #462 — daily/weekly opt-in rollup digest for chip authors who
+// went offline for the per-event burst (the immediate digest above
+// only catches "live" authors). Hourly tick; per-author preference
+// + watermark gate decides who actually gets emailed.
+startAuthorHideDigestScheduler();
 // Task #675: single shared janitor that periodically deletes expired
 // rows from BOTH undo-staging tables on the WebhookSubscriptions page
 // (`webhook_default_view_undo_staging` + `webhook_shared_view_unhide_undo_staging`).
