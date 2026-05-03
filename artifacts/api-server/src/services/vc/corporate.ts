@@ -124,10 +124,67 @@ async function generateUniqueCompanyCode(corporateName: string, attempts = 5): P
 }
 
 export async function listCorporatePlans(orgId: number) {
-  return db
-    .select()
-    .from(vcCorporatePlansTable)
-    .where(eq(vcCorporatePlansTable.orgId, orgId));
+  // Returns plan rows enriched with `seatsEnrolled` (active employees)
+  // and `lastInvoiceMonth` (most recent billingMonth) so the admin UI
+  // can show seat utilisation + last invoice month at a glance without
+  // an N+1 round-trip per plan.
+  const rows = await db.execute(sql`
+    SELECT p.*,
+           COALESCE(e.c, 0)::int AS seats_enrolled,
+           i.last_invoice_month AS last_invoice_month
+      FROM vc_corporate_plans p
+      LEFT JOIN (
+        SELECT corporate_plan_id, COUNT(*) AS c
+          FROM vc_corporate_employees
+         WHERE status = 'active'
+         GROUP BY corporate_plan_id
+      ) e ON e.corporate_plan_id = p.id
+      LEFT JOIN (
+        SELECT corporate_plan_id, MAX(billing_month) AS last_invoice_month
+          FROM vc_corporate_invoices
+         GROUP BY corporate_plan_id
+      ) i ON i.corporate_plan_id = p.id
+     WHERE p.org_id = ${orgId}
+     ORDER BY p.created_at DESC NULLS LAST, p.id DESC
+  `);
+  type Row = Record<string, unknown> & {
+    id: number;
+    contract_code: string;
+    corporate_name: string;
+    seats_purchased: number;
+    seats_enrolled: number;
+    last_invoice_month: string | null;
+  };
+  const list = (rows as unknown as { rows: Row[] }).rows;
+  return list.map((r) => ({
+    id: Number(r.id),
+    contractCode: r.contract_code,
+    corporateName: r.corporate_name,
+    contactName: r["contact_name"] ?? null,
+    contactEmail: r["contact_email"] ?? null,
+    contactPhone: r["contact_phone"] ?? null,
+    gstin: r["gstin"] ?? null,
+    billingAddress: r["billing_address"] ?? null,
+    billingModel: r["billing_model"],
+    visitsPerEmployeePerMonth: r["visits_per_employee_per_month"] ?? null,
+    maxEmployees: r["max_employees"] ?? null,
+    perVisitRate: r["per_visit_rate"] ?? null,
+    monthlyBaseFee: r["monthly_base_fee"] ?? null,
+    perSeatPrice: r["per_seat_price"] ?? null,
+    seatsPurchased: Number(r.seats_purchased ?? 0),
+    seatsEnrolled: Number(r.seats_enrolled ?? 0),
+    gstPercent: r["gst_percent"] ?? 0,
+    currency: r["currency"],
+    startDate: r["start_date"] == null ? null : String(r["start_date"]),
+    endDate: r["end_date"] == null ? null : String(r["end_date"]),
+    hrPortalToken: r["hr_portal_token"] ?? null,
+    hrPortalAdminEmail: r["hr_portal_admin_email"] ?? null,
+    crmAccountId: r["crm_account_id"] ?? null,
+    status: r["status"],
+    notes: r["notes"] ?? null,
+    companyCode: r["company_code"] ?? null,
+    lastInvoiceMonth: r.last_invoice_month == null ? null : String(r.last_invoice_month),
+  }));
 }
 
 export async function getCorporatePlan(orgId: number, id: number) {
@@ -183,6 +240,7 @@ export async function updateCorporatePlan(
   if (patch.seatsPurchased !== undefined) set.seatsPurchased = patch.seatsPurchased;
   if (patch.gstPercent !== undefined) set.gstPercent = String(patch.gstPercent);
   if (patch.currency !== undefined) set.currency = patch.currency;
+  if (patch.startDate !== undefined) set.startDate = patch.startDate;
   if (patch.endDate !== undefined) set.endDate = patch.endDate;
   if (patch.hrPortalAdminEmail !== undefined) set.hrPortalAdminEmail = patch.hrPortalAdminEmail;
   if (patch.notes !== undefined) set.notes = patch.notes;

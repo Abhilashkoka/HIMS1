@@ -33,6 +33,7 @@ import VcSettings from "@/pages/VcSettings";
 import VcSchedule from "@/pages/VcSchedule";
 import VcAppointmentList from "@/pages/VcAppointmentList";
 import VcSubscriptions from "@/pages/VcSubscriptions";
+import VcCorporatePlans from "@/pages/vc/CorporatePlans";
 import VcSubscribePage from "@/pages/vc-portal/SubscribePage";
 import VcConsultationRoom from "@/pages/vc/VcConsultationRoom";
 import VcAiReview from "@/pages/vc/VcAiReview";
@@ -171,6 +172,7 @@ function ProtectedRoutes() {
             <Route path="/vc/room/:appointmentId" component={VcConsultationRoom} />
             <Route path="/vc/ai-review/:appointmentId" component={VcAiReview} />
             <Route path="/vc/settings" component={VcSettings} />
+            <Route path="/vc/corporate" component={VcCorporatePlans} />
             <Route path="/finance" component={Finance} />
             <Route path="/financial-reports" component={FinancialReports} />
             <Route path="/blood-bank" component={BloodBank} />

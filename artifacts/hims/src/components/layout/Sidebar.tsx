@@ -128,6 +128,7 @@ const navigation: NavItem[] = [
       { i18nKey: "nav.vcDashboard", name: "Dashboard", href: "/vc" },
       { i18nKey: "nav.vcSchedule", name: "Schedule", href: "/vc/schedule" },
       { i18nKey: "nav.vcAppointments", name: "Appointments", href: "/vc/appointments" },
+      { i18nKey: "nav.vcCorporate", name: "Corporate plans", href: "/vc/corporate" },
       { i18nKey: "nav.vcSettings", name: "Settings", href: "/vc/settings" },
     ],
   },
