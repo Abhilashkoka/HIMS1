@@ -506,16 +506,16 @@ export default function PatientRegistrationForm({ onComplete, onRegistered, show
           <div className="flex gap-3">
             {formTab !== "demographics" && (
               <button onClick={() => {
-                const order: typeof formTab[] = ["demographics", "contact", "medical", "insurance"];
-                const idx = order.indexOf(formTab);
-                if (idx > 0) setFormTab(order[idx - 1]);
+                const order = ["demographics", "contact", "medical", "insurance"] as const;
+                const idx = order.indexOf(formTab as typeof order[number]);
+                if (idx > 0) setFormTab(order[idx - 1] as typeof formTab);
               }} className="px-4 py-2 border border-gray-300 rounded-lg text-sm font-medium text-gray-700 hover:bg-gray-50">Previous</button>
             )}
             {formTab !== "insurance" && (
               <button onClick={() => {
-                const order: typeof formTab[] = ["demographics", "contact", "medical", "insurance"];
-                const idx = order.indexOf(formTab);
-                if (idx < order.length - 1) setFormTab(order[idx + 1]);
+                const order = ["demographics", "contact", "medical", "insurance"] as const;
+                const idx = order.indexOf(formTab as typeof order[number]);
+                if (idx < order.length - 1) setFormTab(order[idx + 1] as typeof formTab);
               }} className="px-4 py-2 bg-blue-600 text-white rounded-lg text-sm font-medium hover:bg-blue-700">Next</button>
             )}
             <button onClick={handleSubmit} disabled={saving} className="px-6 py-2 bg-green-600 text-white rounded-lg text-sm font-medium hover:bg-green-700 disabled:opacity-50">

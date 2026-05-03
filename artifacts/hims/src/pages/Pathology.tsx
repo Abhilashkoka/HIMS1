@@ -303,12 +303,12 @@ function OrdersTab({ toast, qc, orders, tests }: any) {
   const { data: doctors } = useListDoctors();
   const { data: patientCases } = useListCases(
     { patientId: selectedPatientId || 0 },
-    { query: { enabled: !!selectedPatientId } }
+    { query: { enabled: !!selectedPatientId } as any }
   );
   const createOrder = useCreatePathOrder();
   const updateOrder = useUpdatePathOrder();
   const { data: orderDetail } = useGetPathOrder(viewOrderId || 0, {
-    query: { enabled: !!viewOrderId },
+    query: { enabled: !!viewOrderId } as any,
   });
 
   const filtered = orders?.filter(
@@ -1104,25 +1104,25 @@ function ResultsTab({ toast, qc, orders, tests }: any) {
   const [rejectReason, setRejectReason] = useState("");
 
   const { data: orderDetail } = useGetPathOrder(Number(selectedOrderId) || 0, {
-    query: { enabled: !!selectedOrderId && selectedOrderId !== "0" },
+    query: { enabled: !!selectedOrderId && selectedOrderId !== "0" } as any,
   });
 
   const patientId = orderDetail?.patientId;
 
   const { data: sampleResults } = useListPathResults(
     entrySampleId ? { sampleId: entrySampleId } : { sampleId: 0 },
-    { query: { enabled: !!entrySampleId } }
+    { query: { enabled: !!entrySampleId } as any }
   );
 
   const { data: refRanges } = useListPathReferenceRanges(
     { testId: entryTestId || 0 },
-    { query: { enabled: !!entryTestId } }
+    { query: { enabled: !!entryTestId } as any }
   );
 
   const { data: deltaData } = useGetPathDeltaCheck(
     entryTestId || 0,
     { patientId: patientId || 0 },
-    { query: { enabled: !!entryTestId && !!patientId } }
+    { query: { enabled: !!entryTestId && !!patientId } as any }
   );
 
   const createResults = useCreatePathResults();
@@ -2331,8 +2331,8 @@ function TatReportTab({ toast, qc }: any) {
 
   if (isLoading) return <p className="text-center py-12 text-muted-foreground">Loading TAT report...</p>;
 
-  const ov = summary?.overview || { totalSamples: 0, onTime: 0, atRisk: 0, breached: 0 };
-  const compliancePct = ov.totalSamples > 0 ? Math.round(((ov.onTime || 0) / ov.totalSamples) * 100) : 100;
+  const ov: { totalSamples?: number; onTime?: number; atRisk?: number; breached?: number } = summary?.overview || { totalSamples: 0, onTime: 0, atRisk: 0, breached: 0 };
+  const compliancePct = (ov.totalSamples ?? 0) > 0 ? Math.round(((ov.onTime || 0) / (ov.totalSamples || 1)) * 100) : 100;
 
   return (
     <div className="space-y-4">
@@ -2395,11 +2395,11 @@ function TatReportTab({ toast, qc }: any) {
       {activeView === "overview" && (
         <div className="space-y-3">
           <div className="h-8 w-full bg-gray-100 rounded-full overflow-hidden flex">
-            {ov.totalSamples > 0 && (
+            {(ov.totalSamples ?? 0) > 0 && (
               <>
-                <div className="h-full bg-emerald-500 transition-all" style={{ width: `${((ov.onTime || 0) / ov.totalSamples) * 100}%` }} />
-                <div className="h-full bg-amber-400 transition-all" style={{ width: `${((ov.atRisk || 0) / ov.totalSamples) * 100}%` }} />
-                <div className="h-full bg-red-500 transition-all" style={{ width: `${((ov.breached || 0) / ov.totalSamples) * 100}%` }} />
+                <div className="h-full bg-emerald-500 transition-all" style={{ width: `${((ov.onTime || 0) / (ov.totalSamples || 1)) * 100}%` }} />
+                <div className="h-full bg-amber-400 transition-all" style={{ width: `${((ov.atRisk || 0) / (ov.totalSamples || 1)) * 100}%` }} />
+                <div className="h-full bg-red-500 transition-all" style={{ width: `${((ov.breached || 0) / (ov.totalSamples || 1)) * 100}%` }} />
               </>
             )}
           </div>

@@ -173,15 +173,15 @@ export default function IpdPatient() {
   const { toast } = useToast();
   const queryClient = useQueryClient();
 
-  const { data: admission, isLoading } = useGetIpdAdmission(admissionId!, { query: { enabled: !!admissionId } });
+  const { data: admission, isLoading } = useGetIpdAdmission(admissionId!, { query: { enabled: !!admissionId } as any });
   const patientId = admission?.patientId;
 
-  const { data: patient } = useGetPatient(patientId!, { query: { enabled: !!patientId } });
-  const { data: vitals } = useGetPatientVitals(patientId!, { query: { enabled: !!patientId } });
-  const { data: timeline } = useGetPatientTimeline(patientId!, { query: { enabled: !!patientId } });
-  const { data: prescriptions } = useListPrescriptions({ patientId: patientId! }, { query: { enabled: !!patientId } });
-  const { data: labReports } = useListLabReports({ patientId: patientId! }, { query: { enabled: !!patientId } });
-  const { data: bills } = useListBills({ patientId: patientId! }, { query: { enabled: !!patientId } });
+  const { data: patient } = useGetPatient(patientId!, { query: { enabled: !!patientId } as any });
+  const { data: vitals } = useGetPatientVitals(patientId!, { query: { enabled: !!patientId } as any });
+  const { data: timeline } = useGetPatientTimeline(patientId!, { query: { enabled: !!patientId } as any });
+  const { data: prescriptions } = useListPrescriptions({ patientId: patientId! }, { query: { enabled: !!patientId } as any });
+  const { data: labReports } = useListLabReports({ patientId: patientId! }, { query: { enabled: !!patientId } as any });
+  const { data: bills } = useListBills({ patientId: patientId! }, { query: { enabled: !!patientId } as any });
   const updateAdmission = useUpdateIpdAdmission();
 
   const API = import.meta.env.VITE_API_URL || "/api";
@@ -1126,8 +1126,8 @@ export default function IpdPatient() {
             prescriptionType={rxType}
             patientId={admission.patientId}
             doctorId={admission.doctorId}
-            patientName={admission.patientName}
-            doctorName={admission.doctorName}
+            patientName={admission.patientName || ""}
+            doctorName={admission.doctorName || ""}
             patientAge={patient?.dateOfBirth ? getAge(patient.dateOfBirth) : undefined}
             patientGender={patient?.gender || undefined}
             latestBP={vitals?.[0] ? `${vitals[0].bloodPressureSystolic || "--"}/${vitals[0].bloodPressureDiastolic || "--"}` : undefined}

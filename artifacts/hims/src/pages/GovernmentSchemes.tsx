@@ -22,7 +22,7 @@ async function apiPatch(url: string, data: Record<string, unknown>) { const r = 
 
 interface SchemeRecord { id: number; scheme_code: string; scheme_name: string; scheme_type: string; description: string; is_active: boolean; api_status: string; empanelment_id?: string; api_endpoint?: string; portal_url?: string; helpdesk_phone?: string; helpdesk_email?: string; nodal_officer?: string; package_list_url?: string; claim_portal_url?: string; config?: Record<string, unknown> }
 interface HbpPackage { id: number; package_code: string; package_name: string; specialty: string; package_amount: number; procedure_type: string }
-interface Transaction { id: number; patient_id?: number; patient_name?: string; mrn?: string; claim_status?: string; status?: string; claim_amount?: number; package_name?: string; hbp_package_name?: string; treatment_type?: string; procedure_name?: string; pre_auth_status?: string; pmjay_id?: string; cghs_card_number?: string; echs_card_number?: string; beneficiary_id?: string; scheme_name?: string; requires_zo_approval?: boolean; notes?: string; created_at?: string; [key: string]: unknown }
+interface Transaction { id: number; patient_id?: number; patient_name?: string; mrn?: string; claim_status?: string; status?: string; claim_amount?: number; package_amount?: number; package_name?: string; hbp_package_name?: string; treatment_type?: string; procedure_name?: string; pre_auth_status?: string; pmjay_id?: string; cghs_card_number?: string; echs_card_number?: string; beneficiary_id?: string; scheme_name?: string; requires_zo_approval?: boolean; notes?: string; created_at?: string; claim_form_number?: string; ward_entitlement?: string; total_billed_amount?: number; cghs_payable_amount?: number; claim_paid_amount?: number; estimated_cost?: number; zo_approval_status?: string; zo_approval_number?: string; [key: string]: any }
 interface ClaimEntry { id: number; scheme: string; beneficiary_id: string; description: string; status: string; amount: number; paid_amount: number; submitted_at: string | null; approved_at: string | null; paid_at: string | null; patient_name: string }
 interface DashboardData { pmjay: Record<string, number>; cghs: Record<string, number>; echs: Record<string, number>; stateSchemes: Record<string, number>; schemes: SchemeRecord[] }
 
@@ -49,7 +49,8 @@ const STATUS_COLORS: Record<string, string> = {
   disconnected: "bg-red-100 text-red-700",
 };
 
-function StatusBadge({ status }: { status: string }) {
+function StatusBadge({ status }: { status: string | undefined | null }) {
+  status = status || "";
   return (
     <span className={`text-xs px-2 py-0.5 rounded-full font-medium ${STATUS_COLORS[status] || "bg-gray-100 text-gray-700"}`}>
       {status.replace(/_/g, " ")}
@@ -247,7 +248,7 @@ function PmjayVerify() {
           <Input type="number" value={patientId} onChange={e => setPatientId(e.target.value)} placeholder="Enter Patient ID" />
         </div>
         <Button onClick={() => {
-          if (!pmjayId || !patientId) return toast({ title: "Fill all fields", variant: "destructive" });
+          if (!pmjayId || !patientId) { toast({ title: "Fill all fields", variant: "destructive" }); return; }
           verifyMut.mutate({ pmjay_id: pmjayId, patient_id: Number(patientId) });
         }} disabled={verifyMut.isPending}>
           {verifyMut.isPending ? <RefreshCw className="h-4 w-4 animate-spin mr-1" /> : <Search className="h-4 w-4 mr-1" />}
@@ -501,7 +502,7 @@ function CghsValidate() {
         <div><Label>CGHS Card Number</Label><Input value={cardNumber} onChange={e => setCardNumber(e.target.value)} placeholder="Enter CGHS card number" /></div>
         <div><Label>Patient ID</Label><Input type="number" value={patientId} onChange={e => setPatientId(e.target.value)} placeholder="Enter Patient ID" /></div>
         <Button onClick={() => {
-          if (!cardNumber || !patientId) return toast({ title: "Fill all fields", variant: "destructive" });
+          if (!cardNumber || !patientId) { toast({ title: "Fill all fields", variant: "destructive" }); return; }
           validateMut.mutate({ cghs_card_number: cardNumber, patient_id: Number(patientId) });
         }} disabled={validateMut.isPending}>
           {validateMut.isPending ? <RefreshCw className="h-4 w-4 animate-spin mr-1" /> : <Search className="h-4 w-4 mr-1" />}
@@ -721,7 +722,7 @@ function EchsVerify() {
         <div><Label>ECHS Card Number</Label><Input value={cardNumber} onChange={e => setCardNumber(e.target.value)} placeholder="Enter ECHS card number" /></div>
         <div><Label>Patient ID</Label><Input type="number" value={patientId} onChange={e => setPatientId(e.target.value)} placeholder="Enter Patient ID" /></div>
         <Button onClick={() => {
-          if (!cardNumber || !patientId) return toast({ title: "Fill all fields", variant: "destructive" });
+          if (!cardNumber || !patientId) { toast({ title: "Fill all fields", variant: "destructive" }); return; }
           verifyMut.mutate({ echs_card_number: cardNumber, patient_id: Number(patientId) });
         }} disabled={verifyMut.isPending}>
           Verify Card
@@ -1138,7 +1139,7 @@ function EsiView() {
             <div><Label>ESI/IP Number</Label><Input value={esiNumber} onChange={e => setEsiNumber(e.target.value)} placeholder="Enter ESI number" /></div>
             <div><Label>Patient ID</Label><Input type="number" value={patientId} onChange={e => setPatientId(e.target.value)} placeholder="Enter Patient ID" /></div>
             <Button onClick={() => {
-              if (!esiNumber || !patientId) return toast({ title: "Fill all fields", variant: "destructive" });
+              if (!esiNumber || !patientId) { toast({ title: "Fill all fields", variant: "destructive" }); return; }
               verifyMut.mutate({ esi_number: esiNumber, patient_id: Number(patientId) });
             }} disabled={verifyMut.isPending}>
               Verify Beneficiary
@@ -1172,7 +1173,7 @@ function EsiView() {
             <div><Label>Diagnosis</Label><Input value={refForm.diagnosis} onChange={e => setRefForm({ ...refForm, diagnosis: e.target.value })} placeholder="Diagnosis" /></div>
             <div><Label>Treatment Required</Label><Input value={refForm.treatment_required} onChange={e => setRefForm({ ...refForm, treatment_required: e.target.value })} placeholder="Treatment details" /></div>
             <Button onClick={() => {
-              if (!refForm.esi_number || !refForm.patient_id) return toast({ title: "ESI number and Patient ID required", variant: "destructive" });
+              if (!refForm.esi_number || !refForm.patient_id) { toast({ title: "ESI number and Patient ID required", variant: "destructive" }); return; }
               referralMut.mutate({ ...refForm, patient_id: Number(refForm.patient_id) });
             }} disabled={referralMut.isPending}>
               Generate Referral
@@ -1203,7 +1204,7 @@ function EsiView() {
             <div><Label>Treatment Details</Label><Input value={claimForm.treatment_details} onChange={e => setClaimForm({ ...claimForm, treatment_details: e.target.value })} placeholder="Treatment description" /></div>
             <div><Label>Claim Amount (₹)</Label><Input type="number" value={claimForm.claim_amount} onChange={e => setClaimForm({ ...claimForm, claim_amount: e.target.value })} placeholder="Amount" /></div>
             <Button onClick={() => {
-              if (!claimForm.esi_number || !claimForm.patient_id) return toast({ title: "ESI number and Patient ID required", variant: "destructive" });
+              if (!claimForm.esi_number || !claimForm.patient_id) { toast({ title: "ESI number and Patient ID required", variant: "destructive" }); return; }
               claimMut.mutate({ ...claimForm, patient_id: Number(claimForm.patient_id), claim_amount: Number(claimForm.claim_amount) || 0 });
             }} disabled={claimMut.isPending}>
               Submit Claim

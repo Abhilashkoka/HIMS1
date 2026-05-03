@@ -21,8 +21,8 @@ import HRSettingsTab from "./hr/HRSettingsTab";
 
 const API = import.meta.env.VITE_API_URL || "/api";
 
-function useFetch<T>(key: string[], url: string) {
-  return useQuery<T>({ queryKey: key, queryFn: () => authFetch(`${API}${url}`).then(r => r.json()) });
+function useFetch<T>(key: readonly unknown[], url: string) {
+  return useQuery<T>({ queryKey: key as unknown[], queryFn: () => authFetch(`${API}${url}`).then(r => r.json()) });
 }
 
 const tabs = [

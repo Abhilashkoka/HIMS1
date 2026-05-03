@@ -39,11 +39,11 @@ const narcAuthHeaders = () => {
   return { "Content-Type": "application/json", Authorization: `Bearer ${token}` };
 };
 
-function useFetch<T>(key: string[], url: string) {
-  return useQuery<T>({ queryKey: key, queryFn: () => authFetch(`${API}${url}`).then(r => { if (!r.ok) throw new Error("Failed"); return r.json(); }) });
+function useFetch<T>(key: readonly unknown[], url: string) {
+  return useQuery<T>({ queryKey: key as unknown[], queryFn: () => authFetch(`${API}${url}`).then(r => { if (!r.ok) throw new Error("Failed"); return r.json(); }) });
 }
-function useAuthFetch<T>(key: string[], url: string) {
-  return useQuery<T>({ queryKey: key, queryFn: () => authFetch(`${API}${url}`, { headers: { Authorization: `Bearer ${localStorage.getItem("hims_access_token") || ""}` } }).then(r => { if (!r.ok) throw new Error("Failed"); return r.json(); }) });
+function useAuthFetch<T>(key: readonly unknown[], url: string) {
+  return useQuery<T>({ queryKey: key as unknown[], queryFn: () => authFetch(`${API}${url}`, { headers: { Authorization: `Bearer ${localStorage.getItem("hims_access_token") || ""}` } }).then(r => { if (!r.ok) throw new Error("Failed"); return r.json(); }) });
 }
 
 const COLORS = ["#2563eb", "#16a34a", "#d97706", "#dc2626", "#7c3aed", "#0891b2", "#ea580c", "#4f46e5"];
@@ -3998,12 +3998,12 @@ function StockLedgerTab() {
             <div className="relative mb-3">
               <Search className="absolute left-3 top-2.5 h-3.5 w-3.5 text-muted-foreground" />
               <Input value={returnItemSearch} onChange={e => setReturnItemSearch(e.target.value)} placeholder="Search items to add manually..." className="pl-9 h-9 text-sm" />
-              {returnItemSearch && (itemsData || []).filter((it: any) =>
+              {returnItemSearch && (allItems || []).filter((it: any) =>
                 (it.name?.toLowerCase().includes(returnItemSearch.toLowerCase()) || it.itemCode?.toLowerCase().includes(returnItemSearch.toLowerCase())) &&
                 !returnItems.find(ri => ri.itemId === it.id)
               ).slice(0, 8).length > 0 && (
                 <div className="absolute z-10 w-full mt-1 bg-white border rounded-lg shadow-lg max-h-48 overflow-y-auto">
-                  {(itemsData || []).filter((it: any) =>
+                  {(allItems || []).filter((it: any) =>
                     (it.name?.toLowerCase().includes(returnItemSearch.toLowerCase()) || it.itemCode?.toLowerCase().includes(returnItemSearch.toLowerCase())) &&
                     !returnItems.find(ri => ri.itemId === it.id)
                   ).slice(0, 8).map((it: any) => (
@@ -5334,7 +5334,7 @@ function exportToPDF(columns: ReportColumn[], rows: any[], title: string, summar
   doc.save(`${title.replace(/\s+/g, "_")}_${new Date().toISOString().slice(0, 10)}.pdf`);
 }
 
-function ReportFilterBar({ children, onRun, loading }: { children: React.ReactNode; onRun: () => void; loading?: boolean }) {
+function ReportFilterBar({ children, onRun, loading }: { children?: React.ReactNode; onRun: () => void; loading?: boolean }) {
   return (
     <div className="border rounded-lg p-4 bg-muted/20">
       <div className="flex flex-wrap items-end gap-3">

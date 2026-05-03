@@ -113,7 +113,7 @@ export default function OPDConsultation({ visitId, visitStatus, patientName, onC
     }, 1000);
   }, [asrText, isRecording]);
 
-  const runAiSummarizeRef = useRef<(transcript: string) => Promise<void>>();
+  const runAiSummarizeRef = useRef<((transcript: string) => Promise<void>) | undefined>(undefined);
 
   runAiSummarizeRef.current = async (transcript: string) => {
     if (!transcript.trim()) return;

@@ -52,6 +52,7 @@ export function Layout({ children }: LayoutProps) {
       document.body.style.overflow = "hidden";
       return () => { document.body.style.overflow = ""; };
     }
+    return undefined;
   }, [mobileOpen]);
 
   const toggleCollapsed = () => {

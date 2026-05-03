@@ -28,10 +28,12 @@ const LiveWidget = memo(function LiveWidget({
   onDrillDown?: (route: string) => void;
   isDesignMode?: boolean;
 }) {
-  const { data, isLoading, error, lastUpdated, refresh, tier, ...rest } = useWidgetData(
+  const widgetResult = useWidgetData(
     widget.widget_key,
     { filters: widget.config?.filters || {} }
-  );
+  ) as any;
+  const { data, isLoading, lastUpdated, refresh, tier, ...rest } = widgetResult;
+  const error = widgetResult.error ?? null;
 
   const isLive = "isLive" in rest ? (rest as any).isLive : false;
   const urgency = "urgency" in rest ? (rest as any).urgency : null;

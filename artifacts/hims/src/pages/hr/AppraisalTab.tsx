@@ -14,9 +14,9 @@ import {
 
 const API = import.meta.env.VITE_API_URL || "/api";
 
-function useFetch<T>(key: string[], url: string, enabled = true) {
+function useFetch<T>(key: readonly unknown[], url: string, enabled = true) {
   return useQuery<T>({
-    queryKey: key,
+    queryKey: key as unknown[],
     queryFn: async () => { const r = await authFetch(`${API}${url}`); if (!r.ok) throw new Error(`${r.status}`); return r.json(); },
     enabled,
   });

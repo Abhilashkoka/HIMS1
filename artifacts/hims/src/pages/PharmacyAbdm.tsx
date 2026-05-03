@@ -277,7 +277,7 @@ function EPrescriptionsView() {
                   <td className="p-2">{expandedId === e.id ? <ChevronDown className="h-4 w-4" /> : <ChevronRight className="h-4 w-4" />}</td>
                   <td className="p-2 font-mono text-xs">{e.eprescription_id || `#${e.id}`}</td>
                   <td className="p-2"><span className="px-2 py-0.5 rounded text-xs bg-muted">{SOURCE_LABELS[e.source] || e.source}</span>
-                    {e.source === "telemedicine" && <AlertTriangle className="h-3 w-3 text-amber-500 inline ml-1" title="Telemedicine - Schedule X restricted" />}
+                    {e.source === "telemedicine" && <span title="Telemedicine - Schedule X restricted"><AlertTriangle className="h-3 w-3 text-amber-500 inline ml-1" /></span>}
                   </td>
                   <td className="p-2">{e.doctor_name || "-"}</td>
                   <td className="p-2 font-mono text-xs">{e.doctor_hpr_id || "-"}</td>

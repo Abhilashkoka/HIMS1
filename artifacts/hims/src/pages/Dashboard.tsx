@@ -14,7 +14,7 @@ export default function Dashboard() {
   const { data: opdTrends, isLoading: trendsLoading } = useGetOpdTrends();
   const { data: recentActivity, isLoading: activityLoading } = useGetRecentActivity({ limit: 10 });
   const { data: deptStats, isLoading: deptStatsLoading } = useGetDepartmentStats();
-  const { data: criticalAlerts } = useListPathCriticalAlerts({ query: { refetchInterval: 30000 } });
+  const { data: criticalAlerts } = useListPathCriticalAlerts({ query: { refetchInterval: 30000 } as any });
   const [, navigate] = useLocation();
 
   const unacknowledgedCount = criticalAlerts?.filter((a: any) => !a.acknowledgedBy).length || 0;

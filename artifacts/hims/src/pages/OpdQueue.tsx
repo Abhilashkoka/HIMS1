@@ -198,7 +198,7 @@ export default function OpdQueue() {
 
   const { data: existingAssessment } = useGetQueueNurseAssessment(
     selectedEntry as number,
-    { query: { enabled: !!selectedEntry } },
+    { query: { enabled: !!selectedEntry } as any },
   );
 
   const selected = queueEntries?.find((e) => e.id === selectedEntry);

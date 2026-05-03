@@ -928,16 +928,20 @@ function NewClaimTab() {
           <div className="mt-6 flex justify-end">
             <Button
               onClick={() => {
-                if (!form.admissionId)
-                  return toast({
+                if (!form.admissionId) {
+                  toast({
                     title: "Select an admission",
                     variant: "destructive",
                   });
-                if (!form.claimAmount)
-                  return toast({
+                  return;
+                }
+                if (!form.claimAmount) {
+                  toast({
                     title: "Enter claim amount",
                     variant: "destructive",
                   });
+                  return;
+                }
                 const adm = options?.admissions?.find(
                   (a: any) => String(a.id) === form.admissionId
                 );

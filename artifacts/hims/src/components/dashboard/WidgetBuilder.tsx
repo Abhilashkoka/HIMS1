@@ -196,7 +196,7 @@ export default function WidgetBuilder() {
       date_column: cw.date_column || "",
       date_range: cw.date_range || "today",
       filters: Array.isArray(cw.filters) ? cw.filters : [],
-      display_config: typeof cw.display_config === "object" ? { title: "", prefix: "", suffix: "", color: "#3B82F6", ...cw.display_config } : { title: "", prefix: "", suffix: "", color: "#3B82F6" },
+      display_config: Object.assign({ title: "", prefix: "", suffix: "", color: "#3B82F6" }, (typeof cw.display_config === "object" && cw.display_config) ? cw.display_config : {}),
       default_width: cw.default_width,
       default_height: cw.default_height,
     });

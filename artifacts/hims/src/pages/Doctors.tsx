@@ -19,7 +19,7 @@ import {
 const API = import.meta.env.VITE_API_URL || "";
 const token = () => localStorage.getItem("hims_access_token") || "";
 
-type DoctorRow = NonNullable<ReturnType<typeof useListDoctors>["data"]>[number];
+type DoctorRow = any;
 
 export default function Doctors() {
   const [searchTerm, setSearchTerm] = useState("");

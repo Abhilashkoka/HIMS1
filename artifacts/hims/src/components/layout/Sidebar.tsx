@@ -393,7 +393,7 @@ export function Sidebar({ collapsed, onToggle, mobileOpen, onMobileClose }: Side
                 {user.fullName.split(" ").map(n => n[0]).join("").slice(0, 2).toUpperCase()}
               </div>
               <LanguageSwitcher collapsed className="!p-1.5" />
-              <button onClick={logout} className="text-muted-foreground hover:text-foreground p-1.5 rounded-md hover:bg-sidebar-accent/50 transition-colors" title={t("common.logout")}>
+              <button onClick={() => logout()} className="text-muted-foreground hover:text-foreground p-1.5 rounded-md hover:bg-sidebar-accent/50 transition-colors" title={t("common.logout")}>
                 <LogOut className="h-4 w-4" />
               </button>
             </div>
@@ -419,7 +419,7 @@ export function Sidebar({ collapsed, onToggle, mobileOpen, onMobileClose }: Side
                   <Smartphone className="h-3 w-3" />
                   Mobile
                 </Link>
-                <button onClick={logout} className="flex items-center gap-1.5 flex-1 px-2 py-1 text-[10px] font-medium text-muted-foreground hover:text-foreground hover:bg-sidebar-accent/50 rounded-md transition-colors">
+                <button onClick={() => logout()} className="flex items-center gap-1.5 flex-1 px-2 py-1 text-[10px] font-medium text-muted-foreground hover:text-foreground hover:bg-sidebar-accent/50 rounded-md transition-colors">
                   <LogOut className="h-3 w-3" />
                   {t("common.logout")}
                 </button>
@@ -558,7 +558,7 @@ export function Sidebar({ collapsed, onToggle, mobileOpen, onMobileClose }: Side
                     <div className="mb-1">
                       <LanguageSwitcher className="w-full justify-center text-[10px]" />
                     </div>
-                    <button onClick={logout} className="flex items-center gap-1.5 w-full px-2 py-1 text-[10px] font-medium text-muted-foreground hover:text-foreground hover:bg-sidebar-accent/50 rounded-md transition-colors">
+                    <button onClick={() => logout()} className="flex items-center gap-1.5 w-full px-2 py-1 text-[10px] font-medium text-muted-foreground hover:text-foreground hover:bg-sidebar-accent/50 rounded-md transition-colors">
                       <LogOut className="h-3 w-3" />
                       {t("common.logout")}
                     </button>

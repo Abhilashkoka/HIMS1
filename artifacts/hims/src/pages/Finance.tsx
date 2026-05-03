@@ -227,7 +227,7 @@ function ChartOfAccountsTab() {
     } else { try { const e = await resp.json(); alert(e.error || "Failed to save"); } catch { alert("Failed to save account"); } }
   };
 
-  function renderTree(nodes: any[], depth = 0): JSX.Element[] {
+  function renderTree(nodes: any[], depth = 0): React.ReactElement[] {
     return nodes.flatMap((n: any) => [
       <tr key={n.id} className={`text-sm ${n.is_posting_account ? "" : "font-semibold bg-gray-50"}`}>
         <td className="px-3 py-1.5 border-b" style={{ paddingLeft: `${depth * 20 + 12}px` }}>{n.account_code}</td>

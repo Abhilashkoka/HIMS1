@@ -125,17 +125,17 @@ export default function Consultation() {
 
   const entry = queueEntries?.find((e) => e.id === queueId);
   const patientId = entry?.patientId;
-  const { data: nurseAssessment } = useGetQueueNurseAssessment(queueId!, { query: { enabled: !!queueId } });
+  const { data: nurseAssessment } = useGetQueueNurseAssessment(queueId!, { query: { enabled: !!queueId } as any });
   const visitId = (nurseAssessment as any)?.visit_id as number | null | undefined;
 
-  const { data: patient } = useGetPatient(patientId!, { query: { enabled: !!patientId } });
-  const { data: vitals } = useGetPatientVitals(patientId!, { query: { enabled: !!patientId } });
-  const { data: timeline } = useGetPatientTimeline(patientId!, { query: { enabled: !!patientId } });
-  const { data: visits } = useListOpdVisits({ patientId: patientId! }, { query: { enabled: !!patientId } });
-  const { data: prescriptions } = useListPrescriptions({ patientId: patientId! }, { query: { enabled: !!patientId } });
-  const { data: labReports } = useListLabReports({ patientId: patientId! }, { query: { enabled: !!patientId } });
-  const { data: appointments } = useListAppointments({ patientId: patientId! }, { query: { enabled: !!patientId } });
-  const { data: bills } = useListBills({ patientId: patientId! }, { query: { enabled: !!patientId } });
+  const { data: patient } = useGetPatient(patientId!, { query: { enabled: !!patientId } as any });
+  const { data: vitals } = useGetPatientVitals(patientId!, { query: { enabled: !!patientId } as any });
+  const { data: timeline } = useGetPatientTimeline(patientId!, { query: { enabled: !!patientId } as any });
+  const { data: visits } = useListOpdVisits({ patientId: patientId! }, { query: { enabled: !!patientId } as any });
+  const { data: prescriptions } = useListPrescriptions({ patientId: patientId! }, { query: { enabled: !!patientId } as any });
+  const { data: labReports } = useListLabReports({ patientId: patientId! }, { query: { enabled: !!patientId } as any });
+  const { data: appointments } = useListAppointments({ patientId: patientId! }, { query: { enabled: !!patientId } as any });
+  const { data: bills } = useListBills({ patientId: patientId! }, { query: { enabled: !!patientId } as any });
   const createBill = useCreateBill();
 
   const { tabs: opdTabs, handleReorder: handleOpdTabReorder } = useDraggableTabs("opd-consultation", defaultOpdTabs);
@@ -382,7 +382,7 @@ export default function Consultation() {
                   </div>
                   <div className="grid grid-cols-4 gap-3 mt-4 pt-4 border-t text-sm">
                     <InfoRow label="Case / OPD No" value={entry.caseNumber || `#${entry.tokenNumber}`} />
-                    <InfoRow label="MRN" value={entry.patientMrn} />
+                    <InfoRow label="MRN" value={entry.patientMrn || "--"} />
                     <InfoRow label="Consultant Doctor" value={`Dr. ${entry.doctorName}`} />
                     <InfoRow label="Check-in" value={safeFormat(entry.checkInTime, "MMM d, yyyy h:mm a")} />
                   </div>
@@ -728,11 +728,11 @@ export default function Consultation() {
               prescriptionType={rxType}
               patientId={entry.patientId}
               doctorId={entry.doctorId}
-              patientName={entry.patientName}
-              doctorName={entry.doctorName}
+              patientName={entry.patientName || ""}
+              doctorName={entry.doctorName || ""}
               patientAge={patient?.dateOfBirth ? getAge(patient.dateOfBirth) : undefined}
               patientGender={patient?.gender || undefined}
-              patientMrn={entry.patientMrn}
+              patientMrn={entry.patientMrn || undefined}
               latestBP={vitals?.[0] ? `${vitals[0].bloodPressureSystolic || "--"}/${vitals[0].bloodPressureDiastolic || "--"}` : undefined}
               latestWeight={vitals?.[0]?.weight ? `${vitals[0].weight} kg` : undefined}
             />

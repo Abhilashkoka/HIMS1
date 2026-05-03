@@ -1868,7 +1868,7 @@ export default function WebhookSubscriptions() {
     const raw = new URLSearchParams(pageSearch).get("orgId");
     if (!raw || !/^\d+$/.test(raw)) return null;
     const n = Number(raw);
-    return n > 0 && n !== user?.orgId ? n : null;
+    return n > 0 && n !== (user as any)?.orgId ? n : null;
   })();
   const showActAsBanner = isSuperAdmin && scopedOrgId != null;
   const prevScopedOrgIdRef = useRef<number | null>(scopedOrgId);

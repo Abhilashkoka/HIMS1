@@ -38,6 +38,7 @@ interface BedBlockingRequest {
   cost_estimate: string; advance_required: string; advance_collected: string | null;
   status: string; expires_at: string | null; patient_name: string; patient_mrn: string;
   bed_number: string; ward_name: string; created_at: string; notes: string | null;
+  expected_admission_date?: string | null;
 }
 
 interface DashboardEntry {
@@ -50,7 +51,7 @@ interface DashboardEntry {
 interface FinalBillData {
   admissionId: number; patientId: number; totalCharges: number; totalDeposited: number;
   netDepositBalance: number; balanceDue: number; refundAmount: number; status: string;
-  charges: { charge_category: string; description: string; quantity: number; unit_rate: string; amount: string; charge_date: string }[];
+  charges: { charge_category: string; description: string; quantity: number; unit_rate: string; amount: string; charge_date: string; department_name?: string | null }[];
   deposits: { deposit_number: string; deposit_type: string; amount: string; payment_mode: string; created_at: string; receipt_number?: string }[];
   categoryTotals: Record<string, number>;
 }
@@ -61,9 +62,10 @@ interface RefundEntry {
   patient_name: string; patient_mrn: string; created_at: string;
 }
 
-interface CreatePayload { patientId: string; bedId: string; admissionType: string; costEstimate: string; expectedAdmissionDate: string; notes: string }
-interface PayPayload { amount: string; paymentMode: string; paymentReference: string }
-interface TopupPayload { patientId: number; admissionId: number; amount: string; paymentMode: string; paymentReference: string; notes: string }
+interface CreatePayload { patientId: number; bedId: number; admissionType: string; costEstimate: string; expectedAdmissionDate?: string; notes?: string }
+interface PayPayload { amount: string; paymentMode: string; paymentReference?: string }
+interface TopupPayload { patientId: number; admissionId: number; amount: string; paymentMode: string; paymentReference?: string; notes?: string }
+interface RefundPayload { admissionId: number; patientId: number; refundAmount: string; refundMode?: string; reason?: string }
 
 function apiFetch(path: string, opts?: RequestInit) {
   const token = localStorage.getItem("hims_access_token") || "";
@@ -409,7 +411,7 @@ function BedBlockingTab() {
                   <TableCell className="capitalize">{r.admission_type}</TableCell>
                   <TableCell>{formatCurrency(r.cost_estimate)}</TableCell>
                   <TableCell>{formatCurrency(r.advance_required)}</TableCell>
-                  <TableCell>{formatCurrency(r.advance_collected)}</TableCell>
+                  <TableCell>{formatCurrency(r.advance_collected || 0)}</TableCell>
                   <TableCell><Badge className={statusColor(r.status)}>{r.status}</Badge></TableCell>
                   <TableCell>{r.expected_admission_date ? formatDate(r.expected_admission_date) : "—"}</TableCell>
                   <TableCell>
@@ -1059,7 +1061,7 @@ function RefundTab() {
             </div>
             <Button className="w-full" disabled={!form.admissionId || !form.patientId || !form.refundAmount || createMutation.isPending} onClick={() => createMutation.mutate({
               admissionId: parseInt(form.admissionId), patientId: parseInt(form.patientId),
-              refundAmount: form.refundAmount, refundMode: form.refundMode || undefined, reason: form.reason || undefined,
+              refundAmount: form.refundAmount, refundMode: form.refundMode || "", reason: form.reason || "",
             })}>
               {createMutation.isPending ? "Creating..." : "Submit Refund Request"}
             </Button>

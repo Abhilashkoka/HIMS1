@@ -404,6 +404,7 @@ export function NarcoticLogEntry() {
           url: "/pharmacy/narcotic-log",
           method: "POST",
           body: { ...form, quantity: Number(form.quantity) },
+          type: "narcotic-log",
         });
       }
       setSuccess(true);
@@ -673,7 +674,7 @@ export function PharmTempLog() {
       if (navigator.onLine) {
         await mPost("/inventory/cold-chain/temp-logs", payload);
       } else {
-        addToQueue({ url: "/inventory/cold-chain/temp-logs", method: "POST", body: payload });
+        addToQueue({ url: "/inventory/cold-chain/temp-logs", method: "POST", body: payload, type: "cold-chain-temp-log" });
       }
       setSuccess(true);
       setTimeout(() => {

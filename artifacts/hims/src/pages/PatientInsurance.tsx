@@ -451,16 +451,20 @@ function RegisterTab() {
   }
 
   function handleSubmit() {
-    if (!selectedPatient)
-      return toast({
+    if (!selectedPatient) {
+      toast({
         title: "Select a patient first",
         variant: "destructive",
       });
-    if (!form.insuranceType)
-      return toast({
+      return;
+    }
+    if (!form.insuranceType) {
+      toast({
         title: "Select insurance type",
         variant: "destructive",
       });
+      return;
+    }
 
     createMutation.mutate({
       patientId: selectedPatient.id,
