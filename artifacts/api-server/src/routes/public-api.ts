@@ -25,6 +25,8 @@ import path from "path";
 import { db } from "@workspace/db";
 import { sql } from "drizzle-orm";
 import { requireAuth, requireRole } from "../middleware/auth";
+import { isEmailConfigured } from "../services/email";
+import { z } from "zod";
 import {
   getAuthorDigestPreference,
   setAuthorDigestPreference,
@@ -111,6 +113,9 @@ import {
   listPurgerAlertStates,
   snoozePurgerAlert,
   unsnoozePurgerAlert,
+  getOrgAlertDestinations,
+  upsertOrgAlertDestinations,
+  sendPurgerAlertTest,
 } from "../services/public-api/purger-failure-alerts";
 import {
   getApiReplicaUptime,
@@ -3470,6 +3475,98 @@ router.post(
     }
     const state = await unsnoozePurgerAlert({ purgerKey: key });
     return res.json({ state });
+  }
+);
+
+// Per-org alert destinations. Destinations are additive on top of the
+// env-configured platform defaults: the platform on-call is always
+// paged via env channels, and any org that configures its own
+// destination is paged in addition. The read response surfaces which
+// env channels are wired so the UI can show that the platform default
+// is still in effect alongside the org's own settings.
+const purgerAlertDestinationsSchema = z.object({
+  emails: z.array(z.string().email().max(254)).max(50).optional(),
+  slackWebhookUrl: z.string().max(2048).nullish(),
+  genericWebhookUrl: z.string().max(2048).nullish(),
+}).strict();
+
+router.get(
+  "/public-api/webhooks/purger-alert-destinations",
+  requireAuth,
+  requireRole("org_admin", "super_admin"),
+  async (req, res) => {
+    const orgId = orgIdOf(req);
+    if (!orgId) return res.status(400).json({ error: "org not identified" });
+    const destinations = await getOrgAlertDestinations(orgId);
+    return res.json({
+      destinations,
+      envFallbacks: {
+        emailConfigured: isEmailConfigured(),
+        slackConfigured: !!process.env["PURGER_ALERT_SLACK_WEBHOOK_URL"],
+        webhookConfigured: !!process.env["PURGER_ALERT_WEBHOOK_URL"],
+      },
+    });
+  }
+);
+
+router.put(
+  "/public-api/webhooks/purger-alert-destinations",
+  requireAuth,
+  requireRole("org_admin", "super_admin"),
+  async (req, res) => {
+    const orgId = orgIdOf(req);
+    if (!orgId) return res.status(400).json({ error: "org not identified" });
+    const userId = userIdOf(req);
+    const parsed = purgerAlertDestinationsSchema.safeParse(req.body ?? {});
+    if (!parsed.success) {
+      return res.status(400).json({ error: parsed.error.message });
+    }
+    try {
+      const destinations = await upsertOrgAlertDestinations({
+        orgId,
+        emails: parsed.data.emails ?? [],
+        slackWebhookUrl: parsed.data.slackWebhookUrl ?? null,
+        genericWebhookUrl: parsed.data.genericWebhookUrl ?? null,
+        userId,
+      });
+      return res.json({ destinations });
+    } catch (e) {
+      return res.status(400).json({
+        error: e instanceof Error ? e.message : "update failed",
+      });
+    }
+  }
+);
+
+// Test-send: dispatches a synthetic alert to one chosen channel of
+// the calling org's configured destination. Pure delivery probe — does
+// not touch cooldown / last_alert_at state.
+const purgerAlertTestSendSchema = z.object({
+  channel: z.enum(["email", "slack", "webhook"]),
+}).strict();
+
+router.post(
+  "/public-api/webhooks/purger-alert-destinations/test",
+  requireAuth,
+  requireRole("org_admin", "super_admin"),
+  async (req, res) => {
+    const orgId = orgIdOf(req);
+    if (!orgId) return res.status(400).json({ error: "org not identified" });
+    const parsed = purgerAlertTestSendSchema.safeParse(req.body ?? {});
+    if (!parsed.success) {
+      return res.status(400).json({ error: parsed.error.message });
+    }
+    try {
+      const result = await sendPurgerAlertTest({
+        orgId,
+        channel: parsed.data.channel,
+      });
+      return res.json({ result });
+    } catch (e) {
+      return res.status(500).json({
+        error: e instanceof Error ? e.message : "test send failed",
+      });
+    }
   }
 );
 

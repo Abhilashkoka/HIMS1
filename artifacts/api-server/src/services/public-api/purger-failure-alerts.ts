@@ -1,5 +1,7 @@
 import { db } from "@workspace/db";
 import { sql } from "drizzle-orm";
+import { promises as dnsPromises } from "dns";
+import { isIP, isIPv4 } from "net";
 import { upsertAdminAlert, resolveAdminAlert } from "../admin-alerts";
 import { isEmailConfigured, sendMail } from "../email";
 import { getDigestExtraRecipients } from "../admin-alert-digest";
@@ -121,6 +123,253 @@ function ensureStateTable(): Promise<void> {
   return stateTableReady;
 }
 
+// Task #509 — per-org override of the alert dispatch destinations.
+// Multi-tenant orgs need to point pages at their *own* on-call mailbox
+// / Slack channel / generic webhook without waiting for an operator to
+// flip an env var on the API server. We store one row per org keyed
+// on `org_id`; missing rows just fall back to the env-driven defaults
+// (`PURGER_ALERT_SLACK_WEBHOOK_URL`, `PURGER_ALERT_WEBHOOK_URL`, the
+// admin-digest extra-recipients list, etc).
+//
+// `emails` is a JSONB array of trimmed, lowercased addresses (max 50,
+// each ≤254 chars — same caps as the digest extra-recipients list so
+// admins don't have to learn two contracts). `slack_webhook_url` /
+// `generic_webhook_url` are nullable so an org can wire one channel
+// without committing to all three.
+let destinationsTableReady: Promise<void> | null = null;
+
+function ensureDestinationsTable(): Promise<void> {
+  if (!destinationsTableReady) {
+    destinationsTableReady = (async () => {
+      await db.execute(sql`
+        CREATE TABLE IF NOT EXISTS purger_alert_destinations (
+          org_id                INTEGER PRIMARY KEY,
+          emails                JSONB NOT NULL DEFAULT '[]'::jsonb,
+          slack_webhook_url     TEXT,
+          generic_webhook_url   TEXT,
+          updated_at            TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+          updated_by_user_id    INTEGER
+        )
+      `);
+    })().catch(err => {
+      destinationsTableReady = null;
+      throw err;
+    });
+  }
+  return destinationsTableReady;
+}
+
+export interface OrgAlertDestinations {
+  orgId: number;
+  emails: string[];
+  slackWebhookUrl: string | null;
+  genericWebhookUrl: string | null;
+  updatedAt: string | null;
+  updatedByUserId: number | null;
+}
+
+interface DestRow {
+  org_id: number | string;
+  emails: unknown;
+  slack_webhook_url: string | null;
+  generic_webhook_url: string | null;
+  updated_at?: string | Date | null;
+  updated_by_user_id?: number | string | null;
+}
+
+function parseEmails(raw: unknown): string[] {
+  if (Array.isArray(raw)) {
+    return raw
+      .filter((v): v is string => typeof v === "string" && v.trim() !== "")
+      .map(v => v.trim().toLowerCase());
+  }
+  if (typeof raw === "string" && raw.trim() !== "") {
+    try {
+      const parsed = JSON.parse(raw);
+      return parseEmails(parsed);
+    } catch {
+      return [];
+    }
+  }
+  return [];
+}
+
+function rowToDest(row: DestRow | undefined, orgId: number): OrgAlertDestinations {
+  const toIso = (v: string | Date | null | undefined): string | null => {
+    if (!v) return null;
+    return v instanceof Date ? v.toISOString() : new Date(v).toISOString();
+  };
+  return {
+    orgId,
+    emails: parseEmails(row?.emails),
+    slackWebhookUrl: row?.slack_webhook_url ?? null,
+    genericWebhookUrl: row?.generic_webhook_url ?? null,
+    updatedAt: toIso(row?.updated_at ?? null),
+    updatedByUserId:
+      row?.updated_by_user_id == null ? null : Number(row.updated_by_user_id),
+  };
+}
+
+export async function getOrgAlertDestinations(
+  orgId: number,
+): Promise<OrgAlertDestinations> {
+  await ensureDestinationsTable();
+  const r = await db.execute(sql`
+    SELECT org_id, emails, slack_webhook_url, generic_webhook_url,
+           updated_at, updated_by_user_id
+      FROM purger_alert_destinations
+     WHERE org_id = ${orgId}
+  `);
+  const row = (r as unknown as { rows: DestRow[] }).rows[0];
+  return rowToDest(row, orgId);
+}
+
+export async function listAllOrgAlertDestinations(): Promise<OrgAlertDestinations[]> {
+  await ensureDestinationsTable();
+  const r = await db.execute(sql`
+    SELECT org_id, emails, slack_webhook_url, generic_webhook_url,
+           updated_at, updated_by_user_id
+      FROM purger_alert_destinations
+  `);
+  const rows = (r as unknown as { rows: DestRow[] }).rows;
+  return rows.map(row => rowToDest(row, Number(row.org_id)));
+}
+
+const MAX_EMAIL_RECIPIENTS = 50;
+const MAX_EMAIL_LEN = 254;
+// Modest cap so a typo in a giant payload doesn't blow up the DB row.
+// Realistic Slack incoming-webhook URLs are ~80 chars; 2KB is generous.
+const MAX_URL_LEN = 2048;
+
+function isValidEmail(s: string): boolean {
+  return /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(s) && s.length <= MAX_EMAIL_LEN;
+}
+
+// SSRF guard for admin-supplied webhook URLs. Blocks loopback,
+// link-local, ULA, multicast, RFC1918, CGNAT, IPv4-mapped-IPv6, and
+// obvious local hostnames. Resolves DNS at validation time and again
+// before each fetch (to keep DNS-rebinding windows short, even if not
+// fully closed). Requires HTTPS — admin-supplied alert URLs leaving
+// the server should always be encrypted in transit.
+function isPrivateIPv4(ip: string): boolean {
+  const parts = ip.split(".").map(Number);
+  if (parts.length !== 4 || parts.some(p => !Number.isFinite(p))) return true;
+  const [a, b] = parts as [number, number, number, number];
+  if (a === 0) return true;
+  if (a === 10) return true;
+  if (a === 127) return true;
+  if (a === 169 && b === 254) return true;
+  if (a === 172 && b >= 16 && b <= 31) return true;
+  if (a === 192 && b === 168) return true;
+  if (a === 100 && b >= 64 && b <= 127) return true;
+  if (a >= 224) return true;
+  return false;
+}
+
+function isPrivateIPv6(ip: string): boolean {
+  const lower = ip.toLowerCase();
+  if (lower === "::" || lower === "::1") return true;
+  if (lower.startsWith("fc") || lower.startsWith("fd")) return true;
+  if (lower.startsWith("fe80:")) return true;
+  if (lower.startsWith("ff")) return true;
+  if (lower.startsWith("::ffff:")) {
+    const v4 = lower.slice(7);
+    if (isIPv4(v4)) return isPrivateIPv4(v4);
+  }
+  return false;
+}
+
+const LOCAL_HOSTNAME_RE = /^(localhost|.*\.localhost|.*\.local|.*\.internal|.*\.lan|.*\.home\.arpa)$/i;
+
+async function assertPublicHostname(host: string): Promise<void> {
+  if (isIP(host)) {
+    const priv = isIPv4(host) ? isPrivateIPv4(host) : isPrivateIPv6(host);
+    if (priv) throw new Error("URL points at a private/reserved address");
+    return;
+  }
+  if (LOCAL_HOSTNAME_RE.test(host)) {
+    throw new Error("URL points at a local/internal hostname");
+  }
+  let records: { address: string; family: number }[];
+  try {
+    records = await dnsPromises.lookup(host, { all: true });
+  } catch {
+    throw new Error("Unable to resolve URL hostname");
+  }
+  if (records.length === 0) throw new Error("URL hostname has no DNS records");
+  for (const r of records) {
+    const priv = r.family === 4 ? isPrivateIPv4(r.address) : isPrivateIPv6(r.address);
+    if (priv) throw new Error("URL resolves to a private/reserved address");
+  }
+}
+
+async function validateExternalWebhookUrl(s: string, label: string): Promise<void> {
+  if (s.length > MAX_URL_LEN) throw new Error(`Invalid ${label}: URL too long`);
+  let u: URL;
+  try {
+    u = new URL(s);
+  } catch {
+    throw new Error(`Invalid ${label}`);
+  }
+  if (u.protocol !== "https:") {
+    throw new Error(`Invalid ${label}: must use https://`);
+  }
+  await assertPublicHostname(u.hostname);
+}
+
+export async function upsertOrgAlertDestinations(opts: {
+  orgId: number;
+  emails: string[];
+  slackWebhookUrl: string | null;
+  genericWebhookUrl: string | null;
+  userId: number | null;
+}): Promise<OrgAlertDestinations> {
+  await ensureDestinationsTable();
+  // Normalise: trim, lowercase, dedupe, validate. Any invalid email
+  // surfaces as a 400 to the admin so a typo doesn't silently mute the
+  // address; we'd rather they fix it than discover at outage time.
+  const normalisedEmails: string[] = [];
+  const seen = new Set<string>();
+  for (const raw of opts.emails ?? []) {
+    if (typeof raw !== "string") continue;
+    const e = raw.trim().toLowerCase();
+    if (e === "") continue;
+    if (!isValidEmail(e)) {
+      throw new Error(`Invalid email address: ${raw}`);
+    }
+    if (!seen.has(e)) {
+      seen.add(e);
+      normalisedEmails.push(e);
+    }
+  }
+  if (normalisedEmails.length > MAX_EMAIL_RECIPIENTS) {
+    throw new Error(`Too many email recipients (max ${MAX_EMAIL_RECIPIENTS})`);
+  }
+  const slack = opts.slackWebhookUrl?.trim() || null;
+  if (slack !== null) {
+    await validateExternalWebhookUrl(slack, "Slack webhook URL");
+  }
+  const generic = opts.genericWebhookUrl?.trim() || null;
+  if (generic !== null) {
+    await validateExternalWebhookUrl(generic, "webhook URL");
+  }
+  const emailsJson = JSON.stringify(normalisedEmails);
+  await db.execute(sql`
+    INSERT INTO purger_alert_destinations
+      (org_id, emails, slack_webhook_url, generic_webhook_url,
+       updated_at, updated_by_user_id)
+    VALUES (${opts.orgId}, ${emailsJson}::jsonb,
+            ${slack}, ${generic}, NOW(), ${opts.userId})
+    ON CONFLICT (org_id) DO UPDATE SET
+      emails              = EXCLUDED.emails,
+      slack_webhook_url   = EXCLUDED.slack_webhook_url,
+      generic_webhook_url = EXCLUDED.generic_webhook_url,
+      updated_at          = NOW(),
+      updated_by_user_id  = EXCLUDED.updated_by_user_id
+  `);
+  return getOrgAlertDestinations(opts.orgId);
+}
+
 export interface PurgerAlertState {
   purgerKey: PurgerKey;
   label: string;
@@ -151,7 +400,44 @@ interface StateRow {
   snoozed_at: string | Date | null;
 }
 
-function rowToState(row: StateRow | undefined, key: PurgerKey): PurgerAlertState {
+interface ChannelConfigSnapshot {
+  email: boolean;
+  slack: boolean;
+  webhook: boolean;
+}
+
+// Task #509 — channel-availability snapshot now considers BOTH the env
+// defaults AND any per-org override row. The UI uses this to render the
+// "email ✓ · slack ✗ · webhook ✗" chip; an org-set Slack URL should make
+// that chip green even when the server-wide env var is unset.
+async function snapshotChannelConfig(): Promise<ChannelConfigSnapshot> {
+  let orgEmail = false;
+  let orgSlack = false;
+  let orgWebhook = false;
+  try {
+    const dests = await listAllOrgAlertDestinations();
+    for (const d of dests) {
+      if (d.emails.length > 0) orgEmail = true;
+      if (d.slackWebhookUrl) orgSlack = true;
+      if (d.genericWebhookUrl) orgWebhook = true;
+    }
+  } catch (e) {
+    // Best-effort — a destinations-table read failure shouldn't break
+    // the snooze/state UI; fall back to env-only flags.
+    console.error("[PurgerAlerts] failed to load org destinations:", e);
+  }
+  return {
+    email: isEmailConfigured() || orgEmail,
+    slack: !!process.env["PURGER_ALERT_SLACK_WEBHOOK_URL"] || orgSlack,
+    webhook: !!process.env["PURGER_ALERT_WEBHOOK_URL"] || orgWebhook,
+  };
+}
+
+function rowToState(
+  row: StateRow | undefined,
+  key: PurgerKey,
+  channels: ChannelConfigSnapshot,
+): PurgerAlertState {
   const toIso = (v: string | Date | null | undefined): string | null => {
     if (!v) return null;
     return v instanceof Date ? v.toISOString() : new Date(v).toISOString();
@@ -168,37 +454,43 @@ function rowToState(row: StateRow | undefined, key: PurgerKey): PurgerAlertState
     consecFailuresThreshold: readConsecFailures(),
     failureHoursThreshold: readFailureHours(),
     cooldownHours: Math.round(readCooldownMs() / (60 * 60 * 1000)),
-    emailConfigured: isEmailConfigured(),
-    slackConfigured: !!process.env["PURGER_ALERT_SLACK_WEBHOOK_URL"],
-    webhookConfigured: !!process.env["PURGER_ALERT_WEBHOOK_URL"],
+    emailConfigured: channels.email,
+    slackConfigured: channels.slack,
+    webhookConfigured: channels.webhook,
   };
 }
 
 export async function getPurgerAlertState(key: PurgerKey): Promise<PurgerAlertState> {
   await ensureStateTable();
-  const r = await db.execute(sql`
-    SELECT purger_key, last_alert_at, last_alert_streak,
-           snoozed_until, snoozed_by_user_id, snoozed_at
-      FROM purger_failure_alert_state
-     WHERE purger_key = ${key}
-  `);
+  const [r, channels] = await Promise.all([
+    db.execute(sql`
+      SELECT purger_key, last_alert_at, last_alert_streak,
+             snoozed_until, snoozed_by_user_id, snoozed_at
+        FROM purger_failure_alert_state
+       WHERE purger_key = ${key}
+    `),
+    snapshotChannelConfig(),
+  ]);
   const row = (r as unknown as { rows: StateRow[] }).rows[0];
-  return rowToState(row, key);
+  return rowToState(row, key, channels);
 }
 
 export async function listPurgerAlertStates(): Promise<PurgerAlertState[]> {
   await ensureStateTable();
-  const r = await db.execute(sql`
-    SELECT purger_key, last_alert_at, last_alert_streak,
-           snoozed_until, snoozed_by_user_id, snoozed_at
-      FROM purger_failure_alert_state
-  `);
+  const [r, channels] = await Promise.all([
+    db.execute(sql`
+      SELECT purger_key, last_alert_at, last_alert_streak,
+             snoozed_until, snoozed_by_user_id, snoozed_at
+        FROM purger_failure_alert_state
+    `),
+    snapshotChannelConfig(),
+  ]);
   const rows = (r as unknown as { rows: StateRow[] }).rows;
   const byKey = new Map<string, StateRow>();
   for (const row of rows) byKey.set(row.purger_key, row);
   // Always return one entry per known purger so the UI can render both
   // cards even when a purger has never failed (and so has no row).
-  return PURGER_KEYS.map(k => rowToState(byKey.get(k), k));
+  return PURGER_KEYS.map(k => rowToState(byKey.get(k), k, channels));
 }
 
 // Maximum snooze window — a tiny guard so a misclick can't accidentally
@@ -489,31 +781,111 @@ interface DispatchResult {
   webhook: { attempted: boolean; sent: boolean };
 }
 
+// Per-channel routing: if any org has configured a destination for a
+// channel, dispatch goes to those org destinations and the env default
+// is suppressed for that channel. Otherwise the env default fires.
+// Each org email list is delivered as a separate sendMail so addresses
+// don't leak across tenants.
 async function dispatchEmail(opts: {
   subject: string;
   text: string;
 }): Promise<DispatchResult["email"]> {
-  if (!isEmailConfigured()) {
-    return { attempted: false, sent: false, recipientCount: 0 };
-  }
-  const [adminEmails, extras] = await Promise.all([
-    resolvePlatformAdminEmails(),
-    getDigestExtraRecipients().catch(() => [] as string[]),
-  ]);
-  const recipients = [...new Set([...adminEmails, ...extras])].sort();
-  if (recipients.length === 0) {
-    return { attempted: false, sent: false, recipientCount: 0 };
-  }
+  const recipientLists: string[][] = [];
+
+  let orgLists: string[][] = [];
   try {
-    const ok = await sendMail({
-      to: recipients,
-      subject: opts.subject,
-      text: opts.text,
-    });
-    return { attempted: true, sent: ok, recipientCount: recipients.length };
+    const dests = await listAllOrgAlertDestinations();
+    orgLists = dests.filter(d => d.emails.length > 0).map(d => [...d.emails]);
   } catch (e) {
-    console.error("[PurgerAlerts] email dispatch failed:", e);
-    return { attempted: true, sent: false, recipientCount: recipients.length };
+    console.error("[PurgerAlerts] failed to load org email destinations:", e);
+  }
+
+  if (orgLists.length > 0) {
+    recipientLists.push(...orgLists);
+  } else if (isEmailConfigured()) {
+    const [adminEmails, extras] = await Promise.all([
+      resolvePlatformAdminEmails(),
+      getDigestExtraRecipients().catch(() => [] as string[]),
+    ]);
+    const envList = [...new Set([...adminEmails, ...extras])].sort();
+    if (envList.length > 0) recipientLists.push(envList);
+  }
+
+  if (recipientLists.length === 0) {
+    return { attempted: false, sent: false, recipientCount: 0 };
+  }
+  const totalRecipients = recipientLists.reduce((n, l) => n + l.length, 0);
+  if (!isEmailConfigured()) {
+    return { attempted: false, sent: false, recipientCount: totalRecipients };
+  }
+  const results = await Promise.all(
+    recipientLists.map(async to => {
+      try {
+        return await sendMail({ to, subject: opts.subject, text: opts.text });
+      } catch (e) {
+        console.error("[PurgerAlerts] email dispatch failed:", e);
+        return false;
+      }
+    }),
+  );
+  return {
+    attempted: true,
+    sent: results.every(Boolean),
+    recipientCount: totalRecipients,
+  };
+}
+
+function buildSlackBody(slackText: string, payload: Record<string, unknown>): string {
+  return JSON.stringify({
+    text: slackText,
+    attachments: [
+      {
+        color: "danger",
+        fields: Object.entries(payload).map(([k, v]) => ({
+          title: k,
+          value: typeof v === "string" ? v : JSON.stringify(v),
+          short: true,
+        })),
+      },
+    ],
+  });
+}
+
+// For admin-supplied URLs we revalidate the hostname immediately
+// before fetch and disable redirect-following so a public URL cannot
+// 3xx-bounce to an internal address.
+async function postJson(
+  url: string,
+  body: string,
+  adminSupplied: boolean,
+): Promise<boolean> {
+  try {
+    if (adminSupplied) {
+      try {
+        const u = new URL(url);
+        if (u.protocol !== "https:") return false;
+        await assertPublicHostname(u.hostname);
+      } catch (e) {
+        console.error("[PurgerAlerts] webhook URL failed pre-fetch validation:", e);
+        return false;
+      }
+    }
+    const resp = await fetch(url, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body,
+      redirect: adminSupplied ? "manual" : "follow",
+    });
+    if (adminSupplied && resp.status >= 300 && resp.status < 400) {
+      console.error(
+        `[PurgerAlerts] refusing to follow redirect from admin-supplied URL: status=${resp.status}`,
+      );
+      return false;
+    }
+    return resp.ok;
+  } catch (e) {
+    console.error("[PurgerAlerts] webhook POST failed:", e);
+    return false;
   }
 }
 
@@ -521,53 +893,136 @@ async function dispatchSlack(opts: {
   slackText: string;
   payload: Record<string, unknown>;
 }): Promise<DispatchResult["slack"]> {
-  const url = process.env["PURGER_ALERT_SLACK_WEBHOOK_URL"];
-  if (!url) return { attempted: false, sent: false };
+  const targets: { url: string; adminSupplied: boolean }[] = [];
   try {
-    const resp = await fetch(url, {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      // Slack's incoming-webhook contract only requires `text`; the
-      // structured payload tags along under `attachments[0].fields`
-      // for users who want to grep the message in their channel
-      // history (most admins won't see it but it's free to include).
-      body: JSON.stringify({
-        text: opts.slackText,
-        attachments: [
-          {
-            color: "danger",
-            fields: Object.entries(opts.payload).map(([k, v]) => ({
-              title: k,
-              value: typeof v === "string" ? v : JSON.stringify(v),
-              short: true,
-            })),
-          },
-        ],
-      }),
-    });
-    return { attempted: true, sent: resp.ok };
+    const dests = await listAllOrgAlertDestinations();
+    const seen = new Set<string>();
+    for (const d of dests) {
+      if (d.slackWebhookUrl && !seen.has(d.slackWebhookUrl)) {
+        seen.add(d.slackWebhookUrl);
+        targets.push({ url: d.slackWebhookUrl, adminSupplied: true });
+      }
+    }
   } catch (e) {
-    console.error("[PurgerAlerts] Slack dispatch failed:", e);
-    return { attempted: true, sent: false };
+    console.error("[PurgerAlerts] failed to load org Slack destinations:", e);
   }
+  if (targets.length === 0) {
+    const envUrl = process.env["PURGER_ALERT_SLACK_WEBHOOK_URL"];
+    if (envUrl) targets.push({ url: envUrl, adminSupplied: false });
+  }
+  if (targets.length === 0) return { attempted: false, sent: false };
+  const body = buildSlackBody(opts.slackText, opts.payload);
+  const results = await Promise.all(
+    targets.map(t => postJson(t.url, body, t.adminSupplied)),
+  );
+  return { attempted: true, sent: results.every(Boolean) };
 }
 
 async function dispatchGenericWebhook(opts: {
   payload: Record<string, unknown>;
 }): Promise<DispatchResult["webhook"]> {
-  const url = process.env["PURGER_ALERT_WEBHOOK_URL"];
-  if (!url) return { attempted: false, sent: false };
+  const targets: { url: string; adminSupplied: boolean }[] = [];
   try {
-    const resp = await fetch(url, {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify(opts.payload),
-    });
-    return { attempted: true, sent: resp.ok };
+    const dests = await listAllOrgAlertDestinations();
+    const seen = new Set<string>();
+    for (const d of dests) {
+      if (d.genericWebhookUrl && !seen.has(d.genericWebhookUrl)) {
+        seen.add(d.genericWebhookUrl);
+        targets.push({ url: d.genericWebhookUrl, adminSupplied: true });
+      }
+    }
   } catch (e) {
-    console.error("[PurgerAlerts] generic webhook dispatch failed:", e);
-    return { attempted: true, sent: false };
+    console.error("[PurgerAlerts] failed to load org webhook destinations:", e);
   }
+  if (targets.length === 0) {
+    const envUrl = process.env["PURGER_ALERT_WEBHOOK_URL"];
+    if (envUrl) targets.push({ url: envUrl, adminSupplied: false });
+  }
+  if (targets.length === 0) return { attempted: false, sent: false };
+  const body = JSON.stringify(opts.payload);
+  const results = await Promise.all(
+    targets.map(t => postJson(t.url, body, t.adminSupplied)),
+  );
+  return { attempted: true, sent: results.every(Boolean) };
+}
+
+// Admin-driven delivery probe so an admin can confirm a freshly-pasted
+// destination is wired without waiting for a real failure streak.
+// Targets only the requested org's destination and never touches
+// last_alert_at / cooldown state.
+export type AlertChannel = "email" | "slack" | "webhook";
+
+export interface TestSendResult {
+  channel: AlertChannel;
+  configured: boolean;
+  attempted: boolean;
+  sent: boolean;
+  recipientCount?: number;
+  error?: string;
+}
+
+export async function sendPurgerAlertTest(opts: {
+  orgId: number;
+  channel: AlertChannel;
+}): Promise<TestSendResult> {
+  const dest = await getOrgAlertDestinations(opts.orgId);
+  const subject = "[HIMS] Purger alert test";
+  const text =
+    "This is a test of the purger failure alert pipeline. " +
+    "If you received this, your alert destination is wired correctly.";
+  const slackText = ":white_check_mark: *HIMS purger alert test* — destination wired correctly.";
+  const payload: Record<string, unknown> = {
+    test: true,
+    label: "HIMS purger alert test",
+    sentAt: new Date().toISOString(),
+  };
+
+  if (opts.channel === "email") {
+    if (dest.emails.length === 0) {
+      return { channel: "email", configured: false, attempted: false, sent: false };
+    }
+    if (!isEmailConfigured()) {
+      return {
+        channel: "email",
+        configured: true,
+        attempted: false,
+        sent: false,
+        recipientCount: dest.emails.length,
+        error: "SMTP is not configured on the server",
+      };
+    }
+    try {
+      const ok = await sendMail({ to: dest.emails, subject, text });
+      return {
+        channel: "email",
+        configured: true,
+        attempted: true,
+        sent: ok,
+        recipientCount: dest.emails.length,
+      };
+    } catch (e) {
+      return {
+        channel: "email",
+        configured: true,
+        attempted: true,
+        sent: false,
+        recipientCount: dest.emails.length,
+        error: e instanceof Error ? e.message : "send failed",
+      };
+    }
+  }
+  if (opts.channel === "slack") {
+    if (!dest.slackWebhookUrl) {
+      return { channel: "slack", configured: false, attempted: false, sent: false };
+    }
+    const ok = await postJson(dest.slackWebhookUrl, buildSlackBody(slackText, payload), true);
+    return { channel: "slack", configured: true, attempted: true, sent: ok };
+  }
+  if (!dest.genericWebhookUrl) {
+    return { channel: "webhook", configured: false, attempted: false, sent: false };
+  }
+  const ok = await postJson(dest.genericWebhookUrl, JSON.stringify(payload), true);
+  return { channel: "webhook", configured: true, attempted: true, sent: ok };
 }
 
 export interface EvaluationResult {

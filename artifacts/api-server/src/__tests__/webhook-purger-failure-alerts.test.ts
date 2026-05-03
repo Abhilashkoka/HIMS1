@@ -44,6 +44,17 @@ type StateRow = {
 };
 const stateRows = new Map<string, StateRow>();
 
+// Per-org alert destinations mock store.
+type DestRow = {
+  org_id: number;
+  emails: string;
+  slack_webhook_url: string | null;
+  generic_webhook_url: string | null;
+  updated_at: Date | null;
+  updated_by_user_id: number | null;
+};
+const destRows = new Map<number, DestRow>();
+
 // Calls captured from upsertAdminAlert / resolveAdminAlert so the test
 // can confirm the in-app alert path runs alongside the out-of-band
 // dispatch (and so the recovery path resolves the same code).
@@ -146,6 +157,38 @@ vi.mock("@workspace/db", () => ({
         };
       }
 
+      // purger_alert_destinations table mock: SELECT returns matching
+      // or all rows; INSERT...ON CONFLICT upserts by org_id.
+      if (
+        text.includes("from purger_alert_destinations") &&
+        text.startsWith("select")
+      ) {
+        const numParams = params.filter(p => typeof p === "number") as number[];
+        if (text.includes("where org_id =") && numParams.length > 0) {
+          const row = destRows.get(numParams[0]!);
+          return { rows: row ? [row] : [] };
+        }
+        return { rows: [...destRows.values()] };
+      }
+      if (text.includes("insert into purger_alert_destinations")) {
+        // params order: orgId, emailsJson, slack, generic, userId
+        const orgId = Number(params[0]);
+        const emailsJson = String(params[1] ?? "[]");
+        const slack = (params[2] ?? null) as string | null;
+        const generic = (params[3] ?? null) as string | null;
+        const userId =
+          params[4] == null ? null : Number(params[4]);
+        destRows.set(orgId, {
+          org_id: orgId,
+          emails: emailsJson,
+          slack_webhook_url: slack,
+          generic_webhook_url: generic,
+          updated_at: new Date(),
+          updated_by_user_id: userId,
+        });
+        return { rows: [] };
+      }
+
       // SELECT from purger_failure_alert_state. Two callers:
       //   - getPurgerAlertState(key)        ⇒ has a WHERE purger_key = ?
       //     binding (a string param), returns the matching row or none.
@@ -235,6 +278,15 @@ vi.mock("../services/admin-alerts", () => ({
   }),
 }));
 
+// dns.lookup mock so SSRF validation in upsertOrgAlertDestinations
+// passes for our `*.example` test hostnames; we return a fixed public
+// IP. Real lookups would fail (.example is reserved, no records).
+vi.mock("dns", () => ({
+  promises: {
+    lookup: vi.fn(async () => [{ address: "203.0.113.10", family: 4 }]),
+  },
+}));
+
 vi.mock("../services/email", () => ({
   isEmailConfigured: vi.fn(() => process.env["SMTP_HOST"] !== undefined),
   sendMail: vi.fn(async (msg: { to: string | string[]; subject: string; text: string }) => {
@@ -274,6 +326,9 @@ import {
   DEFAULT_CONSEC_FAILURES,
   DEFAULT_FAILURE_HOURS,
   DEFAULT_COOLDOWN_HOURS,
+  getOrgAlertDestinations,
+  upsertOrgAlertDestinations,
+  sendPurgerAlertTest,
 } from "../services/public-api/purger-failure-alerts";
 
 function pushTick(
@@ -297,6 +352,7 @@ beforeEach(() => {
   deliveryBodyHistory.length = 0;
   filterRescueStateRow = null;
   stateRows.clear();
+  destRows.clear();
   adminAlertUpserts.length = 0;
   adminAlertResolves.length = 0;
   mailCalls.length = 0;
@@ -925,5 +981,307 @@ describe("HTTP route — POST /purger-alerts/:key/snooze", () => {
     expect(cleared.status).toBe(200);
     expect(cleared.body.state.snoozedUntil).toBeNull();
     expect(cleared.body.state.snoozedByUserId).toBeNull();
+  });
+});
+
+describe("upsertOrgAlertDestinations / getOrgAlertDestinations", () => {
+  it("normalises emails (trim, lowercase, dedupe) and rejects invalid addresses", async () => {
+    const out = await upsertOrgAlertDestinations({
+      orgId: 1,
+      emails: ["  Ops@Example.COM ", "ops@example.com", "sre@example.com"],
+      slackWebhookUrl: null,
+      genericWebhookUrl: null,
+      userId: 42,
+    });
+    expect(out.emails).toEqual(["ops@example.com", "sre@example.com"]);
+    expect(out.updatedByUserId).toBe(42);
+    await expect(
+      upsertOrgAlertDestinations({
+        orgId: 1,
+        emails: ["not-an-email"],
+        slackWebhookUrl: null,
+        genericWebhookUrl: null,
+        userId: 1,
+      }),
+    ).rejects.toThrow(/Invalid email/);
+  });
+
+  it("rejects non-http(s) webhook URLs", async () => {
+    await expect(
+      upsertOrgAlertDestinations({
+        orgId: 1,
+        emails: [],
+        slackWebhookUrl: "javascript:alert(1)",
+        genericWebhookUrl: null,
+        userId: 1,
+      }),
+    ).rejects.toThrow(/Invalid Slack/);
+  });
+
+  it("returns empty defaults for an org that has never been configured", async () => {
+    const dest = await getOrgAlertDestinations(99);
+    expect(dest).toEqual({
+      orgId: 99,
+      emails: [],
+      slackWebhookUrl: null,
+      genericWebhookUrl: null,
+      updatedAt: null,
+      updatedByUserId: null,
+    });
+  });
+});
+
+describe("evaluatePurgerFailureAlert — per-org destinations override env per channel", () => {
+  it("routes Slack alerts to per-org URLs and suppresses the env default", async () => {
+    process.env["PURGER_ALERT_SLACK_WEBHOOK_URL"] = "https://env-default.example/hook";
+    await upsertOrgAlertDestinations({
+      orgId: 1,
+      emails: [],
+      slackWebhookUrl: "https://org1.example/slack",
+      genericWebhookUrl: null,
+      userId: 1,
+    });
+    for (let i = 0; i < DEFAULT_CONSEC_FAILURES; i++) {
+      pushTick(sharedViewHistory, {
+        ago: { minutes: i + 1 },
+        success: false,
+        error: "boom",
+      });
+    }
+    await evaluatePurgerFailureAlert({ purgerKey: "shared_view_events" });
+    const urls = fetchCalls.map(c => c.url);
+    expect(urls).toContain("https://org1.example/slack");
+    expect(urls).not.toContain("https://env-default.example/hook");
+  });
+
+  it("routes generic-webhook alerts to all configured per-org URLs and suppresses env default", async () => {
+    process.env["PURGER_ALERT_WEBHOOK_URL"] = "https://env-default.example/incident";
+    await upsertOrgAlertDestinations({
+      orgId: 1,
+      emails: [],
+      slackWebhookUrl: null,
+      genericWebhookUrl: "https://org1.example/incident",
+      userId: 1,
+    });
+    await upsertOrgAlertDestinations({
+      orgId: 2,
+      emails: [],
+      slackWebhookUrl: null,
+      genericWebhookUrl: "https://org2.example/incident",
+      userId: 1,
+    });
+    for (let i = 0; i < DEFAULT_CONSEC_FAILURES; i++) {
+      pushTick(sharedViewHistory, {
+        ago: { minutes: i + 1 },
+        success: false,
+        error: "boom",
+      });
+    }
+    await evaluatePurgerFailureAlert({ purgerKey: "shared_view_events" });
+    const urls = fetchCalls.map(c => c.url);
+    expect(urls).toContain("https://org1.example/incident");
+    expect(urls).toContain("https://org2.example/incident");
+    expect(urls).not.toContain("https://env-default.example/incident");
+  });
+
+  it("falls back to env default when no org has configured the channel", async () => {
+    process.env["PURGER_ALERT_SLACK_WEBHOOK_URL"] = "https://env-default.example/hook";
+    for (let i = 0; i < DEFAULT_CONSEC_FAILURES; i++) {
+      pushTick(sharedViewHistory, {
+        ago: { minutes: i + 1 },
+        success: false,
+        error: "boom",
+      });
+    }
+    await evaluatePurgerFailureAlert({ purgerKey: "shared_view_events" });
+    expect(fetchCalls.map(c => c.url)).toEqual(["https://env-default.example/hook"]);
+  });
+
+  it("override is per-channel: org Slack override does not suppress env webhook fallback", async () => {
+    process.env["PURGER_ALERT_SLACK_WEBHOOK_URL"] = "https://env-default.example/hook";
+    process.env["PURGER_ALERT_WEBHOOK_URL"] = "https://env-default.example/incident";
+    await upsertOrgAlertDestinations({
+      orgId: 1,
+      emails: [],
+      slackWebhookUrl: "https://org1.example/slack",
+      genericWebhookUrl: null,
+      userId: 1,
+    });
+    for (let i = 0; i < DEFAULT_CONSEC_FAILURES; i++) {
+      pushTick(sharedViewHistory, {
+        ago: { minutes: i + 1 },
+        success: false,
+        error: "boom",
+      });
+    }
+    await evaluatePurgerFailureAlert({ purgerKey: "shared_view_events" });
+    const urls = fetchCalls.map(c => c.url);
+    expect(urls).toContain("https://org1.example/slack");
+    expect(urls).not.toContain("https://env-default.example/hook");
+    expect(urls).toContain("https://env-default.example/incident");
+  });
+
+  it("delivers email to per-org lists as separate sends (no cross-tenant leakage; env suppressed)", async () => {
+    process.env["SMTP_HOST"] = "smtp.example";
+    await upsertOrgAlertDestinations({
+      orgId: 1,
+      emails: ["pager@org1.example"],
+      slackWebhookUrl: null,
+      genericWebhookUrl: null,
+      userId: 1,
+    });
+    await upsertOrgAlertDestinations({
+      orgId: 2,
+      emails: ["pager@org2.example"],
+      slackWebhookUrl: null,
+      genericWebhookUrl: null,
+      userId: 1,
+    });
+    for (let i = 0; i < DEFAULT_CONSEC_FAILURES; i++) {
+      pushTick(sharedViewHistory, {
+        ago: { minutes: i + 1 },
+        success: false,
+        error: "boom",
+      });
+    }
+    await evaluatePurgerFailureAlert({ purgerKey: "shared_view_events" });
+    expect(mailCalls).toHaveLength(2);
+    const org1Call = mailCalls.find(c => c.to.includes("pager@org1.example"));
+    const org2Call = mailCalls.find(c => c.to.includes("pager@org2.example"));
+    expect(org1Call).toBeDefined();
+    expect(org2Call).toBeDefined();
+    expect(org1Call?.to).not.toContain("pager@org2.example");
+    expect(org2Call?.to).not.toContain("pager@org1.example");
+    expect(mailCalls.flatMap(c => c.to)).not.toContain("ops@example.com");
+  });
+});
+
+describe("upsertOrgAlertDestinations SSRF guard", () => {
+  it("rejects http:// (requires https)", async () => {
+    await expect(
+      upsertOrgAlertDestinations({
+        orgId: 1,
+        emails: [],
+        slackWebhookUrl: "http://hooks.slack.com/services/T/B/X",
+        genericWebhookUrl: null,
+        userId: 1,
+      }),
+    ).rejects.toThrow(/https/);
+  });
+
+  it("rejects literal loopback / private IPs", async () => {
+    await expect(
+      upsertOrgAlertDestinations({
+        orgId: 1,
+        emails: [],
+        slackWebhookUrl: "https://127.0.0.1/hook",
+        genericWebhookUrl: null,
+        userId: 1,
+      }),
+    ).rejects.toThrow(/private|reserved/i);
+    await expect(
+      upsertOrgAlertDestinations({
+        orgId: 1,
+        emails: [],
+        slackWebhookUrl: null,
+        genericWebhookUrl: "https://10.0.0.1/hook",
+        userId: 1,
+      }),
+    ).rejects.toThrow(/private|reserved/i);
+  });
+
+  it("rejects local hostnames (localhost, *.internal, *.local)", async () => {
+    await expect(
+      upsertOrgAlertDestinations({
+        orgId: 1,
+        emails: [],
+        slackWebhookUrl: "https://localhost/hook",
+        genericWebhookUrl: null,
+        userId: 1,
+      }),
+    ).rejects.toThrow(/local|internal/i);
+    await expect(
+      upsertOrgAlertDestinations({
+        orgId: 1,
+        emails: [],
+        slackWebhookUrl: null,
+        genericWebhookUrl: "https://api.internal/hook",
+        userId: 1,
+      }),
+    ).rejects.toThrow(/local|internal/i);
+  });
+
+  it("rejects URLs whose DNS resolves to a private IP", async () => {
+    const dns = await import("dns");
+    const lookup = dns.promises.lookup as unknown as ReturnType<typeof vi.fn>;
+    lookup.mockResolvedValueOnce([{ address: "169.254.169.254", family: 4 }]);
+    await expect(
+      upsertOrgAlertDestinations({
+        orgId: 1,
+        emails: [],
+        slackWebhookUrl: null,
+        genericWebhookUrl: "https://rebind.example/hook",
+        userId: 1,
+      }),
+    ).rejects.toThrow(/private|reserved/i);
+  });
+});
+
+describe("sendPurgerAlertTest", () => {
+  it("returns configured=false when the requested channel has no destination", async () => {
+    const r = await sendPurgerAlertTest({ orgId: 1, channel: "slack" });
+    expect(r).toEqual({
+      channel: "slack",
+      configured: false,
+      attempted: false,
+      sent: false,
+    });
+    expect(fetchCalls).toHaveLength(0);
+  });
+
+  it("posts to the per-org Slack URL only and reports success", async () => {
+    await upsertOrgAlertDestinations({
+      orgId: 1,
+      emails: [],
+      slackWebhookUrl: "https://org1.example/slack",
+      genericWebhookUrl: null,
+      userId: 1,
+    });
+    const r = await sendPurgerAlertTest({ orgId: 1, channel: "slack" });
+    expect(r.configured).toBe(true);
+    expect(r.attempted).toBe(true);
+    expect(r.sent).toBe(true);
+    expect(fetchCalls).toHaveLength(1);
+    expect(fetchCalls[0]?.url).toBe("https://org1.example/slack");
+  });
+
+  it("sends an email test to the per-org list when SMTP is configured", async () => {
+    process.env["SMTP_HOST"] = "smtp.example";
+    await upsertOrgAlertDestinations({
+      orgId: 1,
+      emails: ["pager@org1.example", "sre@org1.example"],
+      slackWebhookUrl: null,
+      genericWebhookUrl: null,
+      userId: 1,
+    });
+    const r = await sendPurgerAlertTest({ orgId: 1, channel: "email" });
+    expect(r.configured).toBe(true);
+    expect(r.sent).toBe(true);
+    expect(r.recipientCount).toBe(2);
+    expect(mailCalls).toHaveLength(1);
+    expect(mailCalls[0]?.subject).toMatch(/test/i);
+  });
+
+  it("does NOT touch last_alert_at / cooldown state (delivery probe only)", async () => {
+    await upsertOrgAlertDestinations({
+      orgId: 1,
+      emails: [],
+      slackWebhookUrl: "https://org1.example/slack",
+      genericWebhookUrl: null,
+      userId: 1,
+    });
+    await sendPurgerAlertTest({ orgId: 1, channel: "slack" });
+    // No purger row should have been created/updated by the test send.
+    expect(stateRows.size).toBe(0);
   });
 });

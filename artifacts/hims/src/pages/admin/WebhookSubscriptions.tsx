@@ -10746,6 +10746,128 @@ export default function WebhookSubscriptions() {
     },
   });
 
+  // Per-org alert destinations. When a channel is set here it overrides
+  // the platform default for that channel; channels left blank fall back
+  // to the platform default.
+  const purgerAlertDestinationsQuery = useQuery<{
+    destinations: {
+      orgId: number;
+      emails: string[];
+      slackWebhookUrl: string | null;
+      genericWebhookUrl: string | null;
+      updatedAt: string | null;
+      updatedByUserId: number | null;
+    };
+    envFallbacks: {
+      emailConfigured: boolean;
+      slackConfigured: boolean;
+      webhookConfigured: boolean;
+    };
+  }>({
+    queryKey: ["public-api-webhook-purger-alert-destinations"],
+    queryFn: () => jsonFetch("/public-api/webhooks/purger-alert-destinations"),
+    enabled: isOrgAdmin,
+  });
+
+  // Local form state for the destinations card; we hydrate from the
+  // server query on first load + after a successful save so the inputs
+  // reflect what's actually persisted (including any server-side
+  // normalisation like trimming + lowercasing emails).
+  const [destEmailsText, setDestEmailsText] = useState("");
+  const [destSlackUrl, setDestSlackUrl] = useState("");
+  const [destWebhookUrl, setDestWebhookUrl] = useState("");
+  const [destDirty, setDestDirty] = useState(false);
+  useEffect(() => {
+    const d = purgerAlertDestinationsQuery.data?.destinations;
+    if (!d || destDirty) return;
+    setDestEmailsText(d.emails.join(", "));
+    setDestSlackUrl(d.slackWebhookUrl ?? "");
+    setDestWebhookUrl(d.genericWebhookUrl ?? "");
+  }, [purgerAlertDestinationsQuery.data, destDirty]);
+
+  const savePurgerAlertDestinationsMutation = useMutation({
+    mutationFn: async () => {
+      const emails = destEmailsText
+        .split(/[\s,;]+/)
+        .map(s => s.trim())
+        .filter(Boolean);
+      return jsonFetch<{ destinations: unknown }>(
+        "/public-api/webhooks/purger-alert-destinations",
+        {
+          method: "PUT",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            emails,
+            slackWebhookUrl: destSlackUrl.trim() || null,
+            genericWebhookUrl: destWebhookUrl.trim() || null,
+          }),
+        },
+      );
+    },
+    onSuccess: () => {
+      setDestDirty(false);
+      void qc.invalidateQueries({ queryKey: ["public-api-webhook-purger-alert-destinations"] });
+      void qc.invalidateQueries({ queryKey: ["public-api-webhook-purger-alerts"] });
+      toast({ title: "Alert destinations saved" });
+    },
+    onError: (e) => {
+      toast({
+        title: "Could not save destinations",
+        description: e instanceof Error ? e.message : "Unknown error",
+        variant: "destructive",
+      });
+    },
+  });
+
+  const testSendPurgerAlertMutation = useMutation({
+    mutationFn: async (channel: "email" | "slack" | "webhook") =>
+      jsonFetch<{
+        result: {
+          channel: string;
+          configured: boolean;
+          attempted: boolean;
+          sent: boolean;
+          recipientCount?: number;
+          error?: string;
+        };
+      }>("/public-api/webhooks/purger-alert-destinations/test", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ channel }),
+      }),
+    onSuccess: ({ result }) => {
+      if (!result.configured) {
+        toast({
+          title: "Nothing to test",
+          description: `No ${result.channel} destination is configured for your org.`,
+        });
+        return;
+      }
+      if (result.sent) {
+        toast({
+          title: "Test alert sent",
+          description:
+            result.channel === "email"
+              ? `Delivered to ${result.recipientCount ?? 0} recipient(s).`
+              : "Destination accepted the test page.",
+        });
+      } else {
+        toast({
+          title: "Test alert failed",
+          description: result.error || "Destination did not accept the request.",
+          variant: "destructive",
+        });
+      }
+    },
+    onError: (e) => {
+      toast({
+        title: "Could not send test",
+        description: e instanceof Error ? e.message : "Unknown error",
+        variant: "destructive",
+      });
+    },
+  });
+
   // "X minutes ago" style relative-time formatting for the last purge
   // tick. We re-derive it on every render so the indicator stays fresh
   // (the underlying query also refetches every 60s as a backstop).
@@ -12107,6 +12229,117 @@ export default function WebhookSubscriptions() {
                   unsnoozePurgerAlertMutation.isPending
                 }
               />
+            </div>
+          ) : null}
+          {/* Per-org alert destinations editor. */}
+          {isOrgAdmin ? (
+            <div
+              className="mt-4 border rounded-md p-3 bg-muted/20"
+              data-testid="purger-alert-destinations-card"
+            >
+              <div className="flex items-center justify-between gap-2 mb-2">
+                <div>
+                  <div className="font-medium text-sm">Alert destinations</div>
+                  <div className="text-xs text-muted-foreground">
+                    Where this org's purger failure alerts get sent.
+                    Filling in a channel overrides the platform default
+                    for that channel; leave blank to keep the default.
+                    Webhook URLs must use https:// and resolve to a
+                    public address.
+                  </div>
+                </div>
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="outline"
+                  onClick={() => savePurgerAlertDestinationsMutation.mutate()}
+                  disabled={
+                    !destDirty || savePurgerAlertDestinationsMutation.isPending
+                  }
+                  data-testid="button-save-purger-alert-destinations"
+                >
+                  Save
+                </Button>
+              </div>
+              <div className="grid gap-3">
+                <div>
+                  <Label className="text-xs">
+                    Email recipients (comma- or newline-separated)
+                  </Label>
+                  <Textarea
+                    value={destEmailsText}
+                    onChange={(e) => {
+                      setDestEmailsText(e.target.value);
+                      setDestDirty(true);
+                    }}
+                    placeholder="oncall@example.com, sre@example.com"
+                    rows={2}
+                    data-testid="input-purger-alert-emails"
+                  />
+                  <div className="flex justify-end mt-1">
+                    <Button
+                      type="button"
+                      size="sm"
+                      variant="ghost"
+                      onClick={() => testSendPurgerAlertMutation.mutate("email")}
+                      disabled={testSendPurgerAlertMutation.isPending || destDirty}
+                      data-testid="button-test-purger-alert-email"
+                    >
+                      Send test email
+                    </Button>
+                  </div>
+                </div>
+                <div>
+                  <Label className="text-xs">Slack incoming-webhook URL</Label>
+                  <Input
+                    type="url"
+                    value={destSlackUrl}
+                    onChange={(e) => {
+                      setDestSlackUrl(e.target.value);
+                      setDestDirty(true);
+                    }}
+                    placeholder="https://hooks.slack.com/services/..."
+                    data-testid="input-purger-alert-slack"
+                  />
+                  <div className="flex justify-end mt-1">
+                    <Button
+                      type="button"
+                      size="sm"
+                      variant="ghost"
+                      onClick={() => testSendPurgerAlertMutation.mutate("slack")}
+                      disabled={testSendPurgerAlertMutation.isPending || destDirty}
+                      data-testid="button-test-purger-alert-slack"
+                    >
+                      Send test to Slack
+                    </Button>
+                  </div>
+                </div>
+                <div>
+                  <Label className="text-xs">Generic webhook URL (JSON POST)</Label>
+                  <Input
+                    type="url"
+                    value={destWebhookUrl}
+                    onChange={(e) => {
+                      setDestWebhookUrl(e.target.value);
+                      setDestDirty(true);
+                    }}
+                    placeholder="https://example.com/oncall/hook"
+                    data-testid="input-purger-alert-webhook"
+                  />
+                  <div className="flex justify-end mt-1">
+                    <Button
+                      type="button"
+                      size="sm"
+                      variant="ghost"
+                      onClick={() => testSendPurgerAlertMutation.mutate("webhook")}
+                      disabled={testSendPurgerAlertMutation.isPending || destDirty}
+                      data-testid="button-test-purger-alert-webhook"
+                    >
+                      Send test to webhook
+                    </Button>
+                  </div>
+                </div>
+              </div>
             </div>
           ) : null}
           {retentionQuery.data && retentionQuery.data.recentTicks.length > 0 ? (
