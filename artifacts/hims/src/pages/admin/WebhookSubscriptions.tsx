@@ -13588,7 +13588,7 @@ export default function WebhookSubscriptions() {
                                 data-testid={`button-cancel-pending-sync-op-${queued.id}`}
                               >
                                 <X className="h-3 w-3" aria-hidden="true" />
-                                Cancel
+                                {isInFlight ? "Cancel after current attempt" : "Cancel"}
                               </button>
                             </li>
                           );

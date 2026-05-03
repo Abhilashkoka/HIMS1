@@ -7512,6 +7512,15 @@ describe("WebhookSubscriptions retention staleness", () => {
       for (const row of restingRows) {
         expect(row).toHaveAttribute("data-in-flight", "0");
       }
+      // Task #457: a resting row's Cancel button shows the plain
+      // "Cancel" label (no "after current attempt" suffix), since
+      // there's no in-flight HTTP request to disambiguate against.
+      for (const row of restingRows) {
+        const cancelBtn = within(row).getByTestId(
+          /^button-cancel-pending-sync-op-/,
+        );
+        expect(cancelBtn).toHaveTextContent(/^Cancel$/);
+      }
       // No in-flight badges at rest either.
       expect(
         screen.queryByTestId(
@@ -7570,6 +7579,27 @@ describe("WebhookSubscriptions retention staleness", () => {
         "data-testid",
         "row-pending-sync-op-upsert:BetaView|user",
       );
+
+      // Task #457: the in-flight row's Cancel button is relabelled
+      // to "Cancel after current attempt" so an admin clicking it
+      // during incident triage understands the in-flight HTTP
+      // request can't actually be aborted (only its failure handler
+      // is suppressed). The other row, still resting, keeps the
+      // plain "Cancel" label. Behaviour and testid are unchanged.
+      const inFlightCancelBtn = within(inFlightRows[0]!).getByTestId(
+        "button-cancel-pending-sync-op-upsert:BetaView|user",
+      );
+      expect(inFlightCancelBtn).toHaveTextContent(
+        /^Cancel after current attempt$/,
+      );
+      const restingInFlightRows = within(inFlightList)
+        .getAllByRole("listitem")
+        .filter((r) => r.getAttribute("data-in-flight") === "0");
+      expect(restingInFlightRows).toHaveLength(1);
+      const restingCancelBtn = within(restingInFlightRows[0]!).getByTestId(
+        "button-cancel-pending-sync-op-upsert:AlphaView|user",
+      );
+      expect(restingCancelBtn).toHaveTextContent(/^Cancel$/);
 
       // Wait for the retries to settle (both fail again) so the
       // afterEach teardown runs against a quiescent component.
