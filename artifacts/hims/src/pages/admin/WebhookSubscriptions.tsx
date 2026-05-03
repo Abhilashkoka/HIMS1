@@ -1852,6 +1852,79 @@ function PurgeHistoryCsvExportButton(props: {
   );
 }
 
+/**
+ * Inline "Hidden by …" summary for shared-chip rows in the Manage views
+ * dialog (Task #973). Mirrors the chip-row treatment landed in Task #452:
+ * the same `hiddenBySample` field already shipped on the saved-views
+ * payload (gated server-side on author || org admin) is lifted directly
+ * into the row so a reviewer can see WHO hid the view without hovering
+ * the chip-row tooltip first. The drill-in popover is preserved as a
+ * "+N more" affordance whenever the count outgrows the inline sample,
+ * and is also used as the rendering for legacy rows where the count is
+ * known but the sample hasn't been backfilled yet (cold load before the
+ * first poll). Quietly renders nothing when the gate fails or nobody has
+ * hidden the chip — peer admins keep the same uncluttered dialog they
+ * had before.
+ */
+function ManageDialogHiddenBySummary({
+  viewName,
+  hiddenByCount,
+  hiddenBySample,
+  enabled,
+}: {
+  viewName: string;
+  hiddenByCount: number;
+  hiddenBySample: Array<{
+    userId: number;
+    name: string | null;
+    hiddenAt: string;
+  }> | undefined;
+  enabled: boolean;
+}) {
+  if (!enabled || hiddenByCount <= 0) return null;
+  const sample = hiddenBySample ?? [];
+  const extra = Math.max(0, hiddenByCount - sample.length);
+  const summary = sample
+    .map((h) => {
+      const who = (h.name ?? "").trim() || "Unknown admin";
+      const ago = formatHiddenAgo(h.hiddenAt)
+        .replace(/^Hidden /, "")
+        .toLowerCase();
+      return `${who} (${ago})`;
+    })
+    .join(", ");
+  const tooltip = sample.length > 0
+    ? extra > 0
+      ? `Hidden by ${summary}, +${extra} more`
+      : `Hidden by ${summary}`
+    : `${hiddenByCount} ${hiddenByCount === 1 ? "admin has" : "admins have"} hidden this`;
+  return (
+    <div
+      className="flex items-center gap-1 text-xs text-muted-foreground min-w-0"
+      data-testid={`manage-hidden-by-${viewName}`}
+      data-hidden-by-count={String(hiddenByCount)}
+      data-hidden-by-sample-count={String(sample.length)}
+    >
+      {sample.length > 0 ? (
+        <span className="truncate" title={tooltip}>
+          Hidden by {summary}
+        </span>
+      ) : (
+        <span className="truncate" title={tooltip}>
+          {hiddenByCount} {hiddenByCount === 1 ? "admin has" : "admins have"} hidden this
+        </span>
+      )}
+      {extra > 0 && (
+        <HiddenBySharedChipPopover
+          viewName={viewName}
+          count={hiddenByCount}
+          enabled={enabled}
+        />
+      )}
+    </div>
+  );
+}
+
 export default function WebhookSubscriptions() {
   const { user, hasRole, accessToken } = useAuth();
   const isOrgAdmin = hasRole("org_admin", "super_admin");
@@ -17828,7 +17901,7 @@ export default function WebhookSubscriptions() {
                         aria-hidden="true"
                       />
                       <span
-                        className="flex-1 text-sm truncate"
+                        className="text-sm truncate min-w-0 max-w-[40%]"
                         title={
                           meta?.authorName
                             ? `Shared with org by ${meta.authorName}`
@@ -17837,6 +17910,29 @@ export default function WebhookSubscriptions() {
                       >
                         {name}
                       </span>
+                      {/*
+                        Task #973 — surface the same inline hider names +
+                        "Hidden N days ago" timestamps the chip-row
+                        tooltip got in Task #452. Same author/org-admin
+                        gate as the chip row (server-side enforced; the
+                        dialog just consumes `hiddenBySample`). The "+N
+                        more" affordance reuses the existing
+                        HiddenBySharedChipPopover so behaviour matches
+                        the chip-row drill-in 1:1.
+                      */}
+                      <ManageDialogHiddenBySummary
+                        viewName={name}
+                        hiddenByCount={Number(meta?.hiddenByCount ?? 0)}
+                        hiddenBySample={meta?.hiddenBySample}
+                        enabled={
+                          (Number(meta?.hiddenByCount ?? 0) > 0)
+                          && (
+                            (!!user?.id && meta?.authorUserId === user.id)
+                            || isOrgAdmin
+                          )
+                        }
+                      />
+                      <span className="flex-1" aria-hidden="true" />
                     </div>
                   );
                 })}
@@ -18513,13 +18609,37 @@ export default function WebhookSubscriptions() {
                       data-testid={`row-hidden-shared-view-${v.name}`}
                     >
                       <Users className="h-3.5 w-3.5 text-muted-foreground" />
-                      <span className="flex-1 text-sm truncate" title={
+                      <span className="text-sm truncate min-w-0 max-w-[40%]" title={
                         v.authorName
                           ? `Shared with org by ${v.authorName}`
                           : "Shared with org"
                       }>
                         {v.name}
                       </span>
+                      {/*
+                        Task #973 — same inline hider summary as the
+                        pinned-shared block above. Particularly useful
+                        in the "Hidden shared views" list because the
+                        caller is already reviewing chips they hid; if
+                        teammates ALSO hid the chip, the names + "Hidden
+                        N days ago" is a strong signal that retiring the
+                        view is the right call (versus a one-off
+                        personal preference). Re-uses the same
+                        author/org-admin gate via `enabled`.
+                      */}
+                      <ManageDialogHiddenBySummary
+                        viewName={v.name}
+                        hiddenByCount={Number(v.hiddenByCount ?? 0)}
+                        hiddenBySample={v.hiddenBySample}
+                        enabled={
+                          (Number(v.hiddenByCount ?? 0) > 0)
+                          && (
+                            (!!user?.id && v.authorUserId === user.id)
+                            || isOrgAdmin
+                          )
+                        }
+                      />
+                      <span className="flex-1" aria-hidden="true" />
                       <Button
                         type="button"
                         size="sm"
