@@ -7,6 +7,11 @@ import {
   publishPresenceOp,
   type PresenceOp,
 } from "../../realtime/presenceBus";
+import {
+  initSharedViewEventsBus,
+  publishSharedViewEvent,
+  type SharedViewEventPayload,
+} from "../../realtime/sharedViewEventsBus";
 import { logger } from "../../lib/logger";
 import { evaluatePurgerFailureAlert } from "./purger-failure-alerts";
 
@@ -3119,7 +3124,7 @@ export async function recordSharedViewEvent(opts: {
   // first so this is purely informational on the wire. `targetUserId`
   // also rides along so the SSE handler can drop the event for every
   // subscriber except the addressee (Task #404).
-  emitter.emitChange(SHARED_VIEW_EVENTS_CHANNEL, {
+  const eventPayload: SharedViewEventPayload = {
     orgId,
     actorUserId,
     actorName,
@@ -3140,7 +3145,36 @@ export async function recordSharedViewEvent(opts: {
     snapshotInferredFromHistory: false,
     targetUserId,
     hideReason,
-  });
+  };
+  emitter.emitChange(SHARED_VIEW_EVENTS_CHANNEL, eventPayload);
+  // Task #459: fan the same payload out across replicas via Redis
+  // pub/sub so admins whose SSE stream lives on a different API
+  // process also see the toast within ~1s instead of waiting for
+  // the next 60s REST poll. No-op when REDIS_URL is unset (single-
+  // process dev/tests). Self-publishes are filtered on receive by
+  // `instanceId` so the originating replica never double-emits.
+  publishSharedViewEvent(eventPayload);
+}
+
+/**
+ * Apply an inbound shared-view edit/delete event published by ANOTHER
+ * replica via the cross-process bus (Task #459). Re-emits the payload
+ * onto the local realtime emitter so the SSE forwarder on this
+ * replica picks it up exactly as if the event had been recorded
+ * locally — same `orgId` / `actorUserId` / `targetUserId` filtering
+ * applies, same toast renders. We deliberately do NOT republish here:
+ * the bus subscriber is the receiver-side terminus, and the
+ * publishing replica's `instanceId` filter already guarantees a
+ * single hop.
+ *
+ * Exposed so the bus subscriber can be wired up at boot AND so a
+ * test harness can drive the apply path without spinning up a real
+ * Redis connection.
+ */
+export function applyRemoteSharedViewEvent(
+  payload: SharedViewEventPayload,
+): void {
+  emitter.emitChange(SHARED_VIEW_EVENTS_CHANNEL, payload);
 }
 
 /**
@@ -4431,6 +4465,10 @@ let presenceSweepTimer: NodeJS.Timeout | null = null;
  */
 export function startSharedViewPresenceSweeper(): void {
   initPresenceBus(applyRemotePresenceOp);
+  // Task #459: wire the cross-replica edit/delete event bus on the
+  // same boot path so a multi-replica deploy gets toast fan-out for
+  // free alongside presence fan-out. No-op without REDIS_URL.
+  initSharedViewEventsBus(applyRemoteSharedViewEvent);
   if (presenceSweepTimer) return;
   presenceSweepTimer = setInterval(() => {
     const now = Date.now();

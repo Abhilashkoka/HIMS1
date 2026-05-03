@@ -24,6 +24,7 @@ import {
 import { startSharedViewHideDigestScheduler } from "./services/public-api/saved-views-hide-digest";
 import { startUndoStagingJanitor } from "./services/public-api/undo-staging-janitor";
 import { shutdownPresenceBus } from "./realtime/presenceBus";
+import { shutdownSharedViewEventsBus } from "./realtime/sharedViewEventsBus";
 
 assertSessionSecret();
 // Initialise the cache adapter early so the [Cache] line shows in boot logs.
@@ -171,6 +172,7 @@ async function shutdown(signal: string) {
     stopPaymentReconciler();
     await shutdownQueue();
     await shutdownPresenceBus();
+    await shutdownSharedViewEventsBus();
     await getCacheAdapter().close();
     await shutdownTelemetry();
   } finally {
