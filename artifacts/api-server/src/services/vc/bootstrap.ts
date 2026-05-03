@@ -106,7 +106,7 @@ async function runVcDdl(): Promise<void> {
       reason_text TEXT,
       triage_form_id INTEGER,
       consent_id INTEGER,
-      payment_status VARCHAR(20) NOT NULL DEFAULT 'pending',
+      payment_status VARCHAR(40) NOT NULL DEFAULT 'pending',
       payment_ref VARCHAR(80),
       subscription_usage_id INTEGER,
       corporate_employee_id INTEGER,
@@ -487,6 +487,42 @@ async function runVcDdl(): Promise<void> {
     CREATE UNIQUE INDEX IF NOT EXISTS vc_susg_appt_uq ON vc_subscription_usage(appointment_id);
     CREATE INDEX IF NOT EXISTS vc_susg_patient_idx ON vc_subscription_usage(patient_id);
     CREATE INDEX IF NOT EXISTS vc_susg_org_branch_idx ON vc_subscription_usage(org_id, branch_id);
+  `);
+
+  // ── Task #961 column extensions ──
+  // Idempotent ADD COLUMN IF NOT EXISTS for the new fields the
+  // subscription-engine task relies on. Kept as separate ALTERs (not
+  // baked into the CREATE TABLE above) because installations from the
+  // Task #957 booking-flow rollout already created these tables and
+  // we must not destroy/replace them.
+  await db.execute(sql`
+    ALTER TABLE vc_subscription_plans
+      ADD COLUMN IF NOT EXISTS priority_queue       BOOLEAN NOT NULL DEFAULT FALSE,
+      ADD COLUMN IF NOT EXISTS carry_forward        BOOLEAN NOT NULL DEFAULT FALSE,
+      ADD COLUMN IF NOT EXISTS carry_forward_max    INTEGER,
+      ADD COLUMN IF NOT EXISTS specialties_allowed  JSONB;
+  `);
+  await db.execute(sql`
+    ALTER TABLE vc_patient_subscriptions
+      ADD COLUMN IF NOT EXISTS paused_at             TIMESTAMPTZ,
+      ADD COLUMN IF NOT EXISTS paused_total_ms       BIGINT NOT NULL DEFAULT 0,
+      ADD COLUMN IF NOT EXISTS carry_forward_visits  INTEGER NOT NULL DEFAULT 0,
+      ADD COLUMN IF NOT EXISTS invoice_bill_id       INTEGER;
+    CREATE INDEX IF NOT EXISTS vc_psub_paused_at_idx ON vc_patient_subscriptions(paused_at);
+    CREATE UNIQUE INDEX IF NOT EXISTS vc_psub_invoice_bill_id_uq ON vc_patient_subscriptions(invoice_bill_id) WHERE invoice_bill_id IS NOT NULL;
+  `);
+  await db.execute(sql`
+    ALTER TABLE vc_appointments
+      ADD COLUMN IF NOT EXISTS subscription_covered  BOOLEAN NOT NULL DEFAULT FALSE,
+      ADD COLUMN IF NOT EXISTS subscription_id       INTEGER,
+      ADD COLUMN IF NOT EXISTS bill_id               INTEGER;
+    -- Older installs created vc_appointments.payment_status as VARCHAR(20),
+    -- which now over-flows on the new "covered_by_subscription" value
+    -- bookSlot writes for plan-covered bookings. Widen idempotently.
+    ALTER TABLE vc_appointments
+      ALTER COLUMN payment_status TYPE VARCHAR(40);
+    CREATE INDEX IF NOT EXISTS vc_appt_subscription_idx ON vc_appointments(subscription_id);
+    CREATE UNIQUE INDEX IF NOT EXISTS vc_appt_bill_id_uq ON vc_appointments(bill_id) WHERE bill_id IS NOT NULL;
   `);
 
   // ── Corporate plan tables ──

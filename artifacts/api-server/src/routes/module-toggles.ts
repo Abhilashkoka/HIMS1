@@ -13,6 +13,7 @@ import {
   ensureModuleTogglesTable,
   loadAllToggles,
   resolveAllForOrg,
+  emitModuleToggleChange,
 } from "../services/module-toggles";
 
 const router: IRouter = Router();
@@ -122,6 +123,21 @@ router.put(
           return;
         }
       }
+      // Snapshot the pre-update state at the same scope so the
+      // listener registry can short-circuit no-op flips and so
+      // pause/resume helpers know whether to fire.
+      const [prevRow] = await db
+        .select({ isEnabled: moduleTogglesTable.isEnabled })
+        .from(moduleTogglesTable)
+        .where(and(
+          eq(moduleTogglesTable.orgId, ORG_ID),
+          eq(moduleTogglesTable.moduleKey, moduleKey),
+          branchId == null
+            ? isNull(moduleTogglesTable.branchId)
+            : eq(moduleTogglesTable.branchId, branchId),
+        ))
+        .limit(1);
+      const prevEnabled = prevRow?.isEnabled ?? true; // default-on if no row
       // Race-safe upsert: try update first (matching the partial unique
       // index), then insert if no row was touched. We use two statements
       // rather than ON CONFLICT because the unique index is partial
@@ -165,6 +181,16 @@ router.put(
           await doUpdate();
         }
       }
+      // Fire change listeners (e.g. VC subscription pause/resume).
+      // Best-effort: failures inside listeners must not turn a
+      // successful upsert into a 500.
+      void emitModuleToggleChange({
+        orgId: ORG_ID,
+        branchId,
+        moduleKey,
+        isEnabled,
+        prevEnabled,
+      });
       res.json({ ok: true, moduleKey, branchId, isEnabled });
     } catch (err: unknown) {
       console.error("[module-toggles PUT]", err);

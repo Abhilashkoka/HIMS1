@@ -68,6 +68,13 @@ export const vcAppointmentsTable = pgTable("vc_appointments", {
   paymentRef: varchar("payment_ref", { length: 80 }),
   /** Subscription redemption row id when paid via plan. */
   subscriptionUsageId: integer("subscription_usage_id"),
+  /** Snapshot of vc_patient_subscriptions.id when redeeming a plan. Mirrored
+   * from vc_subscription_usage so the appointments-list view can colour-code
+   * subscription rows without a JOIN. */
+  subscriptionId: integer("subscription_id"),
+  /** True when this appointment is fully covered by an active subscription;
+   * the billing service writes a ₹0 plan-covered invoice in that case. */
+  subscriptionCovered: boolean("subscription_covered").notNull().default(false),
   /** Corporate employee link id when paid via corporate plan. */
   corporateEmployeeId: integer("corporate_employee_id"),
   feeChargedAmount: numeric("fee_charged_amount", { precision: 10, scale: 2 }),

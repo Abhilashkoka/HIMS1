@@ -110,6 +110,12 @@ bootstrapNarcoticTables().catch(e => console.error("[Narcotic Bootstrap] Failed:
 bootstrapCrmSeed();
 startCrmSchedulers();
 startVcReminderScheduler();
+import("./services/vc/subscription-cron").then(({ startVcSubscriptionScheduler }) => {
+  startVcSubscriptionScheduler();
+}).catch(e => console.error("[VC Sub Cron] bootstrap failed:", e));
+import("./services/vc/subscriptions").then(({ registerVcSubscriptionToggleHandler }) => {
+  registerVcSubscriptionToggleHandler();
+}).catch(e => console.error("[VC Subs] toggle-handler register failed:", e));
 startAdminAlertDigestScheduler();
 startFinanceOverrideDigestScheduler();
 startPurgerDigestScheduler();

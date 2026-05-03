@@ -1,35 +1,60 @@
 /**
- * VC subscription gate — stub implementation.
+ * VC subscription gate — kept at the original path so existing imports
+ * (`bookSlot` and friends) continue to work unchanged. Task #961
+ * replaced the stub with a real implementation backed by
+ * `services/vc/subscriptions.ts`.
  *
- * Task #957 (booking flow) needs a "is this patient on an active VC
- * plan?" check at booking time so the fee snapshot can either come from
- * the slot or be redeemed against the plan. Task #7 (subscription
- * engine) ships the real implementation that reads
- * `vc_patient_subscriptions` + `vc_plan_usage`. Until then this stub
- * returns "not subscribed" so every booking goes through the pay-per-
- * visit path.
- *
- * The shape is fixed by the spec so callers can swap to the real
- * implementation in #7 with a single import change.
+ * The shape of `VcSubscriptionStatus` was extended to carry the extra
+ * fields (`subscriptionId`, `priorityQueue`, etc.) the booking flow now
+ * needs. The two original required fields (`subscribed`, `plan`) stay
+ * in their existing positions so any older callers compile unchanged.
  */
+import { lookupActiveSubscription } from "./subscriptions";
 
 export interface VcSubscriptionStatus {
-  /** True when the patient currently has an active VC plan. */
   subscribed: boolean;
-  /** Plan key (e.g. "monthly", "annual") or null when not subscribed. */
   plan: string | null;
+  /** vc_patient_subscriptions.id when subscribed; null otherwise. */
+  subscriptionId: number | null;
+  /** vc_subscription_plans.id when subscribed; null otherwise. */
+  planId: number | null;
+  /** Visits remaining in the current cycle (null = unlimited). */
+  consultationsRemaining: number | null;
+  /**
+   * Coverage % for the next visit per the task contract. 100 = fully
+   * plan-covered (zero patient charge), 0 = no coverage. Surfaced so
+   * downstream callers (UI badges, AI Function 11 upsell engine) can
+   * read a single number without recomputing it from
+   * `consultationsRemaining`.
+   */
+  coveragePct: number;
+  /** True when the plan grants priority in the live waiting room. */
+  priorityQueue: boolean;
 }
 
 /**
  * Returns the patient's current VC subscription status.
  *
- * Always `{ subscribed: false, plan: null }` until Task #7 lands the
- * real subscription tables. The signature keeps `orgId` + `patientId`
- * up front so the swap to the real implementation is a one-line edit.
+ * Implementation now reads `vc_patient_subscriptions` +
+ * `vc_subscription_members`, accepts an optional `doctorId` so the
+ * plan's doctor whitelist is honoured at booking time, and returns
+ * `subscribed: false` whenever the subscription is exhausted (no free
+ * visits remaining) — pay-per-session billing kicks in for that
+ * appointment.
  */
 export async function checkActiveSubscription(
-  _orgId: number,
-  _patientId: number,
+  orgId: number,
+  patientId: number,
+  opts: { doctorId?: number } = {},
 ): Promise<VcSubscriptionStatus> {
-  return { subscribed: false, plan: null };
+  const info = await lookupActiveSubscription(orgId, patientId, opts);
+  return {
+    subscribed: info.subscribed,
+    plan: info.plan,
+    subscriptionId: info.subscriptionId,
+    planId: info.planId,
+    consultationsRemaining: info.consultationsRemaining,
+    coveragePct: info.coveragePct,
+    priorityQueue: info.priorityQueue,
+  };
 }

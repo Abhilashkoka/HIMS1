@@ -5,6 +5,7 @@ import { requireRbac, assertBranchAllowed } from "../middleware/require-permissi
 import { branchScopeRawClause } from "../lib/branch-scope";
 import { requireUserOrgId } from "../lib/tenant-scope";
 import { db, pool, patientBillsTable, paymentReceiptsTable, patientsTable, appointmentsTable, appointmentBillsTable, opdPaymentWaiversTable, billingCountersTable, cashShiftsTable, concessionRequestsTable, refundRequestsTable, paymentExceptionsTable } from "@workspace/db";
+import { createPatientBillRow } from "../services/billing/create-bill";
 import {
   emitBillingPosted,
   emitBillingPaid,
@@ -490,82 +491,39 @@ router.post("/billing/engine/bills", requireRbac("billing",null,null,"create"), 
     const billBranchId = resolveBillBranchId(req, res);
     if (billBranchId === null) return;
 
-    let subtotal = 0;
-    let totalDiscount = 0;
-    let totalTaxable = 0;
-    let totalGst = 0;
-    let totalNet = 0;
-
-    const processedItems = items.map((item: any) => {
-      const qty = Math.max(1, Math.round(Number(item.quantity) || 1));
-      const unitRate = Math.max(0, Number(item.unitRate) || 0);
-      const discountPercent = Math.min(100, Math.max(0, Number(item.discountPercent) || 0));
-      const gstRate = Math.max(0, Number(item.gstRate) || 0);
-
-      const lineSubtotal = qty * unitRate;
-      const discountAmount = lineSubtotal * (discountPercent / 100);
-      const taxableAmount = lineSubtotal - discountAmount;
-      const gstAmount = taxableAmount * (gstRate / 100);
-      const netAmount = taxableAmount + gstAmount;
-
-      subtotal += lineSubtotal;
-      totalDiscount += discountAmount;
-      totalTaxable += taxableAmount;
-      totalGst += gstAmount;
-      totalNet += netAmount;
-
-      return {
-        serviceId: item.serviceId || null,
-        serviceName: item.serviceName || "Unknown Service",
-        quantity: qty,
-        unitRate,
-        discountPercent,
-        discountAmount: Math.round(discountAmount * 100) / 100,
-        taxableAmount: Math.round(taxableAmount * 100) / 100,
-        gstRate,
-        gstAmount: Math.round(gstAmount * 100) / 100,
-        netAmount: Math.round(netAmount * 100) / 100,
-      };
+    // Shared helper does line-totals + bill-number + INSERT +
+    // emitBillingPosted; OPD-side effects (visit auto-link, referral
+    // bookkeeping, opd_billing_items) stay in this handler below
+    // because they're not generic to all bill types.
+    const created = await createPatientBillRow({
+      orgId: Number(req.user?.orgId ?? 0),
+      branchId: billBranchId,
+      patientId: Number(patientId),
+      doctorId: doctorId ? Number(doctorId) : null,
+      visitId: visitId ? Number(visitId) : null,
+      admissionId: admissionId ? Number(admissionId) : null,
+      billType: String(billType),
+      patientCategory: patientCategory ? String(patientCategory) : "general",
+      items: (items as Array<Record<string, unknown>>).map((item) => ({
+        serviceId: item["serviceId"] == null ? null : Number(item["serviceId"]),
+        serviceName: String(item["serviceName"] ?? "Unknown Service"),
+        quantity: Number(item["quantity"] ?? 1),
+        unitRate: Math.max(0, Number(item["unitRate"] ?? 0)),
+        discountPercent: Number(item["discountPercent"] ?? 0),
+        gstRate: Number(item["gstRate"] ?? 0),
+      })),
+      concessionAmount: Number(concessionAmount) || 0,
+      concessionReason: concessionReason ?? null,
+      insuranceProfileId: insuranceProfileId ?? null,
+      tpaId: tpaId ?? null,
+      isDraft: isDraft ?? false,
+      referralPartnerId: referralPartnerId ?? null,
+      createdBy: req.user?.userId ?? null,
     });
-
-    const conc = Number(concessionAmount) || 0;
-    const finalNet = Math.round((totalNet - conc) * 100) / 100;
-
-    const billNumber = await generateBillNumber(billBranchId || undefined);
-
-    const result = await db.execute(sql`
-      INSERT INTO patient_bills (
-        bill_number, patient_id, doctor_id, visit_id, admission_id, bill_type, patient_category,
-        items, subtotal, discount_amount, concession_amount, taxable_amount, gst_amount,
-        net_amount, amount_paid, balance_due, payment_status,
-        insurance_profile_id, tpa_id, created_by, is_draft,
-        concession_reason, concession_status, referral_partner_id, branch_id
-      ) VALUES (
-        ${billNumber}, ${patientId}, ${doctorId || null}, ${visitId || null}, ${admissionId || null},
-        ${billType}, ${patientCategory || "general"},
-        ${JSON.stringify(processedItems)}::jsonb,
-        ${String(Math.round(subtotal * 100) / 100)},
-        ${String(Math.round(totalDiscount * 100) / 100)},
-        ${String(conc)},
-        ${String(Math.round(totalTaxable * 100) / 100)},
-        ${String(Math.round(totalGst * 100) / 100)},
-        ${String(finalNet)},
-        ${"0"}, ${String(finalNet)},
-        ${isDraft ? "draft" : "pending"},
-        ${insuranceProfileId || null}, ${tpaId || null},
-        ${req.user?.userId || null}, ${isDraft || false},
-        ${concessionReason || null},
-        ${conc > 0 ? "pending" : null},
-        ${referralPartnerId || null},
-        ${billBranchId}
-      ) RETURNING *
-    `);
-
-    const createdBill = result.rows[0] as any;
-    emitBillingPosted({
-      orgId: Number(req.user?.orgId ?? createdBill?.org_id ?? 0),
-      bill: createdBill,
-    });
+    const createdBill = created.raw as any;
+    const processedItems = Array.isArray(createdBill.items)
+      ? createdBill.items
+      : JSON.parse(typeof createdBill.items === "string" ? createdBill.items : "[]");
 
     // Auto-link an OPD visit when a consultation bill is raised without one,
     // so the patient appears in the OPD Visits tab after payment. Done after

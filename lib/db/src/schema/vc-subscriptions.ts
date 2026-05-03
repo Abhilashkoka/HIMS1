@@ -32,6 +32,14 @@ export const vcSubscriptionPlansTable = pgTable("vc_subscription_plans", {
   overageFee: numeric("overage_fee", { precision: 10, scale: 2 }),
   /** [doctorId, ...] restricting plan to specific doctors. Null = any. */
   doctorWhitelist: jsonb("doctor_whitelist"),
+  /** [specialtyName, ...] restricting plan to specific specialties. Null = any. */
+  specialtiesAllowed: jsonb("specialties_allowed"),
+  /** When true, redemption against this plan jumps the waiting-room queue. */
+  priorityQueue: boolean("priority_queue").notNull().default(false),
+  /** When true, unused visits roll over to the next cycle on renewal. */
+  carryForward: boolean("carry_forward").notNull().default(false),
+  /** Cap on carried-forward visits (null = uncapped while carryForward). */
+  carryForwardMax: integer("carry_forward_max"),
   isActive: boolean("is_active").notNull().default(true),
   /** Display order in the patient-facing plan picker. */
   displayOrder: integer("display_order").notNull().default(0),
@@ -76,6 +84,12 @@ export const vcPatientSubscriptionsTable = pgTable("vc_patient_subscriptions", {
   /** Source: self_purchase | corporate_assigned | gift. */
   source: varchar("source", { length: 30 }).notNull().default("self_purchase"),
   corporatePlanId: integer("corporate_plan_id"),
+  /** Visits carried over from the previous cycle (Task #961 §6). */
+  carryForwardVisits: integer("carry_forward_visits").notNull().default(0),
+  /** When the subscription was paused via module-toggle disable (NULL = active). */
+  pausedAt: timestamp("paused_at", { withTimezone: true }),
+  /** Cumulative paused milliseconds across pause/resume cycles. */
+  pausedTotalMs: numeric("paused_total_ms", { precision: 20, scale: 0 }).notNull().default("0"),
   createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
   updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
 }, (t) => ({

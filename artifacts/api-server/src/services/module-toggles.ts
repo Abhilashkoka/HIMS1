@@ -224,3 +224,45 @@ export function ensureModuleTogglesTable(): Promise<void> {
 export function validateModuleKey(moduleKey: unknown): moduleKey is string {
   return typeof moduleKey === "string" && isKnownModuleKey(moduleKey);
 }
+
+/* ─────────────────── Toggle change registry ─────────────────── */
+
+/**
+ * Listener fired by the module-toggles route after a successful
+ * upsert. Lets feature modules (e.g. VC subscriptions) reactively
+ * pause/resume their state when admins flip the master toggle.
+ *
+ * Listeners are best-effort: an exception thrown by one handler MUST
+ * NOT prevent other handlers from running, and MUST NOT bubble back
+ * up to the route layer (the toggle row is already persisted).
+ */
+export interface ModuleToggleChangeEvent {
+  orgId: number;
+  branchId: number | null;
+  moduleKey: string;
+  isEnabled: boolean;
+  /** Previous effective state at the same scope, if known. */
+  prevEnabled?: boolean;
+}
+
+type ModuleToggleListener = (event: ModuleToggleChangeEvent) => void | Promise<void>;
+
+const listeners = new Set<ModuleToggleListener>();
+
+export function onModuleToggleChange(listener: ModuleToggleListener): () => void {
+  listeners.add(listener);
+  return () => {
+    listeners.delete(listener);
+  };
+}
+
+export async function emitModuleToggleChange(event: ModuleToggleChangeEvent): Promise<void> {
+  for (const l of Array.from(listeners)) {
+    try {
+      await l(event);
+    } catch (e) {
+      // eslint-disable-next-line no-console
+      console.error("[module-toggles] listener failed:", e);
+    }
+  }
+}

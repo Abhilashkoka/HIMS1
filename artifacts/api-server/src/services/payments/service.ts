@@ -440,6 +440,21 @@ async function applyWebhookToIntent(intentId: number, gateway: PaymentGateway, e
       .update(paymentIntentsTable)
       .set({ status: "succeeded", capturedAt: new Date(), metadata: newMeta })
       .where(eq(paymentIntentsTable.id, intentId));
+    // VC subscription activation hook (Task #961). Webhook captures for
+    // vc_subscription-linked intents flip the draft sub → active so the
+    // patient can immediately redeem visits. Best-effort — a failure
+    // here MUST NOT roll back the captured payment.
+    if (intent.linkedEntityType === "vc_subscription" && intent.linkedEntityId != null) {
+      try {
+        const { activateSubscription } = await import("../vc/subscriptions");
+        await activateSubscription(intent.linkedEntityId, {
+          paymentRef: `intent:${intentId}`,
+        });
+      } catch (e) {
+        // eslint-disable-next-line no-console
+        console.error("[Payments] vc_subscription activation hook failed:", e);
+      }
+    }
   } else if (event.eventType.endsWith(".failed")) {
     await db
       .update(paymentIntentsTable)

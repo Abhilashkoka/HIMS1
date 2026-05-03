@@ -14,6 +14,7 @@ import { requireRbac } from "../../middleware/require-permission";
 import {
   bookSlot,
   cancelAppointment,
+  completeAppointment,
   getAppointmentById,
   listAppointments,
   sendBookingConfirmedNotifications,
@@ -72,12 +73,19 @@ router.post(
       // eslint-disable-next-line no-console
       console.error("[VC] sendBookingConfirmedNotifications failed:", e);
     });
+    // NOTE: vc_consultation invoice is intentionally NOT generated
+    // here. Per task #961, billing happens at consultation completion
+    // — see `POST /vc/appointments/:id/complete` which calls
+    // `completeAppointment` → `postConsultationBilling`. No-shows /
+    // cancellations therefore never produce a vc_consultation bill.
     res.status(201).json({
       appointmentId: result.appointmentId,
       joinToken: result.joinToken,
       joinTokenExpiresAt: result.joinTokenExpiresAt.toISOString(),
       paymentStatus: result.paymentStatus,
       feeChargedAmount: result.feeChargedAmount,
+      subscriptionCovered: result.subscriptionCovered,
+      subscriptionId: result.subscriptionId,
     });
   },
 );
@@ -137,6 +145,38 @@ router.get(
       return;
     }
     res.json(appt);
+  },
+);
+
+/**
+ * Mark an appointment as completed and write its vc_consultation
+ * invoice (₹0 plan-covered or fee-charged). Idempotent — a second
+ * call returns 200 with `{ completed: true }` and `createVcConsultationInvoice`
+ * dedupes via `vc_appointments.bill_id`.
+ */
+router.post(
+  "/vc/appointments/:id/complete",
+  requireAuth,
+  requireRbac("vc", "vc_appointments", null, "update"),
+  async (req, res) => {
+    const id = Number(req.params["id"]);
+    if (!Number.isFinite(id) || id <= 0) {
+      res.status(400).json({ code: "INVALID_ID" });
+      return;
+    }
+    const orgId = req.user?.orgId ?? 1;
+    const scope = resolveRequestBranchScope(req);
+    const r = await completeAppointment({
+      orgId,
+      appointmentId: id,
+      completedByUserId: req.user?.userId ?? null,
+      branchScope: scope,
+    });
+    if (!r.completed) {
+      res.status(409).json({ code: "NOT_COMPLETABLE" });
+      return;
+    }
+    res.json({ completed: true });
   },
 );
 

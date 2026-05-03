@@ -6,6 +6,8 @@ import slotsRouter from "./slots";
 import appointmentsRouter from "./appointments";
 import triageRouter from "./triage";
 import consentRouter from "./consent";
+import subscriptionPlansRouter from "./subscription-plans";
+import subscriptionsRouter from "./subscriptions";
 import { ensureVcTables } from "../../services/vc/bootstrap";
 
 /**
@@ -39,5 +41,7 @@ router.use(settingsRouter);
 router.use(aiLogsRouter);
 router.use(slotsRouter);
 router.use(appointmentsRouter);
+router.use(subscriptionPlansRouter);
+router.use(subscriptionsRouter);
 
 export default router;

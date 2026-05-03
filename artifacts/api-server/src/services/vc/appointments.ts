@@ -22,6 +22,8 @@ import { and, eq, gte, lte, sql, desc, inArray, isNull, lt } from "drizzle-orm";
 import type { BranchScope } from "../../lib/branch-scope";
 import { branchScopeWhereNullable } from "../../lib/branch-scope";
 import { checkActiveSubscription } from "./subscription-stub";
+import { redeemUsage } from "./subscriptions";
+import { createVcConsultationInvoice } from "./billing";
 import { enqueueNotification } from "./notifications";
 
 export type BookingFailureReason = "SLOT_NOT_FOUND" | "SLOT_TAKEN" | "PATIENT_NOT_FOUND";
@@ -35,6 +37,16 @@ export type BookingResult =
       scheduledAt: Date;
       paymentStatus: "pending" | "covered_by_subscription";
       feeChargedAmount: string | null;
+      /** Doctor id snapshot from the booked slot (Task #961 — needed by post-booking billing). */
+      doctorId: number;
+      /** Slot's listed fee snapshot ("500.00" / null). Stringified to preserve NUMERIC precision. */
+      slotFee: string | null;
+      /** Subscription usage row id when redeemed; null otherwise. */
+      subscriptionUsageId: number | null;
+      /** True when this booking was redeemed against an active subscription. */
+      subscriptionCovered: boolean;
+      /** Subscription id when covered; null otherwise. */
+      subscriptionId: number | null;
     }
   | { success: false; reason: BookingFailureReason };
 
@@ -82,10 +94,6 @@ export async function bookSlot(input: BookSlotInput): Promise<BookingResult> {
     .where(and(eq(patientsTable.id, patientId), eq(patientsTable.status, "active")))
     .limit(1);
   if (!patient) return { success: false, reason: "PATIENT_NOT_FOUND" };
-
-  // Snapshot of the patient's subscription status. Stub returns
-  // `subscribed: false` today.
-  const subStatus = await checkActiveSubscription(orgId, patientId);
 
   return db.transaction(async (tx) => {
     // Row-lock the slot. `FOR UPDATE` blocks any concurrent claimant.
@@ -137,9 +145,17 @@ export async function bookSlot(input: BookSlotInput): Promise<BookingResult> {
       : new Date(String(slot.start_at));
     const joinTokenExpiresAt = new Date(startAt.getTime() + 24 * 60 * 60 * 1000);
 
+    // Subscription gate: looked up INSIDE the slot-locked transaction
+    // so we can pass the slot's doctor id (the plan's doctor whitelist
+    // is honoured) AND so a concurrent visit redemption against the
+    // same subscription is impossible (the `visits_used` bump below
+    // commits with the appointment row).
+    const doctorId = Number(slot.doctor_id);
+    const subStatus = await checkActiveSubscription(orgId, patientId, { doctorId });
+
     const fee = slot.fee_amount == null ? null : String(slot.fee_amount);
     const paymentStatus = subStatus.subscribed ? "covered_by_subscription" : "pending";
-    const feeChargedAmount = subStatus.subscribed ? null : fee;
+    const feeChargedAmount = subStatus.subscribed ? "0.00" : fee;
 
     const [appt] = await tx
       .insert(vcAppointmentsTable)
@@ -153,17 +169,37 @@ export async function bookSlot(input: BookSlotInput): Promise<BookingResult> {
         branchId: slotBranchId,
         slotId,
         patientId,
-        doctorId: Number(slot.doctor_id),
+        doctorId,
         status: "scheduled",
         scheduledAt: startAt,
         reasonText: reasonText ?? null,
         paymentStatus,
         feeChargedAmount,
+        subscriptionCovered: subStatus.subscribed,
+        subscriptionId: subStatus.subscriptionId,
         currency: slot.currency != null ? String(slot.currency) : "INR",
         joinToken,
         joinTokenExpiresAt,
       })
       .returning({ id: vcAppointmentsTable.id });
+
+    let subscriptionUsageId: number | null = null;
+    if (subStatus.subscribed && subStatus.subscriptionId != null) {
+      const { usageId } = await redeemUsage(tx, {
+        orgId,
+        branchId: slotBranchId,
+        subscriptionId: subStatus.subscriptionId,
+        appointmentId: appt!.id,
+        patientId,
+      });
+      subscriptionUsageId = usageId;
+      if (subscriptionUsageId != null) {
+        await tx
+          .update(vcAppointmentsTable)
+          .set({ subscriptionUsageId })
+          .where(eq(vcAppointmentsTable.id, appt!.id));
+      }
+    }
 
     return {
       success: true,
@@ -173,8 +209,138 @@ export async function bookSlot(input: BookSlotInput): Promise<BookingResult> {
       scheduledAt: startAt,
       paymentStatus,
       feeChargedAmount,
+      subscriptionCovered: subStatus.subscribed,
+      subscriptionId: subStatus.subscriptionId,
+      subscriptionUsageId,
+      doctorId,
+      slotFee: fee,
     } as const;
   });
+}
+
+/**
+ * Post-CONSULTATION billing: write the `vc_consultation` patient_bills
+ * row. Called from `completeAppointment` (status → 'completed') and
+ * from `runMissedBillingSweep` for any completed appointment that
+ * doesn't yet carry a `bill_id`. Failures are logged but never bubble
+ * — the appointment's `completed` status is the source of truth and
+ * the cron will retry next tick.
+ *
+ * The previous behaviour generated the invoice at booking time, but
+ * task #961 requires invoice generation to happen post-consultation
+ * (no-shows / cancellations should never produce a vc_consultation
+ * bill, and the upsell trigger only counts *completed* uncovered
+ * consults).
+ */
+export async function postConsultationBilling(args: {
+  orgId: number;
+  branchId: number | null;
+  appointmentId: number;
+  patientId: number;
+  doctorId: number;
+  slotFeeAmount: string | null;
+  subscriptionCovered: boolean;
+  subscriptionId: number | null;
+  createdBy: number | null;
+}): Promise<void> {
+  try {
+    await createVcConsultationInvoice({
+      orgId: args.orgId,
+      branchId: args.branchId,
+      appointmentId: args.appointmentId,
+      patientId: args.patientId,
+      doctorId: args.doctorId,
+      feeAmount: args.slotFeeAmount == null ? 0 : Number(args.slotFeeAmount),
+      subscriptionCovered: args.subscriptionCovered,
+      subscriptionId: args.subscriptionId,
+      createdBy: args.createdBy,
+    });
+  } catch (e) {
+    // eslint-disable-next-line no-console
+    console.error("[VC] postConsultationBilling failed:", e);
+  }
+}
+
+export interface CompleteAppointmentInput {
+  orgId: number;
+  appointmentId: number;
+  completedByUserId: number | null;
+  branchScope?: BranchScope;
+}
+
+/**
+ * Flip an appointment to `completed` and trigger post-consultation
+ * billing. Idempotent: a second call on an already-completed row is
+ * a no-op (and doesn't double-bill, because `createVcConsultationInvoice`
+ * also dedupes via `vc_appointments.bill_id`).
+ *
+ * Returns `{ completed: false }` when the row doesn't exist in the
+ * caller's org/branch scope, or when it's in a non-completable state
+ * (cancelled / no_show).
+ */
+export async function completeAppointment(
+  input: CompleteAppointmentInput,
+): Promise<{ completed: boolean }> {
+  // Resolve the row + transition status in a short transaction so a
+  // racing second call sees the new status and bails.
+  const { rows: lockRows } = (await db.transaction(async (tx) => {
+    const branchClauseSql = sql.raw(
+      input.branchScope === undefined || input.branchScope === null
+        ? "TRUE"
+        : input.branchScope.length === 0
+          ? "(branch_id IS NULL)"
+          : `(branch_id IS NULL OR branch_id = ANY(ARRAY[${input.branchScope
+              .map((n) => Number(n))
+              .filter((n) => Number.isFinite(n))
+              .join(",") || "NULL"}]::int[]))`,
+    );
+    const lockResult = await tx.execute(sql`
+      SELECT id, status, branch_id, patient_id, doctor_id, slot_id,
+             subscription_covered, subscription_id
+        FROM vc_appointments
+       WHERE id = ${input.appointmentId}
+         AND org_id = ${input.orgId}
+         AND ${branchClauseSql}
+       FOR UPDATE
+    `);
+    const r = lockResult as unknown as { rows: Array<Record<string, unknown>> };
+    if (!r.rows || r.rows.length === 0) return { rows: [] };
+    const row = r.rows[0]!;
+    const status = String(row.status);
+    if (["cancelled", "no_show"].includes(status)) return { rows: [] };
+    if (status !== "completed") {
+      await tx.execute(sql`
+        UPDATE vc_appointments
+           SET status = 'completed', updated_at = NOW()
+         WHERE id = ${input.appointmentId}
+      `);
+    }
+    return { rows: [row] };
+  })) as { rows: Array<Record<string, unknown>> };
+
+  if (!lockRows || lockRows.length === 0) return { completed: false };
+  const row = lockRows[0]!;
+
+  // Slot fee lookup (same shape as bookSlot's billing path).
+  let slotFee: string | null = null;
+  if (row.slot_id != null) {
+    const sr = await db.execute(sql`SELECT fee_amount FROM vc_slots WHERE id = ${Number(row.slot_id)}`);
+    const sRow = (sr as unknown as { rows: Array<Record<string, unknown>> }).rows[0];
+    if (sRow && sRow.fee_amount != null) slotFee = String(sRow.fee_amount);
+  }
+
+  await postConsultationBilling({
+    orgId: input.orgId,
+    branchId: row.branch_id == null ? null : Number(row.branch_id),
+    appointmentId: input.appointmentId,
+    patientId: Number(row.patient_id),
+    doctorId: Number(row.doctor_id),
+    slotFeeAmount: slotFee,
+    subscriptionCovered: Boolean(row.subscription_covered),
+    subscriptionId: row.subscription_id == null ? null : Number(row.subscription_id),
+    createdBy: input.completedByUserId,
+  });
+  return { completed: true };
 }
 
 export interface CancelAppointmentInput {

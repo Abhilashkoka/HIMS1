@@ -265,6 +265,7 @@ export const PAYMENT_LINKED_ENTITY_TYPES = [
   "pharmacy_bill",
   "lab_bill",
   "health_checkup",
+  "vc_subscription",
   "other",
 ] as const;
 export type PaymentLinkedEntityType = (typeof PAYMENT_LINKED_ENTITY_TYPES)[number];
