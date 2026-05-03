@@ -703,10 +703,19 @@ function HiddenBySharedChipPopover({
   viewName,
   count,
   enabled,
+  canManage = false,
+  onEditChip,
+  onDeleteChip,
 }: {
   viewName: string;
   count: number;
   enabled: boolean;
+  // Task #971: when set (chip's author), each row exposes inline
+  // "Edit chip" / "Delete chip" links that close the popover and
+  // hand off to the existing edit / delete flows.
+  canManage?: boolean;
+  onEditChip?: () => void;
+  onDeleteChip?: () => void;
 }) {
   const [open, setOpen] = useState(false);
   // Use the standard auth wrapper so the request rides the caller's
@@ -837,6 +846,49 @@ function HiddenBySharedChipPopover({
                     >
                       &ldquo;{reason}&rdquo;
                     </p>
+                  )}
+                  {canManage && (onEditChip || onDeleteChip) && (
+                    // Task #971: per-row close-the-loop affordance —
+                    // closes the popover and hands off to the same
+                    // edit / delete entry points the chip's toolbar
+                    // already uses.
+                    <div
+                      className="flex items-center gap-2 pl-0.5 pt-0.5"
+                      data-testid={`row-manage-chip-${viewName}-${h.userId}`}
+                    >
+                      {onEditChip && (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setOpen(false);
+                            onEditChip();
+                          }}
+                          className="inline-flex items-center gap-1 text-[11px] text-muted-foreground hover:text-foreground hover:underline"
+                          title={`Edit "${viewName}" — apply it and re-save with your tweaks.`}
+                          data-testid={`button-edit-chip-from-reason-${viewName}-${h.userId}`}
+                          aria-label={`Edit shared view ${viewName}`}
+                        >
+                          <Pencil className="h-3 w-3" aria-hidden="true" />
+                          Edit chip
+                        </button>
+                      )}
+                      {onDeleteChip && (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setOpen(false);
+                            onDeleteChip();
+                          }}
+                          className="inline-flex items-center gap-1 text-[11px] text-muted-foreground hover:text-destructive hover:underline"
+                          title={`Delete "${viewName}" — retires it for the whole org.`}
+                          data-testid={`button-delete-chip-from-reason-${viewName}-${h.userId}`}
+                          aria-label={`Delete shared view ${viewName}`}
+                        >
+                          <Trash2 className="h-3 w-3" aria-hidden="true" />
+                          Delete chip
+                        </button>
+                      )}
+                    </div>
                   )}
                 </li>
               );
@@ -6855,6 +6907,24 @@ export default function WebhookSubscriptions() {
   function deleteSavedView(view: SavedView) {
     deleteViewMut.mutate({ name: view.name, scope: view.scope ?? "user" });
   }
+  // Task #971: "Edit chip" entry from the HiddenBySharedChipPopover.
+  // Loads the chip's filters and pre-fills the Save view dialog
+  // with the chip's name, then pins the saved scope via
+  // `saveViewForceScope` so an author who is no longer org_admin
+  // (or never was) keeps their existing org chip org-scoped on
+  // re-save instead of getting silently demoted by the
+  // new-view-only `&& isOrgAdmin` gate.
+  function editSharedChipFromReason(view: SavedView) {
+    const scope = (view.scope ?? "user") as "user" | "org";
+    applySavedView(view);
+    setSaveViewName(view.name);
+    setSaveViewError(null);
+    setSaveViewShared(scope === "org");
+    setSaveViewForceScope(scope);
+    setStaleSavePeer(null);
+    dialogOpenedSinceRef.current = sharedViewSinceRef.current;
+    setSaveViewOpen(true);
+  }
   // Save-view dialog state (open + name input). Kept separate from
   // savedViews so opening the dialog with a pre-filled name doesn't
   // accidentally mutate the persisted list.
@@ -6865,6 +6935,15 @@ export default function WebhookSubscriptions() {
   // teammate sees it. Defaults to off (personal) so the existing
   // workflow is unchanged for admins who don't care about sharing.
   const [saveViewShared, setSaveViewShared] = useState(false);
+  // Task #971: when the dialog is opened to edit a specific
+  // existing chip (rather than save a brand-new view), this
+  // pins the saved scope so a non-org-admin author re-saving
+  // their own org chip keeps it org-scoped instead of getting
+  // silently demoted by the `shared && isOrgAdmin` gate. Null
+  // for the regular new-view path; cleared on close.
+  const [saveViewForceScope, setSaveViewForceScope] = useState<
+    "user" | "org" | null
+  >(null);
 
   // Task #334: when the OCC upsert returns 409 stale_view, capture
   // both sides of the collision so the resolve-modal below can render
@@ -8135,6 +8214,10 @@ export default function WebhookSubscriptions() {
     // re-saving it keeps it shared (org admins routinely tweak shared
     // chips). Otherwise default off — sharing is opt-in.
     setSaveViewShared(activeView?.scope === "org");
+    // Task #971: regular new-view path runs through the normal
+    // `shared && isOrgAdmin` gate; clear the force-scope override
+    // that the "Edit chip" entry might have set on a prior open.
+    setSaveViewForceScope(null);
     // Task #350 — clear any leftover stale-peer warning from a prior
     // open and snapshot the events cursor so only events that arrive
     // AFTER this open count toward the inline warning. Without the
@@ -8163,10 +8246,21 @@ export default function WebhookSubscriptions() {
       setSaveViewError("Set a sort or filter before saving a view.");
       return;
     }
-    // Sharing is org-admin only. The toggle is hidden for everyone
-    // else, but we belt-and-braces here so a tampered DOM can't smuggle
-    // shared=true past the front door — the server enforces this too.
-    const shared = saveViewShared && isOrgAdmin;
+    // Sharing is org-admin only for *new* views. The toggle is hidden
+    // for everyone else, and we belt-and-braces here so a tampered
+    // DOM can't smuggle shared=true past the front door — the server
+    // enforces this too.
+    //
+    // Task #971: an author editing their own existing org chip
+    // bypasses the isOrgAdmin gate via `saveViewForceScope` — the
+    // server already permits author edits to a shared row even when
+    // the author is not currently org_admin, so the UI must preserve
+    // org scope on the re-save instead of silently demoting it to a
+    // personal chip.
+    const shared =
+      saveViewForceScope !== null
+        ? saveViewForceScope === "org"
+        : saveViewShared && isOrgAdmin;
     // Capture the server-known watermark BEFORE mutating local state so
     // we can hand it to the upsert as `expectedUpdatedAt` (Task #307).
     // If the row is brand-new locally OR was created in this session
@@ -14311,6 +14405,19 @@ export default function WebhookSubscriptions() {
                         viewName={v.name}
                         count={hiddenByCount}
                         enabled={showHiddenByHint}
+                        // Task #971: per-row Edit / Delete chip links
+                        // are author-only; peer org admins still drill
+                        // into the names + reasons but don't get the
+                        // mutate affordance.
+                        canManage={isAuthor}
+                        onEditChip={
+                          isAuthor
+                            ? () => editSharedChipFromReason(v)
+                            : undefined
+                        }
+                        onDeleteChip={
+                          isAuthor ? () => deleteSavedView(v) : undefined
+                        }
                       />
                     )}
                     {isShared && (
@@ -16848,7 +16955,7 @@ export default function WebhookSubscriptions() {
         </DialogContent>
       </Dialog>
 
-      <Dialog open={saveViewOpen} onOpenChange={(open) => { if (!open) setSaveViewOpen(false); }}>
+      <Dialog open={saveViewOpen} onOpenChange={(open) => { if (!open) { setSaveViewOpen(false); setSaveViewForceScope(null); } }}>
         <DialogContent data-testid="dialog-save-subs-view">
           <DialogHeader>
             <DialogTitle>Save filter view</DialogTitle>
@@ -17067,7 +17174,7 @@ export default function WebhookSubscriptions() {
             )}
           </div>
           <DialogFooter>
-            <Button variant="ghost" onClick={() => setSaveViewOpen(false)} data-testid="button-saved-view-cancel">
+            <Button variant="ghost" onClick={() => { setSaveViewOpen(false); setSaveViewForceScope(null); }} data-testid="button-saved-view-cancel">
               Cancel
             </Button>
             <Button onClick={commitSavedView} data-testid="button-saved-view-confirm">

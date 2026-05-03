@@ -303,7 +303,12 @@ let sharedPrefHandler:
 // All four are reset in afterEach so the next test starts clean.
 let hidersFetchCount = 0;
 let hidersResponse: {
-  hiders: Array<{ userId: number; name: string | null; hiddenAt: string }>;
+  hiders: Array<{
+    userId: number;
+    name: string | null;
+    hiddenAt: string;
+    reason?: string | null;
+  }>;
 } = { hiders: [] };
 let hidersHandler:
   | ((url: string) => Promise<Response>)
@@ -9899,6 +9904,240 @@ describe("WebhookSubscriptions retention staleness", () => {
     expect(
       within(refreshedList).getByTestId("row-hidden-by-Authored-31"),
     ).toHaveTextContent("Anita Menon");
+  });
+
+  // ── Task #971: per-row Edit / Delete chip affordance in the
+  // HiddenBySharedChipPopover (closes the loop on hider feedback
+  // by letting the chip's author act without leaving the popover).
+  it("Task #971: the chip's author sees per-row Edit / Delete chip links inside the popover; clicking Delete fires the existing DELETE flow", async () => {
+    retentionStats = baseRetention();
+    seedHiderChips([
+      { name: "Authored", authorUserId: 1, authorName: "Branch Admin", hiddenByCount: 2 },
+    ]);
+    hidersResponse = {
+      hiders: [
+        {
+          userId: 17,
+          name: "Riya Shah",
+          hiddenAt: new Date(NOW - 3 * 24 * 60 * 60_000).toISOString(),
+          reason: "query is stale",
+        },
+        {
+          userId: 23,
+          name: "Vikram Iyer",
+          hiddenAt: new Date(NOW - 10 * 24 * 60 * 60_000).toISOString(),
+          reason: null,
+        },
+      ],
+    };
+
+    vi.useRealTimers();
+    const user = userEvent.setup();
+    renderPage();
+
+    await screen.findByTestId("chip-saved-view-Authored");
+    await user.click(
+      screen.getByTestId("button-hidden-by-saved-view-Authored"),
+    );
+
+    // Both rows expose the Edit / Delete affordance regardless of
+    // whether the hider supplied a reason.
+    await screen.findByTestId("button-delete-chip-from-reason-Authored-17");
+    expect(
+      screen.getByTestId("button-edit-chip-from-reason-Authored-17"),
+    ).toBeInTheDocument();
+    expect(
+      screen.getByTestId("button-edit-chip-from-reason-Authored-23"),
+    ).toBeInTheDocument();
+    expect(
+      screen.getByTestId("button-delete-chip-from-reason-Authored-23"),
+    ).toBeInTheDocument();
+
+    // Delete chip → fires the same DELETE flow the chip
+    // toolbar's X button uses, and the popover closes.
+    await user.click(
+      screen.getByTestId("button-delete-chip-from-reason-Authored-17"),
+    );
+
+    await waitFor(() => {
+      expect(
+        screen.queryByTestId("list-hidden-by-saved-view-Authored"),
+      ).not.toBeInTheDocument();
+    });
+    await waitFor(() => {
+      expect(
+        screen.queryByTestId("chip-saved-view-Authored"),
+      ).not.toBeInTheDocument();
+    });
+  });
+
+  it("Task #971: org-admin author Edit chip pre-fills the Save dialog with the chip's name + shared toggle on", async () => {
+    mockedRoles.push("org_admin");
+    retentionStats = baseRetention();
+    seedHiderChips([
+      { name: "Authored", authorUserId: 1, authorName: "Branch Admin", hiddenByCount: 1 },
+    ]);
+    hidersResponse = {
+      hiders: [
+        {
+          userId: 17,
+          name: "Riya Shah",
+          hiddenAt: new Date(NOW - 60_000).toISOString(),
+          reason: "wrong use case",
+        },
+      ],
+    };
+
+    vi.useRealTimers();
+    const user = userEvent.setup();
+    renderPage();
+
+    await screen.findByTestId("chip-saved-view-Authored");
+    await user.click(
+      screen.getByTestId("button-hidden-by-saved-view-Authored"),
+    );
+
+    await user.click(
+      await screen.findByTestId("button-edit-chip-from-reason-Authored-17"),
+    );
+
+    await waitFor(() => {
+      expect(
+        screen.queryByTestId("list-hidden-by-saved-view-Authored"),
+      ).not.toBeInTheDocument();
+    });
+
+    const nameInput = await screen.findByTestId("input-saved-view-name");
+    expect(nameInput).toHaveValue("Authored");
+    const sharedToggle = screen.getByTestId("checkbox-saved-view-share");
+    expect(sharedToggle).toBeChecked();
+  });
+
+  it("Task #971: a non-org-admin author re-saving via Edit chip keeps the chip org-scoped (no silent demotion)", async () => {
+    // Author = current user (id 1) but NOT org_admin. The share
+    // toggle is hidden in this state, but commitSavedView must
+    // still treat the upsert as shared because the chip already
+    // exists at org scope and the server permits the author to
+    // update it. Without the saveViewForceScope override, the
+    // `shared && isOrgAdmin` gate would silently demote the row
+    // to a personal chip.
+    retentionStats = baseRetention();
+    const seeded = [
+      {
+        name: "Authored",
+        subSort: "bytes_desc",
+        minMb: "",
+        minRows: "",
+        subUrlQuery: "",
+        scope: "org" as const,
+        authorUserId: 1,
+        authorName: "Branch Admin",
+        pinned: false,
+        hidden: false,
+        updatedAt: new Date(NOW - 60_000).toISOString(),
+        hiddenByCount: 1,
+      },
+    ];
+    window.localStorage.setItem(
+      "hims.webhookSubs.savedViews",
+      JSON.stringify(seeded),
+    );
+    sharedViewsRows = seeded;
+    hidersResponse = {
+      hiders: [
+        {
+          userId: 17,
+          name: "Riya Shah",
+          hiddenAt: new Date(NOW - 60_000).toISOString(),
+          reason: "wrong filter",
+        },
+      ],
+    };
+
+    vi.useRealTimers();
+    const user = userEvent.setup();
+    const { authFetch } = await import("@/lib/authFetch");
+    const authFetchMock = authFetch as unknown as ReturnType<typeof vi.fn>;
+    renderPage();
+
+    await screen.findByTestId("chip-saved-view-Authored");
+    await user.click(
+      screen.getByTestId("button-hidden-by-saved-view-Authored"),
+    );
+
+    await user.click(
+      await screen.findByTestId("button-edit-chip-from-reason-Authored-17"),
+    );
+
+    // Toggle is hidden for non-org-admins; force-scope alone keeps
+    // the chip shared.
+    expect(
+      screen.queryByTestId("checkbox-saved-view-share"),
+    ).not.toBeInTheDocument();
+
+    const before = authFetchMock.mock.calls.length;
+    await user.click(await screen.findByTestId("button-saved-view-confirm"));
+
+    await waitFor(() => {
+      const post = authFetchMock.mock.calls
+        .slice(before)
+        .find(([url, init]) => {
+          const u = typeof url === "string" ? url : "";
+          return (
+            u.includes("/public-api/webhooks/saved-views") &&
+            !u.includes("/events") &&
+            !u.includes("/shared-prefs") &&
+            !u.includes("/default-view") &&
+            !u.includes("/hiders") &&
+            (init?.method ?? "GET") === "POST"
+          );
+        });
+      expect(post).toBeDefined();
+      const body = JSON.parse(((post![1] as RequestInit).body as string) ?? "{}");
+      expect(body.scope).toBe("org");
+      expect(body.name).toBe("Authored");
+    });
+  });
+
+  it("Task #971: a peer org admin who can drill into the popover never sees the per-row Edit / Delete chip links", async () => {
+    // Org-admin role so the popover trigger renders for a chip
+    // authored by someone else (showHiddenByHint allows org
+    // admins to drill in even when they're not the author). The
+    // mutate-chip affordance is still author-only, so the rows
+    // should NOT carry the Edit / Delete links here.
+    mockedRoles.push("org_admin");
+    retentionStats = baseRetention();
+    seedHiderChips([
+      { name: "Peer", authorUserId: 99, authorName: "Other Admin", hiddenByCount: 2 },
+    ]);
+    hidersResponse = {
+      hiders: [
+        {
+          userId: 17,
+          name: "Riya Shah",
+          hiddenAt: new Date(NOW - 60_000).toISOString(),
+          reason: "stale filter",
+        },
+      ],
+    };
+
+    vi.useRealTimers();
+    const user = userEvent.setup();
+    renderPage();
+
+    await screen.findByTestId("chip-saved-view-Peer");
+    await user.click(screen.getByTestId("button-hidden-by-saved-view-Peer"));
+
+    // The reason still renders — the org admin retains the
+    // existing drill-in surface — but the per-row mutate-chip
+    // affordance is gone.
+    await screen.findByTestId("text-hide-reason-Peer-17");
+    expect(
+      screen.queryByTestId("button-edit-chip-from-reason-Peer-17"),
+    ).not.toBeInTheDocument();
+    expect(
+      screen.queryByTestId("button-delete-chip-from-reason-Peer-17"),
+    ).not.toBeInTheDocument();
   });
 
   it("Task #449: shared Save dialog renders a self-nudge after 1m, upgrades to the idle warning past the 2m threshold, and dismisses cleanly on close", async () => {
