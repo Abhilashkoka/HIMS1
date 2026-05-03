@@ -24,6 +24,10 @@ export interface VcPortalAppointment {
   joinToken: string;
   joinTokenExpiresAt: Date | null;
   joinTokenUsedAt: Date | null;
+  /** Task #975 — surfaced to handlers so the join landing can show
+   *  the "Pay now" CTA and the payment-intent endpoint can refuse
+   *  to charge an already-paid / covered appointment. */
+  paymentStatus: string;
 }
 
 declare global {
@@ -52,6 +56,16 @@ interface GuardOptions {
    * link is not usable for this step" error rather than a generic 403.
    */
   allowedStatuses?: readonly string[];
+  /**
+   * Task #975 — when true, an appointment whose upfront payment is
+   * still `pending` / `payment_failed` is allowed through. Used by
+   * the join landing page (so the patient can see the fee and the
+   * "Pay now" CTA) and by the public payment-intent endpoint (which
+   * itself MUST be reachable for unpaid bookings — that's the whole
+   * point). All other portal steps default to `false` so triage /
+   * consent / OTP / waiting-room remain gated on payment.
+   */
+  allowUnpaid?: boolean;
 }
 
 /** Default whitelist for portal pre-consult progression. */
@@ -80,6 +94,7 @@ const HARD_EXPIRY_HOURS = 24;
 
 export function requireValidJoinToken(opts: GuardOptions = {}) {
   const allowBurned = opts.allowBurned === true;
+  const allowUnpaid = opts.allowUnpaid === true;
   const allowedStatuses = opts.allowedStatuses ?? DEFAULT_PORTAL_STATUSES;
   return async function guard(req: Request, res: Response, next: NextFunction) {
     try {
@@ -110,9 +125,11 @@ export function requireValidJoinToken(opts: GuardOptions = {}) {
         join_token: string;
         join_token_expires_at: string | Date | null;
         join_token_used_at: string | Date | null;
+        payment_status: string;
       }>(sql`
         SELECT id, org_id, branch_id, patient_id, doctor_id, slot_id,
-               status, scheduled_at, join_token, join_token_expires_at, join_token_used_at
+               status, scheduled_at, join_token, join_token_expires_at, join_token_used_at,
+               payment_status
           FROM vc_appointments
          WHERE join_token = ${token}
          LIMIT 1;
@@ -136,6 +153,25 @@ export function requireValidJoinToken(opts: GuardOptions = {}) {
       }
       if (row.status === "cancelled") {
         return res.status(410).json({ error: "APPOINTMENT_CANCELLED" });
+      }
+      // Task #975 — gate the public portal on the upfront payment.
+      // Only `paid` and `covered_by_subscription` appointments may
+      // progress through triage/consent/OTP/waiting-room. `pending`
+      // (awaiting payment) and `payment_failed` are blocked with a
+      // 402 so the patient app can route them to checkout. Routes
+      // that need to operate BEFORE payment (the join landing and
+      // the payment-intent endpoint itself) opt out via allowUnpaid.
+      const paymentStatus = String(row.payment_status ?? "pending");
+      if (
+        !allowUnpaid &&
+        paymentStatus !== "paid" &&
+        paymentStatus !== "covered_by_subscription"
+      ) {
+        return res.status(402).json({
+          error: "PAYMENT_REQUIRED",
+          paymentStatus,
+          appointmentId: row.id,
+        });
       }
       // Status whitelist — keeps a "scheduled" portal link from working
       // after the appointment has flipped to "completed", and vice-versa
@@ -184,6 +220,7 @@ export function requireValidJoinToken(opts: GuardOptions = {}) {
         joinToken: row.join_token,
         joinTokenExpiresAt: explicitExpiry,
         joinTokenUsedAt: usedAt,
+        paymentStatus,
       };
       next();
       return;

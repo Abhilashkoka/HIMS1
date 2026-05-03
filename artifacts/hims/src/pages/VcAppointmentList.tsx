@@ -70,9 +70,10 @@ export default function VcAppointmentList() {
   const [, navigate] = useLocation();
   const [rows, setRows] = useState<VcApptRow[]>([]);
   const [loading, setLoading] = useState(false);
-  const [filter, setFilter] = useState<{ doctorId: string; status: string; fromDate: string; toDate: string }>({
+  const [filter, setFilter] = useState<{ doctorId: string; status: string; paymentStatus: string; fromDate: string; toDate: string }>({
     doctorId: "",
     status: "all",
+    paymentStatus: "all",
     fromDate: "",
     toDate: "",
   });
@@ -83,6 +84,8 @@ export default function VcAppointmentList() {
       const params = new URLSearchParams();
       if (filter.doctorId) params.set("doctorId", filter.doctorId);
       if (filter.status && filter.status !== "all") params.set("status", filter.status);
+      if (filter.paymentStatus && filter.paymentStatus !== "all")
+        params.set("paymentStatus", filter.paymentStatus);
       if (filter.fromDate) params.set("fromDate", new Date(filter.fromDate).toISOString());
       if (filter.toDate) params.set("toDate", new Date(`${filter.toDate}T23:59:59`).toISOString());
       const r = await authFetch(`${API}/vc/appointments?${params.toString()}`);
@@ -185,7 +188,7 @@ export default function VcAppointmentList() {
           <CardDescription>Narrow by doctor, date, and status.</CardDescription>
         </CardHeader>
         <CardContent>
-          <div className="grid grid-cols-1 md:grid-cols-5 gap-3 items-end">
+          <div className="grid grid-cols-1 md:grid-cols-6 gap-3 items-end">
             <div>
               <Label>Doctor ID</Label>
               <Input
@@ -207,6 +210,24 @@ export default function VcAppointmentList() {
                   {STATUS_OPTIONS.map((s) => (
                     <SelectItem key={s} value={s}>{s}</SelectItem>
                   ))}
+                </SelectContent>
+              </Select>
+            </div>
+            <div>
+              <Label>Payment</Label>
+              <Select
+                value={filter.paymentStatus}
+                onValueChange={(v) => setFilter({ ...filter, paymentStatus: v })}
+              >
+                <SelectTrigger data-testid="select-vc-appt-payment-status">
+                  <SelectValue placeholder="All" />
+                </SelectTrigger>
+                <SelectContent>
+                  <SelectItem value="all">all</SelectItem>
+                  <SelectItem value="pending">pending (unpaid)</SelectItem>
+                  <SelectItem value="paid">paid</SelectItem>
+                  <SelectItem value="covered_by_subscription">covered by subscription</SelectItem>
+                  <SelectItem value="payment_failed">payment failed</SelectItem>
                 </SelectContent>
               </Select>
             </div>
@@ -275,7 +296,21 @@ export default function VcAppointmentList() {
                     </TableCell>
                     <TableCell>{triageBadge(a.aiTriageFlag)}</TableCell>
                     <TableCell>
-                      <Badge variant="outline">{a.paymentStatus}</Badge>
+                      <Badge
+                        variant="outline"
+                        data-testid={`badge-vc-payment-${a.id}`}
+                        className={
+                          a.paymentStatus === "paid"
+                            ? "border-emerald-300 bg-emerald-50 text-emerald-700"
+                            : a.paymentStatus === "covered_by_subscription"
+                              ? "border-sky-300 bg-sky-50 text-sky-700"
+                              : a.paymentStatus === "payment_failed"
+                                ? "border-red-300 bg-red-50 text-red-700"
+                                : "border-amber-300 bg-amber-50 text-amber-700"
+                        }
+                      >
+                        {a.paymentStatus}
+                      </Badge>
                       {a.feeChargedAmount && (
                         <span className="ml-2 text-xs text-muted-foreground">
                           {a.currency} {a.feeChargedAmount}

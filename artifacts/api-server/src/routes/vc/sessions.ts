@@ -114,8 +114,13 @@ router.post(
     // super_admin — may start the session. We look up the appointment
     // first so we can return a precise 404/403 instead of a generic
     // RBAC failure later in the flow.
-    const apptRow = await db.execute<{ doctor_id: number; org_id: number; patient_id: number }>(sql`
-      SELECT doctor_id, org_id, patient_id
+    const apptRow = await db.execute<{
+      doctor_id: number;
+      org_id: number;
+      patient_id: number;
+      payment_status: string;
+    }>(sql`
+      SELECT doctor_id, org_id, patient_id, payment_status
         FROM vc_appointments
        WHERE id = ${parsed.data.appointmentId} AND org_id = ${orgId}
        LIMIT 1;
@@ -132,6 +137,21 @@ router.post(
       Number(appt.doctor_id) !== Number(callerId)
     ) {
       res.status(403).json({ code: "DOCTOR_NOT_ASSIGNED" });
+      return;
+    }
+    // Task #975 — refuse to start the live session for an unpaid
+    // appointment. A doctor accidentally calling Start before the
+    // patient settles up would otherwise let an uncovered consult
+    // proceed for free. `paid` and `covered_by_subscription` pass.
+    const apptPaymentStatus = String(appt.payment_status ?? "pending");
+    if (
+      apptPaymentStatus !== "paid" &&
+      apptPaymentStatus !== "covered_by_subscription"
+    ) {
+      res.status(402).json({
+        code: "PAYMENT_REQUIRED",
+        paymentStatus: apptPaymentStatus,
+      });
       return;
     }
 

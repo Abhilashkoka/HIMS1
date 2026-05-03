@@ -3,7 +3,13 @@ import { useParams, useLocation } from "wouter";
 import { useTranslation } from "react-i18next";
 import { Button } from "@/components/ui/button";
 import { PortalLayout, PortalBlocker, PortalError } from "./PortalLayout";
-import { portalGet, type JoinAppointmentResponse, type PortalApiError } from "./portalApi";
+import {
+  portalGet,
+  portalPost,
+  type JoinAppointmentResponse,
+  type PortalApiError,
+  type VcPaymentIntentResponse,
+} from "./portalApi";
 
 /**
  * Step 1 of the VC patient portal flow (Task #958).
@@ -12,6 +18,13 @@ import { portalGet, type JoinAppointmentResponse, type PortalApiError } from "./
  * appointment summary, and offers a single CTA to start the triage
  * flow. Renders a friendly "this link is expired/invalid" screen
  * when the lookup fails, instead of dropping the patient on a 404.
+ *
+ * Task #975 — when `paymentStatus` is `pending` or `payment_failed`
+ * we swap the triage CTA for a "Pay now" CTA that creates a public
+ * payment intent and (when the gateway returns a hosted checkout URL)
+ * redirects the patient there. After the gateway webhook flips the
+ * appointment to `paid`, the patient comes back to the same join URL
+ * and proceeds normally.
  */
 export default function JoinConsultation() {
   const params = useParams<{ token: string }>();
@@ -20,6 +33,8 @@ export default function JoinConsultation() {
   const [data, setData] = useState<JoinAppointmentResponse | null>(null);
   const [error, setError] = useState<PortalApiError | null>(null);
   const [loading, setLoading] = useState(true);
+  const [paying, setPaying] = useState(false);
+  const [payError, setPayError] = useState<string | null>(null);
 
   useEffect(() => {
     let cancelled = false;
@@ -107,6 +122,45 @@ export default function JoinConsultation() {
     minute: "2-digit",
   });
 
+  const paymentStatus = data.appointment.paymentStatus;
+  const requiresPayment =
+    paymentStatus !== "paid" && paymentStatus !== "covered_by_subscription";
+
+  async function handlePayNow() {
+    setPaying(true);
+    setPayError(null);
+    try {
+      const intent = await portalPost<VcPaymentIntentResponse>(
+        `api/public/vc/payment-intent/${params.token}`,
+        {},
+      );
+      // Hosted checkout: redirect the patient to the gateway's page.
+      // After they pay (or cancel), the gateway redirects them back
+      // to the success/failure URL the server attached to the order.
+      // The webhook flips the appointment to `paid` independently, so
+      // when the patient lands back on this page the CTA will switch
+      // to the triage button.
+      if (intent.checkoutUrl) {
+        window.location.assign(intent.checkoutUrl);
+        return;
+      }
+      // Inline gateway SDK isn't bundled here; without a hosted URL
+      // the best we can do is tell the patient to contact the clinic.
+      // (Future: load Razorpay/Stripe JS SDK with `intent.publicKeyId`
+      // + `intent.gatewayOrderId` to open an in-page checkout modal.)
+      setPayError(
+        "Couldn't start checkout automatically. Please contact the clinic to complete payment.",
+      );
+    } catch (e) {
+      const err = e as PortalApiError;
+      setPayError(
+        err.message ?? "We couldn't start checkout. Please try again in a moment.",
+      );
+    } finally {
+      setPaying(false);
+    }
+  }
+
   return (
     <PortalLayout
       title={t("portal.join.title")}
@@ -157,19 +211,61 @@ export default function JoinConsultation() {
             <dt className="text-xs uppercase text-slate-500">{t("portal.join.fieldFee")}</dt>
             <dd className="font-medium text-slate-900" data-testid="appt-fee">
               ₹{Number(data.appointment.feeAmount).toFixed(2)}
+              {paymentStatus === "paid" ? (
+                <span className="ml-2 text-xs font-medium text-green-700" data-testid="appt-fee-paid">
+                  Paid
+                </span>
+              ) : paymentStatus === "covered_by_subscription" ? (
+                <span className="ml-2 text-xs font-medium text-green-700" data-testid="appt-fee-covered">
+                  Covered by subscription
+                </span>
+              ) : paymentStatus === "payment_failed" ? (
+                <span className="ml-2 text-xs font-medium text-red-700" data-testid="appt-fee-failed">
+                  Payment failed
+                </span>
+              ) : (
+                <span className="ml-2 text-xs font-medium text-amber-700" data-testid="appt-fee-pending">
+                  Awaiting payment
+                </span>
+              )}
             </dd>
           </div>
         ) : null}
       </dl>
 
-      <Button
-        className="mt-6 w-full"
-        onClick={() => navigate(`/vc/triage/${params.token}`)}
-        data-testid="cta-start-triage"
-      >
-        {t("portal.join.cta")}
-      </Button>
-      <p className="mt-3 text-xs text-slate-500">{t("portal.join.helpText")}</p>
+      {requiresPayment ? (
+        <>
+          <Button
+            className="mt-6 w-full"
+            onClick={handlePayNow}
+            disabled={paying}
+            data-testid="cta-pay-now"
+          >
+            {paying ? "Starting checkout…" : "Pay now to continue"}
+          </Button>
+          {payError ? (
+            <p className="mt-3 text-xs text-red-600" data-testid="pay-error">
+              {payError}
+            </p>
+          ) : (
+            <p className="mt-3 text-xs text-slate-500">
+              You'll be redirected to a secure payment page. Once payment is confirmed,
+              return here to start your pre-consult check-in.
+            </p>
+          )}
+        </>
+      ) : (
+        <>
+          <Button
+            className="mt-6 w-full"
+            onClick={() => navigate(`/vc/triage/${params.token}`)}
+            data-testid="cta-start-triage"
+          >
+            {t("portal.join.cta")}
+          </Button>
+          <p className="mt-3 text-xs text-slate-500">{t("portal.join.helpText")}</p>
+        </>
+      )}
     </PortalLayout>
   );
 }

@@ -235,9 +235,31 @@ export async function createIntent(input: CreateIntentInput): Promise<CreateInte
       },
       resolved.creds,
     );
+    // Task #975 — stash the gateway-side checkout launch data
+    // (`publicKeyId`, `checkoutUrl`, `extra`) into the intent's
+    // metadata under the reserved `_checkout` key. We need it for
+    // the idempotent reuse path: if the patient retries the booking
+    // CTA, the route layer hands back the existing in-flight intent
+    // instead of opening a second gateway order, and the client still
+    // needs these fields to relaunch the SDK / redirect to the hosted
+    // page. Stored under a leading-underscore namespace so it can't
+    // collide with caller-supplied metadata keys.
+    const reuseExtras: Record<string, unknown> = {
+      publicKeyId: order.publicKeyId ?? null,
+      checkoutUrl: order.checkoutUrl ?? null,
+      extra: order.extra ?? null,
+    };
+    const persistedMeta: Record<string, unknown> = {
+      ...metadataWithIds,
+      _checkout: reuseExtras,
+    };
     const [updated] = await db
       .update(paymentIntentsTable)
-      .set({ gatewayOrderId: order.gatewayOrderId, status: "requires_action" })
+      .set({
+        gatewayOrderId: order.gatewayOrderId,
+        status: "requires_action",
+        metadata: persistedMeta,
+      })
       .where(eq(paymentIntentsTable.id, intent.id))
       .returning();
     return {
@@ -455,11 +477,44 @@ async function applyWebhookToIntent(intentId: number, gateway: PaymentGateway, e
         console.error("[Payments] vc_subscription activation hook failed:", e);
       }
     }
+    // Task #975 — VC appointment activation. Captured upfront fee →
+    // flip the appointment from `pending` to `paid` so the patient
+    // can join the consult. Best-effort; the captured payment row is
+    // the source of truth and a failure here only delays the UI flip.
+    if (intent.linkedEntityType === "vc_appointment" && intent.linkedEntityId != null) {
+      try {
+        const { markAppointmentPaid } = await import("../vc/appointments");
+        await markAppointmentPaid(
+          intent.orgId,
+          intent.linkedEntityId,
+          `intent:${intentId}`,
+        );
+      } catch (e) {
+        // eslint-disable-next-line no-console
+        console.error("[Payments] vc_appointment paid hook failed:", e);
+      }
+    }
   } else if (event.eventType.endsWith(".failed")) {
     await db
       .update(paymentIntentsTable)
       .set({ status: "failed", failureReason: event.failureReason ?? "Gateway reported failure" })
       .where(eq(paymentIntentsTable.id, intentId));
+    // Task #975 — release the slot so another patient can grab it.
+    // Only fires on the *.failed terminal webhook so a `requires_action`
+    // intent that succeeds on retry isn't prematurely released.
+    if (intent.linkedEntityType === "vc_appointment" && intent.linkedEntityId != null) {
+      try {
+        const { releaseAppointmentForFailedPayment } = await import("../vc/appointments");
+        await releaseAppointmentForFailedPayment(
+          intent.orgId,
+          intent.linkedEntityId,
+          event.failureReason ?? "payment_failed",
+        );
+      } catch (e) {
+        // eslint-disable-next-line no-console
+        console.error("[Payments] vc_appointment release hook failed:", e);
+      }
+    }
   } else if (event.eventType.startsWith("refund.") && event.gatewayRefundId) {
     // Map the webhook event type to the row-level terminal status. The
     // gateway sends `refund.processed` when funds settled back to the

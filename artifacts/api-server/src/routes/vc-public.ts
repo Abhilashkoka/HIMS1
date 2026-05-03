@@ -27,6 +27,12 @@ import {
   type OtpChannel,
 } from "../services/vc/portal-otp";
 import { getActiveIceServersForOrg } from "../services/vc/ice-servers";
+import { paymentIntentsTable } from "@workspace/db";
+import { desc, inArray } from "drizzle-orm";
+import {
+  createIntent,
+  PaymentsNotConfiguredError,
+} from "../services/payments/service";
 
 /**
  * Read at request time (NOT module load) so the integration test
@@ -206,7 +212,13 @@ router.use("/public/vc", portalIpLimiter, portalTokenLimiter);
 // allergies, etc — anyone with the URL can see this response.
 router.get(
   "/public/vc/join/:token",
-  requireValidJoinToken(),
+  // Task #975 — the join landing page must work even when the
+  // upfront payment is still pending, otherwise the patient can never
+  // see the fee or reach the "Pay now" CTA. We surface the payment
+  // status in the response so the UI knows whether to show the pay
+  // button or proceed to triage. All later steps (triage / consent /
+  // OTP / waiting-room) keep the default gating.
+  requireValidJoinToken({ allowUnpaid: true }),
   async (req: Request, res: Response) => {
     const appt = req.vcPortalAppt!;
     const [patient] = await db
@@ -265,6 +277,10 @@ router.get(
         joinTokenExpiresAt: appt.joinTokenExpiresAt?.toISOString() ?? null,
         joinTokenUsedAt: appt.joinTokenUsedAt?.toISOString() ?? null,
         feeAmount,
+        // Task #975 — patient UI uses this to decide between
+        // "Start pre-consult check-in" (paid / covered) and
+        // "Pay now" (pending / payment_failed).
+        paymentStatus: appt.paymentStatus,
       },
       patient: patient
         ? {
@@ -1039,6 +1055,153 @@ router.get(
 // Task #962 — corporate enrollment + HR portal endpoints. They share
 // the same IP / token rate-limiter stack mounted above for `/public/vc`.
 import corporatePublicRouter from "./vc/corporate-public";
+// ── POST /payment-intent/:token — token-scoped checkout for unpaid VCs ────
+//
+// Task #975 — the patient lands on `/vc/join/:token`, sees the fee, and
+// taps "Pay now". They are NOT authenticated, so they cannot use the
+// staff `POST /vc/appointments/:id/payment-intent` route — they prove
+// identity via the same one-time join token instead. We therefore
+// expose a parallel public endpoint that:
+//   1) validates the token (with `allowUnpaid: true` — the gate would
+//      otherwise reject the very request needed to get past it),
+//   2) refuses to charge appointments that are already paid /
+//      covered_by_subscription (defensive — the UI shouldn't even call
+//      it, but this protects against a stale tab),
+//   3) reuses an in-flight intent if one exists (idempotency), and
+//   4) returns publicKeyId + checkoutUrl so the gateway SDK / hosted
+//      page can be launched directly from the patient's browser.
+//
+// All input is implicit (token only) — the appointment's fee, currency,
+// branch and patient are all read server-side, so a malicious caller
+// cannot tamper with the amount.
+router.post(
+  "/public/vc/payment-intent/:token",
+  requireValidJoinToken({ allowUnpaid: true }),
+  async (req: Request, res: Response) => {
+    const appt = req.vcPortalAppt!;
+    if (
+      appt.paymentStatus === "paid" ||
+      appt.paymentStatus === "covered_by_subscription"
+    ) {
+      return res
+        .status(409)
+        .json({ error: "ALREADY_SETTLED", paymentStatus: appt.paymentStatus });
+    }
+    // Pull fee + currency authoritatively from the DB (never trust
+    // anything the client could have cached).
+    const meta = await db.execute<{
+      fee_charged_amount: string | null;
+      currency: string | null;
+    }>(sql`
+      SELECT fee_charged_amount, currency
+        FROM vc_appointments
+       WHERE id = ${appt.id}
+       LIMIT 1;
+    `);
+    const row = meta.rows[0];
+    const feeStr = row?.fee_charged_amount;
+    const fee = feeStr ? Number(feeStr) : 0;
+    if (!fee || fee <= 0) {
+      return res.status(409).json({ error: "NO_FEE_CONFIGURED" });
+    }
+    const currency = row?.currency ?? "INR";
+    const minorUnits = Math.round(fee * 100);
+
+    // Idempotent reuse — same logic as the staff route. Hand back the
+    // existing intent + stashed checkout fields if the patient
+    // double-taps the Pay button or returns to the tab.
+    const [existing] = await db
+      .select()
+      .from(paymentIntentsTable)
+      .where(
+        and(
+          eq(paymentIntentsTable.orgId, appt.orgId),
+          eq(paymentIntentsTable.linkedEntityType, "vc_appointment"),
+          eq(paymentIntentsTable.linkedEntityId, appt.id),
+          inArray(paymentIntentsTable.status, [
+            "created",
+            "requires_action",
+            "processing",
+          ]),
+        ),
+      )
+      .orderBy(desc(paymentIntentsTable.id))
+      .limit(1);
+    if (existing) {
+      const m = (existing.metadata ?? {}) as Record<string, unknown>;
+      const checkout = (m["_checkout"] ?? {}) as {
+        publicKeyId?: string | null;
+        checkoutUrl?: string | null;
+        extra?: unknown;
+      };
+      return res.status(200).json({
+        intentId: existing.id,
+        gateway: existing.gateway,
+        gatewayOrderId: existing.gatewayOrderId,
+        amount: existing.amount,
+        currency: existing.currency,
+        publicKeyId: checkout.publicKeyId ?? null,
+        checkoutUrl: checkout.checkoutUrl ?? null,
+        extra: checkout.extra ?? null,
+        reused: true,
+      });
+    }
+
+    const [patient] = await db
+      .select({
+        firstName: patientsTable.firstName,
+        lastName: patientsTable.lastName,
+        email: patientsTable.email,
+        phone: patientsTable.phone,
+      })
+      .from(patientsTable)
+      .where(eq(patientsTable.id, appt.patientId))
+      .limit(1);
+
+    try {
+      const result = await createIntent({
+        orgId: appt.orgId,
+        branchId: appt.branchId ?? null,
+        currency,
+        amount: minorUnits,
+        linkedEntity: { type: "vc_appointment", id: appt.id },
+        patientId: appt.patientId,
+        description: `Video consultation #${appt.id}`,
+        metadata: {},
+        // No `createdBy` — patient flow is unauthenticated.
+        patient: patient
+          ? {
+              id: appt.patientId,
+              name:
+                [patient.firstName, patient.lastName]
+                  .filter(Boolean)
+                  .join(" ") || undefined,
+              email: patient.email ?? undefined,
+              phone: patient.phone ?? undefined,
+            }
+          : { id: appt.patientId },
+      });
+      return res.status(201).json({
+        intentId: result.intent.id,
+        gateway: result.intent.gateway,
+        gatewayOrderId: result.intent.gatewayOrderId,
+        amount: result.intent.amount,
+        currency: result.intent.currency,
+        publicKeyId: result.publicKeyId,
+        checkoutUrl: result.checkoutUrl,
+        extra: result.extra,
+      });
+    } catch (e) {
+      if (e instanceof PaymentsNotConfiguredError) {
+        return res.status(409).json({ error: e.code, message: e.message });
+      }
+      // eslint-disable-next-line no-console
+      console.error("[vc-public] payment-intent failed:", e);
+      return res.status(500).json({ error: "PAYMENT_INTENT_FAILED" });
+    }
+  },
+);
+
 router.use(corporatePublicRouter);
 
 export default router;

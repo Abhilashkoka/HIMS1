@@ -65,6 +65,24 @@ export async function portalPost<T>(path: string, body: unknown): Promise<T> {
 }
 
 /**
+ * Task #975 — payload returned by the public payment-intent endpoint.
+ * `publicKeyId` + `checkoutUrl` may be null when reusing a stale intent
+ * whose original launch metadata wasn't captured; callers should fall
+ * back to recreating the intent in that case.
+ */
+export interface VcPaymentIntentResponse {
+  intentId: number;
+  gateway: string;
+  gatewayOrderId: string | null;
+  amount: number;
+  currency: string;
+  publicKeyId: string | null;
+  checkoutUrl: string | null;
+  extra: unknown;
+  reused?: boolean;
+}
+
+/**
  * Upload a single image (JPEG/PNG, ≤5MB) to a public-portal endpoint.
  * The body is sent as raw bytes with the file's MIME as
  * `Content-Type` so the server can both validate the type and reject
@@ -90,6 +108,13 @@ export interface JoinAppointmentResponse {
     joinTokenUsedAt: string | null;
     /** Numeric string from Postgres NUMERIC, or null when no fee was set. */
     feeAmount: string | null;
+    /**
+     * Task #975 — one of `pending`, `paid`, `covered_by_subscription`,
+     * `payment_failed`. Drives the join-page CTA: anything other than
+     * `paid` or `covered_by_subscription` shows the "Pay now" button
+     * instead of "Start pre-consult check-in".
+     */
+    paymentStatus: string;
   };
   patient: {
     firstName: string;

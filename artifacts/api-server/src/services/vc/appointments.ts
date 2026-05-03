@@ -35,7 +35,7 @@ export type BookingResult =
       joinToken: string;
       joinTokenExpiresAt: Date;
       scheduledAt: Date;
-      paymentStatus: "pending" | "covered_by_subscription";
+      paymentStatus: "pending" | "covered_by_subscription" | "paid";
       feeChargedAmount: string | null;
       /** Doctor id snapshot from the booked slot (Task #961 — needed by post-booking billing). */
       doctorId: number;
@@ -412,6 +412,8 @@ export interface ListAppointmentsFilter {
   doctorId?: number;
   patientId?: number;
   status?: string;
+  /** Task #975 — admin filter for "paid" vs "unpaid" lists. */
+  paymentStatus?: string;
   fromDate?: Date;
   toDate?: Date;
   limit?: number;
@@ -425,6 +427,8 @@ export async function listAppointments(filter: ListAppointmentsFilter) {
   if (filter.doctorId) where.push(eq(vcAppointmentsTable.doctorId, filter.doctorId));
   if (filter.patientId) where.push(eq(vcAppointmentsTable.patientId, filter.patientId));
   if (filter.status) where.push(eq(vcAppointmentsTable.status, filter.status));
+  if (filter.paymentStatus)
+    where.push(eq(vcAppointmentsTable.paymentStatus, filter.paymentStatus));
   if (filter.fromDate) where.push(gte(vcAppointmentsTable.scheduledAt, filter.fromDate));
   if (filter.toDate) where.push(lte(vcAppointmentsTable.scheduledAt, filter.toDate));
 
@@ -685,6 +689,89 @@ export async function sendCancelledNotifications(
       payload,
     });
   }
+}
+
+/**
+ * Task #975 — flip a `pending` (uncovered) booking to `paid` after the
+ * payments webhook captured the upfront consultation fee. Idempotent:
+ * subsequent calls are a no-op once the row is already `paid` /
+ * `covered_by_subscription`. Returns whether anything was actually
+ * changed (used by the webhook hook for logging).
+ */
+export async function markAppointmentPaid(
+  orgId: number,
+  appointmentId: number,
+  paymentRef: string,
+): Promise<{ updated: boolean }> {
+  const result = await db.execute(sql`
+    UPDATE vc_appointments
+       SET payment_status = 'paid',
+           payment_ref = ${paymentRef},
+           updated_at = NOW()
+     WHERE id = ${appointmentId}
+       AND org_id = ${orgId}
+       AND payment_status = 'pending'
+  `);
+  const rowCount = (result as unknown as { rowCount?: number }).rowCount ?? 0;
+  return { updated: rowCount > 0 };
+}
+
+/**
+ * Task #975 — release a slot back to `open` when its upfront payment
+ * failed (gateway reported failure / cancelled / timed out). The
+ * appointment row is moved to `cancelled` with `cancel_reason =
+ * 'payment_failed'` so the admin list keeps a paper trail and the
+ * doctor's calendar opens up immediately for another patient.
+ *
+ * Idempotent: a second call after the row is already cancelled is a
+ * no-op. Will NOT fire on appointments that are already paid /
+ * subscription-covered / completed — those terminal states win.
+ */
+export async function releaseAppointmentForFailedPayment(
+  orgId: number,
+  appointmentId: number,
+  reason: string = "payment_failed",
+): Promise<{ released: boolean }> {
+  return db.transaction(async (tx) => {
+    const lockResult = await tx.execute(sql`
+      SELECT id, status, slot_id, payment_status
+        FROM vc_appointments
+       WHERE id = ${appointmentId}
+         AND org_id = ${orgId}
+       FOR UPDATE
+    `);
+    const rows = (lockResult as unknown as { rows: Array<Record<string, unknown>> }).rows;
+    if (!rows || rows.length === 0) return { released: false };
+    const row = rows[0]!;
+    const status = String(row.status);
+    const paymentStatus = String(row.payment_status);
+    // Only release rows still awaiting payment. Already-cancelled /
+    // completed / paid / subscription-covered rows are immutable here.
+    if (
+      ["cancelled", "completed", "no_show"].includes(status) ||
+      paymentStatus !== "pending"
+    ) {
+      return { released: false };
+    }
+    await tx.execute(sql`
+      UPDATE vc_appointments
+         SET status = 'cancelled',
+             payment_status = 'payment_failed',
+             cancelled_at = NOW(),
+             cancel_reason = ${reason},
+             updated_at = NOW()
+       WHERE id = ${appointmentId}
+    `);
+    if (row.slot_id != null) {
+      await tx.execute(sql`
+        UPDATE vc_slots
+           SET status = 'open', updated_at = NOW()
+         WHERE id = ${Number(row.slot_id)}
+           AND status = 'booked'
+      `);
+    }
+    return { released: true };
+  });
 }
 
 // Re-exported helpers used elsewhere — keeps the import surface narrow.
