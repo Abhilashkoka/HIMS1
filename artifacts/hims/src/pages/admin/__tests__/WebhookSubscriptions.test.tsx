@@ -1624,7 +1624,84 @@ describe("WebhookSubscriptions retention staleness", () => {
     expect(disabledRow.className).toMatch(/text-muted-foreground/);
     expect(screen.getByTestId("badge-webhook-disabled-202")).toBeVisible();
     expect(screen.getByTestId("button-test-webhook-202")).toBeDisabled();
-    expect(screen.getByTestId("button-delete-webhook-202")).toBeDisabled();
+    // Task #476: the destructive Trash button is replaced by a
+    // Re-enable button on disabled rows so the row swap signals
+    // "this is the recovery affordance, not another no-op delete".
+    expect(screen.queryByTestId("button-delete-webhook-202")).toBeNull();
+    expect(screen.getByTestId("button-reactivate-webhook-202")).toBeInTheDocument();
+  });
+
+  it("Task #476: shows a Re-enable affordance only on disabled rows, and clicking it PATCHes active=true", async () => {
+    retentionStats = {
+      ...baseRetentionStats,
+      retentionDays: 30,
+      lastPurgeAt: new Date(NOW - 5 * 60_000).toISOString(),
+      lastPurgeCleared: 0,
+      purgeIntervalMs: 30 * 60_000,
+      purgedCount: 0,
+      totalDeliveries: 0,
+    };
+    subsListResponse = {
+      rows: [
+        {
+          id: 101,
+          url: "https://hooks.example.com/active",
+          branch_id: null,
+          event_types: ["billing.created"],
+          active: true,
+          created_at: new Date(NOW).toISOString(),
+          bytes_held: 0,
+          delivery_rows: 0,
+        },
+        {
+          id: 202,
+          url: "https://hooks.example.com/disabled",
+          branch_id: null,
+          event_types: ["billing.created"],
+          active: false,
+          created_at: new Date(NOW).toISOString(),
+          bytes_held: 0,
+          delivery_rows: 0,
+        },
+      ],
+      total: 2,
+      filteredTotal: 2,
+      limit: 25,
+      offset: 0,
+    };
+
+    renderPage();
+
+    await screen.findByTestId("row-webhook-101");
+    await screen.findByTestId("row-webhook-202");
+
+    // Active row keeps the destructive Trash and never offers
+    // Re-enable; the disabled row swaps the Trash for Re-enable.
+    expect(screen.getByTestId("button-delete-webhook-101")).toBeInTheDocument();
+    expect(screen.queryByTestId("button-reactivate-webhook-101")).toBeNull();
+    expect(screen.queryByTestId("button-delete-webhook-202")).toBeNull();
+    const reactivateBtn = screen.getByTestId("button-reactivate-webhook-202");
+    expect(reactivateBtn).toBeInTheDocument();
+
+    const authFetchMock = vi.mocked(
+      (await import("@/lib/authFetch")).authFetch,
+    );
+    const callsBefore = authFetchMock.mock.calls.length;
+
+    fireEvent.click(reactivateBtn);
+
+    await waitFor(() => {
+      const matched = authFetchMock.mock.calls
+        .slice(callsBefore)
+        .find(([u, init]) => {
+          const url = typeof u === "string" ? u : (u as URL).toString();
+          return url.endsWith("/public-api/webhooks/202")
+            && (init?.method ?? "GET").toUpperCase() === "PATCH";
+        });
+      expect(matched).toBeTruthy();
+      const body = JSON.parse((matched![1]?.body as string) ?? "{}");
+      expect(body).toEqual({ active: true });
+    });
   });
 
   it("Task #414: surfaces a 'filter is hiding rows' banner with a one-click Show all on the Recent deliveries log when a localStorage-rehydrated filter empties the table", async () => {

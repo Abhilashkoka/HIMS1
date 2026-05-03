@@ -10152,6 +10152,28 @@ export default function WebhookSubscriptions() {
     onError: (e: Error) => toast({ title: "Failed to remove", description: e.message, variant: "destructive" }),
   });
 
+  // Task #476 — flip a soft-deleted (disabled) subscription back on
+  // without forcing the admin to recreate it (which would mint a new
+  // id + secret and orphan the existing delivery history). The server
+  // already accepts `active` as an editable flag on PATCH
+  // /public-api/webhooks/:id (see updateSubscription in
+  // public-api/webhooks.ts), so the wire side is ready — this just
+  // surfaces it as a one-click affordance on disabled rows. Peers see
+  // the row's "updated" tint via the existing SSE 'updated' frame
+  // because updateSubscription emits the same notification path.
+  const reactivate = useMutation({
+    mutationFn: (id: number) =>
+      jsonFetch<Subscription>(`/public-api/webhooks/${id}`, {
+        method: "PATCH",
+        body: JSON.stringify({ active: true }),
+      }),
+    onSuccess: () => {
+      qc.invalidateQueries({ queryKey: ["public-api-webhooks"] });
+      toast({ title: "Subscription re-enabled" });
+    },
+    onError: (e: Error) => toast({ title: "Failed to re-enable", description: e.message, variant: "destructive" }),
+  });
+
   // Server now applies the storage (bytes/rows) sort and threshold
   // filters (see listSubscriptions). `rawSubs` is the post-filter
   // page slice the partner returned; `subsTotal` is the pre-filter
@@ -15935,18 +15957,38 @@ export default function WebhookSubscriptions() {
                                 <Pencil className="h-4 w-4" />
                               </Button>
                             ) : null}
-                            <Button
-                              size="sm"
-                              variant="ghost"
-                              onClick={() => remove.mutate(s.id)}
-                              disabled={isDisabled || remove.isPending}
-                              title={isDisabled
-                                ? "This subscription is already disabled."
-                                : undefined}
-                              data-testid={`button-delete-webhook-${s.id}`}
-                            >
-                              <Trash2 className="h-4 w-4" />
-                            </Button>
+                            {isDisabled ? (
+                              // Task #476 — flip the destructive trash
+                              // affordance into a one-click "Re-enable"
+                              // for rows the admin (or a teammate)
+                              // already disabled. Recreating the row
+                              // would mint a new id + secret and
+                              // orphan its delivery history; PATCHing
+                              // active=true reuses the existing row.
+                              <Button
+                                size="sm"
+                                variant="ghost"
+                                onClick={() => reactivate.mutate(s.id)}
+                                disabled={
+                                  reactivate.isPending
+                                  && reactivate.variables === s.id
+                                }
+                                title="Re-enable this subscription so it starts delivering events again."
+                                data-testid={`button-reactivate-webhook-${s.id}`}
+                              >
+                                <RotateCcw className="h-4 w-4" />
+                              </Button>
+                            ) : (
+                              <Button
+                                size="sm"
+                                variant="ghost"
+                                onClick={() => remove.mutate(s.id)}
+                                disabled={remove.isPending}
+                                data-testid={`button-delete-webhook-${s.id}`}
+                              >
+                                <Trash2 className="h-4 w-4" />
+                              </Button>
+                            )}
                           </div>
                         </td>
                       </tr>
