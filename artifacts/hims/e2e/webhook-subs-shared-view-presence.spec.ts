@@ -367,31 +367,41 @@ test("admin B's chip row surfaces the editing indicator while admin A has the Sa
     // ── Admin A closes the Save dialog → indicator clears on B ───
     // The heartbeat useEffect's cleanup function fires
     // DELETE /saved-views/presence?viewName=… on dialog close.
-    // The server's clearSharedViewPresence is supposed to emit a
-    // presence event with empty editors, admin B's SSE listener
-    // removes the map slot, and `liveEditors.length > 0` flips
-    // back to false — taking the badge out of the DOM.
+    // The server's clearSharedViewPresence emits a presence event
+    // with empty editors, admin B's SSE listener removes the map
+    // slot, and `liveEditors.length > 0` flips back to false —
+    // taking the badge out of the DOM.
     //
-    // We deliberately do NOT wait on the DELETE response here.
-    // Two valid drain paths must both keep this test passing:
-    //   * Happy path — DELETE clears the entry instantly and the
-    //     indicator drops within ~1s of the cancel click.
-    //   * Fallback — even if the DELETE 404s (e.g. a route-ordering
-    //     regression makes Express match a more general handler
-    //     first), the server's PRESENCE_TTL_MS=12s + sweep tick
-    //     ≈ 17s still evicts admin A's stale entry and the
-    //     indicator still clears. Asserting on the user-visible
-    //     DOM state with a 20s budget covers both — if the badge
-    //     never goes away, presence is broken end-to-end.
+    // Task #471: the DELETE handler is registered AHEAD of the
+    // generic `DELETE /saved-views/:name` route, so the explicit
+    // release reliably returns 200 instead of being swallowed as
+    // `:name === "presence"` and 404ing. We assert on the 200
+    // response in addition to the user-visible DOM clear so a
+    // regression that re-introduces the route-ordering bug fails
+    // the test fast (and obviously) instead of slipping past on
+    // the ~17s TTL+sweep fallback.
+    const deleteResp = pageA.waitForResponse(
+      (r) =>
+        r.url().includes("/public-api/webhooks/saved-views/presence")
+        && r.request().method() === "DELETE"
+        && r.status() === 200,
+      { timeout: 5_000 },
+    );
     await pageA.getByTestId("button-saved-view-cancel").click();
     await expect(dialog).toBeHidden({ timeout: 5_000 });
+    await deleteResp;
 
     // The badge is rendered conditionally on `liveEditors.length > 0`
     // so the element is removed from the DOM (not just hidden) when
     // presence drains. `toHaveCount(0)` is the matching assertion.
+    // With the explicit DELETE working again, the indicator clears
+    // within ~1s of the cancel click — no longer reliant on the
+    // PRESENCE_TTL_MS=12s + sweep tick fallback path. The TTL/sweep
+    // remains as a safety net for the tab-close / network-drop case
+    // where the cleanup DELETE never reaches the server.
     await expect(
       pageB.getByTestId(`indicator-editing-saved-view-${VIEW_NAME}`),
-    ).toHaveCount(0, { timeout: 20_000 });
+    ).toHaveCount(0, { timeout: 5_000 });
     await expect(chipB).toHaveAttribute("data-editing", "0");
   } finally {
     await ctxA.close();
