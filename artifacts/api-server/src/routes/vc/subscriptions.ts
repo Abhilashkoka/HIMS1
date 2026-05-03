@@ -15,6 +15,7 @@
 import { Router } from "express";
 import { z } from "zod";
 import { requireAuth } from "../../middleware/auth";
+import { requireStaffOrPatientPortal } from "../../middleware/patient-portal-auth";
 import { requireRbac } from "../../middleware/require-permission";
 import { hasPermission } from "../../services/rbac/engine";
 import {
@@ -64,7 +65,7 @@ const router = Router();
  */
 router.get(
   "/vc/plans",
-  requireAuth,
+  requireStaffOrPatientPortal,
   async (req, res) => {
     const orgId = req.user?.orgId ?? 1;
     const rows = await listPlans(orgId, { includeInactive: false });
@@ -100,7 +101,7 @@ router.get(
  */
 router.get(
   "/vc/subscriptions/me",
-  requireAuth,
+  requireStaffOrPatientPortal,
   async (req, res) => {
     const orgId = req.user?.orgId ?? 1;
     const u = (req.user ?? {}) as { patientId?: number; role?: string };
@@ -156,7 +157,7 @@ const subscribeBody = z.object({
  */
 router.post(
   "/vc/subscriptions/subscribe",
-  requireAuth,
+  requireStaffOrPatientPortal,
   async (req, res) => {
     const parsed = subscribeBody.safeParse(req.body);
     if (!parsed.success) {

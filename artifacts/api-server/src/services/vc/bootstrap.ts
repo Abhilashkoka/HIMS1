@@ -171,6 +171,29 @@ async function runVcDdl(): Promise<void> {
     CREATE INDEX IF NOT EXISTS vc_join_otp_expires_idx ON vc_join_otp(expires_at);
   `);
 
+  // ── Patient-portal login OTP table (Task #985) ──
+  // Independent of `vc_join_otp` (which is appointment-scoped). Keyed
+  // by (org_id, patient_id) so a verified row mints a portal JWT that
+  // lets the patient hit /vc/subscriptions/me and /subscribe directly,
+  // without staff impersonation.
+  await db.execute(sql`
+    CREATE TABLE IF NOT EXISTS vc_patient_portal_otp (
+      id SERIAL PRIMARY KEY,
+      org_id INTEGER NOT NULL,
+      patient_id INTEGER NOT NULL,
+      channel VARCHAR(15) NOT NULL,
+      destination VARCHAR(160) NOT NULL,
+      code_hash VARCHAR(120) NOT NULL,
+      attempts INTEGER NOT NULL DEFAULT 0,
+      max_attempts INTEGER NOT NULL DEFAULT 5,
+      verified_at TIMESTAMPTZ,
+      expires_at TIMESTAMPTZ NOT NULL,
+      created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+    );
+    CREATE INDEX IF NOT EXISTS vc_pat_portal_otp_org_pat_idx ON vc_patient_portal_otp(org_id, patient_id);
+    CREATE INDEX IF NOT EXISTS vc_pat_portal_otp_expires_idx ON vc_patient_portal_otp(expires_at);
+  `);
+
   await db.execute(sql`
     CREATE TABLE IF NOT EXISTS vc_sessions (
       id SERIAL PRIMARY KEY,

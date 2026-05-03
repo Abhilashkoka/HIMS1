@@ -100,6 +100,7 @@ import paymentsRouter from "./payments";
 import moduleTogglesRouter from "./module-toggles";
 import vcRouter from "./vc";
 import vcPublicRouter from "./vc-public";
+import vcPortalAuthPublicRouter from "./vc-portal-auth-public";
 import { moduleGate } from "../middleware/module-gate";
 import { vcFeatureGuard } from "../middleware/vc-feature-guard";
 
@@ -121,6 +122,7 @@ router.use(paymentsRouter);
 // also re-checks the org/branch VC module toggle so this surface
 // can NOT be used to side-step `vcFeatureGuard`.
 router.use(vcPublicRouter);
+router.use(vcPortalAuthPublicRouter);
 
 router.use(authRouter);
 router.use(adminRouter);
