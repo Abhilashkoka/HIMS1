@@ -99,12 +99,18 @@ import {
   computeCycleEndDate,
   findExpiringSubscriptions,
 } from "../services/vc/subscriptions";
-import { bookSlot } from "../services/vc/appointments";
+import { bookSlot, completeAppointment } from "../services/vc/appointments";
 import { createVcConsultationInvoice, runUpsellSweep } from "../services/vc/billing";
 import {
   runExpiryWarning,
   runAutoRenewal,
 } from "../services/vc/subscription-cron";
+import {
+  createCorporatePlan,
+  enrollCorporateEmployee,
+  generateConsolidatedInvoice,
+} from "../services/vc/corporate";
+import { runMonthlyInvoiceSweep } from "../services/vc/corporate-cron";
 
 let TEST_PATIENT_ID: number;
 
@@ -137,6 +143,13 @@ async function purge() {
   await db.delete(vcAppointmentsTable).where(eq(vcAppointmentsTable.orgId, ORG));
   await db.delete(vcSlotsTable).where(eq(vcSlotsTable.orgId, ORG));
   await db.delete(vcPatientSubscriptionsTable).where(eq(vcPatientSubscriptionsTable.orgId, ORG));
+  // Corporate side: invoices have ON DELETE RESTRICT FK to plans, so
+  // they must be cleared before the plans themselves. Employees
+  // cascade-delete with their plans but we drop them explicitly to
+  // keep ordering deterministic.
+  await db.execute(sql`DELETE FROM vc_corporate_invoices WHERE org_id = ${ORG}`);
+  await db.execute(sql`DELETE FROM vc_corporate_employees WHERE org_id = ${ORG}`);
+  await db.execute(sql`DELETE FROM vc_corporate_plans WHERE org_id = ${ORG}`);
   await db.delete(vcSubscriptionPlansTable).where(eq(vcSubscriptionPlansTable.orgId, ORG));
   await db.delete(vcNotificationsLogTable).where(eq(vcNotificationsLogTable.orgId, ORG));
   await db.execute(sql`DELETE FROM patient_bills WHERE bill_type = 'vc_consultation' AND patient_id = ${TEST_PATIENT_ID}`);
@@ -489,6 +502,257 @@ describe("VC subscriptions — cron jobs", () => {
       eq(vcNotificationsLogTable.notificationType, "vc_subscription_upsell"),
     ));
     expect(upsells.length).toBeGreaterThanOrEqual(1);
+  });
+});
+
+describe("VC subscriptions — corporate plan path", () => {
+  // Helper: stamp a guaranteed-unique email onto TEST_PATIENT_ID and
+  // return it so `enrollCorporateEmployee` matches the existing
+  // `patients` row instead of forking a new patient. (The shared test
+  // patient may have a stale email that other rows could collide on.)
+  async function pinTestPatientEmail(): Promise<string> {
+    const email = `vcsub-corp-${TEST_PATIENT_ID}-${Date.now()}@example.test`;
+    await db.execute(sql`
+      UPDATE patients SET email = ${email} WHERE id = ${TEST_PATIENT_ID}
+    `);
+    return email;
+  }
+
+  // Convenience: spin up a corporate plan + enrol TEST_PATIENT_ID as
+  // an employee, returning the wired plan id, employee id, and the
+  // covering subscription id. Shared by all three cases below.
+  async function setupCorporatePlanAndEnroll(opts: {
+    perVisitRate?: number;
+    monthlyBaseFee?: number;
+    visitsPerEmployeePerMonth?: number | null;
+    seatsPurchased?: number;
+    perSeatPrice?: number;
+    gstPercent?: number;
+    contractCode?: string;
+  } = {}) {
+    const plan = (await createCorporatePlan(ORG, {
+      contractCode: opts.contractCode ?? "ACME-2026-Q1",
+      corporateName: "Acme Industries",
+      billingModel: "postpaid",
+      visitsPerEmployeePerMonth: opts.visitsPerEmployeePerMonth ?? 4,
+      maxEmployees: 100,
+      perVisitRate: opts.perVisitRate ?? 300,
+      monthlyBaseFee: opts.monthlyBaseFee ?? 0,
+      perSeatPrice: opts.perSeatPrice ?? 0,
+      seatsPurchased: opts.seatsPurchased ?? 5,
+      gstPercent: opts.gstPercent ?? 0,
+      currency: "INR",
+      startDate: new Date(Date.now() - 30 * 24 * 60 * 60 * 1000)
+        .toISOString()
+        .slice(0, 10),
+      endDate: new Date(Date.now() + 365 * 24 * 60 * 60 * 1000)
+        .toISOString()
+        .slice(0, 10),
+    })) as { id: number; company_code: string; corporate_name: string };
+
+    const email = await pinTestPatientEmail();
+    const enrol = await enrollCorporateEmployee({
+      companyCode: String(plan.company_code),
+      employeeCode: "EMP-001",
+      fullName: "VCSub Test",
+      email,
+      department: "Engineering",
+      designation: "Engineer",
+    });
+    expect(enrol.patientId).toBe(TEST_PATIENT_ID);
+    return { planId: Number(plan.id), enrol };
+  }
+
+  it("corporate-covered booking marks appointment covered, patient bill is ₹0", async () => {
+    const { planId, enrol } = await setupCorporatePlanAndEnroll();
+
+    // The corporate enrolment opens an active subscription with
+    // corporate_plan_id set; lookupActiveSubscription must surface it.
+    const lookup = await lookupActiveSubscription(ORG, TEST_PATIENT_ID);
+    expect(lookup.subscribed).toBe(true);
+    expect(lookup.subscriptionId).toBe(enrol.subscriptionId);
+
+    const slotId = await seedSlot();
+    const result = await bookSlot({
+      orgId: ORG,
+      branchId: null,
+      slotId,
+      patientId: TEST_PATIENT_ID,
+    });
+    expect(result.success).toBe(true);
+    if (!result.success) return;
+
+    // The appointment row carries subscriptionCovered=true and
+    // feeChargedAmount="0.00" — i.e. the patient is NOT billed.
+    expect(result.subscriptionCovered).toBe(true);
+    expect(result.subscriptionId).toBe(enrol.subscriptionId);
+    expect(result.feeChargedAmount).toBe("0.00");
+
+    // Drive the post-consultation billing path so the patient_bills
+    // row is materialised. completeAppointment fans out to
+    // createVcConsultationInvoice with subscriptionCovered=true.
+    const finished = await completeAppointment({
+      orgId: ORG,
+      appointmentId: result.appointmentId,
+      completedByUserId: null,
+    });
+    expect(finished.completed).toBe(true);
+
+    const billRow = await db.execute(sql`
+      SELECT b.net_amount, b.payment_status, b.bill_type
+        FROM patient_bills b
+        JOIN vc_appointments a ON a.bill_id = b.id
+       WHERE a.id = ${result.appointmentId}
+       LIMIT 1
+    `);
+    const bill = (billRow as unknown as {
+      rows: Array<{ net_amount: string; payment_status: string; bill_type: string }>;
+    }).rows[0];
+    expect(bill).toBeDefined();
+    expect(Number(bill!.net_amount)).toBe(0);
+    expect(bill!.payment_status).toBe("PLAN_COVERED");
+    expect(bill!.bill_type).toBe("vc_consultation");
+
+    // The corporate plan id should still be live on the appointment's
+    // covering subscription (used for monthly invoice attribution).
+    const subRow = await db
+      .select()
+      .from(vcPatientSubscriptionsTable)
+      .where(eq(vcPatientSubscriptionsTable.id, enrol.subscriptionId));
+    expect(subRow[0]?.corporatePlanId).toBe(planId);
+
+    // Monthly consolidated invoice for the same calendar month must
+    // include this consult as a usage line item.
+    const invoice = await generateConsolidatedInvoice(planId, new Date());
+    expect(invoice).not.toBeNull();
+    expect(invoice!.consultations).toBe(1);
+    // per_visit_rate=300, seats=0 base fee, gst=0 → total=300
+    expect(invoice!.totalAmount).toBe(300);
+
+    const persisted = await db.execute(sql`
+      SELECT line_items, total_amount, usage_fee, base_fee, tax_amount
+        FROM vc_corporate_invoices WHERE id = ${invoice!.invoiceId}
+    `);
+    const inv = (persisted as unknown as {
+      rows: Array<{
+        line_items: Array<{ employeeId: number; visits: number; amount: number }>;
+        total_amount: string;
+        usage_fee: string;
+      }>;
+    }).rows[0]!;
+    expect(Array.isArray(inv.line_items)).toBe(true);
+    const myLine = inv.line_items.find((l) => Number(l.employeeId) === enrol.employeeId);
+    expect(myLine).toBeDefined();
+    expect(Number(myLine!.visits)).toBe(1);
+    expect(Number(myLine!.amount)).toBe(300);
+    expect(Number(inv.usage_fee)).toBe(300);
+  });
+
+  it("generateConsolidatedInvoice is idempotent on (plan, billing_month)", async () => {
+    const { planId } = await setupCorporatePlanAndEnroll({ contractCode: "ACME-IDEMP" });
+    const slotId = await seedSlot();
+    const booked = await bookSlot({
+      orgId: ORG,
+      branchId: null,
+      slotId,
+      patientId: TEST_PATIENT_ID,
+    });
+    expect(booked.success).toBe(true);
+    if (!booked.success) return;
+    await completeAppointment({
+      orgId: ORG,
+      appointmentId: booked.appointmentId,
+      completedByUserId: null,
+    });
+
+    const first = await generateConsolidatedInvoice(planId, new Date());
+    const second = await generateConsolidatedInvoice(planId, new Date());
+    expect(first).not.toBeNull();
+    expect(second).not.toBeNull();
+    expect(second!.invoiceId).toBe(first!.invoiceId);
+
+    const count = await db.execute(sql`
+      SELECT COUNT(*)::int AS c FROM vc_corporate_invoices
+       WHERE corporate_plan_id = ${planId}
+    `);
+    expect(
+      Number((count as unknown as { rows: Array<{ c: number }> }).rows[0]!.c),
+    ).toBe(1);
+  });
+
+  it("runMonthlyInvoiceSweep issues last-month invoices for active corporate plans", async () => {
+    const { planId } = await setupCorporatePlanAndEnroll({ contractCode: "ACME-CRON" });
+    const slotId = await seedSlot();
+    const booked = await bookSlot({
+      orgId: ORG,
+      branchId: null,
+      slotId,
+      patientId: TEST_PATIENT_ID,
+    });
+    expect(booked.success).toBe(true);
+    if (!booked.success) return;
+    await completeAppointment({
+      orgId: ORG,
+      appointmentId: booked.appointmentId,
+      completedByUserId: null,
+    });
+
+    // Backdate the appointment into the previous calendar month so
+    // the cron's last-month sweep window picks it up.
+    const now = new Date();
+    const lastMonthMid = new Date(
+      Date.UTC(now.getUTCFullYear(), now.getUTCMonth() - 1, 15, 12, 0, 0),
+    );
+    await db.execute(sql`
+      UPDATE vc_appointments
+         SET scheduled_at = ${lastMonthMid.toISOString()}::timestamptz
+       WHERE id = ${booked.appointmentId}
+    `);
+
+    const sweep = await runMonthlyInvoiceSweep(now);
+    expect(sweep.scanned).toBeGreaterThanOrEqual(1);
+    expect(sweep.issued).toBeGreaterThanOrEqual(1);
+
+    // The issued row should target last month and roll up the one
+    // backdated consult.
+    const monthStart = new Date(
+      Date.UTC(now.getUTCFullYear(), now.getUTCMonth() - 1, 1),
+    )
+      .toISOString()
+      .slice(0, 10);
+    const issuedRow = await db.execute(sql`
+      SELECT total_amount, billing_month, line_items
+        FROM vc_corporate_invoices
+       WHERE corporate_plan_id = ${planId}
+         AND billing_month = ${monthStart}
+       LIMIT 1
+    `);
+    const issued = (issuedRow as unknown as {
+      rows: Array<{
+        total_amount: string;
+        billing_month: string;
+        line_items: Array<{ visits: number }>;
+      }>;
+    }).rows[0];
+    expect(issued).toBeDefined();
+    expect(Number(issued!.total_amount)).toBe(300);
+    const totalVisits = (issued!.line_items as Array<{ visits: number }>).reduce(
+      (s, l) => s + Number(l.visits ?? 0),
+      0,
+    );
+    expect(totalVisits).toBe(1);
+
+    // Idempotency: a second tick must not duplicate the invoice row.
+    const sweep2 = await runMonthlyInvoiceSweep(now);
+    expect(sweep2.scanned).toBeGreaterThanOrEqual(1);
+    const cnt = await db.execute(sql`
+      SELECT COUNT(*)::int AS c FROM vc_corporate_invoices
+       WHERE corporate_plan_id = ${planId}
+         AND billing_month = ${monthStart}
+    `);
+    expect(
+      Number((cnt as unknown as { rows: Array<{ c: number }> }).rows[0]!.c),
+    ).toBe(1);
   });
 });
 
