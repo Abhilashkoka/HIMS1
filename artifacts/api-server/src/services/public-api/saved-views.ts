@@ -2509,6 +2509,21 @@ export interface SharedViewEvent {
   // mistakenly believe an old row faithfully restores the state at
   // the moment of that edit.
   snapshotIsBackfilled: boolean;
+  // Task #941 — provenance refinement on top of #439. True when the
+  // snapshot the client receives was NOT taken at event time AND was
+  // NOT the live-chip approximation either, but was *inferred* by
+  // walking neighbouring audit history (see
+  // `inferEditTimeFiltersForBackfilledRows`): the most recent real
+  // (event-time) snapshot for the same view that exists at or before
+  // this row's id is substituted in, so the audit panel shows the
+  // filter values that were actually live around the time of this
+  // edit rather than the current live-chip values. When this flag is
+  // true, `snapshotIsBackfilled` is ALWAYS surfaced as false — the
+  // row has graduated from "approximated from live chip" to "inferred
+  // from history" and the UI renders a different (less alarming)
+  // badge. False on event-time inserts, on rows whose live-chip
+  // backfill could not be improved on, and on snapshot-less rows.
+  snapshotInferredFromHistory: boolean;
   // Optional addressee (Task #404). Non-null events are private
   // notifications routed to a single user — currently only the
   // chip-author "your shared chip was hidden by <admin>" heads-up.
@@ -3117,9 +3132,144 @@ export async function recordSharedViewEvent(opts: {
     // just inserted) so the SSE payload is consistent with the DB
     // write above without an extra round-trip.
     snapshotIsBackfilled: false,
+    // Task #941: a freshly-recorded event is the post-edit state at
+    // event time, so it has no need to be "inferred from history" —
+    // the snapshot we ship IS the truth. Hard-coded false here
+    // alongside `snapshotIsBackfilled` so SSE consumers see the same
+    // shape as the REST poll for a brand-new event.
+    snapshotInferredFromHistory: false,
     targetUserId,
     hideReason,
   });
+}
+
+/**
+ * Task #941 — reconstruct edit-time filters for rows whose snapshot
+ * was set by the Task #435 backfill (i.e. copied from the live
+ * shared view's CURRENT filters as a best-effort approximation).
+ *
+ * The Task #439 "Approximated" badge tells admins the snapshot they
+ * see may have drifted from what was actually configured at the
+ * moment of that edit, but it does not RECOVER the truer historical
+ * state. For audit / compliance use, a closer approximation is the
+ * most recent REAL (event-time) snapshot for the same view that
+ * exists AT OR BEFORE the backfilled row's id — that is the post-
+ * edit state captured the last time someone really clicked save,
+ * which by definition was the live filter state going into the
+ * backfilled edit.
+ *
+ * This helper:
+ *
+ *   1. Identifies view names that have at least one backfilled row
+ *      in the page being returned.
+ *   2. For each such view, looks up the most recent real snapshot in
+ *      the org's history with `id < (oldest in-page id for that
+ *      view)` — the seed for the chronological walk so an inferred
+ *      value can land even when the only real ancestor is on a
+ *      deeper page than the caller fetched.
+ *   3. Walks the page rows in chronological (id ASC) order: real
+ *      rows update the running `lastRealSnapshot` for their view,
+ *      backfilled rows whose view has a known `lastRealSnapshot`
+ *      have their snapshot replaced (and `snapshotIsBackfilled`
+ *      flipped to false, `snapshotInferredFromHistory` flipped to
+ *      true).
+ *
+ * Backfilled rows whose view has NO real snapshot anywhere in the
+ * audit log (typically chips that were created before per-event
+ * snapshots were a thing AND never edited since) are left untouched
+ * — the "Approximated" badge stays on those rows, honestly
+ * reflecting that the value cannot be recovered from history.
+ *
+ * Mutates the events array in place; returns the same reference for
+ * call-site convenience. Idempotent and side-effect-free for inputs
+ * that contain no backfilled rows: the early-return makes this a
+ * cheap no-op for orgs whose audit log is fully real (i.e. that
+ * never ran the Task #435 backfill or whose backfill found nothing
+ * to update).
+ */
+async function inferEditTimeFiltersForBackfilledRows(
+  orgId: number,
+  events: SharedViewEvent[],
+): Promise<void> {
+  // Per view-name: the lowest in-page id that is backfilled. Used as
+  // the upper bound for the seed query so we only fetch real
+  // snapshots that genuinely PRECEDE every backfilled row we may need
+  // to infer for in this page.
+  const oldestBackfilledByView = new Map<string, number>();
+  for (const ev of events) {
+    if (ev.snapshotIsBackfilled === true && ev.snapshot !== null) {
+      const cur = oldestBackfilledByView.get(ev.viewName);
+      if (cur === undefined || ev.id < cur) {
+        oldestBackfilledByView.set(ev.viewName, ev.id);
+      }
+    }
+  }
+  if (oldestBackfilledByView.size === 0) return;
+
+  // Seed map: for each view with backfilled rows, the most recent
+  // real snapshot in the org's history with id strictly less than the
+  // oldest backfilled in-page id for that view. One round-trip per
+  // view keeps the helper proportional to the number of distinct
+  // affected views (typically 1–2 in a 50-row page) rather than the
+  // number of rows.
+  const seeds = new Map<string, SharedViewEventSnapshot>();
+  for (const [viewName, oldestId] of oldestBackfilledByView) {
+    const seedRow = await db.execute(sql`
+      SELECT filters_snapshot
+      FROM webhook_shared_view_events
+      WHERE org_id = ${orgId}
+        AND view_name = ${viewName}
+        AND id < ${oldestId}
+        AND filters_snapshot IS NOT NULL
+        AND snapshot_is_backfilled = false
+      ORDER BY id DESC
+      LIMIT 1
+    `);
+    const list = (seedRow as unknown as {
+      rows: Array<{ filters_snapshot: SharedViewEventSnapshot | string | null }>;
+    }).rows;
+    if (list.length === 0) continue;
+    const parsed = parseSnapshot(list[0]!.filters_snapshot);
+    if (parsed !== null) seeds.set(viewName, parsed);
+  }
+
+  // Walk the page in chronological order so a real snapshot inside
+  // the page can also serve as the inferred value for a backfilled
+  // row that happens to come AFTER it but BEFORE the next real one.
+  // We don't reorder the caller's array — `chronological` is a
+  // separate index list that points back into `events`.
+  const chronological = events
+    .map((_, i) => i)
+    .sort((a, b) => events[a]!.id - events[b]!.id);
+  const lastRealByView = new Map<string, SharedViewEventSnapshot>(seeds);
+  for (const i of chronological) {
+    const ev = events[i]!;
+    if (ev.snapshot !== null && ev.snapshotIsBackfilled === false) {
+      // Real (event-time) snapshot — advances the running state for
+      // its view. Note: this also covers rows that have already been
+      // promoted from "backfilled" to "inferred" inside the same
+      // walk (we set `snapshotIsBackfilled = false` below), so a
+      // chain of consecutive backfilled rows all inherit the same
+      // seed value — which is what we want, because we have no
+      // delta between them to advance the state with.
+      lastRealByView.set(ev.viewName, ev.snapshot);
+      continue;
+    }
+    if (ev.snapshotIsBackfilled === true && ev.snapshot !== null) {
+      const inferred = lastRealByView.get(ev.viewName);
+      if (inferred !== undefined) {
+        events[i] = {
+          ...ev,
+          snapshot: inferred,
+          snapshotIsBackfilled: false,
+          snapshotInferredFromHistory: true,
+        };
+      }
+      // No seed available for this view — the row stays "approximated"
+      // (snapshotIsBackfilled remains true, snapshotInferredFromHistory
+      // remains false) so the UI keeps the amber badge.
+    }
+  }
 }
 
 /**
@@ -3328,6 +3478,10 @@ export async function listSharedViewEvents(opts: {
         snapshot: parsedSnapshot,
         snapshotIsBackfilled:
           parsedSnapshot !== null && r.snapshot_is_backfilled === true,
+        // Task #941: defaults to false here on the row-shape side; the
+        // history-walk pass below promotes individual rows to true
+        // when it can substitute in a real (event-time) snapshot.
+        snapshotInferredFromHistory: false,
         targetUserId: r.target_user_id != null ? Number(r.target_user_id) : null,
         // hider's rationale (Task #451). Only populated on
         // `hidden_by` rows by construction.
@@ -3336,6 +3490,11 @@ export async function listSharedViewEvents(opts: {
       };
     })
     .sort((a, b) => a.id - b.id);
+  // Task #941 — best-effort recovery of edit-time filters for rows
+  // whose snapshot was set by the Task #435 backfill. Mutates `events`
+  // in place; rows whose view has no real ancestor stay backfilled and
+  // the UI keeps the "Approximated" badge on them.
+  await inferEditTimeFiltersForBackfilledRows(orgId, events);
   const nextCursor = events.length > 0
     ? events[events.length - 1]!.id
     : sinceId;
@@ -3491,12 +3650,23 @@ export async function* streamSharedViewEvents(opts: {
         snapshot: parsedSnapshot,
         snapshotIsBackfilled:
           parsedSnapshot !== null && r.snapshot_is_backfilled === true,
+        // Task #941: same default-false-then-promote pattern as the
+        // JSON list path; the helper called below substitutes inferred
+        // values into backfilled rows where a real ancestor is
+        // available.
+        snapshotInferredFromHistory: false,
         targetUserId: r.target_user_id != null ? Number(r.target_user_id) : null,
         // see `listSharedViewEvents` for hideReason / hideNotificationBody.
         hideReason,
         hideNotificationBody,
       };
     });
+    // Task #941 — same edit-time inference as the JSON list path so
+    // CSV exports surface the inferred filter values too. Per-batch
+    // (rather than once at the end of the stream) keeps the function
+    // streaming-friendly: each yielded batch is independently
+    // consumable by the CSV writer.
+    await inferEditTimeFiltersForBackfilledRows(orgId, events);
     yield events;
     if (list.length < batchSize) break;
     // Rows came back DESC (newest first); the smallest id in the

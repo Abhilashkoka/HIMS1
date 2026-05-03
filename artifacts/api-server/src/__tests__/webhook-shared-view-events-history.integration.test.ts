@@ -75,6 +75,14 @@ interface EventRow {
   // Always present on the wire — the route writes the column
   // explicitly so the frontend never has to special-case "missing".
   snapshotIsBackfilled: boolean;
+  // Task #941: provenance refinement — `true` when the server
+  // replaced a backfilled (live-chip) snapshot with the most recent
+  // real (event-time) snapshot from before this row, recovered by
+  // walking the audit log. Always paired with
+  // `snapshotIsBackfilled === false` (the two flags are mutually
+  // exclusive by construction). `false` on event-time inserts and on
+  // backfilled rows whose view has no recoverable real ancestor.
+  snapshotInferredFromHistory: boolean;
 }
 
 beforeAll(async () => {
@@ -279,5 +287,136 @@ describe("Task #315: shared-view audit history endpoint params", () => {
     // wire field must be `false` — anything else would mean the
     // INSERT path is incorrectly marking new edits as "approximated".
     expect(withSnap!.snapshotIsBackfilled).toBe(false);
+    // Task #941: an event-time snapshot is the truth, so it has no
+    // need to be "inferred from history". The field MUST be present
+    // and MUST be false on a freshly recorded row.
+    expect(withSnap!.snapshotInferredFromHistory).toBe(false);
+  });
+});
+
+// Task #941 — when the server returns the audit page it walks the
+// neighbouring history and replaces the live-chip approximation on
+// backfilled rows with the most recent real (event-time) snapshot for
+// the same view. Rows whose view has no recoverable real ancestor
+// keep their backfilled snapshot and the "Approximated" badge stays
+// on them in the UI. We exercise both branches in the same view's
+// timeline so the in-page chronological walk is asserted directly.
+describe("Task #941: edit-time filter inference for backfilled audit rows", () => {
+  // Use a dedicated view name so this suite can't collide with the
+  // earlier `Audit view N` rows seeded in the top-level `beforeAll`
+  // — the inference walk is per-view-name so any cross-talk would
+  // mask a real bug.
+  const VIEW = `Inference view ${TAG}`;
+
+  // The live-chip snapshot the Task #435 backfill stamps on every
+  // backfilled row. Deliberately distinct from the real snapshot
+  // below so a regression that returns the backfilled value is
+  // immediately visible in the assertions.
+  const LIVE_CHIP_SNAPSHOT = {
+    subSort: "rows_desc",
+    minMb: "999",
+    minRows: "999",
+    subUrlQuery: "live.example.com",
+  } as const;
+
+  // The "real" snapshot captured by an actual edit — this is what we
+  // expect the server to substitute into backfilled rows that follow
+  // it in time.
+  const REAL_SNAPSHOT = {
+    subSort: "bytes_desc",
+    minMb: "10",
+    minRows: "5",
+    subUrlQuery: "real.example.com",
+  } as const;
+
+  beforeAll(async () => {
+    // Insert directly via SQL so we can pin `snapshot_is_backfilled`
+    // per row — `recordSharedViewEvent` always writes false, which is
+    // the right behaviour for a real edit but useless for setting up
+    // a "this row was backfilled by Task #435" fixture.
+    //
+    // Event order (oldest → newest id):
+    //   1. backfilled (no real ancestor anywhere → stays Approximated)
+    //   2. real edit (the recoverable post-edit snapshot)
+    //   3. backfilled (after the real edit → should infer REAL_SNAPSHOT)
+    //   4. backfilled (still after the real edit, no newer real
+    //      between → should also infer REAL_SNAPSHOT)
+    await exec(sql`
+      INSERT INTO webhook_shared_view_events
+        (org_id, actor_user_id, actor_name, view_name, action,
+         filters_snapshot, snapshot_is_backfilled)
+      VALUES
+        (${ORG_ID}, ${adminBId}, ${"Audit Bailey"}, ${VIEW}, 'updated',
+         ${JSON.stringify(LIVE_CHIP_SNAPSHOT)}::jsonb, true),
+        (${ORG_ID}, ${adminAId}, ${"Audit Alex"},   ${VIEW}, 'updated',
+         ${JSON.stringify(REAL_SNAPSHOT)}::jsonb,    false),
+        (${ORG_ID}, ${adminBId}, ${"Audit Bailey"}, ${VIEW}, 'updated',
+         ${JSON.stringify(LIVE_CHIP_SNAPSHOT)}::jsonb, true),
+        (${ORG_ID}, ${adminBId}, ${"Audit Bailey"}, ${VIEW}, 'updated',
+         ${JSON.stringify(LIVE_CHIP_SNAPSHOT)}::jsonb, true)
+    `);
+  });
+
+  it("substitutes the most recent real snapshot into backfilled rows that follow it", async () => {
+    const feed = await request()
+      .get(
+        `/api/public-api/webhooks/saved-views/events?includeSelf=1&limit=100`
+        + `&viewName=${encodeURIComponent(VIEW)}`,
+      )
+      .set("Authorization", `Bearer ${adminBToken}`);
+    expect(feed.status).toBe(200);
+    // Sort oldest-first so the indices below line up with the
+    // four-event timeline seeded above.
+    const rows = (feed.body.events as EventRow[])
+      .filter((e) => e.viewName === VIEW)
+      .sort((a, b) => a.id - b.id);
+    expect(rows.length).toBe(4);
+
+    const [oldestBackfilled, realEdit, midBackfilled, newestBackfilled] = rows;
+    // 1. Oldest backfilled: no real ancestor exists for this view, so
+    //    the helper has nothing to substitute — the row stays
+    //    "approximated" and the live-chip snapshot is preserved as-is.
+    expect(oldestBackfilled!.snapshotIsBackfilled).toBe(true);
+    expect(oldestBackfilled!.snapshotInferredFromHistory).toBe(false);
+    expect(oldestBackfilled!.snapshot).toEqual(LIVE_CHIP_SNAPSHOT);
+    // 2. The real edit must round-trip exactly with both flags false
+    //    — it's the source of truth for the inference walk and any
+    //    drift here would propagate to every later row.
+    expect(realEdit!.snapshotIsBackfilled).toBe(false);
+    expect(realEdit!.snapshotInferredFromHistory).toBe(false);
+    expect(realEdit!.snapshot).toEqual(REAL_SNAPSHOT);
+    // 3 & 4. Both backfilled rows that follow the real edit should
+    //    have their snapshot replaced with REAL_SNAPSHOT and surface
+    //    `snapshotInferredFromHistory: true` (with
+    //    `snapshotIsBackfilled` flipped to false so the UI's amber
+    //    "Approximated" badge does NOT also fire).
+    for (const r of [midBackfilled!, newestBackfilled!]) {
+      expect(r.snapshot).toEqual(REAL_SNAPSHOT);
+      expect(r.snapshotIsBackfilled).toBe(false);
+      expect(r.snapshotInferredFromHistory).toBe(true);
+    }
+  });
+
+  it("uses a real ancestor from a deeper page as the seed for in-page backfilled rows", async () => {
+    // Page size 2, walking backwards: the first page contains the two
+    // newest backfilled rows; their only real ancestor sits on the
+    // next page. The seed lookup MUST find it via the per-view DB
+    // query so both first-page rows still come back inferred — without
+    // the seed the chronological walk would have nothing to start
+    // from and the rows would stay backfilled.
+    const page1 = await request()
+      .get(
+        `/api/public-api/webhooks/saved-views/events?includeSelf=1&limit=2`
+        + `&viewName=${encodeURIComponent(VIEW)}`,
+      )
+      .set("Authorization", `Bearer ${adminBToken}`);
+    expect(page1.status).toBe(200);
+    const p1 = (page1.body.events as EventRow[]).filter((e) => e.viewName === VIEW);
+    expect(p1.length).toBe(2);
+    for (const r of p1) {
+      expect(r.snapshotInferredFromHistory).toBe(true);
+      expect(r.snapshotIsBackfilled).toBe(false);
+      expect(r.snapshot).toEqual(REAL_SNAPSHOT);
+    }
   });
 });

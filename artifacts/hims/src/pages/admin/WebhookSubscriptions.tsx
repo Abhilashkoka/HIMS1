@@ -2921,6 +2921,18 @@ export default function WebhookSubscriptions() {
     // as `false` (the safe default: no "approximated" badge) when
     // missing.
     snapshotIsBackfilled?: boolean;
+    // Task #941 — provenance refinement on top of #439. True when the
+    // server replaced the live-chip approximation with a snapshot it
+    // *inferred* by walking the audit log: the most recent real
+    // (event-time) snapshot for the same view from before this row.
+    // Closer to the actual edit-time state than the live chip, so the
+    // UI swaps the amber "Approximated" badge for a calmer slate
+    // "Inferred from history" pill. When this flag is true, the
+    // server guarantees `snapshotIsBackfilled` is false on the same
+    // row — the two badges are mutually exclusive by construction.
+    // Optional on the wire for forward-compat with an older API
+    // server that doesn't yet send the field.
+    snapshotInferredFromHistory?: boolean;
     // Optional addressee echo (Task #404). Non-null on targeted
     // events; null on the existing broadcast edit/delete log entries.
     targetUserId?: number | null;
@@ -15898,6 +15910,29 @@ export default function WebhookSubscriptions() {
                         )
                       ) : null}
                     </div>
+                    {snapshot && ev.snapshotInferredFromHistory === true && (
+                      // Task #941: the live-chip approximation that
+                      // Task #435 originally stamped on this row has
+                      // been replaced by the server with the most
+                      // recent REAL (event-time) snapshot from before
+                      // this row, so the filter values shown are the
+                      // ones that were actually live around this edit
+                      // — not "what's configured right now". A calmer
+                      // slate badge (vs. the amber "Approximated"
+                      // below) signals to admins that the values are
+                      // attested historical state, not a guess. The
+                      // server guarantees `snapshotIsBackfilled` is
+                      // false on the same row so this branch and the
+                      // amber branch below are mutually exclusive.
+                      <Badge
+                        variant="outline"
+                        className="border-slate-300 bg-slate-50 text-slate-700 dark:border-slate-600 dark:bg-slate-900/40 dark:text-slate-200"
+                        title="Filters inferred from the audit log — this row pre-dates per-event snapshots, but a real edit recorded around the same time was used to recover the filter values that were live at that moment."
+                        data-testid={`badge-shared-view-history-inferred-${ev.id}`}
+                      >
+                        Inferred from history
+                      </Badge>
+                    )}
                     {snapshot && ev.snapshotIsBackfilled === true && (
                       // Task #439: the snapshot for this row was NOT
                       // captured at the moment of the edit — it was
@@ -15914,10 +15949,20 @@ export default function WebhookSubscriptions() {
                       // the longer-form explanation for hover; the
                       // visible label stays terse so it doesn't
                       // steal width on narrow viewports.
+                      //
+                      // Task #941 — this branch only fires for rows
+                      // whose view has NO real (event-time) ancestor
+                      // anywhere in the audit log; rows that COULD
+                      // be recovered by the server's history walk
+                      // surface the calmer "Inferred from history"
+                      // pill above instead. The tooltip now also
+                      // explicitly distinguishes the two cases so
+                      // admins know why a row got one badge vs. the
+                      // other.
                       <Badge
                         variant="outline"
                         className="border-amber-300 bg-amber-50 text-amber-800 dark:border-amber-700 dark:bg-amber-950/40 dark:text-amber-200"
-                        title="Filters approximated from the shared view's current values — this row pre-dates the per-event snapshot, so the summary and Apply may not match the exact state at the moment of that edit."
+                        title="Filters approximated from the shared view's current values — this row pre-dates the per-event snapshot AND no earlier real edit exists in the audit log to recover the filters from, so the summary and Apply may not match the exact state at the moment of that edit."
                         data-testid={`badge-shared-view-history-backfilled-${ev.id}`}
                       >
                         Approximated
