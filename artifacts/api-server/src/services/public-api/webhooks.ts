@@ -314,6 +314,18 @@ export async function bootstrapWebhooks(): Promise<void> {
     -- full sort as the subscriptions table grows.
     CREATE INDEX IF NOT EXISTS webhook_subs_branch_id_all_idx
       ON webhook_subscriptions (branch_id);
+    -- Functional index supporting listSubscriptions(..., { sort:
+    -- "url_asc" | "url_desc" }). Those sorts run
+    -- ORDER BY lower(url) and without a matching expression index
+    -- Postgres has to materialise the org/branch filtered rows and
+    -- external-sort by lower(url) on every page request. On big-org
+    -- scenarios with thousands of subscriptions this hits the same
+    -- spill cliff that #411 fixed for branch_*: the planner can now
+    -- drive the ORDER BY straight from this index. Non-partial so
+    -- it covers active and inactive rows alike (the listing surfaces
+    -- both).
+    CREATE INDEX IF NOT EXISTS webhook_subs_lower_url_idx
+      ON webhook_subscriptions (lower(url));
 
     CREATE TABLE IF NOT EXISTS webhook_deliveries (
       id              BIGSERIAL PRIMARY KEY,
@@ -372,6 +384,76 @@ export async function bootstrapWebhooks(): Promise<void> {
     CREATE INDEX IF NOT EXISTS webhook_deliv_event_idx  ON webhook_deliveries (event_id);
     CREATE UNIQUE INDEX IF NOT EXISTS webhook_deliv_subevent_uq
       ON webhook_deliveries (subscription_id, event_id);
+    -- Compact expression index for the bytes_*/rows_* aggregation
+    -- in listSubscriptions. Those sorts wrap webhook_deliveries in a
+    -- subquery that selects subscription_id with SUM(octet_length(
+    -- response_body)) + SUM(octet_length(response_headers::text))
+    -- and COUNT(*), grouped by subscription_id, then joins back
+    -- onto webhook_subscriptions. The existing
+    -- webhook_deliv_subevent_uq (subscription_id, event_id) leads
+    -- with subscription_id but doesn't carry the byte sizes, so the
+    -- planner has to do a heap fetch per row to compute the SUMs.
+    -- We avoid INCLUDE-ing response_body / response_headers
+    -- themselves: response_body is capped at 8KB and partner-returned
+    -- headers can be similarly chunky, which would push individual
+    -- btree tuples over the per-leaf-page size limit and either
+    -- abort CREATE INDEX or break a future write. Instead we index
+    -- the precomputed octet_length expressions (compact integers)
+    -- as additional key columns alongside subscription_id, so the
+    -- SUM aggregates can be satisfied index-only without the heap
+    -- fetch — the same effect a covering index would give but with
+    -- bounded leaf-tuple size. The expressions are written exactly
+    -- as the listSubscriptions query so the planner matches them.
+    -- octet_length on TEXT and on JSONB::text are both IMMUTABLE in
+    -- PG 12+, so they're legal in an expression index.
+    CREATE INDEX IF NOT EXISTS webhook_deliv_sub_bytes_idx
+      ON webhook_deliveries (
+        subscription_id,
+        (COALESCE(octet_length(response_body), 0)),
+        (COALESCE(octet_length(response_headers::text), 0))
+      );
+
+    -- Precomputed sort key for listSubscriptions(..., { sort:
+    -- "events_*" }). The query orders by event_count then by the
+    -- alphabetically-first event name (lower-cased). event_count
+    -- maps to COALESCE(array_length(event_types, 1), 0); the
+    -- first-event component requires unnest + MIN, which is a
+    -- subquery and therefore not directly usable in an expression
+    -- index. We wrap it in an IMMUTABLE SQL function (deterministic
+    -- for a fixed input array) so the planner can match the
+    -- expression in the inner SELECT against an expression index
+    -- below. STRICT-equivalent: a NULL or empty array yields ''
+    -- (matches the original lower(COALESCE(MIN(...), '')) wrap).
+    CREATE OR REPLACE FUNCTION webhook_subs_first_event(arr text[])
+      RETURNS text
+      LANGUAGE sql
+      IMMUTABLE
+      PARALLEL SAFE
+    AS $$
+      SELECT lower(COALESCE(MIN(e), '')) FROM unnest(arr) e
+    $$;
+    -- Two btree indexes (one per ORDER BY direction) covering the
+    -- events_desc / events_asc sort keys. Postgres can scan a btree
+    -- forward or backward, but not in mixed directions, so we need
+    -- separate indexes for (count DESC, first ASC) vs (count ASC,
+    -- first ASC). The expression on the second column matches the
+    -- IMMUTABLE wrapper exactly so the planner recognises it when
+    -- listSubscriptions' inner SELECT projects first_event via the
+    -- same function.
+    CREATE INDEX IF NOT EXISTS webhook_subs_events_desc_idx
+      ON webhook_subscriptions
+        (
+          (COALESCE(array_length(event_types, 1), 0)) DESC,
+          (webhook_subs_first_event(event_types)) ASC,
+          id DESC
+        );
+    CREATE INDEX IF NOT EXISTS webhook_subs_events_asc_idx
+      ON webhook_subscriptions
+        (
+          (COALESCE(array_length(event_types, 1), 0)) ASC,
+          (webhook_subs_first_event(event_types)) ASC,
+          id DESC
+        );
 
     -- Per-attempt audit trail. webhook_deliveries only
     -- holds the LAST attempt's response_body / response_headers /
@@ -1078,10 +1160,7 @@ export async function listSubscriptions(
              COALESCE(b.bytes_held, 0)::bigint AS bytes_held,
              COALESCE(b.delivery_rows, 0)::bigint AS delivery_rows,
              COALESCE(array_length(s.event_types, 1), 0) AS event_count,
-             lower(COALESCE(
-               (SELECT MIN(e) FROM unnest(s.event_types) e),
-               ''
-             )) AS first_event,
+             webhook_subs_first_event(s.event_types) AS first_event,
              CASE
                WHEN s.branch_id IS NULL THEN ''
                ELSE lower(COALESCE(br.name, 'branch #' || s.branch_id::text))
