@@ -742,3 +742,160 @@ test("history summary and Restore preserve min-mb / min-rows thresholds", async 
     sub_url_query: BUNDLE_C.url,
   });
 });
+
+// Task #967 — the two specs above exercise sort + url and the
+// min-mb / min-rows thresholds, but the Default-view bundle also
+// carries a `pageSize` which is the 5th leg of the round-trip. A
+// regression that silently dropped pageSize on Restore (or set the
+// wrong default) wouldn't be caught above. This test saves a
+// Default with a non-default page size, overwrites it with a
+// different page size to archive the first bundle, then clicks
+// Restore on the archived row and asserts that:
+//   (a) the history-row summary's "${pageSize}/page" segment
+//       renders the correct number for the archived bundle,
+//   (b) the page-size selector snaps back to the original value,
+//   (c) the live default's `page_size` column matches too.
+// SUB_PAGE_SIZE_OPTIONS in WebhookSubscriptions.tsx is
+// [10, 25, 50, 100] and DEFAULT_SUB_PAGE_SIZE is 25, so 100 / 10
+// are both non-defaults that are also distinct from each other.
+const BUNDLE_E_PAGE_SIZE = 100;
+const BUNDLE_F_PAGE_SIZE = 10;
+
+test("history summary and Restore preserve the saved page size", async ({ page }) => {
+  // Wipe just this user's Default-view tables so this test owns its
+  // own slate without touching the seeded subscription, saved view,
+  // or webhook_deliveries fixtures the previous tests relied on.
+  await q(
+    `DELETE FROM webhook_default_view_history WHERE org_id = $1 AND user_id = $2`,
+    [fixtures.orgId, fixtures.userId],
+  );
+  await q(
+    `DELETE FROM webhook_default_views WHERE org_id = $1 AND user_id = $2`,
+    [fixtures.orgId, fixtures.userId],
+  );
+
+  await login(page, { username: USERNAME, password: PASSWORD });
+  await page.goto("/admin/webhooks");
+
+  await expect(page.getByTestId("button-set-default-view"))
+    .toBeVisible({ timeout: 15_000 });
+  await expect(page.getByTestId(`chip-saved-view-${SEED_VIEW_NAME}`))
+    .toBeVisible({ timeout: 10_000 });
+
+  // The page-size selector lives inside the pagination block, which
+  // only renders while subsFilteredTotal > 0. Wait for the seeded
+  // subscription's row to appear before reaching for it.
+  const pageSizeSelect = page.getByTestId("select-subs-page-size");
+  await expect(pageSizeSelect).toBeVisible({ timeout: 15_000 });
+
+  // ── Save BUNDLE_E (page size = 100) as the first default ────────
+  await pageSizeSelect.selectOption(String(BUNDLE_E_PAGE_SIZE));
+  await expect(pageSizeSelect).toHaveValue(String(BUNDLE_E_PAGE_SIZE));
+
+  const firstSaveResp = page.waitForResponse(
+    (r) =>
+      r.url().includes("/public-api/webhooks/default-view")
+      && !r.url().includes("/history")
+      && r.request().method() === "PUT",
+    { timeout: 10_000 },
+  );
+  await page.getByTestId("button-set-default-view").click();
+  expect((await firstSaveResp).status()).toBe(200);
+
+  // ── Overwrite with BUNDLE_F (page size = 10) so BUNDLE_E is
+  //    archived into the history table.
+  await pageSizeSelect.selectOption(String(BUNDLE_F_PAGE_SIZE));
+  await expect(pageSizeSelect).toHaveValue(String(BUNDLE_F_PAGE_SIZE));
+
+  const secondSaveResp = page.waitForResponse(
+    (r) =>
+      r.url().includes("/public-api/webhooks/default-view")
+      && !r.url().includes("/history")
+      && r.request().method() === "PUT",
+    { timeout: 10_000 },
+  );
+  await page.getByTestId("button-set-default-view").click();
+  expect((await secondSaveResp).status()).toBe(200);
+
+  // The DB has the live default = BUNDLE_F (page_size = 10) and
+  // exactly one history row carrying BUNDLE_E's page_size = 100.
+  // Sanity-check the archive ran with the right payload before
+  // driving the dialog.
+  await expect.poll(
+    async () => {
+      const r = await q<{ page_size: number }>(
+        `SELECT page_size FROM webhook_default_view_history
+         WHERE org_id = $1 AND user_id = $2`,
+        [fixtures.orgId, fixtures.userId],
+      );
+      return r;
+    },
+    { timeout: 5_000 },
+  ).toEqual([{ page_size: BUNDLE_E_PAGE_SIZE }]);
+
+  // ── Open the Manage views dialog so its history query fetches.
+  const historyResp = page.waitForResponse(
+    (r) =>
+      r.url().includes("/public-api/webhooks/default-view/history")
+      && r.request().method() === "GET",
+    { timeout: 10_000 },
+  );
+  await page.getByTestId("button-manage-saved-views").click();
+  expect((await historyResp).status()).toBe(200);
+
+  const historyBlock = page.getByTestId("block-default-view-history");
+  await expect(historyBlock).toBeVisible({ timeout: 10_000 });
+  const historyRows = historyBlock.locator(
+    '[data-testid^="row-default-view-history-"]',
+  );
+  await expect(historyRows).toHaveCount(1, { timeout: 10_000 });
+
+  const archivedRow = historyRows.first();
+  const archivedTestId = (await archivedRow.getAttribute("data-testid")) ?? "";
+  const archivedRowId = archivedTestId.replace(
+    "row-default-view-history-",
+    "",
+  );
+  expect(archivedRowId).toMatch(/^\d+$/);
+
+  // (a) The summary's "${v.pageSize}/page" segment renders the
+  // archived bundle's page-size — proves the dialog reads pageSize
+  // off the archived bundle (not off the live toolbar). The live
+  // default is on BUNDLE_F (10/page), so a regression that read the
+  // wrong source would surface "10/page" here instead of "100/page".
+  const summaryText = await page
+    .getByTestId(`text-default-view-history-summary-${archivedRowId}`)
+    .innerText();
+  expect(summaryText).toContain(`${BUNDLE_E_PAGE_SIZE}/page`);
+  expect(summaryText).not.toContain(`${BUNDLE_F_PAGE_SIZE}/page`);
+
+  // ── Click Restore on the BUNDLE_E archive row ───────────────────
+  const restoreResp = page.waitForResponse(
+    (r) =>
+      r.url().includes("/public-api/webhooks/default-view")
+      && !r.url().includes("/history")
+      && r.request().method() === "PUT",
+    { timeout: 10_000 },
+  );
+  await page.getByTestId(`button-restore-default-view-${archivedRowId}`)
+    .click();
+  expect((await restoreResp).status()).toBe(200);
+
+  // (b) Toolbar page-size selector snaps back to BUNDLE_E's value.
+  await expect(pageSizeSelect).toHaveValue(String(BUNDLE_E_PAGE_SIZE));
+
+  // (c) The live default's page_size column matches BUNDLE_E too —
+  // proves the restore PUT carried the entry's page_size (not just
+  // the sort/url/threshold legs).
+  await expect.poll(
+    async () => {
+      const r = await q<{ page_size: number }>(
+        `SELECT page_size FROM webhook_default_views
+         WHERE org_id = $1 AND user_id = $2`,
+        [fixtures.orgId, fixtures.userId],
+      );
+      return r[0];
+    },
+    { timeout: 10_000 },
+  ).toEqual({ page_size: BUNDLE_E_PAGE_SIZE });
+});
