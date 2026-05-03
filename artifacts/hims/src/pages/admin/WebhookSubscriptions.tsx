@@ -6309,6 +6309,22 @@ export default function WebhookSubscriptions() {
   useEffect(() => {
     defaultViewMetaRef.current = defaultViewMeta;
   }, [defaultViewMeta]);
+  // Task #948 — track the most recent per-segment "Use prior" patch
+  // so the Manage views dialog can offer a persistent "Undo last
+  // patch" affordance even if the success toast (Task #911) was
+  // dismissed or auto-expired before the admin could click its Undo.
+  // Cleared when the admin actually undoes (or supersedes) the patch;
+  // visibility is also gated on the live default still being byte-
+  // equal to `patched` AND the top archived row still being byte-
+  // equal to `rollbackView`, so any other state change (a fresh
+  // Set-as-default, a Restore, a clear, a manual save) naturally
+  // hides the control without needing dedicated invalidation hooks.
+  const [lastPriorPatch, setLastPriorPatch] = useState<{
+    field: keyof DefaultView;
+    fieldLabel: string;
+    rollbackView: DefaultView;
+    patched: DefaultView;
+  } | null>(null);
   // Reconcile server value -> local state, and run the one-shot
   // migration of the device-local default the first time this admin
   // loads the page after the server-side store rolled out. Mirrors the
@@ -7731,6 +7747,16 @@ export default function WebhookSubscriptions() {
       expectedUpdatedAt: defaultViewMeta.updatedAt ?? undefined,
       previousView: rollbackView,
     });
+    // Task #948 — record the patch so the Manage views dialog can
+    // expose a persistent "Undo last patch" control. Replaces any
+    // prior tracked patch, so applying a second segment always
+    // points the dialog affordance at the freshest one.
+    setLastPriorPatch({
+      field,
+      fieldLabel,
+      rollbackView,
+      patched,
+    });
     const t = toast({
       title: `Reverted ${fieldLabel}`,
       description:
@@ -7753,6 +7779,13 @@ export default function WebhookSubscriptions() {
                 defaultViewMetaRef.current.updatedAt ?? undefined,
               previousView: patched,
             });
+            // Task #948 — clear the tracked patch so the dialog's
+            // persistent "Undo last patch" affordance also goes
+            // away. Without this it would briefly remain visible
+            // (until the rollback PUT settles and the live default
+            // no longer equals `patched`) and a second click would
+            // try to roll back a roll-back, which is confusing.
+            setLastPriorPatch(null);
           }}
           data-testid={`button-undo-default-view-history-diff-segment-apply-${field}`}
         >
@@ -18246,14 +18279,81 @@ export default function WebhookSubscriptions() {
               const totalHistory =
                 defaultViewHistoryQuery.data?.total ?? rows.length;
               const hiddenHistory = Math.max(0, totalHistory - rows.length);
+              // Task #948 — the persistent "Undo last patch" control
+              // is only valid as long as the tracked patch is still
+              // the live default's diff against the top archived row.
+              // We compare the five DefaultView fields directly (all
+              // primitives) instead of a deep-equal helper because
+              // the shape is fixed and a stray reference difference
+              // shouldn't disable the control.
+              const dvEqual = (
+                a: DefaultView | null | undefined,
+                b: DefaultView | null | undefined,
+              ): boolean => {
+                if (!a || !b) return false;
+                return (
+                  a.subSort === b.subSort &&
+                  a.minMb === b.minMb &&
+                  a.minRows === b.minRows &&
+                  a.subUrlQuery === b.subUrlQuery &&
+                  a.pageSize === b.pageSize
+                );
+              };
+              const canUndoLastPatch =
+                lastPriorPatch !== null
+                && !isLoading
+                && !isError
+                && dvEqual(defaultView, lastPriorPatch.patched)
+                && rows.length > 0
+                && dvEqual(rows[0].view, lastPriorPatch.rollbackView);
               return (
                 <div
                   className="pt-3 mt-3 border-t space-y-2"
                   data-testid="block-default-view-history"
                 >
-                  <p className="text-xs uppercase tracking-wide text-muted-foreground">
-                    Recent Default view changes
-                  </p>
+                  <div className="flex items-center justify-between gap-2">
+                    <p className="text-xs uppercase tracking-wide text-muted-foreground">
+                      Recent Default view changes
+                    </p>
+                    {/* Task #948 — persistent recovery affordance for
+                        the most recent per-segment "Use prior" patch.
+                        Mirrors the toast Undo (same rollback view,
+                        same OCC watermark from `defaultViewMetaRef`,
+                        same `previousView` for the optimistic
+                        rollback) so the dialog path and the toast
+                        path are byte-for-byte equivalent — admins who
+                        recover from here vs the toast end up in the
+                        same state. Hidden when there is nothing to
+                        undo (the gating condition above). */}
+                    {canUndoLastPatch && lastPriorPatch && (
+                      <Button
+                        type="button"
+                        size="sm"
+                        variant="outline"
+                        disabled={setDefaultViewMut.isPending}
+                        onClick={() => {
+                          const { rollbackView, patched } = lastPriorPatch;
+                          setDefaultView(rollbackView);
+                          applyDefaultView(rollbackView);
+                          setDefaultViewMut.mutate({
+                            view: rollbackView,
+                            expectedUpdatedAt:
+                              defaultViewMetaRef.current.updatedAt ?? undefined,
+                            previousView: patched,
+                          });
+                          setLastPriorPatch(null);
+                          setManageViewsOpen(false);
+                        }}
+                        title={`Undo the last "Use prior" patch (${lastPriorPatch.fieldLabel}) and restore your previous Default view.`}
+                        aria-label={`Undo last patch (${lastPriorPatch.fieldLabel})`}
+                        data-testid="button-undo-last-default-view-patch"
+                        data-undo-field={lastPriorPatch.field}
+                      >
+                        <RotateCcw className="h-3.5 w-3.5 mr-1" />
+                        Undo last patch
+                      </Button>
+                    )}
+                  </div>
                   {isLoading ? (
                     <p
                       className="text-sm text-muted-foreground"

@@ -458,3 +458,199 @@ test("clicking Use prior on a single segment patches that one field, persists a 
     sub_url_query: BUNDLE_A.url,
   });
 });
+
+// Task #948 — the toast Undo (Task #911) is one-shot and dismissable;
+// if the admin closes it (or it auto-expires) the only recovery used
+// to be reopening Manage views and hunting for the now-archived
+// bundle. This spec pins the persistent "Undo last patch" affordance
+// inside the Manage views dialog: patch a single field via "Use
+// prior", dismiss the toast, open Manage views, click the persistent
+// undo, assert the live default is restored.
+test("persistent 'Undo last patch' control in Manage views recovers from a 'Use prior' patch after the toast is dismissed", async ({ page }) => {
+  await login(page);
+  await page.goto("/admin/webhooks");
+
+  await expect(page.getByTestId("button-set-default-view"))
+    .toBeVisible({ timeout: 15_000 });
+  await expect(page.getByTestId(`chip-saved-view-${SEED_VIEW_NAME}`))
+    .toBeVisible({ timeout: 10_000 });
+
+  // Reset history from the previous test so we start clean: BUNDLE_A
+  // becomes the live default, then BUNDLE_B overwrites it. After the
+  // second save the Manage views dialog will show one history row
+  // (BUNDLE_A) and the live default (BUNDLE_B) — exactly the shape
+  // the per-segment "Use prior" path expects.
+  await q(
+    `DELETE FROM webhook_default_view_history WHERE org_id = $1`,
+    [fixtures.orgId],
+  );
+  await q(
+    `DELETE FROM webhook_default_views WHERE org_id = $1`,
+    [fixtures.orgId],
+  );
+  await page.reload();
+  await expect(page.getByTestId("button-set-default-view"))
+    .toBeVisible({ timeout: 15_000 });
+
+  await applyBundleToToolbar(page, BUNDLE_A);
+  await persistDefault(page);
+  await applyBundleToToolbar(page, BUNDLE_B);
+  await persistDefault(page);
+
+  // Open Manage views, find the (single) history row, locate the
+  // "Use prior" button for the URL segment.
+  const openHistory1 = page.waitForResponse(
+    (r) =>
+      r.url().includes("/public-api/webhooks/default-view/history")
+      && r.request().method() === "GET",
+    { timeout: 10_000 },
+  );
+  await page.getByTestId("button-manage-saved-views").click();
+  expect((await openHistory1).status()).toBe(200);
+
+  const historyRows = page
+    .getByTestId("block-default-view-history")
+    .locator('[data-testid^="row-default-view-history-"]');
+  await expect(historyRows).toHaveCount(1, { timeout: 10_000 });
+  const firstRowTestId = (await historyRows.first().getAttribute("data-testid")) ?? "";
+  const firstRowId = firstRowTestId.replace("row-default-view-history-", "");
+  expect(firstRowId).toMatch(/^\d+$/);
+
+  // The persistent dialog undo is hidden before any "Use prior"
+  // patch has been applied — there's nothing to undo yet.
+  await expect(
+    page.getByTestId("button-undo-last-default-view-patch"),
+  ).toHaveCount(0);
+
+  const applySegment = page.getByTestId(
+    `button-default-view-history-diff-segment-apply-subUrlQuery-${firstRowId}`,
+  );
+  await expect(applySegment).toBeVisible();
+
+  const urlInput = page.getByTestId("input-filter-sub-url");
+  await expect(urlInput).toHaveValue(BUNDLE_B.url);
+
+  // Click "Use prior" on the URL segment. The dialog closes, the
+  // patched bundle (BUNDLE_A.url + BUNDLE_B.sort) becomes the live
+  // default, and the success toast carries a one-shot Undo action.
+  const applyPutResp = page.waitForResponse(
+    (r) =>
+      r.url().includes("/public-api/webhooks/default-view")
+      && !r.url().includes("/history")
+      && r.request().method() === "PUT",
+    { timeout: 10_000 },
+  );
+  await applySegment.click();
+  expect((await applyPutResp).status()).toBe(200);
+  await expect(urlInput).toHaveValue(BUNDLE_A.url);
+
+  // Dismiss the toast (simulates the admin closing it accidentally
+  // or it auto-expiring) so the only remaining recovery path is the
+  // dialog's persistent control.
+  const toastUndo = page.getByTestId(
+    "button-undo-default-view-history-diff-segment-apply-subUrlQuery",
+  );
+  await expect(toastUndo).toBeVisible({ timeout: 5_000 });
+  // Toasts in this app render a close affordance with aria-label
+  // "Close"; click whichever is on the same toast. If no close
+  // button is exposed we fall back to dismissing every toast via
+  // the Radix API hook (Escape on the toast viewport closes the
+  // currently focused toast).
+  const toastClose = page.getByRole("button", { name: /^close$/i }).first();
+  if (await toastClose.count()) {
+    await toastClose.click();
+  } else {
+    await page.keyboard.press("Escape");
+  }
+  await expect(toastUndo).toBeHidden({ timeout: 5_000 });
+
+  // Capture the live default's updated_at after the patch — the
+  // persistent undo must advance it again with a fresh PUT.
+  const afterPatch = await q<{ updated_at: Date }>(
+    `SELECT updated_at FROM webhook_default_views
+     WHERE org_id = $1 AND user_id = $2`,
+    [fixtures.orgId, fixtures.userId],
+  );
+  expect(afterPatch).toHaveLength(1);
+  const afterPatchMs = new Date(afterPatch[0].updated_at).getTime();
+
+  // Reopen Manage views — the persistent "Undo last patch" affordance
+  // must now render in the history block header.
+  const openHistory2 = page.waitForResponse(
+    (r) =>
+      r.url().includes("/public-api/webhooks/default-view/history")
+      && r.request().method() === "GET",
+    { timeout: 10_000 },
+  );
+  await page.getByTestId("button-manage-saved-views").click();
+  expect((await openHistory2).status()).toBe(200);
+
+  const persistentUndo = page.getByTestId(
+    "button-undo-last-default-view-patch",
+  );
+  await expect(persistentUndo).toBeVisible({ timeout: 10_000 });
+  await expect(persistentUndo).toHaveAttribute(
+    "data-undo-field",
+    "subUrlQuery",
+  );
+
+  // Click it. The dialog closes, a fresh PUT rolls the live default
+  // back to BUNDLE_B, and the toolbar URL snaps back accordingly.
+  const undoPutResp = page.waitForResponse(
+    (r) =>
+      r.url().includes("/public-api/webhooks/default-view")
+      && !r.url().includes("/history")
+      && r.request().method() === "PUT",
+    { timeout: 10_000 },
+  );
+  await persistentUndo.click();
+  expect((await undoPutResp).status()).toBe(200);
+
+  await expect(page.getByTestId("button-manage-saved-views")).toBeVisible({
+    timeout: 5_000,
+  });
+  await expect(urlInput).toHaveValue(BUNDLE_B.url);
+
+  // The DB live default is BUNDLE_B again, and updated_at advanced
+  // past the post-patch watermark (proves the dialog undo issued a
+  // real PUT, not just an optimistic local rollback).
+  await expect.poll(
+    async () => {
+      const r = await q<{
+        sub_sort: string | null;
+        sub_url_query: string;
+        updated_at: Date;
+      }>(
+        `SELECT sub_sort, sub_url_query, updated_at FROM webhook_default_views
+         WHERE org_id = $1 AND user_id = $2`,
+        [fixtures.orgId, fixtures.userId],
+      );
+      return r[0] ? {
+        sub_sort: r[0].sub_sort,
+        sub_url_query: r[0].sub_url_query,
+        advanced: new Date(r[0].updated_at).getTime() > afterPatchMs,
+      } : null;
+    },
+    { timeout: 10_000 },
+  ).toEqual({
+    sub_sort: BUNDLE_B.sort,
+    sub_url_query: BUNDLE_B.url,
+    advanced: true,
+  });
+
+  // Reopen Manage views — the persistent control must be gone now
+  // that the patch has been undone (lastPriorPatch was cleared on
+  // click, and even if it weren't the live default no longer
+  // matches the tracked patched bundle).
+  const openHistory3 = page.waitForResponse(
+    (r) =>
+      r.url().includes("/public-api/webhooks/default-view/history")
+      && r.request().method() === "GET",
+    { timeout: 10_000 },
+  );
+  await page.getByTestId("button-manage-saved-views").click();
+  expect((await openHistory3).status()).toBe(200);
+  await expect(
+    page.getByTestId("button-undo-last-default-view-patch"),
+  ).toHaveCount(0);
+});
