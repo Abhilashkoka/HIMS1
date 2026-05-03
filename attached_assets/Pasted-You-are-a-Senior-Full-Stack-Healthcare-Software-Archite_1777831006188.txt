@@ -1,0 +1,978 @@
+You are a Senior Full-Stack Healthcare Software Architect and UI/UX Designer.
+Build a complete, production-ready "Mother & Child Care" module integrated into 
+an existing multi-tenant HIMS, covering the full continuum of care:
+Fertility → Pregnancy → Delivery → Neonatal → Pediatrics
+AND a patient-facing companion PWA app with 3D visualizations inspired by the 
+Pregnancy+ app experience.
+
+==============================================================
+SECTION 1: SYSTEM ARCHITECTURE
+==============================================================
+
+1.1 Tech Stack:
+- Frontend (Clinical HIMS): React.js + Tailwind CSS + ShadCN UI
+- Frontend (Patient PWA): React.js + Tailwind CSS + Three.js (3D engine)
+- Backend: Node.js + Express.js REST API
+- Database: PostgreSQL (schema-per-tenant isolation)
+- AI Layer: Python FastAPI microservice
+- Realtime: Socket.IO (NICU vitals + labor monitoring)
+- Auth: JWT + RBAC
+- Notifications: Firebase Push + Twilio SMS + NodeMailer Email
+- File Storage: AWS S3 (scans, documents, bump photos, consents)
+- CMS: Headless CMS (Strapi) for weekly pregnancy content cards
+- 3D Assets: Three.js + GLTF models for fetal development per week
+
+1.2 Multi-Tenancy Architecture:
+- Schema-per-tenant in PostgreSQL
+- Branch-level feature flags for enabling/disabling modules
+- Department-level toggles (Fertility, ANC, Delivery, NICU, Paediatrics)
+- Doctor-level access toggles per specialty
+- Standalone Mode: If branch is tagged 'MCH_ONLY', hide all 
+  unrelated HIMS modules and display only Mother & Child navigation
+- Super-admin can activate/deactivate any feature at any level
+
+==============================================================
+SECTION 2: COMPLETE DATABASE SCHEMA (PostgreSQL)
+==============================================================
+
+-- TENANT & BRANCH MANAGEMENT
+CREATE TABLE tenants (
+  tenant_id UUID PRIMARY KEY,
+  name VARCHAR(200),
+  subscription_tier VARCHAR(50),
+  created_at TIMESTAMP
+);
+
+CREATE TABLE branches (
+  branch_id UUID PRIMARY KEY,
+  tenant_id UUID REFERENCES tenants,
+  name VARCHAR(200),
+  location TEXT,
+  mode VARCHAR(50) DEFAULT 'FULL', -- 'FULL' or 'MCH_ONLY'
+  modules_enabled JSONB
+  -- {"fertility":true,"anc":true,"delivery":true,
+  --  "nicu":true,"paediatrics":true,"patient_app":true}
+);
+
+-- USERS & RBAC
+CREATE TABLE users (
+  user_id UUID PRIMARY KEY,
+  branch_id UUID REFERENCES branches,
+  name VARCHAR(200),
+  role VARCHAR(50),
+  -- SUPERADMIN, ADMIN, DOCTOR, NURSE, 
+  -- BILLING, LAB, RADIOLOGY, PHARMACY
+  department VARCHAR(100),
+  specialty VARCHAR(100),
+  access_flags JSONB
+  -- {"fertility":true,"anc":true,"delivery":true,
+  --  "nicu":true,"paediatrics":true}
+);
+
+-- PATIENT MASTER
+CREATE TABLE patients (
+  patient_id UUID PRIMARY KEY,
+  branch_id UUID REFERENCES branches,
+  name VARCHAR(200),
+  dob DATE,
+  gender VARCHAR(10),
+  blood_group VARCHAR(5),
+  contact TEXT,
+  emergency_contact TEXT,
+  insurance_details JSONB,
+  portal_access BOOLEAN DEFAULT true,
+  portal_password_hash TEXT,
+  created_at TIMESTAMP
+);
+
+-- COUPLE/FAMILY (Fertility)
+CREATE TABLE couples (
+  couple_id UUID PRIMARY KEY,
+  patient_id_female UUID REFERENCES patients,
+  patient_id_male UUID REFERENCES patients,
+  infertility_type VARCHAR(100),
+  referral_source TEXT,
+  case_notes TEXT,
+  created_at TIMESTAMP
+);
+
+-- FERTILITY CYCLES
+CREATE TABLE fertility_cycles (
+  cycle_id UUID PRIMARY KEY,
+  couple_id UUID REFERENCES couples,
+  cycle_type VARCHAR(10), -- 'IUI' or 'IVF'
+  cycle_number INT,
+  start_date DATE,
+  protocol TEXT,
+  amh_level DECIMAL,
+  afc_count INT,
+  status VARCHAR(50),
+  -- ACTIVE, SUCCESS, FAILED, CANCELLED
+  outcome_probability DECIMAL, -- AI-generated score
+  outcome TEXT,
+  created_at TIMESTAMP
+);
+
+CREATE TABLE stimulation_monitoring (
+  monitor_id UUID PRIMARY KEY,
+  cycle_id UUID REFERENCES fertility_cycles,
+  visit_date DATE,
+  doctor_id UUID REFERENCES users,
+  follicle_count INT,
+  endometrial_thickness DECIMAL,
+  e2_level DECIMAL,
+  lh_level DECIMAL,
+  progesterone DECIMAL,
+  scan_notes TEXT,
+  next_visit DATE
+);
+
+CREATE TABLE embryology_lab (
+  lab_id UUID PRIMARY KEY,
+  cycle_id UUID REFERENCES fertility_cycles,
+  oocytes_retrieved INT,
+  mature_oocytes INT,
+  fertilized INT,
+  day3_embryos INT,
+  day5_blastocysts INT,
+  grade TEXT,
+  transfer_date DATE,
+  embryos_transferred INT,
+  embryos_frozen INT,
+  lab_notes TEXT
+);
+
+CREATE TABLE cryopreservation (
+  cryo_id UUID PRIMARY KEY,
+  couple_id UUID REFERENCES couples,
+  specimen_type VARCHAR(50), -- EGG, SPERM, EMBRYO
+  quantity INT,
+  storage_date DATE,
+  expiry_date DATE,
+  tank_location TEXT,
+  status VARCHAR(30) -- STORED, USED, DISCARDED
+);
+
+-- PREGNANCY MASTER
+CREATE TABLE pregnancies (
+  pregnancy_id UUID PRIMARY KEY,
+  patient_id UUID REFERENCES patients,
+  fertility_cycle_id UUID REFERENCES fertility_cycles,
+  -- NULL if natural conception
+  lmp DATE,
+  edd DATE,
+  current_week INT,
+  gestational_age_at_booking INT,
+  parity VARCHAR(20),
+  gravida INT,
+  blood_group VARCHAR(5),
+  risk_level VARCHAR(10) DEFAULT 'LOW',
+  -- LOW, MEDIUM, HIGH
+  risk_score DECIMAL, -- AI generated
+  pregnancy_type VARCHAR(20),
+  -- SINGLETON, TWIN, MULTIPLE
+  status VARCHAR(30),
+  -- ACTIVE, DELIVERED, ABORTED, MISCARRIAGE
+  birth_plan JSONB,
+  bump_photos JSONB, -- array of S3 URLs with week tags
+  created_at TIMESTAMP
+);
+
+-- ANC VISITS
+CREATE TABLE anc_visits (
+  visit_id UUID PRIMARY KEY,
+  pregnancy_id UUID REFERENCES pregnancies,
+  doctor_id UUID REFERENCES users,
+  visit_date DATE,
+  visit_number INT,
+  weight DECIMAL,
+  bp_systolic INT,
+  bp_diastolic INT,
+  fundal_height DECIMAL,
+  fetal_heart_rate INT,
+  presentation VARCHAR(50),
+  oedema VARCHAR(20),
+  proteinuria VARCHAR(20),
+  complaints TEXT,
+  clinical_notes TEXT, -- NLP-processed
+  structured_notes JSONB, -- AI extracted fields
+  advice TEXT,
+  next_visit DATE,
+  flags JSONB
+);
+
+-- INVESTIGATION TEMPLATES (Master List)
+CREATE TABLE investigation_templates (
+  template_id UUID PRIMARY KEY,
+  test_name VARCHAR(200),
+  type VARCHAR(50),
+  -- SCAN, BLOOD_TEST, URINE_TEST, SWAB
+  trimester INT, -- 1, 2, 3
+  week_from INT,
+  week_to INT,
+  is_mandatory BOOLEAN,
+  category VARCHAR(50)
+  -- ROUTINE, HIGH_RISK, OPTIONAL
+);
+
+-- Seed: First Trimester (6-12 Weeks)
+INSERT INTO investigation_templates VALUES
+(gen_random_uuid(),'Dating Scan','SCAN',1,6,8,true,'ROUTINE'),
+(gen_random_uuid(),'Nuchal Translucency Scan',
+  'SCAN',1,11,14,true,'ROUTINE'),
+(gen_random_uuid(),'Double Marker Test',
+  'BLOOD_TEST',1,11,14,true,'ROUTINE'),
+(gen_random_uuid(),'NIPT','BLOOD_TEST',1,10,14,false,'OPTIONAL'),
+(gen_random_uuid(),'CBC + Blood Group + Rh',
+  'BLOOD_TEST',1,6,12,true,'ROUTINE'),
+(gen_random_uuid(),'FBS / PPBS',
+  'BLOOD_TEST',1,6,12,true,'ROUTINE'),
+(gen_random_uuid(),'TSH (Thyroid)',
+  'BLOOD_TEST',1,6,12,true,'ROUTINE'),
+(gen_random_uuid(),'VDRL/RPR, HIV, HBsAg, HCV',
+  'BLOOD_TEST',1,6,12,true,'ROUTINE'),
+(gen_random_uuid(),'Urine Routine',
+  'URINE_TEST',1,6,12,true,'ROUTINE');
+
+-- Seed: Second Trimester (14-28 Weeks)
+INSERT INTO investigation_templates VALUES
+(gen_random_uuid(),'Anomaly Scan','SCAN',2,18,20,true,'ROUTINE'),
+(gen_random_uuid(),'Quadruple Marker Test',
+  'BLOOD_TEST',2,15,20,false,'OPTIONAL'),
+(gen_random_uuid(),'OGTT (Glucose Tolerance)',
+  'BLOOD_TEST',2,24,28,true,'ROUTINE'),
+(gen_random_uuid(),'Haemoglobin / CBC',
+  'BLOOD_TEST',2,24,28,true,'ROUTINE'),
+(gen_random_uuid(),'Urine Culture & Sensitivity',
+  'URINE_TEST',2,14,28,true,'ROUTINE');
+
+-- Seed: Third Trimester (28-40 Weeks)
+INSERT INTO investigation_templates VALUES
+(gen_random_uuid(),'Growth Scan','SCAN',3,28,32,true,'ROUTINE'),
+(gen_random_uuid(),'Doppler Study',
+  'SCAN',3,32,34,true,'ROUTINE'),
+(gen_random_uuid(),'Biophysical Profile (BPP)',
+  'SCAN',3,34,36,true,'ROUTINE'),
+(gen_random_uuid(),'Term Scan','SCAN',3,36,40,true,'ROUTINE'),
+(gen_random_uuid(),'Non-Stress Test (NST)',
+  'SCAN',3,36,40,true,'ROUTINE'),
+(gen_random_uuid(),'CBC + Coagulation Profile',
+  'BLOOD_TEST',3,28,40,true,'ROUTINE'),
+(gen_random_uuid(),'Group & Save / Cross Match',
+  'BLOOD_TEST',3,34,40,true,'ROUTINE'),
+(gen_random_uuid(),'GBS Swab','SWAB',3,35,37,false,'OPTIONAL'),
+(gen_random_uuid(),'Urine Routine',
+  'URINE_TEST',3,28,40,true,'ROUTINE');
+
+-- ORDERED INVESTIGATIONS (per patient)
+CREATE TABLE investigations (
+  investigation_id UUID PRIMARY KEY,
+  pregnancy_id UUID REFERENCES pregnancies,
+  patient_id UUID REFERENCES patients,
+  template_id UUID REFERENCES investigation_templates,
+  type VARCHAR(50),
+  test_name VARCHAR(200),
+  ordered_by UUID REFERENCES users,
+  ordered_on DATE,
+  scheduled_on DATE,
+  result TEXT,
+  result_file_url TEXT,
+  status VARCHAR(30),
+  -- ORDERED, COLLECTED, REPORTED
+  trimester INT,
+  is_mandatory BOOLEAN
+);
+
+-- KICK COUNTER (Patient App)
+CREATE TABLE kick_counts (
+  session_id UUID PRIMARY KEY,
+  pregnancy_id UUID REFERENCES pregnancies,
+  session_date DATE,
+  session_start TIMESTAMP,
+  session_end TIMESTAMP,
+  kick_count INT,
+  duration_minutes INT,
+  alert_triggered BOOLEAN DEFAULT false
+);
+
+-- CONTRACTION TIMER (Labor App)
+CREATE TABLE contractions (
+  contraction_id UUID PRIMARY KEY,
+  pregnancy_id UUID REFERENCES pregnancies,
+  started_at TIMESTAMP,
+  ended_at TIMESTAMP,
+  duration_seconds INT,
+  interval_seconds INT,
+  intensity VARCHAR(20) -- MILD, MODERATE, STRONG
+);
+
+-- BIRTH PLAN
+CREATE TABLE birth_plans (
+  plan_id UUID PRIMARY KEY,
+  pregnancy_id UUID REFERENCES pregnancies,
+  birth_companion TEXT,
+  pain_management TEXT,
+  -- NATURAL, EPIDURAL, GAS, OTHER
+  delivery_preference TEXT,
+  -- NORMAL, CSECTION_IF_NEEDED
+  cord_cutting_preference TEXT,
+  skin_to_skin BOOLEAN,
+  feeding_plan TEXT, -- BREASTFEED, FORMULA, BOTH
+  special_requests TEXT,
+  created_at TIMESTAMP
+);
+
+-- HOSPITAL BAG CHECKLIST
+CREATE TABLE bag_checklist (
+  item_id UUID PRIMARY KEY,
+  pregnancy_id UUID REFERENCES pregnancies,
+  item_name VARCHAR(200),
+  category VARCHAR(50),
+  -- MOTHER, BABY, DOCUMENTS
+  is_packed BOOLEAN DEFAULT false
+);
+
+-- LABOR RECORD
+CREATE TABLE labor_records (
+  labor_id UUID PRIMARY KEY,
+  pregnancy_id UUID REFERENCES pregnancies,
+  admission_date TIMESTAMP,
+  onset_type VARCHAR(30), -- SPONTANEOUS, INDUCED
+  membrane_rupture_time TIMESTAMP,
+  delivery_type VARCHAR(30),
+  -- NORMAL, ASSISTED, CAESAREAN
+  delivery_date TIMESTAMP,
+  delivery_doctor UUID REFERENCES users,
+  anaesthetist UUID REFERENCES users,
+  ot_theater_number VARCHAR(20),
+  complications TEXT,
+  blood_loss_ml INT,
+  placenta_delivery VARCHAR(30),
+  perineal_status TEXT,
+  maternal_outcome TEXT,
+  notes TEXT
+);
+
+-- PARTOGRAPH
+CREATE TABLE partograph_entries (
+  entry_id UUID PRIMARY KEY,
+  labor_id UUID REFERENCES labor_records,
+  recorded_at TIMESTAMP,
+  cervical_dilation INT,
+  fetal_head_descent INT,
+  contractions_per_10min INT,
+  contraction_duration INT,
+  fhr INT,
+  maternal_bp_systolic INT,
+  maternal_bp_diastolic INT,
+  maternal_pulse INT,
+  maternal_temp DECIMAL,
+  urine_output INT,
+  oxytocin_units TEXT,
+  notes TEXT
+);
+
+-- NEWBORN
+CREATE TABLE newborns (
+  newborn_id UUID PRIMARY KEY,
+  labor_id UUID REFERENCES labor_records,
+  mother_patient_id UUID REFERENCES patients,
+  name VARCHAR(200),
+  dob TIMESTAMP,
+  gender VARCHAR(10),
+  birth_weight DECIMAL,
+  gestational_age_at_birth INT,
+  apgar_1min INT,
+  apgar_5min INT,
+  birth_type VARCHAR(30), -- LIVE, STILL
+  nicu_required BOOLEAN,
+  nicu_reason TEXT,
+  blood_group VARCHAR(5),
+  congenital_conditions TEXT,
+  discharge_date DATE
+);
+
+-- NICU
+CREATE TABLE nicu_admissions (
+  nicu_id UUID PRIMARY KEY,
+  newborn_id UUID REFERENCES newborns,
+  admission_time TIMESTAMP,
+  reason TEXT,
+  current_weight DECIMAL,
+  feeding_type VARCHAR(50),
+  ventilator_support BOOLEAN,
+  jaundice_level DECIMAL,
+  sepsis_markers JSONB,
+  discharge_time TIMESTAMP,
+  outcome TEXT
+);
+
+CREATE TABLE nicu_vitals (
+  vital_id UUID PRIMARY KEY,
+  nicu_id UUID REFERENCES nicu_admissions,
+  recorded_at TIMESTAMP,
+  temperature DECIMAL,
+  heart_rate INT,
+  respiratory_rate INT,
+  spo2 DECIMAL,
+  blood_glucose DECIMAL,
+  bp_systolic INT,
+  bp_diastolic INT,
+  weight DECIMAL,
+  alert_triggered BOOLEAN DEFAULT false
+);
+
+-- VACCINATION
+CREATE TABLE vaccination_schedule (
+  schedule_id UUID PRIMARY KEY,
+  newborn_id UUID REFERENCES newborns,
+  vaccine_name VARCHAR(200),
+  due_date DATE,
+  administered_date DATE,
+  administered_by UUID REFERENCES users,
+  batch_number VARCHAR(100),
+  status VARCHAR(30),
+  -- DUE, ADMINISTERED, OVERDUE, SKIPPED
+  reminder_sent BOOLEAN DEFAULT false
+);
+
+-- Seed vaccination schedule (IAP India)
+INSERT INTO vaccination_schedule_templates VALUES
+('BCG', 0), ('OPV 0', 0), ('Hepatitis B Birth Dose', 0),
+('OPV 1 + IPV', 6), ('DTwP/DTaP 1', 6),
+('Hib 1', 6), ('PCV 1', 6), ('Rotavirus 1', 6),
+('OPV 2', 10), ('DTwP/DTaP 2', 10),
+('Hib 2', 10), ('PCV 2', 10), ('Rotavirus 2', 10),
+('OPV 3', 14), ('DTwP/DTaP 3', 14),
+('Hib 3', 14), ('PCV 3', 14), ('Rotavirus 3', 14),
+('Hepatitis B 3', 24), ('MMR 1', 36),
+('Varicella 1', 52), ('Hepatitis A 1', 52),
+('DTwP/DTaP Booster 1', 72), ('OPV Booster', 72),
+('MMR 2', 72), ('Varicella 2', 72),
+('Typhoid', 104), ('Meningococcal', 104),
+('Td Booster', 624); -- 10 years
+
+-- PAEDIATRIC VISITS
+CREATE TABLE paediatric_visits (
+  visit_id UUID PRIMARY KEY,
+  newborn_id UUID REFERENCES newborns,
+  doctor_id UUID REFERENCES users,
+  visit_date DATE,
+  age_in_weeks INT,
+  weight DECIMAL,
+  height DECIMAL,
+  head_circumference DECIMAL,
+  developmental_milestones JSONB,
+  complaints TEXT,
+  diagnosis TEXT,
+  prescription TEXT,
+  advice TEXT,
+  next_visit DATE
+);
+
+-- CONSENTS
+CREATE TABLE consents (
+  consent_id UUID PRIMARY KEY,
+  patient_id UUID REFERENCES patients,
+  encounter_type VARCHAR(100),
+  -- IVF_CONSENT, ANC_CONSENT, DELIVERY_CONSENT,
+  -- CSECTION_CONSENT, ANAESTHESIA_CONSENT,
+  -- BLOOD_TRANSFUSION_CONSENT, NICU_CONSENT,
+  -- NEWBORN_CARE_CONSENT, DISCHARGE_CONSENT,
+  -- EMBRYO_STORAGE_CONSENT, DONOR_CONSENT
+  content_template TEXT,
+  signed_by_patient BOOLEAN DEFAULT false,
+  signed_by_doctor BOOLEAN DEFAULT false,
+  patient_signature_url TEXT,
+  doctor_signature_url TEXT,
+  signed_at TIMESTAMP,
+  witness_name TEXT
+);
+
+-- PACKAGES & BILLING
+CREATE TABLE packages (
+  package_id UUID PRIMARY KEY,
+  branch_id UUID REFERENCES branches,
+  name VARCHAR(200),
+  category VARCHAR(100),
+  -- FERTILITY, ANC, DELIVERY_NORMAL,
+  -- DELIVERY_CSECTION, NICU, PAEDIATRICS, PREMIUM
+  base_price DECIMAL,
+  included_services JSONB,
+  add_ons JSONB,
+  validity_days INT,
+  is_active BOOLEAN DEFAULT true
+);
+
+CREATE TABLE patient_packages (
+  enrollment_id UUID PRIMARY KEY,
+  patient_id UUID REFERENCES patients,
+  package_id UUID REFERENCES packages,
+  enrolled_on DATE,
+  expiry_date DATE,
+  amount_paid DECIMAL,
+  balance DECIMAL,
+  services_used JSONB,
+  status VARCHAR(30)
+);
+
+-- AUDIT LOG
+CREATE TABLE audit_log (
+  log_id UUID PRIMARY KEY,
+  tenant_id UUID,
+  branch_id UUID,
+  user_id UUID,
+  action VARCHAR(50), -- CREATE, UPDATE, DELETE, VIEW
+  table_name VARCHAR(100),
+  record_id UUID,
+  changes JSONB,
+  ip_address TEXT,
+  performed_at TIMESTAMP
+);
+
+==============================================================
+SECTION 3: COMPLETE REST API STRUCTURE
+==============================================================
+
+### Tenant & Config
+GET    /api/tenants
+POST   /api/tenants
+GET    /api/branches/:tenant_id
+PATCH  /api/branches/:branch_id/modules
+
+### Auth
+POST   /api/auth/login
+POST   /api/auth/refresh
+POST   /api/auth/portal-login  -- patient portal login
+
+### Users
+GET    /api/users/:branch_id
+POST   /api/users
+PATCH  /api/users/:user_id/access
+
+### Patients
+POST   /api/patients
+GET    /api/patients/:patient_id
+GET    /api/patients/search?q=
+
+### Fertility
+POST   /api/couples
+POST   /api/fertility-cycles
+POST   /api/stimulation-monitoring
+POST   /api/embryology-lab
+POST   /api/cryopreservation
+GET    /api/fertility-cycles/:couple_id
+GET    /api/ivf-predictor/:cycle_id  -- AI score
+
+### Pregnancy
+POST   /api/pregnancies
+GET    /api/pregnancies/:patient_id
+POST   /api/anc-visits
+GET    /api/anc-visits/:pregnancy_id
+POST   /api/investigations/order
+GET    /api/investigations/:pregnancy_id
+GET    /api/investigation-suggestions/:pregnancy_id -- AI
+
+### Patient App Tracking
+POST   /api/kick-counts
+GET    /api/kick-counts/:pregnancy_id
+POST   /api/contractions
+GET    /api/contractions/:pregnancy_id
+POST   /api/birth-plan
+GET    /api/birth-plan/:pregnancy_id
+POST   /api/bag-checklist
+PATCH  /api/bag-checklist/:item_id
+POST   /api/bump-photos          -- S3 upload
+
+### Labor & Delivery
+POST   /api/labor-records
+POST   /api/partograph
+GET    /api/partograph/:labor_id -- live via Socket.IO
+
+### Newborn & NICU
+POST   /api/newborns
+POST   /api/nicu-admissions
+POST   /api/nicu-vitals
+GET    /api/nicu-alerts/:nicu_id -- AI threshold engine
+
+### Vaccination
+GET    /api/vaccination-schedule/:newborn_id
+PATCH  /api/vaccination-schedule/:schedule_id/administer
+POST   /api/vaccination-certificate/:newborn_id -- PDF
+
+### Paediatrics
+POST   /api/paediatric-visits
+GET    /api/growth-chart/:newborn_id
+
+### Consents
+GET    /api/consent-templates
+POST   /api/consents
+PATCH  /api/consents/:consent_id/sign
+GET    /api/consents/:patient_id
+
+### Packages & Billing
+GET    /api/packages/:branch_id
+POST   /api/patient-packages
+GET    /api/patient-packages/:patient_id
+POST   /api/billing/generate-invoice
+
+### Content (CMS)
+GET    /api/content/week/:week_number -- weekly pregnancy tips
+GET    /api/content/fetal-model/:week_number -- GLTF model URL
+
+==============================================================
+SECTION 4: UI/UX DESIGN — CLINICAL HIMS SCREENS
+==============================================================
+
+4.1 Design System:
+- ShadCN UI components + Tailwind CSS
+- Rose/Pink palette for Maternal
+- Sky Blue for Neonatal/Paediatric
+- Purple/Violet for Fertility
+- Amber for Alerts/Warnings
+- Green for Normal/Safe indicators
+- Sidebar navigation with module grouping
+- Mobile-responsive layouts
+- Skeleton loaders for all data screens
+- Toast notifications for alerts and confirmations
+
+4.2 Clinical HIMS Screens:
+
+SCREEN 1 — Admin Dashboard:
+- KPI cards: Active Pregnancies, Deliveries Today,
+  NICU Occupancy, Pending Consents, Revenue Today
+- Quick actions: Register Patient, New ANC Visit,
+  Admit for Delivery
+- Risk Summary chart (High/Medium/Low distribution)
+- Branch-level stats if superadmin
+
+SCREEN 2 — Doctor Dashboard:
+- Today's schedule with appointment cards
+- Active high-risk pregnancy list with AI risk badges
+- Pending investigations panel
+- NICU alert feed (live Socket.IO)
+- Overdue ANC follow-ups
+
+SCREEN 3 — Nurse Dashboard:
+- Labor room occupancy map
+- NICU vitals quick-view grid
+- Vaccinations due today
+- Pending e-signatures from patients
+
+SCREEN 4 — Fertility Module:
+- Couple registration form (two-patient linkage)
+- IVF/IUI Cycle Timeline: horizontal stepper view
+  showing Stimulation → Retrieval → Fertilization
+  → Transfer → Beta HCG → Outcome
+- Stimulation Monitoring Chart:
+  Line graph of follicle growth + E2 levels per visit
+- AI Outcome Probability: Gauge chart (0-100%)
+  based on AMH, AFC, embryo grade, patient age
+- Embryology Lab Form with grading
+- Cryopreservation Inventory Table with color-coded 
+  status (Green=Stored, Red=Expiring, Grey=Discarded)
+
+SCREEN 5 — Pregnancy Journey View (KEY SCREEN):
+Build a horizontal interactive visual timeline:
+  [Fertility/Conception] → [Booking] → 
+  [T1: Wk 6-12] → [T2: Wk 14-28] → 
+  [T3: Wk 28-40] → [Labor] → [Delivery] → 
+  [Postnatal] → [NICU if needed] → [Discharge]
+
+On clicking each milestone node show:
+- Required ANC visits
+- Mandatory investigations with status badges
+- AI risk flags
+- Pending consents
+- Linked scan images from Radiology
+
+SCREEN 6 — ANC Visit Screen:
+- Split panel: Left = vitals entry form,
+  Right = risk summary + AI suggestions
+- Investigation order panel with trimester 
+  auto-suggestions and overdue flags
+- Clinical notes field with NLP processing toggle
+- Next appointment scheduler
+- Risk flag indicators (Red/Yellow/Green badges)
+
+SCREEN 7 — Labor Room (Partograph):
+- Split screen: Left = vitals entry form,
+  Right = live Partograph graph (auto-updating)
+- Real-time contraction frequency overlay on graph
+- Alert banners for prolonged labor,
+  abnormal FHR, maternal hypertension
+- One-click "Transfer to OT" for emergency C-section
+- Anesthesia and theater team notification trigger
+
+SCREEN 8 — NICU Dashboard:
+- Grid of baby cards with real-time vitals
+- Color coded: Green=Stable, Yellow=Caution, Red=Alert
+- Click baby card → expanded vitals trend charts
+  (Temperature, HR, SpO2, Blood Glucose)
+- AI alert badge on threshold breach
+- Realtime push via Socket.IO
+
+SCREEN 9 — Vaccination Calendar:
+- Calendar view with color-coded dose status
+  (Blue=Upcoming, Green=Done, Red=Overdue)
+- One-click administration with batch entry
+- Auto stock deduction from Pharmacy module
+- Download immunization certificate as PDF
+
+SCREEN 10 — Paediatric Visit:
+- WHO growth chart plotted per visit
+  (Weight, Height, Head Circumference)
+- Developmental milestone checklist per age group
+- Prescription and advice pad
+- Growth alert if child drops percentile bands
+
+SCREEN 11 — Consent & Documents:
+- Document list with status badges
+  (Pending, Signed, Expired)
+- Digital consent form viewer with e-signature canvas
+- Doctor co-signature flow
+- Download as PDF
+
+SCREEN 12 — Package & Billing:
+- Package catalog filtered by category
+- Enrollment wizard: Package → Add-ons → Estimate
+- Invoice generator with itemized breakdown
+- Package utilization tracker per patient
+
+==============================================================
+SECTION 5: PATIENT-FACING COMPANION PWA
+(Inspired by Pregnancy+ App)
+==============================================================
+
+5.1 Tech: React PWA + Three.js + Tailwind CSS
+    Syncs in real-time with HIMS backend
+
+5.2 Patient App Screens:
+
+APP SCREEN 1 — Home Dashboard:
+- Week number + Days to Due Date counter
+- 3D rotating fetal model for current week
+  (Three.js GLTF model, allow rotation + zoom)
+- Baby size comparison card 
+  ("Your baby is the size of a mango this week")
+- Quick action buttons: Log Kick, Time Contraction,
+  View Scan, Message Doctor
+
+APP SCREEN 2 — Pregnancy Journey Timeline:
+- Swipeable horizontal week-by-week milestone view
+- Each week card shows:
+  - 3D fetal model thumbnail
+  - Key development note
+  - Due tests/scans with status
+  - Doctor notes from last visit
+- Color-coded trimesters (Pink T1, Teal T2, Lavender T3)
+
+APP SCREEN 3 — Kick Counter:
+- Large tap button: "Tap each kick"
+- Session timer, total count, average interval
+- Alert if < 10 kicks in 2 hours
+  → push notification to patient + flag in HIMS
+- History log of all kick sessions
+
+APP SCREEN 4 — Contraction Timer:
+- Start/Stop contraction button
+- Frequency, duration, and intensity tracking
+- Visual chart of contraction pattern
+- Alert when contractions reach 5-1-1 pattern
+  (every 5 min, lasting 1 min, for 1 hour)
+- Data syncs to labor record in HIMS
+
+APP SCREEN 5 — Bump Photo Diary:
+- Weekly prompt: "It's Week 24 — Add your bump photo!"
+- Upload and store to S3
+- Render as a visual pregnancy album timeline
+- Option to generate a shareable collage
+
+APP SCREEN 6 — My Scans & Reports:
+- Gallery of all lab and radiology results
+  grouped by trimester
+- Tap to view full report or scan image
+- Download as PDF
+- Status badges (Reported/Awaited)
+
+APP SCREEN 7 — Birth Plan Builder:
+- Guided step-by-step form:
+  Step 1: Who will be with you?
+  Step 2: Pain management preference
+  Step 3: Delivery preferences
+  Step 4: Cord cutting preference
+  Step 5: Feeding plan
+  Step 6: Special requests
+- Submits to HIMS and links to labor record
+
+APP SCREEN 8 — Hospital Bag Checklist:
+- Pre-loaded with suggested items for Mother/Baby/Documents
+- Tap to check off packed items
+- Progress indicator: "12 of 24 items packed"
+
+APP SCREEN 9 — Weekly Content Feed:
+- Personalized articles/tips by gestational week
+  served from Strapi CMS
+- Categories: Diet, Exercise, Baby Development,
+  Mental Health, Labour Prep
+- Save and bookmark articles
+
+APP SCREEN 10 — My Appointments:
+- Upcoming ANC visits with date/doctor/location
+- One-tap conversion to Video Consultation (VC)
+- Reminder notifications (24hr and 2hr before)
+- Past visit summary with doctor notes
+
+APP SCREEN 11 — Messages:
+- Secure chat with assigned OB/GYN doctor
+- Attach photos, reports, or questions
+- Doctor responds from HIMS clinical dashboard
+
+==============================================================
+SECTION 6: AI FUNCTIONALITY MODULES
+==============================================================
+
+6.1 Pregnancy Risk Scoring Engine (Python FastAPI):
+- Inputs: Age, BMI, BP history, gestational diabetes,
+  previous C-section, multiple pregnancy, Hb, TSH
+- Algorithm: Weighted logistic regression model
+- Output: Risk Score (0-100) + Risk Level (LOW/MEDIUM/HIGH)
+- Trigger: Runs on every ANC visit save
+- Action: Updates pregnancy.risk_level; triggers 
+  HIGH-RISK alert to assigned doctor
+
+6.2 IVF Outcome Predictor (Python FastAPI):
+- Inputs: Age, AMH, AFC, embryo count/grade,
+  endometrial thickness, previous cycle history
+- Output: Success probability (%) as gauge chart
+- Trigger: On embryo transfer record creation
+
+6.3 NICU Alert Engine (Real-time Threshold ML):
+- Monitor: HR, SpO2, Temp, Blood Glucose
+- Thresholds:
+  HR < 100 or > 180 bpm → RED ALERT
+  SpO2 < 90% → RED ALERT
+  Temp < 36.5 or > 38°C → YELLOW ALERT
+  Blood Glucose < 40 mg/dL → RED ALERT
+- Action: Socket.IO push to NICU screen 
+  + SMS to duty doctor via Twilio
+
+6.4 Investigation Auto-Suggester:
+- On ANC visit creation, auto-generate ordered list
+  of due investigations based on current week
+  and risk level
+- Flag mandatory overdue tests in RED
+- Push lab orders to LIS integration
+
+6.5 NLP Auto-Documentation (Python FastAPI + spaCy):
+- Accept free-text clinical notes from doctor
+- Extract: symptoms, vitals, diagnosis, advice, 
+  next visit date
+- Auto-populate ANC visit form fields
+- Doctor reviews and confirms before saving
+
+6.6 Kick Movement Anomaly Detection:
+- If kick count session logs < 10 kicks in 2 hours
+- Trigger push notification to patient
+- Flag in HIMS with alert badge on pregnancy record
+- Notify assigned doctor
+
+6.7 Vaccination Reminder Engine:
+- Daily cron job checks vaccination_schedule table
+- 7 days before due → SMS/Email to parent
+- 1 day before due → Push notification to parent
+- Day of → Alert on Nurse dashboard
+- 3 days overdue → Alert to Paediatric doctor
+
+==============================================================
+SECTION 7: HIMS MODULE INTEGRATIONS
+==============================================================
+
+OPD Integration:
+- Tag OPD patients as OBSTETRICS/FERTILITY on registration
+- Auto-create pregnancy or couple record
+- Link OPD visit history to ANC record
+
+IPD Integration:
+- Auto-generate IPD admission on labor room entry
+- Bed allocation, nursing notes, OT scheduling
+- Newborn record triggers NICU bed request
+
+Pathology/LIS:
+- ANC investigation orders push to LIS worklist
+- Results auto-pull back to pregnancy record
+- Critical values trigger AI alert in HIMS
+
+Radiology/RIS:
+- Scan orders from ANC push to RIS
+- Completed reports and images auto-link to record
+- Scan images viewable in patient app
+
+Pharmacy:
+- Fertility stimulation protocols generate prescriptions
+- Vaccine stock deducted on administration
+- Delivery medication orders linked to OT records
+
+Physiotherapy:
+- Postnatal physio referral from discharge summary
+- Prenatal exercise plans in ANC care plan
+- Session tracking linked to patient record
+
+Video Consultation (VC):
+- ANC appointments convertible to VC from patient app
+- Pregnancy record visible to doctor in VC session
+- E-prescriptions generated within VC session
+
+Billing:
+- All procedures, investigations, bed charges auto-billed
+- Package inclusions auto-deducted
+- Add-ons auto-billed
+- GST-compliant PDF invoices
+
+==============================================================
+SECTION 8: COMPLIANCE & SECURITY
+==============================================================
+
+- All tables include created_by, updated_by, timestamps
+- Audit log for all CREATE/UPDATE/DELETE actions
+- HIPAA + NMC India-aligned data access controls
+- Column-level encryption for sensitive fields
+  (SSN, HIV status, genetic data)
+- HTTPS/TLS for all API communication
+- Role-based menu rendering (users see only their modules)
+- Daily backup summary for super-admin dashboard
+- DISHA/Digital Health compliance-ready data structure
+
+==============================================================
+SECTION 9: BUILD ORDER (EXECUTE IN SEQUENCE)
+==============================================================
+
+Step 1:  Generate complete PostgreSQL schema with all
+         migrations and seed data (do this now)
+Step 2:  Build Auth, Tenant, Branch, User APIs + RBAC
+Step 3:  Patient registration and portal login
+Step 4:  Fertility module (IUI/IVF) with UI
+Step 5:  Pregnancy master record and ANC workflow
+Step 6:  Investigation templates + auto-suggester AI
+Step 7:  Labor room + live Partograph
+Step 8:  Newborn + NICU module + real-time vitals
+Step 9:  Vaccination calendar + certificate generator
+Step 10: Paediatric visits + WHO growth charts
+Step 11: Consent engine + e-signature workflow
+Step 12: Package and billing engine
+Step 13: Patient Companion PWA (3D fetal model,
+         kick counter, contraction timer, bump diary,
+         birth plan, content feed)
+Step 14: Wire all HIMS integrations
+         (OPD, IPD, LIS, RIS, Pharmacy, Physio, VC)
+Step 15: Deploy all AI microservices
+         (Risk Engine, IVF Predictor, NICU Alerts,
+         NLP Documentation, Kick Anomaly Detection,
+         Vaccination Reminder Engine)
+Step 16: Build role-aware dashboards
+         (Admin, Doctor, Nurse, Patient App)
+Step 17: Audit logging, security hardening,
+         DISHA compliance review
+
+Start with Step 1 now.
+Generate the complete PostgreSQL schema SQL file.

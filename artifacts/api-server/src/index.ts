@@ -71,6 +71,7 @@ import { backfillUserRoleBranches } from "./services/rbac/branch-backfill";
 import { autoRegisterRbac, watchManifests } from "./rbac/auto-register";
 import { seedDoctors } from "./seed/doctors-seed";
 import { seedCanteenInventory } from "./seed/canteen-seed";
+import { seedPhysio } from "./seed/physio-seed";
 import { backfillWardBranches } from "./services/ipd-branch-backfill";
 import { backfillOpdQueueBranches } from "./services/opd-queue-branch-backfill";
 import { backfillBillCancellationCategories } from "./services/cancellation-category-backfill";
@@ -111,7 +112,9 @@ bootstrapRbac()
   .then(() => backfillUserRoleBranches())
   .then(r => { if (r.updated > 0) console.log("[RBAC] Branch backfill:", r); })
   .catch(e => console.error("[RBAC] Bootstrap failed:", e));
-seedDoctors().catch(e => console.error("[DoctorSeed] Failed:", e));
+seedDoctors()
+  .then(() => seedPhysio())
+  .catch(e => console.error("[DoctorSeed/PhysioSeed] Failed:", e));
 seedCanteenInventory().catch(e => console.error("[Canteen Seed] Failed:", e));
 backfillWardBranches().catch(e => console.error("[IPD Branch Backfill] Failed:", e));
 backfillOpdQueueBranches().catch(e => console.error("[OPD Queue Branch Backfill] Failed:", e));
