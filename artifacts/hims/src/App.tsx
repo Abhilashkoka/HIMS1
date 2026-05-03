@@ -41,6 +41,7 @@ import VcSubscribePage from "@/pages/vc-portal/SubscribePage";
 import VcConsultationRoom from "@/pages/vc/VcConsultationRoom";
 import VcAiReview from "@/pages/vc/VcAiReview";
 import VcPostConsult from "@/pages/vc/VcPostConsult";
+import PhysioDashboard from "@/pages/physio/PhysioDashboard";
 import Consultation from "@/pages/Consultation";
 import Pathology from "@/pages/Pathology";
 import Radiology from "@/pages/Radiology";
@@ -181,6 +182,7 @@ function ProtectedRoutes() {
             <Route path="/vc/settings" component={VcSettings} />
             <Route path="/vc/corporate" component={VcCorporatePlans} />
             <Route path="/vc/settings/ice-servers" component={VcIceServers} />
+            <Route path="/physio" component={PhysioDashboard} />
             <Route path="/finance" component={Finance} />
             <Route path="/financial-reports" component={FinancialReports} />
             <Route path="/blood-bank" component={BloodBank} />

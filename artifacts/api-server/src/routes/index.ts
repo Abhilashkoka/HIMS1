@@ -101,8 +101,10 @@ import moduleTogglesRouter from "./module-toggles";
 import vcRouter from "./vc";
 import vcPublicRouter from "./vc-public";
 import vcPortalAuthPublicRouter from "./vc-portal-auth-public";
+import physioRouter, { physioSettingsRouter } from "./physio";
 import { moduleGate } from "../middleware/module-gate";
 import { vcFeatureGuard } from "../middleware/vc-feature-guard";
+import { physioFeatureGuard } from "../middleware/physio-feature-guard";
 
 const router: IRouter = Router();
 
@@ -145,6 +147,14 @@ router.use(healthRouter);
 // for every `/vc/*` route the router registers.
 router.use("/vc", vcFeatureGuard);
 router.use(vcRouter);
+
+// Physiotherapy & Rehabilitation addon. Settings router is mounted
+// OUTSIDE the feature guard so an Org Admin can flip the master flag
+// back on while the module is disabled. The feature guard then fires
+// for every other `/physio/*` route the addon registers.
+router.use(physioSettingsRouter);
+router.use("/physio", physioFeatureGuard);
+router.use(physioRouter);
 
 router.use(moduleGate);
 router.use(casesRouter);

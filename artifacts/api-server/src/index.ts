@@ -93,6 +93,9 @@ bootstrapMfaColumns().catch(e => console.error("[MFA] Bootstrap failed:", e));
 bootstrapAiTables().catch(e => console.error("[AI Hub] Bootstrap failed:", e));
 bootstrapVendorPortalTables().catch(e => console.error("[VendorPortal] Bootstrap failed:", e));
 bootstrapVcTables().catch(e => console.error("[VC] Bootstrap failed:", e));
+import("./services/physio/bootstrap").then(({ bootstrapPhysioTables }) => {
+  bootstrapPhysioTables().catch(e => console.error("[Physio] Bootstrap failed:", e));
+}).catch(e => console.error("[Physio] Bootstrap import failed:", e));
 import("./services/vc/postSessionPipeline").then(({ registerPostSessionPipeline }) => {
   registerPostSessionPipeline();
 }).catch(e => console.error("[VC PostSession] register failed:", e));

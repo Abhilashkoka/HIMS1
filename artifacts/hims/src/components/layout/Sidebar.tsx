@@ -146,6 +146,12 @@ const navigation: NavItem[] = [
       { i18nKey: "nav.crmReports", name: "Reports", href: "/crm/reports" },
     ],
   },
+  // Physiotherapy & Rehabilitation addon. Foundation entry — backend
+  // 403s with PHYSIO_MODULE_DISABLED until an Org Admin enables the
+  // module in Settings → Modules. A follow-up task will register
+  // `physio` in MODULE_REGISTRY so this entry hides automatically
+  // (matching the VC pattern via STRICT_TOGGLE_MODULES).
+  { i18nKey: "nav.physio", name: "Physiotherapy", href: "/physio", icon: Activity },
   { i18nKey: "nav.billing", name: "Billing", href: "/billing", icon: CreditCard },
   { i18nKey: "nav.finance", name: "Finance", href: "/finance", icon: Landmark },
   { i18nKey: "nav.financialReports", name: "Financial Reports", href: "/financial-reports", icon: BarChart3 },

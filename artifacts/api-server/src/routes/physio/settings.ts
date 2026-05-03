@@ -1,0 +1,79 @@
+import { Router } from "express";
+import { z } from "zod";
+import { requireAuth } from "../../middleware/auth";
+import { requireRbac } from "../../middleware/require-permission";
+import {
+  getPhysioSettings,
+  updatePhysioSettings,
+} from "../../services/physio/settings";
+
+/**
+ * Physiotherapy addon settings router — exposes the org-level master
+ * flags (one-click enable/disable, per-branch enablement, IPD/HEP/tele
+ * sub-toggles).
+ *
+ * Read is gated on `physio.settings.view`; write on
+ * `physio.settings.manage`. `requireRbac` bypasses for super_admin /
+ * org_admin and consults the permission engine for everyone else.
+ *
+ * Unlike `physioFeatureGuard`, these routes are reachable when the
+ * module is DISABLED — that's how an Org Admin turns it back on.
+ * They are mounted OUTSIDE the feature guard from `routes/physio/index.ts`.
+ */
+const router = Router();
+
+router.get(
+  "/physio/settings",
+  requireAuth,
+  requireRbac("physio", "physio_settings", "physio_module", "view"),
+  async (req, res) => {
+    try {
+      const s = await getPhysioSettings(req.user?.orgId);
+      res.json(s);
+    } catch (err) {
+      console.error("[physio/settings] GET failed", err);
+      res.status(500).json({
+        code: "PHYSIO_SETTINGS_LOAD_FAILED",
+        message: "Failed to load Physiotherapy module settings",
+      });
+    }
+  },
+);
+
+const updateBody = z
+  .object({
+    physioModuleEnabled: z.boolean().optional(),
+    physioEnabledBranches: z.array(z.number().int()).optional(),
+    physioIpdIntegration: z.boolean().optional(),
+    physioHepPortalEnabled: z.boolean().optional(),
+    physioTelePhysioEnabled: z.boolean().optional(),
+  })
+  .strict();
+
+router.put(
+  "/physio/settings",
+  requireAuth,
+  requireRbac("physio", "physio_settings", "physio_module", "configure"),
+  async (req, res) => {
+    try {
+      const parsed = updateBody.safeParse(req.body);
+      if (!parsed.success) {
+        res.status(400).json({ code: "INVALID_BODY", details: parsed.error.format() });
+        return;
+      }
+      const next = await updatePhysioSettings(req.user?.orgId, {
+        ...parsed.data,
+        actingUserId: req.user?.userId ?? null,
+      });
+      res.json(next);
+    } catch (err) {
+      console.error("[physio/settings] PUT failed", err);
+      res.status(500).json({
+        code: "PHYSIO_SETTINGS_UPDATE_FAILED",
+        message: "Failed to update Physiotherapy module settings",
+      });
+    }
+  },
+);
+
+export default router;

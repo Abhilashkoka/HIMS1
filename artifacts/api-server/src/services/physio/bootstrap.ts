@@ -1,0 +1,557 @@
+import { db } from "@workspace/db";
+import { sql } from "drizzle-orm";
+
+/**
+ * Lazy table creation for the Physiotherapy & Rehabilitation addon.
+ *
+ * Mirrors the pattern used by `vc/bootstrap.ts`, `module-toggles`, and
+ * `ai-bootstrap` — `CREATE TABLE IF NOT EXISTS` from raw SQL on first
+ * request rather than relying on a migration runner.
+ *
+ * The Drizzle declarations in `lib/db/src/schema/physio.ts` exist for
+ * type-safety; this module is what actually puts the tables in the DB.
+ * Both must stay in sync — when you change a column here, change it in
+ * the schema file too.
+ *
+ * `bootstrapPhysioTables()` is invoked once at server startup from
+ * `index.ts`. `ensurePhysioTables()` is the request-time entry-point
+ * that the middleware calls; both fold to the same shared promise so
+ * the DDL only runs once per process.
+ */
+
+let ddlPromise: Promise<void> | null = null;
+
+export function ensurePhysioTables(): Promise<void> {
+  if (!ddlPromise) {
+    ddlPromise = runPhysioDdl().catch((e) => {
+      ddlPromise = null;
+      console.error("[physio/bootstrap] DDL failed:", e);
+      throw e;
+    });
+  }
+  return ddlPromise;
+}
+
+export async function bootstrapPhysioTables(): Promise<void> {
+  await ensurePhysioTables();
+}
+
+async function runPhysioDdl(): Promise<void> {
+  // ── org_settings: addon master flags (Section 1) ──
+  // ALTER ... ADD COLUMN IF NOT EXISTS is idempotent.
+  await db.execute(sql`
+    ALTER TABLE org_settings
+      ADD COLUMN IF NOT EXISTS physio_module_enabled       BOOLEAN NOT NULL DEFAULT FALSE,
+      ADD COLUMN IF NOT EXISTS physio_enabled_branches     JSONB NOT NULL DEFAULT '[]'::jsonb,
+      ADD COLUMN IF NOT EXISTS physio_enabled_at           TIMESTAMPTZ,
+      ADD COLUMN IF NOT EXISTS physio_disabled_at          TIMESTAMPTZ,
+      ADD COLUMN IF NOT EXISTS physio_enabled_by           INTEGER,
+      ADD COLUMN IF NOT EXISTS physio_ipd_integration      BOOLEAN NOT NULL DEFAULT FALSE,
+      ADD COLUMN IF NOT EXISTS physio_hep_portal_enabled   BOOLEAN NOT NULL DEFAULT TRUE,
+      ADD COLUMN IF NOT EXISTS physio_tele_physio_enabled  BOOLEAN NOT NULL DEFAULT FALSE
+  `);
+
+  // ── physio_referrals ──
+  await db.execute(sql`
+    CREATE TABLE IF NOT EXISTS physio_referrals (
+      id SERIAL PRIMARY KEY,
+      org_id INTEGER NOT NULL DEFAULT 1,
+      branch_id INTEGER,
+      patient_id INTEGER NOT NULL,
+      uhid VARCHAR(64),
+      referral_number VARCHAR(40),
+      referral_source VARCHAR(20) NOT NULL,
+      referring_doctor_id INTEGER,
+      referring_dept VARCHAR(120),
+      ipd_admission_id INTEGER,
+      surgery_id INTEGER,
+      diagnosis TEXT,
+      icd10_code VARCHAR(20),
+      referral_reason TEXT,
+      urgency VARCHAR(15) NOT NULL DEFAULT 'routine',
+      precautions TEXT,
+      contraindications TEXT,
+      weight_bearing_status VARCHAR(8),
+      rom_restrictions JSONB,
+      specific_instructions TEXT,
+      referral_status VARCHAR(20) NOT NULL DEFAULT 'pending',
+      assigned_physio_id INTEGER,
+      priority_set_at TIMESTAMPTZ,
+      accepted_at TIMESTAMPTZ,
+      first_session_at TIMESTAMPTZ,
+      discharged_at TIMESTAMPTZ,
+      ai_protocol_suggested JSONB,
+      created_by INTEGER,
+      created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+      updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+    );
+    CREATE INDEX IF NOT EXISTS physio_referrals_org_branch_idx ON physio_referrals(org_id, branch_id);
+    CREATE INDEX IF NOT EXISTS physio_referrals_patient_idx ON physio_referrals(patient_id);
+    CREATE INDEX IF NOT EXISTS physio_referrals_status_idx ON physio_referrals(referral_status);
+  `);
+
+  // ── physio_care_episodes ──
+  await db.execute(sql`
+    CREATE TABLE IF NOT EXISTS physio_care_episodes (
+      id SERIAL PRIMARY KEY,
+      org_id INTEGER NOT NULL DEFAULT 1,
+      branch_id INTEGER,
+      patient_id INTEGER NOT NULL,
+      referral_id INTEGER,
+      episode_number VARCHAR(40),
+      episode_type VARCHAR(15) NOT NULL DEFAULT 'outpatient',
+      ipd_admission_id INTEGER,
+      primary_physio_id INTEGER,
+      episode_status VARCHAR(15) NOT NULL DEFAULT 'active',
+      start_date DATE,
+      discharge_date DATE,
+      diagnosis TEXT,
+      icd10_primary VARCHAR(20),
+      icd10_secondary JSONB,
+      body_region VARCHAR(60),
+      total_sessions_planned INTEGER,
+      sessions_completed INTEGER NOT NULL DEFAULT 0,
+      sessions_cancelled INTEGER NOT NULL DEFAULT 0,
+      sessions_no_show INTEGER NOT NULL DEFAULT 0,
+      ai_outcome_prediction JSONB,
+      ai_recovery_timeline_days INTEGER,
+      created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+      updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+    );
+    CREATE INDEX IF NOT EXISTS physio_episodes_org_branch_idx ON physio_care_episodes(org_id, branch_id);
+    CREATE INDEX IF NOT EXISTS physio_episodes_patient_idx ON physio_care_episodes(patient_id);
+    CREATE INDEX IF NOT EXISTS physio_episodes_status_idx ON physio_care_episodes(episode_status);
+  `);
+
+  // ── physio_initial_assessments ──
+  await db.execute(sql`
+    CREATE TABLE IF NOT EXISTS physio_initial_assessments (
+      id SERIAL PRIMARY KEY,
+      org_id INTEGER NOT NULL DEFAULT 1,
+      episode_id INTEGER NOT NULL,
+      patient_id INTEGER NOT NULL,
+      physio_id INTEGER,
+      assessment_date TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+      assessment_type VARCHAR(15) NOT NULL DEFAULT 'initial',
+      chief_complaint TEXT,
+      onset_date DATE,
+      onset_type VARCHAR(20),
+      duration_weeks INTEGER,
+      pain_score_nrs INTEGER,
+      body_chart_data JSONB,
+      aggravating_factors TEXT,
+      easing_factors TEXT,
+      previous_episodes BOOLEAN,
+      previous_physio BOOLEAN,
+      previous_physio_outcome TEXT,
+      red_flags JSONB,
+      yellow_flags JSONB,
+      postural_findings TEXT,
+      gait_findings TEXT,
+      rom_measurements JSONB,
+      strength_testing JSONB,
+      special_tests JSONB,
+      neurological_findings JSONB,
+      functional_scores JSONB,
+      clinical_impression TEXT,
+      physio_diagnosis TEXT,
+      icd10_suggestion VARCHAR(20),
+      icd10_ai_suggested JSONB,
+      precautions TEXT,
+      contraindications TEXT,
+      ai_assessment_summary TEXT,
+      ai_special_tests_suggested JSONB,
+      ai_diagnosis_suggestions JSONB,
+      signed_at TIMESTAMPTZ,
+      created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+      updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+    );
+    CREATE INDEX IF NOT EXISTS physio_ia_episode_idx ON physio_initial_assessments(episode_id);
+    CREATE INDEX IF NOT EXISTS physio_ia_patient_idx ON physio_initial_assessments(patient_id);
+  `);
+
+  // ── physio_treatment_plans ──
+  await db.execute(sql`
+    CREATE TABLE IF NOT EXISTS physio_treatment_plans (
+      id SERIAL PRIMARY KEY,
+      org_id INTEGER NOT NULL DEFAULT 1,
+      episode_id INTEGER NOT NULL,
+      patient_id INTEGER NOT NULL,
+      physio_id INTEGER,
+      plan_version INTEGER NOT NULL DEFAULT 1,
+      plan_status VARCHAR(15) NOT NULL DEFAULT 'active',
+      problems_list JSONB,
+      short_term_goals JSONB,
+      long_term_goals JSONB,
+      planned_interventions JSONB,
+      session_frequency INTEGER,
+      programme_duration_weeks INTEGER,
+      total_sessions_planned INTEGER,
+      review_interval_sessions INTEGER NOT NULL DEFAULT 6,
+      hep_included BOOLEAN NOT NULL DEFAULT FALSE,
+      precautions TEXT,
+      patient_consent BOOLEAN NOT NULL DEFAULT FALSE,
+      patient_consent_at TIMESTAMPTZ,
+      ai_plan_generated BOOLEAN NOT NULL DEFAULT FALSE,
+      ai_plan_draft JSONB,
+      therapist_modified BOOLEAN NOT NULL DEFAULT FALSE,
+      ipd_protocol_id INTEGER,
+      ipd_current_phase INTEGER,
+      created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+      updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+    );
+    CREATE INDEX IF NOT EXISTS physio_plans_episode_idx ON physio_treatment_plans(episode_id);
+  `);
+
+  // ── physio_session_notes ──
+  await db.execute(sql`
+    CREATE TABLE IF NOT EXISTS physio_session_notes (
+      id SERIAL PRIMARY KEY,
+      org_id INTEGER NOT NULL DEFAULT 1,
+      branch_id INTEGER,
+      episode_id INTEGER NOT NULL,
+      patient_id INTEGER NOT NULL,
+      physio_id INTEGER,
+      plan_id INTEGER,
+      session_number INTEGER,
+      session_date DATE,
+      session_time TIME,
+      duration_minutes INTEGER,
+      attendance_status VARCHAR(20) NOT NULL DEFAULT 'present',
+      cancellation_reason TEXT,
+      pain_score INTEGER,
+      hep_compliance VARCHAR(15),
+      subjective_notes TEXT,
+      objective_measurements JSONB,
+      treatments_administered JSONB,
+      response_to_treatment TEXT,
+      adverse_reaction BOOLEAN NOT NULL DEFAULT FALSE,
+      adverse_reaction_detail TEXT,
+      assessment_notes TEXT,
+      progress_status VARCHAR(20),
+      plan_next_session TEXT,
+      soap_subjective TEXT,
+      soap_objective TEXT,
+      soap_assessment TEXT,
+      soap_plan TEXT,
+      ai_soap_draft JSONB,
+      ai_soap_generated BOOLEAN NOT NULL DEFAULT FALSE,
+      ai_soap_confirmed BOOLEAN NOT NULL DEFAULT FALSE,
+      audio_file_path TEXT,
+      medasr_transcript TEXT,
+      medasr_transcript_status VARCHAR(20),
+      ipd_session BOOLEAN NOT NULL DEFAULT FALSE,
+      ipd_ward VARCHAR(80),
+      ipd_bed_number VARCHAR(40),
+      ipd_post_op_day INTEGER,
+      billing_item_id INTEGER,
+      created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+      updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+    );
+    CREATE INDEX IF NOT EXISTS physio_sessions_episode_date_idx ON physio_session_notes(episode_id, session_date);
+    CREATE INDEX IF NOT EXISTS physio_sessions_physio_date_idx ON physio_session_notes(physio_id, session_date);
+    CREATE INDEX IF NOT EXISTS physio_sessions_patient_idx ON physio_session_notes(patient_id);
+  `);
+
+  // ── physio_progress_reviews ──
+  await db.execute(sql`
+    CREATE TABLE IF NOT EXISTS physio_progress_reviews (
+      id SERIAL PRIMARY KEY,
+      org_id INTEGER NOT NULL DEFAULT 1,
+      episode_id INTEGER NOT NULL,
+      patient_id INTEGER NOT NULL,
+      physio_id INTEGER,
+      review_date TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+      sessions_since_last INTEGER,
+      pain_score INTEGER,
+      rom_measurements JSONB,
+      strength_testing JSONB,
+      functional_scores JSONB,
+      goals_review JSONB,
+      ai_trajectory VARCHAR(20),
+      ai_trajectory_detail TEXT,
+      clinical_decision VARCHAR(20),
+      plan_modification_notes TEXT,
+      referring_doctor_notified BOOLEAN NOT NULL DEFAULT FALSE,
+      created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+    );
+    CREATE INDEX IF NOT EXISTS physio_reviews_episode_idx ON physio_progress_reviews(episode_id);
+  `);
+
+  // ── physio_discharge_assessments ──
+  await db.execute(sql`
+    CREATE TABLE IF NOT EXISTS physio_discharge_assessments (
+      id SERIAL PRIMARY KEY,
+      org_id INTEGER NOT NULL DEFAULT 1,
+      episode_id INTEGER NOT NULL,
+      patient_id INTEGER NOT NULL,
+      physio_id INTEGER,
+      discharge_date TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+      discharge_reason VARCHAR(30),
+      total_sessions_attended INTEGER,
+      final_pain_score INTEGER,
+      final_rom_measurements JSONB,
+      final_functional_scores JSONB,
+      outcome_summary TEXT,
+      percentage_improvement JSONB,
+      goals_achieved JSONB,
+      goals_partial JSONB,
+      goals_not_achieved JSONB,
+      residual_limitations TEXT,
+      discharge_hep_prescribed BOOLEAN NOT NULL DEFAULT FALSE,
+      recommendations TEXT,
+      return_if_needed BOOLEAN NOT NULL DEFAULT FALSE,
+      referral_on_discharge TEXT,
+      ai_discharge_summary TEXT,
+      discharge_letter_sent BOOLEAN NOT NULL DEFAULT FALSE,
+      discharge_letter_sent_at TIMESTAMPTZ,
+      created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+    );
+    CREATE INDEX IF NOT EXISTS physio_discharge_episode_idx ON physio_discharge_assessments(episode_id);
+  `);
+
+  // ── physio_hep_programs ──
+  await db.execute(sql`
+    CREATE TABLE IF NOT EXISTS physio_hep_programs (
+      id SERIAL PRIMARY KEY,
+      org_id INTEGER NOT NULL DEFAULT 1,
+      episode_id INTEGER NOT NULL,
+      patient_id INTEGER NOT NULL,
+      physio_id INTEGER,
+      hep_name VARCHAR(200),
+      hep_version INTEGER NOT NULL DEFAULT 1,
+      hep_status VARCHAR(15) NOT NULL DEFAULT 'active',
+      issued_date DATE,
+      valid_until DATE,
+      overall_frequency VARCHAR(80),
+      special_instructions TEXT,
+      pdf_url TEXT,
+      sent_to_patient BOOLEAN NOT NULL DEFAULT FALSE,
+      sent_at TIMESTAMPTZ,
+      created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+      updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+    );
+    CREATE INDEX IF NOT EXISTS physio_hep_episode_idx ON physio_hep_programs(episode_id);
+  `);
+
+  // ── physio_hep_exercises ──
+  await db.execute(sql`
+    CREATE TABLE IF NOT EXISTS physio_hep_exercises (
+      id SERIAL PRIMARY KEY,
+      hep_id INTEGER NOT NULL REFERENCES physio_hep_programs(id) ON DELETE CASCADE,
+      exercise_library_id INTEGER,
+      exercise_name VARCHAR(200) NOT NULL,
+      description TEXT,
+      sets INTEGER,
+      reps INTEGER,
+      hold_seconds INTEGER,
+      frequency_per_day INTEGER,
+      rest_between_sets INTEGER,
+      body_position VARCHAR(120),
+      equipment_needed TEXT,
+      image_url TEXT,
+      video_url TEXT,
+      therapist_notes TEXT,
+      pain_limit INTEGER,
+      display_order INTEGER NOT NULL DEFAULT 0,
+      created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+    );
+    CREATE INDEX IF NOT EXISTS physio_hep_ex_hep_idx ON physio_hep_exercises(hep_id);
+  `);
+
+  // ── physio_hep_compliance_logs ──
+  await db.execute(sql`
+    CREATE TABLE IF NOT EXISTS physio_hep_compliance_logs (
+      id SERIAL PRIMARY KEY,
+      hep_id INTEGER NOT NULL,
+      patient_id INTEGER NOT NULL,
+      log_date DATE NOT NULL,
+      exercises_completed JSONB,
+      overall_compliance VARCHAR(10),
+      patient_notes TEXT,
+      logged_via VARCHAR(20),
+      created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+    );
+    CREATE INDEX IF NOT EXISTS physio_hep_log_hep_date_idx ON physio_hep_compliance_logs(hep_id, log_date);
+    CREATE INDEX IF NOT EXISTS physio_hep_log_patient_idx ON physio_hep_compliance_logs(patient_id);
+  `);
+
+  // ── physio_ipd_rehab_orders ──
+  await db.execute(sql`
+    CREATE TABLE IF NOT EXISTS physio_ipd_rehab_orders (
+      id SERIAL PRIMARY KEY,
+      org_id INTEGER NOT NULL DEFAULT 1,
+      branch_id INTEGER,
+      ipd_admission_id INTEGER NOT NULL,
+      patient_id INTEGER NOT NULL,
+      ordering_doctor_id INTEGER,
+      physio_referral_id INTEGER,
+      surgery_type VARCHAR(120),
+      surgery_date DATE,
+      post_op_day INTEGER,
+      protocol_id INTEGER,
+      weight_bearing_status VARCHAR(8),
+      rom_restrictions JSONB,
+      dressing_precautions TEXT,
+      dvt_prophylaxis_status TEXT,
+      pain_management_notes TEXT,
+      surgeon_precautions TEXT,
+      phase_advancement_auth VARCHAR(20),
+      order_status VARCHAR(15) NOT NULL DEFAULT 'active',
+      created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+      updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+    );
+    CREATE INDEX IF NOT EXISTS physio_ipd_orders_admission_idx ON physio_ipd_rehab_orders(ipd_admission_id);
+  `);
+
+  // ── physio_rehab_protocols ──
+  await db.execute(sql`
+    CREATE TABLE IF NOT EXISTS physio_rehab_protocols (
+      id SERIAL PRIMARY KEY,
+      org_id INTEGER,
+      protocol_name VARCHAR(200) NOT NULL,
+      surgery_type VARCHAR(120),
+      body_region VARCHAR(60),
+      protocol_version INTEGER NOT NULL DEFAULT 1,
+      is_default BOOLEAN NOT NULL DEFAULT FALSE,
+      is_active BOOLEAN NOT NULL DEFAULT TRUE,
+      created_by INTEGER,
+      created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+    );
+    CREATE INDEX IF NOT EXISTS physio_protocols_org_idx ON physio_rehab_protocols(org_id);
+  `);
+
+  // ── physio_protocol_phases ──
+  await db.execute(sql`
+    CREATE TABLE IF NOT EXISTS physio_protocol_phases (
+      id SERIAL PRIMARY KEY,
+      protocol_id INTEGER NOT NULL REFERENCES physio_rehab_protocols(id) ON DELETE CASCADE,
+      phase_number INTEGER NOT NULL,
+      phase_name VARCHAR(120),
+      phase_start_day INTEGER,
+      phase_end_day INTEGER,
+      goals JSONB,
+      progression_criteria JSONB,
+      precautions TEXT,
+      default_exercises JSONB,
+      allowed_interventions JSONB,
+      display_order INTEGER NOT NULL DEFAULT 0
+    );
+    CREATE INDEX IF NOT EXISTS physio_phases_protocol_idx ON physio_protocol_phases(protocol_id);
+  `);
+
+  // ── physio_exercise_library ──
+  await db.execute(sql`
+    CREATE TABLE IF NOT EXISTS physio_exercise_library (
+      id SERIAL PRIMARY KEY,
+      org_id INTEGER,
+      exercise_name VARCHAR(200) NOT NULL,
+      alternate_names JSONB,
+      body_region VARCHAR(60),
+      exercise_type VARCHAR(30),
+      difficulty_level VARCHAR(15),
+      equipment TEXT,
+      starting_position TEXT,
+      instructions TEXT,
+      common_errors TEXT,
+      precautions TEXT,
+      image_url TEXT,
+      video_url TEXT,
+      tags JSONB,
+      is_active BOOLEAN NOT NULL DEFAULT TRUE,
+      created_by INTEGER,
+      created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+    );
+    CREATE INDEX IF NOT EXISTS physio_exlib_org_idx ON physio_exercise_library(org_id);
+    CREATE INDEX IF NOT EXISTS physio_exlib_region_idx ON physio_exercise_library(body_region);
+  `);
+
+  // ── physio_outcome_scores ──
+  await db.execute(sql`
+    CREATE TABLE IF NOT EXISTS physio_outcome_scores (
+      id SERIAL PRIMARY KEY,
+      org_id INTEGER NOT NULL DEFAULT 1,
+      episode_id INTEGER NOT NULL,
+      patient_id INTEGER NOT NULL,
+      physio_id INTEGER,
+      score_date TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+      measurement_point VARCHAR(20),
+      score_name VARCHAR(20) NOT NULL,
+      raw_score NUMERIC(10,2),
+      max_score NUMERIC(10,2),
+      percentage_score NUMERIC(6,2),
+      interpretation TEXT,
+      change_from_baseline NUMERIC(10,2),
+      mcid_achieved BOOLEAN,
+      created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+    );
+    CREATE INDEX IF NOT EXISTS physio_outcome_episode_idx ON physio_outcome_scores(episode_id);
+  `);
+
+  // ── physio_appointments ──
+  await db.execute(sql`
+    CREATE TABLE IF NOT EXISTS physio_appointments (
+      id SERIAL PRIMARY KEY,
+      org_id INTEGER NOT NULL DEFAULT 1,
+      branch_id INTEGER,
+      episode_id INTEGER,
+      patient_id INTEGER NOT NULL,
+      physio_id INTEGER,
+      appointment_type VARCHAR(30) NOT NULL DEFAULT 'session',
+      appointment_date DATE NOT NULL,
+      start_time TIME NOT NULL,
+      end_time TIME,
+      duration_minutes INTEGER,
+      appointment_status VARCHAR(15) NOT NULL DEFAULT 'scheduled',
+      session_note_id INTEGER,
+      billing_invoice_id INTEGER,
+      cancellation_reason TEXT,
+      no_show_risk_score INTEGER,
+      created_by INTEGER,
+      created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+      updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+    );
+    CREATE INDEX IF NOT EXISTS physio_appts_physio_date_idx ON physio_appointments(physio_id, appointment_date);
+    CREATE INDEX IF NOT EXISTS physio_appts_patient_idx ON physio_appointments(patient_id);
+    CREATE INDEX IF NOT EXISTS physio_appts_status_idx ON physio_appointments(appointment_status);
+  `);
+
+  // ── physio_notifications_log ──
+  await db.execute(sql`
+    CREATE TABLE IF NOT EXISTS physio_notifications_log (
+      id SERIAL PRIMARY KEY,
+      org_id INTEGER NOT NULL DEFAULT 1,
+      episode_id INTEGER,
+      appointment_id INTEGER,
+      recipient_type VARCHAR(20),
+      recipient_id INTEGER,
+      notification_type VARCHAR(40),
+      channel VARCHAR(20),
+      message TEXT,
+      sent_at TIMESTAMPTZ,
+      delivered BOOLEAN NOT NULL DEFAULT FALSE,
+      created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+    );
+    CREATE INDEX IF NOT EXISTS physio_notif_episode_idx ON physio_notifications_log(episode_id);
+  `);
+
+  // ── physio_ai_logs ──
+  await db.execute(sql`
+    CREATE TABLE IF NOT EXISTS physio_ai_logs (
+      id BIGSERIAL PRIMARY KEY,
+      org_id INTEGER NOT NULL DEFAULT 1,
+      episode_id INTEGER,
+      session_id INTEGER,
+      ai_function VARCHAR(60) NOT NULL,
+      model_used VARCHAR(40),
+      endpoint_called TEXT,
+      latency_ms INTEGER,
+      success BOOLEAN NOT NULL DEFAULT FALSE,
+      error_message TEXT,
+      response_preview TEXT,
+      created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+    );
+    CREATE INDEX IF NOT EXISTS physio_ai_logs_function_idx ON physio_ai_logs(ai_function, created_at);
+    CREATE INDEX IF NOT EXISTS physio_ai_logs_org_idx ON physio_ai_logs(org_id, created_at);
+  `);
+}

@@ -38,3 +38,4 @@ export * from "./vc-clinical";
 export * from "./vc-subscriptions";
 export * from "./vc-corporate";
 export * from "./vc-ai-logs";
+export * from "./physio";
