@@ -19452,7 +19452,21 @@ export default function WebhookSubscriptions() {
               // affordance is "unhide".
               const hiddenShared = savedViews.filter(
                 (v) => (v.scope ?? "user") === "org" && v.hidden === true,
-              );
+              ).slice().sort((a, b) => {
+                // Task #464 — sort newest-published first so the chips
+                // most likely to still be actively maintained surface
+                // at the top of the list. Rows missing `updatedAt`
+                // (legacy LS payloads written before Task #307) sort
+                // last so they don't masquerade as freshly published.
+                const ta = typeof a.updatedAt === "string"
+                  ? Date.parse(a.updatedAt) : NaN;
+                const tb = typeof b.updatedAt === "string"
+                  ? Date.parse(b.updatedAt) : NaN;
+                const va = Number.isFinite(ta) ? ta : -Infinity;
+                const vb = Number.isFinite(tb) ? tb : -Infinity;
+                if (va !== vb) return vb - va;
+                return a.name.localeCompare(b.name);
+              });
               if (hiddenShared.length === 0) return null;
               return (
                 <div
@@ -19567,6 +19581,28 @@ export default function WebhookSubscriptions() {
                       }>
                         {v.name}
                       </span>
+                      {/*
+                        Task #464 — surface how recently the publishing
+                        admin last touched this shared chip so a caller
+                        deciding whether to bulk-unhide a long list (or
+                        pick a single row to restore) can tell freshly
+                        maintained chips from stale leftovers at a
+                        glance. Reuses the same compact bucketing as
+                        the audit-history rows. Degrades gracefully:
+                        rows missing `updatedAt` (legacy LS payloads
+                        from before Task #307) render nothing rather
+                        than a misleading "just now".
+                      */}
+                      {typeof v.updatedAt === "string"
+                       && Number.isFinite(Date.parse(v.updatedAt)) ? (
+                        <span
+                          className="text-xs text-muted-foreground whitespace-nowrap"
+                          title={`Last published ${new Date(v.updatedAt).toLocaleString()}`}
+                          data-testid={`text-hidden-shared-updated-${v.name}`}
+                        >
+                          Updated {formatHistoryRelative(v.updatedAt)}
+                        </span>
+                      ) : null}
                       {/*
                         Task #973 — same inline hider summary as the
                         pinned-shared block above. Particularly useful
