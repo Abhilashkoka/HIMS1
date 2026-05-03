@@ -445,7 +445,7 @@ function tooLargeReplayNote(
 // timestamps (clock skew between the API server and the browser)
 // collapse to "Hidden today" rather than rendering a nonsensical
 // negative duration.
-function formatHiddenAgo(iso: string | null | undefined): string {
+export function formatHiddenAgo(iso: string | null | undefined): string {
   if (!iso) return "Hidden recently";
   const t = Date.parse(iso);
   if (!Number.isFinite(t)) return "Hidden recently";
