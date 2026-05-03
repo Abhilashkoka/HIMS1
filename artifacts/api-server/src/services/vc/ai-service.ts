@@ -163,6 +163,7 @@ const SAFE_OUTPUT_KEYS: Record<VcAiPromptKey, readonly string[]> = {
   smart_triage: ["risk_level", "recommended_consult_minutes", "escalate_to_in_person"],
   patient_context_brief: [],
   soap_notes: [],
+  session_transcription: [],
   drug_interaction: ["overall_safe"],
   icd10_suggest: ["needs_doctor_review"],
   prescription_compliance: ["block_dispense"],
@@ -491,6 +492,13 @@ export const patientContextBriefSchema = z.object({
 });
 export type PatientContextBriefOutput = z.infer<typeof patientContextBriefSchema>;
 
+export const transcribeAudioSchema = z.object({
+  text: z.string(),
+  confidence: z.number().min(0).max(1),
+  duration_seconds: z.number().min(0),
+});
+export type TranscribeAudioOutput = z.infer<typeof transcribeAudioSchema>;
+
 export const soapNotesSchema = z.object({
   subjective: z.string(),
   objective: z.string(),
@@ -671,6 +679,39 @@ export async function generatePatientContextBrief(input: PatientContextBriefInpu
     toggleKey: "vcAiClinicalSummary",
     functionKey: "patient_context_brief",
     responseSchema: patientContextBriefSchema,
+    ctx,
+  });
+}
+
+export interface TranscribeAudioInput {
+  /** WAV bytes (16 kHz mono 16-bit PCM expected by MedASR). */
+  audio: Buffer;
+  /** ISO-639-1 language tag — defaults to "en". */
+  language?: string;
+  /** Filename hint forwarded to the multipart part. */
+  filename?: string;
+}
+/** Function 3a — speech-to-text for the stitched session WAV (Task #982).
+ *  Routes to the MedASR `/medasr/transcribe` endpoint via multipart.
+ *  Uses the longer 60s timeout because the audio file can be many
+ *  minutes long and the upstream model is the slowest call here. */
+export async function transcribeConsultationAudio(
+  input: TranscribeAudioInput,
+  ctx: VcAiCallContext,
+) {
+  const fd = new FormData();
+  // Node 18+ ships native Blob/FormData; Buffer is a Uint8Array so the
+  // Blob constructor accepts it directly.
+  const blob = new Blob([new Uint8Array(input.audio)], { type: "audio/wav" });
+  fd.append("audio", blob, input.filename ?? "session.wav");
+  fd.append("language", input.language ?? "en");
+  return callAi({
+    endpoint: "/medasr/transcribe",
+    payload: fd,
+    toggleKey: "vcAiSessionTranscription",
+    functionKey: "session_transcription",
+    responseSchema: transcribeAudioSchema,
+    timeoutMs: 60_000,
     ctx,
   });
 }

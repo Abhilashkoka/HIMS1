@@ -166,8 +166,18 @@ export const vcSessionsTable = pgTable("vc_sessions", {
   audioFilePath: text("audio_file_path"),
   audioFileSha256: varchar("audio_file_sha256", { length: 64 }),
   audioDurationSecs: integer("audio_duration_secs"),
-  /** Stub for downstream MedASR worker: pending|processing|done|failed. */
+  /** MedASR worker (Task #982) state: pending|processing|done|failed. */
   medasrTranscriptStatus: varchar("medasr_transcript_status", { length: 20 }),
+  /** Plain-text transcript produced by the MedASR worker. */
+  transcriptText: text("transcript_text"),
+  /** ISO-639-1 language tag of the transcript (e.g. "en"). */
+  transcriptLanguage: varchar("transcript_language", { length: 10 }),
+  /** Editable AI clinical summary (SOAP shape) produced from the transcript. */
+  clinicalSummary: jsonb("clinical_summary"),
+  /** When the MedASR worker finished its run for this session. */
+  medasrProcessedAt: timestamp("medasr_processed_at", { withTimezone: true }),
+  /** Failure message when medasr_transcript_status='failed'. */
+  medasrError: text("medasr_error"),
   /** Currently-negotiated modality: video | audio | chat. */
   activeModality: varchar("active_modality", { length: 10 }).notNull().default("video"),
   /** Reconnect grace deadline; once past, dropped peers cannot rejoin. */

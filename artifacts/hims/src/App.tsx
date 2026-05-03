@@ -37,6 +37,7 @@ import VcCorporatePlans from "@/pages/vc/CorporatePlans";
 import VcSubscribePage from "@/pages/vc-portal/SubscribePage";
 import VcConsultationRoom from "@/pages/vc/VcConsultationRoom";
 import VcAiReview from "@/pages/vc/VcAiReview";
+import VcPostConsult from "@/pages/vc/VcPostConsult";
 import Consultation from "@/pages/Consultation";
 import Pathology from "@/pages/Pathology";
 import Radiology from "@/pages/Radiology";
@@ -171,6 +172,7 @@ function ProtectedRoutes() {
             <Route path="/vc/subscribe" component={VcSubscribePage} />
             <Route path="/vc/room/:appointmentId" component={VcConsultationRoom} />
             <Route path="/vc/ai-review/:appointmentId" component={VcAiReview} />
+            <Route path="/vc/post-consult/:sessionId" component={VcPostConsult} />
             <Route path="/vc/settings" component={VcSettings} />
             <Route path="/vc/corporate" component={VcCorporatePlans} />
             <Route path="/finance" component={Finance} />

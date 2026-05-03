@@ -168,6 +168,8 @@ Return STRICT JSON with these keys:
 - requires_in_person_review: boolean
 - safety_disclaimer: short string (always present)`,
 
+  session_transcription: `(Routed to medasr/transcribe; the MedASR Python service runs the speech-to-text model. No system prompt is sent — this entry exists so the typed function key has a home.)`,
+
   multilingual_summary: `Translate the following English patient summary into the requested
 target language while preserving clinical accuracy and the friendly
 tone. Do not add or remove clinical content.

@@ -122,6 +122,11 @@ import("./services/vc/corporate-cron").then(({ startVcCorporateScheduler }) => {
 import("./services/vc/subscriptions").then(({ registerVcSubscriptionToggleHandler }) => {
   registerVcSubscriptionToggleHandler();
 }).catch(e => console.error("[VC Subs] toggle-handler register failed:", e));
+// Task #982: subscribe MedASR transcription + clinical-summary worker
+// to the in-process `vc.session.completed` event emitted by endSession().
+import("./services/vc/transcribe-worker").then(({ registerVcTranscribeWorker }) => {
+  registerVcTranscribeWorker();
+}).catch(e => console.error("[VC Transcribe] worker register failed:", e));
 startAdminAlertDigestScheduler();
 startFinanceOverrideDigestScheduler();
 startPurgerDigestScheduler();

@@ -210,6 +210,16 @@ async function runVcDdl(): Promise<void> {
       ADD COLUMN IF NOT EXISTS audio_file_sha256 VARCHAR(64),
       ADD COLUMN IF NOT EXISTS audio_duration_secs INTEGER,
       ADD COLUMN IF NOT EXISTS medasr_transcript_status VARCHAR(20),
+      -- Task #982: MedASR worker outputs (transcript + AI clinical summary)
+      -- written when the vc.session.completed listener finishes. The
+      -- transcript_text column holds the plain transcript while
+      -- clinical_summary holds the SOAP-shaped JSON returned by the
+      -- summariser; both are editable on the post-consult screen.
+      ADD COLUMN IF NOT EXISTS transcript_text TEXT,
+      ADD COLUMN IF NOT EXISTS transcript_language VARCHAR(10),
+      ADD COLUMN IF NOT EXISTS clinical_summary JSONB,
+      ADD COLUMN IF NOT EXISTS medasr_processed_at TIMESTAMPTZ,
+      ADD COLUMN IF NOT EXISTS medasr_error TEXT,
       ADD COLUMN IF NOT EXISTS active_modality VARCHAR(10) NOT NULL DEFAULT 'video',
       ADD COLUMN IF NOT EXISTS reconnect_until_at TIMESTAMPTZ;
   `);

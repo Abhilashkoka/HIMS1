@@ -418,4 +418,117 @@ router.get(
   },
 );
 
+/**
+ * Read-only transcript + AI clinical summary for the doctor's
+ * post-consult screen (Task #982). The MedASR worker writes to these
+ * columns when `vc.session.completed` fires; while
+ * `medasr_transcript_status` is `pending`/`processing` the doctor UI
+ * polls this endpoint until it flips to `done` (or `failed`, in which
+ * case `medasrError` is rendered).
+ */
+router.get(
+  "/vc/sessions/:id/transcript",
+  requireAuth,
+  requireRbac("vc", "vc_sessions", null, "view"),
+  async (req, res) => {
+    await ensureVcTables();
+    const id = Number(req.params["id"]);
+    if (!Number.isFinite(id) || id <= 0) {
+      res.status(400).json({ code: "INVALID_ID" });
+      return;
+    }
+    const orgId = req.user?.orgId ?? 1;
+    const session = await getSessionById(id);
+    if (!session || session.orgId !== orgId) {
+      res.status(404).json({ code: "SESSION_NOT_FOUND" });
+      return;
+    }
+    const row = await db.execute<{
+      transcript_text: string | null;
+      transcript_language: string | null;
+      clinical_summary: unknown | null;
+      medasr_transcript_status: string | null;
+      medasr_processed_at: Date | null;
+      medasr_error: string | null;
+      audio_duration_secs: number | null;
+    }>(sql`
+      SELECT transcript_text, transcript_language, clinical_summary,
+             medasr_transcript_status, medasr_processed_at, medasr_error,
+             audio_duration_secs
+        FROM vc_sessions
+       WHERE id = ${id}
+       LIMIT 1;
+    `);
+    const r = row.rows[0];
+    res.json({
+      sessionId: id,
+      status: r?.medasr_transcript_status ?? null,
+      transcriptText: r?.transcript_text ?? null,
+      transcriptLanguage: r?.transcript_language ?? null,
+      clinicalSummary: r?.clinical_summary ?? null,
+      processedAt: r?.medasr_processed_at?.toISOString() ?? null,
+      medasrError: r?.medasr_error ?? null,
+      audioDurationSecs: r?.audio_duration_secs ?? null,
+    });
+  },
+);
+
+const summaryPatchBody = z
+  .object({
+    subjective: z.string().max(20_000),
+    objective: z.string().max(20_000),
+    assessment: z.string().max(20_000),
+    plan: z.string().max(20_000),
+    diagnosis_codes: z.array(z.string().max(50)).max(50).default([]),
+    medications_mentioned: z.array(z.string().max(200)).max(100).default([]),
+    follow_up_date: z.string().max(40).default(""),
+    follow_up_notes: z.string().max(4000).default(""),
+  })
+  .partial();
+
+/**
+ * Doctor-edited override of the AI clinical summary (Task #982). The
+ * worker seeds `clinical_summary` from the SOAP author; the post-consult
+ * screen merges any field the doctor changes back in via this PATCH.
+ * Whole-row replace semantics — the request body is the new summary.
+ */
+router.patch(
+  "/vc/sessions/:id/summary",
+  requireAuth,
+  requireRbac("vc", "vc_sessions", null, "edit"),
+  async (req, res) => {
+    await ensureVcTables();
+    const id = Number(req.params["id"]);
+    if (!Number.isFinite(id) || id <= 0) {
+      res.status(400).json({ code: "INVALID_ID" });
+      return;
+    }
+    const parsed = summaryPatchBody.safeParse(req.body ?? {});
+    if (!parsed.success) {
+      res.status(400).json({ code: "INVALID_BODY", details: parsed.error.format() });
+      return;
+    }
+    const orgId = req.user?.orgId ?? 1;
+    const session = await getSessionById(id);
+    if (!session || session.orgId !== orgId) {
+      res.status(404).json({ code: "SESSION_NOT_FOUND" });
+      return;
+    }
+    const existing = await db.execute<{ clinical_summary: Record<string, unknown> | null }>(sql`
+      SELECT clinical_summary FROM vc_sessions WHERE id = ${id} LIMIT 1;
+    `);
+    const merged = {
+      ...(existing.rows[0]?.clinical_summary ?? {}),
+      ...parsed.data,
+    };
+    await db.execute(sql`
+      UPDATE vc_sessions
+         SET clinical_summary = ${merged as unknown as object}::jsonb,
+             updated_at = NOW()
+       WHERE id = ${id};
+    `);
+    res.json({ sessionId: id, clinicalSummary: merged });
+  },
+);
+
 export default router;

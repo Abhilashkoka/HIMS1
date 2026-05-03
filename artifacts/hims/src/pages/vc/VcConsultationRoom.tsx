@@ -270,6 +270,9 @@ export default function VcConsultationRoom() {
       } catch {
         /* ignore — the WS end-call already triggered the server-side end */
       }
+      // Task #982: hand off to the post-consult screen so the doctor
+      // sees the AI transcript + summary as the worker finishes.
+      navigate(`/vc/post-consult/${bootstrap.sessionId}`);
     }
   };
 
