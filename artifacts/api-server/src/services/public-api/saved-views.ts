@@ -338,6 +338,25 @@ export async function bootstrapSavedViews(): Promise<void> {
     CREATE INDEX IF NOT EXISTS webhook_shared_view_unhide_undo_staging_expires_idx
       ON webhook_shared_view_unhide_undo_staging (expires_at)
   `);
+  // Task #461 — per-user "notify on hide" defaults. The Bell/BellOff
+  // toggle (Task #404) lives on each shared chip's row, but admins
+  // who publish lots of chips wanted a single switch that controls
+  // what brand-new chips inherit on insert. We store one row per
+  // (org, user) keyed by the chip-author identity so the default
+  // travels with the author across browsers/sessions, and so the
+  // bulk-toggle UI on the WebhookSubscriptions page can read/write
+  // it through the existing requireAuth surface. Defaults to TRUE so
+  // existing behaviour (opt-in heads-ups) is unchanged for admins
+  // who never visit the new pane.
+  await db.execute(sql`
+    CREATE TABLE IF NOT EXISTS webhook_user_view_prefs (
+      org_id                   INTEGER NOT NULL,
+      user_id                  INTEGER NOT NULL,
+      notify_on_hide_default   BOOLEAN NOT NULL DEFAULT true,
+      updated_at               TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+      PRIMARY KEY (org_id, user_id)
+    )
+  `);
   bootstrapped = true;
   console.log(`[PublicAPI] ${TABLE} table ready`);
 }
@@ -1081,6 +1100,117 @@ export async function setSharedViewNotifyOnHide(opts: {
     RETURNING name
   `);
   return ((r as unknown as { rows: unknown[] }).rows.length ?? 0) > 0;
+}
+
+/**
+ * Task #461 — read the caller's user-level "notify on hide" default.
+ * This is the value brand-new shared chips published by the caller
+ * inherit at insert time. Returns TRUE for any (org, user) without a
+ * row yet so existing behaviour (opt-in by default) is preserved for
+ * admins who have never touched the new pane.
+ */
+export async function getNotifyOnHideDefault(
+  orgId: number, userId: number,
+): Promise<boolean> {
+  await bootstrapSavedViews();
+  const r = await db.execute(sql`
+    SELECT notify_on_hide_default
+    FROM webhook_user_view_prefs
+    WHERE org_id = ${orgId} AND user_id = ${userId}
+    LIMIT 1
+  `);
+  const row = (r as unknown as {
+    rows: Array<{ notify_on_hide_default: boolean | null }>;
+  }).rows[0];
+  // Coalesce the column-default fallback to TRUE so a brand-new admin
+  // who has never visited the bulk pane keeps the chip-level opt-in
+  // they had pre-#461.
+  return row ? row.notify_on_hide_default !== false : true;
+}
+
+/**
+ * Task #461 — write the caller's user-level "notify on hide" default.
+ * The bulk-toggle pane on the Webhook Subscriptions page POSTs here.
+ * Idempotent UPSERT keyed on (org_id, user_id); does NOT touch any
+ * existing chip row's per-chip preference — that's a separate bulk
+ * action so admins can flip the default for FUTURE chips without
+ * silently rewriting decisions they made per-chip on existing ones.
+ */
+export async function setNotifyOnHideDefault(opts: {
+  orgId: number; userId: number; notifyOnHide: boolean;
+}): Promise<void> {
+  await bootstrapSavedViews();
+  const { orgId, userId, notifyOnHide } = opts;
+  await db.execute(sql`
+    INSERT INTO webhook_user_view_prefs
+      (org_id, user_id, notify_on_hide_default, updated_at)
+    VALUES
+      (${orgId}, ${userId}, ${notifyOnHide}, NOW())
+    ON CONFLICT (org_id, user_id) DO UPDATE SET
+      notify_on_hide_default = EXCLUDED.notify_on_hide_default,
+      updated_at = NOW()
+  `);
+}
+
+/**
+ * Task #461 — bulk variant of `setSharedViewNotifyOnHide`. Flips the
+ * per-chip preference for every named org-shared chip authored BY THE
+ * CALLER in one transaction, so an author who publishes lots of
+ * shared chips can opt many of them in/out without N round-trips.
+ *
+ * Author-only at the SQL layer too — the UPDATE is gated on
+ * `user_id = ${userId}` (the chip's author) so even if the route gate
+ * is ever loosened a non-author caller silently no-ops on chips that
+ * don't belong to them. Names that don't resolve to an org-shared row
+ * the caller authored fall into `skipped` rather than 404'ing the
+ * whole batch — the most common cause is client/server skew where a
+ * chip was unshared (or its author transferred) between the dialog
+ * opening and the click.
+ *
+ * Empty `names` array is a deliberate no-op so the client doesn't
+ * have to special-case "nothing selected" before firing.
+ */
+export interface SetSharedViewNotifyOnHideBulkResult {
+  updated: string[];
+  skipped: string[];
+}
+export async function setSharedViewNotifyOnHideBulk(opts: {
+  orgId: number; userId: number; names: string[]; notifyOnHide: boolean;
+}): Promise<SetSharedViewNotifyOnHideBulkResult> {
+  await bootstrapSavedViews();
+  const { orgId, userId, names, notifyOnHide } = opts;
+  if (names.length === 0) return { updated: [], skipped: [] };
+  // ARRAY[...]::text[] cast follows the same pattern
+  // `setSharedViewPrefsBulk` uses above — drizzle's sql template
+  // doesn't auto-convert a JS array into a PG array parameter, so we
+  // build the literal explicitly with sql.join.
+  const namesArray = sql`ARRAY[${sql.join(
+    names.map((n) => sql`${n}`), sql`, `,
+  )}]::text[]`;
+  // Author-scoped UPDATE — RETURNING surfaces which names actually
+  // matched a row owned by the caller so the route can split the
+  // request into updated/skipped buckets.
+  const r = await db.execute(sql`
+    UPDATE ${tableExpr()}
+    SET notify_on_hide = ${notifyOnHide},
+        updated_at = NOW()
+    WHERE org_id = ${orgId}
+      AND user_id = ${userId}
+      AND scope = 'org'
+      AND name = ANY(${namesArray})
+    RETURNING name
+  `);
+  const updatedSet = new Set(
+    ((r as unknown as { rows: Array<{ name: string }> }).rows)
+      .map((row) => row.name),
+  );
+  const updated: string[] = [];
+  const skipped: string[] = [];
+  for (const n of names) {
+    if (updatedSet.has(n)) updated.push(n);
+    else skipped.push(n);
+  }
+  return { updated, skipped };
 }
 
 /**
@@ -1830,15 +1960,24 @@ export async function upsertSavedView(opts: {
     const hasPersonal =
       ((personal as unknown as { rows: unknown[] }).rows.length ?? 0) > 0;
     if (hasPersonal) {
+      // Task #461 — when an admin promotes a personal chip to shared
+      // for the first time, seed `notify_on_hide` from their user-
+      // level default so the new shared chip inherits the same
+      // opt-in/opt-out preference future chips will. Without this,
+      // promoting a long-lived personal row would silently keep the
+      // ALTER TABLE column default (TRUE) regardless of whether the
+      // author has flipped their default to OFF.
+      const notifyDefault = await getNotifyOnHideDefault(orgId, userId);
       try {
         await db.execute(sql`
           UPDATE ${tableExpr()} SET
-            sub_sort      = ${view.subSort},
-            min_mb        = ${view.minMb},
-            min_rows      = ${view.minRows},
-            sub_url_query = ${view.subUrlQuery},
-            scope         = 'org',
-            updated_at    = NOW()
+            sub_sort        = ${view.subSort},
+            min_mb          = ${view.minMb},
+            min_rows        = ${view.minRows},
+            sub_url_query   = ${view.subUrlQuery},
+            scope           = 'org',
+            notify_on_hide  = ${notifyDefault},
+            updated_at      = NOW()
           WHERE org_id = ${orgId} AND user_id = ${userId} AND name = ${view.name}
         `);
       } catch (e) {
@@ -1861,13 +2000,20 @@ export async function upsertSavedView(opts: {
       `);
       nextOrder = Number(((r as unknown as { rows: Array<{ next: number }> }).rows[0]?.next) ?? 0);
     }
+    // Task #461 — honour the author's user-level "notify on hide"
+    // default at insert time. Without this, every freshly-published
+    // shared chip would fall through to the column default (TRUE)
+    // regardless of whether the author had flipped their default to
+    // OFF in the bulk pane.
+    const notifyDefault = await getNotifyOnHideDefault(orgId, userId);
     try {
       await db.execute(sql`
         INSERT INTO ${tableExpr()}
-          (org_id, user_id, name, sub_sort, min_mb, min_rows, sub_url_query, sort_order, scope)
+          (org_id, user_id, name, sub_sort, min_mb, min_rows, sub_url_query, sort_order, scope, notify_on_hide)
         VALUES
           (${orgId}, ${userId}, ${view.name}, ${view.subSort},
-           ${view.minMb}, ${view.minRows}, ${view.subUrlQuery}, ${nextOrder}, 'org')
+           ${view.minMb}, ${view.minRows}, ${view.subUrlQuery}, ${nextOrder}, 'org',
+           ${notifyDefault})
       `);
     } catch (e) {
       if (/_org_shared_uidx/.test(String((e as Error).message))) {

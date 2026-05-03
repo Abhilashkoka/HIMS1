@@ -1,4 +1,5 @@
 import { Fragment, useCallback, useEffect, useMemo, useRef, useState } from "react";
+import * as React from "react";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import { authFetch } from "@/lib/authFetch";
 import { SharedViewOverflowEditorBubble } from "@/components/admin/SharedViewOverflowEditorBubble";
@@ -14,6 +15,7 @@ import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/com
 import { Input } from "@/components/ui/input";
 import { Textarea } from "@/components/ui/textarea";
 import { Label } from "@/components/ui/label";
+import { Switch } from "@/components/ui/switch";
 import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
@@ -2117,6 +2119,213 @@ function ManageDialogHiddenBySummary({
         />
       )}
     </div>
+  );
+}
+
+// Task #461 — bulk "notify on hide" pane. Top-level component (kept
+// outside the main `WebhookSubscriptions` function so React doesn't
+// remount it on every parent render and the local checkbox-selection
+// state survives toolbar interactions). The chip type is structural
+// rather than the in-component `SavedView` so we don't have to
+// hoist that interface out — this pane only cares about the name
+// and current `notifyOnHide` flag.
+interface NotifyOnHidePaneChip {
+  name: string;
+  notifyOnHide?: boolean;
+}
+function NotifyOnHidePane({
+  chips,
+  defaultOn,
+  defaultLoading,
+  onChangeDefault,
+  onApplyBulk,
+  applyPending,
+  defaultPending,
+}: {
+  chips: NotifyOnHidePaneChip[];
+  defaultOn: boolean;
+  defaultLoading: boolean;
+  onChangeDefault: (next: boolean) => void;
+  onApplyBulk: (names: string[], notifyOnHide: boolean) => void;
+  applyPending: boolean;
+  defaultPending: boolean;
+}) {
+  // Selection set is keyed by chip name; chip names are unique per
+  // (org, author) so they're a stable identifier here. We deliberately
+  // DON'T seed selection from the chips' current notifyOnHide state —
+  // the pane is a bulk apply tool, not a current-state mirror, so the
+  // initial state is "nothing selected" to avoid an accidental Apply
+  // that resets every chip.
+  const [selected, setSelected] = React.useState<Set<string>>(new Set());
+  // Drop selections for chips that disappeared (unshared elsewhere)
+  // so a stale name in `selected` can't slip into a future Apply.
+  React.useEffect(() => {
+    setSelected((prev) => {
+      const live = new Set(chips.map((c) => c.name));
+      let changed = false;
+      const next = new Set<string>();
+      for (const n of prev) {
+        if (live.has(n)) next.add(n);
+        else changed = true;
+      }
+      return changed ? next : prev;
+    });
+  }, [chips]);
+  const selectedNames = React.useMemo(
+    () => chips.filter((c) => selected.has(c.name)).map((c) => c.name),
+    [chips, selected],
+  );
+  const allSelected = chips.length > 0 && selectedNames.length === chips.length;
+  const noneSelected = selectedNames.length === 0;
+  const toggleOne = (name: string) => {
+    setSelected((prev) => {
+      const next = new Set(prev);
+      if (next.has(name)) next.delete(name);
+      else next.add(name);
+      return next;
+    });
+  };
+  const selectAll = () => setSelected(new Set(chips.map((c) => c.name)));
+  const clearAll = () => setSelected(new Set());
+  return (
+    <Card data-testid="card-notify-on-hide-bulk">
+      <CardHeader>
+        <CardTitle className="flex items-center gap-2">
+          <Bell className="h-4 w-4" /> Heads-up notifications
+        </CardTitle>
+        <CardDescription>
+          Choose which of your shared chips notify you when other admins
+          hide them. Apply to many at once instead of clicking each
+          chip's bell.
+        </CardDescription>
+      </CardHeader>
+      <CardContent className="space-y-4">
+        {/* User-level default. Brand-new shared chips published by
+            this admin inherit this value at insert time. We disable
+            the switch while the initial GET is in flight so the
+            default doesn't briefly render as "on" before the server
+            value loads. */}
+        <div
+          className="flex items-start justify-between gap-3 rounded-md border bg-muted/30 px-3 py-2"
+          data-testid="block-notify-on-hide-default"
+        >
+          <div className="min-w-0">
+            <Label
+              htmlFor="switch-notify-on-hide-default"
+              className="text-sm font-medium"
+            >
+              Default for new shared chips
+            </Label>
+            <p className="mt-0.5 text-xs text-muted-foreground">
+              When you publish a brand-new shared chip, it starts with
+              heads-ups {defaultOn ? "enabled" : "muted"}.
+            </p>
+          </div>
+          <Switch
+            id="switch-notify-on-hide-default"
+            checked={defaultOn}
+            onCheckedChange={onChangeDefault}
+            disabled={defaultLoading || defaultPending}
+            data-testid="switch-notify-on-hide-default"
+            aria-label="Default heads-up notifications for new shared chips"
+          />
+        </div>
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div className="flex items-center gap-2">
+            <Button
+              type="button"
+              size="sm"
+              variant="outline"
+              onClick={selectAll}
+              disabled={allSelected || chips.length === 0}
+              data-testid="button-notify-on-hide-select-all"
+            >
+              Select all
+            </Button>
+            <Button
+              type="button"
+              size="sm"
+              variant="outline"
+              onClick={clearAll}
+              disabled={noneSelected}
+              data-testid="button-notify-on-hide-clear-all"
+            >
+              Clear
+            </Button>
+            <span
+              className="text-xs text-muted-foreground"
+              data-testid="text-notify-on-hide-selection-count"
+            >
+              {selectedNames.length} of {chips.length} selected
+            </span>
+          </div>
+          <div className="flex items-center gap-2">
+            <Button
+              type="button"
+              size="sm"
+              variant="outline"
+              onClick={() => onApplyBulk(selectedNames, false)}
+              disabled={noneSelected || applyPending}
+              data-testid="button-notify-on-hide-mute-selected"
+            >
+              <BellOff className="h-3.5 w-3.5 mr-1" />
+              Mute selected
+            </Button>
+            <Button
+              type="button"
+              size="sm"
+              onClick={() => onApplyBulk(selectedNames, true)}
+              disabled={noneSelected || applyPending}
+              data-testid="button-notify-on-hide-enable-selected"
+            >
+              <Bell className="h-3.5 w-3.5 mr-1" />
+              Enable selected
+            </Button>
+          </div>
+        </div>
+        <ul
+          className="divide-y rounded-md border"
+          data-testid="list-notify-on-hide-chips"
+        >
+          {chips.map((c) => {
+            const isSelected = selected.has(c.name);
+            const on = c.notifyOnHide !== false;
+            return (
+              <li
+                key={c.name}
+                className="flex items-center gap-3 px-3 py-2"
+                data-testid={`row-notify-on-hide-chip-${c.name}`}
+              >
+                <Checkbox
+                  checked={isSelected}
+                  onCheckedChange={() => toggleOne(c.name)}
+                  aria-label={`Select shared chip ${c.name}`}
+                  data-testid={`checkbox-notify-on-hide-${c.name}`}
+                />
+                <div className="min-w-0 flex-1 truncate text-sm">
+                  {c.name}
+                </div>
+                <Badge
+                  variant={on ? "default" : "outline"}
+                  className="gap-1 text-xs"
+                  data-testid={`badge-notify-on-hide-state-${c.name}`}
+                >
+                  {on ? (
+                    <>
+                      <Bell className="h-3 w-3" /> On
+                    </>
+                  ) : (
+                    <>
+                      <BellOff className="h-3 w-3" /> Muted
+                    </>
+                  )}
+                </Badge>
+              </li>
+            );
+          })}
+        </ul>
+      </CardContent>
+    </Card>
   );
 }
 
@@ -5837,6 +6046,122 @@ export default function WebhookSubscriptions() {
       toast({
         title: "Couldn't update notification preference",
         description: `We couldn't save your "notify on hide" change for "${vars.name}". Please try again.`,
+        variant: "destructive",
+      });
+    },
+  });
+
+  // Task #461 — bulk variant of `notifyOnHideMut`. Used by the new
+  // "Heads-up notifications" pane so an author who publishes lots of
+  // shared chips can opt many of them in/out in a single round-trip
+  // instead of clicking through the per-chip Bell on each one. Same
+  // optimistic-merge pattern as the per-chip mutation; on success we
+  // reconcile against the server's refreshed saved-views list (the
+  // route echoes the full list, mirroring the per-chip endpoint) so a
+  // partially-applied bulk (some chips skipped because the caller
+  // wasn't the author) lands cleanly without a separate refetch.
+  const notifyOnHideBulkMut = useMutation({
+    mutationFn: ({ names, notifyOnHide }: {
+      names: string[]; notifyOnHide: boolean;
+    }) =>
+      jsonFetch<{
+        rows: SavedView[];
+        updated: string[];
+        skipped: string[];
+      }>(
+        "/public-api/webhooks/saved-views/notify-on-hide-bulk",
+        {
+          method: "PUT",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ names, notifyOnHide }),
+        },
+      ),
+    onSuccess: (data, vars) => {
+      setSavedViews((prev) => mergeSavedViews(prev, data.rows));
+      qc.invalidateQueries({ queryKey: ["public-api-webhooks-saved-views"] });
+      const n = data.updated.length;
+      if (n === 0) {
+        toast({
+          title: "No chips updated",
+          description:
+            "None of the selected chips were yours to change. They may have been unshared or transferred.",
+        });
+        return;
+      }
+      toast({
+        title: vars.notifyOnHide
+          ? `Heads-ups enabled on ${n} chip${n === 1 ? "" : "s"}`
+          : `Heads-ups muted on ${n} chip${n === 1 ? "" : "s"}`,
+        description: data.skipped.length > 0
+          ? `${data.skipped.length} chip${data.skipped.length === 1 ? " was" : "s were"} skipped (not yours, or unshared in another tab).`
+          : undefined,
+      });
+    },
+    onError: (e: Error) => {
+      toast({
+        title: "Couldn't update notifications",
+        description: e.message,
+        variant: "destructive",
+      });
+    },
+  });
+
+  // Task #461 — caller's user-level "notify on hide" default. Brand-
+  // new shared chips the caller publishes inherit this on insert, so
+  // an author can flip the default to OFF and stop having to remember
+  // to mute each chip individually. Read once on mount; the PUT
+  // mutation refreshes the cached value via `qc.setQueryData` so the
+  // switch reflects the server's response without a refetch.
+  const notifyOnHideDefaultQuery = useQuery<{ notifyOnHide: boolean }>({
+    queryKey: ["public-api-webhooks-saved-views-notify-on-hide-default"],
+    queryFn: () =>
+      jsonFetch<{ notifyOnHide: boolean }>(
+        "/public-api/webhooks/saved-views/notify-on-hide-default",
+      ),
+    // Stale-time long enough that flipping the switch in another tab
+    // doesn't immediately invalidate this one's optimistic value, but
+    // short enough that a logout/relogin re-reads the server state.
+    staleTime: 60_000,
+  });
+  const notifyOnHideDefaultMut = useMutation({
+    mutationFn: (notifyOnHide: boolean) =>
+      jsonFetch<{ notifyOnHide: boolean }>(
+        "/public-api/webhooks/saved-views/notify-on-hide-default",
+        {
+          method: "PUT",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ notifyOnHide }),
+        },
+      ),
+    onMutate: (next) => {
+      // Optimistic flip on the cached default so the switch is
+      // responsive even on a slow network. Snapshot the prior value
+      // so onError can roll back without a refetch round-trip.
+      const prior = qc.getQueryData<{ notifyOnHide: boolean }>([
+        "public-api-webhooks-saved-views-notify-on-hide-default",
+      ]);
+      qc.setQueryData(
+        ["public-api-webhooks-saved-views-notify-on-hide-default"],
+        { notifyOnHide: next },
+      );
+      return { prior };
+    },
+    onSuccess: (data) => {
+      qc.setQueryData(
+        ["public-api-webhooks-saved-views-notify-on-hide-default"],
+        data,
+      );
+    },
+    onError: (e: Error, _vars, ctx) => {
+      if (ctx?.prior) {
+        qc.setQueryData(
+          ["public-api-webhooks-saved-views-notify-on-hide-default"],
+          ctx.prior,
+        );
+      }
+      toast({
+        title: "Couldn't update default",
+        description: e.message,
         variant: "destructive",
       });
     },
@@ -15554,6 +15879,40 @@ export default function WebhookSubscriptions() {
           )}
         </CardContent>
       </Card>
+
+      {/* Task #461 — bulk "notify on hide" pane. Lists every shared
+          chip the caller authored so they can select-all / clear-all
+          / multi-select and flip the heads-up preference on all of
+          them in a single round-trip. Hidden when the caller hasn't
+          authored any shared chips because the pane would otherwise
+          render an empty body and add visual noise. Branch admins
+          who DO author shared chips still see this — author identity
+          is the gate, not role. The user-level default switch sits
+          at the top of the same card so an author can flip the
+          default to OFF (so future chips they publish start muted)
+          and then bulk-mute the existing chips in one place. */}
+      {(() => {
+        const authoredShared = savedViews.filter(
+          (v) => (v.scope ?? "user") === "org"
+            && !!user?.id && v.authorUserId === user.id,
+        );
+        if (authoredShared.length === 0) return null;
+        return (
+          <NotifyOnHidePane
+            chips={authoredShared}
+            defaultOn={
+              notifyOnHideDefaultQuery.data?.notifyOnHide ?? true
+            }
+            defaultLoading={notifyOnHideDefaultQuery.isLoading}
+            onChangeDefault={(v) => notifyOnHideDefaultMut.mutate(v)}
+            onApplyBulk={(names, notifyOnHide) =>
+              notifyOnHideBulkMut.mutate({ names, notifyOnHide })
+            }
+            applyPending={notifyOnHideBulkMut.isPending}
+            defaultPending={notifyOnHideDefaultMut.isPending}
+          />
+        );
+      })()}
 
       {/* Task #315 — recoverable audit trail of recent shared-view
           edits/deletes. Toasts (Task #311) cover the "happening right

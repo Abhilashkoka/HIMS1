@@ -72,6 +72,9 @@ import {
   undoSharedViewPrefsBulk,
   listSharedViewHiders,
   setSharedViewNotifyOnHide,
+  setSharedViewNotifyOnHideBulk,
+  getNotifyOnHideDefault,
+  setNotifyOnHideDefault,
   reorderPinnedSharedViews,
   replaceSavedViews,
   DuplicateSavedViewNameError,
@@ -917,6 +920,95 @@ router.put(
     res.json({
       rows: await listSavedViews(orgIdOf(req), userId, { callerRole }),
     });
+  }
+);
+
+// Task #461 — bulk variant of the per-chip notify-on-hide PUT above.
+// Lets an admin who publishes lots of shared chips toggle the heads-up
+// preference on many chips in one round-trip from the new bulk pane on
+// this page, without bypassing the author-only gate: the service-layer
+// UPDATE is scoped to `user_id = ${userId}` so even chips named in the
+// body that the caller doesn't own are silently skipped at the SQL
+// layer (and reported back in `skipped` so the UI can warn). Returns
+// the refreshed saved-views payload so the chip controls render the
+// new state without an extra round-trip — same shape as the per-chip
+// route above so the client uses the same `mergeSavedViews` reducer.
+router.put(
+  "/public-api/webhooks/saved-views/notify-on-hide-bulk",
+  requireAuth,
+  requireRole("org_admin", "super_admin", "branch_admin"),
+  async (req, res) => {
+    const userId = userIdOf(req);
+    if (userId == null) { res.status(401).json({ error: "no_user" }); return; }
+    const body = req.body ?? {};
+    if (!Array.isArray(body.names)) {
+      res.status(400).json({ error: "names_required" });
+      return;
+    }
+    if (typeof body.notifyOnHide !== "boolean") {
+      res.status(400).json({ error: "notifyOnHide_required" });
+      return;
+    }
+    // De-dup and trim defensively — same input-cleansing pattern as
+    // shared-prefs-bulk above. An empty resulting list is a valid
+    // no-op so the client doesn't have to special-case it.
+    const names: string[] = [];
+    const seen = new Set<string>();
+    for (const raw of body.names) {
+      if (typeof raw !== "string") continue;
+      const t = raw.trim();
+      if (!t || seen.has(t)) continue;
+      seen.add(t);
+      names.push(t);
+    }
+    const result = await setSharedViewNotifyOnHideBulk({
+      orgId: orgIdOf(req), userId, names, notifyOnHide: body.notifyOnHide,
+    });
+    const callerRole = (req as { user?: { role?: string } }).user?.role ?? "";
+    res.json({
+      rows: await listSavedViews(orgIdOf(req), userId, { callerRole }),
+      updated: result.updated,
+      skipped: result.skipped,
+    });
+  }
+);
+
+// Task #461 — read/write the caller's user-level "notify on hide"
+// default. Brand-new shared chips the caller publishes inherit this
+// at insert time so an author can opt new chips out without having
+// to remember to flip the per-chip toggle each time. The default is
+// keyed per (org, user); reading without a stored row returns TRUE
+// so existing behaviour is unchanged for admins who never visit the
+// new pane. Author bookkeeping is implicit — there is no "author"
+// concept on the default itself, the caller IS the author of any
+// chip whose default this applies to.
+router.get(
+  "/public-api/webhooks/saved-views/notify-on-hide-default",
+  requireAuth,
+  requireRole("org_admin", "super_admin", "branch_admin"),
+  async (req, res) => {
+    const userId = userIdOf(req);
+    if (userId == null) { res.status(401).json({ error: "no_user" }); return; }
+    const notifyOnHide = await getNotifyOnHideDefault(orgIdOf(req), userId);
+    res.json({ notifyOnHide });
+  }
+);
+router.put(
+  "/public-api/webhooks/saved-views/notify-on-hide-default",
+  requireAuth,
+  requireRole("org_admin", "super_admin", "branch_admin"),
+  async (req, res) => {
+    const userId = userIdOf(req);
+    if (userId == null) { res.status(401).json({ error: "no_user" }); return; }
+    const body = req.body ?? {};
+    if (typeof body.notifyOnHide !== "boolean") {
+      res.status(400).json({ error: "notifyOnHide_required" });
+      return;
+    }
+    await setNotifyOnHideDefault({
+      orgId: orgIdOf(req), userId, notifyOnHide: body.notifyOnHide,
+    });
+    res.json({ notifyOnHide: body.notifyOnHide });
   }
 );
 
