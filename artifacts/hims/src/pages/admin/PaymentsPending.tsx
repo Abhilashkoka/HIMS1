@@ -28,6 +28,7 @@ import {
   TableRow,
 } from "@/components/ui/table";
 import { AlertTriangle, Clock, Loader2, RefreshCw, Wallet } from "lucide-react";
+import { AdminSubNav } from "./components/AdminSubNav";
 
 const API = import.meta.env.VITE_API_URL || "/api";
 
@@ -205,6 +206,7 @@ export default function PaymentsPending() {
 
   return (
     <div className="container mx-auto p-6 max-w-7xl space-y-6" data-testid="page-payments-pending">
+      <AdminSubNav />
       <div>
         <h1 className="text-2xl font-semibold flex items-center gap-2">
           <Wallet className="h-6 w-6" /> Payments → Pending

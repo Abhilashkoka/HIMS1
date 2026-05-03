@@ -14,6 +14,7 @@ import { useToast } from "@/hooks/use-toast";
 import { authFetch } from "@/lib/authFetch";
 import { usePermission } from "@/hooks/usePermission";
 import { CalendarPlus, Trash2, Video } from "lucide-react";
+import { VcSubNav } from "@/pages/vc/components/VcSubNav";
 
 const API = import.meta.env.VITE_API_URL || "/api";
 
@@ -198,6 +199,7 @@ export default function VcSchedule() {
 
   return (
     <div className="p-6 space-y-6" data-testid="vc-schedule">
+      <VcSubNav />
       <div className="flex items-center justify-between">
         <div>
           <h1 className="text-2xl font-bold flex items-center gap-2">

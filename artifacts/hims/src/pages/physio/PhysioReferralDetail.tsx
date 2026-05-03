@@ -6,6 +6,7 @@ import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { useToast } from "@/hooks/use-toast";
+import { PhysioSubNav } from "./components/PhysioSubNav";
 
 export default function PhysioReferralDetail() {
   const params = useParams<{ id: string }>();
@@ -78,6 +79,7 @@ export default function PhysioReferralDetail() {
 
   return (
     <div className="p-6 max-w-4xl mx-auto" data-testid="page-physio-referral-detail">
+      <PhysioSubNav />
       <div className="flex items-center gap-2 mb-4">
         <Button variant="ghost" size="sm" onClick={() => setLocation("/physio/referrals")}>
           <ArrowLeft className="h-4 w-4 mr-1" /> Back

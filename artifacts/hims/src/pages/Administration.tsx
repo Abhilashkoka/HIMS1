@@ -19,6 +19,7 @@ import {
   Eye, EyeOff, KeyRound, ShieldCheck, MapPin, Phone,
   Check, X, ChevronRight, ChevronDown, Mail, Send, AlertTriangle, Trash2,
 } from "lucide-react";
+import { AdminSubNav } from "@/pages/admin/components/AdminSubNav";
 
 const API = import.meta.env.VITE_API_URL || "/api";
 
@@ -1612,6 +1613,7 @@ export default function Administration() {
 
   return (
     <div className="p-8 max-w-6xl">
+      <AdminSubNav />
       <div className="mb-8">
         <h1 className="text-2xl font-bold tracking-tight">Administration</h1>
         <p className="text-muted-foreground">Manage organisation profile, branches, users, and departments.</p>

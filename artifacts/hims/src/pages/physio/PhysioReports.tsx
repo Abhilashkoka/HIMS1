@@ -20,6 +20,7 @@ import {
   type PhysioReportPerformance,
   type PhysioReportAiWeekly,
 } from "@/lib/physio-api";
+import { PhysioSubNav } from "./components/PhysioSubNav";
 
 interface Loadable<T> { data: T | null; error: string | null; loading: boolean }
 const initial = <T,>(): Loadable<T> => ({ data: null, error: null, loading: true });
@@ -71,6 +72,7 @@ export default function PhysioReports() {
   const s = summary.data;
   return (
     <div className="p-6 max-w-6xl mx-auto" data-testid="page-physio-reports">
+      <PhysioSubNav />
       <div className="flex items-center gap-3 mb-1">
         <Link href="/physio">
           <a className="text-sm text-muted-foreground hover:underline flex items-center gap-1" data-testid="link-physio-reports-back">

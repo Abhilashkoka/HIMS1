@@ -12,6 +12,7 @@ import {
   Video, Users, Clock, AlertCircle, Settings as SettingsIcon,
   TrendingUp, Activity, Sparkles, FileText, ChevronRight, Loader2
 } from "lucide-react";
+import { VcSubNav } from "@/pages/vc/components/VcSubNav";
 
 const API = import.meta.env.VITE_API_URL || "/api";
 const getToken = () => localStorage.getItem("hims_access_token") || "";
@@ -176,6 +177,7 @@ export default function VcDashboard() {
 
   return (
     <div className="p-6 space-y-6" data-testid="vc-dashboard">
+      <VcSubNav />
       <div className="flex items-center justify-between">
         <div>
           <h1 className="text-2xl font-bold flex items-center gap-2">

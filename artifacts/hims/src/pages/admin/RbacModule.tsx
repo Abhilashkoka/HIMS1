@@ -4,6 +4,7 @@ import RbacRoles from "./RbacRoles";
 import RbacPermissions from "./RbacPermissions";
 import RbacUsers from "./RbacUsers";
 import RbacAudit from "./RbacAudit";
+import { AdminSubNav } from "./components/AdminSubNav";
 
 type RbacTab = "roles" | "permissions" | "users" | "audit";
 
@@ -38,6 +39,9 @@ export default function RbacModule() {
 
   return (
     <div className="min-h-screen bg-gray-50">
+      <div className="px-6 pt-4 bg-white">
+        <AdminSubNav />
+      </div>
       <div className="border-b bg-white px-6 py-4">
         <h1 className="text-xl font-semibold text-gray-900 tracking-tight">RBAC</h1>
         <p className="text-sm text-gray-500 mt-1">Roles, permissions, user assignments, and audit logs</p>

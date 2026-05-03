@@ -9,6 +9,7 @@ import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, D
 import { useToast } from "@/hooks/use-toast";
 import { authFetch } from "@/lib/authFetch";
 import { Building2, Copy, FileText, KeyRound, Pencil, Plus, RefreshCcw, Receipt, Users } from "lucide-react";
+import { VcSubNav } from "./components/VcSubNav";
 
 const API = import.meta.env.VITE_API_URL || "/api";
 
@@ -379,6 +380,7 @@ export default function CorporatePlans() {
 
   return (
     <div className="p-6 space-y-6" data-testid="corporate-plans-page">
+      <VcSubNav />
       <div className="flex items-center justify-between">
         <div>
           <h1 className="text-2xl font-bold flex items-center gap-2">

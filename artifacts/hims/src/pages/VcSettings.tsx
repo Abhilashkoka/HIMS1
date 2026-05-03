@@ -10,6 +10,7 @@ import { useToast } from "@/hooks/use-toast";
 import { authFetch } from "@/lib/authFetch";
 import { Sparkles, Mic, Eye, Brain, AlertTriangle, Save, KeyRound, Server, ArrowRight } from "lucide-react";
 import { Link } from "wouter";
+import { VcSubNav } from "@/pages/vc/components/VcSubNav";
 
 const API = import.meta.env.VITE_API_URL || "/api";
 
@@ -220,6 +221,7 @@ export default function VcSettings() {
 
   return (
     <div className="p-6 space-y-6 max-w-4xl" data-testid="vc-settings">
+      <VcSubNav />
       <div className="flex items-center justify-between">
         <div>
           <h1 className="text-2xl font-bold">VC AI Settings</h1>

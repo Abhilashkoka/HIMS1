@@ -26,6 +26,7 @@ import {
   Wallet,
   Smartphone,
 } from "lucide-react";
+import { AdminSubNav } from "./components/AdminSubNav";
 
 const API = import.meta.env.VITE_API_URL || "/api";
 
@@ -225,6 +226,7 @@ export default function PaymentGateways() {
 
   return (
     <div className="container mx-auto p-6 max-w-5xl space-y-6" data-testid="page-payment-gateways">
+      <AdminSubNav />
       <div>
         <h1 className="text-2xl font-semibold flex items-center gap-2">
           <CreditCard className="h-6 w-6" /> Payment Gateways

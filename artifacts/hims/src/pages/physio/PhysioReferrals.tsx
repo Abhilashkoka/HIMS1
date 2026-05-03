@@ -22,6 +22,7 @@ import {
 } from "@/components/ui/dialog";
 import { Label } from "@/components/ui/label";
 import { useToast } from "@/hooks/use-toast";
+import { PhysioSubNav } from "./components/PhysioSubNav";
 
 const URGENCY_BADGE: Record<ReferralUrgency, string> = {
   immediate: "bg-red-100 text-red-800 border-red-200",
@@ -109,6 +110,7 @@ export default function PhysioReferrals() {
 
   return (
     <div className="p-6 max-w-7xl mx-auto" data-testid="page-physio-referrals">
+      <PhysioSubNav />
       <div className="flex items-center justify-between mb-4">
         <div className="flex items-center gap-3">
           <Activity className="h-6 w-6 text-emerald-600" />

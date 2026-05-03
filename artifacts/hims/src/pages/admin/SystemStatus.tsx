@@ -26,6 +26,7 @@ import {
 import { authFetch } from "@/lib/authFetch";
 import { ApiReplicaUptime } from "@/components/ApiReplicaUptime";
 import { useAuth } from "@/contexts/AuthContext";
+import { AdminSubNav } from "./components/AdminSubNav";
 
 const API = import.meta.env.VITE_API_URL || "/api";
 
@@ -407,6 +408,7 @@ export default function SystemStatus() {
 
   return (
     <div className="p-4 lg:p-6 space-y-4 max-w-5xl">
+      <AdminSubNav />
       {/* Header */}
       <div className="flex items-start justify-between gap-3 flex-wrap">
         <div>

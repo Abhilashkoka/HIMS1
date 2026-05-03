@@ -38,6 +38,7 @@ import {
 } from "@/lib/physio-api";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
+import { PhysioSubNav } from "./components/PhysioSubNav";
 import { Label } from "@/components/ui/label";
 import { Textarea } from "@/components/ui/textarea";
 import {
@@ -97,6 +98,7 @@ export default function PhysioEpisodeDetail() {
 
   return (
     <div className="p-6 max-w-5xl mx-auto" data-testid="page-physio-episode-detail">
+      <PhysioSubNav />
       <div className="flex items-center gap-2 mb-4">
         <Button variant="ghost" size="sm" onClick={() => setLocation("/physio/episodes")}>
           <ArrowLeft className="h-4 w-4 mr-1" /> Back

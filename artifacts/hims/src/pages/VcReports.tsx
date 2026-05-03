@@ -16,6 +16,7 @@ import {
   BarChart, Bar, XAxis, YAxis, CartesianGrid, Tooltip as RechartsTooltip,
   ResponsiveContainer, LineChart, Line, Legend
 } from "recharts";
+import { VcSubNav } from "@/pages/vc/components/VcSubNav";
 
 const API = import.meta.env.VITE_API_URL || "/api";
 const headers = () => ({
@@ -162,6 +163,7 @@ export default function VcReports() {
 
   return (
     <div className="p-6 space-y-6" data-testid="vc-reports">
+      <VcSubNav />
       <div className="flex items-center justify-between">
         <div>
           <h1 className="text-2xl font-bold flex items-center gap-2">

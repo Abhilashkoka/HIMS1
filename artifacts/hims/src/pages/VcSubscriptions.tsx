@@ -9,6 +9,7 @@ import { Switch } from "@/components/ui/switch";
 import { useToast } from "@/hooks/use-toast";
 import { authFetch } from "@/lib/authFetch";
 import { CreditCard, Pencil, Plus, RefreshCcw, Trash2, X } from "lucide-react";
+import { VcSubNav } from "@/pages/vc/components/VcSubNav";
 
 const API = import.meta.env.VITE_API_URL || "/api";
 
@@ -307,6 +308,7 @@ export default function VcSubscriptions() {
 
   return (
     <div className="p-6 space-y-6" data-testid="vc-subscriptions-page">
+      <VcSubNav />
       <div className="flex items-center justify-between">
         <div>
           <h1 className="text-2xl font-bold flex items-center gap-2">

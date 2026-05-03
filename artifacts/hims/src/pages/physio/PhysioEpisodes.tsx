@@ -10,6 +10,7 @@ import {
 import { Button } from "@/components/ui/button";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { useToast } from "@/hooks/use-toast";
+import { PhysioSubNav } from "./components/PhysioSubNav";
 
 const STATUS_BADGE: Record<EpisodeStatus, string> = {
   active: "bg-emerald-100 text-emerald-800",
@@ -47,6 +48,7 @@ export default function PhysioEpisodes() {
 
   return (
     <div className="p-6 max-w-7xl mx-auto" data-testid="page-physio-episodes">
+      <PhysioSubNav />
       <div className="flex items-center justify-between mb-4">
         <div className="flex items-center gap-3">
           <Activity className="h-6 w-6 text-emerald-600" />

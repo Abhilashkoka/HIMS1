@@ -23,6 +23,7 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@
 import { Checkbox } from "@/components/ui/checkbox";
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { ConflictDiffDialog, type ConflictDiffField } from "@/components/ConflictDiffDialog";
+import { AdminSubNav } from "./components/AdminSubNav";
 import {
   AlertDialog,
   AlertDialogAction,
@@ -11553,6 +11554,7 @@ export default function WebhookSubscriptions() {
 
   return (
     <div className="p-8 max-w-6xl space-y-6">
+      <AdminSubNav />
       {showActAsBanner ? (
         <div
           role="status"

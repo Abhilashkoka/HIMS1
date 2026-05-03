@@ -2,6 +2,7 @@ import { useEffect, useState } from "react";
 import { Link } from "wouter";
 import { Activity, ClipboardList, Folder, ArrowRight, BarChart3 } from "lucide-react";
 import { physioApi, type PhysioReferral, type PhysioReportSummary } from "@/lib/physio-api";
+import { PhysioSubNav } from "./components/PhysioSubNav";
 
 /**
  * Physio dashboard — landing page for the Physiotherapy & Rehab module.
@@ -38,6 +39,7 @@ export default function PhysioDashboard() {
 
   return (
     <div className="p-6 max-w-6xl mx-auto" data-testid="page-physio-dashboard">
+      <PhysioSubNav />
       <div className="flex items-center gap-3 mb-1">
         <Activity className="h-7 w-7 text-emerald-600" />
         <h1 className="text-2xl font-semibold" data-testid="text-physio-dashboard-title">
