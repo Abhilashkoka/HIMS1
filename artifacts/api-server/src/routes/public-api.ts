@@ -1647,7 +1647,16 @@ router.get(
       // and confuse the unrelated org-wide change log.
       ...(includeSelf ? {} : { targetedFor: userId }),
     });
-    res.json({ events, nextCursor, oldestId });
+    // Echo the post-sanitise filter values so the panel can detect a
+    // silently-dropped filter and surface an inline hint next to it.
+    const appliedFilters = {
+      actorUserId: actorUserId ?? null,
+      viewName: viewName ?? null,
+      action: action ?? null,
+      afterCreatedAt: afterCreatedAt ? afterCreatedAt.toISOString() : null,
+      beforeCreatedAt: beforeCreatedAt ? beforeCreatedAt.toISOString() : null,
+    };
+    res.json({ events, nextCursor, oldestId, appliedFilters });
   }
 );
 

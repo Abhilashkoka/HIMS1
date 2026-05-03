@@ -392,6 +392,40 @@ describe("Task #358/418: shared-view audit history filters", () => {
     expect(p2[0]!.id).toBeLessThan(oldestId);
   });
 
+  it("appliedFilters echo reflects sanitised values for valid input", async () => {
+    const feed = await request()
+      .get(
+        `/api/public-api/webhooks/saved-views/events?includeSelf=1&limit=100`
+        + `&actorUserId=${alexAId}&viewName=Storage%20rollup&action=updated`,
+      )
+      .set("Authorization", `Bearer ${alexAToken}`);
+    expect(feed.status).toBe(200);
+    expect(feed.body.appliedFilters).toEqual({
+      actorUserId: alexAId,
+      viewName: "Storage rollup",
+      action: "updated",
+      afterCreatedAt: null,
+      beforeCreatedAt: null,
+    });
+  });
+
+  it("appliedFilters echo reports null for filters the server dropped", async () => {
+    const feed = await request()
+      .get(
+        `/api/public-api/webhooks/saved-views/events?includeSelf=1&limit=100`
+        + `&actorUserId=notanumber&action=DROP&afterCreatedAt=not-a-date`,
+      )
+      .set("Authorization", `Bearer ${alexAToken}`);
+    expect(feed.status).toBe(200);
+    expect(feed.body.appliedFilters).toEqual({
+      actorUserId: null,
+      viewName: null,
+      action: null,
+      afterCreatedAt: null,
+      beforeCreatedAt: null,
+    });
+  });
+
   it("never returns events from another org, even with permissive filters", async () => {
     // Cassey (Org B) authored a "Storage rollup" event in their own
     // org. From Alex's Org A view the events feed must never surface

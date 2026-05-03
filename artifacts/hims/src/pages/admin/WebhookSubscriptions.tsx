@@ -4557,10 +4557,20 @@ export default function WebhookSubscriptions() {
     }
     return `/public-api/webhooks/saved-views/events?${params.toString()}`;
   };
+  // Echoed back by the server so we can flag dropped/truncated
+  // filters. Optional for forward-compat with an older server.
+  type AppliedFiltersDTO = {
+    actorUserId: number | null;
+    viewName: string | null;
+    action: "updated" | "deleted" | "hidden_by" | null;
+    afterCreatedAt: string | null;
+    beforeCreatedAt: string | null;
+  };
   const auditHistoryQuery = useQuery<{
     events: HistoryEventDTO[];
     nextCursor: number;
     oldestId: number | null;
+    appliedFilters?: AppliedFiltersDTO;
   }>({
     queryKey: [
       "public-api-webhooks-shared-view-events-history",
@@ -4572,7 +4582,12 @@ export default function WebhookSubscriptions() {
       activeHistoryFilters.to,
     ],
     queryFn: () =>
-      jsonFetch<{ events: HistoryEventDTO[]; nextCursor: number; oldestId: number | null }>(
+      jsonFetch<{
+        events: HistoryEventDTO[];
+        nextCursor: number;
+        oldestId: number | null;
+        appliedFilters?: AppliedFiltersDTO;
+      }>(
         buildHistoryQuery(),
       ),
     enabled: userIdForMigration != null,
@@ -4598,6 +4613,38 @@ export default function WebhookSubscriptions() {
     refetchOnWindowFocus: true,
     staleTime: 60_000,
   });
+  // Per-control "filter ignored" flags: request shipped a value but
+  // the server's echo shows it didn't survive parsing. Compared
+  // against `activeHistoryFilters` (the post-debounce request shape)
+  // so the notice doesn't flicker mid-keystroke.
+  const auditAppliedFilters = auditHistoryQuery.data?.appliedFilters;
+  const auditFilterIgnored = useMemo(() => {
+    const blank = {
+      actor: false,
+      viewName: false,
+      action: false,
+      from: false,
+      to: false,
+    };
+    if (!auditAppliedFilters) return blank;
+    return {
+      actor:
+        activeHistoryFilters.actorUserId !== null
+        && auditAppliedFilters.actorUserId !== activeHistoryFilters.actorUserId,
+      viewName:
+        activeHistoryFilters.viewName.length > 0
+        && (auditAppliedFilters.viewName ?? "") !== activeHistoryFilters.viewName,
+      action:
+        activeHistoryFilters.action !== "all"
+        && auditAppliedFilters.action !== activeHistoryFilters.action,
+      from:
+        dateInputToBoundary(activeHistoryFilters.from, "start") !== null
+        && auditAppliedFilters.afterCreatedAt === null,
+      to:
+        dateInputToBoundary(activeHistoryFilters.to, "end") !== null
+        && auditAppliedFilters.beforeCreatedAt === null,
+    };
+  }, [auditAppliedFilters, activeHistoryFilters]);
   const [historyOlderPages, setHistoryOlderPages] = useState<HistoryEventDTO[]>([]);
   const [historyHasMoreOlder, setHistoryHasMoreOlder] = useState(true);
   const [historyLoadingOlder, setHistoryLoadingOlder] = useState(false);
@@ -16427,6 +16474,15 @@ export default function WebhookSubscriptions() {
                   })}
                 </SelectContent>
               </Select>
+              {auditFilterIgnored.actor && (
+                <div
+                  className="text-[11px] text-amber-600 dark:text-amber-500"
+                  role="status"
+                  data-testid="text-shared-view-history-actor-ignored"
+                >
+                  Filter ignored: invalid value
+                </div>
+              )}
             </div>
             <div className="flex flex-col gap-1 min-w-[10rem] flex-1">
               <Label htmlFor="shared-view-history-name-filter" className="text-xs text-muted-foreground">
@@ -16444,6 +16500,15 @@ export default function WebhookSubscriptions() {
                 className="h-8"
                 data-testid="input-shared-view-history-name"
               />
+              {auditFilterIgnored.viewName && (
+                <div
+                  className="text-[11px] text-amber-600 dark:text-amber-500"
+                  role="status"
+                  data-testid="text-shared-view-history-name-ignored"
+                >
+                  Filter ignored: invalid value
+                </div>
+              )}
             </div>
             <div className="flex flex-col gap-1">
               <Label htmlFor="shared-view-history-action-filter" className="text-xs text-muted-foreground">
@@ -16476,6 +16541,15 @@ export default function WebhookSubscriptions() {
                   </SelectItem>
                 </SelectContent>
               </Select>
+              {auditFilterIgnored.action && (
+                <div
+                  className="text-[11px] text-amber-600 dark:text-amber-500"
+                  role="status"
+                  data-testid="text-shared-view-history-action-ignored"
+                >
+                  Filter ignored: invalid value
+                </div>
+              )}
             </div>
             {/* Task #481 — From / To date-range pickers. Inclusive on
                 both ends (UTC start-of-day for "From", UTC end-of-day
@@ -16507,6 +16581,15 @@ export default function WebhookSubscriptions() {
                 className="h-8 w-[10rem]"
                 data-testid="input-shared-view-history-from"
               />
+              {auditFilterIgnored.from && (
+                <div
+                  className="text-[11px] text-amber-600 dark:text-amber-500"
+                  role="status"
+                  data-testid="text-shared-view-history-from-ignored"
+                >
+                  Filter ignored: invalid value
+                </div>
+              )}
             </div>
             <div className="flex flex-col gap-1">
               <Label htmlFor="shared-view-history-to-filter" className="text-xs text-muted-foreground">
@@ -16524,6 +16607,15 @@ export default function WebhookSubscriptions() {
                 className="h-8 w-[10rem]"
                 data-testid="input-shared-view-history-to"
               />
+              {auditFilterIgnored.to && (
+                <div
+                  className="text-[11px] text-amber-600 dark:text-amber-500"
+                  role="status"
+                  data-testid="text-shared-view-history-to-ignored"
+                >
+                  Filter ignored: invalid value
+                </div>
+              )}
             </div>
             {hasAnyHistoryFilter && (
               <Button
