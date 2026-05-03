@@ -4901,7 +4901,15 @@ export default function WebhookSubscriptions() {
         // syncOpId — so a re-Hide overwrites whatever rationale was
         // stuck in the queue for an earlier failed attempt.
         hideReason?: string | null;
-      };
+      }
+    // Task #467: bulk shared-prefs toggle ("Unhide all" / "Hide all")
+    // enqueued via the same retry/backoff plumbing as the per-chip
+    // ops. `names` is the list the admin clicked at the time the
+    // bulk button fired; the latest queued bulk for a given `hidden`
+    // value wins (the syncOpId is keyed on hide-vs-unhide, not on
+    // the name list, so a re-click after the chip row changed
+    // overwrites the stale attempt rather than queueing both).
+    | { type: "sharedPrefBulk"; names: string[]; hidden: boolean };
   // Task #326: every queued op is stored independently with its own
   // attempt counter so a later mutation succeeding can clear ONLY its
   // own entry instead of nuking the whole queue. The `id` is a stable
@@ -4945,6 +4953,13 @@ export default function WebhookSubscriptions() {
           (op.hidden !== undefined ? "h" : "");
         return `sharedPref:${op.name}:${flags || "_"}`;
       }
+      case "sharedPrefBulk":
+        // Task #467: collapse repeated bulk attempts on the same
+        // hide-vs-unhide direction into one queue entry. The latest
+        // dispatch's `names` list overwrites the earlier one's input
+        // via the same setPendingSyncOps replace path the per-chip
+        // ops use, so a re-click after the row changed wins.
+        return `sharedPrefBulk:${op.hidden ? "h" : "u"}`;
     }
   };
   // Persistence for the pending queue (Task #326). Without this, a
@@ -4963,7 +4978,16 @@ export default function WebhookSubscriptions() {
       for (const p of parsed) {
         if (!p || typeof p.id !== "string" || !p.op) continue;
         const t = p.op?.type;
-        if (t !== "upsert" && t !== "replace" && t !== "delete" && t !== "sharedPref") continue;
+        if (
+          t !== "upsert" &&
+          t !== "replace" &&
+          t !== "delete" &&
+          t !== "sharedPref" &&
+          // Task #467: same persistence whitelist for the bulk shared-
+          // prefs op, so a reload mid-retry keeps the queued bulk
+          // entry instead of silently dropping it.
+          t !== "sharedPrefBulk"
+        ) continue;
         const attempts = Number(p.attempts);
         if (!Number.isFinite(attempts) || attempts < 0) continue;
         if (seen.has(p.id)) continue;
@@ -5109,6 +5133,12 @@ export default function WebhookSubscriptions() {
         // continue to reflect whatever the server most recently said
         // about its pinned/hidden flags.
         break;
+      case "sharedPrefBulk":
+        // Task #467: same as the per-chip sharedPref path — the bulk
+        // mutation has no optimistic local rollback (the chip row's
+        // hidden flags only flip on server success), so cancelling
+        // just drops the queued retry.
+        break;
     }
   };
   // Task #372: human-friendly description of a queued op for the
@@ -5144,6 +5174,14 @@ export default function WebhookSubscriptions() {
           target: op.name,
         };
       }
+      case "sharedPrefBulk":
+        // Task #467: surface the bulk hide/unhide in the popover with
+        // the same shape as the per-chip ops so admins can see at a
+        // glance which side (and how many chips) is stuck retrying.
+        return {
+          action: op.hidden ? "Hide all" : "Unhide all",
+          target: `${op.names.length} shared view${op.names.length === 1 ? "" : "s"}`,
+        };
     }
   };
   // Task #372: open state for the sync indicator's popover, which
@@ -6230,8 +6268,16 @@ export default function WebhookSubscriptions() {
     },
   });
   const sharedPrefBulkMut = useMutation({
-    mutationFn: ({ names, hidden }: { names: string[]; hidden: boolean }) =>
-      jsonFetch<{
+    mutationFn: ({ names, hidden }: { names: string[]; hidden: boolean }) => {
+      // Task #467: same fresh-dispatch supersedes-cancellation rule
+      // as the per-chip sharedPrefMut — clear any cancellation marker
+      // for this bulk op id so a freshly re-clicked Unhide all whose
+      // POST fails before the older cancelled one's onError lands
+      // doesn't get its failure swallowed.
+      cancelledOpKeysRef.current.delete(
+        syncOpId({ type: "sharedPrefBulk", names, hidden }),
+      );
+      return jsonFetch<{
         rows: SavedView[];
         // Task #615: only populated on the unhide path (see service
         // comments). Optional on the wire so the hide path's older-
@@ -6244,13 +6290,24 @@ export default function WebhookSubscriptions() {
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify({ names, hidden }),
         },
-      ),
+      );
+    },
     onSuccess: (data, variables) => {
       // Same merge pattern as the per-chip sharedPrefMut: a different
       // chip's in-flight optimistic save survives this snapshot
       // instead of being clobbered.
       setSavedViews((prev) => mergeSavedViews(prev, data.rows));
       qc.invalidateQueries({ queryKey: ["public-api-webhooks-saved-views"] });
+      // Task #467: clear ONLY this bulk op from the queue so a
+      // concurrently-failing per-chip retry keeps firing on its own
+      // backoff. The id is keyed on hide-vs-unhide direction (see
+      // syncOpId), matching whatever was queued by an earlier
+      // failure on the same direction.
+      clearSyncOp({
+        type: "sharedPrefBulk",
+        names: variables.names,
+        hidden: variables.hidden,
+      });
       // Task #615: surface the recovery toast only on the unhide
       // path AND only when the server actually staged an undo token
       // (i.e. at least one chip was actually hidden before the
@@ -6288,26 +6345,38 @@ export default function WebhookSubscriptions() {
         });
       }
     },
-    onError: (e: Error) => {
-      toast({
-        title: "Couldn't unhide shared views",
-        description: e.message,
-        variant: "destructive",
+    onError: (_e: Error, variables) => {
+      // Task #467: enrol the bulk shared-prefs failure in the same
+      // queued retry / backoff plumbing the per-chip sync ops use,
+      // instead of surfacing a one-shot destructive toast that
+      // forces the admin to re-click "Unhide all" by hand. The
+      // backoff useEffect re-fires this from the queue with the
+      // same (names, hidden) payload, and the inline sync indicator
+      // / "Retry now" affordance / Cancel popover all flow through
+      // the same code paths the per-chip ops do.
+      noteSyncFailure({
+        type: "sharedPrefBulk",
+        names: variables.names,
+        hidden: variables.hidden,
       });
     },
   });
 
   // Task #325: disabled state for the "Retry now" affordance. True
-  // whenever any of the four saved-views mutations is mid-flight, so
-  // the link visibly grays out while a queued retry round-trip is
+  // whenever any of the saved-views mutations is mid-flight, so the
+  // link visibly grays out while a queued retry round-trip is
   // pending. Combined with the synchronous ref guard below, a rapid
   // double-click can't queue a duplicate request even if React
   // hasn't rendered the new disabled state between the two clicks.
+  // Task #467: includes sharedPrefBulkMut so the bulk "Unhide all"
+  // round-trip disables the manual retry link the same way the per-
+  // chip mutations do.
   const isSavedViewSyncRetrying =
     upsertViewMut.isPending ||
     replaceViewsMut.isPending ||
     deleteViewMut.isPending ||
-    sharedPrefMut.isPending;
+    sharedPrefMut.isPending ||
+    sharedPrefBulkMut.isPending;
   // Task #401: ids of the queued saved-views sync ops whose mutation
   // is currently mid-flight. The Details popover (added by Task #373)
   // listed every queued op but didn't show *which* row corresponded
@@ -6385,6 +6454,19 @@ export default function WebhookSubscriptions() {
         }),
       );
     }
+    // Task #467: same `.variables`-derived fallback for the bulk op,
+    // so a direct (non-queued) Unhide all click still flags the
+    // matching queued row in the popover while its round-trip is in
+    // flight.
+    if (sharedPrefBulkMut.isPending && sharedPrefBulkMut.variables) {
+      ids.add(
+        syncOpId({
+          type: "sharedPrefBulk",
+          names: sharedPrefBulkMut.variables.names,
+          hidden: sharedPrefBulkMut.variables.hidden,
+        }),
+      );
+    }
     return ids;
     // syncOpId is a stable closure over the component scope; the
     // mutations' isPending + variables drive recomputation alongside
@@ -6400,6 +6482,8 @@ export default function WebhookSubscriptions() {
     deleteViewMut.variables,
     sharedPrefMut.isPending,
     sharedPrefMut.variables,
+    sharedPrefBulkMut.isPending,
+    sharedPrefBulkMut.variables,
   ]);
   // Synchronous "manual retry just fired, wait for the round-trip
   // before allowing another one" guard. Set in the click handler the
@@ -6498,6 +6582,17 @@ export default function WebhookSubscriptions() {
               .finally(clearInFlight),
           );
           break;
+        case "sharedPrefBulk":
+          // Task #467: replay the bulk shared-prefs payload byte-for-
+          // byte so a manual Retry now fires the same (names, hidden)
+          // request the failed click originally sent.
+          promises.push(
+            sharedPrefBulkMut
+              .mutateAsync({ names: op.names, hidden: op.hidden })
+              .catch(() => {})
+              .finally(clearInFlight),
+          );
+          break;
       }
     }
     Promise.all(promises).finally(() => {
@@ -6562,6 +6657,16 @@ export default function WebhookSubscriptions() {
                 // without the "why" the admin actually typed.
                 hideReason: op.hideReason,
               },
+              perCallSettle,
+            );
+            break;
+          case "sharedPrefBulk":
+            // Task #467: backoff replay of the bulk Unhide all / Hide
+            // all click — fires the same (names, hidden) payload the
+            // failed dispatch originally sent so a network blip
+            // doesn't force the admin to re-click the bulk button.
+            sharedPrefBulkMut.mutate(
+              { names: op.names, hidden: op.hidden },
               perCallSettle,
             );
             break;
