@@ -291,6 +291,15 @@ router.get("/billing/engine/bills", requireRbac("billing",null,null,"view"), asy
     const limit = Math.min(parseInt(req.query.limit as string) || 50, 200);
     const offset = (page - 1) * limit;
 
+    // Task #929 — `billNumber` exact-match lookup. When provided, the
+    // is_cancelled / payment_status segregation is skipped so admins
+    // jumping in from the cancellation-mapping drill-down land on the
+    // bill regardless of its current state. Trimmed and length-capped
+    // so a long pasted value can't slow down the index lookup.
+    const billNumberRaw = typeof req.query.billNumber === "string"
+      ? req.query.billNumber.trim().slice(0, 64)
+      : "";
+
     // The cancelled-bills view (status=cancelled) shows only cancelled rows
     // and exposes the resolved cancellation_category as a filter so billing
     // leads can slice by reason category without scrolling. Mirrors the
@@ -302,7 +311,9 @@ router.get("/billing/engine/bills", requireRbac("billing",null,null,"view"), asy
       : "";
 
     let conditions: any[] = [];
-    if (isCancelledView || categoryRaw !== "") {
+    if (billNumberRaw !== "") {
+      conditions.push(sql`pb.bill_number = ${billNumberRaw}`);
+    } else if (isCancelledView || categoryRaw !== "") {
       conditions.push(sql`pb.is_cancelled = true`);
     } else {
       conditions.push(sql`pb.is_cancelled = false`);

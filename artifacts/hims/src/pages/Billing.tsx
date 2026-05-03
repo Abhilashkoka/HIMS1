@@ -1,5 +1,6 @@
 import { authFetch } from "@/lib/authFetch";
-import React, { useState, useEffect, useCallback } from "react";
+import React, { useState, useEffect, useCallback, useMemo } from "react";
+import { useSearch } from "wouter";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import {
   Card,
@@ -188,7 +189,22 @@ const ADMISSION_TYPES = [
 ];
 
 export default function Billing() {
-  const [activeTab, setActiveTab] = useState<Tab>("bill-create");
+  // Task #929 — admins arriving from the cancellation-mapping
+  // drill-down (Cancellation Mappings → matched bills → click bill #)
+  // land here with `?bill=BILL_NUMBER` in the URL. Auto-switch to the
+  // Bills & Payments tab and pre-filter to that exact bill so the
+  // admin lands directly on the row, not a generic list. The query
+  // param is read once on mount via useMemo to seed initial state;
+  // the admin can still switch tabs / clear the search afterwards
+  // without the URL fighting them.
+  const search = useSearch();
+  const initialBillNumber = useMemo(() => {
+    const v = new URLSearchParams(search).get("bill");
+    return v ? v.trim() : "";
+  }, [search]);
+  const [activeTab, setActiveTab] = useState<Tab>(
+    initialBillNumber ? "bill-list" : "bill-create",
+  );
 
   const { data: engineStats } = useQuery({
     queryKey: ["billing-engine-stats"],
@@ -251,7 +267,7 @@ export default function Billing() {
       </div>
 
       {activeTab === "bill-create" && <BillCreation />}
-      {activeTab === "bill-list" && <BillList />}
+      {activeTab === "bill-list" && <BillList initialBillNumber={initialBillNumber} />}
       {activeTab === "receipts" && <ReceiptList />}
       {activeTab === "concessions" && <ConcessionManager />}
       {activeTab === "refund-tracker" && <RefundTracker />}
@@ -2627,7 +2643,7 @@ function formatCancellationCategory(c: string | null | undefined) {
   return spaced.charAt(0).toUpperCase() + spaced.slice(1);
 }
 
-function BillList() {
+function BillList({ initialBillNumber = "" }: { initialBillNumber?: string }) {
   const qc = useQueryClient();
   const { toast } = useToast();
   const [statusFilter, setStatusFilter] = useState("all");
@@ -2636,12 +2652,18 @@ function BillList() {
   // it's reset to "all" whenever the user leaves that view so a stale slug
   // doesn't accidentally narrow the next listing.
   const [categoryFilter, setCategoryFilter] = useState("all");
+  // Task #929 — bill-number search box. Seeded from the `?bill=…` URL
+  // param when admins jump in from the cancellation-mapping drill-down
+  // (Cancellation Mappings → matched bills). When non-empty, the
+  // server-side filter ignores is_cancelled / payment_status so the
+  // bill is found regardless of state.
+  const [billNumberFilter, setBillNumberFilter] = useState(initialBillNumber);
   const [selectedBill, setSelectedBill] = useState<any>(null);
   const [showPayment, setShowPayment] = useState(false);
   const [showCancel, setShowCancel] = useState(false);
   const [cancelReason, setCancelReason] = useState("");
 
-  const isCancelledView = statusFilter === "cancelled";
+  const isCancelledView = statusFilter === "cancelled" && billNumberFilter.trim() === "";
 
   // Vocabulary for the category dropdown — built-ins plus any per-org
   // custom categories admins have added via Cancellation Mappings. Only
@@ -2654,8 +2676,15 @@ function BillList() {
     staleTime: 60_000,
   });
 
+  const trimmedBillNumber = billNumberFilter.trim();
   const { data, isLoading } = useQuery({
-    queryKey: ["billing-engine-bills", statusFilter, typeFilter, categoryFilter],
+    queryKey: [
+      "billing-engine-bills",
+      statusFilter,
+      typeFilter,
+      categoryFilter,
+      trimmedBillNumber,
+    ],
     queryFn: () => {
       const params = new URLSearchParams({
         status: statusFilter,
@@ -2663,6 +2692,9 @@ function BillList() {
       });
       if (isCancelledView && categoryFilter !== "all") {
         params.set("category", categoryFilter);
+      }
+      if (trimmedBillNumber !== "") {
+        params.set("billNumber", trimmedBillNumber);
       }
       return apiFetch(`/billing/engine/bills?${params.toString()}`);
     },
@@ -2699,6 +2731,14 @@ function BillList() {
         <CardHeader className="pb-3">
           <CardTitle className="text-lg">Bills and Payments</CardTitle>
           <div className="flex gap-2 mt-2 flex-wrap">
+            <Input
+              type="search"
+              placeholder="Search by Bill #"
+              value={billNumberFilter}
+              onChange={(e) => setBillNumberFilter(e.target.value)}
+              className="w-[200px]"
+              data-testid="input-bill-number-search"
+            />
             <Select
               value={statusFilter}
               onValueChange={(v) => {
