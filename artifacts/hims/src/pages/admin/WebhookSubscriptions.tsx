@@ -1,4 +1,4 @@
-import { Fragment, useEffect, useMemo, useRef, useState } from "react";
+import { Fragment, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import { authFetch } from "@/lib/authFetch";
 import { SharedViewOverflowEditorBubble } from "@/components/admin/SharedViewOverflowEditorBubble";
@@ -5905,17 +5905,49 @@ export default function WebhookSubscriptions() {
   // actually abort the network call, only suppress its eventual
   // failure handler from re-queueing the op.
   //
-  // Each TanStack Query mutation hook tracks the variables of its
-  // currently-firing call, so deriving the op id is a straight
-  // mapping back through `syncOpId`. The hook only tracks ONE call
-  // per type at a time — calling `mutateAsync` twice in a row on the
-  // same hook (which the Retry-now path does for parallel ops of the
-  // same type) replaces `.variables` with the latest dispatch's
-  // input, so at most one row of any given type lights up at a time.
-  // Across different types (e.g. one upsert + one delete in flight)
-  // multiple rows can be in-flight simultaneously.
+  // Task #458: the queue runner (the backoff useEffect and the
+  // Retry-now click handler) now tracks in-flight op ids itself, in
+  // the `inFlightDispatchIds` state below. Deriving the set purely
+  // from each TanStack Query mutation hook's `.variables` was wrong
+  // when two same-type ops fired in parallel — the hook only tracks
+  // ONE call's variables at a time, so a back-to-back `mutateAsync`
+  // on the same hook (e.g. two queued upserts dispatched by Retry
+  // now) replaced `.variables` with the latest dispatch's input and
+  // only the latest row would light up, even though both POSTs were
+  // genuinely in flight. The dispatch path now wraps each call in a
+  // "set the id, clear it on settle" pair so the popover can render
+  // the full live set. We also keep the `.variables`-derived set as
+  // a belt-and-braces fallback for any code path (or future caller)
+  // that bypasses the queue runner — e.g. a direct, non-queued
+  // mutate from a click handler — so its row still flags correctly.
+  const [inFlightDispatchIds, setInFlightDispatchIds] = useState<Set<string>>(
+    () => new Set<string>(),
+  );
+  // Add the op id to the in-flight set just before dispatch. Uses a
+  // functional setState so two parallel dispatches in the same tick
+  // can both register without one stomping the other's update.
+  const markSyncOpInFlight = useCallback((id: string) => {
+    setInFlightDispatchIds((prev) => {
+      if (prev.has(id)) return prev;
+      const next = new Set(prev);
+      next.add(id);
+      return next;
+    });
+  }, []);
+  // Clear the op id from the in-flight set once its mutation settles
+  // (success or failure). Idempotent: a duplicate clear from a stray
+  // onSettled (or a race with the success-path queue clear) is a
+  // harmless no-op.
+  const unmarkSyncOpInFlight = useCallback((id: string) => {
+    setInFlightDispatchIds((prev) => {
+      if (!prev.has(id)) return prev;
+      const next = new Set(prev);
+      next.delete(id);
+      return next;
+    });
+  }, []);
   const inFlightSyncOpIds = useMemo<Set<string>>(() => {
-    const ids = new Set<string>();
+    const ids = new Set<string>(inFlightDispatchIds);
     if (upsertViewMut.isPending && upsertViewMut.variables) {
       ids.add(syncOpId({ type: "upsert", input: upsertViewMut.variables }));
     }
@@ -5943,9 +5975,11 @@ export default function WebhookSubscriptions() {
     }
     return ids;
     // syncOpId is a stable closure over the component scope; the
-    // mutations' isPending + variables drive recomputation.
+    // mutations' isPending + variables drive recomputation alongside
+    // the queue-runner-tracked set.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [
+    inFlightDispatchIds,
     upsertViewMut.isPending,
     upsertViewMut.variables,
     replaceViewsMut.isPending,
@@ -5996,6 +6030,15 @@ export default function WebhookSubscriptions() {
     const promises: Promise<unknown>[] = [];
     for (const queued of opsToFire) {
       const op = queued.op;
+      // Task #458: register the queued op's id as in-flight before
+      // dispatch and clear it once the round-trip settles, so the
+      // popover badge reflects every parallel dispatch — not just
+      // the latest one each useMutation hook is tracking via
+      // `.variables`. The `finally` runs after `.catch`, so a
+      // failed retry still clears its in-flight marker.
+      const opId = queued.id;
+      markSyncOpInFlight(opId);
+      const clearInFlight = () => unmarkSyncOpInFlight(opId);
       switch (op.type) {
         case "upsert":
           // .catch on each mutateAsync: errors flow through the
@@ -6003,16 +6046,27 @@ export default function WebhookSubscriptions() {
           // re-arm the backoff queue) — we just need Promise.all
           // to resolve so the in-flight ref clears, even if some
           // of the dispatched retries fail.
-          promises.push(upsertViewMut.mutateAsync(op.input).catch(() => {}));
+          promises.push(
+            upsertViewMut
+              .mutateAsync(op.input)
+              .catch(() => {})
+              .finally(clearInFlight),
+          );
           break;
         case "replace":
-          promises.push(replaceViewsMut.mutateAsync(op.views).catch(() => {}));
+          promises.push(
+            replaceViewsMut
+              .mutateAsync(op.views)
+              .catch(() => {})
+              .finally(clearInFlight),
+          );
           break;
         case "delete":
           promises.push(
             deleteViewMut
               .mutateAsync({ name: op.name, scope: op.scope })
-              .catch(() => {}),
+              .catch(() => {})
+              .finally(clearInFlight),
           );
           break;
         case "sharedPref":
@@ -6028,7 +6082,8 @@ export default function WebhookSubscriptions() {
                 // a hide-without-reason against the column.
                 hideReason: op.hideReason,
               })
-              .catch(() => {}),
+              .catch(() => {})
+              .finally(clearInFlight),
           );
           break;
       }
@@ -6061,27 +6116,42 @@ export default function WebhookSubscriptions() {
       const delay = Math.min(60_000, 4_000 * 2 ** queued.attempts);
       const timer = setTimeout(() => {
         const op = queued.op;
+        // Task #458: same in-flight tracking as retrySavedViewsSyncNow
+        // — register the queued op's id before dispatch and clear it
+        // via a per-call onSettled so two same-type ops fired by
+        // overlapping backoff timers both light up their own row in
+        // the popover, instead of only the latest one (which is all
+        // the hook's `.variables` would surface).
+        const opId = queued.id;
+        markSyncOpInFlight(opId);
+        const perCallSettle = { onSettled: () => unmarkSyncOpInFlight(opId) };
         switch (op.type) {
           case "upsert":
-            upsertViewMut.mutate(op.input);
+            upsertViewMut.mutate(op.input, perCallSettle);
             break;
           case "replace":
-            replaceViewsMut.mutate(op.views);
+            replaceViewsMut.mutate(op.views, perCallSettle);
             break;
           case "delete":
-            deleteViewMut.mutate({ name: op.name, scope: op.scope });
+            deleteViewMut.mutate(
+              { name: op.name, scope: op.scope },
+              perCallSettle,
+            );
             break;
           case "sharedPref":
-            sharedPrefMut.mutate({
-              name: op.name,
-              pinned: op.pinned,
-              hidden: op.hidden,
-              // Task #451: see retrySavedViewsSyncNow — backoff path
-              // also has to replay the original rationale, otherwise
-              // a transiently failed hide would land server-side
-              // without the "why" the admin actually typed.
-              hideReason: op.hideReason,
-            });
+            sharedPrefMut.mutate(
+              {
+                name: op.name,
+                pinned: op.pinned,
+                hidden: op.hidden,
+                // Task #451: see retrySavedViewsSyncNow — backoff path
+                // also has to replay the original rationale, otherwise
+                // a transiently failed hide would land server-side
+                // without the "why" the admin actually typed.
+                hideReason: op.hideReason,
+              },
+              perCallSettle,
+            );
             break;
         }
       }, delay);
