@@ -19,6 +19,11 @@ import {
 } from "@workspace/db";
 import { randomBytes, randomUUID } from "node:crypto";
 import { computeCycleEndDate } from "./subscriptions";
+import {
+  sendConsolidatedInvoiceEmail,
+  sendHrPortalWelcomeEmail,
+} from "./corporate-emails";
+import { logger } from "../../lib/logger";
 
 /**
  * Memorable company code (`ACME-HR-7K2P9`). Suffix uses Crockford
@@ -108,6 +113,28 @@ export async function createCorporatePlan(orgId: number, input: CorporatePlanInp
   `);
   const row = (inserted as unknown as { rows: Array<Record<string, unknown>> }).rows[0];
   if (!row) throw new Error("Failed to insert corporate plan");
+
+  // Fire-and-await the HR welcome email but isolate failures so plan
+  // creation always succeeds even when SMTP is misbehaving.
+  try {
+    await sendHrPortalWelcomeEmail({
+      corporateName: String(row["corporate_name"] ?? input.corporateName),
+      contractCode: String(row["contract_code"] ?? input.contractCode),
+      hrPortalAdminEmail:
+        (row["hr_portal_admin_email"] as string | null | undefined) ??
+        input.hrPortalAdminEmail ??
+        null,
+      hrPortalToken: String(row["hr_portal_token"] ?? hrPortalToken),
+      companyCode: String(row["company_code"] ?? companyCode),
+      contactName:
+        (row["contact_name"] as string | null | undefined) ?? input.contactName ?? null,
+    });
+  } catch (err) {
+    logger.error(
+      { err, corporateName: input.corporateName },
+      "[VC Corp] HR welcome email dispatch failed (plan creation succeeded)",
+    );
+  }
   return row;
 }
 
@@ -753,6 +780,29 @@ export async function generateConsolidatedInvoice(
     // Lost the race; re-read.
     return generateConsolidatedInvoice(planId, billingMonth);
   }
+
+  // Best-effort notify the HR contact; never block the cron sweep.
+  try {
+    const planRec = plan as unknown as { hrPortalToken: string };
+    await sendConsolidatedInvoiceEmail({
+      corporateName: plan.corporateName,
+      contractCode: plan.contractCode,
+      hrPortalAdminEmail: plan.hrPortalAdminEmail ?? null,
+      hrPortalToken: planRec.hrPortalToken,
+      invoiceId: insRow.id,
+      invoiceNo: insRow.invoice_no,
+      billingMonth: billingMonthStr,
+      totalAmount,
+      currency: plan.currency,
+      consultations: totalConsultations,
+    });
+  } catch (err) {
+    logger.error(
+      { err, planId: plan.id, invoiceNo: insRow.invoice_no },
+      "[VC Corp] consolidated invoice email dispatch failed",
+    );
+  }
+
   return {
     invoiceId: insRow.id,
     invoiceNo: insRow.invoice_no,

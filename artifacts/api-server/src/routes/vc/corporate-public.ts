@@ -218,4 +218,110 @@ router.get("/public/vc/hr/:companyToken/invoices", async (req, res) => {
   res.json({ rows });
 });
 
+/**
+ * Token-scoped invoice download. Redirects to the stored `pdf_url`
+ * when present; otherwise renders a printable HTML invoice page so the
+ * HR contact always has an accessible artefact from the email link.
+ * `?format=html` forces the HTML page even when a PDF exists.
+ */
+router.get("/public/vc/hr/:companyToken/invoices/:id", async (req, res) => {
+  const plan = await resolveHrPortalPlan(req, res);
+  if (!plan) return;
+  const id = Number(req.params["id"]);
+  if (!Number.isFinite(id) || id <= 0) {
+    res.status(400).json({ code: "INVALID_ID" });
+    return;
+  }
+  const [row] = await db
+    .select()
+    .from(vcCorporateInvoicesTable)
+    .where(
+      and(
+        eq(vcCorporateInvoicesTable.id, id),
+        eq(vcCorporateInvoicesTable.corporatePlanId, plan.id),
+      ),
+    )
+    .limit(1);
+  if (!row) {
+    res.status(404).json({ code: "INVOICE_NOT_FOUND" });
+    return;
+  }
+  if (row.pdfUrl && req.query["format"] !== "html") {
+    res.redirect(302, row.pdfUrl);
+    return;
+  }
+  res
+    .status(200)
+    .type("html")
+    .send(renderInvoiceHtml(plan.corporateName, plan.contractCode, row));
+});
+
+function escapeHtml(s: string): string {
+  return String(s ?? "")
+    .replace(/&/g, "&amp;")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;")
+    .replace(/"/g, "&quot;")
+    .replace(/'/g, "&#39;");
+}
+
+interface InvoiceRow {
+  invoiceNo: string;
+  billingMonth: string;
+  status: string;
+  baseFee: string;
+  usageFee: string;
+  taxAmount: string;
+  totalAmount: string;
+  currency: string;
+  lineItems: unknown;
+}
+
+function renderInvoiceHtml(
+  corporateName: string,
+  contractCode: string,
+  inv: InvoiceRow,
+): string {
+  const items = Array.isArray(inv.lineItems)
+    ? (inv.lineItems as Array<{ name?: string; employeeCode?: string; visits?: number; amount?: number }>)
+    : [];
+  const rows = items
+    .map(
+      (li) =>
+        `<tr><td>${escapeHtml(li.name ?? "")}</td>` +
+        `<td>${escapeHtml(li.employeeCode ?? "")}</td>` +
+        `<td style="text-align:right">${Number(li.visits ?? 0)}</td>` +
+        `<td style="text-align:right">${Number(li.amount ?? 0).toFixed(2)}</td></tr>`,
+    )
+    .join("");
+  const billing = String(inv.billingMonth).slice(0, 7);
+  return (
+    `<!doctype html><html><head><meta charset="utf-8"/>` +
+    `<title>Invoice ${escapeHtml(inv.invoiceNo)}</title>` +
+    `<style>body{font-family:system-ui,sans-serif;padding:32px;color:#0f172a}` +
+    `table{border-collapse:collapse;width:100%;margin-top:16px}` +
+    `th,td{border:1px solid #e2e8f0;padding:8px;text-align:left;font-size:14px}` +
+    `th{background:#f1f5f9}.totals td{font-weight:600}` +
+    `.print{margin-top:24px}@media print{.print{display:none}}` +
+    `</style></head><body>` +
+    `<h1 style="margin:0">Invoice ${escapeHtml(inv.invoiceNo)}</h1>` +
+    `<p style="color:#475569">${escapeHtml(corporateName)} · contract ` +
+    `<code>${escapeHtml(contractCode)}</code></p>` +
+    `<p>Billing month: <strong>${escapeHtml(billing)}</strong> · ` +
+    `Status: <strong>${escapeHtml(inv.status)}</strong></p>` +
+    `<table><thead><tr><th>Employee</th><th>Code</th>` +
+    `<th style="text-align:right">Visits</th>` +
+    `<th style="text-align:right">Amount</th></tr></thead>` +
+    `<tbody>${rows || `<tr><td colspan="4" style="text-align:center;color:#64748b">No usage line items</td></tr>`}</tbody></table>` +
+    `<table style="margin-top:16px;width:auto;margin-left:auto" class="totals">` +
+    `<tr><td>Base fee</td><td style="text-align:right">${escapeHtml(inv.currency)} ${Number(inv.baseFee).toFixed(2)}</td></tr>` +
+    `<tr><td>Usage fee</td><td style="text-align:right">${escapeHtml(inv.currency)} ${Number(inv.usageFee).toFixed(2)}</td></tr>` +
+    `<tr><td>GST</td><td style="text-align:right">${escapeHtml(inv.currency)} ${Number(inv.taxAmount).toFixed(2)}</td></tr>` +
+    `<tr><td>Total</td><td style="text-align:right">${escapeHtml(inv.currency)} ${Number(inv.totalAmount).toFixed(2)}</td></tr>` +
+    `</table>` +
+    `<button class="print" onclick="window.print()">Print / Save as PDF</button>` +
+    `</body></html>`
+  );
+}
+
 export default router;
