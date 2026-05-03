@@ -1,0 +1,1401 @@
+You are a senior full-stack architect and production-grade engineer.
+Build a Physiotherapy and Rehabilitation Module as a fully independent
+addon for an existing HMIS platform. This module must be installable,
+removable, and disable-able with a single click from the Settings
+module without deleting any historical data.
+
+════════════════════════════════════════════════
+PROJECT CONTEXT
+════════════════════════════════════════════════
+
+Existing HMIS stack:
+- Backend: Node.js + Express
+- Frontend: React
+- Database: PostgreSQL
+- Existing modules: Patient Registration, OPD, IPD, OT (Operation
+  Theatre), Billing, Pharmacy, Notifications, Settings, RBAC,
+  Reports, CRM, Document Management, VC Module (already built)
+- Multi-organisation, multi-branch architecture already in place
+
+AI models already deployed locally:
+- MedASR (Google Health AI, Conformer 105M params)
+  Endpoint: http://localhost:8001/transcribe (POST multipart audio)
+  Use for: session audio transcription → SOAP generation pipeline
+
+- MedGemma 1.5 (4B and 27B variants)
+  Endpoint: http://localhost:8002/generate (POST JSON)
+  Image endpoint: http://localhost:8002/analyse-image (POST)
+  Use for: clinical reasoning, plan suggestions, protocol matching,
+           ICD-10 coding, progress trajectory, gait/movement analysis
+
+- Gemma 4 (general purpose LLM)
+  Endpoint: http://localhost:8003/generate (POST JSON)
+  Use for: patient summaries, discharge letters, HEP instructions,
+           multilingual content, motivational messages, surgeon alerts,
+           population analytics narratives
+
+Rules for all AI:
+- All AI is fully on-prem — no audio, text, or image sent externally
+- All AI calls are async with 8-second timeout
+- AI failures NEVER block any clinical workflow
+- All AI calls logged to physio_ai_logs
+- All AI features individually toggleable from Settings
+- Always return graceful fallback on failure
+
+════════════════════════════════════════════════
+MAIN OBJECTIVE
+════════════════════════════════════════════════
+
+Build a production-ready Physiotherapy Module integrated into the
+existing HMIS as an independent addon with:
+- Full clinical workflow (referral → assessment → plan → sessions
+  → progress review → discharge)
+- IPD post-surgical rehabilitation integration
+  (surgeon-triggered from IPD bed record, optional)
+- Home Exercise Program (HEP) builder and patient compliance portal
+- Rehabilitation protocol templates by surgery type
+- Outcome measurement and progress tracking
+- Full AI pipeline using MedASR + MedGemma + Gemma 4
+- Multi-org, multi-branch with branch type support
+- Settings-based one-click enable/disable
+- Billing, Notifications, and Reports integration
+
+════════════════════════════════════════════════
+TECHNICAL CONSTRAINTS
+════════════════════════════════════════════════
+
+- All physiotherapy code isolated:
+  Backend:  /src/modules/physio/
+  Frontend: /client/src/modules/physio/
+- All database tables prefixed physio_
+- All API routes under /api/physio/
+- Never rewrite existing HMIS modules — additive only
+- Service-controller-route pattern throughout
+- Every query must be org_id and branch_id scoped
+- Transactions for bookings, billing, episode creation
+- AI failures must never block clinical workflows
+- Use migrations for all new tables
+- Use TODO markers only where existing HMIS file references unknown
+
+════════════════════════════════════════════════
+SECTION 1 — ADDON ARCHITECTURE AND FEATURE FLAGS
+════════════════════════════════════════════════
+
+Add to org_settings table:
+  physio_module_enabled         BOOLEAN DEFAULT false
+  physio_enabled_branches       JSONB DEFAULT '[]'
+  physio_enabled_at             TIMESTAMP
+  physio_disabled_at            TIMESTAMP
+  physio_enabled_by             INTEGER
+  physio_ipd_integration        BOOLEAN DEFAULT false
+  physio_hep_portal_enabled     BOOLEAN DEFAULT true
+  physio_tele_physio_enabled    BOOLEAN DEFAULT false
+
+Create middleware:
+  /src/modules/physio/middleware/physioFeatureGuard.js
+  - All /api/physio/* routes pass through this
+  - Returns 403 {code: 'PHYSIO_MODULE_DISABLED'} if disabled
+  - Returns 403 {code: 'BRANCH_PHYSIO_DISABLED'} if branch not enabled
+
+One-click disable behaviour:
+  - All /api/physio/* return 403
+  - All physio sidebar items hidden
+  - All active appointments suspended
+  - Patients with upcoming appointments notified
+  - All physio cron schedulers halted
+  - All historical data preserved — nothing deleted
+  - IPD referral button hidden from IPD module if physio disabled
+
+Branch types to support:
+  physio_only    standalone physiotherapy clinic
+  physio_dept    physio department inside a hospital branch
+  rehab_centre   full inpatient + outpatient rehabilitation centre
+  spoke_physio   receives referrals from main hospital
+
+════════════════════════════════════════════════
+SECTION 2 — DATABASE SCHEMA (all physio_ tables)
+════════════════════════════════════════════════
+
+Create SQL migrations, model definitions, and repository functions
+for all tables. Every table must have org_id, timestamps, and indexes.
+
+TABLE: physio_referrals
+  id, org_id, branch_id, patient_id, uhid, referral_number,
+  referral_source (opd|ipd|external|self|er),
+  referring_doctor_id, referring_dept, ipd_admission_id,
+  surgery_id, diagnosis, icd10_code, referral_reason, urgency
+  (immediate|urgent|routine), precautions, contraindications,
+  weight_bearing_status (NWB|PWB|WBAT|FWB|NA),
+  rom_restrictions, specific_instructions,
+  referral_status (pending|accepted|in_progress|discharged|cancelled),
+  assigned_physio_id, priority_set_at, accepted_at,
+  first_session_at, discharged_at, ai_protocol_suggested,
+  created_by, created_at, updated_at
+
+TABLE: physio_care_episodes
+  id, org_id, branch_id, patient_id, referral_id, episode_number,
+  episode_type (outpatient|inpatient|tele|home),
+  ipd_admission_id, primary_physio_id,
+  episode_status (active|on_hold|discharged|transferred),
+  start_date, discharge_date, diagnosis, icd10_primary,
+  icd10_secondary, body_region, total_sessions_planned,
+  sessions_completed, sessions_cancelled, sessions_no_show,
+  ai_outcome_prediction, ai_recovery_timeline_days,
+  created_at, updated_at
+
+TABLE: physio_initial_assessments
+  id, org_id, episode_id, patient_id, physio_id, assessment_date,
+  assessment_type (initial|progress|discharge),
+  chief_complaint, onset_date, onset_type, duration_weeks,
+  pain_score_nrs (0-10), body_chart_data (JSONB),
+  aggravating_factors, easing_factors,
+  previous_episodes (boolean), previous_physio (boolean),
+  previous_physio_outcome, red_flags (JSONB), yellow_flags (JSONB),
+  postural_findings, gait_findings,
+  rom_measurements (JSONB: {joint:{plane:{active,passive,end_feel,pain_at}}}),
+  strength_testing (JSONB: {muscle:{grade,pain_on_test}}),
+  special_tests (JSONB: {test_name:{result,positive,notes}}),
+  neurological_findings (JSONB), functional_scores (JSONB),
+  clinical_impression, physio_diagnosis, icd10_suggestion,
+  icd10_ai_suggested, precautions, contraindications,
+  ai_assessment_summary, ai_special_tests_suggested (JSONB),
+  ai_diagnosis_suggestions (JSONB),
+  signed_at, created_at, updated_at
+
+TABLE: physio_treatment_plans
+  id, org_id, episode_id, patient_id, physio_id, plan_version,
+  plan_status (active|completed|cancelled),
+  problems_list (JSONB), short_term_goals (JSONB),
+  long_term_goals (JSONB), planned_interventions (JSONB),
+  session_frequency (per week), programme_duration_weeks,
+  total_sessions_planned, review_interval_sessions (default 6),
+  hep_included (boolean), precautions,
+  patient_consent (boolean), patient_consent_at,
+  ai_plan_generated (boolean), ai_plan_draft (JSONB),
+  therapist_modified (boolean), ipd_protocol_id,
+  ipd_current_phase, created_at, updated_at
+
+TABLE: physio_session_notes
+  id, org_id, branch_id, episode_id, patient_id, physio_id,
+  plan_id, session_number, session_date, session_time,
+  duration_minutes, attendance_status (present|cancelled|no_show|late_cancel),
+  cancellation_reason, pain_score, hep_compliance (done|partial|not_done|no_hep),
+  subjective_notes, objective_measurements (JSONB),
+  treatments_administered (JSONB: [{type,parameters,duration}]),
+  response_to_treatment, adverse_reaction (boolean),
+  adverse_reaction_detail, assessment_notes,
+  progress_status (on_track|ahead|behind|plateau|deteriorating),
+  plan_next_session,
+  soap_subjective, soap_objective, soap_assessment, soap_plan,
+  ai_soap_draft, ai_soap_generated (boolean), ai_soap_confirmed (boolean),
+  audio_file_path, medasr_transcript,
+  ipd_session (boolean), ipd_ward, ipd_bed_number, ipd_post_op_day,
+  billing_item_id, created_at, updated_at
+  INDEXES: episode_id+session_date, physio_id+session_date, patient_id
+
+TABLE: physio_progress_reviews
+  id, org_id, episode_id, patient_id, physio_id, review_date,
+  sessions_since_last, pain_score, rom_measurements (JSONB),
+  strength_testing (JSONB), functional_scores (JSONB),
+  goals_review (JSONB), ai_trajectory (improving|stable|plateau|deteriorating),
+  ai_trajectory_detail, clinical_decision (continue|modify|escalate|discharge),
+  plan_modification_notes, referring_doctor_notified (boolean),
+  created_at
+
+TABLE: physio_discharge_assessments
+  id, org_id, episode_id, patient_id, physio_id, discharge_date,
+  discharge_reason (goals_achieved|max_benefit|patient_request|
+    non_compliance|medical_change|referral),
+  total_sessions_attended, final_pain_score,
+  final_rom_measurements (JSONB), final_functional_scores (JSONB),
+  outcome_summary, percentage_improvement (JSONB: {measure:pct}),
+  goals_achieved (JSONB), goals_partial (JSONB), goals_not_achieved (JSONB),
+  residual_limitations, discharge_hep_prescribed (boolean),
+  recommendations, return_if_needed (boolean), referral_on_discharge,
+  ai_discharge_summary, discharge_letter_sent (boolean),
+  discharge_letter_sent_at, created_at
+
+TABLE: physio_hep_programs
+  id, org_id, episode_id, patient_id, physio_id, hep_name,
+  hep_version, hep_status (active|superseded|completed),
+  issued_date, valid_until, overall_frequency, special_instructions,
+  pdf_url, sent_to_patient (boolean), sent_at, created_at, updated_at
+
+TABLE: physio_hep_exercises
+  id, hep_id (FK → physio_hep_programs ON DELETE CASCADE),
+  exercise_library_id, exercise_name, description,
+  sets, reps, hold_seconds, frequency_per_day, rest_between_sets,
+  body_position, equipment_needed, image_url, video_url,
+  therapist_notes, pain_limit, display_order, created_at
+
+TABLE: physio_hep_compliance_logs
+  id, hep_id, patient_id, log_date,
+  exercises_completed (JSONB: [{exercise_id,done,pain_score,notes}]),
+  overall_compliance (full|partial|none), patient_notes,
+  logged_via (portal|app|therapist_entry), created_at
+
+TABLE: physio_ipd_rehab_orders
+  id, org_id, branch_id, ipd_admission_id, patient_id,
+  ordering_doctor_id, physio_referral_id, surgery_type, surgery_date,
+  post_op_day, protocol_id, weight_bearing_status,
+  rom_restrictions (JSONB), dressing_precautions, dvt_prophylaxis_status,
+  pain_management_notes, surgeon_precautions,
+  phase_advancement_auth (physio|surgeon_approval|joint),
+  order_status (active|completed|cancelled),
+  created_at, updated_at
+
+TABLE: physio_rehab_protocols
+  id, org_id (NULL=system default), protocol_name, surgery_type,
+  body_region, protocol_version, is_default (boolean),
+  is_active (boolean), created_by, created_at
+
+TABLE: physio_protocol_phases
+  id, protocol_id (FK → physio_rehab_protocols),
+  phase_number, phase_name, phase_start_day, phase_end_day,
+  goals (JSONB), progression_criteria (JSONB), precautions,
+  default_exercises (JSONB), allowed_interventions (JSONB),
+  display_order
+
+TABLE: physio_exercise_library
+  id, org_id (NULL=system), exercise_name, alternate_names (JSONB),
+  body_region, exercise_type (strengthening|stretching|mobility|
+    balance|cardiovascular|breathing|functional|neural),
+  difficulty_level (beginner|intermediate|advanced), equipment,
+  starting_position, instructions, common_errors, precautions,
+  image_url, video_url, tags (JSONB), is_active (boolean),
+  created_by, created_at
+
+TABLE: physio_outcome_scores
+  id, org_id, episode_id, patient_id, physio_id, score_date,
+  measurement_point (initial|session_x|progress|discharge),
+  score_name (NPRS|KOOS|DASH|ODI|NDI|HOOS|Berg|WOMAC|Barthel|MAS|PSFS),
+  raw_score, max_score, percentage_score, interpretation,
+  change_from_baseline, mcid_achieved (boolean), created_at
+
+TABLE: physio_appointments
+  id, org_id, branch_id, episode_id, patient_id, physio_id,
+  appointment_type (initial_assessment|session|progress_review|discharge),
+  appointment_date, start_time, end_time, duration_minutes,
+  appointment_status (scheduled|completed|cancelled|no_show),
+  session_note_id, billing_invoice_id, cancellation_reason,
+  created_by, created_at, updated_at
+
+TABLE: physio_notifications_log
+  id, org_id, episode_id, appointment_id, recipient_type,
+  recipient_id, notification_type, channel, message,
+  sent_at, delivered (boolean), created_at
+
+TABLE: physio_ai_logs
+  id (BIGSERIAL), org_id, episode_id, session_id, ai_function,
+  model_used, endpoint_called, latency_ms, success (boolean),
+  error_message, response_preview, created_at
+
+Seed data required:
+  - System rehabilitation protocols for:
+    Total Knee Replacement (TKR)
+    Total Hip Replacement (THR)
+    ACL Reconstruction
+    Lumbar Spinal Fusion
+    Rotator Cuff Repair
+    Shoulder Arthroplasty
+    Ankle Fracture ORIF
+    Stroke Rehabilitation
+    ICU Step-Down Respiratory
+  - System exercise library: minimum 50 common exercises across
+    body regions with descriptions, sets/reps defaults, tags
+  - Outcome score reference data: MCID thresholds for all 11 tools
+
+════════════════════════════════════════════════
+SECTION 3 — AI SERVICE ARCHITECTURE
+════════════════════════════════════════════════
+
+Create: /src/modules/physio/services/physioAiService.js
+
+All AI functions follow this base pattern:
+  async function callAi(endpoint, payload, timeoutMs = 8000) {
+    try {
+      const res = await axios.post(endpoint, payload, {timeout: timeoutMs})
+      await logAiCall({...metadata, success: true, ...})
+      return { success: true, data: res.data }
+    } catch (err) {
+      await logAiCall({...metadata, success: false, error: err.message})
+      return { success: false, data: null }
+    }
+  }
+
+Implement ALL 16 AI functions below:
+
+──────────────────────────────────────────────
+AI FUNCTION 1: suggestAssessmentTools
+──────────────────────────────────────────────
+Trigger: physio opens IA form, selects body region and types diagnosis
+Model: MedGemma 1.5 (localhost:8002)
+Input: body_region, diagnosis_text, patient_age, referral_reason,
+       onset_type (post_surgical | traumatic | insidious)
+Prompt:
+  "You are a clinical physiotherapy assistant. Based on the diagnosis
+   and body region, suggest:
+   1. The most clinically relevant special tests to perform (max 8)
+   2. The appropriate standardised outcome measures to use (max 4)
+   3. The most likely physiotherapy ICD-10 diagnosis code
+   4. Any red flags to specifically screen for
+   Return as JSON: {special_tests:[{name,purpose,positive_finding}],
+   outcome_measures:[{name,abbreviation,when_to_use}],
+   icd10_suggestion:{code,description},red_flag_screens:[string]}"
+Output stored: physio_initial_assessments.ai_special_tests_suggested
+               physio_initial_assessments.icd10_ai_suggested
+Shown as: "AI Suggestions" collapsible panel on IA form
+Fallback: manual selection from full lists
+
+──────────────────────────────────────────────
+AI FUNCTION 2: generateTreatmentPlan
+──────────────────────────────────────────────
+Trigger: physio completes IA and clicks "Generate AI Plan"
+Model: MedGemma 1.5 (localhost:8002)
+Input: physio_diagnosis, icd10_code, body_region, pain_score,
+       key_rom_findings, key_strength_findings, functional_scores,
+       onset_type, patient_age, precautions, contraindications,
+       ipd_protocol (if IPD — surgery type, post_op_day, weight_bearing)
+Prompt:
+  "You are an experienced physiotherapist. Create a structured
+   treatment plan for the following patient presentation. Return JSON:
+   {problems_list:[string],
+   short_term_goals:[{goal,target_value,target_unit,target_weeks}],
+   long_term_goals:[{goal,target_value,target_unit,target_weeks}],
+   recommended_interventions:[{type,rationale,frequency}],
+   suggested_exercises:[{name,sets,reps,frequency,progression_note}],
+   session_frequency_per_week:integer,
+   programme_duration_weeks:integer,
+   precautions_to_highlight:[string],
+   hep_recommended:boolean}"
+Output stored: physio_treatment_plans.ai_plan_draft
+               physio_treatment_plans.ai_plan_generated = true
+Physio reviews, modifies, and confirms before saving
+Fallback: blank plan template opened
+
+──────────────────────────────────────────────
+AI FUNCTION 3: generateSoapNotes (Ambient Scribe)
+──────────────────────────────────────────────
+This is the highest-priority AI feature.
+Trigger: session ends — attendance_status = 'present'
+Pipeline:
+  Step 1 — MedASR Transcription
+    Input: audio file at physio_session_notes.audio_file_path (16kHz WAV)
+    Endpoint: http://localhost:8001/transcribe (POST multipart)
+    Output: transcript text
+    Stored: physio_session_notes.medasr_transcript
+            physio_session_notes.medasr_transcript_status
+
+  Step 2 — MedGemma SOAP Generation
+    Input: transcript + session context (session_number, plan goals,
+           last session note, treatments planned today)
+    Endpoint: http://localhost:8002/generate
+    Prompt:
+      "You are a physiotherapy documentation specialist. Based on the
+       following transcribed physiotherapy session, generate a
+       structured SOAP note. Return JSON:
+       {subjective: patient-reported status and HEP compliance,
+       objective: measurable findings (ROM, strength, pain score,
+                  functional changes, treatment administered with
+                  parameters),
+       assessment: response to treatment, progress towards goals,
+                   clinical reasoning,
+       plan: plan for next session, HEP modifications needed,
+             any escalation needed,
+       progress_status: on_track|ahead|behind|plateau|deteriorating,
+       adverse_reaction_detected: boolean,
+       adverse_reaction_detail: string}"
+    Output stored:
+      physio_session_notes.ai_soap_draft
+      physio_session_notes.ai_soap_generated = true
+    Physio reviews → edits → confirms → signs
+    physio_session_notes.ai_soap_confirmed = true on confirmation
+Fallback Step 1 fails: open blank SOAP form
+Fallback Step 2 fails: show raw transcript, open blank SOAP form
+
+──────────────────────────────────────────────
+AI FUNCTION 4: analyseProgressTrajectory
+──────────────────────────────────────────────
+Trigger: progress review created (every 4–6 sessions)
+Model: MedGemma 1.5 (localhost:8002)
+Input: all session pain scores chronologically,
+       all ROM measurements for key joints,
+       all outcome scores with dates,
+       short and long term goals with targets,
+       total sessions completed vs. planned
+Prompt:
+  "Analyse the following physiotherapy treatment progression data.
+   Determine the recovery trajectory and provide clinical insights.
+   Return JSON:
+   {trajectory: improving|stable|plateau|deteriorating,
+   trajectory_summary: 2 sentence clinical narrative,
+   goal_achievement_rate: percentage,
+   predicted_sessions_to_discharge: integer,
+   clinical_recommendation: continue|modify_plan|escalate|discharge,
+   recommendation_rationale: string,
+   specific_alerts: [string]}"
+Output stored: physio_progress_reviews.ai_trajectory
+               physio_progress_reviews.ai_trajectory_detail
+Shown as: AI Insight panel on progress review form
+
+──────────────────────────────────────────────
+AI FUNCTION 5: suggestIpdProtocol
+──────────────────────────────────────────────
+Trigger: surgeon or physio creates IPD rehab order
+Model: MedGemma 1.5 (localhost:8002)
+Input: surgery_type, post_op_day, weight_bearing_status,
+       patient_age, relevant_comorbidities, surgeon_precautions
+Prompt:
+  "Recommend the most appropriate physiotherapy rehabilitation
+   protocol and current phase for the following post-surgical patient.
+   Consider any comorbidities or precautions that require protocol
+   modifications. Return JSON:
+   {recommended_protocol: protocol name,
+   current_phase: phase name and number,
+   phase_modifications: [string],
+   key_precautions: [string],
+   expected_phase_duration_days: integer}"
+Output: auto-selects protocol from physio_rehab_protocols table
+        shows modifications as advisory notes
+Surgeon and physio can override
+Stored: physio_referrals.ai_protocol_suggested
+        physio_ipd_rehab_orders.protocol_id (auto-populated)
+
+──────────────────────────────────────────────
+AI FUNCTION 6: checkPhaseAdvancementReadiness
+──────────────────────────────────────────────
+Trigger: physio marks phase criteria as met in IPD session
+Model: Rule engine + MedGemma 1.5 (localhost:8002)
+Input: current protocol phase, progression criteria defined in
+       physio_protocol_phases, current session data (ROM, strength,
+       pain, functional mobility), post_op_day, weight_bearing_status
+Logic:
+  First: check all criteria checkboxes are ticked (rule engine)
+  Then: MedGemma validates clinical picture against criteria
+Prompt:
+  "Evaluate if this post-surgical patient meets the criteria to
+   advance from [Phase X] to [Phase Y] in their rehabilitation protocol.
+   Return JSON:
+   {advancement_recommended: boolean,
+   criteria_met: [string],
+   criteria_not_met: [string],
+   clinical_concerns: [string],
+   recommendation: advance|continue_current|flag_surgeon}"
+Output: phase advancement approved / not yet / refer to surgeon
+All decisions logged to physio_session_notes and physio_ai_logs
+
+──────────────────────────────────────────────
+AI FUNCTION 7: predictNoShow
+──────────────────────────────────────────────
+Trigger: nightly cron T-24h before each appointment
+Model: heuristic scoring initially, replace with trained model
+Input: patient attendance history (attendance_rate per episode),
+       session_number (early dropout risk is higher after session 3),
+       day_of_week, appointment_hour, hep_compliance_rate,
+       cancellation_pattern (late cancels in last 2 weeks)
+Logic:
+  score = weighted_sum of risk factors (0–100)
+  >= 70: send extra WhatsApp + coordinator in-app alert
+  40–69: standard reminder only
+  < 40: standard reminder
+Stored: no_show_risk_score in physio_appointments (add column)
+
+──────────────────────────────────────────────
+AI FUNCTION 8: monitorHepCompliance
+──────────────────────────────────────────────
+Trigger: daily cron — checks all active HEP programs
+Model: Gemma 4 (localhost:8003)
+Input: hep_compliance_logs for last 3 days, compliance_rate,
+       patient_name, exercise names, pain_reports from logs
+Logic:
+  if compliance_rate < 50% for 3 consecutive days:
+    flag to physio dashboard
+    Gemma 4 generates personalised motivational WhatsApp message
+Prompt for Gemma 4:
+  "Write a warm, encouraging WhatsApp message (under 60 words) for
+   a physiotherapy patient named {name} who hasn't been doing their
+   home exercises for the past few days. Mention that their exercises
+   are important for their recovery from {condition}. Friendly tone,
+   not judgmental. End with a gentle reminder of their next appointment."
+Output: message sent via notifications, alert on physio dashboard
+Fallback: standard template message sent
+
+──────────────────────────────────────────────
+AI FUNCTION 9: interpretOutcomeScore
+──────────────────────────────────────────────
+Trigger: any outcome score recorded
+Model: MedGemma 1.5 (localhost:8002)
+Input: score_name, raw_score, max_score, baseline_score,
+       measurement_point, patient_age, diagnosis
+MCID thresholds (hardcoded reference):
+  NPRS: 2 points, KOOS: 10 points, DASH: 10.2 points,
+  ODI: 10 points, NDI: 10 points, Berg: 4 points
+Prompt:
+  "Interpret the following physiotherapy outcome score for a patient.
+   Return JSON:
+   {severity_category: string (e.g., moderate disability),
+   interpretation: 1 sentence clinical meaning,
+   mcid_achieved: boolean,
+   mcid_threshold: number,
+   change_significance: clinically_significant|minimal|no_change,
+   population_comparison: string (if known normative data exists)}"
+Output: interpretation shown next to score on outcome tracker
+Stored: physio_outcome_scores.interpretation
+        physio_outcome_scores.mcid_achieved
+
+──────────────────────────────────────────────
+AI FUNCTION 10: generateDischargeSummary
+──────────────────────────────────────────────
+Trigger: physio initiates discharge assessment
+Model: Gemma 4 (localhost:8003)
+Input: full episode data:
+  referral reason, diagnosis, total sessions, attendance rate,
+  initial vs final outcome scores with percentage improvement,
+  goals achieved vs not achieved, treatment interventions used,
+  discharge HEP prescribed, recommendations
+Prompt:
+  "Generate a professional physiotherapy discharge summary for
+   clinical records and referring doctor communication. Include:
+   episode overview, treatment provided, functional progress achieved,
+   outcome comparison (initial vs discharge), goals status,
+   residual limitations if any, discharge advice, and recommendations.
+   Professional clinical language. Under 300 words. Structure with
+   clear headings."
+Output stored: physio_discharge_assessments.ai_discharge_summary
+Physio reviews → confirms → signed discharge document generated
+Auto-sent to referring doctor via HMIS notifications
+Copy stored in document management module
+Fallback: blank discharge template opened
+
+──────────────────────────────────────────────
+AI FUNCTION 11: predictRecoveryTimeline
+──────────────────────────────────────────────
+Trigger: treatment plan created or confirmed
+Model: MedGemma 1.5 (localhost:8002)
+Input: diagnosis, icd10_code, patient_age, initial_pain_score,
+       initial_outcome_scores, onset_type, surgery_type (if applicable),
+       comorbidities, session_frequency_planned
+Prompt:
+  "Based on clinical evidence and the patient presentation below,
+   estimate the expected physiotherapy recovery timeline. Return JSON:
+   {estimated_weeks_to_discharge: integer,
+   confidence: low|moderate|high,
+   key_prognostic_factors: [string],
+   factors_that_may_delay: [string],
+   disclaimer: always include standard clinical caveat}"
+Output shown as advisory estimate on treatment plan
+Stored: physio_care_episodes.ai_recovery_timeline_days
+Never shown as a guarantee — always with disclaimer text
+
+──────────────────────────────────────────────
+AI FUNCTION 12: suggestHepExercises
+──────────────────────────────────────────────
+Trigger: physio opens HEP builder
+Model: MedGemma 1.5 (localhost:8002)
+Input: diagnosis, body_region, treatment_plan goals,
+       session_number, patient_age, strength_level (MMT grade),
+       exercise_library (names and tags only — not full records)
+Prompt:
+  "Suggest 6–8 home exercises appropriate for the following patient
+   at their current stage of rehabilitation. Return JSON array:
+   [{exercise_name, exercise_type, rationale, suggested_sets,
+     suggested_reps, suggested_hold_seconds, frequency_per_day,
+     progression_note, precaution}]
+   Prioritise exercises the patient can safely perform independently."
+Output: exercise suggestions shown in HEP builder sidebar
+Physio clicks to add suggested exercises, can adjust parameters
+Match suggestions to physio_exercise_library by exercise_name
+Fallback: show full exercise library browser without AI sorting
+
+──────────────────────────────────────────────
+AI FUNCTION 13: analyseMovementVideo (Gait Analysis)
+──────────────────────────────────────────────
+Phase 2 feature — build scaffold now, activate via settings toggle
+Trigger: physio clicks "AI Movement Analysis" and uploads video clip
+Model: MedGemma 27B multimodal (localhost:8002/analyse-image)
+Input: short video clip (5–10 seconds, max 20MB MP4) or image frames
+       + body_region + movement_type (gait|squat|shoulder_elevation|etc)
+Prompt:
+  "Analyse the following patient movement video/images for a
+   physiotherapy assessment. Describe: visible movement quality,
+   compensatory patterns detected, asymmetries, range limitations
+   observed, and suggested physiotherapy interventions based on
+   findings. Return JSON:
+   {movement_quality: string, compensations: [string],
+   asymmetries: [string], limitations: [string],
+   suggested_interventions: [string],
+   disclaimer: always include 'AI pre-assessment, clinical verification required'}"
+Output: Movement Analysis card on session/assessment form
+Stored in physio_initial_assessments or physio_session_notes
+Always shown with disclaimer
+Fallback: video saved to document management, no AI analysis
+
+──────────────────────────────────────────────
+AI FUNCTION 14: generateMultilingualContent
+──────────────────────────────────────────────
+Trigger: any patient-facing content generation
+  (HEP instructions, exercise descriptions, patient summaries,
+   discharge letters, motivational messages)
+Model: Gemma 4 (localhost:8003)
+Supported languages: Telugu, Hindi, Tamil, Kannada, Malayalam
+Input: English content text + patient.preferred_language
+Prompt:
+  "Translate the following physiotherapy patient communication into
+   {language}. Keep medical advice accurate. Use simple language
+   that a non-medical person understands. Maintain warm, encouraging
+   tone for exercise instructions."
+Trigger: if patient.preferred_language != 'english' in patient record
+Fallback: English content sent
+
+──────────────────────────────────────────────
+AI FUNCTION 15: generateSurgeonIpdAlert
+──────────────────────────────────────────────
+Trigger: IPD session note has:
+  progress_status = 'deteriorating' OR adverse_reaction = true
+  OR ai_soap_detected concerns requiring surgeon attention
+Model: Gemma 4 (localhost:8003)
+Input: patient name, bed number, ward, post_op_day, surgeon name,
+       specific concern (from session note / AI SOAP)
+Prompt:
+  "Write a concise, professional clinical alert message (under 80 words)
+   for a surgeon from a physiotherapist regarding a post-operative
+   patient. Include: patient identifier, bed, post-op day, the
+   specific clinical concern, and recommended action.
+   Clinical language, urgent but clear tone."
+Output:
+  - In-app notification to surgeon in HMIS
+  - Task created in surgeon's task list
+  - SMS alert if urgency is high
+Stored: physio_notifications_log
+
+──────────────────────────────────────────────
+AI FUNCTION 16: generatePopulationAnalytics
+──────────────────────────────────────────────
+Trigger: weekly cron (Sunday midnight)
+Model: Gemma 4 (localhost:8003) for narrative
+       + SQL aggregate queries for data
+Input: anonymised aggregate data:
+  avg_sessions_to_discharge by diagnosis
+  most_common_diagnoses
+  attendance_rates by age group
+  hep_compliance_rates
+  top_performing_physios (by outcome improvement %)
+  most_used_exercises
+  ipd_protocol_completion_rates
+Prompt:
+  "Summarise the following physiotherapy department performance data
+   for the week ending {date}. Write 5 key insights for the
+   department head. Keep each insight under 25 words.
+   Focus on: patient outcomes, efficiency, engagement, IPD rehab,
+   and areas needing attention."
+Output: Weekly AI Insight report on physio reports dashboard
+Stored in physio_ai_logs for history
+
+════════════════════════════════════════════════
+AI SETTINGS — individual toggles in Settings module
+════════════════════════════════════════════════
+
+Add to org_settings:
+  physio_ai_enabled                    BOOLEAN DEFAULT true  (master)
+  physio_ai_assessment_tools           BOOLEAN DEFAULT true  (fn 1)
+  physio_ai_treatment_plan             BOOLEAN DEFAULT true  (fn 2)
+  physio_ai_ambient_scribe             BOOLEAN DEFAULT true  (fn 3)
+  physio_ai_progress_trajectory        BOOLEAN DEFAULT true  (fn 4)
+  physio_ai_ipd_protocol               BOOLEAN DEFAULT true  (fn 5)
+  physio_ai_phase_advancement          BOOLEAN DEFAULT true  (fn 6)
+  physio_ai_noshow_prediction          BOOLEAN DEFAULT true  (fn 7)
+  physio_ai_hep_compliance             BOOLEAN DEFAULT true  (fn 8)
+  physio_ai_outcome_interpreter        BOOLEAN DEFAULT true  (fn 9)
+  physio_ai_discharge_summary          BOOLEAN DEFAULT true  (fn 10)
+  physio_ai_recovery_timeline          BOOLEAN DEFAULT true  (fn 11)
+  physio_ai_hep_exercise_suggest       BOOLEAN DEFAULT true  (fn 12)
+  physio_ai_movement_analysis          BOOLEAN DEFAULT false (fn 13, phase 2)
+  physio_ai_multilingual               BOOLEAN DEFAULT true  (fn 14)
+  physio_ai_surgeon_alerts             BOOLEAN DEFAULT true  (fn 15)
+  physio_ai_population_analytics       BOOLEAN DEFAULT true  (fn 16)
+
+════════════════════════════════════════════════
+SECTION 4 — COMPLETE CLINICAL WORKFLOWS
+════════════════════════════════════════════════
+
+Implement these workflows end-to-end:
+
+WORKFLOW A: OPD Referral Pathway
+
+  1. Referral created by OPD doctor or physio receptionist
+     → physio_referrals record created (source = 'opd')
+     → Physio department notified in-app
+     → AI Function 5 fires if IPD, else skipped
+
+  2. Physio triage:
+     → Assign priority (immediate|urgent|routine)
+     → Assign treating physiotherapist
+     → Book initial assessment appointment
+
+  3. Initial Assessment (physio_initial_assessments):
+     → AI Function 1 suggests special tests and outcome scores
+     → Physio performs full assessment with digital forms:
+        - Body chart (interactive SVG canvas)
+        - ROM measurement table (joint × plane grid)
+        - Manual muscle testing grid (Oxford grade 0–5)
+        - Special tests panel (body region specific)
+        - Outcome score forms (pre-selected by AI)
+     → Physio confirms ICD-10 and clinical impression
+     → Assessment signed
+
+  4. Treatment Plan (physio_treatment_plans):
+     → AI Function 2 generates draft plan
+     → AI Function 11 predicts recovery timeline
+     → Physio reviews, modifies, confirms
+     → Patient consent obtained (documented)
+     → HEP component planned
+
+  5. Treatment Sessions (repeating, physio_session_notes):
+     → Appointment booked per plan frequency
+     → Session documented with attendance, pain, HEP compliance,
+        treatments administered, response
+     → Audio recording (if enabled + consent):
+           MedASR → MedGemma SOAP draft (AI Function 3)
+     → Else: physio documents SOAP manually
+     → Session signed
+
+  6. Progress Review (physio_progress_reviews, every 6 sessions):
+     → Re-measure outcome scores
+     → AI Function 4 analyses trajectory
+     → Clinical decision made
+     → Plan updated if needed
+     → Referring doctor notified of progress (auto-letter)
+
+  7. HEP Management (physio_hep_programs):
+     → AI Function 12 suggests exercises
+     → Physio builds HEP in HEP builder
+     → PDF generated → sent via WhatsApp + Email
+     → Patient logs compliance via patient portal
+     → AI Function 8 monitors daily and alerts on non-compliance
+
+  8. Discharge (physio_discharge_assessments):
+     → Final outcome scores recorded
+     → AI Function 10 generates discharge summary
+     → Physio reviews and signs
+     → Auto-sent to referring doctor
+     → Final HEP prescribed
+     → Episode status → discharged
+
+WORKFLOW B: IPD Post-Surgical Rehabilitation
+
+  1. Surgeon triggers referral from IPD bed record:
+     → "Refer to Physiotherapy" button (visible only if IPD
+        integration enabled in settings)
+     → Modal opens with auto-populated patient and surgery data
+     → Surgeon fills: urgency, WB status, ROM restrictions,
+        precautions, phase advancement authority
+     → AI Function 5 suggests rehabilitation protocol
+     → Surgeon confirms → physio_referrals created (source = 'ipd')
+     → physio_ipd_rehab_orders created
+     → Physio team notified immediately
+
+  2. IPD physiotherapy assessment:
+     → Bedside-optimised IA form (pain, wound note, ROM within
+        restrictions, mobility, transfers, gait if ambulatory)
+     → AI pre-populates precautions from surgeon's order
+     → Protocol phases displayed with current phase highlighted
+
+  3. Daily IPD sessions (physio_session_notes, ipd_session = true):
+     → Session note records: ward, bed, post-op day
+     → Treatments documented with protocol phase context
+     → AI Function 3: session audio → SOAP draft
+     → AI Function 6: checks phase advancement readiness
+     → AI Function 15: alerts surgeon if deterioration detected
+     → All notes visible to surgeon in IPD module
+
+  4. Phase advancement:
+     → Physio checks all progression criteria
+     → AI Function 6 validates
+     → If phase_advancement_auth = 'surgeon_approval':
+          notification sent to surgeon for sign-off
+     → Phase advanced, new exercises added to next sessions
+
+  5. IPD → OPD transition (on discharge planning):
+     → Physio creates Discharge-to-OPD plan
+     → Current phase and progress transferred to OPD episode
+     → OPD appointment auto-booked (if enabled)
+     → Transition HEP created and sent to patient
+     → Summary sent to OPD physio team
+
+  6. OPD continuation:
+     → New episode created (linked to IPD episode)
+     → Full IPD history visible — no re-assessment needed
+     → Picks up from IPD discharge point
+     → Treatment continues as one continuous care record
+
+WORKFLOW C: Walk-In Direct (No Referral)
+  → Receptionist creates appointment directly
+  → Physio performs screening → decides treat or refer
+  → If treating: full IA + plan workflow follows
+  → Billing: standard OPD physio rate
+
+WORKFLOW D: HEP Standalone
+  → Physio prescribes HEP without in-clinic session
+  → Patient accesses via patient portal with secure token
+  → Logs compliance daily
+  → Physio reviews before next session
+
+════════════════════════════════════════════════
+SECTION 5 — IPD MODULE INTEGRATION
+════════════════════════════════════════════════
+
+Show exact changes needed in the IPD module:
+
+IPD Bed Record component:
+  Add "Refer to Physiotherapy" button
+  → Only visible if physio_ipd_integration = true in org_settings
+  → Only visible if patient is admitted (ipd_admission_id exists)
+  → Opens PhysioReferralModal component (built in physio module)
+
+IPD Bed Record — Physiotherapy Panel:
+  Add a read-only "Physiotherapy" tab/accordion on IPD bed record
+  Displays:
+    → Active physio referral status and assigned physio
+    → Current rehabilitation protocol and phase
+    → Last 3 session notes (read-only, expandable)
+    → Latest pain score and progress status badge
+    → Any active AI alerts from physio
+    → Link to view full physio episode
+
+Surgeon access to physio notes:
+  → Read-only via HMIS permission physio.assessment.view
+  → Surgeon can see notes but cannot edit
+
+════════════════════════════════════════════════
+SECTION 6 — FRONTEND PAGES
+════════════════════════════════════════════════
+
+Admin / Physiotherapist pages under:
+/client/src/modules/physio/pages/
+
+  PhysioDashboard.jsx
+    Today's schedule, IPD queue (if IPD integration enabled),
+    AI alerts panel (HEP non-compliance, no-show risks, surgeon alerts
+    pending, progress reviews due), quick stats
+
+  PhysioQueue.jsx
+    All referrals triaged by priority (immediate/urgent/routine)
+    Separate tabs: OPD queue | IPD queue | Walk-in
+    AI protocol suggestion badge on IPD referrals
+
+  PhysioEpisodeDetail.jsx
+    Full episode view with tabs:
+      Overview | Sessions | Assessments | Plan | HEP |
+      Outcomes | Progress | Discharge | Documents
+
+  PhysioInitialAssessment.jsx
+    Full IA form with:
+      Body chart canvas (interactive SVG with pain marking)
+      ROM measurement table (joint × plane grid with degree input)
+      Strength testing grid (muscle groups × Oxford grade)
+      Special tests panel (body-region based accordion)
+      Outcome score forms (pre-selected by AI)
+      AI suggestion panel (collapsible)
+      Red/Yellow flags checklist
+      Sign button (locked until all mandatory fields complete)
+
+  PhysioTreatmentPlan.jsx
+    Plan builder with:
+      Problems list editor
+      SMART goals builder (short + long term)
+      Interventions selector
+      AI plan draft panel (review + edit + confirm)
+      AI recovery timeline display
+      Session frequency and duration calculator
+      Patient consent capture
+
+  PhysioSessionNote.jsx
+    Session documentation with:
+      Attendance selector
+      Pain score slider
+      HEP compliance selector
+      Subjective text (auto-filled from AI SOAP)
+      Objective measurements (context-sensitive grid)
+      Treatments administered (checklist from plan)
+      Response to treatment
+      AI SOAP draft review panel (if audio available)
+      SOAP confirmation + sign
+
+  PhysioAiSoapReview.jsx
+    Side-by-side: AI SOAP draft vs. MedASR transcript
+    Edit AI draft inline
+    Confirm and accept button
+
+  PhysioProgressReview.jsx
+    Re-assessment form + AI trajectory analysis card
+    Outcome score comparison (initial vs. current)
+    Goals achievement status
+    Plan modification decision
+
+  PhysioDischarge.jsx
+    Discharge form + AI summary generator
+    Before/after outcome comparison table
+    Goals achieved/partial/not achieved
+    Discharge HEP
+    Sign + send discharge letter
+
+  PhysioHepBuilder.jsx
+    Exercise library browser (filterable by region/type/difficulty)
+    AI suggested exercises panel
+    Drag-and-drop exercise ordering
+    Per-exercise: sets, reps, hold, frequency, notes, image/video
+    PDF preview + send to patient
+
+  PhysioOutcomeTracker.jsx
+    Score entry for each tool
+    Trend chart (Plotly line chart per score over time)
+    AI interpretation display
+    MCID achieved badge
+
+  PhysioProtocolManager.jsx
+    System protocols (read-only) + org custom protocols
+    Phase editor per protocol
+
+  PhysioExerciseLibrary.jsx
+    Full exercise library management
+    Create / edit exercises with image and video upload
+    Tag and categorise
+
+  PhysioIpdOrders.jsx
+    IPD rehab orders list
+    Phase tracker (visual phase progress indicator)
+    Phase advancement with AI check + optional surgeon sign-off
+    Surgeon alert history
+
+  PhysioReports.jsx
+    Department summary, outcomes, attendance, IPD rehab, HEP,
+    physio performance, AI analytics weekly report
+
+  PhysioSettings.jsx
+    Module toggle, branch config, IPD integration toggle,
+    all AI feature toggles, session recording toggle,
+    billing rates, outcome score configuration
+
+Patient portal under /client/src/modules/physio/patient-portal/:
+
+  PatientHepPortal.jsx
+    Exercise cards with image, video link, sets/reps/hold
+    Daily compliance logging (done/not done per exercise)
+    Pain score entry
+    Optional notes
+    Next appointment display
+
+  PatientProgressView.jsx
+    Patient's own outcome score trends (simplified charts)
+    Session attendance history
+
+Reusable components under /client/src/modules/physio/components/:
+
+  BodyChartCanvas.jsx
+    Interactive SVG front/back body diagram
+    Click or drag to mark pain location
+    Paint type selector (sharp/dull/burning/aching/numbering)
+    Save as JSONB with x,y coordinates and type
+
+  RomMeasurementTable.jsx
+    Table: rows = joints, columns = plane + active/passive/end_feel/pain
+    Input validation (degrees 0–180)
+    Pre-filled range normals shown as reference
+
+  StrengthTestGrid.jsx
+    Grid: muscle groups vs. Oxford grade (0–5) dropdown
+    Pain on testing toggle
+
+  SpecialTestsPanel.jsx
+    Accordion by body region
+    Each test: result dropdown (positive/negative/not performed)
+    + notes field
+
+  OutcomeScoreForm.jsx
+    Questionnaire-based forms for each score tool
+    Auto-calculates score on completion
+    Shows severity category
+
+  OutcomeTrendChart.jsx
+    Plotly line chart
+    Multiple scores plotted over time (measurement points)
+    Goal target line shown
+
+  ExerciseCard.jsx
+    Exercise display card: name, image, sets/reps, video button
+    Patient-facing and therapist-facing variants
+
+  HepComplianceBar.jsx
+    Weekly compliance calendar (green/red per day)
+    Compliance percentage display
+
+  SessionTimeline.jsx
+    Vertical timeline of all sessions with status badges
+    Click to expand session note summary
+
+  ProtocolPhaseTracker.jsx
+    Horizontal phase progress bar (IPD)
+    Current phase highlighted
+    Phase criteria checklist
+
+  AiInsightCard.jsx
+    Reusable card for all AI output display
+    Includes: AI badge, model used, disclaimer text, content
+
+  ProgressStatusBadge.jsx
+    Color-coded: on_track(green) | ahead(blue) | behind(amber) |
+    plateau(orange) | deteriorating(red)
+
+  IpdPhysioPanel.jsx
+    Read-only panel embedded inside IPD bed record
+    Shows: referral status, protocol phase, last 3 sessions,
+    latest pain score, active alerts
+
+════════════════════════════════════════════════
+SECTION 7 — API ENDPOINTS
+════════════════════════════════════════════════
+
+All routes under /api/physio/ with auth + physioFeatureGuard
++ permission middleware.
+
+Referrals:
+  GET    /api/physio/referrals
+  POST   /api/physio/referrals
+  GET    /api/physio/referrals/:id
+  PUT    /api/physio/referrals/:id
+  POST   /api/physio/referrals/:id/accept
+  GET    /api/physio/referrals/queue
+
+Episodes:
+  GET    /api/physio/episodes
+  POST   /api/physio/episodes
+  GET    /api/physio/episodes/:id
+  PUT    /api/physio/episodes/:id/status
+  GET    /api/physio/episodes/patient/:patientId
+
+Assessments:
+  POST   /api/physio/assessments
+  GET    /api/physio/assessments/:id
+  PUT    /api/physio/assessments/:id
+  POST   /api/physio/assessments/:id/sign
+  POST   /api/physio/assessments/ai-suggest    (AI Function 1)
+
+Treatment Plans:
+  POST   /api/physio/plans
+  GET    /api/physio/plans/:id
+  PUT    /api/physio/plans/:id
+  POST   /api/physio/plans/:id/ai-generate    (AI Function 2)
+  POST   /api/physio/plans/:id/consent
+
+Session Notes:
+  GET    /api/physio/sessions
+  POST   /api/physio/sessions
+  GET    /api/physio/sessions/:id
+  PUT    /api/physio/sessions/:id
+  POST   /api/physio/sessions/:id/sign
+  POST   /api/physio/sessions/:id/ai-soap     (AI Function 3)
+  GET    /api/physio/sessions/episode/:episodeId
+
+Progress Reviews:
+  POST   /api/physio/reviews
+  GET    /api/physio/reviews/:id
+  POST   /api/physio/reviews/ai-trajectory    (AI Function 4)
+  GET    /api/physio/reviews/episode/:episodeId
+
+Discharge:
+  POST   /api/physio/discharge
+  GET    /api/physio/discharge/:id
+  POST   /api/physio/discharge/:id/sign
+  POST   /api/physio/discharge/:id/send-letter
+
+HEP:
+  POST   /api/physio/hep
+  GET    /api/physio/hep/:id
+  PUT    /api/physio/hep/:id
+  POST   /api/physio/hep/:id/send
+  POST   /api/physio/hep/:id/pdf
+  POST   /api/physio/hep/ai-suggest           (AI Function 12)
+  POST   /api/physio/hep/compliance
+  GET    /api/physio/hep/compliance/:hepId
+
+IPD Orders and Protocols:
+  POST   /api/physio/ipd-orders
+  GET    /api/physio/ipd-orders/:admissionId
+  PUT    /api/physio/ipd-orders/:id/phase
+  POST   /api/physio/ipd-orders/:id/ai-protocol    (AI Function 5)
+  POST   /api/physio/ipd-orders/:id/phase-check    (AI Function 6)
+  POST   /api/physio/ipd-orders/:id/surgeon-alert  (AI Function 15)
+  GET    /api/physio/protocols
+  POST   /api/physio/protocols
+  GET    /api/physio/protocols/:id
+  PUT    /api/physio/protocols/:id
+  POST   /api/physio/protocols/:id/phases
+
+Outcome Scores:
+  POST   /api/physio/outcomes
+  GET    /api/physio/outcomes/episode/:episodeId
+  GET    /api/physio/outcomes/compare/:episodeId
+  POST   /api/physio/outcomes/ai-interpret         (AI Function 9)
+
+Exercise Library:
+  GET    /api/physio/exercises
+  POST   /api/physio/exercises
+  GET    /api/physio/exercises/:id
+  PUT    /api/physio/exercises/:id
+  GET    /api/physio/exercises/suggest              (AI Function 12)
+
+Appointments:
+  GET    /api/physio/appointments
+  POST   /api/physio/appointments
+  PUT    /api/physio/appointments/:id
+  POST   /api/physio/appointments/:id/cancel
+
+Reports:
+  GET    /api/physio/reports/summary
+  GET    /api/physio/reports/outcomes
+  GET    /api/physio/reports/attendance
+  GET    /api/physio/reports/ipd-rehab
+  GET    /api/physio/reports/hep-compliance
+  GET    /api/physio/reports/physio-performance
+  GET    /api/physio/reports/ai-weekly
+
+Public / Patient Portal (token-based, no HMIS login):
+  GET    /api/physio/public/hep/:token
+  POST   /api/physio/public/hep/:token/log
+  GET    /api/physio/public/appointments/:token
+  POST   /api/physio/public/feedback/:token
+
+════════════════════════════════════════════════
+SECTION 8 — RBAC PERMISSIONS
+════════════════════════════════════════════════
+
+Create and register these permissions:
+  physio.dashboard.view
+  physio.referral.create
+  physio.referral.manage
+  physio.assessment.create
+  physio.assessment.view
+  physio.plan.create
+  physio.session.create
+  physio.session.view
+  physio.discharge.create
+  physio.hep.create
+  physio.hep.view
+  physio.outcomes.record
+  physio.ipd.order.view
+  physio.ipd.order.create
+  physio.protocols.manage
+  physio.exercise_library.manage
+  physio.reports.view
+  physio.settings.manage
+  physio.module.toggle
+  physio.ai.configure
+
+Seed role-permission mappings:
+  super_admin:       all permissions
+  org_admin:         all except create/sign clinical records
+  branch_admin:      branch-scoped management + view
+  physiotherapist:   all clinical + own reports
+  physio_assistant:  session.view, assessment.view, hep.view
+  receptionist:      referral.create, appointments, dashboard
+  doctor (OPD/IPD):  referral.create, assessment.view (own patients),
+                     ipd.order.create
+
+════════════════════════════════════════════════
+SECTION 9 — CRON SCHEDULERS
+════════════════════════════════════════════════
+
+Create: /src/modules/physio/schedulers/physioScheduler.js
+
+All jobs check physio_module_enabled before running.
+
+  JOB 1: Daily 8:00 AM
+    Send appointment reminders T-24h and T-1h
+    Channels: SMS + WhatsApp
+
+  JOB 2: Daily midnight
+    AI Function 7: no-show risk scoring for next-day appointments
+    High risk (>70): extra WhatsApp + coordinator alert
+
+  JOB 3: Daily 7:00 AM
+    AI Function 8: HEP compliance monitor
+    Check all active HEP programs
+    Flag non-compliance to physio dashboard
+    Send motivational message to non-compliant patients
+
+  JOB 4: Daily midnight
+    Check for progress reviews due (sessions_completed % review_interval = 0)
+    Notify assigned physio: "Progress review due for [Patient]"
+
+  JOB 5: Sunday midnight
+    AI Function 16: population analytics
+    Generate weekly insights report
+
+  JOB 6: Monthly 1st day
+    Flag episodes with no session in 30 days as 'stale'
+    Notify physio and coordinator
+
+════════════════════════════════════════════════
+SECTION 10 — NOTIFICATIONS
+════════════════════════════════════════════════
+
+Integrate with existing HMIS notifications module.
+Register these notification event types:
+
+  physio_referral_created       → In-app         Physio dept
+  physio_appointment_booked     → SMS+WhatsApp    Patient
+  physio_reminder_24h           → WhatsApp        Patient
+  physio_reminder_1h            → WhatsApp        Patient
+  physio_session_cancelled      → SMS             Patient + Physio
+  physio_hep_sent               → WhatsApp        Patient (PDF link)
+  physio_hep_noncompliance      → WhatsApp        Patient (motivational)
+  physio_hep_alert              → In-app          Physiotherapist
+  physio_review_due             → In-app          Physiotherapist
+  physio_discharge_letter_sent  → Email           Referring doctor + Patient
+  physio_ai_soap_ready          → In-app          Physiotherapist
+  physio_noshow_risk_high       → In-app          Coordinator
+  physio_ipd_surgeon_alert      → In-app + SMS    Surgeon
+  physio_ipd_phase_approval     → In-app          Surgeon
+  physio_ipd_to_opd_transition  → WhatsApp+Email  Patient
+  physio_progress_report        → Email           Referring doctor (auto)
+  physio_plan_consent_required  → WhatsApp        Patient
+
+════════════════════════════════════════════════
+SECTION 11 — BILLING INTEGRATION
+════════════════════════════════════════════════
+
+Integrate with existing Billing module:
+  - Session types with configurable rates:
+      initial_assessment    (higher rate)
+      treatment_session     (standard rate, by duration)
+      progress_review       (standard)
+      discharge_assessment  (standard)
+      tele_physio_session   (VC rate if tele)
+  - Package pricing support (e.g., 10-session package)
+    Track sessions used vs package purchased
+  - IPD sessions billed differently (inpatient service charge)
+  - All session notes generate billing_item_id on sign
+  - GST applicable as per org billing settings
+
+════════════════════════════════════════════════
+SECTION 12 — SETTINGS MODULE INTEGRATION
+════════════════════════════════════════════════
+
+Integrate into:
+  HMIS Settings → Modules → Physiotherapy
+
+Include all sections:
+  Enable/Disable toggle
+  Branch configuration (enable per branch, physio-only branch type)
+  IPD Integration toggle + phase advancement default
+  General settings (session duration, grace period, review interval)
+  HEP portal enable
+  Session recording enable
+  Billing rates per session type
+  Outcome score configuration (enabled scores per specialty)
+  Rehabilitation protocol management
+  Exercise library management
+  All 16 AI feature toggles
+  Notification template management
+
+════════════════════════════════════════════════
+SECTION 13 — INTEGRATION POINTS
+════════════════════════════════════════════════
+
+Show file-level diff or additions needed for:
+
+  IPD module:
+    Add "Refer to Physiotherapy" button to bed record
+    Add IpdPhysioPanel (read-only) to bed record
+    Register physio.ipd.order.create permission for doctors
+
+  OPD module:
+    Add "Refer to Physiotherapy" link in OPD consultation form
+    Link to existing physiotherapy_referrals workflow
+
+  Billing module:
+    Register physio session types and rates
+    Handle package billing
+
+  Notifications module:
+    Register all physio_ notification event types
+
+  RBAC middleware:
+    Register all physio.* permissions
+    Seed role-permission mappings
+
+  Settings module:
+    Add Physiotherapy section under Modules
+    Link org_settings columns
+
+  Reports module:
+    Add Physiotherapy section to org reports dashboard
+
+  Sidebar / Navigation:
+    Add Physiotherapy menu items gated by physio.dashboard.view
+    Hide entirely if physio_module_enabled = false
+
+  Document Management:
+    Store: discharge letters, HEP PDFs, movement analysis videos,
+           signed session notes as documents linked to patient
+
+════════════════════════════════════════════════
+SECTION 14 — CODE OUTPUT REQUIREMENTS
+════════════════════════════════════════════════
+
+Generate these files and folders:
+
+Backend:
+  /src/modules/physio/
+    routes/              all API route files (one per resource group)
+    controllers/         all request handlers
+    services/            physioService.js, physioAiService.js,
+                         physioHepService.js, physioIpdService.js,
+                         physioReportService.js, physioBillingService.js
+    models/              all 18 physio_ model definitions
+    middleware/          physioFeatureGuard.js, physioPermissions.js
+    schedulers/          physioScheduler.js
+    validators/          all request validation schemas (Joi or Zod)
+    migrations/          all SQL migration files (numbered sequence)
+    seed/                rehab protocols seed, exercise library seed,
+                         outcome score MCID seed, RBAC permissions seed
+
+Frontend:
+  /client/src/modules/physio/
+    pages/               all 15 page files
+    components/          all 16 reusable component files
+    patient-portal/      PatientHepPortal, PatientProgressView
+    hooks/               usePhysioEpisode, usePhysioAi,
+                         useHepCompliance, useIpdOrder
+    api/                 physioApi.js (all Axios calls to /api/physio/*)
+    constants/           outcome scores config, body regions,
+                         exercise types, special tests lists
+
+Documentation:
+  README-physio-module.md     setup, env vars, seed instructions
+  INTEGRATION-GUIDE-physio.md exact changes needed in existing HMIS
+  AI-PIPELINE-PHYSIO.md       MedASR → MedGemma SOAP pipeline
+  IPD-INTEGRATION-GUIDE.md    how IPD referral and protocol system works
+  ENV-TEMPLATE-physio.md      all required environment variables
+
+════════════════════════════════════════════════
+EXECUTION PLAN — follow this order strictly
+════════════════════════════════════════════════
+
+Step 1: Inspect and summarise assumed existing HMIS structure
+Step 2: Propose complete folder/file plan for physio addon
+Step 3: Generate all 18 SQL migration files with seed data
+Step 4: Build physioAiService.js with all 16 AI functions
+Step 5: Build all backend routes, controllers, services, validators
+Step 6: Build cron schedulers (physioScheduler.js)
+Step 7: Build all React pages and reusable components
+Step 8: Build patient portal pages (HEP + progress portal)
+Step 9: Show integration diffs for IPD, OPD, Billing, Settings,
+        RBAC, Notifications, Reports, Sidebar, Document Management
+Step 10: Generate all README, integration, and AI pipeline guides
+
+Do not skip steps.
+Generate real working code scaffolding.
+All business logic in services, not controllers.
+Use TODO markers only where existing HMIS file references are unknown.
+Do not generate pseudocode — generate actual working code structure.
