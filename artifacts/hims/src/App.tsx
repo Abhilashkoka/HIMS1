@@ -42,6 +42,10 @@ import VcConsultationRoom from "@/pages/vc/VcConsultationRoom";
 import VcAiReview from "@/pages/vc/VcAiReview";
 import VcPostConsult from "@/pages/vc/VcPostConsult";
 import PhysioDashboard from "@/pages/physio/PhysioDashboard";
+import PhysioReferrals from "@/pages/physio/PhysioReferrals";
+import PhysioReferralDetail from "@/pages/physio/PhysioReferralDetail";
+import PhysioEpisodes from "@/pages/physio/PhysioEpisodes";
+import PhysioEpisodeDetail from "@/pages/physio/PhysioEpisodeDetail";
 import Consultation from "@/pages/Consultation";
 import Pathology from "@/pages/Pathology";
 import Radiology from "@/pages/Radiology";
@@ -184,6 +188,10 @@ function ProtectedRoutes() {
             <Route path="/vc/corporate" component={VcCorporatePlans} />
             <Route path="/vc/settings/ice-servers" component={VcIceServers} />
             <Route path="/physio" component={PhysioDashboard} />
+            <Route path="/physio/referrals" component={PhysioReferrals} />
+            <Route path="/physio/referrals/:id" component={PhysioReferralDetail} />
+            <Route path="/physio/episodes" component={PhysioEpisodes} />
+            <Route path="/physio/episodes/:id" component={PhysioEpisodeDetail} />
             <Route path="/finance" component={Finance} />
             <Route path="/financial-reports" component={FinancialReports} />
             <Route path="/blood-bank" component={BloodBank} />

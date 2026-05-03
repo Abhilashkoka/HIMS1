@@ -151,7 +151,14 @@ const navigation: NavItem[] = [
   // module in Settings → Modules. A follow-up task will register
   // `physio` in MODULE_REGISTRY so this entry hides automatically
   // (matching the VC pattern via STRICT_TOGGLE_MODULES).
-  { i18nKey: "nav.physio", name: "Physiotherapy", href: "/physio", icon: Activity },
+  {
+    i18nKey: "nav.physio", name: "Physiotherapy", href: "/physio", icon: Activity,
+    children: [
+      { i18nKey: "nav.physioDashboard", name: "Dashboard", href: "/physio" },
+      { i18nKey: "nav.physioReferrals", name: "Referrals", href: "/physio/referrals" },
+      { i18nKey: "nav.physioEpisodes", name: "Care Episodes", href: "/physio/episodes" },
+    ],
+  },
   { i18nKey: "nav.billing", name: "Billing", href: "/billing", icon: CreditCard },
   { i18nKey: "nav.finance", name: "Finance", href: "/finance", icon: Landmark },
   { i18nKey: "nav.financialReports", name: "Financial Reports", href: "/financial-reports", icon: BarChart3 },

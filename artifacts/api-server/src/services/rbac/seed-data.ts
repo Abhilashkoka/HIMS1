@@ -257,6 +257,47 @@ export const RBAC_STRUCTURE: SeedModule[] = [
   // that should see VC are wired up below in SYSTEM_ROLES_SEED via
   // grant_modules / grant_screens. The 16 vc.* permissions per spec
   // §9 are materialised as (screen × action) rows by the seed runner.
+  // Physiotherapy & Rehabilitation addon — opt-in, sold separately.
+  // Routes are gated by `requireRbac("physio", "<screen>", null, <action>)`.
+  // The dedicated `physiotherapist` role grants full module access; existing
+  // clinical roles (doctor, receptionist) are extended in-place via
+  // grant_screens further below.
+  { module_key: "physio", module_name: "Physiotherapy & Rehabilitation", icon: "🏋️", display_order: 14, screens: [
+    s("physio_dashboard", "Physio Dashboard", "/physio", 1, [
+      t("physio_queue", "Referral Queue", 1), t("physio_kpis", "KPIs", 2),
+    ]),
+    s("physio_referrals", "Referrals", "/physio/referrals", 2, [
+      t("physio_inbox", "Inbox", 1), t("physio_new_referral", "New Referral", 2),
+      t("physio_accept", "Accept & Assign", 3),
+    ]),
+    s("physio_episodes", "Care Episodes", "/physio/episodes", 3, [
+      t("physio_active", "Active", 1), t("physio_discharged", "Discharged", 2),
+    ]),
+    s("physio_assessments", "Assessments", "/physio/assessments", 4, [
+      t("physio_initial", "Initial", 1), t("physio_progress", "Progress", 2),
+    ]),
+    s("physio_plans", "Treatment Plans", "/physio/plans", 5, [
+      t("physio_plan_active", "Active", 1), t("physio_plan_consent", "Consent", 2),
+    ]),
+    s("physio_sessions", "Session Notes", "/physio/sessions", 6, [
+      t("physio_today_sessions", "Today", 1), t("physio_session_history", "History", 2),
+    ]),
+    s("physio_hep", "Home Exercise Programs", "/physio/hep", 7, [
+      t("physio_hep_active", "Active HEPs", 1), t("physio_hep_compliance", "Compliance", 2),
+    ]),
+    s("physio_ipd", "IPD Rehab Orders", "/physio/ipd-orders", 8, [
+      t("physio_ipd_active", "Active Orders", 1), t("physio_ipd_protocols", "Protocols", 2),
+    ]),
+    s("physio_exercises", "Exercise Library", "/physio/exercises", 9, [
+      t("physio_lib_browse", "Browse", 1), t("physio_lib_manage", "Manage", 2),
+    ]),
+    s("physio_reports", "Physio Reports", "/physio/reports", 10, [
+      t("physio_outcomes", "Outcomes", 1), t("physio_attendance", "Attendance", 2),
+    ]),
+    s("physio_settings", "Physio Settings", "/physio/settings", 11, [
+      t("physio_module", "Module Toggles", 1),
+    ]),
+  ]},
   { module_key: "vc", module_name: "Virtual Consultation", icon: "📹", display_order: 13, screens: [
     s("vc_dashboard", "VC Dashboard", "/vc", 1, [
       t("vc_today", "Today's Consults", 1), t("vc_kpis", "KPIs", 2), t("vc_alerts", "Alerts", 3),
@@ -410,6 +451,17 @@ export const SYSTEM_ROLES_SEED: SeedRole[] = [
   // grants are module-agnostic (`grant_all` / `grant_all_except`).
   { role_key: "vc_coordinator", role_name: "VC Coordinator", description: "End-to-end Virtual Consultation operations: slots, sessions, subscriptions, corporate plans.", is_system_role: true, color: "#0EA5E9",
     grant_modules: ["vc"], actions: ["view", "create", "edit", "approve", "export", "void", "configure"] },
+
+  // ── Physiotherapy & Rehabilitation addon roles ──
+  // Per spec §8: dedicated `physiotherapist` and `physio_assistant`
+  // roles. Existing clinical roles (doctor, receptionist) get tactical
+  // physio screens via grant_screens.physio above when the addon
+  // expands; super_admin / hospital_admin already inherit physio
+  // because their grants are module-agnostic.
+  { role_key: "physiotherapist", role_name: "Physiotherapist", description: "End-to-end physiotherapy clinician: referrals, episodes, assessments, plans, sessions, HEP, discharge.", is_system_role: true, color: "#10B981",
+    grant_modules: ["physio"], actions: ["view", "create", "edit", "approve", "export", "void", "configure"] },
+  { role_key: "physio_assistant", role_name: "Physio Assistant", description: "Read-only access to physio sessions, assessments and HEP for assistive support.", is_system_role: true, color: "#6EE7B7",
+    grant_screens: { physio: ["physio_sessions", "physio_assessments", "physio_hep"] }, actions: ["view"] },
 
   // VC overlays for existing clinical roles are NOT modeled as separate
   // roles — per spec §9, the existing `doctor` and `receptionist` roles

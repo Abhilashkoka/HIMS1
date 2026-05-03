@@ -88,6 +88,12 @@ async function runPhysioDdl(): Promise<void> {
     CREATE INDEX IF NOT EXISTS physio_referrals_org_branch_idx ON physio_referrals(org_id, branch_id);
     CREATE INDEX IF NOT EXISTS physio_referrals_patient_idx ON physio_referrals(patient_id);
     CREATE INDEX IF NOT EXISTS physio_referrals_status_idx ON physio_referrals(referral_status);
+    -- Per-org uniqueness on the auto-generated business identifier so
+    -- a concurrent-create race fails fast at the DB layer instead of
+    -- silently issuing duplicate PHR numbers (review #2 fix).
+    CREATE UNIQUE INDEX IF NOT EXISTS physio_referrals_org_number_uq
+      ON physio_referrals(org_id, referral_number)
+      WHERE referral_number IS NOT NULL;
   `);
 
   // ── physio_care_episodes ──
@@ -121,6 +127,9 @@ async function runPhysioDdl(): Promise<void> {
     CREATE INDEX IF NOT EXISTS physio_episodes_org_branch_idx ON physio_care_episodes(org_id, branch_id);
     CREATE INDEX IF NOT EXISTS physio_episodes_patient_idx ON physio_care_episodes(patient_id);
     CREATE INDEX IF NOT EXISTS physio_episodes_status_idx ON physio_care_episodes(episode_status);
+    CREATE UNIQUE INDEX IF NOT EXISTS physio_episodes_org_number_uq
+      ON physio_care_episodes(org_id, episode_number)
+      WHERE episode_number IS NOT NULL;
   `);
 
   // ── physio_initial_assessments ──

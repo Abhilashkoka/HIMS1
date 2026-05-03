@@ -613,8 +613,14 @@ router.post("/payments/intents", requireAuth, requireRbac("billing", null, null,
   }
 });
 
-router.get("/payments/intents/:id(\\d+)", requireAuth, requireRbac("billing", null, null, "view"), async (req, res): Promise<void> => {
-  const id = Number(req.params.id);
+// Note: keep the param plain `:id` (Express 5 / path-to-regexp v8 no
+// longer supports inline regex like `:id(\\d+)`). Non-numeric ids
+// (e.g. the literal `/intents/pending`) call `next("route")` so the
+// dedicated `/payments/intents/pending` listing handler below can match.
+router.get("/payments/intents/:id", requireAuth, requireRbac("billing", null, null, "view"), async (req, res, next): Promise<void> => {
+  const raw = String(req.params.id);
+  if (!/^\d+$/.test(raw)) { next("route"); return; }
+  const id = Number(raw);
   if (!Number.isFinite(id) || id <= 0) { res.status(400).json({ error: "invalid id" }); return; }
   const orgId = getOrgId(req);
   const scope = resolveRequestBranchScope(req);
