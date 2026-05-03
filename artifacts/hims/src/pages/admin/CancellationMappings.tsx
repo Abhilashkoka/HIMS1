@@ -230,37 +230,42 @@ export default function CancellationMappings() {
   });
 
   // Task #879 — admin-selectable trailing window for the per-mapping
-  // usage stats. The backend already accepts any 1–365 day window; the
-  // UI restricts to a small canonical set so the dropdown stays a
-  // glance-and-pick affordance and admins can spot recently-dead vs.
-  // seasonal mappings without typing a number. Stored in the URL
+  // usage stats. The backend accepts any 1–365 day window; the
+  // dropdown surfaces a small canonical set (7/30/90) for quick
+  // glance-and-pick use, plus a "Custom…" entry (Task #932) that
+  // reveals an inline number input so admins doing quarterly reviews
+  // ("last 180 days") or post-launch tuning ("just yesterday and
+  // today") aren't forced to edit the URL by hand. Stored in the URL
   // (`?usageDays=…`) so a chosen window survives reloads and can be
   // shared via copy-link, with localStorage as a fallback so the
   // *next* visit (bare URL) opens on the previously-picked window.
-  const USAGE_WINDOW_OPTIONS = [7, 30, 90] as const;
-  type UsageWindowDays = (typeof USAGE_WINDOW_OPTIONS)[number];
-  const DEFAULT_USAGE_WINDOW_DAYS: UsageWindowDays = 30;
+  const USAGE_WINDOW_PRESETS = [7, 30, 90] as const;
+  const MIN_USAGE_DAYS = 1;
+  const MAX_USAGE_DAYS = 365;
+  const DEFAULT_USAGE_WINDOW_DAYS = 30;
   const USAGE_WINDOW_LS_KEY = "hims.cancellationMappings.usageDays";
+  function isValidUsageDays(n: number): boolean {
+    return (
+      Number.isInteger(n) && n >= MIN_USAGE_DAYS && n <= MAX_USAGE_DAYS
+    );
+  }
   const search = useSearch();
   const [, navigate] = useLocation();
-  const usageDays = useMemo<UsageWindowDays>(() => {
+  const usageDays = useMemo<number>(() => {
     const fromUrl = Number(new URLSearchParams(search).get("usageDays"));
-    if ((USAGE_WINDOW_OPTIONS as readonly number[]).includes(fromUrl)) {
-      return fromUrl as UsageWindowDays;
-    }
+    if (isValidUsageDays(fromUrl)) return fromUrl;
     if (typeof window !== "undefined") {
       try {
         const ls = Number(window.localStorage.getItem(USAGE_WINDOW_LS_KEY));
-        if ((USAGE_WINDOW_OPTIONS as readonly number[]).includes(ls)) {
-          return ls as UsageWindowDays;
-        }
+        if (isValidUsageDays(ls)) return ls;
       } catch {
         /* localStorage disabled — fall through to default */
       }
     }
     return DEFAULT_USAGE_WINDOW_DAYS;
   }, [search]);
-  function setUsageDays(next: UsageWindowDays) {
+  function setUsageDays(next: number) {
+    if (!isValidUsageDays(next)) return;
     // Mirror to localStorage immediately so a bare next-visit honours
     // the picked window. URL stays the source of truth for the current
     // tab (shareable, survives back/forward).
@@ -281,6 +286,53 @@ export default function CancellationMappings() {
     navigate(qs ? `${window.location.pathname}?${qs}` : window.location.pathname, {
       replace: true,
     });
+  }
+  const isPresetUsageDays = (
+    USAGE_WINDOW_PRESETS as readonly number[]
+  ).includes(usageDays);
+  // `customMode` lets the admin reveal the inline input even when the
+  // current window happens to land on a preset (e.g. they had picked
+  // 30 and now want to type 45). Whenever the current window isn't a
+  // preset the input is shown unconditionally so the typed value is
+  // visible at a glance.
+  const [customUsageMode, setCustomUsageMode] = useState(
+    () => !isPresetUsageDays,
+  );
+  const [customUsageInput, setCustomUsageInput] = useState(() =>
+    String(usageDays),
+  );
+  const [customUsageError, setCustomUsageError] = useState<string | null>(
+    null,
+  );
+  const showCustomUsageInput = customUsageMode || !isPresetUsageDays;
+  function applyCustomUsageDays() {
+    const trimmed = customUsageInput.trim();
+    if (trimmed === "") {
+      setCustomUsageError(
+        `Enter a number between ${MIN_USAGE_DAYS} and ${MAX_USAGE_DAYS}.`,
+      );
+      return;
+    }
+    // Reject anything that isn't a clean integer literal — `Number`
+    // happily turns "30.5", "1e2", or " 30 " into a number, but the
+    // backend expects whole days and the task spec calls out
+    // non-integer input as invalid.
+    if (!/^-?\d+$/.test(trimmed)) {
+      setCustomUsageError("Enter a whole number (no decimals).");
+      return;
+    }
+    const n = Number(trimmed);
+    if (!isValidUsageDays(n)) {
+      setCustomUsageError(
+        `Window must be between ${MIN_USAGE_DAYS} and ${MAX_USAGE_DAYS} days.`,
+      );
+      return;
+    }
+    setCustomUsageError(null);
+    setUsageDays(n);
+    if ((USAGE_WINDOW_PRESETS as readonly number[]).includes(n)) {
+      setCustomUsageMode(false);
+    }
   }
 
   // Task #258 — per-mapping usage counts over the trailing window.
@@ -1988,26 +2040,41 @@ export default function CancellationMappings() {
                 Window
               </Label>
               <Select
-                value={String(usageDays)}
+                value={
+                  showCustomUsageInput ? "custom" : String(usageDays)
+                }
                 onValueChange={(v) => {
+                  if (v === "custom") {
+                    setCustomUsageMode(true);
+                    setCustomUsageInput(String(usageDays));
+                    setCustomUsageError(null);
+                    return;
+                  }
                   const n = Number(v);
                   if (
-                    (USAGE_WINDOW_OPTIONS as readonly number[]).includes(n)
+                    (USAGE_WINDOW_PRESETS as readonly number[]).includes(n)
                   ) {
-                    setUsageDays(n as UsageWindowDays);
+                    setCustomUsageMode(false);
+                    setCustomUsageError(null);
+                    setCustomUsageInput(String(n));
+                    setUsageDays(n);
                   }
                 }}
               >
                 <SelectTrigger
                   id="select-usage-window"
-                  className="h-8 w-[120px]"
+                  className="h-8 w-[140px]"
                   data-testid="select-usage-window"
                   aria-label="Usage window in days"
                 >
-                  <SelectValue />
+                  <SelectValue>
+                    {showCustomUsageInput
+                      ? `Custom (${usageDays}d)`
+                      : `Last ${usageDays} days`}
+                  </SelectValue>
                 </SelectTrigger>
                 <SelectContent>
-                  {USAGE_WINDOW_OPTIONS.map((d) => (
+                  {USAGE_WINDOW_PRESETS.map((d) => (
                     <SelectItem
                       key={d}
                       value={String(d)}
@@ -2016,8 +2083,63 @@ export default function CancellationMappings() {
                       Last {d} days
                     </SelectItem>
                   ))}
+                  <SelectItem
+                    value="custom"
+                    data-testid="select-usage-window-option-custom"
+                  >
+                    Custom…
+                  </SelectItem>
                 </SelectContent>
               </Select>
+              {showCustomUsageInput && (
+                <div className="flex flex-col gap-1">
+                  <div className="flex items-center gap-1">
+                    <Input
+                      type="number"
+                      inputMode="numeric"
+                      min={MIN_USAGE_DAYS}
+                      max={MAX_USAGE_DAYS}
+                      step={1}
+                      value={customUsageInput}
+                      onChange={(e) => {
+                        setCustomUsageInput(e.target.value);
+                        if (customUsageError) setCustomUsageError(null);
+                      }}
+                      onKeyDown={(e) => {
+                        if (e.key === "Enter") {
+                          e.preventDefault();
+                          applyCustomUsageDays();
+                        }
+                      }}
+                      className="h-8 w-[80px]"
+                      aria-label={`Custom usage window in days (${MIN_USAGE_DAYS}–${MAX_USAGE_DAYS})`}
+                      aria-invalid={customUsageError != null}
+                      data-testid="input-usage-window-custom"
+                    />
+                    <span className="text-xs text-muted-foreground">
+                      days
+                    </span>
+                    <Button
+                      type="button"
+                      size="sm"
+                      variant="secondary"
+                      className="h-8"
+                      onClick={applyCustomUsageDays}
+                      data-testid="button-usage-window-custom-apply"
+                    >
+                      Apply
+                    </Button>
+                  </div>
+                  {customUsageError && (
+                    <p
+                      className="text-xs text-destructive"
+                      data-testid="text-usage-window-custom-error"
+                    >
+                      {customUsageError}
+                    </p>
+                  )}
+                </div>
+              )}
             </div>
           </div>
         </CardHeader>
