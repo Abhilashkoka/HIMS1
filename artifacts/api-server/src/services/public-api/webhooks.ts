@@ -80,7 +80,7 @@ function collectRetiredEvents(
 // next REST poll.
 export const WEBHOOK_SUBSCRIPTIONS_CHANNEL = "webhook_subscriptions";
 
-export type WebhookSubscriptionAction = "created" | "updated" | "deleted";
+export type WebhookSubscriptionAction = "created" | "updated" | "deleted" | "purged";
 
 async function emitWebhookSubscriptionChange(opts: {
   orgId: number;
@@ -1689,6 +1689,59 @@ export async function deactivateSubscription(
     action: "deleted",
     actorUserId: actorUserId ?? null,
   }).catch((e) => console.error("[Webhooks] subscription push (deleted) failed:", e));
+  return true;
+}
+
+/**
+ * Hard-delete a subscription that has already been soft-deleted
+ * (active=false). Companion to `deactivateSubscription` — the soft
+ * delete leaves the row in place so admins can still see what was
+ * recently disabled, but eventually the row is just clutter and
+ * counts against the org's subscription totals. This purges the
+ * row; webhook_deliveries.subscription_id has ON DELETE CASCADE so
+ * the delivery history is removed in the same statement.
+ *
+ * Refuses to purge an active subscription — admins must disable
+ * first so a partner that's currently receiving events doesn't
+ * vanish without warning. Returns false (404 to the route) when
+ * the row doesn't exist, is out of branch scope, or is still
+ * active. Emits a `purged` SSE frame so peer admins on the same
+ * org refetch and see the row vanish.
+ */
+export async function hardDeleteSubscription(
+  orgId: number, id: number, branchScope?: number[] | null,
+  actorUserId?: number | null,
+): Promise<boolean> {
+  let row: { id: number; url: string; branch_id: number | null } | undefined;
+  if (branchScope === undefined || branchScope === null) {
+    const r = await db.execute(sql`
+      DELETE FROM webhook_subscriptions
+      WHERE id = ${id} AND org_id = ${orgId} AND active = false
+      RETURNING id, url, branch_id
+    `);
+    row = (r as unknown as { rows: Array<{ id: number; url: string; branch_id: number | null }> }).rows[0];
+  } else {
+    if (branchScope.length === 0) return false;
+    const ids = branchScope.map((n) => Number(n)).filter((n) => Number.isInteger(n) && n > 0);
+    if (ids.length === 0) return false;
+    const arrLit = `{${ids.join(",")}}`;
+    const r = await db.execute(sql`
+      DELETE FROM webhook_subscriptions
+      WHERE id = ${id} AND org_id = ${orgId} AND active = false
+        AND branch_id = ANY(${arrLit}::int[])
+      RETURNING id, url, branch_id
+    `);
+    row = (r as unknown as { rows: Array<{ id: number; url: string; branch_id: number | null }> }).rows[0];
+  }
+  if (!row) return false;
+  await emitWebhookSubscriptionChange({
+    orgId,
+    subscriptionId: Number(row.id),
+    branchId: row.branch_id,
+    url: row.url,
+    action: "purged",
+    actorUserId: actorUserId ?? null,
+  }).catch((e) => console.error("[Webhooks] subscription push (purged) failed:", e));
   return true;
 }
 

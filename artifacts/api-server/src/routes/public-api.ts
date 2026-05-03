@@ -38,6 +38,7 @@ import {
 } from "../services/public-api/api-keys";
 import {
   createSubscription, listSubscriptions, deactivateSubscription,
+  hardDeleteSubscription,
   updateSubscription,
   emitEvent, flushPending, bootstrapWebhooks, retryDelivery, retryDeliveriesBulk, getDelivery,
   getSubscription, listDeliveriesForSubscription, streamDeliveriesForSubscription,
@@ -2199,12 +2200,25 @@ router.delete(
     // by this handler if a future refactor reorders the registrations.
     if (!/^\d+$/.test(String(req.params.id))) { next(); return; }
     const scope = resolveRequestBranchScope(req);
+    // `?purge=true` switches this from soft-delete (active=false, the
+    // default since Task #323) to a hard-delete that also removes the
+    // delivery history. The service layer refuses to purge an active
+    // row — admins must disable first — so the partner can't vanish
+    // without warning. Realtime push uses a `purged` action so peers
+    // see the row drop from the table (Task #475).
+    const purgeRaw = req.query.purge;
+    const isPurge =
+      purgeRaw === "true" || purgeRaw === "1" || purgeRaw === "yes";
     // Pass the actor through so the realtime push (Task #323) can carry
     // the deleter's user id — peer admins' SSE handlers filter the
     // actor out so the deleter doesn't toast their own click.
-    const ok = await deactivateSubscription(
-      orgIdOf(req), Number(req.params.id), scope, userIdOf(req),
-    );
+    const ok = isPurge
+      ? await hardDeleteSubscription(
+          orgIdOf(req), Number(req.params.id), scope, userIdOf(req),
+        )
+      : await deactivateSubscription(
+          orgIdOf(req), Number(req.params.id), scope, userIdOf(req),
+        );
     if (!ok) { res.status(404).json({ error: "not_found" }); return; }
     res.json({ ok: true });
   }

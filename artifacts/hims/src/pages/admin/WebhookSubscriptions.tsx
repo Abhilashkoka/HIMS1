@@ -3708,7 +3708,7 @@ export default function WebhookSubscriptions() {
   // to a subscription's URL / event types / active flag, not just
   // creates and deletes. The same SSE channel carries the new event
   // type; the row highlight + toast fork on the action below.
-  type SubscriptionChangeAction = "created" | "updated" | "deleted";
+  type SubscriptionChangeAction = "created" | "updated" | "deleted" | "purged";
   const [recentlyChangedSubs, setRecentlyChangedSubs] = useState<
     Map<number, SubscriptionChangeAction>
   >(() => new Map());
@@ -3773,6 +3773,8 @@ export default function WebhookSubscriptions() {
         const action: SubscriptionChangeAction =
           data.action === "deleted"
             ? "deleted"
+            : data.action === "purged"
+            ? "purged"
             : data.action === "updated"
             ? "updated"
             : "created";
@@ -3798,12 +3800,16 @@ export default function WebhookSubscriptions() {
           title:
             action === "deleted"
               ? "Subscription removed"
+              : action === "purged"
+              ? "Subscription permanently removed"
               : action === "updated"
               ? "Subscription updated"
               : "New subscription added",
           description:
             action === "deleted"
               ? `${who} disabled the subscription${urlSnippet ? ` for ${urlSnippet}` : ""}.`
+              : action === "purged"
+              ? `${who} permanently deleted the subscription${urlSnippet ? ` for ${urlSnippet}` : ""} and its delivery history.`
               : action === "updated"
               ? `${who} edited the subscription${urlSnippet ? ` for ${urlSnippet}` : ""}.`
               : `${who} added a new subscription${urlSnippet ? ` for ${urlSnippet}` : ""}.`,
@@ -10174,6 +10180,36 @@ export default function WebhookSubscriptions() {
     onError: (e: Error) => toast({ title: "Failed to re-enable", description: e.message, variant: "destructive" }),
   });
 
+  // Task #475 — hard-delete a soft-deleted (active=false) subscription.
+  // Companion to `remove` above (which only flips active=false).
+  // Server refuses to purge an active row, so the per-row affordance is
+  // gated to disabled rows in the table render. The confirmation
+  // dialog state below holds the row pending confirmation; clearing
+  // it on success/error closes the dialog.
+  const [purgeTarget, setPurgeTarget] = useState<Subscription | null>(null);
+  const purge = useMutation({
+    mutationFn: (id: number) =>
+      jsonFetch<{ ok: true }>(`/public-api/webhooks/${id}?purge=true`, {
+        method: "DELETE",
+      }),
+    onSuccess: () => {
+      qc.invalidateQueries({ queryKey: ["public-api-webhooks"] });
+      setPurgeTarget(null);
+      toast({
+        title: "Subscription permanently removed",
+        description: "The subscription and its delivery history have been deleted.",
+      });
+    },
+    onError: (e: Error) => {
+      setPurgeTarget(null);
+      toast({
+        title: "Failed to remove permanently",
+        description: e.message,
+        variant: "destructive",
+      });
+    },
+  });
+
   // Server now applies the storage (bytes/rows) sort and threshold
   // filters (see listSubscriptions). `rawSubs` is the post-filter
   // page slice the partner returned; `subsTotal` is the pre-filter
@@ -15835,6 +15871,11 @@ export default function WebhookSubscriptions() {
                     const recentChange = recentlyChangedSubs.get(s.id);
                     const rowHighlight = recentChange === "deleted"
                       ? "bg-red-50 dark:bg-red-950/40 transition-colors"
+                      : recentChange === "purged"
+                      // Purges (Task #475) reuse the red tint used for
+                      // disable — the row is about to vanish on the
+                      // next refetch so the colour only flashes briefly.
+                      ? "bg-red-50 dark:bg-red-950/40 transition-colors"
                       : recentChange === "created"
                       ? "bg-emerald-50 dark:bg-emerald-950/40 transition-colors"
                       : recentChange === "updated"
@@ -15965,19 +16006,42 @@ export default function WebhookSubscriptions() {
                               // would mint a new id + secret and
                               // orphan its delivery history; PATCHing
                               // active=true reuses the existing row.
-                              <Button
-                                size="sm"
-                                variant="ghost"
-                                onClick={() => reactivate.mutate(s.id)}
-                                disabled={
-                                  reactivate.isPending
-                                  && reactivate.variables === s.id
-                                }
-                                title="Re-enable this subscription so it starts delivering events again."
-                                data-testid={`button-reactivate-webhook-${s.id}`}
-                              >
-                                <RotateCcw className="h-4 w-4" />
-                              </Button>
+                              //
+                              // Task #475 also adds a "Remove
+                              // permanently" affordance next to it
+                              // for admins who want to purge the row
+                              // (and its delivery history) instead of
+                              // re-enabling — the soft-delete Trash
+                              // button is intentionally not rendered
+                              // for disabled rows (it would no-op).
+                              <>
+                                <Button
+                                  size="sm"
+                                  variant="ghost"
+                                  onClick={() => reactivate.mutate(s.id)}
+                                  disabled={
+                                    reactivate.isPending
+                                    && reactivate.variables === s.id
+                                  }
+                                  title="Re-enable this subscription so it starts delivering events again."
+                                  data-testid={`button-reactivate-webhook-${s.id}`}
+                                >
+                                  <RotateCcw className="h-4 w-4" />
+                                </Button>
+                                <Button
+                                  size="sm"
+                                  variant="ghost"
+                                  onClick={() => setPurgeTarget(s)}
+                                  disabled={
+                                    purge.isPending && purge.variables === s.id
+                                  }
+                                  title="Permanently delete this disabled subscription and its delivery history."
+                                  data-testid={`button-purge-webhook-${s.id}`}
+                                  className="text-destructive hover:text-destructive"
+                                >
+                                  Remove permanently
+                                </Button>
+                              </>
                             ) : (
                               <Button
                                 size="sm"
@@ -16070,6 +16134,56 @@ export default function WebhookSubscriptions() {
             </div>
           )}
         </CardContent>
+        {/* Task #475 — confirmation gate for the per-row
+            "Remove permanently" affordance on disabled rows.
+            Hard-deletes the subscription and its delivery
+            history; the soft-delete Trash button uses an
+            inline mutation, but a purge is irreversible so it
+            requires explicit confirmation. */}
+        <AlertDialog
+          open={purgeTarget !== null}
+          onOpenChange={(open) => {
+            if (purge.isPending) return;
+            if (!open) setPurgeTarget(null);
+          }}
+        >
+          <AlertDialogContent
+            data-testid="dialog-confirm-purge-webhook"
+          >
+            <AlertDialogHeader>
+              <AlertDialogTitle>
+                Permanently remove this subscription?
+              </AlertDialogTitle>
+              <AlertDialogDescription
+                data-testid="text-confirm-purge-webhook-description"
+              >
+                {purgeTarget
+                  ? `The subscription for ${purgeTarget.url} and all of its delivery history will be deleted forever. This cannot be undone.`
+                  : ""}
+              </AlertDialogDescription>
+            </AlertDialogHeader>
+            <AlertDialogFooter>
+              <AlertDialogCancel
+                disabled={purge.isPending}
+                data-testid="button-cancel-purge-webhook"
+              >
+                Cancel
+              </AlertDialogCancel>
+              <AlertDialogAction
+                onClick={(e) => {
+                  e.preventDefault();
+                  if (!purgeTarget) return;
+                  purge.mutate(purgeTarget.id);
+                }}
+                disabled={purge.isPending}
+                data-testid="button-confirm-purge-webhook"
+                className="bg-destructive text-destructive-foreground hover:bg-destructive/90"
+              >
+                {purge.isPending ? "Removing…" : "Yes, remove forever"}
+              </AlertDialogAction>
+            </AlertDialogFooter>
+          </AlertDialogContent>
+        </AlertDialog>
       </Card>
 
       {/* Task #461 — bulk "notify on hide" pane. Lists every shared
