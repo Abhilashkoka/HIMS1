@@ -1014,4 +1014,9 @@ router.get(
   },
 );
 
+// Task #962 — corporate enrollment + HR portal endpoints. They share
+// the same IP / token rate-limiter stack mounted above for `/public/vc`.
+import corporatePublicRouter from "./vc/corporate-public";
+router.use(corporatePublicRouter);
+
 export default router;

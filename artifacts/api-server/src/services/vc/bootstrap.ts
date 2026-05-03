@@ -619,6 +619,17 @@ async function runVcDdl(): Promise<void> {
     CREATE UNIQUE INDEX IF NOT EXISTS vc_corp_contract_uq ON vc_corporate_plans(org_id, contract_code);
     CREATE INDEX IF NOT EXISTS vc_corp_hr_email_idx ON vc_corporate_plans(hr_portal_admin_email);
     CREATE INDEX IF NOT EXISTS vc_corp_org_idx ON vc_corporate_plans(org_id);
+    -- Task #962: HR portal + employee self-enrollment columns. Older
+    -- deployments bootstrapped before these existed; ADD COLUMN IF
+    -- NOT EXISTS keeps the upgrade path idempotent.
+    ALTER TABLE vc_corporate_plans ADD COLUMN IF NOT EXISTS company_code VARCHAR(30);
+    ALTER TABLE vc_corporate_plans ADD COLUMN IF NOT EXISTS hr_portal_token VARCHAR(80);
+    ALTER TABLE vc_corporate_plans ADD COLUMN IF NOT EXISTS seats_purchased INTEGER NOT NULL DEFAULT 0;
+    ALTER TABLE vc_corporate_plans ADD COLUMN IF NOT EXISTS per_seat_price NUMERIC(10,2);
+    ALTER TABLE vc_corporate_plans ADD COLUMN IF NOT EXISTS gst_percent NUMERIC(5,2) NOT NULL DEFAULT 18;
+    ALTER TABLE vc_corporate_plans ADD COLUMN IF NOT EXISTS crm_account_id INTEGER;
+    CREATE UNIQUE INDEX IF NOT EXISTS vc_corp_company_code_uq ON vc_corporate_plans(company_code);
+    CREATE UNIQUE INDEX IF NOT EXISTS vc_corp_hr_token_uq ON vc_corporate_plans(hr_portal_token);
   `);
 
   await db.execute(sql`

@@ -46,12 +46,26 @@ export const vcCorporatePlansTable = pgTable("vc_corporate_plans", {
   hrPortalAdminEmail: varchar("hr_portal_admin_email", { length: 200 }),
   hrPortalPasswordHash: varchar("hr_portal_password_hash", { length: 255 }),
   hrPortalLastLoginAt: timestamp("hr_portal_last_login_at", { withTimezone: true }),
+  /** Public join code shared with employees (e.g. ACME-HR-7K2P9). */
+  companyCode: varchar("company_code", { length: 30 }),
+  /** Long-lived rotatable token for the HR portal URL (`/vc/hr/:companyToken`). */
+  hrPortalToken: varchar("hr_portal_token", { length: 80 }),
+  /** Total seats purchased (cap on enrolled employees). */
+  seatsPurchased: integer("seats_purchased").notNull().default(0),
+  /** Per-seat monthly price, used to compute the consolidated invoice base fee. */
+  perSeatPrice: numeric("per_seat_price", { precision: 10, scale: 2 }),
+  /** GST percent applied to the consolidated invoice (default 18% in IN). */
+  gstPercent: numeric("gst_percent", { precision: 5, scale: 2 }).notNull().default("18"),
+  /** Optional CRM account this corporate plan is bound to. Used by AI Function 13 to file utilisation tasks. */
+  crmAccountId: integer("crm_account_id"),
   createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
   updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
 }, (t) => ({
   contractUq: uniqueIndex("vc_corp_contract_uq").on(t.orgId, t.contractCode),
   hrEmailIdx: index("vc_corp_hr_email_idx").on(t.hrPortalAdminEmail),
   orgIdx: index("vc_corp_org_idx").on(t.orgId),
+  companyCodeUq: uniqueIndex("vc_corp_company_code_uq").on(t.companyCode),
+  hrTokenUq: uniqueIndex("vc_corp_hr_token_uq").on(t.hrPortalToken),
 }));
 
 /**

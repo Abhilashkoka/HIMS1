@@ -9,6 +9,7 @@ import consentRouter from "./consent";
 import subscriptionPlansRouter from "./subscription-plans";
 import subscriptionsRouter from "./subscriptions";
 import sessionsRouter from "./sessions";
+import corporatePlansRouter from "./corporate-plans";
 import { ensureVcTables } from "../../services/vc/bootstrap";
 
 /**
@@ -45,5 +46,6 @@ router.use(appointmentsRouter);
 router.use(subscriptionPlansRouter);
 router.use(subscriptionsRouter);
 router.use(sessionsRouter);
+router.use(corporatePlansRouter);
 
 export default router;

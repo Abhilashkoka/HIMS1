@@ -73,6 +73,7 @@ import VcConsentForm from "@/pages/vc-portal/ConsentForm";
 import VcOtpVerify from "@/pages/vc-portal/OtpVerify";
 import VcWaitingRoomLanding from "@/pages/vc-portal/WaitingRoomLanding";
 import VcFeedbackForm from "@/pages/vc-portal/FeedbackForm";
+import VcHrPortal from "@/pages/vc-portal/HrPortal";
 import CrmLeads from "@/pages/crm/Leads";
 import CrmAccounts from "@/pages/crm/Accounts";
 import CrmAccountDetail from "@/pages/crm/AccountDetail";
@@ -224,6 +225,7 @@ function AppRoutes() {
       <Route path="/vc/otp/:token" component={VcOtpVerify} />
       <Route path="/vc/waiting-room/:token" component={VcWaitingRoomLanding} />
       <Route path="/vc/feedback/:token" component={VcFeedbackForm} />
+      <Route path="/vc/hr/:companyToken" component={VcHrPortal} />
       <Route>
         <ProtectedRoutes />
       </Route>
