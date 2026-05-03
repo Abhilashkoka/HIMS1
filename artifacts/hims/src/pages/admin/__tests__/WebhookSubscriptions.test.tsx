@@ -1230,13 +1230,13 @@ describe("WebhookSubscriptions retention staleness", () => {
     // the inner URL text is unchanged. The inner span keeps the
     // legacy `text-retention-top-bytes-url-<id>` testid so any other
     // assertion that relied on the URL text still matches.
-    const firstLink = await screen.findByTestId("link-retention-top-bytes-url-4242");
+    const firstLink = await screen.findByTestId("link-retention-top-bytes-row-4242");
     expect(firstLink).toHaveAttribute("href", "/admin/webhooks/4242");
     expect(
       within(firstLink).getByTestId("text-retention-top-bytes-url-4242"),
     ).toHaveTextContent("https://hooks.example.com/loud-integration");
 
-    const secondLink = screen.getByTestId("link-retention-top-bytes-url-99");
+    const secondLink = screen.getByTestId("link-retention-top-bytes-row-99");
     expect(secondLink).toHaveAttribute("href", "/admin/webhooks/99");
     expect(
       within(secondLink).getByTestId("text-retention-top-bytes-url-99"),

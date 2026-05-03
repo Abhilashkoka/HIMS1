@@ -11565,49 +11565,45 @@ export default function WebhookSubscriptions() {
                   {topBytesHeldQuery.data.rows.map((r) => (
                     <li
                       key={r.id}
-                      className="flex items-baseline justify-between gap-3 border-b border-amber-100 pb-1.5 last:border-b-0 last:pb-0 dark:border-amber-900"
+                      className="border-b border-amber-100 last:border-b-0 dark:border-amber-900"
                       data-testid={`row-retention-top-bytes-held-${r.id}`}
                     >
-                      <div className="min-w-0 flex-1">
-                        {/* Task #881 — make the URL itself a link to
-                            the subscription detail page so admins can
-                            jump straight from the noisiest panel to
-                            the offending integration without copying
-                            the URL into the table filter. Uses the
-                            subscription id already returned by
-                            /top-bytes-held so no extra request fires. */}
-                        <Link
-                          href={`/admin/webhooks/${r.id}`}
-                          className="block truncate font-mono text-xs text-primary underline-offset-2 hover:underline focus-visible:underline focus-visible:outline-none"
-                          data-testid={`link-retention-top-bytes-url-${r.id}`}
-                          title={`Open subscription · ${r.url}`}
-                        >
-                          <span data-testid={`text-retention-top-bytes-url-${r.id}`}>
-                            {r.url}
-                          </span>
-                        </Link>
-                        <div className="text-[11px] text-muted-foreground tabular-nums">
-                          {r.deliveryRows.toLocaleString()} delivery
-                          {r.deliveryRows === 1 ? "" : "s"}
-                          {r.lastDeliveryAt ? (
-                            <>
-                              {" "}· last delivery{" "}
-                              <span
-                                data-testid={`text-retention-top-bytes-last-${r.id}`}
-                                title={new Date(r.lastDeliveryAt).toLocaleString()}
-                              >
-                                {new Date(r.lastDeliveryAt).toLocaleString()}
-                              </span>
-                            </>
-                          ) : null}
-                        </div>
-                      </div>
-                      <div
-                        className="shrink-0 text-sm font-semibold tabular-nums text-amber-900 dark:text-amber-200"
-                        data-testid={`text-retention-top-bytes-amount-${r.id}`}
+                      <Link
+                        href={`/admin/webhooks/${r.id}`}
+                        className="group -mx-1 flex items-baseline justify-between gap-3 rounded px-1 pb-1.5 hover:bg-amber-100/60 focus-visible:bg-amber-100/60 focus-visible:outline-none dark:hover:bg-amber-900/40 dark:focus-visible:bg-amber-900/40"
+                        data-testid={`link-retention-top-bytes-row-${r.id}`}
+                        title={`Open subscription · ${r.url}`}
                       >
-                        ~{formatBytes(r.bytesHeld)}
-                      </div>
+                        <div className="min-w-0 flex-1">
+                          <div
+                            className="block truncate font-mono text-xs text-primary underline-offset-2 group-hover:underline"
+                            data-testid={`text-retention-top-bytes-url-${r.id}`}
+                          >
+                            {r.url}
+                          </div>
+                          <div className="text-[11px] text-muted-foreground tabular-nums">
+                            {r.deliveryRows.toLocaleString()} delivery
+                            {r.deliveryRows === 1 ? "" : "s"}
+                            {r.lastDeliveryAt ? (
+                              <>
+                                {" "}· last delivery{" "}
+                                <span
+                                  data-testid={`text-retention-top-bytes-last-${r.id}`}
+                                  title={new Date(r.lastDeliveryAt).toLocaleString()}
+                                >
+                                  {new Date(r.lastDeliveryAt).toLocaleString()}
+                                </span>
+                              </>
+                            ) : null}
+                          </div>
+                        </div>
+                        <div
+                          className="shrink-0 text-sm font-semibold tabular-nums text-amber-900 dark:text-amber-200"
+                          data-testid={`text-retention-top-bytes-amount-${r.id}`}
+                        >
+                          ~{formatBytes(r.bytesHeld)}
+                        </div>
+                      </Link>
                     </li>
                   ))}
                 </ol>
