@@ -31,6 +31,10 @@ const TABLE = "webhook_saved_views";
 
 let bootstrapped = false;
 
+export function __resetSavedViewsBootstrapForTests(): void {
+  bootstrapped = false;
+}
+
 /**
  * Ensure the canonical per-row `webhook_saved_views` table exists.
  */
@@ -93,6 +97,24 @@ export async function bootstrapSavedViews(): Promise<void> {
     -- correctly.
     ALTER TABLE webhook_shared_view_events
       ADD COLUMN IF NOT EXISTS snapshot_is_backfilled BOOLEAN NOT NULL DEFAULT false;
+    ALTER TABLE webhook_shared_view_events
+      ADD COLUMN IF NOT EXISTS hide_reason TEXT;
+    DO $$
+    BEGIN
+      IF NOT EXISTS (
+        SELECT 1 FROM information_schema.columns
+         WHERE table_name = 'webhook_shared_view_events'
+           AND column_name = 'notified_at'
+      ) THEN
+        ALTER TABLE webhook_shared_view_events ADD COLUMN notified_at TIMESTAMPTZ;
+        -- Backfill: any pre-existing hidden_by rows are considered
+        -- already-handled so the digest does not flood authors with
+        -- stale notifications on first run after deploy.
+        UPDATE webhook_shared_view_events
+           SET notified_at = NOW()
+         WHERE action = 'hidden_by' AND notified_at IS NULL;
+      END IF;
+    END$$;
     CREATE INDEX IF NOT EXISTS webhook_shared_view_events_org_idx
       ON webhook_shared_view_events (org_id, created_at DESC);
     CREATE INDEX IF NOT EXISTS webhook_shared_view_events_target_idx
@@ -932,6 +954,10 @@ export async function setSharedViewPref(opts: {
         viewName: name,
         action: "hidden_by",
         targetUserId: authorUserId,
+        hideReason:
+          typeof hideReason === "string" && hideReason.length > 0
+            ? hideReason
+            : null,
       });
     } catch (e) {
       console.error(
@@ -2409,6 +2435,38 @@ export interface SharedViewEvent {
   // this null so the audit history panel and the per-user toast
   // pipeline keep behaving exactly as before.
   targetUserId: number | null;
+  // Hider's one-line rationale (Task #451) captured at the
+  // moment of a `hidden_by` event. NULL on non-`hidden_by` rows and on
+  // hidden_by rows where the hider skipped the textarea.
+  hideReason: string | null;
+  // Pre-rendered body line for the chip-author
+  // hide-notification ("<name>: <reason>" or "<name>: no reason given"
+  // when the hider skipped the textarea). Populated only for
+  // `hidden_by` rows; NULL otherwise so non-notification consumers can
+  // ignore the field.
+  hideNotificationBody: string | null;
+}
+
+// Format a single hider entry for the chip-author hide-notification
+// body: "<name>: <reason>" or "<name>: no reason given" when reason
+// is null/empty.
+export function renderHideNotificationLine(
+  hider: { name: string | null; reason: string | null },
+): string {
+  const name = hider.name && hider.name.length > 0 ? hider.name : "Unknown user";
+  const reason =
+    typeof hider.reason === "string" && hider.reason.length > 0
+      ? hider.reason
+      : "no reason given";
+  return `${name}: ${reason}`;
+}
+
+// Render the hide-notification body for one or more new hiders, one
+// "<name>: <reason>" line each (or "<name>: no reason given").
+export function renderHideNotificationBody(
+  hiders: ReadonlyArray<{ name: string | null; reason: string | null }>,
+): string {
+  return hiders.map(renderHideNotificationLine).join("\n");
 }
 
 // ─── Shared-view event retention ─────────────────────────────────────
@@ -2910,6 +2968,9 @@ export async function recordSharedViewEvent(opts: {
   // heads-up so a peer admin's hide quietly notifies the chip's
   // author without spamming the rest of the org.
   targetUserId?: number | null;
+  // Hider's rationale; only stored on `hidden_by` rows.
+  // Route layer trims+caps before passing it through.
+  hideReason?: string | null;
 }): Promise<void> {
   await bootstrapSavedViews();
   const { orgId, actorUserId, viewName, action } = opts;
@@ -2917,6 +2978,12 @@ export async function recordSharedViewEvent(opts: {
   const targetUserId =
     typeof opts.targetUserId === "number" && Number.isFinite(opts.targetUserId)
       ? opts.targetUserId
+      : null;
+  const hideReason: string | null =
+    action === "hidden_by"
+    && typeof opts.hideReason === "string"
+    && opts.hideReason.length > 0
+      ? opts.hideReason
       : null;
   const nameRow = await db.execute(sql`
     SELECT full_name FROM auth_users WHERE id = ${actorUserId} LIMIT 1
@@ -2938,10 +3005,10 @@ export async function recordSharedViewEvent(opts: {
   const inserted = await db.execute(sql`
     INSERT INTO webhook_shared_view_events
       (org_id, actor_user_id, actor_name, view_name, action, filters_snapshot,
-       target_user_id, snapshot_is_backfilled)
+       target_user_id, snapshot_is_backfilled, hide_reason)
     VALUES
       (${orgId}, ${actorUserId}, ${actorName}, ${viewName}, ${action},
-       ${snapshotJson}::jsonb, ${targetUserId}, false)
+       ${snapshotJson}::jsonb, ${targetUserId}, false, ${hideReason})
     RETURNING id
   `);
   const eventId = Number(
@@ -2970,6 +3037,7 @@ export async function recordSharedViewEvent(opts: {
     // write above without an extra round-trip.
     snapshotIsBackfilled: false,
     targetUserId,
+    hideReason,
   });
 }
 
@@ -3116,7 +3184,8 @@ export async function listSharedViewEvents(opts: {
       : sql``;
   const rows = await db.execute(sql`
     SELECT id, actor_user_id, actor_name, view_name, action, created_at,
-           filters_snapshot, target_user_id, snapshot_is_backfilled
+           filters_snapshot, target_user_id, snapshot_is_backfilled,
+           hide_reason
     FROM webhook_shared_view_events
     WHERE org_id = ${orgId}
       ${excludeSql}
@@ -3137,6 +3206,7 @@ export async function listSharedViewEvents(opts: {
     filters_snapshot: SharedViewEventSnapshot | string | null;
     target_user_id: number | null;
     snapshot_is_backfilled: boolean | null;
+    hide_reason: string | null;
   }> }).rows;
   const events = list
     .map((r) => {
@@ -3147,6 +3217,14 @@ export async function listSharedViewEvents(opts: {
       // doesn't render an "approximated" badge on a row that has no
       // summary line in the first place.
       const parsedSnapshot = parseSnapshot(r.filters_snapshot);
+      const hideReason =
+        typeof r.hide_reason === "string" && r.hide_reason.length > 0
+          ? r.hide_reason
+          : null;
+      const hideNotificationBody =
+        r.action === "hidden_by"
+          ? renderHideNotificationLine({ name: r.actor_name, reason: hideReason })
+          : null;
       return {
         id: Number(r.id),
         actorUserId: Number(r.actor_user_id),
@@ -3170,6 +3248,10 @@ export async function listSharedViewEvents(opts: {
         snapshotIsBackfilled:
           parsedSnapshot !== null && r.snapshot_is_backfilled === true,
         targetUserId: r.target_user_id != null ? Number(r.target_user_id) : null,
+        // hider's rationale (Task #451). Only populated on
+        // `hidden_by` rows by construction.
+        hideReason,
+        hideNotificationBody,
       };
     })
     .sort((a, b) => a.id - b.id);
@@ -3272,7 +3354,8 @@ export async function* streamSharedViewEvents(opts: {
     const beforeSql = beforeId !== null ? sql`AND id < ${beforeId}` : sql``;
     const rows = await db.execute(sql`
       SELECT id, actor_user_id, actor_name, view_name, action, created_at,
-             filters_snapshot, target_user_id, snapshot_is_backfilled
+             filters_snapshot, target_user_id, snapshot_is_backfilled,
+             hide_reason
       FROM webhook_shared_view_events
       WHERE org_id = ${orgId}
         ${excludeSql}
@@ -3292,6 +3375,7 @@ export async function* streamSharedViewEvents(opts: {
       filters_snapshot: SharedViewEventSnapshot | string | null;
       target_user_id: number | null;
       snapshot_is_backfilled: boolean | null;
+      hide_reason: string | null;
     }> }).rows;
     if (list.length === 0) break;
     const events: SharedViewEvent[] = list.map((r) => {
@@ -3300,6 +3384,14 @@ export async function* streamSharedViewEvents(opts: {
       // snapshot, so a row whose JSONB collapsed to null surfaces as
       // `snapshotIsBackfilled: false` regardless of the column value.
       const parsedSnapshot = parseSnapshot(r.filters_snapshot);
+      const hideReason =
+        typeof r.hide_reason === "string" && r.hide_reason.length > 0
+          ? r.hide_reason
+          : null;
+      const hideNotificationBody =
+        r.action === "hidden_by"
+          ? renderHideNotificationLine({ name: r.actor_name, reason: hideReason })
+          : null;
       return {
         id: Number(r.id),
         actorUserId: Number(r.actor_user_id),
@@ -3319,6 +3411,9 @@ export async function* streamSharedViewEvents(opts: {
         snapshotIsBackfilled:
           parsedSnapshot !== null && r.snapshot_is_backfilled === true,
         targetUserId: r.target_user_id != null ? Number(r.target_user_id) : null,
+        // see `listSharedViewEvents` for hideReason / hideNotificationBody.
+        hideReason,
+        hideNotificationBody,
       };
     });
     yield events;

@@ -21,6 +21,7 @@ import {
   startSharedViewEventsPurger,
   startSharedViewPresenceSweeper,
 } from "./services/public-api/saved-views";
+import { startSharedViewHideDigestScheduler } from "./services/public-api/saved-views-hide-digest";
 import { startUndoStagingJanitor } from "./services/public-api/undo-staging-janitor";
 import { shutdownPresenceBus } from "./realtime/presenceBus";
 
@@ -37,6 +38,7 @@ startWebhookFlusher();
 startWebhookDeliveryBodyPurger();
 startSharedViewEventsPurger();
 startSharedViewPresenceSweeper();
+startSharedViewHideDigestScheduler();
 // Task #675: single shared janitor that periodically deletes expired
 // rows from BOTH undo-staging tables on the WebhookSubscriptions page
 // (`webhook_default_view_undo_staging` + `webhook_shared_view_unhide_undo_staging`).

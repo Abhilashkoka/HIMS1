@@ -116,6 +116,8 @@ interface SharedViewEventRow {
   action: "updated" | "deleted" | "hidden_by";
   createdAt: string;
   targetUserId: number | null;
+  hideReason: string | null;
+  hideNotificationBody: string | null;
 }
 interface SavedViewRow {
   name: string;
@@ -142,11 +144,18 @@ async function listSavedViewsFor(token: string): Promise<SavedViewRow[]> {
   return r.body.rows as SavedViewRow[];
 }
 
-async function setHidden(token: string, name: string, hidden: boolean) {
+async function setHidden(
+  token: string,
+  name: string,
+  hidden: boolean,
+  hideReason?: string | null,
+) {
+  const body: { hidden: boolean; hideReason?: string | null } = { hidden };
+  if (hideReason !== undefined) body.hideReason = hideReason;
   const r = await request()
     .put(`/api/public-api/webhooks/saved-views/shared-prefs/${encodeURIComponent(name)}`)
     .set("Authorization", `Bearer ${token}`)
-    .send({ hidden });
+    .send(body);
   expect(r.status).toBe(200);
 }
 
@@ -257,6 +266,95 @@ describe("Task #404: notify-on-hide for shared chips", () => {
       .set("Authorization", `Bearer ${authorToken}`)
       .send({});
     expect(r.status).toBe(400);
+  });
+
+  // Task #970 — surface the hider's rationale (Task #451) inline in
+  // the chip-author hide-notification body so the author sees the
+  // context without clicking through to the drill-down. Captured on
+  // the event row at hide time so later prefs mutations don't
+  // retroactively rewrite the heads-up.
+  describe("Task #970: hider's reason rides the heads-up event", () => {
+    it("hide WITH a reason — payload carries the trimmed text and renders it in the body", async () => {
+      // Use a fresh chip so this test is independent of the rest.
+      const name = "Reason chip";
+      const r = await request()
+        .post("/api/public-api/webhooks/saved-views")
+        .set("Authorization", `Bearer ${authorToken}`)
+        .send({ name, subSort: null, minMb: "", minRows: "", subUrlQuery: "", scope: "org" });
+      expect(r.status).toBe(200);
+      // Peer hides with a reason — the route trims surrounding
+      // whitespace before the service writes the event row, so we
+      // expect the trimmed value on the wire.
+      await setHidden(peerOneToken, name, true, "  duplicates Acme  ");
+      const events = await listEventsFor(authorToken, false);
+      const evt = events.find(
+        (e) => e.viewName === name && e.action === "hidden_by",
+      );
+      expect(evt).toBeDefined();
+      expect(evt!.actorUserId).toBe(peerOneId);
+      expect(evt!.targetUserId).toBe(authorId);
+      expect(evt!.hideReason).toBe("duplicates Acme");
+      // Reason renders in the hide-notification body line.
+      expect(evt!.hideNotificationBody).not.toBeNull();
+      expect(evt!.hideNotificationBody!).toContain("duplicates Acme");
+      expect(evt!.hideNotificationBody!).not.toContain("no reason given");
+    });
+
+    it("hide WITHOUT a reason — body falls back to 'no reason given' and omits any reason text", async () => {
+      const name = "No-reason chip";
+      const r = await request()
+        .post("/api/public-api/webhooks/saved-views")
+        .set("Authorization", `Bearer ${authorToken}`)
+        .send({ name, subSort: null, minMb: "", minRows: "", subUrlQuery: "", scope: "org" });
+      expect(r.status).toBe(200);
+      // Peer hides via the textarea-skipped path — no hideReason
+      // field on the body, so the column collapses to NULL.
+      await setHidden(peerOneToken, name, true);
+      const events = await listEventsFor(authorToken, false);
+      const evt = events.find(
+        (e) => e.viewName === name && e.action === "hidden_by",
+      );
+      expect(evt).toBeDefined();
+      expect(evt!.hideReason).toBeNull();
+      // Body still names the hider, falls back to "no reason given",
+      // and the actual (non-existent) reason text is omitted.
+      expect(evt!.hideNotificationBody).not.toBeNull();
+      expect(evt!.hideNotificationBody!).toContain("no reason given");
+    });
+
+    it("hide with a whitespace-only reason — collapses to null and renders 'no reason given'", async () => {
+      // Mirrors the prefs-route trim behaviour: an all-whitespace
+      // input is indistinguishable from "no reason given" for the
+      // author and writes NULL to both the prefs and the event row.
+      const name = "Whitespace reason chip";
+      const r = await request()
+        .post("/api/public-api/webhooks/saved-views")
+        .set("Authorization", `Bearer ${authorToken}`)
+        .send({ name, subSort: null, minMb: "", minRows: "", subUrlQuery: "", scope: "org" });
+      expect(r.status).toBe(200);
+      await setHidden(peerOneToken, name, true, "   \t   ");
+      const events = await listEventsFor(authorToken, false);
+      const evt = events.find(
+        (e) => e.viewName === name && e.action === "hidden_by",
+      );
+      expect(evt).toBeDefined();
+      expect(evt!.hideReason).toBeNull();
+      expect(evt!.hideNotificationBody).not.toBeNull();
+      expect(evt!.hideNotificationBody!).toContain("no reason given");
+    });
+
+    it("non-hidden_by events never surface a hideReason or notification body", async () => {
+      // Sanity-check the wire shape: edit/delete events must come
+      // back with hideReason === null AND hideNotificationBody ===
+      // null because the body is only meaningful for hidden_by rows.
+      const events = await listEventsFor(authorToken, true);
+      for (const e of events) {
+        if (e.action !== "hidden_by") {
+          expect(e.hideReason).toBeNull();
+          expect(e.hideNotificationBody).toBeNull();
+        }
+      }
+    });
   });
 
   it("toggling hidden back to false then true emits a fresh heads-up", async () => {
