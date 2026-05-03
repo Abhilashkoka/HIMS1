@@ -27,6 +27,11 @@ export const VC_NOTIFICATION_TYPES = [
   "vc_reminder_1h",
   "vc_ready_15min",
   "vc_cancelled",
+  // Task #960 — post-session AI deliverables. Distinct types so they
+  // don't collide with the booking-confirmation row on the
+  // `(appointment_id, notification_type, channel)` unique index.
+  "vc_patient_summary",
+  "vc_followup_letter",
 ] as const;
 
 export type VcNotificationType = (typeof VC_NOTIFICATION_TYPES)[number];

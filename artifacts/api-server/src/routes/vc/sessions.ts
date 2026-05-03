@@ -100,8 +100,8 @@ router.post(
     // super_admin — may start the session. We look up the appointment
     // first so we can return a precise 404/403 instead of a generic
     // RBAC failure later in the flow.
-    const apptRow = await db.execute<{ doctor_id: number; org_id: number }>(sql`
-      SELECT doctor_id, org_id
+    const apptRow = await db.execute<{ doctor_id: number; org_id: number; patient_id: number }>(sql`
+      SELECT doctor_id, org_id, patient_id
         FROM vc_appointments
        WHERE id = ${parsed.data.appointmentId} AND org_id = ${orgId}
        LIMIT 1;
@@ -132,6 +132,21 @@ router.post(
       res.status(status).json({ code: r.reason });
       return;
     }
+    // Task #960: kick off chronic-trajectory analysis for repeat
+    // chronic patients. Best-effort, non-blocking — the cached JSONB
+    // result lands on vc_appointments.ai_chronic_trajectory.
+    import("../../services/vc/postSessionPipeline")
+      .then(({ maybeRunChronicTrajectory }) =>
+        maybeRunChronicTrajectory({
+          orgId,
+          branchId,
+          appointmentId: parsed.data.appointmentId,
+          patientId: Number((appt as any).patient_id ?? 0) || 0,
+          doctorId: Number(appt.doctor_id),
+        }),
+      )
+      .catch((e) => console.warn("[vc/sessions] chronic-trajectory dispatch failed:", e));
+
     res.status(r.result.created ? 201 : 200).json({
       sessionId: r.result.session.id,
       roomId: r.result.session.roomId,

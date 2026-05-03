@@ -944,4 +944,66 @@ async function runVcDdl(): Promise<void> {
       EXCEPTION WHEN duplicate_object OR undefined_table THEN NULL; END;
     END $$;
   `);
+
+  // ── Task #960: Post-Session AI Pipeline + In-Session AI ──
+  // Status columns drive idempotency: each pipeline step reads the
+  // current status row before doing work and only re-runs when it is
+  // NULL or 'failed'. Values: 'pending' | 'in_progress' | 'completed' | 'failed'.
+  // - vc_sessions.medgemma_soap_status: tracks the SOAP draft step
+  //   (transcript→SOAP). Distinct from medasr_transcript_status which
+  //   tracks the upstream transcription worker.
+  // - vc_appointments.ai_soap_confirmed: doctor has reviewed+signed
+  //   the AI SOAP draft. Until true, downstream steps that need a
+  //   human-confirmed SOAP (patient summary, follow-up letter) wait.
+  // - vc_appointments.ai_summary_pdf_url / ai_summary_status: post-call
+  //   patient-facing PDF generation outcome.
+  // - vc_appointments.ai_chronic_trajectory: cached JSONB result of
+  //   the chronic-trajectory analyser, fired at session-start when
+  //   the patient has 3+ prior VC consults for a chronic condition.
+  // - vc_triage_forms.ai_image_analysis: cached JSONB result of the
+  //   uploaded medical-image describer (per attachment).
+  await db.execute(sql`
+    ALTER TABLE vc_sessions
+      ADD COLUMN IF NOT EXISTS medgemma_soap_status VARCHAR(20);
+    ALTER TABLE vc_appointments
+      ADD COLUMN IF NOT EXISTS ai_soap_confirmed BOOLEAN NOT NULL DEFAULT FALSE,
+      ADD COLUMN IF NOT EXISTS ai_summary_pdf_url TEXT,
+      ADD COLUMN IF NOT EXISTS ai_summary_status VARCHAR(20),
+      ADD COLUMN IF NOT EXISTS ai_followup_letter_status VARCHAR(20),
+      ADD COLUMN IF NOT EXISTS ai_chronic_trajectory JSONB;
+    ALTER TABLE vc_triage_forms
+      ADD COLUMN IF NOT EXISTS ai_image_analysis JSONB;
+    ALTER TABLE vc_prescriptions
+      ADD COLUMN IF NOT EXISTS signed_at TIMESTAMPTZ,
+      ADD COLUMN IF NOT EXISTS signed_by INTEGER;
+  `);
+
+  // Additive pharmacy push staging table. The VC module writes a row
+  // per finalised prescription; the existing pharmacy module is free
+  // to poll this table on its own cadence. We deliberately do NOT
+  // touch any pharmacy tables — keeps the integration loose.
+  await db.execute(sql`
+    CREATE TABLE IF NOT EXISTS vc_pharmacy_incoming_rx (
+      id SERIAL PRIMARY KEY,
+      org_id INTEGER NOT NULL DEFAULT 1,
+      branch_id INTEGER,
+      vc_prescription_id INTEGER NOT NULL,
+      appointment_id INTEGER NOT NULL,
+      patient_id INTEGER NOT NULL,
+      doctor_id INTEGER NOT NULL,
+      status VARCHAR(20) NOT NULL DEFAULT 'queued',
+      payload JSONB NOT NULL,
+      consumed_at TIMESTAMPTZ,
+      consumed_by INTEGER,
+      error_message TEXT,
+      created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+      updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+    );
+    CREATE UNIQUE INDEX IF NOT EXISTS vc_pharmacy_in_rx_uq
+      ON vc_pharmacy_incoming_rx(vc_prescription_id);
+    CREATE INDEX IF NOT EXISTS vc_pharmacy_in_rx_status_idx
+      ON vc_pharmacy_incoming_rx(status, created_at);
+    CREATE INDEX IF NOT EXISTS vc_pharmacy_in_rx_org_branch_idx
+      ON vc_pharmacy_incoming_rx(org_id, branch_id);
+  `);
 }

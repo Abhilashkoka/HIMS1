@@ -10,6 +10,9 @@ import subscriptionPlansRouter from "./subscription-plans";
 import subscriptionsRouter from "./subscriptions";
 import sessionsRouter from "./sessions";
 import corporatePlansRouter from "./corporate-plans";
+import aiRouter from "./ai";
+import clinicalRouter from "./clinical";
+import pharmacyIncomingRouter from "./pharmacy-incoming";
 import { ensureVcTables } from "../../services/vc/bootstrap";
 
 /**
@@ -47,5 +50,8 @@ router.use(subscriptionPlansRouter);
 router.use(subscriptionsRouter);
 router.use(sessionsRouter);
 router.use(corporatePlansRouter);
+router.use(aiRouter);
+router.use(clinicalRouter);
+router.use(pharmacyIncomingRouter);
 
 export default router;
