@@ -82,3 +82,66 @@ export function summarizeHiddenEditorsForOverflow(
     .join(", ");
   return { allIdle, titleText };
 }
+
+// Splits the editor list into active vs idle buckets and produces
+// the formatted name strings + aria sentence the Save-dialog
+// presence banner renders. The `anyActive` flag gates the
+// "save now and you may overwrite" warning — when it is false the
+// banner downgrades to a gentler "has the dialog open but is idle"
+// line.
+export function summarizeSaveDialogPresence(
+  others: SharedViewPresenceEditorLike[],
+  nowMs: number,
+): {
+  active: SharedViewPresenceEditorLike[];
+  idle: SharedViewPresenceEditorLike[];
+  anyActive: boolean;
+  activeNamesWithDuration: string;
+  idleNamesWithDuration: string;
+  ariaLabel: string;
+} {
+  const active: SharedViewPresenceEditorLike[] = [];
+  const idle: SharedViewPresenceEditorLike[] = [];
+  for (const e of others) {
+    if (isEditorIdleAt(e, nowMs)) idle.push(e);
+    else active.push(e);
+  }
+  const fmtActive = (e: SharedViewPresenceEditorLike) => {
+    const who = e.actorName?.trim() || "Another admin";
+    const elapsed = formatEditingForAt(e.firstSeenAt, nowMs);
+    return elapsed ? `${who} (${elapsed})` : who;
+  };
+  const fmtIdle = (e: SharedViewPresenceEditorLike) => {
+    const who = e.actorName?.trim() || "Another admin";
+    const elapsed = formatEditingForAt(e.firstSeenAt, nowMs);
+    return elapsed ? `${who} (${elapsed}, idle)` : `${who} (idle)`;
+  };
+  const activeNamesWithDuration = active.map(fmtActive).join(", ");
+  const idleNamesWithDuration = idle.map(fmtIdle).join(", ");
+  const anyActive = active.length > 0;
+
+  const parts: string[] = [];
+  if (anyActive) {
+    const verb = active.length === 1 ? "is" : "are";
+    const possessive = active.length === 1 ? "their change" : "their changes";
+    parts.push(
+      `${activeNamesWithDuration} ${verb} currently editing this shared view. Save now and you may overwrite ${possessive}.`,
+    );
+  }
+  if (idle.length > 0) {
+    const verb = idle.length === 1 ? "has" : "have";
+    const isAre = idle.length === 1 ? "is" : "are";
+    parts.push(
+      `${idleNamesWithDuration} ${verb} the dialog open but ${isAre} idle.`,
+    );
+  }
+  const ariaLabel = parts.join(" ");
+  return {
+    active,
+    idle,
+    anyActive,
+    activeNamesWithDuration,
+    idleNamesWithDuration,
+    ariaLabel,
+  };
+}

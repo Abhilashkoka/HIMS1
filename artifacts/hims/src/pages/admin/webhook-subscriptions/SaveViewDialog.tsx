@@ -11,6 +11,7 @@ import {
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
+import { SaveDialogPresenceBanner } from "@/components/admin/SaveDialogPresenceBanner";
 import type { SubSort, SharedViewPresenceEditor } from "./types";
 import { PRESENCE_IDLE_AFTER_MS } from "./useSavedViewPresence";
 
@@ -155,45 +156,13 @@ function SaveViewDialogImpl(props: SaveViewDialogProps) {
             void sharedViewPresence;
             const others = otherEditorsFor(trimmed);
             if (others.length === 0) return null;
-            // Task #400: each name carries a "(~3m)" elapsed-editing
-            // suffix. `presenceClockTick` is touched here so the
-            // formatted copy refreshes on the 30s tick alongside the
-            // chip tooltip — without it React would only re-render the
-            // dialog when its own props change.
+            // Touch presenceClockTick so the banner re-renders on
+            // the 30s tick and editors crossing the idle threshold
+            // visually flip without local state changes.
             void presenceClockTick;
-            const names = others
-              .map((e) => e.actorName?.trim() || "Another admin")
-              .join(", ");
-            const namesWithDuration = others
-              .map((e) => {
-                const who = e.actorName?.trim() || "Another admin";
-                const elapsed = formatEditingFor(e.firstSeenAt);
-                const idle = isEditorIdle(e);
-                if (!elapsed) return who;
-                return idle ? `${who} (${elapsed}, idle)` : `${who} (${elapsed})`;
-              })
-              .join(", ");
-            const anyActive = others.some((e) => !isEditorIdle(e));
-            return (
-              <p
-                className="flex items-start gap-2 rounded-md border border-amber-300 bg-amber-50 px-2 py-1.5 text-xs text-amber-900 dark:border-amber-700 dark:bg-amber-950 dark:text-amber-200"
-                role="status"
-                data-testid="text-saved-view-presence"
-                data-editor-count={others.length}
-                data-editor-any-active={anyActive ? "1" : "0"}
-                data-editor-names={names}
-              >
-                <span
-                  className="mt-1 inline-block h-2 w-2 flex-shrink-0 rounded-full bg-amber-500 animate-pulse"
-                  aria-hidden="true"
-                />
-                <span>
-                  {others.length === 1
-                    ? `${namesWithDuration} is currently editing this shared view. Save now and you may overwrite their change.`
-                    : `${namesWithDuration} are currently editing this shared view. Save now and you may overwrite their changes.`}
-                </span>
-              </p>
-            );
+            void isEditorIdle;
+            void formatEditingFor;
+            return <SaveDialogPresenceBanner others={others} />;
           })()}
           {(() => {
             // Task #449 — gentle in-dialog self-nudge.

@@ -14583,6 +14583,11 @@ export default function WebhookSubscriptions() {
                     return elapsed ? `${who} (${elapsed})` : who;
                   })
                   .join(", ");
+                // Only nudge "save again in a moment" when an editor
+                // is actually active; idle teammates have walked away.
+                const liveEditorsHasActive = liveEditors.some(
+                  (e) => !isEditorIdle(e),
+                );
                 const dragHint = chipDragKind === "personal"
                   ? isChipKeyboardGrabbed
                     ? `Picked up — use Arrow Left/Right to move, Space to drop, Escape to cancel.`
@@ -15090,7 +15095,9 @@ export default function WebhookSubscriptions() {
                       className="inline-flex items-center gap-1 px-2.5 py-1 hover:underline"
                       title={
                         liveEditors.length > 0
-                          ? `${liveEditorNamesWithDuration} ${liveEditors.length === 1 ? "is" : "are"} currently editing this shared view. Save again in a moment to avoid overwriting their change.`
+                          ? liveEditorsHasActive
+                            ? `${liveEditorNamesWithDuration} ${liveEditors.length === 1 ? "is" : "are"} currently editing this shared view. Save again in a moment to avoid overwriting their change.`
+                            : `${liveEditorNamesWithDuration} ${liveEditors.length === 1 ? "has" : "have"} this shared view's dialog open but ${liveEditors.length === 1 ? "is" : "are"} idle.`
                           : isShared
                             ? showHiddenByHint
                               // Task #352: append the "N admins have

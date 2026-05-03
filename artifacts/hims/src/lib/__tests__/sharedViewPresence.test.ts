@@ -3,6 +3,7 @@ import {
   isEditorIdleAt,
   formatEditingForAt,
   summarizeHiddenEditorsForOverflow,
+  summarizeSaveDialogPresence,
   PRESENCE_IDLE_AFTER_MS,
   type SharedViewPresenceEditorLike,
 } from "../sharedViewPresence";
@@ -157,5 +158,159 @@ describe("summarizeHiddenEditorsForOverflow (Task #450)", () => {
     expect(summarizeHiddenEditorsForOverflow(hidden, NOW).titleText).toBe(
       "Stale Cache (idle)",
     );
+  });
+});
+
+describe("summarizeSaveDialogPresence (Task #964)", () => {
+  it("returns empty buckets when no other editors are present", () => {
+    const summary = summarizeSaveDialogPresence([], NOW);
+    expect(summary.active).toEqual([]);
+    expect(summary.idle).toEqual([]);
+    expect(summary.anyActive).toBe(false);
+    expect(summary.activeNamesWithDuration).toBe("");
+    expect(summary.idleNamesWithDuration).toBe("");
+    expect(summary.ariaLabel).toBe("");
+  });
+
+  it("splits active and idle editors and emits the overwrite warning when at least one is active", () => {
+    const others = [
+      editor({
+        userId: 1,
+        actorName: "Pat Active",
+        firstSeenAt: minutesAgo(1),
+        lastActivityAt: minutesAgo(0.2),
+      }),
+      editor({
+        userId: 2,
+        actorName: "Sam Idle",
+        firstSeenAt: minutesAgo(5),
+        lastActivityAt: minutesAgo(5),
+      }),
+    ];
+    const summary = summarizeSaveDialogPresence(others, NOW);
+    expect(summary.active.map((e) => e.userId)).toEqual([1]);
+    expect(summary.idle.map((e) => e.userId)).toEqual([2]);
+    expect(summary.anyActive).toBe(true);
+    expect(summary.activeNamesWithDuration).toBe("Pat Active (~1m)");
+    expect(summary.idleNamesWithDuration).toBe("Sam Idle (~5m, idle)");
+    expect(summary.ariaLabel).toBe(
+      "Pat Active (~1m) is currently editing this shared view. Save now and you may overwrite their change. Sam Idle (~5m, idle) has the dialog open but is idle.",
+    );
+  });
+
+  it("uses plural copy when multiple active editors exist", () => {
+    const others = [
+      editor({
+        userId: 1,
+        actorName: "Pat",
+        firstSeenAt: minutesAgo(1),
+        lastActivityAt: minutesAgo(0.2),
+      }),
+      editor({
+        userId: 2,
+        actorName: "Jess",
+        firstSeenAt: minutesAgo(2),
+        lastActivityAt: minutesAgo(0.5),
+      }),
+    ];
+    const summary = summarizeSaveDialogPresence(others, NOW);
+    expect(summary.anyActive).toBe(true);
+    expect(summary.idle).toEqual([]);
+    expect(summary.ariaLabel).toBe(
+      "Pat (~1m), Jess (~2m) are currently editing this shared view. Save now and you may overwrite their changes.",
+    );
+  });
+
+  it("drops the overwrite advice when EVERY other editor is idle", () => {
+    const others = [
+      editor({
+        userId: 1,
+        actorName: "Pat",
+        firstSeenAt: minutesAgo(5),
+        lastActivityAt: minutesAgo(5),
+      }),
+      editor({
+        userId: 2,
+        actorName: "Jess",
+        firstSeenAt: minutesAgo(8),
+        lastActivityAt: minutesAgo(8),
+      }),
+    ];
+    const summary = summarizeSaveDialogPresence(others, NOW);
+    expect(summary.anyActive).toBe(false);
+    expect(summary.active).toEqual([]);
+    expect(summary.activeNamesWithDuration).toBe("");
+    expect(summary.idleNamesWithDuration).toBe(
+      "Pat (~5m, idle), Jess (~8m, idle)",
+    );
+    expect(summary.ariaLabel).toBe(
+      "Pat (~5m, idle), Jess (~8m, idle) have the dialog open but are idle.",
+    );
+    expect(summary.ariaLabel).not.toMatch(/overwrite/i);
+    expect(summary.ariaLabel).not.toMatch(/currently editing/i);
+  });
+
+  it("uses singular 'has the dialog open but is idle' copy for a lone idle editor", () => {
+    const others = [
+      editor({
+        userId: 9,
+        actorName: "Solo",
+        firstSeenAt: minutesAgo(4),
+        lastActivityAt: minutesAgo(4),
+      }),
+    ];
+    const summary = summarizeSaveDialogPresence(others, NOW);
+    expect(summary.anyActive).toBe(false);
+    expect(summary.ariaLabel).toBe(
+      "Solo (~4m, idle) has the dialog open but is idle.",
+    );
+  });
+
+  it("walks an editor over the 2-minute idle threshold — overwrite advice flips off as they go idle", () => {
+    const startedAt = new Date(NOW).toISOString();
+    const lastTypedAt = new Date(NOW).toISOString();
+    const stillEditing: SharedViewPresenceEditorLike = {
+      userId: 7,
+      actorName: "Walker",
+      firstSeenAt: startedAt,
+      lastSeenAt: lastTypedAt,
+      lastActivityAt: lastTypedAt,
+    };
+
+    // T+90s: still inside the 120s threshold → active, warning ON.
+    const active = summarizeSaveDialogPresence(
+      [stillEditing],
+      NOW + 90_000,
+    );
+    expect(active.anyActive).toBe(true);
+    expect(active.active.map((e) => e.userId)).toEqual([7]);
+    expect(active.idle).toEqual([]);
+    expect(active.ariaLabel).toMatch(/currently editing/);
+    expect(active.ariaLabel).toMatch(/overwrite their change/);
+
+    // T+121s: one second past the 120s threshold → idle, warning OFF.
+    const idle = summarizeSaveDialogPresence(
+      [stillEditing],
+      NOW + PRESENCE_IDLE_AFTER_MS + 1_000,
+    );
+    expect(idle.anyActive).toBe(false);
+    expect(idle.active).toEqual([]);
+    expect(idle.idle.map((e) => e.userId)).toEqual([7]);
+    expect(idle.ariaLabel).toMatch(/has the dialog open but is idle/);
+    expect(idle.ariaLabel).not.toMatch(/overwrite/i);
+    expect(idle.ariaLabel).not.toMatch(/currently editing/i);
+  });
+
+  it("falls back to 'Another admin' when an editor's name is missing", () => {
+    const others = [
+      editor({
+        userId: 99,
+        actorName: null,
+        firstSeenAt: minutesAgo(0.5),
+        lastActivityAt: minutesAgo(0.1),
+      }),
+    ];
+    const summary = summarizeSaveDialogPresence(others, NOW);
+    expect(summary.activeNamesWithDuration).toBe("Another admin (~30s)");
   });
 });
