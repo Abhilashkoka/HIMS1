@@ -58,6 +58,7 @@ import CancellationMappings from "@/pages/admin/CancellationMappings";
 import BillsExplain from "@/pages/admin/BillsExplain";
 import SystemStatus from "@/pages/admin/SystemStatus";
 import PaymentGateways from "@/pages/admin/PaymentGateways";
+import PaymentsPending from "@/pages/admin/PaymentsPending";
 import Pharmacy from "@/pages/Pharmacy";
 import TpaInsurance from "@/pages/TpaInsurance";
 import Billing from "@/pages/Billing";
@@ -201,6 +202,7 @@ function ProtectedRoutes() {
             <Route path="/admin/webhooks/:id" component={WebhookSubscriptionDetail} />
             <Route path="/admin/system" component={SystemStatus} />
             <Route path="/admin/payment-gateways" component={PaymentGateways} />
+            <Route path="/admin/payments-pending" component={PaymentsPending} />
             <Route path="/admin" component={Administration} />
             <Route path="/crm/leads" component={CrmLeads} />
             <Route path="/crm/accounts" component={CrmAccounts} />

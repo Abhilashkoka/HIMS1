@@ -12,7 +12,7 @@
  */
 
 import { Router, type IRouter } from "express";
-import { and, asc, eq, sql } from "drizzle-orm";
+import { and, asc, eq, inArray, sql } from "drizzle-orm";
 import {
   db,
   authBranchesTable,
@@ -41,6 +41,7 @@ import {
   PaymentsNotConfiguredError,
   reconcileIntent,
 } from "../services/payments/service";
+import { getReconcilerState } from "../services/payment-reconciler";
 import {
   isValidSecretRef,
   maskKeyId,
@@ -612,7 +613,7 @@ router.post("/payments/intents", requireAuth, requireRbac("billing", null, null,
   }
 });
 
-router.get("/payments/intents/:id", requireAuth, requireRbac("billing", null, null, "view"), async (req, res): Promise<void> => {
+router.get("/payments/intents/:id(\\d+)", requireAuth, requireRbac("billing", null, null, "view"), async (req, res): Promise<void> => {
   const id = Number(req.params.id);
   if (!Number.isFinite(id) || id <= 0) { res.status(400).json({ error: "invalid id" }); return; }
   const orgId = getOrgId(req);
@@ -852,6 +853,134 @@ router.post(
 // ---------------------------------------------------------------------------
 // Read-only listing (for an admin / finance "all payment intents" tab later)
 // ---------------------------------------------------------------------------
+
+/**
+ * GET /payments/intents/pending
+ *
+ * Admin-only listing of payment intents that are still in a non-terminal
+ * state (`created` / `requires_action` / `processing`) and have been
+ * sitting that way for at least `olderThanMinutes` (default 10, matching
+ * the periodic reconciler's `STUCK_AFTER_MS`). Used by the
+ * "Payments → Pending" admin page so operators can see what the
+ * background reconciler is retrying — and intervene before patients
+ * call in.
+ *
+ * For each row we attach the in-memory `lastAttempt` snapshot from the
+ * reconciler so the UI can show "Last attempt 3m ago — pending" without
+ * us persisting an extra audit table.
+ *
+ * Filters:
+ *   - `gateway` — restrict to one gateway
+ *   - `branchId` — `org` / a positive int (org-wide rows have NULL branch)
+ *   - `olderThanMinutes` — clamp 0..1440 (24h); helpful for a "show me
+ *     everything currently non-terminal" view set to 0.
+ *   - `limit` — clamp 1..200, default 100
+ *
+ * RBAC: `admin:view`. The intents listing in the runtime block is
+ * `billing:view`; this one is admin because it exposes the reconciler's
+ * internal state and is only useful to operators.
+ */
+router.get("/payments/intents/pending", requireAuth, requireRbac("admin", null, null, "view"), async (req, res): Promise<void> => {
+  const orgId = getOrgId(req);
+
+  // Optional gateway filter.
+  const gatewayQ = typeof req.query.gateway === "string" ? req.query.gateway.trim() : "";
+  if (gatewayQ && !isKnownGateway(gatewayQ)) {
+    res.status(400).json({ error: `Unknown gateway "${gatewayQ}". Allowed: ${PAYMENT_GATEWAYS.join(", ")}` });
+    return;
+  }
+
+  // Optional branch filter — `org` / positive int. Missing/empty means
+  // "all branches in this org" (we don't restrict). This differs from the
+  // settings routes because here the admin wants a cross-branch ops view
+  // by default.
+  let branchFilter: number | null | "all" = "all";
+  if (req.query.branchId != null && req.query.branchId !== "") {
+    try {
+      const parsed = parseBranchScopeQuery(req.query.branchId);
+      await assertBranchInOrg(orgId, parsed);
+      branchFilter = parsed; // null = org-wide rows; number = that branch
+    } catch (e: unknown) {
+      const status = (e as { status?: number })?.status ?? 400;
+      res.status(status).json({ error: e instanceof Error ? e.message : "Invalid branchId" });
+      return;
+    }
+  }
+
+  const olderThanMinutesRaw = Number(req.query.olderThanMinutes);
+  const olderThanMinutes = Number.isFinite(olderThanMinutesRaw)
+    ? Math.min(Math.max(Math.trunc(olderThanMinutesRaw), 0), 1440)
+    : 10;
+  const cutoff = new Date(Date.now() - olderThanMinutes * 60 * 1000);
+
+  const limit = Math.min(Math.max(Number(req.query.limit) || 100, 1), 200);
+
+  const conds: any[] = [
+    eq(paymentIntentsTable.orgId, orgId),
+    inArray(paymentIntentsTable.status, ["created", "requires_action", "processing"]),
+    sql`${paymentIntentsTable.updatedAt} <= ${cutoff}`,
+  ];
+  if (gatewayQ) conds.push(eq(paymentIntentsTable.gateway, gatewayQ));
+  if (branchFilter !== "all") {
+    conds.push(
+      branchFilter == null
+        ? sql`${paymentIntentsTable.branchId} IS NULL`
+        : eq(paymentIntentsTable.branchId, branchFilter),
+    );
+  }
+
+  const rows = await db
+    .select({
+      id: paymentIntentsTable.id,
+      orgId: paymentIntentsTable.orgId,
+      branchId: paymentIntentsTable.branchId,
+      gateway: paymentIntentsTable.gateway,
+      gatewayOrderId: paymentIntentsTable.gatewayOrderId,
+      currency: paymentIntentsTable.currency,
+      amount: paymentIntentsTable.amount,
+      status: paymentIntentsTable.status,
+      linkedEntityType: paymentIntentsTable.linkedEntityType,
+      linkedEntityId: paymentIntentsTable.linkedEntityId,
+      patientId: paymentIntentsTable.patientId,
+      description: paymentIntentsTable.description,
+      createdAt: paymentIntentsTable.createdAt,
+      updatedAt: paymentIntentsTable.updatedAt,
+    })
+    .from(paymentIntentsTable)
+    .where(and(...conds))
+    .orderBy(sql`${paymentIntentsTable.updatedAt} ASC`)
+    .limit(limit);
+
+  // Decorate with the in-memory reconciler snapshot. Rows the worker has
+  // never touched in this process come back with `null`, which the UI
+  // renders as "no attempts yet (will retry)".
+  const reconcilerState = getReconcilerState(rows.map((r) => r.id));
+
+  // Active branches in this org for the filter dropdown — we send these
+  // alongside so the UI doesn't need a second roundtrip.
+  const branchRows = await db
+    .select({ id: authBranchesTable.id, name: authBranchesTable.name, code: authBranchesTable.code })
+    .from(authBranchesTable)
+    .where(and(eq(authBranchesTable.orgId, orgId), eq(authBranchesTable.isActive, true)))
+    .orderBy(asc(authBranchesTable.id));
+
+  res.json({
+    intents: rows.map((r) => ({
+      ...r,
+      ageMs: Date.now() - new Date(r.updatedAt as unknown as Date).getTime(),
+      lastAttempt: reconcilerState[r.id] ?? null,
+    })),
+    filters: {
+      gateway: gatewayQ || null,
+      branchId: branchFilter === "all" ? null : branchFilter,
+      branchScope: branchFilter === "all" ? "all" : (branchFilter == null ? "org" : "branch"),
+      olderThanMinutes,
+      limit,
+    },
+    branches: branchRows,
+    gateways: PAYMENT_GATEWAYS,
+  });
+});
 
 router.get("/payments/intents", requireAuth, requireRbac("billing", null, null, "view"), async (req, res): Promise<void> => {
   const orgId = getOrgId(req);

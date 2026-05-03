@@ -59,6 +59,51 @@ let inFlight = false;
 // don't hammer a misbehaving gateway with the same id every minute).
 const backoff = new Map<number, number>();
 
+/**
+ * Last reconcile attempt info per intent id, in-memory only. Used by the
+ * admin "Payments → Pending" view to surface what the worker has been
+ * doing for each stuck intent without persisting an extra audit table.
+ *
+ *   - `at`        — wall clock of the most recent attempt
+ *   - `outcome`   — terminal-or-not result returned by `reconcileIntent`,
+ *                   or `"error"` if the call threw before returning
+ *   - `message`   — human-readable detail (gateway message or thrown
+ *                   error string), helpful for "why is it still stuck?"
+ *   - `nextAttemptAt` — mirrors the backoff map; `null` when the row is
+ *                   eligible to be picked up on the next tick.
+ */
+export interface ReconcilerAttempt {
+  at: number;
+  outcome: "succeeded" | "failed" | "pending" | "unsupported" | "already_terminal" | "unknown" | "error";
+  message: string | null;
+  nextAttemptAt: number | null;
+}
+const lastAttempts = new Map<number, ReconcilerAttempt>();
+
+/**
+ * Read-only snapshot of the in-memory reconciler state for a given set of
+ * intent ids. Returned shape is plain JSON so it can be embedded directly
+ * in an HTTP response. Intent ids with no recorded attempt are omitted —
+ * the caller renders those as "no attempts yet".
+ */
+export function getReconcilerState(intentIds: number[]): Record<number, ReconcilerAttempt> {
+  const out: Record<number, ReconcilerAttempt> = {};
+  for (const id of intentIds) {
+    const a = lastAttempts.get(id);
+    if (a) {
+      // Refresh nextAttemptAt from the live backoff map so it doesn't
+      // drift from the throttle that actually controls scheduling.
+      out[id] = { ...a, nextAttemptAt: backoff.get(id) ?? null };
+    } else {
+      const next = backoff.get(id);
+      if (next != null) {
+        out[id] = { at: 0, outcome: "unknown", message: null, nextAttemptAt: next };
+      }
+    }
+  }
+  return out;
+}
+
 async function tick(): Promise<void> {
   if (inFlight) return;
   inFlight = true;
@@ -115,14 +160,27 @@ async function tick(): Promise<void> {
           // backoff so we don't burn a slot on the same row each tick.
           default: break;
         }
-        if (r.outcome === "pending" || r.outcome === "unknown") {
-          backoff.set(row.id, now + PER_INTENT_BACKOFF_MS);
-        } else {
-          backoff.delete(row.id);
-        }
+        const nextAt = (r.outcome === "pending" || r.outcome === "unknown")
+          ? now + PER_INTENT_BACKOFF_MS
+          : null;
+        if (nextAt != null) backoff.set(row.id, nextAt);
+        else backoff.delete(row.id);
+        lastAttempts.set(row.id, {
+          at: now,
+          outcome: r.outcome,
+          message: r.message ?? null,
+          nextAttemptAt: nextAt,
+        });
       } catch (err: unknown) {
         errorCount++;
-        backoff.set(row.id, now + PER_INTENT_BACKOFF_MS);
+        const nextAt = now + PER_INTENT_BACKOFF_MS;
+        backoff.set(row.id, nextAt);
+        lastAttempts.set(row.id, {
+          at: now,
+          outcome: "error",
+          message: err instanceof Error ? err.message : String(err),
+          nextAttemptAt: nextAt,
+        });
         logger.warn(
           { err, intentId: row.id, gateway: row.gateway, status: row.status },
           "[PaymentReconciler] intent reconcile threw",
@@ -151,6 +209,12 @@ async function tick(): Promise<void> {
       const stale = now - 60 * 60 * 1000;
       for (const [id, ts] of backoff) {
         if (ts < stale) backoff.delete(id);
+      }
+    }
+    if (lastAttempts.size > 1000) {
+      const stale = now - 60 * 60 * 1000;
+      for (const [id, a] of lastAttempts) {
+        if (a.at < stale) lastAttempts.delete(id);
       }
     }
   } catch (err) {
