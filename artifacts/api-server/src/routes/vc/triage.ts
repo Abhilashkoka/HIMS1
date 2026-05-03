@@ -81,8 +81,11 @@ const triageBody = z.object({
 
 router.post("/vc/triage/:joinToken", async (req, res) => {
   const token = req.params["joinToken"];
+  // Token-shape, unknown-token, and expired-token failures are all
+  // surfaced as a uniform 404 so a probing caller can't distinguish
+  // "no such appointment" from "right appointment, wrong moment".
   if (!token || token.length < 16 || token.length > 80) {
-    res.status(400).json({ code: "INVALID_TOKEN" });
+    res.status(404).json({ code: "INVALID_TOKEN" });
     return;
   }
   const appt = await getAppointmentByJoinToken(token);
@@ -91,7 +94,7 @@ router.post("/vc/triage/:joinToken", async (req, res) => {
     return;
   }
   if (appt.joinTokenExpiresAt && appt.joinTokenExpiresAt.getTime() < Date.now()) {
-    res.status(410).json({ code: "TOKEN_EXPIRED" });
+    res.status(404).json({ code: "TOKEN_EXPIRED" });
     return;
   }
   if (["cancelled", "completed", "no_show"].includes(appt.status)) {
@@ -108,10 +111,11 @@ router.post("/vc/triage/:joinToken", async (req, res) => {
     return;
   }
 
-  // If the patient has already submitted a triage form for this
-  // appointment, update it in place rather than inserting a new row —
-  // the unique-style "one form per appointment" contract is enforced
-  // at the application layer for now.
+  // Single-use: one triage form per appointment. A second submission
+  // is rejected so a regression in the patient SPA can't silently
+  // overwrite a previously submitted form (or trigger a duplicate AI
+  // analyse-triage call) just because the user double-tapped the
+  // "submit" button.
   const existing = await db
     .select({ id: vcTriageFormsTable.id })
     .from(vcTriageFormsTable)
@@ -123,45 +127,34 @@ router.post("/vc/triage/:joinToken", async (req, res) => {
     )
     .limit(1);
 
-  let formId: number;
   if (existing.length > 0) {
-    formId = existing[0]!.id;
-    await db
-      .update(vcTriageFormsTable)
-      .set({
-        symptoms: parsed.data.symptoms ?? [],
-        vitals: parsed.data.vitals ?? null,
-        chiefComplaint: parsed.data.chiefComplaint,
-        durationText: parsed.data.durationText ?? null,
-        allergies: parsed.data.allergies ?? null,
-        currentMedications: parsed.data.currentMedications ?? null,
-        pastHistory: parsed.data.pastHistory ?? null,
-        attachmentUrls: parsed.data.attachmentUrls ?? [],
-        submittedAt: new Date(),
-        updatedAt: new Date(),
-      })
-      .where(eq(vcTriageFormsTable.id, formId));
-  } else {
-    const [row] = await db
-      .insert(vcTriageFormsTable)
-      .values({
-        orgId: appt.orgId,
-        branchId: appt.branchId ?? null,
-        appointmentId: appt.id,
-        patientId: appt.patientId,
-        symptoms: parsed.data.symptoms ?? [],
-        vitals: parsed.data.vitals ?? null,
-        chiefComplaint: parsed.data.chiefComplaint,
-        durationText: parsed.data.durationText ?? null,
-        allergies: parsed.data.allergies ?? null,
-        currentMedications: parsed.data.currentMedications ?? null,
-        pastHistory: parsed.data.pastHistory ?? null,
-        attachmentUrls: parsed.data.attachmentUrls ?? [],
-      })
-      .returning({ id: vcTriageFormsTable.id });
-    formId = row!.id;
-    await attachTriageFormId(appt.orgId, appt.id, formId);
+    res.status(409).json({
+      code: "TRIAGE_ALREADY_SUBMITTED",
+      triageFormId: existing[0]!.id,
+      appointmentId: appt.id,
+    });
+    return;
   }
+
+  const [row] = await db
+    .insert(vcTriageFormsTable)
+    .values({
+      orgId: appt.orgId,
+      branchId: appt.branchId ?? null,
+      appointmentId: appt.id,
+      patientId: appt.patientId,
+      symptoms: parsed.data.symptoms ?? [],
+      vitals: parsed.data.vitals ?? null,
+      chiefComplaint: parsed.data.chiefComplaint,
+      durationText: parsed.data.durationText ?? null,
+      allergies: parsed.data.allergies ?? null,
+      currentMedications: parsed.data.currentMedications ?? null,
+      pastHistory: parsed.data.pastHistory ?? null,
+      attachmentUrls: parsed.data.attachmentUrls ?? [],
+    })
+    .returning({ id: vcTriageFormsTable.id });
+  const formId = row!.id;
+  await attachTriageFormId(appt.orgId, appt.id, formId);
 
   // Fire-and-forget AI triage. Toggle-disabled / failure paths are
   // already handled inside vcAiService — we just guard against unhandled

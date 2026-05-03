@@ -48,8 +48,10 @@ const consentBody = z.object({
 
 router.post("/vc/consent/:joinToken", async (req, res) => {
   const token = req.params["joinToken"];
+  // Token-shape, unknown-token, and expired-token failures are all
+  // surfaced as a uniform 404 — see triage.ts for the rationale.
   if (!token || token.length < 16 || token.length > 80) {
-    res.status(400).json({ code: "INVALID_TOKEN" });
+    res.status(404).json({ code: "INVALID_TOKEN" });
     return;
   }
   const appt = await getAppointmentByJoinToken(token);
@@ -58,7 +60,7 @@ router.post("/vc/consent/:joinToken", async (req, res) => {
     return;
   }
   if (appt.joinTokenExpiresAt && appt.joinTokenExpiresAt.getTime() < Date.now()) {
-    res.status(410).json({ code: "TOKEN_EXPIRED" });
+    res.status(404).json({ code: "TOKEN_EXPIRED" });
     return;
   }
   if (["cancelled", "completed", "no_show"].includes(appt.status)) {
@@ -80,10 +82,9 @@ router.post("/vc/consent/:joinToken", async (req, res) => {
     || null;
   const ua = req.headers["user-agent"] ?? null;
 
-  // One consent per (appointment, type). If one already exists, update
-  // the existing row in place rather than relying on the unique-index
-  // constraint to throw — the patient may have toggled the agreed box
-  // and re-submitted before the page navigated.
+  // Single-use: one consent per (appointment, type). A second
+  // submission is rejected so the audit trail records exactly the
+  // body+signature the patient agreed to at the moment of consent.
   const existing = await db
     .select({ id: vcConsentsTable.id })
     .from(vcConsentsTable)
@@ -95,44 +96,34 @@ router.post("/vc/consent/:joinToken", async (req, res) => {
     )
     .limit(1);
 
-  let consentId: number;
   if (existing.length > 0) {
-    consentId = existing[0]!.id;
-    await db
-      .update(vcConsentsTable)
-      .set({
-        templateVersion: parsed.data.templateVersion,
-        templateBody: parsed.data.templateBody,
-        agreed: parsed.data.agreed,
-        signatureType: parsed.data.signatureType,
-        signatureImageUrl: parsed.data.signatureImageUrl ?? null,
-        signedAt: new Date(),
-        ipAddress: ip,
-        userAgent: ua,
-        updatedAt: new Date(),
-      })
-      .where(eq(vcConsentsTable.id, consentId));
-  } else {
-    const [row] = await db
-      .insert(vcConsentsTable)
-      .values({
-        orgId: appt.orgId,
-        branchId: appt.branchId ?? null,
-        appointmentId: appt.id,
-        patientId: appt.patientId,
-        consentType: parsed.data.consentType,
-        templateVersion: parsed.data.templateVersion,
-        templateBody: parsed.data.templateBody,
-        agreed: parsed.data.agreed,
-        signatureType: parsed.data.signatureType,
-        signatureImageUrl: parsed.data.signatureImageUrl ?? null,
-        ipAddress: ip,
-        userAgent: ua,
-      })
-      .returning({ id: vcConsentsTable.id });
-    consentId = row!.id;
-    await attachConsentId(appt.orgId, appt.id, consentId);
+    res.status(409).json({
+      code: "CONSENT_ALREADY_SUBMITTED",
+      consentId: existing[0]!.id,
+      appointmentId: appt.id,
+    });
+    return;
   }
+
+  const [row] = await db
+    .insert(vcConsentsTable)
+    .values({
+      orgId: appt.orgId,
+      branchId: appt.branchId ?? null,
+      appointmentId: appt.id,
+      patientId: appt.patientId,
+      consentType: parsed.data.consentType,
+      templateVersion: parsed.data.templateVersion,
+      templateBody: parsed.data.templateBody,
+      agreed: parsed.data.agreed,
+      signatureType: parsed.data.signatureType,
+      signatureImageUrl: parsed.data.signatureImageUrl ?? null,
+      ipAddress: ip,
+      userAgent: ua,
+    })
+    .returning({ id: vcConsentsTable.id });
+  const consentId = row!.id;
+  await attachConsentId(appt.orgId, appt.id, consentId);
 
   res.status(201).json({ consentId, appointmentId: appt.id, agreed: parsed.data.agreed });
 });

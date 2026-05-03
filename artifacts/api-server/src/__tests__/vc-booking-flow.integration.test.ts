@@ -602,7 +602,7 @@ describe("VC consent — POST /api/vc/consent/:joinToken", () => {
     expect(appt?.consentId).toBe(res.body.consentId);
   });
 
-  it("upserts on a second submission instead of duplicating", async () => {
+  it("rejects a second submission and preserves the original audit row", async () => {
     const { token, appointmentId } = await bookAndGetToken();
     const app = buildApp();
     const first = await request(app)
@@ -612,7 +612,8 @@ describe("VC consent — POST /api/vc/consent/:joinToken", () => {
     const second = await request(app)
       .post(`/api/vc/consent/${token}`)
       .send({ templateVersion: "v1", templateBody: "second body", agreed: true });
-    expect(second.status).toBe(201);
+    expect(second.status).toBe(409);
+    expect(second.body.code).toBe("CONSENT_ALREADY_SUBMITTED");
     expect(second.body.consentId).toBe(first.body.consentId);
 
     const rows = await db
@@ -620,8 +621,9 @@ describe("VC consent — POST /api/vc/consent/:joinToken", () => {
       .from(vcConsentsTable)
       .where(eq(vcConsentsTable.appointmentId, appointmentId));
     expect(rows).toHaveLength(1);
-    expect(rows[0]!.agreed).toBe(true);
-    expect(rows[0]!.templateBody).toBe("second body");
+    // Original (first) row is preserved untouched.
+    expect(rows[0]!.agreed).toBe(false);
+    expect(rows[0]!.templateBody).toBe("first body");
   });
 
   it("returns 404 for an unknown join token", async () => {
@@ -666,5 +668,276 @@ describe("VC triage — POST /api/vc/triage/:joinToken AI failure is non-blockin
     // Settle the floating async write-back rejection so vitest does
     // not flag an unhandled promise after the test ends.
     await new Promise((rr) => setTimeout(rr, 100));
+  });
+});
+
+/**
+ * Task #977 — patient-facing triage / consent token contract.
+ *
+ * The triage and consent endpoints are mounted as PUBLIC routes that
+ * are gated only by the appointment's `joinToken`. Token-validation,
+ * expiry, repeat submissions, and the async AI risk-flag write-back
+ * are not exercised by any other test in this suite, so this block
+ * pins them down end-to-end.
+ *
+ * Lives in the same file (and therefore the same single-fork run) as
+ * the rest of the VC booking flow so we share `ensureVcTables`,
+ * patient seed, module-toggle row, and the `analyseTriageRisk` mock
+ * already wired up at the top of the file.
+ */
+describe("VC public token — triage + consent end-to-end (Task #977)", () => {
+  async function bookAndGetToken() {
+    const slotId = await seedSlot();
+    const r = await bookSlot({
+      orgId: ORG,
+      branchId: BRANCH,
+      slotId,
+      patientId: TEST_PATIENT_ID,
+    });
+    if (!r.success) throw new Error("setup booking failed");
+    return { token: r.joinToken, appointmentId: r.appointmentId };
+  }
+
+  describe("triage", () => {
+    it("accepts a valid token and persists the triage form", async () => {
+      const { token, appointmentId } = await bookAndGetToken();
+      const res = await request(buildApp())
+        .post(`/api/vc/triage/${token}`)
+        .send({
+          chiefComplaint: "headache for two days",
+          symptoms: [{ name: "headache", severity: "mild" }],
+        });
+      expect(res.status).toBe(201);
+      expect(res.body.appointmentId).toBe(appointmentId);
+      expect(res.body.triageFormId).toBeGreaterThan(0);
+
+      const forms = await db
+        .select()
+        .from(vcTriageFormsTable)
+        .where(eq(vcTriageFormsTable.appointmentId, appointmentId));
+      expect(forms).toHaveLength(1);
+      expect(forms[0]!.chiefComplaint).toBe("headache for two days");
+    });
+
+    it("rejects a missing/empty token with 404 (Express routes no path → 404 anyway, but explicit short token also 404s)", async () => {
+      const res = await request(buildApp())
+        .post(`/api/vc/triage/short`)
+        .send({ chiefComplaint: "x" });
+      expect(res.status).toBe(404);
+      expect(res.body.code).toBe("INVALID_TOKEN");
+
+      // And a request with no token at all (the path /api/vc/triage/
+      // does not match the parameterised route) is also a 404 from
+      // Express's default not-found handler. We assert here so a
+      // future refactor that accidentally registers a catch-all does
+      // not silently start serving this URL.
+      const noToken = await request(buildApp())
+        .post(`/api/vc/triage/`)
+        .send({ chiefComplaint: "x" });
+      expect(noToken.status).toBe(404);
+    });
+
+    it("rejects an unknown but well-formed token with 404", async () => {
+      const fake = "00000000-0000-4000-8000-000000000abc";
+      const res = await request(buildApp())
+        .post(`/api/vc/triage/${fake}`)
+        .send({ chiefComplaint: "x" });
+      expect(res.status).toBe(404);
+      expect(res.body.code).toBe("APPOINTMENT_NOT_FOUND");
+    });
+
+    it("rejects an expired join token with 404", async () => {
+      const { token, appointmentId } = await bookAndGetToken();
+      // Push the token's expiry into the past directly in the DB.
+      await db
+        .update(vcAppointmentsTable)
+        .set({ joinTokenExpiresAt: new Date(Date.now() - 60_000) })
+        .where(eq(vcAppointmentsTable.id, appointmentId));
+
+      const res = await request(buildApp())
+        .post(`/api/vc/triage/${token}`)
+        .send({ chiefComplaint: "x" });
+      expect(res.status).toBe(404);
+      expect(res.body.code).toBe("TOKEN_EXPIRED");
+
+      // No triage form was written.
+      const forms = await db
+        .select()
+        .from(vcTriageFormsTable)
+        .where(eq(vcTriageFormsTable.appointmentId, appointmentId));
+      expect(forms).toHaveLength(0);
+    });
+
+    it("rejects a second-use submission with 409 and preserves the original form", async () => {
+      const { token, appointmentId } = await bookAndGetToken();
+      const app = buildApp();
+      const first = await request(app)
+        .post(`/api/vc/triage/${token}`)
+        .send({ chiefComplaint: "first complaint" });
+      expect(first.status).toBe(201);
+
+      const second = await request(app)
+        .post(`/api/vc/triage/${token}`)
+        .send({ chiefComplaint: "second complaint" });
+      expect(second.status).toBe(409);
+      expect(second.body.code).toBe("TRIAGE_ALREADY_SUBMITTED");
+      // The body echoes the original triageFormId so the SPA can
+      // navigate the patient to the post-submit screen rather than
+      // showing a duplicate-submit error.
+      expect(second.body.triageFormId).toBe(first.body.triageFormId);
+
+      const forms = await db
+        .select()
+        .from(vcTriageFormsTable)
+        .where(eq(vcTriageFormsTable.appointmentId, appointmentId));
+      expect(forms).toHaveLength(1);
+      // Original chief complaint preserved — second submit did NOT
+      // overwrite the row.
+      expect(forms[0]!.chiefComplaint).toBe("first complaint");
+
+      await new Promise((rr) => setTimeout(rr, 100));
+    });
+
+    it("persists the AI risk flag on the appointment after a successful submit", async () => {
+      vi.mocked(vcAiService.analyseTriageRisk).mockResolvedValueOnce({
+        success: true,
+        data: { risk_level: "high", rationale: "chest pain + tachycardia" },
+        cached: false,
+        latencyMs: 1,
+      } as unknown as Awaited<ReturnType<typeof vcAiService.analyseTriageRisk>>);
+
+      const { token, appointmentId } = await bookAndGetToken();
+      const res = await request(buildApp())
+        .post(`/api/vc/triage/${token}`)
+        .send({
+          chiefComplaint: "severe chest pain radiating to left arm",
+          vitals: { hr: 130, bp: "150/95" },
+        });
+      expect(res.status).toBe(201);
+
+      // Wait for the fire-and-forget AI write-back to settle.
+      const deadline = Date.now() + 3000;
+      let appt: { aiTriageFlag: string | null } | undefined;
+      while (Date.now() < deadline) {
+        const rows = await db
+          .select({ aiTriageFlag: vcAppointmentsTable.aiTriageFlag })
+          .from(vcAppointmentsTable)
+          .where(eq(vcAppointmentsTable.id, appointmentId));
+        appt = rows[0];
+        if (appt?.aiTriageFlag) break;
+        await new Promise((rr) => setTimeout(rr, 50));
+      }
+      expect(appt?.aiTriageFlag).toBe("high");
+
+      // And the same risk_level + rationale are mirrored on the form.
+      const forms = await db
+        .select()
+        .from(vcTriageFormsTable)
+        .where(eq(vcTriageFormsTable.appointmentId, appointmentId));
+      expect(forms[0]!.aiUrgency).toBe("high");
+      expect(forms[0]!.aiSummary).toBe("chest pain + tachycardia");
+    });
+  });
+
+  describe("consent", () => {
+    it("accepts a valid token and persists the consent row", async () => {
+      const { token, appointmentId } = await bookAndGetToken();
+      const res = await request(buildApp())
+        .post(`/api/vc/consent/${token}`)
+        .send({
+          consentType: "telemedicine",
+          templateVersion: "v1",
+          templateBody: "I consent.",
+          agreed: true,
+        });
+      expect(res.status).toBe(201);
+      expect(res.body.appointmentId).toBe(appointmentId);
+      expect(res.body.agreed).toBe(true);
+
+      const rows = await db
+        .select()
+        .from(vcConsentsTable)
+        .where(eq(vcConsentsTable.appointmentId, appointmentId));
+      expect(rows).toHaveLength(1);
+      expect(rows[0]!.agreed).toBe(true);
+    });
+
+    it("rejects a missing/short token with 404", async () => {
+      const res = await request(buildApp())
+        .post(`/api/vc/consent/short`)
+        .send({ templateVersion: "v1", templateBody: "x", agreed: true });
+      expect(res.status).toBe(404);
+      expect(res.body.code).toBe("INVALID_TOKEN");
+
+      const noToken = await request(buildApp())
+        .post(`/api/vc/consent/`)
+        .send({ templateVersion: "v1", templateBody: "x", agreed: true });
+      expect(noToken.status).toBe(404);
+    });
+
+    it("rejects an unknown but well-formed token with 404", async () => {
+      const fake = "00000000-0000-4000-8000-000000000def";
+      const res = await request(buildApp())
+        .post(`/api/vc/consent/${fake}`)
+        .send({ templateVersion: "v1", templateBody: "x", agreed: true });
+      expect(res.status).toBe(404);
+      expect(res.body.code).toBe("APPOINTMENT_NOT_FOUND");
+    });
+
+    it("rejects an expired join token with 404", async () => {
+      const { token, appointmentId } = await bookAndGetToken();
+      await db
+        .update(vcAppointmentsTable)
+        .set({ joinTokenExpiresAt: new Date(Date.now() - 60_000) })
+        .where(eq(vcAppointmentsTable.id, appointmentId));
+
+      const res = await request(buildApp())
+        .post(`/api/vc/consent/${token}`)
+        .send({ templateVersion: "v1", templateBody: "x", agreed: true });
+      expect(res.status).toBe(404);
+      expect(res.body.code).toBe("TOKEN_EXPIRED");
+
+      const rows = await db
+        .select()
+        .from(vcConsentsTable)
+        .where(eq(vcConsentsTable.appointmentId, appointmentId));
+      expect(rows).toHaveLength(0);
+    });
+
+    it("rejects a second-use submission with 409 and preserves the original consent", async () => {
+      const { token, appointmentId } = await bookAndGetToken();
+      const app = buildApp();
+      const first = await request(app)
+        .post(`/api/vc/consent/${token}`)
+        .send({
+          consentType: "telemedicine",
+          templateVersion: "v1",
+          templateBody: "first body",
+          agreed: false,
+        });
+      expect(first.status).toBe(201);
+
+      const second = await request(app)
+        .post(`/api/vc/consent/${token}`)
+        .send({
+          consentType: "telemedicine",
+          templateVersion: "v1",
+          templateBody: "second body",
+          agreed: true,
+        });
+      expect(second.status).toBe(409);
+      expect(second.body.code).toBe("CONSENT_ALREADY_SUBMITTED");
+      expect(second.body.consentId).toBe(first.body.consentId);
+
+      const rows = await db
+        .select()
+        .from(vcConsentsTable)
+        .where(eq(vcConsentsTable.appointmentId, appointmentId));
+      expect(rows).toHaveLength(1);
+      // Original record preserved — the audit trail is what the
+      // patient actually agreed to.
+      expect(rows[0]!.agreed).toBe(false);
+      expect(rows[0]!.templateBody).toBe("first body");
+    });
   });
 });
