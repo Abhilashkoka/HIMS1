@@ -7435,6 +7435,17 @@ export default function WebhookSubscriptions() {
   const historyFetchLimit = historyExpanded
     ? HISTORY_EXPANDED_LIMIT
     : HISTORY_DEFAULT_LIMIT;
+  // Task #949 — keep the dialog's history list fresh on every reopen.
+  // The query observer is declared at the page level and only its
+  // `enabled` flag toggles when the Manage views dialog opens/closes,
+  // so a non-zero `staleTime` would let react-query serve the cached
+  // payload on a quick reopen and skip the GET entirely — which is
+  // exactly the stale-rows / flaky-spec bug we're fixing. Setting
+  // `staleTime: 0` means the moment `manageViewsOpen` flips false →
+  // true the cached data is considered stale and react-query fires a
+  // fresh GET against /public-api/webhooks/default-view/history. The
+  // payload is small (≤ 50 rows) and only fetched while the dialog is
+  // open, so the extra trip per open is negligible.
   const defaultViewHistoryQuery = useQuery<DefaultViewHistoryResponse>({
     queryKey: ["public-api-webhooks-default-view-history", historyFetchLimit],
     queryFn: () =>
@@ -7442,7 +7453,7 @@ export default function WebhookSubscriptions() {
         `/public-api/webhooks/default-view/history?limit=${historyFetchLimit}`,
       ),
     enabled: manageViewsOpen,
-    staleTime: 60_000,
+    staleTime: 0,
   });
   // Task #369 — let admins manually wipe the Default-view history list
   // from the bottom of the dialog, gated by the AlertDialog confirm
