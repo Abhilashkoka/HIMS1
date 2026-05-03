@@ -7499,6 +7499,534 @@ describe("WebhookSubscriptions retention staleness", () => {
       window.history.replaceState(null, "", "/");
     }
   });
+  it("Task #937: undoing a per-op Cancel of a queued DELETE re-queues the op AND restores the pending-delete tombstone", async () => {
+    // Pins the delete branch of restoreCancelledSyncOps. The
+    // tombstone restore is the regression-relevant bit: with it,
+    // a refetch landing while the resumed retry is still failing
+    // can't briefly resurrect the chip. We exercise the in-flight
+    // cancel path (mirrors Task #432) so the snapshot has a real
+    // tombstone to restore, then drive a server payload through
+    // setQueryData and assert the merge filters the chip out —
+    // proving the tombstone came back.
+    retentionStats = {
+      ...baseRetentionStats,
+      retentionDays: 30,
+      lastPurgeAt: new Date(NOW - 5 * 60_000).toISOString(),
+      lastPurgeCleared: 0,
+      purgeIntervalMs: 30 * 60_000,
+      purgedCount: 0,
+      totalDeliveries: 0,
+    };
+
+    const doomed = {
+      name: "DeletedUndoView",
+      subSort: "rows_desc",
+      minMb: "",
+      minRows: "",
+      subUrlQuery: "",
+      scope: "user" as const,
+    };
+    window.localStorage.setItem(
+      "hims.webhookSubs.savedViews",
+      JSON.stringify([doomed]),
+    );
+    savedViewsGetOverride = {
+      rows: [{ ...doomed, updatedAt: new Date(NOW).toISOString() }],
+    };
+    // Two armed failures so both the initial DELETE and the
+    // Retry-now retry 500. The 2 s delay holds the second DELETE
+    // open across the cancel + undo, so onError can't race us
+    // and release the tombstone behind our back.
+    savedViewsDeleteFailures = 2;
+    savedViewsDeleteDelayMs = 2_000;
+
+    const confirmSpy = vi
+      .spyOn(window, "confirm")
+      .mockImplementation(() => true);
+    toastSpy.mockImplementation(() => ({
+      id: "toast-id",
+      dismiss: vi.fn(),
+      update: vi.fn(),
+    }));
+
+    const protoAny = Element.prototype as unknown as Record<string, unknown>;
+    if (typeof protoAny.hasPointerCapture !== "function") {
+      protoAny.hasPointerCapture = () => false;
+    }
+    if (typeof protoAny.releasePointerCapture !== "function") {
+      protoAny.releasePointerCapture = () => {};
+    }
+
+    try {
+      vi.useRealTimers();
+      const user = userEvent.setup();
+      const { authFetch } = await import("@/lib/authFetch");
+      const { qc } = renderPage();
+
+      await screen.findByTestId("text-retention-last-purge-relative");
+      expect(
+        await screen.findByTestId("chip-saved-view-DeletedUndoView"),
+      ).toBeInTheDocument();
+
+      // Initial DELETE → 500 → op queued, tombstone released by
+      // onError. Chip stays (delete is non-optimistic on failure).
+      await user.click(
+        await screen.findByTestId(
+          "button-delete-saved-view-DeletedUndoView",
+        ),
+      );
+      await screen.findByTestId(
+        "status-saved-views-sync-failed",
+        {},
+        { timeout: 5_000 },
+      );
+
+      const countDeletes = () =>
+        (
+          authFetch as unknown as {
+            mock: { calls: Array<[string, RequestInit?]> };
+          }
+        ).mock.calls.filter(([url, init]) => {
+          const method = (init?.method ?? "GET").toUpperCase();
+          return (
+            method === "DELETE"
+            && /\/public-api\/webhooks\/saved-views\/[^/?]+/.test(url)
+          );
+        }).length;
+      const deletesBeforeRetry = countDeletes();
+
+      // Retry-now → second DELETE goes in-flight. onMutate
+      // synchronously re-adds the tombstone; the 2 s mock delay
+      // keeps onError out of the picture for the next ~2 s.
+      await user.click(
+        await screen.findByTestId("button-retry-saved-views-sync-now"),
+      );
+      await waitFor(() => {
+        expect(countDeletes()).toBe(deletesBeforeRetry + 1);
+      });
+
+      // Cancel mid-flight — the snapshot captured here has the
+      // tombstone in tombstoneKeys, and cancelSyncOp's delete
+      // branch releases it.
+      await user.click(
+        await screen.findByTestId("button-show-pending-saved-views-sync-ops"),
+      );
+      await user.click(
+        await screen.findByTestId(
+          "button-cancel-pending-sync-op-delete:DeletedUndoView|user",
+        ),
+      );
+      await waitFor(() => {
+        expect(
+          screen.queryByTestId("status-saved-views-sync-failed"),
+        ).not.toBeInTheDocument();
+      });
+
+      const cancelToastCall = toastSpy.mock.calls.find(
+        ([arg]: [{ title?: string } | undefined]) =>
+          arg?.title === "Pending change discarded",
+      );
+      expect(cancelToastCall).toBeDefined();
+      const cancelToastOpts = cancelToastCall![0] as { action?: ReactNode };
+
+      const ToastPrimitives = await import("@radix-ui/react-toast");
+      const action = render(
+        <ToastPrimitives.Provider>
+          <ToastPrimitives.Root open>
+            {cancelToastOpts.action as ReactElement}
+          </ToastPrimitives.Root>
+          <ToastPrimitives.Viewport />
+        </ToastPrimitives.Provider>,
+      );
+      const undoBtn = action.getByTestId(
+        "button-undo-cancel-pending-sync-op-delete:DeletedUndoView|user",
+      );
+      expect(undoBtn.textContent ?? "").toMatch(/Undo/);
+      await user.click(undoBtn);
+      action.unmount();
+
+      // Re-queued: indicator returns with count 1.
+      const restoredIndicator = await screen.findByTestId(
+        "status-saved-views-sync-failed",
+      );
+      expect(restoredIndicator).toHaveAttribute("data-pending-count", "1");
+
+      // Now the regression-target assertion: drive a fresh server
+      // payload that still carries the row, BEFORE the in-flight
+      // DELETE's onError can fire (which would also release the
+      // tombstone and mask a missing restore). With the tombstone
+      // restored by the Undo path, mergeSavedViews drops the row
+      // and the chip vanishes. Without it, the chip would persist.
+      const failuresBeforeRefetch = savedViewsDeleteFailures;
+      const liveQueries = qc.getQueryCache().findAll({
+        queryKey: ["public-api-webhooks-saved-views"],
+      });
+      expect(liveQueries.length).toBeGreaterThan(0);
+      await act(async () => {
+        for (const q of liveQueries) {
+          qc.setQueryData(q.queryKey, {
+            rows: [
+              { ...doomed, updatedAt: new Date(NOW + 1_000).toISOString() },
+              {
+                name: "Task937StructuralDiffSibling",
+                subSort: "rows_desc",
+                minMb: "",
+                minRows: "",
+                subUrlQuery: "",
+                scope: "user" as const,
+                updatedAt: new Date(NOW + 1_000).toISOString(),
+              },
+            ],
+          });
+        }
+        await new Promise((r) => setTimeout(r, 50));
+      });
+      // Sanity: the in-flight DELETE hasn't settled yet, so the
+      // tombstone we observe below was put back by Undo.
+      expect(savedViewsDeleteFailures).toBe(failuresBeforeRefetch);
+      expect(
+        screen.queryByTestId("chip-saved-view-DeletedUndoView"),
+      ).not.toBeInTheDocument();
+    } finally {
+      savedViewsDeleteDelayMs = 0;
+      confirmSpy.mockRestore();
+      toastSpy.mockReset();
+      window.localStorage.clear();
+      window.history.replaceState(null, "", "/");
+    }
+  });
+
+  it("Task #937: undoing a per-op Cancel of a queued REPLACE restores the bulk-renamed chip row with its full definition + re-queues the retry", async () => {
+    // Pins the replace branch of restoreCancelledSyncOps. Replace
+    // is wholesale — the cancelled change WAS the full savedViews
+    // list — so the restore path falls back to a full
+    // setSavedViews(snapshot). A future tweak swapping that for a
+    // per-key merge would silently lose the renamed entry's
+    // definition on Undo. The regression assertion verifies the
+    // restored row's full definition (subSort/minMb/etc), not just
+    // the chip name.
+    retentionStats = {
+      ...baseRetentionStats,
+      retentionDays: 30,
+      lastPurgeAt: new Date(NOW - 5 * 60_000).toISOString(),
+      lastPurgeCleared: 0,
+      purgeIntervalMs: 30 * 60_000,
+      purgedCount: 0,
+      totalDeliveries: 0,
+    };
+
+    const seeded = [
+      { name: "Alpha", subSort: "bytes_desc", minMb: "", minRows: "", subUrlQuery: "" },
+      { name: "Bravo", subSort: "rows_desc", minMb: "", minRows: "", subUrlQuery: "" },
+    ];
+    window.localStorage.setItem(
+      "hims.webhookSubs.savedViews",
+      JSON.stringify(seeded),
+    );
+    // Plenty of failures so both the dialog Save (which fires the
+    // wholesale POST replace) and any post-undo backoff retry
+    // continue to 500. The replace op stays queued.
+    savedViewsPostFailures = 5;
+
+    const confirmSpy = vi
+      .spyOn(window, "confirm")
+      .mockImplementation(() => true);
+
+    toastSpy.mockImplementation(() => ({
+      id: "toast-id",
+      dismiss: vi.fn(),
+      update: vi.fn(),
+    }));
+
+    const protoAny = Element.prototype as unknown as Record<
+      string,
+      unknown
+    >;
+    if (typeof protoAny.hasPointerCapture !== "function") {
+      protoAny.hasPointerCapture = () => false;
+    }
+    if (typeof protoAny.releasePointerCapture !== "function") {
+      protoAny.releasePointerCapture = () => {};
+    }
+
+    try {
+      vi.useRealTimers();
+      const user = userEvent.setup();
+      renderPage();
+
+      await screen.findByTestId("text-retention-last-purge-relative");
+
+      // Open Manage views and rename Alpha → AlphaRenamed. Saving
+      // the dialog fires the wholesale POST replace, which the
+      // armed failure quota turns into a queued replace op.
+      await user.click(await screen.findByTestId("button-manage-saved-views"));
+      const dialog = await screen.findByTestId("dialog-manage-saved-views");
+      const renameInput = within(dialog).getByTestId(
+        "input-rename-view-Alpha",
+      ) as HTMLInputElement;
+      await user.clear(renameInput);
+      await user.type(renameInput, "AlphaRenamed");
+      await user.click(within(dialog).getByTestId("button-manage-views-save"));
+
+      // The optimistic rename is on screen and the queued replace
+      // op surfaces in the indicator.
+      const indicator = await screen.findByTestId(
+        "status-saved-views-sync-failed",
+      );
+      expect(indicator).toHaveAttribute("data-pending-count", "1");
+      expect(
+        screen.getByTestId("chip-saved-view-AlphaRenamed"),
+      ).toBeInTheDocument();
+
+      // Cancel the queued replace op via the popover.
+      await user.click(
+        await screen.findByTestId("button-show-pending-saved-views-sync-ops"),
+      );
+      await user.click(
+        await screen.findByTestId(
+          "button-cancel-pending-sync-op-replace",
+        ),
+      );
+
+      // Sanity: queue clears.
+      await waitFor(() => {
+        expect(
+          screen.queryByTestId("status-saved-views-sync-failed"),
+        ).not.toBeInTheDocument();
+      });
+
+      const cancelToastCall = toastSpy.mock.calls.find(
+        ([arg]: [{ title?: string } | undefined]) =>
+          arg?.title === "Pending change discarded",
+      );
+      expect(cancelToastCall).toBeDefined();
+      const cancelToastOpts = cancelToastCall![0] as { action?: ReactNode };
+      expect(cancelToastOpts.action).toBeTruthy();
+
+      const ToastPrimitives = await import("@radix-ui/react-toast");
+      const action = render(
+        <ToastPrimitives.Provider>
+          <ToastPrimitives.Root open>
+            {cancelToastOpts.action as ReactElement}
+          </ToastPrimitives.Root>
+          <ToastPrimitives.Viewport />
+        </ToastPrimitives.Provider>,
+      );
+      const undoBtn = action.getByTestId(
+        "button-undo-cancel-pending-sync-op-replace",
+      );
+      expect(undoBtn.textContent ?? "").toMatch(/Undo/);
+      await user.click(undoBtn);
+      action.unmount();
+
+      // The renamed chip pops back into the row (wholesale snapshot
+      // restore) and the replace op is re-queued. Crucially, the
+      // restored row's full definition (subSort/minMb/etc) is
+      // recovered from the snapshot — not just the display name.
+      expect(
+        await screen.findByTestId("chip-saved-view-AlphaRenamed"),
+      ).toBeInTheDocument();
+      const restoredIndicator = await screen.findByTestId(
+        "status-saved-views-sync-failed",
+      );
+      expect(restoredIndicator).toHaveAttribute("data-pending-count", "1");
+
+      // Hard regression assertion: read back the persisted
+      // savedViews list and confirm AlphaRenamed carries Alpha's
+      // original subSort/minMb/minRows/subUrlQuery — proving the
+      // wholesale snapshot replay restored the full row, not just
+      // re-injected a name into a stripped server payload.
+      await waitFor(() => {
+        const raw = window.localStorage.getItem(
+          "hims.webhookSubs.savedViews",
+        );
+        expect(raw).toBeTruthy();
+        const persisted = JSON.parse(raw!) as Array<Record<string, unknown>>;
+        const restored = persisted.find((r) => r.name === "AlphaRenamed");
+        expect(restored).toBeDefined();
+        expect(restored).toMatchObject({
+          name: "AlphaRenamed",
+          subSort: "bytes_desc",
+          minMb: "",
+          minRows: "",
+          subUrlQuery: "",
+        });
+        // Bravo's untouched definition is preserved alongside.
+        const bravo = persisted.find((r) => r.name === "Bravo");
+        expect(bravo).toMatchObject({
+          name: "Bravo",
+          subSort: "rows_desc",
+        });
+      });
+    } finally {
+      confirmSpy.mockRestore();
+      toastSpy.mockReset();
+      window.localStorage.clear();
+      window.history.replaceState(null, "", "/");
+    }
+  });
+
+  it("Task #937: undoing a per-op Cancel of a queued sharedPref pin op re-queues the retry AND keeps the chip's local pinned state at its pre-cancel value", async () => {
+    // Pins the sharedPref branch of restoreCancelledSyncOps.
+    // Pin/hide are non-optimistic locally (the chip's pinned/hidden
+    // flag only flips on server success) so the regression target
+    // here is twofold: Undo must re-queue the op AND leave the
+    // chip's local pinned state untouched (i.e. still showing the
+    // Pin button, not Unpin) — a future tweak that accidentally
+    // mutated savedViews from the snapshot would silently flip the
+    // chip on Undo even though no server confirmation ever arrived.
+    retentionStats = {
+      ...baseRetentionStats,
+      retentionDays: 30,
+      lastPurgeAt: new Date(NOW - 5 * 60_000).toISOString(),
+      lastPurgeCleared: 0,
+      purgeIntervalMs: 30 * 60_000,
+      purgedCount: 0,
+      totalDeliveries: 0,
+    };
+
+    // Seed a personal chip (so the dialog's Save button isn't
+    // disabled by an empty personal list along peripheral code
+    // paths) plus an unpinned shared chip we'll click Pin on.
+    const seeded: Array<Record<string, unknown>> = [
+      { name: "Mine", subSort: null, minMb: "", minRows: "", subUrlQuery: "", scope: "user" },
+      { name: "Pinnable", subSort: null, minMb: "", minRows: "", subUrlQuery: "", scope: "org", pinned: false, authorUserId: 2, authorName: "Other" },
+    ];
+    window.localStorage.setItem(
+      "hims.webhookSubs.savedViews",
+      JSON.stringify(seeded),
+    );
+    // Org-admin role unlocks the per-chip Pin button on shared chips.
+    mockedRoles.push("org_admin");
+
+    // Permanently failing per-chip pinned-pref PUT — the failure
+    // surfaces via noteSyncFailure and queues a sharedPref op that
+    // the backoff retry keeps replaying against the same 500.
+    sharedPrefHandler = async () =>
+      new Response(JSON.stringify({ error: "boom" }), {
+        status: 500,
+        headers: { "Content-Type": "application/json" },
+      });
+
+    const confirmSpy = vi
+      .spyOn(window, "confirm")
+      .mockImplementation(() => true);
+
+    toastSpy.mockImplementation(() => ({
+      id: "toast-id",
+      dismiss: vi.fn(),
+      update: vi.fn(),
+    }));
+
+    const protoAny = Element.prototype as unknown as Record<
+      string,
+      unknown
+    >;
+    if (typeof protoAny.hasPointerCapture !== "function") {
+      protoAny.hasPointerCapture = () => false;
+    }
+    if (typeof protoAny.releasePointerCapture !== "function") {
+      protoAny.releasePointerCapture = () => {};
+    }
+
+    try {
+      vi.useRealTimers();
+      const user = userEvent.setup();
+      renderPage();
+
+      await screen.findByTestId("text-retention-last-purge-relative");
+
+      // Click the chip's Pin button — the failing PUT queues a
+      // `sharedPref:Pinnable:p` op via sharedPrefMut.onError.
+      await user.click(
+        await screen.findByTestId("button-pin-saved-view-Pinnable"),
+      );
+      const indicator = await screen.findByTestId(
+        "status-saved-views-sync-failed",
+      );
+      expect(indicator).toHaveAttribute("data-pending-count", "1");
+
+      // Cancel the queued sharedPref op via the popover.
+      await user.click(
+        await screen.findByTestId("button-show-pending-saved-views-sync-ops"),
+      );
+      await user.click(
+        await screen.findByTestId(
+          "button-cancel-pending-sync-op-sharedPref:Pinnable:p",
+        ),
+      );
+
+      // Sanity: queue clears, chip's pin state didn't flip
+      // (sharedPref is non-optimistic on cancel as well).
+      await waitFor(() => {
+        expect(
+          screen.queryByTestId("status-saved-views-sync-failed"),
+        ).not.toBeInTheDocument();
+      });
+      expect(
+        screen.getByTestId("button-pin-saved-view-Pinnable"),
+      ).toBeInTheDocument();
+      expect(
+        screen.queryByTestId("button-unpin-saved-view-Pinnable"),
+      ).not.toBeInTheDocument();
+      const chipBeforeUndo = screen.getByTestId("chip-saved-view-Pinnable");
+      expect(chipBeforeUndo).toHaveAttribute("data-pinned", "0");
+
+      const cancelToastCall = toastSpy.mock.calls.find(
+        ([arg]: [{ title?: string } | undefined]) =>
+          arg?.title === "Pending change discarded",
+      );
+      expect(cancelToastCall).toBeDefined();
+      const cancelToastOpts = cancelToastCall![0] as { action?: ReactNode };
+
+      const ToastPrimitives = await import("@radix-ui/react-toast");
+      const action = render(
+        <ToastPrimitives.Provider>
+          <ToastPrimitives.Root open>
+            {cancelToastOpts.action as ReactElement}
+          </ToastPrimitives.Root>
+          <ToastPrimitives.Viewport />
+        </ToastPrimitives.Provider>,
+      );
+      const undoBtn = action.getByTestId(
+        "button-undo-cancel-pending-sync-op-sharedPref:Pinnable:p",
+      );
+      expect(undoBtn.textContent ?? "").toMatch(/Undo/);
+      await user.click(undoBtn);
+      action.unmount();
+
+      // Re-queued: the indicator returns with count 1.
+      const restoredIndicator = await screen.findByTestId(
+        "status-saved-views-sync-failed",
+      );
+      expect(restoredIndicator).toHaveAttribute("data-pending-count", "1");
+
+      // Hard regression assertion: the chip's local pinned state
+      // is still at its pre-cancel value — the Pin button is
+      // present (not Unpin) and data-pinned is still "0". A
+      // future tweak that wrongly flipped local state from the
+      // sharedPref snapshot on Undo would fail here even though
+      // the queue indicator looked fine.
+      expect(
+        screen.getByTestId("button-pin-saved-view-Pinnable"),
+      ).toBeInTheDocument();
+      expect(
+        screen.queryByTestId("button-unpin-saved-view-Pinnable"),
+      ).not.toBeInTheDocument();
+      expect(screen.getByTestId("chip-saved-view-Pinnable")).toHaveAttribute(
+        "data-pinned",
+        "0",
+      );
+    } finally {
+      mockedRoles.length = 0;
+      sharedPrefHandler = null;
+      confirmSpy.mockRestore();
+      toastSpy.mockReset();
+      window.localStorage.clear();
+      window.history.replaceState(null, "", "/");
+    }
+  });
+
 
   it("Task #373: cancelling a queued op + immediately re-saving the same view does not silently swallow the fresh failure", async () => {
     // Race the reviewer flagged: admin cancels op A (which adds a
