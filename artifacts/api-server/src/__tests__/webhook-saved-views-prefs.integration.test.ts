@@ -274,6 +274,141 @@ describe("Task #312: per-user prefs for shared chips", () => {
       expect(await dbReason("Heavy partners", adminBId)).toBeNull();
     });
 
+    // Task #972: reason-only PUT lets admins update the rationale on
+    // a chip they already hid without unhiding-then-rehiding (which
+    // would clobber the original hidden_at and break the drill-down's
+    // "Hidden N days ago" clock). The route now accepts a body with
+    // only `hideReason` and the service updates ONLY hide_reason +
+    // updated_at on the caller's existing hidden=true prefs row.
+    describe("reason-only PUT", () => {
+      it("updates hide_reason without touching hidden / hidden_at", async () => {
+        await exec(sql`DELETE FROM webhook_shared_view_prefs WHERE org_id = ${ORG_ID} AND user_id = ${adminBId}`);
+        // Hide first, capture the original hidden_at, then issue a
+        // reason-only PUT and verify the timestamp is unchanged.
+        await request()
+          .put(HIDE_URL("Heavy partners"))
+          .set("Authorization", `Bearer ${adminBToken}`)
+          .send({ hidden: true, hideReason: "stale query" });
+        const before = await exec<{ hidden: boolean; hidden_at: string | null; hide_reason: string | null }>(sql`
+          SELECT hidden, hidden_at, hide_reason FROM webhook_shared_view_prefs
+          WHERE org_id = ${ORG_ID} AND user_id = ${adminBId} AND name = ${"Heavy partners"}
+        `);
+        expect(before.rows[0]!.hidden).toBe(true);
+        expect(before.rows[0]!.hidden_at).not.toBeNull();
+        expect(before.rows[0]!.hide_reason).toBe("stale query");
+        const originalHiddenAt = before.rows[0]!.hidden_at;
+
+        // Sleep a hair so a NOW() leak would surface as a different
+        // timestamp; with the reason-only branch the column is left
+        // alone so the value should match `originalHiddenAt` exactly.
+        await new Promise((r) => setTimeout(r, 25));
+
+        const r = await request()
+          .put(HIDE_URL("Heavy partners"))
+          .set("Authorization", `Bearer ${adminBToken}`)
+          .send({ hideReason: "  duplicates 'Acme failures'  " });
+        expect(r.status).toBe(200);
+
+        const after = await exec<{ hidden: boolean; hidden_at: string | null; hide_reason: string | null }>(sql`
+          SELECT hidden, hidden_at, hide_reason FROM webhook_shared_view_prefs
+          WHERE org_id = ${ORG_ID} AND user_id = ${adminBId} AND name = ${"Heavy partners"}
+        `);
+        expect(after.rows[0]!.hidden).toBe(true);
+        expect(after.rows[0]!.hidden_at).toEqual(originalHiddenAt);
+        expect(after.rows[0]!.hide_reason).toBe("duplicates 'Acme failures'");
+      });
+
+      it("explicit null hideReason clears the rationale but keeps the hide", async () => {
+        await exec(sql`DELETE FROM webhook_shared_view_prefs WHERE org_id = ${ORG_ID} AND user_id = ${adminBId}`);
+        await request()
+          .put(HIDE_URL("Heavy partners"))
+          .set("Authorization", `Bearer ${adminBToken}`)
+          .send({ hidden: true, hideReason: "wrong filters" });
+        const r = await request()
+          .put(HIDE_URL("Heavy partners"))
+          .set("Authorization", `Bearer ${adminBToken}`)
+          .send({ hideReason: null });
+        expect(r.status).toBe(200);
+        const after = await exec<{ hidden: boolean; hidden_at: string | null; hide_reason: string | null }>(sql`
+          SELECT hidden, hidden_at, hide_reason FROM webhook_shared_view_prefs
+          WHERE org_id = ${ORG_ID} AND user_id = ${adminBId} AND name = ${"Heavy partners"}
+        `);
+        expect(after.rows[0]!.hidden).toBe(true);
+        expect(after.rows[0]!.hidden_at).not.toBeNull();
+        expect(after.rows[0]!.hide_reason).toBeNull();
+      });
+
+      it("returns 404 when caller has not hidden the chip", async () => {
+        // Caller has no prefs row at all for this chip — the
+        // reason-only branch should refuse to spawn a hidden=false
+        // row carrying a stray rationale.
+        await exec(sql`DELETE FROM webhook_shared_view_prefs WHERE org_id = ${ORG_ID} AND user_id = ${adminBId}`);
+        const r = await request()
+          .put(HIDE_URL("Heavy partners"))
+          .set("Authorization", `Bearer ${adminBToken}`)
+          .send({ hideReason: "shouldn't apply" });
+        expect(r.status).toBe(404);
+        const exists = await exec(sql`
+          SELECT 1 FROM webhook_shared_view_prefs
+          WHERE org_id = ${ORG_ID} AND user_id = ${adminBId} AND name = ${"Heavy partners"}
+        `);
+        expect(exists.rows.length).toBe(0);
+      });
+
+      it("returns 404 when caller previously unhid the chip (hidden=false row)", async () => {
+        // Hide → unhide leaves a hidden=false prefs row. A later
+        // reason-only PUT must not write a rationale onto that row;
+        // the only path that legitimately writes hide_reason is a
+        // currently-hidden chip.
+        await exec(sql`DELETE FROM webhook_shared_view_prefs WHERE org_id = ${ORG_ID} AND user_id = ${adminBId}`);
+        await request()
+          .put(HIDE_URL("Heavy partners"))
+          .set("Authorization", `Bearer ${adminBToken}`)
+          .send({ hidden: true, hideReason: "stale" });
+        await request()
+          .put(HIDE_URL("Heavy partners"))
+          .set("Authorization", `Bearer ${adminBToken}`)
+          .send({ hidden: false });
+        const r = await request()
+          .put(HIDE_URL("Heavy partners"))
+          .set("Authorization", `Bearer ${adminBToken}`)
+          .send({ hideReason: "shouldn't apply" });
+        expect(r.status).toBe(404);
+        const after = await exec<{ hidden: boolean; hide_reason: string | null }>(sql`
+          SELECT hidden, hide_reason FROM webhook_shared_view_prefs
+          WHERE org_id = ${ORG_ID} AND user_id = ${adminBId} AND name = ${"Heavy partners"}
+        `);
+        expect(after.rows[0]!.hidden).toBe(false);
+        expect(after.rows[0]!.hide_reason).toBeNull();
+      });
+
+      it("saved-views response surfaces caller's own hideReason", async () => {
+        await exec(sql`DELETE FROM webhook_shared_view_prefs WHERE org_id = ${ORG_ID} AND user_id = ${adminBId}`);
+        await request()
+          .put(HIDE_URL("Heavy partners"))
+          .set("Authorization", `Bearer ${adminBToken}`)
+          .send({ hidden: true, hideReason: "duplicate" });
+        const list = await request()
+          .get("/api/public-api/webhooks/saved-views")
+          .set("Authorization", `Bearer ${adminBToken}`);
+        expect(list.status).toBe(200);
+        const row = (list.body.rows as Array<{ name: string; hideReason: string | null; hidden: boolean }>)
+          .find((r) => r.name === "Heavy partners")!;
+        expect(row.hidden).toBe(true);
+        expect(row.hideReason).toBe("duplicate");
+
+        // Other admins (who haven't hidden the chip) get null on
+        // their own row — the field exposes only the caller's row.
+        const listA = await request()
+          .get("/api/public-api/webhooks/saved-views")
+          .set("Authorization", `Bearer ${adminAToken}`);
+        const rowA = (listA.body.rows as Array<{ name: string; hideReason: string | null; hidden: boolean }>)
+          .find((r) => r.name === "Heavy partners")!;
+        expect(rowA.hidden).toBe(false);
+        expect(rowA.hideReason).toBeNull();
+      });
+    });
+
     it("pin-only PUT (no hidden field) preserves an existing reason", async () => {
       await exec(sql`DELETE FROM webhook_shared_view_prefs WHERE org_id = ${ORG_ID} AND user_id = ${adminBId}`);
       // Hide with reason, then toggle pin separately — the rationale

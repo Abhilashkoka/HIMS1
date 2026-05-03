@@ -675,10 +675,6 @@ router.put(
     // partial updates without ceremony.
     const pinned = typeof body.pinned === "boolean" ? body.pinned : undefined;
     const hidden = typeof body.hidden === "boolean" ? body.hidden : undefined;
-    if (pinned === undefined && hidden === undefined) {
-      res.status(400).json({ error: "no_changes" });
-      return;
-    }
     // Task #451: optional one-line "why" the hider supplied. Only
     // meaningful on the hide=true path; we still parse it on every
     // request so a stray field on a pin-only PUT silently no-ops
@@ -692,6 +688,14 @@ router.put(
     // string collapses to null so the upsert writes NULL (not "")
     // — the popover's "render only when present" check stays a
     // single truthy guard.
+    //
+    // Task #972: a reason-only PUT (no `pinned`, no `hidden`) is now
+    // a first-class shape. The service treats it as "update the
+    // rationale on the caller's existing hidden=true prefs row,
+    // leave hidden / hidden_at alone" so admins can tweak the
+    // explanation later without unhiding and re-hiding (which would
+    // clobber the original hidden_at and make the drill-down's
+    // "Hidden N days ago" clock lie).
     let hideReason: string | null | undefined;
     if (typeof body.hideReason === "string") {
       const trimmed = body.hideReason.trim().slice(0, HIDE_REASON_MAX_LEN);
@@ -700,6 +704,14 @@ router.put(
       hideReason = null;
     } else {
       hideReason = undefined;
+    }
+    if (
+      pinned === undefined
+      && hidden === undefined
+      && hideReason === undefined
+    ) {
+      res.status(400).json({ error: "no_changes" });
+      return;
     }
     const ok = await setSharedViewPref({
       orgId: orgIdOf(req), userId, name, pinned, hidden, hideReason,

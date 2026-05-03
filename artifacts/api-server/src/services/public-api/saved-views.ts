@@ -455,6 +455,18 @@ export interface SavedViewWithAuthor extends SavedView {
   // the chip controls can render the toggle without a separate round-
   // trip.
   notifyOnHide: boolean;
+  // Caller's own current hide_reason for this shared chip (Task #972).
+  // Only meaningful when `hidden` is true for the caller — for any
+  // other row this is null (personal chips can't have a prefs row,
+  // and shared chips the caller hasn't hidden themselves don't carry
+  // a rationale they own). Surfaced on the wire so the Manage views
+  // dialog's per-row "Edit reason" affordance can pre-fill the
+  // textarea with the rationale already on file (admins typically
+  // tweak rather than rewrite from scratch). Other admins' reasons
+  // are NOT exposed here -- they continue to flow through the
+  // existing `/hiders` drill-down so the per-author gate stays in
+  // one place.
+  hideReason: string | null;
 }
 
 // Mirrors the `SubSort` allow-list on the WebhookSubscriptions page:
@@ -561,6 +573,15 @@ export async function listSavedViews(
            v.notify_on_hide,
            p.pinned_at, p.pin_sort_order,
            COALESCE(p.hidden, false) AS hidden,
+           -- Task #972: caller's own current hide rationale, surfaced
+           -- so the Manage views dialog's Edit reason popover can
+           -- pre-fill the textarea with what the admin previously
+           -- wrote. Only meaningful when p.hidden is true; for every
+           -- other row the LEFT JOIN yields NULL which we surface
+           -- verbatim. Other admins rationales stay behind the
+           -- /hiders drill-down gate -- this column exposes ONLY
+           -- the calling admin's own row.
+           p.hide_reason AS caller_hide_reason,
            CASE WHEN v.scope = 'org' THEN COALESCE((
              SELECT COUNT(*)::int
              FROM webhook_shared_view_prefs hp
@@ -632,6 +653,7 @@ export async function listSavedViews(
     hidden_by_count: number | string | null;
     hidden_by_sample: unknown;
     notify_on_hide: boolean | null;
+    caller_hide_reason: string | null;
   }> }).rows;
   return list.map((r) => ({
     name: r.name,
@@ -656,6 +678,18 @@ export async function listSavedViews(
     // coalesce handles drivers that surface a missing column as null
     // on cached metadata).
     notifyOnHide: r.notify_on_hide !== false,
+    // Task #972: only meaningful when the caller has hidden this
+    // shared chip themselves. Empty strings collapse to null so the
+    // wire shape mirrors the column's "no rationale" state and the
+    // popover's "render only when present" check stays a single
+    // truthy guard.
+    hideReason:
+      r.scope === "org"
+        && r.hidden === true
+        && typeof r.caller_hide_reason === "string"
+        && r.caller_hide_reason.length > 0
+        ? r.caller_hide_reason
+        : null,
   }));
 }
 
@@ -870,7 +904,50 @@ export async function setSharedViewPref(opts: {
 }): Promise<boolean> {
   await bootstrapSavedViews();
   const { orgId, userId, name, pinned, hidden, hideReason } = opts;
-  if (pinned === undefined && hidden === undefined) return true;
+  if (pinned === undefined && hidden === undefined && hideReason === undefined) {
+    return true;
+  }
+  // Task #972: reason-only update path. When neither pin nor hide
+  // state is being touched but the caller supplied a `hideReason`,
+  // we update ONLY the rationale on the caller's existing prefs row
+  // -- explicitly leaving `hidden` and `hidden_at` alone so the
+  // drill-down's "Hidden N days ago" clock keeps reflecting the
+  // original hide. We require an existing hidden=true row: writing
+  // a rationale onto a chip the caller hasn't hidden would create a
+  // ghost reason with no `hidden_at` to anchor it, and going through
+  // the upsert helper's INSERT branch could spawn a hidden=false
+  // prefs row carrying a rationale -- both states the rest of the
+  // system doesn't expect. A 404-shaped `false` return matches the
+  // existing route contract for "nothing to update on this caller's
+  // row".
+  if (pinned === undefined && hidden === undefined) {
+    // Verify the named view still exists as an org-shared chip so a
+    // typo or a teammate-unshare returns the same 404 as the regular
+    // pin/hide path rather than a silent no-op.
+    const exists = await db.execute(sql`
+      SELECT 1 FROM ${tableExpr()}
+      WHERE org_id = ${orgId} AND name = ${name} AND scope = 'org'
+      LIMIT 1
+    `);
+    const existsRows = (exists as unknown as { rows: unknown[] }).rows;
+    if (existsRows.length === 0) return false;
+    const reasonValue: string | null =
+      typeof hideReason === "string" && hideReason.length > 0
+        ? hideReason
+        : null;
+    const upd = await db.execute(sql`
+      UPDATE webhook_shared_view_prefs
+      SET hide_reason = ${reasonValue}, updated_at = NOW()
+      WHERE org_id = ${orgId}
+        AND user_id = ${userId}
+        AND name = ${name}
+        AND hidden = true
+    `);
+    const updated = Number(
+      (upd as unknown as { rowCount?: number | null }).rowCount ?? 0,
+    );
+    return updated > 0;
+  }
   // Look up the shared chip and the caller's existing pref row in
   // the same round-trip so we can both:
   //   1. Verify the chip exists (a typo would otherwise create an
@@ -1697,6 +1774,10 @@ export async function upsertSavedView(opts: {
           // so this value never round-trips through any real opt-out
           // logic — it just keeps the wire shape uniform.
           notifyOnHide: true,
+          // Task #972: synthetic fallback for the "row is gone"
+          // branch -- with no underlying chip there's no caller-
+          // owned rationale to surface either.
+          hideReason: null,
         },
       );
     }

@@ -1055,6 +1055,149 @@ function HideSharedChipPopover({
 }
 
 /**
+ * Task #972 — "Edit reason" popover for shared chips the caller has
+ * already hidden, surfaced from the Manage views dialog so admins can
+ * tweak just the rationale they previously supplied (or add one if
+ * they originally skipped the textarea) without unhiding and
+ * re-hiding the chip. Going through unhide → re-hide would clobber
+ * the original `hidden_at`, making the drill-down's "Hidden N days
+ * ago" clock lie.
+ *
+ * Pre-fills with the caller's existing rationale (server returns it
+ * on the saved-views payload only when the caller is the hider) and
+ * fires the same `sharedPrefMut` the chip-row Hide popover uses --
+ * just with `pinned`/`hidden` left undefined so the server takes the
+ * reason-only branch. Leaving the textarea empty + Save clears the
+ * rationale to NULL (handy for admins who want to retract a stale
+ * explanation without unhiding).
+ */
+function EditHideReasonPopover({
+  viewName,
+  initialReason,
+  disabled,
+  onConfirm,
+}: {
+  viewName: string;
+  initialReason: string | null;
+  disabled: boolean;
+  // Caller fires the actual mutation. null means "clear the reason"
+  // (matches the server's null-vs-undefined contract: undefined =
+  // "don't touch", null/string = "write this value"). The trim +
+  // length-cap is mirrored on the server so we don't have to
+  // duplicate it here, but we cap on the way in to keep the counter
+  // honest on a paste-of-a-paragraph.
+  onConfirm: (hideReason: string | null) => void;
+}) {
+  const [open, setOpen] = useState(false);
+  const [reason, setReason] = useState(initialReason ?? "");
+  // Re-sync the textarea every time the popover opens so a fresh
+  // server response (e.g. after another tab edited the reason)
+  // shows up on the next open instead of resurrecting a stale draft.
+  // Closing without submit also resets so the next open starts from
+  // the canonical server value rather than a half-typed edit.
+  const handleOpenChange = (next: boolean) => {
+    setOpen(next);
+    if (next) {
+      setReason(initialReason ?? "");
+    } else {
+      setReason(initialReason ?? "");
+    }
+  };
+  const handleSubmit = () => {
+    const trimmed = reason.trim().slice(0, HIDE_REASON_MAX_LEN);
+    onConfirm(trimmed.length > 0 ? trimmed : null);
+    setOpen(false);
+  };
+  const remaining = HIDE_REASON_MAX_LEN - reason.length;
+  return (
+    <Popover open={open} onOpenChange={handleOpenChange}>
+      <PopoverTrigger asChild>
+        <Button
+          type="button"
+          size="sm"
+          variant="outline"
+          disabled={disabled}
+          title={
+            initialReason
+              ? `Edit your hide reason for "${viewName}". The original hide time is preserved.`
+              : `Add a hide reason for "${viewName}". The original hide time is preserved.`
+          }
+          data-testid={`button-edit-hide-reason-${viewName}`}
+          aria-label={`Edit hide reason for ${viewName}`}
+          aria-haspopup="dialog"
+          aria-expanded={open}
+        >
+          {initialReason ? "Edit reason" : "Add reason"}
+        </Button>
+      </PopoverTrigger>
+      <PopoverContent
+        align="end"
+        className="w-72 text-xs space-y-2"
+        data-testid={`popover-edit-hide-reason-${viewName}`}
+      >
+        <div className="space-y-1">
+          <div className="font-medium text-sm">
+            {initialReason ? "Edit reason" : "Add reason"} for &ldquo;{viewName}&rdquo;
+          </div>
+          <p className="text-muted-foreground">
+            Updates only the rationale &mdash; the original hide time
+            stays put so the drill-down&rsquo;s &ldquo;Hidden N days
+            ago&rdquo; stays accurate.
+          </p>
+        </div>
+        <Textarea
+          value={reason}
+          onChange={(e) => {
+            const v = e.target.value.slice(0, HIDE_REASON_MAX_LEN);
+            setReason(v);
+          }}
+          onKeyDown={(e) => {
+            if ((e.metaKey || e.ctrlKey) && e.key === "Enter") {
+              e.preventDefault();
+              handleSubmit();
+            }
+          }}
+          rows={2}
+          maxLength={HIDE_REASON_MAX_LEN}
+          placeholder="e.g. query is stale, wrong use case, duplicates ‘Heavy partners’"
+          data-testid={`textarea-edit-hide-reason-${viewName}`}
+          aria-label={`Hide reason for ${viewName}`}
+          className="text-xs resize-none"
+        />
+        <div
+          className="text-muted-foreground text-[10px] text-right"
+          data-testid={`text-edit-hide-reason-counter-${viewName}`}
+        >
+          {remaining} character{remaining === 1 ? "" : "s"} left
+        </div>
+        <div className="flex justify-end gap-2 pt-1">
+          <Button
+            type="button"
+            variant="ghost"
+            size="sm"
+            onClick={() => {
+              setOpen(false);
+              setReason(initialReason ?? "");
+            }}
+            data-testid={`button-edit-hide-reason-cancel-${viewName}`}
+          >
+            Cancel
+          </Button>
+          <Button
+            type="button"
+            size="sm"
+            onClick={handleSubmit}
+            data-testid={`button-edit-hide-reason-save-${viewName}`}
+          >
+            Save
+          </Button>
+        </div>
+      </PopoverContent>
+    </Popover>
+  );
+}
+
+/**
  * Compact sparkline + "N stalls in last 24h" badge for the retention
  * card. Each bar in the sparkline is one purge tick; height encodes
  * rows cleared (with a min height so empty/zero ticks are still
@@ -2151,6 +2294,15 @@ export default function WebhookSubscriptions() {
     // chip payload pre-#404; the per-row merge naturally backfills
     // from the next server response.
     notifyOnHide?: boolean;
+    // Caller's own current hide rationale for this shared chip
+    // (Task #972). Populated by the server only when the calling
+    // admin has hidden the chip; null/undefined otherwise. Used by
+    // the Manage views dialog's "Edit reason" affordance to pre-fill
+    // its textarea so admins tweak the existing line rather than
+    // rewriting from scratch. Other admins' rationales continue to
+    // flow through the per-chip `/hiders` drill-down -- this field
+    // exposes only the caller's own row.
+    hideReason?: string | null;
     // Server-assigned last-modified watermark (Task #307). Returned
     // by every read of the saved-views endpoint and round-tripped
     // back on the next single-view upsert as `expectedUpdatedAt` so
@@ -2223,6 +2375,14 @@ export default function WebhookSubscriptions() {
           // authored by the caller; absent on every other row.
           notifyOnHide:
             typeof v.notifyOnHide === "boolean" ? v.notifyOnHide : undefined,
+          // Pass through the caller's own hide rationale (Task #972)
+          // so a refresh keeps the Manage views dialog's "Edit
+          // reason" textarea pre-filled until the next saved-views
+          // poll backfills from the server.
+          hideReason:
+            typeof v.hideReason === "string" && v.hideReason.length > 0
+              ? v.hideReason
+              : null,
           // Pass through the OCC watermark when present (Task #307).
           // Legacy LS payloads written before this task don't carry
           // one — that's fine, the upsert path treats undefined as
@@ -18747,6 +18907,31 @@ export default function WebhookSubscriptions() {
                         }
                       />
                       <span className="flex-1" aria-hidden="true" />
+                      {/*
+                        Task #972 — let the caller tweak just the
+                        rationale on a chip they already hid, without
+                        unhiding-then-rehiding (which would reset
+                        hidden_at and break the drill-down's "Hidden N
+                        days ago" clock). Pre-filled with the existing
+                        reason; clearing the textarea + Save retracts
+                        the rationale to NULL while leaving the hide
+                        in place.
+                      */}
+                      <EditHideReasonPopover
+                        viewName={v.name}
+                        initialReason={
+                          typeof v.hideReason === "string" && v.hideReason.length > 0
+                            ? v.hideReason
+                            : null
+                        }
+                        disabled={sharedPrefMut.isPending}
+                        onConfirm={(nextReason) =>
+                          sharedPrefMut.mutate({
+                            name: v.name,
+                            hideReason: nextReason,
+                          })
+                        }
+                      />
                       <Button
                         type="button"
                         size="sm"
