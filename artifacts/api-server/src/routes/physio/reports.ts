@@ -17,11 +17,12 @@
  */
 import { Router } from "express";
 import { db } from "@workspace/db";
-import { sql } from "drizzle-orm";
+import { sql, type SQL } from "drizzle-orm";
 import { requireAuth } from "../../middleware/auth";
 import { requireRbac } from "../../middleware/require-permission";
 import { ensurePhysioTables } from "../../services/physio/bootstrap";
 import { callPhysioAi } from "../../services/physio/aiService";
+import { branchScopeSql, resolveRequestBranchScope } from "../../lib/branch-scope";
 
 const router = Router();
 
@@ -34,6 +35,21 @@ function getOrgId(req: any): number {
   const id = Number(req.user?.orgId);
   if (!Number.isFinite(id) || id <= 0) return 1;
   return id;
+}
+
+/**
+ * Build an `AND <col> = ANY(...)` fragment for the caller's branch scope,
+ * or an empty fragment when the caller is org/super_admin (scope === null).
+ * Returns `AND FALSE` when the user has no allowed branches so aggregates
+ * deterministically zero out instead of leaking other branches' data.
+ *
+ * `columnExpr` is a raw SQL column reference like `"e.branch_id"` or
+ * `"physio_session_notes.branch_id"`.
+ */
+function branchAnd(req: any, columnExpr: string): SQL {
+  const scope = resolveRequestBranchScope(req);
+  const clause = branchScopeSql(scope, columnExpr);
+  return clause ? sql` AND ${clause}` : sql``;
 }
 
 function parsePeriod(req: any): PeriodInput {
@@ -62,6 +78,15 @@ router.get(
       const org = getOrgId(req);
       const { from, to } = parsePeriod(req);
 
+      // Branch filtering: each subquery applies the caller's scope to
+      // its own table's `branch_id`. The discharge subquery filters on
+      // the joined episode (discharge_summaries has no branch_id of its
+      // own). Outcomes are joined to episodes for the same reason.
+      const refsBranch = branchAnd(req, "physio_referrals.branch_id");
+      const epsBranch = branchAnd(req, "physio_care_episodes.branch_id");
+      const sessBranch = branchAnd(req, "physio_session_notes.branch_id");
+      const dischBranch = branchAnd(req, "e.branch_id");
+
       const [refs, eps, sess, disc, alerts] = await Promise.all([
         db.execute(sql`
           SELECT
@@ -69,7 +94,7 @@ router.get(
             COUNT(*) FILTER (WHERE referral_status='accepted')     AS accepted,
             COUNT(*) FILTER (WHERE referral_status='in_progress')  AS in_progress,
             COUNT(*) FILTER (WHERE created_at >= ${from} AND created_at <= ${to}) AS new_in_period
-          FROM physio_referrals WHERE org_id=${org}
+          FROM physio_referrals WHERE org_id=${org}${refsBranch}
         `),
         db.execute(sql`
           SELECT
@@ -77,7 +102,7 @@ router.get(
             COUNT(*) FILTER (WHERE episode_status='discharged')  AS discharged,
             COUNT(*) FILTER (WHERE episode_status='on_hold')     AS on_hold,
             COUNT(*) FILTER (WHERE start_date >= ${from})        AS started_in_period
-          FROM physio_care_episodes WHERE org_id=${org}
+          FROM physio_care_episodes WHERE org_id=${org}${epsBranch}
         `),
         db.execute(sql`
           SELECT
@@ -87,7 +112,7 @@ router.get(
             COUNT(*) FILTER (WHERE attendance_status='late_cancel')  AS late_cancels,
             AVG(pain_score)::float                                   AS avg_pain
           FROM physio_session_notes
-          WHERE org_id=${org} AND session_date BETWEEN ${from}::date AND ${to}::date
+          WHERE org_id=${org} AND session_date BETWEEN ${from}::date AND ${to}::date${sessBranch}
         `),
         // Average episode duration: discharge.signed_at − episode.start_date
         // (NOT discharge.created_at, which would only measure how long the
@@ -99,13 +124,13 @@ router.get(
           FROM physio_discharge_summaries d
           JOIN physio_care_episodes e ON e.id = d.episode_id
           WHERE d.org_id=${org} AND d.signed_at IS NOT NULL
-            AND d.signed_at BETWEEN ${from} AND ${to}
+            AND d.signed_at BETWEEN ${from} AND ${to}${dischBranch}
         `),
         db.execute(sql`
           SELECT COUNT(*) AS open_alerts
           FROM physio_session_notes
           WHERE org_id=${org} AND adverse_reaction = TRUE
-            AND session_date BETWEEN ${from}::date AND ${to}::date
+            AND session_date BETWEEN ${from}::date AND ${to}::date${sessBranch}
         `),
       ]);
 
@@ -173,16 +198,21 @@ router.get(
       await ensurePhysioTables();
       const org = getOrgId(req);
       const { from, to } = parsePeriod(req);
+      // physio_outcome_scores has no branch_id of its own — every row
+      // is keyed to an episode, and episodes carry the branch. We join
+      // through to apply the caller's branch scope.
+      const branchClause = branchAnd(req, "e.branch_id");
       const r = await db.execute(sql`
         SELECT
-          score_name,
-          COUNT(*)                                       AS samples,
-          AVG(raw_score)::float                          AS avg_score,
-          AVG(change_from_baseline)::float               AS avg_change,
-          COUNT(*) FILTER (WHERE mcid_achieved IS TRUE)  AS mcid_count
-        FROM physio_outcome_scores
-        WHERE org_id=${org} AND measured_at BETWEEN ${from} AND ${to}
-        GROUP BY score_name
+          o.score_name                                     AS score_name,
+          COUNT(*)                                         AS samples,
+          AVG(o.raw_score)::float                          AS avg_score,
+          AVG(o.change_from_baseline)::float               AS avg_change,
+          COUNT(*) FILTER (WHERE o.mcid_achieved IS TRUE)  AS mcid_count
+        FROM physio_outcome_scores o
+        JOIN physio_care_episodes e ON e.id = o.episode_id
+        WHERE o.org_id=${org} AND o.measured_at BETWEEN ${from} AND ${to}${branchClause}
+        GROUP BY o.score_name
         ORDER BY samples DESC
       `);
       const byScore = rows<any>(r).map((row) => ({
@@ -213,6 +243,7 @@ router.get(
       await ensurePhysioTables();
       const org = getOrgId(req);
       const { from, to } = parsePeriod(req);
+      const branchClause = branchAnd(req, "physio_session_notes.branch_id");
       const r = await db.execute(sql`
         SELECT
           session_date,
@@ -221,7 +252,7 @@ router.get(
           COUNT(*) FILTER (WHERE attendance_status='cancelled')    AS cancelled,
           COUNT(*) FILTER (WHERE attendance_status='late_cancel')  AS late_cancels
         FROM physio_session_notes
-        WHERE org_id=${org} AND session_date BETWEEN ${from}::date AND ${to}::date
+        WHERE org_id=${org} AND session_date BETWEEN ${from}::date AND ${to}::date${branchClause}
         GROUP BY session_date
         ORDER BY session_date
       `);
@@ -249,13 +280,14 @@ router.get(
     try {
       await ensurePhysioTables();
       const org = getOrgId(req);
+      const branchClause = branchAnd(req, "physio_care_episodes.branch_id");
       const r = await db.execute(sql`
         SELECT
           episode_type,
           COUNT(*)                                          AS episodes,
           AVG(sessions_completed)::float                    AS avg_sessions
         FROM physio_care_episodes
-        WHERE org_id=${org}
+        WHERE org_id=${org}${branchClause}
         GROUP BY episode_type
         ORDER BY episodes DESC
       `);
@@ -282,13 +314,14 @@ router.get(
       await ensurePhysioTables();
       const org = getOrgId(req);
       const { from, to } = parsePeriod(req);
+      const branchClause = branchAnd(req, "physio_session_notes.branch_id");
       const r = await db.execute(sql`
         SELECT
           hep_compliance,
           COUNT(*)::int AS sessions
         FROM physio_session_notes
         WHERE org_id=${org} AND session_date BETWEEN ${from}::date AND ${to}::date
-          AND hep_compliance IS NOT NULL
+          AND hep_compliance IS NOT NULL${branchClause}
         GROUP BY hep_compliance
         ORDER BY sessions DESC
       `);
@@ -318,6 +351,7 @@ router.get(
       await ensurePhysioTables();
       const org = getOrgId(req);
       const { from, to } = parsePeriod(req);
+      const branchClause = branchAnd(req, "physio_session_notes.branch_id");
       const r = await db.execute(sql`
         SELECT
           physio_id,
@@ -327,7 +361,7 @@ router.get(
           AVG(pain_score)::float                                AS avg_pain
         FROM physio_session_notes
         WHERE org_id=${org} AND physio_id IS NOT NULL
-          AND session_date BETWEEN ${from}::date AND ${to}::date
+          AND session_date BETWEEN ${from}::date AND ${to}::date${branchClause}
         GROUP BY physio_id
         ORDER BY sessions_total DESC
         LIMIT 50
@@ -364,6 +398,8 @@ router.get(
       const from = new Date(now.getTime() - 7 * 24 * 60 * 60 * 1000).toISOString();
       const to = now.toISOString();
 
+      const sessBranch = branchAnd(req, "physio_session_notes.branch_id");
+      const refsBranch = branchAnd(req, "physio_referrals.branch_id");
       const sessRow = rows<any>(
         await db.execute(sql`
           SELECT
@@ -371,7 +407,7 @@ router.get(
             COUNT(*) FILTER (WHERE attendance_status='present')   AS attended,
             COUNT(*) FILTER (WHERE hep_compliance IN ('done','partial')) AS hep_ok
           FROM physio_session_notes
-          WHERE org_id=${org} AND session_date BETWEEN ${from}::date AND ${to}::date
+          WHERE org_id=${org} AND session_date BETWEEN ${from}::date AND ${to}::date${sessBranch}
         `),
       )[0] ?? {};
       const total = Number(sessRow.total ?? 0);
@@ -382,7 +418,7 @@ router.get(
           await db.execute(sql`
             SELECT diagnosis, COUNT(*) AS n FROM physio_referrals
             WHERE org_id=${org} AND created_at BETWEEN ${from} AND ${to}
-              AND diagnosis IS NOT NULL
+              AND diagnosis IS NOT NULL${refsBranch}
             GROUP BY diagnosis ORDER BY n DESC LIMIT 1
           `),
         )[0]?.diagnosis ?? "most diagnoses";

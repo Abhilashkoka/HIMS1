@@ -46,6 +46,10 @@ args = "test-hims"
 task = "workflow.run"
 args = "typecheck-hims"
 
+[[workflows.workflow.tasks]]
+task = "workflow.run"
+args = "Physio AI Service"
+
 [[workflows.workflow]]
 name = "AI Service (Python FastAPI)"
 author = "agent"
@@ -115,6 +119,17 @@ args = "pnpm --filter @workspace/hims typecheck"
 
 [workflows.workflow.metadata]
 isValidation = true
+
+[[workflows.workflow]]
+name = "Physio AI Service"
+author = "agent"
+
+[[workflows.workflow.tasks]]
+task = "shell.exec"
+args = "cd artifacts/physio-ai && python main.py"
+
+[workflows.workflow.metadata]
+outputType = "console"
 
 [agent]
 stack = "PNPM_WORKSPACE"
