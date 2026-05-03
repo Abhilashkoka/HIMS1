@@ -9,12 +9,16 @@ import { cn } from "@/lib/utils"
 // alongside the visible Toast root so screen readers pick the toast up
 // via an aria-live region. That means every toast title + description
 // is rendered into the DOM TWICE: once inside the visible Toast root
-// (which Radix tags with role="status") and once inside the sr-only
-// announce mirror (an aria-live container with NO role="status").
-// A naive `page.getByText(...)` against toast copy therefore resolves
-// to two elements and trips Playwright's strict-mode assertion. New
-// e2e tests must scope toast assertions through `role="status"` — use
-// the `expectToast` / `toastLocator` helper in
+// (a `<li tabindex="0" data-state="open">` rendered by Radix as
+// `Primitive.li` — note: NO role="status" on the LI) and once inside
+// the sr-only announce mirror (a `<span role="status"
+// aria-live="assertive">` rendered through Radix's VisuallyHidden
+// primitive and portalled to <body>; Radix unmounts it ~1s after the
+// toast opens). A naive `page.getByText(/.../)` therefore matches both
+// nodes while the announce mirror is still mounted and trips
+// Playwright's strict-mode assertion. New e2e tests must scope toast
+// assertions to the visible Toast LI via `li[data-state="open"]` —
+// use the `expectToast` / `toastLocator` helper in
 // `artifacts/hims/e2e/_helpers/toast.ts` rather than re-inventing it
 // per spec.
 const ToastProvider = ToastPrimitives.Provider

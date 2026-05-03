@@ -21,6 +21,17 @@ const basePath = process.env.BASE_PATH || "/";
 
 export default defineConfig({
   base: basePath,
+  // simple-peer (used by the video-call module) pulls in `randombytes`,
+  // which references the Node `global` identifier at module top level.
+  // In dev Vite pre-bundles it as-is and the browser throws
+  // "global is not defined" before React can mount, leaving every page
+  // (including /login) blank. The standard browser polyfill is to alias
+  // `global` to `globalThis`. Production `vite build` rewrites this
+  // automatically so this `define` is only needed for the dev/preview
+  // server.
+  define: {
+    global: "globalThis",
+  },
   plugins: [
     react(),
     tailwindcss(),

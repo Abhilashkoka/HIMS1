@@ -5,21 +5,30 @@ import { expect, type Locator, type Page } from "@playwright/test";
  * `text`. Returns a Playwright `Locator` so callers can chain further
  * assertions (e.g. `.toContainText(...)` for the description body).
  *
- * GOTCHA — why we scope to role="status":
+ * GOTCHA — why we scope to `li[data-state="open"]`:
  *   The shadcn/Radix Toast pipeline renders the title + description
  *   twice in the DOM:
- *     1. Once inside the visible Toast root, which Radix tags with
- *        role="status" (foreground type, the default).
+ *     1. Once inside the visible Toast root — a `<li tabindex="0"
+ *        data-state="open" data-swipe-direction="...">` rendered by
+ *        Radix as `Primitive.li`. Note: this LI does NOT carry
+ *        role="status".
  *     2. Once inside an sr-only "announce" mirror that ToastProvider
  *        injects into the DOM so screen readers pick the toast up via
- *        an aria-live region. The announce mirror is a plain
- *        aria-live container with NO role="status".
- *   A naive `page.getByText(/.../)` against a toast title or
- *   description therefore resolves to two elements and trips
- *   Playwright's strict-mode assertion. Scoping to role="status"
- *   filters the announce mirror out and leaves a single, unambiguous
- *   match — see also the comment in
- *   `artifacts/hims/src/components/ui/toast.tsx`.
+ *        an aria-live region. The announce mirror is a `<span
+ *        role="status" aria-live="assertive">` rendered through
+ *        Radix's VisuallyHidden primitive and portalled to <body>;
+ *        Radix unmounts it ~1s after the toast opens (when
+ *        `isAnnounced` flips true).
+ *   A naive `page.getByText(/.../)` therefore resolves to two elements
+ *   while the announce mirror is still mounted and trips Playwright's
+ *   strict-mode assertion. `page.getByRole("status")` matches the
+ *   announce mirror (and any unrelated `role="status"` banner on the
+ *   page — e.g. the webhook purge alert) but NOT the visible Toast LI.
+ *   Scoping to `li[data-state="open"]` is the unambiguous match for the
+ *   visible Toast root: only Radix Toast emits `data-state="open"` on
+ *   an `<li>`, and the announce `<span>` lives outside any `<li>`. This
+ *   leaves the sr-only region intact for screen readers — see also the
+ *   comment in `artifacts/hims/src/components/ui/toast.tsx`.
  *
  * The `lint:toast-assertions` script
  * (`pnpm --filter @workspace/hims run lint:toast-assertions`) enforces
@@ -33,7 +42,18 @@ export function toastLocator(
   page: Page,
   text: string | RegExp,
 ): Locator {
-  return page.getByRole("status").filter({ hasText: text });
+  // Scope by tag (`li`) and `data-state="open"` to pick out the visible
+  // Toast root and exclude:
+  //   * the sr-only announce mirror (a `<span role="status">` portalled
+  //     to <body> by Radix's VisuallyHidden primitive — outside any
+  //     `<li>`);
+  //   * unrelated `role="status"` banners elsewhere on the page (e.g.
+  //     the webhook purge alert);
+  //   * the same toast after it dismisses (Radix flips `data-state` to
+  //     "closed" during the slide-out animation before unmounting).
+  // The visible Toast root is always a `Primitive.li` with
+  // `data-state="open"` (Radix Toast 1.2.x).
+  return page.locator('li[data-state="open"]').filter({ hasText: text });
 }
 
 /**
