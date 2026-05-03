@@ -1,5 +1,6 @@
 import { useEffect, useState } from "react";
 import { useParams } from "wouter";
+import { useTranslation } from "react-i18next";
 import { Button } from "@/components/ui/button";
 import { Label } from "@/components/ui/label";
 import { Textarea } from "@/components/ui/textarea";
@@ -52,17 +53,21 @@ function StarRating({
 
 /** A 0–10 NPS scale shown as a horizontally-scrolling row of buttons. */
 function NpsScale({
+  label,
+  lowLabel,
+  highLabel,
   value,
   onChange,
 }: {
+  label: string;
+  lowLabel: string;
+  highLabel: string;
   value: number | undefined;
   onChange: (n: number) => void;
 }) {
   return (
     <div>
-      <Label className="mb-1 block">
-        How likely are you to recommend us to a friend or family member?
-      </Label>
+      <Label className="mb-1 block">{label}</Label>
       <div
         className="flex flex-wrap gap-1"
         role="radiogroup"
@@ -88,8 +93,8 @@ function NpsScale({
         ))}
       </div>
       <div className="mt-1 flex justify-between text-[10px] text-slate-500">
-        <span>Not likely</span>
-        <span>Very likely</span>
+        <span>{lowLabel}</span>
+        <span>{highLabel}</span>
       </div>
     </div>
   );
@@ -97,13 +102,10 @@ function NpsScale({
 
 /**
  * Post-consult feedback form (Task #958).
- *
- * Reached via a separate `apptId`-based URL after the join token has
- * been burned (e.g. from a follow-up email). Server enforces that the
- * appointment has actually completed before accepting submissions.
  */
 export default function FeedbackForm() {
   const params = useParams<{ token: string }>();
+  const { t } = useTranslation();
   const [meta, setMeta] = useState<FeedbackMeta | null>(null);
   const [loadError, setLoadError] = useState<PortalApiError | null>(null);
   const [doctorRating, setDoctorRating] = useState<number | undefined>(undefined);
@@ -134,8 +136,8 @@ export default function FeedbackForm() {
     if (loadError.code === "INVALID_JOIN_TOKEN") {
       return (
         <PortalBlocker
-          title="Feedback link not recognised"
-          message="This feedback link is invalid. Please contact the clinic."
+          title={t("portal.feedback.linkNotRecognisedTitle")}
+          message={t("portal.feedback.linkNotRecognisedMessage")}
         />
       );
     }
@@ -145,23 +147,23 @@ export default function FeedbackForm() {
     ) {
       return (
         <PortalBlocker
-          title="Feedback opens after your consult"
-          message="You can leave feedback once your consultation has ended."
+          title={t("portal.feedback.notReadyTitle")}
+          message={t("portal.feedback.notReadyMessage")}
         />
       );
     }
     if (loadError.code === "JOIN_TOKEN_EXPIRED" || loadError.code === "APPOINTMENT_CANCELLED") {
       return (
         <PortalBlocker
-          title="Feedback link no longer active"
-          message="This feedback link has expired or the appointment was cancelled."
+          title={t("portal.feedback.linkExpiredTitle")}
+          message={t("portal.feedback.linkExpiredMessage")}
         />
       );
     }
     return (
-      <PortalLayout title="Feedback">
+      <PortalLayout title={t("portal.feedback.title")}>
         <PortalError>
-          {loadError.message ?? "We couldn't load this feedback form. Please try again later."}
+          {loadError.message ?? t("portal.feedback.couldNotLoad")}
         </PortalError>
       </PortalLayout>
     );
@@ -169,9 +171,9 @@ export default function FeedbackForm() {
 
   if (submitted) {
     return (
-      <PortalLayout title="Thanks for your feedback">
+      <PortalLayout title={t("portal.feedback.thanksTitle")}>
         <p className="text-sm text-slate-700" data-testid="feedback-thanks">
-          We've received your response — your input helps us care for everyone better.
+          {t("portal.feedback.thanksMessage")}
         </p>
       </PortalLayout>
     );
@@ -179,7 +181,7 @@ export default function FeedbackForm() {
 
   if (!meta) {
     return (
-      <PortalLayout title="Loading…">
+      <PortalLayout title={t("portal.feedback.loading")}>
         <div className="flex justify-center py-6" aria-busy="true">
           <div className="h-8 w-8 animate-spin rounded-full border-2 border-primary border-t-transparent" />
         </div>
@@ -195,7 +197,7 @@ export default function FeedbackForm() {
       npsScore === undefined &&
       !comments.trim()
     ) {
-      setError("Please rate at least one of the questions or leave a comment.");
+      setError(t("portal.feedback.errorAtLeastOne"));
       return;
     }
     setError(null);
@@ -210,7 +212,7 @@ export default function FeedbackForm() {
       setSubmitted(true);
     } catch (err) {
       const e = err as PortalApiError;
-      setError(e.message ?? "Could not submit your feedback. Please try again.");
+      setError(e.message ?? t("portal.feedback.errorSubmitFailed"));
     } finally {
       setSubmitting(false);
     }
@@ -218,29 +220,35 @@ export default function FeedbackForm() {
 
   return (
     <PortalLayout
-      title="How was your consultation?"
+      title={t("portal.feedback.mainTitle")}
       subtitle={
         meta.doctor
-          ? `Quick feedback for your visit with ${meta.doctor.displayName}.`
-          : "Quick feedback for your visit."
+          ? t("portal.feedback.subtitleWithDoctor", { doctor: meta.doctor.displayName })
+          : t("portal.feedback.subtitleNoDoctor")
       }
     >
       <form onSubmit={handleSubmit} className="space-y-5" data-testid="feedback-form">
         <StarRating
-          label="How would you rate your doctor?"
+          label={t("portal.feedback.doctorRating")}
           value={doctorRating}
           onChange={setDoctorRating}
           testId="doctor-rating"
         />
         <StarRating
-          label="How would you rate the video platform?"
+          label={t("portal.feedback.platformRating")}
           value={platformRating}
           onChange={setPlatformRating}
           testId="platform-rating"
         />
-        <NpsScale value={npsScore} onChange={setNpsScore} />
+        <NpsScale
+          label={t("portal.feedback.npsLabel")}
+          lowLabel={t("portal.feedback.npsLow")}
+          highLabel={t("portal.feedback.npsHigh")}
+          value={npsScore}
+          onChange={setNpsScore}
+        />
         <div>
-          <Label htmlFor="comments">Anything else you'd like to share? (Optional)</Label>
+          <Label htmlFor="comments">{t("portal.feedback.commentsLabel")}</Label>
           <Textarea
             id="comments"
             data-testid="input-feedback-comments"
@@ -248,7 +256,7 @@ export default function FeedbackForm() {
             maxLength={2000}
             value={comments}
             onChange={(e) => setComments(e.target.value)}
-            placeholder="What went well, or what could be better?"
+            placeholder={t("portal.feedback.commentsPlaceholder")}
           />
         </div>
 
@@ -260,7 +268,7 @@ export default function FeedbackForm() {
           disabled={submitting}
           data-testid="button-submit-feedback"
         >
-          {submitting ? "Submitting…" : "Submit feedback"}
+          {submitting ? t("portal.feedback.submitting") : t("portal.feedback.cta")}
         </Button>
       </form>
     </PortalLayout>

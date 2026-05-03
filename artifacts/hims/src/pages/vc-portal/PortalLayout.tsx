@@ -1,4 +1,6 @@
 import type { ReactNode } from "react";
+import { useTranslation } from "react-i18next";
+import { LanguageSwitcher } from "@/components/LanguageSwitcher";
 
 /**
  * Mobile-first chrome for the VC patient portal pages (Task #958).
@@ -15,6 +17,9 @@ import type { ReactNode } from "react";
  *     own primary CTA.
  *   - No PHI in the chrome (header just shows the clinic-neutral title);
  *     pages are responsible for masking patient identifiers themselves.
+ *   - A language switcher pinned top-right of the header lets patients
+ *     change locale at any step (Task #980); the choice persists in
+ *     localStorage so subsequent steps stay in the chosen language.
  */
 export function PortalLayout({
   title,
@@ -28,10 +33,17 @@ export function PortalLayout({
   /** Optional step indicator like "Step 2 of 4". */
   step?: string;
 }) {
+  const { t } = useTranslation();
   return (
     <div className="min-h-screen bg-gradient-to-b from-slate-50 to-slate-100">
       <div className="mx-auto w-full max-w-[420px] px-4 py-6">
         <header className="mb-5">
+          <div
+            className="mb-2 flex justify-end"
+            data-testid="portal-language-switcher"
+          >
+            <LanguageSwitcher className="rounded-md border border-slate-200 bg-white" />
+          </div>
           {step ? (
             <p
               className="text-xs uppercase tracking-wider text-slate-500"
@@ -54,7 +66,7 @@ export function PortalLayout({
         </header>
         <main className="rounded-2xl bg-white p-5 shadow-sm">{children}</main>
         <footer className="mt-6 text-center text-xs text-slate-400">
-          Secure pre-consultation portal
+          {t("portal.footer")}
         </footer>
       </div>
     </div>

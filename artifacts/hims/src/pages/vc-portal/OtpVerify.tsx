@@ -1,5 +1,6 @@
 import { useEffect, useState } from "react";
 import { useParams, useLocation } from "wouter";
+import { useTranslation } from "react-i18next";
 import { Button } from "@/components/ui/button";
 import { Label } from "@/components/ui/label";
 import { InputOTP, InputOTPGroup, InputOTPSlot } from "@/components/ui/input-otp";
@@ -28,6 +29,7 @@ interface SendResponse {
 export default function OtpVerify() {
   const params = useParams<{ token: string }>();
   const [, navigate] = useLocation();
+  const { t } = useTranslation();
 
   const [sendInfo, setSendInfo] = useState<SendResponse | null>(null);
   const [code, setCode] = useState("");
@@ -57,15 +59,15 @@ export default function OtpVerify() {
           }
           setError(
             e.code === "PHONE_NOT_ON_FILE"
-              ? "We don't have a phone number on file for this appointment. Please contact the clinic."
-              : e.message ?? "Could not send a code. Please try again.",
+              ? t("portal.otp.errorPhoneNotOnFile")
+              : e.message ?? t("portal.otp.errorCouldNotSend"),
           );
         }
       });
     return () => {
       cancelled = true;
     };
-  }, [params.token, navigate]);
+  }, [params.token, navigate, t]);
 
   // Countdown timer for the resend button.
   useEffect(() => {
@@ -87,7 +89,7 @@ export default function OtpVerify() {
       setResendCooldown(30);
     } catch (err) {
       const e = err as PortalApiError;
-      setError(e.message ?? "Could not resend a code right now.");
+      setError(e.message ?? t("portal.otp.errorCouldNotResend"));
     } finally {
       setResending(false);
     }
@@ -95,7 +97,7 @@ export default function OtpVerify() {
 
   async function handleVerify() {
     if (code.length !== 6) {
-      setError("Please enter the 6-digit code.");
+      setError(t("portal.otp.errorEnterCode"));
       return;
     }
     setError(null);
@@ -108,20 +110,20 @@ export default function OtpVerify() {
     } catch (err) {
       const e = err as PortalApiError;
       if (e.code === "OTP_EXPIRED") {
-        setError("That code has expired. Please request a new one.");
+        setError(t("portal.otp.errorExpired"));
       } else if (e.code === "OTP_LOCKED") {
-        setError("Too many failed attempts. Please request a new code.");
+        setError(t("portal.otp.errorLocked"));
       } else if (e.code === "OTP_INVALID") {
         const remaining = e.remainingAttempts;
         setError(
-          `That code didn't match.${
-            remaining !== undefined ? ` ${remaining} attempt${remaining === 1 ? "" : "s"} left.` : ""
-          }`,
+          remaining !== undefined
+            ? t("portal.otp.errorInvalidWithRemaining", { count: remaining })
+            : t("portal.otp.errorInvalid"),
         );
       } else if (e.code === "CONSENT_NOT_SIGNED") {
         navigate(`/vc/consent/${params.token}`, { replace: true });
       } else {
-        setError(e.message ?? "Could not verify the code. Please try again.");
+        setError(e.message ?? t("portal.otp.errorCouldNotVerify"));
       }
       setCode("");
     } finally {
@@ -131,18 +133,18 @@ export default function OtpVerify() {
 
   return (
     <PortalLayout
-      title="Verify it's you"
+      title={t("portal.otp.title")}
       subtitle={
         sendInfo
-          ? `We sent a 6-digit code to ${sendInfo.destinationMasked}. Enter it below to continue.`
-          : "Sending you a one-time code…"
+          ? t("portal.otp.subtitleSent", { destination: sendInfo.destinationMasked })
+          : t("portal.otp.subtitleSending")
       }
-      step="Step 4 of 4 — Verify"
+      step={t("portal.otp.step")}
     >
       <div className="space-y-4">
         <div>
           <Label htmlFor="otp-input" className="sr-only">
-            Verification code
+            {t("portal.otp.codeSrLabel")}
           </Label>
           <div className="flex justify-center">
             <InputOTP
@@ -169,7 +171,7 @@ export default function OtpVerify() {
             className="rounded-md bg-amber-50 px-3 py-2 text-center text-xs text-amber-800"
             data-testid="otp-dev-code"
           >
-            Dev mode: code is <strong>{sendInfo.devCode}</strong>
+            {t("portal.otp.devModePrefix")} <strong>{sendInfo.devCode}</strong>
           </p>
         ) : null}
 
@@ -181,7 +183,7 @@ export default function OtpVerify() {
           disabled={verifying || code.length !== 6}
           data-testid="button-verify-otp"
         >
-          {verifying ? "Verifying…" : "Verify and join waiting room"}
+          {verifying ? t("portal.otp.verifying") : t("portal.otp.cta")}
         </Button>
 
         <Button
@@ -193,10 +195,10 @@ export default function OtpVerify() {
           data-testid="button-resend-otp"
         >
           {resendCooldown > 0
-            ? `Resend code in ${resendCooldown}s`
+            ? t("portal.otp.resendIn", { seconds: resendCooldown })
             : resending
-              ? "Sending…"
-              : "Resend code"}
+              ? t("portal.otp.sending")
+              : t("portal.otp.resend")}
         </Button>
       </div>
     </PortalLayout>

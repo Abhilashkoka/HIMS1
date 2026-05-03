@@ -1,5 +1,6 @@
 import { useEffect, useState } from "react";
 import { useParams, useLocation } from "wouter";
+import { useTranslation } from "react-i18next";
 import { Button } from "@/components/ui/button";
 import { PortalLayout, PortalBlocker, PortalError } from "./PortalLayout";
 import { portalGet, type JoinAppointmentResponse, type PortalApiError } from "./portalApi";
@@ -15,6 +16,7 @@ import { portalGet, type JoinAppointmentResponse, type PortalApiError } from "./
 export default function JoinConsultation() {
   const params = useParams<{ token: string }>();
   const [, navigate] = useLocation();
+  const { t, i18n } = useTranslation();
   const [data, setData] = useState<JoinAppointmentResponse | null>(null);
   const [error, setError] = useState<PortalApiError | null>(null);
   const [loading, setLoading] = useState(true);
@@ -42,7 +44,7 @@ export default function JoinConsultation() {
 
   if (loading) {
     return (
-      <PortalLayout title="Loading consultation…">
+      <PortalLayout title={t("portal.join.loadingTitle")}>
         <div
           className="flex justify-center py-6"
           data-testid="portal-loading"
@@ -58,16 +60,16 @@ export default function JoinConsultation() {
     if (error.code === "INVALID_JOIN_TOKEN") {
       return (
         <PortalBlocker
-          title="Link not recognised"
-          message="This consultation link is invalid. Please check the URL or contact the clinic for a new link."
+          title={t("portal.blocker.linkNotRecognisedTitle")}
+          message={t("portal.blocker.linkNotRecognisedMessage")}
         />
       );
     }
     if (error.code === "JOIN_TOKEN_EXPIRED" || error.code === "APPOINTMENT_CANCELLED") {
       return (
         <PortalBlocker
-          title="Link no longer valid"
-          message="This consultation link has expired or the appointment was cancelled. Please contact the clinic to reschedule."
+          title={t("portal.blocker.linkExpiredTitle")}
+          message={t("portal.blocker.linkExpiredMessage")}
         />
       );
     }
@@ -80,15 +82,15 @@ export default function JoinConsultation() {
     if (error.code === "VC_MODULE_DISABLED") {
       return (
         <PortalBlocker
-          title="Service unavailable"
-          message="Virtual consultations are not currently available at this clinic. Please contact us for an alternative."
+          title={t("portal.blocker.serviceUnavailableTitle")}
+          message={t("portal.blocker.serviceUnavailableMessage")}
         />
       );
     }
     return (
-      <PortalLayout title="Something went wrong">
+      <PortalLayout title={t("portal.join.errorTitle")}>
         <PortalError>
-          {error.message ?? "We couldn't load your appointment. Please try again later."}
+          {error.message ?? t("portal.join.errorLoadAppointment")}
         </PortalError>
       </PortalLayout>
     );
@@ -97,7 +99,7 @@ export default function JoinConsultation() {
   if (!data) return null;
 
   const scheduledAt = new Date(data.appointment.scheduledAt);
-  const formattedTime = scheduledAt.toLocaleString(undefined, {
+  const formattedTime = scheduledAt.toLocaleString(i18n.language, {
     weekday: "short",
     month: "short",
     day: "numeric",
@@ -107,14 +109,14 @@ export default function JoinConsultation() {
 
   return (
     <PortalLayout
-      title="Welcome to your video consult"
-      subtitle="Take a moment to confirm your details and complete a few short steps before joining your doctor."
-      step="Step 1 of 4 — Confirm"
+      title={t("portal.join.title")}
+      subtitle={t("portal.join.subtitle")}
+      step={t("portal.join.step")}
     >
       <dl className="space-y-3 text-sm" data-testid="appointment-summary">
         {data.patient ? (
           <div>
-            <dt className="text-xs uppercase text-slate-500">Patient</dt>
+            <dt className="text-xs uppercase text-slate-500">{t("portal.join.fieldPatient")}</dt>
             <dd className="font-medium text-slate-900" data-testid="appt-patient">
               {data.patient.firstName} {data.patient.lastInitial}
               {data.patient.lastInitial ? "." : ""}
@@ -128,7 +130,7 @@ export default function JoinConsultation() {
         ) : null}
         {data.doctor ? (
           <div>
-            <dt className="text-xs uppercase text-slate-500">With</dt>
+            <dt className="text-xs uppercase text-slate-500">{t("portal.join.fieldWith")}</dt>
             <dd className="font-medium text-slate-900" data-testid="appt-doctor">
               {data.doctor.displayName}
             </dd>
@@ -136,14 +138,14 @@ export default function JoinConsultation() {
           </div>
         ) : null}
         <div>
-          <dt className="text-xs uppercase text-slate-500">Scheduled</dt>
+          <dt className="text-xs uppercase text-slate-500">{t("portal.join.fieldScheduled")}</dt>
           <dd className="font-medium text-slate-900" data-testid="appt-time">
             {formattedTime}
           </dd>
         </div>
         {data.branch ? (
           <div>
-            <dt className="text-xs uppercase text-slate-500">Clinic</dt>
+            <dt className="text-xs uppercase text-slate-500">{t("portal.join.fieldClinic")}</dt>
             <dd className="font-medium text-slate-900" data-testid="appt-branch">
               {data.branch.name}
               {data.branch.city ? `, ${data.branch.city}` : ""}
@@ -152,7 +154,7 @@ export default function JoinConsultation() {
         ) : null}
         {data.appointment.feeAmount !== null && data.appointment.feeAmount !== "" ? (
           <div>
-            <dt className="text-xs uppercase text-slate-500">Fee</dt>
+            <dt className="text-xs uppercase text-slate-500">{t("portal.join.fieldFee")}</dt>
             <dd className="font-medium text-slate-900" data-testid="appt-fee">
               ₹{Number(data.appointment.feeAmount).toFixed(2)}
             </dd>
@@ -165,12 +167,9 @@ export default function JoinConsultation() {
         onClick={() => navigate(`/vc/triage/${params.token}`)}
         data-testid="cta-start-triage"
       >
-        Start pre-consult check-in
+        {t("portal.join.cta")}
       </Button>
-      <p className="mt-3 text-xs text-slate-500">
-        Next we'll ask about your symptoms, get your consent, and verify a one-time code sent to
-        your phone.
-      </p>
+      <p className="mt-3 text-xs text-slate-500">{t("portal.join.helpText")}</p>
     </PortalLayout>
   );
 }

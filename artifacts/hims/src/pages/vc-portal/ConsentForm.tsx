@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import { useParams, useLocation } from "wouter";
+import { useTranslation } from "react-i18next";
 import { Button } from "@/components/ui/button";
 import { Checkbox } from "@/components/ui/checkbox";
 import { Input } from "@/components/ui/input";
@@ -14,22 +15,7 @@ import {
 } from "./portalApi";
 
 const TEMPLATE_VERSION = "v1.0";
-const TEMPLATE_BODY = `Telemedicine Consultation — Patient Consent
-
-I understand that:
-
-1. Telemedicine involves the use of secure video and audio technology to interact with a doctor remotely. There is no direct in-person physical examination during this consultation.
-2. The doctor may decide that an in-person visit, additional tests, or specialist referral is required, in which case the consultation may be ended early.
-3. Internet connectivity issues, audio/video quality, or other technical problems may interrupt the consultation. The clinic is not liable for outcomes caused by such failures.
-4. Personal and medical information shared during this consultation will be stored as part of my medical record in accordance with applicable privacy laws.
-5. I may decline or withdraw consent at any time before or during the consultation; if I do so before the call begins my appointment fee may not be refunded.
-
-By signing below I confirm that I have read, understood, and agree to the above on my own behalf (or as the legal guardian of the patient).`;
-
 const RECORDING_TEMPLATE_VERSION = "v1.0";
-const RECORDING_TEMPLATE_BODY = `Recording Consent (Optional)
-
-I separately and voluntarily consent to the audio and/or video recording of this consultation for the purposes of clinical documentation, quality review, and (where applicable) AI-assisted note generation. Recordings are stored in my medical record and not shared with third parties without further consent.`;
 
 type SignatureMode = "drawn" | "typed";
 
@@ -43,13 +29,17 @@ type SignatureMode = "drawn" | "typed";
  *   - sign — either by drawing on the canvas or by typing their name.
  *
  * Both consent rows snapshot the exact template version + body the
- * patient saw. Recording consent is posted as a separate row only when
- * the optional checkbox is ticked, so its absence is unambiguous in
- * the audit trail.
+ * patient saw (in the language they signed in). Recording consent is
+ * posted as a separate row only when the optional checkbox is ticked,
+ * so its absence is unambiguous in the audit trail.
  */
 export default function ConsentForm() {
   const params = useParams<{ token: string }>();
   const [, navigate] = useLocation();
+  const { t } = useTranslation();
+  const TEMPLATE_BODY = t("portal.consent.templateBody");
+  const RECORDING_TEMPLATE_BODY = t("portal.consent.recordingTemplateBody");
+
   const [appt, setAppt] = useState<JoinAppointmentResponse | null>(null);
   const [patientName, setPatientName] = useState("");
   const [agreed, setAgreed] = useState(false);
@@ -63,9 +53,6 @@ export default function ConsentForm() {
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const drawingRef = useRef(false);
 
-  // Pre-fill patient name when the join metadata arrives. The patient
-  // can edit it (some bookings are made by a relative on the patient's
-  // behalf) but we still nudge them with the name on file.
   useEffect(() => {
     let cancelled = false;
     portalGet<JoinAppointmentResponse>(`api/public/vc/join/${params.token}`)
@@ -139,42 +126,43 @@ export default function ConsentForm() {
   async function handleSubmit() {
     setError(null);
     if (!patientName.trim()) {
-      setError("Please enter your full name.");
+      setError(t("portal.consent.errorNameRequired"));
       return;
     }
     if (!agreed) {
-      setError("Please tick the box to confirm you agree before continuing.");
+      setError(t("portal.consent.errorAgreeRequired"));
       return;
     }
     if (sigMode === "typed" && !typedSignature.trim()) {
-      setError("Please type your full name as your signature.");
+      setError(t("portal.consent.errorTypedSigRequired"));
       return;
     }
     if (sigMode === "drawn" && !drawnDataUrl) {
-      setError("Please draw your signature in the box.");
+      setError(t("portal.consent.errorDrawnSigRequired"));
       return;
     }
     setSubmitting(true);
     try {
+      const signedByLine = t("portal.consent.signedByLine", { name: patientName.trim() });
+      const typedLine =
+        sigMode === "typed"
+          ? `\n${t("portal.consent.typedSignatureLine", { sig: typedSignature.trim() })}`
+          : "";
       // Telemedicine consent (mandatory)
       await portalPost(`api/public/vc/consent/${params.token}`, {
         consentType: "telemedicine",
         templateVersion: TEMPLATE_VERSION,
-        templateBody: `${TEMPLATE_BODY}\n\nSigned by: ${patientName.trim()}${
-          sigMode === "typed" ? `\nTyped signature: ${typedSignature.trim()}` : ""
-        }`,
+        templateBody: `${TEMPLATE_BODY}\n\n${signedByLine}${typedLine}`,
         agreed: true,
         signatureType: sigMode,
         signatureImageUrl: sigMode === "drawn" ? drawnDataUrl : undefined,
         signatureText: sigMode === "typed" ? typedSignature.trim() : undefined,
       });
-      // Optional recording consent — only posted when ticked so the
-      // audit trail makes "did NOT consent to recording" unambiguous.
       if (agreeRecording) {
         await portalPost(`api/public/vc/consent/${params.token}`, {
           consentType: "recording",
           templateVersion: RECORDING_TEMPLATE_VERSION,
-          templateBody: `${RECORDING_TEMPLATE_BODY}\n\nSigned by: ${patientName.trim()}`,
+          templateBody: `${RECORDING_TEMPLATE_BODY}\n\n${signedByLine}`,
           agreed: true,
           signatureType: sigMode,
           signatureImageUrl: sigMode === "drawn" ? drawnDataUrl : undefined,
@@ -188,7 +176,7 @@ export default function ConsentForm() {
         navigate(`/vc/waiting-room/${params.token}`, { replace: true });
         return;
       }
-      setError(e.message ?? "Could not save your consent. Please try again.");
+      setError(e.message ?? t("portal.consent.errorSaveFailed"));
     } finally {
       setSubmitting(false);
     }
@@ -196,13 +184,13 @@ export default function ConsentForm() {
 
   return (
     <PortalLayout
-      title="Consent to telemedicine"
+      title={t("portal.consent.title")}
       subtitle={
         appt?.doctor
-          ? `Required before joining ${appt.doctor.displayName}.`
-          : "Please read carefully. Your consent is required before joining the consultation."
+          ? t("portal.consent.subtitleWithDoctor", { doctor: appt.doctor.displayName })
+          : t("portal.consent.subtitleNoDoctor")
       }
-      step="Step 3 of 4 — Consent"
+      step={t("portal.consent.step")}
     >
       <ScrollArea className="h-56 rounded-md border border-slate-200 bg-slate-50 p-3">
         <pre
@@ -213,17 +201,17 @@ export default function ConsentForm() {
         </pre>
       </ScrollArea>
       <p className="mt-2 text-xs text-slate-500" data-testid="consent-template-version">
-        Template version: {TEMPLATE_VERSION}
+        {t("portal.consent.templateVersionLine", { version: TEMPLATE_VERSION })}
       </p>
 
       <div className="mt-4">
-        <Label htmlFor="patient-name">Your full name</Label>
+        <Label htmlFor="patient-name">{t("portal.consent.fullNameLabel")}</Label>
         <Input
           id="patient-name"
           data-testid="input-patient-name"
           value={patientName}
           onChange={(e) => setPatientName(e.target.value)}
-          placeholder="Enter your full name"
+          placeholder={t("portal.consent.fullNamePlaceholder")}
           maxLength={120}
         />
       </div>
@@ -236,12 +224,14 @@ export default function ConsentForm() {
           data-testid="checkbox-consent-agree"
         />
         <Label htmlFor="consent-agree" className="text-sm font-normal leading-snug">
-          I have read and agree to the telemedicine consultation terms above.
+          {t("portal.consent.agreeLabel")}
         </Label>
       </label>
 
       <div className="mt-5 rounded-md border border-slate-200 bg-slate-50 p-3">
-        <div className="mb-2 text-xs font-medium uppercase text-slate-500">Optional</div>
+        <div className="mb-2 text-xs font-medium uppercase text-slate-500">
+          {t("portal.consent.optional")}
+        </div>
         <pre
           className="whitespace-pre-wrap text-xs leading-relaxed text-slate-700"
           data-testid="consent-recording-body"
@@ -256,14 +246,14 @@ export default function ConsentForm() {
             data-testid="checkbox-consent-recording"
           />
           <Label htmlFor="consent-recording" className="text-sm font-normal leading-snug">
-            I also consent to the consultation being recorded.
+            {t("portal.consent.recordingAgreeLabel")}
           </Label>
         </label>
       </div>
 
       {/* ── Signature ─────────────────────────────────────────────── */}
       <div className="mt-5">
-        <Label className="mb-1 block">Signature</Label>
+        <Label className="mb-1 block">{t("portal.consent.signatureLabel")}</Label>
         <div
           className="mb-2 inline-flex rounded-md border border-slate-200 p-0.5 text-xs"
           role="tablist"
@@ -279,7 +269,7 @@ export default function ConsentForm() {
             }`}
             data-testid="signature-mode-typed"
           >
-            Type
+            {t("portal.consent.signatureModeTyped")}
           </button>
           <button
             type="button"
@@ -291,14 +281,14 @@ export default function ConsentForm() {
             }`}
             data-testid="signature-mode-drawn"
           >
-            Draw
+            {t("portal.consent.signatureModeDrawn")}
           </button>
         </div>
         {sigMode === "typed" ? (
           <Input
             value={typedSignature}
             onChange={(e) => setTypedSignature(e.target.value)}
-            placeholder="Type your full name"
+            placeholder={t("portal.consent.signaturePlaceholder")}
             maxLength={120}
             data-testid="input-signature-typed"
           />
@@ -321,7 +311,7 @@ export default function ConsentForm() {
               className="mt-1 text-xs text-slate-500 underline"
               data-testid="button-clear-signature"
             >
-              Clear
+              {t("portal.consent.clearSignature")}
             </button>
           </div>
         )}
@@ -335,7 +325,7 @@ export default function ConsentForm() {
         onClick={handleSubmit}
         data-testid="button-submit-consent"
       >
-        {submitting ? "Saving…" : "Sign and continue"}
+        {submitting ? t("portal.consent.saving") : t("portal.consent.cta")}
       </Button>
     </PortalLayout>
   );

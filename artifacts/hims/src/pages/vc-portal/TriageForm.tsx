@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import { useParams, useLocation } from "wouter";
+import { useTranslation } from "react-i18next";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
@@ -46,6 +47,7 @@ const ALLOWED_MIMES = ["image/jpeg", "image/png"] as const;
 export default function TriageForm() {
   const params = useParams<{ token: string }>();
   const [, navigate] = useLocation();
+  const { t } = useTranslation();
 
   const [appt, setAppt] = useState<JoinAppointmentResponse | null>(null);
   const [loadError, setLoadError] = useState<PortalApiError | null>(null);
@@ -63,10 +65,6 @@ export default function TriageForm() {
   const [submitting, setSubmitting] = useState(false);
   const [submitError, setSubmitError] = useState<string | null>(null);
 
-  // Client-side guard mirrors the server-side checks so a wrong file
-  // type or oversize image is caught before we even hit the network.
-  // The server enforces the same rules (and magic-byte sniffs the
-  // payload), so the upload is safe even if these are bypassed.
   async function handleFileSelect(e: React.ChangeEvent<HTMLInputElement>) {
     setUploadError(null);
     const fileList = e.target.files;
@@ -74,15 +72,15 @@ export default function TriageForm() {
     const file = fileList[0]!;
     e.target.value = "";
     if (attachments.length >= MAX_ATTACHMENTS) {
-      setUploadError(`You can attach at most ${MAX_ATTACHMENTS} images.`);
+      setUploadError(t("portal.triage.errorTooManyAttachments", { count: MAX_ATTACHMENTS }));
       return;
     }
     if (!ALLOWED_MIMES.includes(file.type as (typeof ALLOWED_MIMES)[number])) {
-      setUploadError("Only JPEG or PNG images are accepted.");
+      setUploadError(t("portal.triage.errorInvalidFileType"));
       return;
     }
     if (file.size > MAX_BYTES) {
-      setUploadError("Maximum file size is 5MB.");
+      setUploadError(t("portal.triage.errorFileTooBig"));
       return;
     }
     setUploading(true);
@@ -98,7 +96,7 @@ export default function TriageForm() {
       ]);
     } catch (err) {
       const pe = err as PortalApiError;
-      setUploadError(pe.message ?? "Upload failed. Please try again.");
+      setUploadError(pe.message ?? t("portal.triage.errorUploadFailed"));
     } finally {
       setUploading(false);
     }
@@ -146,11 +144,11 @@ export default function TriageForm() {
     }
     return (
       <PortalBlocker
-        title="Link no longer valid"
+        title={t("portal.blocker.linkExpiredTitle")}
         message={
           loadError.code === "INVALID_JOIN_TOKEN"
-            ? "This consultation link is invalid."
-            : "This consultation link has expired or the appointment was cancelled."
+            ? t("portal.blocker.linkInvalid")
+            : t("portal.blocker.linkExpiredOrCancelled")
         }
       />
     );
@@ -169,8 +167,6 @@ export default function TriageForm() {
     setSymptoms((prev) => prev.filter((_, i) => i !== idx));
   }
 
-  // Convert the comma-separated text fields to arrays the API expects,
-  // dropping empty entries from trailing commas / extra whitespace.
   function csvToArray(s: string): string[] {
     return s
       .split(",")
@@ -182,7 +178,7 @@ export default function TriageForm() {
     e.preventDefault();
     setSubmitError(null);
     if (!chiefComplaint.trim()) {
-      setSubmitError("Please describe what brings you here today.");
+      setSubmitError(t("portal.triage.errorChiefComplaint"));
       return;
     }
     const cleanSymptoms = symptoms
@@ -206,7 +202,7 @@ export default function TriageForm() {
       navigate(`/vc/consent/${params.token}`);
     } catch (err) {
       const e = err as PortalApiError;
-      setSubmitError(e.message ?? "Could not submit your form. Please try again.");
+      setSubmitError(e.message ?? t("portal.triage.errorSubmitFailed"));
     } finally {
       setSubmitting(false);
     }
@@ -214,23 +210,23 @@ export default function TriageForm() {
 
   return (
     <PortalLayout
-      title="Tell us how you're feeling"
+      title={t("portal.triage.title")}
       subtitle={
         appt?.doctor
-          ? `${appt.doctor.displayName} will review this before your call.`
-          : "Your doctor will review this before your call."
+          ? t("portal.triage.subtitleWithDoctor", { doctor: appt.doctor.displayName })
+          : t("portal.triage.subtitleNoDoctor")
       }
-      step="Step 2 of 4 — Pre-consult"
+      step={t("portal.triage.step")}
     >
       <form onSubmit={handleSubmit} className="space-y-4" data-testid="triage-form">
         <div>
-          <Label htmlFor="chief-complaint">What brings you here today?</Label>
+          <Label htmlFor="chief-complaint">{t("portal.triage.chiefComplaintLabel")}</Label>
           <Textarea
             id="chief-complaint"
             data-testid="input-chief-complaint"
             value={chiefComplaint}
             onChange={(e) => setChiefComplaint(e.target.value)}
-            placeholder="E.g. fever and sore throat for 3 days"
+            placeholder={t("portal.triage.chiefComplaintPlaceholder")}
             rows={3}
             maxLength={2000}
             required
@@ -238,19 +234,19 @@ export default function TriageForm() {
         </div>
 
         <div>
-          <Label htmlFor="duration-text">How long have you had these symptoms?</Label>
+          <Label htmlFor="duration-text">{t("portal.triage.durationLabel")}</Label>
           <Input
             id="duration-text"
             data-testid="input-duration-text"
             value={durationText}
             onChange={(e) => setDurationText(e.target.value)}
-            placeholder="E.g. about 3 days"
+            placeholder={t("portal.triage.durationPlaceholder")}
             maxLength={100}
           />
         </div>
 
         <div>
-          <Label>Symptoms</Label>
+          <Label>{t("portal.triage.symptomsLabel")}</Label>
           <div className="space-y-2" data-testid="symptoms-list">
             {symptoms.map((sym, idx) => (
               <div
@@ -262,7 +258,7 @@ export default function TriageForm() {
                   className="flex-1"
                   value={sym.name}
                   onChange={(e) => updateSymptom(idx, { name: e.target.value })}
-                  placeholder="Symptom"
+                  placeholder={t("portal.triage.symptomPlaceholder")}
                   maxLength={120}
                   data-testid={`input-symptom-name-${idx}`}
                 />
@@ -276,12 +272,12 @@ export default function TriageForm() {
                     className="w-full sm:w-32"
                     data-testid={`select-severity-${idx}`}
                   >
-                    <SelectValue placeholder="Severity" />
+                    <SelectValue placeholder={t("portal.triage.severityPlaceholder")} />
                   </SelectTrigger>
                   <SelectContent>
-                    <SelectItem value="mild">Mild</SelectItem>
-                    <SelectItem value="moderate">Moderate</SelectItem>
-                    <SelectItem value="severe">Severe</SelectItem>
+                    <SelectItem value="mild">{t("portal.triage.severityMild")}</SelectItem>
+                    <SelectItem value="moderate">{t("portal.triage.severityModerate")}</SelectItem>
+                    <SelectItem value="severe">{t("portal.triage.severitySevere")}</SelectItem>
                   </SelectContent>
                 </Select>
                 {symptoms.length > 1 ? (
@@ -292,7 +288,7 @@ export default function TriageForm() {
                     onClick={() => removeSymptom(idx)}
                     data-testid={`button-remove-symptom-${idx}`}
                   >
-                    Remove
+                    {t("portal.triage.remove")}
                   </Button>
                 ) : null}
               </div>
@@ -307,52 +303,49 @@ export default function TriageForm() {
               onClick={addSymptom}
               data-testid="button-add-symptom"
             >
-              + Add another symptom
+              {t("portal.triage.addSymptom")}
             </Button>
           ) : null}
         </div>
 
         <div>
-          <Label htmlFor="allergies">Known allergies (comma-separated)</Label>
+          <Label htmlFor="allergies">{t("portal.triage.allergiesLabel")}</Label>
           <Input
             id="allergies"
             data-testid="input-allergies"
             value={allergiesText}
             onChange={(e) => setAllergiesText(e.target.value)}
-            placeholder="E.g. penicillin, peanuts"
+            placeholder={t("portal.triage.allergiesPlaceholder")}
           />
         </div>
 
         <div>
-          <Label htmlFor="medications">Current medications (comma-separated)</Label>
+          <Label htmlFor="medications">{t("portal.triage.medicationsLabel")}</Label>
           <Input
             id="medications"
             data-testid="input-medications"
             value={medicationsText}
             onChange={(e) => setMedicationsText(e.target.value)}
-            placeholder="E.g. metformin 500mg, vitamin D"
+            placeholder={t("portal.triage.medicationsPlaceholder")}
           />
         </div>
 
         <div>
-          <Label htmlFor="past-history">Relevant past medical history</Label>
+          <Label htmlFor="past-history">{t("portal.triage.pastHistoryLabel")}</Label>
           <Textarea
             id="past-history"
             data-testid="input-past-history"
             value={pastHistory}
             onChange={(e) => setPastHistory(e.target.value)}
-            placeholder="Optional"
+            placeholder={t("portal.triage.pastHistoryPlaceholder")}
             rows={2}
             maxLength={4000}
           />
         </div>
 
         <div>
-          <Label>Photos (optional, JPEG or PNG, max {MAX_ATTACHMENTS})</Label>
-          <p className="mb-2 text-xs text-slate-500">
-            Add photos that may help your doctor (e.g. a rash, a wound, or a medication
-            label). Max 5MB each.
-          </p>
+          <Label>{t("portal.triage.photosLabel", { count: MAX_ATTACHMENTS })}</Label>
+          <p className="mb-2 text-xs text-slate-500">{t("portal.triage.photosHelp")}</p>
           {attachments.length > 0 ? (
             <ul
               className="mb-2 flex flex-wrap gap-2"
@@ -363,7 +356,7 @@ export default function TriageForm() {
                   key={idx}
                   className="relative h-20 w-20 overflow-hidden rounded-md border border-slate-200 bg-slate-50"
                   data-testid={`attachment-${idx}`}
-                  title={`${a.name} (${Math.round(a.byteSize / 1024)} KB)`}
+                  title={`${a.name} ${t("portal.triage.kbSuffix", { kb: Math.round(a.byteSize / 1024) })}`}
                 >
                   <img
                     src={a.previewUrl}
@@ -373,7 +366,7 @@ export default function TriageForm() {
                   <button
                     type="button"
                     onClick={() => removeAttachment(idx)}
-                    aria-label={`Remove ${a.name}`}
+                    aria-label={t("portal.triage.removeAttachmentAria", { name: a.name })}
                     className="absolute right-0.5 top-0.5 flex h-5 w-5 items-center justify-center rounded-full bg-black/70 text-xs leading-none text-white hover:bg-black"
                     data-testid={`button-remove-attachment-${idx}`}
                   >
@@ -395,7 +388,7 @@ export default function TriageForm() {
           ) : null}
           {uploading ? (
             <p className="mt-1 text-xs text-slate-500" data-testid="upload-status">
-              Uploading…
+              {t("portal.triage.uploading")}
             </p>
           ) : null}
           {uploadError ? (
@@ -413,7 +406,7 @@ export default function TriageForm() {
           disabled={submitting || uploading}
           data-testid="button-submit-triage"
         >
-          {submitting ? "Saving…" : "Continue to consent"}
+          {submitting ? t("portal.triage.saving") : t("portal.triage.cta")}
         </Button>
       </form>
     </PortalLayout>

@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import { useParams } from "wouter";
+import { useTranslation } from "react-i18next";
 import { PortalLayout, PortalBlocker, PortalError } from "./PortalLayout";
 import { portalGet, type PortalApiError } from "./portalApi";
 import { useVcRoom } from "../vc/useVcRoom";
@@ -37,17 +38,10 @@ type CheckState = "pending" | "running" | "ok" | "fail";
 /**
  * Post-OTP landing page where the patient waits for the doctor to
  * admit them.
- *
- * In addition to polling the wait status every 5s, the page runs a
- * one-shot self-test on mount:
- *   - mic + camera permission via getUserMedia
- *   - network quality via navigator.connection (when available) or a
- *     trivial latency probe
- * The result is shown so the patient can fix issues BEFORE the doctor
- * admits them, instead of discovering an audio problem mid-call.
  */
 export default function WaitingRoomLanding() {
   const params = useParams<{ token: string }>();
+  const { t } = useTranslation();
   const [data, setData] = useState<WaitingRoomResponse | null>(null);
   const [error, setError] = useState<PortalApiError | null>(null);
   const [elapsedSec, setElapsedSec] = useState(0);
@@ -57,7 +51,6 @@ export default function WaitingRoomLanding() {
   const [netLabel, setNetLabel] = useState<string>("");
   const intervalRef = useRef<ReturnType<typeof setInterval> | null>(null);
 
-  // Refetch wait status every 5s while the patient is still waiting.
   useEffect(() => {
     let cancelled = false;
     async function refresh() {
@@ -74,10 +67,6 @@ export default function WaitingRoomLanding() {
       }
     }
     refresh();
-    // Poll every 8s. Slower than typical chat polling but the wait
-    // experience is "minutes" not "seconds", and it must fit inside
-    // the dedicated `waitingRoomPollLimiter` (30/min per IP+token)
-    // so a long wait never 429s the patient out of the room.
     intervalRef.current = setInterval(refresh, 8000);
     return () => {
       cancelled = true;
@@ -85,7 +74,6 @@ export default function WaitingRoomLanding() {
     };
   }, [params.token]);
 
-  // Display-only "you've been waiting Xm Ys" counter.
   useEffect(() => {
     if (!data?.waitingRoom?.enteredAt) return;
     const start = new Date(data.waitingRoom.enteredAt).getTime();
@@ -97,11 +85,9 @@ export default function WaitingRoomLanding() {
     return () => clearInterval(id);
   }, [data?.waitingRoom?.enteredAt]);
 
-  // ── Self-test: mic + camera permissions, network ───────────────────
   useEffect(() => {
     let cancelled = false;
     async function runSelfTest() {
-      // Network — read from navigator.connection if exposed.
       try {
         const conn = (
           navigator as Navigator & {
@@ -114,15 +100,13 @@ export default function WaitingRoomLanding() {
           setNetCheck(["4g", "5g"].includes(eff) ? "ok" : "fail");
         } else {
           setNetCheck("ok");
-          setNetLabel("online");
+          setNetLabel(t("portal.waiting.netOnline"));
         }
       } catch {
         setNetCheck("fail");
-        setNetLabel("offline");
+        setNetLabel(t("portal.waiting.netOffline"));
       }
 
-      // Camera + mic — single getUserMedia call so we only show one
-      // browser permission prompt, then split the result by track kind.
       setMicCheck("running");
       setCamCheck("running");
       if (!navigator.mediaDevices?.getUserMedia) {
@@ -138,14 +122,12 @@ export default function WaitingRoomLanding() {
           video: true,
         });
         if (cancelled) {
-          stream.getTracks().forEach((t) => t.stop());
+          stream.getTracks().forEach((tr) => tr.stop());
           return;
         }
         setMicCheck(stream.getAudioTracks().length > 0 ? "ok" : "fail");
         setCamCheck(stream.getVideoTracks().length > 0 ? "ok" : "fail");
-        // Release the devices immediately — we just wanted the perm
-        // check, the actual call will re-acquire when WebRTC starts.
-        stream.getTracks().forEach((t) => t.stop());
+        stream.getTracks().forEach((tr) => tr.stop());
       } catch {
         if (cancelled) return;
         setMicCheck("fail");
@@ -156,45 +138,43 @@ export default function WaitingRoomLanding() {
     return () => {
       cancelled = true;
     };
-  }, []);
+  }, [t]);
 
   if (error) {
     if (error.code === "INVALID_JOIN_TOKEN") {
       return (
         <PortalBlocker
-          title="Link not recognised"
-          message="This consultation link is invalid. Please contact the clinic."
+          title={t("portal.blocker.linkNotRecognisedTitle")}
+          message={t("portal.blocker.linkNotRecognisedShort")}
         />
       );
     }
     if (error.code === "JOIN_TOKEN_EXPIRED" || error.code === "APPOINTMENT_CANCELLED") {
       return (
         <PortalBlocker
-          title="Consultation no longer active"
-          message="This appointment has expired or was cancelled."
+          title={t("portal.blocker.consultationNotActiveTitle")}
+          message={t("portal.blocker.consultationNotActiveMessage")}
         />
       );
     }
     if (error.code === "NOT_IN_WAITING_ROOM") {
       return (
         <PortalBlocker
-          title="Not in the waiting room yet"
-          message="Please complete the pre-consult steps first."
+          title={t("portal.blocker.notInWaitingTitle")}
+          message={t("portal.blocker.notInWaitingMessage")}
         />
       );
     }
     return (
-      <PortalLayout title="Waiting room">
-        <PortalError>
-          {error.message ?? "We're having trouble updating your wait status. Retrying…"}
-        </PortalError>
+      <PortalLayout title={t("portal.waiting.title")}>
+        <PortalError>{error.message ?? t("portal.waiting.errorMsg")}</PortalError>
       </PortalLayout>
     );
   }
 
   if (!data) {
     return (
-      <PortalLayout title="Joining waiting room…">
+      <PortalLayout title={t("portal.waiting.joiningTitle")}>
         <div className="flex justify-center py-6" data-testid="waiting-loading" aria-busy="true">
           <div className="h-8 w-8 animate-spin rounded-full border-2 border-primary border-t-transparent" />
         </div>
@@ -207,17 +187,13 @@ export default function WaitingRoomLanding() {
   const secs = elapsedSec % 60;
   const elapsedLabel = `${mins}m ${secs.toString().padStart(2, "0")}s`;
 
-  // Once a vc_sessions row exists, hand off to the live WebRTC stage.
-  // The patient socket-joins immediately so the doctor's `admit-patient`
-  // has a peer to flip — gating this on status=admitted previously
-  // deadlocked the room.
   if (waitingRoom.roomId) {
     return (
-      <PortalLayout title="In consultation" step="Connected">
+      <PortalLayout title={t("portal.waiting.connectedTitle")} step={t("portal.waiting.connectedStep")}>
         <PatientCallStage
           token={params.token}
           roomId={waitingRoom.roomId}
-          doctorName={doctor?.displayName ?? "your doctor"}
+          doctorName={doctor?.displayName ?? t("portal.waiting.defaultDoctor")}
           iceServers={waitingRoom.iceServers}
           socketPath={waitingRoom.socketPath}
           socketNamespace={waitingRoom.socketNamespace}
@@ -228,10 +204,9 @@ export default function WaitingRoomLanding() {
 
   if (waitingRoom.status === "left" || waitingRoom.status === "completed") {
     return (
-      <PortalLayout title="Consultation ended">
+      <PortalLayout title={t("portal.waiting.endedTitle")}>
         <p className="text-sm text-slate-700" data-testid="status-completed">
-          Thank you. Your consultation has ended. We'll send a short feedback form shortly — your
-          replies help us improve.
+          {t("portal.waiting.endedMessage")}
         </p>
       </PortalLayout>
     );
@@ -239,8 +214,8 @@ export default function WaitingRoomLanding() {
 
   return (
     <PortalLayout
-      title="You're in the waiting room"
-      subtitle="Your doctor will admit you shortly. Please don't close this page."
+      title={t("portal.waiting.mainTitle")}
+      subtitle={t("portal.waiting.mainSubtitle")}
     >
       {doctor ? (
         <div
@@ -279,14 +254,14 @@ export default function WaitingRoomLanding() {
 
       <dl className="space-y-3 text-sm">
         <div>
-          <dt className="text-xs uppercase text-slate-500">Time waiting</dt>
+          <dt className="text-xs uppercase text-slate-500">{t("portal.waiting.timeWaiting")}</dt>
           <dd className="font-medium text-slate-900" data-testid="wait-elapsed">
             {elapsedLabel}
           </dd>
         </div>
         {waitingRoom.queuePosition !== null ? (
           <div>
-            <dt className="text-xs uppercase text-slate-500">Position in queue</dt>
+            <dt className="text-xs uppercase text-slate-500">{t("portal.waiting.queuePosition")}</dt>
             <dd className="font-medium text-slate-900" data-testid="wait-position">
               {waitingRoom.queuePosition}
             </dd>
@@ -294,39 +269,42 @@ export default function WaitingRoomLanding() {
         ) : null}
         {waitingRoom.estimatedWaitMins !== null ? (
           <div>
-            <dt className="text-xs uppercase text-slate-500">Estimated wait</dt>
+            <dt className="text-xs uppercase text-slate-500">{t("portal.waiting.estimatedWait")}</dt>
             <dd className="font-medium text-slate-900" data-testid="wait-estimate">
-              ~{waitingRoom.estimatedWaitMins} min
+              {t("portal.waiting.estimatedWaitValue", { mins: waitingRoom.estimatedWaitMins })}
             </dd>
           </div>
         ) : null}
       </dl>
 
-      {/* ── Device + network self-test ─────────────────────────────── */}
       <div
         className="mt-5 rounded-md border border-slate-200 p-3 text-sm"
         data-testid="self-test"
       >
         <div className="mb-2 text-xs font-medium uppercase text-slate-500">
-          Device readiness
+          {t("portal.waiting.deviceReadiness")}
         </div>
         <ul className="space-y-1">
           <SelfTestRow
-            label="Microphone"
+            label={t("portal.waiting.mic")}
             state={micCheck}
-            failHint="Allow microphone access in your browser."
+            failHint={t("portal.waiting.micFailHint")}
             testId="self-test-mic"
           />
           <SelfTestRow
-            label="Camera"
+            label={t("portal.waiting.cam")}
             state={camCheck}
-            failHint="Allow camera access in your browser."
+            failHint={t("portal.waiting.camFailHint")}
             testId="self-test-cam"
           />
           <SelfTestRow
-            label={`Network${netLabel ? ` (${netLabel})` : ""}`}
+            label={
+              netLabel
+                ? t("portal.waiting.networkWithLabel", { label: netLabel })
+                : t("portal.waiting.network")
+            }
             state={netCheck}
-            failHint="Your connection looks slow. Try Wi-Fi if possible."
+            failHint={t("portal.waiting.netFailHint")}
             testId="self-test-net"
           />
         </ul>
@@ -336,22 +314,16 @@ export default function WaitingRoomLanding() {
         className="mt-4 rounded-md bg-blue-50 p-3 text-xs text-blue-800"
         data-testid="wait-tips"
       >
-        <strong>While you wait:</strong>
+        <strong>{t("portal.waiting.tipsHeader")}</strong>
         <ul className="mt-1 ml-4 list-disc space-y-1">
-          <li>Find a quiet, well-lit spot.</li>
-          <li>Have a list of your medications ready.</li>
+          <li>{t("portal.waiting.tip1")}</li>
+          <li>{t("portal.waiting.tip2")}</li>
         </ul>
       </div>
     </PortalLayout>
   );
 }
 
-/**
- * Patient-side WebRTC call stage. Lives inside the existing portal
- * shell so we don't have to plumb a separate router for the
- * unauthenticated patient surface — the join_token is the only
- * credential and we already have it from the URL.
- */
 function PatientCallStage({
   token,
   roomId,
@@ -367,6 +339,7 @@ function PatientCallStage({
   socketPath?: string;
   socketNamespace?: string;
 }) {
+  const { t } = useTranslation();
   const room = useVcRoom({
     roomId,
     auth: { joinToken: token },
@@ -375,9 +348,6 @@ function PatientCallStage({
     socketPath,
     socketNamespace,
   });
-  // Auto-start on mount — the patient already consented to
-  // mic/camera access via the device self-test, so prompting
-  // again here is the expected flow.
   useEffect(() => {
     void room.start();
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -407,13 +377,12 @@ function PatientCallStage({
           <div className="flex h-full items-center justify-center text-sm text-slate-300">
             {room.status === "reconnecting" ? (
               <span data-testid="patient-reconnect">
-                Doctor lost connection. Reconnecting (
-                {room.reconnectSecondsLeft ?? 0}s)…
+                {t("portal.waiting.reconnecting", { seconds: room.reconnectSecondsLeft ?? 0 })}
               </span>
             ) : room.status === "ended" ? (
-              <span data-testid="patient-call-ended">Call ended</span>
+              <span data-testid="patient-call-ended">{t("portal.waiting.callEnded")}</span>
             ) : (
-              <span>Connecting to {doctorName}…</span>
+              <span>{t("portal.waiting.connectingTo", { doctor: doctorName })}</span>
             )}
           </div>
         )}
@@ -435,7 +404,7 @@ function PatientCallStage({
           className="rounded border px-2 py-1"
           data-testid="patient-toggle-mute"
         >
-          {room.muted ? "Unmute" : "Mute"}
+          {room.muted ? t("portal.waiting.unmute") : t("portal.waiting.mute")}
         </button>
         <button
           type="button"
@@ -443,7 +412,7 @@ function PatientCallStage({
           className="rounded border px-2 py-1"
           data-testid="patient-toggle-video"
         >
-          {room.videoOff ? "Show video" : "Hide video"}
+          {room.videoOff ? t("portal.waiting.showVideo") : t("portal.waiting.hideVideo")}
         </button>
         <button
           type="button"
@@ -451,11 +420,11 @@ function PatientCallStage({
           className="ml-auto rounded bg-red-600 px-2 py-1 text-white"
           data-testid="patient-end-call"
         >
-          Leave call
+          {t("portal.waiting.leaveCall")}
         </button>
       </div>
       <p className="text-xs text-slate-500" data-testid="patient-call-status">
-        Status: {room.status} · Mode: {room.modality}
+        {t("portal.waiting.callStatus", { status: room.status, mode: room.modality })}
       </p>
     </div>
   );
