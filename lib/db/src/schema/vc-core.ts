@@ -11,7 +11,14 @@
  * `artifacts/api-server/src/services/vc/bootstrap.ts` — these Drizzle
  * declarations exist for type-safety + IDE hints in services and routes.
  */
-import { pgTable, serial, varchar, text, boolean, timestamp, integer, jsonb, date, time, numeric, uniqueIndex, index } from "drizzle-orm/pg-core";
+import { pgTable, serial, varchar, text, boolean, timestamp, integer, jsonb, date, time, numeric, uniqueIndex, index, customType } from "drizzle-orm/pg-core";
+
+/** Postgres BYTEA <→ Node Buffer adapter for chunk-style binary columns. */
+const bytea = customType<{ data: Buffer; default: false }>({
+  dataType() {
+    return "bytea";
+  },
+});
 
 /**
  * Doctor-published availability windows. A patient's booking flow filters
@@ -123,6 +130,12 @@ export const vcAppointmentsTable = pgTable("vc_appointments", {
  * Live WebRTC session row. One row per actually-started consultation
  * (not per appointment) — keeps "scheduled but never joined" out of
  * session analytics. Joined to appointments via appointmentId.
+ *
+ * Lifecycle (Task #959 §5): scheduled → waiting → active →
+ * completed | dropped | no_show. The legacy `ended`/`failed` strings
+ * remain accepted by the bootstrap DDL for back-compat with rows
+ * predating Task #959, but new transitions only ever write the
+ * canonical four-state set above.
  */
 export const vcSessionsTable = pgTable("vc_sessions", {
   id: serial("id").primaryKey(),
@@ -131,7 +144,7 @@ export const vcSessionsTable = pgTable("vc_sessions", {
   appointmentId: integer("appointment_id").notNull(),
   /** Socket.IO room id (also used to scope WebRTC signalling). */
   roomId: varchar("room_id", { length: 80 }).notNull(),
-  /** waiting | active | ended | failed */
+  /** scheduled | waiting | active | completed | dropped | no_show */
   status: varchar("status", { length: 20 }).notNull().default("waiting"),
   patientJoinedAt: timestamp("patient_joined_at", { withTimezone: true }),
   doctorJoinedAt: timestamp("doctor_joined_at", { withTimezone: true }),
@@ -147,6 +160,18 @@ export const vcSessionsTable = pgTable("vc_sessions", {
   /** SHA-256 of the upload, set when recording finalises. */
   recordingSha256: varchar("recording_sha256", { length: 64 }),
   recordingDurationSecs: integer("recording_duration_secs"),
+  /** Append-only log of fallback events (video→audio→chat). */
+  technicalIssues: jsonb("technical_issues").notNull().default([]),
+  /** Local path of finalised 16 kHz mono WAV; null until finalised. */
+  audioFilePath: text("audio_file_path"),
+  audioFileSha256: varchar("audio_file_sha256", { length: 64 }),
+  audioDurationSecs: integer("audio_duration_secs"),
+  /** Stub for downstream MedASR worker: pending|processing|done|failed. */
+  medasrTranscriptStatus: varchar("medasr_transcript_status", { length: 20 }),
+  /** Currently-negotiated modality: video | audio | chat. */
+  activeModality: varchar("active_modality", { length: 10 }).notNull().default("video"),
+  /** Reconnect grace deadline; once past, dropped peers cannot rejoin. */
+  reconnectUntilAt: timestamp("reconnect_until_at", { withTimezone: true }),
   createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
   updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
 }, (t) => ({
@@ -154,6 +179,30 @@ export const vcSessionsTable = pgTable("vc_sessions", {
   appointmentIdx: index("vc_sess_appt_idx").on(t.appointmentId),
   roomUq: uniqueIndex("vc_sess_room_uq").on(t.roomId),
   statusIdx: index("vc_sess_status_idx").on(t.status),
+}));
+
+/**
+ * Per-session WAV chunk staging (Task #959 §6).
+ *
+ * Each chunk is persisted to object storage; `storageUri` holds a
+ * `gs://bucket/key` reference. `data` (BYTEA) is a dev/test fallback
+ * for environments without an object-storage bucket configured.
+ */
+export const vcRecordingChunksTable = pgTable("vc_recording_chunks", {
+  id: serial("id").primaryKey(),
+  sessionId: integer("session_id").notNull(),
+  chunkIndex: integer("chunk_index").notNull(),
+  mime: varchar("mime", { length: 40 }).notNull().default("audio/wav"),
+  byteSize: integer("byte_size").notNull(),
+  /** Object-storage URI (gs://...) when bucket is configured. */
+  storageUri: text("storage_uri"),
+  /** BYTEA fallback used in tests / dev when no bucket is wired. */
+  data: bytea("data"),
+  uploadedBy: varchar("uploaded_by", { length: 20 }).notNull(),
+  createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+}, (t) => ({
+  sessionChunkUq: uniqueIndex("vc_rec_chunk_session_index_uq").on(t.sessionId, t.chunkIndex),
+  sessionIdx: index("vc_rec_chunk_session_idx").on(t.sessionId),
 }));
 
 /**

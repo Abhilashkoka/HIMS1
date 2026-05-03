@@ -8,6 +8,7 @@ import triageRouter from "./triage";
 import consentRouter from "./consent";
 import subscriptionPlansRouter from "./subscription-plans";
 import subscriptionsRouter from "./subscriptions";
+import sessionsRouter from "./sessions";
 import { ensureVcTables } from "../../services/vc/bootstrap";
 
 /**
@@ -43,5 +44,6 @@ router.use(slotsRouter);
 router.use(appointmentsRouter);
 router.use(subscriptionPlansRouter);
 router.use(subscriptionsRouter);
+router.use(sessionsRouter);
 
 export default router;

@@ -95,6 +95,7 @@
     "@dnd-kit/utilities": "^3.2.2",
     "@types/dompurify": "^3.2.0",
     "@types/react-grid-layout": "^2.1.0",
+    "@types/simple-peer": "^9.11.9",
     "@zxing/library": "^0.21.3",
     "dompurify": "^3.4.0",
     "exceljs": "^4.4.0",
@@ -110,6 +111,7 @@
     "react-countup": "^6.5.3",
     "react-grid-layout": "^2.2.3",
     "react-i18next": "^17.0.4",
+    "simple-peer": "^9.11.1",
     "socket.io-client": "^4.8.3"
   }
 }

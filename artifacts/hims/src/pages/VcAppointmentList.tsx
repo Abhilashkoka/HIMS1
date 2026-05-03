@@ -16,7 +16,8 @@ import {
 import { useToast } from "@/hooks/use-toast";
 import { authFetch } from "@/lib/authFetch";
 import { usePermission } from "@/hooks/usePermission";
-import { Calendar, X } from "lucide-react";
+import { Calendar, X, Video } from "lucide-react";
+import { useLocation } from "wouter";
 
 const API = import.meta.env.VITE_API_URL || "/api";
 
@@ -63,6 +64,10 @@ export default function VcAppointmentList() {
   const { can } = usePermission();
   const canView = can("vc", "view", "vc_appointments");
   const canCancel = can("vc", "void", "vc_appointments", "vc_cancellations");
+  // Start session = create-or-resume vc_sessions row, requires create
+  // permission on vc_sessions (same RBAC predicate the API enforces).
+  const canStart = can("vc", "create", "vc_sessions");
+  const [, navigate] = useLocation();
   const [rows, setRows] = useState<VcApptRow[]>([]);
   const [loading, setLoading] = useState(false);
   const [filter, setFilter] = useState<{ doctorId: string; status: string; fromDate: string; toDate: string }>({
@@ -278,6 +283,18 @@ export default function VcAppointmentList() {
                       )}
                     </TableCell>
                     <TableCell className="text-right">
+                      {!["cancelled", "completed", "no_show"].includes(a.status) && canStart && (
+                        <Button
+                          size="sm"
+                          variant="default"
+                          onClick={() => navigate(`/vc/room/${a.id}`)}
+                          data-testid={`btn-vc-appt-start-${a.id}`}
+                          className="mr-1"
+                        >
+                          <Video className="h-4 w-4 mr-1" />
+                          Start
+                        </Button>
+                      )}
                       {!["cancelled", "completed", "no_show"].includes(a.status) && canCancel && (
                         <Button
                           size="sm"

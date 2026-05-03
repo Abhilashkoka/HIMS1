@@ -13,6 +13,7 @@ import {
   vcConsentsTable,
   vcFeedbackTable,
   vcWaitingRoomTable,
+  vcSessionsTable,
   patientsTable,
   doctorsTable,
 } from "@workspace/db";
@@ -720,6 +721,40 @@ router.get(
       .where(eq(doctorsTable.id, appt.doctorId))
       .limit(1);
 
+    // Surface the room id whenever a vc_sessions row exists so the
+    // patient can socket-join + emit `patient-join` BEFORE the doctor
+    // formally admits them. Without this the patient socket can never
+    // bind, the doctor's `admit-patient` has no peer to flip, and the
+    // consultation deadlocks in waiting.
+    const [sess] = await db
+      .select({ roomId: vcSessionsTable.roomId })
+      .from(vcSessionsTable)
+      .where(eq(vcSessionsTable.appointmentId, appt.id))
+      .limit(1);
+    const roomId: string | null = sess?.roomId ?? null;
+
+    // Mirrors the doctor's `start` ICE config so both peers use the
+    // same TURN/STUN. Env contract: STUN_URL / TURN_URL /
+    // TURN_USERNAME / TURN_CREDENTIAL (legacy `VC_*` accepted).
+    const stun = (
+      process.env.STUN_URL ??
+      process.env.VC_STUN_URL ??
+      "stun:stun.l.google.com:19302"
+    )
+      .split(",").map((s) => s.trim()).filter(Boolean);
+    const turn = (process.env.TURN_URL ?? process.env.VC_TURN_URL ?? "")
+      .split(",").map((s) => s.trim()).filter(Boolean);
+    const iceServers: Array<{ urls: string[]; username?: string; credential?: string }> = [];
+    if (stun.length) iceServers.push({ urls: stun });
+    if (turn.length) {
+      const entry: { urls: string[]; username?: string; credential?: string } = { urls: turn };
+      const u = process.env.TURN_USERNAME ?? process.env.VC_TURN_USERNAME;
+      const c = process.env.TURN_CREDENTIAL ?? process.env.VC_TURN_CREDENTIAL;
+      if (u) entry.username = u;
+      if (c) entry.credential = c;
+      iceServers.push(entry);
+    }
+
     res.json({
       waitingRoom: {
         id: row.id,
@@ -729,6 +764,10 @@ router.get(
         leftAt: row.leftAt?.toISOString() ?? null,
         estimatedWaitMins: row.estimatedWaitMins,
         queuePosition: row.queuePosition,
+        roomId,
+        iceServers,
+        socketPath: "/api/dashboards/ws",
+        socketNamespace: "/api/vc/ws",
       },
       appointment: {
         id: appt.id,

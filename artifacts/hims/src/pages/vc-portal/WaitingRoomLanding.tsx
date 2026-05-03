@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from "react";
 import { useParams } from "wouter";
 import { PortalLayout, PortalBlocker, PortalError } from "./PortalLayout";
 import { portalGet, type PortalApiError } from "./portalApi";
+import { useVcRoom } from "../vc/useVcRoom";
 
 interface WaitingRoomResponse {
   waitingRoom: {
@@ -12,6 +13,12 @@ interface WaitingRoomResponse {
     leftAt: string | null;
     estimatedWaitMins: number | null;
     queuePosition: number | null;
+    /** Filled in once the doctor has started the live session. */
+    roomId: string | null;
+    /** ICE servers + socket coordinates for the patient's WebRTC PeerConnection. */
+    iceServers?: Array<{ urls: string[] | string; username?: string; credential?: string }>;
+    socketPath?: string;
+    socketNamespace?: string;
   };
   appointment: {
     id: number;
@@ -200,18 +207,21 @@ export default function WaitingRoomLanding() {
   const secs = elapsedSec % 60;
   const elapsedLabel = `${mins}m ${secs.toString().padStart(2, "0")}s`;
 
-  // The full WebRTC call UI is Task #5. For now, just show a friendly
-  // "you're up next" state so QA can verify the admit transition.
-  if (waitingRoom.status === "admitted" || waitingRoom.status === "in_call") {
+  // Once a vc_sessions row exists, hand off to the live WebRTC stage.
+  // The patient socket-joins immediately so the doctor's `admit-patient`
+  // has a peer to flip — gating this on status=admitted previously
+  // deadlocked the room.
+  if (waitingRoom.roomId) {
     return (
-      <PortalLayout title="Your doctor is ready" step="You're admitted">
-        <p className="text-sm text-slate-700" data-testid="status-admitted">
-          Your doctor has admitted you to the consultation. The video call screen will open here in
-          the next update.
-        </p>
-        <p className="mt-3 text-xs text-slate-500">
-          (Video call interface coming in a future release.)
-        </p>
+      <PortalLayout title="In consultation" step="Connected">
+        <PatientCallStage
+          token={params.token}
+          roomId={waitingRoom.roomId}
+          doctorName={doctor?.displayName ?? "your doctor"}
+          iceServers={waitingRoom.iceServers}
+          socketPath={waitingRoom.socketPath}
+          socketNamespace={waitingRoom.socketNamespace}
+        />
       </PortalLayout>
     );
   }
@@ -333,6 +343,121 @@ export default function WaitingRoomLanding() {
         </ul>
       </div>
     </PortalLayout>
+  );
+}
+
+/**
+ * Patient-side WebRTC call stage. Lives inside the existing portal
+ * shell so we don't have to plumb a separate router for the
+ * unauthenticated patient surface — the join_token is the only
+ * credential and we already have it from the URL.
+ */
+function PatientCallStage({
+  token,
+  roomId,
+  doctorName,
+  iceServers,
+  socketPath,
+  socketNamespace,
+}: {
+  token: string;
+  roomId: string;
+  doctorName: string;
+  iceServers?: Array<{ urls: string[] | string; username?: string; credential?: string }>;
+  socketPath?: string;
+  socketNamespace?: string;
+}) {
+  const room = useVcRoom({
+    roomId,
+    auth: { joinToken: token },
+    isInitiator: false,
+    iceServers,
+    socketPath,
+    socketNamespace,
+  });
+  // Auto-start on mount — the patient already consented to
+  // mic/camera access via the device self-test, so prompting
+  // again here is the expected flow.
+  useEffect(() => {
+    void room.start();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
+  const remoteRef = useRef<HTMLVideoElement>(null);
+  const localRef = useRef<HTMLVideoElement>(null);
+  useEffect(() => {
+    if (remoteRef.current) remoteRef.current.srcObject = room.remoteStream;
+  }, [room.remoteStream]);
+  useEffect(() => {
+    if (localRef.current) localRef.current.srcObject = room.localStream;
+  }, [room.localStream]);
+
+  return (
+    <div className="space-y-3" data-testid="patient-call-stage">
+      <div className="relative aspect-video w-full overflow-hidden rounded-lg bg-black">
+        {room.remoteStream ? (
+          <video
+            ref={remoteRef}
+            className="h-full w-full object-cover"
+            autoPlay
+            playsInline
+            data-testid="patient-remote-video"
+          />
+        ) : (
+          <div className="flex h-full items-center justify-center text-sm text-slate-300">
+            {room.status === "reconnecting" ? (
+              <span data-testid="patient-reconnect">
+                Doctor lost connection. Reconnecting (
+                {room.reconnectSecondsLeft ?? 0}s)…
+              </span>
+            ) : room.status === "ended" ? (
+              <span data-testid="patient-call-ended">Call ended</span>
+            ) : (
+              <span>Connecting to {doctorName}…</span>
+            )}
+          </div>
+        )}
+        {room.localStream ? (
+          <video
+            ref={localRef}
+            muted
+            autoPlay
+            playsInline
+            className="absolute bottom-2 right-2 h-24 w-32 rounded border border-white/40 object-cover"
+            data-testid="patient-local-video"
+          />
+        ) : null}
+      </div>
+      <div className="flex flex-wrap gap-2 text-xs">
+        <button
+          type="button"
+          onClick={room.toggleMute}
+          className="rounded border px-2 py-1"
+          data-testid="patient-toggle-mute"
+        >
+          {room.muted ? "Unmute" : "Mute"}
+        </button>
+        <button
+          type="button"
+          onClick={room.toggleVideo}
+          className="rounded border px-2 py-1"
+          data-testid="patient-toggle-video"
+        >
+          {room.videoOff ? "Show video" : "Hide video"}
+        </button>
+        <button
+          type="button"
+          onClick={() => void room.endCall()}
+          className="ml-auto rounded bg-red-600 px-2 py-1 text-white"
+          data-testid="patient-end-call"
+        >
+          Leave call
+        </button>
+      </div>
+      <p className="text-xs text-slate-500" data-testid="patient-call-status">
+        Status: {room.status} · Mode: {room.modality}
+      </p>
+    </div>
   );
 }
 

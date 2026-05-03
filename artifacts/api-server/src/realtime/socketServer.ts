@@ -4,6 +4,7 @@ import { verifyToken, type AuthPayload } from "../middleware/auth";
 import { queryEngine, widgetCache } from "../routes/dashboard-mgmt";
 import emitter from "./realtimeEmitter";
 import { SOCKET_WIDGETS, SOCKET_PUSH_INTERVAL } from "./realtimeTierMap";
+import { attachVcSignaller, startVcReconnectJanitor } from "./vcSocket";
 
 let io: Server | null = null;
 
@@ -156,6 +157,12 @@ export const initSocketServer = (httpServer: HttpServer) => {
   emitter.on("opd_visit_created", async () => {
     broadcastToSubscribers("opd_waiting_queue");
   });
+
+  // Task #959: VC live-room signalling is mounted as a NAMESPACE on
+  // the dashboards Engine.IO server. Clients connect to namespace
+  // `/api/vc/ws` over the existing dashboards path.
+  attachVcSignaller(io.of("/api/vc/ws"));
+  startVcReconnectJanitor();
 
   return io;
 };

@@ -60,6 +60,10 @@ async function runVcDdl(): Promise<void> {
       ADD COLUMN IF NOT EXISTS vc_ai_followup_planner         BOOLEAN NOT NULL DEFAULT TRUE,
       ADD COLUMN IF NOT EXISTS vc_ai_patient_summary_email    BOOLEAN NOT NULL DEFAULT TRUE,
       ADD COLUMN IF NOT EXISTS vc_ai_no_show_predictor        BOOLEAN NOT NULL DEFAULT TRUE,
+      -- Ambient-scribe master gate (Task #959 §6). Recording is OFF by
+      -- default — orgs must opt in explicitly because the WAV upload
+      -- pipeline writes raw audio bytes to disk.
+      ADD COLUMN IF NOT EXISTS vc_ai_ambient_scribe            BOOLEAN NOT NULL DEFAULT FALSE,
       -- TODO(security): vc_ai_deepgram_api_key is currently stored plaintext at-rest.
       -- This matches the existing pattern used by other API-key columns in
       -- org_settings (see razorpay/payu keys), but before broader VC GA we
@@ -192,6 +196,63 @@ async function runVcDdl(): Promise<void> {
     CREATE INDEX IF NOT EXISTS vc_sess_appt_idx ON vc_sessions(appointment_id);
     CREATE UNIQUE INDEX IF NOT EXISTS vc_sess_room_uq ON vc_sessions(room_id);
     CREATE INDEX IF NOT EXISTS vc_sess_status_idx ON vc_sessions(status);
+    -- Task #959 (VC live room): extend vc_sessions for recording +
+    -- fallback bookkeeping. technical_issues holds a JSONB log of
+    -- video→audio→chat fallback events. audio_file_path / sha /
+    -- duration record the finalised 16 kHz mono WAV. medasr_*
+    -- columns are stubs for the downstream MedASR transcription
+    -- worker (Task #6) — populated to 'pending' when a recording
+    -- is finalised and the session has the AI ambient scribe + the
+    -- patient's recording_consent both true.
+    ALTER TABLE vc_sessions
+      ADD COLUMN IF NOT EXISTS technical_issues JSONB NOT NULL DEFAULT '[]',
+      ADD COLUMN IF NOT EXISTS audio_file_path TEXT,
+      ADD COLUMN IF NOT EXISTS audio_file_sha256 VARCHAR(64),
+      ADD COLUMN IF NOT EXISTS audio_duration_secs INTEGER,
+      ADD COLUMN IF NOT EXISTS medasr_transcript_status VARCHAR(20),
+      ADD COLUMN IF NOT EXISTS active_modality VARCHAR(10) NOT NULL DEFAULT 'video',
+      ADD COLUMN IF NOT EXISTS reconnect_until_at TIMESTAMPTZ;
+  `);
+
+  // ── Recording chunk staging (Task #959 §6) ──
+  // The patient/doctor browser uploads small WAV chunks every ~10 s
+  // while the call is live. Once the call ends, `finalize-recording`
+  // stitches them into a single 16 kHz mono WAV by ordinal index,
+  // computes a SHA-256, and writes the result back to `vc_sessions`.
+  // Chunks live in their own table so a partial upload doesn't
+  // corrupt the session row, and so we can purge them after the
+  // master file is sealed without losing audit information.
+  await db.execute(sql`
+    CREATE TABLE IF NOT EXISTS vc_recording_chunks (
+      id SERIAL PRIMARY KEY,
+      session_id INTEGER NOT NULL,
+      chunk_index INTEGER NOT NULL,
+      mime VARCHAR(40) NOT NULL DEFAULT 'audio/wav',
+      byte_size INTEGER NOT NULL,
+      storage_uri TEXT,
+      data BYTEA,
+      uploaded_by VARCHAR(20) NOT NULL,
+      created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+    );
+    ALTER TABLE vc_recording_chunks
+      ADD COLUMN IF NOT EXISTS storage_uri TEXT;
+    ALTER TABLE vc_recording_chunks ALTER COLUMN data DROP NOT NULL;
+    CREATE UNIQUE INDEX IF NOT EXISTS vc_rec_chunk_session_index_uq
+      ON vc_recording_chunks(session_id, chunk_index);
+    CREATE INDEX IF NOT EXISTS vc_rec_chunk_session_idx
+      ON vc_recording_chunks(session_id);
+  `);
+
+  // ── Recording consent (Task #959 §6) ──
+  // The recording feature is double-gated: org-level
+  // `vc_ai_ambient_scribe` toggle AND per-patient `recording_consent`
+  // boolean. Stored on `vc_consents` so the consent audit trail (who
+  // agreed, when, IP) lives in the same row as the telemedicine
+  // consent itself. NULL means "not asked yet" — only consent rows
+  // that explicitly set TRUE allow recording chunk uploads to proceed.
+  await db.execute(sql`
+    ALTER TABLE vc_consents
+      ADD COLUMN IF NOT EXISTS recording_consent BOOLEAN;
   `);
 
   await db.execute(sql`
