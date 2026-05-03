@@ -12040,9 +12040,14 @@ describe("Task #676: chip-row Unhide-all undo toast wiring", () => {
     await screen.findByTestId("block-hidden-shared-views");
   }
 
-  it("renders the success toast with an Undo button when the bulk PUT returns an undoToken", async () => {
+  // All-success case is silent: no toast fires when every chip
+  // comes back.
+  it("suppresses the success toast on a fully-successful bulk unhide (all-success is silent)", async () => {
     seedHiddenSharedRows(["OrgAlpha", "OrgBravo"]);
     stageBulkPut({ undoToken: "tok-undo-success" });
+
+    const { authFetch } = await import("@/lib/authFetch");
+    const authFetchMock = authFetch as unknown as ReturnType<typeof vi.fn>;
 
     const user = userEvent.setup();
     renderPage();
@@ -12053,35 +12058,28 @@ describe("Task #676: chip-row Unhide-all undo toast wiring", () => {
     );
     await user.click(unhideAll);
 
+    // Wait for the bulk PUT to land + onSuccess to flush.
     await waitFor(() => {
-      const restored = toastSpy.mock.calls.find(
-        ([opts]) =>
-          (opts as { title?: string } | undefined)?.title ===
-          "Hidden shared views restored",
+      const putCall = authFetchMock.mock.calls.find(
+        ([url, init]) =>
+          typeof url === "string" &&
+          url.includes("/saved-views/shared-prefs-bulk") &&
+          !url.includes("/undo") &&
+          (init as RequestInit | undefined)?.method?.toUpperCase() === "PUT",
       );
-      expect(restored).toBeTruthy();
+      expect(putCall).toBeTruthy();
     });
+    await Promise.resolve();
+    await Promise.resolve();
 
-    const restoredCall = toastSpy.mock.calls.find(
-      ([opts]) =>
-        (opts as { title?: string } | undefined)?.title ===
-        "Hidden shared views restored",
-    )!;
-    const restoredOpts = restoredCall[0] as {
-      title?: string;
-      description?: string;
-      action?: ReactNode;
-      variant?: string;
-    };
-    expect(restoredOpts.description).toBe("Repopulated your chip row.");
-    expect(restoredOpts.variant).not.toBe("destructive");
-    expect(restoredOpts.action).toBeTruthy();
-
-    const action = await mountToastAction(restoredOpts.action);
-    const undoBtn = action.getByTestId("button-undo-unhide-all-shared-views");
-    expect(undoBtn).toBeInTheDocument();
-    expect(undoBtn.textContent ?? "").toMatch(/Undo/);
-    action.unmount();
+    const anyToast = toastSpy.mock.calls.find(([opts]) => {
+      const title = (opts as { title?: string } | undefined)?.title ?? "";
+      return (
+        title === "Hidden shared views restored" ||
+        /^Restored \d+ of \d+ hidden shared views$/.test(title)
+      );
+    });
+    expect(anyToast).toBeUndefined();
   });
 
   it("suppresses the success toast when the bulk PUT returns no undoToken (noop unhide)", async () => {
@@ -12126,6 +12124,185 @@ describe("Task #676: chip-row Unhide-all undo toast wiring", () => {
     expect(restored).toBeUndefined();
   });
 
+  // Partial-success: server reports skipped chips → "Restored X of
+  // Y" toast, skipped names enqueued for retry, Undo still mounts.
+  it("surfaces a partial-success toast and queues skipped chips for retry", async () => {
+    seedHiddenSharedRows(["OrgAlpha", "OrgBravo", "OrgCharlie"]);
+    sharedPrefsBulkHandler = async ({ names }) => {
+      const skipped = names.slice(0, 1);
+      const updated = names.slice(1);
+      const refreshed = updated.map((name) => ({
+        name,
+        subSort: null,
+        minMb: "",
+        minRows: "",
+        subUrlQuery: "",
+        scope: "org",
+        pinned: false,
+        hidden: false,
+        authorUserId: 2,
+        authorName: "Other",
+      }));
+      return new Response(
+        JSON.stringify({
+          rows: refreshed,
+          undoToken: "tok-undo-partial",
+          updated,
+          skipped,
+        }),
+        { status: 200, headers: { "Content-Type": "application/json" } },
+      );
+    };
+
+    const user = userEvent.setup();
+    renderPage();
+
+    await openHiddenSharedSection(user);
+    const unhideAll = await screen.findByTestId(
+      "button-unhide-all-shared-views",
+    );
+    await user.click(unhideAll);
+
+    await waitFor(() => {
+      const partial = toastSpy.mock.calls.find(
+        ([opts]) =>
+          (opts as { title?: string } | undefined)?.title ===
+          "Restored 2 of 3 hidden shared views",
+      );
+      expect(partial).toBeTruthy();
+    });
+
+    const partialOpts = toastSpy.mock.calls.find(
+      ([opts]) =>
+        (opts as { title?: string } | undefined)?.title ===
+        "Restored 2 of 3 hidden shared views",
+    )![0] as {
+      title?: string;
+      description?: string;
+      action?: ReactNode;
+      variant?: string;
+    };
+    expect(partialOpts.description).toBe(
+      "1 chip will retry automatically.",
+    );
+    expect(partialOpts.variant).not.toBe("destructive");
+    expect(partialOpts.action).toBeTruthy();
+
+    // The all-success copy must NOT also fire.
+    const allSuccess = toastSpy.mock.calls.find(
+      ([opts]) =>
+        (opts as { title?: string } | undefined)?.title ===
+        "Hidden shared views restored",
+    );
+    expect(allSuccess).toBeUndefined();
+
+    // The skipped chip must land in the persisted pendingSyncOps
+    // queue (the same one per-chip Unhide failures use) so the
+    // backoff useEffect actually retries it. Asserting on the LS
+    // mirror gives a stable, post-render signal that doesn't race
+    // the retry timers.
+    await waitFor(() => {
+      const raw = window.localStorage.getItem(
+        "hims.webhookSubs.pendingSyncOps",
+      );
+      expect(raw).toBeTruthy();
+      const queue = JSON.parse(raw!) as Array<{
+        id: string;
+        op: { type: string; name?: string; hidden?: boolean };
+      }>;
+      const queued = queue.find(
+        (q) =>
+          q.op.type === "sharedPref" &&
+          q.op.name === "OrgAlpha" &&
+          q.op.hidden === false,
+      );
+      expect(queued).toBeTruthy();
+    });
+
+    // No double-dispatch: the skipped chip must NOT also have been
+    // fired through the per-chip `sharedPrefMut` PUT directly. It's
+    // only queued; the backoff useEffect owns the retry.
+    const { authFetch } = await import("@/lib/authFetch");
+    const authFetchMock = authFetch as unknown as ReturnType<typeof vi.fn>;
+    const perChipUnhide = authFetchMock.mock.calls.find(
+      ([url, init]) =>
+        typeof url === "string" &&
+        url.includes("/saved-views/shared-prefs/OrgAlpha") &&
+        !url.includes("-bulk") &&
+        (init as RequestInit | undefined)?.method?.toUpperCase() === "PUT",
+    );
+    expect(perChipUnhide).toBeUndefined();
+  });
+
+  // All-skipped edge case: no undoToken, partial toast still
+  // fires without an Undo button, every chip enqueued for retry.
+  it("surfaces the partial toast even when every chip was skipped (no undoToken)", async () => {
+    seedHiddenSharedRows(["OrgAlpha", "OrgBravo"]);
+    sharedPrefsBulkHandler = async ({ names }) => {
+      return new Response(
+        JSON.stringify({
+          rows: [],
+          undoToken: null,
+          updated: [],
+          skipped: names,
+        }),
+        { status: 200, headers: { "Content-Type": "application/json" } },
+      );
+    };
+
+    const user = userEvent.setup();
+    renderPage();
+
+    await openHiddenSharedSection(user);
+    const unhideAll = await screen.findByTestId(
+      "button-unhide-all-shared-views",
+    );
+    await user.click(unhideAll);
+
+    await waitFor(() => {
+      const partial = toastSpy.mock.calls.find(
+        ([opts]) =>
+          (opts as { title?: string } | undefined)?.title ===
+          "Restored 0 of 2 hidden shared views",
+      );
+      expect(partial).toBeTruthy();
+    });
+
+    const partialOpts = toastSpy.mock.calls.find(
+      ([opts]) =>
+        (opts as { title?: string } | undefined)?.title ===
+        "Restored 0 of 2 hidden shared views",
+    )![0] as {
+      description?: string;
+      action?: ReactNode;
+      variant?: string;
+    };
+    expect(partialOpts.description).toBe(
+      "2 chips will retry automatically.",
+    );
+    expect(partialOpts.variant).not.toBe("destructive");
+    // No undoToken → no Undo button (nothing to undo).
+    expect(partialOpts.action == null || partialOpts.action === false).toBe(
+      true,
+    );
+
+    await waitFor(() => {
+      const raw = window.localStorage.getItem(
+        "hims.webhookSubs.pendingSyncOps",
+      );
+      expect(raw).toBeTruthy();
+      const queue = JSON.parse(raw!) as Array<{
+        id: string;
+        op: { type: string; name?: string; hidden?: boolean };
+      }>;
+      const names = queue
+        .filter((q) => q.op.type === "sharedPref" && q.op.hidden === false)
+        .map((q) => q.op.name)
+        .sort();
+      expect(names).toEqual(["OrgAlpha", "OrgBravo"]);
+    });
+  });
+
   // One case per server error code so a partial regression surfaces
   // as a single failing case rather than collapsing all three.
   it.each([
@@ -12144,8 +12321,34 @@ describe("Task #676: chip-row Unhide-all undo toast wiring", () => {
   ])(
     "maps the `%s` 410 from the undo POST to its tailored destructive-toast description",
     async (code, expectedDescription) => {
-      seedHiddenSharedRows(["OrgAlpha", "OrgBravo"]);
-      stageBulkPut({ undoToken: `tok-undo-${code}` });
+      // Stage one skipped chip so the partial toast (and Undo
+      // button) mounts; then drive the 410 through it.
+      seedHiddenSharedRows(["OrgAlpha", "OrgBravo", "OrgCharlie"]);
+      sharedPrefsBulkHandler = async ({ names }) => {
+        const skipped = names.slice(0, 1);
+        const updated = names.slice(1);
+        const refreshed = updated.map((name) => ({
+          name,
+          subSort: null,
+          minMb: "",
+          minRows: "",
+          subUrlQuery: "",
+          scope: "org",
+          pinned: false,
+          hidden: false,
+          authorUserId: 2,
+          authorName: "Other",
+        }));
+        return new Response(
+          JSON.stringify({
+            rows: refreshed,
+            undoToken: `tok-undo-${code}`,
+            updated,
+            skipped,
+          }),
+          { status: 200, headers: { "Content-Type": "application/json" } },
+        );
+      };
       sharedPrefsBulkUndoHandler = async () =>
         new Response(JSON.stringify({ error: code }), {
           status: 410,
@@ -12165,7 +12368,7 @@ describe("Task #676: chip-row Unhide-all undo toast wiring", () => {
         const restored = toastSpy.mock.calls.find(
           ([opts]) =>
             (opts as { title?: string } | undefined)?.title ===
-            "Hidden shared views restored",
+            "Restored 2 of 3 hidden shared views",
         );
         expect(restored).toBeTruthy();
       });
@@ -12173,7 +12376,7 @@ describe("Task #676: chip-row Unhide-all undo toast wiring", () => {
       const restoredOpts = toastSpy.mock.calls.find(
         ([opts]) =>
           (opts as { title?: string } | undefined)?.title ===
-          "Hidden shared views restored",
+          "Restored 2 of 3 hidden shared views",
       )![0] as { action?: ReactNode };
 
       const action = await mountToastAction(restoredOpts.action);

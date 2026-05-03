@@ -6283,6 +6283,16 @@ export default function WebhookSubscriptions() {
         // comments). Optional on the wire so the hide path's older-
         // shape response continues to deserialize cleanly.
         undoToken?: string | null;
+        // Task #466: per-name breakdown returned by the bulk endpoint
+        // — `updated` is the chips actually toggled, `skipped` is the
+        // chips whose org-shared row no longer resolves in this org
+        // (most commonly: a teammate unshared the chip between
+        // dialog-open and click). Optional for backwards compat with
+        // any still-cached response from before the partial-success
+        // toast landed. Used below to surface a partial-success toast
+        // when at least one requested chip didn't actually come back.
+        updated?: string[];
+        skipped?: string[];
       }>(
         "/public-api/webhooks/saved-views/shared-prefs-bulk",
         {
@@ -6316,20 +6326,57 @@ export default function WebhookSubscriptions() {
       // to attach an Undo to, and a noop-unhide (nothing to
       // restore) deliberately suppresses the toast so admins don't
       // see a button that would 410.
-      if (variables.hidden === false && data.undoToken) {
+      if (variables.hidden === false) {
+        // Task #466 — partial-success accounting for chip-row "Unhide
+        // all". The bulk endpoint resolves names against the org's
+        // current shared rows in one transaction, so any names that
+        // didn't resolve come back in `skipped` rather than failing
+        // the whole call (most common cause: a teammate unshared the
+        // chip between dialog-open and click; another is a transient
+        // race against the saved-views cache). To preserve the task
+        // brief's "failures still flow through the existing queued-
+        // retry plumbing" contract, we re-enqueue each skipped name
+        // via `noteSyncFailure` as a per-chip `sharedPref` op. That's
+        // the same queue the per-row Unhide button uses on failure,
+        // so the retry/backoff useEffect below picks them up
+        // automatically and there's no double dispatch (we don't
+        // also fire `sharedPrefMut.mutateAsync` ourselves — pushing
+        // to the queue is the single, canonical way to enter the
+        // backoff ladder). When a queued retry eventually succeeds
+        // (e.g. the chip was reshared, or the race resolved), its
+        // own onSuccess clears the queue entry; when it permanently
+        // fails the existing sync-status indicator surfaces it.
+        const requested = variables.names.length;
+        const skipped = Array.isArray(data.skipped) ? data.skipped : [];
+        const updated = Array.isArray(data.updated) ? data.updated : [];
+        const restoredCount =
+          updated.length > 0
+            ? updated.length
+            : Math.max(requested - skipped.length, 0);
+        const queuedCount = skipped.length;
+        for (const name of skipped) {
+          noteSyncFailure({
+            type: "sharedPref",
+            name,
+            hidden: false,
+          });
+        }
+        // All-success path is silent (the chip row repopulating is
+        // the feedback). Only surface a toast when at least one
+        // chip was skipped.
+        if (queuedCount === 0) {
+          return;
+        }
         const undoToken = data.undoToken;
         const t = toast({
-          title: "Hidden shared views restored",
-          description: "Repopulated your chip row.",
-          // Same shared UndoCountdownAction the Default-view history
-          // clear uses (Task #494): a self-ticking "Undo (Ns)"
-          // button that flips to a disabled "Expired" for the final
-          // second instead of just vanishing, with auto-dismiss
-          // owned by the action so it pauses/resumes in lockstep
-          // with hover/focus (Task #550). Token closes over the
-          // mutation's variables so a stale toast from an earlier
-          // unhide can't replay against the wrong staging row.
-          action: (
+          title: `Restored ${restoredCount} of ${requested} hidden shared views`,
+          description:
+            queuedCount === 1
+              ? "1 chip will retry automatically."
+              : `${queuedCount} chips will retry automatically.`,
+          // Undo only attaches when the server staged a recovery
+          // snapshot (i.e. at least one chip was unhidden).
+          action: undoToken ? (
             <UndoCountdownAction
               seconds={UNDO_COUNTDOWN_SECONDS}
               dismissMs={UNDO_TOAST_DISMISS_MS}
@@ -6341,7 +6388,7 @@ export default function WebhookSubscriptions() {
               onDismiss={() => t.dismiss()}
               testId="button-undo-unhide-all-shared-views"
             />
-          ),
+          ) : undefined,
         });
       }
     },
