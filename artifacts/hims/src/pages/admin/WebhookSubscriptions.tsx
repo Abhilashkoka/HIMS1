@@ -18096,8 +18096,6 @@ export default function WebhookSubscriptions() {
                   isKeyboardGrabbed
                   && keyboardDragOrigIndex !== null
                   && idx > keyboardDragOrigIndex;
-                const showBorderTop = dropAbove || kbDropAbove;
-                const showBorderBottom = dropBelow || kbDropBelow;
                 // Task #448 — neighbour insertion-line cue. Mirrors
                 // the chip-row's `chip-drop-line-<name>` indicator
                 // (Task #436): the line attaches to the neighbour
@@ -18122,6 +18120,37 @@ export default function WebhookSubscriptions() {
                   : kbNeighborBelow
                     ? "below"
                     : "";
+                // Task #368 / #448 — for an active keyboard drag, the
+                // GRABBED row keeps its top/bottom border based on
+                // its current position relative to its pickup index.
+                // Task #954 swaps mouse-drag's hovered-row border for
+                // a line span (below), but the keyboard grabbed-row
+                // border contract is unchanged.
+                const showBorderTop = kbDropAbove;
+                const showBorderBottom = kbDropBelow;
+                // Task #954 — mouse-drag insertion-line cue. Re-uses
+                // the keyboard-cue's absolute-positioned line span
+                // (originally introduced by Task #448) so sighted
+                // mouse draggers see the same "the row will land
+                // HERE in this gap" affordance as keyboard users
+                // instead of a top/bottom border on the hovered
+                // row itself. `dropAbove`/`dropBelow` already encode
+                // the correct gap side relative to the hovered row:
+                // dropAbove fires when the source is below and we're
+                // hovering an earlier row (line sits in the gap above
+                // the hovered row), dropBelow when the source is
+                // above and we're hovering a later row (line sits in
+                // the gap below the hovered row). The keyboard
+                // neighbour cue (Task #448) continues to render
+                // through this same span on the recorded neighbour.
+                const showLineAbove = dropAbove || kbNeighborAbove;
+                const showLineBelow = dropBelow || kbNeighborBelow;
+                const showDropLine = showLineAbove || showLineBelow;
+                const dropLineSide: "above" | "below" | "" = showLineAbove
+                  ? "above"
+                  : showLineBelow
+                    ? "below"
+                    : "";
                 return (
                   <div
                     key={original}
@@ -18137,6 +18166,9 @@ export default function WebhookSubscriptions() {
                       kbDropAbove ? "above" : kbDropBelow ? "below" : ""
                     }
                     data-keyboard-drop-neighbor-side={neighborSideLabel}
+                    data-mouse-drop-side={
+                      dropAbove ? "above" : dropBelow ? "below" : ""
+                    }
                     onDragOver={(e) => {
                       if (dragIndex === null) return;
                       e.preventDefault();
@@ -18151,25 +18183,28 @@ export default function WebhookSubscriptions() {
                       setDragOverIndex(null);
                     }}
                   >
-                    {isKbDropNeighbor && (
-                      // Task #448 — insertion-line indicator. Sits at
-                      // the very top or bottom edge of this neighbour
-                      // row so it visually reads as "the grabbed row
-                      // will land HERE in this gap," not "this row
-                      // is the target." aria-hidden because the
+                    {showDropLine && (
+                      // Task #448 / Task #954 — insertion-line
+                      // indicator. Sits at the very top or bottom
+                      // edge of this row so it visually reads as
+                      // "the grabbed row will land HERE in this
+                      // gap," not "this row is the target." Used by
+                      // both keyboard-drag (line on the recorded
+                      // neighbour) and mouse-drag (line on the
+                      // hovered row's gap-side) so both interaction
+                      // modes share the same affordance and mirror
+                      // the chip-row's `chip-drop-line-<name>`
+                      // pattern (Task #436). aria-hidden because the
                       // grabbed row already exposes aria-grabbed and
                       // the SR live region narrates each position
-                      // change — a parallel visual marker would
-                      // duplicate the cue without adding semantic
-                      // value. Mirrors the chip-row's
-                      // `chip-drop-line-<name>` pattern (Task #436).
+                      // change.
                       <span
                         aria-hidden="true"
                         className={`pointer-events-none absolute left-0 right-0 h-0.5 rounded-full bg-primary ${
-                          kbNeighborAbove ? "-top-1" : "-bottom-1"
+                          showLineAbove ? "-top-1" : "-bottom-1"
                         }`}
                         data-testid={`row-drop-line-${original}`}
-                        data-side={neighborSideLabel}
+                        data-side={dropLineSide}
                       />
                     )}
                     <button
@@ -18415,8 +18450,6 @@ export default function WebhookSubscriptions() {
                     isPinnedKeyboardGrabbed
                     && pinnedKeyboardDragOrigIndex !== null
                     && idx > pinnedKeyboardDragOrigIndex;
-                  const showBorderTop = dropAbove || kbDropAbove;
-                  const showBorderBottom = dropBelow || kbDropBelow;
                   // Task #448 — same neighbour insertion-line cue as
                   // the personal block above. Gated on
                   // `pinnedKeyboardDragOriginal !== null` so a
@@ -18436,6 +18469,28 @@ export default function WebhookSubscriptions() {
                     : kbNeighborBelow
                       ? "below"
                       : "";
+                  // Task #368 / #423 — keyboard grabbed-row keeps its
+                  // own top/bottom border based on its current
+                  // position relative to the pickup index. Mouse
+                  // border on the hovered row is gone (Task #954);
+                  // see line-span below.
+                  const showBorderTop = kbDropAbove;
+                  const showBorderBottom = kbDropBelow;
+                  // Task #954 — mouse-drag insertion-line cue,
+                  // mirroring the personal block above so sighted
+                  // mouse draggers on the pinned-shared list see the
+                  // same in-the-gap landing-spot affordance as
+                  // keyboard users instead of a border on the hovered
+                  // row. The keyboard neighbour cue (Task #448) keeps
+                  // rendering through the same span.
+                  const showLineAbove = dropAbove || kbNeighborAbove;
+                  const showLineBelow = dropBelow || kbNeighborBelow;
+                  const showDropLine = showLineAbove || showLineBelow;
+                  const dropLineSide: "above" | "below" | "" = showLineAbove
+                    ? "above"
+                    : showLineBelow
+                      ? "below"
+                      : "";
                   return (
                     <div
                       key={`pinned-shared::${name}`}
@@ -18451,6 +18506,9 @@ export default function WebhookSubscriptions() {
                         kbDropAbove ? "above" : kbDropBelow ? "below" : ""
                       }
                       data-keyboard-drop-neighbor-side={neighborSideLabel}
+                      data-mouse-drop-side={
+                        dropAbove ? "above" : dropBelow ? "below" : ""
+                      }
                       onDragOver={(e) => {
                         if (pinnedDragIndex === null) return;
                         e.preventDefault();
@@ -18465,22 +18523,24 @@ export default function WebhookSubscriptions() {
                         setPinnedDragOverIndex(null);
                       }}
                     >
-                      {isKbDropNeighbor && (
-                        // Task #448 — same neighbour insertion-line
-                        // marker as the personal block above. Mirrors
-                        // the chip-row's `chip-drop-line-<name>`
-                        // pattern (Task #436) so sighted keyboard
-                        // users get an in-the-gap landing-spot cue
-                        // here too. aria-hidden because the SR live
+                      {showDropLine && (
+                        // Task #448 / Task #954 — same in-the-gap
+                        // insertion-line marker as the personal
+                        // block above, used by both keyboard-drag
+                        // (line on the recorded neighbour) and
+                        // mouse-drag (line on the hovered row's
+                        // gap-side). Mirrors the chip-row's
+                        // `chip-drop-line-<name>` pattern (Task
+                        // #436). aria-hidden because the SR live
                         // region already narrates each position
                         // change.
                         <span
                           aria-hidden="true"
                           className={`pointer-events-none absolute left-0 right-0 h-0.5 rounded-full bg-primary ${
-                            kbNeighborAbove ? "-top-1" : "-bottom-1"
+                            showLineAbove ? "-top-1" : "-bottom-1"
                           }`}
                           data-testid={`row-drop-line-pinned-shared-${name}`}
-                          data-side={neighborSideLabel}
+                          data-side={dropLineSide}
                         />
                       )}
                       <button
