@@ -61,6 +61,20 @@ const ADMIN_B_FULL_NAME = `${TAG} Admin B`;
 // assertions can scope by the per-run TAG.
 const VIEW_NAME = `Diff ${TAG}`;
 const LEGACY_VIEW_NAME = `Legacy ${TAG}`;
+// Third case (this task): admin B has NEVER seen a chip by this name in
+// their local saved-views cache, so the toast handler's
+// `savedViews.find(v => v.name === ev.viewName && v.scope === 'org')`
+// lookup returns undefined and the diff branch is intentionally
+// suppressed. There is deliberately NO matching row inserted into
+// `webhook_saved_views` for this name, which is what makes the lookup
+// miss — admin B's saved-views query response simply won't contain it.
+const NO_LOCAL_CHIP_VIEW_NAME = `Stale ${TAG}`;
+// Snapshot values seeded into the event row directly. Distinct from
+// SEED_/NEW_ above so a misfire that picked up test 1's event id by
+// accident would surface as a values mismatch rather than a silent
+// pass on identical text.
+const NO_LOCAL_CHIP_MIN_MB = "7.5";
+const NO_LOCAL_CHIP_MIN_ROWS = "23";
 // Seed values both admins hydrate from. Admin A then changes minMb
 // AND minRows so the diff hint must list two changed fields — proves
 // `diffSnapshotFields` is iterating the descriptor list, not just
@@ -519,6 +533,146 @@ test("a legacy event with snapshot=null only renders the original single-line de
     ).toHaveCount(0);
     await expect(
       pageB.getByTestId(`text-shared-view-toast-diff-${legacyEventId}`),
+    ).toHaveCount(0);
+  } finally {
+    await ctxB.close();
+  }
+});
+
+test("an event with a non-null snapshot whose view_name has no matching local chip renders the summary line but suppresses the diff hint", async ({ browser }) => {
+  // Third branch of the toast block (~WebhookSubscriptions.tsx:3220):
+  //
+  //   const localChip =
+  //     ev.action === "updated"
+  //       ? savedViews.find(
+  //           (v) => v.name === ev.viewName && (v.scope ?? "user") === "org",
+  //         )
+  //       : undefined;
+  //   const localSnapshot = localChip ? {...} : null;
+  //   const changedFields =
+  //     newSnapshot && localSnapshot ? diffSnapshotFields(...) : [];
+  //
+  // When the receiving admin has no local chip matching the event's
+  // view name (e.g. they hid it via a per-user prefs tweak that
+  // dropped it from their cache, or they simply never had it loaded
+  // — a peer published the chip after this admin's last poll) the
+  // diff branch must short-circuit to an empty list and the toast
+  // must render the "New filters: …" summary alone. A future
+  // refactor of the local-chip lookup could silently regress this
+  // path two ways: the summary disappears (lookup is mis-conditioned
+  // on `localChip` instead of `newSnapshot`), or the diff falsely
+  // renders by treating an empty fallback as a diffable shape.
+  //
+  // We exercise the branch by seeding the event row directly in SQL
+  // (mirroring test 2's legacy seed) with a non-null snapshot AND a
+  // view_name that has NO matching `webhook_saved_views` row in the
+  // org. The saved-views query admin B issues on page mount will not
+  // return a chip for this name, so `savedViews.find(...)` returns
+  // undefined and the diff branch is suppressed.
+  const SEEDED_SNAPSHOT = {
+    subSort: "bytes_desc",
+    minMb: NO_LOCAL_CHIP_MIN_MB,
+    minRows: NO_LOCAL_CHIP_MIN_ROWS,
+    subUrlQuery: "",
+  };
+  const [{ id: orphanEventId }] = await q<{ id: number }>(
+    `INSERT INTO webhook_shared_view_events
+       (org_id, actor_user_id, actor_name, view_name, action, filters_snapshot, target_user_id)
+     VALUES ($1, $2, $3, $4, 'updated', $5::jsonb, NULL)
+     RETURNING id`,
+    [
+      fixtures.orgId,
+      fixtures.adminAId,
+      ADMIN_A_FULL_NAME,
+      NO_LOCAL_CHIP_VIEW_NAME,
+      JSON.stringify(SEEDED_SNAPSHOT),
+    ],
+  );
+
+  // Fresh BrowserContext for admin B so the per-user sinceId in
+  // localStorage is empty. With sinceId=0 the server returns the
+  // most recent capped batch on first poll, which includes our
+  // seeded orphan row.
+  const ctxB: BrowserContext = await browser.newContext();
+  const pageB = await ctxB.newPage();
+
+  try {
+    await login(pageB, { username: ADMIN_B_USERNAME, password: PASSWORD });
+
+    // Same poll-intercept dance as test 2: confirm the orphan event
+    // actually landed in admin B's first batch BEFORE asserting the
+    // summary/diff testid presence/absence. Without this guard, an
+    // assertion that "the diff testid is absent" would vacuously
+    // pass if the events poll silently dropped the row entirely.
+    const eventsResp = pageB.waitForResponse(
+      (r) =>
+        r.url().includes("/public-api/webhooks/saved-views/events?")
+        && r.request().method() === "GET"
+        && r.status() === 200,
+      { timeout: 15_000 },
+    );
+    await openSubscriptionsPage(pageB);
+    const eventsJson = (await (await eventsResp).json().catch(() => null)) as
+      | { events?: Array<{ id: number; viewName?: string; snapshot?: unknown }> }
+      | null;
+    const orphanInBatch = (eventsJson?.events ?? []).find(
+      (e) => e.id === orphanEventId,
+    );
+    expect(
+      orphanInBatch,
+      "admin B's first events poll must include the seeded orphan row",
+    ).toBeTruthy();
+    // Wire-shape sanity: the toast handler reads `ev.snapshot`, so
+    // a server-side reshape that stripped the snapshot from the API
+    // response would surface here cleanly rather than as a stuck
+    // "summary never renders" assertion below.
+    expect(
+      orphanInBatch?.snapshot ?? null,
+      "the orphan event must carry the seeded snapshot through the API for the summary line to render",
+    ).not.toBeNull();
+
+    // Cross-check the precondition that makes this test interesting:
+    // admin B's saved-views response contains NO chip whose name
+    // matches the orphan event. If a future migration started
+    // auto-creating placeholder chips on the receiver side, the
+    // diff branch would start firing and the negative assertion
+    // below would (correctly) fail — but it's worth pinning the
+    // cause explicitly so the failure message points at the
+    // saved-views query rather than at the toast block.
+    const savedViewsRows = await q<{ name: string }>(
+      `SELECT name FROM webhook_saved_views
+       WHERE org_id = $1 AND name = $2`,
+      [fixtures.orgId, NO_LOCAL_CHIP_VIEW_NAME],
+    );
+    expect(
+      savedViewsRows.length,
+      "no webhook_saved_views row should exist for the orphan view name — the missing local chip is the whole point of this case",
+    ).toBe(0);
+
+    // ── Summary line renders with the seeded post-edit values ──────
+    // The "New filters:" prefix proves the static template wasn't
+    // stripped; the two value fragments prove the snapshot reached
+    // formatSnapshotSummary intact. Scoped by the dynamic
+    // `orphanEventId` so a leftover summary toast from another
+    // event id (test 1's event still visible in the toast viewport
+    // on a fast machine) can't false-positive this assertion.
+    const summaryToast = pageB.getByTestId(
+      `text-shared-view-toast-summary-${orphanEventId}`,
+    );
+    await expect(summaryToast).toBeVisible({ timeout: 15_000 });
+    await expect(summaryToast).toContainText("New filters:");
+    await expect(summaryToast).toContainText(`≥${NO_LOCAL_CHIP_MIN_MB} MB`);
+    await expect(summaryToast).toContainText(`≥${NO_LOCAL_CHIP_MIN_ROWS} rows`);
+
+    // ── Diff hint is NOT in the DOM for this event id ──────────────
+    // `toHaveCount(0)` is the strict assertion: the diff node should
+    // not exist at all (the conditional in JSX is `changedFields.length > 0`
+    // — when empty, React renders nothing, not a hidden node).
+    // Targeted by orphanEventId so test 1's diff toast (still on
+    // screen if its 5-second auto-dismiss hasn't fired) cannot
+    // make this false-pass.
+    await expect(
+      pageB.getByTestId(`text-shared-view-toast-diff-${orphanEventId}`),
     ).toHaveCount(0);
   } finally {
     await ctxB.close();
