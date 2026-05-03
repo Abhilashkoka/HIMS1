@@ -11581,20 +11581,25 @@ export default function WebhookSubscriptions() {
                           >
                             {r.url}
                           </div>
-                          <div className="text-[11px] text-muted-foreground tabular-nums">
-                            {r.deliveryRows.toLocaleString()} delivery
-                            {r.deliveryRows === 1 ? "" : "s"}
-                            {r.lastDeliveryAt ? (
-                              <>
-                                {" "}· last delivery{" "}
-                                <span
-                                  data-testid={`text-retention-top-bytes-last-${r.id}`}
-                                  title={new Date(r.lastDeliveryAt).toLocaleString()}
-                                >
-                                  {new Date(r.lastDeliveryAt).toLocaleString()}
-                                </span>
-                              </>
-                            ) : null}
+                          <div className="mt-0.5 flex flex-wrap items-center gap-x-2 gap-y-1 text-[11px] text-muted-foreground tabular-nums">
+                            <div data-testid={`badge-retention-top-bytes-branch-${r.id}`}>
+                              <BranchCell branchId={r.branchId} branches={branches} />
+                            </div>
+                            <span>
+                              {r.deliveryRows.toLocaleString()} delivery
+                              {r.deliveryRows === 1 ? "" : "s"}
+                              {r.lastDeliveryAt ? (
+                                <>
+                                  {" "}· last delivery{" "}
+                                  <span
+                                    data-testid={`text-retention-top-bytes-last-${r.id}`}
+                                    title={new Date(r.lastDeliveryAt).toLocaleString()}
+                                  >
+                                    {new Date(r.lastDeliveryAt).toLocaleString()}
+                                  </span>
+                                </>
+                              ) : null}
+                            </span>
                           </div>
                         </div>
                         <div
