@@ -25,6 +25,16 @@ import {
   type PhysioSession,
   type AttendanceStatus,
   type ProgressStatus,
+  type PhysioProgressReview,
+  type ReviewTrajectory,
+  type ReviewDecision,
+  type PhysioHep,
+  type PhysioHepExercise,
+  type PhysioDischargeAssessment,
+  type DischargeReason,
+  type PhysioOutcomeScore,
+  type OutcomeScoreName,
+  type OutcomeMeasurementPoint,
 } from "@/lib/physio-api";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -104,6 +114,10 @@ export default function PhysioEpisodeDetail() {
           <TabsTrigger value="assessments" data-testid="tab-physio-assessments">Assessments</TabsTrigger>
           <TabsTrigger value="plan" data-testid="tab-physio-plan">Plan</TabsTrigger>
           <TabsTrigger value="sessions" data-testid="tab-physio-sessions">Sessions</TabsTrigger>
+          <TabsTrigger value="reviews" data-testid="tab-physio-reviews">Reviews</TabsTrigger>
+          <TabsTrigger value="hep" data-testid="tab-physio-hep">HEP</TabsTrigger>
+          <TabsTrigger value="outcomes" data-testid="tab-physio-outcomes">Outcomes</TabsTrigger>
+          <TabsTrigger value="discharge" data-testid="tab-physio-discharge">Discharge</TabsTrigger>
         </TabsList>
 
         <TabsContent value="overview">
@@ -156,6 +170,18 @@ export default function PhysioEpisodeDetail() {
         </TabsContent>
         <TabsContent value="sessions">
           <SessionsTab episodeId={id} onChange={() => void reload()} />
+        </TabsContent>
+        <TabsContent value="reviews">
+          <ReviewsTab episodeId={id} />
+        </TabsContent>
+        <TabsContent value="hep">
+          <HepTab episodeId={id} />
+        </TabsContent>
+        <TabsContent value="outcomes">
+          <OutcomesTab episodeId={id} />
+        </TabsContent>
+        <TabsContent value="discharge">
+          <DischargeTab episodeId={id} onChange={() => void reload()} />
         </TabsContent>
       </Tabs>
     </div>
@@ -788,6 +814,727 @@ function SessionsTab({ episodeId, onChange }: { episodeId: number; onChange: () 
           })}
         </div>
       )}
+    </div>
+  );
+}
+
+// ─── Phase 5: Reviews tab ────────────────────────────────────────
+function ReviewsTab({ episodeId }: { episodeId: number }) {
+  const { toast } = useToast();
+  const [rows, setRows] = useState<PhysioProgressReview[]>([]);
+  const [loading, setLoading] = useState(true);
+  const [showForm, setShowForm] = useState(false);
+  const [busy, setBusy] = useState(false);
+  const [form, setForm] = useState({
+    painScore: "",
+    aiTrajectory: "" as ReviewTrajectory | "",
+    clinicalDecision: "" as ReviewDecision | "",
+    planModificationNotes: "",
+    aiTrajectoryDetail: "",
+  });
+
+  const reload = async () => {
+    setLoading(true);
+    try {
+      const r = await physioApi.listReviews(episodeId);
+      setRows(r.reviews);
+    } catch (e) {
+      toast({ title: "Could not load reviews", description: (e as Error).message, variant: "destructive" });
+    } finally {
+      setLoading(false);
+    }
+  };
+  useEffect(() => { void reload(); /* eslint-disable-next-line */ }, [episodeId]);
+
+  const submit = async () => {
+    setBusy(true);
+    try {
+      await physioApi.createReview({
+        episodeId,
+        painScore: form.painScore ? Number(form.painScore) : undefined,
+        aiTrajectory: form.aiTrajectory || undefined,
+        clinicalDecision: form.clinicalDecision || undefined,
+        planModificationNotes: form.planModificationNotes || undefined,
+        aiTrajectoryDetail: form.aiTrajectoryDetail || undefined,
+      });
+      toast({ title: "Review recorded" });
+      setShowForm(false);
+      setForm({ painScore: "", aiTrajectory: "", clinicalDecision: "", planModificationNotes: "", aiTrajectoryDetail: "" });
+      await reload();
+    } catch (e) {
+      toast({ title: "Create failed", description: (e as Error).message, variant: "destructive" });
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  return (
+    <div className="space-y-3">
+      <div className="flex items-center justify-between">
+        <h2 className="text-sm font-medium">Progress reviews</h2>
+        <Button size="sm" onClick={() => setShowForm((v) => !v)} data-testid="button-physio-review-new">
+          <Plus className="h-4 w-4 mr-1" /> {showForm ? "Cancel" : "New review"}
+        </Button>
+      </div>
+
+      {showForm && (
+        <div className="rounded-md border bg-card p-4 space-y-3">
+          <div className="grid sm:grid-cols-3 gap-3">
+            <div>
+              <Label>Pain score (0–10)</Label>
+              <Input type="number" min={0} max={10} value={form.painScore}
+                onChange={(e) => setForm({ ...form, painScore: e.target.value })}
+                data-testid="input-physio-review-pain" />
+            </div>
+            <div>
+              <Label>Trajectory</Label>
+              <Select value={form.aiTrajectory || "none"}
+                onValueChange={(v) => setForm({ ...form, aiTrajectory: (v === "none" ? "" : v) as ReviewTrajectory | "" })}>
+                <SelectTrigger data-testid="select-physio-review-trajectory"><SelectValue /></SelectTrigger>
+                <SelectContent>
+                  <SelectItem value="none">—</SelectItem>
+                  <SelectItem value="improving">Improving</SelectItem>
+                  <SelectItem value="static">Static</SelectItem>
+                  <SelectItem value="deteriorating">Deteriorating</SelectItem>
+                  <SelectItem value="mixed">Mixed</SelectItem>
+                </SelectContent>
+              </Select>
+            </div>
+            <div>
+              <Label>Decision</Label>
+              <Select value={form.clinicalDecision || "none"}
+                onValueChange={(v) => setForm({ ...form, clinicalDecision: (v === "none" ? "" : v) as ReviewDecision | "" })}>
+                <SelectTrigger data-testid="select-physio-review-decision"><SelectValue /></SelectTrigger>
+                <SelectContent>
+                  <SelectItem value="none">—</SelectItem>
+                  <SelectItem value="continue">Continue</SelectItem>
+                  <SelectItem value="modify_plan">Modify plan</SelectItem>
+                  <SelectItem value="discharge">Discharge</SelectItem>
+                  <SelectItem value="refer_back">Refer back</SelectItem>
+                </SelectContent>
+              </Select>
+            </div>
+          </div>
+          <div>
+            <Label>Trajectory detail</Label>
+            <Textarea rows={2} value={form.aiTrajectoryDetail}
+              onChange={(e) => setForm({ ...form, aiTrajectoryDetail: e.target.value })}
+              data-testid="textarea-physio-review-detail" />
+          </div>
+          <div>
+            <Label>Plan modification notes</Label>
+            <Textarea rows={2} value={form.planModificationNotes}
+              onChange={(e) => setForm({ ...form, planModificationNotes: e.target.value })}
+              data-testid="textarea-physio-review-mod" />
+          </div>
+          <Button onClick={() => void submit()} disabled={busy} data-testid="button-physio-review-save">
+            {busy ? "Saving…" : "Save review"}
+          </Button>
+        </div>
+      )}
+
+      {loading ? (
+        <div className="text-sm text-muted-foreground">Loading…</div>
+      ) : rows.length === 0 ? (
+        <div className="text-sm text-muted-foreground">No reviews yet.</div>
+      ) : (
+        <div className="space-y-2">
+          {rows.map((r) => (
+            <div key={r.id} className="rounded-md border bg-card p-3 text-sm" data-testid={`row-physio-review-${r.id}`}>
+              <div className="flex items-center gap-2">
+                <span className="text-xs text-muted-foreground">{new Date(r.reviewDate).toLocaleDateString()}</span>
+                {r.aiTrajectory && (
+                  <span className="text-xs px-2 py-0.5 rounded bg-blue-100 text-blue-700 capitalize">{r.aiTrajectory}</span>
+                )}
+                {r.clinicalDecision && (
+                  <span className="text-xs px-2 py-0.5 rounded bg-amber-100 text-amber-700 capitalize">
+                    {r.clinicalDecision.replace("_", " ")}
+                  </span>
+                )}
+                {r.sessionsSinceLast != null && (
+                  <span className="text-xs text-muted-foreground">{r.sessionsSinceLast} sessions since last</span>
+                )}
+              </div>
+              {r.painScore != null && <div className="mt-1 text-xs">Pain: {r.painScore}/10</div>}
+              {r.aiTrajectoryDetail && <div className="mt-1 text-xs"><span className="text-muted-foreground">Detail: </span>{r.aiTrajectoryDetail}</div>}
+              {r.planModificationNotes && <div className="text-xs"><span className="text-muted-foreground">Mods: </span>{r.planModificationNotes}</div>}
+            </div>
+          ))}
+        </div>
+      )}
+    </div>
+  );
+}
+
+// ─── Phase 6: HEP tab ────────────────────────────────────────────
+function HepTab({ episodeId }: { episodeId: number }) {
+  const { toast } = useToast();
+  const [rows, setRows] = useState<PhysioHep[]>([]);
+  const [exMap, setExMap] = useState<Record<number, PhysioHepExercise[]>>({});
+  const [loading, setLoading] = useState(true);
+  const [showForm, setShowForm] = useState(false);
+  const [busy, setBusy] = useState(false);
+  const [form, setForm] = useState({
+    hepName: "",
+    overallFrequency: "Daily",
+    specialInstructions: "",
+    exercises: [{ exerciseName: "", sets: "", reps: "", holdSeconds: "", frequencyPerDay: "" }],
+  });
+
+  const reload = async () => {
+    setLoading(true);
+    try {
+      const r = await physioApi.listHeps(episodeId);
+      setRows(r.heps);
+    } catch (e) {
+      toast({ title: "Could not load HEPs", description: (e as Error).message, variant: "destructive" });
+    } finally {
+      setLoading(false);
+    }
+  };
+  useEffect(() => { void reload(); /* eslint-disable-next-line */ }, [episodeId]);
+
+  const expand = async (id: number) => {
+    if (exMap[id]) {
+      setExMap(({ [id]: _drop, ...rest }) => rest);
+      return;
+    }
+    try {
+      const full = await physioApi.getHep(id);
+      setExMap((m) => ({ ...m, [id]: full.exercises }));
+    } catch (e) {
+      toast({ title: "Could not load exercises", description: (e as Error).message, variant: "destructive" });
+    }
+  };
+
+  const submit = async () => {
+    setBusy(true);
+    try {
+      const exercises = form.exercises
+        .filter((e) => e.exerciseName.trim())
+        .map((e) => ({
+          exerciseName: e.exerciseName.trim(),
+          sets: e.sets ? Number(e.sets) : undefined,
+          reps: e.reps ? Number(e.reps) : undefined,
+          holdSeconds: e.holdSeconds ? Number(e.holdSeconds) : undefined,
+          frequencyPerDay: e.frequencyPerDay ? Number(e.frequencyPerDay) : undefined,
+        }));
+      await physioApi.createHep({
+        episodeId,
+        hepName: form.hepName || undefined,
+        overallFrequency: form.overallFrequency || undefined,
+        specialInstructions: form.specialInstructions || undefined,
+        exercises,
+      });
+      toast({ title: "HEP created", description: "Prior active version superseded." });
+      setShowForm(false);
+      setForm({ hepName: "", overallFrequency: "Daily", specialInstructions: "",
+        exercises: [{ exerciseName: "", sets: "", reps: "", holdSeconds: "", frequencyPerDay: "" }] });
+      await reload();
+    } catch (e) {
+      toast({ title: "Create failed", description: (e as Error).message, variant: "destructive" });
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const send = async (id: number) => {
+    try { await physioApi.sendHep(id); toast({ title: "Marked as sent" }); await reload(); }
+    catch (e) { toast({ title: "Send failed", description: (e as Error).message, variant: "destructive" }); }
+  };
+  const cancel = async (id: number) => {
+    try { await physioApi.cancelHep(id); toast({ title: "HEP cancelled" }); await reload(); }
+    catch (e) { toast({ title: "Cancel failed", description: (e as Error).message, variant: "destructive" }); }
+  };
+
+  return (
+    <div className="space-y-3">
+      <div className="flex items-center justify-between">
+        <h2 className="text-sm font-medium">Home exercise programs</h2>
+        <Button size="sm" onClick={() => setShowForm((v) => !v)} data-testid="button-physio-hep-new">
+          <Plus className="h-4 w-4 mr-1" /> {showForm ? "Cancel" : "New HEP version"}
+        </Button>
+      </div>
+
+      {showForm && (
+        <div className="rounded-md border bg-card p-4 space-y-3">
+          <div className="grid sm:grid-cols-2 gap-3">
+            <div>
+              <Label>HEP name</Label>
+              <Input value={form.hepName}
+                onChange={(e) => setForm({ ...form, hepName: e.target.value })}
+                data-testid="input-physio-hep-name" />
+            </div>
+            <div>
+              <Label>Overall frequency</Label>
+              <Input value={form.overallFrequency}
+                onChange={(e) => setForm({ ...form, overallFrequency: e.target.value })}
+                data-testid="input-physio-hep-frequency" />
+            </div>
+          </div>
+          <div>
+            <Label>Special instructions</Label>
+            <Textarea rows={2} value={form.specialInstructions}
+              onChange={(e) => setForm({ ...form, specialInstructions: e.target.value })}
+              data-testid="textarea-physio-hep-instructions" />
+          </div>
+          <div className="space-y-2">
+            <div className="flex items-center justify-between">
+              <Label>Exercises</Label>
+              <Button size="sm" variant="outline" type="button"
+                onClick={() => setForm({
+                  ...form,
+                  exercises: [...form.exercises, { exerciseName: "", sets: "", reps: "", holdSeconds: "", frequencyPerDay: "" }],
+                })}
+                data-testid="button-physio-hep-add-exercise">
+                <Plus className="h-4 w-4 mr-1" /> Add exercise
+              </Button>
+            </div>
+            {form.exercises.map((ex, idx) => (
+              <div key={idx} className="grid sm:grid-cols-6 gap-2 rounded border p-2">
+                <Input className="sm:col-span-2" placeholder="Name"
+                  value={ex.exerciseName}
+                  onChange={(e) => {
+                    const next = [...form.exercises];
+                    next[idx] = { ...next[idx], exerciseName: e.target.value };
+                    setForm({ ...form, exercises: next });
+                  }}
+                  data-testid={`input-physio-hep-ex-name-${idx}`} />
+                <Input type="number" placeholder="Sets" value={ex.sets}
+                  onChange={(e) => {
+                    const next = [...form.exercises];
+                    next[idx] = { ...next[idx], sets: e.target.value };
+                    setForm({ ...form, exercises: next });
+                  }}
+                  data-testid={`input-physio-hep-ex-sets-${idx}`} />
+                <Input type="number" placeholder="Reps" value={ex.reps}
+                  onChange={(e) => {
+                    const next = [...form.exercises];
+                    next[idx] = { ...next[idx], reps: e.target.value };
+                    setForm({ ...form, exercises: next });
+                  }}
+                  data-testid={`input-physio-hep-ex-reps-${idx}`} />
+                <Input type="number" placeholder="Hold (s)" value={ex.holdSeconds}
+                  onChange={(e) => {
+                    const next = [...form.exercises];
+                    next[idx] = { ...next[idx], holdSeconds: e.target.value };
+                    setForm({ ...form, exercises: next });
+                  }}
+                  data-testid={`input-physio-hep-ex-hold-${idx}`} />
+                <Input type="number" placeholder="x/day" value={ex.frequencyPerDay}
+                  onChange={(e) => {
+                    const next = [...form.exercises];
+                    next[idx] = { ...next[idx], frequencyPerDay: e.target.value };
+                    setForm({ ...form, exercises: next });
+                  }}
+                  data-testid={`input-physio-hep-ex-freq-${idx}`} />
+              </div>
+            ))}
+          </div>
+          <Button onClick={() => void submit()} disabled={busy} data-testid="button-physio-hep-save">
+            {busy ? "Saving…" : "Save HEP"}
+          </Button>
+        </div>
+      )}
+
+      {loading ? (
+        <div className="text-sm text-muted-foreground">Loading…</div>
+      ) : rows.length === 0 ? (
+        <div className="text-sm text-muted-foreground">No HEPs yet.</div>
+      ) : (
+        <div className="space-y-2">
+          {rows.map((h) => {
+            const tone =
+              h.hepStatus === "active" ? "bg-emerald-100 text-emerald-700"
+              : h.hepStatus === "superseded" ? "bg-slate-100 text-slate-700"
+              : h.hepStatus === "completed" ? "bg-blue-100 text-blue-700"
+              : "bg-rose-100 text-rose-700";
+            const ex = exMap[h.id];
+            return (
+              <div key={h.id} className="rounded-md border bg-card p-3 text-sm" data-testid={`row-physio-hep-${h.id}`}>
+                <div className="flex items-center justify-between">
+                  <div className="flex items-center gap-2">
+                    <span className="font-medium">v{h.hepVersion}</span>
+                    {h.hepName && <span>{h.hepName}</span>}
+                    <span className={`text-xs px-2 py-0.5 rounded capitalize ${tone}`}>{h.hepStatus}</span>
+                    {h.sentToPatient && (
+                      <span className="text-xs px-2 py-0.5 rounded bg-blue-100 text-blue-700">Sent</span>
+                    )}
+                  </div>
+                  <div className="flex items-center gap-2">
+                    <Button size="sm" variant="outline" onClick={() => void expand(h.id)}
+                      data-testid={`button-physio-hep-expand-${h.id}`}>
+                      {ex ? "Hide" : "Show exercises"}
+                    </Button>
+                    {h.hepStatus === "active" && !h.sentToPatient && (
+                      <Button size="sm" variant="outline" onClick={() => void send(h.id)}
+                        data-testid={`button-physio-hep-send-${h.id}`}>Mark sent</Button>
+                    )}
+                    {h.hepStatus === "active" && (
+                      <Button size="sm" variant="outline" onClick={() => void cancel(h.id)}
+                        data-testid={`button-physio-hep-cancel-${h.id}`}>Cancel</Button>
+                    )}
+                  </div>
+                </div>
+                {h.overallFrequency && <div className="mt-1 text-xs">Frequency: {h.overallFrequency}</div>}
+                {ex && (
+                  <div className="mt-2 space-y-1">
+                    {ex.length === 0 && <div className="text-xs text-muted-foreground">No exercises.</div>}
+                    {ex.map((e) => (
+                      <div key={e.id} className="text-xs border-l-2 pl-2">
+                        <span className="font-medium">{e.exerciseName}</span>
+                        {e.sets != null && <span className="text-muted-foreground"> · {e.sets}×{e.reps ?? "?"}</span>}
+                        {e.holdSeconds != null && <span className="text-muted-foreground"> · hold {e.holdSeconds}s</span>}
+                        {e.frequencyPerDay != null && <span className="text-muted-foreground"> · {e.frequencyPerDay}/day</span>}
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </div>
+            );
+          })}
+        </div>
+      )}
+    </div>
+  );
+}
+
+// ─── Phase 8: Outcomes tab ───────────────────────────────────────
+function OutcomesTab({ episodeId }: { episodeId: number }) {
+  const { toast } = useToast();
+  const [rows, setRows] = useState<PhysioOutcomeScore[]>([]);
+  const [loading, setLoading] = useState(true);
+  const [showForm, setShowForm] = useState(false);
+  const [busy, setBusy] = useState(false);
+  const [form, setForm] = useState({
+    scoreName: "NPRS" as OutcomeScoreName,
+    measurementPoint: "baseline" as OutcomeMeasurementPoint,
+    rawScore: "",
+    maxScore: "",
+    interpretation: "",
+  });
+
+  const reload = async () => {
+    setLoading(true);
+    try {
+      const r = await physioApi.listOutcomes(episodeId);
+      setRows(r.outcomes);
+    } catch (e) {
+      toast({ title: "Could not load outcomes", description: (e as Error).message, variant: "destructive" });
+    } finally {
+      setLoading(false);
+    }
+  };
+  useEffect(() => { void reload(); /* eslint-disable-next-line */ }, [episodeId]);
+
+  const submit = async () => {
+    setBusy(true);
+    try {
+      await physioApi.createOutcome({
+        episodeId,
+        scoreName: form.scoreName,
+        measurementPoint: form.measurementPoint,
+        rawScore: form.rawScore !== "" ? Number(form.rawScore) : undefined,
+        maxScore: form.maxScore !== "" ? Number(form.maxScore) : undefined,
+        interpretation: form.interpretation || undefined,
+      });
+      toast({ title: "Score recorded" });
+      setShowForm(false);
+      setForm({ scoreName: "NPRS", measurementPoint: "baseline", rawScore: "", maxScore: "", interpretation: "" });
+      await reload();
+    } catch (e) {
+      toast({ title: "Create failed", description: (e as Error).message, variant: "destructive" });
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  return (
+    <div className="space-y-3">
+      <div className="flex items-center justify-between">
+        <h2 className="text-sm font-medium">Outcome scores</h2>
+        <Button size="sm" onClick={() => setShowForm((v) => !v)} data-testid="button-physio-outcome-new">
+          <Plus className="h-4 w-4 mr-1" /> {showForm ? "Cancel" : "Record score"}
+        </Button>
+      </div>
+
+      {showForm && (
+        <div className="rounded-md border bg-card p-4 space-y-3">
+          <div className="grid sm:grid-cols-4 gap-3">
+            <div>
+              <Label>Score</Label>
+              <Select value={form.scoreName} onValueChange={(v) => setForm({ ...form, scoreName: v as OutcomeScoreName })}>
+                <SelectTrigger data-testid="select-physio-outcome-name"><SelectValue /></SelectTrigger>
+                <SelectContent>
+                  {(["NPRS","KOOS","OKS","DASH","NDI","ODI","LEFS","TUG","BBS","other"] as OutcomeScoreName[]).map((n) => (
+                    <SelectItem key={n} value={n}>{n}</SelectItem>
+                  ))}
+                </SelectContent>
+              </Select>
+            </div>
+            <div>
+              <Label>Point</Label>
+              <Select value={form.measurementPoint}
+                onValueChange={(v) => setForm({ ...form, measurementPoint: v as OutcomeMeasurementPoint })}>
+                <SelectTrigger data-testid="select-physio-outcome-point"><SelectValue /></SelectTrigger>
+                <SelectContent>
+                  <SelectItem value="baseline">Baseline</SelectItem>
+                  <SelectItem value="week_2">Week 2</SelectItem>
+                  <SelectItem value="week_4">Week 4</SelectItem>
+                  <SelectItem value="mid_treatment">Mid-treatment</SelectItem>
+                  <SelectItem value="discharge">Discharge</SelectItem>
+                  <SelectItem value="follow_up_3m">Follow-up 3m</SelectItem>
+                  <SelectItem value="follow_up_6m">Follow-up 6m</SelectItem>
+                </SelectContent>
+              </Select>
+            </div>
+            <div>
+              <Label>Raw score</Label>
+              <Input type="number" step="0.01" value={form.rawScore}
+                onChange={(e) => setForm({ ...form, rawScore: e.target.value })}
+                data-testid="input-physio-outcome-raw" />
+            </div>
+            <div>
+              <Label>Max score</Label>
+              <Input type="number" step="0.01" value={form.maxScore}
+                onChange={(e) => setForm({ ...form, maxScore: e.target.value })}
+                data-testid="input-physio-outcome-max" />
+            </div>
+          </div>
+          <div>
+            <Label>Interpretation</Label>
+            <Textarea rows={2} value={form.interpretation}
+              onChange={(e) => setForm({ ...form, interpretation: e.target.value })}
+              data-testid="textarea-physio-outcome-interpretation" />
+          </div>
+          <Button onClick={() => void submit()} disabled={busy} data-testid="button-physio-outcome-save">
+            {busy ? "Saving…" : "Save score"}
+          </Button>
+        </div>
+      )}
+
+      {loading ? (
+        <div className="text-sm text-muted-foreground">Loading…</div>
+      ) : rows.length === 0 ? (
+        <div className="text-sm text-muted-foreground">No outcome scores recorded yet.</div>
+      ) : (
+        <div className="space-y-2">
+          {rows.map((s) => (
+            <div key={s.id} className="rounded-md border bg-card p-3 text-sm" data-testid={`row-physio-outcome-${s.id}`}>
+              <div className="flex items-center gap-2">
+                <span className="font-medium">{s.scoreName}</span>
+                {s.measurementPoint && (
+                  <span className="text-xs px-2 py-0.5 rounded bg-slate-100 capitalize">
+                    {s.measurementPoint.replace("_", " ")}
+                  </span>
+                )}
+                <span className="text-xs text-muted-foreground">{new Date(s.scoreDate).toLocaleDateString()}</span>
+                {s.mcidAchieved === true && (
+                  <span className="text-xs px-2 py-0.5 rounded bg-emerald-100 text-emerald-700">MCID</span>
+                )}
+              </div>
+              <div className="mt-1 grid sm:grid-cols-3 gap-2 text-xs">
+                <div>Raw: <span className="text-foreground">{s.rawScore ?? "—"}{s.maxScore ? ` / ${s.maxScore}` : ""}</span></div>
+                {s.percentageScore && <div>Percent: <span className="text-foreground">{Number(s.percentageScore).toFixed(1)}%</span></div>}
+                {s.changeFromBaseline && <div>Δ baseline: <span className="text-foreground">{s.changeFromBaseline}</span></div>}
+              </div>
+              {s.interpretation && <div className="mt-1 text-xs text-muted-foreground">{s.interpretation}</div>}
+            </div>
+          ))}
+        </div>
+      )}
+    </div>
+  );
+}
+
+// ─── Phase 7: Discharge tab ──────────────────────────────────────
+function DischargeTab({ episodeId, onChange }: { episodeId: number; onChange: () => void }) {
+  const { toast } = useToast();
+  const [row, setRow] = useState<PhysioDischargeAssessment | null>(null);
+  const [loading, setLoading] = useState(true);
+  const [busy, setBusy] = useState(false);
+  const [form, setForm] = useState({
+    dischargeReason: "goals_met" as DischargeReason,
+    finalPainScore: "",
+    outcomeSummary: "",
+    residualLimitations: "",
+    recommendations: "",
+    referralOnDischarge: "",
+    dischargeHepPrescribed: false,
+    returnIfNeeded: true,
+  });
+
+  const reload = async () => {
+    setLoading(true);
+    try {
+      const r = await physioApi.getDischarge(episodeId);
+      setRow(r.discharge);
+    } catch (e) {
+      toast({ title: "Could not load discharge", description: (e as Error).message, variant: "destructive" });
+    } finally {
+      setLoading(false);
+    }
+  };
+  useEffect(() => { void reload(); /* eslint-disable-next-line */ }, [episodeId]);
+
+  const submit = async () => {
+    setBusy(true);
+    try {
+      const r = await physioApi.createDischarge({
+        episodeId,
+        dischargeReason: form.dischargeReason,
+        finalPainScore: form.finalPainScore !== "" ? Number(form.finalPainScore) : undefined,
+        outcomeSummary: form.outcomeSummary || undefined,
+        residualLimitations: form.residualLimitations || undefined,
+        recommendations: form.recommendations || undefined,
+        referralOnDischarge: form.referralOnDischarge || undefined,
+        dischargeHepPrescribed: form.dischargeHepPrescribed,
+        returnIfNeeded: form.returnIfNeeded,
+      });
+      setRow(r);
+      toast({ title: "Episode discharged" });
+      onChange();
+    } catch (e) {
+      toast({ title: "Discharge failed", description: (e as Error).message, variant: "destructive" });
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const sendLetter = async () => {
+    if (!row) return;
+    try {
+      const r = await physioApi.sendDischargeLetter(row.id);
+      setRow(r);
+      toast({ title: "Discharge letter sent" });
+    } catch (e) {
+      toast({ title: "Send failed", description: (e as Error).message, variant: "destructive" });
+    }
+  };
+
+  if (loading) return <div className="text-sm text-muted-foreground">Loading…</div>;
+
+  if (row) {
+    return (
+      <div className="space-y-3">
+        <div className="rounded-md border bg-card p-4 text-sm" data-testid="card-physio-discharge">
+          <div className="flex items-center justify-between">
+            <div className="flex items-center gap-2">
+              <h2 className="text-sm font-medium">Discharge summary</h2>
+              {row.dischargeReason && (
+                <span className="text-xs px-2 py-0.5 rounded bg-emerald-100 text-emerald-700 capitalize">
+                  {row.dischargeReason.replace("_", " ")}
+                </span>
+              )}
+              {row.dischargeLetterSent ? (
+                <span className="text-xs px-2 py-0.5 rounded bg-blue-100 text-blue-700">Letter sent</span>
+              ) : (
+                <span className="text-xs px-2 py-0.5 rounded bg-amber-100 text-amber-700">Letter pending</span>
+              )}
+            </div>
+            {!row.dischargeLetterSent && (
+              <Button size="sm" variant="outline" onClick={() => void sendLetter()}
+                data-testid="button-physio-discharge-send-letter">
+                <FileSignature className="h-4 w-4 mr-1" /> Send letter
+              </Button>
+            )}
+          </div>
+          <div className="mt-2 grid sm:grid-cols-3 gap-2 text-xs">
+            <div>Discharged: <span className="text-foreground">{new Date(row.dischargeDate).toLocaleDateString()}</span></div>
+            {row.totalSessionsAttended != null && (
+              <div>Sessions attended: <span className="text-foreground">{row.totalSessionsAttended}</span></div>
+            )}
+            {row.finalPainScore != null && (
+              <div>Final pain: <span className="text-foreground">{row.finalPainScore}/10</span></div>
+            )}
+          </div>
+          {row.outcomeSummary && (
+            <div className="mt-2 text-xs"><span className="text-muted-foreground">Outcome: </span>{row.outcomeSummary}</div>
+          )}
+          {row.residualLimitations && (
+            <div className="text-xs"><span className="text-muted-foreground">Residual limitations: </span>{row.residualLimitations}</div>
+          )}
+          {row.recommendations && (
+            <div className="text-xs"><span className="text-muted-foreground">Recommendations: </span>{row.recommendations}</div>
+          )}
+          {row.referralOnDischarge && (
+            <div className="text-xs"><span className="text-muted-foreground">Referral: </span>{row.referralOnDischarge}</div>
+          )}
+        </div>
+      </div>
+    );
+  }
+
+  return (
+    <div className="space-y-3">
+      <h2 className="text-sm font-medium">Discharge episode</h2>
+      <div className="rounded-md border bg-card p-4 space-y-3">
+        <div className="grid sm:grid-cols-2 gap-3">
+          <div>
+            <Label>Reason</Label>
+            <Select value={form.dischargeReason}
+              onValueChange={(v) => setForm({ ...form, dischargeReason: v as DischargeReason })}>
+              <SelectTrigger data-testid="select-physio-discharge-reason"><SelectValue /></SelectTrigger>
+              <SelectContent>
+                <SelectItem value="goals_met">Goals met</SelectItem>
+                <SelectItem value="plateau">Plateau</SelectItem>
+                <SelectItem value="patient_request">Patient request</SelectItem>
+                <SelectItem value="non_compliance">Non-compliance</SelectItem>
+                <SelectItem value="referred_back">Referred back</SelectItem>
+                <SelectItem value="transferred">Transferred</SelectItem>
+                <SelectItem value="other">Other</SelectItem>
+              </SelectContent>
+            </Select>
+          </div>
+          <div>
+            <Label>Final pain (0–10)</Label>
+            <Input type="number" min={0} max={10} value={form.finalPainScore}
+              onChange={(e) => setForm({ ...form, finalPainScore: e.target.value })}
+              data-testid="input-physio-discharge-pain" />
+          </div>
+        </div>
+        <div>
+          <Label>Outcome summary</Label>
+          <Textarea rows={2} value={form.outcomeSummary}
+            onChange={(e) => setForm({ ...form, outcomeSummary: e.target.value })}
+            data-testid="textarea-physio-discharge-outcome" />
+        </div>
+        <div>
+          <Label>Residual limitations</Label>
+          <Textarea rows={2} value={form.residualLimitations}
+            onChange={(e) => setForm({ ...form, residualLimitations: e.target.value })}
+            data-testid="textarea-physio-discharge-residual" />
+        </div>
+        <div>
+          <Label>Recommendations</Label>
+          <Textarea rows={2} value={form.recommendations}
+            onChange={(e) => setForm({ ...form, recommendations: e.target.value })}
+            data-testid="textarea-physio-discharge-recommendations" />
+        </div>
+        <div>
+          <Label>Referral on discharge</Label>
+          <Input value={form.referralOnDischarge}
+            onChange={(e) => setForm({ ...form, referralOnDischarge: e.target.value })}
+            data-testid="input-physio-discharge-referral" />
+        </div>
+        <div className="flex items-center gap-4 text-sm">
+          <label className="flex items-center gap-2">
+            <input type="checkbox" checked={form.dischargeHepPrescribed}
+              onChange={(e) => setForm({ ...form, dischargeHepPrescribed: e.target.checked })}
+              data-testid="checkbox-physio-discharge-hep" />
+            Discharge HEP prescribed
+          </label>
+          <label className="flex items-center gap-2">
+            <input type="checkbox" checked={form.returnIfNeeded}
+              onChange={(e) => setForm({ ...form, returnIfNeeded: e.target.checked })}
+              data-testid="checkbox-physio-discharge-return" />
+            Return if needed
+          </label>
+        </div>
+        <Button onClick={() => void submit()} disabled={busy} data-testid="button-physio-discharge-save">
+          {busy ? "Discharging…" : "Discharge episode"}
+        </Button>
+      </div>
     </div>
   );
 }

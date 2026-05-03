@@ -586,4 +586,31 @@ async function runPhysioDdl(): Promise<void> {
     CREATE INDEX IF NOT EXISTS physio_ai_logs_function_idx ON physio_ai_logs(ai_function, created_at);
     CREATE INDEX IF NOT EXISTS physio_ai_logs_org_idx ON physio_ai_logs(org_id, created_at);
   `);
+
+  // ── Phase 6 invariants: at most one active HEP version per
+  // (org, episode); unique (org, episode, version) for audit.
+  await db.execute(sql`
+    CREATE UNIQUE INDEX IF NOT EXISTS physio_hep_one_active_per_episode
+      ON physio_hep_programs (org_id, episode_id)
+      WHERE hep_status = 'active'
+  `);
+  await db.execute(sql`
+    CREATE UNIQUE INDEX IF NOT EXISTS physio_hep_unique_version_per_episode
+      ON physio_hep_programs (org_id, episode_id, hep_version)
+  `);
+
+  // ── Phase 7 invariant: at most one discharge assessment per
+  // (org, episode). Re-discharges go through clinical_decision flow.
+  await db.execute(sql`
+    CREATE UNIQUE INDEX IF NOT EXISTS physio_discharge_one_per_episode
+      ON physio_discharge_assessments (org_id, episode_id)
+  `);
+
+  // ── Phase 9 invariant: protocol versions are unique per
+  // (org_id, surgery_type, protocol_version). org_id IS NULL is
+  // allowed (system-wide) and gets its own implicit grouping.
+  await db.execute(sql`
+    CREATE UNIQUE INDEX IF NOT EXISTS physio_protocol_unique_version
+      ON physio_rehab_protocols (COALESCE(org_id, 0), COALESCE(surgery_type, ''), protocol_version)
+  `);
 }

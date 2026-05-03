@@ -20,6 +20,7 @@ import {
   integer,
   jsonb,
   date,
+  numeric,
   index,
 } from "drizzle-orm/pg-core";
 
@@ -267,6 +268,288 @@ export const physioSessionNotesTable = pgTable(
     episodeDateIdx: index("physio_sessions_episode_date_idx").on(t.episodeId, t.sessionDate),
     physioDateIdx: index("physio_sessions_physio_date_idx").on(t.physioId, t.sessionDate),
     patientIdx: index("physio_sessions_patient_idx").on(t.patientId),
+  }),
+);
+
+/**
+ * physio_progress_reviews — Phase 5.
+ *
+ * Periodic review (typically every N sessions per the plan's
+ * `review_interval_sessions`). Captures pain/ROM/strength/functional
+ * deltas, AI trajectory hint, and a clinical decision
+ * (continue / modify_plan / discharge / refer_back).
+ */
+export const physioProgressReviewsTable = pgTable(
+  "physio_progress_reviews",
+  {
+    id: serial("id").primaryKey(),
+    orgId: integer("org_id").notNull().default(1),
+    episodeId: integer("episode_id").notNull(),
+    patientId: integer("patient_id").notNull(),
+    physioId: integer("physio_id"),
+    reviewDate: timestamp("review_date", { withTimezone: true }).notNull().defaultNow(),
+    sessionsSinceLast: integer("sessions_since_last"),
+    painScore: integer("pain_score"),
+    romMeasurements: jsonb("rom_measurements"),
+    strengthTesting: jsonb("strength_testing"),
+    functionalScores: jsonb("functional_scores"),
+    goalsReview: jsonb("goals_review"),
+    /** improving | static | deteriorating | mixed */
+    aiTrajectory: varchar("ai_trajectory", { length: 20 }),
+    aiTrajectoryDetail: text("ai_trajectory_detail"),
+    /** continue | modify_plan | discharge | refer_back */
+    clinicalDecision: varchar("clinical_decision", { length: 20 }),
+    planModificationNotes: text("plan_modification_notes"),
+    referringDoctorNotified: boolean("referring_doctor_notified").notNull().default(false),
+    createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+  },
+  (t) => ({
+    episodeIdx: index("physio_reviews_episode_idx").on(t.episodeId),
+  }),
+);
+
+/**
+ * physio_discharge_assessments — Phase 7.
+ *
+ * One per episode (typical). Stores final clinical state, %
+ * improvement vs baseline, achieved/partial/missed goals, and
+ * whether a discharge HEP / referral letter went out.
+ */
+export const physioDischargeAssessmentsTable = pgTable(
+  "physio_discharge_assessments",
+  {
+    id: serial("id").primaryKey(),
+    orgId: integer("org_id").notNull().default(1),
+    episodeId: integer("episode_id").notNull(),
+    patientId: integer("patient_id").notNull(),
+    physioId: integer("physio_id"),
+    dischargeDate: timestamp("discharge_date", { withTimezone: true }).notNull().defaultNow(),
+    /** goals_met | plateau | patient_request | non_compliance | referred_back | transferred | other */
+    dischargeReason: varchar("discharge_reason", { length: 30 }),
+    totalSessionsAttended: integer("total_sessions_attended"),
+    finalPainScore: integer("final_pain_score"),
+    finalRomMeasurements: jsonb("final_rom_measurements"),
+    finalFunctionalScores: jsonb("final_functional_scores"),
+    outcomeSummary: text("outcome_summary"),
+    percentageImprovement: jsonb("percentage_improvement"),
+    goalsAchieved: jsonb("goals_achieved"),
+    goalsPartial: jsonb("goals_partial"),
+    goalsNotAchieved: jsonb("goals_not_achieved"),
+    residualLimitations: text("residual_limitations"),
+    dischargeHepPrescribed: boolean("discharge_hep_prescribed").notNull().default(false),
+    recommendations: text("recommendations"),
+    returnIfNeeded: boolean("return_if_needed").notNull().default(false),
+    referralOnDischarge: text("referral_on_discharge"),
+    aiDischargeSummary: text("ai_discharge_summary"),
+    dischargeLetterSent: boolean("discharge_letter_sent").notNull().default(false),
+    dischargeLetterSentAt: timestamp("discharge_letter_sent_at", { withTimezone: true }),
+    createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+  },
+  (t) => ({
+    episodeIdx: index("physio_discharge_episode_idx").on(t.episodeId),
+  }),
+);
+
+/**
+ * physio_hep_programs — Phase 6.
+ *
+ * Versioned per episode (one row per version). At most one row per
+ * episode can have hep_status='active' — enforced by a partial
+ * unique index in bootstrap. Creating a new version supersedes the
+ * prior active to 'superseded'.
+ */
+export const physioHepProgramsTable = pgTable(
+  "physio_hep_programs",
+  {
+    id: serial("id").primaryKey(),
+    orgId: integer("org_id").notNull().default(1),
+    episodeId: integer("episode_id").notNull(),
+    patientId: integer("patient_id").notNull(),
+    physioId: integer("physio_id"),
+    hepName: varchar("hep_name", { length: 200 }),
+    hepVersion: integer("hep_version").notNull().default(1),
+    /** active | superseded | completed | cancelled */
+    hepStatus: varchar("hep_status", { length: 15 }).notNull().default("active"),
+    issuedDate: date("issued_date"),
+    validUntil: date("valid_until"),
+    overallFrequency: varchar("overall_frequency", { length: 80 }),
+    specialInstructions: text("special_instructions"),
+    pdfUrl: text("pdf_url"),
+    sentToPatient: boolean("sent_to_patient").notNull().default(false),
+    sentAt: timestamp("sent_at", { withTimezone: true }),
+    createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+    updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
+  },
+  (t) => ({
+    episodeIdx: index("physio_hep_episode_idx").on(t.episodeId),
+  }),
+);
+
+/** physio_hep_exercises — line items belonging to a HEP version. */
+export const physioHepExercisesTable = pgTable(
+  "physio_hep_exercises",
+  {
+    id: serial("id").primaryKey(),
+    hepId: integer("hep_id").notNull(),
+    exerciseLibraryId: integer("exercise_library_id"),
+    exerciseName: varchar("exercise_name", { length: 200 }).notNull(),
+    description: text("description"),
+    sets: integer("sets"),
+    reps: integer("reps"),
+    holdSeconds: integer("hold_seconds"),
+    frequencyPerDay: integer("frequency_per_day"),
+    restBetweenSets: integer("rest_between_sets"),
+    bodyPosition: varchar("body_position", { length: 120 }),
+    equipmentNeeded: text("equipment_needed"),
+    imageUrl: text("image_url"),
+    videoUrl: text("video_url"),
+    therapistNotes: text("therapist_notes"),
+    painLimit: integer("pain_limit"),
+    displayOrder: integer("display_order").notNull().default(0),
+    createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+  },
+  (t) => ({
+    hepIdx: index("physio_hep_ex_hep_idx").on(t.hepId),
+  }),
+);
+
+/** physio_hep_compliance_logs — patient-reported daily HEP completion. */
+export const physioHepComplianceLogsTable = pgTable(
+  "physio_hep_compliance_logs",
+  {
+    id: serial("id").primaryKey(),
+    hepId: integer("hep_id").notNull(),
+    patientId: integer("patient_id").notNull(),
+    logDate: date("log_date").notNull(),
+    exercisesCompleted: jsonb("exercises_completed"),
+    /** done | partial | not_done */
+    overallCompliance: varchar("overall_compliance", { length: 10 }),
+    patientNotes: text("patient_notes"),
+    /** patient_app | physio_phoned | sms_reply | in_session */
+    loggedVia: varchar("logged_via", { length: 20 }),
+    createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+  },
+  (t) => ({
+    hepDateIdx: index("physio_hep_log_hep_date_idx").on(t.hepId, t.logDate),
+    patientIdx: index("physio_hep_log_patient_idx").on(t.patientId),
+  }),
+);
+
+/**
+ * physio_outcome_scores — Phase 8.
+ *
+ * Standardised outcome measures (NPRS, KOOS, OKS, DASH, etc.)
+ * captured at well-known measurement points across an episode.
+ * One row per (score_name, measurement_point) is the typical
+ * shape but the schema allows multiple if a clinician re-takes.
+ */
+export const physioOutcomeScoresTable = pgTable(
+  "physio_outcome_scores",
+  {
+    id: serial("id").primaryKey(),
+    orgId: integer("org_id").notNull().default(1),
+    episodeId: integer("episode_id").notNull(),
+    patientId: integer("patient_id").notNull(),
+    physioId: integer("physio_id"),
+    scoreDate: timestamp("score_date", { withTimezone: true }).notNull().defaultNow(),
+    /** baseline | week_2 | week_4 | mid_treatment | discharge | follow_up_3m | follow_up_6m */
+    measurementPoint: varchar("measurement_point", { length: 20 }),
+    /** NPRS | KOOS | OKS | DASH | NDI | ODI | LEFS | TUG | BBS | other */
+    scoreName: varchar("score_name", { length: 20 }).notNull(),
+    rawScore: numeric("raw_score", { precision: 10, scale: 2 }),
+    maxScore: numeric("max_score", { precision: 10, scale: 2 }),
+    percentageScore: numeric("percentage_score", { precision: 6, scale: 2 }),
+    interpretation: text("interpretation"),
+    changeFromBaseline: numeric("change_from_baseline", { precision: 10, scale: 2 }),
+    mcidAchieved: boolean("mcid_achieved"),
+    createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+  },
+  (t) => ({
+    episodeIdx: index("physio_outcome_episode_idx").on(t.episodeId),
+  }),
+);
+
+/**
+ * physio_exercise_library — Phase 9.
+ *
+ * Org-scoped catalogue of exercises with media + cues.
+ * `org_id IS NULL` = system-wide template visible to every org.
+ */
+export const physioExerciseLibraryTable = pgTable(
+  "physio_exercise_library",
+  {
+    id: serial("id").primaryKey(),
+    orgId: integer("org_id"),
+    exerciseName: varchar("exercise_name", { length: 200 }).notNull(),
+    alternateNames: jsonb("alternate_names"),
+    bodyRegion: varchar("body_region", { length: 60 }),
+    /** strengthening | mobility | stretch | balance | aerobic | proprioception | functional | other */
+    exerciseType: varchar("exercise_type", { length: 30 }),
+    /** beginner | intermediate | advanced */
+    difficultyLevel: varchar("difficulty_level", { length: 15 }),
+    equipment: text("equipment"),
+    startingPosition: text("starting_position"),
+    instructions: text("instructions"),
+    commonErrors: text("common_errors"),
+    precautions: text("precautions"),
+    imageUrl: text("image_url"),
+    videoUrl: text("video_url"),
+    tags: jsonb("tags"),
+    isActive: boolean("is_active").notNull().default(true),
+    createdBy: integer("created_by"),
+    createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+  },
+  (t) => ({
+    orgIdx: index("physio_exlib_org_idx").on(t.orgId),
+    regionIdx: index("physio_exlib_region_idx").on(t.bodyRegion),
+  }),
+);
+
+/**
+ * physio_rehab_protocols — Phase 9.
+ *
+ * Surgical / condition rehab protocols. `org_id IS NULL` =
+ * system-wide template. `is_default` per (org_id, surgery_type)
+ * is a UI hint, not a DB constraint.
+ */
+export const physioRehabProtocolsTable = pgTable(
+  "physio_rehab_protocols",
+  {
+    id: serial("id").primaryKey(),
+    orgId: integer("org_id"),
+    protocolName: varchar("protocol_name", { length: 200 }).notNull(),
+    surgeryType: varchar("surgery_type", { length: 120 }),
+    bodyRegion: varchar("body_region", { length: 60 }),
+    protocolVersion: integer("protocol_version").notNull().default(1),
+    isDefault: boolean("is_default").notNull().default(false),
+    isActive: boolean("is_active").notNull().default(true),
+    createdBy: integer("created_by"),
+    createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+  },
+  (t) => ({
+    orgIdx: index("physio_protocols_org_idx").on(t.orgId),
+  }),
+);
+
+/** physio_protocol_phases — phase definitions for a rehab protocol. */
+export const physioProtocolPhasesTable = pgTable(
+  "physio_protocol_phases",
+  {
+    id: serial("id").primaryKey(),
+    protocolId: integer("protocol_id").notNull(),
+    phaseNumber: integer("phase_number").notNull(),
+    phaseName: varchar("phase_name", { length: 120 }),
+    phaseStartDay: integer("phase_start_day"),
+    phaseEndDay: integer("phase_end_day"),
+    goals: jsonb("goals"),
+    progressionCriteria: jsonb("progression_criteria"),
+    precautions: text("precautions"),
+    defaultExercises: jsonb("default_exercises"),
+    allowedInterventions: jsonb("allowed_interventions"),
+    displayOrder: integer("display_order").notNull().default(0),
+  },
+  (t) => ({
+    protocolIdx: index("physio_phases_protocol_idx").on(t.protocolId),
   }),
 );
 

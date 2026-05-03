@@ -6,6 +6,11 @@ import episodesRouter from "./episodes";
 import assessmentsRouter from "./assessments";
 import plansRouter from "./plans";
 import sessionsRouter from "./sessions";
+import reviewsRouter from "./reviews";
+import hepRouter from "./hep";
+import dischargeRouter from "./discharge";
+import outcomesRouter from "./outcomes";
+import libraryRouter from "./library";
 import { ensurePhysioTables } from "../../services/physio/bootstrap";
 
 /**
@@ -28,6 +33,11 @@ router.use(episodesRouter);
 router.use(assessmentsRouter);
 router.use(plansRouter);
 router.use(sessionsRouter);
+router.use(reviewsRouter);
+router.use(hepRouter);
+router.use(dischargeRouter);
+router.use(outcomesRouter);
+router.use(libraryRouter);
 
 export default router;
 export { settingsRouter as physioSettingsRouter };

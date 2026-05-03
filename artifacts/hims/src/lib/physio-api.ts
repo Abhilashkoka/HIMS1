@@ -258,7 +258,300 @@ export const physioApi = {
     jsonOrThrow<PhysioSession>(
       await authFetch(`/api/physio/sessions/${id}/sign`, { method: "POST" }),
     ),
+
+  // ── Phase 5 — Progress Reviews ────────────────────────────────
+  listReviews: async (episodeId: number) =>
+    jsonOrThrow<{ reviews: PhysioProgressReview[] }>(
+      await authFetch(`/api/physio/reviews/episode/${episodeId}`),
+    ),
+  createReview: async (body: Record<string, unknown>) =>
+    jsonOrThrow<PhysioProgressReview>(
+      await authFetch(`/api/physio/reviews`, {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify(body),
+      }),
+    ),
+
+  // ── Phase 6 — HEP ─────────────────────────────────────────────
+  listHeps: async (episodeId: number) =>
+    jsonOrThrow<{ heps: PhysioHep[] }>(
+      await authFetch(`/api/physio/hep/episode/${episodeId}`),
+    ),
+  getHep: async (id: number) =>
+    jsonOrThrow<PhysioHep & { exercises: PhysioHepExercise[] }>(
+      await authFetch(`/api/physio/hep/${id}`),
+    ),
+  createHep: async (body: Record<string, unknown>) =>
+    jsonOrThrow<PhysioHep>(
+      await authFetch(`/api/physio/hep`, {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify(body),
+      }),
+    ),
+  sendHep: async (id: number) =>
+    jsonOrThrow<PhysioHep>(
+      await authFetch(`/api/physio/hep/${id}/send`, { method: "POST" }),
+    ),
+  cancelHep: async (id: number) =>
+    jsonOrThrow<PhysioHep>(
+      await authFetch(`/api/physio/hep/${id}/cancel`, { method: "POST" }),
+    ),
+  listHepCompliance: async (id: number) =>
+    jsonOrThrow<{ logs: PhysioHepComplianceLog[] }>(
+      await authFetch(`/api/physio/hep/${id}/compliance`),
+    ),
+  logHepCompliance: async (id: number, body: Record<string, unknown>) =>
+    jsonOrThrow<PhysioHepComplianceLog>(
+      await authFetch(`/api/physio/hep/${id}/compliance`, {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify(body),
+      }),
+    ),
+
+  // ── Phase 7 — Discharge ───────────────────────────────────────
+  getDischarge: async (episodeId: number) =>
+    jsonOrThrow<{ discharge: PhysioDischargeAssessment | null }>(
+      await authFetch(`/api/physio/discharge/episode/${episodeId}`),
+    ),
+  createDischarge: async (body: Record<string, unknown>) =>
+    jsonOrThrow<PhysioDischargeAssessment>(
+      await authFetch(`/api/physio/discharge`, {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify(body),
+      }),
+    ),
+  sendDischargeLetter: async (id: number) =>
+    jsonOrThrow<PhysioDischargeAssessment>(
+      await authFetch(`/api/physio/discharge/${id}/send-letter`, { method: "POST" }),
+    ),
+
+  // ── Phase 8 — Outcome Scores ──────────────────────────────────
+  listOutcomes: async (episodeId: number) =>
+    jsonOrThrow<{ outcomes: PhysioOutcomeScore[] }>(
+      await authFetch(`/api/physio/outcomes/episode/${episodeId}`),
+    ),
+  createOutcome: async (body: Record<string, unknown>) =>
+    jsonOrThrow<PhysioOutcomeScore>(
+      await authFetch(`/api/physio/outcomes`, {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify(body),
+      }),
+    ),
+  deleteOutcome: async (id: number) => {
+    const res = await authFetch(`/api/physio/outcomes/${id}`, { method: "DELETE" });
+    if (!res.ok && res.status !== 204) throw new Error(`HTTP_${res.status}`);
+  },
+
+  // ── Phase 9 — Exercise Library + Protocols ────────────────────
+  listLibraryExercises: async (params: { q?: string; bodyRegion?: string } = {}) => {
+    const qs = new URLSearchParams();
+    for (const [k, v] of Object.entries(params)) {
+      if (v) qs.set(k, String(v));
+    }
+    const q = qs.toString();
+    return jsonOrThrow<{ exercises: PhysioExerciseLibrary[] }>(
+      await authFetch(`/api/physio/library/exercises${q ? `?${q}` : ""}`),
+    );
+  },
+  createLibraryExercise: async (body: Record<string, unknown>) =>
+    jsonOrThrow<PhysioExerciseLibrary>(
+      await authFetch(`/api/physio/library/exercises`, {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify(body),
+      }),
+    ),
+  listProtocols: async () =>
+    jsonOrThrow<{ protocols: PhysioRehabProtocol[] }>(
+      await authFetch(`/api/physio/library/protocols`),
+    ),
+  createProtocol: async (body: Record<string, unknown>) =>
+    jsonOrThrow<PhysioRehabProtocol>(
+      await authFetch(`/api/physio/library/protocols`, {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify(body),
+      }),
+    ),
 };
+
+// ── Phase 5 — Progress Reviews ──────────────────────────────────
+export type ReviewTrajectory = "improving" | "static" | "deteriorating" | "mixed";
+export type ReviewDecision = "continue" | "modify_plan" | "discharge" | "refer_back";
+export interface PhysioProgressReview {
+  id: number;
+  orgId: number;
+  episodeId: number;
+  patientId: number;
+  physioId: number | null;
+  reviewDate: string;
+  sessionsSinceLast: number | null;
+  painScore: number | null;
+  romMeasurements: unknown;
+  strengthTesting: unknown;
+  functionalScores: unknown;
+  goalsReview: unknown;
+  aiTrajectory: ReviewTrajectory | null;
+  aiTrajectoryDetail: string | null;
+  clinicalDecision: ReviewDecision | null;
+  planModificationNotes: string | null;
+  referringDoctorNotified: boolean;
+  createdAt: string;
+}
+
+// ── Phase 6 — HEP ───────────────────────────────────────────────
+export type HepStatus = "active" | "superseded" | "completed" | "cancelled";
+export interface PhysioHep {
+  id: number;
+  orgId: number;
+  episodeId: number;
+  patientId: number;
+  physioId: number | null;
+  hepName: string | null;
+  hepVersion: number;
+  hepStatus: HepStatus;
+  issuedDate: string | null;
+  validUntil: string | null;
+  overallFrequency: string | null;
+  specialInstructions: string | null;
+  pdfUrl: string | null;
+  sentToPatient: boolean;
+  sentAt: string | null;
+  createdAt: string;
+  updatedAt: string;
+}
+export interface PhysioHepExercise {
+  id: number;
+  hepId: number;
+  exerciseLibraryId: number | null;
+  exerciseName: string;
+  description: string | null;
+  sets: number | null;
+  reps: number | null;
+  holdSeconds: number | null;
+  frequencyPerDay: number | null;
+  restBetweenSets: number | null;
+  bodyPosition: string | null;
+  equipmentNeeded: string | null;
+  imageUrl: string | null;
+  videoUrl: string | null;
+  therapistNotes: string | null;
+  painLimit: number | null;
+  displayOrder: number;
+  createdAt: string;
+}
+export type HepLogCompliance = "done" | "partial" | "not_done";
+export type HepLoggedVia = "patient_app" | "physio_phoned" | "sms_reply" | "in_session";
+export interface PhysioHepComplianceLog {
+  id: number;
+  hepId: number;
+  patientId: number;
+  logDate: string;
+  exercisesCompleted: unknown;
+  overallCompliance: HepLogCompliance | null;
+  patientNotes: string | null;
+  loggedVia: HepLoggedVia | null;
+  createdAt: string;
+}
+
+// ── Phase 7 — Discharge ─────────────────────────────────────────
+export type DischargeReason =
+  | "goals_met" | "plateau" | "patient_request" | "non_compliance"
+  | "referred_back" | "transferred" | "other";
+export interface PhysioDischargeAssessment {
+  id: number;
+  orgId: number;
+  episodeId: number;
+  patientId: number;
+  physioId: number | null;
+  dischargeDate: string;
+  dischargeReason: DischargeReason | null;
+  totalSessionsAttended: number | null;
+  finalPainScore: number | null;
+  finalRomMeasurements: unknown;
+  finalFunctionalScores: unknown;
+  outcomeSummary: string | null;
+  percentageImprovement: unknown;
+  goalsAchieved: unknown;
+  goalsPartial: unknown;
+  goalsNotAchieved: unknown;
+  residualLimitations: string | null;
+  dischargeHepPrescribed: boolean;
+  recommendations: string | null;
+  returnIfNeeded: boolean;
+  referralOnDischarge: string | null;
+  aiDischargeSummary: string | null;
+  dischargeLetterSent: boolean;
+  dischargeLetterSentAt: string | null;
+  createdAt: string;
+}
+
+// ── Phase 8 — Outcome Scores ────────────────────────────────────
+export type OutcomeScoreName =
+  | "NPRS" | "KOOS" | "OKS" | "DASH" | "NDI" | "ODI" | "LEFS" | "TUG" | "BBS" | "other";
+export type OutcomeMeasurementPoint =
+  | "baseline" | "week_2" | "week_4" | "mid_treatment"
+  | "discharge" | "follow_up_3m" | "follow_up_6m";
+export interface PhysioOutcomeScore {
+  id: number;
+  orgId: number;
+  episodeId: number;
+  patientId: number;
+  physioId: number | null;
+  scoreDate: string;
+  measurementPoint: OutcomeMeasurementPoint | null;
+  scoreName: OutcomeScoreName;
+  rawScore: string | null;
+  maxScore: string | null;
+  percentageScore: string | null;
+  interpretation: string | null;
+  changeFromBaseline: string | null;
+  mcidAchieved: boolean | null;
+  createdAt: string;
+}
+
+// ── Phase 9 — Exercise Library + Protocols ──────────────────────
+export type ExerciseType =
+  | "strengthening" | "mobility" | "stretch" | "balance"
+  | "aerobic" | "proprioception" | "functional" | "other";
+export type ExerciseDifficulty = "beginner" | "intermediate" | "advanced";
+export interface PhysioExerciseLibrary {
+  id: number;
+  orgId: number | null;
+  exerciseName: string;
+  alternateNames: unknown;
+  bodyRegion: string | null;
+  exerciseType: ExerciseType | null;
+  difficultyLevel: ExerciseDifficulty | null;
+  equipment: string | null;
+  startingPosition: string | null;
+  instructions: string | null;
+  commonErrors: string | null;
+  precautions: string | null;
+  imageUrl: string | null;
+  videoUrl: string | null;
+  tags: unknown;
+  isActive: boolean;
+  createdBy: number | null;
+  createdAt: string;
+}
+export interface PhysioRehabProtocol {
+  id: number;
+  orgId: number | null;
+  protocolName: string;
+  surgeryType: string | null;
+  bodyRegion: string | null;
+  protocolVersion: number;
+  isDefault: boolean;
+  isActive: boolean;
+  createdBy: number | null;
+  createdAt: string;
+}
 
 // ── Phase 2 — Assessments ────────────────────────────────────────
 export type AssessmentType = "initial" | "progress" | "discharge";
