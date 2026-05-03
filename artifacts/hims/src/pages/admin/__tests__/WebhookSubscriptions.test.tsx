@@ -10281,6 +10281,138 @@ describe("WebhookSubscriptions retention staleness", () => {
       window.history.replaceState(null, "", "/");
     }
   });
+
+  it("Task #449: shared Save dialog stays in the active self-nudge form past 2m elapsed when the editor keeps typing / toggling the share checkbox between idle chunks", async () => {
+    // Inverse of the upgrade-path test above: the chip-avatar idle
+    // treatment (Task #324/#400) only flips to "stepped away" when
+    // the editor is actually idle, and the in-dialog self-nudge has
+    // to mirror that — an admin who keeps typing or re-toggling the
+    // share checkbox is plainly NOT idle, even if 2m+ of wall-clock
+    // time has rolled by since the dialog opened. That parity is
+    // currently load-bearing on the dialog's onChange handlers
+    // bumping `lastActivityRef`; without a test pinning it, a
+    // future refactor that decouples the ref from those handlers
+    // could regress an actively-typing user into the idle form
+    // without any test failing. We advance fake timers in 90s
+    // chunks (well under the 120s idle threshold) and interleave
+    // real keystrokes + share-toggle clicks between chunks so
+    // `lastActivityRef` is bumped each time, then assert the nudge
+    // is still in its active `data-self-idle="0"` form past the 2m
+    // elapsed mark.
+    mockedRoles.push("org_admin");
+    retentionStats = {
+      ...baseRetentionStats,
+      retentionDays: 30,
+      lastPurgeAt: new Date(NOW - 5 * 60_000).toISOString(),
+      lastPurgeCleared: 0,
+      purgeIntervalMs: 30 * 60_000,
+      purgedCount: 0,
+      totalDeliveries: 0,
+    };
+    window.history.replaceState(null, "", "/?subSort=bytes_desc");
+
+    try {
+      const user = userEvent.setup({
+        advanceTimers: (ms) => {
+          vi.advanceTimersByTime(ms);
+        },
+      });
+      renderPage();
+      await screen.findByTestId("text-retention-last-purge-relative");
+
+      await user.click(await screen.findByTestId("button-save-subs-view"));
+      const nameInput = await screen.findByTestId("input-saved-view-name");
+      await user.type(nameInput, "OperationsView");
+      const shareToggle = await screen.findByTestId(
+        "checkbox-saved-view-share",
+      );
+      await user.click(shareToggle);
+
+      // Cross the 1-minute floor so the active form mounts. This is
+      // the same baseline the upgrade-path test establishes — from
+      // here on the assertion is that ongoing activity holds it in
+      // the active form indefinitely.
+      await act(async () => {
+        vi.advanceTimersByTime(70_000);
+      });
+      const initial = await screen.findByTestId(
+        "text-saved-view-self-nudge",
+      );
+      expect(initial).toHaveAttribute("data-self-idle", "0");
+
+      // Helper: the IIFE that powers the nudge reads
+      // `lastActivityRef.current` but the ref itself doesn't drive
+      // re-renders — re-renders come from the suite-wide 30s
+      // `presenceClockTick`. So after each bump we advance another
+      // 30s inside `act` to fire a tick and let the nudge attribute
+      // re-evaluate before we assert.
+      const settleNudge = async () => {
+        await act(async () => {
+          vi.advanceTimersByTime(30_000);
+        });
+      };
+
+      // Bump activity immediately at the 70s baseline (before any
+      // chunk advances) so each 90s chunk below starts from a fresh
+      // `lastActivityRef`. This pins the contract a touch tighter:
+      // not only is the nudge active at every assertion point, the
+      // dialog also never crosses the 120s elapsed-since-last-
+      // activity boundary at any moment between chunks.
+      await user.type(nameInput, "A");
+      await settleNudge();
+      expect(
+        screen.getByTestId("text-saved-view-self-nudge"),
+      ).toHaveAttribute("data-self-idle", "0");
+
+      // Chunk 1 (90s) → keystroke. Last activity was 90s ago, so
+      // the dialog stayed under the 120s idle threshold throughout
+      // the chunk; the bump-then-settle combo confirms the active
+      // form re-renders against the fresh ref.
+      await act(async () => {
+        vi.advanceTimersByTime(90_000);
+      });
+      await user.type(nameInput, "X");
+      await settleNudge();
+      expect(
+        screen.getByTestId("text-saved-view-self-nudge"),
+      ).toHaveAttribute("data-self-idle", "0");
+
+      // Chunk 2 (90s) → share-toggle pair (off → on) so the scope
+      // ends shared again (the nudge is gated on shared scope).
+      // Each toggle bumps `lastActivityRef` via the saveViewShared
+      // dep on the activity useEffect.
+      await act(async () => {
+        vi.advanceTimersByTime(90_000);
+      });
+      await user.click(shareToggle);
+      await user.click(shareToggle);
+      await settleNudge();
+      expect(
+        screen.getByTestId("text-saved-view-self-nudge"),
+      ).toHaveAttribute("data-self-idle", "0");
+
+      // Chunk 3 (90s) → another keystroke. Total elapsed since
+      // dialog-open is now well past the 2m threshold, but the
+      // nudge must still be the active form because the editor
+      // has been bumping `lastActivityRef` between every chunk.
+      await act(async () => {
+        vi.advanceTimersByTime(90_000);
+      });
+      await user.type(nameInput, "Y");
+      await settleNudge();
+      const finalNudge = screen.getByTestId("text-saved-view-self-nudge");
+      expect(finalNudge).toHaveAttribute("data-self-idle", "0");
+      expect(finalNudge.textContent ?? "").toMatch(
+        /You've been editing this view/,
+      );
+      expect(finalNudge.textContent ?? "").not.toMatch(
+        /Others now see you as idle/,
+      );
+    } finally {
+      window.localStorage.clear();
+      window.history.replaceState(null, "", "/");
+    }
+  });
 });
 
 // ── Task #498 ────────────────────────────────────────────────────────
