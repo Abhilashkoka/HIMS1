@@ -1,4 +1,4 @@
-import { pgTable, text, serial, timestamp, varchar, integer } from "drizzle-orm/pg-core";
+import { pgTable, text, serial, timestamp, varchar, integer, boolean } from "drizzle-orm/pg-core";
 import { createInsertSchema } from "drizzle-zod";
 import { z } from "zod/v4";
 
@@ -23,6 +23,10 @@ export const patientsTable = pgTable("patients", {
   insuranceId: varchar("insurance_id", { length: 50 }),
   status: varchar("status", { length: 20 }).notNull().default("active"),
   registrationBranchId: integer("registration_branch_id"),
+  preferredLanguage: varchar("preferred_language", { length: 10 }).notNull().default("en"),
+  smsConsent: boolean("sms_consent").notNull().default(true),
+  whatsappConsent: boolean("whatsapp_consent").notNull().default(true),
+  emailConsent: boolean("email_consent").notNull().default(false),
   // Task #868: distinct from `created_at` (the system insert time) so a
   // patient migrated from a legacy system can carry their original
   // registration moment forward. New rows default to NOW(); historical

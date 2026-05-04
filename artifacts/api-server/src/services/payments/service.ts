@@ -494,6 +494,24 @@ async function applyWebhookToIntent(intentId: number, gateway: PaymentGateway, e
         console.error("[Payments] vc_appointment paid hook failed:", e);
       }
     }
+    // Task #923 — notify the patient that their stuck payment succeeded,
+    // but only when this is a reconciler-originated transition (the patient
+    // likely closed the browser). Real webhooks during an active checkout
+    // are visible in the PaymentReturn polling UI and don't need a push.
+    // Best-effort: a failure here MUST NOT roll back the captured payment.
+    const isReconciled = (event.raw as Record<string, unknown> | null)?.reconciled === true;
+    if (isReconciled) {
+      try {
+        const { notifyPatientOfReconciledPayment } = await import("./payment-notification");
+        await notifyPatientOfReconciledPayment(
+          { ...intent, status: "succeeded" },
+          "succeeded",
+        );
+      } catch (e) {
+        // eslint-disable-next-line no-console
+        console.error("[Payments] patient payment notification (succeeded) failed:", e);
+      }
+    }
   } else if (event.eventType.endsWith(".failed")) {
     await db
       .update(paymentIntentsTable)
@@ -513,6 +531,23 @@ async function applyWebhookToIntent(intentId: number, gateway: PaymentGateway, e
       } catch (e) {
         // eslint-disable-next-line no-console
         console.error("[Payments] vc_appointment release hook failed:", e);
+      }
+    }
+    // Task #923 — notify the patient that their stuck payment failed,
+    // but only when this is a reconciler-originated transition. Real
+    // webhook failures are visible to the patient on the return page.
+    // Best-effort: a failure here MUST NOT break webhook processing.
+    const isReconciledFail = (event.raw as Record<string, unknown> | null)?.reconciled === true;
+    if (isReconciledFail) {
+      try {
+        const { notifyPatientOfReconciledPayment } = await import("./payment-notification");
+        await notifyPatientOfReconciledPayment(
+          { ...intent, status: "failed", failureReason: event.failureReason ?? "Gateway reported failure" },
+          "failed",
+        );
+      } catch (e) {
+        // eslint-disable-next-line no-console
+        console.error("[Payments] patient payment notification (failed) failed:", e);
       }
     }
   } else if (event.eventType.startsWith("refund.") && event.gatewayRefundId) {

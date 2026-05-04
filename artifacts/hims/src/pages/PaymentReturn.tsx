@@ -202,9 +202,10 @@ export default function PaymentReturn({ expected }: { expected: "success" | "fai
               </p>
               <p className="text-muted-foreground text-sm">
                 It's safe to close this page — our system will keep
-                checking with the gateway in the background and the
-                payment will appear in your billing history once the
-                bank confirms the outcome.
+                checking with the gateway in the background. Once the
+                bank confirms the outcome, we'll send you a notification
+                via SMS or email so you don't have to wait here. The
+                payment will also appear in your billing history.
               </p>
             </div>
           ) : outcome === "pending" ? (
