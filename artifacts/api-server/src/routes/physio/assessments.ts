@@ -229,7 +229,38 @@ router.get(
 );
 
 // ── PUT /assessments/:id ─────────────────────────────────────────
-const updateBody = createBody.partial().extend({});
+const updateBody = z
+  .object({
+    episodeId: z.number().int().positive().optional(),
+    assessmentType: z.enum(ASSESSMENT_TYPES).optional(),
+    chiefComplaint: z.string().nullable().optional(),
+    onsetDate: z.string().nullable().optional(),
+    onsetType: z.enum(ONSET_TYPES).nullable().optional(),
+    durationWeeks: z.number().int().min(0).nullable().optional(),
+    painScoreNrs: z.number().int().min(0).max(10).nullable().optional(),
+    bodyChartData: z.unknown().nullable().optional(),
+    aggravatingFactors: z.string().nullable().optional(),
+    easingFactors: z.string().nullable().optional(),
+    previousEpisodes: z.boolean().nullable().optional(),
+    previousPhysio: z.boolean().nullable().optional(),
+    previousPhysioOutcome: z.string().nullable().optional(),
+    redFlags: z.unknown().nullable().optional(),
+    yellowFlags: z.unknown().nullable().optional(),
+    posturalFindings: z.string().nullable().optional(),
+    gaitFindings: z.string().nullable().optional(),
+    romMeasurements: z.unknown().nullable().optional(),
+    strengthTesting: z.unknown().nullable().optional(),
+    specialTests: z.unknown().nullable().optional(),
+    neurologicalFindings: z.unknown().nullable().optional(),
+    functionalScores: z.unknown().nullable().optional(),
+    clinicalImpression: z.string().nullable().optional(),
+    physioDiagnosis: z.string().nullable().optional(),
+    icd10Suggestion: z.string().max(20).nullable().optional(),
+    precautions: z.string().nullable().optional(),
+    contraindications: z.string().nullable().optional(),
+    physioId: z.number().int().positive().nullable().optional(),
+  })
+  .strict();
 
 router.put(
   "/physio/assessments/:id",

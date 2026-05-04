@@ -170,6 +170,7 @@ export default function PhysioInitialAssessment() {
   const [aiLoading, setAiLoading] = useState(false);
   const [aiSuggestedTests, setAiSuggestedTests] = useState<string[]>([]);
   const [aiDiagnosisSuggestions, setAiDiagnosisSuggestions] = useState<string[]>([]);
+  const [aiDiagnosisLabels, setAiDiagnosisLabels] = useState<Record<string, string>>({});
   const [aiMeta, setAiMeta] = useState<{ modelUsed?: string; source?: string; latencyMs?: number }>({});
 
   const toggleSection = useCallback((key: SectionKey) => {
@@ -243,30 +244,61 @@ export default function PhysioInitialAssessment() {
 
   const buildPayload = () => {
     const p: Record<string, unknown> = { episodeId, assessmentType: form.assessmentType };
-    if (form.chiefComplaint) p.chiefComplaint = form.chiefComplaint;
-    if (form.onsetDate) p.onsetDate = form.onsetDate;
-    if (form.onsetType) p.onsetType = form.onsetType;
-    if (form.durationWeeks) p.durationWeeks = Number(form.durationWeeks);
-    if (form.painScoreNrs) p.painScoreNrs = Number(form.painScoreNrs);
-    if (bodyChartData.length > 0) p.bodyChartData = bodyChartData;
-    if (form.aggravatingFactors) p.aggravatingFactors = form.aggravatingFactors;
-    if (form.easingFactors) p.easingFactors = form.easingFactors;
-    if (form.previousEpisodes) p.previousEpisodes = true;
-    if (form.previousPhysio) p.previousPhysio = true;
-    if (form.previousPhysioOutcome) p.previousPhysioOutcome = form.previousPhysioOutcome;
-    if (redFlags.size > 0) p.redFlags = Array.from(redFlags);
-    if (yellowFlags.size > 0) p.yellowFlags = Array.from(yellowFlags);
-    if (form.posturalFindings) p.posturalFindings = form.posturalFindings;
-    if (form.gaitFindings) p.gaitFindings = form.gaitFindings;
-    if (romEntries.some((r) => r.activeRom !== null || r.passiveRom !== null)) p.romMeasurements = romEntries;
-    if (strengthEntries.some((s) => s.grade !== null)) p.strengthTesting = strengthEntries;
-    if (specialTests.some((s) => s.result !== "not_performed")) p.specialTests = specialTests;
-    if (outcomeScores.length > 0) p.functionalScores = outcomeScores;
-    if (form.clinicalImpression) p.clinicalImpression = form.clinicalImpression;
-    if (form.physioDiagnosis) p.physioDiagnosis = form.physioDiagnosis;
-    if (form.icd10Suggestion) p.icd10Suggestion = form.icd10Suggestion;
-    if (form.precautions) p.precautions = form.precautions;
-    if (form.contraindications) p.contraindications = form.contraindications;
+
+    const strOrNull = (v: string) => v || null;
+    const numOrNull = (v: string) => (v ? Number(v) : null);
+
+    if (isEdit) {
+      p.chiefComplaint = strOrNull(form.chiefComplaint);
+      p.onsetDate = strOrNull(form.onsetDate);
+      p.onsetType = strOrNull(form.onsetType);
+      p.durationWeeks = numOrNull(form.durationWeeks);
+      p.painScoreNrs = numOrNull(form.painScoreNrs);
+      p.bodyChartData = bodyChartData.length > 0 ? bodyChartData : [];
+      p.aggravatingFactors = strOrNull(form.aggravatingFactors);
+      p.easingFactors = strOrNull(form.easingFactors);
+      p.previousEpisodes = form.previousEpisodes;
+      p.previousPhysio = form.previousPhysio;
+      p.previousPhysioOutcome = strOrNull(form.previousPhysioOutcome);
+      p.redFlags = Array.from(redFlags);
+      p.yellowFlags = Array.from(yellowFlags);
+      p.posturalFindings = strOrNull(form.posturalFindings);
+      p.gaitFindings = strOrNull(form.gaitFindings);
+      p.romMeasurements = romEntries;
+      p.strengthTesting = strengthEntries;
+      p.specialTests = specialTests;
+      p.functionalScores = outcomeScores;
+      p.clinicalImpression = strOrNull(form.clinicalImpression);
+      p.physioDiagnosis = strOrNull(form.physioDiagnosis);
+      p.icd10Suggestion = strOrNull(form.icd10Suggestion);
+      p.precautions = strOrNull(form.precautions);
+      p.contraindications = strOrNull(form.contraindications);
+    } else {
+      if (form.chiefComplaint) p.chiefComplaint = form.chiefComplaint;
+      if (form.onsetDate) p.onsetDate = form.onsetDate;
+      if (form.onsetType) p.onsetType = form.onsetType;
+      if (form.durationWeeks) p.durationWeeks = Number(form.durationWeeks);
+      if (form.painScoreNrs) p.painScoreNrs = Number(form.painScoreNrs);
+      if (bodyChartData.length > 0) p.bodyChartData = bodyChartData;
+      if (form.aggravatingFactors) p.aggravatingFactors = form.aggravatingFactors;
+      if (form.easingFactors) p.easingFactors = form.easingFactors;
+      if (form.previousEpisodes) p.previousEpisodes = true;
+      if (form.previousPhysio) p.previousPhysio = true;
+      if (form.previousPhysioOutcome) p.previousPhysioOutcome = form.previousPhysioOutcome;
+      if (redFlags.size > 0) p.redFlags = Array.from(redFlags);
+      if (yellowFlags.size > 0) p.yellowFlags = Array.from(yellowFlags);
+      if (form.posturalFindings) p.posturalFindings = form.posturalFindings;
+      if (form.gaitFindings) p.gaitFindings = form.gaitFindings;
+      if (romEntries.some((r) => r.activeRom !== null || r.passiveRom !== null)) p.romMeasurements = romEntries;
+      if (strengthEntries.some((s) => s.grade !== null)) p.strengthTesting = strengthEntries;
+      if (specialTests.some((s) => s.result !== "not_performed")) p.specialTests = specialTests;
+      if (outcomeScores.length > 0) p.functionalScores = outcomeScores;
+      if (form.clinicalImpression) p.clinicalImpression = form.clinicalImpression;
+      if (form.physioDiagnosis) p.physioDiagnosis = form.physioDiagnosis;
+      if (form.icd10Suggestion) p.icd10Suggestion = form.icd10Suggestion;
+      if (form.precautions) p.precautions = form.precautions;
+      if (form.contraindications) p.contraindications = form.contraindications;
+    }
     return p;
   };
 
@@ -318,7 +350,12 @@ export default function PhysioInitialAssessment() {
       });
       setAiSuggestedTests(result.data.special_tests ?? []);
       const icd = result.data.icd10_suggestion;
-      setAiDiagnosisSuggestions(icd ? [`${icd.code} — ${icd.description}`] : []);
+      if (icd) {
+        setAiDiagnosisSuggestions([icd.code]);
+        setAiDiagnosisLabels({ [icd.code]: icd.description });
+      } else {
+        setAiDiagnosisSuggestions([]);
+      }
       setAiMeta({ modelUsed: result.modelUsed, source: result.source, latencyMs: result.latencyMs });
       if (!openSections.has("ai")) {
         setOpenSections((prev) => new Set([...prev, "ai"]));
@@ -798,14 +835,14 @@ export default function PhysioInitialAssessment() {
               />
               {aiDiagnosisSuggestions.length > 0 && !isReadOnly && (
                 <div className="mt-1 flex flex-wrap gap-1">
-                  {aiDiagnosisSuggestions.map((s) => (
+                  {aiDiagnosisSuggestions.map((code) => (
                     <button
-                      key={s}
+                      key={code}
                       type="button"
-                      onClick={() => setForm({ ...form, icd10Suggestion: s })}
+                      onClick={() => setForm({ ...form, icd10Suggestion: code })}
                       className="text-[10px] px-1.5 py-0.5 rounded bg-indigo-100 text-indigo-700 hover:bg-indigo-200"
                     >
-                      {s}
+                      {code}{aiDiagnosisLabels[code] ? ` — ${aiDiagnosisLabels[code]}` : ""}
                     </button>
                   ))}
                 </div>
@@ -867,9 +904,9 @@ export default function PhysioInitialAssessment() {
                     <div>
                       <p className="text-xs font-medium mb-1">Diagnosis / ICD-10 suggestions:</p>
                       <div className="flex flex-wrap gap-1">
-                        {aiDiagnosisSuggestions.map((d) => (
-                          <span key={d} className="text-xs px-2 py-0.5 rounded-full bg-indigo-100 text-indigo-700">
-                            {d}
+                        {aiDiagnosisSuggestions.map((code) => (
+                          <span key={code} className="text-xs px-2 py-0.5 rounded-full bg-indigo-100 text-indigo-700">
+                            {code}{aiDiagnosisLabels[code] ? ` — ${aiDiagnosisLabels[code]}` : ""}
                           </span>
                         ))}
                       </div>
