@@ -236,12 +236,13 @@ function renderPage() {
 }
 
 async function waitForFirstPage() {
-  // The first page renders rows 1–50; assert on the last one so we
-  // know the table is fully populated before continuing. The 8s ceiling
-  // (up from 4s) gives slow CI runs comfortable headroom while still
-  // being tight enough that a real regression in the first-page fetch
-  // surfaces as a failed test rather than hanging the suite.
-  await screen.findByTestId("health-row-50", undefined, { timeout: 8000 });
+  await waitFor(
+    () => {
+      const rows = screen.getAllByTestId(/^health-row-/);
+      expect(rows).toHaveLength(PAGE_SIZE);
+    },
+    { timeout: 4000 },
+  );
 }
 
 describe("Task #628: Customer Health pagination", () => {
