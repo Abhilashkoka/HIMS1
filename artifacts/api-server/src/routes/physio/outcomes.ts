@@ -34,7 +34,8 @@ import { branchScopeWhere, resolveRequestBranchScope } from "../../lib/branch-sc
 const router = Router();
 
 const SCORE_NAMES = [
-  "NPRS", "KOOS", "OKS", "DASH", "NDI", "ODI", "LEFS", "TUG", "BBS", "other",
+  "NPRS", "KOOS", "OKS", "DASH", "NDI", "ODI", "LEFS", "TUG", "BBS",
+  "HOOS", "WOMAC", "Barthel", "MAS", "PSFS", "other",
 ] as const;
 const MEASUREMENT_POINTS = [
   "baseline", "week_2", "week_4", "mid_treatment", "discharge",
