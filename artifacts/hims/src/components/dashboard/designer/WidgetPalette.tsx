@@ -240,6 +240,26 @@ export default function WidgetPalette({
       ? `Drop position column ${kbDropPos.x + 1}, row ${kbDropPos.y + 1}`
       : undefined;
 
+  const handleQuickAdd = (item: any) => {
+    const w = item.default_width || 4;
+    const h = item.default_height || 2;
+    const initialY = getInitialDropY ? getInitialDropY() : 0;
+    onKeyboardAdd?.(item, { x: 0, y: initialY, w, h });
+    setAnnouncement(`Added ${item.widget_name} at column 1, row ${initialY + 1}.`);
+    setKbGrabbedKey(null);
+    setKbDropPos(null);
+  };
+
+  const handleAiSuggestionKeyDown = (e: React.KeyboardEvent<HTMLDivElement>, item: any) => {
+    if (e.key === "Enter" && kbGrabbedKey === null) {
+      e.preventDefault();
+      e.stopPropagation();
+      handleQuickAdd(item);
+      return;
+    }
+    handleItemKeyDown(e, item);
+  };
+
   return (
     <div data-palette-root className="w-64 flex-shrink-0 h-full flex flex-col bg-gray-50 border-r border-gray-200 overflow-hidden">
       <div
@@ -295,14 +315,14 @@ export default function WidgetPalette({
                       e.dataTransfer.effectAllowed = "copy";
                       onDragStart?.(item);
                     }}
-                    onKeyDown={(e) => handleItemKeyDown(e, item)}
+                    onKeyDown={(e) => handleAiSuggestionKeyDown(e, item)}
                     className={`flex items-center gap-2 bg-white rounded-lg p-1.5 border cursor-grab hover:border-purple-300 transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-purple-500 ${
                       isGrabbed ? "border-purple-500 ring-2 ring-purple-500" : "border-purple-100"
                     }`}
                     aria-label={
                       isGrabbed
                         ? `AI suggestion ${i + 1}: ${item.widget_name}.${reasonText ? ` Reason: ${reasonText}.` : ""} Picked up.${dropPosLabel ? ` ${dropPosLabel}.` : ""} Use arrow keys to move, Space or Enter to drop, Escape to cancel.`
-                        : `AI suggestion ${i + 1}: ${item.widget_name}.${reasonText ? ` Reason: ${reasonText}.` : ""} Press Space to pick up and add to the dashboard.`
+                        : `AI suggestion ${i + 1}: ${item.widget_name}.${reasonText ? ` Reason: ${reasonText}.` : ""} Press Enter to add now, or Space to pick up and position.`
                     }
                     aria-pressed={isGrabbed}
                     aria-roledescription="draggable widget"
@@ -320,7 +340,18 @@ export default function WidgetPalette({
                       <p className="text-[10px] font-medium text-gray-700 truncate">{item.widget_name}</p>
                       <p className="text-[9px] text-purple-500 truncate">{reasonText.slice(0, 40)}...</p>
                     </div>
-                    <span className="text-[10px] text-purple-400">#{i + 1}</span>
+                    <button
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        handleQuickAdd(item);
+                      }}
+                      className="flex-shrink-0 text-[9px] font-semibold text-purple-600 hover:text-white bg-purple-100 hover:bg-purple-600 px-1.5 py-0.5 rounded transition-colors"
+                      aria-label={`Add ${item.widget_name} to dashboard`}
+                      data-testid={`ai-suggestion-add-${item.widget_key}`}
+                      tabIndex={-1}
+                    >
+                      Add
+                    </button>
                   </div>
                 );
               })}

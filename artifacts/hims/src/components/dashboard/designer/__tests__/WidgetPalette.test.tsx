@@ -174,3 +174,56 @@ describe("WidgetPalette AI suggestion keyboard accessibility", () => {
     expect(liveRegion().textContent).toBe("");
   });
 });
+
+describe("WidgetPalette AI suggestion one-click add", () => {
+  const SUGGESTIONS = [
+    { widget_key: "kpi_revenue", reason: "Top metric for finance leads" },
+    { widget_key: "kpi_patients", reason: "Tracks daily OPD throughput" },
+  ];
+
+  it("clicking the Add button calls onKeyboardAdd at the first free slot and announces", () => {
+    const { onKeyboardAdd } = renderPalette({ aiSuggestions: SUGGESTIONS });
+    const addBtn = screen.getByTestId("ai-suggestion-add-kpi_revenue");
+    fireEvent.click(addBtn);
+    expect(onKeyboardAdd).toHaveBeenCalledTimes(1);
+    const [addedItem, position] = onKeyboardAdd.mock.calls[0];
+    expect(addedItem.widget_key).toBe("kpi_revenue");
+    expect(position).toEqual({ x: 0, y: 5, w: 4, h: 2 });
+    expect(liveRegion().textContent).toMatch(/Added Revenue KPI at column 1, row 6/i);
+  });
+
+  it("Enter key on an AI suggestion card does one-click add without entering pickup mode", () => {
+    const { onKeyboardAdd } = renderPalette({ aiSuggestions: SUGGESTIONS });
+    const card = screen.getByTestId("palette-ai-suggestion-kpi_revenue");
+    fireEvent.keyDown(card, { key: "Enter" });
+    expect(card).toHaveAttribute("aria-pressed", "false");
+    expect(onKeyboardAdd).toHaveBeenCalledTimes(1);
+    const [addedItem, position] = onKeyboardAdd.mock.calls[0];
+    expect(addedItem.widget_key).toBe("kpi_revenue");
+    expect(position).toEqual({ x: 0, y: 5, w: 4, h: 2 });
+    expect(liveRegion().textContent).toMatch(/Added Revenue KPI at column 1, row 6/i);
+  });
+
+  it("Space key still enters pickup mode on an AI suggestion card", () => {
+    const { onKeyboardAdd } = renderPalette({ aiSuggestions: SUGGESTIONS });
+    const card = screen.getByTestId("palette-ai-suggestion-kpi_revenue");
+    fireEvent.keyDown(card, { key: " " });
+    expect(card).toHaveAttribute("aria-pressed", "true");
+    expect(onKeyboardAdd).not.toHaveBeenCalled();
+    expect(liveRegion().textContent).toMatch(/Picked up Revenue KPI/i);
+  });
+
+  it("Add button has correct aria-label", () => {
+    renderPalette({ aiSuggestions: SUGGESTIONS });
+    const addBtn = screen.getByTestId("ai-suggestion-add-kpi_revenue");
+    expect(addBtn).toHaveAttribute("aria-label", "Add Revenue KPI to dashboard");
+  });
+
+  it("non-grabbed AI suggestion card aria-label mentions Enter to add and Space to pick up", () => {
+    renderPalette({ aiSuggestions: SUGGESTIONS });
+    const card = screen.getByTestId("palette-ai-suggestion-kpi_revenue");
+    const label = card.getAttribute("aria-label") || "";
+    expect(label).toMatch(/Press Enter to add now/);
+    expect(label).toMatch(/Space to pick up and position/);
+  });
+});
