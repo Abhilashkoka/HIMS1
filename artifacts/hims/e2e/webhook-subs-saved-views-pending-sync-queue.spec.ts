@@ -310,22 +310,17 @@ test("upsert: a failed save A stays queued + visible after a successful save B, 
     },
   ).not.toBe("0");
 
-  // ── Reload — queue + indicator survive ─────────────────────────
-  // Task #326's load-bearing post-reload contract is the pending
-  // sync QUEUE (LS-persisted), the inline indicator that surfaces
-  // it, and the popover row that names the still-pending op. The
-  // chip A itself is documented to drop on reload — `readSavedViewsLS`
-  // strips the `__optimistic` flag and `mergeSavedViews` then drops
-  // any local row the server doesn't echo back (see the same note
-  // in webhook-subs-saved-views-migration-retry.spec.ts) — so
-  // asserting against the chip post-reload would fight the by-design
-  // reconciliation. We assert against the queue artifacts instead,
-  // which IS what survives and what the indicator/popover surface
-  // to the admin. View B's chip is still around because B exists on
-  // the server.
+  // ── Reload — queue + indicator + chip A survive ─────────────────
+  // Task #900: the mount reconciliation now re-marks saved-view rows
+  // as __optimistic when their name+scope matches a pending upsert in
+  // the retry queue, so chip A is restored on reload — not just the
+  // indicator and popover. View B's chip is still around because B
+  // exists on the server.
   await page.reload();
   await waitToolbarReady(page);
 
+  await expect(page.getByTestId(`chip-saved-view-${VIEW_A}`))
+    .toBeVisible({ timeout: 10_000 });
   await expect(page.getByTestId(`chip-saved-view-${VIEW_B}`))
     .toBeVisible({ timeout: 10_000 });
   const indicatorAfterReload = page.getByTestId("status-saved-views-sync-failed");

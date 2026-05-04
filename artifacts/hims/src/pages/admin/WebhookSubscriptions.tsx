@@ -6409,6 +6409,50 @@ export default function WebhookSubscriptions() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [pendingSyncOps]);
 
+  // Task #900: re-mark saved-view rows as __optimistic on mount when
+  // their name+scope matches a pending upsert in the retry queue.
+  // readSavedViewsLS deliberately strips __optimistic to avoid
+  // resurrecting stale flags from crash recoveries, but that means a
+  // row whose save failed (5xx) and was queued for retry loses its
+  // __optimistic flag on reload — mergeSavedViews then drops it because
+  // the server never echoed it back. This pass restores the flag ONLY
+  // for rows that have an actual pending upsert in the queue, so the
+  // chip stays visible until the retry lands or the admin cancels it.
+  useEffect(() => {
+    setSavedViews((prev) => {
+      const upsertKeys = new Set<string>();
+      const upsertViewsByKey = new Map<string, SavedView>();
+      for (const q of pendingSyncOps) {
+        if (q.op.type === "upsert") {
+          const v = q.op.input.view;
+          const k = `${v.name}|${v.scope ?? "user"}`;
+          upsertKeys.add(k);
+          upsertViewsByKey.set(k, v);
+        }
+      }
+      if (upsertKeys.size === 0) return prev;
+      let changed = false;
+      const seen = new Set<string>();
+      const next = prev.map((v) => {
+        const k = SAVED_VIEW_KEY_OF(v);
+        seen.add(k);
+        if (upsertKeys.has(k) && !v.__optimistic) {
+          changed = true;
+          return { ...v, __optimistic: true };
+        }
+        return v;
+      });
+      for (const [k, v] of upsertViewsByKey) {
+        if (!seen.has(k)) {
+          changed = true;
+          next.push({ ...v, __optimistic: true });
+        }
+      }
+      return changed ? next : prev;
+    });
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
   // Belt-and-braces reconciliation on mount (Task #326): if a previous
   // session crashed mid-mutation and left a savedView with an
   // __optimistic flag in localStorage but its corresponding upsert op
