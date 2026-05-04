@@ -1,0 +1,573 @@
+import { test, expect, type Page, type BrowserContext } from "@playwright/test";
+import { login } from "./_helpers/auth";
+import { pool } from "@workspace/db";
+
+// Task #891 — multi-tab stress test for the per-admin Default-view
+// collision dialog (extends Task #382's two-tab coverage).
+//
+// Scenario 1: three tabs hydrate from the same seed, tab A wins the
+// race, tabs B and C both hold stale watermarks. Tab B resolves with
+// "Keep mine" which re-issues the PUT with the fresh watermark from
+// the 409 response. Tab C then saves — its watermark is still the
+// original seed, so it gets ANOTHER 409 (this time the server's
+// current row is B's write, not A's). Tab C resolves with "Keep mine"
+// too. After each resolution the chip's `data-set-suffix` must reflect
+// the latest writer's `deviceLabel`, proving the resolver re-reads
+// the watermark from the live 409 response each time instead of
+// caching the original seed watermark.
+//
+// Scenario 2: network latency on tab A's PUT so tab B's PUT lands
+// first, flipping the "winner" identity. Tab A then resolves, followed
+// by tab C using "Use theirs" to confirm the chip adopts the latest
+// writer's deviceLabel without issuing a new write.
+
+const TAG = `whdvs${Math.random().toString(36).slice(2, 8)}`;
+const PASSWORD = "TestPass123!";
+const PASSWORD_HASH =
+  "$2b$10$0FpmDB1apI37.wJbL.iwT.CEjphhwtwjGAx6dpBDBA8VcFjKCxU4G";
+const USERNAME = `${TAG}-admin`;
+
+const SEED = {
+  subSort: null as null | "bytes_desc" | "bytes_asc" | "rows_desc" | "rows_asc",
+  minMb: "",
+  minRows: "",
+  subUrlQuery: "",
+  pageSize: 25,
+};
+
+const A_VALUES = {
+  subSort: "bytes_desc" as const,
+  minMb: "5",
+  minRows: "3",
+  subUrlQuery: `${TAG}-tab-a`,
+  pageSize: 50,
+};
+
+const B_VALUES = {
+  subSort: "bytes_asc" as const,
+  minMb: "9",
+  minRows: "7",
+  subUrlQuery: `${TAG}-tab-b`,
+  pageSize: 100,
+};
+
+const C_VALUES = {
+  subSort: "bytes_desc" as const,
+  minMb: "2",
+  minRows: "1",
+  subUrlQuery: `${TAG}-tab-c`,
+  pageSize: 50,
+};
+
+const UA_TAB_A =
+  "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36";
+const UA_TAB_B =
+  "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.0 Safari/605.1.15";
+const UA_TAB_C =
+  "Mozilla/5.0 (X11; Linux x86_64; rv:121.0) Gecko/20100101 Firefox/121.0";
+
+const DEVICE_LABEL_A = "Chrome on Windows";
+const DEVICE_LABEL_B = "Safari on Mac";
+const DEVICE_LABEL_C = "Firefox on Linux";
+
+const fixtures: { orgId?: number; branchId?: number; userId?: number } = {};
+
+async function q<T = any>(sql: string, params: any[] = []): Promise<T[]> {
+  const r = await pool.query(sql, params);
+  return r.rows as T[];
+}
+
+test.describe.configure({ mode: "serial" });
+
+test.beforeAll(async () => {
+  const [{ id: orgId }] = await q<{ id: number }>(
+    `INSERT INTO auth_organizations (name, short_code, is_active)
+     VALUES ($1, $2, true) RETURNING id`,
+    [`${TAG} Org`, `${TAG.slice(0, 12)}o`],
+  );
+  fixtures.orgId = orgId;
+
+  const [{ id: branchId }] = await q<{ id: number }>(
+    `INSERT INTO auth_branches (org_id, code, name, branch_type, is_active)
+     VALUES ($1, $2, $3, 'branch', true) RETURNING id`,
+    [orgId, `${TAG}-br`, `${TAG} branch`],
+  );
+  fixtures.branchId = branchId;
+
+  await q(`
+    CREATE TABLE IF NOT EXISTS webhook_subscriptions (
+      id BIGSERIAL PRIMARY KEY, org_id INTEGER NOT NULL,
+      branch_id INTEGER, url TEXT NOT NULL, secret TEXT NOT NULL,
+      event_types TEXT[] NOT NULL DEFAULT '{}',
+      active BOOLEAN NOT NULL DEFAULT true,
+      created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(), created_by INTEGER
+    );
+  `);
+  await q(`
+    CREATE TABLE IF NOT EXISTS webhook_default_views (
+      org_id        INTEGER NOT NULL,
+      user_id       INTEGER NOT NULL,
+      sub_sort      TEXT,
+      min_mb        TEXT NOT NULL DEFAULT '',
+      min_rows      TEXT NOT NULL DEFAULT '',
+      sub_url_query TEXT NOT NULL DEFAULT '',
+      page_size     INTEGER NOT NULL DEFAULT 25,
+      device_label  TEXT,
+      updated_at    TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+      PRIMARY KEY (org_id, user_id)
+    );
+  `);
+
+  const [{ id: userId }] = await q<{ id: number }>(
+    `INSERT INTO auth_users (org_id, username, password_hash, full_name, role, branch_id, is_active)
+     VALUES ($1, $2, $3, $4, 'org_admin', $5, true) RETURNING id`,
+    [orgId, USERNAME, PASSWORD_HASH, `${TAG} Admin`, branchId],
+  );
+  fixtures.userId = userId;
+
+  await q(
+    `INSERT INTO webhook_subscriptions (org_id, branch_id, url, secret, event_types, active, created_by)
+     VALUES ($1, $2, $3, $4, $5::text[], true, $6)`,
+    [
+      orgId, branchId,
+      `https://example.invalid/${TAG}-tab-a-${TAG}-tab-b-${TAG}-tab-c/hook`,
+      `whsec_${TAG}`, `{patient.created}`, userId,
+    ],
+  );
+});
+
+test.afterAll(async () => {
+  try {
+    if (fixtures.orgId) {
+      await q(
+        `DELETE FROM webhook_default_view_history WHERE org_id = $1`,
+        [fixtures.orgId],
+      ).catch(() => undefined);
+      await q(
+        `DELETE FROM webhook_default_views WHERE org_id = $1`,
+        [fixtures.orgId],
+      ).catch(() => undefined);
+      await q(
+        `DELETE FROM webhook_subscriptions WHERE org_id = $1`,
+        [fixtures.orgId],
+      ).catch(() => undefined);
+    }
+    if (fixtures.userId) {
+      await q(`DELETE FROM auth_sessions WHERE user_id = $1`, [fixtures.userId]).catch(() => undefined);
+      await q(`DELETE FROM auth_refresh_tokens WHERE user_id = $1`, [fixtures.userId]).catch(() => undefined);
+      await q(`DELETE FROM auth_users WHERE id = $1`, [fixtures.userId]);
+    }
+    if (fixtures.branchId) {
+      await q(`DELETE FROM auth_branches WHERE id = $1`, [fixtures.branchId]);
+    }
+    if (fixtures.orgId) {
+      await q(`DELETE FROM auth_organizations WHERE id = $1`, [fixtures.orgId]).catch(() => undefined);
+    }
+  } finally {
+    // pool.end() intentionally omitted: pool is a process-singleton
+    // from @workspace/db shared across every spec in the same worker.
+  }
+});
+
+async function reseedDefaultView() {
+  await q(
+    `INSERT INTO webhook_default_views
+       (org_id, user_id, sub_sort, min_mb, min_rows, sub_url_query, page_size, device_label, updated_at)
+     VALUES ($1, $2, $3, $4, $5, $6, $7, $8, NOW())
+     ON CONFLICT (org_id, user_id) DO UPDATE SET
+       sub_sort      = EXCLUDED.sub_sort,
+       min_mb        = EXCLUDED.min_mb,
+       min_rows      = EXCLUDED.min_rows,
+       sub_url_query = EXCLUDED.sub_url_query,
+       page_size     = EXCLUDED.page_size,
+       device_label  = EXCLUDED.device_label,
+       updated_at    = NOW()`,
+    [
+      fixtures.orgId,
+      fixtures.userId,
+      SEED.subSort,
+      SEED.minMb,
+      SEED.minRows,
+      SEED.subUrlQuery,
+      SEED.pageSize,
+      "Chrome on Linux",
+    ],
+  );
+  await q(
+    `DELETE FROM webhook_default_view_history WHERE org_id = $1 AND user_id = $2`,
+    [fixtures.orgId, fixtures.userId],
+  ).catch(() => undefined);
+}
+
+async function copyAuthStorage(from: Page) {
+  return from.evaluate(() => {
+    const out: Record<string, string> = {};
+    for (let i = 0; i < window.localStorage.length; i++) {
+      const k = window.localStorage.key(i);
+      if (!k) continue;
+      if (k.startsWith("hims.webhookSubs.")) continue;
+      out[k] = window.localStorage.getItem(k) ?? "";
+    }
+    return out;
+  });
+}
+
+async function seedAuthStorage(target: Page, entries: Record<string, string>) {
+  await target.addInitScript((e) => {
+    for (const [k, v] of Object.entries(e)) {
+      try { window.localStorage.setItem(k, v); } catch { /* ignore */ }
+    }
+  }, entries);
+}
+
+async function waitForDefaultChipHydrated(page: Page) {
+  await expect(page.getByTestId("button-set-default-view"))
+    .toBeVisible({ timeout: 15_000 });
+  const chip = page.getByTestId("chip-default-view");
+  await expect(chip).toBeVisible({ timeout: 10_000 });
+  await expect(chip).toHaveAttribute(
+    "data-set-suffix",
+    /^Set .+ from .+$/,
+    { timeout: 10_000 },
+  );
+}
+
+async function setStorageSort(
+  page: Page,
+  target: "bytes_desc" | "bytes_asc",
+) {
+  const sortBtn = page.getByTestId("button-sort-webhook-storage");
+  await expect(sortBtn).toBeVisible({ timeout: 15_000 });
+  for (let i = 0; i < 5; i++) {
+    const current = await sortBtn.getAttribute("data-sort");
+    if (current === target) break;
+    await sortBtn.click();
+  }
+  await expect(sortBtn).toHaveAttribute("data-sort", target);
+}
+
+async function applyBundleToToolbar(
+  page: Page,
+  bundle: {
+    subSort: "bytes_desc" | "bytes_asc";
+    minMb: string;
+    minRows: string;
+    subUrlQuery: string;
+    pageSize: number;
+  },
+) {
+  await setStorageSort(page, bundle.subSort);
+  const pageSizeSel = page.getByTestId("select-subs-page-size");
+  await expect(pageSizeSel).toBeVisible({ timeout: 10_000 });
+  await pageSizeSel.selectOption(String(bundle.pageSize));
+  await page.getByTestId("input-filter-sub-url").fill(bundle.subUrlQuery);
+  await page.getByTestId("input-filter-min-mb").fill(bundle.minMb);
+  await page.getByTestId("input-filter-min-rows").fill(bundle.minRows);
+}
+
+async function clickUpdateDefault(page: Page): Promise<number> {
+  const putResp = page.waitForResponse(
+    (r) =>
+      r.url().includes("/public-api/webhooks/default-view")
+      && !r.url().includes("/history")
+      && r.request().method() === "PUT",
+    { timeout: 10_000 },
+  );
+  await page.getByTestId("button-set-default-view").click();
+  return (await putResp).status();
+}
+
+async function spawnTab(
+  browser: import("@playwright/test").Browser,
+  loginPage: Page,
+  loginCtx: BrowserContext,
+  userAgent: string,
+): Promise<{ ctx: BrowserContext; page: Page }> {
+  const ctx = await browser.newContext({ userAgent });
+  await ctx.addCookies(await loginCtx.cookies());
+  const p = await ctx.newPage();
+  await seedAuthStorage(p, await copyAuthStorage(loginPage));
+  await p.goto("/admin/webhooks");
+  await waitForDefaultChipHydrated(p);
+  return { ctx, page: p };
+}
+
+test("3 concurrent tabs: only the first PUT wins, losers get cascading 409s, chip tracks deviceLabel through each resolution", async ({ page, context, browser }) => {
+  await reseedDefaultView();
+
+  await login(page, { username: USERNAME, password: PASSWORD });
+  await page.goto("/admin/webhooks");
+  await waitForDefaultChipHydrated(page);
+
+  const { ctx: ctxA, page: tabA } = await spawnTab(browser, page, context, UA_TAB_A);
+  const { ctx: ctxB, page: tabB } = await spawnTab(browser, page, context, UA_TAB_B);
+  const { ctx: ctxC, page: tabC } = await spawnTab(browser, page, context, UA_TAB_C);
+
+  // ── Tab A applies its bundle and saves first ────────────────────────
+  await applyBundleToToolbar(tabA, A_VALUES);
+  const aStatus = await clickUpdateDefault(tabA);
+  expect(aStatus).toBe(200);
+
+  await expect
+    .poll(
+      async () => {
+        const r = await q<{ device_label: string | null }>(
+          `SELECT device_label FROM webhook_default_views WHERE user_id = $1`,
+          [fixtures.userId],
+        );
+        return r[0]?.device_label;
+      },
+      { timeout: 5_000 },
+    )
+    .toBe(DEVICE_LABEL_A);
+
+  await expect(tabA.getByTestId("chip-default-view")).toHaveAttribute(
+    "data-set-suffix",
+    new RegExp(`from ${DEVICE_LABEL_A}$`),
+    { timeout: 10_000 },
+  );
+
+  // ── Tab B: stale watermark → 409 → "Keep mine" ─────────────────────
+  await applyBundleToToolbar(tabB, B_VALUES);
+  const bStatus = await clickUpdateDefault(tabB);
+  expect(bStatus).toBe(409);
+
+  const conflictDialogB = tabB.getByTestId("dialog-default-view-conflict");
+  await expect(conflictDialogB).toBeVisible({ timeout: 10_000 });
+
+  await tabB.getByTestId("button-default-view-conflict-keep-mine").click();
+  await expect(conflictDialogB).toBeHidden({ timeout: 5_000 });
+
+  await expect
+    .poll(
+      async () => {
+        const r = await q<{ device_label: string | null }>(
+          `SELECT device_label FROM webhook_default_views WHERE user_id = $1`,
+          [fixtures.userId],
+        );
+        return r[0]?.device_label;
+      },
+      { timeout: 10_000 },
+    )
+    .toBe(DEVICE_LABEL_B);
+
+  await expect(tabB.getByTestId("chip-default-view")).toHaveAttribute(
+    "data-set-suffix",
+    new RegExp(`from ${DEVICE_LABEL_B}$`),
+    { timeout: 10_000 },
+  );
+
+  // ── Tab C: doubly-stale watermark → 409 → "Keep mine" ──────────────
+  // Tab C's watermark is from the original seed (before A or B wrote).
+  // The 409 response's `current` now contains B's write. The resolver
+  // must re-read the watermark from THIS 409 response — if it caches
+  // the seed watermark or A's watermark the retry will fail.
+  await applyBundleToToolbar(tabC, C_VALUES);
+  const cStatus = await clickUpdateDefault(tabC);
+  expect(cStatus).toBe(409);
+
+  const conflictDialogC = tabC.getByTestId("dialog-default-view-conflict");
+  await expect(conflictDialogC).toBeVisible({ timeout: 10_000 });
+
+  await tabC.getByTestId("button-default-view-conflict-keep-mine").click();
+  await expect(conflictDialogC).toBeHidden({ timeout: 5_000 });
+
+  await expect
+    .poll(
+      async () => {
+        const r = await q<{ device_label: string | null }>(
+          `SELECT device_label FROM webhook_default_views WHERE user_id = $1`,
+          [fixtures.userId],
+        );
+        return r[0]?.device_label;
+      },
+      { timeout: 10_000 },
+    )
+    .toBe(DEVICE_LABEL_C);
+
+  await expect(tabC.getByTestId("chip-default-view")).toHaveAttribute(
+    "data-set-suffix",
+    new RegExp(`from ${DEVICE_LABEL_C}$`),
+    { timeout: 10_000 },
+  );
+
+  // ── Final DB assertion: C's values won the last round ───────────────
+  const dbRow = await q<{
+    sub_sort: string | null;
+    min_mb: string;
+    min_rows: string;
+    sub_url_query: string;
+    page_size: number;
+    device_label: string | null;
+  }>(
+    `SELECT sub_sort, min_mb, min_rows, sub_url_query, page_size, device_label
+     FROM webhook_default_views WHERE user_id = $1`,
+    [fixtures.userId],
+  );
+  expect(dbRow).toHaveLength(1);
+  expect(dbRow[0]).toMatchObject({
+    sub_sort: C_VALUES.subSort,
+    min_mb: C_VALUES.minMb,
+    min_rows: C_VALUES.minRows,
+    sub_url_query: C_VALUES.subUrlQuery,
+    page_size: C_VALUES.pageSize,
+    device_label: DEVICE_LABEL_C,
+  });
+
+  await ctxA.close();
+  await ctxB.close();
+  await ctxC.close();
+});
+
+test("network latency on Tab A flips winner: delayed PUT loses to Tab B, third tab cascades correctly", async ({ page, context, browser }) => {
+  await reseedDefaultView();
+
+  await login(page, { username: USERNAME, password: PASSWORD });
+  await page.goto("/admin/webhooks");
+  await waitForDefaultChipHydrated(page);
+
+  const { ctx: ctxA, page: tabA } = await spawnTab(browser, page, context, UA_TAB_A);
+  const { ctx: ctxB, page: tabB } = await spawnTab(browser, page, context, UA_TAB_B);
+  const { ctx: ctxC, page: tabC } = await spawnTab(browser, page, context, UA_TAB_C);
+
+  // Apply bundles on A and B before firing any PUTs so both hold the
+  // same seed watermark when the race starts.
+  await applyBundleToToolbar(tabA, A_VALUES);
+  await applyBundleToToolbar(tabB, B_VALUES);
+
+  // ── Gate Tab A's PUT so Tab B's lands first ─────────────────────────
+  let releasePut: (() => void) | null = null;
+  const putGate = new Promise<void>((resolve) => {
+    releasePut = resolve;
+  });
+
+  await tabA.route(
+    (url) =>
+      url.pathname.includes("/public-api/webhooks/default-view")
+      && !url.pathname.includes("/history"),
+    async (route) => {
+      if (route.request().method() === "PUT") {
+        await putGate;
+        await route.continue();
+      } else {
+        await route.continue();
+      }
+    },
+  );
+
+  const aPutPromise = clickUpdateDefault(tabA);
+
+  // Brief pause so Tab A's request is in flight (held by the gate).
+  await tabA.waitForTimeout(300);
+
+  // Tab B fires while A is still held — B's PUT arrives first.
+  const bStatus = await clickUpdateDefault(tabB);
+  expect(bStatus).toBe(200);
+
+  await expect
+    .poll(
+      async () => {
+        const r = await q<{ device_label: string | null }>(
+          `SELECT device_label FROM webhook_default_views WHERE user_id = $1`,
+          [fixtures.userId],
+        );
+        return r[0]?.device_label;
+      },
+      { timeout: 5_000 },
+    )
+    .toBe(DEVICE_LABEL_B);
+
+  // ── Release Tab A's PUT — it now races against B's already-committed
+  // write and must get a 409 because the seed watermark no longer
+  // matches.
+  releasePut!();
+
+  const aStatus = await aPutPromise;
+  expect(aStatus).toBe(409);
+
+  await tabA.unroute(
+    (url) =>
+      url.pathname.includes("/public-api/webhooks/default-view")
+      && !url.pathname.includes("/history"),
+  );
+
+  const conflictDialogA = tabA.getByTestId("dialog-default-view-conflict");
+  await expect(conflictDialogA).toBeVisible({ timeout: 10_000 });
+
+  // Tab A resolves with "Keep mine" — overwrites B's winning row.
+  await tabA.getByTestId("button-default-view-conflict-keep-mine").click();
+  await expect(conflictDialogA).toBeHidden({ timeout: 5_000 });
+
+  await expect
+    .poll(
+      async () => {
+        const r = await q<{ device_label: string | null }>(
+          `SELECT device_label FROM webhook_default_views WHERE user_id = $1`,
+          [fixtures.userId],
+        );
+        return r[0]?.device_label;
+      },
+      { timeout: 10_000 },
+    )
+    .toBe(DEVICE_LABEL_A);
+
+  await expect(tabA.getByTestId("chip-default-view")).toHaveAttribute(
+    "data-set-suffix",
+    new RegExp(`from ${DEVICE_LABEL_A}$`),
+    { timeout: 10_000 },
+  );
+
+  // ── Tab C: stale watermark → 409 → "Use theirs" ────────────────────
+  // Exercises the "Use theirs" resolver on the third tab to prove it
+  // adopts the latest writer's deviceLabel without issuing a new PUT.
+  await applyBundleToToolbar(tabC, C_VALUES);
+  const cStatus = await clickUpdateDefault(tabC);
+  expect(cStatus).toBe(409);
+
+  const conflictDialogC = tabC.getByTestId("dialog-default-view-conflict");
+  await expect(conflictDialogC).toBeVisible({ timeout: 10_000 });
+
+  await tabC.getByTestId("button-default-view-conflict-use-theirs").click();
+  await expect(conflictDialogC).toBeHidden({ timeout: 5_000 });
+
+  // "Use theirs" syncs the toolbar to the server's row (A's values),
+  // so `data-active` flips to "1" proving every field matched.
+  await expect(tabC.getByTestId("chip-default-view"))
+    .toHaveAttribute("data-active", "1", { timeout: 10_000 });
+
+  // The chip must show Tab A's deviceLabel — the latest writer — not
+  // the seed's "Chrome on Linux" or Tab B's label. "Use theirs" reads
+  // current.deviceLabel from the 409 payload, which is Tab A's write.
+  await expect(tabC.getByTestId("chip-default-view")).toHaveAttribute(
+    "data-set-suffix",
+    new RegExp(`from ${DEVICE_LABEL_A}$`),
+    { timeout: 10_000 },
+  );
+
+  // DB must still be A's values (Use theirs doesn't write).
+  const dbRow = await q<{
+    sub_sort: string | null;
+    min_mb: string;
+    min_rows: string;
+    sub_url_query: string;
+    page_size: number;
+    device_label: string | null;
+  }>(
+    `SELECT sub_sort, min_mb, min_rows, sub_url_query, page_size, device_label
+     FROM webhook_default_views WHERE user_id = $1`,
+    [fixtures.userId],
+  );
+  expect(dbRow).toHaveLength(1);
+  expect(dbRow[0]).toMatchObject({
+    sub_sort: A_VALUES.subSort,
+    min_mb: A_VALUES.minMb,
+    min_rows: A_VALUES.minRows,
+    sub_url_query: A_VALUES.subUrlQuery,
+    page_size: A_VALUES.pageSize,
+    device_label: DEVICE_LABEL_A,
+  });
+
+  await ctxA.close();
+  await ctxB.close();
+  await ctxC.close();
+});
