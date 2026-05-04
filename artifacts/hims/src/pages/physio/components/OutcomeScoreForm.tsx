@@ -319,11 +319,13 @@ function QuestionnaireForm({
   responses,
   onChange,
   readOnly,
+  entryIndex,
 }: {
   definition: QuestionnaireDefinition;
   responses: number[];
   onChange: (responses: number[], total: number) => void;
   readOnly?: boolean;
+  entryIndex: number;
 }) {
   const handleChange = (qIdx: number, optIdx: number) => {
     const next = [...responses];
@@ -348,7 +350,7 @@ function QuestionnaireForm({
               >
                 <input
                   type="radio"
-                  name={`q-${qIdx}`}
+                  name={`q-${entryIndex}-${qIdx}`}
                   checked={responses[qIdx] === oIdx}
                   onChange={() => handleChange(qIdx, oIdx)}
                   disabled={readOnly}
@@ -495,6 +497,7 @@ export function OutcomeScoreForm({ value, onChange, readOnly }: OutcomeScoreForm
                   responses={entry.itemResponses ?? new Array(questionnaire.items.length).fill(-1)}
                   onChange={(responses, total) => updateFromQuestionnaire(idx, responses, total)}
                   readOnly={readOnly}
+                  entryIndex={idx}
                 />
                 <div className="flex items-center gap-4 mt-1 pt-2 border-t">
                   <span className="text-xs text-muted-foreground">
