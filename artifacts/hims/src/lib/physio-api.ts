@@ -667,6 +667,9 @@ export interface PhysioAssessment {
   bodyChartData: unknown;
   aggravatingFactors: string | null;
   easingFactors: string | null;
+  previousEpisodes: boolean | null;
+  previousPhysio: boolean | null;
+  previousPhysioOutcome: string | null;
   redFlags: unknown;
   yellowFlags: unknown;
   posturalFindings: string | null;
@@ -674,12 +677,17 @@ export interface PhysioAssessment {
   romMeasurements: unknown;
   strengthTesting: unknown;
   specialTests: unknown;
+  neurologicalFindings: unknown;
   functionalScores: unknown;
   clinicalImpression: string | null;
   physioDiagnosis: string | null;
   icd10Suggestion: string | null;
+  icd10AiSuggested: unknown;
   precautions: string | null;
   contraindications: string | null;
+  aiAssessmentSummary: string | null;
+  aiSpecialTestsSuggested: unknown;
+  aiDiagnosisSuggestions: unknown;
   signedAt: string | null;
   createdAt: string;
   updatedAt: string;

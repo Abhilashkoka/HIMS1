@@ -239,18 +239,9 @@ function Field({ label, value }: { label: string; value: string }) {
 // ─── Phase 2: Assessments tab ────────────────────────────────────
 function AssessmentsTab({ episodeId }: { episodeId: number }) {
   const { toast } = useToast();
+  const [, setLocation] = useLocation();
   const [rows, setRows] = useState<PhysioAssessment[]>([]);
   const [loading, setLoading] = useState(true);
-  const [showForm, setShowForm] = useState(false);
-  const [busy, setBusy] = useState(false);
-  const [form, setForm] = useState({
-    assessmentType: "initial",
-    chiefComplaint: "",
-    painScoreNrs: "",
-    physioDiagnosis: "",
-    clinicalImpression: "",
-    precautions: "",
-  });
 
   const reload = async () => {
     setLoading(true);
@@ -265,120 +256,18 @@ function AssessmentsTab({ episodeId }: { episodeId: number }) {
   };
   useEffect(() => { void reload(); /* eslint-disable-next-line */ }, [episodeId]);
 
-  const submit = async () => {
-    setBusy(true);
-    try {
-      await physioApi.createAssessment({
-        episodeId,
-        assessmentType: form.assessmentType,
-        chiefComplaint: form.chiefComplaint || undefined,
-        painScoreNrs: form.painScoreNrs ? Number(form.painScoreNrs) : undefined,
-        physioDiagnosis: form.physioDiagnosis || undefined,
-        clinicalImpression: form.clinicalImpression || undefined,
-        precautions: form.precautions || undefined,
-      });
-      toast({ title: "Assessment created" });
-      setShowForm(false);
-      setForm({
-        assessmentType: "initial",
-        chiefComplaint: "",
-        painScoreNrs: "",
-        physioDiagnosis: "",
-        clinicalImpression: "",
-        precautions: "",
-      });
-      await reload();
-    } catch (e) {
-      toast({ title: "Create failed", description: (e as Error).message, variant: "destructive" });
-    } finally {
-      setBusy(false);
-    }
-  };
-
-  const sign = async (id: number) => {
-    try {
-      await physioApi.signAssessment(id);
-      toast({ title: "Assessment signed" });
-      await reload();
-    } catch (e) {
-      toast({ title: "Sign failed", description: (e as Error).message, variant: "destructive" });
-    }
-  };
-
   return (
     <div className="space-y-3">
       <div className="flex items-center justify-between">
         <h2 className="text-sm font-medium">Assessments</h2>
-        <Button size="sm" onClick={() => setShowForm((v) => !v)} data-testid="button-physio-assessment-new">
-          <Plus className="h-4 w-4 mr-1" /> {showForm ? "Cancel" : "New assessment"}
+        <Button
+          size="sm"
+          onClick={() => setLocation(`/physio/episodes/${episodeId}/assessment/new`)}
+          data-testid="button-physio-assessment-new"
+        >
+          <Plus className="h-4 w-4 mr-1" /> New assessment
         </Button>
       </div>
-
-      {showForm && (
-        <div className="rounded-md border bg-card p-4 space-y-3">
-          <div className="grid sm:grid-cols-2 gap-3">
-            <div>
-              <Label>Type</Label>
-              <Select value={form.assessmentType} onValueChange={(v) => setForm({ ...form, assessmentType: v })}>
-                <SelectTrigger data-testid="select-physio-assessment-type"><SelectValue /></SelectTrigger>
-                <SelectContent>
-                  <SelectItem value="initial">Initial</SelectItem>
-                  <SelectItem value="progress">Progress</SelectItem>
-                  <SelectItem value="discharge">Discharge</SelectItem>
-                </SelectContent>
-              </Select>
-            </div>
-            <div>
-              <Label>Pain score (NRS 0–10)</Label>
-              <Input
-                type="number" min={0} max={10}
-                value={form.painScoreNrs}
-                onChange={(e) => setForm({ ...form, painScoreNrs: e.target.value })}
-                data-testid="input-physio-assessment-pain"
-              />
-            </div>
-          </div>
-          <div>
-            <Label>Chief complaint</Label>
-            <Textarea
-              rows={2}
-              value={form.chiefComplaint}
-              onChange={(e) => setForm({ ...form, chiefComplaint: e.target.value })}
-              data-testid="textarea-physio-assessment-complaint"
-            />
-          </div>
-          <div>
-            <Label>Clinical impression</Label>
-            <Textarea
-              rows={2}
-              value={form.clinicalImpression}
-              onChange={(e) => setForm({ ...form, clinicalImpression: e.target.value })}
-              data-testid="textarea-physio-assessment-impression"
-            />
-          </div>
-          <div>
-            <Label>Physio diagnosis</Label>
-            <Textarea
-              rows={2}
-              value={form.physioDiagnosis}
-              onChange={(e) => setForm({ ...form, physioDiagnosis: e.target.value })}
-              data-testid="textarea-physio-assessment-diagnosis"
-            />
-          </div>
-          <div>
-            <Label>Precautions</Label>
-            <Textarea
-              rows={2}
-              value={form.precautions}
-              onChange={(e) => setForm({ ...form, precautions: e.target.value })}
-              data-testid="textarea-physio-assessment-precautions"
-            />
-          </div>
-          <Button onClick={() => void submit()} disabled={busy} data-testid="button-physio-assessment-save">
-            {busy ? "Saving…" : "Save assessment"}
-          </Button>
-        </div>
-      )}
 
       {loading ? (
         <div className="text-sm text-muted-foreground">Loading…</div>
@@ -387,7 +276,12 @@ function AssessmentsTab({ episodeId }: { episodeId: number }) {
       ) : (
         <div className="space-y-2">
           {rows.map((a) => (
-            <div key={a.id} className="rounded-md border bg-card p-3 text-sm" data-testid={`row-physio-assessment-${a.id}`}>
+            <div
+              key={a.id}
+              className="rounded-md border bg-card p-3 text-sm cursor-pointer hover:border-primary/40 transition-colors"
+              onClick={() => setLocation(`/physio/episodes/${episodeId}/assessment/${a.id}`)}
+              data-testid={`row-physio-assessment-${a.id}`}
+            >
               <div className="flex items-center justify-between">
                 <div className="flex items-center gap-2">
                   <span className="font-medium capitalize">{a.assessmentType}</span>
@@ -400,16 +294,15 @@ function AssessmentsTab({ episodeId }: { episodeId: number }) {
                     <span className="text-xs px-2 py-0.5 rounded bg-amber-100 text-amber-700">Draft</span>
                   )}
                 </div>
-                {!a.signedAt && (
-                  <Button
-                    size="sm"
-                    variant="outline"
-                    onClick={() => void sign(a.id)}
-                    data-testid={`button-physio-assessment-sign-${a.id}`}
-                  >
-                    <FileSignature className="h-4 w-4 mr-1" /> Sign
-                  </Button>
-                )}
+                <Button
+                  size="sm"
+                  variant="ghost"
+                  className="text-xs"
+                  onClick={(e) => { e.stopPropagation(); setLocation(`/physio/episodes/${episodeId}/assessment/${a.id}`); }}
+                  data-testid={`button-physio-assessment-open-${a.id}`}
+                >
+                  <FileText className="h-4 w-4 mr-1" /> {a.signedAt ? "View" : "Edit"}
+                </Button>
               </div>
               {a.chiefComplaint && <div className="mt-2"><span className="text-xs text-muted-foreground">Complaint: </span>{a.chiefComplaint}</div>}
               {a.physioDiagnosis && <div><span className="text-xs text-muted-foreground">Diagnosis: </span>{a.physioDiagnosis}</div>}

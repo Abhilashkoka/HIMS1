@@ -47,6 +47,7 @@ import PhysioReferralDetail from "@/pages/physio/PhysioReferralDetail";
 import PhysioEpisodes from "@/pages/physio/PhysioEpisodes";
 import PhysioEpisodeDetail from "@/pages/physio/PhysioEpisodeDetail";
 import PhysioReports from "@/pages/physio/PhysioReports";
+import PhysioInitialAssessment from "@/pages/physio/PhysioInitialAssessment";
 import MchDashboard from "@/pages/mch/MchDashboard";
 import MchCouples from "@/pages/mch/MchCouples";
 import MchFertilityCycles from "@/pages/mch/MchFertilityCycles";
@@ -203,6 +204,8 @@ function ProtectedRoutes() {
             <Route path="/physio/referrals" component={PhysioReferrals} />
             <Route path="/physio/referrals/:id" component={PhysioReferralDetail} />
             <Route path="/physio/episodes" component={PhysioEpisodes} />
+            <Route path="/physio/episodes/:episodeId/assessment/new" component={PhysioInitialAssessment} />
+            <Route path="/physio/episodes/:episodeId/assessment/:assessmentId" component={PhysioInitialAssessment} />
             <Route path="/physio/episodes/:id" component={PhysioEpisodeDetail} />
             <Route path="/physio/reports" component={PhysioReports} />
             <Route path="/mch" component={MchDashboard} />

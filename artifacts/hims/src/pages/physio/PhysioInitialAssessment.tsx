@@ -1,0 +1,924 @@
+import { useEffect, useState, useCallback } from "react";
+import { useParams, useLocation } from "wouter";
+import {
+  ArrowLeft,
+  FileSignature,
+  AlertTriangle,
+  ChevronDown,
+  ChevronRight,
+  Loader2,
+  Sparkles,
+  Save,
+} from "lucide-react";
+import { Button } from "@/components/ui/button";
+import { Input } from "@/components/ui/input";
+import { Label } from "@/components/ui/label";
+import { Textarea } from "@/components/ui/textarea";
+import {
+  Select,
+  SelectContent,
+  SelectItem,
+  SelectTrigger,
+  SelectValue,
+} from "@/components/ui/select";
+import { useToast } from "@/hooks/use-toast";
+import { physioApi, type PhysioAssessment } from "@/lib/physio-api";
+import { PhysioSubNav } from "./components/PhysioSubNav";
+import { AiInsightCard } from "./components/AiInsightCard";
+import { BodyChartCanvas, type PainMarker } from "./components/BodyChartCanvas";
+import { RomMeasurementTable, getDefaultRomEntries, type RomEntry } from "./components/RomMeasurementTable";
+import { StrengthTestGrid, getDefaultStrengthEntries, type StrengthEntry } from "./components/StrengthTestGrid";
+import { SpecialTestsPanel, getDefaultSpecialTests, type SpecialTestEntry } from "./components/SpecialTestsPanel";
+import { OutcomeScoreForm, type OutcomeScoreEntry } from "./components/OutcomeScoreForm";
+
+const RED_FLAGS = [
+  "Cauda equina syndrome signs",
+  "Progressive neurological deficit",
+  "Unexplained weight loss",
+  "History of cancer",
+  "Fever / systemic illness",
+  "Severe unremitting night pain",
+  "Recent significant trauma",
+  "Saddle anaesthesia",
+  "Bilateral neurological signs",
+  "Age of onset < 20 or > 55",
+];
+
+const YELLOW_FLAGS = [
+  "Belief that pain is harmful / disabling",
+  "Fear-avoidance behaviour",
+  "Low mood / social withdrawal",
+  "Expectation of passive treatment",
+  "Prolonged rest / reduced activity",
+  "Work dissatisfaction",
+  "Pending litigation / compensation claim",
+  "Overprotective family / partner",
+];
+
+interface FormState {
+  assessmentType: string;
+  chiefComplaint: string;
+  onsetDate: string;
+  onsetType: string;
+  durationWeeks: string;
+  painScoreNrs: string;
+  aggravatingFactors: string;
+  easingFactors: string;
+  previousEpisodes: boolean;
+  previousPhysio: boolean;
+  previousPhysioOutcome: string;
+  posturalFindings: string;
+  gaitFindings: string;
+  clinicalImpression: string;
+  physioDiagnosis: string;
+  icd10Suggestion: string;
+  precautions: string;
+  contraindications: string;
+}
+
+type SectionKey =
+  | "subjective"
+  | "bodyChart"
+  | "flags"
+  | "rom"
+  | "strength"
+  | "specialTests"
+  | "neuro"
+  | "outcomes"
+  | "impression"
+  | "ai";
+
+function Section({
+  id,
+  title,
+  open,
+  onToggle,
+  badge,
+  children,
+}: {
+  id: string;
+  title: string;
+  open: boolean;
+  onToggle: () => void;
+  badge?: React.ReactNode;
+  children: React.ReactNode;
+}) {
+  return (
+    <div className="rounded-lg border bg-card" data-testid={`section-${id}`}>
+      <button
+        type="button"
+        className="flex w-full items-center justify-between px-4 py-3 text-left"
+        onClick={onToggle}
+      >
+        <span className="text-sm font-semibold">{title}</span>
+        <div className="flex items-center gap-2">
+          {badge}
+          {open ? <ChevronDown className="h-4 w-4" /> : <ChevronRight className="h-4 w-4" />}
+        </div>
+      </button>
+      {open && <div className="border-t px-4 py-4 space-y-3">{children}</div>}
+    </div>
+  );
+}
+
+export default function PhysioInitialAssessment() {
+  const params = useParams<{ episodeId: string; assessmentId?: string }>();
+  const episodeId = Number(params.episodeId);
+  const assessmentId = params.assessmentId ? Number(params.assessmentId) : null;
+  const isEdit = assessmentId !== null;
+  const [, setLocation] = useLocation();
+  const { toast } = useToast();
+
+  const [form, setForm] = useState<FormState>({
+    assessmentType: "initial",
+    chiefComplaint: "",
+    onsetDate: "",
+    onsetType: "",
+    durationWeeks: "",
+    painScoreNrs: "",
+    aggravatingFactors: "",
+    easingFactors: "",
+    previousEpisodes: false,
+    previousPhysio: false,
+    previousPhysioOutcome: "",
+    posturalFindings: "",
+    gaitFindings: "",
+    clinicalImpression: "",
+    physioDiagnosis: "",
+    icd10Suggestion: "",
+    precautions: "",
+    contraindications: "",
+  });
+
+  const [bodyChartData, setBodyChartData] = useState<PainMarker[]>([]);
+  const [romEntries, setRomEntries] = useState<RomEntry[]>(getDefaultRomEntries());
+  const [strengthEntries, setStrengthEntries] = useState<StrengthEntry[]>(getDefaultStrengthEntries());
+  const [specialTests, setSpecialTests] = useState<SpecialTestEntry[]>(getDefaultSpecialTests());
+  const [outcomeScores, setOutcomeScores] = useState<OutcomeScoreEntry[]>([]);
+  const [redFlags, setRedFlags] = useState<Set<string>>(new Set());
+  const [yellowFlags, setYellowFlags] = useState<Set<string>>(new Set());
+
+  const [openSections, setOpenSections] = useState<Set<SectionKey>>(
+    new Set(["subjective", "bodyChart", "flags"]),
+  );
+  const [saving, setSaving] = useState(false);
+  const [signing, setSigning] = useState(false);
+  const [loading, setLoading] = useState(false);
+  const [existingAssessment, setExistingAssessment] = useState<PhysioAssessment | null>(null);
+  const isReadOnly = existingAssessment?.signedAt != null;
+
+  const [aiLoading, setAiLoading] = useState(false);
+  const [aiSuggestedTests, setAiSuggestedTests] = useState<string[]>([]);
+  const [aiDiagnosisSuggestions, setAiDiagnosisSuggestions] = useState<string[]>([]);
+  const [aiMeta, setAiMeta] = useState<{ modelUsed?: string; source?: string; latencyMs?: number }>({});
+
+  const toggleSection = useCallback((key: SectionKey) => {
+    setOpenSections((prev) => {
+      const next = new Set(prev);
+      if (next.has(key)) next.delete(key);
+      else next.add(key);
+      return next;
+    });
+  }, []);
+
+  const toggleRedFlag = (flag: string) => {
+    setRedFlags((prev) => {
+      const next = new Set(prev);
+      if (next.has(flag)) next.delete(flag);
+      else next.add(flag);
+      return next;
+    });
+  };
+
+  const toggleYellowFlag = (flag: string) => {
+    setYellowFlags((prev) => {
+      const next = new Set(prev);
+      if (next.has(flag)) next.delete(flag);
+      else next.add(flag);
+      return next;
+    });
+  };
+
+  useEffect(() => {
+    if (!isEdit) return;
+    setLoading(true);
+    physioApi
+      .getAssessment(assessmentId!)
+      .then((a) => {
+        setExistingAssessment(a);
+        setForm({
+          assessmentType: a.assessmentType,
+          chiefComplaint: a.chiefComplaint ?? "",
+          onsetDate: a.onsetDate ?? "",
+          onsetType: a.onsetType ?? "",
+          durationWeeks: a.durationWeeks != null ? String(a.durationWeeks) : "",
+          painScoreNrs: a.painScoreNrs != null ? String(a.painScoreNrs) : "",
+          aggravatingFactors: a.aggravatingFactors ?? "",
+          easingFactors: a.easingFactors ?? "",
+          previousEpisodes: !!a.previousEpisodes,
+          previousPhysio: !!a.previousPhysio,
+          previousPhysioOutcome: a.previousPhysioOutcome ?? "",
+          posturalFindings: a.posturalFindings ?? "",
+          gaitFindings: a.gaitFindings ?? "",
+          clinicalImpression: a.clinicalImpression ?? "",
+          physioDiagnosis: a.physioDiagnosis ?? "",
+          icd10Suggestion: a.icd10Suggestion ?? "",
+          precautions: a.precautions ?? "",
+          contraindications: a.contraindications ?? "",
+        });
+        if (Array.isArray(a.bodyChartData)) setBodyChartData(a.bodyChartData as PainMarker[]);
+        if (Array.isArray(a.romMeasurements)) setRomEntries(a.romMeasurements as RomEntry[]);
+        if (Array.isArray(a.strengthTesting)) setStrengthEntries(a.strengthTesting as StrengthEntry[]);
+        if (Array.isArray(a.specialTests)) setSpecialTests(a.specialTests as SpecialTestEntry[]);
+        if (Array.isArray(a.functionalScores)) setOutcomeScores(a.functionalScores as OutcomeScoreEntry[]);
+        if (Array.isArray(a.redFlags)) setRedFlags(new Set(a.redFlags as string[]));
+        if (Array.isArray(a.yellowFlags)) setYellowFlags(new Set(a.yellowFlags as string[]));
+      })
+      .catch((e) => {
+        toast({ title: "Could not load assessment", description: (e as Error).message, variant: "destructive" });
+      })
+      .finally(() => setLoading(false));
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [assessmentId]);
+
+  const buildPayload = () => ({
+    episodeId,
+    assessmentType: form.assessmentType,
+    chiefComplaint: form.chiefComplaint || null,
+    onsetDate: form.onsetDate || null,
+    onsetType: form.onsetType || null,
+    durationWeeks: form.durationWeeks ? Number(form.durationWeeks) : null,
+    painScoreNrs: form.painScoreNrs ? Number(form.painScoreNrs) : null,
+    bodyChartData: bodyChartData.length > 0 ? bodyChartData : null,
+    aggravatingFactors: form.aggravatingFactors || null,
+    easingFactors: form.easingFactors || null,
+    previousEpisodes: form.previousEpisodes,
+    previousPhysio: form.previousPhysio,
+    previousPhysioOutcome: form.previousPhysioOutcome || null,
+    redFlags: redFlags.size > 0 ? Array.from(redFlags) : null,
+    yellowFlags: yellowFlags.size > 0 ? Array.from(yellowFlags) : null,
+    posturalFindings: form.posturalFindings || null,
+    gaitFindings: form.gaitFindings || null,
+    romMeasurements: romEntries.some((r) => r.activeRom !== null || r.passiveRom !== null) ? romEntries : null,
+    strengthTesting: strengthEntries.some((s) => s.grade !== null) ? strengthEntries : null,
+    specialTests: specialTests.some((s) => s.result !== "not_performed") ? specialTests : null,
+    functionalScores: outcomeScores.length > 0 ? outcomeScores : null,
+    clinicalImpression: form.clinicalImpression || null,
+    physioDiagnosis: form.physioDiagnosis || null,
+    icd10Suggestion: form.icd10Suggestion || null,
+    precautions: form.precautions || null,
+    contraindications: form.contraindications || null,
+  });
+
+  const handleSave = async () => {
+    setSaving(true);
+    try {
+      if (isEdit && existingAssessment) {
+        await physioApi.updateAssessment(existingAssessment.id, buildPayload());
+        toast({ title: "Assessment updated" });
+      } else {
+        const created = await physioApi.createAssessment(buildPayload());
+        toast({ title: "Assessment created" });
+        setLocation(`/physio/episodes/${episodeId}/assessment/${created.id}`);
+      }
+    } catch (e) {
+      toast({ title: "Save failed", description: (e as Error).message, variant: "destructive" });
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const handleSign = async () => {
+    if (!existingAssessment) return;
+    setSigning(true);
+    try {
+      await physioApi.updateAssessment(existingAssessment.id, buildPayload());
+      const signed = await physioApi.signAssessment(existingAssessment.id);
+      setExistingAssessment(signed);
+      toast({ title: "Assessment signed and locked" });
+    } catch (e) {
+      toast({ title: "Sign failed", description: (e as Error).message, variant: "destructive" });
+    } finally {
+      setSigning(false);
+    }
+  };
+
+  const handleAiSuggest = async () => {
+    setAiLoading(true);
+    try {
+      const result = await physioApi.ai<{
+        special_tests?: string[];
+        outcome_measures?: string[];
+        icd10_suggestion?: { code: string; description: string };
+        red_flag_screens?: string[];
+      }>("suggestAssessmentTools", {
+        body_region: form.chiefComplaint,
+        diagnosis_text: form.physioDiagnosis || form.chiefComplaint,
+        onset_type: form.onsetType || undefined,
+      });
+      setAiSuggestedTests(result.data.special_tests ?? []);
+      const icd = result.data.icd10_suggestion;
+      setAiDiagnosisSuggestions(icd ? [`${icd.code} — ${icd.description}`] : []);
+      setAiMeta({ modelUsed: result.modelUsed, source: result.source, latencyMs: result.latencyMs });
+      if (!openSections.has("ai")) {
+        setOpenSections((prev) => new Set([...prev, "ai"]));
+      }
+      toast({ title: "AI suggestions loaded" });
+    } catch (e) {
+      toast({ title: "AI suggestion failed", description: (e as Error).message, variant: "destructive" });
+    } finally {
+      setAiLoading(false);
+    }
+  };
+
+  const isMandatoryComplete =
+    form.chiefComplaint.trim().length > 0 &&
+    form.clinicalImpression.trim().length > 0 &&
+    form.physioDiagnosis.trim().length > 0;
+
+  if (loading) {
+    return (
+      <div className="min-h-screen bg-background">
+        <PhysioSubNav />
+        <div className="max-w-5xl mx-auto p-6 flex items-center justify-center">
+          <Loader2 className="h-6 w-6 animate-spin text-muted-foreground" />
+        </div>
+      </div>
+    );
+  }
+
+  return (
+    <div className="min-h-screen bg-background">
+      <PhysioSubNav />
+      <div className="max-w-5xl mx-auto p-4 md:p-6 space-y-4">
+        <div className="flex items-center justify-between gap-4 flex-wrap">
+          <div className="flex items-center gap-3">
+            <Button
+              variant="ghost"
+              size="sm"
+              onClick={() => setLocation(`/physio/episodes/${episodeId}`)}
+              data-testid="btn-back-to-episode"
+            >
+              <ArrowLeft className="h-4 w-4 mr-1" /> Episode
+            </Button>
+            <h1 className="text-lg font-semibold">
+              {isEdit ? "Edit" : "New"} {form.assessmentType === "initial" ? "Initial" : form.assessmentType === "progress" ? "Progress" : "Discharge"} Assessment
+            </h1>
+            {isReadOnly && (
+              <span className="text-xs px-2 py-0.5 rounded bg-emerald-100 text-emerald-700">
+                Signed — read only
+              </span>
+            )}
+          </div>
+          <div className="flex items-center gap-2">
+            {!isReadOnly && (
+              <>
+                <Button
+                  variant="outline"
+                  size="sm"
+                  onClick={handleAiSuggest}
+                  disabled={aiLoading || !form.chiefComplaint}
+                  data-testid="btn-ai-suggest"
+                >
+                  {aiLoading ? (
+                    <Loader2 className="h-4 w-4 mr-1 animate-spin" />
+                  ) : (
+                    <Sparkles className="h-4 w-4 mr-1" />
+                  )}
+                  AI Suggest
+                </Button>
+                <Button
+                  variant="outline"
+                  size="sm"
+                  onClick={() => void handleSave()}
+                  disabled={saving}
+                  data-testid="btn-save-assessment"
+                >
+                  {saving ? <Loader2 className="h-4 w-4 mr-1 animate-spin" /> : <Save className="h-4 w-4 mr-1" />}
+                  {saving ? "Saving…" : "Save draft"}
+                </Button>
+                {isEdit && (
+                  <Button
+                    size="sm"
+                    onClick={() => void handleSign()}
+                    disabled={signing || !isMandatoryComplete}
+                    title={
+                      !isMandatoryComplete
+                        ? "Complete chief complaint, clinical impression, and physio diagnosis before signing"
+                        : "Sign and lock assessment"
+                    }
+                    data-testid="btn-sign-assessment"
+                  >
+                    {signing ? (
+                      <Loader2 className="h-4 w-4 mr-1 animate-spin" />
+                    ) : (
+                      <FileSignature className="h-4 w-4 mr-1" />
+                    )}
+                    Sign
+                  </Button>
+                )}
+              </>
+            )}
+          </div>
+        </div>
+
+        {/* Subjective / History */}
+        <Section
+          id="subjective"
+          title="Subjective History"
+          open={openSections.has("subjective")}
+          onToggle={() => toggleSection("subjective")}
+        >
+          <div className="grid sm:grid-cols-2 lg:grid-cols-3 gap-3">
+            <div>
+              <Label className="text-xs">Assessment type</Label>
+              <Select
+                value={form.assessmentType}
+                onValueChange={(v) => setForm({ ...form, assessmentType: v })}
+                disabled={isReadOnly}
+              >
+                <SelectTrigger className="h-8 text-xs" data-testid="select-assessment-type">
+                  <SelectValue />
+                </SelectTrigger>
+                <SelectContent>
+                  <SelectItem value="initial">Initial</SelectItem>
+                  <SelectItem value="progress">Progress</SelectItem>
+                  <SelectItem value="discharge">Discharge</SelectItem>
+                </SelectContent>
+              </Select>
+            </div>
+            <div>
+              <Label className="text-xs">Onset date</Label>
+              <Input
+                type="date"
+                className="h-8 text-xs"
+                value={form.onsetDate}
+                onChange={(e) => setForm({ ...form, onsetDate: e.target.value })}
+                readOnly={isReadOnly}
+                data-testid="input-onset-date"
+              />
+            </div>
+            <div>
+              <Label className="text-xs">Onset type</Label>
+              <Select
+                value={form.onsetType}
+                onValueChange={(v) => setForm({ ...form, onsetType: v })}
+                disabled={isReadOnly}
+              >
+                <SelectTrigger className="h-8 text-xs" data-testid="select-onset-type">
+                  <SelectValue placeholder="Select…" />
+                </SelectTrigger>
+                <SelectContent>
+                  <SelectItem value="traumatic">Traumatic</SelectItem>
+                  <SelectItem value="insidious">Insidious</SelectItem>
+                  <SelectItem value="post_surgical">Post-surgical</SelectItem>
+                  <SelectItem value="post_infective">Post-infective</SelectItem>
+                  <SelectItem value="other">Other</SelectItem>
+                </SelectContent>
+              </Select>
+            </div>
+            <div>
+              <Label className="text-xs">Duration (weeks)</Label>
+              <Input
+                type="number"
+                min={0}
+                className="h-8 text-xs"
+                value={form.durationWeeks}
+                onChange={(e) => setForm({ ...form, durationWeeks: e.target.value })}
+                readOnly={isReadOnly}
+                data-testid="input-duration-weeks"
+              />
+            </div>
+            <div>
+              <Label className="text-xs">Pain score (NRS 0–10)</Label>
+              <Input
+                type="number"
+                min={0}
+                max={10}
+                className="h-8 text-xs"
+                value={form.painScoreNrs}
+                onChange={(e) => setForm({ ...form, painScoreNrs: e.target.value })}
+                readOnly={isReadOnly}
+                data-testid="input-pain-score"
+              />
+            </div>
+          </div>
+          <div>
+            <Label className="text-xs">
+              Chief complaint <span className="text-red-500">*</span>
+            </Label>
+            <Textarea
+              rows={2}
+              value={form.chiefComplaint}
+              onChange={(e) => setForm({ ...form, chiefComplaint: e.target.value })}
+              readOnly={isReadOnly}
+              data-testid="textarea-chief-complaint"
+            />
+          </div>
+          <div className="grid sm:grid-cols-2 gap-3">
+            <div>
+              <Label className="text-xs">Aggravating factors</Label>
+              <Textarea
+                rows={2}
+                value={form.aggravatingFactors}
+                onChange={(e) => setForm({ ...form, aggravatingFactors: e.target.value })}
+                readOnly={isReadOnly}
+                data-testid="textarea-aggravating"
+              />
+            </div>
+            <div>
+              <Label className="text-xs">Easing factors</Label>
+              <Textarea
+                rows={2}
+                value={form.easingFactors}
+                onChange={(e) => setForm({ ...form, easingFactors: e.target.value })}
+                readOnly={isReadOnly}
+                data-testid="textarea-easing"
+              />
+            </div>
+          </div>
+          <div className="grid sm:grid-cols-3 gap-3 items-end">
+            <label className="flex items-center gap-2 text-xs cursor-pointer">
+              <input
+                type="checkbox"
+                checked={form.previousEpisodes}
+                onChange={(e) => setForm({ ...form, previousEpisodes: e.target.checked })}
+                disabled={isReadOnly}
+              />
+              Previous episodes
+            </label>
+            <label className="flex items-center gap-2 text-xs cursor-pointer">
+              <input
+                type="checkbox"
+                checked={form.previousPhysio}
+                onChange={(e) => setForm({ ...form, previousPhysio: e.target.checked })}
+                disabled={isReadOnly}
+              />
+              Previous physiotherapy
+            </label>
+            {form.previousPhysio && (
+              <div>
+                <Label className="text-xs">Previous physio outcome</Label>
+                <Input
+                  className="h-8 text-xs"
+                  value={form.previousPhysioOutcome}
+                  onChange={(e) => setForm({ ...form, previousPhysioOutcome: e.target.value })}
+                  readOnly={isReadOnly}
+                />
+              </div>
+            )}
+          </div>
+        </Section>
+
+        {/* Body Chart */}
+        <Section
+          id="bodyChart"
+          title="Body Chart"
+          open={openSections.has("bodyChart")}
+          onToggle={() => toggleSection("bodyChart")}
+          badge={
+            bodyChartData.length > 0 ? (
+              <span className="text-xs px-1.5 py-0.5 rounded bg-blue-100 text-blue-700">
+                {bodyChartData.length} marker{bodyChartData.length !== 1 ? "s" : ""}
+              </span>
+            ) : undefined
+          }
+        >
+          <BodyChartCanvas value={bodyChartData} onChange={setBodyChartData} readOnly={isReadOnly} />
+        </Section>
+
+        {/* Red / Yellow Flags */}
+        <Section
+          id="flags"
+          title="Red & Yellow Flags"
+          open={openSections.has("flags")}
+          onToggle={() => toggleSection("flags")}
+          badge={
+            redFlags.size > 0 ? (
+              <span className="text-xs px-1.5 py-0.5 rounded bg-red-100 text-red-700 flex items-center gap-1">
+                <AlertTriangle className="h-3 w-3" />
+                {redFlags.size} red flag{redFlags.size !== 1 ? "s" : ""}
+              </span>
+            ) : undefined
+          }
+        >
+          <div className="grid sm:grid-cols-2 gap-6">
+            <div>
+              <h4 className="text-xs font-semibold text-red-700 mb-2 flex items-center gap-1">
+                <AlertTriangle className="h-3 w-3" /> Red flags
+              </h4>
+              <div className="space-y-1">
+                {RED_FLAGS.map((flag) => (
+                  <label
+                    key={flag}
+                    className={`flex items-center gap-2 text-xs cursor-pointer p-1 rounded ${
+                      redFlags.has(flag) ? "bg-red-50 dark:bg-red-950/20" : ""
+                    }`}
+                  >
+                    <input
+                      type="checkbox"
+                      checked={redFlags.has(flag)}
+                      onChange={() => toggleRedFlag(flag)}
+                      disabled={isReadOnly}
+                    />
+                    {flag}
+                  </label>
+                ))}
+              </div>
+            </div>
+            <div>
+              <h4 className="text-xs font-semibold text-amber-700 mb-2">Yellow flags</h4>
+              <div className="space-y-1">
+                {YELLOW_FLAGS.map((flag) => (
+                  <label
+                    key={flag}
+                    className={`flex items-center gap-2 text-xs cursor-pointer p-1 rounded ${
+                      yellowFlags.has(flag) ? "bg-amber-50 dark:bg-amber-950/20" : ""
+                    }`}
+                  >
+                    <input
+                      type="checkbox"
+                      checked={yellowFlags.has(flag)}
+                      onChange={() => toggleYellowFlag(flag)}
+                      disabled={isReadOnly}
+                    />
+                    {flag}
+                  </label>
+                ))}
+              </div>
+            </div>
+          </div>
+        </Section>
+
+        {/* Observation */}
+        <Section
+          id="neuro"
+          title="Observation & Neurological"
+          open={openSections.has("neuro")}
+          onToggle={() => toggleSection("neuro")}
+        >
+          <div className="grid sm:grid-cols-2 gap-3">
+            <div>
+              <Label className="text-xs">Postural findings</Label>
+              <Textarea
+                rows={2}
+                value={form.posturalFindings}
+                onChange={(e) => setForm({ ...form, posturalFindings: e.target.value })}
+                readOnly={isReadOnly}
+                data-testid="textarea-postural"
+              />
+            </div>
+            <div>
+              <Label className="text-xs">Gait findings</Label>
+              <Textarea
+                rows={2}
+                value={form.gaitFindings}
+                onChange={(e) => setForm({ ...form, gaitFindings: e.target.value })}
+                readOnly={isReadOnly}
+                data-testid="textarea-gait"
+              />
+            </div>
+          </div>
+        </Section>
+
+        {/* ROM */}
+        <Section
+          id="rom"
+          title="Range of Motion (ROM)"
+          open={openSections.has("rom")}
+          onToggle={() => toggleSection("rom")}
+          badge={
+            romEntries.some((r) => r.activeRom !== null) ? (
+              <span className="text-xs px-1.5 py-0.5 rounded bg-blue-100 text-blue-700">
+                {romEntries.filter((r) => r.activeRom !== null).length} recorded
+              </span>
+            ) : undefined
+          }
+        >
+          <RomMeasurementTable value={romEntries} onChange={setRomEntries} readOnly={isReadOnly} />
+        </Section>
+
+        {/* Strength */}
+        <Section
+          id="strength"
+          title="Strength Testing (Oxford Scale)"
+          open={openSections.has("strength")}
+          onToggle={() => toggleSection("strength")}
+          badge={
+            strengthEntries.some((s) => s.grade !== null) ? (
+              <span className="text-xs px-1.5 py-0.5 rounded bg-blue-100 text-blue-700">
+                {strengthEntries.filter((s) => s.grade !== null).length} graded
+              </span>
+            ) : undefined
+          }
+        >
+          <StrengthTestGrid value={strengthEntries} onChange={setStrengthEntries} readOnly={isReadOnly} />
+        </Section>
+
+        {/* Special tests */}
+        <Section
+          id="specialTests"
+          title="Special Tests"
+          open={openSections.has("specialTests")}
+          onToggle={() => toggleSection("specialTests")}
+          badge={
+            specialTests.some((s) => s.result !== "not_performed") ? (
+              <span className="text-xs px-1.5 py-0.5 rounded bg-blue-100 text-blue-700">
+                {specialTests.filter((s) => s.result === "positive").length} positive
+              </span>
+            ) : undefined
+          }
+        >
+          <SpecialTestsPanel
+            value={specialTests}
+            onChange={setSpecialTests}
+            readOnly={isReadOnly}
+            highlightedTests={aiSuggestedTests}
+          />
+        </Section>
+
+        {/* Outcome Scores */}
+        <Section
+          id="outcomes"
+          title="Outcome Scores"
+          open={openSections.has("outcomes")}
+          onToggle={() => toggleSection("outcomes")}
+          badge={
+            outcomeScores.length > 0 ? (
+              <span className="text-xs px-1.5 py-0.5 rounded bg-blue-100 text-blue-700">
+                {outcomeScores.length} tool{outcomeScores.length !== 1 ? "s" : ""}
+              </span>
+            ) : undefined
+          }
+        >
+          <OutcomeScoreForm value={outcomeScores} onChange={setOutcomeScores} readOnly={isReadOnly} />
+        </Section>
+
+        {/* Clinical Impression */}
+        <Section
+          id="impression"
+          title="Clinical Impression & Diagnosis"
+          open={openSections.has("impression")}
+          onToggle={() => toggleSection("impression")}
+        >
+          <div>
+            <Label className="text-xs">
+              Clinical impression <span className="text-red-500">*</span>
+            </Label>
+            <Textarea
+              rows={3}
+              value={form.clinicalImpression}
+              onChange={(e) => setForm({ ...form, clinicalImpression: e.target.value })}
+              readOnly={isReadOnly}
+              data-testid="textarea-clinical-impression"
+            />
+          </div>
+          <div className="grid sm:grid-cols-2 gap-3">
+            <div>
+              <Label className="text-xs">
+                Physio diagnosis <span className="text-red-500">*</span>
+              </Label>
+              <Textarea
+                rows={2}
+                value={form.physioDiagnosis}
+                onChange={(e) => setForm({ ...form, physioDiagnosis: e.target.value })}
+                readOnly={isReadOnly}
+                data-testid="textarea-physio-diagnosis"
+              />
+            </div>
+            <div>
+              <Label className="text-xs">ICD-10 code suggestion</Label>
+              <Input
+                className="h-8 text-xs"
+                value={form.icd10Suggestion}
+                onChange={(e) => setForm({ ...form, icd10Suggestion: e.target.value })}
+                readOnly={isReadOnly}
+                placeholder="e.g. M54.5"
+                data-testid="input-icd10"
+              />
+              {aiDiagnosisSuggestions.length > 0 && !isReadOnly && (
+                <div className="mt-1 flex flex-wrap gap-1">
+                  {aiDiagnosisSuggestions.map((s) => (
+                    <button
+                      key={s}
+                      type="button"
+                      onClick={() => setForm({ ...form, icd10Suggestion: s })}
+                      className="text-[10px] px-1.5 py-0.5 rounded bg-indigo-100 text-indigo-700 hover:bg-indigo-200"
+                    >
+                      {s}
+                    </button>
+                  ))}
+                </div>
+              )}
+            </div>
+          </div>
+          <div className="grid sm:grid-cols-2 gap-3">
+            <div>
+              <Label className="text-xs">Precautions</Label>
+              <Textarea
+                rows={2}
+                value={form.precautions}
+                onChange={(e) => setForm({ ...form, precautions: e.target.value })}
+                readOnly={isReadOnly}
+                data-testid="textarea-precautions"
+              />
+            </div>
+            <div>
+              <Label className="text-xs">Contraindications</Label>
+              <Textarea
+                rows={2}
+                value={form.contraindications}
+                onChange={(e) => setForm({ ...form, contraindications: e.target.value })}
+                readOnly={isReadOnly}
+                data-testid="textarea-contraindications"
+              />
+            </div>
+          </div>
+        </Section>
+
+        {/* AI Panel */}
+        {(aiSuggestedTests.length > 0 || aiDiagnosisSuggestions.length > 0) && (
+          <Section
+            id="ai"
+            title="AI Suggestions"
+            open={openSections.has("ai")}
+            onToggle={() => toggleSection("ai")}
+          >
+            <AiInsightCard
+              title="Assessment Recommendations"
+              modelUsed={aiMeta.modelUsed}
+              source={aiMeta.source}
+              latencyMs={aiMeta.latencyMs}
+              content={
+                <div className="space-y-3">
+                  {aiSuggestedTests.length > 0 && (
+                    <div>
+                      <p className="text-xs font-medium mb-1">Suggested special tests:</p>
+                      <div className="flex flex-wrap gap-1">
+                        {aiSuggestedTests.map((t) => (
+                          <span key={t} className="text-xs px-2 py-0.5 rounded-full bg-indigo-100 text-indigo-700">
+                            {t}
+                          </span>
+                        ))}
+                      </div>
+                    </div>
+                  )}
+                  {aiDiagnosisSuggestions.length > 0 && (
+                    <div>
+                      <p className="text-xs font-medium mb-1">Diagnosis / ICD-10 suggestions:</p>
+                      <div className="flex flex-wrap gap-1">
+                        {aiDiagnosisSuggestions.map((d) => (
+                          <span key={d} className="text-xs px-2 py-0.5 rounded-full bg-indigo-100 text-indigo-700">
+                            {d}
+                          </span>
+                        ))}
+                      </div>
+                    </div>
+                  )}
+                </div>
+              }
+            />
+          </Section>
+        )}
+
+        {/* Bottom action bar */}
+        {!isReadOnly && (
+          <div className="sticky bottom-0 z-10 bg-background border-t py-3 px-4 -mx-4 md:-mx-6 flex items-center justify-between gap-3">
+            <div className="text-xs text-muted-foreground">
+              {!isMandatoryComplete && (
+                <span className="text-amber-600">
+                  Complete chief complaint, clinical impression, and physio diagnosis to enable signing.
+                </span>
+              )}
+            </div>
+            <div className="flex items-center gap-2">
+              <Button
+                variant="outline"
+                onClick={() => void handleSave()}
+                disabled={saving}
+                data-testid="btn-save-bottom"
+              >
+                {saving ? <Loader2 className="h-4 w-4 mr-1 animate-spin" /> : <Save className="h-4 w-4 mr-1" />}
+                Save draft
+              </Button>
+              {isEdit && (
+                <Button
+                  onClick={() => void handleSign()}
+                  disabled={signing || !isMandatoryComplete}
+                  data-testid="btn-sign-bottom"
+                >
+                  {signing ? (
+                    <Loader2 className="h-4 w-4 mr-1 animate-spin" />
+                  ) : (
+                    <FileSignature className="h-4 w-4 mr-1" />
+                  )}
+                  Sign & Lock
+                </Button>
+              )}
+            </div>
+          </div>
+        )}
+      </div>
+    </div>
+  );
+}
