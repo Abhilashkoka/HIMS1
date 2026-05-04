@@ -755,8 +755,14 @@ export interface PhysioSession {
   soapObjective: string | null;
   soapAssessment: string | null;
   soapPlan: string | null;
+  aiSoapDraft: unknown;
   aiSoapGenerated: boolean;
   aiSoapConfirmed: boolean;
+  audioFilePath: string | null;
+  medasrTranscript: string | null;
+  medasrTranscriptStatus: string | null;
+  objectiveMeasurements: unknown;
+  treatmentsAdministered: unknown;
   signedAt: string | null;
   createdAt: string;
   updatedAt: string;

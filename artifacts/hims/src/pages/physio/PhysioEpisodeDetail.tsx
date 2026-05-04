@@ -20,7 +20,7 @@
  */
 import { useEffect, useState } from "react";
 import { useParams, useLocation } from "wouter";
-import { Activity, ArrowLeft, FileSignature, FileText, Plus } from "lucide-react";
+import { Activity, ArrowLeft, ExternalLink, FileSignature, FileText, Plus } from "lucide-react";
 import {
   physioApi,
   type PhysioEpisode,
@@ -44,6 +44,7 @@ import {
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { PhysioSubNav } from "./components/PhysioSubNav";
+import { SessionTimeline } from "./components/SessionTimeline";
 import { Label } from "@/components/ui/label";
 import { Textarea } from "@/components/ui/textarea";
 import {
@@ -318,22 +319,9 @@ function AssessmentsTab({ episodeId }: { episodeId: number }) {
 // ─── Phase 3: Plan tab ───────────────────────────────────────────
 function PlanTab({ episodeId }: { episodeId: number }) {
   const { toast } = useToast();
+  const [, setLocation] = useLocation();
   const [rows, setRows] = useState<PhysioPlan[]>([]);
   const [loading, setLoading] = useState(true);
-  const [showForm, setShowForm] = useState(false);
-  const [busy, setBusy] = useState(false);
-  const [form, setForm] = useState({
-    sessionFrequency: "3",
-    programmeDurationWeeks: "6",
-    totalSessionsPlanned: "",
-    reviewIntervalSessions: "6",
-    hepIncluded: false,
-    problems: "",
-    shortGoals: "",
-    longGoals: "",
-    interventions: "",
-    precautions: "",
-  });
 
   const reload = async () => {
     setLoading(true);
@@ -347,34 +335,6 @@ function PlanTab({ episodeId }: { episodeId: number }) {
     }
   };
   useEffect(() => { void reload(); /* eslint-disable-next-line */ }, [episodeId]);
-
-  const splitLines = (s: string) => s.split("\n").map((x) => x.trim()).filter(Boolean);
-
-  const submit = async () => {
-    setBusy(true);
-    try {
-      await physioApi.createPlan({
-        episodeId,
-        sessionFrequency: form.sessionFrequency ? Number(form.sessionFrequency) : undefined,
-        programmeDurationWeeks: form.programmeDurationWeeks ? Number(form.programmeDurationWeeks) : undefined,
-        totalSessionsPlanned: form.totalSessionsPlanned ? Number(form.totalSessionsPlanned) : undefined,
-        reviewIntervalSessions: form.reviewIntervalSessions ? Number(form.reviewIntervalSessions) : 6,
-        hepIncluded: form.hepIncluded,
-        problemsList: splitLines(form.problems),
-        shortTermGoals: splitLines(form.shortGoals).map((goal) => ({ goal })),
-        longTermGoals: splitLines(form.longGoals).map((goal) => ({ goal })),
-        plannedInterventions: splitLines(form.interventions).map((type) => ({ type })),
-        precautions: form.precautions || undefined,
-      });
-      toast({ title: "Plan created", description: "Prior active plan superseded." });
-      setShowForm(false);
-      await reload();
-    } catch (e) {
-      toast({ title: "Create failed", description: (e as Error).message, variant: "destructive" });
-    } finally {
-      setBusy(false);
-    }
-  };
 
   const giveConsent = async (id: number) => {
     try {
@@ -390,84 +350,10 @@ function PlanTab({ episodeId }: { episodeId: number }) {
     <div className="space-y-3">
       <div className="flex items-center justify-between">
         <h2 className="text-sm font-medium">Treatment plans</h2>
-        <Button size="sm" onClick={() => setShowForm((v) => !v)} data-testid="button-physio-plan-new">
-          <Plus className="h-4 w-4 mr-1" /> {showForm ? "Cancel" : "New plan version"}
+        <Button size="sm" onClick={() => setLocation(`/physio/episodes/${episodeId}/plan/new`)} data-testid="button-physio-plan-new">
+          <Plus className="h-4 w-4 mr-1" /> New plan version
         </Button>
       </div>
-
-      {showForm && (
-        <div className="rounded-md border bg-card p-4 space-y-3">
-          <div className="grid sm:grid-cols-4 gap-3">
-            <div>
-              <Label>Frequency / week</Label>
-              <Input type="number" min={1} max={14} value={form.sessionFrequency}
-                onChange={(e) => setForm({ ...form, sessionFrequency: e.target.value })}
-                data-testid="input-physio-plan-frequency" />
-            </div>
-            <div>
-              <Label>Duration (weeks)</Label>
-              <Input type="number" min={1} max={104} value={form.programmeDurationWeeks}
-                onChange={(e) => setForm({ ...form, programmeDurationWeeks: e.target.value })}
-                data-testid="input-physio-plan-duration" />
-            </div>
-            <div>
-              <Label>Total sessions</Label>
-              <Input type="number" min={1} value={form.totalSessionsPlanned}
-                onChange={(e) => setForm({ ...form, totalSessionsPlanned: e.target.value })}
-                data-testid="input-physio-plan-total" />
-            </div>
-            <div>
-              <Label>Review every (sessions)</Label>
-              <Input type="number" min={1} value={form.reviewIntervalSessions}
-                onChange={(e) => setForm({ ...form, reviewIntervalSessions: e.target.value })}
-                data-testid="input-physio-plan-review" />
-            </div>
-          </div>
-          <div className="flex items-center gap-2">
-            <input
-              id="hep-included"
-              type="checkbox"
-              checked={form.hepIncluded}
-              onChange={(e) => setForm({ ...form, hepIncluded: e.target.checked })}
-              data-testid="checkbox-physio-plan-hep"
-            />
-            <Label htmlFor="hep-included" className="text-sm">Include home exercise programme (HEP)</Label>
-          </div>
-          <div>
-            <Label>Problems list (one per line)</Label>
-            <Textarea rows={2} value={form.problems}
-              onChange={(e) => setForm({ ...form, problems: e.target.value })}
-              data-testid="textarea-physio-plan-problems" />
-          </div>
-          <div>
-            <Label>Short-term goals (one per line)</Label>
-            <Textarea rows={2} value={form.shortGoals}
-              onChange={(e) => setForm({ ...form, shortGoals: e.target.value })}
-              data-testid="textarea-physio-plan-short-goals" />
-          </div>
-          <div>
-            <Label>Long-term goals (one per line)</Label>
-            <Textarea rows={2} value={form.longGoals}
-              onChange={(e) => setForm({ ...form, longGoals: e.target.value })}
-              data-testid="textarea-physio-plan-long-goals" />
-          </div>
-          <div>
-            <Label>Planned interventions (one per line)</Label>
-            <Textarea rows={2} value={form.interventions}
-              onChange={(e) => setForm({ ...form, interventions: e.target.value })}
-              data-testid="textarea-physio-plan-interventions" />
-          </div>
-          <div>
-            <Label>Precautions</Label>
-            <Textarea rows={2} value={form.precautions}
-              onChange={(e) => setForm({ ...form, precautions: e.target.value })}
-              data-testid="textarea-physio-plan-precautions" />
-          </div>
-          <Button onClick={() => void submit()} disabled={busy} data-testid="button-physio-plan-save">
-            {busy ? "Saving…" : "Save plan"}
-          </Button>
-        </div>
-      )}
 
       {loading ? (
         <div className="text-sm text-muted-foreground">Loading…</div>
@@ -490,16 +376,27 @@ function PlanTab({ episodeId }: { episodeId: number }) {
                       <span className="text-xs px-2 py-0.5 rounded bg-blue-100 text-blue-700">Consent</span>
                     )}
                   </div>
-                  {p.planStatus === "active" && !p.patientConsent && (
+                  <div className="flex items-center gap-2">
+                    {p.planStatus === "active" && !p.patientConsent && (
+                      <Button
+                        size="sm"
+                        variant="outline"
+                        onClick={() => void giveConsent(p.id)}
+                        data-testid={`button-physio-plan-consent-${p.id}`}
+                      >
+                        Record consent
+                      </Button>
+                    )}
                     <Button
                       size="sm"
                       variant="outline"
-                      onClick={() => void giveConsent(p.id)}
-                      data-testid={`button-physio-plan-consent-${p.id}`}
+                      className="text-xs"
+                      onClick={(e) => { e.stopPropagation(); setLocation(`/physio/episodes/${episodeId}/plan/${p.id}`); }}
+                      data-testid={`button-physio-plan-open-${p.id}`}
                     >
-                      Record consent
+                      <ExternalLink className="h-3 w-3 mr-1" /> {p.planStatus === "active" ? "Edit" : "View"}
                     </Button>
-                  )}
+                  </div>
                 </div>
                 <div className="mt-1 grid sm:grid-cols-3 gap-2 text-xs text-muted-foreground">
                   <div>Frequency: <span className="text-foreground">{p.sessionFrequency ?? "—"}/wk</span></div>
@@ -521,24 +418,11 @@ function PlanTab({ episodeId }: { episodeId: number }) {
 }
 
 // ─── Phase 4: Sessions tab ───────────────────────────────────────
-function SessionsTab({ episodeId, onChange }: { episodeId: number; onChange: () => void }) {
+function SessionsTab({ episodeId }: { episodeId: number; onChange: () => void }) {
   const { toast } = useToast();
+  const [, setLocation] = useLocation();
   const [rows, setRows] = useState<PhysioSession[]>([]);
   const [loading, setLoading] = useState(true);
-  const [showForm, setShowForm] = useState(false);
-  const [busy, setBusy] = useState(false);
-  const [form, setForm] = useState({
-    attendanceStatus: "present" as AttendanceStatus,
-    cancellationReason: "",
-    sessionDate: new Date().toISOString().slice(0, 10),
-    durationMinutes: "30",
-    painScore: "",
-    progressStatus: "" as ProgressStatus | "",
-    soapSubjective: "",
-    soapObjective: "",
-    soapAssessment: "",
-    soapPlan: "",
-  });
 
   const reload = async () => {
     setLoading(true);
@@ -553,198 +437,22 @@ function SessionsTab({ episodeId, onChange }: { episodeId: number; onChange: () 
   };
   useEffect(() => { void reload(); /* eslint-disable-next-line */ }, [episodeId]);
 
-  const submit = async () => {
-    setBusy(true);
-    try {
-      await physioApi.createSession({
-        episodeId,
-        attendanceStatus: form.attendanceStatus,
-        cancellationReason: form.cancellationReason || undefined,
-        sessionDate: form.sessionDate || undefined,
-        durationMinutes: form.durationMinutes ? Number(form.durationMinutes) : undefined,
-        painScore: form.painScore ? Number(form.painScore) : undefined,
-        progressStatus: form.progressStatus || undefined,
-        soapSubjective: form.soapSubjective || undefined,
-        soapObjective: form.soapObjective || undefined,
-        soapAssessment: form.soapAssessment || undefined,
-        soapPlan: form.soapPlan || undefined,
-      });
-      toast({ title: "Session recorded" });
-      setShowForm(false);
-      await reload();
-      onChange();
-    } catch (e) {
-      toast({ title: "Create failed", description: (e as Error).message, variant: "destructive" });
-    } finally {
-      setBusy(false);
-    }
-  };
-
-  const sign = async (id: number) => {
-    try {
-      await physioApi.signSession(id);
-      toast({ title: "Session signed" });
-      await reload();
-    } catch (e) {
-      toast({ title: "Sign failed", description: (e as Error).message, variant: "destructive" });
-    }
-  };
-
   return (
     <div className="space-y-3">
       <div className="flex items-center justify-between">
         <h2 className="text-sm font-medium">Session notes</h2>
-        <Button size="sm" onClick={() => setShowForm((v) => !v)} data-testid="button-physio-session-new">
-          <Plus className="h-4 w-4 mr-1" /> {showForm ? "Cancel" : "New session"}
+        <Button size="sm" onClick={() => setLocation(`/physio/episodes/${episodeId}/session/new`)} data-testid="button-physio-session-new">
+          <Plus className="h-4 w-4 mr-1" /> New session
         </Button>
       </div>
 
-      {showForm && (
-        <div className="rounded-md border bg-card p-4 space-y-3">
-          <div className="grid sm:grid-cols-3 gap-3">
-            <div>
-              <Label>Attendance</Label>
-              <Select value={form.attendanceStatus} onValueChange={(v) => setForm({ ...form, attendanceStatus: v as AttendanceStatus })}>
-                <SelectTrigger data-testid="select-physio-session-attendance"><SelectValue /></SelectTrigger>
-                <SelectContent>
-                  <SelectItem value="present">Present</SelectItem>
-                  <SelectItem value="cancelled">Cancelled</SelectItem>
-                  <SelectItem value="late_cancel">Late cancel</SelectItem>
-                  <SelectItem value="no_show">No-show</SelectItem>
-                </SelectContent>
-              </Select>
-            </div>
-            <div>
-              <Label>Date</Label>
-              <Input type="date" value={form.sessionDate}
-                onChange={(e) => setForm({ ...form, sessionDate: e.target.value })}
-                data-testid="input-physio-session-date" />
-            </div>
-            <div>
-              <Label>Duration (min)</Label>
-              <Input type="number" min={0} max={600} value={form.durationMinutes}
-                onChange={(e) => setForm({ ...form, durationMinutes: e.target.value })}
-                data-testid="input-physio-session-duration" />
-            </div>
-          </div>
-
-          {form.attendanceStatus !== "present" && (
-            <div>
-              <Label>Cancellation reason</Label>
-              <Input value={form.cancellationReason}
-                onChange={(e) => setForm({ ...form, cancellationReason: e.target.value })}
-                data-testid="input-physio-session-cancel-reason" />
-            </div>
-          )}
-
-          {form.attendanceStatus === "present" && (
-            <>
-              <div className="grid sm:grid-cols-2 gap-3">
-                <div>
-                  <Label>Pain score (0–10)</Label>
-                  <Input type="number" min={0} max={10} value={form.painScore}
-                    onChange={(e) => setForm({ ...form, painScore: e.target.value })}
-                    data-testid="input-physio-session-pain" />
-                </div>
-                <div>
-                  <Label>Progress</Label>
-                  <Select
-                    value={form.progressStatus || "none"}
-                    onValueChange={(v) => setForm({ ...form, progressStatus: (v === "none" ? "" : v) as ProgressStatus | "" })}
-                  >
-                    <SelectTrigger data-testid="select-physio-session-progress"><SelectValue /></SelectTrigger>
-                    <SelectContent>
-                      <SelectItem value="none">—</SelectItem>
-                      <SelectItem value="on_track">On track</SelectItem>
-                      <SelectItem value="ahead">Ahead</SelectItem>
-                      <SelectItem value="behind">Behind</SelectItem>
-                      <SelectItem value="plateau">Plateau</SelectItem>
-                      <SelectItem value="deteriorating">Deteriorating</SelectItem>
-                    </SelectContent>
-                  </Select>
-                </div>
-              </div>
-              <div>
-                <Label>SOAP — Subjective</Label>
-                <Textarea rows={2} value={form.soapSubjective}
-                  onChange={(e) => setForm({ ...form, soapSubjective: e.target.value })}
-                  data-testid="textarea-physio-session-s" />
-              </div>
-              <div>
-                <Label>SOAP — Objective</Label>
-                <Textarea rows={2} value={form.soapObjective}
-                  onChange={(e) => setForm({ ...form, soapObjective: e.target.value })}
-                  data-testid="textarea-physio-session-o" />
-              </div>
-              <div>
-                <Label>SOAP — Assessment</Label>
-                <Textarea rows={2} value={form.soapAssessment}
-                  onChange={(e) => setForm({ ...form, soapAssessment: e.target.value })}
-                  data-testid="textarea-physio-session-a" />
-              </div>
-              <div>
-                <Label>SOAP — Plan</Label>
-                <Textarea rows={2} value={form.soapPlan}
-                  onChange={(e) => setForm({ ...form, soapPlan: e.target.value })}
-                  data-testid="textarea-physio-session-p" />
-              </div>
-            </>
-          )}
-
-          <Button onClick={() => void submit()} disabled={busy} data-testid="button-physio-session-save">
-            {busy ? "Saving…" : "Save session"}
-          </Button>
-        </div>
-      )}
-
       {loading ? (
         <div className="text-sm text-muted-foreground">Loading…</div>
-      ) : rows.length === 0 ? (
-        <div className="text-sm text-muted-foreground">No sessions yet.</div>
       ) : (
-        <div className="space-y-2">
-          {rows.map((s) => {
-            const tone =
-              s.attendanceStatus === "present" ? "bg-emerald-100 text-emerald-700"
-              : s.attendanceStatus === "no_show" ? "bg-rose-100 text-rose-700"
-              : "bg-amber-100 text-amber-700";
-            return (
-              <div key={s.id} className="rounded-md border bg-card p-3 text-sm" data-testid={`row-physio-session-${s.id}`}>
-                <div className="flex items-center justify-between">
-                  <div className="flex items-center gap-2">
-                    <span className="font-medium">#{s.sessionNumber ?? "?"}</span>
-                    <span className="text-xs text-muted-foreground">{s.sessionDate ?? "—"}</span>
-                    <span className={`text-xs px-2 py-0.5 rounded capitalize ${tone}`}>
-                      {s.attendanceStatus.replace("_", " ")}
-                    </span>
-                    {s.signedAt ? (
-                      <span className="text-xs px-2 py-0.5 rounded bg-emerald-100 text-emerald-700">Signed</span>
-                    ) : (
-                      <span className="text-xs px-2 py-0.5 rounded bg-slate-100 text-slate-700">Draft</span>
-                    )}
-                  </div>
-                  {!s.signedAt && (
-                    <Button size="sm" variant="outline"
-                      onClick={() => void sign(s.id)}
-                      data-testid={`button-physio-session-sign-${s.id}`}
-                    >
-                      <FileSignature className="h-4 w-4 mr-1" /> Sign
-                    </Button>
-                  )}
-                </div>
-                {s.painScore != null && (
-                  <div className="mt-1 text-xs">Pain: {s.painScore}/10</div>
-                )}
-                {s.soapSubjective && (
-                  <div className="mt-1 text-xs"><span className="text-muted-foreground">S: </span>{s.soapSubjective}</div>
-                )}
-                {s.soapObjective && (
-                  <div className="text-xs"><span className="text-muted-foreground">O: </span>{s.soapObjective}</div>
-                )}
-              </div>
-            );
-          })}
-        </div>
+        <SessionTimeline
+          sessions={rows}
+          onSessionClick={(id) => setLocation(`/physio/episodes/${episodeId}/session/${id}`)}
+        />
       )}
     </div>
   );
