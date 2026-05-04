@@ -241,34 +241,34 @@ export default function PhysioInitialAssessment() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [assessmentId]);
 
-  const buildPayload = () => ({
-    episodeId,
-    assessmentType: form.assessmentType,
-    chiefComplaint: form.chiefComplaint || null,
-    onsetDate: form.onsetDate || null,
-    onsetType: form.onsetType || null,
-    durationWeeks: form.durationWeeks ? Number(form.durationWeeks) : null,
-    painScoreNrs: form.painScoreNrs ? Number(form.painScoreNrs) : null,
-    bodyChartData: bodyChartData.length > 0 ? bodyChartData : null,
-    aggravatingFactors: form.aggravatingFactors || null,
-    easingFactors: form.easingFactors || null,
-    previousEpisodes: form.previousEpisodes,
-    previousPhysio: form.previousPhysio,
-    previousPhysioOutcome: form.previousPhysioOutcome || null,
-    redFlags: redFlags.size > 0 ? Array.from(redFlags) : null,
-    yellowFlags: yellowFlags.size > 0 ? Array.from(yellowFlags) : null,
-    posturalFindings: form.posturalFindings || null,
-    gaitFindings: form.gaitFindings || null,
-    romMeasurements: romEntries.some((r) => r.activeRom !== null || r.passiveRom !== null) ? romEntries : null,
-    strengthTesting: strengthEntries.some((s) => s.grade !== null) ? strengthEntries : null,
-    specialTests: specialTests.some((s) => s.result !== "not_performed") ? specialTests : null,
-    functionalScores: outcomeScores.length > 0 ? outcomeScores : null,
-    clinicalImpression: form.clinicalImpression || null,
-    physioDiagnosis: form.physioDiagnosis || null,
-    icd10Suggestion: form.icd10Suggestion || null,
-    precautions: form.precautions || null,
-    contraindications: form.contraindications || null,
-  });
+  const buildPayload = () => {
+    const p: Record<string, unknown> = { episodeId, assessmentType: form.assessmentType };
+    if (form.chiefComplaint) p.chiefComplaint = form.chiefComplaint;
+    if (form.onsetDate) p.onsetDate = form.onsetDate;
+    if (form.onsetType) p.onsetType = form.onsetType;
+    if (form.durationWeeks) p.durationWeeks = Number(form.durationWeeks);
+    if (form.painScoreNrs) p.painScoreNrs = Number(form.painScoreNrs);
+    if (bodyChartData.length > 0) p.bodyChartData = bodyChartData;
+    if (form.aggravatingFactors) p.aggravatingFactors = form.aggravatingFactors;
+    if (form.easingFactors) p.easingFactors = form.easingFactors;
+    if (form.previousEpisodes) p.previousEpisodes = true;
+    if (form.previousPhysio) p.previousPhysio = true;
+    if (form.previousPhysioOutcome) p.previousPhysioOutcome = form.previousPhysioOutcome;
+    if (redFlags.size > 0) p.redFlags = Array.from(redFlags);
+    if (yellowFlags.size > 0) p.yellowFlags = Array.from(yellowFlags);
+    if (form.posturalFindings) p.posturalFindings = form.posturalFindings;
+    if (form.gaitFindings) p.gaitFindings = form.gaitFindings;
+    if (romEntries.some((r) => r.activeRom !== null || r.passiveRom !== null)) p.romMeasurements = romEntries;
+    if (strengthEntries.some((s) => s.grade !== null)) p.strengthTesting = strengthEntries;
+    if (specialTests.some((s) => s.result !== "not_performed")) p.specialTests = specialTests;
+    if (outcomeScores.length > 0) p.functionalScores = outcomeScores;
+    if (form.clinicalImpression) p.clinicalImpression = form.clinicalImpression;
+    if (form.physioDiagnosis) p.physioDiagnosis = form.physioDiagnosis;
+    if (form.icd10Suggestion) p.icd10Suggestion = form.icd10Suggestion;
+    if (form.precautions) p.precautions = form.precautions;
+    if (form.contraindications) p.contraindications = form.contraindications;
+    return p;
+  };
 
   const handleSave = async () => {
     setSaving(true);
