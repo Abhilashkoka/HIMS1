@@ -1,5 +1,5 @@
 import { authFetch } from "@/lib/authFetch";
-import { useState, useMemo, useEffect } from "react";
+import { useState, useMemo, useEffect, useCallback } from "react";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { Input } from "@/components/ui/input";
@@ -1608,8 +1608,28 @@ function DigestPreviewPanel({
   );
 }
 
+const TAB_VALUES = tabs.map(t => t.value);
+
+function getTabFromUrl(): string {
+  const params = new URLSearchParams(window.location.search);
+  const tab = params.get("tab");
+  return tab && TAB_VALUES.includes(tab) ? tab : "org";
+}
+
 export default function Administration() {
-  const [activeTab, setActiveTab] = useState("org");
+  const [activeTab, setActiveTabRaw] = useState(getTabFromUrl);
+
+  const setActiveTab = useCallback((tab: string) => {
+    setActiveTabRaw(tab);
+    const next = new URLSearchParams(window.location.search);
+    if (tab === "org") {
+      next.delete("tab");
+    } else {
+      next.set("tab", tab);
+    }
+    const qs = next.toString();
+    window.history.replaceState(null, "", `${window.location.pathname}${qs ? `?${qs}` : ""}`);
+  }, []);
 
   return (
     <div className="p-8 max-w-6xl">

@@ -514,6 +514,19 @@ export function buildWebhooksPageUrl(): string {
   return "/admin/webhooks";
 }
 
+export function buildAdminPurgerDigestUrl(): string {
+  const base =
+    process.env["PUBLIC_BASE_URL"] ||
+    (process.env["REPLIT_DEV_DOMAIN"]
+      ? `https://${process.env["REPLIT_DEV_DOMAIN"]}`
+      : null);
+  if (base) {
+    const trimmed = base.replace(/\/+$/, "");
+    return `${trimmed}/admin?tab=purger-digest`;
+  }
+  return "/admin?tab=purger-digest";
+}
+
 export interface PurgerDigestRender {
   subject: string;
   text: string;

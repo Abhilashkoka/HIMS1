@@ -18,6 +18,7 @@ export type AdminAlertRouteResolver =
   | ((payload: Record<string, unknown>) => string | null | undefined);
 
 export const ADMIN_ALERT_ROUTES: Record<string, AdminAlertRouteResolver> = {
+  "webhook.delivery_body.stall_count_24h": "/admin?tab=purger-digest",
   ot_rooms_unassigned_branch: payload => {
     const rooms = Array.isArray(payload.rooms) ? payload.rooms : [];
     const ids = rooms

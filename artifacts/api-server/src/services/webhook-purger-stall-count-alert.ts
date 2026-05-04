@@ -6,7 +6,7 @@ import {
   readPurgeIntervalMs,
 } from "./public-api/webhooks";
 import {
-  buildWebhooksPageUrl,
+  buildAdminPurgerDigestUrl,
   getPurgerDigestRecipients,
 } from "./webhook-purger-digest";
 import { resolveAdminAlert, upsertAdminAlert } from "./admin-alerts";
@@ -388,17 +388,17 @@ export function renderStallCountAlertEmail(
     ``,
     `A "stall" is either an errored tick or a gap longer than 2× the configured`,
     `purge interval between successive ticks. Bodies that should have been purged`,
-    `may be piling up in the deliveries table — open the Webhooks page to inspect`,
+    `may be piling up in the deliveries table — open the Purger Digest to inspect`,
     `the recent tick history and any captured error messages.`,
     ``,
     `Window: ${result.windowFrom} → ${result.windowTo}`,
     ``,
-    `Open the Webhooks page: ${link}`,
+    `Open the Purger Digest: ${link}`,
   ].join("\n");
   const html = `<div style="font-family:system-ui,sans-serif;color:#111;max-width:640px">
     <h2 style="margin:0 0 8px 0;font-size:18px;color:#B91C1C">Webhook delivery-body purger — repeated stalls</h2>
     <p style="margin:0 0 12px 0">The delivery-body purger has stalled <strong>${result.stallCount}</strong> time${result.stallCount === 1 ? "" : "s"} in the last <strong>${result.windowHours}h</strong>, which exceeds the configured alert threshold of <strong>${result.threshold}</strong>.</p>
-    <p style="margin:0 0 12px 0;color:#374151">A &ldquo;stall&rdquo; is either an errored tick or a gap longer than 2&times; the configured purge interval between successive ticks. Bodies that should have been purged may be piling up in the deliveries table.</p>
+    <p style="margin:0 0 12px 0;color:#374151">A &ldquo;stall&rdquo; is either an errored tick or a gap longer than 2&times; the configured purge interval between successive ticks. Bodies that should have been purged may be piling up in the deliveries table. Open the Purger Digest to review recent tick history.</p>
     <table style="border-collapse:collapse;width:100%;max-width:520px">
       <tr><td style="padding:4px 8px;color:#6B7280">Stalls in window</td><td style="padding:4px 8px;font-weight:600">${result.stallCount}</td></tr>
       <tr><td style="padding:4px 8px;color:#6B7280">Threshold</td><td style="padding:4px 8px">${result.threshold}</td></tr>
@@ -406,7 +406,7 @@ export function renderStallCountAlertEmail(
       <tr><td style="padding:4px 8px;color:#6B7280">Window from</td><td style="padding:4px 8px">${escapeHtml(result.windowFrom)}</td></tr>
       <tr><td style="padding:4px 8px;color:#6B7280">Window to</td><td style="padding:4px 8px">${escapeHtml(result.windowTo)}</td></tr>
     </table>
-    <p style="margin-top:16px"><a href="${escapeHtml(link)}" style="color:#2563EB">Open the Webhooks page &rarr;</a></p>
+    <p style="margin-top:16px"><a href="${escapeHtml(link)}" style="color:#2563EB">Open the Purger Digest &rarr;</a></p>
     <p style="color:#9CA3AF;font-size:11px;margin-top:24px">
       You are receiving this because you are listed as an org admin, finance lead, or alert recipient for HIMS webhook purger alerts. Configure thresholds in Administration &rsaquo; Purger Digest.
     </p>
@@ -427,12 +427,12 @@ export function renderStallCountRecoveryEmail(
     `The rolling stall count has dropped to ${result.stallCount} (threshold ${result.threshold})`,
     `for the last ${result.windowHours} hours as of ${ts}.`,
     ``,
-    `Open the Webhooks page: ${link}`,
+    `Open the Purger Digest: ${link}`,
   ].join("\n");
   const html = `<div style="font-family:system-ui,sans-serif;color:#111;max-width:640px">
     <h2 style="margin:0 0 8px 0;font-size:18px;color:#047857">Webhook delivery-body purger recovered</h2>
     <p style="margin:0 0 12px 0">The rolling stall count has dropped to <strong>${result.stallCount}</strong> (threshold <strong>${result.threshold}</strong>) for the last <strong>${result.windowHours}h</strong> as of ${escapeHtml(ts)}.</p>
-    <p style="margin-top:16px"><a href="${escapeHtml(link)}" style="color:#2563EB">Open the Webhooks page &rarr;</a></p>
+    <p style="margin-top:16px"><a href="${escapeHtml(link)}" style="color:#2563EB">Open the Purger Digest &rarr;</a></p>
   </div>`;
   return { subject, text, html };
 }
@@ -654,7 +654,7 @@ export async function tickStallCountAlert(
     };
   }
 
-  const link = buildWebhooksPageUrl();
+  const link = buildAdminPurgerDigestUrl();
 
   if (isAlerting) {
     const msg = renderStallCountAlertEmail(evaluation, link);
