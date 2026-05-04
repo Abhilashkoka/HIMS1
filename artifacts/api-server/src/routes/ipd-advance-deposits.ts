@@ -293,64 +293,21 @@ router.post("/ipd/bed-blocking/:id/pay", requireAuth, requireRbac("ipd",null,nul
       res.status(400).json({ error: `Minimum advance required is ${request.advanceRequired}` }); return;
     }
 
-    const depositNumber = await generateDepositNumber(req.user?.branchId || undefined);
-    const [deposit] = await db.insert(ipdAdvanceDepositsTable).values({
-      depositNumber,
-      patientId: request.patientId,
-      bedBlockingId: id,
-      depositType: "pre_admission",
-      amount: String(payAmount),
+    const { blockBedOnPayment } = await import("../services/ipd/bed-blocking");
+    const result = await blockBedOnPayment({
+      bedBlockingRequestId: id,
+      amountMajor: payAmount,
       paymentMode: paymentMode || "cash",
       paymentReference: paymentReference || null,
-      createdBy: req.user?.userId || null,
-    }).returning();
-
-    const { receiptId, receiptNumber } = await createAdvanceReceipt({
-      patientId: request.patientId,
-      amount: payAmount,
-      paymentMode: paymentMode || "cash",
-      paymentReference,
-      depositId: deposit.id,
-      branchId: req.user?.branchId || undefined,
-      cashierId: req.user?.userId || null,
-      notes: `Pre-admission advance for bed blocking #${id}`,
-    });
-
-    await db.update(ipdAdvanceDepositsTable).set({ receiptId }).where(eq(ipdAdvanceDepositsTable.id, deposit.id));
-
-    await db.update(bedBlockingRequestsTable).set({
-      advanceCollected: String(payAmount),
-      status: "BED_BLOCKED",
-    }).where(eq(bedBlockingRequestsTable.id, id));
-
-    await db.update(bedsTable).set({
-      status: "reserved",
-      patientId: request.patientId,
-    }).where(eq(bedsTable.id, request.bedId));
-
-    emitAdvanceDepositReceived({
       orgId: Number(req.user?.orgId ?? 0),
-      deposit: {
-        id: deposit.id,
-        deposit_number: deposit.depositNumber,
-        deposit_type: deposit.depositType,
-        patient_id: deposit.patientId,
-        admission_id: deposit.admissionId,
-        bed_blocking_id: deposit.bedBlockingId,
-        amount: deposit.amount,
-        payment_mode: deposit.paymentMode,
-        payment_reference: deposit.paymentReference,
-        created_at: deposit.createdAt,
-      },
-      receipt: { id: receiptId, receipt_number: receiptNumber },
-      branchId: req.user?.branchId ?? null,
-      depositBalanceAfter: null,
+      branchId: req.user?.branchId || null,
+      cashierId: req.user?.userId || null,
     });
 
     res.json({
       request: { ...request, status: "BED_BLOCKED", advanceCollected: String(payAmount) },
-      deposit: { ...deposit, receiptId },
-      receiptNumber,
+      deposit: result.deposit,
+      receiptNumber: result.receiptNumber,
     });
   } catch (err: unknown) {
     const msg = err instanceof Error ? err.message : String(err);

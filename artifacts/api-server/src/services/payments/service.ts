@@ -477,10 +477,29 @@ async function applyWebhookToIntent(intentId: number, gateway: PaymentGateway, e
         console.error("[Payments] vc_subscription activation hook failed:", e);
       }
     }
-    // Task #975 — VC appointment activation. Captured upfront fee →
-    // flip the appointment from `pending` to `paid` so the patient
-    // can join the consult. Best-effort; the captured payment row is
-    // the source of truth and a failure here only delays the UI flip.
+    if (intent.linkedEntityType === "ipd_advance" && intent.linkedEntityId != null) {
+      try {
+        const { blockBedOnPayment } = await import("../ipd/bed-blocking");
+        const meta = (intent.metadata ?? {}) as Record<string, unknown>;
+        const bedBlockingRequestId =
+          typeof meta.bedBlockingRequestId === "number"
+            ? meta.bedBlockingRequestId
+            : intent.linkedEntityId;
+        await blockBedOnPayment({
+          bedBlockingRequestId,
+          amountMajor: intent.amount / 100,
+          paymentMode: "online",
+          paymentReference: `intent:${intentId}`,
+          orgId: intent.orgId,
+          branchId: intent.branchId,
+          cashierId: intent.createdBy,
+          patientId: intent.patientId,
+        });
+      } catch (e) {
+        // eslint-disable-next-line no-console
+        console.error("[Payments] ipd_advance bed-blocking hook failed:", e);
+      }
+    }
     if (intent.linkedEntityType === "vc_appointment" && intent.linkedEntityId != null) {
       try {
         const { markAppointmentPaid } = await import("../vc/appointments");
