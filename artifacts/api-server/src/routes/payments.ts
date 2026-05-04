@@ -988,6 +988,76 @@ router.get("/payments/intents/pending", requireAuth, requireRbac("admin", null, 
   });
 });
 
+router.get("/payments/intents/active", requireAuth, requireRbac("billing", null, null, "view"), async (req, res): Promise<void> => {
+  const orgId = getOrgId(req);
+  const scope = resolveRequestBranchScope(req);
+  const branchClause = branchScopeWhere(paymentIntentsTable.branchId, scope);
+
+  const linkedEntityType = typeof req.query.linkedEntityType === "string" ? req.query.linkedEntityType.trim() : "";
+  const linkedEntityId = Number(req.query.linkedEntityId);
+
+  if (!linkedEntityType || !Number.isFinite(linkedEntityId) || linkedEntityId <= 0) {
+    res.status(400).json({ error: "linkedEntityType (string) and linkedEntityId (positive integer) are required." });
+    return;
+  }
+
+  let amountFilter: number | undefined;
+  if (req.query.amount != null && req.query.amount !== "") {
+    const n = Number(req.query.amount);
+    if (!Number.isInteger(n) || n <= 0) {
+      res.status(400).json({ error: "amount must be a positive integer in minor units (paise/cents)." });
+      return;
+    }
+    amountFilter = n;
+  }
+
+  const NON_TERMINAL = ["created", "requires_action", "processing"];
+
+  const conds: any[] = [
+    eq(paymentIntentsTable.orgId, orgId),
+    eq(paymentIntentsTable.linkedEntityType, linkedEntityType),
+    eq(paymentIntentsTable.linkedEntityId, linkedEntityId),
+    inArray(paymentIntentsTable.status, NON_TERMINAL),
+  ];
+  if (branchClause) conds.push(branchClause);
+  if (amountFilter != null) {
+    conds.push(eq(paymentIntentsTable.amount, amountFilter));
+  }
+
+  const rows = await db
+    .select()
+    .from(paymentIntentsTable)
+    .where(and(...conds))
+    .orderBy(sql`${paymentIntentsTable.createdAt} DESC`)
+    .limit(5);
+
+  const intent = rows.find((r) => {
+    const meta = r.metadata as Record<string, unknown> | undefined;
+    return !!meta?._checkout;
+  });
+
+  if (!intent) {
+    res.json({ intent: null });
+    return;
+  }
+
+  const checkout = (intent.metadata as Record<string, unknown>)?._checkout as Record<string, unknown> | undefined;
+
+  res.json({
+    intent: {
+      intentId: intent.id,
+      gateway: intent.gateway,
+      gatewayOrderId: intent.gatewayOrderId,
+      publicKeyId: checkout?.publicKeyId ?? "",
+      checkoutUrl: checkout?.checkoutUrl ?? undefined,
+      amount: Number(intent.amount),
+      currency: intent.currency,
+      status: intent.status,
+      extra: checkout?.extra ?? undefined,
+    },
+  });
+});
+
 router.get("/payments/intents", requireAuth, requireRbac("billing", null, null, "view"), async (req, res): Promise<void> => {
   const orgId = getOrgId(req);
   const scope = resolveRequestBranchScope(req);

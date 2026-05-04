@@ -23,6 +23,7 @@ import { useListBeds, useListPatients } from "@workspace/api-client-react";
 import {
   classifyStatus,
   createPaymentIntent,
+  findActiveIntent,
   launchHostedCheckout,
   mountStripePaymentElement,
   openRazorpayCheckout,
@@ -237,8 +238,17 @@ function BedBlockingTab() {
   // callback fires (the webhook is still the source of truth).
   const onlinePayMutation = useMutation({
     mutationFn: async ({ id, amount }: { id: number; amount: number }) => {
+      const amountMinor = Math.round(amount * 100);
+
+      const existing = await findActiveIntent({
+        linkedEntityType: "ipd_advance",
+        linkedEntityId: id,
+        amount: amountMinor,
+      });
+      if (existing) return existing;
+
       const intent = await createPaymentIntent({
-        amount: Math.round(amount * 100), // major → minor units (paise)
+        amount: amountMinor,
         currency: "INR",
         patientId: showPay?.patient_id,
         description: `Bed blocking advance for ${showPay?.patient_name}`,
@@ -250,6 +260,13 @@ function BedBlockingTab() {
     },
     onSuccess: async (intent) => {
       setInlineError(null);
+
+      if (intent.status === "processing") {
+        setInlineIntent(intent);
+        void waitForIntentAndFinish(intent.intentId, intent.gateway);
+        return;
+      }
+
       // Pre-set the inline intent for both Stripe (so the sub-dialog's
       // effect can mount the Payment Element on the next render) and
       // Razorpay (so the Pay button is disabled while the modal is up

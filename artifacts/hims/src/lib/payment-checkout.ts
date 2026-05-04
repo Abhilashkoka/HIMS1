@@ -755,6 +755,25 @@ export async function reconcilePaymentIntent(
   return json.intent;
 }
 
+export async function findActiveIntent(params: {
+  linkedEntityType: string;
+  linkedEntityId: number;
+  amount?: number;
+}): Promise<CreateIntentResponse | null> {
+  const qs = new URLSearchParams({
+    linkedEntityType: params.linkedEntityType,
+    linkedEntityId: String(params.linkedEntityId),
+  });
+  if (params.amount != null) qs.set("amount", String(params.amount));
+
+  const res = await authFetch(`${PAYMENTS_BASE}/intents/active?${qs}`, {
+    headers: authHeaders(),
+  });
+  if (!res.ok) return null;
+  const data = (await res.json()) as { intent: CreateIntentResponse | null };
+  return data.intent ?? null;
+}
+
 /** Map an intent status to a human-readable outcome bucket. */
 export function classifyStatus(status: string): "pending" | "succeeded" | "failed" {
   if (status === "succeeded" || status === "captured") return "succeeded";
