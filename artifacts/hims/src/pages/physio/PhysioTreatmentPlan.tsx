@@ -38,7 +38,7 @@ interface Intervention {
   frequency: string;
 }
 
-type SectionKey = "problems" | "goals" | "interventions" | "schedule" | "ai" | "consent";
+type SectionKey = "problems" | "goals" | "interventions" | "schedule" | "ai" | "recovery" | "consent";
 
 function Section({
   id,
@@ -101,6 +101,16 @@ export default function PhysioTreatmentPlan() {
   const [aiLoading, setAiLoading] = useState(false);
   const [aiDraft, setAiDraft] = useState<Record<string, unknown> | null>(null);
   const [aiMeta, setAiMeta] = useState<{ modelUsed?: string; source?: string; latencyMs?: number }>({});
+
+  const [recoveryTimeline, setRecoveryTimeline] = useState<{
+    estimated_weeks_to_discharge: number;
+    confidence: string;
+    key_prognostic_factors: string[];
+    factors_that_may_delay: string[];
+    disclaimer: string;
+  } | null>(null);
+  const [recoveryLoading, setRecoveryLoading] = useState(false);
+  const [recoveryMeta, setRecoveryMeta] = useState<{ modelUsed?: string; source?: string; latencyMs?: number }>({});
 
   const [openSections, setOpenSections] = useState<Set<SectionKey>>(
     new Set(["problems", "goals", "interventions", "schedule"]),
@@ -228,6 +238,32 @@ export default function PhysioTreatmentPlan() {
       setPrecautions((d.precautions_to_highlight as string[]).join("\n"));
     }
     toast({ title: "AI draft applied", description: "Review and edit as needed before saving." });
+  };
+
+  const handleRecoveryTimeline = async () => {
+    setRecoveryLoading(true);
+    try {
+      const result = await physioApi.ai<{
+        estimated_weeks_to_discharge: number;
+        confidence: "low" | "moderate" | "high";
+        key_prognostic_factors: string[];
+        factors_that_may_delay: string[];
+        disclaimer: string;
+      }>("predictRecoveryTimeline", {
+        episode_id: episodeId,
+        session_frequency_planned: sessionFrequency ? Number(sessionFrequency) : undefined,
+      });
+      setRecoveryTimeline(result.data);
+      setRecoveryMeta({ modelUsed: result.modelUsed, source: result.source, latencyMs: result.latencyMs });
+      if (!openSections.has("recovery")) {
+        setOpenSections((prev) => new Set([...prev, "recovery"]));
+      }
+      toast({ title: "Recovery timeline generated" });
+    } catch {
+      toast({ title: "AI unavailable", description: "Recovery timeline could not be generated.", variant: "destructive" });
+    } finally {
+      setRecoveryLoading(false);
+    }
   };
 
   const buildPayload = () => {
@@ -713,6 +749,60 @@ export default function PhysioTreatmentPlan() {
           </Section>
         )}
 
+        {recoveryTimeline && (
+          <Section
+            id="recovery"
+            title="AI Recovery Timeline"
+            open={openSections.has("recovery")}
+            onToggle={() => toggleSection("recovery")}
+          >
+            <AiInsightCard
+              title="Predicted Recovery Timeline"
+              modelUsed={recoveryMeta.modelUsed}
+              source={recoveryMeta.source}
+              latencyMs={recoveryMeta.latencyMs}
+              content={
+                <div className="space-y-3">
+                  <div className="flex items-center gap-4">
+                    <div className="text-center">
+                      <p className="text-2xl font-bold text-primary">{recoveryTimeline.estimated_weeks_to_discharge}</p>
+                      <p className="text-[10px] text-muted-foreground">weeks to discharge</p>
+                    </div>
+                    <div className="text-center">
+                      <span className={`inline-block px-2 py-0.5 rounded text-xs font-medium ${
+                        recoveryTimeline.confidence === "high" ? "bg-emerald-100 text-emerald-700" :
+                        recoveryTimeline.confidence === "moderate" ? "bg-amber-100 text-amber-700" :
+                        "bg-red-100 text-red-700"
+                      }`}>
+                        {recoveryTimeline.confidence} confidence
+                      </span>
+                    </div>
+                  </div>
+                  {recoveryTimeline.key_prognostic_factors.length > 0 && (
+                    <div>
+                      <p className="text-xs font-medium mb-1">Key Prognostic Factors</p>
+                      <ul className="text-xs text-muted-foreground list-disc pl-4 space-y-0.5">
+                        {recoveryTimeline.key_prognostic_factors.map((f, i) => <li key={i}>{f}</li>)}
+                      </ul>
+                    </div>
+                  )}
+                  {recoveryTimeline.factors_that_may_delay.length > 0 && (
+                    <div>
+                      <p className="text-xs font-medium mb-1">Factors That May Delay Recovery</p>
+                      <ul className="text-xs text-amber-600 list-disc pl-4 space-y-0.5">
+                        {recoveryTimeline.factors_that_may_delay.map((f, i) => <li key={i}>{f}</li>)}
+                      </ul>
+                    </div>
+                  )}
+                  {recoveryTimeline.disclaimer && (
+                    <p className="text-[10px] text-muted-foreground italic border-t pt-2">{recoveryTimeline.disclaimer}</p>
+                  )}
+                </div>
+              }
+            />
+          </Section>
+        )}
+
         {isEdit && existingPlan?.planStatus === "active" && (
           <Section
             id="consent"
@@ -741,10 +831,16 @@ export default function PhysioTreatmentPlan() {
         <div className="fixed bottom-0 left-0 right-0 bg-background border-t px-4 py-3 flex items-center justify-between z-50">
           <div className="flex items-center gap-2">
             {!isReadOnly && (
-              <Button onClick={() => void handleAiGenerate()} disabled={aiLoading} variant="outline" size="sm">
-                <Sparkles className="h-4 w-4 mr-1" />
-                {aiLoading ? "Generating…" : "AI assist"}
-              </Button>
+              <>
+                <Button onClick={() => void handleAiGenerate()} disabled={aiLoading} variant="outline" size="sm">
+                  <Sparkles className="h-4 w-4 mr-1" />
+                  {aiLoading ? "Generating…" : "AI assist"}
+                </Button>
+                <Button onClick={() => void handleRecoveryTimeline()} disabled={recoveryLoading} variant="outline" size="sm">
+                  <Clock className="h-4 w-4 mr-1" />
+                  {recoveryLoading ? "Predicting…" : "Recovery timeline"}
+                </Button>
+              </>
             )}
           </div>
           <div className="flex items-center gap-2">

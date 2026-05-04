@@ -405,7 +405,9 @@ function PlanTab({ episodeId }: { episodeId: number }) {
                 </div>
                 {Array.isArray(p.problemsList) && (p.problemsList as unknown[]).length > 0 && (
                   <div className="mt-2 text-xs"><span className="text-muted-foreground">Problems: </span>
-                    {(p.problemsList as string[]).join("; ")}
+                    {(p.problemsList as Array<string | { text: string }>).map((item) =>
+                      typeof item === "string" ? item : item?.text ?? "",
+                    ).filter(Boolean).join("; ")}
                   </div>
                 )}
               </div>
