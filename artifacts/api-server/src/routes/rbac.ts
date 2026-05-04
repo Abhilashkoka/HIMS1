@@ -5,7 +5,7 @@ import {
   rbacRolesTable, rbacPermissionsTable, rbacUserRolesTable,
   authUsersTable,
 } from "@workspace/db";
-import { and, eq, asc } from "drizzle-orm";
+import { and, eq, asc, sql } from "drizzle-orm";
 import { requireAuth } from "../middleware/auth";
 import { authBranchesTable } from "@workspace/db";
 import {
@@ -13,6 +13,7 @@ import {
   getRecentAuditLogs, logAdminMutation, getUserBranchScope,
 } from "../services/rbac/engine";
 import { disabledModulesForCaller, ensureModuleTogglesTable } from "../services/module-toggles";
+import { getMchSettings, mchScopesForSpecialty } from "../services/mch/settings";
 
 const ORG_ID = 1;
 const router: IRouter = Router();
@@ -45,16 +46,34 @@ router.get("/auth/permissions", requireAuth, async (req: Request, res: Response)
     const allBranches = await db.select({ id: authBranchesTable.id, name: authBranchesTable.name })
       .from(authBranchesTable).where(eq(authBranchesTable.isActive, true)).orderBy(asc(authBranchesTable.name));
     await ensureModuleTogglesTable();
+    let mchScopes: string[] | undefined;
+    try {
+      const mchSettings = await getMchSettings(ORG_ID);
+      if (mchSettings.mchModuleEnabled && mchSettings.mchAutoActivateBySpecialty) {
+        const empRow = await db.execute(
+          sql`SELECT d.specialization
+              FROM auth_users au
+              LEFT JOIN hr_employees he ON he.id = au.employee_id
+              LEFT JOIN doctors d ON d.id = he.doctor_id
+              WHERE au.id = ${req.user.userId} LIMIT 1`,
+        );
+        const spec = (empRow as any).rows?.[0]?.specialization as string | null;
+        if (spec) {
+          const userRole = req.user.role;
+          const scopes = mchScopesForSpecialty(spec, userRole);
+          if (scopes.length > 0) mchScopes = scopes;
+        }
+      }
+    } catch (_e) { /* non-fatal */ }
+
     if (isAdmin(req)) {
-      // Admins see every module so they can flip toggles back on, but we
-      // still surface the disabled list so the sidebar can render a
-      // "(disabled)" hint and tests can assert the field is present.
       const disabledModules = await disabledModulesForCaller(ORG_ID, allBranches.map(b => b.id));
       res.json({
         admin: true, permissions: {},
-        allowedBranchIds: null, // null = all branches
+        allowedBranchIds: null,
         branches: allBranches,
         disabledModules,
+        ...(mchScopes ? { mchScopes } : {}),
       });
       return;
     }
@@ -67,9 +86,10 @@ router.get("/auth/permissions", requireAuth, async (req: Request, res: Response)
     );
     res.json({
       admin: false, permissions: perms,
-      allowedBranchIds: scope, // null = all, else int[]
+      allowedBranchIds: scope,
       branches: visibleBranches,
       disabledModules,
+      ...(mchScopes ? { mchScopes } : {}),
     });
   } catch (e: any) { res.status(500).json({ error: e.message }); }
 });

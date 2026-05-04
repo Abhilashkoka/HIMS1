@@ -49,10 +49,15 @@ import PhysioEpisodeDetail from "@/pages/physio/PhysioEpisodeDetail";
 import PhysioReports from "@/pages/physio/PhysioReports";
 import MchDashboard from "@/pages/mch/MchDashboard";
 import MchCouples from "@/pages/mch/MchCouples";
+import MchFertilityCycles from "@/pages/mch/MchFertilityCycles";
+import MchEmbryology from "@/pages/mch/MchEmbryology";
 import MchPregnancies from "@/pages/mch/MchPregnancies";
+import MchAnc from "@/pages/mch/MchAnc";
+import MchLabor from "@/pages/mch/MchLabor";
+import MchNewborns from "@/pages/mch/MchNewborns";
 import MchNicu from "@/pages/mch/MchNicu";
+import MchPediatrics from "@/pages/mch/MchPediatrics";
 import MchVaccinations from "@/pages/mch/MchVaccinations";
-import MchPlaceholder from "@/pages/mch/MchPlaceholder";
 import Consultation from "@/pages/Consultation";
 import Pathology from "@/pages/Pathology";
 import Radiology from "@/pages/Radiology";
@@ -202,26 +207,14 @@ function ProtectedRoutes() {
             <Route path="/physio/reports" component={PhysioReports} />
             <Route path="/mch" component={MchDashboard} />
             <Route path="/mch/couples" component={MchCouples} />
-            <Route path="/mch/fertility-cycles">
-              {() => <MchPlaceholder title="Fertility Cycles" description="IUI / IVF / ICSI / FET cycle tracking. Stimulation monitoring, embryology, and outcome capture flows ship in Phase 2." />}
-            </Route>
-            <Route path="/mch/embryology">
-              {() => <MchPlaceholder title="Embryology Lab" description="Oocyte retrieval, fertilization, embryo grading, and cryopreservation inventory. Live API; UI ships in Phase 2." />}
-            </Route>
+            <Route path="/mch/fertility-cycles" component={MchFertilityCycles} />
+            <Route path="/mch/embryology" component={MchEmbryology} />
             <Route path="/mch/pregnancies" component={MchPregnancies} />
-            <Route path="/mch/anc">
-              {() => <MchPlaceholder title="ANC Visits" description="Trimester-based antenatal visits with auto-investigation templates. Per-pregnancy ANC view is reachable from the Pregnancies list; cross-patient ANC dashboard ships in Phase 2." />}
-            </Route>
-            <Route path="/mch/labor">
-              {() => <MchPlaceholder title="Labor & Delivery" description="Active labor list, partograph, and delivery records. Live API; partograph charting UI ships in Phase 2." />}
-            </Route>
-            <Route path="/mch/newborns">
-              {() => <MchPlaceholder title="Newborns" description="Birth records, APGAR, neonatal handover. Live API; richer UI ships in Phase 2." />}
-            </Route>
+            <Route path="/mch/anc" component={MchAnc} />
+            <Route path="/mch/labor" component={MchLabor} />
+            <Route path="/mch/newborns" component={MchNewborns} />
             <Route path="/mch/nicu" component={MchNicu} />
-            <Route path="/mch/pediatrics">
-              {() => <MchPlaceholder title="Pediatric Visits" description="Well-child visits, growth charts, milestones. Live API; growth-chart UI ships in Phase 2." />}
-            </Route>
+            <Route path="/mch/pediatrics" component={MchPediatrics} />
             <Route path="/mch/vaccinations" component={MchVaccinations} />
             <Route path="/finance" component={Finance} />
             <Route path="/financial-reports" component={FinancialReports} />
