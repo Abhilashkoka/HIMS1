@@ -1,4 +1,9 @@
 import { createContext, useContext, useState, useEffect, useCallback, type ReactNode } from "react";
+import {
+  ROUTER_BASE,
+  buildVendorLoginRedirectPath,
+  getCurrentVendorInAppPath,
+} from "@/lib/loginRedirect";
 
 const API = import.meta.env.VITE_API_URL || "/api";
 
@@ -20,7 +25,7 @@ interface VendorAuthState {
 
 interface VendorAuthContextType extends VendorAuthState {
   login: (email: string, password: string) => Promise<{ success: boolean; error?: string }>;
-  logout: () => void;
+  logout: (opts?: { keepIntent?: boolean }) => void;
   acceptInvite: (token: string, password: string, name: string) => Promise<{ success: boolean; error?: string }>;
 }
 
@@ -86,8 +91,22 @@ export function VendorAuthProvider({ children }: { children: ReactNode }) {
     }
   }, []);
 
-  const logout = useCallback(() => {
+  const logout = useCallback((opts?: { keepIntent?: boolean }) => {
+    const keepIntent = opts?.keepIntent === true;
     clearStored();
+
+    if (typeof window !== "undefined") {
+      const intent = keepIntent ? getCurrentVendorInAppPath() : null;
+      const target = keepIntent ? buildVendorLoginRedirectPath(intent) : "/vendor-portal/login";
+      const fullPath = `${ROUTER_BASE}${target}`;
+      const currentFull = `${window.location.pathname}${window.location.search}`;
+      if (currentFull !== fullPath) {
+        try {
+          window.history.replaceState(null, "", fullPath);
+        } catch {}
+      }
+    }
+
     setState({ user: null, token: null, isAuthenticated: false, isLoading: false });
   }, []);
 

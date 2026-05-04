@@ -1,7 +1,12 @@
 import { useEffect } from "react";
-import { Switch, Route, useLocation } from "wouter";
+import { Switch, Route, useLocation, useSearch } from "wouter";
 import { VendorAuthProvider, useVendorAuth } from "@/contexts/VendorAuthContext";
 import { VendorLayout } from "@/components/vendor-portal/VendorLayout";
+import {
+  getSafeVendorRedirectFromSearch,
+  getCurrentVendorInAppPath,
+  buildVendorLoginRedirectPath,
+} from "@/lib/loginRedirect";
 import VendorLogin from "./VendorLogin";
 import VendorAcceptInvite from "./VendorAcceptInvite";
 import VendorDashboard from "./VendorDashboard";
@@ -11,20 +16,22 @@ import VendorQRGenerator from "./VendorQRGenerator";
 import VendorDispatchNotes from "./VendorDispatchNotes";
 import VendorProfile from "./VendorProfile";
 
-// Mirror of `AuthenticatedLoginRedirect` in App.tsx (Task #394). When a
-// vendor who is already signed in revisits `/vendor-portal/login` directly
-// (bookmark, back button, deep link), we have to bounce them to the vendor
-// dashboard — otherwise the page just shows the sign-in form again, which
-// looks broken. `replace: true` keeps the back button from snapping them
-// straight back to /vendor-portal/login.
-//
-// `/vendor-portal/accept-invite` is intentionally NOT redirected here: that
-// route creates a brand-new vendor account from an invite token, so we let
-// it render even when another vendor session happens to be active.
 function AuthenticatedVendorLoginRedirect() {
   const [, setLocation] = useLocation();
+  const search = useSearch();
   useEffect(() => {
-    setLocation("/vendor-portal", { replace: true });
+    const target = getSafeVendorRedirectFromSearch(search) || "/vendor-portal";
+    setLocation(target, { replace: true });
+  }, [search, setLocation]);
+  return null;
+}
+
+function UnauthenticatedVendorRedirect() {
+  const [, setLocation] = useLocation();
+  useEffect(() => {
+    const intent = getCurrentVendorInAppPath();
+    const target = buildVendorLoginRedirectPath(intent);
+    setLocation(target, { replace: true });
   }, [setLocation]);
   return null;
 }
@@ -65,7 +72,7 @@ function VendorPortalRoutes() {
             </Switch>
           </VendorLayout>
         ) : (
-          <VendorLogin />
+          <UnauthenticatedVendorRedirect />
         )}
       </Route>
     </Switch>

@@ -66,7 +66,7 @@ export function VendorLayout({ children }: { children: ReactNode }) {
             <div className="flex items-center gap-3">
               <span className="text-xs text-gray-600 hidden sm:block">{user?.name}</span>
               <button
-                onClick={logout}
+                onClick={() => logout()}
                 className="flex items-center gap-1 px-2 py-1 text-xs text-gray-500 hover:text-red-600 rounded-md hover:bg-red-50 transition-colors"
               >
                 <LogOut className="h-3.5 w-3.5" />

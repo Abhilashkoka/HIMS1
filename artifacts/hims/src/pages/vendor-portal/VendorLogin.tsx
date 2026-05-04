@@ -1,16 +1,29 @@
 import { useState } from "react";
 import { useVendorAuth } from "@/contexts/VendorAuthContext";
-import { useLocation } from "wouter";
+import { useLocation, useSearch } from "wouter";
+import { getSafeVendorRedirectFromSearch } from "@/lib/loginRedirect";
 import { Package, Eye, EyeOff, Loader2 } from "lucide-react";
 
 export default function VendorLogin() {
   const { login } = useVendorAuth();
-  const [, setLocation] = useLocation();
+  const [location, setLocation] = useLocation();
+  const search = useSearch();
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
   const [showPw, setShowPw] = useState(false);
   const [error, setError] = useState("");
   const [loading, setLoading] = useState(false);
+
+  const redirectAfterLogin = () => {
+    const target = getSafeVendorRedirectFromSearch(search);
+    if (target) {
+      setLocation(target);
+      return;
+    }
+    if (location === "/vendor-portal/login" || location === "/vendor-portal" || location === "") {
+      setLocation("/vendor-portal");
+    }
+  };
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -19,7 +32,7 @@ export default function VendorLogin() {
     const result = await login(email, password);
     setLoading(false);
     if (result.success) {
-      setLocation("/vendor-portal");
+      redirectAfterLogin();
     } else {
       setError(result.error || "Login failed");
     }

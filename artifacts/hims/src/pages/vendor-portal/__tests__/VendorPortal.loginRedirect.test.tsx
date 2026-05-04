@@ -74,10 +74,29 @@ describe("VendorPortal — authenticated /vendor-portal/login bounces to the ven
     });
   });
 
+  it("honours a safe ?redirect= param on /vendor-portal/login for an authenticated vendor", async () => {
+    const { history, findByTestId } = renderAt(
+      "/vendor-portal/login?redirect=%2Fvendor-portal%2Fpurchase-orders",
+    );
+
+    await findByTestId("vendor-purchase-orders");
+    await waitFor(() => {
+      expect(history[history.length - 1]).toBe("/vendor-portal/purchase-orders");
+    });
+  });
+
+  it("ignores an admin-route ?redirect= and falls back to /vendor-portal", async () => {
+    const { history, findByTestId } = renderAt(
+      "/vendor-portal/login?redirect=%2Fadmin%2Fwebhooks",
+    );
+
+    await findByTestId("vendor-dashboard");
+    await waitFor(() => {
+      expect(history[history.length - 1]).toBe("/vendor-portal");
+    });
+  });
+
   it("still renders /vendor-portal/accept-invite for an authenticated vendor", async () => {
-    // Accepting an invite creates a brand-new vendor account from a token,
-    // so it must keep working even if another vendor session happens to be
-    // active. The redirect must NOT swallow this route.
     const { findByTestId, queryByTestId } = renderAt(
       "/vendor-portal/accept-invite?token=abc123",
     );

@@ -4,6 +4,10 @@ import {
   getSafeRedirectFromSearch,
   getCurrentInAppPath,
   buildLoginRedirectPath,
+  isSafeVendorRedirectTarget,
+  getSafeVendorRedirectFromSearch,
+  getCurrentVendorInAppPath,
+  buildVendorLoginRedirectPath,
 } from "../loginRedirect";
 
 // Task #385: when an admin lands on `/login` we want to send them back to
@@ -106,5 +110,113 @@ describe("getCurrentInAppPath", () => {
   it("returns '/' for the bare root", () => {
     window.history.replaceState({}, "", "/");
     expect(getCurrentInAppPath()).toBe("/");
+  });
+});
+
+// ---------------------------------------------------------------------------
+// Vendor-portal variants (Task #897)
+// ---------------------------------------------------------------------------
+
+describe("isSafeVendorRedirectTarget", () => {
+  it("accepts vendor-portal paths", () => {
+    expect(isSafeVendorRedirectTarget("/vendor-portal")).toBe(true);
+    expect(isSafeVendorRedirectTarget("/vendor-portal/purchase-orders")).toBe(true);
+    expect(isSafeVendorRedirectTarget("/vendor-portal/purchase-orders/42")).toBe(true);
+    expect(isSafeVendorRedirectTarget("/vendor-portal/profile?tab=settings")).toBe(true);
+    expect(isSafeVendorRedirectTarget("/vendor-portal/dispatch-notes#recent")).toBe(true);
+  });
+
+  it("rejects /vendor-portal/login to prevent redirect loops", () => {
+    expect(isSafeVendorRedirectTarget("/vendor-portal/login")).toBe(false);
+    expect(isSafeVendorRedirectTarget("/vendor-portal/login?redirect=/vendor-portal")).toBe(false);
+  });
+
+  it("rejects admin routes — vendors must stay inside the vendor portal", () => {
+    expect(isSafeVendorRedirectTarget("/")).toBe(false);
+    expect(isSafeVendorRedirectTarget("/admin/webhooks")).toBe(false);
+    expect(isSafeVendorRedirectTarget("/patients/42")).toBe(false);
+    expect(isSafeVendorRedirectTarget("/settings")).toBe(false);
+    expect(isSafeVendorRedirectTarget("/login")).toBe(false);
+  });
+
+  it("rejects open-redirect attempts (inherits base checks)", () => {
+    expect(isSafeVendorRedirectTarget("//evil.example/vendor-portal")).toBe(false);
+    expect(isSafeVendorRedirectTarget("https://evil.example/vendor-portal")).toBe(false);
+    expect(isSafeVendorRedirectTarget("javascript:alert(1)")).toBe(false);
+  });
+
+  it("rejects non-string and empty values", () => {
+    expect(isSafeVendorRedirectTarget(undefined)).toBe(false);
+    expect(isSafeVendorRedirectTarget(null)).toBe(false);
+    expect(isSafeVendorRedirectTarget("")).toBe(false);
+  });
+});
+
+describe("getSafeVendorRedirectFromSearch", () => {
+  it("returns the redirect target when it points inside the vendor portal", () => {
+    expect(getSafeVendorRedirectFromSearch("?redirect=/vendor-portal/purchase-orders")).toBe(
+      "/vendor-portal/purchase-orders",
+    );
+    expect(getSafeVendorRedirectFromSearch("redirect=%2Fvendor-portal%2Fprofile")).toBe(
+      "/vendor-portal/profile",
+    );
+  });
+
+  it("returns null for admin-route redirects", () => {
+    expect(getSafeVendorRedirectFromSearch("?redirect=/admin/webhooks")).toBeNull();
+    expect(getSafeVendorRedirectFromSearch("?redirect=/")).toBeNull();
+  });
+
+  it("returns null for missing or unsafe redirects", () => {
+    expect(getSafeVendorRedirectFromSearch("")).toBeNull();
+    expect(getSafeVendorRedirectFromSearch(null)).toBeNull();
+    expect(getSafeVendorRedirectFromSearch(undefined)).toBeNull();
+    expect(getSafeVendorRedirectFromSearch("?redirect=https://evil.example")).toBeNull();
+    expect(getSafeVendorRedirectFromSearch("?redirect=/vendor-portal/login")).toBeNull();
+  });
+});
+
+describe("buildVendorLoginRedirectPath", () => {
+  it("includes the redirect param for safe vendor targets", () => {
+    expect(buildVendorLoginRedirectPath("/vendor-portal/purchase-orders")).toBe(
+      "/vendor-portal/login?redirect=%2Fvendor-portal%2Fpurchase-orders",
+    );
+    expect(buildVendorLoginRedirectPath("/vendor-portal/purchase-orders/42?tab=items")).toBe(
+      "/vendor-portal/login?redirect=%2Fvendor-portal%2Fpurchase-orders%2F42%3Ftab%3Ditems",
+    );
+  });
+
+  it("falls back to bare /vendor-portal/login when the target is missing or unsafe", () => {
+    expect(buildVendorLoginRedirectPath(null)).toBe("/vendor-portal/login");
+    expect(buildVendorLoginRedirectPath(undefined)).toBe("/vendor-portal/login");
+    expect(buildVendorLoginRedirectPath("")).toBe("/vendor-portal/login");
+    expect(buildVendorLoginRedirectPath("/admin/webhooks")).toBe("/vendor-portal/login");
+    expect(buildVendorLoginRedirectPath("/vendor-portal/login")).toBe("/vendor-portal/login");
+  });
+});
+
+describe("getCurrentVendorInAppPath", () => {
+  beforeEach(() => {
+    window.history.replaceState({}, "", "/");
+  });
+
+  it("returns the current vendor-portal path with search/hash", () => {
+    window.history.replaceState({}, "", "/vendor-portal/purchase-orders?status=pending");
+    expect(getCurrentVendorInAppPath()).toBe("/vendor-portal/purchase-orders?status=pending");
+  });
+
+  it("returns null when on /vendor-portal/login (no self-loops)", () => {
+    window.history.replaceState({}, "", "/vendor-portal/login");
+    expect(getCurrentVendorInAppPath()).toBeNull();
+  });
+
+  it("returns null when on an admin route (outside vendor portal)", () => {
+    window.history.replaceState({}, "", "/admin/webhooks");
+    expect(getCurrentVendorInAppPath()).toBeNull();
+  });
+
+  it("returns /vendor-portal for the vendor root", () => {
+    window.history.replaceState({}, "", "/vendor-portal");
+    expect(getCurrentVendorInAppPath()).toBe("/vendor-portal");
   });
 });
