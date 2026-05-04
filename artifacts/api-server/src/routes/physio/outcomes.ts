@@ -28,6 +28,7 @@ import { and, asc, eq } from "drizzle-orm";
 import { requireAuth } from "../../middleware/auth";
 import { requireRbac } from "../../middleware/require-permission";
 import { ensurePhysioTables } from "../../services/physio/bootstrap";
+import { MCID_THRESHOLDS, IMPROVE_DIRECTION } from "../../services/physio/aiFallback";
 import { branchScopeWhere, resolveRequestBranchScope } from "../../lib/branch-scope";
 
 const router = Router();
@@ -40,16 +41,8 @@ const MEASUREMENT_POINTS = [
   "follow_up_3m", "follow_up_6m",
 ] as const;
 
-/** Minimum clinically important difference defaults per score. */
-const MCID: Record<string, number> = {
-  NPRS: 2,
-  KOOS: 8,
-  OKS: 5,
-  DASH: 10,
-  NDI: 7,
-  ODI: 10,
-  LEFS: 9,
-};
+/** Re-exported from aiFallback.ts for convenience in this module. */
+const MCID = MCID_THRESHOLDS;
 
 function getOrgId(req: any): number {
   const id = Number(req.user?.orgId);
@@ -159,7 +152,10 @@ router.post(
             changeFromBaseline = parsed.data.rawScore - base;
             const mcid = MCID[parsed.data.scoreName];
             if (mcid != null) {
-              mcidAchieved = Math.abs(changeFromBaseline) >= mcid;
+              const dir = IMPROVE_DIRECTION[parsed.data.scoreName] ?? "decrease";
+              mcidAchieved = dir === "decrease"
+                ? changeFromBaseline <= -mcid
+                : changeFromBaseline >= mcid;
             }
           }
         }

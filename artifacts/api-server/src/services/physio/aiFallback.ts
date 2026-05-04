@@ -42,6 +42,11 @@ export const MCID_THRESHOLDS: Record<string, number> = {
   LEFS: 9,
   TUG: 2.5,
   BBS: 4,
+  HOOS: 10,
+  WOMAC: 9.1,
+  Barthel: 2,
+  MAS: 1,
+  PSFS: 2,
 };
 
 /**
@@ -54,16 +59,21 @@ export const MCID_THRESHOLDS: Record<string, number> = {
  * `decrease` (most ICF measures are deficit-anchored).
  */
 type ImprovementDirection = "decrease" | "increase";
-const IMPROVE_DIRECTION: Record<string, ImprovementDirection> = {
+export const IMPROVE_DIRECTION: Record<string, ImprovementDirection> = {
   NPRS: "decrease",
   ODI: "decrease",
   NDI: "decrease",
   DASH: "decrease",
   TUG: "decrease",
+  WOMAC: "decrease",
+  MAS: "decrease",
   KOOS: "increase",
   OKS: "increase",
   LEFS: "increase",
   BBS: "increase",
+  HOOS: "increase",
+  Barthel: "increase",
+  PSFS: "increase",
 };
 
 const FALLBACK_MARK = "rule_engine_inproc";

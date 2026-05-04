@@ -294,8 +294,17 @@ export const RBAC_STRUCTURE: SeedModule[] = [
     s("physio_reports", "Physio Reports", "/physio/reports", 10, [
       t("physio_outcomes", "Outcomes", 1), t("physio_attendance", "Attendance", 2),
     ]),
-    s("physio_settings", "Physio Settings", "/physio/settings", 11, [
-      t("physio_module", "Module Toggles", 1),
+    s("physio_discharge", "Discharge Assessments", "/physio/discharge", 11, [
+      t("physio_discharge_list", "Discharge List", 1), t("physio_discharge_letter", "Discharge Letter", 2),
+    ]),
+    s("physio_outcome_scores", "Outcome Tracking", "/physio/outcome-scores", 12, [
+      t("physio_score_entry", "Score Entry", 1), t("physio_score_trends", "Trends", 2),
+    ]),
+    s("physio_protocols", "Rehab Protocols", "/physio/protocols", 13, [
+      t("physio_protocol_browse", "Browse", 1), t("physio_protocol_manage", "Manage", 2),
+    ]),
+    s("physio_settings", "Physio Settings", "/physio/settings", 14, [
+      t("physio_module", "Module Toggles", 1), t("physio_ai_config", "AI Configuration", 2),
     ]),
   ]},
   // Mother & Child Care (MCH) — fertility → pregnancy → delivery → NICU → pediatrics.
@@ -428,28 +437,24 @@ export const SYSTEM_ROLES_SEED: SeedRole[] = [
   { role_key: "super_admin", role_name: "Super Admin", description: "Unrestricted access to everything", is_system_role: true, color: "#DC2626", grant_all: true },
   { role_key: "hospital_admin", role_name: "Hospital Admin", description: "Full access except delete + RBAC config", is_system_role: true, color: "#7C3AED", grant_all_except: ["delete", "configure"] },
   { role_key: "medical_superintendent", role_name: "Medical Superintendent", description: "All clinical modules full access incl. cancellations", is_system_role: true, color: "#0369A1",
-    grant_modules: ["opd", "ipd", "lab", "radiology", "procedures", "pharmacy"], actions: ["view", "create", "edit", "approve", "export", "void"] },
-  { role_key: "doctor", role_name: "Doctor", description: "OPD + IPD clinical access incl. cancel orders/appointments + Virtual Consultation rooms / notes / prescriptions", is_system_role: true, color: "#0891B2",
+    grant_modules: ["opd", "ipd", "lab", "radiology", "procedures", "pharmacy", "physio"], actions: ["view", "create", "edit", "approve", "export", "void"] },
+  { role_key: "doctor", role_name: "Doctor", description: "OPD + IPD clinical access incl. cancel orders/appointments + VC rooms / notes / prescriptions + physio referrals", is_system_role: true, color: "#0891B2",
     grant_screens: {
       opd: ["opd_appointments", "opd_consultation"], ipd: ["ipd_patient_chart", "ipd_discharge"],
       lab: ["lab_orders", "lab_results"], radiology: ["rad_orders", "rad_reporting"],
       procedures: ["proc_scheduling"], referral: ["referral_outgoing"],
-      // VC §9 spec: doctor inherits VC dashboard, slots, appointments,
-      // sessions and prescriptions. No new role needed — this matches
-      // the spec's exact role mapping.
       vc: ["vc_dashboard", "vc_slots", "vc_appointments", "vc_sessions", "vc_prescriptions"],
+      physio: ["physio_referrals", "physio_assessments", "physio_ipd"],
     }, actions: ["view", "create", "edit", "void"] },
   { role_key: "nurse", role_name: "Nurse", description: "IPD nursing + vitals access incl. void mistaken entries", is_system_role: true, color: "#059669",
     grant_screens: { ipd: ["ipd_patient_chart", "ipd_admission"], pharmacy: ["pharmacy_dispensing"] },
     actions: ["view", "create", "edit", "void"] },
-  { role_key: "receptionist", role_name: "Receptionist", description: "Patient registration + appointments incl. cancel + Virtual Consultation booking and waiting-room admission", is_system_role: true, color: "#D97706",
+  { role_key: "receptionist", role_name: "Receptionist", description: "Patient registration + appointments incl. cancel + VC booking + physio referral creation", is_system_role: true, color: "#D97706",
     grant_screens: {
       opd: ["opd_patients", "opd_appointments", "opd_billing"], ipd: ["ipd_admission"],
       billing: ["billing_counter"], ambulance: ["ambulance_dispatch"],
-      // VC §9 spec: receptionist inherits VC dashboard, slots,
-      // appointments and sessions (waiting-room admit). No new role
-      // needed — this matches the spec's exact role mapping.
       vc: ["vc_dashboard", "vc_slots", "vc_appointments", "vc_sessions"],
+      physio: ["physio_dashboard", "physio_referrals"],
     }, actions: ["view", "create", "edit", "void"] },
   { role_key: "pharmacist", role_name: "Pharmacist", description: "Full pharmacy access incl. returns/voids", is_system_role: true, color: "#7C3AED",
     grant_modules: ["pharmacy"], actions: ["view", "create", "edit", "export", "void"] },
@@ -503,6 +508,12 @@ export const SYSTEM_ROLES_SEED: SeedRole[] = [
     grant_modules: ["physio"], actions: ["view", "create", "edit", "approve", "export", "void", "configure"] },
   { role_key: "physio_assistant", role_name: "Physio Assistant", description: "Read-only access to physio sessions, assessments and HEP for assistive support.", is_system_role: true, color: "#6EE7B7",
     grant_screens: { physio: ["physio_sessions", "physio_assessments", "physio_hep"] }, actions: ["view"] },
+  { role_key: "branch_admin", role_name: "Branch Admin", description: "Branch-scoped operational oversight: OPD scheduling, IPD admissions, physio referrals and reporting.", is_system_role: true, color: "#8B5CF6",
+    grant_screens: {
+      opd: ["opd_appointments", "opd_patients", "opd_reports"],
+      ipd: ["ipd_admission", "ipd_bed_management"],
+      physio: ["physio_dashboard", "physio_referrals", "physio_episodes", "physio_sessions", "physio_reports"],
+    }, actions: ["view", "create", "edit"] },
 
   // ── Mother & Child Care (MCH) addon roles ──
   // Auto-activation by specialty is handled in /auth/permissions: when a
