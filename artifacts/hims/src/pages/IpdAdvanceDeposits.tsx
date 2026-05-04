@@ -1,5 +1,5 @@
 import { authFetch } from "@/lib/authFetch";
-import { useState, useEffect, useRef } from "react";
+import { useState } from "react";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Badge } from "@/components/ui/badge";
@@ -21,16 +21,14 @@ import {
 } from "lucide-react";
 import { useListBeds, useListPatients } from "@workspace/api-client-react";
 import {
-  classifyStatus,
   createPaymentIntent,
   findActiveIntent,
-  launchHostedCheckout,
-  mountStripePaymentElement,
-  openRazorpayCheckout,
-  pollPaymentIntent,
   type CreateIntentResponse,
-  type StripePaymentElementHandle,
 } from "@/lib/payment-checkout";
+import {
+  PatientGatewayCheckout,
+  type CheckoutPhase,
+} from "@/components/PatientGatewayCheckout";
 
 const API = import.meta.env.VITE_API_URL || "/api";
 
@@ -153,17 +151,8 @@ function BedBlockingTab() {
   const [showPay, setShowPay] = useState<BedBlockingRequest | null>(null);
   const [form, setForm] = useState({ patientId: "", bedId: "", admissionType: "general", costEstimate: "", expectedAdmissionDate: "", notes: "" });
   const [payForm, setPayForm] = useState({ amount: "", paymentMode: "cash", paymentReference: "" });
-  // Inline-gateway state. `inlineIntent` is the most recent intent for
-  // which the SDK is being mounted; `inlinePhase` tracks whether we're
-  // waiting for the patient's input ("collecting"), Stripe to confirm
-  // ("confirming"), or polling our own intent for the webhook to land
-  // ("polling"). The Razorpay path skips "collecting" because the SDK
-  // owns the modal; the Stripe path uses all three.
   const [inlineIntent, setInlineIntent] = useState<CreateIntentResponse | null>(null);
-  const [inlinePhase, setInlinePhase] = useState<"collecting" | "confirming" | "polling" | "idle">("idle");
-  const [inlineError, setInlineError] = useState<string | null>(null);
-  const stripeContainerRef = useRef<HTMLDivElement | null>(null);
-  const stripeHandleRef = useRef<StripePaymentElementHandle | null>(null);
+  const [checkoutPhase, setCheckoutPhase] = useState<CheckoutPhase>("idle");
 
   const { data: requests, isLoading } = useQuery({
     queryKey: ["bed-blocking"],
@@ -191,51 +180,6 @@ function BedBlockingTab() {
     onError: (err: Error) => toast({ title: "Error", description: err.message, variant: "destructive" }),
   });
 
-  /**
-   * Wait for the server-side webhook to flip the intent into a terminal
-   * state, then close the dialog and refresh the bed-blocking list. Used
-   * by both the Razorpay handler and the Stripe `confirm()` resolution
-   * path — they both need to wait for the webhook before they can
-   * confidently call the deposit "received".
-   */
-  async function waitForIntentAndFinish(intentId: number, gateway: string) {
-    setInlinePhase("polling");
-    try {
-      const snapshot = await pollPaymentIntent(intentId, { intervalMs: 2_000, timeoutMs: 90_000 });
-      const bucket = classifyStatus(snapshot.status);
-      if (bucket === "succeeded") {
-        toast({ title: `${gateway} payment confirmed`, description: "Bed will be blocked once the deposit is recorded." });
-        queryClient.invalidateQueries({ queryKey: ["bed-blocking"] });
-        setShowPay(null);
-        setInlineIntent(null);
-        setInlinePhase("idle");
-      } else if (bucket === "failed") {
-        setInlineError(snapshot.failureReason ?? `${gateway} reported the payment as ${snapshot.status}.`);
-        setInlinePhase("collecting");
-      } else {
-        // Webhook still hasn't arrived after the timeout — leave the
-        // dialog open with a hint so the user can keep waiting or close
-        // out manually. PaymentReturn-style polling is what the redirect
-        // flow uses; this is the inline equivalent.
-        setInlineError("The gateway hasn't confirmed yet. Refresh in a minute and check the deposit list.");
-        setInlinePhase("collecting");
-      }
-    } catch (e: unknown) {
-      const msg = e instanceof Error ? e.message : String(e);
-      setInlineError(`Couldn't confirm with the gateway: ${msg}`);
-      setInlinePhase("collecting");
-    }
-  }
-
-  // "Online" path: ask the server for a payment intent (which routes to
-  // the configured gateway) and then dispatch the right launcher:
-  //   - PayU/PhonePe → submit a hidden form / redirect (top-level nav).
-  //   - Razorpay     → open the SDK modal in-page.
-  //   - Stripe       → mount the Payment Element in a sub-dialog and let
-  //                    the user submit when ready.
-  // Razorpay's modal owns its own UI so we don't need a sub-dialog; we
-  // just transition into the "polling" phase as soon as its `handler`
-  // callback fires (the webhook is still the source of truth).
   const onlinePayMutation = useMutation({
     mutationFn: async ({ id, amount }: { id: number; amount: number }) => {
       const amountMinor = Math.round(amount * 100);
@@ -258,127 +202,12 @@ function BedBlockingTab() {
       });
       return intent;
     },
-    onSuccess: async (intent) => {
-      setInlineError(null);
-
-      if (intent.status === "processing") {
-        setInlineIntent(intent);
-        void waitForIntentAndFinish(intent.intentId, intent.gateway);
-        return;
-      }
-
-      // Pre-set the inline intent for both Stripe (so the sub-dialog's
-      // effect can mount the Payment Element on the next render) and
-      // Razorpay (so the Pay button is disabled while the modal is up
-      // and any "Waiting for…" banner can render). Razorpay overwrites
-      // the phase to "polling" once its `handler` callback fires.
-      if (intent.gateway === "stripe" || intent.gateway === "razorpay") {
-        setInlineIntent(intent);
-        setInlinePhase("collecting");
-      }
-      const launched = launchHostedCheckout(intent, {
-        onInlineMount: (i) => {
-          if (i.gateway === "razorpay") {
-            // Fire-and-await is fine here — `openRazorpayCheckout`
-            // resolves once the modal has been opened (not when the
-            // patient pays). The SDK's own callbacks drive the rest.
-            void openRazorpayCheckout(i, {
-              name: "Bed blocking advance",
-              description: showPay ? `Patient ${showPay.patient_name} • Bed ${showPay.bed_number}` : undefined,
-              prefill: { name: showPay?.patient_name },
-              onSuccess: () => {
-                // Webhook is the source of truth — flip into polling
-                // immediately so the dialog doesn't look frozen while
-                // we wait for `payment.captured` to be ingested.
-                void waitForIntentAndFinish(i.intentId, "Razorpay");
-              },
-              onDismiss: () => {
-                // User closed the modal without paying. Clear the inline
-                // state so the Pay button is re-enabled.
-                setInlineIntent(null);
-                setInlinePhase("idle");
-                toast({ title: "Razorpay checkout dismissed", description: "No charge has been made." });
-              },
-              onError: (err) => {
-                setInlineError(err.description ?? err.code ?? "Razorpay declined the payment.");
-                setInlineIntent(null);
-                setInlinePhase("idle");
-              },
-            }).catch((err: Error) => {
-              // SDK script-load or setup error — surface and reset.
-              setInlineError(err.message);
-              setInlineIntent(null);
-              setInlinePhase("idle");
-            });
-          }
-        },
-      });
-      if (launched.kind === "redirected") {
-        // Page is navigating away — show a brief notice in case the
-        // redirect is delayed (PayU sometimes takes 1–2s to accept the
-        // form POST under flaky network).
-        toast({ title: `Redirecting to ${intent.gateway}…` });
-      }
+    onSuccess: (intent) => {
+      setInlineIntent(intent);
     },
     onError: (err: Error) =>
       toast({ title: "Could not start online payment", description: err.message, variant: "destructive" }),
   });
-
-  // Mount the Stripe Payment Element when the inline intent flips to a
-  // Stripe one and the dialog has rendered the container. Tear it down
-  // when the inline state is cleared (modal dismissed, gateway switch,
-  // unmount) so the Element doesn't leak across dialog reopens.
-  useEffect(() => {
-    if (!inlineIntent || inlineIntent.gateway !== "stripe") return;
-    const container = stripeContainerRef.current;
-    if (!container) return;
-
-    let cancelled = false;
-    let handle: StripePaymentElementHandle | null = null;
-    mountStripePaymentElement(inlineIntent, { container })
-      .then((h) => {
-        if (cancelled) {
-          h.unmount();
-          return;
-        }
-        handle = h;
-        stripeHandleRef.current = h;
-      })
-      .catch((err: Error) => {
-        if (!cancelled) {
-          setInlineError(err.message);
-        }
-      });
-    return () => {
-      cancelled = true;
-      handle?.unmount();
-      stripeHandleRef.current = null;
-    };
-  }, [inlineIntent]);
-
-  async function confirmStripePayment() {
-    const handle = stripeHandleRef.current;
-    const intent = inlineIntent;
-    if (!handle || !intent) return;
-    setInlineError(null);
-    setInlinePhase("confirming");
-    try {
-      await handle.confirm();
-      await waitForIntentAndFinish(intent.intentId, "Stripe");
-    } catch (e: unknown) {
-      const msg = e instanceof Error ? e.message : String(e);
-      setInlineError(msg);
-      setInlinePhase("collecting");
-    }
-  }
-
-  function dismissStripeDialog() {
-    stripeHandleRef.current?.unmount();
-    stripeHandleRef.current = null;
-    setInlineIntent(null);
-    setInlinePhase("idle");
-    setInlineError(null);
-  }
 
   const cancelMutation = useMutation({
     mutationFn: (id: number) => apiFetch(`/ipd/bed-blocking/${id}/cancel`, { method: "POST", body: JSON.stringify({ reason: "Cancelled by staff" }) }),
@@ -514,7 +343,7 @@ function BedBlockingTab() {
         </DialogContent>
       </Dialog>
 
-      <Dialog open={!!showPay} onOpenChange={(v) => !v && setShowPay(null)}>
+      <Dialog open={!!showPay} onOpenChange={(v) => { if (!v) { setShowPay(null); setInlineIntent(null); } }}>
         <DialogContent>
           <DialogHeader><DialogTitle>Pay Advance for Bed Blocking</DialogTitle></DialogHeader>
           {showPay && (
@@ -552,23 +381,33 @@ function BedBlockingTab() {
                       The deposit is recorded once the gateway confirms.
                     </span>
                   </div>
-                  {inlineError ? (
-                    <div className="rounded border border-destructive/40 bg-destructive/5 p-2 text-xs text-destructive">
-                      {inlineError}
-                    </div>
-                  ) : null}
-                  {inlinePhase === "polling" && inlineIntent?.gateway === "razorpay" ? (
-                    <div className="rounded border border-blue-200 bg-blue-50 p-2 text-xs text-blue-900">
-                      Waiting for Razorpay to confirm the payment…
-                    </div>
-                  ) : null}
+                  <PatientGatewayCheckout
+                    intent={inlineIntent}
+                    onResolved={() => {
+                      toast({ title: "Payment confirmed", description: "Bed will be blocked once the deposit is recorded." });
+                      queryClient.invalidateQueries({ queryKey: ["bed-blocking"] });
+                      setShowPay(null);
+                      setInlineIntent(null);
+                    }}
+                    onDismiss={() => {
+                      setInlineIntent(null);
+                      toast({ title: "Checkout dismissed", description: "No charge has been made." });
+                    }}
+                    onRedirected={(gw) => toast({ title: `Redirecting to ${gw}…` })}
+                    onPhaseChange={setCheckoutPhase}
+                    razorpayName="Bed blocking advance"
+                    razorpayDescription={showPay ? `Patient ${showPay.patient_name} • Bed ${showPay.bed_number}` : undefined}
+                    razorpayPrefill={{ name: showPay?.patient_name }}
+                    stripeLabel={inlineIntent && showPay ? `Paying ${formatCurrency((inlineIntent.amount ?? 0) / 100)} for ${showPay.patient_name} (Bed ${showPay.bed_number}).` : undefined}
+                    formatAmount={(v) => formatCurrency(v)}
+                  />
                   <Button
                     className="w-full"
                     disabled={
                       onlinePayMutation.isPending ||
                       !Number(payForm.amount) ||
-                      inlinePhase === "polling" ||
-                      (inlineIntent?.gateway === "razorpay" && inlinePhase !== "idle")
+                      checkoutPhase === "polling" ||
+                      (inlineIntent?.gateway === "razorpay" && checkoutPhase !== "idle")
                     }
                     onClick={() =>
                       onlinePayMutation.mutate({ id: showPay.id, amount: Number(payForm.amount) })
@@ -576,7 +415,7 @@ function BedBlockingTab() {
                   >
                     {onlinePayMutation.isPending
                       ? "Starting checkout…"
-                      : inlinePhase === "polling"
+                      : checkoutPhase === "polling"
                         ? "Confirming with the gateway…"
                         : `Pay ${formatCurrency(payForm.amount)} online`}
                   </Button>
@@ -588,59 +427,6 @@ function BedBlockingTab() {
               )}
             </div>
           )}
-        </DialogContent>
-      </Dialog>
-
-      {/* Stripe Payment Element sub-dialog. Opens once `onlinePayMutation`
-          resolves with a Stripe-routed intent and `inlineIntent` is set;
-          the useEffect above mounts the Element into `stripeContainerRef`.
-          Closed by either a successful confirm() or the user clicking
-          "Cancel" / dismissing the dialog. */}
-      <Dialog
-        open={!!inlineIntent && inlineIntent.gateway === "stripe"}
-        onOpenChange={(v) => {
-          if (!v && inlinePhase !== "polling") dismissStripeDialog();
-        }}
-      >
-        <DialogContent className="max-w-md">
-          <DialogHeader><DialogTitle>Stripe checkout</DialogTitle></DialogHeader>
-          <div className="space-y-4 pt-2">
-            <div className="rounded border border-blue-200 bg-blue-50 p-2 text-xs text-blue-900">
-              {inlineIntent && showPay
-                ? `Paying ${formatCurrency((inlineIntent.amount ?? 0) / 100)} for ${showPay.patient_name} (Bed ${showPay.bed_number}).`
-                : "Loading payment form…"}
-            </div>
-            {/* Stripe.js mounts the Payment Element into this div via a
-                ref. The min-height keeps the dialog from flickering
-                while the SDK injects its iframe. */}
-            <div ref={stripeContainerRef} className="min-h-[180px]" data-testid="stripe-element-mount" />
-            {inlineError ? (
-              <div className="rounded border border-destructive/40 bg-destructive/5 p-2 text-xs text-destructive">
-                {inlineError}
-              </div>
-            ) : null}
-            <div className="flex gap-2">
-              <Button
-                variant="outline"
-                className="flex-1"
-                disabled={inlinePhase === "polling" || inlinePhase === "confirming"}
-                onClick={dismissStripeDialog}
-              >
-                Cancel
-              </Button>
-              <Button
-                className="flex-1"
-                disabled={inlinePhase === "confirming" || inlinePhase === "polling"}
-                onClick={() => void confirmStripePayment()}
-              >
-                {inlinePhase === "confirming"
-                  ? "Submitting…"
-                  : inlinePhase === "polling"
-                    ? "Confirming…"
-                    : `Pay ${formatCurrency(payForm.amount)}`}
-              </Button>
-            </div>
-          </div>
         </DialogContent>
       </Dialog>
     </div>
