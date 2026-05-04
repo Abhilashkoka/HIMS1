@@ -52,6 +52,9 @@ The frontend features a Swiss minimalist design with a pastel color palette and 
 - **Compliance**: Incorporates an immutable hash-chained consent ledger, ECDH/HKDF/AES-GCM encryption for HIU push, and DPDP processing-notice + ledger admin tools.
 - **i18n**: Supports multiple languages (English + Hindi pilot) with user preferences and a `LanguageSwitcher`, including OpenAI-powered translation for printed documents.
 
+## Physiotherapy Module
+The Physiotherapy module provides a full referral-to-discharge workflow with 56 seeded exercises, 10 protocols, 14 MCID tools, and AI-powered insights. Frontend pages include: PhysioDashboard, PhysioReferrals (queue with OPD/IPD/Walk-in source tabs and priority triage), PhysioReferralDetail, PhysioEpisodes, PhysioEpisodeDetail (9-tab view: Overview, Assessments, Plan, Sessions, Progress, HEP, Outcomes, Discharge, Documents), and PhysioReports. Reusable components: AiInsightCard (AI output with model badge and disclaimer), ProgressStatusBadge (on_track/ahead/behind/plateau/deteriorating color-coded badge). API client in `artifacts/hims/src/lib/physio-api.ts`. Outcome scores support NPRS, KOOS, OKS, DASH, NDI, ODI, LEFS, TUG, BBS, HOOS, WOMAC, Barthel, MAS, PSFS.
+
 ## CRM Module (Database + AI Scoring)
 The CRM module is integrated within the existing API server and database, with its schema and AI scoring layer implemented. It features 25 Drizzle tables with tenancy following the Org → Entity → Branch model. AI scoring services provide lead scoring, deal win probability, and account health, with deterministic, rule-based endpoints and a TypeScript client with rule-based fallbacks.
 

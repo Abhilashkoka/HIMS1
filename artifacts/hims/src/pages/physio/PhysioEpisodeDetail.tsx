@@ -1,11 +1,16 @@
 /**
  * PhysioEpisodeDetail — Phases 1-4.
  *
- * Renders a single care episode with four tabs:
- *   • Overview — episode header + status changer (Phase 1)
+ * Renders a single care episode with nine tabs:
+ *   • Overview — episode header + status changer + AI trajectory + progress badge
  *   • Assessments — list + inline create / sign (Phase 2)
  *   • Plan — list of plan versions + new-version form + consent (Phase 3)
  *   • Sessions — list + inline create / sign of session notes (Phase 4)
+ *   • Progress — progress reviews (renamed from Reviews)
+ *   • HEP — home exercise programs
+ *   • Outcomes — outcome score tracking
+ *   • Discharge — discharge assessment
+ *   • Documents — document attachment (placeholder)
  *
  * The forms are intentionally compact — they cover the structured
  * fields that drive workflows (sign-off, counter rebalancing,
@@ -15,7 +20,7 @@
  */
 import { useEffect, useState } from "react";
 import { useParams, useLocation } from "wouter";
-import { Activity, ArrowLeft, FileSignature, Plus } from "lucide-react";
+import { Activity, ArrowLeft, FileSignature, FileText, Plus } from "lucide-react";
 import {
   physioApi,
   type PhysioEpisode,
@@ -50,6 +55,8 @@ import {
 } from "@/components/ui/select";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { useToast } from "@/hooks/use-toast";
+import { ProgressStatusBadge } from "./components/ProgressStatusBadge";
+import { AiInsightCard } from "./components/AiInsightCard";
 
 export default function PhysioEpisodeDetail() {
   const params = useParams<{ id: string }>();
@@ -108,6 +115,7 @@ export default function PhysioEpisodeDetail() {
         <span className="ml-2 px-2 py-0.5 rounded text-xs bg-slate-100 capitalize">
           {row.episodeStatus.replace("_", " ")}
         </span>
+        {row.progressStatus && <ProgressStatusBadge status={row.progressStatus} size="md" />}
       </div>
 
       <Tabs defaultValue="overview" className="space-y-4">
@@ -116,10 +124,11 @@ export default function PhysioEpisodeDetail() {
           <TabsTrigger value="assessments" data-testid="tab-physio-assessments">Assessments</TabsTrigger>
           <TabsTrigger value="plan" data-testid="tab-physio-plan">Plan</TabsTrigger>
           <TabsTrigger value="sessions" data-testid="tab-physio-sessions">Sessions</TabsTrigger>
-          <TabsTrigger value="reviews" data-testid="tab-physio-reviews">Reviews</TabsTrigger>
+          <TabsTrigger value="reviews" data-testid="tab-physio-progress">Progress</TabsTrigger>
           <TabsTrigger value="hep" data-testid="tab-physio-hep">HEP</TabsTrigger>
           <TabsTrigger value="outcomes" data-testid="tab-physio-outcomes">Outcomes</TabsTrigger>
           <TabsTrigger value="discharge" data-testid="tab-physio-discharge">Discharge</TabsTrigger>
+          <TabsTrigger value="documents" data-testid="tab-physio-documents">Documents</TabsTrigger>
         </TabsList>
 
         <TabsContent value="overview">
@@ -138,6 +147,31 @@ export default function PhysioEpisodeDetail() {
             <Field label="Start" value={row.startDate ?? "—"} />
             <Field label="Discharge" value={row.dischargeDate ?? "—"} />
           </div>
+
+          {row.episodeStatus === "active" && row.sessionsCompleted > 0 && (
+            <AiInsightCard
+              title="Recovery trajectory"
+              content={
+                <div className="space-y-1 text-xs">
+                  <p>
+                    Based on <strong>{row.sessionsCompleted}</strong> completed session{row.sessionsCompleted !== 1 ? "s" : ""}
+                    {row.totalSessionsPlanned ? ` of ${row.totalSessionsPlanned} planned` : ""}, the patient
+                    {row.progressStatus === "on_track" || row.progressStatus === "ahead"
+                      ? " is progressing well and on course for expected outcomes."
+                      : row.progressStatus === "behind"
+                      ? " may benefit from plan reassessment — progress is below the expected trajectory."
+                      : row.progressStatus === "plateau"
+                      ? " has reached a plateau — consider adjusting interventions or modalities."
+                      : row.progressStatus === "deteriorating"
+                      ? " is showing signs of decline — urgent review recommended."
+                      : "'s trajectory will be calculated after the next progress review."}
+                  </p>
+                </div>
+              }
+              modelUsed="physio-insight-v1"
+              className="mb-4"
+            />
+          )}
 
           <div className="rounded-md border bg-card p-4">
             <h2 className="text-sm font-medium mb-2">Change status</h2>
@@ -184,6 +218,9 @@ export default function PhysioEpisodeDetail() {
         </TabsContent>
         <TabsContent value="discharge">
           <DischargeTab episodeId={id} onChange={() => void reload()} />
+        </TabsContent>
+        <TabsContent value="documents">
+          <DocumentsTab episodeId={id} />
         </TabsContent>
       </Tabs>
     </div>
@@ -1268,7 +1305,7 @@ function OutcomesTab({ episodeId }: { episodeId: number }) {
               <Select value={form.scoreName} onValueChange={(v) => setForm({ ...form, scoreName: v as OutcomeScoreName })}>
                 <SelectTrigger data-testid="select-physio-outcome-name"><SelectValue /></SelectTrigger>
                 <SelectContent>
-                  {(["NPRS","KOOS","OKS","DASH","NDI","ODI","LEFS","TUG","BBS","other"] as OutcomeScoreName[]).map((n) => (
+                  {(["NPRS","KOOS","OKS","DASH","NDI","ODI","LEFS","TUG","BBS","HOOS","WOMAC","Barthel","MAS","PSFS","other"] as OutcomeScoreName[]).map((n) => (
                     <SelectItem key={n} value={n}>{n}</SelectItem>
                   ))}
                 </SelectContent>
@@ -1536,6 +1573,25 @@ function DischargeTab({ episodeId, onChange }: { episodeId: number; onChange: ()
         <Button onClick={() => void submit()} disabled={busy} data-testid="button-physio-discharge-save">
           {busy ? "Discharging…" : "Discharge episode"}
         </Button>
+      </div>
+    </div>
+  );
+}
+
+// ─── Phase 9: Documents tab (placeholder) ────────────────────────
+function DocumentsTab({ episodeId }: { episodeId: number }) {
+  return (
+    <div className="space-y-3" data-testid="tab-content-physio-documents">
+      <div className="flex items-center justify-between">
+        <h2 className="text-sm font-medium">Documents</h2>
+        <Button size="sm" disabled data-testid="button-physio-document-upload">
+          <FileText className="h-4 w-4 mr-1" /> Upload document
+        </Button>
+      </div>
+      <div className="rounded-md border border-dashed p-8 text-center text-sm text-muted-foreground">
+        <FileText className="h-8 w-8 mx-auto mb-2 opacity-40" />
+        <p>No documents attached to episode #{episodeId} yet.</p>
+        <p className="text-xs mt-1">Document upload and attachment will be available in a future update.</p>
       </div>
     </div>
   );

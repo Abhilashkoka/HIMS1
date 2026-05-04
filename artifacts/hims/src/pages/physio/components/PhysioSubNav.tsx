@@ -3,7 +3,7 @@ import { cn } from "@/lib/utils";
 
 const TABS: { href: string; label: string }[] = [
   { href: "/physio",            label: "Dashboard" },
-  { href: "/physio/referrals",  label: "Referrals" },
+  { href: "/physio/referrals",  label: "Referral Queue" },
   { href: "/physio/episodes",   label: "Care Episodes" },
   { href: "/physio/reports",    label: "Reports" },
 ];

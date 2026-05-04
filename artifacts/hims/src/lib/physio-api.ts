@@ -68,6 +68,7 @@ export interface PhysioEpisode {
   sessionsCompleted: number;
   sessionsCancelled: number;
   sessionsNoShow: number;
+  progressStatus: ProgressStatus | null;
   createdAt: string;
   updatedAt: string;
 }
@@ -587,7 +588,8 @@ export interface PhysioDischargeAssessment {
 
 // ── Phase 8 — Outcome Scores ────────────────────────────────────
 export type OutcomeScoreName =
-  | "NPRS" | "KOOS" | "OKS" | "DASH" | "NDI" | "ODI" | "LEFS" | "TUG" | "BBS" | "other";
+  | "NPRS" | "KOOS" | "OKS" | "DASH" | "NDI" | "ODI" | "LEFS" | "TUG" | "BBS"
+  | "HOOS" | "WOMAC" | "Barthel" | "MAS" | "PSFS" | "other";
 export type OutcomeMeasurementPoint =
   | "baseline" | "week_2" | "week_4" | "mid_treatment"
   | "discharge" | "follow_up_3m" | "follow_up_6m";
