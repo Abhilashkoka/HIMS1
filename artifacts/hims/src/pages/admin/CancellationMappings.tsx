@@ -1,4 +1,4 @@
-import { useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   useQuery,
   useMutation,
@@ -416,10 +416,15 @@ export default function CancellationMappings() {
   const phraseInputRef = useRef<HTMLInputElement | null>(null);
   const categoryInputRef = useRef<HTMLInputElement | null>(null);
 
-  function startMapping(reason: string) {
+  const pendingScrollRowRef = useRef<number | null>(null);
+  const [highlightedRow, setHighlightedRow] = useState<number | null>(null);
+
+  function startMapping(reason: string, bulkPreviewRowNumber?: number) {
     setPhrase(reason);
     setCategory("");
-    // Defer focus until the state update has flushed.
+    if (bulkPreviewRowNumber != null) {
+      pendingScrollRowRef.current = bulkPreviewRowNumber;
+    }
     setTimeout(() => {
       categoryInputRef.current?.focus();
       phraseInputRef.current?.scrollIntoView({
@@ -428,6 +433,27 @@ export default function CancellationMappings() {
       });
     }, 0);
   }
+
+  const scrollToRowAfterRerun = useCallback(() => {
+    const targetRow = pendingScrollRowRef.current;
+    if (targetRow == null) return;
+    pendingScrollRowRef.current = null;
+    requestAnimationFrame(() => {
+      const el = document.querySelector(
+        `[data-testid="bulk-preview-row-${targetRow}"]`,
+      );
+      if (el) {
+        el.scrollIntoView({ behavior: "smooth", block: "center" });
+        setHighlightedRow(targetRow);
+      }
+    });
+  }, []);
+
+  useEffect(() => {
+    if (highlightedRow == null) return;
+    const timer = setTimeout(() => setHighlightedRow(null), 2000);
+    return () => clearTimeout(timer);
+  }, [highlightedRow]);
 
   // "Preview matches" affordance on the Add mapping form: replays the
   // candidate phrase against the org's recent cancellation history so the
@@ -596,7 +622,10 @@ export default function CancellationMappings() {
           body: JSON.stringify({ reasons }),
         },
       ),
-    onSuccess: (s) => setBulkResult(s),
+    onSuccess: (s) => {
+      setBulkResult(s);
+      scrollToRowAfterRerun();
+    },
     onError: (e: Error) => {
       setBulkResult(null);
       toast({
@@ -1865,7 +1894,10 @@ export default function CancellationMappings() {
                         <tr
                           key={r.row}
                           className={
-                            "border-t " +
+                            "border-t transition-colors duration-700 " +
+                            (highlightedRow === r.row
+                              ? "animate-row-flash "
+                              : "") +
                             (isOther ? "bg-destructive/5" : "")
                           }
                           data-testid={`bulk-preview-row-${r.row}`}
@@ -1926,7 +1958,7 @@ export default function CancellationMappings() {
                               <Button
                                 size="sm"
                                 variant="outline"
-                                onClick={() => startMapping(r.reason)}
+                                onClick={() => startMapping(r.reason, r.row)}
                                 data-testid={`button-map-bulk-preview-${r.row}`}
                               >
                                 Map this

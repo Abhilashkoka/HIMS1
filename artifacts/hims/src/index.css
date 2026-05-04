@@ -189,3 +189,16 @@
     @apply font-sans antialiased bg-background text-foreground;
   }
 }
+
+@keyframes row-flash {
+  0% {
+    background-color: hsl(var(--primary) / 0.25);
+  }
+  100% {
+    background-color: transparent;
+  }
+}
+
+.animate-row-flash {
+  animation: row-flash 2s ease-out;
+}
