@@ -9151,6 +9151,15 @@ export default function WebhookSubscriptions() {
       // gone now. The chip will hide itself on next render.
       setDefaultView(null);
       writeLS(SUB_DEFAULT_VIEW_KEY, null);
+      if (wasActive) {
+        applyDefaultView({
+          subSort: null,
+          minMb: "",
+          minRows: "",
+          subUrlQuery: "",
+          pageSize: pending.pageSize,
+        });
+      }
     }
     setDefaultViewMeta({
       updatedAt: current.updatedAt ?? null,

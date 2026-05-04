@@ -728,3 +728,262 @@ test("Save merged on a Default-view collision keeps the per-field selection", as
 
   await tabBCtx.close();
 });
+
+// ── Task #892: deleted-row branch coverage ──────────────────────────
+// When the other tab DELETED the default-view row (not merely
+// overwritten), the server returns 409 with `current.view: null`. The
+// dialog's deleted-row fallback (WebhookSubscriptions.tsx ~line 18179)
+// synthesises an empty bundle so "theirs" cells render as "—" / "Default"
+// instead of crashing. These two tests exercise the "Use theirs" and
+// "Keep mine" resolutions on that deleted-row branch so a future change
+// can't silently regress the fallback.
+
+test("Use theirs on a deleted-row Default-view collision accepts the empty state", async ({ page, context, browser }) => {
+  await reseedDefaultView();
+
+  await login(page, { username: USERNAME, password: PASSWORD });
+  await page.goto("/admin/webhooks");
+  await waitForDefaultChipHydrated(page);
+
+  const tabBCtx: BrowserContext = await browser.newContext();
+  await tabBCtx.addCookies(await context.cookies());
+  const tabB = await tabBCtx.newPage();
+  await seedAuthStorage(tabB, await copyAuthStorage(page));
+  await tabB.goto("/admin/webhooks");
+  await waitForDefaultChipHydrated(tabB);
+
+  // ── Tab A deletes the default-view row via the clear button ────
+  // Simulates an admin resetting their default from another tab or
+  // device while tab B still holds the stale watermark.
+  const deleteResp = page.waitForResponse(
+    (r) =>
+      r.url().includes("/public-api/webhooks/default-view")
+      && !r.url().includes("/history")
+      && r.request().method() === "DELETE",
+    { timeout: 10_000 },
+  );
+  await page.getByTestId("button-clear-default-view").click();
+  expect((await deleteResp).status()).toBe(200);
+
+  // Confirm the row is really gone before tab B races.
+  await expect
+    .poll(
+      async () => {
+        const r = await q<{ cnt: string }>(
+          `SELECT COUNT(*)::text AS cnt FROM webhook_default_views WHERE user_id = $1`,
+          [fixtures.userId],
+        );
+        return r[0]?.cnt;
+      },
+      { timeout: 5_000 },
+    )
+    .toBe("0");
+
+  // ── Tab B applies its bundle and clicks "Update default" ───────
+  // The watermark tab B hydrated is now stale (the row no longer
+  // exists), so the server's conditional UPDATE matches 0 rows and
+  // returns 409 with `current.view: null`.
+  await applyBundleToToolbar(tabB, B_VALUES);
+  const bStatus = await clickUpdateDefault(tabB);
+  expect(bStatus).toBe(409);
+
+  // ── The collision dialog surfaces with empty "theirs" cells ────
+  const conflictDialog = tabB.getByTestId("dialog-default-view-conflict");
+  await expect(conflictDialog).toBeVisible({ timeout: 10_000 });
+  await expect(
+    conflictDialog.getByText("Default view was updated elsewhere"),
+  ).toBeVisible({ timeout: 5_000 });
+
+  // ── Per-row diff assertions ────────────────────────────────────
+  // The deleted-row fallback sets theirs to empty defaults:
+  //   sort → null → "Default"
+  //   minMb / minRows / subUrlQuery → "" → "—"
+  //   pageSize → pending.pageSize (no diff with mine)
+  // So 4 rows differ and pageSize does not.
+  const rows = {
+    sort: tabB.getByTestId("default-view-conflict-row-sort"),
+    minMb: tabB.getByTestId("default-view-conflict-row-minMb"),
+    minRows: tabB.getByTestId("default-view-conflict-row-minRows"),
+    subUrlQuery: tabB.getByTestId("default-view-conflict-row-subUrlQuery"),
+    pageSize: tabB.getByTestId("default-view-conflict-row-pageSize"),
+  };
+
+  await expect(rows.sort).toHaveAttribute("data-differs", "true");
+  await expect(rows.minMb).toHaveAttribute("data-differs", "true");
+  await expect(rows.minRows).toHaveAttribute("data-differs", "true");
+  await expect(rows.subUrlQuery).toHaveAttribute("data-differs", "true");
+  await expect(rows.pageSize).toHaveAttribute("data-differs", "false");
+
+  // "Theirs" cells render the empty/dash fallback values.
+  await expect(tabB.getByTestId("default-view-conflict-theirs-sort"))
+    .toHaveText("Default");
+  await expect(tabB.getByTestId("default-view-conflict-theirs-minMb"))
+    .toHaveText("—");
+  await expect(tabB.getByTestId("default-view-conflict-theirs-minRows"))
+    .toHaveText("—");
+  await expect(tabB.getByTestId("default-view-conflict-theirs-subUrlQuery"))
+    .toHaveText("—");
+  await expect(tabB.getByTestId("default-view-conflict-theirs-pageSize"))
+    .toHaveText(String(B_VALUES.pageSize));
+
+  // "Mine" cells render B's pending edit.
+  await expect(tabB.getByTestId("default-view-conflict-mine-sort"))
+    .toHaveText(SORT_LABEL[B_VALUES.subSort]);
+  await expect(tabB.getByTestId("default-view-conflict-mine-minMb"))
+    .toHaveText(B_VALUES.minMb);
+  await expect(tabB.getByTestId("default-view-conflict-mine-minRows"))
+    .toHaveText(B_VALUES.minRows);
+  await expect(tabB.getByTestId("default-view-conflict-mine-subUrlQuery"))
+    .toHaveText(B_VALUES.subUrlQuery);
+  await expect(tabB.getByTestId("default-view-conflict-mine-pageSize"))
+    .toHaveText(String(B_VALUES.pageSize));
+
+  // ── Differing rows default to "mine", pageSize has no choice ───
+  for (const key of ["sort", "minMb", "minRows", "subUrlQuery"] as const) {
+    await expect(rows[key]).toHaveAttribute("data-merge-choice", "mine");
+  }
+  await expect(rows.pageSize).not.toHaveAttribute("data-merge-choice", /.*/);
+
+  // ── Tab B picks "Use theirs" → accepts the deletion ────────────
+  // The resolver sets defaultView=null, clears localStorage, and
+  // — because the toolbar was still showing B's pending edit
+  // (wasActive) — resets the live editor inputs to the same empty/
+  // seed bundle the dialog's "theirs" column displayed. The chip
+  // hides because defaultView is now null.
+  await tabB.getByTestId("button-default-view-conflict-use-theirs").click();
+  await expect(conflictDialog).toBeHidden({ timeout: 5_000 });
+
+  // The chip must disappear since defaultView is now null.
+  await expect(tabB.getByTestId("chip-default-view"))
+    .toBeHidden({ timeout: 10_000 });
+
+  // ── Toolbar resets to the empty/seed bundle ────────────────────
+  // The three filter inputs clear to empty because "theirs" was the
+  // deleted/empty state. Sort header and page-size live inside the
+  // table/pagination block which re-renders once the threshold
+  // filters clear (exposing the seeded subscription row again), so
+  // we can verify the sort header too.
+  await expect
+    .poll(
+      async () => tabB.getByTestId("input-filter-min-mb").inputValue(),
+      { timeout: 10_000 },
+    )
+    .toBe("");
+  await expect(tabB.getByTestId("input-filter-min-rows"))
+    .toHaveValue("");
+  await expect(tabB.getByTestId("input-filter-sub-url"))
+    .toHaveValue("");
+  // With the threshold filters cleared, the seeded subscription is
+  // visible again, which means the sort header is accessible. The
+  // empty/seed bundle has subSort=null → the header resets to the
+  // default sort indicator (no active column sort).
+  const sortBtn = tabB.getByTestId("button-sort-webhook-storage");
+  await expect(sortBtn).toBeVisible({ timeout: 10_000 });
+  await expect(sortBtn).toHaveAttribute("data-sort", "none");
+
+  // DB must still have no row — Use theirs on a deleted row doesn't
+  // re-create anything.
+  const afterUseTheirs = await q<{ cnt: string }>(
+    `SELECT COUNT(*)::text AS cnt FROM webhook_default_views WHERE user_id = $1`,
+    [fixtures.userId],
+  );
+  expect(afterUseTheirs[0]?.cnt).toBe("0");
+
+  await tabBCtx.close();
+});
+
+test("Keep mine on a deleted-row collision re-creates the row with the admin's values", async ({ page, context, browser }) => {
+  await reseedDefaultView();
+
+  await login(page, { username: USERNAME, password: PASSWORD });
+  await page.goto("/admin/webhooks");
+  await waitForDefaultChipHydrated(page);
+
+  const tabBCtx: BrowserContext = await browser.newContext();
+  await tabBCtx.addCookies(await context.cookies());
+  const tabB = await tabBCtx.newPage();
+  await seedAuthStorage(tabB, await copyAuthStorage(page));
+  await tabB.goto("/admin/webhooks");
+  await waitForDefaultChipHydrated(tabB);
+
+  // Tab A deletes the default-view row via the clear button.
+  const deleteResp = page.waitForResponse(
+    (r) =>
+      r.url().includes("/public-api/webhooks/default-view")
+      && !r.url().includes("/history")
+      && r.request().method() === "DELETE",
+    { timeout: 10_000 },
+  );
+  await page.getByTestId("button-clear-default-view").click();
+  expect((await deleteResp).status()).toBe(200);
+
+  await expect
+    .poll(
+      async () => {
+        const r = await q<{ cnt: string }>(
+          `SELECT COUNT(*)::text AS cnt FROM webhook_default_views WHERE user_id = $1`,
+          [fixtures.userId],
+        );
+        return r[0]?.cnt;
+      },
+      { timeout: 5_000 },
+    )
+    .toBe("0");
+
+  // Tab B applies its bundle and triggers the 409 collision.
+  await applyBundleToToolbar(tabB, B_VALUES);
+  const bStatus = await clickUpdateDefault(tabB);
+  expect(bStatus).toBe(409);
+
+  const conflictDialog = tabB.getByTestId("dialog-default-view-conflict");
+  await expect(conflictDialog).toBeVisible({ timeout: 10_000 });
+
+  // Quick-check: "theirs" cells show the empty/dash fallback (same
+  // as the Use-theirs test above; abbreviated here for the Keep-mine
+  // focus).
+  await expect(tabB.getByTestId("default-view-conflict-theirs-sort"))
+    .toHaveText("Default");
+  await expect(tabB.getByTestId("default-view-conflict-theirs-minMb"))
+    .toHaveText("—");
+  await expect(tabB.getByTestId("default-view-conflict-theirs-minRows"))
+    .toHaveText("—");
+  await expect(tabB.getByTestId("default-view-conflict-theirs-subUrlQuery"))
+    .toHaveText("—");
+
+  // ── Tab B picks "Keep mine" → re-creates the row ───────────────
+  // Because the server returned updatedAt=null (row deleted), the
+  // retry's `expectedUpdatedAt` is undefined and falls through to
+  // the legacy/first-write INSERT path, which creates a brand-new
+  // row with B's values.
+  await tabB.getByTestId("button-default-view-conflict-keep-mine").click();
+  await expect(conflictDialog).toBeHidden({ timeout: 5_000 });
+
+  // DB must now contain a new row with B's values.
+  await expect
+    .poll(
+      async () => {
+        const r = await q<{
+          sub_sort: string | null;
+          min_mb: string;
+          min_rows: string;
+          sub_url_query: string;
+          page_size: number;
+        }>(
+          `SELECT sub_sort, min_mb, min_rows, sub_url_query, page_size
+           FROM webhook_default_views WHERE user_id = $1`,
+          [fixtures.userId],
+        );
+        return r[0];
+      },
+      { timeout: 10_000 },
+    )
+    .toMatchObject({
+      sub_sort: B_VALUES.subSort,
+      min_mb: B_VALUES.minMb,
+      min_rows: B_VALUES.minRows,
+      sub_url_query: B_VALUES.subUrlQuery,
+      page_size: B_VALUES.pageSize,
+    });
+
+  await tabBCtx.close();
+});
