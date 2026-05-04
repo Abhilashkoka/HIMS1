@@ -243,8 +243,58 @@ export function TemplateDesigner({ existingTemplate, onSave, onCancel }: { exist
     setNudgeAnnouncement(`${elementLabel(el)} at X ${newX.toFixed(1)}mm, Y ${newY.toFixed(1)}mm.`);
   };
 
+  const resizeElement = (id: string, dw: number, dh: number) => {
+    const el = elements.find((e) => e.id === id);
+    if (!el) return;
+    const changes: Partial<TemplateElement> = {};
+    let announced = false;
+
+    if (el.type === "qr_code") {
+      const delta = dw !== 0 ? dw : dh;
+      const cur = el.size_mm || 20;
+      const next = Math.max(10, Math.min(cur + delta, 35));
+      if (next === cur) return;
+      changes.size_mm = next;
+      updateElement(id, changes);
+      setNudgeAnnouncement(`${elementLabel(el)} size ${next}mm.`);
+      return;
+    }
+
+    if (dw !== 0 && el.width_mm !== undefined) {
+      const cur = el.width_mm;
+      const next = parseFloat(Math.max(5, Math.min(cur + dw, template.label_width_mm)).toFixed(1));
+      if (next !== cur) { changes.width_mm = next; announced = true; }
+    }
+
+    if (dh !== 0 && el.height_mm !== undefined) {
+      const cur = el.height_mm;
+      const next = parseFloat(Math.max(5, Math.min(cur + dh, template.label_height_mm)).toFixed(1));
+      if (next !== cur) { changes.height_mm = next; announced = true; }
+    }
+
+    if (dh !== 0 && el.type === "divider" && el.line_width !== undefined) {
+      const cur = el.line_width;
+      const next = parseFloat(Math.max(0.25, Math.min(cur + dh * 0.25, 3)).toFixed(2));
+      if (next !== cur) { changes.line_width = next; announced = true; }
+    }
+
+    if (!announced) return;
+    updateElement(id, changes);
+
+    const updatedEl = { ...el, ...changes };
+    const parts: string[] = [elementLabel(el)];
+    if (updatedEl.width_mm !== undefined) parts.push(`width ${updatedEl.width_mm.toFixed(1)}mm`);
+    if (updatedEl.height_mm !== undefined) parts.push(`height ${updatedEl.height_mm.toFixed(1)}mm`);
+    if (el.type === "divider" && updatedEl.line_width !== undefined) parts.push(`thickness ${updatedEl.line_width}mm`);
+    setNudgeAnnouncement(parts.join(", ") + ".");
+  };
+
   const handleElementKeyDown = (e: React.KeyboardEvent<HTMLDivElement>, elId: string) => {
     const step = e.shiftKey ? 5 : 1;
+    if (e.altKey && e.key === "ArrowLeft") { e.preventDefault(); e.stopPropagation(); resizeElement(elId, -step, 0); return; }
+    if (e.altKey && e.key === "ArrowRight") { e.preventDefault(); e.stopPropagation(); resizeElement(elId, step, 0); return; }
+    if (e.altKey && e.key === "ArrowUp") { e.preventDefault(); e.stopPropagation(); resizeElement(elId, 0, -step); return; }
+    if (e.altKey && e.key === "ArrowDown") { e.preventDefault(); e.stopPropagation(); resizeElement(elId, 0, step); return; }
     if (e.key === "ArrowLeft") { e.preventDefault(); e.stopPropagation(); nudgeElement(elId, -step, 0); return; }
     if (e.key === "ArrowRight") { e.preventDefault(); e.stopPropagation(); nudgeElement(elId, step, 0); return; }
     if (e.key === "ArrowUp") { e.preventDefault(); e.stopPropagation(); nudgeElement(elId, 0, -step); return; }
@@ -261,9 +311,9 @@ export function TemplateDesigner({ existingTemplate, onSave, onCancel }: { exist
   const a11yProps = (el: TemplateElement) => ({
     tabIndex: 0,
     role: "button" as const,
-    "aria-label": `${elementLabel(el)} at X ${el.x_mm.toFixed(1)}mm, Y ${el.y_mm.toFixed(1)}mm. Use arrow keys to nudge by 1mm, Shift+arrow by 5mm, Escape to deselect.`,
+    "aria-label": `${elementLabel(el)} at X ${el.x_mm.toFixed(1)}mm, Y ${el.y_mm.toFixed(1)}mm. Arrow keys nudge 1mm, Shift+arrow 5mm. Alt+arrow resize 1mm, Shift+Alt+arrow 5mm. Escape to deselect.`,
     "aria-pressed": el.id === selectedElementId,
-    "aria-keyshortcuts": "ArrowUp ArrowDown ArrowLeft ArrowRight Shift+ArrowUp Shift+ArrowDown Shift+ArrowLeft Shift+ArrowRight Escape",
+    "aria-keyshortcuts": "ArrowUp ArrowDown ArrowLeft ArrowRight Shift+ArrowUp Shift+ArrowDown Shift+ArrowLeft Shift+ArrowRight Alt+ArrowUp Alt+ArrowDown Alt+ArrowLeft Alt+ArrowRight Shift+Alt+ArrowUp Shift+Alt+ArrowDown Shift+Alt+ArrowLeft Shift+Alt+ArrowRight Escape",
     onFocus: () => setSelectedElementId(el.id),
     onKeyDown: (e: React.KeyboardEvent<HTMLDivElement>) => handleElementKeyDown(e, el.id),
     "data-testid": `qr-canvas-element-${el.id}`,

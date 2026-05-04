@@ -49,6 +49,23 @@ const baseTemplate = () => ({
         color: "#000000",
         width_mm: 30,
       },
+      {
+        id: "el_logo",
+        type: "logo",
+        x_mm: 40,
+        y_mm: 15,
+        width_mm: 20,
+        height_mm: 10,
+      },
+      {
+        id: "el_div",
+        type: "divider",
+        x_mm: 5,
+        y_mm: 30,
+        width_mm: 40,
+        color: "#CCCCCC",
+        line_width: 0.5,
+      },
     ],
   },
 });
@@ -159,5 +176,100 @@ describe("QrTemplateDesigner keyboard nudge accessibility", () => {
     expect(liveRegion().textContent).toBe("");
     fireEvent.keyDown(document.body, { key: "ArrowRight" });
     expect(liveRegion().textContent).toBe("");
+  });
+});
+
+describe("QrTemplateDesigner keyboard resize accessibility", () => {
+  it("aria-keyshortcuts includes Alt+Arrow shortcuts for resize", () => {
+    renderDesigner();
+    const qrEl = screen.getByTestId("qr-canvas-element-el_qr");
+    const shortcuts = qrEl.getAttribute("aria-keyshortcuts") || "";
+    expect(shortcuts).toContain("Alt+ArrowRight");
+    expect(shortcuts).toContain("Alt+ArrowLeft");
+    expect(shortcuts).toContain("Alt+ArrowUp");
+    expect(shortcuts).toContain("Alt+ArrowDown");
+    expect(shortcuts).toContain("Shift+Alt+ArrowRight");
+  });
+
+  it("aria-label mentions resize shortcuts", () => {
+    renderDesigner();
+    const qrEl = screen.getByTestId("qr-canvas-element-el_qr");
+    const label = qrEl.getAttribute("aria-label") || "";
+    expect(label).toContain("Alt+arrow resize 1mm");
+    expect(label).toContain("Shift+Alt+arrow 5mm");
+  });
+
+  it("Alt+ArrowRight increases QR code size by 1mm and announces", () => {
+    renderDesigner();
+    const qrEl = screen.getByTestId("qr-canvas-element-el_qr");
+    qrEl.focus();
+    fireEvent.keyDown(qrEl, { key: "ArrowRight", altKey: true });
+    expect(liveRegion().textContent).toMatch(/QR Code size 21mm/);
+  });
+
+  it("Alt+ArrowLeft decreases QR code size by 1mm", () => {
+    renderDesigner();
+    const qrEl = screen.getByTestId("qr-canvas-element-el_qr");
+    qrEl.focus();
+    fireEvent.keyDown(qrEl, { key: "ArrowLeft", altKey: true });
+    expect(liveRegion().textContent).toMatch(/QR Code size 19mm/);
+  });
+
+  it("Shift+Alt+ArrowRight increases QR code size by 5mm", () => {
+    renderDesigner();
+    const qrEl = screen.getByTestId("qr-canvas-element-el_qr");
+    qrEl.focus();
+    fireEvent.keyDown(qrEl, { key: "ArrowRight", altKey: true, shiftKey: true });
+    expect(liveRegion().textContent).toMatch(/QR Code size 25mm/);
+  });
+
+  it("QR code size clamps at min (10mm)", () => {
+    renderDesigner({
+      label_layout: { ...baseTemplate().label_layout, elements: [{
+        id: "el_qr", type: "qr_code", x_mm: 10, y_mm: 8, size_mm: 10,
+      }] },
+    });
+    const qrEl = screen.getByTestId("qr-canvas-element-el_qr");
+    qrEl.focus();
+    fireEvent.keyDown(qrEl, { key: "ArrowLeft", altKey: true });
+    expect(liveRegion().textContent).toBe("");
+  });
+
+  it("Alt+ArrowRight increases static_text width by 1mm and announces", () => {
+    renderDesigner();
+    const textEl = screen.getByTestId("qr-canvas-element-el_text");
+    textEl.focus();
+    fireEvent.keyDown(textEl, { key: "ArrowRight", altKey: true });
+    expect(liveRegion().textContent).toMatch(/Hello, width 31\.0mm/);
+  });
+
+  it("Alt+ArrowRight increases logo width, Alt+ArrowDown increases logo height", () => {
+    renderDesigner();
+    const logoEl = screen.getByTestId("qr-canvas-element-el_logo");
+    logoEl.focus();
+    fireEvent.keyDown(logoEl, { key: "ArrowRight", altKey: true });
+    expect(liveRegion().textContent).toMatch(/width 21\.0mm/);
+    fireEvent.keyDown(logoEl, { key: "ArrowDown", altKey: true });
+    expect(liveRegion().textContent).toMatch(/height 11\.0mm/);
+  });
+
+  it("Alt+ArrowRight increases divider width, Alt+ArrowDown increases divider thickness", () => {
+    renderDesigner();
+    const divEl = screen.getByTestId("qr-canvas-element-el_div");
+    divEl.focus();
+    fireEvent.keyDown(divEl, { key: "ArrowRight", altKey: true });
+    expect(liveRegion().textContent).toMatch(/width 41\.0mm/);
+    fireEvent.keyDown(divEl, { key: "ArrowDown", altKey: true });
+    expect(liveRegion().textContent).toMatch(/thickness 0\.75mm/);
+  });
+
+  it("Alt+Arrow does not interfere with plain Arrow nudge", () => {
+    renderDesigner();
+    const qrEl = screen.getByTestId("qr-canvas-element-el_qr");
+    qrEl.focus();
+    fireEvent.keyDown(qrEl, { key: "ArrowRight" });
+    expect(liveRegion().textContent).toMatch(/QR Code at X 11\.0mm, Y 8\.0mm/);
+    fireEvent.keyDown(qrEl, { key: "ArrowRight", altKey: true });
+    expect(liveRegion().textContent).toMatch(/QR Code size 21mm/);
   });
 });
