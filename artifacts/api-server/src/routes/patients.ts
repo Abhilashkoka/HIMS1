@@ -21,6 +21,7 @@ import {
   RecordVitalsParams,
   RecordVitalsBody,
 } from "@workspace/api-zod";
+import { z } from "zod";
 
 const router: IRouter = Router();
 
@@ -29,6 +30,24 @@ function generateMRN(): string {
   const random = Math.random().toString(36).substring(2, 6).toUpperCase();
   return `MRN-${timestamp}${random}`;
 }
+
+type RegisteredAtParse =
+  | { ok: true; value: Date | null }
+  | { ok: false; error: string };
+
+function parseOptionalRegisteredAt(raw: unknown): RegisteredAtParse {
+  if (raw == null || raw === "") return { ok: true, value: null };
+  const d = raw instanceof Date ? raw : new Date(raw as string);
+  if (Number.isNaN(d.getTime())) {
+    return { ok: false, error: "Invalid registeredAt timestamp" };
+  }
+  if (d.getTime() > Date.now() + 60_000) {
+    return { ok: false, error: "registeredAt cannot be in the future" };
+  }
+  return { ok: true, value: d };
+}
+
+type PatientInsert = typeof patientsTable.$inferInsert;
 
 router.get("/patients", requireAuth, requireRbac("opd",null,null,"view"), async (req, res): Promise<void> => {
   const params = ListPatientsQueryParams.safeParse(req.query);
@@ -100,15 +119,155 @@ router.post("/patients", requireAuth, requireRbac("opd",null,null,"create"), asy
     registrationBranchId = registrationBranchId ?? callerBranch;
   }
 
-  const [patient] = await db.insert(patientsTable).values({
-    ...parsed.data,
+  const raParse = parseOptionalRegisteredAt(
+    (parsed.data as { registeredAt?: string | null }).registeredAt,
+  );
+  if (!raParse.ok) {
+    res.status(400).json({ error: raParse.error });
+    return;
+  }
+
+  const { registeredAt: _omit, ...patientFields } = parsed.data as
+    & typeof parsed.data
+    & { registeredAt?: unknown };
+  void _omit;
+
+  const insertValues: PatientInsert = {
+    ...patientFields,
     mrn: generateMRN(),
     dateOfBirth: new Date(parsed.data.dateOfBirth),
     registrationBranchId,
-  }).returning();
+    ...(raParse.value ? { registeredAt: raParse.value } : {}),
+  };
+
+  const [patient] = await db.insert(patientsTable).values(insertValues).returning();
 
   res.status(201).json(GetPatientResponse.parse(patient));
 });
+
+// Bulk import endpoint for backfilling patients migrated from another
+// EMR. Each row is processed independently so a single bad row does
+// not poison the rest. Rows accept either `registeredAt` (camelCase,
+// matching the JSON API) or `registered_at` (snake_case, matching the
+// OPD route and typical CSV/legacy-export shapes).
+const BulkImportPatientsBody = z.object({
+  patients: z.array(z.record(z.string(), z.unknown())).min(1).max(500),
+});
+
+router.post(
+  "/patients/bulk-import",
+  requireAuth,
+  requireRbac("opd", null, null, "create"),
+  async (req, res): Promise<void> => {
+    const bodyParsed = BulkImportPatientsBody.safeParse(req.body);
+    if (!bodyParsed.success) {
+      res.status(400).json({ error: bodyParsed.error.message });
+      return;
+    }
+
+    const scope = resolveRequestBranchScope(req);
+    const callerBranch = (req as any).user?.branchId ?? (scope?.[0] ?? null);
+
+    const results: Array<{
+      index: number;
+      ok: boolean;
+      id?: number;
+      mrn?: string;
+      registeredAt?: string;
+      error?: string;
+    }> = [];
+
+    for (let i = 0; i < bodyParsed.data.patients.length; i++) {
+      const row = bodyParsed.data.patients[i];
+      // Accept snake_case `registered_at` as a synonym for the
+      // camelCase `registeredAt` field. CSV importers and partner
+      // migration scripts typically emit snake_case.
+      const normalizedRow: Record<string, unknown> = { ...row };
+      if (
+        normalizedRow.registeredAt === undefined &&
+        normalizedRow.registered_at !== undefined
+      ) {
+        normalizedRow.registeredAt = normalizedRow.registered_at;
+      }
+      delete normalizedRow.registered_at;
+
+      const parsed = CreatePatientBody.safeParse(normalizedRow);
+      if (!parsed.success) {
+        results.push({ index: i, ok: false, error: parsed.error.message });
+        continue;
+      }
+
+      let registrationBranchId: number | null =
+        (parsed.data as { registrationBranchId?: number | null })
+          .registrationBranchId ?? null;
+      if (scope !== null) {
+        if (!callerBranch) {
+          results.push({ index: i, ok: false, error: "Caller has no branch assigned" });
+          continue;
+        }
+        if (
+          registrationBranchId != null &&
+          !isBranchAllowed(scope, registrationBranchId)
+        ) {
+          results.push({
+            index: i,
+            ok: false,
+            error: "Cannot create patient in another branch",
+          });
+          continue;
+        }
+        registrationBranchId = registrationBranchId ?? callerBranch;
+      }
+
+      const raParse = parseOptionalRegisteredAt(
+        (parsed.data as { registeredAt?: string | null }).registeredAt,
+      );
+      if (!raParse.ok) {
+        results.push({ index: i, ok: false, error: raParse.error });
+        continue;
+      }
+
+      const { registeredAt: _omit, ...patientFields } = parsed.data as
+        & typeof parsed.data
+        & { registeredAt?: unknown };
+      void _omit;
+
+      const insertValues: PatientInsert = {
+        ...patientFields,
+        mrn: generateMRN(),
+        dateOfBirth: new Date(parsed.data.dateOfBirth),
+        registrationBranchId,
+        ...(raParse.value ? { registeredAt: raParse.value } : {}),
+      };
+
+      try {
+        const [patient] = await db
+          .insert(patientsTable)
+          .values(insertValues)
+          .returning();
+        results.push({
+          index: i,
+          ok: true,
+          id: Number(patient.id),
+          mrn: patient.mrn,
+          registeredAt: patient.registeredAt.toISOString(),
+        });
+      } catch (err) {
+        const message = err instanceof Error ? err.message : "Insert failed";
+        results.push({ index: i, ok: false, error: message });
+      }
+    }
+
+    const created = results.filter((r) => r.ok).length;
+    const failed = results.length - created;
+    res.status(failed === 0 ? 201 : 207).json({
+      total: results.length,
+      created,
+      failed,
+      results,
+    });
+  },
+);
 
 router.get("/patients/:id", requireAuth, requireRbac("opd",null,null,"view"), async (req, res): Promise<void> => {
   const params = GetPatientParams.safeParse(req.params);

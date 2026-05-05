@@ -14,6 +14,11 @@ export interface PatientForm {
   has_insurance: boolean; policy_number: string; known_allergies: any[]; chronic_conditions: any[];
   preferred_language: string; sms_consent: boolean; whatsapp_consent: boolean; email_consent: boolean;
   registration_source: string;
+  // Task #913: optional original registration date for patients
+  // migrated from another system. Empty string means "use today" — the
+  // server then lets the DB default (NOW()) apply, matching prior
+  // walk-in behaviour.
+  registered_at: string;
 }
 
 export const emptyForm: PatientForm = {
@@ -25,6 +30,7 @@ export const emptyForm: PatientForm = {
   has_insurance: false, policy_number: "", known_allergies: [], chronic_conditions: [],
   preferred_language: "en", sms_consent: true, whatsapp_consent: true, email_consent: false,
   registration_source: "walk_in",
+  registered_at: "",
 };
 
 export function completeness(f: PatientForm): number {
@@ -176,10 +182,19 @@ export default function PatientRegistrationForm({ onComplete, onRegistered, show
     setFieldErrors({});
     setSaving(true);
     try {
+      // Task #913: only send `registered_at` when staff have explicitly
+      // typed a backfill date. An empty string would be sent as "" and
+      // the server would reject it as an invalid timestamp; omitting
+      // the key lets the DB default (NOW()) apply.
+      const { registered_at, ...rest } = form;
+      const payload: Record<string, unknown> = { ...rest, force_register: true };
+      if (registered_at && registered_at.trim()) {
+        payload.registered_at = registered_at;
+      }
       const r = await authFetch(`${API}/api/opd/patients/register`, {
         method: "POST",
         headers: headers(),
-        body: JSON.stringify({ ...form, force_register: true })
+        body: JSON.stringify(payload)
       });
       const data = await r.json();
       if (r.ok) {
@@ -378,6 +393,21 @@ export default function PatientRegistrationForm({ onComplete, onRegistered, show
                 { value: "walk_in", label: "Walk-in" }, { value: "online", label: "Online" },
                 { value: "phone", label: "Phone" }, { value: "referral", label: "Referral" }, { value: "emergency", label: "Emergency" }
               ]} />
+              <div className="md:col-span-2 border-t pt-4 mt-2">
+                <h3 className="font-medium text-sm text-gray-700 mb-1">Migrating from another system?</h3>
+                <p className="text-xs text-gray-500 mb-3">
+                  Optional. Use this only if you're entering a patient who was originally registered in a previous EMR or paper record. Leave blank for new walk-ins (we'll stamp today's date).
+                </p>
+                <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+                  <Field
+                    label="Original registration date"
+                    type="date"
+                    value={form.registered_at}
+                    onChange={v => set("registered_at", v)}
+                    placeholder="Leave blank for today"
+                  />
+                </div>
+              </div>
             </div>
           )}
 

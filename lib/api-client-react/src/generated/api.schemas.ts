@@ -916,6 +916,12 @@ export interface Patient {
   /** @nullable */
   insuranceId?: string | null;
   status: PatientStatus;
+  /** The patient's original registration moment. Distinct from
+`createdAt` (system insert time) so a patient migrated from
+a legacy EMR can carry their original registration date
+forward. Defaults to NOW() when the row is first created.
+ */
+  registeredAt?: string;
   createdAt: string;
   updatedAt: string;
 }
@@ -965,6 +971,18 @@ export interface CreatePatientBody {
   insuranceProvider?: string | null;
   /** @nullable */
   insuranceId?: string | null;
+  /**
+   * Optional original registration date for patients migrated
+from a legacy system. When omitted (or null), the row uses
+its DB default of NOW(), preserving the prior behaviour for
+walk-in registrations. Staff use this to backfill the
+patient's *original* registration moment so partner exports
+(`/v1/patients?dateField=registered_at`) bucket them under
+the correct historical date.
+
+   * @nullable
+   */
+  registeredAt?: string | null;
 }
 
 export type UpdatePatientBodyStatus =

@@ -142,7 +142,7 @@ router.post("/opd/patients/register", requireAuth, requireRbac("opd",null,null,"
       corporate_id, employee_id,
       known_allergies, chronic_conditions, current_medications,
       preferred_language, sms_consent, whatsapp_consent, email_consent,
-      registration_source, force_register
+      registration_source, force_register, registered_at
     } = req.body;
 
     if (!first_name || !last_name || !date_of_birth || !gender || !phone) {
@@ -169,6 +169,27 @@ router.post("/opd/patients/register", requireAuth, requireRbac("opd",null,null,"
     if (isNaN(dobParsed.getTime()) || dobParsed > new Date()) {
       res.status(400).json({ error: "Invalid date of birth" });
       return;
+    }
+
+    // Task #913: optional `registered_at` override for staff entering a
+    // patient migrated from another system. When omitted, the
+    // `registered_at` column falls through to its DB default (NOW())
+    // and walk-in registrations behave exactly as before. When
+    // supplied, we validate it parses as a real timestamp and is not
+    // in the future, so a typo can't accidentally stamp a patient as
+    // registered next year.
+    let registeredAtIso: string | null = null;
+    if (registered_at) {
+      const ra = new Date(registered_at);
+      if (isNaN(ra.getTime())) {
+        res.status(400).json({ error: "Invalid registered_at timestamp" });
+        return;
+      }
+      if (ra.getTime() > Date.now() + 60_000) {
+        res.status(400).json({ error: "registered_at cannot be in the future" });
+        return;
+      }
+      registeredAtIso = ra.toISOString();
     }
 
     if (!force_register) {
@@ -199,6 +220,11 @@ router.post("/opd/patients/register", requireAuth, requireRbac("opd",null,null,"
     const ageYears = now.getFullYear() - dobParsed.getFullYear() - (now < new Date(now.getFullYear(), dobParsed.getMonth(), dobParsed.getDate()) ? 1 : 0);
     const ageMonths = ageYears < 2 ? Math.floor((now.getTime() - dobParsed.getTime()) / (30.44 * 24 * 60 * 60 * 1000)) : null;
 
+    // Task #913: COALESCE($45::timestamptz, NOW()) lets the column's
+    // default (NOW()) win when staff omit the override, so legacy
+    // walk-in flows are unchanged. When supplied, the validated ISO
+    // string above is persisted as the patient's original registration
+    // moment.
     const r = await pool.query(
       `INSERT INTO patients (
         uhid, mrn, org_id, first_name, last_name, date_of_birth, age_years, age_months, gender, phone, email,
@@ -211,6 +237,7 @@ router.post("/opd/patients/register", requireAuth, requireRbac("opd",null,null,"
         known_allergies, chronic_conditions, current_medications,
         registration_branch_id, registered_by, registration_source,
         preferred_language, sms_consent, whatsapp_consent, email_consent,
+        registered_at,
         is_active, status
       ) VALUES (
         $1,$2,1,$3,$4,$5,$6,$7,$8,$9,$10,
@@ -223,6 +250,7 @@ router.post("/opd/patients/register", requireAuth, requireRbac("opd",null,null,"
         $35,$36,$37,
         $38,$39,$40,
         $41,$42,$43,$44,
+        COALESCE($45::timestamptz, NOW()),
         true,'active'
       ) RETURNING *`,
       [
@@ -235,7 +263,8 @@ router.post("/opd/patients/register", requireAuth, requireRbac("opd",null,null,"
         corporate_id || null, employee_id || null,
         JSON.stringify(known_allergies || []), JSON.stringify(chronic_conditions || []), JSON.stringify(current_medications || []),
         branchId, u?.userId || null, registration_source || "walk_in",
-        preferred_language || "en", sms_consent !== false, whatsapp_consent !== false, email_consent || false
+        preferred_language || "en", sms_consent !== false, whatsapp_consent !== false, email_consent || false,
+        registeredAtIso
       ]
     );
 

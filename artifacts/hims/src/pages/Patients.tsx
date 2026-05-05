@@ -39,6 +39,11 @@ const initialNewPatient = {
   phone: "",
   aadhaarNumber: "",
   abhaId: "",
+  // Task #913: optional original registration date, used when staff
+  // are entering a patient migrated from another system. Empty string
+  // means "use today" — the server omits the field and lets the DB
+  // default (NOW()) apply.
+  registeredAt: "",
 };
 
 function AbhaGenerationModal({
@@ -314,6 +319,13 @@ export default function Patients() {
     }
     setErrors({});
 
+    // Task #913: only forward `registeredAt` when staff have typed a
+    // backfill date. The server treats an absent field as "use the DB
+    // default (NOW())" so walk-in flows are unchanged.
+    const registeredAtIso = newPatient.registeredAt
+      ? new Date(`${newPatient.registeredAt}T00:00:00Z`)
+      : undefined;
+
     createPatient.mutate(
       {
         data: {
@@ -333,6 +345,7 @@ export default function Patients() {
           abhaId: newPatient.abhaId.trim() || null,
           insuranceProvider: null,
           insuranceId: null,
+          ...(registeredAtIso ? { registeredAt: registeredAtIso } : {}),
         },
       },
       {
@@ -562,6 +575,22 @@ export default function Patients() {
                 )}
               </div>
               {errors.abhaId && <p className="text-xs text-destructive">{errors.abhaId}</p>}
+            </div>
+            <div className="space-y-1 border-t pt-3">
+              <Label className="text-xs">Original registration date</Label>
+              <Input
+                data-testid="input-patient-registered-at"
+                type="date"
+                value={newPatient.registeredAt}
+                onChange={(e) =>
+                  setNewPatient((p) => ({ ...p, registeredAt: e.target.value }))
+                }
+                max={new Date().toISOString().slice(0, 10)}
+              />
+              <p className="text-[11px] text-muted-foreground">
+                Optional. Use only when entering a patient migrated from another
+                system. Leave blank for new walk-ins (we'll stamp today's date).
+              </p>
             </div>
             <Button
               className="w-full"

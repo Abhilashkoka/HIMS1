@@ -123,6 +123,12 @@ export const ListPatientsResponseItem = zod.object({
   insuranceProvider: zod.string().nullish(),
   insuranceId: zod.string().nullish(),
   status: zod.enum(["active", "inactive", "deceased"]),
+  registeredAt: zod.coerce
+    .date()
+    .optional()
+    .describe(
+      "The patient's original registration moment. Distinct from\n`createdAt` (system insert time) so a patient migrated from\na legacy EMR can carry their original registration date\nforward. Defaults to NOW() when the row is first created.\n",
+    ),
   createdAt: zod.coerce.date(),
   updatedAt: zod.coerce.date(),
 });
@@ -159,6 +165,12 @@ export const CreatePatientBody = zod.object({
     .describe("ABHA Health ID"),
   insuranceProvider: zod.string().nullish(),
   insuranceId: zod.string().nullish(),
+  registeredAt: zod.coerce
+    .date()
+    .nullish()
+    .describe(
+      "Optional original registration date for patients migrated\nfrom a legacy system. When omitted (or null), the row uses\nits DB default of NOW(), preserving the prior behaviour for\nwalk-in registrations. Staff use this to backfill the\npatient's \*original\* registration moment so partner exports\n(`\/v1\/patients?dateField=registered_at`) bucket them under\nthe correct historical date.\n",
+    ),
 });
 
 /**
@@ -188,6 +200,12 @@ export const GetPatientResponse = zod.object({
   insuranceProvider: zod.string().nullish(),
   insuranceId: zod.string().nullish(),
   status: zod.enum(["active", "inactive", "deceased"]),
+  registeredAt: zod.coerce
+    .date()
+    .optional()
+    .describe(
+      "The patient's original registration moment. Distinct from\n`createdAt` (system insert time) so a patient migrated from\na legacy EMR can carry their original registration date\nforward. Defaults to NOW() when the row is first created.\n",
+    ),
   createdAt: zod.coerce.date(),
   updatedAt: zod.coerce.date(),
 });
@@ -248,6 +266,12 @@ export const UpdatePatientResponse = zod.object({
   insuranceProvider: zod.string().nullish(),
   insuranceId: zod.string().nullish(),
   status: zod.enum(["active", "inactive", "deceased"]),
+  registeredAt: zod.coerce
+    .date()
+    .optional()
+    .describe(
+      "The patient's original registration moment. Distinct from\n`createdAt` (system insert time) so a patient migrated from\na legacy EMR can carry their original registration date\nforward. Defaults to NOW() when the row is first created.\n",
+    ),
   createdAt: zod.coerce.date(),
   updatedAt: zod.coerce.date(),
 });

@@ -43,4 +43,16 @@ export interface CreatePatientBody {
   insuranceProvider?: string | null;
   /** @nullable */
   insuranceId?: string | null;
+  /**
+   * Optional original registration date for patients migrated
+from a legacy system. When omitted (or null), the row uses
+its DB default of NOW(), preserving the prior behaviour for
+walk-in registrations. Staff use this to backfill the
+patient's *original* registration moment so partner exports
+(`/v1/patients?dateField=registered_at`) bucket them under
+the correct historical date.
+
+   * @nullable
+   */
+  registeredAt?: Date | null;
 }

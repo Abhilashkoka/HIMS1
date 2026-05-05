@@ -39,6 +39,12 @@ export interface Patient {
   /** @nullable */
   insuranceId?: string | null;
   status: PatientStatus;
+  /** The patient's original registration moment. Distinct from
+`createdAt` (system insert time) so a patient migrated from
+a legacy EMR can carry their original registration date
+forward. Defaults to NOW() when the row is first created.
+ */
+  registeredAt?: Date;
   createdAt: Date;
   updatedAt: Date;
 }
