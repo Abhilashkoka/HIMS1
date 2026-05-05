@@ -51,6 +51,9 @@ import PhysioInitialAssessment from "@/pages/physio/PhysioInitialAssessment";
 import PhysioTreatmentPlan from "@/pages/physio/PhysioTreatmentPlan";
 import PhysioSessionNote from "@/pages/physio/PhysioSessionNote";
 import PhysioAiSoapReview from "@/pages/physio/PhysioAiSoapReview";
+import PhysioProgressReview from "@/pages/physio/PhysioProgressReview";
+import PhysioOutcomeTracker from "@/pages/physio/PhysioOutcomeTracker";
+import PhysioDischarge from "@/pages/physio/PhysioDischarge";
 import MchDashboard from "@/pages/mch/MchDashboard";
 import MchCouples from "@/pages/mch/MchCouples";
 import MchFertilityCycles from "@/pages/mch/MchFertilityCycles";
@@ -214,6 +217,11 @@ function ProtectedRoutes() {
             <Route path="/physio/episodes/:episodeId/session/new" component={PhysioSessionNote} />
             <Route path="/physio/episodes/:episodeId/session/:sessionId/soap-review" component={PhysioAiSoapReview} />
             <Route path="/physio/episodes/:episodeId/session/:sessionId" component={PhysioSessionNote} />
+            <Route path="/physio/episodes/:episodeId/progress/new" component={PhysioProgressReview} />
+            <Route path="/physio/episodes/:episodeId/progress/:reviewId" component={PhysioProgressReview} />
+            <Route path="/physio/episodes/:episodeId/outcomes" component={PhysioOutcomeTracker} />
+            <Route path="/physio/episodes/:episodeId/discharge/new" component={PhysioDischarge} />
+            <Route path="/physio/episodes/:episodeId/discharge/:dischargeId" component={PhysioDischarge} />
             <Route path="/physio/episodes/:id" component={PhysioEpisodeDetail} />
             <Route path="/physio/reports" component={PhysioReports} />
             <Route path="/mch" component={MchDashboard} />

@@ -265,10 +265,20 @@ export const physioApi = {
     jsonOrThrow<{ reviews: PhysioProgressReview[] }>(
       await authFetch(`/api/physio/reviews/episode/${episodeId}`),
     ),
+  getReview: async (id: number) =>
+    jsonOrThrow<PhysioProgressReview>(await authFetch(`/api/physio/reviews/${id}`)),
   createReview: async (body: Record<string, unknown>) =>
     jsonOrThrow<PhysioProgressReview>(
       await authFetch(`/api/physio/reviews`, {
         method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify(body),
+      }),
+    ),
+  updateReview: async (id: number, body: Record<string, unknown>) =>
+    jsonOrThrow<PhysioProgressReview>(
+      await authFetch(`/api/physio/reviews/${id}`, {
+        method: "PUT",
         headers: { "content-type": "application/json" },
         body: JSON.stringify(body),
       }),
@@ -317,10 +327,20 @@ export const physioApi = {
     jsonOrThrow<{ discharge: PhysioDischargeAssessment | null }>(
       await authFetch(`/api/physio/discharge/episode/${episodeId}`),
     ),
+  getDischargeById: async (id: number) =>
+    jsonOrThrow<PhysioDischargeAssessment>(await authFetch(`/api/physio/discharge/${id}`)),
   createDischarge: async (body: Record<string, unknown>) =>
     jsonOrThrow<PhysioDischargeAssessment>(
       await authFetch(`/api/physio/discharge`, {
         method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify(body),
+      }),
+    ),
+  updateDischarge: async (id: number, body: Record<string, unknown>) =>
+    jsonOrThrow<PhysioDischargeAssessment>(
+      await authFetch(`/api/physio/discharge/${id}`, {
+        method: "PUT",
         headers: { "content-type": "application/json" },
         body: JSON.stringify(body),
       }),
@@ -335,10 +355,20 @@ export const physioApi = {
     jsonOrThrow<{ outcomes: PhysioOutcomeScore[] }>(
       await authFetch(`/api/physio/outcomes/episode/${episodeId}`),
     ),
+  getOutcome: async (id: number) =>
+    jsonOrThrow<PhysioOutcomeScore>(await authFetch(`/api/physio/outcomes/${id}`)),
   createOutcome: async (body: Record<string, unknown>) =>
     jsonOrThrow<PhysioOutcomeScore>(
       await authFetch(`/api/physio/outcomes`, {
         method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify(body),
+      }),
+    ),
+  updateOutcome: async (id: number, body: Record<string, unknown>) =>
+    jsonOrThrow<PhysioOutcomeScore>(
+      await authFetch(`/api/physio/outcomes/${id}`, {
+        method: "PUT",
         headers: { "content-type": "application/json" },
         body: JSON.stringify(body),
       }),

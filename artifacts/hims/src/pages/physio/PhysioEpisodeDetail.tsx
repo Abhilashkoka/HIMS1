@@ -31,15 +31,10 @@ import {
   type AttendanceStatus,
   type ProgressStatus,
   type PhysioProgressReview,
-  type ReviewTrajectory,
-  type ReviewDecision,
   type PhysioHep,
   type PhysioHepExercise,
   type PhysioDischargeAssessment,
-  type DischargeReason,
   type PhysioOutcomeScore,
-  type OutcomeScoreName,
-  type OutcomeMeasurementPoint,
 } from "@/lib/physio-api";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -218,7 +213,7 @@ export default function PhysioEpisodeDetail() {
           <OutcomesTab episodeId={id} />
         </TabsContent>
         <TabsContent value="discharge">
-          <DischargeTab episodeId={id} onChange={() => void reload()} />
+          <DischargeTab episodeId={id} />
         </TabsContent>
         <TabsContent value="documents">
           <DocumentsTab episodeId={id} />
@@ -463,17 +458,9 @@ function SessionsTab({ episodeId }: { episodeId: number; onChange: () => void })
 // ─── Phase 5: Reviews tab ────────────────────────────────────────
 function ReviewsTab({ episodeId }: { episodeId: number }) {
   const { toast } = useToast();
+  const [, setLocation] = useLocation();
   const [rows, setRows] = useState<PhysioProgressReview[]>([]);
   const [loading, setLoading] = useState(true);
-  const [showForm, setShowForm] = useState(false);
-  const [busy, setBusy] = useState(false);
-  const [form, setForm] = useState({
-    painScore: "",
-    aiTrajectory: "" as ReviewTrajectory | "",
-    clinicalDecision: "" as ReviewDecision | "",
-    planModificationNotes: "",
-    aiTrajectoryDetail: "",
-  });
 
   const reload = async () => {
     setLoading(true);
@@ -488,92 +475,18 @@ function ReviewsTab({ episodeId }: { episodeId: number }) {
   };
   useEffect(() => { void reload(); /* eslint-disable-next-line */ }, [episodeId]);
 
-  const submit = async () => {
-    setBusy(true);
-    try {
-      await physioApi.createReview({
-        episodeId,
-        painScore: form.painScore ? Number(form.painScore) : undefined,
-        aiTrajectory: form.aiTrajectory || undefined,
-        clinicalDecision: form.clinicalDecision || undefined,
-        planModificationNotes: form.planModificationNotes || undefined,
-        aiTrajectoryDetail: form.aiTrajectoryDetail || undefined,
-      });
-      toast({ title: "Review recorded" });
-      setShowForm(false);
-      setForm({ painScore: "", aiTrajectory: "", clinicalDecision: "", planModificationNotes: "", aiTrajectoryDetail: "" });
-      await reload();
-    } catch (e) {
-      toast({ title: "Create failed", description: (e as Error).message, variant: "destructive" });
-    } finally {
-      setBusy(false);
-    }
-  };
-
   return (
     <div className="space-y-3">
       <div className="flex items-center justify-between">
         <h2 className="text-sm font-medium">Progress reviews</h2>
-        <Button size="sm" onClick={() => setShowForm((v) => !v)} data-testid="button-physio-review-new">
-          <Plus className="h-4 w-4 mr-1" /> {showForm ? "Cancel" : "New review"}
+        <Button
+          size="sm"
+          onClick={() => setLocation(`/physio/episodes/${episodeId}/progress/new`)}
+          data-testid="button-physio-review-new"
+        >
+          <Plus className="h-4 w-4 mr-1" /> New review
         </Button>
       </div>
-
-      {showForm && (
-        <div className="rounded-md border bg-card p-4 space-y-3">
-          <div className="grid sm:grid-cols-3 gap-3">
-            <div>
-              <Label>Pain score (0–10)</Label>
-              <Input type="number" min={0} max={10} value={form.painScore}
-                onChange={(e) => setForm({ ...form, painScore: e.target.value })}
-                data-testid="input-physio-review-pain" />
-            </div>
-            <div>
-              <Label>Trajectory</Label>
-              <Select value={form.aiTrajectory || "none"}
-                onValueChange={(v) => setForm({ ...form, aiTrajectory: (v === "none" ? "" : v) as ReviewTrajectory | "" })}>
-                <SelectTrigger data-testid="select-physio-review-trajectory"><SelectValue /></SelectTrigger>
-                <SelectContent>
-                  <SelectItem value="none">—</SelectItem>
-                  <SelectItem value="improving">Improving</SelectItem>
-                  <SelectItem value="static">Static</SelectItem>
-                  <SelectItem value="deteriorating">Deteriorating</SelectItem>
-                  <SelectItem value="mixed">Mixed</SelectItem>
-                </SelectContent>
-              </Select>
-            </div>
-            <div>
-              <Label>Decision</Label>
-              <Select value={form.clinicalDecision || "none"}
-                onValueChange={(v) => setForm({ ...form, clinicalDecision: (v === "none" ? "" : v) as ReviewDecision | "" })}>
-                <SelectTrigger data-testid="select-physio-review-decision"><SelectValue /></SelectTrigger>
-                <SelectContent>
-                  <SelectItem value="none">—</SelectItem>
-                  <SelectItem value="continue">Continue</SelectItem>
-                  <SelectItem value="modify_plan">Modify plan</SelectItem>
-                  <SelectItem value="discharge">Discharge</SelectItem>
-                  <SelectItem value="refer_back">Refer back</SelectItem>
-                </SelectContent>
-              </Select>
-            </div>
-          </div>
-          <div>
-            <Label>Trajectory detail</Label>
-            <Textarea rows={2} value={form.aiTrajectoryDetail}
-              onChange={(e) => setForm({ ...form, aiTrajectoryDetail: e.target.value })}
-              data-testid="textarea-physio-review-detail" />
-          </div>
-          <div>
-            <Label>Plan modification notes</Label>
-            <Textarea rows={2} value={form.planModificationNotes}
-              onChange={(e) => setForm({ ...form, planModificationNotes: e.target.value })}
-              data-testid="textarea-physio-review-mod" />
-          </div>
-          <Button onClick={() => void submit()} disabled={busy} data-testid="button-physio-review-save">
-            {busy ? "Saving…" : "Save review"}
-          </Button>
-        </div>
-      )}
 
       {loading ? (
         <div className="text-sm text-muted-foreground">Loading…</div>
@@ -582,24 +495,40 @@ function ReviewsTab({ episodeId }: { episodeId: number }) {
       ) : (
         <div className="space-y-2">
           {rows.map((r) => (
-            <div key={r.id} className="rounded-md border bg-card p-3 text-sm" data-testid={`row-physio-review-${r.id}`}>
-              <div className="flex items-center gap-2">
-                <span className="text-xs text-muted-foreground">{new Date(r.reviewDate).toLocaleDateString()}</span>
-                {r.aiTrajectory && (
-                  <span className="text-xs px-2 py-0.5 rounded bg-blue-100 text-blue-700 capitalize">{r.aiTrajectory}</span>
-                )}
-                {r.clinicalDecision && (
-                  <span className="text-xs px-2 py-0.5 rounded bg-amber-100 text-amber-700 capitalize">
-                    {r.clinicalDecision.replace("_", " ")}
-                  </span>
-                )}
-                {r.sessionsSinceLast != null && (
-                  <span className="text-xs text-muted-foreground">{r.sessionsSinceLast} sessions since last</span>
-                )}
+            <div
+              key={r.id}
+              className="rounded-md border bg-card p-3 text-sm cursor-pointer hover:border-primary/40 transition-colors"
+              onClick={() => setLocation(`/physio/episodes/${episodeId}/progress/${r.id}`)}
+              data-testid={`row-physio-review-${r.id}`}
+            >
+              <div className="flex items-center justify-between">
+                <div className="flex items-center gap-2 flex-wrap">
+                  <span className="text-xs text-muted-foreground">{new Date(r.reviewDate).toLocaleDateString()}</span>
+                  {r.aiTrajectory && (
+                    <span className="text-xs px-2 py-0.5 rounded bg-blue-100 text-blue-700 capitalize">{r.aiTrajectory}</span>
+                  )}
+                  {r.clinicalDecision && (
+                    <span className="text-xs px-2 py-0.5 rounded bg-amber-100 text-amber-700 capitalize">
+                      {r.clinicalDecision.replace("_", " ")}
+                    </span>
+                  )}
+                  {r.sessionsSinceLast != null && (
+                    <span className="text-xs text-muted-foreground">{r.sessionsSinceLast} sessions since last</span>
+                  )}
+                </div>
+                <Button
+                  size="sm"
+                  variant="ghost"
+                  className="text-xs"
+                  onClick={(e) => { e.stopPropagation(); setLocation(`/physio/episodes/${episodeId}/progress/${r.id}`); }}
+                  data-testid={`button-physio-review-open-${r.id}`}
+                >
+                  <ExternalLink className="h-3 w-3 mr-1" /> Open
+                </Button>
               </div>
               {r.painScore != null && <div className="mt-1 text-xs">Pain: {r.painScore}/10</div>}
-              {r.aiTrajectoryDetail && <div className="mt-1 text-xs"><span className="text-muted-foreground">Detail: </span>{r.aiTrajectoryDetail}</div>}
-              {r.planModificationNotes && <div className="text-xs"><span className="text-muted-foreground">Mods: </span>{r.planModificationNotes}</div>}
+              {r.aiTrajectoryDetail && <div className="mt-1 text-xs line-clamp-2"><span className="text-muted-foreground">Detail: </span>{r.aiTrajectoryDetail}</div>}
+              {r.planModificationNotes && <div className="text-xs line-clamp-2"><span className="text-muted-foreground">Mods: </span>{r.planModificationNotes}</div>}
             </div>
           ))}
         </div>
@@ -844,17 +773,9 @@ function HepTab({ episodeId }: { episodeId: number }) {
 // ─── Phase 8: Outcomes tab ───────────────────────────────────────
 function OutcomesTab({ episodeId }: { episodeId: number }) {
   const { toast } = useToast();
+  const [, setLocation] = useLocation();
   const [rows, setRows] = useState<PhysioOutcomeScore[]>([]);
   const [loading, setLoading] = useState(true);
-  const [showForm, setShowForm] = useState(false);
-  const [busy, setBusy] = useState(false);
-  const [form, setForm] = useState({
-    scoreName: "NPRS" as OutcomeScoreName,
-    measurementPoint: "baseline" as OutcomeMeasurementPoint,
-    rawScore: "",
-    maxScore: "",
-    interpretation: "",
-  });
 
   const reload = async () => {
     setLoading(true);
@@ -869,105 +790,42 @@ function OutcomesTab({ episodeId }: { episodeId: number }) {
   };
   useEffect(() => { void reload(); /* eslint-disable-next-line */ }, [episodeId]);
 
-  const submit = async () => {
-    setBusy(true);
-    try {
-      await physioApi.createOutcome({
-        episodeId,
-        scoreName: form.scoreName,
-        measurementPoint: form.measurementPoint,
-        rawScore: form.rawScore !== "" ? Number(form.rawScore) : undefined,
-        maxScore: form.maxScore !== "" ? Number(form.maxScore) : undefined,
-        interpretation: form.interpretation || undefined,
-      });
-      toast({ title: "Score recorded" });
-      setShowForm(false);
-      setForm({ scoreName: "NPRS", measurementPoint: "baseline", rawScore: "", maxScore: "", interpretation: "" });
-      await reload();
-    } catch (e) {
-      toast({ title: "Create failed", description: (e as Error).message, variant: "destructive" });
-    } finally {
-      setBusy(false);
-    }
-  };
+  const recent = rows.slice(0, 5);
+  const tracker = `/physio/episodes/${episodeId}/outcomes`;
 
   return (
     <div className="space-y-3">
       <div className="flex items-center justify-between">
         <h2 className="text-sm font-medium">Outcome scores</h2>
-        <Button size="sm" onClick={() => setShowForm((v) => !v)} data-testid="button-physio-outcome-new">
-          <Plus className="h-4 w-4 mr-1" /> {showForm ? "Cancel" : "Record score"}
+        <Button size="sm" onClick={() => setLocation(tracker)} data-testid="button-physio-outcome-new">
+          <ExternalLink className="h-4 w-4 mr-1" /> Open tracker
         </Button>
       </div>
-
-      {showForm && (
-        <div className="rounded-md border bg-card p-4 space-y-3">
-          <div className="grid sm:grid-cols-4 gap-3">
-            <div>
-              <Label>Score</Label>
-              <Select value={form.scoreName} onValueChange={(v) => setForm({ ...form, scoreName: v as OutcomeScoreName })}>
-                <SelectTrigger data-testid="select-physio-outcome-name"><SelectValue /></SelectTrigger>
-                <SelectContent>
-                  {(["NPRS","KOOS","OKS","DASH","NDI","ODI","LEFS","TUG","BBS","HOOS","WOMAC","Barthel","MAS","PSFS","other"] as OutcomeScoreName[]).map((n) => (
-                    <SelectItem key={n} value={n}>{n}</SelectItem>
-                  ))}
-                </SelectContent>
-              </Select>
-            </div>
-            <div>
-              <Label>Point</Label>
-              <Select value={form.measurementPoint}
-                onValueChange={(v) => setForm({ ...form, measurementPoint: v as OutcomeMeasurementPoint })}>
-                <SelectTrigger data-testid="select-physio-outcome-point"><SelectValue /></SelectTrigger>
-                <SelectContent>
-                  <SelectItem value="baseline">Baseline</SelectItem>
-                  <SelectItem value="week_2">Week 2</SelectItem>
-                  <SelectItem value="week_4">Week 4</SelectItem>
-                  <SelectItem value="mid_treatment">Mid-treatment</SelectItem>
-                  <SelectItem value="discharge">Discharge</SelectItem>
-                  <SelectItem value="follow_up_3m">Follow-up 3m</SelectItem>
-                  <SelectItem value="follow_up_6m">Follow-up 6m</SelectItem>
-                </SelectContent>
-              </Select>
-            </div>
-            <div>
-              <Label>Raw score</Label>
-              <Input type="number" step="0.01" value={form.rawScore}
-                onChange={(e) => setForm({ ...form, rawScore: e.target.value })}
-                data-testid="input-physio-outcome-raw" />
-            </div>
-            <div>
-              <Label>Max score</Label>
-              <Input type="number" step="0.01" value={form.maxScore}
-                onChange={(e) => setForm({ ...form, maxScore: e.target.value })}
-                data-testid="input-physio-outcome-max" />
-            </div>
-          </div>
-          <div>
-            <Label>Interpretation</Label>
-            <Textarea rows={2} value={form.interpretation}
-              onChange={(e) => setForm({ ...form, interpretation: e.target.value })}
-              data-testid="textarea-physio-outcome-interpretation" />
-          </div>
-          <Button onClick={() => void submit()} disabled={busy} data-testid="button-physio-outcome-save">
-            {busy ? "Saving…" : "Save score"}
-          </Button>
-        </div>
-      )}
 
       {loading ? (
         <div className="text-sm text-muted-foreground">Loading…</div>
       ) : rows.length === 0 ? (
-        <div className="text-sm text-muted-foreground">No outcome scores recorded yet.</div>
+        <div
+          className="rounded-md border border-dashed p-6 text-center text-sm text-muted-foreground cursor-pointer hover:border-primary/40 transition-colors"
+          onClick={() => setLocation(tracker)}
+          data-testid="empty-physio-outcomes"
+        >
+          No outcome scores recorded yet. Open the tracker to record a baseline.
+        </div>
       ) : (
         <div className="space-y-2">
-          {rows.map((s) => (
-            <div key={s.id} className="rounded-md border bg-card p-3 text-sm" data-testid={`row-physio-outcome-${s.id}`}>
-              <div className="flex items-center gap-2">
+          {recent.map((s) => (
+            <div
+              key={s.id}
+              className="rounded-md border bg-card p-3 text-sm cursor-pointer hover:border-primary/40 transition-colors"
+              onClick={() => setLocation(tracker)}
+              data-testid={`row-physio-outcome-${s.id}`}
+            >
+              <div className="flex items-center gap-2 flex-wrap">
                 <span className="font-medium">{s.scoreName}</span>
                 {s.measurementPoint && (
                   <span className="text-xs px-2 py-0.5 rounded bg-slate-100 capitalize">
-                    {s.measurementPoint.replace("_", " ")}
+                    {s.measurementPoint.replace(/_/g, " ")}
                   </span>
                 )}
                 <span className="text-xs text-muted-foreground">{new Date(s.scoreDate).toLocaleDateString()}</span>
@@ -980,9 +838,20 @@ function OutcomesTab({ episodeId }: { episodeId: number }) {
                 {s.percentageScore && <div>Percent: <span className="text-foreground">{Number(s.percentageScore).toFixed(1)}%</span></div>}
                 {s.changeFromBaseline && <div>Δ baseline: <span className="text-foreground">{s.changeFromBaseline}</span></div>}
               </div>
-              {s.interpretation && <div className="mt-1 text-xs text-muted-foreground">{s.interpretation}</div>}
+              {s.interpretation && <div className="mt-1 text-xs text-muted-foreground line-clamp-2">{s.interpretation}</div>}
             </div>
           ))}
+          {rows.length > recent.length && (
+            <Button
+              variant="ghost"
+              size="sm"
+              className="w-full text-xs"
+              onClick={() => setLocation(tracker)}
+              data-testid="button-physio-outcomes-more"
+            >
+              View all {rows.length} scores in tracker →
+            </Button>
+          )}
         </div>
       )}
     </div>
@@ -990,21 +859,11 @@ function OutcomesTab({ episodeId }: { episodeId: number }) {
 }
 
 // ─── Phase 7: Discharge tab ──────────────────────────────────────
-function DischargeTab({ episodeId, onChange }: { episodeId: number; onChange: () => void }) {
+function DischargeTab({ episodeId }: { episodeId: number; onChange?: () => void }) {
   const { toast } = useToast();
+  const [, setLocation] = useLocation();
   const [row, setRow] = useState<PhysioDischargeAssessment | null>(null);
   const [loading, setLoading] = useState(true);
-  const [busy, setBusy] = useState(false);
-  const [form, setForm] = useState({
-    dischargeReason: "goals_met" as DischargeReason,
-    finalPainScore: "",
-    outcomeSummary: "",
-    residualLimitations: "",
-    recommendations: "",
-    referralOnDischarge: "",
-    dischargeHepPrescribed: false,
-    returnIfNeeded: true,
-  });
 
   const reload = async () => {
     setLoading(true);
@@ -1019,53 +878,23 @@ function DischargeTab({ episodeId, onChange }: { episodeId: number; onChange: ()
   };
   useEffect(() => { void reload(); /* eslint-disable-next-line */ }, [episodeId]);
 
-  const submit = async () => {
-    setBusy(true);
-    try {
-      const r = await physioApi.createDischarge({
-        episodeId,
-        dischargeReason: form.dischargeReason,
-        finalPainScore: form.finalPainScore !== "" ? Number(form.finalPainScore) : undefined,
-        outcomeSummary: form.outcomeSummary || undefined,
-        residualLimitations: form.residualLimitations || undefined,
-        recommendations: form.recommendations || undefined,
-        referralOnDischarge: form.referralOnDischarge || undefined,
-        dischargeHepPrescribed: form.dischargeHepPrescribed,
-        returnIfNeeded: form.returnIfNeeded,
-      });
-      setRow(r);
-      toast({ title: "Episode discharged" });
-      onChange();
-    } catch (e) {
-      toast({ title: "Discharge failed", description: (e as Error).message, variant: "destructive" });
-    } finally {
-      setBusy(false);
-    }
-  };
-
-  const sendLetter = async () => {
-    if (!row) return;
-    try {
-      const r = await physioApi.sendDischargeLetter(row.id);
-      setRow(r);
-      toast({ title: "Discharge letter sent" });
-    } catch (e) {
-      toast({ title: "Send failed", description: (e as Error).message, variant: "destructive" });
-    }
-  };
-
   if (loading) return <div className="text-sm text-muted-foreground">Loading…</div>;
 
   if (row) {
+    const dischargeUrl = `/physio/episodes/${episodeId}/discharge/${row.id}`;
     return (
       <div className="space-y-3">
-        <div className="rounded-md border bg-card p-4 text-sm" data-testid="card-physio-discharge">
+        <div
+          className="rounded-md border bg-card p-4 text-sm cursor-pointer hover:border-primary/40 transition-colors"
+          onClick={() => setLocation(dischargeUrl)}
+          data-testid="card-physio-discharge"
+        >
           <div className="flex items-center justify-between">
-            <div className="flex items-center gap-2">
+            <div className="flex items-center gap-2 flex-wrap">
               <h2 className="text-sm font-medium">Discharge summary</h2>
               {row.dischargeReason && (
                 <span className="text-xs px-2 py-0.5 rounded bg-emerald-100 text-emerald-700 capitalize">
-                  {row.dischargeReason.replace("_", " ")}
+                  {row.dischargeReason.replace(/_/g, " ")}
                 </span>
               )}
               {row.dischargeLetterSent ? (
@@ -1074,12 +903,14 @@ function DischargeTab({ episodeId, onChange }: { episodeId: number; onChange: ()
                 <span className="text-xs px-2 py-0.5 rounded bg-amber-100 text-amber-700">Letter pending</span>
               )}
             </div>
-            {!row.dischargeLetterSent && (
-              <Button size="sm" variant="outline" onClick={() => void sendLetter()}
-                data-testid="button-physio-discharge-send-letter">
-                <FileSignature className="h-4 w-4 mr-1" /> Send letter
-              </Button>
-            )}
+            <Button
+              size="sm"
+              variant="outline"
+              onClick={(e) => { e.stopPropagation(); setLocation(dischargeUrl); }}
+              data-testid="button-physio-discharge-open"
+            >
+              <ExternalLink className="h-3 w-3 mr-1" /> Open
+            </Button>
           </div>
           <div className="mt-2 grid sm:grid-cols-3 gap-2 text-xs">
             <div>Discharged: <span className="text-foreground">{new Date(row.dischargeDate).toLocaleDateString()}</span></div>
@@ -1091,16 +922,7 @@ function DischargeTab({ episodeId, onChange }: { episodeId: number; onChange: ()
             )}
           </div>
           {row.outcomeSummary && (
-            <div className="mt-2 text-xs"><span className="text-muted-foreground">Outcome: </span>{row.outcomeSummary}</div>
-          )}
-          {row.residualLimitations && (
-            <div className="text-xs"><span className="text-muted-foreground">Residual limitations: </span>{row.residualLimitations}</div>
-          )}
-          {row.recommendations && (
-            <div className="text-xs"><span className="text-muted-foreground">Recommendations: </span>{row.recommendations}</div>
-          )}
-          {row.referralOnDischarge && (
-            <div className="text-xs"><span className="text-muted-foreground">Referral: </span>{row.referralOnDischarge}</div>
+            <div className="mt-2 text-xs line-clamp-2"><span className="text-muted-foreground">Outcome: </span>{row.outcomeSummary}</div>
           )}
         </div>
       </div>
@@ -1109,73 +931,22 @@ function DischargeTab({ episodeId, onChange }: { episodeId: number; onChange: ()
 
   return (
     <div className="space-y-3">
-      <h2 className="text-sm font-medium">Discharge episode</h2>
-      <div className="rounded-md border bg-card p-4 space-y-3">
-        <div className="grid sm:grid-cols-2 gap-3">
-          <div>
-            <Label>Reason</Label>
-            <Select value={form.dischargeReason}
-              onValueChange={(v) => setForm({ ...form, dischargeReason: v as DischargeReason })}>
-              <SelectTrigger data-testid="select-physio-discharge-reason"><SelectValue /></SelectTrigger>
-              <SelectContent>
-                <SelectItem value="goals_met">Goals met</SelectItem>
-                <SelectItem value="plateau">Plateau</SelectItem>
-                <SelectItem value="patient_request">Patient request</SelectItem>
-                <SelectItem value="non_compliance">Non-compliance</SelectItem>
-                <SelectItem value="referred_back">Referred back</SelectItem>
-                <SelectItem value="transferred">Transferred</SelectItem>
-                <SelectItem value="other">Other</SelectItem>
-              </SelectContent>
-            </Select>
-          </div>
-          <div>
-            <Label>Final pain (0–10)</Label>
-            <Input type="number" min={0} max={10} value={form.finalPainScore}
-              onChange={(e) => setForm({ ...form, finalPainScore: e.target.value })}
-              data-testid="input-physio-discharge-pain" />
-          </div>
-        </div>
-        <div>
-          <Label>Outcome summary</Label>
-          <Textarea rows={2} value={form.outcomeSummary}
-            onChange={(e) => setForm({ ...form, outcomeSummary: e.target.value })}
-            data-testid="textarea-physio-discharge-outcome" />
-        </div>
-        <div>
-          <Label>Residual limitations</Label>
-          <Textarea rows={2} value={form.residualLimitations}
-            onChange={(e) => setForm({ ...form, residualLimitations: e.target.value })}
-            data-testid="textarea-physio-discharge-residual" />
-        </div>
-        <div>
-          <Label>Recommendations</Label>
-          <Textarea rows={2} value={form.recommendations}
-            onChange={(e) => setForm({ ...form, recommendations: e.target.value })}
-            data-testid="textarea-physio-discharge-recommendations" />
-        </div>
-        <div>
-          <Label>Referral on discharge</Label>
-          <Input value={form.referralOnDischarge}
-            onChange={(e) => setForm({ ...form, referralOnDischarge: e.target.value })}
-            data-testid="input-physio-discharge-referral" />
-        </div>
-        <div className="flex items-center gap-4 text-sm">
-          <label className="flex items-center gap-2">
-            <input type="checkbox" checked={form.dischargeHepPrescribed}
-              onChange={(e) => setForm({ ...form, dischargeHepPrescribed: e.target.checked })}
-              data-testid="checkbox-physio-discharge-hep" />
-            Discharge HEP prescribed
-          </label>
-          <label className="flex items-center gap-2">
-            <input type="checkbox" checked={form.returnIfNeeded}
-              onChange={(e) => setForm({ ...form, returnIfNeeded: e.target.checked })}
-              data-testid="checkbox-physio-discharge-return" />
-            Return if needed
-          </label>
-        </div>
-        <Button onClick={() => void submit()} disabled={busy} data-testid="button-physio-discharge-save">
-          {busy ? "Discharging…" : "Discharge episode"}
+      <div className="flex items-center justify-between">
+        <h2 className="text-sm font-medium">Discharge episode</h2>
+        <Button
+          size="sm"
+          onClick={() => setLocation(`/physio/episodes/${episodeId}/discharge/new`)}
+          data-testid="button-physio-discharge-start"
+        >
+          <FileSignature className="h-4 w-4 mr-1" /> Start discharge
         </Button>
+      </div>
+      <div
+        className="rounded-md border border-dashed p-6 text-center text-sm text-muted-foreground cursor-pointer hover:border-primary/40 transition-colors"
+        onClick={() => setLocation(`/physio/episodes/${episodeId}/discharge/new`)}
+        data-testid="empty-physio-discharge"
+      >
+        No discharge recorded. Open the discharge form to summarise outcomes, goals achieved, recommendations, and send the letter.
       </div>
     </div>
   );
