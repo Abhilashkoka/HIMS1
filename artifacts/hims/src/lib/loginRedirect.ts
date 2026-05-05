@@ -80,13 +80,21 @@ export function getCurrentInAppPath(): string | null {
 
 /**
  * Build the in-app `/login` path, optionally embedding a `?redirect=` param
- * when the supplied target is safe.
+ * when the supplied target is safe and a `?reason=` param when provided.
  */
-export function buildLoginRedirectPath(target: string | null | undefined): string {
+export function buildLoginRedirectPath(
+  target: string | null | undefined,
+  options?: { reason?: string },
+): string {
+  const params = new URLSearchParams();
   if (target && isSafeRedirectTarget(target)) {
-    return `/login?redirect=${encodeURIComponent(target)}`;
+    params.set("redirect", target);
   }
-  return "/login";
+  if (options?.reason) {
+    params.set("reason", options.reason);
+  }
+  const qs = params.toString();
+  return qs ? `/login?${qs}` : "/login";
 }
 
 // ---------------------------------------------------------------------------

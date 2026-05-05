@@ -6,7 +6,7 @@ import { getSafeRedirectFromSearch } from "@/lib/loginRedirect";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
-import { Activity, LogIn, AlertCircle, Eye, EyeOff, Package, ShieldCheck } from "lucide-react";
+import { Activity, LogIn, AlertCircle, Clock, Eye, EyeOff, Package, ShieldCheck } from "lucide-react";
 import { LanguageSwitcher } from "@/components/LanguageSwitcher";
 import { fetchPublicBranding } from "@/lib/branding-api";
 import { isSafeImageDataUrl } from "@/lib/appearance";
@@ -60,6 +60,17 @@ export default function Login() {
   const brandName = brand.name || t("auth.appName");
   const brandTagline = brand.tagline || t("auth.tagline");
   const showLogo = brand.logo && isSafeImageDataUrl(brand.logo);
+
+  const sessionExpired = (() => {
+    if (!search) return false;
+    const qs = search.startsWith("?") ? search.slice(1) : search;
+    try {
+      const params = new URLSearchParams(qs);
+      return params.get("reason") === "expired" && !!getSafeRedirectFromSearch(search);
+    } catch {
+      return false;
+    }
+  })();
 
   // After a successful sign-in we have to push the URL away from the
   // standalone /login route so the protected route tree (which has no
@@ -152,6 +163,13 @@ export default function Login() {
             <h1 className="text-xl font-semibold text-gray-900">{t("auth.signIn")}</h1>
             <p className="text-sm text-muted-foreground mt-1">{brandTagline}</p>
           </div>
+
+          {sessionExpired && (
+            <div role="status" className="flex items-center gap-2 p-3 rounded-md bg-amber-50 border border-amber-200 text-amber-800 text-sm mb-4">
+              <Clock className="h-4 w-4 flex-shrink-0" />
+              {t("auth.sessionExpired", "Your session expired — please sign in again.")}
+            </div>
+          )}
 
           {mfaToken ? (
             <form onSubmit={handleMfaSubmit} className="space-y-4">

@@ -114,6 +114,28 @@ describe("Login — Task #385 post-sign-in redirect", () => {
     });
   });
 
+  it("shows a session-expired notice when both reason=expired and a redirect param are present", async () => {
+    loginMock.mockResolvedValue({ success: true });
+    renderAt("/login?redirect=%2Fadmin%2Fwebhooks&reason=expired");
+
+    expect(screen.getByRole("status")).toBeInTheDocument();
+    expect(screen.getByText("auth.sessionExpired")).toBeInTheDocument();
+  });
+
+  it("does NOT show a session-expired notice on bare /login", async () => {
+    loginMock.mockResolvedValue({ success: true });
+    renderAt("/login");
+
+    expect(screen.queryByRole("status")).not.toBeInTheDocument();
+  });
+
+  it("does NOT show a session-expired notice with reason=expired but no redirect", async () => {
+    loginMock.mockResolvedValue({ success: true });
+    renderAt("/login?reason=expired");
+
+    expect(screen.queryByRole("status")).not.toBeInTheDocument();
+  });
+
   it("honours the redirect target after MFA verification too", async () => {
     loginMock.mockResolvedValue({ success: false, mfaRequired: true, mfaToken: "mfa-token-1" });
     loginWithMfaMock.mockResolvedValue({ success: true });

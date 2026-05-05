@@ -90,6 +90,22 @@ describe("buildLoginRedirectPath", () => {
     expect(buildLoginRedirectPath("https://evil.example")).toBe("/login");
     expect(buildLoginRedirectPath("/login")).toBe("/login");
   });
+
+  it("appends reason=expired when the option is provided", () => {
+    const url = buildLoginRedirectPath("/admin/webhooks", { reason: "expired" });
+    expect(url).toContain("reason=expired");
+    expect(url).toContain("redirect=");
+    expect(url).toMatch(/^\/login\?/);
+  });
+
+  it("includes only reason when there is no safe redirect target", () => {
+    expect(buildLoginRedirectPath(null, { reason: "expired" })).toBe("/login?reason=expired");
+    expect(buildLoginRedirectPath(undefined, { reason: "expired" })).toBe("/login?reason=expired");
+  });
+
+  it("omits reason when the option is not provided", () => {
+    expect(buildLoginRedirectPath("/admin/webhooks")).not.toContain("reason=");
+  });
 });
 
 describe("getCurrentInAppPath", () => {

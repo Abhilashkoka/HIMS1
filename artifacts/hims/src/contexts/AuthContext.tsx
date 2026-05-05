@@ -162,7 +162,9 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     // re-renders with the new location automatically.
     if (typeof window !== "undefined") {
       const intent = keepIntent ? getCurrentInAppPath() : null;
-      const target = keepIntent ? buildLoginRedirectPath(intent) : "/login";
+      const target = keepIntent
+        ? buildLoginRedirectPath(intent, { reason: "expired" })
+        : "/login";
       const fullPath = `${ROUTER_BASE}${target}`;
       const currentFull = `${window.location.pathname}${window.location.search}`;
       if (currentFull !== fullPath) {
