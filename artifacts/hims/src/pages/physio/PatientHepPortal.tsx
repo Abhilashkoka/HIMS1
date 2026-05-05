@@ -52,6 +52,7 @@ import { Textarea } from "@/components/ui/textarea";
 import { Slider } from "@/components/ui/slider";
 import { ExerciseCard } from "./components/ExerciseCard";
 import { HepComplianceBar } from "./components/HepComplianceBar";
+import { InstallPrompt } from "@/components/InstallPrompt";
 
 type PortalSource = "network" | "cache" | "none";
 
@@ -307,9 +308,13 @@ export default function PatientHepPortal() {
       <header className="mb-4">
         <div className="flex items-center gap-2 mb-1">
           <Activity className="h-5 w-5 text-emerald-600" />
-          <h1 className="text-xl font-semibold" data-testid="portal-hep-title">
+          <h1
+            className="text-xl font-semibold flex-1"
+            data-testid="portal-hep-title"
+          >
             {data.hep.hepName ?? "Your home exercises"}
           </h1>
+          <InstallPrompt label="Install" />
         </div>
         {data.patient && (
           <p className="text-sm text-muted-foreground" data-testid="portal-hep-patient">

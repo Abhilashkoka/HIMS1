@@ -3,6 +3,7 @@ import react from "@vitejs/plugin-react";
 import tailwindcss from "@tailwindcss/vite";
 import path from "path";
 import runtimeErrorOverlay from "@replit/vite-plugin-runtime-error-modal";
+import { VitePWA } from "vite-plugin-pwa";
 
 // PORT is only required for the dev/preview server, NOT for `vite build`.
 // Throwing here at module top-level breaks production builds (publishing
@@ -36,6 +37,22 @@ export default defineConfig({
     react(),
     tailwindcss(),
     runtimeErrorOverlay(),
+    // Precaches the app shell so the patient portal loads offline.
+    // `injectManifest` keeps the custom SW in `src/sw.ts`; the plugin
+    // emits `dist/public/sw.js`, which `main.tsx` registers manually.
+    // The 16 MiB cap covers the current ~9 MB SPA bundle.
+    VitePWA({
+      strategies: "injectManifest",
+      srcDir: "src",
+      filename: "sw.ts",
+      injectRegister: false,
+      manifest: false,
+      injectManifest: {
+        maximumFileSizeToCacheInBytes: 16 * 1024 * 1024,
+        globPatterns: ["**/*.{js,css,html,svg,png,ico,webp,woff,woff2}"],
+      },
+      devOptions: { enabled: false },
+    }),
     ...(process.env.NODE_ENV !== "production" &&
     process.env.REPL_ID !== undefined
       ? [
