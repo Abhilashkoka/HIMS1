@@ -31,10 +31,15 @@ export default defineConfig({
   // Build + serve the production output for the SW spec. `reuseExistingServer`
   // is on so a contributor running the suite locally can pre-build once and
   // skip the rebuild on subsequent runs by leaving `vite preview` open in
-  // another terminal; CI has nothing pre-running, so playwright will do the
-  // build itself (~30–60s, well under the 180s timeout).
+  // another terminal. CI sets `HIMS_SKIP_E2E_BUILD=1` after building HIMS
+  // in a dedicated, cache-restored step (see `.github/workflows/hims-tests.yml`)
+  // so playwright only has to start `vite preview`. Local runs without that
+  // env var still build from scratch (~30–60s, well under the 180s timeout).
   webServer: {
-    command: `pnpm run build && PORT=${HIMS_BUILT_PORT} pnpm run serve`,
+    command:
+      process.env.HIMS_SKIP_E2E_BUILD === "1"
+        ? `PORT=${HIMS_BUILT_PORT} pnpm run serve`
+        : `pnpm run build && PORT=${HIMS_BUILT_PORT} pnpm run serve`,
     url: `${HIMS_BUILT_BASE_URL}/`,
     reuseExistingServer: true,
     timeout: 180_000,
