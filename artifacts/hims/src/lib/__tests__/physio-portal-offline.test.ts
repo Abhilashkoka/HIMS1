@@ -1,24 +1,38 @@
 import { describe, it, expect, beforeEach, afterEach, vi } from "vitest";
 import {
+  cacheAppointments,
   cacheHepResponse,
+  clearAppointmentQueue,
+  clearCachedAppointments,
   clearCachedHep,
   clearQueue,
   describeRejectionCode,
+  enqueueAppointmentAction,
   enqueueSubmission,
+  flushAppointmentQueue,
   flushQueue,
   formatRejectedDate,
   formatRejectedNotice,
+  getOldestAppointmentQueuedAt,
   getOldestQueuedAt,
   is4xxRejection,
   isLikelyOffline,
   isNetworkFailure,
+  loadAppointmentQueue,
+  loadCachedAppointments,
   loadCachedHep,
   loadQueue,
+  removeFromAppointmentQueue,
   removeFromQueue,
   type PortalComplianceLogBody,
+  type QueuedAppointmentAction,
   type RejectedSubmission,
 } from "../physio-portal-offline";
-import type { PhysioPortalHepResponse } from "../physio-portal-api";
+import type {
+  PhysioPortalHepResponse,
+  PhysioPortalMyAppointment,
+  PhysioPortalMyAppointmentsResponse,
+} from "../physio-portal-api";
 
 /**
  * Task #1079 contract tests. These pin the three behaviours the
@@ -516,5 +530,263 @@ describe("formatRejectedNotice", () => {
   it("falls back to the generic 'please log it again' for unknown codes", () => {
     const lines = formatRejectedNotice([rej("2026-05-04", "WEIRD_NEW_CODE")], today);
     expect(lines[0]).toMatch(/Please log it again/);
+  });
+});
+
+/**
+ * Task #1130 — appointments cache + queue. Mirrors the HEP coverage
+ * above so the sister page at `/physio/portal/appointments/:token`
+ * survives the same outage shape: cached read on a network failure,
+ * actions queued per (apptId, kind), replay in queued-at order, 4xx
+ * rejections dropped, transient failures kept for the next reconnect.
+ */
+function makeAppt(overrides: Partial<PhysioPortalMyAppointment> = {}): PhysioPortalMyAppointment {
+  return {
+    id: 7700,
+    appointmentDate: "2026-05-10",
+    startTime: "10:00",
+    endTime: "10:30",
+    appointmentType: "follow_up",
+    appointmentStatus: "scheduled",
+    patientConfirmedAt: null,
+    rescheduleRequestedAt: null,
+    rescheduleRequestReason: null,
+    ...overrides,
+  };
+}
+
+function makeAppts(): PhysioPortalMyAppointmentsResponse {
+  return {
+    patient: { firstName: "Asha" },
+    upcoming: [makeAppt()],
+    past: [],
+  };
+}
+
+describe("appointments cache", () => {
+  it("returns null when nothing has been cached for this token", () => {
+    expect(loadCachedAppointments(TOKEN)).toBeNull();
+  });
+
+  it("round-trips the response so the page can render offline", () => {
+    cacheAppointments(TOKEN, makeAppts(), 1_700_000_000_000);
+    const cached = loadCachedAppointments(TOKEN);
+    expect(cached).not.toBeNull();
+    expect(cached!.savedAt).toBe(1_700_000_000_000);
+    expect(cached!.response.upcoming).toHaveLength(1);
+    expect(cached!.response.upcoming[0].id).toBe(7700);
+  });
+
+  it("scopes cache by token so two patients in the same browser don't collide", () => {
+    cacheAppointments("alice", { ...makeAppts(), patient: { firstName: "Alice" } });
+    cacheAppointments("bob", { ...makeAppts(), patient: { firstName: "Bob" } });
+    expect(loadCachedAppointments("alice")!.response.patient!.firstName).toBe("Alice");
+    expect(loadCachedAppointments("bob")!.response.patient!.firstName).toBe("Bob");
+  });
+
+  it("ignores corrupt cache entries instead of throwing", () => {
+    window.localStorage.setItem(`hims-portal-appts-cache:${TOKEN}`, "{not json");
+    expect(loadCachedAppointments(TOKEN)).toBeNull();
+  });
+
+  it("clearCachedAppointments removes the entry", () => {
+    cacheAppointments(TOKEN, makeAppts());
+    clearCachedAppointments(TOKEN);
+    expect(loadCachedAppointments(TOKEN)).toBeNull();
+  });
+});
+
+describe("appointment action queue", () => {
+  it("enqueueAppointmentAction appends a queued entry with id and queuedAt", () => {
+    const e = enqueueAppointmentAction(
+      TOKEN,
+      { kind: "confirm", apptId: 7700 },
+      1_700_000_000_000,
+    );
+    expect(e.id).toMatch(/.+/);
+    expect(e.queuedAt).toBe(1_700_000_000_000);
+    expect(e.action).toEqual({ kind: "confirm", apptId: 7700 });
+    expect(loadAppointmentQueue(TOKEN)).toHaveLength(1);
+  });
+
+  it("dedupes per (apptId, kind) so a panicked double-tap fires one POST on reconnect", () => {
+    enqueueAppointmentAction(TOKEN, { kind: "confirm", apptId: 7700 }, 100);
+    enqueueAppointmentAction(TOKEN, { kind: "confirm", apptId: 7700 }, 200);
+    const q = loadAppointmentQueue(TOKEN);
+    expect(q).toHaveLength(1);
+    expect(q[0].queuedAt).toBe(200);
+  });
+
+  it("a fresh reschedule reason replaces an earlier one for the same appointment", () => {
+    enqueueAppointmentAction(
+      TOKEN,
+      { kind: "reschedule", apptId: 7700, reason: "first" },
+      100,
+    );
+    enqueueAppointmentAction(
+      TOKEN,
+      { kind: "reschedule", apptId: 7700, reason: "second" },
+      200,
+    );
+    const q = loadAppointmentQueue(TOKEN);
+    expect(q).toHaveLength(1);
+    expect(q[0].action).toEqual({ kind: "reschedule", apptId: 7700, reason: "second" });
+  });
+
+  it("keeps confirm and reschedule for the same appointment as separate entries", () => {
+    enqueueAppointmentAction(TOKEN, { kind: "confirm", apptId: 7700 }, 100);
+    enqueueAppointmentAction(
+      TOKEN,
+      { kind: "reschedule", apptId: 7700, reason: "x" },
+      200,
+    );
+    expect(loadAppointmentQueue(TOKEN)).toHaveLength(2);
+  });
+
+  it("queues actions for different appointments independently", () => {
+    enqueueAppointmentAction(TOKEN, { kind: "confirm", apptId: 7700 }, 100);
+    enqueueAppointmentAction(TOKEN, { kind: "confirm", apptId: 7800 }, 200);
+    expect(loadAppointmentQueue(TOKEN).map((e) => e.action.apptId)).toEqual([7700, 7800]);
+  });
+
+  it("removeFromAppointmentQueue / clearAppointmentQueue work as expected", () => {
+    const a = enqueueAppointmentAction(TOKEN, { kind: "confirm", apptId: 7700 });
+    enqueueAppointmentAction(TOKEN, { kind: "confirm", apptId: 7800 });
+    removeFromAppointmentQueue(TOKEN, a.id);
+    expect(loadAppointmentQueue(TOKEN).map((e) => e.action.apptId)).toEqual([7800]);
+    clearAppointmentQueue(TOKEN);
+    expect(loadAppointmentQueue(TOKEN)).toEqual([]);
+  });
+
+  it("loadAppointmentQueue returns [] when storage holds garbage", () => {
+    window.localStorage.setItem(`hims-portal-appts-queue:${TOKEN}`, "{not json");
+    expect(loadAppointmentQueue(TOKEN)).toEqual([]);
+  });
+
+  it("loadAppointmentQueue filters out entries with unknown action kinds", () => {
+    window.localStorage.setItem(
+      `hims-portal-appts-queue:${TOKEN}`,
+      JSON.stringify([
+        { id: "a", queuedAt: 1, action: { kind: "weird", apptId: 1 } },
+        { id: "b", queuedAt: 2, action: { kind: "confirm", apptId: 7700 } },
+      ]),
+    );
+    const q = loadAppointmentQueue(TOKEN);
+    expect(q).toHaveLength(1);
+    expect(q[0].id).toBe("b");
+  });
+});
+
+describe("getOldestAppointmentQueuedAt", () => {
+  it("returns null on an empty queue", () => {
+    expect(getOldestAppointmentQueuedAt(TOKEN)).toBeNull();
+  });
+
+  it("returns the smallest queuedAt across all entries", () => {
+    enqueueAppointmentAction(TOKEN, { kind: "confirm", apptId: 1 }, 300);
+    enqueueAppointmentAction(TOKEN, { kind: "confirm", apptId: 2 }, 100);
+    enqueueAppointmentAction(TOKEN, { kind: "confirm", apptId: 3 }, 200);
+    expect(getOldestAppointmentQueuedAt(TOKEN)).toBe(100);
+  });
+});
+
+describe("flushAppointmentQueue", () => {
+  it("sends each queued action in queued-at order and applies the returned appointment", async () => {
+    enqueueAppointmentAction(TOKEN, { kind: "confirm", apptId: 7700 }, 100);
+    enqueueAppointmentAction(
+      TOKEN,
+      { kind: "reschedule", apptId: 7800, reason: "later" },
+      200,
+    );
+    const send = vi.fn(async (action: QueuedAppointmentAction) => ({
+      appointment: makeAppt({
+        id: action.apptId,
+        patientConfirmedAt: action.kind === "confirm" ? "2026-05-10T10:00:00Z" : null,
+        rescheduleRequestedAt:
+          action.kind === "reschedule" ? "2026-05-10T10:00:00Z" : null,
+      }),
+    }));
+
+    const result = await flushAppointmentQueue(TOKEN, send);
+
+    expect(result.sent).toBe(2);
+    expect(result.failed).toBe(0);
+    expect(result.remaining).toBe(0);
+    expect(result.applied.map((a) => a.id)).toEqual([7700, 7800]);
+    // Replay order matches queued-at, not insertion.
+    expect(send.mock.calls.map((c) => (c[0] as QueuedAppointmentAction).apptId)).toEqual([
+      7700, 7800,
+    ]);
+    expect(loadAppointmentQueue(TOKEN)).toEqual([]);
+  });
+
+  it("stops on first transient failure and keeps the rest queued for the next reconnect", async () => {
+    enqueueAppointmentAction(TOKEN, { kind: "confirm", apptId: 7700 }, 100);
+    enqueueAppointmentAction(TOKEN, { kind: "confirm", apptId: 7800 }, 200);
+    const send = vi
+      .fn()
+      .mockResolvedValueOnce({ appointment: makeAppt({ id: 7700, patientConfirmedAt: "x" }) })
+      .mockRejectedValueOnce(Object.assign(new Error("boom"), { status: undefined }));
+
+    const result = await flushAppointmentQueue(TOKEN, send);
+
+    expect(result.sent).toBe(1);
+    expect(result.failed).toBe(1);
+    expect(result.rejected).toEqual([]);
+    expect(result.remaining).toBe(1);
+    expect(loadAppointmentQueue(TOKEN).map((e) => e.action.apptId)).toEqual([7800]);
+  });
+
+  it("drops a 4xx-rejected entry instead of retrying it forever, and continues with the rest", async () => {
+    // The server rejects the first action permanently (e.g. the
+    // appointment has been moved to a non-scheduled status). Without
+    // the 4xx-drop behaviour the bad entry would block every later
+    // entry behind it on every reconnect — same Task #1116 reasoning
+    // as the HEP queue.
+    enqueueAppointmentAction(TOKEN, { kind: "confirm", apptId: 7700 }, 100);
+    enqueueAppointmentAction(TOKEN, { kind: "confirm", apptId: 7800 }, 200);
+    const send = vi
+      .fn()
+      .mockRejectedValueOnce({ status: 409, code: "APPT_NOT_CONFIRMABLE" })
+      .mockResolvedValueOnce({
+        appointment: makeAppt({ id: 7800, patientConfirmedAt: "x" }),
+      });
+
+    const result = await flushAppointmentQueue(TOKEN, send);
+
+    expect(result.sent).toBe(1);
+    expect(result.failed).toBe(0);
+    expect(result.rejected).toHaveLength(1);
+    expect(result.rejected[0]).toMatchObject({
+      apptId: 7700,
+      kind: "confirm",
+      status: 409,
+      code: "APPT_NOT_CONFIRMABLE",
+    });
+    expect(result.remaining).toBe(0);
+    expect(loadAppointmentQueue(TOKEN)).toEqual([]);
+  });
+
+  it("treats 5xx as transient: keeps the entry queued and stops the loop", async () => {
+    enqueueAppointmentAction(TOKEN, { kind: "confirm", apptId: 7700 }, 100);
+    enqueueAppointmentAction(TOKEN, { kind: "confirm", apptId: 7800 }, 200);
+    const send = vi
+      .fn()
+      .mockRejectedValueOnce({ status: 503, code: "UPSTREAM_DOWN" });
+
+    const result = await flushAppointmentQueue(TOKEN, send);
+
+    expect(result.sent).toBe(0);
+    expect(result.failed).toBe(1);
+    expect(result.rejected).toEqual([]);
+    expect(result.remaining).toBe(2);
+    expect(send).toHaveBeenCalledTimes(1);
+  });
+
+  it("returns a no-op result when the queue is empty", async () => {
+    const send = vi.fn();
+    const result = await flushAppointmentQueue(TOKEN, send);
+    expect(result).toEqual({ sent: 0, failed: 0, rejected: [], remaining: 0, applied: [] });
+    expect(send).not.toHaveBeenCalled();
   });
 });

@@ -1,5 +1,5 @@
 /**
- * PatientAppointmentsView — Task #1081.
+ * PatientAppointmentsView — Task #1081 + Task #1130.
  *
  * Public, token-gated page rendered at
  *   /physio/portal/appointments/:token
@@ -19,12 +19,32 @@
  *    optional reason. We deliberately do NOT auto-cancel; staff still
  *    own the calendar.
  *
- * Out of scope per task: in-portal slot picking. Patients submit a
- * request and a human coordinator follows up on the new slot.
+ * Out of scope per task #1081: in-portal slot picking. Patients submit
+ * a request and a human coordinator follows up on the new slot.
+ *
+ * Task #1130 — offline support. Patients land on this page from the
+ * HEP portal's "See and confirm your appointments" link. The HEP
+ * portal already survives a flaky cellular outage (Task #1079); this
+ * page now does too:
+ *  - The most recent successful GET is cached in localStorage so a
+ *    later mount with no signal can still render the list.
+ *  - Confirm and reschedule taps that fail with a network error are
+ *    queued locally — the row is updated optimistically and the
+ *    patient sees "Saved locally, will sync when online" instead of
+ *    a hard error. The queue is replayed when the browser fires
+ *    `online` (or when the patient hits "Try now" on the banner).
  */
-import { useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { useParams } from "wouter";
-import { CalendarCheck, CalendarClock, Check, Clock, History } from "lucide-react";
+import {
+  CalendarCheck,
+  CalendarClock,
+  Check,
+  Clock,
+  CloudOff,
+  History,
+  RefreshCw,
+} from "lucide-react";
 import {
   physioPortalGet,
   physioPortalPost,
@@ -33,6 +53,19 @@ import {
   type PhysioPortalMyAppointmentsResponse,
   type PortalApiError,
 } from "@/lib/physio-portal-api";
+import {
+  cacheAppointments,
+  enqueueAppointmentAction,
+  flushAppointmentQueue,
+  getOldestAppointmentQueuedAt,
+  isLikelyOffline,
+  isNetworkFailure,
+  loadAppointmentQueue,
+  loadCachedAppointments,
+  type QueuedAppointmentAction,
+  type RejectedAppointmentAction,
+} from "@/lib/physio-portal-offline";
+import { formatAge } from "./PatientHepPortal";
 import { Button } from "@/components/ui/button";
 import { Label } from "@/components/ui/label";
 import { Textarea } from "@/components/ui/textarea";
@@ -45,48 +78,200 @@ type ActionState =
   | { kind: "rescheduling"; apptId: number }
   | { kind: "submitting"; apptId: number; mode: "confirm" | "reschedule" };
 
+type DataSource = "network" | "cache" | "none";
+
 export default function PatientAppointmentsView() {
   const params = useParams<{ token: string }>();
+  const token = params.token ?? "";
   const [data, setData] = useState<PhysioPortalMyAppointmentsResponse | null>(null);
+  const [source, setSource] = useState<DataSource>("none");
   const [err, setErr] = useState<PortalApiError | null>(null);
   const [loading, setLoading] = useState(true);
   const [action, setAction] = useState<ActionState>({ kind: "idle" });
   const [reason, setReason] = useState("");
   const [actionError, setActionError] = useState<string | null>(null);
+  const [queuedNotice, setQueuedNotice] = useState<string | null>(null);
+  const [rejectedNotice, setRejectedNotice] = useState<string[] | null>(null);
+  const [queuedCount, setQueuedCount] = useState<number>(() =>
+    token ? loadAppointmentQueue(token).length : 0,
+  );
+  const [oldestQueuedAt, setOldestQueuedAt] = useState<number | null>(() =>
+    token ? getOldestAppointmentQueuedAt(token) : null,
+  );
+  const [manualFlushing, setManualFlushing] = useState(false);
+  // Ticks once a minute so the "oldest update Xm ago" hint stays
+  // accurate without re-rendering on every state change.
+  const [now, setNow] = useState<number>(() => Date.now());
+  const flushingRef = useRef(false);
 
-  useEffect(() => {
-    let cancelled = false;
-    setLoading(true);
-    setErr(null);
-    physioPortalGet<PhysioPortalMyAppointmentsResponse>(
-      `api/physio/public/my-appointments/${params.token}`,
-    )
-      .then((d) => {
-        if (!cancelled) setData(d);
-      })
-      .catch((e: PortalApiError) => {
-        if (!cancelled) setErr(e);
-      })
-      .finally(() => {
-        if (!cancelled) setLoading(false);
-      });
-    return () => {
-      cancelled = true;
-    };
-  }, [params.token]);
+  const refreshQueueCount = useCallback(() => {
+    if (!token) return 0;
+    const n = loadAppointmentQueue(token).length;
+    setQueuedCount(n);
+    setOldestQueuedAt(getOldestAppointmentQueuedAt(token));
+    return n;
+  }, [token]);
 
-  const apply = (updated: PhysioPortalMyAppointment) => {
+  const apply = useCallback((updated: PhysioPortalMyAppointment) => {
     setData((prev) => {
       if (!prev) return prev;
       const swap = (list: PhysioPortalMyAppointment[]) =>
         list.map((a) => (a.id === updated.id ? { ...a, ...updated } : a));
       return { ...prev, upcoming: swap(prev.upcoming), past: swap(prev.past) };
     });
-  };
+  }, []);
+
+  const sendQueuedAction = useCallback(
+    (action: QueuedAppointmentAction) => {
+      if (action.kind === "confirm") {
+        return physioPortalPost<PhysioPortalAppointmentActionResponse>(
+          `api/physio/public/my-appointments/${token}/${action.apptId}/confirm`,
+          {},
+        );
+      }
+      return physioPortalPost<PhysioPortalAppointmentActionResponse>(
+        `api/physio/public/my-appointments/${token}/${action.apptId}/reschedule`,
+        action.reason ? { reason: action.reason } : {},
+      );
+    },
+    [token],
+  );
+
+  /**
+   * Replay any queued actions for this token. Called on mount (in
+   * case the patient closed the tab while offline), whenever the
+   * browser tells us we're back online, and after the page-load
+   * fetch succeeds.
+   */
+  const flushPending = useCallback(async () => {
+    if (!token) return null;
+    if (flushingRef.current) return null;
+    flushingRef.current = true;
+    try {
+      const result = await flushAppointmentQueue(token, sendQueuedAction);
+      // Apply each server-returned appointment so the UI swaps the
+      // optimistic local row for the canonical server row.
+      for (const a of result.applied) apply(a);
+      const remaining = refreshQueueCount();
+      if (result.sent > 0 && remaining === 0) {
+        setQueuedNotice("Your saved updates have synced.");
+      }
+      if (result.rejected.length > 0) {
+        setRejectedNotice(formatRejectedAppointmentNotice(result.rejected));
+      }
+      return result;
+    } finally {
+      flushingRef.current = false;
+    }
+  }, [token, sendQueuedAction, refreshQueueCount, apply]);
+
+  /**
+   * "Try now" handler — same flush path as the online listener but
+   * with a visible affordance so a captive-portal patient (where
+   * `navigator.onLine` lies) can force a retry.
+   */
+  const handleManualFlush = useCallback(async () => {
+    if (!token) return;
+    if (manualFlushing) return;
+    setManualFlushing(true);
+    setQueuedNotice(null);
+    setRejectedNotice(null);
+    try {
+      const result = await flushPending();
+      if (result && result.sent === 0 && result.rejected.length === 0 && result.remaining > 0) {
+        setQueuedNotice("Still can't reach the server. We'll keep trying.");
+      }
+    } finally {
+      setManualFlushing(false);
+    }
+  }, [token, manualFlushing, flushPending]);
+
+  // Fetch the appointments list from the network, caching on success
+  // and falling back to cache on network failure. Returns the new
+  // source so callers (e.g. the reconnect handler) can react.
+  const fetchAppointments = useCallback(
+    async (opts: { showLoading: boolean }): Promise<DataSource> => {
+      if (!token) return "none";
+      if (opts.showLoading) {
+        setLoading(true);
+        setErr(null);
+      }
+      try {
+        const d = await physioPortalGet<PhysioPortalMyAppointmentsResponse>(
+          `api/physio/public/my-appointments/${token}`,
+        );
+        cacheAppointments(token, d);
+        setData(d);
+        setSource("network");
+        if (!opts.showLoading) setErr(null);
+        return "network";
+      } catch (e: unknown) {
+        if (isNetworkFailure(e)) {
+          const cached = loadCachedAppointments(token);
+          if (cached) {
+            setData(cached.response);
+            setSource("cache");
+            return "cache";
+          }
+        }
+        setErr((e ?? { status: 0, code: "OFFLINE" }) as PortalApiError);
+        return "none";
+      } finally {
+        if (opts.showLoading) setLoading(false);
+      }
+    },
+    [token],
+  );
+
+  useEffect(() => {
+    if (!token) return;
+    let cancelled = false;
+    void fetchAppointments({ showLoading: true }).then((src) => {
+      if (cancelled) return;
+      // We have signal — drain anything queued from earlier.
+      if (src === "network") void flushPending();
+    });
+    refreshQueueCount();
+    return () => {
+      cancelled = true;
+    };
+  }, [token, fetchAppointments, flushPending, refreshQueueCount]);
+
+  // Drain on reconnect. If we're currently displaying cached data,
+  // also refetch so the banner clears and the patient sees the
+  // canonical list.
+  useEffect(() => {
+    if (!token) return;
+    const onOnline = () => {
+      void flushPending();
+      if (source === "cache") {
+        void fetchAppointments({ showLoading: false });
+      }
+    };
+    const onOffline = () => {
+      refreshQueueCount();
+    };
+    window.addEventListener("online", onOnline);
+    window.addEventListener("offline", onOffline);
+    return () => {
+      window.removeEventListener("online", onOnline);
+      window.removeEventListener("offline", onOffline);
+    };
+  }, [token, source, fetchAppointments, flushPending, refreshQueueCount]);
+
+  // Keep "oldest queued Xm ago" honest while the tab sits open on a
+  // stuck queue. Skip the timer entirely when the queue is empty so
+  // we don't wake the device for nothing.
+  useEffect(() => {
+    if (oldestQueuedAt == null) return;
+    const id = window.setInterval(() => setNow(Date.now()), 60_000);
+    return () => window.clearInterval(id);
+  }, [oldestQueuedAt]);
 
   const submitConfirm = async (apptId: number) => {
     setAction({ kind: "submitting", apptId, mode: "confirm" });
     setActionError(null);
+    setQueuedNotice(null);
     try {
       const r = await physioPortalPost<PhysioPortalAppointmentActionResponse>(
         `api/physio/public/my-appointments/${params.token}/${apptId}/confirm`,
@@ -94,7 +279,19 @@ export default function PatientAppointmentsView() {
       );
       apply(r.appointment);
       setAction({ kind: "idle" });
+      // We just succeeded — drain anything else queued from earlier.
+      void flushPending();
     } catch (e) {
+      if (isNetworkFailure(e)) {
+        enqueueAppointmentAction(token, { kind: "confirm", apptId });
+        refreshQueueCount();
+        // Optimistic update so the row immediately shows "You confirmed"
+        // — same UX promise as the HEP portal's offline submit.
+        apply(makeOptimisticConfirm(apptId, data));
+        setQueuedNotice("Saved locally, will sync when online.");
+        setAction({ kind: "idle" });
+        return;
+      }
       const er = e as PortalApiError;
       setActionError(er?.message ?? `Could not confirm (${er?.code ?? "ERROR"})`);
       setAction({ kind: "idle" });
@@ -104,15 +301,31 @@ export default function PatientAppointmentsView() {
   const submitReschedule = async (apptId: number) => {
     setAction({ kind: "submitting", apptId, mode: "reschedule" });
     setActionError(null);
+    setQueuedNotice(null);
+    const reasonText = reason.trim() || undefined;
     try {
       const r = await physioPortalPost<PhysioPortalAppointmentActionResponse>(
         `api/physio/public/my-appointments/${params.token}/${apptId}/reschedule`,
-        { reason: reason.trim() || undefined },
+        { reason: reasonText },
       );
       apply(r.appointment);
       setReason("");
       setAction({ kind: "idle" });
+      void flushPending();
     } catch (e) {
+      if (isNetworkFailure(e)) {
+        enqueueAppointmentAction(token, {
+          kind: "reschedule",
+          apptId,
+          reason: reasonText,
+        });
+        refreshQueueCount();
+        apply(makeOptimisticReschedule(apptId, reasonText, data));
+        setReason("");
+        setQueuedNotice("Saved locally, will sync when online.");
+        setAction({ kind: "idle" });
+        return;
+      }
       const er = e as PortalApiError;
       setActionError(er?.message ?? `Could not send request (${er?.code ?? "ERROR"})`);
       setAction({ kind: "idle" });
@@ -147,6 +360,8 @@ export default function PatientAppointmentsView() {
     );
   }
 
+  const offline = source === "cache" || isLikelyOffline();
+
   return (
     <Shell>
       <header className="mb-4">
@@ -161,6 +376,74 @@ export default function PatientAppointmentsView() {
           Confirm you'll be there, or ask the clinic to find a new slot.
         </p>
       </header>
+
+      {(offline || queuedCount > 0) && (
+        <div
+          className="mb-3 rounded-md border bg-slate-50 border-slate-200 p-2 text-xs text-slate-700 flex flex-wrap items-center gap-2"
+          data-testid="appts-offline-banner"
+        >
+          <CloudOff className="h-3.5 w-3.5 text-slate-500" />
+          <span className="flex-1 min-w-0">
+            {queuedCount > 0 ? (
+              <>
+                <span data-testid="appts-queue-count">
+                  {queuedCount} update{queuedCount === 1 ? "" : "s"} waiting to sync
+                </span>
+                {oldestQueuedAt != null && (
+                  <>
+                    {" · "}
+                    <span data-testid="appts-queue-oldest">
+                      oldest {formatAge(now - oldestQueuedAt)} ago
+                    </span>
+                  </>
+                )}
+                {offline && " · you appear to be offline"}
+              </>
+            ) : (
+              "You're offline. We're showing your saved appointments — anything you tap will sync once you're back online."
+            )}
+          </span>
+          {queuedCount > 0 && (
+            <Button
+              size="sm"
+              variant="outline"
+              className="h-7 px-2 text-xs"
+              onClick={() => void handleManualFlush()}
+              disabled={manualFlushing}
+              data-testid="button-appts-retry-sync"
+            >
+              <RefreshCw
+                className={`h-3.5 w-3.5 mr-1 ${manualFlushing ? "animate-spin" : ""}`}
+              />
+              {manualFlushing ? "Trying…" : "Try now"}
+            </Button>
+          )}
+        </div>
+      )}
+
+      {rejectedNotice && rejectedNotice.length > 0 && (
+        <div
+          className="mb-3 rounded-md border bg-amber-50 border-amber-200 p-2 text-xs text-amber-900 flex items-start gap-2"
+          data-testid="appts-rejected-notice"
+          role="status"
+        >
+          <ul className="flex-1 space-y-1 list-disc list-inside">
+            {rejectedNotice.map((line, i) => (
+              <li key={i} data-testid={`appts-rejected-line-${i}`}>
+                {line}
+              </li>
+            ))}
+          </ul>
+          <button
+            type="button"
+            className="text-amber-900 underline"
+            onClick={() => setRejectedNotice(null)}
+            data-testid="button-appts-dismiss-rejected"
+          >
+            Dismiss
+          </button>
+        </div>
+      )}
 
       <section
         className="rounded-md border bg-card p-4 mb-4"
@@ -230,6 +513,14 @@ export default function PatientAppointmentsView() {
           {actionError}
         </div>
       )}
+      {queuedNotice && (
+        <div
+          className="rounded-md border bg-amber-50 border-amber-200 p-3 mb-4 text-sm text-amber-900"
+          data-testid="appts-queued-notice"
+        >
+          {queuedNotice}
+        </div>
+      )}
 
       <section className="rounded-md border bg-card p-4" data-testid="appts-past-section">
         <div className="flex items-center gap-2 mb-3">
@@ -254,6 +545,83 @@ export default function PatientAppointmentsView() {
       </p>
     </Shell>
   );
+}
+
+/**
+ * Build a patient-facing notice for one or more queued appointment
+ * actions the server rejected. We name the action ("confirming" /
+ * "asking to reschedule") so the patient knows what was lost — the
+ * row itself is gone from the optimistic UI by the time we
+ * subsequently re-render from server data.
+ */
+export function formatRejectedAppointmentNotice(
+  rejected: RejectedAppointmentAction[],
+): string[] {
+  return rejected.map((r) => {
+    const verb = r.kind === "confirm" ? "confirming your session" : "asking to reschedule";
+    return `Your request (${verb}) couldn't be saved. Please try again.`;
+  });
+}
+
+function makeOptimisticConfirm(
+  apptId: number,
+  data: PhysioPortalMyAppointmentsResponse | null,
+): PhysioPortalMyAppointment {
+  const now = new Date().toISOString();
+  const existing = data?.upcoming.find((a) => a.id === apptId);
+  if (!existing) {
+    // Fallback skeleton — `apply` will only swap rows that exist, so
+    // this never gets rendered, but the type wants the full shape.
+    return {
+      id: apptId,
+      appointmentDate: null,
+      startTime: null,
+      endTime: null,
+      appointmentType: null,
+      appointmentStatus: "scheduled",
+      patientConfirmedAt: now,
+      rescheduleRequestedAt: null,
+      rescheduleRequestReason: null,
+    };
+  }
+  return {
+    ...existing,
+    patientConfirmedAt: now,
+    // Mirror the server: a fresh confirmation supersedes a prior
+    // reschedule request so the row's UI state is internally
+    // consistent.
+    rescheduleRequestedAt: null,
+    rescheduleRequestReason: null,
+  };
+}
+
+function makeOptimisticReschedule(
+  apptId: number,
+  reason: string | undefined,
+  data: PhysioPortalMyAppointmentsResponse | null,
+): PhysioPortalMyAppointment {
+  const now = new Date().toISOString();
+  const existing = data?.upcoming.find((a) => a.id === apptId);
+  if (!existing) {
+    return {
+      id: apptId,
+      appointmentDate: null,
+      startTime: null,
+      endTime: null,
+      appointmentType: null,
+      appointmentStatus: "scheduled",
+      patientConfirmedAt: null,
+      rescheduleRequestedAt: now,
+      rescheduleRequestReason: reason ?? null,
+    };
+  }
+  return {
+    ...existing,
+    rescheduleRequestedAt: now,
+    rescheduleRequestReason: reason ?? null,
+    // Mirror the server: a reschedule clears any prior confirmation.
+    patientConfirmedAt: null,
+  };
 }
 
 function AppointmentRow({

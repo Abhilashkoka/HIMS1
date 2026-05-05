@@ -26,10 +26,16 @@
  * All helpers are defensive: they swallow JSON / quota errors so a
  * corrupt cache entry can never break the live portal.
  */
-import type { PhysioPortalHepResponse } from "./physio-portal-api";
+import type {
+  PhysioPortalHepResponse,
+  PhysioPortalMyAppointment,
+  PhysioPortalMyAppointmentsResponse,
+} from "./physio-portal-api";
 
 const CACHE_PREFIX = "hims-portal-hep-cache:";
 const QUEUE_PREFIX = "hims-portal-hep-queue:";
+const APPTS_CACHE_PREFIX = "hims-portal-appts-cache:";
+const APPTS_QUEUE_PREFIX = "hims-portal-appts-queue:";
 
 /** Body shape accepted by `POST /api/physio/public/hep/:token/log`. */
 export interface PortalComplianceLogBody {
@@ -476,4 +482,243 @@ export function isNetworkFailure(err: unknown): boolean {
     return typeof s !== "number";
   }
   return false;
+}
+
+/* ── Appointments cache + queue (Task #1130) ─────────────────────── */
+
+/**
+ * The sister page at `/physio/portal/appointments/:token` needs the
+ * exact same outage protection the HEP portal got in Task #1079: a
+ * patient who taps "See and confirm your appointments" from the HEP
+ * portal must still see their list — and still be able to confirm or
+ * ask for a reschedule — when the network drops out on the bus.
+ *
+ * The shape mirrors the HEP cache/queue:
+ *   - `cacheAppointments` / `loadCachedAppointments` keep the most
+ *     recent successful GET so the next offline mount can render
+ *     from disk.
+ *   - `enqueueAppointmentAction` records a confirm or reschedule
+ *     intent, deduped per (apptId, kind) so a panicked double-tap
+ *     doesn't fire two POSTs once we reconnect.
+ *   - `flushAppointmentQueue` replays in queued-at order, drops 4xx
+ *     rejections (same Task #1116 reasoning as the HEP queue), and
+ *     stops on transient errors so the next reconnect can finish
+ *     the job.
+ *
+ * Appointments do not have a "version" the way HEPs do — the server
+ * is the source of truth and there's no equivalent invalidation
+ * trigger — so the cache is just last-write-wins with no version
+ * field on the envelope.
+ */
+
+interface CachedAppointments {
+  schema: 1;
+  savedAt: number;
+  response: PhysioPortalMyAppointmentsResponse;
+}
+
+export type QueuedAppointmentAction =
+  | { kind: "confirm"; apptId: number }
+  | { kind: "reschedule"; apptId: number; reason?: string };
+
+export interface QueuedAppointmentEntry {
+  id: string;
+  action: QueuedAppointmentAction;
+  /** ms epoch — used for ordering and the "queued Xm ago" banner hint. */
+  queuedAt: number;
+}
+
+function apptsCacheKey(token: string): string {
+  return `${APPTS_CACHE_PREFIX}${token}`;
+}
+
+function apptsQueueKey(token: string): string {
+  return `${APPTS_QUEUE_PREFIX}${token}`;
+}
+
+export function cacheAppointments(
+  token: string,
+  response: PhysioPortalMyAppointmentsResponse,
+  now: number = Date.now(),
+): void {
+  const store = safeStorage();
+  if (!store) return;
+  const envelope: CachedAppointments = { schema: 1, savedAt: now, response };
+  try {
+    store.setItem(apptsCacheKey(token), JSON.stringify(envelope));
+  } catch {
+    /* quota / serialization — best-effort */
+  }
+}
+
+export function loadCachedAppointments(
+  token: string,
+): { savedAt: number; response: PhysioPortalMyAppointmentsResponse } | null {
+  const store = safeStorage();
+  if (!store) return null;
+  const raw = store.getItem(apptsCacheKey(token));
+  if (!raw) return null;
+  try {
+    const env = JSON.parse(raw) as CachedAppointments;
+    if (!env || env.schema !== 1 || !env.response) return null;
+    return { savedAt: env.savedAt, response: env.response };
+  } catch {
+    return null;
+  }
+}
+
+export function clearCachedAppointments(token: string): void {
+  const store = safeStorage();
+  if (!store) return;
+  try {
+    store.removeItem(apptsCacheKey(token));
+  } catch {
+    /* ignore */
+  }
+}
+
+export function loadAppointmentQueue(token: string): QueuedAppointmentEntry[] {
+  const store = safeStorage();
+  if (!store) return [];
+  const raw = store.getItem(apptsQueueKey(token));
+  if (!raw) return [];
+  try {
+    const arr = JSON.parse(raw);
+    if (!Array.isArray(arr)) return [];
+    return arr.filter(
+      (e): e is QueuedAppointmentEntry =>
+        !!e &&
+        typeof e.id === "string" &&
+        typeof e.queuedAt === "number" &&
+        !!e.action &&
+        typeof e.action.apptId === "number" &&
+        (e.action.kind === "confirm" || e.action.kind === "reschedule"),
+    );
+  } catch {
+    return [];
+  }
+}
+
+function writeAppointmentQueue(token: string, queue: QueuedAppointmentEntry[]): void {
+  const store = safeStorage();
+  if (!store) return;
+  try {
+    store.setItem(apptsQueueKey(token), JSON.stringify(queue));
+  } catch {
+    /* ignore quota */
+  }
+}
+
+/**
+ * Append (or replace) a queued action. We dedupe by `(apptId, kind)`
+ * so a patient who taps "I'll be there" twice in rapid succession
+ * still produces a single POST on reconnect — and a fresh reschedule
+ * reason replaces an earlier one for the same appointment.
+ */
+export function enqueueAppointmentAction(
+  token: string,
+  action: QueuedAppointmentAction,
+  now: number = Date.now(),
+): QueuedAppointmentEntry {
+  const id = makeId();
+  const entry: QueuedAppointmentEntry = { id, action, queuedAt: now };
+  const next = loadAppointmentQueue(token).filter(
+    (e) => !(e.action.apptId === action.apptId && e.action.kind === action.kind),
+  );
+  next.push(entry);
+  writeAppointmentQueue(token, next);
+  return entry;
+}
+
+export function removeFromAppointmentQueue(token: string, id: string): void {
+  const next = loadAppointmentQueue(token).filter((e) => e.id !== id);
+  writeAppointmentQueue(token, next);
+}
+
+export function clearAppointmentQueue(token: string): void {
+  writeAppointmentQueue(token, []);
+}
+
+export function getOldestAppointmentQueuedAt(token: string): number | null {
+  const q = loadAppointmentQueue(token);
+  if (q.length === 0) return null;
+  let oldest = q[0].queuedAt;
+  for (const e of q) if (e.queuedAt < oldest) oldest = e.queuedAt;
+  return oldest;
+}
+
+/**
+ * One rejected appointment action — same shape and intent as
+ * `RejectedSubmission` for the HEP queue but tagged with the action
+ * kind / appointment id so the UI can name the right thing.
+ */
+export interface RejectedAppointmentAction {
+  id: string;
+  apptId: number;
+  kind: "confirm" | "reschedule";
+  status: number;
+  code?: string;
+  message?: string;
+}
+
+export interface FlushAppointmentQueueResult {
+  sent: number;
+  failed: number;
+  rejected: RejectedAppointmentAction[];
+  remaining: number;
+  /** Appointment rows the server returned for successfully replayed actions. */
+  applied: PhysioPortalMyAppointment[];
+}
+
+/**
+ * Replay every queued appointment action in queued-at order. Mirrors
+ * `flushQueue` for HEP submissions:
+ *  - success → drop the entry, record the returned appointment so
+ *    the UI can refresh the row in place.
+ *  - 4xx → drop the entry, record the rejection so the UI can name
+ *    the lost action (Task #1116).
+ *  - anything else (network, 5xx) → keep the entry, stop the loop.
+ */
+export async function flushAppointmentQueue(
+  token: string,
+  send: (
+    action: QueuedAppointmentAction,
+  ) => Promise<{ appointment: PhysioPortalMyAppointment }>,
+): Promise<FlushAppointmentQueueResult> {
+  const queue = loadAppointmentQueue(token).slice().sort((a, b) => a.queuedAt - b.queuedAt);
+  let sent = 0;
+  let failed = 0;
+  const rejected: RejectedAppointmentAction[] = [];
+  const applied: PhysioPortalMyAppointment[] = [];
+  for (const entry of queue) {
+    try {
+      const r = await send(entry.action);
+      removeFromAppointmentQueue(token, entry.id);
+      if (r && r.appointment) applied.push(r.appointment);
+      sent += 1;
+    } catch (e) {
+      if (is4xxRejection(e)) {
+        removeFromAppointmentQueue(token, entry.id);
+        const er = e as { status: number; code?: string; message?: string };
+        rejected.push({
+          id: entry.id,
+          apptId: entry.action.apptId,
+          kind: entry.action.kind,
+          status: er.status,
+          code: er.code,
+          message: er.message,
+        });
+        continue;
+      }
+      failed += 1;
+      break;
+    }
+  }
+  return {
+    sent,
+    failed,
+    rejected,
+    remaining: loadAppointmentQueue(token).length,
+    applied,
+  };
 }
