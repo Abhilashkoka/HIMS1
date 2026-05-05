@@ -19,8 +19,8 @@
  * push notifications, AI translation, video upload from camera.
  */
 import { useEffect, useMemo, useState } from "react";
-import { useParams } from "wouter";
-import { Activity, Send } from "lucide-react";
+import { Link, useParams } from "wouter";
+import { Activity, CalendarClock, Send } from "lucide-react";
 import {
   physioPortalGet,
   physioPortalPost,
@@ -250,6 +250,16 @@ export default function PatientHepPortal() {
         </div>
       </section>
 
+      <div className="flex items-center justify-center mb-3">
+        <Link
+          href={`/physio/portal/appointments/${params.token}`}
+          className="text-sm text-emerald-700 inline-flex items-center gap-1 hover:underline"
+          data-testid="link-portal-appointments"
+        >
+          <CalendarClock className="h-4 w-4" />
+          See and confirm your appointments
+        </Link>
+      </div>
       <p className="text-xs text-muted-foreground text-center">
         This page is private to you. Don't share the link with others.
       </p>

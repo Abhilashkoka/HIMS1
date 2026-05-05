@@ -316,7 +316,7 @@ async function alreadyNotified(
 // ── J2 — No-show risk scoring ────────────────────────────────────
 async function runNoShowRiskScoring(orgId: number): Promise<void> {
   const tomorrow = await db.execute(sql`
-    SELECT a.id, a.patient_id, a.start_time, a.episode_id
+    SELECT a.id, a.patient_id, a.start_time, a.episode_id, a.patient_confirmed_at
     FROM physio_appointments a
     WHERE a.org_id = ${orgId}
       AND a.appointment_date = (CURRENT_DATE + INTERVAL '1 day')
@@ -333,6 +333,7 @@ async function runNoShowRiskScoring(orgId: number): Promise<void> {
       late_cancels_last_2w: stats.lateCancels2w,
       session_number: stats.sessionNumber,
       appointment_hour: parseAppointmentHour(row.start_time),
+      patient_confirmed: row.patient_confirmed_at != null,
     });
     const score = Math.round(ai.no_show_risk_score);
     await db.execute(sql`

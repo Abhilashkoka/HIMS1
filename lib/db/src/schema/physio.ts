@@ -674,6 +674,15 @@ export const physioAppointmentsTable = pgTable(
     billingInvoiceId: integer("billing_invoice_id"),
     cancellationReason: text("cancellation_reason"),
     noShowRiskScore: integer("no_show_risk_score"),
+    /** Set when the patient self-confirms via the public portal. Feeds
+     *  into the J2 no-show risk recalc — a patient who clicked "I'll be
+     *  there" is materially less likely to skip. */
+    patientConfirmedAt: timestamp("patient_confirmed_at", { withTimezone: true }),
+    /** Set when the patient asks for a different slot via the portal.
+     *  Coordinator queue picks this up via `physio_reschedule_requested`
+     *  notification rows. */
+    rescheduleRequestedAt: timestamp("reschedule_requested_at", { withTimezone: true }),
+    rescheduleRequestReason: text("reschedule_request_reason"),
     createdBy: integer("created_by"),
     createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
     updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),

@@ -62,6 +62,7 @@ import PhysioExerciseLibrary from "@/pages/physio/PhysioExerciseLibrary";
 import PhysioHepBuilder from "@/pages/physio/PhysioHepBuilder";
 import PatientHepPortal from "@/pages/physio/PatientHepPortal";
 import PatientProgressView from "@/pages/physio/PatientProgressView";
+import PatientAppointmentsView from "@/pages/physio/PatientAppointmentsView";
 import MchDashboard from "@/pages/mch/MchDashboard";
 import MchCouples from "@/pages/mch/MchCouples";
 import MchFertilityCycles from "@/pages/mch/MchFertilityCycles";
@@ -311,6 +312,7 @@ function AppRoutes() {
       {/* Physio patient portal (Task #1009). Token-gated, no auth. */}
       <Route path="/physio/portal/hep/:token" component={PatientHepPortal} />
       <Route path="/physio/portal/progress/:token" component={PatientProgressView} />
+      <Route path="/physio/portal/appointments/:token" component={PatientAppointmentsView} />
       <Route>
         <ProtectedRoutes />
       </Route>

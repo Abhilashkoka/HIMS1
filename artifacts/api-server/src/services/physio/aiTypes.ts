@@ -111,6 +111,11 @@ export interface AiNoShow extends BaseAi {
     hep_compliance_rate?: number;
     late_cancels_last_2w?: number;
     appointment_hour?: number;
+    /** True when the patient has self-confirmed the appointment via
+     *  the portal (Task #1081). Confirmed patients are dramatically
+     *  less likely to no-show, so we knock the score down meaningfully
+     *  when this is set. */
+    patient_confirmed?: boolean;
   };
   no_show_risk_score: number;
   risk_band: "low" | "medium" | "high";

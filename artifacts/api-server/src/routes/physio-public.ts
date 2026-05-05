@@ -31,10 +31,13 @@ import {
   physioCareEpisodesTable,
   physioSessionNotesTable,
   physioOutcomeScoresTable,
+  physioAppointmentsTable,
   patientsTable,
 } from "@workspace/db";
-import { and, asc, desc, eq, gte } from "drizzle-orm";
+import { and, asc, desc, eq, gte, lt, sql } from "drizzle-orm";
 import { ensurePhysioTables } from "../services/physio/bootstrap";
+import { fallbackInProc } from "../services/physio/aiFallback";
+import { recordPhysioEvent } from "../services/physio/notificationTypes";
 
 const TOKEN_BYTES = 16;
 const TOKEN_HEX_LEN = TOKEN_BYTES * 2;
@@ -291,6 +294,303 @@ router.get(
     } catch (err) {
       req.log?.error?.({ err }, "physio public appointments failed");
       res.status(500).json({ code: "PHYSIO_PUBLIC_APPT_FAILED" });
+    }
+  },
+);
+
+/**
+ * Patient self-service appointments view (Task #1081).
+ *
+ * Returns the patient's upcoming and recent past physio appointments
+ * (resolved via the HEP token → episode → patient_id chain). Past
+ * limited to last 12 weeks so the payload stays portal-sized.
+ *
+ * The `physio_session_notes` GET above is for in-session attendance
+ * history; this view exposes the *bookable* appointments table so
+ * patients can act on them (confirm or request reschedule).
+ */
+router.get(
+  "/physio/public/my-appointments/:token",
+  async (req: Request, res: Response) => {
+    try {
+      await ensurePhysioTables();
+      const hep = await loadHepByToken(String(req.params.token));
+      if (!hep) {
+        res.status(404).json({ code: "INVALID_HEP_TOKEN" });
+        return;
+      }
+      const today = new Date().toISOString().slice(0, 10);
+      const since = new Date();
+      since.setDate(since.getDate() - 12 * 7);
+      const sinceDate = since.toISOString().slice(0, 10);
+      // IMPORTANT: scope by hep.orgId as well as patient_id. Patient
+      // records can in theory exist (or be migrated) across orgs with
+      // overlapping ids, so a token minted in one org must never read
+      // an appointment that lives in a different org's tenant.
+      const upcoming = await db
+        .select({
+          id: physioAppointmentsTable.id,
+          appointmentDate: physioAppointmentsTable.appointmentDate,
+          startTime: physioAppointmentsTable.startTime,
+          endTime: physioAppointmentsTable.endTime,
+          appointmentType: physioAppointmentsTable.appointmentType,
+          appointmentStatus: physioAppointmentsTable.appointmentStatus,
+          patientConfirmedAt: physioAppointmentsTable.patientConfirmedAt,
+          rescheduleRequestedAt: physioAppointmentsTable.rescheduleRequestedAt,
+          rescheduleRequestReason: physioAppointmentsTable.rescheduleRequestReason,
+        })
+        .from(physioAppointmentsTable)
+        .where(
+          and(
+            eq(physioAppointmentsTable.orgId, hep.orgId),
+            eq(physioAppointmentsTable.patientId, hep.patientId),
+            gte(physioAppointmentsTable.appointmentDate, today),
+          ),
+        )
+        .orderBy(
+          asc(physioAppointmentsTable.appointmentDate),
+          asc(physioAppointmentsTable.startTime),
+        )
+        .limit(20);
+      const past = await db
+        .select({
+          id: physioAppointmentsTable.id,
+          appointmentDate: physioAppointmentsTable.appointmentDate,
+          startTime: physioAppointmentsTable.startTime,
+          endTime: physioAppointmentsTable.endTime,
+          appointmentType: physioAppointmentsTable.appointmentType,
+          appointmentStatus: physioAppointmentsTable.appointmentStatus,
+          patientConfirmedAt: physioAppointmentsTable.patientConfirmedAt,
+          rescheduleRequestedAt: physioAppointmentsTable.rescheduleRequestedAt,
+          rescheduleRequestReason: physioAppointmentsTable.rescheduleRequestReason,
+        })
+        .from(physioAppointmentsTable)
+        .where(
+          and(
+            eq(physioAppointmentsTable.orgId, hep.orgId),
+            eq(physioAppointmentsTable.patientId, hep.patientId),
+            lt(physioAppointmentsTable.appointmentDate, today),
+            gte(physioAppointmentsTable.appointmentDate, sinceDate),
+          ),
+        )
+        .orderBy(
+          desc(physioAppointmentsTable.appointmentDate),
+          desc(physioAppointmentsTable.startTime),
+        )
+        .limit(50);
+      res.json({
+        patient: { firstName: "" },
+        upcoming,
+        past,
+      });
+    } catch (err) {
+      req.log?.error?.({ err }, "physio public my-appointments failed");
+      res.status(500).json({ code: "PHYSIO_PUBLIC_MY_APPTS_FAILED" });
+    }
+  },
+);
+
+/**
+ * Recompute the no-show risk score for a single appointment using the
+ * same in-process predictor the J2 cron uses, so the patient's
+ * confirmation feeds back into the score immediately rather than
+ * waiting for the next overnight sweep.
+ *
+ * Stays best-effort — if the recompute throws (DB hiccup, missing
+ * stats) we still leave the row's confirmation in place; the next
+ * J2 sweep will pick it up.
+ */
+async function recomputeNoShowRiskForAppointment(
+  appointmentId: number,
+  patientId: number,
+  startTime: string | null,
+  patientConfirmed: boolean,
+): Promise<number | null> {
+  try {
+    const stats = await db.execute(sql`
+      SELECT
+        COUNT(*)                                                   AS total,
+        COUNT(*) FILTER (WHERE attendance_status='present')        AS attended,
+        COUNT(*) FILTER (WHERE attendance_status='late_cancel'
+                          AND session_date >= (CURRENT_DATE - INTERVAL '14 days')) AS late2w,
+        COUNT(*) FILTER (WHERE hep_compliance IN ('done','partial')) AS hep_ok,
+        MAX(session_number) AS session_number
+      FROM physio_session_notes
+      WHERE patient_id = ${patientId}
+    `);
+    const row = ((stats as { rows?: any[] }).rows ?? [])[0] ?? {};
+    const total = Number(row.total ?? 0);
+    const attended = Number(row.attended ?? 0);
+    const hepOk = Number(row.hep_ok ?? 0);
+    const ai = fallbackInProc<{ no_show_risk_score: number }>("predictNoShow", {
+      attendance_rate: total > 0 ? attended / total : 1,
+      hep_compliance_rate: total > 0 ? hepOk / total : 1,
+      late_cancels_last_2w: Number(row.late2w ?? 0),
+      session_number: Number(row.session_number ?? 0) + 1,
+      appointment_hour: parseHour(startTime),
+      patient_confirmed: patientConfirmed,
+    });
+    const score = Math.round(ai.no_show_risk_score);
+    await db.execute(sql`
+      UPDATE physio_appointments
+      SET no_show_risk_score = ${score}, updated_at = NOW()
+      WHERE id = ${appointmentId}
+    `);
+    return score;
+  } catch {
+    return null;
+  }
+}
+
+function parseHour(t: string | null): number | undefined {
+  if (!t) return undefined;
+  const m = /^(\d{1,2}):/.exec(t);
+  if (!m) return undefined;
+  const h = Number(m[1]);
+  return Number.isFinite(h) ? h : undefined;
+}
+
+router.post(
+  "/physio/public/my-appointments/:token/:apptId/confirm",
+  async (req: Request, res: Response) => {
+    try {
+      await ensurePhysioTables();
+      const hep = await loadHepByToken(String(req.params.token));
+      if (!hep) {
+        res.status(404).json({ code: "INVALID_HEP_TOKEN" });
+        return;
+      }
+      const apptId = Number(req.params.apptId);
+      if (!Number.isFinite(apptId) || apptId <= 0) {
+        res.status(400).json({ code: "INVALID_APPT_ID" });
+        return;
+      }
+      const [appt] = await db
+        .select()
+        .from(physioAppointmentsTable)
+        .where(
+          and(
+            eq(physioAppointmentsTable.id, apptId),
+            eq(physioAppointmentsTable.orgId, hep.orgId),
+            eq(physioAppointmentsTable.patientId, hep.patientId),
+          ),
+        )
+        .limit(1);
+      if (!appt) {
+        res.status(404).json({ code: "APPT_NOT_FOUND" });
+        return;
+      }
+      if (appt.appointmentStatus !== "scheduled") {
+        res.status(409).json({ code: "APPT_NOT_CONFIRMABLE" });
+        return;
+      }
+      const [row] = await db
+        .update(physioAppointmentsTable)
+        .set({
+          patientConfirmedAt: new Date(),
+          // A reschedule request superseded by a fresh confirmation
+          // should be cleared so the coordinator queue isn't asking
+          // them to chase a patient who's already said "I'll be there".
+          rescheduleRequestedAt: null,
+          rescheduleRequestReason: null,
+          updatedAt: new Date(),
+        })
+        .where(eq(physioAppointmentsTable.id, apptId))
+        .returning();
+      const newScore = await recomputeNoShowRiskForAppointment(
+        apptId,
+        hep.patientId,
+        appt.startTime,
+        true,
+      );
+      void recordPhysioEvent("physio_appointment_confirmed", {
+        orgId: appt.orgId,
+        episodeId: appt.episodeId ?? null,
+        appointmentId: apptId,
+        recipientId: hep.patientId,
+        message: `Patient confirmed ${appt.appointmentDate} ${appt.startTime}`,
+      });
+      res.json({
+        appointment: { ...row, noShowRiskScore: newScore ?? row?.noShowRiskScore ?? null },
+      });
+    } catch (err) {
+      req.log?.error?.({ err }, "physio public appt confirm failed");
+      res.status(500).json({ code: "PHYSIO_PUBLIC_APPT_CONFIRM_FAILED" });
+    }
+  },
+);
+
+const rescheduleBody = z
+  .object({
+    reason: z.string().max(500).optional(),
+  })
+  .strict();
+
+router.post(
+  "/physio/public/my-appointments/:token/:apptId/reschedule",
+  async (req: Request, res: Response) => {
+    try {
+      await ensurePhysioTables();
+      const hep = await loadHepByToken(String(req.params.token));
+      if (!hep) {
+        res.status(404).json({ code: "INVALID_HEP_TOKEN" });
+        return;
+      }
+      const apptId = Number(req.params.apptId);
+      if (!Number.isFinite(apptId) || apptId <= 0) {
+        res.status(400).json({ code: "INVALID_APPT_ID" });
+        return;
+      }
+      const parsed = rescheduleBody.safeParse(req.body ?? {});
+      if (!parsed.success) {
+        res.status(400).json({ code: "INVALID_BODY", details: parsed.error.format() });
+        return;
+      }
+      const [appt] = await db
+        .select()
+        .from(physioAppointmentsTable)
+        .where(
+          and(
+            eq(physioAppointmentsTable.id, apptId),
+            eq(physioAppointmentsTable.orgId, hep.orgId),
+            eq(physioAppointmentsTable.patientId, hep.patientId),
+          ),
+        )
+        .limit(1);
+      if (!appt) {
+        res.status(404).json({ code: "APPT_NOT_FOUND" });
+        return;
+      }
+      if (appt.appointmentStatus !== "scheduled") {
+        res.status(409).json({ code: "APPT_NOT_RESCHEDULABLE" });
+        return;
+      }
+      const [row] = await db
+        .update(physioAppointmentsTable)
+        .set({
+          rescheduleRequestedAt: new Date(),
+          rescheduleRequestReason: parsed.data.reason ?? null,
+          // Patient asked to move it; clear any prior confirmation
+          // so the row's state is internally consistent.
+          patientConfirmedAt: null,
+          updatedAt: new Date(),
+        })
+        .where(eq(physioAppointmentsTable.id, apptId))
+        .returning();
+      void recordPhysioEvent("physio_reschedule_requested", {
+        orgId: appt.orgId,
+        episodeId: appt.episodeId ?? null,
+        appointmentId: apptId,
+        recipientId: hep.patientId,
+        message:
+          parsed.data.reason
+            ? `Patient asked to reschedule ${appt.appointmentDate} ${appt.startTime}: ${parsed.data.reason}`
+            : `Patient asked to reschedule ${appt.appointmentDate} ${appt.startTime}`,
+      });
+      res.json({ appointment: row });
+    } catch (err) {
+      req.log?.error?.({ err }, "physio public appt reschedule failed");
+      res.status(500).json({ code: "PHYSIO_PUBLIC_APPT_RESCHEDULE_FAILED" });
     }
   },
 );

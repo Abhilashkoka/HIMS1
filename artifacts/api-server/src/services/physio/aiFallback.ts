@@ -275,6 +275,13 @@ function predictNoShow(req: NonNullable<AiNoShow["_in"]>): AiNoShow {
   if (req.late_cancels_last_2w) score += Math.min(20, req.late_cancels_last_2w * 5);
   if (req.session_number != null && req.session_number >= 3 && req.session_number <= 6) score += 5;
   if (typeof req.appointment_hour === "number" && (req.appointment_hour < 9 || req.appointment_hour > 17)) score += 5;
+  // Patient self-confirmation (Task #1081). Empirically, a patient
+  // who tapped "I'll be there" within the last day or two is much
+  // less likely to skip than baseline. We knock 25 points off
+  // *after* the other risk inputs are summed so a high-risk patient
+  // who confirms still gets credit but doesn't drop straight to
+  // "low" if their attendance history is bad.
+  if (req.patient_confirmed === true) score -= 25;
   score = Math.max(0, Math.min(100, score));
   const band: AiNoShow["risk_band"] = score >= 70 ? "high" : score >= 40 ? "medium" : "low";
   return { model_used: FALLBACK_MARK, no_show_risk_score: Math.round(score * 10) / 10, risk_band: band };

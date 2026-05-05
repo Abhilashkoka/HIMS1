@@ -84,6 +84,28 @@ export interface PhysioPortalAppointmentsResponse {
   appointments: PhysioPortalAppointment[];
 }
 
+/** Patient self-service appointments (Task #1081). */
+export interface PhysioPortalMyAppointment {
+  id: number;
+  appointmentDate: string | null;
+  startTime: string | null;
+  endTime: string | null;
+  appointmentType: string | null;
+  appointmentStatus: string | null;
+  patientConfirmedAt: string | null;
+  rescheduleRequestedAt: string | null;
+  rescheduleRequestReason: string | null;
+  noShowRiskScore?: number | null;
+}
+export interface PhysioPortalMyAppointmentsResponse {
+  patient: { firstName: string } | null;
+  upcoming: PhysioPortalMyAppointment[];
+  past: PhysioPortalMyAppointment[];
+}
+export interface PhysioPortalAppointmentActionResponse {
+  appointment: PhysioPortalMyAppointment;
+}
+
 export interface PhysioPortalProgressResponse {
   episode: {
     id: number;

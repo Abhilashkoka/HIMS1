@@ -62,6 +62,8 @@ export const PHYSIO_NOTIFICATION_TYPES = [
   "physio_ipd_to_opd_transition",
   "physio_progress_report",
   "physio_plan_consent_required",
+  "physio_reschedule_requested",
+  "physio_appointment_confirmed",
 ] as const;
 
 export type PhysioNotificationType = (typeof PHYSIO_NOTIFICATION_TYPES)[number];
@@ -116,6 +118,8 @@ export const PHYSIO_NOTIFICATION_REGISTRY: ReadonlyArray<PhysioNotificationRegis
   { type: "physio_ipd_to_opd_transition", channels: ["whatsapp", "email"], recipient: "patient",    label: "IPD → OPD physio transition" },
   { type: "physio_progress_report",       channels: ["email"],             recipient: "doctor",     label: "Progress report" },
   { type: "physio_plan_consent_required", channels: ["whatsapp"],          recipient: "patient",    label: "Plan consent required" },
+  { type: "physio_reschedule_requested",  channels: ["in_app"],            recipient: "coordinator",label: "Patient asked to reschedule" },
+  { type: "physio_appointment_confirmed", channels: ["in_app"],            recipient: "coordinator",label: "Patient confirmed attendance" },
 ];
 
 export function isPhysioNotificationType(t: string): t is PhysioNotificationType {

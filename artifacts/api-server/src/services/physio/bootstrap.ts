@@ -698,6 +698,15 @@ async function runPhysioDdl(): Promise<void> {
     CREATE INDEX IF NOT EXISTS physio_appts_status_idx ON physio_appointments(appointment_status);
   `);
 
+  // Patient self-service columns (Task #1081). Idempotent — older
+  // installs without these columns will get them backfilled on boot.
+  await db.execute(sql`
+    ALTER TABLE physio_appointments
+      ADD COLUMN IF NOT EXISTS patient_confirmed_at      TIMESTAMPTZ,
+      ADD COLUMN IF NOT EXISTS reschedule_requested_at   TIMESTAMPTZ,
+      ADD COLUMN IF NOT EXISTS reschedule_request_reason TEXT
+  `);
+
   // ── physio_notifications_log ──
   await db.execute(sql`
     CREATE TABLE IF NOT EXISTS physio_notifications_log (
