@@ -57,6 +57,8 @@ function appt(overrides: Partial<{
   patientId: number;
   physioId: number | null;
   lateByMinutes: number | null;
+  patientName: string | null;
+  physioName: string | null;
 }>) {
   return {
     id: overrides.id ?? 1,
@@ -79,6 +81,8 @@ function appt(overrides: Partial<{
     createdBy: null,
     createdAt: "2026-05-05T00:00:00Z",
     updatedAt: "2026-05-05T00:00:00Z",
+    patientName: overrides.patientName ?? null,
+    physioName: overrides.physioName ?? null,
   };
 }
 
@@ -103,8 +107,26 @@ beforeEach(() => {
     appointments: [
       // Two late check-ins (different therapists/times) plus one
       // on-time row that must NOT contribute to the count.
-      appt({ id: 11, patientId: 501, physioId: 7, startTime: "09:00:00", lateByMinutes: 12 }),
-      appt({ id: 12, patientId: 502, physioId: 8, startTime: "10:30:00", lateByMinutes: 5 }),
+      // Task #1140 — server-joined `patientName`/`physioName` flow
+      // through so the drill-down shows names alongside the IDs.
+      appt({
+        id: 11,
+        patientId: 501,
+        physioId: 7,
+        startTime: "09:00:00",
+        lateByMinutes: 12,
+        patientName: "Jane Patient",
+        physioName: "Dr. Smith",
+      }),
+      appt({
+        id: 12,
+        patientId: 502,
+        physioId: 8,
+        startTime: "10:30:00",
+        lateByMinutes: 5,
+        patientName: "John Other",
+        physioName: "Dr. Lee",
+      }),
       appt({ id: 13, patientId: 503, physioId: 7, startTime: "11:00:00", lateByMinutes: null }),
       // `lateByMinutes === 0` is the "checked in inside grace window"
       // shape; treat as on-time.
@@ -146,12 +168,19 @@ describe("Task #1125: <PhysioDashboard /> — late check-in roll-up", () => {
 
     const rowOne = screen.getByTestId("row-physio-dashboard-late-11");
     expect(rowOne.textContent).toContain("09:00");
+    // Task #1140 — names from the server-side join show up alongside
+    // (not instead of) the raw IDs so receptionists can act on the
+    // row without flipping to the schedule.
+    expect(rowOne.textContent).toContain("Jane Patient");
+    expect(rowOne.textContent).toContain("Dr. Smith");
     expect(rowOne.textContent).toContain("#501");
     expect(rowOne.textContent).toContain("#7");
     expect(rowOne.textContent).toContain("+12m");
 
     const rowTwo = screen.getByTestId("row-physio-dashboard-late-12");
     expect(rowTwo.textContent).toContain("10:30");
+    expect(rowTwo.textContent).toContain("John Other");
+    expect(rowTwo.textContent).toContain("Dr. Lee");
     expect(rowTwo.textContent).toContain("#502");
     expect(rowTwo.textContent).toContain("#8");
     expect(rowTwo.textContent).toContain("+5m");

@@ -1117,6 +1117,16 @@ export interface PhysioAppointment {
   createdBy: number | null;
   createdAt: string;
   updatedAt: string;
+  /**
+   * Task #1140 — denormalised display names so list consumers
+   * (e.g. the physio dashboard "late check-ins" drill-down) can show
+   * who the row is about without an N+1 client-side fetch. The list
+   * endpoint joins `patients` + `auth_users`; both fields are NULL
+   * when the join misses (e.g. unassigned therapist) or when a
+   * single-row endpoint that doesn't join is the source.
+   */
+  patientName?: string | null;
+  physioName?: string | null;
 }
 
 export interface PhysioProtocolPhase {

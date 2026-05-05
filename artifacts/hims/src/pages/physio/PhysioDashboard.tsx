@@ -244,8 +244,43 @@ export default function PhysioDashboard() {
                       data-testid={`row-physio-dashboard-late-${a.id}`}
                     >
                       <td className="px-4 py-2 font-mono text-xs">{fmtShortTime(a.startTime)}</td>
-                      <td className="px-4 py-2">#{a.patientId}</td>
-                      <td className="px-4 py-2">{a.physioId ? `#${a.physioId}` : "—"}</td>
+                      {/* Task #1140 — show the patient/therapist name as
+                          the primary label and tuck the raw ID below in
+                          muted text so receptionists and therapist leads
+                          can act on the row without flipping to the
+                          schedule. Falls back to the bare `#id` when the
+                          server-side join produced no name (e.g.
+                          unassigned therapist or deleted patient). */}
+                      <td className="px-4 py-2">
+                        {a.patientName ? (
+                          <div>
+                            <div data-testid={`text-physio-dashboard-late-patient-${a.id}`}>
+                              {a.patientName}
+                            </div>
+                            <div className="text-xs text-muted-foreground">#{a.patientId}</div>
+                          </div>
+                        ) : (
+                          <span data-testid={`text-physio-dashboard-late-patient-${a.id}`}>
+                            #{a.patientId}
+                          </span>
+                        )}
+                      </td>
+                      <td className="px-4 py-2">
+                        {a.physioId == null ? (
+                          <span className="text-muted-foreground">—</span>
+                        ) : a.physioName ? (
+                          <div>
+                            <div data-testid={`text-physio-dashboard-late-therapist-${a.id}`}>
+                              {a.physioName}
+                            </div>
+                            <div className="text-xs text-muted-foreground">#{a.physioId}</div>
+                          </div>
+                        ) : (
+                          <span data-testid={`text-physio-dashboard-late-therapist-${a.id}`}>
+                            #{a.physioId}
+                          </span>
+                        )}
+                      </td>
                       <td className="px-4 py-2 text-right">
                         <span
                           className="px-2 py-0.5 rounded text-xs bg-amber-100 text-amber-800"

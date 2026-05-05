@@ -21,6 +21,8 @@ import { Router } from "express";
 import { z } from "zod";
 import { db } from "@workspace/db";
 import {
+  authUsersTable,
+  patientsTable,
   physioAppointmentsTable,
   physioCareEpisodesTable,
 } from "@workspace/db";
@@ -133,9 +135,49 @@ router.get(
       if (q.data.episodeId)
         conds.push(eq(physioAppointmentsTable.episodeId, q.data.episodeId));
 
+      // Task #1140 — left-join the patient + therapist (auth_users) rows
+      // so list consumers (e.g. physio dashboard "late check-ins"
+      // drill-down) can render names without an N+1 client fetch. Both
+      // joins are LEFT so a missing/cancelled patient or unassigned
+      // therapist still returns the appointment row, just with NULL
+      // names. Selecting columns explicitly here also keeps the
+      // existing PhysioAppointment row shape stable.
       const rows = await db
-        .select()
+        .select({
+          id: physioAppointmentsTable.id,
+          orgId: physioAppointmentsTable.orgId,
+          branchId: physioAppointmentsTable.branchId,
+          episodeId: physioAppointmentsTable.episodeId,
+          patientId: physioAppointmentsTable.patientId,
+          physioId: physioAppointmentsTable.physioId,
+          appointmentType: physioAppointmentsTable.appointmentType,
+          appointmentDate: physioAppointmentsTable.appointmentDate,
+          startTime: physioAppointmentsTable.startTime,
+          endTime: physioAppointmentsTable.endTime,
+          durationMinutes: physioAppointmentsTable.durationMinutes,
+          appointmentStatus: physioAppointmentsTable.appointmentStatus,
+          sessionNoteId: physioAppointmentsTable.sessionNoteId,
+          billingInvoiceId: physioAppointmentsTable.billingInvoiceId,
+          cancellationReason: physioAppointmentsTable.cancellationReason,
+          noShowRiskScore: physioAppointmentsTable.noShowRiskScore,
+          lateByMinutes: physioAppointmentsTable.lateByMinutes,
+          createdBy: physioAppointmentsTable.createdBy,
+          createdAt: physioAppointmentsTable.createdAt,
+          updatedAt: physioAppointmentsTable.updatedAt,
+          patientName: sql<
+            string | null
+          >`nullif(trim(concat(coalesce(${patientsTable.firstName}, ''), ' ', coalesce(${patientsTable.lastName}, ''))), '')`,
+          physioName: authUsersTable.fullName,
+        })
         .from(physioAppointmentsTable)
+        .leftJoin(
+          patientsTable,
+          eq(physioAppointmentsTable.patientId, patientsTable.id),
+        )
+        .leftJoin(
+          authUsersTable,
+          eq(physioAppointmentsTable.physioId, authUsersTable.id),
+        )
         .where(and(...conds))
         .orderBy(
           desc(physioAppointmentsTable.appointmentDate),
