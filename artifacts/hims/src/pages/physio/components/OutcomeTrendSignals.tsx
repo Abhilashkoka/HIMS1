@@ -44,18 +44,57 @@ interface NumericReading {
 }
 
 /**
+ * Published Minimal Clinically Important Difference (MCID) per
+ * instrument, in raw score units. These are what physios already
+ * treat as clinically significant change, so we prefer them over
+ * the generic 5% heuristic when available.
+ *
+ * Citations:
+ *  - NPRS: 2 points — Farrar et al. (2001), Pain 94(2):149–158.
+ *  - ODI: 10 points — Ostelo et al. (2008), Spine 33(1):90–94.
+ *  - NDI: 7 points — Cleland et al. (2008), Spine 33(22):2459–2463.
+ *  - KOOS: 10 points (within published 8–10 range) —
+ *    Roos & Lohmander (2003), Health Qual Life Outcomes 1:64.
+ *  - HOOS: 10 points — Nilsdotter et al. (2003), BMC Musculoskelet
+ *    Disord 4:10 (mirrors KOOS subscale change).
+ *  - OKS: 5 points — Beard et al. (2015), J Bone Joint Surg Br
+ *    97-B(11):1538–1544.
+ *  - DASH: 10 points — Beaton et al. (2001), J Hand Ther 14(2):128–146.
+ *  - LEFS: 9 points — Binkley et al. (1999), Phys Ther 79(4):371–383.
+ *  - BBS: 4 points — Donoghue & Stokes (2009), J Rehabil Med 41(5):343–346.
+ *  - PSFS: 2 points — Stratford (1995), Physiother Can 47(4):258–263.
+ */
+export const SCORE_MCIDS: Partial<Record<OutcomeScoreName, number>> = {
+  NPRS: 2,
+  ODI: 10,
+  NDI: 7,
+  KOOS: 10,
+  HOOS: 10,
+  OKS: 5,
+  DASH: 10,
+  LEFS: 9,
+  BBS: 4,
+  PSFS: 2,
+};
+
+/**
  * Minimum change we treat as clinically meaningful.
  *
- * Without per-instrument MCID values we use a conservative
- * generic heuristic: 5% of the instrument's max score, with a
- * floor of 1 raw unit so small-scale tools (NPRS 0–10, MAS 0–4)
- * still flag movement. If `maxScore` is missing we fall back to
- * 5% of the latest value.
+ * Prefer the published per-instrument MCID when one exists in
+ * `SCORE_MCIDS`. Otherwise fall back to a conservative generic
+ * heuristic: 5% of the instrument's max score with a floor of 1
+ * raw unit so small-scale tools still flag movement, or 5% of the
+ * latest value when `maxScore` is missing.
  */
 function meaningfulChangeThreshold(
+  scoreName: OutcomeScoreName,
   maxScore: number | null,
   value: number,
 ): number {
+  const mcid = SCORE_MCIDS[scoreName];
+  if (mcid != null && Number.isFinite(mcid) && mcid > 0) {
+    return mcid;
+  }
   if (maxScore != null && Number.isFinite(maxScore) && maxScore > 0) {
     return Math.max(1, maxScore * 0.05);
   }
@@ -112,7 +151,7 @@ export function computeOutcomeTrendSignals(
 
     const latest = readings[readings.length - 1];
     const prev = readings[readings.length - 2];
-    const threshold = meaningfulChangeThreshold(latest.maxScore, latest.value);
+    const threshold = meaningfulChangeThreshold(name, latest.maxScore, latest.value);
     const rawDelta = latest.value - prev.value;
     const worsened =
       direction === "lower_better"

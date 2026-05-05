@@ -61,6 +61,17 @@ describe("computeOutcomeTrendSignals", () => {
     });
   });
 
+  it("does not flag a 1-point NPRS bump as a regression (below the 2-point MCID)", () => {
+    // NPRS' published MCID is ~2 points. A single-point uptick
+    // sits within day-to-day measurement noise, so we should stay
+    // quiet rather than light up an inline alert chip.
+    const signals = computeOutcomeTrendSignals([
+      score({ id: 1, scoreDate: "2026-04-01", scoreName: "NPRS", rawScore: "4" }),
+      score({ id: 2, scoreDate: "2026-04-15", scoreName: "NPRS", rawScore: "5" }),
+    ]);
+    expect(signals).toEqual([]);
+  });
+
   it("flags a regression on a higher-better instrument when function drops", () => {
     const signals = computeOutcomeTrendSignals([
       score({
@@ -192,9 +203,9 @@ describe("computeOutcomeTrendSignals", () => {
   // comparison surfaces them instead.
   describe("baseline regression", () => {
     it("flags a lower-better instrument when small steps add up to a worse-than-baseline reading", () => {
-      // ODI is 0–100, so the meaningful-change threshold is 5. A
-      // 2-point per-step climb stays under that threshold, but the
-      // cumulative 8-point drift back from baseline does not.
+      // ODI's published MCID is 10 points. Per-step climbs of 2–8
+      // stay under that threshold, but the cumulative 12-point drift
+      // back from baseline crosses it and surfaces a chip.
       const signals = computeOutcomeTrendSignals([
         score({
           id: 1,
@@ -221,7 +232,7 @@ describe("computeOutcomeTrendSignals", () => {
           id: 4,
           scoreDate: "2026-03-15",
           scoreName: "ODI",
-          rawScore: "18",
+          rawScore: "22",
           maxScore: "100",
         }),
       ]);
@@ -229,12 +240,15 @@ describe("computeOutcomeTrendSignals", () => {
       expect(signals[0]).toMatchObject({
         scoreName: "ODI",
         kind: "baseline_regression",
-        delta: 8,
-        message: "ODI is 8 worse than baseline",
+        delta: 12,
+        message: "ODI is 12 worse than baseline",
       });
     });
 
     it("flags a higher-better instrument when function drifts down toward the baseline value", () => {
+      // KOOS' published MCID is 10 points. Per-step drops of 5
+      // stay under that threshold but the cumulative 15-point fall
+      // from baseline crosses it.
       const signals = computeOutcomeTrendSignals([
         score({
           id: 1,
@@ -247,21 +261,21 @@ describe("computeOutcomeTrendSignals", () => {
           id: 2,
           scoreDate: "2026-02-15",
           scoreName: "KOOS",
-          rawScore: "67",
+          rawScore: "65",
           maxScore: "100",
         }),
         score({
           id: 3,
           scoreDate: "2026-03-01",
           scoreName: "KOOS",
-          rawScore: "64",
+          rawScore: "60",
           maxScore: "100",
         }),
         score({
           id: 4,
           scoreDate: "2026-03-15",
           scoreName: "KOOS",
-          rawScore: "61",
+          rawScore: "55",
           maxScore: "100",
         }),
       ]);
@@ -269,7 +283,7 @@ describe("computeOutcomeTrendSignals", () => {
       expect(signals[0]).toMatchObject({
         scoreName: "KOOS",
         kind: "baseline_regression",
-        delta: 9,
+        delta: 15,
       });
     });
 
@@ -311,10 +325,9 @@ describe("computeOutcomeTrendSignals", () => {
 
     it("prefers the backend-provided changeFromBaseline when it disagrees with the earliest reading", () => {
       // The earliest reading in this slice is ODI=20 (a follow-up),
-      // but the backend says the patient's true baseline was 13 — so
-      // changeFromBaseline=9 should drive the signal, not the slice's
-      // first row. Per-step delta of 2 stays under the threshold of 5
-      // for an ODI-style 0–100 instrument.
+      // but the backend says the patient's true baseline was 10 — so
+      // changeFromBaseline=12 should drive the signal, not the slice's
+      // first row. Per-step delta of 2 stays under ODI's MCID of 10.
       const signals = computeOutcomeTrendSignals([
         score({
           id: 1,
@@ -322,7 +335,7 @@ describe("computeOutcomeTrendSignals", () => {
           scoreName: "ODI",
           rawScore: "20",
           maxScore: "100",
-          changeFromBaseline: "7",
+          changeFromBaseline: "10",
         }),
         score({
           id: 2,
@@ -330,14 +343,14 @@ describe("computeOutcomeTrendSignals", () => {
           scoreName: "ODI",
           rawScore: "22",
           maxScore: "100",
-          changeFromBaseline: "9",
+          changeFromBaseline: "12",
         }),
       ]);
       expect(signals).toHaveLength(1);
       expect(signals[0]).toMatchObject({
         kind: "baseline_regression",
-        delta: 9,
-        message: "ODI is 9 worse than baseline",
+        delta: 12,
+        message: "ODI is 12 worse than baseline",
       });
     });
   });
@@ -413,7 +426,7 @@ describe("<OutcomeTrendSignals />", () => {
             id: 4,
             scoreDate: "2026-03-15",
             scoreName: "ODI",
-            rawScore: "18",
+            rawScore: "22",
             maxScore: "100",
           }),
         ]}
@@ -422,7 +435,7 @@ describe("<OutcomeTrendSignals />", () => {
     const note = screen.getByTestId(
       "outcome-trend-signal-baseline_regression-ODI",
     );
-    expect(note.textContent).toContain("ODI is 8 worse than baseline");
+    expect(note.textContent).toContain("ODI is 12 worse than baseline");
     // Distinct tone vs. red `regressed` and amber `plateau` chips.
     expect(note.className).toContain("orange");
   });
