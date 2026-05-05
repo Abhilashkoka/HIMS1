@@ -357,6 +357,31 @@ export const physioApi = {
     jsonOrThrow<PhysioDischargeAssessment>(
       await authFetch(`/api/physio/discharge/${id}/send-letter`, { method: "POST" }),
     ),
+  getDischargeLetter: async (id: number) =>
+    jsonOrThrow<{
+      html: string;
+      text: string;
+      subject: string;
+      recipients: {
+        patient: { name: string; email: string | null } | null;
+        referringDoctor: { name: string; email: string | null } | null;
+      };
+    }>(await authFetch(`/api/physio/discharge/${id}/letter`)),
+  emailDischargeLetter: async (
+    id: number,
+    body: {
+      toPatient?: boolean;
+      toReferringDoctor?: boolean;
+      additionalEmails?: string[];
+    },
+  ) =>
+    jsonOrThrow<{ sent: true; recipients: string[]; missing: string[] }>(
+      await authFetch(`/api/physio/discharge/${id}/email-letter`, {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify(body),
+      }),
+    ),
 
   // ── Phase 8 — Outcome Scores ──────────────────────────────────
   listOutcomes: async (episodeId: number) =>

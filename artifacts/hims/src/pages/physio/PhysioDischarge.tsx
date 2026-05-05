@@ -1,6 +1,6 @@
 import { useEffect, useState, useCallback } from "react";
 import { useParams, useLocation } from "wouter";
-import { ArrowLeft, FileSignature, Sparkles, CheckCircle2, Lock } from "lucide-react";
+import { ArrowLeft, FileSignature, Sparkles, CheckCircle2, Lock, Printer, Mail } from "lucide-react";
 import {
   physioApi,
   type PhysioDischargeAssessment,
@@ -20,6 +20,14 @@ import {
   SelectTrigger,
   SelectValue,
 } from "@/components/ui/select";
+import {
+  Dialog,
+  DialogContent,
+  DialogHeader,
+  DialogTitle,
+  DialogDescription,
+  DialogFooter,
+} from "@/components/ui/dialog";
 import { PhysioSubNav } from "./components/PhysioSubNav";
 import { AiInsightCard } from "./components/AiInsightCard";
 import { useToast } from "@/hooks/use-toast";
@@ -126,6 +134,16 @@ export default function PhysioDischarge() {
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
   const [sendingLetter, setSendingLetter] = useState(false);
+  const [printing, setPrinting] = useState(false);
+  const [emailing, setEmailing] = useState(false);
+  const [emailDialogOpen, setEmailDialogOpen] = useState(false);
+  const [emailRecipients, setEmailRecipients] = useState<{
+    patient: { name: string; email: string | null } | null;
+    referringDoctor: { name: string; email: string | null } | null;
+  } | null>(null);
+  const [emailToPatient, setEmailToPatient] = useState(false);
+  const [emailToReferringDoctor, setEmailToReferringDoctor] = useState(false);
+  const [emailExtras, setEmailExtras] = useState("");
   const [discharge, setDischarge] = useState<PhysioDischargeAssessment | null>(null);
   const [episode, setEpisode] = useState<PhysioEpisode | null>(null);
 
@@ -334,6 +352,165 @@ export default function PhysioDischarge() {
     }
   };
 
+  // Both gated on a saved discharge whose key fields are filled in
+  // (so the printed letter has real content), plus the physio's
+  // sign-off — or an already-locked row, in which case the formal
+  // letter was sent so we let physios re-print/re-email anytime.
+  // This mirrors the server's isAssessmentComplete check exactly so
+  // the buttons don't promise something the API will reject.
+  const dischargeIsComplete =
+    discharge !== null &&
+    !!discharge.dischargeReason &&
+    !!discharge.outcomeSummary &&
+    discharge.outcomeSummary.trim().length > 0;
+  const canPrintOrEmail =
+    discharge !== null && (isLocked || (dischargeIsComplete && signed));
+  const printEmailDisabledReason = !discharge
+    ? "Save the discharge before printing or emailing"
+    : isLocked
+      ? undefined
+      : !dischargeIsComplete
+        ? "Set a discharge reason and outcome summary, then save"
+        : !signed
+          ? "Sign the assessment to enable printing/emailing"
+          : undefined;
+
+  const handlePrintLetter = async () => {
+    if (!discharge) return;
+    setPrinting(true);
+    try {
+      const letter = await physioApi.getDischargeLetter(discharge.id);
+      // noopener prevents the popup from accessing window.opener — the
+      // letter HTML comes from our own server, but the popup has its
+      // own document context anyway and shouldn't see our session.
+      const w = window.open("", "_blank", "noopener,noreferrer,width=900,height=1000");
+      if (!w) {
+        toast({
+          title: "Pop-up blocked",
+          description: "Allow pop-ups for this site to print the letter.",
+          variant: "destructive",
+        });
+        return;
+      }
+      try { (w as { opener: unknown }).opener = null; } catch { /* noop */ }
+      w.document.open();
+      w.document.write(letter.html);
+      w.document.close();
+      // Give the print stylesheet a beat to settle before triggering
+      // the print dialog so the @page margins land.
+      setTimeout(() => {
+        try { w.focus(); w.print(); } catch { /* noop */ }
+      }, 250);
+    } catch (e) {
+      const err = e as Error & { body?: { code?: string; message?: string } };
+      if (err?.body?.code === "ASSESSMENT_INCOMPLETE") {
+        toast({
+          title: "Assessment not complete",
+          description:
+            err.body?.message ??
+            "Set a discharge reason and outcome summary, then save before printing.",
+          variant: "destructive",
+        });
+      } else {
+        toast({ title: "Print failed", description: err.message, variant: "destructive" });
+      }
+    } finally {
+      setPrinting(false);
+    }
+  };
+
+  const openEmailDialog = async () => {
+    if (!discharge) return;
+    setEmailing(true);
+    try {
+      const letter = await physioApi.getDischargeLetter(discharge.id);
+      setEmailRecipients(letter.recipients);
+      // Pre-tick the recipients we actually have an email for so the
+      // physio doesn't have to think about it for the common case.
+      setEmailToPatient(Boolean(letter.recipients.patient?.email));
+      setEmailToReferringDoctor(Boolean(letter.recipients.referringDoctor?.email));
+      setEmailExtras("");
+      setEmailDialogOpen(true);
+    } catch (e) {
+      toast({ title: "Could not load letter", description: (e as Error).message, variant: "destructive" });
+    } finally {
+      setEmailing(false);
+    }
+  };
+
+  const handleSendEmail = async () => {
+    if (!discharge) return;
+    const additional = emailExtras
+      .split(/[\s,;]+/)
+      .map((s) => s.trim())
+      .filter(Boolean);
+    if (!emailToPatient && !emailToReferringDoctor && additional.length === 0) {
+      toast({
+        title: "Pick a recipient",
+        description: "Tick the patient, the referring clinician, or add an email.",
+        variant: "destructive",
+      });
+      return;
+    }
+    setEmailing(true);
+    try {
+      const result = await physioApi.emailDischargeLetter(discharge.id, {
+        toPatient: emailToPatient,
+        toReferringDoctor: emailToReferringDoctor,
+        additionalEmails: additional,
+      });
+      const labelFor = (key: string) =>
+        key === "patient"
+          ? "patient"
+          : key === "referring_doctor"
+            ? "referring clinician"
+            : key;
+      const missingNote =
+        result.missing && result.missing.length > 0
+          ? ` (skipped ${result.missing.map(labelFor).join(", ")} — no email on file)`
+          : "";
+      toast({
+        title: "Letter emailed",
+        description: `Sent to ${result.recipients.length} recipient${result.recipients.length === 1 ? "" : "s"}${missingNote}.`,
+      });
+      setEmailDialogOpen(false);
+    } catch (e) {
+      const err = e as Error & { body?: { code?: string; missing?: string[]; email?: string; message?: string } };
+      const code = err?.body?.code;
+      if (code === "ASSESSMENT_INCOMPLETE") {
+        toast({
+          title: "Assessment not complete",
+          description:
+            err.body?.message ??
+            "Set a discharge reason and outcome summary, then save before emailing.",
+          variant: "destructive",
+        });
+      } else if (code === "EMAIL_NOT_CONFIGURED") {
+        toast({
+          title: "Email not set up",
+          description: "Ask your admin to configure SMTP before sending letters.",
+          variant: "destructive",
+        });
+      } else if (code === "MISSING_RECIPIENT_EMAIL") {
+        toast({
+          title: "No email on file",
+          description: `Add an email for: ${(err.body?.missing ?? []).join(", ")}`,
+          variant: "destructive",
+        });
+      } else if (code === "INVALID_EMAIL") {
+        toast({
+          title: "Invalid email",
+          description: err.body?.email ?? "Check the addresses you entered.",
+          variant: "destructive",
+        });
+      } else {
+        toast({ title: "Send failed", description: err.message, variant: "destructive" });
+      }
+    } finally {
+      setEmailing(false);
+    }
+  };
+
   const handleSendLetter = async () => {
     if (!discharge) return;
     if (!signed) {
@@ -408,6 +585,32 @@ export default function PhysioDischarge() {
               >
                 <Sparkles className="h-4 w-4 mr-1" />
                 {aiLoading ? "Drafting…" : "AI summary"}
+              </Button>
+            )}
+            {discharge && (
+              <Button
+                variant="outline"
+                size="sm"
+                onClick={() => void handlePrintLetter()}
+                disabled={!canPrintOrEmail || printing}
+                title={printEmailDisabledReason}
+                data-testid="button-physio-discharge-print"
+              >
+                <Printer className="h-4 w-4 mr-1" />
+                {printing ? "Preparing…" : "Print letter"}
+              </Button>
+            )}
+            {discharge && (
+              <Button
+                variant="outline"
+                size="sm"
+                onClick={() => void openEmailDialog()}
+                disabled={!canPrintOrEmail || emailing}
+                title={printEmailDisabledReason}
+                data-testid="button-physio-discharge-email"
+              >
+                <Mail className="h-4 w-4 mr-1" />
+                {emailing && !emailDialogOpen ? "Loading…" : "Email letter"}
               </Button>
             )}
             {discharge && !isLocked && (
@@ -727,6 +930,104 @@ export default function PhysioDischarge() {
           </div>
         </div>
       </div>
+
+      <Dialog open={emailDialogOpen} onOpenChange={setEmailDialogOpen}>
+        <DialogContent
+          className="max-w-md"
+          data-testid="dialog-physio-discharge-email"
+        >
+          <DialogHeader>
+            <DialogTitle>Email discharge letter</DialogTitle>
+            <DialogDescription>
+              Send a copy of the signed letter to the patient, the referring
+              clinician, or any extra address.
+            </DialogDescription>
+          </DialogHeader>
+          <div className="space-y-3 py-2">
+            <label className="flex items-start gap-2 text-sm">
+              <input
+                type="checkbox"
+                className="mt-1"
+                checked={emailToPatient}
+                disabled={!emailRecipients?.patient?.email}
+                onChange={(e) => setEmailToPatient(e.target.checked)}
+                data-testid="checkbox-physio-discharge-email-patient"
+              />
+              <span>
+                <span className="font-medium">Patient</span>
+                {emailRecipients?.patient ? (
+                  <>
+                    {" — "}
+                    {emailRecipients.patient.name}
+                    {emailRecipients.patient.email ? (
+                      <span className="text-muted-foreground"> ({emailRecipients.patient.email})</span>
+                    ) : (
+                      <span className="text-destructive"> (no email on file)</span>
+                    )}
+                  </>
+                ) : (
+                  <span className="text-muted-foreground"> — no patient linked</span>
+                )}
+              </span>
+            </label>
+            <label className="flex items-start gap-2 text-sm">
+              <input
+                type="checkbox"
+                className="mt-1"
+                checked={emailToReferringDoctor}
+                disabled={!emailRecipients?.referringDoctor?.email}
+                onChange={(e) => setEmailToReferringDoctor(e.target.checked)}
+                data-testid="checkbox-physio-discharge-email-doctor"
+              />
+              <span>
+                <span className="font-medium">Referring clinician</span>
+                {emailRecipients?.referringDoctor ? (
+                  <>
+                    {" — "}
+                    {emailRecipients.referringDoctor.name}
+                    {emailRecipients.referringDoctor.email ? (
+                      <span className="text-muted-foreground"> ({emailRecipients.referringDoctor.email})</span>
+                    ) : (
+                      <span className="text-destructive"> (no email on file)</span>
+                    )}
+                  </>
+                ) : (
+                  <span className="text-muted-foreground"> — no referring clinician on file</span>
+                )}
+              </span>
+            </label>
+            <div className="space-y-1">
+              <Label htmlFor="discharge-email-extras" className="text-xs">
+                Additional emails (comma or space separated)
+              </Label>
+              <Input
+                id="discharge-email-extras"
+                placeholder="gp@example.com, carer@example.com"
+                value={emailExtras}
+                onChange={(e) => setEmailExtras(e.target.value)}
+                data-testid="input-physio-discharge-email-extras"
+              />
+            </div>
+          </div>
+          <DialogFooter>
+            <Button
+              variant="outline"
+              onClick={() => setEmailDialogOpen(false)}
+              disabled={emailing}
+              data-testid="button-physio-discharge-email-cancel"
+            >
+              Cancel
+            </Button>
+            <Button
+              onClick={() => void handleSendEmail()}
+              disabled={emailing}
+              data-testid="button-physio-discharge-email-send"
+            >
+              {emailing ? "Sending…" : "Send email"}
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
     </div>
   );
 }
