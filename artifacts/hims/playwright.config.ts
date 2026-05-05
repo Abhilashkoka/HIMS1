@@ -3,6 +3,18 @@ import { defineConfig, devices } from "@playwright/test";
 const HIMS_BASE_URL =
   process.env.HIMS_BASE_URL ?? "http://localhost:21597";
 
+// Built-app preview server, used only by
+// `portal-hep-offline-fresh-device.spec.ts`. The service worker
+// emitted by `vite-plugin-pwa` is intentionally disabled in dev
+// (`devOptions.enabled = false` in vite.config.ts), so any spec that
+// needs to exercise the precache must run against the production
+// `vite preview` output rather than the dev server. We start it on a
+// dedicated port (21598) so it can coexist with the dev server on
+// 21597 that the rest of the suite uses.
+const HIMS_BUILT_PORT = 21598;
+const HIMS_BUILT_BASE_URL =
+  process.env.HIMS_BUILT_BASE_URL ?? `http://localhost:${HIMS_BUILT_PORT}`;
+
 export default defineConfig({
   testDir: "./e2e",
   timeout: 90_000,
@@ -15,6 +27,19 @@ export default defineConfig({
     trace: "retain-on-failure",
     actionTimeout: 15_000,
     navigationTimeout: 30_000,
+  },
+  // Build + serve the production output for the SW spec. `reuseExistingServer`
+  // is on so a contributor running the suite locally can pre-build once and
+  // skip the rebuild on subsequent runs by leaving `vite preview` open in
+  // another terminal; CI has nothing pre-running, so playwright will do the
+  // build itself (~30–60s, well under the 180s timeout).
+  webServer: {
+    command: `pnpm run build && PORT=${HIMS_BUILT_PORT} pnpm run serve`,
+    url: `${HIMS_BUILT_BASE_URL}/`,
+    reuseExistingServer: true,
+    timeout: 180_000,
+    stdout: "pipe",
+    stderr: "pipe",
   },
   projects: [
     {
