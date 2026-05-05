@@ -348,7 +348,15 @@ export function MobileDocScanner({
       </Button>
 
       <Dialog open={open} onOpenChange={handleDialogChange}>
-        <DialogContent className="sm:max-w-md p-0 overflow-hidden">
+        <DialogContent
+          className="sm:max-w-md p-0 overflow-hidden"
+          onEscapeKeyDown={(e) => {
+            if (cropping) {
+              e.preventDefault();
+              cancelCrop();
+            }
+          }}
+        >
           <DialogHeader className="px-4 pt-4 pb-2">
             <DialogTitle className="flex items-center gap-2 text-sm">
               <Camera className="h-4 w-4" />
@@ -432,7 +440,7 @@ export function MobileDocScanner({
                           role="button"
                           tabIndex={0}
                           aria-label={`Move crop area. Currently ${Math.round(cropBox.w)} by ${Math.round(cropBox.h)} pixels at ${Math.round(cropBox.x)}, ${Math.round(cropBox.y)}.`}
-                          aria-keyshortcuts="ArrowUp ArrowDown ArrowLeft ArrowRight Shift+ArrowUp Shift+ArrowDown Shift+ArrowLeft Shift+ArrowRight"
+                          aria-keyshortcuts="ArrowUp ArrowDown ArrowLeft ArrowRight Shift+ArrowUp Shift+ArrowDown Shift+ArrowLeft Shift+ArrowRight Escape"
                           data-testid="crop-handle-move"
                           className="absolute inset-0 cursor-move focus:outline-none focus-visible:ring-2 focus-visible:ring-yellow-300 focus-visible:ring-offset-1"
                           onPointerDown={(e) => handleCropPointerDown(e, "move")}
@@ -444,7 +452,7 @@ export function MobileDocScanner({
                           role="button"
                           tabIndex={0}
                           aria-label="Resize crop from top-left corner"
-                          aria-keyshortcuts="ArrowUp ArrowDown ArrowLeft ArrowRight Shift+ArrowUp Shift+ArrowDown Shift+ArrowLeft Shift+ArrowRight"
+                          aria-keyshortcuts="ArrowUp ArrowDown ArrowLeft ArrowRight Shift+ArrowUp Shift+ArrowDown Shift+ArrowLeft Shift+ArrowRight Escape"
                           data-testid="crop-handle-tl"
                           className="absolute -top-2 -left-2 w-5 h-5 bg-blue-500 rounded-full cursor-nw-resize focus:outline-none focus-visible:ring-2 focus-visible:ring-yellow-300 focus-visible:ring-offset-1"
                           onPointerDown={(e) => handleCropPointerDown(e, "tl")}
@@ -454,7 +462,7 @@ export function MobileDocScanner({
                           role="button"
                           tabIndex={0}
                           aria-label="Resize crop from top-right corner"
-                          aria-keyshortcuts="ArrowUp ArrowDown ArrowLeft ArrowRight Shift+ArrowUp Shift+ArrowDown Shift+ArrowLeft Shift+ArrowRight"
+                          aria-keyshortcuts="ArrowUp ArrowDown ArrowLeft ArrowRight Shift+ArrowUp Shift+ArrowDown Shift+ArrowLeft Shift+ArrowRight Escape"
                           data-testid="crop-handle-tr"
                           className="absolute -top-2 -right-2 w-5 h-5 bg-blue-500 rounded-full cursor-ne-resize focus:outline-none focus-visible:ring-2 focus-visible:ring-yellow-300 focus-visible:ring-offset-1"
                           onPointerDown={(e) => handleCropPointerDown(e, "tr")}
@@ -464,7 +472,7 @@ export function MobileDocScanner({
                           role="button"
                           tabIndex={0}
                           aria-label="Resize crop from bottom-left corner"
-                          aria-keyshortcuts="ArrowUp ArrowDown ArrowLeft ArrowRight Shift+ArrowUp Shift+ArrowDown Shift+ArrowLeft Shift+ArrowRight"
+                          aria-keyshortcuts="ArrowUp ArrowDown ArrowLeft ArrowRight Shift+ArrowUp Shift+ArrowDown Shift+ArrowLeft Shift+ArrowRight Escape"
                           data-testid="crop-handle-bl"
                           className="absolute -bottom-2 -left-2 w-5 h-5 bg-blue-500 rounded-full cursor-sw-resize focus:outline-none focus-visible:ring-2 focus-visible:ring-yellow-300 focus-visible:ring-offset-1"
                           onPointerDown={(e) => handleCropPointerDown(e, "bl")}
@@ -474,7 +482,7 @@ export function MobileDocScanner({
                           role="button"
                           tabIndex={0}
                           aria-label="Resize crop from bottom-right corner"
-                          aria-keyshortcuts="ArrowUp ArrowDown ArrowLeft ArrowRight Shift+ArrowUp Shift+ArrowDown Shift+ArrowLeft Shift+ArrowRight"
+                          aria-keyshortcuts="ArrowUp ArrowDown ArrowLeft ArrowRight Shift+ArrowUp Shift+ArrowDown Shift+ArrowLeft Shift+ArrowRight Escape"
                           data-testid="crop-handle-br"
                           className="absolute -bottom-2 -right-2 w-5 h-5 bg-blue-500 rounded-full cursor-se-resize focus:outline-none focus-visible:ring-2 focus-visible:ring-yellow-300 focus-visible:ring-offset-1"
                           onPointerDown={(e) => handleCropPointerDown(e, "br")}
