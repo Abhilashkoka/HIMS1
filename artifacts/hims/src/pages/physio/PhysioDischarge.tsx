@@ -3,6 +3,7 @@ import { useParams, useLocation } from "wouter";
 import { ArrowLeft, FileSignature, Sparkles, CheckCircle2, Lock, Download, Mail } from "lucide-react";
 import {
   physioApi,
+  describePhysioSaveError,
   type PhysioDischargeAssessment,
   type PhysioEpisode,
   type PhysioSession,
@@ -345,7 +346,7 @@ export default function PhysioDischarge() {
       } else if (err?.body?.code === "DISCHARGE_LOCKED") {
         toast({ title: "Locked", description: "Discharge letter has been sent — record is immutable.", variant: "destructive" });
       } else {
-        toast({ title: "Save failed", description: err.message, variant: "destructive" });
+        toast({ title: "Save failed", description: describePhysioSaveError(err), variant: "destructive" });
       }
     } finally {
       setSaving(false);

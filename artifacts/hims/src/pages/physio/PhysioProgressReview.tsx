@@ -3,6 +3,7 @@ import { useParams, useLocation } from "wouter";
 import { ArrowLeft, Sparkles, AlertTriangle, CheckCircle2 } from "lucide-react";
 import {
   physioApi,
+  describePhysioSaveError,
   type PhysioProgressReview,
   type PhysioSession,
   type PhysioOutcomeScore,
@@ -405,7 +406,7 @@ export default function PhysioProgressReview() {
         setLocation(`/physio/episodes/${episodeId}/progress/${r.id}`);
       }
     } catch (e) {
-      toast({ title: "Save failed", description: (e as Error).message, variant: "destructive" });
+      toast({ title: "Save failed", description: describePhysioSaveError(e), variant: "destructive" });
     } finally {
       setSaving(false);
     }

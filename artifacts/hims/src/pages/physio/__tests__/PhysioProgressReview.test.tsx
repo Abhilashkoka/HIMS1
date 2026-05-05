@@ -49,9 +49,15 @@ const { api } = vi.hoisted(() => ({
     updateReview: vi.fn(),
   },
 }));
-vi.mock("@/lib/physio-api", () => ({
-  physioApi: api,
-}));
+vi.mock("@/lib/physio-api", async () => {
+  const actual = await vi.importActual<typeof import("@/lib/physio-api")>(
+    "@/lib/physio-api",
+  );
+  return {
+    ...actual,
+    physioApi: api,
+  };
+});
 
 import PhysioProgressReview from "../PhysioProgressReview";
 
@@ -229,6 +235,41 @@ describe("Task #1069: <PhysioProgressReview /> — update flow", () => {
     expect(setLocationSpy).not.toHaveBeenCalled();
     // Server-computed field never sent on the create endpoint either.
     expect(api.createReview).not.toHaveBeenCalled();
+  });
+});
+
+describe("Task #1084: <PhysioProgressReview /> — INVALID_BODY surfacing", () => {
+  it("toast description names the offending field when the server returns INVALID_BODY", async () => {
+    api.createReview.mockRejectedValue(
+      Object.assign(new Error("INVALID_BODY: 400 Bad Request"), {
+        status: 400,
+        body: {
+          code: "INVALID_BODY",
+          details: {
+            _errors: [],
+            sessionsSinceLast: { _errors: ["Unrecognized key"] },
+          },
+        },
+      }),
+    );
+
+    render(<PhysioProgressReview />);
+    await waitFor(() =>
+      expect(screen.getByTestId("input-physio-review-sessions-since"))
+        .toHaveTextContent("2"),
+    );
+
+    fireEvent.click(screen.getByTestId("button-physio-review-save"));
+
+    await waitFor(() => {
+      expect(toastSpy).toHaveBeenCalledWith(
+        expect.objectContaining({
+          title: "Save failed",
+          variant: "destructive",
+          description: expect.stringContaining("sessionsSinceLast"),
+        }),
+      );
+    });
   });
 });
 

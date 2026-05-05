@@ -49,9 +49,10 @@ const { api } = vi.hoisted(() => ({
   },
 }));
 // Preserve the real helpers (resolveEnabledInstruments,
-// unionEnabledInstruments, INSTRUMENT_ALIASES) so the component
-// can still resolve admin-configured instrument scopes — only
-// the network-facing physioApi is stubbed.
+// unionEnabledInstruments, INSTRUMENT_ALIASES, describePhysioSaveError)
+// so the component can still resolve admin-configured instrument scopes
+// and format INVALID_BODY save errors — only the network-facing
+// physioApi is stubbed.
 vi.mock("@/lib/physio-api", async () => {
   const actual = await vi.importActual<typeof import("@/lib/physio-api")>(
     "@/lib/physio-api",
@@ -190,6 +191,41 @@ describe("Task #1069: <PhysioOutcomeTracker /> — update flow", () => {
     expect(body).not.toHaveProperty("mcidAchieved");
     expect(body).not.toHaveProperty("percentageScore");
     expect(api.createOutcome).not.toHaveBeenCalled();
+  });
+});
+
+describe("Task #1084: <PhysioOutcomeTracker /> — INVALID_BODY surfacing", () => {
+  it("toast description names the offending field when the server returns INVALID_BODY", async () => {
+    api.createOutcome.mockRejectedValue(
+      Object.assign(new Error("INVALID_BODY: 400 Bad Request"), {
+        status: 400,
+        body: {
+          code: "INVALID_BODY",
+          details: {
+            _errors: [],
+            mcidAchieved: { _errors: ["Unrecognized key"] },
+          },
+        },
+      }),
+    );
+
+    render(<PhysioOutcomeTracker />);
+    await screen.findByTestId(`row-physio-outcome-${EXISTING_SCORE.id}`);
+    fireEvent.click(screen.getByTestId("button-physio-outcome-new"));
+    fireEvent.change(screen.getByTestId("input-physio-outcome-raw"), {
+      target: { value: "4" },
+    });
+    fireEvent.click(screen.getByTestId("button-physio-outcome-save"));
+
+    await waitFor(() => {
+      expect(toastSpy).toHaveBeenCalledWith(
+        expect.objectContaining({
+          title: "Save failed",
+          variant: "destructive",
+          description: expect.stringContaining("mcidAchieved"),
+        }),
+      );
+    });
   });
 });
 

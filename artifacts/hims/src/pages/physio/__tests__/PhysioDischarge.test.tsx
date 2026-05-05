@@ -47,9 +47,15 @@ const { api } = vi.hoisted(() => ({
     ai: vi.fn(),
   },
 }));
-vi.mock("@/lib/physio-api", () => ({
-  physioApi: api,
-}));
+vi.mock("@/lib/physio-api", async () => {
+  const actual = await vi.importActual<typeof import("@/lib/physio-api")>(
+    "@/lib/physio-api",
+  );
+  return {
+    ...actual,
+    physioApi: api,
+  };
+});
 
 import PhysioDischarge from "../PhysioDischarge";
 
@@ -255,6 +261,39 @@ describe("Task #1069: <PhysioDischarge /> — 409 conflict handling", () => {
     });
     // Initial load only; we do not refetch on a LOCKED conflict.
     expect(api.getDischarge).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe("Task #1084: <PhysioDischarge /> — INVALID_BODY surfacing", () => {
+  it("toast description names the offending field when the server returns INVALID_BODY", async () => {
+    api.getDischarge.mockResolvedValue({ discharge: null });
+    api.createDischarge.mockRejectedValue(
+      Object.assign(new Error("INVALID_BODY: 400 Bad Request"), {
+        status: 400,
+        body: {
+          code: "INVALID_BODY",
+          details: {
+            _errors: [],
+            aiDischargeSummary: { _errors: ["Unrecognized key"] },
+          },
+        },
+      }),
+    );
+
+    render(<PhysioDischarge />);
+    await screen.findByTestId("select-physio-discharge-reason");
+
+    fireEvent.click(screen.getByTestId("button-physio-discharge-save"));
+
+    await waitFor(() => {
+      expect(toastSpy).toHaveBeenCalledWith(
+        expect.objectContaining({
+          title: "Save failed",
+          variant: "destructive",
+          description: expect.stringContaining("aiDischargeSummary"),
+        }),
+      );
+    });
   });
 });
 

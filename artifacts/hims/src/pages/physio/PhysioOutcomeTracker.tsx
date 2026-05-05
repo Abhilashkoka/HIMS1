@@ -5,6 +5,7 @@ import {
   physioApi,
   resolveEnabledInstruments,
   unionEnabledInstruments,
+  describePhysioSaveError,
   type PhysioOutcomeScore,
   type OutcomeScoreName,
   type OutcomeMeasurementPoint,
@@ -270,7 +271,7 @@ export default function PhysioOutcomeTracker() {
       setForm(emptyForm());
       await reload();
     } catch (e) {
-      toast({ title: "Save failed", description: (e as Error).message, variant: "destructive" });
+      toast({ title: "Save failed", description: describePhysioSaveError(e), variant: "destructive" });
     } finally {
       setBusy(false);
     }

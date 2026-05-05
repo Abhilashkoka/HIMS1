@@ -90,6 +90,57 @@ async function jsonOrThrow<T>(res: Response): Promise<T> {
   return res.json() as Promise<T>;
 }
 
+/**
+ * Walk a zod `error.format()` tree and collect every field path that
+ * has a `_errors` entry. The root-level errors (paths with no key) are
+ * returned as `"(body)"` so the user still sees something useful.
+ */
+function collectInvalidFieldPaths(
+  details: unknown,
+  prefix: string[] = [],
+): string[] {
+  if (!details || typeof details !== "object") return [];
+  const out: string[] = [];
+  const node = details as Record<string, unknown>;
+  const ownErrors = node._errors;
+  if (Array.isArray(ownErrors) && ownErrors.length > 0) {
+    out.push(prefix.length === 0 ? "(body)" : prefix.join("."));
+  }
+  for (const [key, child] of Object.entries(node)) {
+    if (key === "_errors") continue;
+    out.push(...collectInvalidFieldPaths(child, [...prefix, key]));
+  }
+  return out;
+}
+
+/**
+ * Build a human-readable toast description for a save failure. When
+ * the API rejected the payload with `{ code: "INVALID_BODY", details }`,
+ * we surface the offending field path(s) so a clinician (and the next
+ * code reviewer) can see at a glance which field the server choked on
+ * — instead of the bare "400 Bad Request" we used to show.
+ */
+export function describePhysioSaveError(err: unknown): string {
+  const error = err as
+    | (Error & { body?: { code?: string; details?: unknown; message?: string } })
+    | undefined;
+  const body = error?.body;
+  if (body?.code === "INVALID_BODY") {
+    const fields = Array.from(new Set(collectInvalidFieldPaths(body.details)));
+    if (fields.length > 0) {
+      // Cap the list so a giant zod tree doesn't blow up the toast.
+      const shown = fields.slice(0, 5).join(", ");
+      const more = fields.length > 5 ? ` (+${fields.length - 5} more)` : "";
+      return `Server rejected: ${shown}${more}`;
+    }
+    if (typeof body.message === "string" && body.message.length > 0) {
+      return `Server rejected request: ${body.message}`;
+    }
+    return "Server rejected the request body.";
+  }
+  return error?.message ?? "Unknown error";
+}
+
 export const physioApi = {
   // Referrals
   listReferrals: async (params: Record<string, string | number | undefined> = {}) => {
