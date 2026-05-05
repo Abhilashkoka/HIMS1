@@ -31,6 +31,39 @@ const router = Router();
 const ASSESSMENT_TYPES = ["initial", "progress", "discharge"] as const;
 const ONSET_TYPES = ["post_surgical", "traumatic", "insidious", "post_infective", "other"] as const;
 
+// ── bodyChartData (PainMarker[]) contract ────────────────────────
+//
+// The pain-marker shape must round-trip the explicit `side` label
+// added in Task #1189 so reloading an assessment doesn't quietly
+// drop or rederive it. We validate the shape here on the wire so
+// the field is documented and protected by the schema instead of
+// surviving accidentally as an unknown key.
+//
+// Compatibility constraints (Task #1203):
+//   - `side` is OPTIONAL: rows persisted before #1189 don't have
+//     it, and the client (`BodyChartCanvas.ensureSide`) backfills
+//     missing values from the marker coordinate. Saving such a
+//     payload again must not be rejected.
+//   - `.passthrough()` keeps any forward-compatible extra keys
+//     (e.g. future annotation metadata) instead of stripping them,
+//     so a newer client writing through an older server doesn't
+//     silently lose data.
+const PAIN_TYPES = ["sharp", "dull", "burning", "aching", "numbness"] as const;
+const BODY_SIDES = ["left", "right", "midline"] as const;
+
+export const painMarkerSchema = z
+  .object({
+    id: z.string().min(1),
+    x: z.number(),
+    y: z.number(),
+    view: z.enum(["front", "back"]),
+    painType: z.enum(PAIN_TYPES),
+    side: z.enum(BODY_SIDES).optional(),
+  })
+  .passthrough();
+
+export const bodyChartDataSchema = z.array(painMarkerSchema);
+
 function getOrgId(req: any): number {
   const id = Number(req.user?.orgId);
   if (!Number.isFinite(id) || id <= 0) throw Object.assign(new Error("missing orgId"), { status: 401 });
@@ -113,7 +146,7 @@ const createBody = z
     onsetType: z.enum(ONSET_TYPES).optional(),
     durationWeeks: z.number().int().min(0).optional(),
     painScoreNrs: z.number().int().min(0).max(10).optional(),
-    bodyChartData: z.unknown().optional(),
+    bodyChartData: bodyChartDataSchema.optional(),
     aggravatingFactors: z.string().optional(),
     easingFactors: z.string().optional(),
     previousEpisodes: z.boolean().optional(),
@@ -238,7 +271,7 @@ const updateBody = z
     onsetType: z.enum(ONSET_TYPES).nullable().optional(),
     durationWeeks: z.number().int().min(0).nullable().optional(),
     painScoreNrs: z.number().int().min(0).max(10).nullable().optional(),
-    bodyChartData: z.unknown().nullable().optional(),
+    bodyChartData: bodyChartDataSchema.nullable().optional(),
     aggravatingFactors: z.string().nullable().optional(),
     easingFactors: z.string().nullable().optional(),
     previousEpisodes: z.boolean().nullable().optional(),
