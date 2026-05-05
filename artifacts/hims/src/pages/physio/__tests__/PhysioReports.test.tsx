@@ -381,6 +381,59 @@ describe("Task #1095: <PhysioReports /> — chart sections render with the activ
   });
 });
 
+describe("Task #1135: <PhysioReports /> — IPD rehab subtitle reflects the picker's window", () => {
+  // Task #1124 made `/api/physio/reports/ipd-rehab` echo back `period`
+  // and surfaced it as a subtitle on the IPD section header so users
+  // can tell at a glance what window the bars actually cover. Without
+  // a component-level assertion, a future refactor of the `Section`
+  // wrapper or `formatPeriodLabel` helper could silently drop the
+  // label and we'd be back to "the bars look mysterious".
+  it("renders the IPD section subtitle with the IPD endpoint's echoed period on first mount", async () => {
+    render(<PhysioReports />);
+    await screen.findByTestId("chart-physio-ipd");
+
+    // The IPD mock returns SUMMARY.period (Apr 1 – May 1, 2026), and
+    // `formatPeriodLabel` collapses the year on the from-side when the
+    // window stays inside one calendar year. Match the month/day
+    // labels rather than the entire string so we don't get tripped up
+    // by the unicode en-dash separator the helper inserts.
+    const subtitle = screen.getByTestId("section-ipd-rehab-period");
+    expect(subtitle).toBeInTheDocument();
+    expect(subtitle).toHaveTextContent("Apr 1");
+    expect(subtitle).toHaveTextContent("May 1, 2026");
+  });
+
+  it("updates the IPD section subtitle when the date-range picker changes", async () => {
+    // Echo the picker's period back from the IPD endpoint — the page
+    // renders the subtitle from `ipd.data.period`, so without an
+    // echo the label would freeze on whatever the first mock returned
+    // even after the picker fans the new window out to every endpoint.
+    api.reportIpdRehab.mockReset();
+    api.reportIpdRehab.mockImplementation((p: { from: string; to: string }) =>
+      Promise.resolve({ ...IPD, period: p }),
+    );
+
+    render(<PhysioReports />);
+    await screen.findByTestId("chart-physio-ipd");
+
+    fireEvent.change(screen.getByTestId("input-physio-reports-from"), {
+      target: { value: "2026-01-01" },
+    });
+    fireEvent.change(screen.getByTestId("input-physio-reports-to"), {
+      target: { value: "2026-02-15" },
+    });
+
+    // Once the IPD endpoint resolves with the picker's new window the
+    // subtitle must reflect "Jan 1 – Feb 15, 2026" — the year stays
+    // collapsed on the from-side because both endpoints fall in 2026.
+    await waitFor(() => {
+      const subtitle = screen.getByTestId("section-ipd-rehab-period");
+      expect(subtitle).toHaveTextContent("Jan 1");
+      expect(subtitle).toHaveTextContent("Feb 15, 2026");
+    });
+  });
+});
+
 describe("Task #1112: <PhysioReports /> — one failing report does not blank the page", () => {
   it("renders the failed section's *-error testid while every other section keeps mounting", async () => {
     // Reject only the HEP compliance fetch; the page header explicitly
