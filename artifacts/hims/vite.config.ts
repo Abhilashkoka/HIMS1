@@ -129,6 +129,14 @@ export default defineConfig({
     // Task #1142 — with everything lazy + vendor splitting below, no
     // chunk should approach 1 MiB. If one ever does, the warning
     // surfaces it again so we can decide whether to split further.
+    //
+    // Task #1206 — the warning is also enforced as a hard build
+    // failure by `scripts/check-chunk-budget.mjs`, which runs at the
+    // end of `pnpm --filter @workspace/hims run build` and fails the
+    // build when any single chunk exceeds the per-chunk budget
+    // (currently 1 MB raw / 350 KB gzipped). Bump that script's
+    // RAW_BUDGET_BYTES / GZIP_BUDGET_BYTES (or add an ALLOWLIST
+    // entry) if a legitimate change pushes a chunk over.
     chunkSizeWarningLimit: 1000,
     rollupOptions: {
       output: {
