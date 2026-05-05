@@ -30,6 +30,7 @@ import { requireAuth } from "../../middleware/auth";
 import { requireRbac } from "../../middleware/require-permission";
 import { ensurePhysioTables } from "../../services/physio/bootstrap";
 import { branchScopeWhere, resolveRequestBranchScope } from "../../lib/branch-scope";
+import { signHepToken } from "../physio-public";
 
 const router = Router();
 
@@ -315,6 +316,46 @@ router.put(
     } catch (err) {
       req.log?.error?.({ err }, "physio hep update failed");
       res.status(500).json({ code: "PHYSIO_HEP_UPDATE_FAILED" });
+    }
+  },
+);
+
+// ── GET /hep/:id/portal-link ─────────────────────────────────────
+// Mints (or rather, deterministically derives) the patient portal
+// token for the given HEP. The token format is `<hepId>.<hex32>`
+// where hex32 is HMAC_SHA256(SESSION_SECRET, "physio-hep:<hepId>").
+// Therapists call this from the HEP Builder to copy a patient link
+// for WhatsApp/SMS distribution. Same auth/RBAC rules as `send`.
+router.get(
+  "/physio/hep/:id/portal-link",
+  requireAuth,
+  requireRbac("physio", "physio_hep", null, "edit"),
+  async (req, res) => {
+    try {
+      await ensurePhysioTables();
+      const orgId = getOrgId(req);
+      const id = Number(req.params.id);
+      if (!Number.isFinite(id) || id <= 0) { res.status(400).json({ code: "INVALID_ID" }); return; }
+      const [existing] = await db
+        .select({
+          id: physioHepProgramsTable.id,
+          episodeId: physioHepProgramsTable.episodeId,
+        })
+        .from(physioHepProgramsTable)
+        .where(
+          and(
+            eq(physioHepProgramsTable.id, id),
+            eq(physioHepProgramsTable.orgId, orgId),
+          ),
+        )
+        .limit(1);
+      if (!existing) { res.status(404).json({ code: "NOT_FOUND" }); return; }
+      const ep = await loadVisibleEpisode(req, existing.episodeId);
+      if (!ep) { res.status(404).json({ code: "NOT_FOUND" }); return; }
+      res.json({ token: signHepToken(id) });
+    } catch (err) {
+      req.log?.error?.({ err }, "physio hep portal-link failed");
+      res.status(500).json({ code: "PHYSIO_HEP_PORTAL_LINK_FAILED" });
     }
   },
 );

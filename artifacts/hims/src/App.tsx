@@ -55,6 +55,10 @@ import PhysioProgressReview from "@/pages/physio/PhysioProgressReview";
 import PhysioOutcomeTracker from "@/pages/physio/PhysioOutcomeTracker";
 import PhysioDischarge from "@/pages/physio/PhysioDischarge";
 import PhysioIpdOrders from "@/pages/physio/PhysioIpdOrders";
+import PhysioExerciseLibrary from "@/pages/physio/PhysioExerciseLibrary";
+import PhysioHepBuilder from "@/pages/physio/PhysioHepBuilder";
+import PatientHepPortal from "@/pages/physio/PatientHepPortal";
+import PatientProgressView from "@/pages/physio/PatientProgressView";
 import MchDashboard from "@/pages/mch/MchDashboard";
 import MchCouples from "@/pages/mch/MchCouples";
 import MchFertilityCycles from "@/pages/mch/MchFertilityCycles";
@@ -223,8 +227,11 @@ function ProtectedRoutes() {
             <Route path="/physio/episodes/:episodeId/outcomes" component={PhysioOutcomeTracker} />
             <Route path="/physio/episodes/:episodeId/discharge/new" component={PhysioDischarge} />
             <Route path="/physio/episodes/:episodeId/discharge/:dischargeId" component={PhysioDischarge} />
+            <Route path="/physio/episodes/:episodeId/hep/new" component={PhysioHepBuilder} />
+            <Route path="/physio/episodes/:episodeId/hep/:hepId" component={PhysioHepBuilder} />
             <Route path="/physio/episodes/:id" component={PhysioEpisodeDetail} />
             <Route path="/physio/ipd-orders" component={PhysioIpdOrders} />
+            <Route path="/physio/library" component={PhysioExerciseLibrary} />
             <Route path="/physio/reports" component={PhysioReports} />
             <Route path="/mch" component={MchDashboard} />
             <Route path="/mch/couples" component={MchCouples} />
@@ -295,6 +302,9 @@ function AppRoutes() {
       <Route path="/vc/waiting-room/:token" component={VcWaitingRoomLanding} />
       <Route path="/vc/feedback/:token" component={VcFeedbackForm} />
       <Route path="/vc/hr/:companyToken" component={VcHrPortal} />
+      {/* Physio patient portal (Task #1009). Token-gated, no auth. */}
+      <Route path="/physio/portal/hep/:token" component={PatientHepPortal} />
+      <Route path="/physio/portal/progress/:token" component={PatientProgressView} />
       <Route>
         <ProtectedRoutes />
       </Route>

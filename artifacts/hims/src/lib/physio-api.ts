@@ -301,6 +301,14 @@ export const physioApi = {
         body: JSON.stringify(body),
       }),
     ),
+  updateHep: async (id: number, body: Record<string, unknown>) =>
+    jsonOrThrow<PhysioHep>(
+      await authFetch(`/api/physio/hep/${id}`, {
+        method: "PUT",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify(body),
+      }),
+    ),
   sendHep: async (id: number) =>
     jsonOrThrow<PhysioHep>(
       await authFetch(`/api/physio/hep/${id}/send`, { method: "POST" }),
@@ -397,6 +405,18 @@ export const physioApi = {
         body: JSON.stringify(body),
       }),
     ),
+  updateLibraryExercise: async (id: number, body: Record<string, unknown>) =>
+    jsonOrThrow<PhysioExerciseLibrary>(
+      await authFetch(`/api/physio/library/exercises/${id}`, {
+        method: "PUT",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify(body),
+      }),
+    ),
+  deleteLibraryExercise: async (id: number) => {
+    const res = await authFetch(`/api/physio/library/exercises/${id}`, { method: "DELETE" });
+    if (!res.ok && res.status !== 204) throw new Error(`HTTP_${res.status}`);
+  },
   listProtocols: async () =>
     jsonOrThrow<{ protocols: PhysioRehabProtocol[] }>(
       await authFetch(`/api/physio/library/protocols`),

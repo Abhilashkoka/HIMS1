@@ -101,6 +101,7 @@ import moduleTogglesRouter from "./module-toggles";
 import vcRouter from "./vc";
 import vcPublicRouter from "./vc-public";
 import vcPortalAuthPublicRouter from "./vc-portal-auth-public";
+import physioPublicRouter from "./physio-public";
 import physioRouter, { physioSettingsRouter } from "./physio";
 import mchRouter, { mchSettingsRouter } from "./mch";
 import { moduleGate } from "../middleware/module-gate";
@@ -127,6 +128,11 @@ router.use(paymentsRouter);
 // can NOT be used to side-step `vcFeatureGuard`.
 router.use(vcPublicRouter);
 router.use(vcPortalAuthPublicRouter);
+
+// Physio public patient portal (Task #1009). Same pattern as the VC
+// portal: mounted BEFORE staff auth, every route gated by an HMAC
+// token derived from the HEP id.
+router.use(physioPublicRouter);
 
 router.use(authRouter);
 router.use(adminRouter);
