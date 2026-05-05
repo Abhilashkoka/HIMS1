@@ -1,33 +1,55 @@
-import { useEffect, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { Link } from "wouter";
-import { Activity, ClipboardList, Folder, ArrowRight, BarChart3 } from "lucide-react";
-import { physioApi, type PhysioReferral, type PhysioReportSummary } from "@/lib/physio-api";
+import { Activity, ClipboardList, Folder, ArrowRight, BarChart3, Clock } from "lucide-react";
+import {
+  physioApi,
+  type PhysioAppointment,
+  type PhysioReferral,
+  type PhysioReportSummary,
+} from "@/lib/physio-api";
 import { PhysioSubNav } from "./components/PhysioSubNav";
 
 /**
  * Physio dashboard — landing page for the Physiotherapy & Rehab module.
  * Shows the triaged referral queue + quick links to the main lists.
  */
+function isoDate(d: Date): string {
+  return d.toISOString().slice(0, 10);
+}
+
+function fmtShortTime(t: string | null): string {
+  if (!t) return "—";
+  const m = t.match(/^(\d{2}):(\d{2})/);
+  return m ? `${m[1]}:${m[2]}` : t;
+}
+
 export default function PhysioDashboard() {
+  const today = isoDate(new Date());
   const [queue, setQueue] = useState<PhysioReferral[]>([]);
   const [summary, setSummary] = useState<PhysioReportSummary | null>(null);
+  const [todaysAppts, setTodaysAppts] = useState<PhysioAppointment[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
+  const [showLate, setShowLate] = useState(false);
 
   useEffect(() => {
     let cancelled = false;
     (async () => {
       try {
-        // Fire both in parallel — KPI bar is a "best effort" addition;
-        // a failure there must not blank the queue list.
-        const [r, sRes] = await Promise.allSettled([
+        // Task #1125 — also fetch today's appointments so we can roll up
+        // late check-ins (any row where `lateByMinutes > 0`) into the
+        // KPI bar and a drill-down list. The fetch is wrapped in
+        // `allSettled` so a failure here cannot blank the queue.
+        const [r, sRes, aRes] = await Promise.allSettled([
           physioApi.queueReferrals(),
           physioApi.reportSummary(),
+          physioApi.listAppointments({ from: today, to: today, limit: 500 }),
         ]);
         if (cancelled) return;
         if (r.status === "fulfilled") setQueue(r.value.referrals);
         else setError((r.reason as Error).message);
         if (sRes.status === "fulfilled") setSummary(sRes.value);
+        if (aRes.status === "fulfilled") setTodaysAppts(aRes.value.appointments);
       } finally {
         if (!cancelled) setLoading(false);
       }
@@ -35,7 +57,24 @@ export default function PhysioDashboard() {
     return () => {
       cancelled = true;
     };
-  }, []);
+  }, [today]);
+
+  // Source of truth matches the schedule row badge — the appointments
+  // route stamps `lateByMinutes` from `physio_appointments.late_by_minutes`
+  // (see `routes/physio/sessions.ts`), so filtering on `> 0` here gives
+  // the same set the schedule highlights.
+  const lateAppointments = useMemo(
+    () =>
+      todaysAppts
+        .filter((a) => a.lateByMinutes != null && a.lateByMinutes > 0)
+        .sort((a, b) => a.startTime.localeCompare(b.startTime)),
+    [todaysAppts],
+  );
+  const lateCount = lateAppointments.length;
+  const totalLateMinutes = useMemo(
+    () => lateAppointments.reduce((acc, a) => acc + (a.lateByMinutes ?? 0), 0),
+    [lateAppointments],
+  );
 
   return (
     <div className="p-6 max-w-6xl mx-auto" data-testid="page-physio-dashboard">
@@ -51,13 +90,87 @@ export default function PhysioDashboard() {
       </p>
 
       {summary ? (
-        <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 mb-6" data-testid="row-physio-dashboard-kpis">
+        <div className="grid grid-cols-2 sm:grid-cols-5 gap-3 mb-6" data-testid="row-physio-dashboard-kpis">
           <DashKpi label="Active episodes" value={summary.episodes.active} testid="kpi-physio-dashboard-episodes-active" />
           <DashKpi label="Pending referrals" value={summary.referrals.pending} testid="kpi-physio-dashboard-referrals-pending" />
           <DashKpi label="Attendance" value={`${summary.sessions.attendanceRate}%`} testid="kpi-physio-dashboard-attendance" />
           <DashKpi label="Avg pain" value={summary.sessions.avgPainScore} testid="kpi-physio-dashboard-avg-pain" />
+          <LateCheckinsKpi
+            count={lateCount}
+            totalMinutes={totalLateMinutes}
+            expanded={showLate}
+            onToggle={() => setShowLate((v) => !v)}
+          />
         </div>
       ) : null}
+
+      {showLate && (
+        <div
+          id="panel-physio-dashboard-late-checkins"
+          className="rounded-md border bg-card mb-6"
+          data-testid="panel-physio-dashboard-late-checkins"
+        >
+          <div className="px-4 py-3 border-b flex items-center gap-2">
+            <Clock className="h-4 w-4 text-amber-600" />
+            <h2 className="text-sm font-medium">Late check-ins today</h2>
+            <span className="text-xs text-muted-foreground">
+              {lateCount === 0
+                ? "No late arrivals"
+                : `${lateCount} patient${lateCount === 1 ? "" : "s"} · ${totalLateMinutes} min total`}
+            </span>
+            <Link href="/physio/schedule">
+              <a
+                className="ml-auto text-xs text-emerald-700 hover:underline"
+                data-testid="link-physio-dashboard-late-schedule"
+              >
+                Open schedule
+              </a>
+            </Link>
+          </div>
+          {lateCount === 0 ? (
+            <div
+              className="p-6 text-sm text-muted-foreground"
+              data-testid="text-physio-dashboard-late-empty"
+            >
+              No late check-ins recorded for {today}.
+            </div>
+          ) : (
+            <div className="overflow-x-auto">
+              <table className="w-full text-sm" data-testid="table-physio-dashboard-late">
+                <thead className="bg-muted/40 text-left text-xs uppercase tracking-wide">
+                  <tr>
+                    <th className="px-4 py-2 w-24">Time</th>
+                    <th className="px-4 py-2">Patient</th>
+                    <th className="px-4 py-2">Therapist</th>
+                    <th className="px-4 py-2 text-right w-32">Minutes late</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {lateAppointments.map((a) => (
+                    <tr
+                      key={a.id}
+                      className="border-t"
+                      data-testid={`row-physio-dashboard-late-${a.id}`}
+                    >
+                      <td className="px-4 py-2 font-mono text-xs">{fmtShortTime(a.startTime)}</td>
+                      <td className="px-4 py-2">#{a.patientId}</td>
+                      <td className="px-4 py-2">{a.physioId ? `#${a.physioId}` : "—"}</td>
+                      <td className="px-4 py-2 text-right">
+                        <span
+                          className="px-2 py-0.5 rounded text-xs bg-amber-100 text-amber-800"
+                          data-testid={`badge-physio-dashboard-late-${a.id}`}
+                        >
+                          +{a.lateByMinutes}m
+                        </span>
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          )}
+        </div>
+      )}
 
       <div className="grid sm:grid-cols-3 gap-3 mb-6">
         <Link href="/physio/referrals">
@@ -147,5 +260,48 @@ function DashKpi({ label, value, testid }: { label: string; value: number | stri
       <div className="text-xs uppercase tracking-wide text-muted-foreground">{label}</div>
       <div className="mt-0.5 text-xl font-semibold">{value}</div>
     </div>
+  );
+}
+
+/**
+ * Task #1125 — late check-ins KPI tile. Doubles as the toggle for the
+ * drill-down list below the KPI row, so a receptionist or therapist
+ * lead can see the count at a glance and immediately drill into who
+ * was late by how many minutes.
+ */
+function LateCheckinsKpi({
+  count,
+  totalMinutes,
+  expanded,
+  onToggle,
+}: {
+  count: number;
+  totalMinutes: number;
+  expanded: boolean;
+  onToggle: () => void;
+}) {
+  const isLate = count > 0;
+  return (
+    <button
+      type="button"
+      onClick={onToggle}
+      aria-expanded={expanded}
+      aria-controls="panel-physio-dashboard-late-checkins"
+      data-testid="kpi-physio-dashboard-late-checkins"
+      className={
+        "rounded-md border bg-card p-3 text-left transition-colors hover:bg-accent " +
+        (expanded ? "ring-2 ring-amber-300" : "")
+      }
+    >
+      <div className="text-xs uppercase tracking-wide text-muted-foreground flex items-center gap-1">
+        <Clock className="h-3 w-3" /> Late check-ins
+      </div>
+      <div className={"mt-0.5 text-xl font-semibold " + (isLate ? "text-amber-700" : "")}>
+        {count}
+      </div>
+      <div className="text-[10px] text-muted-foreground">
+        {isLate ? `${totalMinutes} min total today` : "On time today"}
+      </div>
+    </button>
   );
 }
