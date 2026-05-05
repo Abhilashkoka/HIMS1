@@ -177,6 +177,31 @@ function copyFor(type: PhysioNotificationType): { subject: string; intro: string
   }
 }
 
+/**
+ * Pull a `[ {label, url} ]`-shaped list out of the payload safely.
+ * Used by the snooze CTA renderer (Task #1157). Anything that doesn't
+ * shape-match is dropped silently rather than throwing — the email
+ * still ships, just without the CTAs.
+ */
+function pickLinkList(
+  payload: Record<string, unknown> | null,
+  key: string,
+): Array<{ label: string; url: string }> {
+  if (!payload) return [];
+  const v = payload[key];
+  if (!Array.isArray(v)) return [];
+  const out: Array<{ label: string; url: string }> = [];
+  for (const it of v) {
+    if (it && typeof it === "object") {
+      const o = it as Record<string, unknown>;
+      const label = typeof o["label"] === "string" ? (o["label"] as string) : null;
+      const url = typeof o["url"] === "string" ? (o["url"] as string) : null;
+      if (label && url) out.push({ label, url });
+    }
+  }
+  return out;
+}
+
 export function renderForRow(row: QueuedRow): RenderedMessage {
   const copy = copyFor(row.notification_type);
   const reason = pickString(row.payload, "reason") ?? row.message ?? null;
@@ -186,6 +211,11 @@ export function renderForRow(row: QueuedRow): RenderedMessage {
   // the relevant page (e.g. the episode's Progress tab). Rendered as
   // a labelled "Open: <url>" line in plaintext and an anchor in HTML.
   const link = pickString(row.payload, "link");
+  // Task #1157 — overdue-review nags carry a list of "Snooze N days"
+  // CTAs in `payload.snoozeLinks`. We render them as a comma-separated
+  // "Snooze: 3 days · 1 week" line in plaintext and as inline buttons
+  // in HTML so a single click parks the nag without opening the app.
+  const snoozeLinks = pickLinkList(row.payload, "snoozeLinks");
   const lines = [
     `Hi,`,
     ``,
@@ -193,6 +223,11 @@ export function renderForRow(row: QueuedRow): RenderedMessage {
     detail ? detail : null,
     reason ? `Reason: ${reason}` : null,
     link ? `Open: ${link}` : null,
+    snoozeLinks.length > 0
+      ? `Snooze this reminder: ${snoozeLinks
+          .map((s) => `${s.label} → ${s.url}`)
+          .join(" · ")}`
+      : null,
     ``,
     `— Your physiotherapy team`,
   ].filter((l): l is string => l !== null);
@@ -201,11 +236,23 @@ export function renderForRow(row: QueuedRow): RenderedMessage {
   const eDetail = detail ? escapeHtml(detail) : null;
   const eReason = reason ? escapeHtml(reason) : null;
   const eLink = link ? escapeHtml(link) : null;
+  const snoozeHtml =
+    snoozeLinks.length > 0
+      ? `<p style="margin-top:12px"><span style="color:#666">Snooze this reminder:</span> ${snoozeLinks
+          .map(
+            (s) =>
+              `<a href="${escapeHtml(s.url)}" style="display:inline-block;margin:0 4px;padding:4px 10px;border:1px solid #ccc;border-radius:4px;text-decoration:none">${escapeHtml(
+                s.label,
+              )}</a>`,
+          )
+          .join(" ")}</p>`
+      : "";
   const html = `<p>Hi,</p>
 <p>${eIntro}</p>
 ${eDetail ? `<p>${eDetail}</p>` : ""}
 ${eReason ? `<p>Reason: ${eReason}</p>` : ""}
 ${eLink ? `<p><a href="${eLink}">Open in HIMS</a></p>` : ""}
+${snoozeHtml}
 <p>— Your physiotherapy team</p>`;
   return { subject: copy.subject, text, html };
 }

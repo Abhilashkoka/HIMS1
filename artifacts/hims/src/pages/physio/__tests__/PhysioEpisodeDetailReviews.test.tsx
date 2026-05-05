@@ -64,6 +64,16 @@ const { api } = vi.hoisted(() => ({
     listDischargeAssessments: vi.fn(),
     listAppointments: vi.fn(),
     rescheduleReview: vi.fn(),
+    // Task #1157 — ReviewsTab now also reads/writes per-(physio,
+    // episode) snooze state. The reload() Promise.all calls
+    // getReviewSnooze; if it's undefined the synchronous TypeError
+    // bypasses the .catch() and the whole reload throws, leaving no
+    // rows mounted.
+    getReviewSnooze: vi.fn().mockResolvedValue({ snooze: null }),
+    snoozeReview: vi.fn().mockResolvedValue({
+      snooze: { snoozedUntil: new Date(Date.now() + 86_400_000).toISOString() },
+    }),
+    clearReviewSnooze: vi.fn().mockResolvedValue({ ok: true }),
   },
 }));
 
@@ -142,6 +152,17 @@ beforeEach(() => {
   api.listOutcomes.mockResolvedValue({ outcomes: [] });
   api.listDischargeAssessments?.mockResolvedValue?.({ discharges: [] });
   api.listAppointments?.mockResolvedValue?.({ appointments: [] });
+  // Task #1157 — ReviewsTab.reload() Promise.all calls
+  // getReviewSnooze. The blanket mockReset() above wipes any
+  // resolved-value defaults set during the api object literal, so we
+  // re-prime here. Without this, the call returns undefined
+  // synchronously and `.catch()` throws, which kills the whole load
+  // and leaves no banners or rows to assert against.
+  api.getReviewSnooze.mockResolvedValue({ snooze: null });
+  api.snoozeReview.mockResolvedValue({
+    snooze: { snoozedUntil: new Date(Date.now() + 86_400_000).toISOString() },
+  });
+  api.clearReviewSnooze.mockResolvedValue({ ok: true });
 });
 
 afterEach(() => {

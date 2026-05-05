@@ -20,7 +20,7 @@
  */
 import { useEffect, useState } from "react";
 import { useParams, useLocation } from "wouter";
-import { Activity, ArrowLeft, CalendarPlus, ExternalLink, FileSignature, FileText, Plus } from "lucide-react";
+import { Activity, ArrowLeft, BellOff, CalendarPlus, ExternalLink, FileSignature, FileText, Plus } from "lucide-react";
 import {
   physioApi,
   type PhysioEpisode,
@@ -532,6 +532,12 @@ function SessionsTab({ episodeId }: { episodeId: number; onChange: () => void })
 }
 
 // ─── Phase 5: Reviews tab ────────────────────────────────────────
+//
+// Task #1157 — clinicians can snooze the J4 `physio_review_due` nag
+// for an individual episode (3 days / 1 week presets). The snooze is
+// surfaced inline on the pending banner. Email CTAs deep-link here
+// with `?tab=reviews&snooze=N`; we honour that exactly once on first
+// render so a single click from the inbox parks the reminder.
 function ReviewsTab({ episodeId }: { episodeId: number }) {
   const { toast } = useToast();
   const [, setLocation] = useLocation();
@@ -540,14 +546,22 @@ function ReviewsTab({ episodeId }: { episodeId: number }) {
   const [loading, setLoading] = useState(true);
   const [rescheduling, setRescheduling] = useState(false);
   const [editingDate, setEditingDate] = useState<string>("");
+  const [snooze, setSnooze] = useState<{
+    snoozedUntil: string;
+  } | null>(null);
+  const [snoozing, setSnoozing] = useState<number | null>(null);
 
   const reload = async () => {
     setLoading(true);
     try {
-      const r = await physioApi.listReviews(episodeId);
+      const [r, s] = await Promise.all([
+        physioApi.listReviews(episodeId),
+        physioApi.getReviewSnooze(episodeId).catch(() => ({ snooze: null })),
+      ]);
       setRows(r.reviews);
       setPending(r.pending ?? null);
       setEditingDate(r.pending?.scheduledDate ?? "");
+      setSnooze(s.snooze ? { snoozedUntil: s.snooze.snoozedUntil } : null);
     } catch (e) {
       toast({ title: "Could not load reviews", description: (e as Error).message, variant: "destructive" });
     } finally {
@@ -555,6 +569,45 @@ function ReviewsTab({ episodeId }: { episodeId: number }) {
     }
   };
   useEffect(() => { void reload(); /* eslint-disable-next-line */ }, [episodeId]);
+
+  // Task #1157 — honour `?snooze=N` deep-link from the email CTA
+  // exactly once. We strip the query param immediately so a refresh
+  // doesn't re-apply the snooze, and we wait for the initial reload
+  // to finish so we don't race with the GET that hydrates `snooze`.
+  useEffect(() => {
+    if (typeof window === "undefined") return;
+    if (loading) return;
+    const url = new URL(window.location.href);
+    const raw = url.searchParams.get("snooze");
+    if (!raw) return;
+    const days = Math.trunc(Number(raw));
+    if (!Number.isFinite(days) || days < 1) {
+      url.searchParams.delete("snooze");
+      window.history.replaceState({}, "", url.toString());
+      return;
+    }
+    url.searchParams.delete("snooze");
+    window.history.replaceState({}, "", url.toString());
+    setSnoozing(days);
+    physioApi
+      .snoozeReview(episodeId, days)
+      .then((r) => {
+        setSnooze({ snoozedUntil: r.snooze.snoozedUntil });
+        toast({
+          title: `Reminder snoozed for ${days} day${days === 1 ? "" : "s"}`,
+          description: `You won't be nudged again until ${new Date(r.snooze.snoozedUntil).toLocaleString()}.`,
+        });
+      })
+      .catch((e) => {
+        toast({
+          title: "Snooze failed",
+          description: (e as Error).message,
+          variant: "destructive",
+        });
+      })
+      .finally(() => setSnoozing(null));
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [loading, episodeId]);
 
   const reschedule = async () => {
     if (!pending || !editingDate || editingDate === pending.scheduledDate) return;
@@ -568,6 +621,35 @@ function ReviewsTab({ episodeId }: { episodeId: number }) {
       toast({ title: "Reschedule failed", description: (e as Error).message, variant: "destructive" });
     } finally {
       setRescheduling(false);
+    }
+  };
+
+  const applySnooze = async (days: number) => {
+    setSnoozing(days);
+    try {
+      const r = await physioApi.snoozeReview(episodeId, days);
+      setSnooze({ snoozedUntil: r.snooze.snoozedUntil });
+      toast({
+        title: `Reminder snoozed for ${days} day${days === 1 ? "" : "s"}`,
+        description: `You won't be nudged again until ${new Date(r.snooze.snoozedUntil).toLocaleString()}.`,
+      });
+    } catch (e) {
+      toast({ title: "Snooze failed", description: (e as Error).message, variant: "destructive" });
+    } finally {
+      setSnoozing(null);
+    }
+  };
+
+  const clearSnooze = async () => {
+    setSnoozing(-1);
+    try {
+      await physioApi.clearReviewSnooze(episodeId);
+      setSnooze(null);
+      toast({ title: "Snooze cleared", description: "Overdue reminders will resume." });
+    } catch (e) {
+      toast({ title: "Could not clear snooze", description: (e as Error).message, variant: "destructive" });
+    } finally {
+      setSnoozing(null);
     }
   };
 
@@ -635,7 +717,7 @@ function ReviewsTab({ episodeId }: { episodeId: number }) {
                   <FileSignature className="h-3 w-3 mr-1" /> Mark complete
                 </Button>
               </div>
-              <div className="mt-2 flex items-center gap-2">
+              <div className="mt-2 flex items-center gap-2 flex-wrap">
                 <Label className="text-xs text-muted-foreground" htmlFor={`reschedule-${pending.id}`}>
                   Reschedule:
                 </Label>
@@ -658,6 +740,54 @@ function ReviewsTab({ episodeId }: { episodeId: number }) {
                 >
                   {rescheduling ? "Saving…" : "Save"}
                 </Button>
+              </div>
+              {/* Task #1157 — snooze controls live next to reschedule.
+                  When an active snooze exists we show the date + an
+                  "Unsnooze" button instead of the snooze presets, so
+                  the clinician sees the current state at a glance. */}
+              <div className="mt-2 flex items-center gap-2 flex-wrap">
+                <BellOff className="h-3 w-3 text-muted-foreground" />
+                {snooze ? (
+                  <>
+                    <span
+                      className="text-xs text-muted-foreground"
+                      data-testid="text-physio-review-snooze-active"
+                    >
+                      Snoozed until {new Date(snooze.snoozedUntil).toLocaleString()}
+                    </span>
+                    <Button
+                      size="sm"
+                      variant="outline"
+                      onClick={() => void clearSnooze()}
+                      disabled={snoozing !== null}
+                      data-testid="button-physio-review-unsnooze"
+                    >
+                      {snoozing === -1 ? "Clearing…" : "Unsnooze"}
+                    </Button>
+                  </>
+                ) : (
+                  <>
+                    <span className="text-xs text-muted-foreground">Snooze reminder:</span>
+                    <Button
+                      size="sm"
+                      variant="outline"
+                      onClick={() => void applySnooze(3)}
+                      disabled={snoozing !== null}
+                      data-testid="button-physio-review-snooze-3d"
+                    >
+                      {snoozing === 3 ? "Saving…" : "3 days"}
+                    </Button>
+                    <Button
+                      size="sm"
+                      variant="outline"
+                      onClick={() => void applySnooze(7)}
+                      disabled={snoozing !== null}
+                      data-testid="button-physio-review-snooze-7d"
+                    >
+                      {snoozing === 7 ? "Saving…" : "1 week"}
+                    </Button>
+                  </>
+                )}
               </div>
             </div>
           )}

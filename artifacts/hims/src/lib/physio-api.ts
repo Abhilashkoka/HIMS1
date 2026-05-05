@@ -372,6 +372,49 @@ export const physioApi = {
       ),
     ),
 
+  // ── Task #1157 — review-due snooze (per physio + episode) ─────
+  // The snooze parks the J4 `physio_review_due` reminder for `days`
+  // calendar days. `getReviewSnooze` returns null when no active
+  // snooze exists (or when one expired and was never replaced).
+  getReviewSnooze: async (episodeId: number) =>
+    jsonOrThrow<{
+      snooze:
+        | {
+            orgId: number;
+            physioId: number;
+            episodeId: number;
+            snoozedUntil: string;
+            reason: string | null;
+            createdAt: string;
+          }
+        | null;
+      allowedDays: number[];
+    }>(await authFetch(`/api/physio/reviews/${episodeId}/snooze`)),
+  snoozeReview: async (episodeId: number, days: number, reason?: string) =>
+    jsonOrThrow<{
+      snooze: {
+        orgId: number;
+        physioId: number;
+        episodeId: number;
+        snoozedUntil: string;
+        reason: string | null;
+        createdAt: string;
+      };
+      allowedDays: number[];
+    }>(
+      await authFetch(`/api/physio/reviews/${episodeId}/snooze`, {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ days, ...(reason ? { reason } : {}) }),
+      }),
+    ),
+  clearReviewSnooze: async (episodeId: number) =>
+    jsonOrThrow<{ ok: true }>(
+      await authFetch(`/api/physio/reviews/${episodeId}/snooze`, {
+        method: "DELETE",
+      }),
+    ),
+
   // ── Phase 6 — HEP ─────────────────────────────────────────────
   listHeps: async (episodeId: number) =>
     jsonOrThrow<{ heps: PhysioHep[] }>(
@@ -1622,5 +1665,24 @@ export const physioNotificationsApi = {
     });
     if (!res.ok) throw new Error(`HTTP ${res.status}`);
     return res.json() as Promise<{ scanned: number; sent: number; failed: number }>;
+  },
+  // Task #1157 — per-physio mute prefs. `mutedTypes` is the full,
+  // exhaustive list of currently-muted notification types — PUT
+  // replaces (not patches) the set so the UI just sends back what
+  // it has on screen. Only `physio_review_due` is currently honoured
+  // by the scheduler, but the storage is type-keyed for growth.
+  async getPreferences(): Promise<{ mutedTypes: string[] }> {
+    const res = await authFetch(`/api/physio/notifications/preferences`);
+    if (!res.ok) throw new Error(`HTTP ${res.status}`);
+    return res.json() as Promise<{ mutedTypes: string[] }>;
+  },
+  async setPreferences(mutedTypes: string[]): Promise<{ mutedTypes: string[] }> {
+    const res = await authFetch(`/api/physio/notifications/preferences`, {
+      method: "PUT",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ mutedTypes }),
+    });
+    if (!res.ok) throw new Error(`HTTP ${res.status}`);
+    return res.json() as Promise<{ mutedTypes: string[] }>;
   },
 };

@@ -1,0 +1,281 @@
+/**
+ * Physio review-due snooze + notification mute service (Task #1157).
+ *
+ * Two related but independent silencing mechanisms backing the J4
+ * `physio_review_due` scheduler:
+ *
+ *   1. **Per-(physio, episode) snooze** — `physio_review_snoozes`.
+ *      A clinician can snooze a single overdue review for "3 days" or
+ *      "1 week" so the daily nag pauses for that episode without
+ *      affecting any of their other caseload. Stored as a single row
+ *      per (org, physio, episode); a fresh snooze upserts on top.
+ *
+ *   2. **Per-physio mute** — `physio_notification_mutes`.
+ *      A blanket "stop sending me physio_review_due reminders" toggle
+ *      surfaced from the physio's notification preferences page. One
+ *      row per (org, physio, notification_type); presence == muted.
+ *
+ * Both are consulted by `runReviewDueCheck` BEFORE we write to
+ * `physio_notifications_log`, so a silenced review is invisible to
+ * the in-app bell, the email dispatcher, AND the dispatcher viewer
+ * (the latter intentionally — silenced reviews should be reflected in
+ * the J4 audit summary, not in the per-channel queue).
+ *
+ * `physio_id` here is `doctors.id` to match the rest of the physio
+ * module (which keys recipients off `e.primary_physio_id` ⇒
+ * `doctors.id`). Auth users acting as physios already use their
+ * `req.user.userId` as a doctor id elsewhere in the app, so the
+ * routes pass `userId` straight through.
+ */
+import { db } from "@workspace/db";
+import { sql } from "drizzle-orm";
+import { ensurePhysioTables } from "./bootstrap";
+import type { PhysioNotificationType } from "./notificationTypes";
+
+/** Maximum snooze window — guard against fat-fingered "30000 days". */
+const MAX_SNOOZE_DAYS = 90;
+
+export interface ReviewSnoozeRow {
+  orgId: number;
+  physioId: number;
+  episodeId: number;
+  snoozedUntil: string; // ISO timestamp
+  reason: string | null;
+  createdAt: string;
+}
+
+function toIso(v: unknown): string {
+  if (v instanceof Date) return v.toISOString();
+  if (typeof v === "string") return v;
+  return new Date().toISOString();
+}
+
+/**
+ * Upsert a (physio, episode) snooze for `days` calendar days from
+ * now. A fresh call replaces the prior `snoozed_until` so a clinician
+ * who snoozed 3 days yesterday can extend to 7 days today without
+ * having to clear first. Throws on invalid input so callers can map
+ * to a 400 — silent clamping would hide bugs in the UI.
+ */
+export async function snoozeReviewForPhysio(opts: {
+  orgId: number;
+  physioId: number;
+  episodeId: number;
+  days: number;
+  reason?: string | null;
+  actingUserId?: number | null;
+}): Promise<ReviewSnoozeRow> {
+  await ensurePhysioTables();
+  const { orgId, physioId, episodeId } = opts;
+  const days = Math.trunc(Number(opts.days));
+  if (!Number.isFinite(days) || days < 1 || days > MAX_SNOOZE_DAYS) {
+    throw Object.assign(
+      new Error(`days must be between 1 and ${MAX_SNOOZE_DAYS}`),
+      { status: 400, code: "INVALID_SNOOZE_DAYS" },
+    );
+  }
+  const reason = opts.reason ? String(opts.reason).slice(0, 40) : null;
+  const actingUserId =
+    typeof opts.actingUserId === "number" && Number.isFinite(opts.actingUserId)
+      ? opts.actingUserId
+      : null;
+
+  const r = await db.execute<{
+    org_id: number;
+    physio_id: number;
+    episode_id: number;
+    snoozed_until: Date | string;
+    reason: string | null;
+    created_at: Date | string;
+  }>(sql`
+    INSERT INTO physio_review_snoozes
+      (org_id, physio_id, episode_id, snoozed_until, reason, created_by)
+    VALUES (
+      ${orgId}, ${physioId}, ${episodeId},
+      NOW() + (${days}::int * INTERVAL '1 day'),
+      ${reason}, ${actingUserId}
+    )
+    ON CONFLICT (org_id, physio_id, episode_id) DO UPDATE
+      SET snoozed_until = EXCLUDED.snoozed_until,
+          reason        = EXCLUDED.reason,
+          created_by    = EXCLUDED.created_by,
+          updated_at    = NOW()
+    RETURNING org_id, physio_id, episode_id, snoozed_until, reason, created_at
+  `);
+  const row = (r as unknown as { rows: Array<Record<string, unknown>> }).rows[0]!;
+  return {
+    orgId: Number(row["org_id"]),
+    physioId: Number(row["physio_id"]),
+    episodeId: Number(row["episode_id"]),
+    snoozedUntil: toIso(row["snoozed_until"]),
+    reason: (row["reason"] as string | null) ?? null,
+    createdAt: toIso(row["created_at"]),
+  };
+}
+
+/** Drop any existing snooze. Idempotent — no-op if no row. */
+export async function clearReviewSnoozeForPhysio(opts: {
+  orgId: number;
+  physioId: number;
+  episodeId: number;
+}): Promise<void> {
+  await ensurePhysioTables();
+  await db.execute(sql`
+    DELETE FROM physio_review_snoozes
+     WHERE org_id = ${opts.orgId}
+       AND physio_id = ${opts.physioId}
+       AND episode_id = ${opts.episodeId}
+  `);
+}
+
+/**
+ * Read the active snooze for a (physio, episode) — returns null if
+ * no row, or if the row exists but `snoozed_until` is already in the
+ * past. We never garbage-collect expired rows; the next snooze on
+ * the same key just upserts on top.
+ */
+export async function getActiveReviewSnooze(opts: {
+  orgId: number;
+  physioId: number;
+  episodeId: number;
+}): Promise<ReviewSnoozeRow | null> {
+  await ensurePhysioTables();
+  const r = await db.execute<{
+    org_id: number;
+    physio_id: number;
+    episode_id: number;
+    snoozed_until: Date | string;
+    reason: string | null;
+    created_at: Date | string;
+  }>(sql`
+    SELECT org_id, physio_id, episode_id, snoozed_until, reason, created_at
+      FROM physio_review_snoozes
+     WHERE org_id = ${opts.orgId}
+       AND physio_id = ${opts.physioId}
+       AND episode_id = ${opts.episodeId}
+       AND snoozed_until > NOW()
+     LIMIT 1
+  `);
+  const row = (r as unknown as { rows: Array<Record<string, unknown>> }).rows[0];
+  if (!row) return null;
+  return {
+    orgId: Number(row["org_id"]),
+    physioId: Number(row["physio_id"]),
+    episodeId: Number(row["episode_id"]),
+    snoozedUntil: toIso(row["snoozed_until"]),
+    reason: (row["reason"] as string | null) ?? null,
+    createdAt: toIso(row["created_at"]),
+  };
+}
+
+/**
+ * Set or unset a per-physio mute for a notification type. Presence
+ * of a row == muted. Only `physio_review_due` is currently consulted
+ * by the scheduler; passing other types is allowed (so the prefs UI
+ * can grow) but they have no scheduler-side effect yet.
+ */
+export async function setNotificationMute(opts: {
+  orgId: number;
+  physioId: number;
+  notificationType: PhysioNotificationType;
+  muted: boolean;
+}): Promise<void> {
+  await ensurePhysioTables();
+  if (opts.muted) {
+    await db.execute(sql`
+      INSERT INTO physio_notification_mutes
+        (org_id, physio_id, notification_type)
+      VALUES (${opts.orgId}, ${opts.physioId}, ${opts.notificationType})
+      ON CONFLICT (org_id, physio_id, notification_type) DO NOTHING
+    `);
+  } else {
+    await db.execute(sql`
+      DELETE FROM physio_notification_mutes
+       WHERE org_id = ${opts.orgId}
+         AND physio_id = ${opts.physioId}
+         AND notification_type = ${opts.notificationType}
+    `);
+  }
+}
+
+/** Boolean check — is this notification type currently muted? */
+export async function isNotificationMuted(opts: {
+  orgId: number;
+  physioId: number;
+  notificationType: PhysioNotificationType;
+}): Promise<boolean> {
+  await ensurePhysioTables();
+  const r = await db.execute<{ n: number }>(sql`
+    SELECT 1 AS n
+      FROM physio_notification_mutes
+     WHERE org_id = ${opts.orgId}
+       AND physio_id = ${opts.physioId}
+       AND notification_type = ${opts.notificationType}
+     LIMIT 1
+  `);
+  const rows = (r as unknown as { rows: Array<{ n: number }> }).rows;
+  return rows.length > 0;
+}
+
+/**
+ * List every notification type the physio currently has muted in
+ * this org. Used by the Settings preferences endpoint and by the
+ * scheduler's batch path (so we can read N mutes in one round-trip
+ * instead of one query per row).
+ */
+export async function getMutedNotificationTypes(opts: {
+  orgId: number;
+  physioId: number;
+}): Promise<PhysioNotificationType[]> {
+  await ensurePhysioTables();
+  const r = await db.execute<{ notification_type: string }>(sql`
+    SELECT notification_type
+      FROM physio_notification_mutes
+     WHERE org_id = ${opts.orgId}
+       AND physio_id = ${opts.physioId}
+     ORDER BY notification_type
+  `);
+  const rows = (r as unknown as { rows: Array<{ notification_type: string }> }).rows;
+  return rows.map((x) => x.notification_type as PhysioNotificationType);
+}
+
+/**
+ * Combined "should we silence this review?" check used by J4. A
+ * review is silenced when EITHER the (physio, episode) snooze is
+ * still active OR the physio has muted this notification type
+ * org-wide. Returns the reason so the audit summary can split
+ * `skippedSnoozed` from `skippedMuted`.
+ */
+export async function getReviewSilenceReason(opts: {
+  orgId: number;
+  physioId: number;
+  episodeId: number;
+  notificationType: PhysioNotificationType;
+}): Promise<"snoozed" | "muted" | null> {
+  // Mute is cheaper (no date compare), so check it first.
+  if (
+    await isNotificationMuted({
+      orgId: opts.orgId,
+      physioId: opts.physioId,
+      notificationType: opts.notificationType,
+    })
+  ) {
+    return "muted";
+  }
+  const snooze = await getActiveReviewSnooze({
+    orgId: opts.orgId,
+    physioId: opts.physioId,
+    episodeId: opts.episodeId,
+  });
+  return snooze ? "snoozed" : null;
+}
+
+/**
+ * Snooze CTA descriptors for the email body. Two presets per the
+ * task spec ("3 days" / "1 week"); the clinician can build a custom
+ * snooze from the UI but the email keeps it simple.
+ */
+export const REVIEW_SNOOZE_PRESETS: { days: number; label: string }[] = [
+  { days: 3, label: "3 days" },
+  { days: 7, label: "1 week" },
+];

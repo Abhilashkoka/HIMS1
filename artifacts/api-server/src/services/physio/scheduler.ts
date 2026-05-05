@@ -55,6 +55,10 @@ import { callPhysioAi } from "./aiService";
 import { fallbackInProc } from "./aiFallback";
 import { getPhysioSettings } from "./settings";
 import { recordPhysioEvent } from "./notificationTypes";
+import {
+  getReviewSilenceReason,
+  REVIEW_SNOOZE_PRESETS,
+} from "./snoozes";
 
 const ONE_HOUR_MS = 60 * 60 * 1000;
 
@@ -625,12 +629,32 @@ async function runReviewDueCheck(orgId: number): Promise<void> {
   let notified = 0;
   let skippedAlreadySent = 0;
   let skippedNoPhysio = 0;
+  let skippedSnoozed = 0;
+  let skippedMuted = 0;
   for (const row of rows) {
     const physioId = row.primaryPhysioId;
     if (physioId == null) {
       // No assigned physio — nothing to notify. Track separately so
       // the audit row makes the gap visible for ops.
       skippedNoPhysio += 1;
+      continue;
+    }
+    // Task #1157 — silence (snooze / mute) check happens BEFORE the
+    // alreadyReviewDueToday gate. Putting it ahead of dedup means a
+    // physio who snoozes mid-day immediately stops accruing log rows
+    // on subsequent ticks (rather than waiting for tomorrow's reset).
+    const silenced = await getReviewSilenceReason({
+      orgId,
+      physioId,
+      episodeId: row.episodeId,
+      notificationType: "physio_review_due",
+    });
+    if (silenced === "snoozed") {
+      skippedSnoozed += 1;
+      continue;
+    }
+    if (silenced === "muted") {
+      skippedMuted += 1;
       continue;
     }
     if (await alreadyReviewDueToday(orgId, row.episodeId)) {
@@ -645,6 +669,18 @@ async function runReviewDueCheck(orgId: number): Promise<void> {
         : `Progress review for ${episodeLabel} is ${daysOverdue} day${
             daysOverdue === 1 ? "" : "s"
           } overdue.`;
+    // Task #1157 — embed snooze CTAs in the payload so the dispatcher
+    // can render "Snooze 3 days" / "Snooze 1 week" buttons in email
+    // and the in-app bell. Each link deep-links into the episode's
+    // Reviews tab with a `snooze=N` query param the React page picks
+    // up to one-click apply the snooze for the logged-in physio.
+    const snoozeLinks = REVIEW_SNOOZE_PRESETS.map((p) => ({
+      days: p.days,
+      label: p.label,
+      url: buildPhysioEpisodeReviewsUrl(row.episodeId, {
+        snoozeDays: p.days,
+      }),
+    }));
     await recordPhysioEvent("physio_review_due", {
       orgId,
       episodeId: row.episodeId,
@@ -655,6 +691,7 @@ async function runReviewDueCheck(orgId: number): Promise<void> {
         daysOverdue,
         episodeNumber: episodeLabel,
         link: buildPhysioEpisodeReviewsUrl(row.episodeId),
+        snoozeLinks,
       },
     });
     notified += 1;
@@ -664,6 +701,8 @@ async function runReviewDueCheck(orgId: number): Promise<void> {
     notified,
     skippedAlreadySent,
     skippedNoPhysio,
+    skippedSnoozed,
+    skippedMuted,
   });
 }
 
@@ -700,13 +739,24 @@ async function alreadyReviewDueToday(
  * tab via the controlled-Tabs hook so one click lands the clinician
  * on the right section.
  */
-export function buildPhysioEpisodeReviewsUrl(episodeId: number): string {
+export function buildPhysioEpisodeReviewsUrl(
+  episodeId: number,
+  opts?: { snoozeDays?: number },
+): string {
   const base =
     process.env["PUBLIC_BASE_URL"] ||
     (process.env["REPLIT_DEV_DOMAIN"]
       ? `https://${process.env["REPLIT_DEV_DOMAIN"]}`
       : null);
-  const path = `/physio/episodes/${episodeId}?tab=reviews`;
+  // The optional `snooze=N` query is what the Reviews tab consumes
+  // when the link is opened from an email CTA — see ReviewsTab in
+  // PhysioEpisodeDetail. We keep the param simple (a positive int) so
+  // it survives email-client URL rewriting cleanly.
+  const snoozePart =
+    opts?.snoozeDays && Number.isFinite(opts.snoozeDays) && opts.snoozeDays > 0
+      ? `&snooze=${Math.trunc(opts.snoozeDays)}`
+      : "";
+  const path = `/physio/episodes/${episodeId}?tab=reviews${snoozePart}`;
   if (base) {
     const trimmed = base.replace(/\/+$/, "");
     return `${trimmed}${path}`;
@@ -752,15 +802,44 @@ async function runStaleEpisodeSweep(orgId: number): Promise<void> {
     LIMIT 500
   `);
   const rows = (r as { rows?: any[] }).rows ?? [];
+  let notified = 0;
+  let skippedSilenced = 0;
+  let skippedNoPhysio = 0;
   for (const row of rows) {
+    const physioId = row.primary_physio_id ?? null;
+    if (physioId == null) {
+      skippedNoPhysio += 1;
+      continue;
+    }
+    // J6 reuses the `physio_review_due` notification type, so the
+    // same per-(physio, episode) snooze and per-physio mute also
+    // silence stale-episode nags. A clinician who's intentionally
+    // pausing an episode shouldn't have it shouting back through the
+    // monthly sweep.
+    const silenced = await getReviewSilenceReason({
+      orgId,
+      physioId: Number(physioId),
+      episodeId: Number(row.id),
+      notificationType: "physio_review_due",
+    });
+    if (silenced) {
+      skippedSilenced += 1;
+      continue;
+    }
     await recordPhysioEvent("physio_review_due", {
       orgId,
       episodeId: row.id ?? null,
-      recipientId: row.primary_physio_id ?? null,
+      recipientId: physioId,
       message: "Episode appears stale (no session in 30+ days)",
     });
+    notified += 1;
   }
-  await audit(orgId, "staleEpisodes", { stale: rows.length });
+  await audit(orgId, "staleEpisodes", {
+    stale: rows.length,
+    notified,
+    skippedSilenced,
+    skippedNoPhysio,
+  });
 }
 
 // ── Audit helper ─────────────────────────────────────────────────

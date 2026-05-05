@@ -762,6 +762,47 @@ async function runPhysioDdl(): Promise<void> {
       ON physio_notifications_log(org_id, created_at);
   `);
 
+  // ── Task #1157 — per-(physio, episode) snooze + per-physio mute ──
+  // `physio_review_snoozes` parks the J4 `physio_review_due` nag for a
+  // single (physio, episode) pair until `snoozed_until` passes. The
+  // scheduler consults this table during dedup so a snoozed review is
+  // skipped without writing a notification row at all (so the mailbox
+  // stays quiet AND the audit summary reports it as "silenced").
+  // `physio_notification_mutes` is the broader per-physio "stop nagging
+  // me about this notification type at all" toggle. Currently only
+  // `physio_review_due` consumes it, but the table is keyed by
+  // `notification_type` so future types can opt in cheaply.
+  await db.execute(sql`
+    CREATE TABLE IF NOT EXISTS physio_review_snoozes (
+      id SERIAL PRIMARY KEY,
+      org_id INTEGER NOT NULL,
+      physio_id INTEGER NOT NULL,
+      episode_id INTEGER NOT NULL,
+      snoozed_until TIMESTAMPTZ NOT NULL,
+      reason VARCHAR(40),
+      created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+      updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+      created_by INTEGER
+    );
+    CREATE UNIQUE INDEX IF NOT EXISTS physio_review_snoozes_unique
+      ON physio_review_snoozes (org_id, physio_id, episode_id);
+    CREATE INDEX IF NOT EXISTS physio_review_snoozes_lookup_idx
+      ON physio_review_snoozes (org_id, episode_id, snoozed_until);
+  `);
+  await db.execute(sql`
+    CREATE TABLE IF NOT EXISTS physio_notification_mutes (
+      id SERIAL PRIMARY KEY,
+      org_id INTEGER NOT NULL,
+      physio_id INTEGER NOT NULL,
+      notification_type VARCHAR(40) NOT NULL,
+      created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+    );
+    CREATE UNIQUE INDEX IF NOT EXISTS physio_notification_mutes_unique
+      ON physio_notification_mutes (org_id, physio_id, notification_type);
+    CREATE INDEX IF NOT EXISTS physio_notification_mutes_physio_idx
+      ON physio_notification_mutes (org_id, physio_id);
+  `);
+
   // ── physio_ai_logs ──
   await db.execute(sql`
     CREATE TABLE IF NOT EXISTS physio_ai_logs (

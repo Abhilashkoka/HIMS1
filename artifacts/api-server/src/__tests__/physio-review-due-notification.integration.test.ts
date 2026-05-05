@@ -162,6 +162,12 @@ beforeEach(async () => {
   await db.execute(sql`DELETE FROM physio_notifications_log WHERE org_id = ${ORG_ID}`);
   await db.execute(sql`DELETE FROM physio_ai_logs WHERE org_id = ${ORG_ID}`);
   await db.execute(sql`DELETE FROM physio_progress_reviews WHERE org_id = ${ORG_ID}`);
+  // Task #1157 — wipe snooze/mute state too so each test starts from
+  // an audible baseline. Otherwise a snooze inserted by an earlier
+  // test (or a mute) bleeds into the next one and produces ghost
+  // skips that look identical to legitimate dedup.
+  await db.execute(sql`DELETE FROM physio_review_snoozes WHERE org_id = ${ORG_ID}`);
+  await db.execute(sql`DELETE FROM physio_notification_mutes WHERE org_id = ${ORG_ID}`);
 
   // Three pending placeholder reviews on three distinct episodes:
   //   • episodeOverdue   — overdue by 5 days  (should notify, `<` branch)
@@ -379,5 +385,188 @@ describe("J4 — overdue physio progress reviews", () => {
     expect(reviewIdOverdue).toBeGreaterThan(0);
     expect(reviewIdDueToday).toBeGreaterThan(0);
     expect(reviewIdNoPhysio).toBeGreaterThan(0);
+  });
+
+  // ── Task #1157 — snooze + mute silencing ────────────────────────
+  //
+  // The same J4 tick must honour two new silence sources:
+  //   1. `physio_review_snoozes` — per-(physio, episode), parks the
+  //      nag until `snoozed_until > NOW()`.
+  //   2. `physio_notification_mutes` — per-(physio, type), parks
+  //      every episode for that type until cleared.
+  //
+  // The existing same-day dedup already covers "don't notify again
+  // today", so these tests use a fresh `beforeEach` (no prior log
+  // rows) and assert (a) silenced episodes produce NO log rows,
+  // (b) the audit summary counts them, (c) the email payload for
+  // a non-silenced episode still carries `snoozeLinks`, and (d) an
+  // expired snooze stops silencing.
+  describe("J4 — snooze + mute silencing (Task #1157)", () => {
+    it("skips an episode the physio has snoozed and counts it in the audit", async () => {
+      // Snooze the OVERDUE episode for 7 days; the DUE-TODAY one is
+      // left alone so we can assert that one episode silenced doesn't
+      // accidentally silence the rest.
+      await db.execute(sql`
+        INSERT INTO physio_review_snoozes
+          (org_id, physio_id, episode_id, snoozed_until, reason)
+        VALUES (${ORG_ID}, ${PHYSIO_DOCTOR_ID}, ${episodeOverdue},
+                NOW() + INTERVAL '7 days', 'awaiting imaging')
+      `);
+
+      await __scheduler.runReviewDueCheck(ORG_ID);
+
+      const r = await db.execute<{ episode_id: number; channel: string }>(sql`
+        SELECT episode_id, channel
+          FROM physio_notifications_log
+         WHERE org_id = ${ORG_ID}
+         ORDER BY id
+      `);
+      const rows = (r as unknown as {
+        rows: Array<{ episode_id: number; channel: string }>;
+      }).rows;
+      // Only the DUE-TODAY episode should produce notifications
+      // (in_app + email). The snoozed OVERDUE episode is silent.
+      expect(rows).toHaveLength(2);
+      for (const row of rows) {
+        expect(row.episode_id).toBe(episodeDueToday);
+      }
+      expect(rows.map((x) => x.channel).sort()).toEqual(["email", "in_app"]);
+
+      const auditR = await db.execute<{ response_preview: string }>(sql`
+        SELECT response_preview FROM physio_ai_logs
+         WHERE org_id = ${ORG_ID} AND ai_function = 'scheduler:reviewDue'
+         ORDER BY id DESC LIMIT 1
+      `);
+      const summary = JSON.parse(
+        (
+          (auditR as unknown as { rows: Array<{ response_preview: string }> })
+            .rows[0]!
+        ).response_preview,
+      );
+      expect(summary).toMatchObject({
+        overdue: 3,
+        notified: 1,
+        skippedSnoozed: 1,
+        skippedMuted: 0,
+        skippedNoPhysio: 1,
+        skippedAlreadySent: 0,
+      });
+    });
+
+    it("skips every episode for a physio who has muted physio_review_due", async () => {
+      // The mute is per-(physio, notification_type) and uses
+      // row-presence semantics: a row in physio_notification_mutes
+      // means muted, no row means audible. So a single INSERT silences
+      // every episode this physio covers; the no-physio episode is
+      // still skipped for its own reason.
+      await db.execute(sql`
+        INSERT INTO physio_notification_mutes
+          (org_id, physio_id, notification_type)
+        VALUES (${ORG_ID}, ${PHYSIO_DOCTOR_ID}, 'physio_review_due')
+      `);
+
+      await __scheduler.runReviewDueCheck(ORG_ID);
+
+      const count = (
+        (await db.execute<{ n: number }>(sql`
+          SELECT COUNT(*)::int AS n FROM physio_notifications_log WHERE org_id = ${ORG_ID}
+        `)) as unknown as { rows: Array<{ n: number }> }
+      ).rows[0]!.n;
+      expect(Number(count)).toBe(0);
+
+      const auditR = await db.execute<{ response_preview: string }>(sql`
+        SELECT response_preview FROM physio_ai_logs
+         WHERE org_id = ${ORG_ID} AND ai_function = 'scheduler:reviewDue'
+         ORDER BY id DESC LIMIT 1
+      `);
+      const summary = JSON.parse(
+        (
+          (auditR as unknown as { rows: Array<{ response_preview: string }> })
+            .rows[0]!
+        ).response_preview,
+      );
+      expect(summary).toMatchObject({
+        overdue: 3,
+        notified: 0,
+        skippedMuted: 2,
+        skippedSnoozed: 0,
+        skippedNoPhysio: 1,
+      });
+    });
+
+    it("re-fires once a snooze has expired", async () => {
+      // Park the OVERDUE episode with a snooze that already expired
+      // — the silence helper must compare against NOW() and let the
+      // notification through.
+      await db.execute(sql`
+        INSERT INTO physio_review_snoozes
+          (org_id, physio_id, episode_id, snoozed_until, reason)
+        VALUES (${ORG_ID}, ${PHYSIO_DOCTOR_ID}, ${episodeOverdue},
+                NOW() - INTERVAL '1 minute', 'expired')
+      `);
+
+      await __scheduler.runReviewDueCheck(ORG_ID);
+
+      const r = await db.execute<{ episode_id: number }>(sql`
+        SELECT DISTINCT episode_id FROM physio_notifications_log
+         WHERE org_id = ${ORG_ID} ORDER BY episode_id
+      `);
+      const episodes = (r as unknown as {
+        rows: Array<{ episode_id: number }>;
+      }).rows.map((x) => x.episode_id);
+      // Both notifiable episodes should fire — the expired snooze
+      // doesn't count, so OVERDUE is back on the nag list.
+      expect(episodes.sort((a, b) => a - b)).toEqual(
+        [episodeOverdue, episodeDueToday].sort((a, b) => a - b),
+      );
+
+      const auditR = await db.execute<{ response_preview: string }>(sql`
+        SELECT response_preview FROM physio_ai_logs
+         WHERE org_id = ${ORG_ID} AND ai_function = 'scheduler:reviewDue'
+         ORDER BY id DESC LIMIT 1
+      `);
+      const summary = JSON.parse(
+        (
+          (auditR as unknown as { rows: Array<{ response_preview: string }> })
+            .rows[0]!
+        ).response_preview,
+      );
+      expect(summary).toMatchObject({
+        overdue: 3,
+        notified: 2,
+        skippedSnoozed: 0,
+        skippedMuted: 0,
+        skippedNoPhysio: 1,
+      });
+    });
+
+    it("embeds snoozeLinks in the email payload so CTAs render", async () => {
+      await __scheduler.runReviewDueCheck(ORG_ID);
+
+      const r = await db.execute<{ payload: Record<string, unknown> | null }>(sql`
+        SELECT payload FROM physio_notifications_log
+         WHERE org_id = ${ORG_ID}
+           AND channel = 'email'
+           AND episode_id = ${episodeOverdue}
+         LIMIT 1
+      `);
+      const rows = (r as unknown as {
+        rows: Array<{ payload: Record<string, unknown> | null }>;
+      }).rows;
+      expect(rows).toHaveLength(1);
+      const payload = rows[0]!.payload!;
+      const links = payload["snoozeLinks"] as Array<{ days: number; label: string; url: string }>;
+      expect(Array.isArray(links)).toBe(true);
+      // Both presets surface as CTAs, in order, with `&snooze=N`
+      // tacked onto the existing `?tab=reviews` deep-link.
+      expect(links).toHaveLength(2);
+      expect(links[0]).toMatchObject({ days: 3, label: "3 days" });
+      expect(links[1]).toMatchObject({ days: 7, label: "1 week" });
+      for (const l of links) {
+        expect(l.url).toContain(`/physio/episodes/${episodeOverdue}`);
+        expect(l.url).toContain("tab=reviews");
+        expect(l.url).toContain(`snooze=${l.days}`);
+      }
+    });
   });
 });

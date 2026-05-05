@@ -37,6 +37,7 @@ import { useToast } from "@/hooks/use-toast";
 import { authFetch } from "@/lib/authFetch";
 import {
   physioApi,
+  physioNotificationsApi,
   PHYSIO_AI_FLAG_KEYS,
   PHYSIO_BILLING_RATE_KEYS,
   PHYSIO_NOTIFICATION_TEMPLATE_KEYS,
@@ -216,6 +217,14 @@ export default function PhysioSettings() {
   const [templateDrafts, setTemplateDrafts] = useState<
     Record<PhysioNotificationTemplateKey, PhysioNotificationTemplate>
   >({} as Record<PhysioNotificationTemplateKey, PhysioNotificationTemplate>);
+  // Task #1157 — current physio's per-type notification mutes. We
+  // hold the full muted-types list so PUT semantics ("replace the
+  // set") are obvious. Loaded in the same useEffect as settings; if
+  // the GET fails (e.g. non-physio user) we silently leave the
+  // section disabled rather than showing an error toast.
+  const [mutedTypes, setMutedTypes] = useState<string[]>([]);
+  const [mutedLoaded, setMutedLoaded] = useState(false);
+  const [mutingType, setMutingType] = useState<string | null>(null);
 
   useEffect(() => {
     let cancelled = false;
@@ -253,6 +262,18 @@ export default function PhysioSettings() {
         }
         if (bRes.status === "fulfilled" && Array.isArray(bRes.value)) {
           setBranches(bRes.value as BranchLite[]);
+        }
+        // Task #1157 — best-effort load of the caller's notification
+        // mutes. A failure here (e.g. RBAC says no, or the prefs
+        // table hasn't been touched yet) leaves `mutedTypes` empty
+        // and `mutedLoaded=true`, which renders the toggle as "off".
+        try {
+          const prefs = await physioNotificationsApi.getPreferences();
+          if (!cancelled) setMutedTypes(prefs.mutedTypes);
+        } catch {
+          if (!cancelled) setMutedTypes([]);
+        } finally {
+          if (!cancelled) setMutedLoaded(true);
         }
       } finally {
         if (!cancelled) setLoading(false);
@@ -870,6 +891,61 @@ export default function PhysioSettings() {
                 );
               })}
             </div>
+          </Section>
+
+          {/* ── Personal notification preferences (Task #1157) ──── */}
+          <Section
+            title="Notification preferences"
+            icon={<Bell className="h-4 w-4 text-emerald-600" />}
+            testid="section-physio-notification-prefs"
+          >
+            <div className="text-xs text-muted-foreground mb-3">
+              Personal preferences for the signed-in physio. Muting a
+              type pauses every channel (in-app + email) for those
+              reminders until you turn it back on. Per-episode snoozes
+              are managed from the episode's Progress tab.
+            </div>
+            <Row
+              label="Mute overdue review reminders"
+              hint="When on, the daily 'review is overdue' nag is suppressed across every episode you cover. Per-episode snoozes are unaffected."
+              testid="row-physio-mute-review-due"
+            >
+              <Switch
+                checked={mutedTypes.includes("physio_review_due")}
+                disabled={
+                  !mutedLoaded ||
+                  mutingType === "physio_review_due" ||
+                  !settings.physioModuleEnabled
+                }
+                onCheckedChange={async (v) => {
+                  const prev = mutedTypes;
+                  const next = v
+                    ? Array.from(new Set([...prev, "physio_review_due"]))
+                    : prev.filter((t) => t !== "physio_review_due");
+                  setMutedTypes(next);
+                  setMutingType("physio_review_due");
+                  try {
+                    const r = await physioNotificationsApi.setPreferences(next);
+                    setMutedTypes(r.mutedTypes);
+                    toast({
+                      title: v
+                        ? "Overdue review reminders muted"
+                        : "Overdue review reminders un-muted",
+                    });
+                  } catch (err) {
+                    setMutedTypes(prev);
+                    toast({
+                      title: "Could not save preference",
+                      description: (err as Error).message,
+                      variant: "destructive",
+                    });
+                  } finally {
+                    setMutingType(null);
+                  }
+                }}
+                data-testid="switch-physio-mute-review-due"
+              />
+            </Row>
           </Section>
 
           {/* ── Notification templates ───────────────────────────── */}
