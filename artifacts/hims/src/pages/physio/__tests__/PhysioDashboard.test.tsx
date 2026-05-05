@@ -28,6 +28,7 @@ const { api } = vi.hoisted(() => ({
     queueReferrals: vi.fn(),
     reportSummary: vi.fn(),
     listAppointments: vi.fn(),
+    upcomingReviews: vi.fn(),
   },
 }));
 vi.mock("@/lib/physio-api", () => ({
@@ -83,6 +84,7 @@ beforeEach(() => {
   for (const fn of Object.values(api)) fn.mockReset();
   api.queueReferrals.mockResolvedValue({ referrals: [] });
   api.reportSummary.mockResolvedValue(SUMMARY);
+  api.upcomingReviews.mockResolvedValue({ reviews: [] });
   api.listAppointments.mockResolvedValue({
     appointments: [
       // Two late check-ins (different therapists/times) plus one
@@ -173,6 +175,153 @@ describe("Task #1125: <PhysioDashboard /> — late check-in roll-up", () => {
     // gracefully degrades to a zero count instead of blanking the page.
     const kpi = await screen.findByTestId("kpi-physio-dashboard-late-checkins");
     expect(kpi.textContent).toContain("0");
+    expect(screen.getByTestId("kpi-physio-dashboard-attendance")).toBeInTheDocument();
+  });
+});
+
+// Task #1120 — "Next reviews due" widget. The widget should:
+//   • render a row per pending review with patient + episode context;
+//   • visually distinguish overdue / today / upcoming buckets so a
+//     clinician can triage at a glance;
+//   • show an empty state when nothing is due;
+//   • not blank the dashboard if the upcomingReviews fetch fails.
+function review(overrides: {
+  id: number;
+  episodeId?: number;
+  patientId?: number;
+  scheduledDate: string | null;
+  episodeNumber?: string | null;
+  patientFirstName?: string | null;
+  patientLastName?: string | null;
+  patientMrn?: string | null;
+  diagnosis?: string | null;
+}) {
+  return {
+    id: overrides.id,
+    episodeId: overrides.episodeId ?? overrides.id * 10,
+    patientId: overrides.patientId ?? overrides.id * 100,
+    physioId: 7,
+    scheduledDate: overrides.scheduledDate,
+    episodeNumber: overrides.episodeNumber ?? `EP-${overrides.id}`,
+    diagnosis: overrides.diagnosis ?? "ACL reconstruction",
+    bodyRegion: "knee",
+    branchId: null,
+    patientFirstName: overrides.patientFirstName ?? "Pat",
+    patientLastName: overrides.patientLastName ?? `Test${overrides.id}`,
+    patientMrn: overrides.patientMrn ?? `MRN-${overrides.id}`,
+  };
+}
+
+describe("Task #1120: <PhysioDashboard /> — next reviews due widget", () => {
+  it("renders a row per pending review with patient + episode context", async () => {
+    // Today is fixed at 2026-05-05 by the env (Date is real here, but
+    // we use a wide date span so the bucketing is stable). The 3 rows
+    // exercise overdue / today / upcoming so the visual buckets fire.
+    const today = new Date().toISOString().slice(0, 10);
+    const tomorrow = new Date(Date.now() + 24 * 60 * 60 * 1000)
+      .toISOString()
+      .slice(0, 10);
+    const fiveDaysAgo = new Date(Date.now() - 5 * 24 * 60 * 60 * 1000)
+      .toISOString()
+      .slice(0, 10);
+    api.upcomingReviews.mockResolvedValue({
+      reviews: [
+        review({
+          id: 1,
+          scheduledDate: fiveDaysAgo,
+          patientFirstName: "Asha",
+          patientLastName: "Rao",
+          patientMrn: "MRN-AR-1",
+          episodeNumber: "EP-2026-001",
+          diagnosis: "Post-op knee",
+        }),
+        review({
+          id: 2,
+          scheduledDate: today,
+          patientFirstName: "Bo",
+          patientLastName: "Lee",
+          episodeNumber: "EP-2026-002",
+        }),
+        review({
+          id: 3,
+          scheduledDate: tomorrow,
+          patientFirstName: "Cy",
+          patientLastName: "Mehta",
+          episodeNumber: "EP-2026-003",
+        }),
+      ],
+    });
+
+    render(<PhysioDashboard />);
+
+    const card = await screen.findByTestId("card-physio-dashboard-upcoming-reviews");
+    expect(card).toBeInTheDocument();
+
+    const rowOverdue = await screen.findByTestId(
+      "row-physio-dashboard-upcoming-review-1",
+    );
+    expect(rowOverdue.dataset.bucket).toBe("overdue");
+    expect(rowOverdue.textContent).toContain("EP-2026-001");
+    expect(rowOverdue.textContent).toContain("Asha Rao");
+    expect(rowOverdue.textContent).toContain("MRN-AR-1");
+    expect(rowOverdue.textContent).toContain("Post-op knee");
+    // Overdue label includes the day delta so the clinician can
+    // immediately see how late the review is.
+    expect(rowOverdue.textContent).toMatch(/5 days overdue/);
+
+    const rowToday = screen.getByTestId("row-physio-dashboard-upcoming-review-2");
+    expect(rowToday.dataset.bucket).toBe("today");
+    expect(rowToday.textContent).toContain("Today");
+    expect(rowToday.textContent).toContain("Bo Lee");
+
+    const rowUpcoming = screen.getByTestId("row-physio-dashboard-upcoming-review-3");
+    expect(rowUpcoming.dataset.bucket).toBe("upcoming");
+    expect(rowUpcoming.textContent).toMatch(/Tomorrow/);
+
+    // Each row deep-links to the matching episode page so the
+    // clinician can complete the review with a single click. The
+    // wouter Link mock above renders the parent <a href=...> wrapper
+    // around the testid'd inner anchor, matching the dashboard's
+    // existing `<Link><a data-testid=…>` pattern.
+    const inner = screen.getByTestId("link-physio-dashboard-upcoming-review-1");
+    const wrapper = inner.closest("a[href]");
+    expect(wrapper?.getAttribute("href")).toBe("/physio/episodes/10");
+
+    // Header summary surfaces the overdue / today counts so a quick
+    // scan of the dashboard tells the clinician how urgent the queue is.
+    const summary = screen.getByTestId(
+      "text-physio-dashboard-upcoming-reviews-summary",
+    );
+    expect(summary.textContent).toContain("1 overdue");
+    expect(summary.textContent).toContain("1 today");
+  });
+
+  it("shows an empty state when no reviews are due", async () => {
+    api.upcomingReviews.mockResolvedValue({ reviews: [] });
+    render(<PhysioDashboard />);
+
+    await waitFor(() => {
+      expect(
+        screen.getByTestId("text-physio-dashboard-upcoming-reviews-empty"),
+      ).toBeInTheDocument();
+    });
+    // No row testids leak when the list is empty.
+    expect(
+      screen.queryByTestId("list-physio-dashboard-upcoming-reviews"),
+    ).toBeNull();
+  });
+
+  it("still renders the rest of the dashboard if the upcomingReviews fetch fails", async () => {
+    api.upcomingReviews.mockRejectedValue(new Error("boom"));
+    render(<PhysioDashboard />);
+
+    // The widget gracefully renders the empty state instead of
+    // blanking the surrounding KPIs / referral queue.
+    await waitFor(() => {
+      expect(
+        screen.getByTestId("text-physio-dashboard-upcoming-reviews-empty"),
+      ).toBeInTheDocument();
+    });
     expect(screen.getByTestId("kpi-physio-dashboard-attendance")).toBeInTheDocument();
   });
 });

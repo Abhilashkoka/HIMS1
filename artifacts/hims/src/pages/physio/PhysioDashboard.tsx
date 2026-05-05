@@ -1,11 +1,12 @@
 import { useEffect, useMemo, useState } from "react";
 import { Link } from "wouter";
-import { Activity, ClipboardList, Folder, ArrowRight, BarChart3, Clock } from "lucide-react";
+import { Activity, ClipboardList, Folder, ArrowRight, BarChart3, Clock, CalendarClock } from "lucide-react";
 import {
   physioApi,
   type PhysioAppointment,
   type PhysioReferral,
   type PhysioReportSummary,
+  type PhysioUpcomingReview,
 } from "@/lib/physio-api";
 import { PhysioSubNav } from "./components/PhysioSubNav";
 
@@ -28,6 +29,7 @@ export default function PhysioDashboard() {
   const [queue, setQueue] = useState<PhysioReferral[]>([]);
   const [summary, setSummary] = useState<PhysioReportSummary | null>(null);
   const [todaysAppts, setTodaysAppts] = useState<PhysioAppointment[]>([]);
+  const [upcomingReviews, setUpcomingReviews] = useState<PhysioUpcomingReview[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [showLate, setShowLate] = useState(false);
@@ -40,16 +42,22 @@ export default function PhysioDashboard() {
         // late check-ins (any row where `lateByMinutes > 0`) into the
         // KPI bar and a drill-down list. The fetch is wrapped in
         // `allSettled` so a failure here cannot blank the queue.
-        const [r, sRes, aRes] = await Promise.allSettled([
+        // Task #1120 — additionally fetch the next pending progress
+        // reviews across the clinician's caseload for the "Next reviews
+        // due" widget. Same `allSettled` shape so a failure here can
+        // never blank the rest of the dashboard.
+        const [r, sRes, aRes, rvRes] = await Promise.allSettled([
           physioApi.queueReferrals(),
           physioApi.reportSummary(),
           physioApi.listAppointments({ from: today, to: today, limit: 500 }),
+          physioApi.upcomingReviews(10),
         ]);
         if (cancelled) return;
         if (r.status === "fulfilled") setQueue(r.value.referrals);
         else setError((r.reason as Error).message);
         if (sRes.status === "fulfilled") setSummary(sRes.value);
         if (aRes.status === "fulfilled") setTodaysAppts(aRes.value.appointments);
+        if (rvRes.status === "fulfilled") setUpcomingReviews(rvRes.value.reviews);
       } finally {
         if (!cancelled) setLoading(false);
       }
@@ -205,6 +213,8 @@ export default function PhysioDashboard() {
         </Link>
       </div>
 
+      <UpcomingReviewsCard reviews={upcomingReviews} today={today} loading={loading} />
+
       <div className="rounded-md border bg-card">
         <div className="px-4 py-3 border-b flex items-center justify-between">
           <h2 className="text-sm font-medium">Referral queue</h2>
@@ -250,6 +260,174 @@ export default function PhysioDashboard() {
           </ul>
         )}
       </div>
+    </div>
+  );
+}
+
+/**
+ * Task #1120 — categorise a pending review row by its `scheduled_date`
+ * relative to today. Comparison is purely on the calendar date string
+ * (both sides are `YYYY-MM-DD`) so we don't get bitten by timezone
+ * drift between the server (which stores a `date` column) and the
+ * browser (which would otherwise parse the string as midnight UTC).
+ */
+type ReviewBucket = "overdue" | "today" | "upcoming" | "unscheduled";
+function bucketReview(scheduled: string | null, today: string): ReviewBucket {
+  if (!scheduled) return "unscheduled";
+  if (scheduled < today) return "overdue";
+  if (scheduled === today) return "today";
+  return "upcoming";
+}
+
+function fmtPatientName(r: PhysioUpcomingReview): string {
+  const first = r.patientFirstName?.trim() ?? "";
+  const last = r.patientLastName?.trim() ?? "";
+  const full = `${first} ${last}`.trim();
+  return full.length > 0 ? full : `#${r.patientId}`;
+}
+
+function fmtDaysOffset(scheduled: string | null, today: string): string {
+  if (!scheduled) return "Unscheduled";
+  // Parse as UTC midnight on both sides so the day delta is integer
+  // even across DST boundaries.
+  const [sy, sm, sd] = scheduled.split("-").map(Number);
+  const [ty, tm, td] = today.split("-").map(Number);
+  const s = Date.UTC(sy, sm - 1, sd);
+  const t = Date.UTC(ty, tm - 1, td);
+  const diffDays = Math.round((s - t) / (24 * 60 * 60 * 1000));
+  if (diffDays === 0) return "Today";
+  if (diffDays === -1) return "1 day overdue";
+  if (diffDays < 0) return `${Math.abs(diffDays)} days overdue`;
+  if (diffDays === 1) return "Tomorrow";
+  return `In ${diffDays} days`;
+}
+
+/**
+ * Task #1120 — "Next reviews due" widget for the physio dashboard.
+ *
+ * Renders the next N pending progress reviews scoped to the caller's
+ * caseload. Rows are pre-sorted by `scheduled_date` (the API does
+ * the ordering), so overdue reviews always show up first. Each row
+ * deep-links to the episode page where the clinician completes the
+ * review.
+ */
+function UpcomingReviewsCard({
+  reviews,
+  today,
+  loading,
+}: {
+  reviews: PhysioUpcomingReview[];
+  today: string;
+  loading: boolean;
+}) {
+  const overdueCount = useMemo(
+    () => reviews.filter((r) => bucketReview(r.scheduledDate, today) === "overdue").length,
+    [reviews, today],
+  );
+  const todayCount = useMemo(
+    () => reviews.filter((r) => bucketReview(r.scheduledDate, today) === "today").length,
+    [reviews, today],
+  );
+
+  return (
+    <div
+      className="rounded-md border bg-card mb-6"
+      data-testid="card-physio-dashboard-upcoming-reviews"
+    >
+      <div className="px-4 py-3 border-b flex items-center gap-2">
+        <CalendarClock className="h-4 w-4 text-emerald-600" />
+        <h2 className="text-sm font-medium">Next reviews due</h2>
+        {(overdueCount > 0 || todayCount > 0) && (
+          <span
+            className="text-xs text-muted-foreground"
+            data-testid="text-physio-dashboard-upcoming-reviews-summary"
+          >
+            {overdueCount > 0 && (
+              <span className="text-red-700 font-medium">
+                {overdueCount} overdue
+              </span>
+            )}
+            {overdueCount > 0 && todayCount > 0 ? " · " : ""}
+            {todayCount > 0 && (
+              <span className="text-amber-700 font-medium">{todayCount} today</span>
+            )}
+          </span>
+        )}
+      </div>
+      {loading ? (
+        <div className="p-6 text-sm text-muted-foreground">Loading…</div>
+      ) : reviews.length === 0 ? (
+        <div
+          className="p-6 text-sm text-muted-foreground"
+          data-testid="text-physio-dashboard-upcoming-reviews-empty"
+        >
+          No progress reviews are currently due. Your caseload is up to date.
+        </div>
+      ) : (
+        <ul className="divide-y" data-testid="list-physio-dashboard-upcoming-reviews">
+          {reviews.map((r) => {
+            const bucket = bucketReview(r.scheduledDate, today);
+            const dotClass =
+              bucket === "overdue"
+                ? "bg-red-500"
+                : bucket === "today"
+                  ? "bg-amber-500"
+                  : bucket === "upcoming"
+                    ? "bg-emerald-500"
+                    : "bg-slate-300";
+            const labelClass =
+              bucket === "overdue"
+                ? "text-red-700"
+                : bucket === "today"
+                  ? "text-amber-700"
+                  : "text-muted-foreground";
+            const rowClass =
+              bucket === "overdue"
+                ? "bg-red-50/60"
+                : bucket === "today"
+                  ? "bg-amber-50/60"
+                  : "";
+            return (
+              <li
+                key={r.id}
+                className={`px-4 py-2 flex items-center gap-3 ${rowClass}`}
+                data-testid={`row-physio-dashboard-upcoming-review-${r.id}`}
+                data-bucket={bucket}
+              >
+                <span
+                  className={`h-2 w-2 rounded-full ${dotClass}`}
+                  aria-label={bucket}
+                  data-testid={`dot-physio-dashboard-upcoming-review-${r.id}`}
+                />
+                <span className="font-mono text-xs">
+                  {r.episodeNumber ?? `EP-${r.episodeId}`}
+                </span>
+                <span className="text-sm font-medium">{fmtPatientName(r)}</span>
+                {r.patientMrn && (
+                  <span className="text-xs text-muted-foreground">{r.patientMrn}</span>
+                )}
+                <span className="text-sm text-muted-foreground truncate max-w-[32ch]">
+                  {r.diagnosis ?? r.bodyRegion ?? "—"}
+                </span>
+                <span
+                  className={`ml-auto text-xs font-medium ${labelClass}`}
+                  data-testid={`label-physio-dashboard-upcoming-review-${r.id}`}
+                >
+                  {fmtDaysOffset(r.scheduledDate, today)}
+                </span>
+                <Link href={`/physio/episodes/${r.episodeId}`}>
+                  <a
+                    className="text-xs text-emerald-700 hover:underline"
+                    data-testid={`link-physio-dashboard-upcoming-review-${r.id}`}
+                  >
+                    Open
+                  </a>
+                </Link>
+              </li>
+            );
+          })}
+        </ul>
+      )}
     </div>
   );
 }

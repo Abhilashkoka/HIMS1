@@ -346,6 +346,13 @@ export const physioApi = {
         body: JSON.stringify({ scheduledDate }),
       }),
     ),
+  // Task #1120 — pending reviews scoped to the caller's caseload, used
+  // by the physio dashboard "Next reviews due" widget. Returned in
+  // `scheduled_date` order so the most overdue rows render first.
+  upcomingReviews: async (limit = 10) =>
+    jsonOrThrow<{ reviews: PhysioUpcomingReview[] }>(
+      await authFetch(`/api/physio/reviews/upcoming?limit=${limit}`),
+    ),
 
   // ── Phase 6 — HEP ─────────────────────────────────────────────
   listHeps: async (episodeId: number) =>
@@ -1174,6 +1181,33 @@ export interface PhysioProgressReview {
   scheduledDate: string | null;
   reviewStatus: ReviewStatus;
   createdAt: string;
+}
+
+/**
+ * Task #1120 — row shape returned by `GET /api/physio/reviews/upcoming`.
+ *
+ * Each row is a pending progress review (one per episode), enriched
+ * with the bits the dashboard widget needs to render an actionable
+ * row without a follow-up patient/episode fetch:
+ *   • patient name + MRN for identification
+ *   • episode number + diagnosis for clinical context
+ *   • `scheduledDate` so the client can label the row as overdue,
+ *     today, or upcoming.
+ */
+export interface PhysioUpcomingReview {
+  id: number;
+  episodeId: number;
+  patientId: number;
+  physioId: number | null;
+  /** YYYY-MM-DD or null if the placeholder hasn't been scheduled yet. */
+  scheduledDate: string | null;
+  episodeNumber: string | null;
+  diagnosis: string | null;
+  bodyRegion: string | null;
+  branchId: number | null;
+  patientFirstName: string | null;
+  patientLastName: string | null;
+  patientMrn: string | null;
 }
 
 // ── Phase 6 — HEP ───────────────────────────────────────────────

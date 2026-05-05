@@ -60,6 +60,136 @@ async function loadVisibleEpisode(req: any, episodeId: number) {
   return row ?? null;
 }
 
+/**
+ * Task #1120 — Upcoming progress reviews for the dashboard widget.
+ *
+ * Returns the next N pending reviews across the caller's caseload,
+ * sorted by `scheduled_date` ascending so the most overdue rows
+ * appear first. Each row carries enough patient + episode context
+ * (name, MRN, episode number, diagnosis) to render the widget without
+ * a follow-up round-trip per row.
+ *
+ * Scoping rules:
+ *   • org_admin / super_admin → every pending review in the org
+ *     (still constrained by the caller's branch scope when a branch
+ *     filter is active on their session).
+ *   • Everyone else → only reviews assigned to them
+ *     (`physio_progress_reviews.physio_id = auth user id`).
+ *
+ * Mounted before `/physio/reviews/:id` so the literal `/upcoming`
+ * segment is matched first instead of being parsed as an id (the
+ * `:id` handler also has a numeric `next("route")` guard, but
+ * route-order is the cheaper read).
+ */
+router.get(
+  "/physio/reviews/upcoming",
+  requireAuth,
+  requireRbac("physio", "physio_assessments", null, "view"),
+  async (req, res) => {
+    try {
+      await ensurePhysioTables();
+      const orgId = getOrgId(req);
+      const scope = resolveRequestBranchScope(req);
+      const role = String(req.user?.role ?? "");
+      const isAdmin = role === "org_admin" || role === "super_admin";
+      const userId = Number(req.user?.userId);
+
+      const limitRaw = Number(req.query.limit);
+      const limit =
+        Number.isFinite(limitRaw) && limitRaw > 0
+          ? Math.min(50, Math.floor(limitRaw))
+          : 10;
+
+      // Empty branch scope = caller has no allowed branches → respond
+      // with an empty list rather than firing a `branch_id IN ()` query.
+      if (scope !== null && scope.length === 0) {
+        res.json({ reviews: [] });
+        return;
+      }
+
+      // Non-admin users without a userId on the JWT can never own a
+      // pending review, so short-circuit instead of running a query
+      // that would always return zero rows.
+      if (!isAdmin && (!Number.isFinite(userId) || userId <= 0)) {
+        res.json({ reviews: [] });
+        return;
+      }
+
+      const branchClause =
+        scope === null
+          ? sql`TRUE`
+          : scope.length === 1
+            ? sql`e.branch_id = ${scope[0]}`
+            : sql`e.branch_id = ANY(ARRAY[${sql.join(
+                scope.map((id) => sql`${id}`),
+                sql`, `,
+              )}]::int[])`;
+      const physioClause = isAdmin ? sql`TRUE` : sql`r.physio_id = ${userId}`;
+
+      type UpcomingReviewRow = {
+        id: number;
+        episode_id: number;
+        patient_id: number;
+        physio_id: number | null;
+        scheduled_date: string | null;
+        episode_number: string | null;
+        diagnosis: string | null;
+        body_region: string | null;
+        branch_id: number | null;
+        patient_first_name: string | null;
+        patient_last_name: string | null;
+        patient_mrn: string | null;
+      } & Record<string, unknown>;
+      const result = await db.execute<UpcomingReviewRow>(sql`
+        SELECT
+          r.id,
+          r.episode_id,
+          r.patient_id,
+          r.physio_id,
+          r.scheduled_date::text AS scheduled_date,
+          e.episode_number,
+          e.diagnosis,
+          e.body_region,
+          e.branch_id,
+          p.first_name AS patient_first_name,
+          p.last_name  AS patient_last_name,
+          p.mrn        AS patient_mrn
+        FROM physio_progress_reviews r
+        JOIN physio_care_episodes e
+          ON e.id = r.episode_id AND e.org_id = r.org_id
+        LEFT JOIN patients p ON p.id = r.patient_id
+        WHERE r.org_id = ${orgId}
+          AND r.review_status = 'pending'
+          AND ${branchClause}
+          AND ${physioClause}
+        ORDER BY r.scheduled_date ASC NULLS LAST, r.id ASC
+        LIMIT ${limit}
+      `);
+
+      const rows: UpcomingReviewRow[] = result.rows ?? [];
+      res.json({
+        reviews: rows.map((r) => ({
+          id: Number(r.id),
+          episodeId: Number(r.episode_id),
+          patientId: Number(r.patient_id),
+          physioId: r.physio_id == null ? null : Number(r.physio_id),
+          scheduledDate: r.scheduled_date ?? null,
+          episodeNumber: r.episode_number ?? null,
+          diagnosis: r.diagnosis ?? null,
+          bodyRegion: r.body_region ?? null,
+          branchId: r.branch_id == null ? null : Number(r.branch_id),
+          patientFirstName: r.patient_first_name ?? null,
+          patientLastName: r.patient_last_name ?? null,
+          patientMrn: r.patient_mrn ?? null,
+        })),
+      });
+    } catch (err) {
+      req.log?.error?.({ err }, "physio upcoming reviews failed");
+      res.status(500).json({ code: "PHYSIO_UPCOMING_REVIEWS_FAILED" });
+    }
+  },
+);
+
 router.get(
   "/physio/reviews/episode/:episodeId",
   requireAuth,
