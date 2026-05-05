@@ -1,0 +1,292 @@
+import { describe, it, expect, beforeEach, afterEach, vi } from "vitest";
+import { render, screen, cleanup, waitFor, fireEvent } from "@testing-library/react";
+
+// Task #1095 — lock down that the Phase 12 Physio Reports page mounts
+// every chart section and re-issues all of its aggregate fetches when
+// the date-range picker / refresh button change the active period.
+// This exists because the page has *no* component-level coverage
+// today, and the loader effect plus chart wiring is easy to break
+// silently during refactors.
+
+vi.mock("wouter", async () => {
+  const actual = await vi.importActual<typeof import("wouter")>("wouter");
+  return {
+    ...actual,
+    Link: ({ href, children }: { href?: string; children: React.ReactNode }) => (
+      <a href={href}>{children}</a>
+    ),
+  };
+});
+
+vi.mock("../components/PhysioSubNav", () => ({
+  PhysioSubNav: () => <div data-testid="stub-physio-sub-nav" />,
+}));
+
+const { api } = vi.hoisted(() => ({
+  api: {
+    reportSummary: vi.fn(),
+    reportOutcomes: vi.fn(),
+    reportAttendance: vi.fn(),
+    reportHepCompliance: vi.fn(),
+    reportPhysioPerformance: vi.fn(),
+    reportIpdRehab: vi.fn(),
+    reportAiWeekly: vi.fn(),
+  },
+}));
+vi.mock("@/lib/physio-api", () => ({
+  physioApi: api,
+}));
+
+import PhysioReports from "../PhysioReports";
+
+const SUMMARY = {
+  period: { from: "2026-04-01T00:00:00.000Z", to: "2026-05-01T23:59:59.999Z" },
+  referrals: { pending: 3, accepted: 5, inProgress: 4, newInPeriod: 2 },
+  episodes: { active: 12, discharged: 7, onHold: 1, startedInPeriod: 4 },
+  sessions: {
+    total: 50, attended: 42, noShows: 4, cancelled: 4,
+    attendanceRate: 84, noShowRate: 8, avgPainScore: 3.2,
+  },
+  discharges: { total: 7, avgEpisodeDays: 21 },
+  safety: { openAlerts: 0 },
+};
+
+const OUTCOMES = {
+  period: SUMMARY.period,
+  byScore: [
+    { scoreName: "NPRS", samples: 10, avgScore: 4, avgChange: -2, mcidAchievementRate: 60 },
+    { scoreName: "ODI", samples: 8, avgScore: 30, avgChange: -8, mcidAchievementRate: 50 },
+  ],
+};
+
+const ATTENDANCE = {
+  period: SUMMARY.period,
+  byDay: [
+    { date: "2026-04-20", attended: 8, noShows: 1, cancelled: 0, lateCancels: 0 },
+    { date: "2026-04-21", attended: 6, noShows: 0, cancelled: 1, lateCancels: 1 },
+  ],
+};
+
+const HEP = {
+  period: SUMMARY.period,
+  distribution: [
+    { compliance: "full", sessions: 18 },
+    { compliance: "partial", sessions: 6 },
+    { compliance: "missed", sessions: 2 },
+  ],
+  complianceRate: 78,
+};
+
+const IPD = {
+  byType: [
+    { episodeType: "post_op", episodes: 5, avgSessions: 6 },
+    { episodes: 3, episodeType: "stroke", avgSessions: 9 },
+  ],
+};
+
+const PERF = {
+  period: SUMMARY.period,
+  byPhysio: [
+    { physioId: 1, sessionsTotal: 25, sessionsAttended: 22, episodes: 5, attendanceRate: 88, avgPain: 3.1 },
+    { physioId: 2, sessionsTotal: 18, sessionsAttended: 15, episodes: 4, attendanceRate: 83, avgPain: 3.4 },
+  ],
+};
+
+const WEEKLY = {
+  period: SUMMARY.period,
+  metrics: { totalSessions: 50, attendanceRate: 84, hepComplianceRate: 78, topDiagnosis: "LBP" },
+  insights: ["Attendance held steady week over week.", "HEP adherence is the main lever."],
+  modelUsed: "test-model",
+  source: "live",
+};
+
+// Recharts' ResponsiveContainer relies on ResizeObserver, which jsdom
+// does not ship. The other physio test files dodge this by stubbing
+// the chart components themselves; here the whole point is that the
+// chart containers render, so install the same trivial shim the
+// Webhook / DesignerCanvas suites use.
+let prevResizeObserver: unknown;
+
+beforeEach(() => {
+  for (const fn of Object.values(api)) fn.mockReset();
+  api.reportSummary.mockResolvedValue(SUMMARY);
+  api.reportOutcomes.mockResolvedValue(OUTCOMES);
+  api.reportAttendance.mockResolvedValue(ATTENDANCE);
+  api.reportHepCompliance.mockResolvedValue(HEP);
+  api.reportPhysioPerformance.mockResolvedValue(PERF);
+  api.reportIpdRehab.mockResolvedValue(IPD);
+  api.reportAiWeekly.mockResolvedValue(WEEKLY);
+
+  prevResizeObserver = (globalThis as { ResizeObserver?: unknown }).ResizeObserver;
+  (globalThis as { ResizeObserver: unknown }).ResizeObserver = class {
+    observe() {}
+    unobserve() {}
+    disconnect() {}
+  };
+});
+
+afterEach(() => {
+  cleanup();
+  if (prevResizeObserver === undefined) {
+    delete (globalThis as { ResizeObserver?: unknown }).ResizeObserver;
+  } else {
+    (globalThis as { ResizeObserver: unknown }).ResizeObserver = prevResizeObserver;
+  }
+});
+
+describe("Task #1095: <PhysioReports /> — chart sections render with the active date range", () => {
+  it("renders every chart container once the aggregate endpoints resolve", async () => {
+    render(<PhysioReports />);
+
+    // Wait for the first chart to mount — proxy for "all 6 fetches resolved
+    // and the page has flipped out of the per-section loading state".
+    await screen.findByTestId("chart-physio-outcomes");
+
+    expect(screen.getByTestId("chart-physio-attendance")).toBeInTheDocument();
+    expect(screen.getByTestId("chart-physio-attendance-rate")).toBeInTheDocument();
+    expect(screen.getByTestId("chart-physio-hep")).toBeInTheDocument();
+    expect(screen.getByTestId("chart-physio-ipd")).toBeInTheDocument();
+    expect(screen.getByTestId("chart-physio-performance")).toBeInTheDocument();
+
+    // Period-bound endpoints all received the same default-window period.
+    expect(api.reportSummary).toHaveBeenCalledTimes(1);
+    expect(api.reportOutcomes).toHaveBeenCalledTimes(1);
+    expect(api.reportAttendance).toHaveBeenCalledTimes(1);
+    expect(api.reportHepCompliance).toHaveBeenCalledTimes(1);
+    expect(api.reportPhysioPerformance).toHaveBeenCalledTimes(1);
+
+    const firstCallPeriod = api.reportSummary.mock.calls[0][0] as { from: string; to: string };
+    for (const fn of [
+      api.reportOutcomes,
+      api.reportAttendance,
+      api.reportHepCompliance,
+      api.reportPhysioPerformance,
+    ]) {
+      expect((fn.mock.calls[0][0] as { from: string; to: string }).from).toBe(firstCallPeriod.from);
+      expect((fn.mock.calls[0][0] as { from: string; to: string }).to).toBe(firstCallPeriod.to);
+    }
+  });
+
+  it("re-issues every period-bound fetch with the new from/to when the picker changes", async () => {
+    render(<PhysioReports />);
+    await screen.findByTestId("chart-physio-outcomes");
+
+    // Sanity: each period-bound endpoint hit once on first mount.
+    expect(api.reportSummary).toHaveBeenCalledTimes(1);
+
+    fireEvent.change(screen.getByTestId("input-physio-reports-from"), {
+      target: { value: "2026-01-01" },
+    });
+    fireEvent.change(screen.getByTestId("input-physio-reports-to"), {
+      target: { value: "2026-02-15" },
+    });
+
+    // Each input change re-runs the loader effect, so by now there
+    // are at least 3 calls per period-bound endpoint. Verify the
+    // *latest* call carried the picker's new window with the
+    // `T00:00:00.000Z` / `T23:59:59.999Z` envelope the page applies.
+    await waitFor(() => {
+      const calls = api.reportSummary.mock.calls;
+      const last = calls[calls.length - 1][0] as { from: string; to: string };
+      expect(last.from).toBe("2026-01-01T00:00:00.000Z");
+      expect(last.to).toBe("2026-02-15T23:59:59.999Z");
+    });
+
+    for (const fn of [
+      api.reportOutcomes,
+      api.reportAttendance,
+      api.reportHepCompliance,
+      api.reportPhysioPerformance,
+    ]) {
+      const calls = fn.mock.calls;
+      const last = calls[calls.length - 1][0] as { from: string; to: string };
+      expect(last.from).toBe("2026-01-01T00:00:00.000Z");
+      expect(last.to).toBe("2026-02-15T23:59:59.999Z");
+    }
+  });
+
+  it("re-fires every aggregate fetch when the refresh button is clicked", async () => {
+    render(<PhysioReports />);
+    await screen.findByTestId("chart-physio-outcomes");
+
+    const before = {
+      summary: api.reportSummary.mock.calls.length,
+      outcomes: api.reportOutcomes.mock.calls.length,
+      attendance: api.reportAttendance.mock.calls.length,
+      hep: api.reportHepCompliance.mock.calls.length,
+      perf: api.reportPhysioPerformance.mock.calls.length,
+      ipd: api.reportIpdRehab.mock.calls.length,
+      weekly: api.reportAiWeekly.mock.calls.length,
+    };
+
+    fireEvent.click(screen.getByTestId("button-physio-reports-refresh"));
+
+    await waitFor(() => {
+      expect(api.reportSummary.mock.calls.length).toBe(before.summary + 1);
+    });
+    expect(api.reportOutcomes.mock.calls.length).toBe(before.outcomes + 1);
+    expect(api.reportAttendance.mock.calls.length).toBe(before.attendance + 1);
+    expect(api.reportHepCompliance.mock.calls.length).toBe(before.hep + 1);
+    expect(api.reportPhysioPerformance.mock.calls.length).toBe(before.perf + 1);
+    // IPD and AI weekly currently ignore the period payload but still
+    // sit inside the refreshKey-driven loader effect, so they MUST
+    // re-fire on every refresh too — otherwise their panels would
+    // stale out the moment the user hits the button.
+    expect(api.reportIpdRehab.mock.calls.length).toBe(before.ipd + 1);
+    expect(api.reportAiWeekly.mock.calls.length).toBe(before.weekly + 1);
+
+    // The re-issued call still carries a from/to envelope (the page
+    // re-derives it from the picker's current value on every run).
+    const last = api.reportSummary.mock.calls[api.reportSummary.mock.calls.length - 1][0] as {
+      from: string;
+      to: string;
+    };
+    expect(last.from).toMatch(/T00:00:00\.000Z$/);
+    expect(last.to).toMatch(/T23:59:59\.999Z$/);
+  });
+
+  it("preserves the picker's updated window when refresh is clicked after a date change", async () => {
+    render(<PhysioReports />);
+    await screen.findByTestId("chart-physio-outcomes");
+
+    fireEvent.change(screen.getByTestId("input-physio-reports-from"), {
+      target: { value: "2025-12-01" },
+    });
+    fireEvent.change(screen.getByTestId("input-physio-reports-to"), {
+      target: { value: "2025-12-31" },
+    });
+
+    // Wait for the picker change to fan back out before recording the
+    // baseline, so the refresh assertion below isn't racing the input
+    // change effect.
+    await waitFor(() => {
+      const calls = api.reportSummary.mock.calls;
+      const last = calls[calls.length - 1][0] as { from: string; to: string };
+      expect(last.from).toBe("2025-12-01T00:00:00.000Z");
+      expect(last.to).toBe("2025-12-31T23:59:59.999Z");
+    });
+
+    const baselineSummaryCalls = api.reportSummary.mock.calls.length;
+
+    fireEvent.click(screen.getByTestId("button-physio-reports-refresh"));
+
+    await waitFor(() => {
+      expect(api.reportSummary.mock.calls.length).toBe(baselineSummaryCalls + 1);
+    });
+
+    // The refresh-driven re-fetch must reuse the picker's *updated*
+    // window — not snap back to the default 30-day envelope or to a
+    // stale period from the first mount.
+    for (const fn of [
+      api.reportSummary,
+      api.reportOutcomes,
+      api.reportAttendance,
+      api.reportHepCompliance,
+      api.reportPhysioPerformance,
+    ]) {
+      const last = fn.mock.calls[fn.mock.calls.length - 1][0] as { from: string; to: string };
+      expect(last.from).toBe("2025-12-01T00:00:00.000Z");
+      expect(last.to).toBe("2025-12-31T23:59:59.999Z");
+    }
+  });
+});
