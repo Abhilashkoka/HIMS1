@@ -455,7 +455,178 @@ export const physioApi = {
     jsonOrThrow<PhysioReportAiWeekly>(
       await authFetch(`/api/physio/reports/ai-weekly`),
     ),
+
+  // ── Physio module settings (master / IPD / HEP / tele toggles) ──
+  // Full settings — requires `physio_settings` view permission.
+  getSettings: async () =>
+    jsonOrThrow<PhysioModuleSettings>(await authFetch(`/api/physio/settings`)),
+  // Lightweight integration flags — accessible to any authenticated user.
+  // Use this when a clinical surface (e.g. IPD bed record) needs to know
+  // whether to surface the physio integration without requiring the
+  // settings management permission.
+  getIntegrationFlags: async () =>
+    jsonOrThrow<{
+      physioModuleEnabled: boolean;
+      physioIpdIntegration: boolean;
+      physioHepPortalEnabled: boolean;
+      physioTelePhysioEnabled: boolean;
+    }>(await authFetch(`/api/physio/settings/integration-flags`)),
+
+  // ── Phase 11 — IPD Rehab Orders ──────────────────────────────────
+  listIpdOrders: async (status?: PhysioIpdOrderStatus) => {
+    const qs = status ? `?status=${encodeURIComponent(status)}` : "";
+    return jsonOrThrow<{ orders: PhysioIpdRehabOrder[] }>(
+      await authFetch(`/api/physio/ipd-orders${qs}`),
+    );
+  },
+  getIpdOrder: async (id: number) =>
+    jsonOrThrow<PhysioIpdOrderDetail>(await authFetch(`/api/physio/ipd-orders/${id}`)),
+  getIpdOrderByAdmission: async (admissionId: number) =>
+    jsonOrThrow<PhysioIpdOrderDetail>(
+      await authFetch(`/api/physio/ipd-orders/by-admission/${admissionId}`),
+    ),
+  createIpdOrder: async (body: Record<string, unknown>) =>
+    jsonOrThrow<PhysioIpdRehabOrder>(
+      await authFetch(`/api/physio/ipd-orders`, {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify(body),
+      }),
+    ),
+  advanceIpdOrderPhase: async (id: number, body: PhysioAdvancePhaseInput) =>
+    jsonOrThrow<{ order: PhysioIpdRehabOrder; pendingSignoff: boolean }>(
+      await authFetch(`/api/physio/ipd-orders/${id}/advance-phase`, {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify(body),
+      }),
+    ),
+  signOffIpdOrderPhase: async (id: number, body: { approve: boolean; notes?: string }) =>
+    jsonOrThrow<{ order: PhysioIpdRehabOrder; approved: boolean }>(
+      await authFetch(`/api/physio/ipd-orders/${id}/sign-off-phase`, {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify(body),
+      }),
+    ),
+  listIpdOrderAlerts: async (id: number) =>
+    jsonOrThrow<{ alerts: PhysioIpdSurgeonAlert[] }>(
+      await authFetch(`/api/physio/ipd-orders/${id}/alerts`),
+    ),
+  createIpdOrderAlert: async (id: number, body: PhysioCreateAlertInput) =>
+    jsonOrThrow<PhysioIpdSurgeonAlert>(
+      await authFetch(`/api/physio/ipd-orders/${id}/alerts`, {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify(body),
+      }),
+    ),
 };
+
+// ── Module settings ─────────────────────────────────────────────
+export interface PhysioModuleSettings {
+  physioModuleEnabled: boolean;
+  physioEnabledBranches: number[];
+  physioIpdIntegration: boolean;
+  physioHepPortalEnabled: boolean;
+  physioTelePhysioEnabled: boolean;
+  physioAiMasterEnabled: boolean;
+  physioAiIpdProtocolEnabled: boolean;
+  physioAiPhaseAdvanceEnabled: boolean;
+  physioAiSurgeonAlertEnabled: boolean;
+  [key: string]: boolean | number[];
+}
+
+// ── Phase 11 — IPD Rehab Orders ─────────────────────────────────
+export type PhysioIpdOrderStatus = "active" | "completed" | "cancelled";
+export type PhysioPhaseAuthMode = "physio" | "surgeon_approval" | "joint";
+export type PhysioAlertUrgency = "low" | "medium" | "high" | "critical";
+
+export interface PhysioIpdRehabOrder {
+  id: number;
+  orgId: number;
+  branchId: number | null;
+  ipdAdmissionId: number;
+  patientId: number;
+  orderingDoctorId: number | null;
+  physioReferralId: number | null;
+  surgeryType: string | null;
+  surgeryDate: string | null;
+  postOpDay: number | null;
+  protocolId: number | null;
+  weightBearingStatus: string | null;
+  romRestrictions: unknown;
+  dressingPrecautions: string | null;
+  dvtProphylaxisStatus: string | null;
+  painManagementNotes: string | null;
+  surgeonPrecautions: string | null;
+  phaseAdvancementAuth: PhysioPhaseAuthMode | null;
+  orderStatus: PhysioIpdOrderStatus;
+  currentPhaseNumber: number;
+  pendingPhaseNumber: number | null;
+  pendingPhaseRequestedAt: string | null;
+  pendingPhaseRequestedBy: number | null;
+  lastPhaseAdvancedAt: string | null;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface PhysioProtocolPhase {
+  id: number;
+  protocolId: number;
+  phaseNumber: number;
+  phaseName: string | null;
+  phaseStartDay: number | null;
+  phaseEndDay: number | null;
+  goals: unknown;
+  progressionCriteria: unknown;
+  precautions: string | null;
+  defaultExercises: unknown;
+  allowedInterventions: unknown;
+  displayOrder: number;
+}
+
+export interface PhysioIpdSurgeonAlert {
+  id: number;
+  orgId: number;
+  branchId: number | null;
+  ipdOrderId: number;
+  ipdAdmissionId: number;
+  patientId: number;
+  surgeonId: number | null;
+  raisedBy: number | null;
+  urgency: PhysioAlertUrgency;
+  concern: string | null;
+  message: string | null;
+  aiGenerated: boolean;
+  aiModelUsed: string | null;
+  acknowledgedAt: string | null;
+  acknowledgedBy: number | null;
+  createdAt: string;
+}
+
+export interface PhysioIpdOrderDetail {
+  order: PhysioIpdRehabOrder | null;
+  phases: PhysioProtocolPhase[];
+  alerts: PhysioIpdSurgeonAlert[];
+}
+
+export interface PhysioAdvancePhaseInput {
+  targetPhase: number;
+  reason?: string;
+  aiCheckPassed?: boolean;
+  aiRecommendation?: string;
+  forceImmediate?: boolean;
+}
+
+export interface PhysioCreateAlertInput {
+  surgeonId?: number;
+  urgency?: PhysioAlertUrgency;
+  concern?: string;
+  message: string;
+  aiGenerated?: boolean;
+  aiModelUsed?: string;
+}
 
 function buildQs(p: { from?: string; to?: string }): string {
   const qs = new URLSearchParams();

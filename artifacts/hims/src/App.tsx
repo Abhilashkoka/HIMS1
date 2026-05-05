@@ -54,6 +54,7 @@ import PhysioAiSoapReview from "@/pages/physio/PhysioAiSoapReview";
 import PhysioProgressReview from "@/pages/physio/PhysioProgressReview";
 import PhysioOutcomeTracker from "@/pages/physio/PhysioOutcomeTracker";
 import PhysioDischarge from "@/pages/physio/PhysioDischarge";
+import PhysioIpdOrders from "@/pages/physio/PhysioIpdOrders";
 import MchDashboard from "@/pages/mch/MchDashboard";
 import MchCouples from "@/pages/mch/MchCouples";
 import MchFertilityCycles from "@/pages/mch/MchFertilityCycles";
@@ -223,6 +224,7 @@ function ProtectedRoutes() {
             <Route path="/physio/episodes/:episodeId/discharge/new" component={PhysioDischarge} />
             <Route path="/physio/episodes/:episodeId/discharge/:dischargeId" component={PhysioDischarge} />
             <Route path="/physio/episodes/:id" component={PhysioEpisodeDetail} />
+            <Route path="/physio/ipd-orders" component={PhysioIpdOrders} />
             <Route path="/physio/reports" component={PhysioReports} />
             <Route path="/mch" component={MchDashboard} />
             <Route path="/mch/couples" component={MchCouples} />

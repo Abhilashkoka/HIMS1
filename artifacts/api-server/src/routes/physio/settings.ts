@@ -40,6 +40,35 @@ router.get(
   },
 );
 
+/**
+ * Lightweight read-only endpoint exposing only the integration feature
+ * flags. Accessible to any authenticated user (no `physio_settings`
+ * RBAC required) so clinical surfaces — like the IPD bed record — can
+ * decide whether to show the "Refer to Physio" button and Physiotherapy
+ * tab without needing settings-management permission.
+ */
+router.get(
+  "/physio/settings/integration-flags",
+  requireAuth,
+  async (req, res) => {
+    try {
+      const s = await getPhysioSettings(req.user?.orgId);
+      res.json({
+        physioModuleEnabled: s.physioModuleEnabled,
+        physioIpdIntegration: s.physioIpdIntegration,
+        physioHepPortalEnabled: s.physioHepPortalEnabled,
+        physioTelePhysioEnabled: s.physioTelePhysioEnabled,
+      });
+    } catch (err) {
+      console.error("[physio/settings/integration-flags] GET failed", err);
+      res.status(500).json({
+        code: "PHYSIO_FLAGS_LOAD_FAILED",
+        message: "Failed to load Physiotherapy integration flags",
+      });
+    }
+  },
+);
+
 const updateBody = z
   .object({
     physioModuleEnabled: z.boolean().optional(),

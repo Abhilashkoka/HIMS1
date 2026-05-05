@@ -510,6 +510,47 @@ async function runPhysioDdl(): Promise<void> {
     );
     CREATE INDEX IF NOT EXISTS physio_ipd_orders_admission_idx ON physio_ipd_rehab_orders(ipd_admission_id);
   `);
+  // Phase tracking columns added in Phase 11 (IPD bed-record integration).
+  // current_phase_number is the active rehab protocol phase. When a phase
+  // advancement is requested but waiting on surgeon sign-off, the proposed
+  // phase is held in pending_phase_number until cleared.
+  await db.execute(sql`
+    ALTER TABLE physio_ipd_rehab_orders
+      ADD COLUMN IF NOT EXISTS current_phase_number      INTEGER NOT NULL DEFAULT 1,
+      ADD COLUMN IF NOT EXISTS pending_phase_number      INTEGER,
+      ADD COLUMN IF NOT EXISTS pending_phase_requested_at TIMESTAMPTZ,
+      ADD COLUMN IF NOT EXISTS pending_phase_requested_by INTEGER,
+      ADD COLUMN IF NOT EXISTS last_phase_advanced_at    TIMESTAMPTZ
+  `);
+
+  // ── physio_ipd_surgeon_alerts ──
+  // Surgeon alerts raised from IPD rehab orders. Persisted alongside
+  // physio_notifications_log (which is per-episode) so the IPD page can
+  // render an order-scoped alert history without a join through the
+  // episode table. Kept lightweight on purpose — full delivery audit lives
+  // in the central notifications system.
+  await db.execute(sql`
+    CREATE TABLE IF NOT EXISTS physio_ipd_surgeon_alerts (
+      id SERIAL PRIMARY KEY,
+      org_id INTEGER NOT NULL DEFAULT 1,
+      branch_id INTEGER,
+      ipd_order_id INTEGER NOT NULL,
+      ipd_admission_id INTEGER NOT NULL,
+      patient_id INTEGER NOT NULL,
+      surgeon_id INTEGER,
+      raised_by INTEGER,
+      urgency VARCHAR(15) NOT NULL DEFAULT 'high',
+      concern TEXT,
+      message TEXT,
+      ai_generated BOOLEAN NOT NULL DEFAULT FALSE,
+      ai_model_used VARCHAR(40),
+      acknowledged_at TIMESTAMPTZ,
+      acknowledged_by INTEGER,
+      created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+    );
+    CREATE INDEX IF NOT EXISTS physio_ipd_alerts_order_idx ON physio_ipd_surgeon_alerts(ipd_order_id, created_at DESC);
+    CREATE INDEX IF NOT EXISTS physio_ipd_alerts_admission_idx ON physio_ipd_surgeon_alerts(ipd_admission_id);
+  `);
 
   // ── physio_rehab_protocols ──
   await db.execute(sql`

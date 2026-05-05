@@ -590,11 +590,53 @@ export const physioIpdRehabOrdersTable = pgTable(
     phaseAdvancementAuth: varchar("phase_advancement_auth", { length: 20 }),
     /** active | completed | cancelled */
     orderStatus: varchar("order_status", { length: 15 }).notNull().default("active"),
+    /** Phase 11 — current rehab protocol phase number (1-based). */
+    currentPhaseNumber: integer("current_phase_number").notNull().default(1),
+    /** Set when an advancement was requested but is awaiting surgeon sign-off. */
+    pendingPhaseNumber: integer("pending_phase_number"),
+    pendingPhaseRequestedAt: timestamp("pending_phase_requested_at", { withTimezone: true }),
+    pendingPhaseRequestedBy: integer("pending_phase_requested_by"),
+    lastPhaseAdvancedAt: timestamp("last_phase_advanced_at", { withTimezone: true }),
     createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
     updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
   },
   (t) => ({
     admissionIdx: index("physio_ipd_orders_admission_idx").on(t.ipdAdmissionId),
+  }),
+);
+
+/**
+ * physio_ipd_surgeon_alerts — Phase 11.
+ *
+ * Captures surgeon alerts raised against an IPD rehab order so the
+ * IPD bed-record physio panel and the dedicated `PhysioIpdOrders`
+ * page can render an order-scoped alert history (the per-episode
+ * `physio_notifications_log` is too coarse for this view).
+ */
+export const physioIpdSurgeonAlertsTable = pgTable(
+  "physio_ipd_surgeon_alerts",
+  {
+    id: serial("id").primaryKey(),
+    orgId: integer("org_id").notNull().default(1),
+    branchId: integer("branch_id"),
+    ipdOrderId: integer("ipd_order_id").notNull(),
+    ipdAdmissionId: integer("ipd_admission_id").notNull(),
+    patientId: integer("patient_id").notNull(),
+    surgeonId: integer("surgeon_id"),
+    raisedBy: integer("raised_by"),
+    /** low | medium | high | critical */
+    urgency: varchar("urgency", { length: 15 }).notNull().default("high"),
+    concern: text("concern"),
+    message: text("message"),
+    aiGenerated: boolean("ai_generated").notNull().default(false),
+    aiModelUsed: varchar("ai_model_used", { length: 40 }),
+    acknowledgedAt: timestamp("acknowledged_at", { withTimezone: true }),
+    acknowledgedBy: integer("acknowledged_by"),
+    createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+  },
+  (t) => ({
+    orderIdx: index("physio_ipd_alerts_order_idx").on(t.ipdOrderId, t.createdAt),
+    admissionIdx: index("physio_ipd_alerts_admission_idx").on(t.ipdAdmissionId),
   }),
 );
 

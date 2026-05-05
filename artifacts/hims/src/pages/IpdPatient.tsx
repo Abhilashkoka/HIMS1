@@ -39,7 +39,11 @@ import {
   Monitor,
   Camera,
   FileSpreadsheet,
+  Dumbbell,
 } from "lucide-react";
+import { IpdPhysioPanel } from "@/components/physio/IpdPhysioPanel";
+import { PhysioReferralModal } from "@/components/physio/PhysioReferralModal";
+import { physioApi } from "@/lib/physio-api";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Badge } from "@/components/ui/badge";
@@ -62,6 +66,11 @@ import {
   TableRow,
 } from "@/components/ui/table";
 
+interface PhysioIntegrationFlags {
+  physioModuleEnabled: boolean;
+  physioIpdIntegration: boolean;
+}
+
 const tabTriggerClass = "rounded-none border-b-2 border-transparent data-[state=active]:border-primary data-[state=active]:bg-transparent px-3 text-xs";
 
 const defaultIpdTabs: TabItem[] = [
@@ -79,6 +88,7 @@ const defaultIpdTabs: TabItem[] = [
   { value: "timeline", label: "Timeline", icon: <Clock className="h-3.5 w-3.5 mr-1" /> },
   { value: "treatment-history", label: "Treatment History", icon: <History className="h-3.5 w-3.5 mr-1" /> },
   { value: "vitals", label: "Vitals", icon: <Activity className="h-3.5 w-3.5 mr-1" /> },
+  { value: "physiotherapy", label: "Physiotherapy", icon: <Dumbbell className="h-3.5 w-3.5 mr-1" /> },
 ];
 
 const symptomsTypeOptions = [
@@ -198,10 +208,29 @@ export default function IpdPatient() {
     enabled: !!admissionId,
   });
 
-  const { tabs: ipdTabs, handleReorder: handleTabReorder } = useDraggableTabs("ipd-patient", defaultIpdTabs);
+  const { tabs: ipdTabsBase, handleReorder: handleTabReorder } = useDraggableTabs("ipd-patient", defaultIpdTabs);
   const [nurseNotes, setNurseNotes] = useState("");
   const [rxDialogOpen, setRxDialogOpen] = useState(false);
   const [rxType, setRxType] = useState<"digital" | "manual">("digital");
+  const [physioReferralOpen, setPhysioReferralOpen] = useState(false);
+
+  // Physio module integration flags drive the IPD integration (button + tab).
+  // Uses the lightweight integration-flags endpoint that is reachable for any
+  // authenticated user (full settings is RBAC-gated to physio_settings).
+  // Best-effort: failures fall back to the integration being hidden.
+  const { data: physioFlags } = useQuery<PhysioIntegrationFlags | null>({
+    queryKey: ["physio-integration-flags"],
+    queryFn: async () => {
+      try { return await physioApi.getIntegrationFlags(); } catch { return null; }
+    },
+    staleTime: 5 * 60 * 1000,
+  });
+  const physioIpdEnabled = !!(
+    physioFlags?.physioModuleEnabled && physioFlags?.physioIpdIntegration
+  );
+  const ipdTabs = physioIpdEnabled
+    ? ipdTabsBase
+    : ipdTabsBase.filter((t) => t.value !== "physiotherapy");
 
   const rxPrintOptions = {
     patientName: admission?.patientName || "",
@@ -326,6 +355,16 @@ export default function IpdPatient() {
             <Badge className={admission.status === "admitted" ? "bg-green-600 text-white" : admission.status === "discharged" ? "bg-gray-400 text-white" : ""}>
               {admission.status}
             </Badge>
+            {physioIpdEnabled && admission.status === "admitted" && (
+              <Button
+                size="sm"
+                variant="outline"
+                onClick={() => setPhysioReferralOpen(true)}
+                data-testid="button-refer-physio"
+              >
+                <Dumbbell className="h-3.5 w-3.5 mr-1 text-emerald-600" /> Refer to Physio
+              </Button>
+            )}
             {admission.status === "admitted" && (
               <Button size="sm" variant="outline" className="text-destructive" onClick={handleDischarge} disabled={updateAdmission.isPending}>
                 Discharge
@@ -1117,7 +1156,34 @@ export default function IpdPatient() {
               </CardContent>
             </Card>
           </TabsContent>
+
+          {physioIpdEnabled && admissionId != null && admission?.patientId != null && (
+            <TabsContent value="physiotherapy" className="mt-0 p-6">
+              <IpdPhysioPanel
+                admissionId={admissionId}
+                patientId={admission.patientId}
+                patientName={admission.patientName ?? undefined}
+                onRequestReferral={() => setPhysioReferralOpen(true)}
+              />
+            </TabsContent>
+          )}
         </ScrollArea>
+
+        {physioIpdEnabled && admissionId != null && admission?.patientId != null && (
+          <PhysioReferralModal
+            open={physioReferralOpen}
+            onOpenChange={setPhysioReferralOpen}
+            patientId={admission.patientId}
+            patientName={admission.patientName ?? undefined}
+            ipdAdmissionId={admissionId}
+            uhid={(admission as any).patientUhid ?? null}
+            referringDoctorId={admission.doctorId ?? null}
+            referringDept={admission.wardName ?? null}
+            surgeryType={(admission as any).surgeryType ?? null}
+            postOpDay={(admission as any).postOpDay ?? null}
+            defaultDiagnosis={admission.diagnosis ?? null}
+          />
+        )}
 
         {admission && (
           <PrescriptionDialog
