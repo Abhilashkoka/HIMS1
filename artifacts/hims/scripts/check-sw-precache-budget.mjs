@@ -34,6 +34,10 @@
  *   4. Fails (exit code 1) if either the raw total exceeds
  *      RAW_BUDGET_BYTES or the gzipped total exceeds
  *      GZIP_BUDGET_BYTES.
+ *   5. Prints a WARN line (and still exits 0) if either total is
+ *      above SOFT_WARN_RATIO of its budget but still under the hard
+ *      cap, so admins get a heads-up before the next chunky upgrade
+ *      actually breaks the build.
  *
  * Why both raw *and* gzipped — iOS Safari counts uncompressed bytes
  * against its per-origin cache cap, so the raw total is what
@@ -74,8 +78,18 @@ const DIST = resolve(ROOT, "dist", "public");
 // If you bump these, also bump the matching note next to the
 // `globPatterns` block in `artifacts/hims/vite.config.ts` so the SW
 // precache list and this budget stay in sync.
+//
+// SOFT_WARN_RATIO — Task #1212. When the raw or gzipped total
+// crosses this fraction of its hard budget but is still under the
+// cap, the script prints a WARN line (and still exits 0) so admins
+// see the precache creeping up *before* the next chunky upgrade
+// actually fails the build. Currently 0.8 (i.e. 80% of budget —
+// ~1228.8 KB raw / 400 KB gzipped). Move this in lockstep with the
+// hard budget below; the same matching note next to `globPatterns`
+// in `artifacts/hims/vite.config.ts` calls out both numbers.
 const RAW_BUDGET_BYTES = 1536 * 1024;
 const GZIP_BUDGET_BYTES = 500 * 1024;
+const SOFT_WARN_RATIO = 0.8;
 
 // Mirror of the `globPatterns` array in `artifacts/hims/vite.config.ts`
 // (`VitePWA({ injectManifest: { globPatterns } })`). Keep these two
@@ -315,6 +329,39 @@ function main() {
     );
     console.error("stay in sync.");
     process.exit(1);
+  }
+
+  // Soft-warn (Task #1212) — flag when either total has crept past
+  // SOFT_WARN_RATIO of its hard budget but is still under the cap,
+  // so admins see the precache approaching the limit before the next
+  // chunky upgrade actually fails the build. Name the biggest
+  // contributor (rows are already sorted by raw size, descending) so
+  // it's obvious which vendor is closing in on the cap.
+  const rawSoftLimit = RAW_BUDGET_BYTES * SOFT_WARN_RATIO;
+  const gzSoftLimit = GZIP_BUDGET_BYTES * SOFT_WARN_RATIO;
+  const softRaw = totalRaw > rawSoftLimit;
+  const softGz = totalGz > gzSoftLimit;
+  if (softRaw || softGz) {
+    const biggestRaw = rows[0];
+    const biggestGz = rows.reduce((a, b) => (b.gz > a.gz ? b : a), rows[0]);
+    const pct = (n, d) => ((n / d) * 100).toFixed(1) + "%";
+    if (softRaw) {
+      console.warn(
+        `[check-sw-precache-budget] WARN — raw total ${fmtKB(totalRaw)} is ${pct(totalRaw, RAW_BUDGET_BYTES)} of budget ${fmtKB(RAW_BUDGET_BYTES)} ` +
+          `(soft threshold ${fmtKB(rawSoftLimit)} = ${(SOFT_WARN_RATIO * 100).toFixed(0)}%). ` +
+          `Biggest contributor: ${biggestRaw.rel} (${fmtKB(biggestRaw.raw)} raw).`,
+      );
+    }
+    if (softGz) {
+      console.warn(
+        `[check-sw-precache-budget] WARN — gzipped total ${fmtKB(totalGz)} is ${pct(totalGz, GZIP_BUDGET_BYTES)} of budget ${fmtKB(GZIP_BUDGET_BYTES)} ` +
+          `(soft threshold ${fmtKB(gzSoftLimit)} = ${(SOFT_WARN_RATIO * 100).toFixed(0)}%). ` +
+          `Biggest contributor: ${biggestGz.rel} (${fmtKB(biggestGz.gz)} gzipped).`,
+      );
+    }
+    console.warn(
+      "[check-sw-precache-budget] WARN — investigate the next chunky upgrade before it pushes the precache over the hard cap.",
+    );
   }
 
   console.log(

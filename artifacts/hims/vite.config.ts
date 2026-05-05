@@ -69,9 +69,15 @@ export default defineConfig({
     // budget is 1.5 MB raw / 500 KB gzipped — picked to keep us well
     // under iOS Safari's per-install cache headroom so a single
     // chunky vendor upgrade can't push the precache over and start
-    // failing offline installs silently. If you add a glob below or
-    // intentionally bump the precache size, update RAW_BUDGET_BYTES /
-    // GZIP_BUDGET_BYTES in that script AND the SW_PRECACHE_GLOBS
+    // failing offline installs silently. The same script also prints
+    // a non-fatal WARN line (Task #1212) when either total crosses
+    // 80% of its hard budget (~1228.8 KB raw / 400 KB gzipped) so
+    // admins see the precache creeping up before a chunky upgrade
+    // actually breaks the build — keep SOFT_WARN_RATIO in lockstep
+    // with the hard budget. If you add a glob below or intentionally
+    // bump the precache size, update RAW_BUDGET_BYTES /
+    // GZIP_BUDGET_BYTES (and SOFT_WARN_RATIO if you want a different
+    // soft threshold) in that script AND the SW_PRECACHE_GLOBS
     // mirror so the two stay in lockstep.
     VitePWA({
       strategies: "injectManifest",
