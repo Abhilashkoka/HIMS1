@@ -4482,6 +4482,94 @@ export async function getFilterRescueRetentionStats(orgId: number): Promise<{
   };
 }
 
+// Task #912 — recent filter-rescue prune ticks for the admin Webhooks
+// UI's "View full history" diagnostics dialog. Mirrors the
+// delivery-body and shared-view-events purge-history payloads
+// (`{ runs, cap, batchCap }`) so the page can reuse the same
+// `PurgeTickDiagnosticsDialog` component verbatim.
+//
+// Unlike the other two purgers, the filter-rescue purger has no
+// per-tick history table (Task #538 deliberately keeps only the
+// singleton state row — see the comment block on
+// `webhook_filter_rescue_purge_state` above for why). To honour the
+// shared dialog contract we synthesize a single run from that state
+// row when a tick has been recorded:
+//   - `ranAt`     ← `last_attempt_at` (most recent tick wall-clock,
+//                   regardless of outcome — same field the stall
+//                   banner above the dialog uses, so admins see the
+//                   same timestamp in both surfaces)
+//   - `cleared`   ← `last_purge_cleared` on success, 0 on failure
+//                   (`last_purge_cleared` only advances on a
+//                   successful tick; reporting it on a failed run
+//                   would misrepresent that tick's outcome)
+//   - `durationMs`← 0 (the filter-rescue purger doesn't record per-
+//                   tick duration on its singleton state row — kept
+//                   in the payload for shape parity)
+//   - `status`    ← `error` when `last_attempt_success === false`,
+//                   `ok` otherwise (matches the legacy-row coercion
+//                   the other two purgers apply so a missing column
+//                   doesn't masquerade as a failure)
+//   - `error`     ← `last_error` (cleared on the next successful tick)
+//
+// `cap` and `batchCap` are reported as 0 because there is no rolling
+// history cap or per-tick batch cap to report — the filter-rescue
+// DELETE is unbounded and the singleton state row never grows. The
+// frontend wrapper compensates for the resulting "Capped at the
+// rolling history limit." suffix by passing a description prefix
+// that explains the one-row-only nature up-front.
+//
+// Not org-scoped — the purger itself is process-global, so the row
+// count and timestamps reflect platform behaviour. Same role gate as
+// the route handler (org/super only).
+export async function getFilterRescuePurgeHistory(): Promise<{
+  runs: Array<{
+    ranAt: string;
+    cleared: number;
+    durationMs: number;
+    status: "ok" | "error";
+    error: string | null;
+  }>;
+  cap: number;
+  batchCap: number;
+}> {
+  await bootstrapWebhooks();
+  const stateRes = await db.execute(sql`
+    SELECT last_purge_cleared,
+           last_attempt_at, last_attempt_success, last_error
+    FROM webhook_filter_rescue_purge_state
+    WHERE id = 1
+  `);
+  const stateRow = (stateRes as unknown as {
+    rows: Array<{
+      last_purge_cleared: number | string | null;
+      last_attempt_at: string | Date | null;
+      last_attempt_success: boolean | null;
+      last_error: string | null;
+    }>;
+  }).rows[0];
+  const runs: Array<{
+    ranAt: string;
+    cleared: number;
+    durationMs: number;
+    status: "ok" | "error";
+    error: string | null;
+  }> = [];
+  if (stateRow?.last_attempt_at) {
+    const ranAt = stateRow.last_attempt_at instanceof Date
+      ? stateRow.last_attempt_at.toISOString()
+      : new Date(stateRow.last_attempt_at).toISOString();
+    const success = stateRow.last_attempt_success !== false;
+    runs.push({
+      ranAt,
+      cleared: success ? Number(stateRow.last_purge_cleared ?? 0) : 0,
+      durationMs: 0,
+      status: success ? "ok" : "error",
+      error: stateRow.last_error ?? null,
+    });
+  }
+  return { runs, cap: 0, batchCap: 0 };
+}
+
 let filterRescuePurgeTimer: NodeJS.Timeout | null = null;
 
 /**

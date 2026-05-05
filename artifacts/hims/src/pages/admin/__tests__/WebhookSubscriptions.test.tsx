@@ -482,6 +482,27 @@ let sharedViewEventsPurgeHistoryRunsOverride:
     }
   | null = null;
 
+// Task #912: same per-test override but for the filter-rescue purger's
+// history endpoint (`/public-api/webhooks/filter-rescue/purge-history`).
+// The filter-rescue purger has no per-tick history table on the
+// server (the singleton state row is the only source), so the runs
+// array typically holds at most a single synthesized entry — but the
+// fixture is shaped like the other two purgers so the
+// `PurgeTickDiagnosticsDialog` reuse path is exercised verbatim.
+let filterRescuePurgeHistoryRunsOverride:
+  | {
+      runs: Array<{
+        ranAt: string;
+        cleared: number;
+        durationMs: number;
+        status: "ok" | "error";
+        error: string | null;
+      }>;
+      cap: number;
+      batchCap: number;
+    }
+  | null = null;
+
 vi.mock("@/lib/authFetch", () => ({
   authFetch: vi.fn(async (url: string, init?: RequestInit) => {
     const json = (data: unknown, status = 200) =>
@@ -901,15 +922,18 @@ vi.mock("@/lib/authFetch", () => ({
     // otherwise overriding the purge-history fixtures.
     if (
       url.includes("/public-api/webhooks/shared-view-events/purge-history") ||
+      url.includes("/public-api/webhooks/filter-rescue/purge-history") ||
       url.includes("/public-api/webhooks/purge-history")
     ) {
       // Task #264: tests that exercise the diagnostics dialog can
       // override the delivery-body purge-history payload (the
-      // shared-view-events sub-card stays on the empty default).
+      // shared-view-events + filter-rescue sub-cards stay on the
+      // empty default).
       if (
         purgeHistoryRunsOverride &&
         url.includes("/public-api/webhooks/purge-history") &&
-        !url.includes("/shared-view-events/")
+        !url.includes("/shared-view-events/") &&
+        !url.includes("/filter-rescue/")
       ) {
         return json(purgeHistoryRunsOverride);
       }
@@ -920,6 +944,15 @@ vi.mock("@/lib/authFetch", () => ({
         url.includes("/public-api/webhooks/shared-view-events/purge-history")
       ) {
         return json(sharedViewEventsPurgeHistoryRunsOverride);
+      }
+      // Task #912: same hook for the filter-rescue purger's history
+      // endpoint so the mirror diagnostics-dialog test can drive its
+      // own fixture without leaking into the other two dialogs.
+      if (
+        filterRescuePurgeHistoryRunsOverride &&
+        url.includes("/public-api/webhooks/filter-rescue/purge-history")
+      ) {
+        return json(filterRescuePurgeHistoryRunsOverride);
       }
       return json({ runs: [], cap: 0, batchCap: 0 });
     }
@@ -1114,6 +1147,10 @@ describe("WebhookSubscriptions retention staleness", () => {
     // override so the new mirror diagnostics-dialog test's fixture
     // doesn't leak either.
     sharedViewEventsPurgeHistoryRunsOverride = null;
+    // Task #912: same reset for the filter-rescue purge-history
+    // override so the new mirror diagnostics-dialog test's fixture
+    // doesn't leak into unrelated tests.
+    filterRescuePurgeHistoryRunsOverride = null;
     // Task #881: reset the noisiest-subscriptions fixture so the new
     // link-target test's non-empty rows payload doesn't leak into
     // any unrelated tests that happen to trip the bytesHeld
@@ -12878,6 +12915,7 @@ describe("Task #264: purge tick diagnostics dialog", () => {
     mockedRoles.length = 0;
     purgeHistoryRunsOverride = null;
     sharedViewEventsPurgeHistoryRunsOverride = null;
+    filterRescuePurgeHistoryRunsOverride = null;
     if (prevResizeObserver === undefined) {
       delete (globalThis as { ResizeObserver?: unknown }).ResizeObserver;
     } else {
@@ -13237,6 +13275,288 @@ describe("Task #264: purge tick diagnostics dialog", () => {
     expect(
       within(deliveryDialog).queryByTestId(
         "text-shared-view-events-purge-diagnostics-error-0",
+      ),
+    ).not.toBeInTheDocument();
+  });
+
+  // ── Task #912 ────────────────────────────────────────────────────
+  // Mirror coverage for the new filter-rescue purger diagnostics
+  // dialog. Same structure as the shared-view-events test above (open
+  // trigger → paginated table → failed-only filter) but driven
+  // through the new
+  //   /public-api/webhooks/filter-rescue/purge-history?limit=200
+  // fixture and the new
+  //   button-open-filter-rescue-purge-tick-diagnostics /
+  //   dialog-filter-rescue-purge-tick-diagnostics
+  // testid scope so we also pin that the third dialog's testids
+  // don't collide with the existing two.
+  //
+  // The production endpoint can only ever return at most one
+  // synthesized run from the singleton state row, but the mock
+  // fixture is intentionally seeded with 60 mixed ticks so the
+  // dialog's pagination + failed-only filter are exercised the same
+  // way the other two purgers are. The dialog itself doesn't know
+  // which purger backs it — it just renders whatever `runs` the
+  // endpoint returns — so the coverage stays meaningful even with a
+  // narrower production ceiling.
+  it("opens a paginated diagnostics table for the filter-rescue purger and filters down to failed-only", async () => {
+    mockedRoles.push("org_admin");
+
+    const runs = Array.from({ length: 60 }, (_, i) => ({
+      ranAt: new Date(NOW - (i + 1) * 60_000).toISOString(),
+      cleared: i % 10 === 0 ? 0 : 12,
+      durationMs: 50 + i,
+      status: (i % 10 === 0 ? "error" : "ok") as "ok" | "error",
+      error: i % 10 === 0 ? `filter-rescue tick #${i} failed` : null,
+    }));
+    filterRescuePurgeHistoryRunsOverride = {
+      runs,
+      // The production endpoint reports cap=0 (no rolling history
+      // table backs it) — keep the fixture aligned so the dialog's
+      // description-suffix branch matches what admins see in prod.
+      cap: 0,
+      batchCap: 0,
+    };
+
+    renderPage();
+
+    const openButton = await screen.findByTestId(
+      "button-open-filter-rescue-purge-tick-diagnostics",
+    );
+    fireEvent.click(openButton);
+
+    const dialog = await screen.findByTestId(
+      "dialog-filter-rescue-purge-tick-diagnostics",
+    );
+    expect(dialog).toBeInTheDocument();
+
+    await waitFor(() => {
+      expect(
+        within(dialog).getByTestId("text-filter-rescue-purge-diagnostics-page"),
+      ).toHaveTextContent("Page 1 of 3");
+    });
+    expect(
+      within(dialog).getByTestId(
+        "text-filter-rescue-purge-diagnostics-page-info",
+      ),
+    ).toHaveTextContent("Showing 1–25 of 60");
+    expect(
+      within(dialog).getByTestId(
+        "text-filter-rescue-purge-diagnostics-totals",
+      ),
+    ).toHaveTextContent("6 failed of 60 loaded");
+    expect(
+      within(dialog).getByTestId(
+        "text-filter-rescue-purge-diagnostics-error-0",
+      ),
+    ).toHaveTextContent("filter-rescue tick #0 failed");
+    expect(
+      within(dialog).getByTestId(
+        "row-filter-rescue-purge-diagnostics-0",
+      ),
+    ).toHaveAttribute("data-status", "error");
+
+    // Page through to verify the global-index testids tick over.
+    fireEvent.click(
+      within(dialog).getByTestId(
+        "button-filter-rescue-purge-diagnostics-next",
+      ),
+    );
+    await waitFor(() => {
+      expect(
+        within(dialog).getByTestId(
+          "text-filter-rescue-purge-diagnostics-page",
+        ),
+      ).toHaveTextContent("Page 2 of 3");
+    });
+    expect(
+      within(dialog).queryByTestId(
+        "row-filter-rescue-purge-diagnostics-0",
+      ),
+    ).not.toBeInTheDocument();
+    expect(
+      within(dialog).getByTestId(
+        "row-filter-rescue-purge-diagnostics-25",
+      ),
+    ).toBeInTheDocument();
+
+    // Failed-only filter narrows to the 6 failed ticks and disables
+    // both pagination buttons (under one page).
+    fireEvent.click(
+      within(dialog).getByTestId(
+        "checkbox-filter-rescue-purge-diagnostics-failed-only",
+      ),
+    );
+    await waitFor(() => {
+      expect(
+        within(dialog).getByTestId(
+          "text-filter-rescue-purge-diagnostics-page",
+        ),
+      ).toHaveTextContent("Page 1 of 1");
+    });
+    expect(
+      within(dialog).getByTestId(
+        "text-filter-rescue-purge-diagnostics-page-info",
+      ),
+    ).toHaveTextContent("Showing 1–6 of 6");
+    expect(
+      within(dialog).getByTestId(
+        "button-filter-rescue-purge-diagnostics-next",
+      ),
+    ).toBeDisabled();
+    expect(
+      within(dialog).getByTestId(
+        "button-filter-rescue-purge-diagnostics-prev",
+      ),
+    ).toBeDisabled();
+    const failedRows = within(dialog).getAllByTestId(
+      /^row-filter-rescue-purge-diagnostics-/,
+    );
+    expect(failedRows).toHaveLength(6);
+    for (const row of failedRows) {
+      expect(row).toHaveAttribute("data-status", "error");
+    }
+  });
+
+  // Task #912 — pins that all three dialogs' testids stay disjoint so
+  // a future refactor that accidentally drops the per-purger scope
+  // from any one dialog's testids fails loudly here instead of
+  // silently double-matching across the others. Each fixture is
+  // seeded with a distinct first-row error message so the per-dialog
+  // assertion can distinguish them.
+  it("renders the delivery-body, shared-view-events, and filter-rescue diagnostics dialogs side-by-side without testid collisions", async () => {
+    mockedRoles.push("org_admin");
+
+    retentionStats = {
+      ...baseRetentionStats,
+      retentionDays: 30,
+      lastPurgeAt: new Date(NOW - 5 * 60_000).toISOString(),
+      lastPurgeCleared: 7,
+      purgeIntervalMs: 30 * 60_000,
+      purgedCount: 100,
+      totalDeliveries: 500,
+      recentTicks: [
+        {
+          ranAt: new Date(NOW - 60_000).toISOString(),
+          cleared: 7,
+          durationMs: 42,
+          success: true,
+        },
+      ],
+    };
+
+    purgeHistoryRunsOverride = {
+      runs: [
+        {
+          ranAt: new Date(NOW - 60_000).toISOString(),
+          cleared: 0,
+          durationMs: 11,
+          status: "error",
+          error: "delivery-body marker",
+        },
+      ],
+      cap: 200,
+      batchCap: 1000,
+    };
+    sharedViewEventsPurgeHistoryRunsOverride = {
+      runs: [
+        {
+          ranAt: new Date(NOW - 30_000).toISOString(),
+          cleared: 0,
+          durationMs: 22,
+          status: "error",
+          error: "shared-view marker",
+        },
+      ],
+      cap: 200,
+      batchCap: 0,
+    };
+    filterRescuePurgeHistoryRunsOverride = {
+      runs: [
+        {
+          ranAt: new Date(NOW - 15_000).toISOString(),
+          cleared: 0,
+          durationMs: 0,
+          status: "error",
+          error: "filter-rescue marker",
+        },
+      ],
+      cap: 0,
+      batchCap: 0,
+    };
+
+    renderPage();
+
+    fireEvent.click(
+      await screen.findByTestId("button-open-purge-tick-diagnostics"),
+    );
+    fireEvent.click(
+      await screen.findByTestId(
+        "button-open-shared-view-events-purge-tick-diagnostics",
+      ),
+    );
+    fireEvent.click(
+      await screen.findByTestId(
+        "button-open-filter-rescue-purge-tick-diagnostics",
+      ),
+    );
+
+    const deliveryDialog = await screen.findByTestId(
+      "dialog-purge-tick-diagnostics",
+    );
+    const sharedDialog = await screen.findByTestId(
+      "dialog-shared-view-events-purge-tick-diagnostics",
+    );
+    const filterRescueDialog = await screen.findByTestId(
+      "dialog-filter-rescue-purge-tick-diagnostics",
+    );
+    expect(deliveryDialog).toBeInTheDocument();
+    expect(sharedDialog).toBeInTheDocument();
+    expect(filterRescueDialog).toBeInTheDocument();
+    expect(deliveryDialog).not.toBe(sharedDialog);
+    expect(deliveryDialog).not.toBe(filterRescueDialog);
+    expect(sharedDialog).not.toBe(filterRescueDialog);
+
+    await waitFor(() => {
+      expect(
+        within(deliveryDialog).getByTestId("text-purge-diagnostics-error-0"),
+      ).toHaveTextContent("delivery-body marker");
+    });
+    await waitFor(() => {
+      expect(
+        within(sharedDialog).getByTestId(
+          "text-shared-view-events-purge-diagnostics-error-0",
+        ),
+      ).toHaveTextContent("shared-view marker");
+    });
+    await waitFor(() => {
+      expect(
+        within(filterRescueDialog).getByTestId(
+          "text-filter-rescue-purge-diagnostics-error-0",
+        ),
+      ).toHaveTextContent("filter-rescue marker");
+    });
+
+    // Each dialog's error column is scoped to its own testid only —
+    // a regression that re-collapsed the scope would surface as a
+    // duplicate `text-..-purge-diagnostics-error-0` across multiple
+    // dialogs and any of these queries would fail.
+    expect(
+      within(filterRescueDialog).queryByTestId("text-purge-diagnostics-error-0"),
+    ).not.toBeInTheDocument();
+    expect(
+      within(filterRescueDialog).queryByTestId(
+        "text-shared-view-events-purge-diagnostics-error-0",
+      ),
+    ).not.toBeInTheDocument();
+    expect(
+      within(deliveryDialog).queryByTestId(
+        "text-filter-rescue-purge-diagnostics-error-0",
+      ),
+    ).not.toBeInTheDocument();
+    expect(
+      within(sharedDialog).queryByTestId(
+        "text-filter-rescue-purge-diagnostics-error-0",
       ),
     ).not.toBeInTheDocument();
   });

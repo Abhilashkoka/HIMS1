@@ -1814,6 +1814,49 @@ function SharedViewEventsPurgeDiagnostics() {
   );
 }
 
+// Task #912 — same wrapper as `SharedViewEventsPurgeDiagnostics` above
+// but pointed at the filter dead-end events purger's history endpoint.
+// The filter-rescue purger has no per-tick history table (Task #538
+// keeps only the singleton state row), so the dialog's `runs` array
+// is at most a single synthesized entry derived from
+// `webhook_filter_rescue_purge_state`. The description prefix calls
+// that out so admins aren't surprised when only the most recent tick
+// is listed. Distinct testid scope (`filter-rescue-purge`) keeps all
+// three purger dialogs' testids disjoint when they happen to render
+// side-by-side — see the parallel WebhookSubscriptions.test.tsx
+// coverage that pins exactly that.
+function FilterRescuePurgeDiagnostics() {
+  const [open, setOpen] = useState(false);
+  return (
+    <>
+      <Button
+        type="button"
+        variant="outline"
+        size="sm"
+        className="h-7 px-2 text-xs"
+        onClick={() => setOpen(true)}
+        data-testid="button-open-filter-rescue-purge-tick-diagnostics"
+      >
+        View full history
+      </Button>
+      <PurgeTickDiagnosticsDialog
+        open={open}
+        onOpenChange={setOpen}
+        endpoint="/public-api/webhooks/filter-rescue/purge-history?limit=200"
+        queryKey={["public-api-filter-rescue-purge-history-diagnostics"]}
+        dialogTitle="Filter dead-end prune tick diagnostics"
+        dialogDescriptionPrefix={
+          "Most recent filter dead-end events prune tick. The " +
+          "filter-rescue purger only retains its latest tick state " +
+          "(no per-tick history table), so this dialog lists at most " +
+          "one entry."
+        }
+        testIdScope="filter-rescue-purge"
+      />
+    </>
+  );
+}
+
 // Task #504 — server-side CSV export of the purge-history ticks
 // honouring an admin-picked [from, to) window instead of the rolling
 // 60-tick chart cap. Hits the dedicated streaming endpoint so a wider
@@ -12854,8 +12897,22 @@ export default function WebhookSubscriptions() {
             className="mt-4 pt-4 border-t border-border space-y-3"
             data-testid="text-filter-rescue-retention"
           >
-            <div className="flex items-center gap-2 text-sm font-medium">
-              <Filter className="h-4 w-4" /> Filter dead-end events
+            <div className="flex items-center justify-between gap-2 flex-wrap">
+              <div className="flex items-center gap-2 text-sm font-medium">
+                <Filter className="h-4 w-4" /> Filter dead-end events
+              </div>
+              {/* Task #912 — full-history diagnostics dialog mirroring
+                  the one Task #264 added to the delivery-body sub-card
+                  and Task #874 mirrored onto the shared-view-events
+                  sub-card. The filter-rescue purger has no per-tick
+                  history table so the dialog only ever surfaces the
+                  most recent tick, but the dialog's failed-only
+                  filter, full timestamps, and error column are still
+                  more useful than the last-tick stat boxes when an
+                  admin is debugging a freshly-errored or stalled
+                  prune. Org/super admins only — matches the route
+                  role gate. */}
+              {isOrgAdmin ? <FilterRescuePurgeDiagnostics /> : null}
             </div>
             <p className="text-xs text-muted-foreground">
               Filter dead-end rescue events (one row per banner show

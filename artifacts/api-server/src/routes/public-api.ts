@@ -62,6 +62,7 @@ import {
   recordFilterRescueEvent,
   getTopFilterRescueCombos,
   getFilterRescueRetentionStats,
+  getFilterRescuePurgeHistory,
   UnknownWebhookEventError,
   RetiredWebhookEventError,
   WEBHOOK_SUBSCRIPTIONS_CHANNEL,
@@ -3408,6 +3409,27 @@ router.get(
     res.json(await getSharedViewEventsPurgeHistory(
       Number.isFinite(limit) && limit > 0 ? { limit } : {},
     ));
+  }
+);
+
+// Task #912 — sibling endpoint for the filter dead-end events purger's
+// "View full history" diagnostics dialog. Returns the same payload
+// shape as the two purge-history routes above (`{ runs, cap, batchCap }`)
+// so the admin Webhooks page can reuse the existing
+// `PurgeTickDiagnosticsDialog` component verbatim. Same role gate
+// (org/super only — branch admins don't see the retention card this
+// dialog hangs off). The filter-rescue purger has no per-tick history
+// table so `runs` is at most a single synthesized entry derived from
+// the singleton state row; see `getFilterRescuePurgeHistory` for the
+// rationale and field-by-field mapping. The `?limit=` query param is
+// accepted (and ignored) so callers can use the same URL shape as the
+// other two purger history endpoints without a special case.
+router.get(
+  "/public-api/webhooks/filter-rescue/purge-history",
+  requireAuth,
+  requireRole("org_admin", "super_admin"),
+  async (_req, res) => {
+    res.json(await getFilterRescuePurgeHistory());
   }
 );
 
