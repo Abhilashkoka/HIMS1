@@ -38,6 +38,7 @@ import { and, asc, desc, eq, gte, lt, sql } from "drizzle-orm";
 import { ensurePhysioTables } from "../services/physio/bootstrap";
 import { fallbackInProc } from "../services/physio/aiFallback";
 import { recordPhysioEvent } from "../services/physio/notificationTypes";
+import { formatRejectedNoticeForStaleHep } from "../services/physio/rejected-log-notice";
 
 const TOKEN_BYTES = 16;
 const TOKEN_HEX_LEN = TOKEN_BYTES * 2;
@@ -212,6 +213,13 @@ const logBody = z
     exercisesCompleted: z.unknown().optional(),
     painScore: z.number().int().min(0).max(10).optional(),
     patientNotes: z.string().max(2000).optional(),
+    // Task #1199 — clients (the offline queue + the live submit
+    // path in PatientHepPortal) tag every POST with the HEP version
+    // they prepared the body against. When the live programme has
+    // moved on (the physio re-published) we reject the row with
+    // HEP_VERSION_STALE and queue a one-shot patient email rather
+    // than silently dropping their saved update.
+    hepVersion: z.number().int().optional(),
   })
   .strict();
 
@@ -232,6 +240,40 @@ router.post(
       const parsed = logBody.safeParse(req.body);
       if (!parsed.success) {
         res.status(400).json({ code: "INVALID_BODY", details: parsed.error.format() });
+        return;
+      }
+      // Task #1199 — stale HEP version: the patient's offline queue
+      // (or a tab the patient kept open across a re-publish) prepared
+      // this row against an older `hepVersion`. Replaying it would
+      // post yesterday's exercise IDs against today's programme, so
+      // we reject with HEP_VERSION_STALE and queue a one-shot email
+      // naming the affected day. Same patient-language phrasing the
+      // in-page notice uses (`formatRejectedNotice`) so the patient
+      // hears the same story across both surfaces.
+      if (
+        parsed.data.hepVersion != null &&
+        parsed.data.hepVersion !== hep.hepVersion
+      ) {
+        const logDate =
+          parsed.data.logDate ?? new Date().toISOString().slice(0, 10);
+        const detail = formatRejectedNoticeForStaleHep(logDate);
+        void recordPhysioEvent("physio_queued_log_dropped", {
+          orgId: hep.orgId,
+          episodeId: hep.episodeId ?? null,
+          recipientId: hep.patientId,
+          message: detail,
+          payload: {
+            detail,
+            logDate,
+            hepId: hep.id,
+            staleHepVersion: parsed.data.hepVersion,
+            currentHepVersion: hep.hepVersion,
+          },
+        });
+        res.status(409).json({
+          code: "HEP_VERSION_STALE",
+          currentHepVersion: hep.hepVersion,
+        });
         return;
       }
       // `exercises_completed` is a JSONB column. Drizzle types it as

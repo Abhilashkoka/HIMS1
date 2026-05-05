@@ -49,6 +49,16 @@ export interface PortalComplianceLogBody {
    * intended.
    */
   logDate: string;
+  /**
+   * Task #1199 — the HEP version this submission was prepared
+   * against. Sent on every POST so the server can recognise a
+   * queued row that survived a programme re-publish, drop it with
+   * `HEP_VERSION_STALE`, and email the patient. The frontend cache
+   * also carries `hepVersion` separately on the queue envelope for
+   * its own client-side pruning, but the wire shape duplicates the
+   * field so both sides can independently catch the supersede.
+   */
+  hepVersion?: number;
 }
 
 export interface QueuedComplianceLog {
@@ -470,7 +480,14 @@ export async function flushQueue(
   const rejected: RejectedSubmission[] = [];
   for (const entry of queue) {
     try {
-      await send(entry.body);
+      // Task #1199 — replays must carry the HEP version they were
+      // prepared against on the wire so the server can spot a stale
+      // row that survived a re-publish (the client-side prune in
+      // `cacheHepResponse` is best-effort, e.g. the cache may have
+      // been evicted) and email the patient. We always favour the
+      // entry's own `hepVersion` over anything the caller may have
+      // baked into the body.
+      await send({ ...entry.body, hepVersion: entry.hepVersion });
       removeFromQueue(token, entry.id);
       sent += 1;
     } catch (e) {

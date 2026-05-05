@@ -180,6 +180,18 @@ function copyFor(type: PhysioNotificationType): { subject: string; intro: string
         intro:
           "A patient on your schedule has just checked in past the grace window.",
       };
+    // Task #1199 — closes the loop with a patient whose offline log
+    // was dropped because the physio re-published the programme. The
+    // detail line (carried in `payload.detail`) names the affected
+    // day in the same patient-language phrasing the in-page notice
+    // produces, so the patient gets a consistent story across both
+    // surfaces.
+    case "physio_queued_log_dropped":
+      return {
+        subject: "Your saved updates couldn't be carried over",
+        intro:
+          "Your physiotherapist has updated your programme, so a saved update from your offline session couldn't be carried over.",
+      };
   }
 }
 

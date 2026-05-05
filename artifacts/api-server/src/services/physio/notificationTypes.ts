@@ -68,6 +68,12 @@ export const PHYSIO_NOTIFICATION_TYPES = [
   // patient's check-in crosses the configured grace window so they
   // can re-plan the slot instead of finding out at the waiting room.
   "physio_late_arrival",
+  // Task #1199: a queued offline log POST arrived with a HEP version
+  // older than the live programme. The server drops the row (replaying
+  // it would post yesterday's exercise IDs against today's programme)
+  // and dispatches a one-shot patient email so a patient who never
+  // reopens the portal still finds out their saved updates were lost.
+  "physio_queued_log_dropped",
 ] as const;
 
 export type PhysioNotificationType = (typeof PHYSIO_NOTIFICATION_TYPES)[number];
@@ -144,6 +150,11 @@ export const PHYSIO_NOTIFICATION_REGISTRY: ReadonlyArray<PhysioNotificationRegis
   // marks the push row `skipped` ("no push subscriptions") so the
   // in-app + whatsapp channels still ship cleanly.
   { type: "physio_late_arrival",          channels: ["in_app", "whatsapp", "push"], recipient: "physio",     label: "Patient running late" },
+  // Task #1199 — patient-facing email when the server drops a queued
+  // offline log because the HEP was re-published. Email only because
+  // the title of the loop-closing notification is exactly that, and
+  // the body is too long for an SMS one-liner.
+  { type: "physio_queued_log_dropped",    channels: ["email"],             recipient: "patient",    label: "Saved updates dropped after programme change" },
 ];
 
 export function isPhysioNotificationType(t: string): t is PhysioNotificationType {

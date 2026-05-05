@@ -317,6 +317,11 @@ export default function PatientHepPortal() {
       painScore: pain,
       patientNotes: notes || undefined,
       logDate: new Date().toISOString().slice(0, 10),
+      // Task #1199 — tag every POST with the HEP version we prepared
+      // against so the server can short-circuit a stale replay and
+      // email the patient (the in-page notice already covers the
+      // case where the patient reopens the portal first).
+      hepVersion: data.hep.hepVersion,
     };
     try {
       const log = await physioPortalPost<PhysioHepComplianceLog>(
