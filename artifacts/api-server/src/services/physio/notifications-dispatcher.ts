@@ -148,8 +148,9 @@ function copyFor(type: PhysioNotificationType): { subject: string; intro: string
       };
     case "physio_review_due":
       return {
-        subject: "Progress review due",
-        intro: "A scheduled progress review is overdue.",
+        subject: "Physio progress review overdue",
+        intro:
+          "A scheduled physiotherapy progress review is overdue. Please complete it as soon as possible so the patient's plan stays on track.",
       };
     case "physio_ai_soap_ready":
       return {
@@ -180,12 +181,18 @@ export function renderForRow(row: QueuedRow): RenderedMessage {
   const copy = copyFor(row.notification_type);
   const reason = pickString(row.payload, "reason") ?? row.message ?? null;
   const detail = pickString(row.payload, "detail");
+  // Task #1119 — overdue-review (and other) notifications can carry a
+  // deep-link in `payload.link` so one click takes the recipient to
+  // the relevant page (e.g. the episode's Progress tab). Rendered as
+  // a labelled "Open: <url>" line in plaintext and an anchor in HTML.
+  const link = pickString(row.payload, "link");
   const lines = [
     `Hi,`,
     ``,
     copy.intro,
     detail ? detail : null,
     reason ? `Reason: ${reason}` : null,
+    link ? `Open: ${link}` : null,
     ``,
     `— Your physiotherapy team`,
   ].filter((l): l is string => l !== null);
@@ -193,10 +200,12 @@ export function renderForRow(row: QueuedRow): RenderedMessage {
   const eIntro = escapeHtml(copy.intro);
   const eDetail = detail ? escapeHtml(detail) : null;
   const eReason = reason ? escapeHtml(reason) : null;
+  const eLink = link ? escapeHtml(link) : null;
   const html = `<p>Hi,</p>
 <p>${eIntro}</p>
 ${eDetail ? `<p>${eDetail}</p>` : ""}
 ${eReason ? `<p>Reason: ${eReason}</p>` : ""}
+${eLink ? `<p><a href="${eLink}">Open in HIMS</a></p>` : ""}
 <p>— Your physiotherapy team</p>`;
   return { subject: copy.subject, text, html };
 }

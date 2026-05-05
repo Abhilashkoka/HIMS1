@@ -113,7 +113,13 @@ export const PHYSIO_NOTIFICATION_REGISTRY: ReadonlyArray<PhysioNotificationRegis
   { type: "physio_hep_sent",              channels: ["whatsapp"],          recipient: "patient",    label: "Home exercise programme sent" },
   { type: "physio_hep_noncompliance",     channels: ["whatsapp"],          recipient: "patient",    label: "HEP non-compliance reminder" },
   { type: "physio_hep_alert",             channels: ["in_app"],            recipient: "physio",     label: "HEP non-compliance alert" },
-  { type: "physio_review_due",            channels: ["in_app"],            recipient: "physio",     label: "Progress review due" },
+  // Task #1119 — overdue progress reviews ride both the in-app bell
+  // (so the assigned physio sees them on next sign-in) and email
+  // (so a physio who hasn't opened the app today still hears about
+  // the slipped review). The dispatcher renders the email body with
+  // a deep-link to the episode's Progress tab so one click takes the
+  // clinician straight to the review they need to complete.
+  { type: "physio_review_due",            channels: ["in_app", "email"],   recipient: "physio",     label: "Progress review due" },
   { type: "physio_discharge_letter_sent", channels: ["email"],             recipient: "doctor",     label: "Discharge letter sent" },
   { type: "physio_ai_soap_ready",         channels: ["in_app"],            recipient: "physio",     label: "AI SOAP draft ready" },
   { type: "physio_noshow_risk_high",      channels: ["in_app"],            recipient: "coordinator",label: "High no-show risk patient" },

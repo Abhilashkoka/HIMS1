@@ -58,6 +58,40 @@ import { AiInsightCard } from "./components/AiInsightCard";
 import { OutcomeTrendChart } from "./components/OutcomeTrendChart";
 import { OutcomeTrendSignals } from "./components/OutcomeTrendSignals";
 
+// Task #1119 — set of tab values rendered by `<Tabs>` below. Used by
+// `resolveInitialTab` to decide whether a `?tab=` deep-link from a
+// notification email is honoured or quietly ignored (so a stale link
+// after a UI rename never lands on a missing tab).
+const PHYSIO_EPISODE_TAB_VALUES = [
+  "overview",
+  "assessments",
+  "plan",
+  "sessions",
+  "reviews",
+  "hep",
+  "outcomes",
+  "discharge",
+  "documents",
+] as const;
+type PhysioEpisodeTab = (typeof PHYSIO_EPISODE_TAB_VALUES)[number];
+
+export function resolveInitialTab(search: string): PhysioEpisodeTab {
+  try {
+    const params = new URLSearchParams(search ?? "");
+    const candidate = params.get("tab");
+    if (
+      candidate &&
+      (PHYSIO_EPISODE_TAB_VALUES as readonly string[]).includes(candidate)
+    ) {
+      return candidate as PhysioEpisodeTab;
+    }
+  } catch {
+    // URLSearchParams is forgiving, but defensively fall through to
+    // the default tab if anything throws.
+  }
+  return "overview";
+}
+
 export default function PhysioEpisodeDetail() {
   const params = useParams<{ id: string }>();
   const id = Number(params.id);
@@ -67,6 +101,14 @@ export default function PhysioEpisodeDetail() {
   const [loading, setLoading] = useState(true);
   const [busy, setBusy] = useState(false);
   const [nextStatus, setNextStatus] = useState<EpisodeStatus>("active");
+  // Task #1119 — local state seeded once from `?tab=` so deep links
+  // from overdue-review notification emails land on the right tab.
+  // Lazy initializer (the `() =>` form) means we only parse the URL
+  // on the first render; subsequent tab clicks update state via
+  // `setActiveTab` so the controlled `<Tabs value>` stays reactive.
+  const [activeTab, setActiveTab] = useState<PhysioEpisodeTab>(() =>
+    resolveInitialTab(typeof window !== "undefined" ? window.location.search : ""),
+  );
 
   const reload = async () => {
     setLoading(true);
@@ -118,7 +160,31 @@ export default function PhysioEpisodeDetail() {
         {row.progressStatus && <ProgressStatusBadge status={row.progressStatus} size="md" />}
       </div>
 
-      <Tabs defaultValue="overview" className="space-y-4">
+      <Tabs
+        // Task #1119 — controlled value backed by local state so deep
+        // links such as `/physio/episodes/123?tab=reviews` (sent by
+        // overdue-review notification emails) land directly on the
+        // matching tab AND subsequent clicks still re-render. The
+        // initial state is seeded once from the URL via
+        // `resolveInitialTab`; clicking a tab updates state and
+        // mirrors the new value back into the URL via
+        // `history.replaceState` so the link stays shareable. Defaults
+        // to "overview" when no/unknown `tab` query param is present
+        // so the existing entry points behave exactly as before.
+        value={activeTab}
+        onValueChange={(v) => {
+          const next = (PHYSIO_EPISODE_TAB_VALUES as readonly string[]).includes(v)
+            ? (v as PhysioEpisodeTab)
+            : "overview";
+          setActiveTab(next);
+          if (typeof window === "undefined") return;
+          const url = new URL(window.location.href);
+          if (next === "overview") url.searchParams.delete("tab");
+          else url.searchParams.set("tab", next);
+          window.history.replaceState({}, "", url.toString());
+        }}
+        className="space-y-4"
+      >
         <TabsList>
           <TabsTrigger value="overview" data-testid="tab-physio-overview">Overview</TabsTrigger>
           <TabsTrigger value="assessments" data-testid="tab-physio-assessments">Assessments</TabsTrigger>

@@ -484,26 +484,136 @@ async function runHepComplianceCheck(orgId: number): Promise<void> {
   });
 }
 
-// ── J4 — Review-due daily check ──────────────────────────────────
+// ── J4 — Review-due daily check (Task #1119) ─────────────────────
+//
+// Spec §9 J4 + Task #1119 closure: scan `physio_progress_reviews`
+// for `review_status = 'pending' AND scheduled_date <= today` and
+// notify the assigned physio (in-app + email) at most once per day.
+//
+// Per-row dedup is enforced against `physio_notifications_log` —
+// we look for any `physio_review_due` row written for the same
+// (org_id, episode_id) since `today 00:00 UTC` and skip those that
+// already shipped today. This survives both:
+//   • the in-memory `state.lastRun` gate being reset by a server
+//     restart (which would otherwise let the job double-fire on the
+//     same day), and
+//   • the same review staying overdue across consecutive days, where
+//     we DO want one nag per calendar day.
+//
+// We also pass a payload to `recordPhysioEvent` carrying the deep-
+// link to the episode's Progress tab and a human "X days overdue"
+// detail so both the in-app bell and the email dispatcher can render
+// a clinician-friendly nudge instead of a generic "review due".
 async function runReviewDueCheck(orgId: number): Promise<void> {
   const r = await db.execute(sql`
-    SELECT r.id, r.org_id, r.episode_id, r.scheduled_date, e.primary_physio_id
+    SELECT r.id,
+           r.org_id,
+           r.episode_id,
+           r.scheduled_date,
+           e.primary_physio_id,
+           e.episode_number,
+           (CURRENT_DATE - r.scheduled_date)::int AS days_overdue
     FROM physio_progress_reviews r
     JOIN physio_care_episodes e ON e.id = r.episode_id
     WHERE r.org_id = ${orgId}
       AND r.review_status = 'pending'
-      AND r.scheduled_date < CURRENT_DATE
+      AND r.scheduled_date <= CURRENT_DATE
     LIMIT 200
   `);
   const rows = (r as { rows?: any[] }).rows ?? [];
+  let notified = 0;
+  let skippedAlreadySent = 0;
+  let skippedNoPhysio = 0;
   for (const row of rows) {
+    const physioId = row.primary_physio_id ?? null;
+    if (physioId == null) {
+      // No assigned physio — nothing to notify. Track separately so
+      // the audit row makes the gap visible for ops.
+      skippedNoPhysio += 1;
+      continue;
+    }
+    if (await alreadyReviewDueToday(orgId, Number(row.episode_id))) {
+      skippedAlreadySent += 1;
+      continue;
+    }
+    const daysOverdue = Math.max(0, Number(row.days_overdue ?? 0));
+    const episodeLabel =
+      (typeof row.episode_number === "string" && row.episode_number.length > 0
+        ? row.episode_number
+        : null) ?? `Episode #${row.episode_id}`;
+    const detail =
+      daysOverdue === 0
+        ? `Progress review for ${episodeLabel} is due today.`
+        : `Progress review for ${episodeLabel} is ${daysOverdue} day${
+            daysOverdue === 1 ? "" : "s"
+          } overdue.`;
     await recordPhysioEvent("physio_review_due", {
       orgId,
       episodeId: row.episode_id ?? null,
-      recipientId: row.primary_physio_id ?? null,
+      recipientId: physioId,
+      message: detail,
+      payload: {
+        detail,
+        daysOverdue,
+        episodeNumber: episodeLabel,
+        link: buildPhysioEpisodeReviewsUrl(Number(row.episode_id)),
+      },
     });
+    notified += 1;
   }
-  await audit(orgId, "reviewDue", { overdue: rows.length });
+  await audit(orgId, "reviewDue", {
+    overdue: rows.length,
+    notified,
+    skippedAlreadySent,
+    skippedNoPhysio,
+  });
+}
+
+/**
+ * Per-(org, episode, day) idempotency guard for J4. Returns true when
+ * we've already written a `physio_review_due` audit row for this
+ * episode today (UTC) — works whether the original ship was via
+ * in_app, email, or both, because every channel writes its own row
+ * and we only need to know "did anything go out today".
+ */
+async function alreadyReviewDueToday(
+  orgId: number,
+  episodeId: number,
+): Promise<boolean> {
+  const r = await db.execute<{ n: number }>(sql`
+    SELECT 1 AS n
+    FROM physio_notifications_log
+    WHERE org_id = ${orgId}
+      AND episode_id = ${episodeId}
+      AND notification_type = 'physio_review_due'
+      AND created_at >= date_trunc('day', NOW() AT TIME ZONE 'UTC')
+    LIMIT 1
+  `);
+  const rows = (r as { rows?: Array<{ n: number }> }).rows ?? [];
+  return rows.length > 0;
+}
+
+/**
+ * Build the deep-link target the overdue-review email points at.
+ * Mirrors the convention used by `buildAdminPurgerDigestUrl` /
+ * `buildWebhooksPageUrl`: explicit `PUBLIC_BASE_URL` first, then the
+ * Replit dev domain, then a bare path as last resort. The
+ * `?tab=reviews` query param drives `PhysioEpisodeDetail`'s Progress
+ * tab via the controlled-Tabs hook so one click lands the clinician
+ * on the right section.
+ */
+export function buildPhysioEpisodeReviewsUrl(episodeId: number): string {
+  const base =
+    process.env["PUBLIC_BASE_URL"] ||
+    (process.env["REPLIT_DEV_DOMAIN"]
+      ? `https://${process.env["REPLIT_DEV_DOMAIN"]}`
+      : null);
+  const path = `/physio/episodes/${episodeId}?tab=reviews`;
+  if (base) {
+    const trimmed = base.replace(/\/+$/, "");
+    return `${trimmed}${path}`;
+  }
+  return path;
 }
 
 // ── J5 — Weekly population analytics ─────────────────────────────
