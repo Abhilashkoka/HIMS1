@@ -30,6 +30,7 @@ import { requireRbac } from "../../middleware/require-permission";
 import { ensurePhysioTables } from "../../services/physio/bootstrap";
 import { branchScopeWhere, resolveRequestBranchScope } from "../../lib/branch-scope";
 import { recordPhysioEvent } from "../../services/physio/notificationTypes";
+import { getPhysioSettings } from "../../services/physio/settings";
 
 const router = Router();
 
@@ -196,6 +197,23 @@ router.post(
         branchId = ep.branchId ?? branchId;
         physioId = physioId ?? ep.primaryPhysioId ?? null;
       }
+      // Section 12 default: when the caller doesn't specify a duration,
+      // fall back to the org-configured default session length so admins
+      // can set a house standard once and have every booking respect it.
+      let durationMinutes: number | null = parsed.data.durationMinutes ?? null;
+      if (durationMinutes == null) {
+        try {
+          const settings = await getPhysioSettings(orgId);
+          if (
+            typeof settings.physioDefaultSessionMinutes === "number" &&
+            settings.physioDefaultSessionMinutes > 0
+          ) {
+            durationMinutes = settings.physioDefaultSessionMinutes;
+          }
+        } catch {
+          // Settings load failure is non-fatal — fall through with NULL.
+        }
+      }
       const insertValues: typeof physioAppointmentsTable.$inferInsert = {
         orgId,
         branchId,
@@ -206,7 +224,7 @@ router.post(
         appointmentDate: parsed.data.appointmentDate,
         startTime: parsed.data.startTime,
         endTime: parsed.data.endTime ?? null,
-        durationMinutes: parsed.data.durationMinutes ?? null,
+        durationMinutes,
         appointmentStatus: "scheduled",
         createdBy:
           typeof req.user?.userId === "number" ? req.user.userId : null,

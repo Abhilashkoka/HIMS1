@@ -314,10 +314,23 @@ export const physioProgressReviewsTable = pgTable(
     clinicalDecision: varchar("clinical_decision", { length: 20 }),
     planModificationNotes: text("plan_modification_notes"),
     referringDoctorNotified: boolean("referring_doctor_notified").notNull().default(false),
+    /**
+     * Section 12 follow-up scheduling: when a review is completed and
+     * the clinical decision keeps the patient on plan, the POST handler
+     * inserts a `pending` placeholder row with `scheduledDate = today
+     * + physio_progress_review_weeks * 7d`. The J4 scheduler picks up
+     * pending rows whose `scheduledDate` has passed and notifies the
+     * assigned physio. Default is `completed` so historical rows
+     * created before this column existed stay visible in clinical
+     * history (the GET handler hides only `pending`).
+     */
+    scheduledDate: date("scheduled_date"),
+    reviewStatus: varchar("review_status", { length: 15 }).notNull().default("completed"),
     createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
   },
   (t) => ({
     episodeIdx: index("physio_reviews_episode_idx").on(t.episodeId),
+    pendingIdx: index("physio_reviews_pending_idx").on(t.orgId, t.reviewStatus, t.scheduledDate),
   }),
 );
 

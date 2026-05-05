@@ -401,6 +401,23 @@ async function runPhysioDdl(): Promise<void> {
     );
     CREATE INDEX IF NOT EXISTS physio_reviews_episode_idx ON physio_progress_reviews(episode_id);
   `);
+  // Section 12 follow-ups: J4 scheduler nags on pending reviews whose
+  // `scheduled_date` is in the past. The columns are added defensively
+  // for installs that pre-date the org-level "progress review interval"
+  // setting. The default is intentionally `completed` so legacy rows
+  // already in the table — which were full clinical reviews recorded
+  // before this column existed — get the right status on first ALTER
+  // and stay visible in episode history. New `pending` placeholder
+  // rows are inserted explicitly by the POST handler.
+  await db.execute(sql`
+    ALTER TABLE physio_progress_reviews
+      ADD COLUMN IF NOT EXISTS scheduled_date DATE,
+      ADD COLUMN IF NOT EXISTS review_status  VARCHAR(15) NOT NULL DEFAULT 'completed'
+  `);
+  await db.execute(sql`
+    CREATE INDEX IF NOT EXISTS physio_reviews_pending_idx
+      ON physio_progress_reviews(org_id, review_status, scheduled_date)
+  `);
 
   // ── physio_discharge_assessments ──
   await db.execute(sql`

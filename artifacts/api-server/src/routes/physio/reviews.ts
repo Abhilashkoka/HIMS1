@@ -20,11 +20,12 @@ import {
   physioProgressReviewsTable,
   physioCareEpisodesTable,
 } from "@workspace/db";
-import { and, desc, eq, sql } from "drizzle-orm";
+import { and, desc, eq, ne, sql } from "drizzle-orm";
 import { requireAuth } from "../../middleware/auth";
 import { requireRbac } from "../../middleware/require-permission";
 import { ensurePhysioTables } from "../../services/physio/bootstrap";
 import { branchScopeWhere, resolveRequestBranchScope } from "../../lib/branch-scope";
+import { getPhysioSettings } from "../../services/physio/settings";
 
 const router = Router();
 
@@ -72,6 +73,11 @@ router.get(
       }
       const ep = await loadVisibleEpisode(req, episodeId);
       if (!ep) { res.status(404).json({ code: "EPISODE_NOT_FOUND" }); return; }
+      // Pending placeholder rows are an internal scheduling mechanism
+      // for the J4 due-check job (see POST handler). They have no
+      // clinical content yet, so we hide them from the episode review
+      // history; the dashboard / inbox surface them via the
+      // `physio_review_due` notification stream instead.
       const rows = await db
         .select()
         .from(physioProgressReviewsTable)
@@ -79,6 +85,7 @@ router.get(
           and(
             eq(physioProgressReviewsTable.episodeId, episodeId),
             eq(physioProgressReviewsTable.orgId, ep.orgId),
+            ne(physioProgressReviewsTable.reviewStatus, "pending"),
           ),
         )
         .orderBy(desc(physioProgressReviewsTable.reviewDate));
@@ -121,39 +128,105 @@ router.post(
       }
       const ep = await loadVisibleEpisode(req, parsed.data.episodeId);
       if (!ep) { res.status(404).json({ code: "EPISODE_NOT_FOUND" }); return; }
-      // Compute "sessions since last review" for the badge / kpi.
-      const sinceRes = await db.execute<{ n: string }>(sql`
-        SELECT COUNT(*)::text AS n
-          FROM physio_session_notes
-         WHERE org_id = ${ep.orgId} AND episode_id = ${ep.id}
-           AND attendance_status = 'present'
-           AND session_date > COALESCE(
-             (SELECT MAX(review_date)::date FROM physio_progress_reviews
-                WHERE org_id = ${ep.orgId} AND episode_id = ${ep.id}),
-             '1970-01-01'::date
-           )
-      `);
-      const sessionsSinceLast = Number(sinceRes.rows?.[0]?.n ?? 0);
-      const [row] = await db
-        .insert(physioProgressReviewsTable)
-        .values({
-          orgId: ep.orgId,
-          episodeId: ep.id,
-          patientId: ep.patientId,
-          physioId: parsed.data.physioId ?? req.user?.userId ?? null,
-          sessionsSinceLast,
-          painScore: parsed.data.painScore,
-          romMeasurements: parsed.data.romMeasurements as any,
-          strengthTesting: parsed.data.strengthTesting as any,
-          functionalScores: parsed.data.functionalScores as any,
-          goalsReview: parsed.data.goalsReview as any,
-          aiTrajectory: parsed.data.aiTrajectory,
-          aiTrajectoryDetail: parsed.data.aiTrajectoryDetail,
-          clinicalDecision: parsed.data.clinicalDecision,
-          planModificationNotes: parsed.data.planModificationNotes,
-          referringDoctorNotified: parsed.data.referringDoctorNotified ?? false,
-        } as any)
-        .returning();
+      // Pre-load the org-level review interval so the next-review
+      // placeholder uses the same value across the whole transaction.
+      // Treated as best-effort: if settings load fails we just skip
+      // auto-scheduling rather than blocking the clinical insert.
+      let reviewWeeks: number | null = null;
+      try {
+        const settings = await getPhysioSettings(ep.orgId);
+        const w = settings.physioProgressReviewWeeks;
+        if (typeof w === "number" && w > 0) reviewWeeks = w;
+      } catch (e) {
+        req.log?.warn?.({ err: e }, "physio settings load failed");
+      }
+      const decision = parsed.data.clinicalDecision ?? "continue";
+      const scheduleNext =
+        reviewWeeks !== null && decision !== "discharge" && decision !== "refer_back";
+      const physioId = parsed.data.physioId ?? req.user?.userId ?? null;
+
+      // Wrap "resolve prior pending placeholder + record completed
+      // review + schedule next pending placeholder" in a single
+      // transaction so we never end up in a partial state where, say,
+      // the placeholder is removed but the new completed row failed
+      // to insert.
+      const row = await db.transaction(async (tx) => {
+        // Compute "sessions since last review" for the badge / kpi.
+        // Done inside the tx so a concurrent insert can't shift the
+        // count between read and write.
+        const sinceRes = await tx.execute<{ n: string }>(sql`
+          SELECT COUNT(*)::text AS n
+            FROM physio_session_notes
+           WHERE org_id = ${ep.orgId} AND episode_id = ${ep.id}
+             AND attendance_status = 'present'
+             AND session_date > COALESCE(
+               (SELECT MAX(review_date)::date FROM physio_progress_reviews
+                  WHERE org_id = ${ep.orgId} AND episode_id = ${ep.id}
+                    AND review_status = 'completed'),
+               '1970-01-01'::date
+             )
+        `);
+        const sessionsSinceLast = Number(sinceRes.rows?.[0]?.n ?? 0);
+
+        // Pending rows are pure scheduling placeholders with no
+        // clinical content (NULL pain/ROM/etc.). Once the review they
+        // represent has actually been performed they should disappear
+        // entirely — DELETEing keeps the clinical history clean and
+        // stops the J4 scheduler from nagging on them.
+        await tx.execute(sql`
+          DELETE FROM physio_progress_reviews
+          WHERE org_id     = ${ep.orgId}
+            AND episode_id = ${ep.id}
+            AND review_status = 'pending'
+        `);
+
+        const [inserted] = await tx
+          .insert(physioProgressReviewsTable)
+          .values({
+            orgId: ep.orgId,
+            episodeId: ep.id,
+            patientId: ep.patientId,
+            physioId,
+            sessionsSinceLast,
+            painScore: parsed.data.painScore,
+            romMeasurements: parsed.data.romMeasurements as any,
+            strengthTesting: parsed.data.strengthTesting as any,
+            functionalScores: parsed.data.functionalScores as any,
+            goalsReview: parsed.data.goalsReview as any,
+            aiTrajectory: parsed.data.aiTrajectory,
+            aiTrajectoryDetail: parsed.data.aiTrajectoryDetail,
+            clinicalDecision: parsed.data.clinicalDecision,
+            planModificationNotes: parsed.data.planModificationNotes,
+            referringDoctorNotified: parsed.data.referringDoctorNotified ?? false,
+            reviewStatus: "completed",
+          })
+          .returning();
+
+        // Section 12 follow-up: when a review is completed (and the
+        // clinical decision keeps the patient on plan), pre-schedule
+        // the next pending review at `today + physioProgressReviewWeeks`.
+        // The J4 scheduler picks this row up once it goes overdue and
+        // pings the assigned physio. Skipped on discharge / refer_back
+        // since the episode is winding down.
+        if (scheduleNext) {
+          await tx.execute(sql`
+            INSERT INTO physio_progress_reviews
+              (org_id, episode_id, patient_id, physio_id,
+               scheduled_date, review_status)
+            VALUES (
+              ${ep.orgId},
+              ${ep.id},
+              ${ep.patientId},
+              ${physioId},
+              (CURRENT_DATE + (${reviewWeeks} * INTERVAL '7 days'))::date,
+              'pending'
+            )
+          `);
+        }
+
+        return inserted;
+      });
+
       res.status(201).json(row);
     } catch (err) {
       req.log?.error?.({ err }, "physio review create failed");

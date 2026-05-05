@@ -12,12 +12,11 @@
  *   - links out to the protocol & exercise library editors
  *
  * Every field on this page is round-tripped through
- * `PUT /api/physio/settings`. Sections that the persisted settings shape
- * doesn't yet support (general timing settings, session recording,
- * outcome score config, notification template management) are surfaced
- * as informational rows so the admin knows where they will live, with
- * an explicit "managed elsewhere / coming soon" note instead of a
- * silently-broken control.
+ * `PUT /api/physio/settings`. The General settings block (default
+ * session minutes, late grace period, progress review interval) feeds
+ * the appointment + review schedulers as their org-level defaults, so
+ * a change here is immediately reflected the next time a booking or
+ * review is created without a per-row override.
  */
 import { useEffect, useMemo, useState } from "react";
 import { Link } from "wouter";
