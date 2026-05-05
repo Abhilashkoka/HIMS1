@@ -306,10 +306,15 @@ describe("visits + patients date-range indexes (Task #253)", () => {
     }
   });
 
-  it("EXPLAIN on the branch-scoped /v1/patients query still uses the index", async () => {
+  it("EXPLAIN on the branch-scoped /v1/patients query still uses an index", async () => {
     // Branch-scoped partner keys add a `registration_branch_id` predicate
-    // on top of org_id; verify the planner still reaches for our composite
-    // index instead of falling back to a seq scan.
+    // on top of org_id; verify the planner still reaches for one of our
+    // composite indexes instead of falling back to a seq scan. Either
+    // the org-scoped `patients_org_created_at_idx` (this file's index)
+    // or the more-specific `patients_org_branch_created_at_idx` added by
+    // Task #914 is acceptable — the planner is free to pick either as
+    // both are valid candidates for this predicate shape, and what we
+    // care about is "no seq scan".
     await exec(sql`SET enable_seqscan = off`);
     try {
       const plan = (await exec(sql`
@@ -324,7 +329,10 @@ describe("visits + patients date-range indexes (Task #253)", () => {
         ORDER BY p.id ASC
         LIMIT 50
       `)) as unknown as { rows: Array<{ "QUERY PLAN": string }> };
-      expect(planMentionsIndex(plan.rows, PATIENTS_INDEX)).toBe(true);
+      expect(
+        planMentionsIndex(plan.rows, PATIENTS_INDEX) ||
+          planMentionsIndex(plan.rows, "patients_org_branch_created_at_idx"),
+      ).toBe(true);
     } finally {
       await exec(sql`RESET enable_seqscan`);
     }

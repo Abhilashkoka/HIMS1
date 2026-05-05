@@ -164,6 +164,7 @@ import {
 } from "../services/public-api/cancellation-categories";
 import { bootstrapPatientBillsIndexes } from "../services/public-api/bills-indexes";
 import { bootstrapVisitsPatientsIndexes } from "../services/public-api/visits-patients-indexes";
+import { bootstrapPatientsRegisteredAtIndexes } from "../services/public-api/patients-registered-at-indexes";
 import { BUILTIN_CANCELLATION_CATEGORIES } from "../services/public-api/domain-events";
 import {
   bootstrapBillsSlowQueries,
@@ -187,6 +188,7 @@ void Promise.all([
   bootstrapCancellationCategoryMappings(),
   bootstrapPatientBillsIndexes(),
   bootstrapVisitsPatientsIndexes(),
+  bootstrapPatientsRegisteredAtIndexes(),
   bootstrapBillsSlowQueries(),
 ]).catch((e) =>
   console.error("[PublicAPI] bootstrap error:", e),
