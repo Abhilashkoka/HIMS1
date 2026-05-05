@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useState } from "react";
 import { Link } from "wouter";
 import {
   Activity,
@@ -6,12 +6,15 @@ import {
   Folder,
   ArrowRight,
   BarChart3,
+  Bell,
   Clock,
   CalendarClock,
 } from "lucide-react";
 import {
   physioApi,
+  physioNotificationsApi,
   type PhysioAppointment,
+  type PhysioInboxRow,
   type PhysioLateCheckinSummary,
   type PhysioLateCheckinTherapistRow,
   type PhysioOverdueReview,
@@ -66,6 +69,26 @@ export default function PhysioDashboard() {
   const [lateSummaryStatus, setLateSummaryStatus] = useState<
     "loading" | "ready" | "error"
   >("loading");
+  // Task #1147 — therapist's in-app inbox (unread `physio_late_arrival`
+  // and other `recipient_type='physio'` alerts targeted at this user).
+  const [inbox, setInbox] = useState<PhysioInboxRow[]>([]);
+  const [inboxUnread, setInboxUnread] = useState(0);
+  const [inboxError, setInboxError] = useState<string | null>(null);
+
+  const loadInbox = useCallback(async () => {
+    setInboxError(null);
+    try {
+      const r = await physioNotificationsApi.listInbox({ limit: 20 });
+      setInbox(r.rows);
+      setInboxUnread(r.unreadCount);
+    } catch (e) {
+      setInboxError(e instanceof Error ? e.message : String(e));
+    }
+  }, []);
+
+  useEffect(() => {
+    void loadInbox();
+  }, [loadInbox]);
 
   useEffect(() => {
     let cancelled = false;
@@ -330,6 +353,41 @@ export default function PhysioDashboard() {
           </a>
         </Link>
       </div>
+
+      <InboxCard
+        rows={inbox}
+        unreadCount={inboxUnread}
+        error={inboxError}
+        onMarkRead={async (id) => {
+          // Optimistic flip — the bell badge should drop immediately
+          // when a clinician acknowledges a row, even before the
+          // server round-trip completes. We re-fetch on success to
+          // converge with whatever the server actually wrote (in
+          // case a second tab also clicked the same row).
+          setInbox((prev) =>
+            prev.map((r) =>
+              r.id === id ? { ...r, readAt: new Date().toISOString() } : r,
+            ),
+          );
+          setInboxUnread((n) => Math.max(0, n - 1));
+          try {
+            await physioNotificationsApi.markInboxRead(id);
+          } finally {
+            void loadInbox();
+          }
+        }}
+        onMarkAllRead={async () => {
+          setInbox((prev) =>
+            prev.map((r) => (r.readAt ? r : { ...r, readAt: new Date().toISOString() })),
+          );
+          setInboxUnread(0);
+          try {
+            await physioNotificationsApi.markAllInboxRead();
+          } finally {
+            void loadInbox();
+          }
+        }}
+      />
 
       <UpcomingReviewsCard reviews={upcomingReviews} today={today} loading={loading} />
 
@@ -657,6 +715,218 @@ function OverdueReviewsCard({
         </ul>
       )}
     </div>
+  );
+}
+
+/**
+ * Task #1147 — In-app notification feed for the assigned therapist.
+ *
+ * Surfaces unread `recipient_type='physio'` rows from
+ * `physio_notifications_log` (Task #1126's `physio_late_arrival`
+ * being the first user). Each row deep-links to `/physio/schedule`
+ * (highlighting the appointment via `?appointmentId=`) so a single
+ * click takes the therapist from "patient is late" to "where on my
+ * schedule that patient is" — the same surface already used by the
+ * Late check-ins KPI's drill-down.
+ *
+ * Marking a row read clears it from the badge — the audit row stays
+ * in the log so the admin viewer (Task #1080) still sees it. "Mark
+ * all as read" clears a backlog when a clinician returns from a
+ * stretch off-app and doesn't want to click each row.
+ */
+function InboxCard({
+  rows,
+  unreadCount,
+  error,
+  onMarkRead,
+  onMarkAllRead,
+}: {
+  rows: PhysioInboxRow[];
+  unreadCount: number;
+  error: string | null;
+  onMarkRead: (id: number) => void | Promise<void>;
+  onMarkAllRead: () => void | Promise<void>;
+}) {
+  return (
+    <div
+      className="rounded-md border bg-card mb-6"
+      data-testid="card-physio-dashboard-inbox"
+    >
+      <div className="px-4 py-3 border-b flex items-center gap-2">
+        <Bell className="h-4 w-4 text-amber-600" />
+        <h2 className="text-sm font-medium">Notifications</h2>
+        <span
+          className={
+            "rounded-full px-2 py-0.5 text-xs font-medium " +
+            (unreadCount > 0
+              ? "bg-amber-100 text-amber-800"
+              : "bg-muted text-muted-foreground")
+          }
+          data-testid="badge-physio-dashboard-inbox-count"
+        >
+          {unreadCount} unread
+        </span>
+        {unreadCount > 0 && (
+          <button
+            type="button"
+            className="ml-auto text-xs text-emerald-700 hover:underline"
+            onClick={() => void onMarkAllRead()}
+            data-testid="btn-physio-dashboard-inbox-mark-all"
+          >
+            Mark all as read
+          </button>
+        )}
+      </div>
+      {error ? (
+        <div
+          className="p-4 text-sm text-red-600"
+          data-testid="text-physio-dashboard-inbox-error"
+        >
+          Couldn't load notifications: {error}
+        </div>
+      ) : rows.length === 0 ? (
+        <div
+          className="p-6 text-sm text-muted-foreground"
+          data-testid="text-physio-dashboard-inbox-empty"
+        >
+          You're all caught up — no new alerts on your caseload.
+        </div>
+      ) : (
+        <ul className="divide-y" data-testid="list-physio-dashboard-inbox">
+          {rows.map((r) => (
+            <InboxRow key={r.id} row={r} onMarkRead={onMarkRead} />
+          ))}
+        </ul>
+      )}
+    </div>
+  );
+}
+
+function inboxRowLabel(type: string): string {
+  switch (type) {
+    case "physio_late_arrival":
+      return "Patient running late";
+    case "physio_hep_alert":
+      return "HEP non-compliance alert";
+    case "physio_review_due":
+      return "Progress review due";
+    case "physio_ai_soap_ready":
+      return "AI SOAP draft ready";
+    default:
+      return type.replace(/^physio_/, "").replace(/_/g, " ");
+  }
+}
+
+function inboxRowLink(row: PhysioInboxRow): string {
+  // `physio_late_arrival` rows always carry an `appointmentId` and
+  // refer to today's schedule slot — so the schedule view (with the
+  // appointment id in the query string) is the most useful landing
+  // place. Non-late types fall back to the episode page when we know
+  // it, otherwise to the schedule. The schedule page treats unknown
+  // ?appointmentId values as a no-op highlight, so a stale link is
+  // safe to follow.
+  if (row.notificationType === "physio_late_arrival") {
+    if (row.appointmentId != null) {
+      return `/physio/schedule?appointmentId=${row.appointmentId}`;
+    }
+    return "/physio/schedule";
+  }
+  if (row.episodeId != null) return `/physio/episodes/${row.episodeId}`;
+  if (row.appointmentId != null) {
+    return `/physio/schedule?appointmentId=${row.appointmentId}`;
+  }
+  return "/physio/schedule";
+}
+
+function inboxRowDetail(row: PhysioInboxRow): string {
+  // The dispatcher renders `payload.detail` into the SMS/email body
+  // (see notifications-dispatcher.ts), so reuse the same string in
+  // the bell row when present. Falls back to the raw `message`.
+  const p = row.payload ?? null;
+  if (p && typeof p === "object" && typeof (p as Record<string, unknown>)["detail"] === "string") {
+    return (p as Record<string, string>)["detail"]!;
+  }
+  return row.message ?? "";
+}
+
+function fmtRelativeTime(iso: string | null): string {
+  if (!iso) return "";
+  const t = new Date(iso).getTime();
+  if (!Number.isFinite(t)) return "";
+  const deltaSec = Math.round((Date.now() - t) / 1000);
+  if (deltaSec < 60) return "just now";
+  if (deltaSec < 3600) return `${Math.floor(deltaSec / 60)}m ago`;
+  if (deltaSec < 86400) return `${Math.floor(deltaSec / 3600)}h ago`;
+  return `${Math.floor(deltaSec / 86400)}d ago`;
+}
+
+function InboxRow({
+  row,
+  onMarkRead,
+}: {
+  row: PhysioInboxRow;
+  onMarkRead: (id: number) => void | Promise<void>;
+}) {
+  const label = inboxRowLabel(row.notificationType);
+  const detail = inboxRowDetail(row);
+  const href = inboxRowLink(row);
+  const unread = row.readAt == null;
+  return (
+    <li
+      className={
+        "px-4 py-3 flex items-start gap-3 " + (unread ? "bg-amber-50/40" : "")
+      }
+      data-testid={`row-physio-dashboard-inbox-${row.id}`}
+      data-unread={unread ? "true" : "false"}
+    >
+      <span
+        className={
+          "mt-1.5 h-2 w-2 rounded-full shrink-0 " +
+          (unread ? "bg-amber-500" : "bg-slate-300")
+        }
+        aria-label={unread ? "unread" : "read"}
+      />
+      <div className="flex-1 min-w-0">
+        <div className="flex items-baseline gap-2">
+          <span className="text-sm font-medium">{label}</span>
+          <span
+            className="text-xs text-muted-foreground"
+            data-testid={`text-physio-dashboard-inbox-time-${row.id}`}
+          >
+            {fmtRelativeTime(row.sentAt ?? row.createdAt)}
+          </span>
+        </div>
+        {detail && (
+          <div className="text-sm text-muted-foreground truncate">{detail}</div>
+        )}
+      </div>
+      <div className="flex items-center gap-3 shrink-0">
+        <Link href={href}>
+          <a
+            className="text-xs text-emerald-700 hover:underline"
+            data-testid={`link-physio-dashboard-inbox-${row.id}`}
+            onClick={() => {
+              // Auto-acknowledge on click — the user has clearly seen
+              // the alert if they followed the link, so don't leave
+              // it unread on the bell.
+              if (unread) void onMarkRead(row.id);
+            }}
+          >
+            Open
+          </a>
+        </Link>
+        {unread && (
+          <button
+            type="button"
+            className="text-xs text-muted-foreground hover:text-foreground"
+            onClick={() => void onMarkRead(row.id)}
+            data-testid={`btn-physio-dashboard-inbox-read-${row.id}`}
+          >
+            Mark read
+          </button>
+        )}
+      </div>
+    </li>
   );
 }
 

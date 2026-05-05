@@ -1676,6 +1676,19 @@ export interface PhysioNotificationLogRow {
   updatedAt: string | null;
 }
 
+// Task #1147 — therapist in-app inbox row shape.
+export interface PhysioInboxRow {
+  id: number;
+  episodeId: number | null;
+  appointmentId: number | null;
+  notificationType: string;
+  message: string | null;
+  payload: Record<string, unknown> | null;
+  sentAt: string | null;
+  createdAt: string | null;
+  readAt: string | null;
+}
+
 export interface PhysioNotificationListResponse {
   rows: PhysioNotificationLogRow[];
   total: number;
@@ -1739,6 +1752,42 @@ export const physioNotificationsApi = {
     const res = await authFetch(`/api/physio/notifications/preferences`);
     if (!res.ok) throw new Error(`HTTP ${res.status}`);
     return res.json() as Promise<{ mutedTypes: string[] }>;
+  },
+  // Task #1147 — therapist's in-app inbox feed. Returns the rows
+  // addressed to the calling user with `channel='in_app'` (defaults
+  // to unread only). The bell badge on the physio dashboard reads
+  // `unreadCount`, the dropdown reads `rows`.
+  async listInbox(opts: { unread?: boolean; limit?: number; type?: string } = {}): Promise<{
+    rows: PhysioInboxRow[];
+    unreadCount: number;
+    limit: number;
+  }> {
+    const q = new URLSearchParams();
+    if (opts.unread === false) q.set("unread", "false");
+    if (opts.limit != null) q.set("limit", String(opts.limit));
+    if (opts.type) q.set("type", opts.type);
+    const qs = q.toString();
+    const res = await authFetch(`/api/physio/notifications/inbox${qs ? `?${qs}` : ""}`);
+    if (!res.ok) throw new Error(`HTTP ${res.status}`);
+    return res.json() as Promise<{
+      rows: PhysioInboxRow[];
+      unreadCount: number;
+      limit: number;
+    }>;
+  },
+  async markInboxRead(id: number): Promise<{ id: number; readAt: string | null }> {
+    const res = await authFetch(`/api/physio/notifications/inbox/${id}/read`, {
+      method: "POST",
+    });
+    if (!res.ok) throw new Error(`HTTP ${res.status}`);
+    return res.json() as Promise<{ id: number; readAt: string | null }>;
+  },
+  async markAllInboxRead(): Promise<{ updated: number }> {
+    const res = await authFetch(`/api/physio/notifications/inbox/read-all`, {
+      method: "POST",
+    });
+    if (!res.ok) throw new Error(`HTTP ${res.status}`);
+    return res.json() as Promise<{ updated: number }>;
   },
   async setPreferences(mutedTypes: string[]): Promise<{ mutedTypes: string[] }> {
     const res = await authFetch(`/api/physio/notifications/preferences`, {

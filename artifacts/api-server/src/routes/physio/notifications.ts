@@ -209,6 +209,214 @@ router.get(
   },
 );
 
+/**
+ * Task #1147 — In-app notification inbox for the assigned therapist.
+ *
+ * Returns the rows in `physio_notifications_log` that are addressed
+ * to the calling user as their personal in-app feed:
+ *
+ *   - `org_id = caller.orgId`             (tenant scope)
+ *   - `recipient_type = 'physio'`         (only therapist-targeted rows)
+ *   - `recipient_id   = caller.userId`    (only this therapist's rows)
+ *   - `channel        = 'in_app'`         (the bell feed, not SMS)
+ *   - `read_at IS NULL`                   (default; pass unread=false to include all)
+ *
+ * The shape is intentionally generic — `physio_late_arrival` is the
+ * first notification type that actually needs the bell, but the same
+ * endpoint also surfaces `physio_hep_alert`, `physio_review_due`,
+ * `physio_ai_soap_ready` etc. which all flow through the same audit
+ * row.
+ *
+ * `unreadCount` is included alongside `rows` so the bell badge can
+ * stay accurate even if the list is paginated. The count is always
+ * "unread", regardless of the `unread` query flag.
+ *
+ * Auth scope: only `requireAuth` is needed because the
+ * `recipient_id = userId` clause is the security boundary — a
+ * therapist physically cannot read another therapist's inbox via
+ * this endpoint, and admins reading the full audit trail use the
+ * existing `GET /physio/notifications` viewer instead.
+ */
+router.get("/physio/notifications/inbox", requireAuth, async (req, res) => {
+  await ensurePhysioTables();
+  const orgId = requireOrgScope(req, res);
+  if (orgId == null) return;
+  const userId = Number((req as unknown as { user?: { userId?: number } }).user?.userId);
+  if (!Number.isFinite(userId) || userId <= 0) {
+    res.status(401).json({
+      error: "Token missing user id; please sign in again.",
+      code: "TOKEN_MISSING_USER",
+    });
+    return;
+  }
+  const unreadOnlyRaw = req.query["unread"];
+  const unreadOnly =
+    unreadOnlyRaw === undefined || unreadOnlyRaw === "true" || unreadOnlyRaw === "1";
+  const limit = clampInt(req.query["limit"], 20, 1, 100);
+  const typeFilter =
+    typeof req.query["type"] === "string" ? (req.query["type"] as string) : "";
+
+  const filters: ReturnType<typeof sql>[] = [
+    sql`org_id = ${orgId}`,
+    sql`recipient_type = 'physio'`,
+    sql`recipient_id = ${userId}`,
+    sql`channel = 'in_app'`,
+  ];
+  if (unreadOnly) filters.push(sql`read_at IS NULL`);
+  if (
+    typeFilter &&
+    (PHYSIO_NOTIFICATION_TYPES as readonly string[]).includes(typeFilter)
+  ) {
+    filters.push(sql`notification_type = ${typeFilter}`);
+  }
+  const where = sql.join(filters, sql` AND `);
+
+  const r = await db.execute(sql`
+    SELECT id, episode_id, appointment_id, notification_type,
+           message, payload, sent_at, created_at, read_at
+      FROM physio_notifications_log
+     WHERE ${where}
+     ORDER BY id DESC
+     LIMIT ${limit}
+  `);
+  const unread = await db.execute(sql`
+    SELECT COUNT(*)::int AS n
+      FROM physio_notifications_log
+     WHERE org_id = ${orgId}
+       AND recipient_type = 'physio'
+       AND recipient_id = ${userId}
+       AND channel = 'in_app'
+       AND read_at IS NULL
+  `);
+  const rows = (r as unknown as { rows: Array<Record<string, unknown>> }).rows;
+  const unreadRow = (unread as unknown as { rows: Array<{ n: number }> }).rows[0];
+
+  res.json({
+    rows: rows.map((row) => ({
+      id: Number(row["id"]),
+      episodeId: row["episode_id"] == null ? null : Number(row["episode_id"]),
+      appointmentId:
+        row["appointment_id"] == null ? null : Number(row["appointment_id"]),
+      notificationType: row["notification_type"] as string,
+      message: (row["message"] as string | null) ?? null,
+      payload:
+        row["payload"] == null
+          ? null
+          : (row["payload"] as Record<string, unknown>),
+      sentAt:
+        row["sent_at"] instanceof Date
+          ? (row["sent_at"] as Date).toISOString()
+          : (row["sent_at"] as string | null) ?? null,
+      createdAt:
+        row["created_at"] instanceof Date
+          ? (row["created_at"] as Date).toISOString()
+          : (row["created_at"] as string | null) ?? null,
+      readAt:
+        row["read_at"] instanceof Date
+          ? (row["read_at"] as Date).toISOString()
+          : (row["read_at"] as string | null) ?? null,
+    })),
+    unreadCount: unreadRow?.n ?? 0,
+    limit,
+  });
+});
+
+/**
+ * Mark a single inbox row as read. Tenant- AND recipient-scoped so a
+ * caller cannot flip the read flag on someone else's notification.
+ * Returns 404 (not 403) when the id is unknown / not addressed to
+ * this caller so we don't leak whether the row exists in another org.
+ */
+router.post(
+  "/physio/notifications/inbox/:id/read",
+  requireAuth,
+  async (req, res) => {
+    await ensurePhysioTables();
+    const orgId = requireOrgScope(req, res);
+    if (orgId == null) return;
+    const userId = Number(
+      (req as unknown as { user?: { userId?: number } }).user?.userId,
+    );
+    if (!Number.isFinite(userId) || userId <= 0) {
+      res.status(401).json({
+        error: "Token missing user id; please sign in again.",
+        code: "TOKEN_MISSING_USER",
+      });
+      return;
+    }
+    const id = Number(req.params["id"]);
+    if (!Number.isFinite(id) || id <= 0) {
+      res.status(400).json({ error: "Invalid notification id" });
+      return;
+    }
+    const r = await db.execute(sql`
+      UPDATE physio_notifications_log
+         SET read_at = COALESCE(read_at, NOW()),
+             updated_at = NOW()
+       WHERE id = ${id}
+         AND org_id = ${orgId}
+         AND recipient_type = 'physio'
+         AND recipient_id = ${userId}
+         AND channel = 'in_app'
+       RETURNING id, read_at
+    `);
+    const rows = (r as unknown as {
+      rows: Array<{ id: number; read_at: Date | string | null }>;
+    }).rows;
+    if (rows.length === 0) {
+      res.status(404).json({ error: "Notification not found" });
+      return;
+    }
+    const readAt = rows[0]!.read_at;
+    res.json({
+      id: rows[0]!.id,
+      readAt:
+        readAt instanceof Date
+          ? readAt.toISOString()
+          : (readAt as string | null) ?? null,
+    });
+  },
+);
+
+/**
+ * Mark every unread inbox row for the caller as read in one call.
+ * Used by the bell's "Mark all as read" affordance so a therapist
+ * can clear a backlog without clicking each row. Returns the number
+ * of rows updated so the UI can show "5 cleared".
+ */
+router.post(
+  "/physio/notifications/inbox/read-all",
+  requireAuth,
+  async (req, res) => {
+    await ensurePhysioTables();
+    const orgId = requireOrgScope(req, res);
+    if (orgId == null) return;
+    const userId = Number(
+      (req as unknown as { user?: { userId?: number } }).user?.userId,
+    );
+    if (!Number.isFinite(userId) || userId <= 0) {
+      res.status(401).json({
+        error: "Token missing user id; please sign in again.",
+        code: "TOKEN_MISSING_USER",
+      });
+      return;
+    }
+    const r = await db.execute(sql`
+      UPDATE physio_notifications_log
+         SET read_at = NOW(),
+             updated_at = NOW()
+       WHERE org_id = ${orgId}
+         AND recipient_type = 'physio'
+         AND recipient_id = ${userId}
+         AND channel = 'in_app'
+         AND read_at IS NULL
+       RETURNING id
+    `);
+    const rows = (r as unknown as { rows: Array<{ id: number }> }).rows;
+    res.json({ updated: rows.length });
+  },
+);
+
 router.post(
   "/physio/notifications/run-dispatch",
   requireAuth,
