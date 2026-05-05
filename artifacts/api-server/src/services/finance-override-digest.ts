@@ -1114,12 +1114,15 @@ export async function tickFinanceOverrideDigest(
   // Only fire when at least one branch has not yet been processed for this
   // period. This avoids one DB hit per branch on every tick of every minute.
   await ensureLogTable();
-  const branchIds = branches.map(b => b.id);
-  const sent = await db.execute(sql`
-    SELECT branch_id FROM finance_override_digest_log
-     WHERE period_id = ${periodId}
-       AND branch_id = ANY(${branchIds}::int[])
-  `);
+  const branchIds = branches
+    .map(b => Number(b.id))
+    .filter(n => Number.isInteger(n));
+  const sent = await pool.query(
+    `SELECT branch_id FROM finance_override_digest_log
+      WHERE period_id = $1
+        AND branch_id = ANY($2::int[])`,
+    [periodId, branchIds],
+  );
   const sentSet = new Set(sent.rows.map(r => Number((r as any).branch_id)));
   const pending = branches.filter(b => !sentSet.has(b.id));
   if (pending.length === 0) return [];

@@ -1,5 +1,6 @@
 import { Router } from "express";
 import { z } from "zod";
+import { requireAuth } from "../../middleware/auth";
 import { requireRbac } from "../../middleware/require-permission";
 import { getMchSettings, updateMchSettings } from "../../services/mch/settings";
 
@@ -9,7 +10,7 @@ import { getMchSettings, updateMchSettings } from "../../services/mch/settings";
  */
 const router = Router();
 
-router.get("/mch/settings", requireRbac("mch", "settings", null, "view"), async (req, res) => {
+router.get("/mch/settings", requireAuth, requireRbac("mch", "settings", null, "view"), async (req, res) => {
   try {
     const orgId = req.user?.orgId ?? 1;
     res.json(await getMchSettings(orgId));
@@ -32,7 +33,7 @@ const UpdateSchema = z.object({
   mchAutoActivateBySpecialty: z.boolean().optional(),
 });
 
-router.put("/mch/settings", requireRbac("mch", "settings", null, "edit"), async (req, res) => {
+router.put("/mch/settings", requireAuth, requireRbac("mch", "settings", null, "edit"), async (req, res) => {
   if (!req.user || !["super_admin", "hospital_admin"].includes(req.user.role)) {
     res.status(403).json({ error: "Org Admin role required" });
     return;

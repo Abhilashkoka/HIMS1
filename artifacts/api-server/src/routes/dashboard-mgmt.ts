@@ -959,8 +959,11 @@ router.post("/", requireAuth, requireRbac("dashboard",null,null,"create"), async
   } catch (e: any) { safeError(res, e); }
 });
 
-router.get("/:id", requireAuth, requireRbac("dashboard",null,null,"view"), async (req: Request, res: Response) => {
+router.get("/:id", requireAuth, requireRbac("dashboard",null,null,"view"), async (req: Request, res: Response, next) => {
   try {
+    if (!/^\d+$/.test(String(req.params.id))) {
+      return next();
+    }
     const { rows: dr } = await pool.query(`SELECT * FROM dash_dashboards WHERE id=$1`, [req.params.id]);
     if (!dr.length) return res.status(404).json({ error: "Dashboard not found" });
     const { rows: wr } = await pool.query(`SELECT dw.*, wl.widget_name, wl.widget_category, wl.module_source, wl.default_config, wl.description as widget_description FROM dash_dashboard_widgets dw LEFT JOIN dash_widget_library wl ON wl.id=dw.widget_library_id WHERE dw.dashboard_id=$1 ORDER BY dw.grid_y, dw.grid_x`, [req.params.id]);
@@ -969,8 +972,9 @@ router.get("/:id", requireAuth, requireRbac("dashboard",null,null,"view"), async
   } catch (e: any) { safeError(res, e); }
 });
 
-router.put("/:id", requireAuth, requireRbac("dashboard",null,null,"edit"), async (req: Request, res: Response) => {
+router.put("/:id", requireAuth, requireRbac("dashboard",null,null,"edit"), async (req: Request, res: Response, next) => {
   try {
+    if (!/^\d+$/.test(String(req.params.id))) return next();
     const { userId } = getUser(req);
     const { dashboard_name, description, dashboard_type, theme, grid_columns, grid_row_height, auto_refresh_seconds, show_header, show_refresh_button, show_date_filter, show_branch_filter, ai_insights_enabled, background_color, custom_css } = req.body;
     const slug = dashboard_name ? dashboard_name.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "") : undefined;
@@ -1017,8 +1021,9 @@ router.post("/:id/clone", requireAuth, requireRbac("dashboard",null,null,"create
   } catch (e: any) { safeError(res, e); }
 });
 
-router.delete("/:id", requireAuth, requireRbac("dashboard",null,null,"void"), async (req: Request, res: Response) => {
+router.delete("/:id", requireAuth, requireRbac("dashboard",null,null,"void"), async (req: Request, res: Response, next) => {
   try {
+    if (!/^\d+$/.test(String(req.params.id))) return next();
     const { rows } = await pool.query(`SELECT is_system_template FROM dash_dashboards WHERE id=$1`, [req.params.id]);
     if (rows[0]?.is_system_template) return res.status(400).json({ error: "Cannot delete system template" });
     await pool.query(`DELETE FROM dash_dashboards WHERE id=$1`, [req.params.id]);

@@ -81,7 +81,7 @@ router.get(
 
       // Branch filtering: each subquery applies the caller's scope to
       // its own table's `branch_id`. The discharge subquery filters on
-      // the joined episode (discharge_summaries has no branch_id of its
+      // the joined episode (discharge_assessments has no branch_id of its
       // own). Outcomes are joined to episodes for the same reason.
       const refsBranch = branchAnd(req, "physio_referrals.branch_id");
       const epsBranch = branchAnd(req, "physio_care_episodes.branch_id");
@@ -115,17 +115,17 @@ router.get(
           FROM physio_session_notes
           WHERE org_id=${org} AND session_date BETWEEN ${from}::date AND ${to}::date${sessBranch}
         `),
-        // Average episode duration: discharge.signed_at − episode.start_date
+        // Average episode duration: discharge.discharge_date − episode.start_date
         // (NOT discharge.created_at, which would only measure how long the
         // physio took to type the discharge note — clinically meaningless).
         db.execute(sql`
           SELECT
             COUNT(*)                                                 AS total,
-            AVG(GREATEST(0, EXTRACT(EPOCH FROM (d.signed_at - e.start_date::timestamptz)) / 86400))::float AS avg_episode_days
-          FROM physio_discharge_summaries d
+            AVG(GREATEST(0, EXTRACT(EPOCH FROM (d.discharge_date - e.start_date::timestamptz)) / 86400))::float AS avg_episode_days
+          FROM physio_discharge_assessments d
           JOIN physio_care_episodes e ON e.id = d.episode_id
-          WHERE d.org_id=${org} AND d.signed_at IS NOT NULL
-            AND d.signed_at BETWEEN ${from} AND ${to}${dischBranch}
+          WHERE d.org_id=${org} AND d.discharge_date IS NOT NULL
+            AND d.discharge_date BETWEEN ${from} AND ${to}${dischBranch}
         `),
         db.execute(sql`
           SELECT COUNT(*) AS open_alerts
