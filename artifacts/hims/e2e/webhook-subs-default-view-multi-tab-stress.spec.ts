@@ -59,16 +59,39 @@ const C_VALUES = {
   pageSize: 50,
 };
 
+// Task #1018 — fourth tab's bundle. Each filter is intentionally
+// distinct from C_VALUES (the row D's 409 will diff against, since
+// C is the latest writer at the time D's PUT lands) so the per-field
+// merge resolution below has five visibly-different rows. The Save
+// merged path then mixes "mine" (D) and "theirs" (C) per field, and
+// the asserted DB row carries D's value on every "mine" key and C's
+// value on every "theirs" key — proving the resolver writes per the
+// dialog selections rather than committing all-of-mine or all-of-theirs.
+const D_VALUES = {
+  subSort: "bytes_asc" as const,
+  minMb: "12",
+  minRows: "8",
+  subUrlQuery: `${TAG}-tab-d`,
+  pageSize: 25,
+};
+
 const UA_TAB_A =
   "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36";
 const UA_TAB_B =
   "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.0 Safari/605.1.15";
 const UA_TAB_C =
   "Mozilla/5.0 (X11; Linux x86_64; rv:121.0) Gecko/20100101 Firefox/121.0";
+// Task #1018 — fourth tab simulates the auto-restoring background tab
+// (Edge on a Windows desktop) admins routinely have open in addition
+// to their laptop/mobile pair. parseDeviceLabel checks Edg/ before
+// Chrome/, so this UA must yield "Edge on Windows".
+const UA_TAB_D =
+  "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36 Edg/120.0.0.0";
 
 const DEVICE_LABEL_A = "Chrome on Windows";
 const DEVICE_LABEL_B = "Safari on Mac";
 const DEVICE_LABEL_C = "Firefox on Linux";
+const DEVICE_LABEL_D = "Edge on Windows";
 
 const fixtures: { orgId?: number; branchId?: number; userId?: number } = {};
 
@@ -570,4 +593,226 @@ test("network latency on Tab A flips winner: delayed PUT loses to Tab B, third t
   await ctxA.close();
   await ctxB.close();
   await ctxC.close();
+});
+
+// Task #1018 — 4-tab stress: A wins, B and C resolve via "Keep mine"
+// in sequence (each bumping the watermark), then D — which has been
+// holding the original seed watermark the entire time and therefore
+// sees a triply-stale 409 — resolves via "Save merged" with mixed
+// per-field choices. The covered edge case is: the merge resolver
+// must read its retry watermark from D's most recent 409 response
+// (which by then carries C's row, not B's, not A's, not the seed),
+// AND the per-field choices must be honoured even after the row has
+// been overwritten three times since the dialog was opened. A bug
+// where the resolver caches the seed watermark would surface as
+// another 409 from D's retry; a bug where the merge picks one side
+// wholesale would surface as a DB row that doesn't match the
+// asserted mix; a bug where the chip's deviceLabel sticks to the
+// resolver's stale `current.deviceLabel` (instead of the just-
+// stamped writer label) would surface in the data-set-suffix
+// assertion below.
+test("4 concurrent tabs: A wins, B+C cascade via Keep mine, D resolves via Save merged with mixed per-field choices", async ({ page, context, browser }) => {
+  await reseedDefaultView();
+
+  await login(page, { username: USERNAME, password: PASSWORD });
+  await page.goto("/admin/webhooks");
+  await waitForDefaultChipHydrated(page);
+
+  const { ctx: ctxA, page: tabA } = await spawnTab(browser, page, context, UA_TAB_A);
+  const { ctx: ctxB, page: tabB } = await spawnTab(browser, page, context, UA_TAB_B);
+  const { ctx: ctxC, page: tabC } = await spawnTab(browser, page, context, UA_TAB_C);
+  const { ctx: ctxD, page: tabD } = await spawnTab(browser, page, context, UA_TAB_D);
+
+  // Apply each tab's bundle BEFORE any tab fires its PUT so all four
+  // hold the same seed watermark when the race kicks off. D's bundle
+  // is captured here too so its eventual 409 carries D_VALUES as the
+  // pending edit rather than whatever the toolbar happened to be
+  // showing when the resolver opens.
+  await applyBundleToToolbar(tabA, A_VALUES);
+  await applyBundleToToolbar(tabB, B_VALUES);
+  await applyBundleToToolbar(tabC, C_VALUES);
+  await applyBundleToToolbar(tabD, D_VALUES);
+
+  // ── Tab A wins the race ─────────────────────────────────────────────
+  const aStatus = await clickUpdateDefault(tabA);
+  expect(aStatus).toBe(200);
+
+  await expect
+    .poll(
+      async () => {
+        const r = await q<{ device_label: string | null }>(
+          `SELECT device_label FROM webhook_default_views WHERE user_id = $1`,
+          [fixtures.userId],
+        );
+        return r[0]?.device_label;
+      },
+      { timeout: 5_000 },
+    )
+    .toBe(DEVICE_LABEL_A);
+
+  // ── Tab B: stale watermark → 409 → "Keep mine" ─────────────────────
+  const bStatus = await clickUpdateDefault(tabB);
+  expect(bStatus).toBe(409);
+  const conflictDialogB = tabB.getByTestId("dialog-default-view-conflict");
+  await expect(conflictDialogB).toBeVisible({ timeout: 10_000 });
+  await tabB.getByTestId("button-default-view-conflict-keep-mine").click();
+  await expect(conflictDialogB).toBeHidden({ timeout: 5_000 });
+
+  await expect
+    .poll(
+      async () => {
+        const r = await q<{ device_label: string | null }>(
+          `SELECT device_label FROM webhook_default_views WHERE user_id = $1`,
+          [fixtures.userId],
+        );
+        return r[0]?.device_label;
+      },
+      { timeout: 10_000 },
+    )
+    .toBe(DEVICE_LABEL_B);
+
+  // ── Tab C: doubly-stale watermark → 409 → "Keep mine" ──────────────
+  const cStatus = await clickUpdateDefault(tabC);
+  expect(cStatus).toBe(409);
+  const conflictDialogC = tabC.getByTestId("dialog-default-view-conflict");
+  await expect(conflictDialogC).toBeVisible({ timeout: 10_000 });
+  await tabC.getByTestId("button-default-view-conflict-keep-mine").click();
+  await expect(conflictDialogC).toBeHidden({ timeout: 5_000 });
+
+  await expect
+    .poll(
+      async () => {
+        const r = await q<{ device_label: string | null }>(
+          `SELECT device_label FROM webhook_default_views WHERE user_id = $1`,
+          [fixtures.userId],
+        );
+        return r[0]?.device_label;
+      },
+      { timeout: 10_000 },
+    )
+    .toBe(DEVICE_LABEL_C);
+
+  // ── Tab D: triply-stale watermark → 409 → "Save merged" ────────────
+  // D's PUT goes out only now, AFTER A/B/C have already each
+  // overwritten the row. D's watermark is still the original seed
+  // (D opened before the race), so the server must reject with 409
+  // and hand back C's row (the latest writer) as `current`. The
+  // merge resolver pre-seeds every choice to "mine", so we explicitly
+  // flip two fields to "theirs" — proving the dialog's per-field
+  // toggles are honoured by the commit and that the retry uses C's
+  // freshly-observed watermark (NOT the seed, NOT A's, NOT B's).
+  const dStatus = await clickUpdateDefault(tabD);
+  expect(dStatus).toBe(409);
+
+  const conflictDialogD = tabD.getByTestId("dialog-default-view-conflict");
+  await expect(conflictDialogD).toBeVisible({ timeout: 10_000 });
+
+  // Sanity-check the dialog is diffing D's pending edit against C's
+  // server row (not against A/B/seed) before we touch any toggles —
+  // a regression where the resolver caches an older `current` would
+  // mis-render these "theirs" cells, so catching it here keeps the
+  // failure pinned to the resolver rather than the post-merge DB row.
+  await expect(
+    tabD.getByTestId("default-view-conflict-row-sort"),
+  ).toHaveAttribute("data-differs", "true");
+  await expect(
+    tabD.getByTestId("default-view-conflict-theirs-sort"),
+  ).toHaveText(/largest first/);
+  await expect(
+    tabD.getByTestId("default-view-conflict-theirs-minMb"),
+  ).toHaveText(C_VALUES.minMb);
+  await expect(
+    tabD.getByTestId("default-view-conflict-theirs-minRows"),
+  ).toHaveText(C_VALUES.minRows);
+  await expect(
+    tabD.getByTestId("default-view-conflict-theirs-subUrlQuery"),
+  ).toHaveText(C_VALUES.subUrlQuery);
+
+  // Pick "theirs" for sort + minRows; leave the other three on
+  // "mine". The dialog's live merge-summary tally must reflect the
+  // mix before we hit Save merged so a future regression in the
+  // toggle wiring fails this assertion instead of silently writing
+  // an all-of-one-side row.
+  await tabD.getByTestId("default-view-conflict-theirs-sort").click();
+  await tabD.getByTestId("default-view-conflict-theirs-minRows").click();
+  await expect(
+    tabD.getByTestId("default-view-conflict-merge-summary"),
+  ).toHaveAttribute("data-mine-count", "3");
+  await expect(
+    tabD.getByTestId("default-view-conflict-merge-summary"),
+  ).toHaveAttribute("data-theirs-count", "2");
+
+  // Wait for the PUT triggered by "Save merged" — without this the
+  // assertions race the in-flight upsert and would flake on slower
+  // runs even though the resolver is correct.
+  const mergePutResp = tabD.waitForResponse(
+    (r) =>
+      r.url().includes("/public-api/webhooks/default-view")
+      && !r.url().includes("/history")
+      && r.request().method() === "PUT",
+    { timeout: 10_000 },
+  );
+  await tabD.getByTestId("button-default-view-conflict-save-merged").click();
+  expect((await mergePutResp).status()).toBe(200);
+  await expect(conflictDialogD).toBeHidden({ timeout: 5_000 });
+
+  // ── DB must reflect the per-field mix, not all-of-mine/theirs ──────
+  // sub_sort + min_rows came from C (theirs); the other three came
+  // from D (mine). device_label must be D's because the merge issued
+  // a PUT and parseDeviceLabel re-stamps the writer column on every
+  // successful upsert — the resolver MUST NOT carry C's deviceLabel
+  // forward by mistake.
+  await expect
+    .poll(
+      async () => {
+        const r = await q<{
+          sub_sort: string | null;
+          min_mb: string;
+          min_rows: string;
+          sub_url_query: string;
+          page_size: number;
+          device_label: string | null;
+        }>(
+          `SELECT sub_sort, min_mb, min_rows, sub_url_query, page_size, device_label
+           FROM webhook_default_views WHERE user_id = $1`,
+          [fixtures.userId],
+        );
+        return r[0];
+      },
+      { timeout: 10_000 },
+    )
+    .toMatchObject({
+      sub_sort: C_VALUES.subSort,          // theirs
+      min_mb: D_VALUES.minMb,              // mine
+      min_rows: C_VALUES.minRows,          // theirs
+      sub_url_query: D_VALUES.subUrlQuery, // mine
+      page_size: D_VALUES.pageSize,        // mine
+      device_label: DEVICE_LABEL_D,
+    });
+
+  // The chip on D must show D's deviceLabel — the latest writer —
+  // not C's (the resolver's stale `current.deviceLabel`) and not the
+  // seed's "Chrome on Linux". This is the headline assertion: a
+  // resolver that forgot to refresh the meta after Save merged would
+  // leave the chip suffixed with C's label even though D wrote the
+  // row, which is exactly the "stale chip state" this task is about.
+  await expect(tabD.getByTestId("chip-default-view")).toHaveAttribute(
+    "data-set-suffix",
+    new RegExp(`from ${DEVICE_LABEL_D}$`),
+    { timeout: 10_000 },
+  );
+
+  // The other three tabs (A, B, C) all hold stale watermarks now.
+  // None of them is showing the conflict dialog — they each closed
+  // theirs after their own resolution (A never opened one) — so a
+  // regression where another tab's resolver lingers in stale state
+  // would fail one of these isHidden checks.
+  await expect(tabA.getByTestId("dialog-default-view-conflict")).toBeHidden();
+  await expect(tabB.getByTestId("dialog-default-view-conflict")).toBeHidden();
+  await expect(tabC.getByTestId("dialog-default-view-conflict")).toBeHidden();
+
+  await ctxA.close();
+  await ctxB.close();
+  await ctxC.close();
+  await ctxD.close();
 });
