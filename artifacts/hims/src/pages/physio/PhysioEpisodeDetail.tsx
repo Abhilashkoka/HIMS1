@@ -56,6 +56,7 @@ import { useToast } from "@/hooks/use-toast";
 import { ProgressStatusBadge } from "./components/ProgressStatusBadge";
 import { AiInsightCard } from "./components/AiInsightCard";
 import { OutcomeTrendChart } from "./components/OutcomeTrendChart";
+import { OutcomeTrendSignals } from "./components/OutcomeTrendSignals";
 
 export default function PhysioEpisodeDetail() {
   const params = useParams<{ id: string }>();
@@ -944,6 +945,7 @@ function OutcomesTab({ episodeId }: { episodeId: number }) {
               )}
             </div>
             <OutcomeTrendChart scores={rows} height={200} />
+            <OutcomeTrendSignals scores={rows} />
           </div>
         <div className="space-y-2">
           {recent.map((s) => (
