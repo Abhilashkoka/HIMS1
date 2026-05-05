@@ -587,6 +587,26 @@ export default function PhysioSettings() {
               <Save className="h-4 w-4" /> Save defaults
             </button>
             <Row
+              label="Notify therapist when a patient is running late"
+              hint="When the auto-promote flips a session to ‘late’ (past the grace period above), the assigned therapist gets an in-app + WhatsApp nudge. Turn off to silence the alert."
+              testid="row-physio-late-arrival-notify"
+            >
+              <Switch
+                checked={settings.physioLateArrivalNotifyEnabled}
+                disabled={
+                  savingKey === "physioLateArrivalNotifyEnabled" || !settings.physioModuleEnabled
+                }
+                onCheckedChange={(v) =>
+                  save(
+                    { physioLateArrivalNotifyEnabled: v },
+                    "physioLateArrivalNotifyEnabled",
+                    { physioLateArrivalNotifyEnabled: v },
+                  )
+                }
+                data-testid="switch-physio-late-arrival-notify"
+              />
+            </Row>
+            <Row
               label="Session recording"
               hint="When on, session notes can attach video / audio recordings (subject to patient consent captured at intake)."
               testid="row-physio-session-recording"

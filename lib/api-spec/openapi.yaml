@@ -47,6 +47,8 @@ tags:
     description: Government health scheme management (PMJAY, CGHS, ECHS, State Schemes, ESI)
   - name: fraud-audit
     description: Fraud detection, audit trail, and bill amendments
+  - name: physio-settings
+    description: Physiotherapy module settings (operational defaults)
 paths:
   /healthz:
     get:
@@ -1122,6 +1124,49 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/AppSettings'
+  /physio/settings:
+    get:
+      operationId: getPhysioSettings
+      tags:
+      - physio-settings
+      summary: Get Physiotherapy module settings
+      description: |
+        Returns the operational defaults for the Physiotherapy addon
+        (general settings: session/grace minutes, late-arrival therapist
+        alert toggle, progress review interval, session recording).
+        The actual API also returns billing rates, AI flags, notification
+        templates, and outcome score config — those fields are not yet
+        modelled in this spec slice and pass through as additional
+        properties on the response.
+      responses:
+        '200':
+          description: Physio settings
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/PhysioModuleSettings'
+    put:
+      operationId: updatePhysioSettings
+      tags:
+      - physio-settings
+      summary: Update Physiotherapy module settings
+      description: |
+        Partial update of the Physiotherapy module settings. Any fields
+        omitted from the body are left unchanged. See
+        `getPhysioSettings` for caveats about the response surface.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/UpdatePhysioSettingsBody'
+      responses:
+        '200':
+          description: Physio settings updated
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/PhysioModuleSettings'
   /dashboard/stats:
     get:
       operationId: getDashboardStats
@@ -8262,6 +8307,77 @@ components:
           type:
           - string
           - 'null'
+    PhysioModuleSettings:
+      type: object
+      description: |
+        Operational defaults slice of the full Physiotherapy module
+        settings record. Additional billing / AI / notification /
+        outcome score fields are returned by the API but not modelled
+        here yet.
+      properties:
+        physioModuleEnabled:
+          type: boolean
+          description: Master switch for the Physiotherapy addon.
+        physioDefaultSessionMinutes:
+          type: integer
+          minimum: 5
+          maximum: 240
+          description: Default session duration used by the appointment scheduler.
+        physioGracePeriodMinutes:
+          type: integer
+          minimum: 0
+          maximum: 120
+          description: |
+            Minutes after `startTime` before an unattended session is
+            auto-promoted from `present` to `late`.
+        physioLateArrivalNotifyEnabled:
+          type: boolean
+          description: |
+            When ON (default), the auto-promote `present → late` also
+            fires a `physio_late_arrival` notification (in-app +
+            WhatsApp) to the assigned therapist. Admins can flip this
+            off from the Physio Settings page to silence the alert
+            org-wide without changing the grace period itself.
+        physioProgressReviewWeeks:
+          type: integer
+          minimum: 1
+          maximum: 52
+          description: Default cadence for scheduling progress reviews.
+        physioSessionRecordingEnabled:
+          type: boolean
+          description: Whether session notes may attach video / audio recordings.
+      required:
+      - physioModuleEnabled
+      - physioDefaultSessionMinutes
+      - physioGracePeriodMinutes
+      - physioLateArrivalNotifyEnabled
+      - physioProgressReviewWeeks
+      - physioSessionRecordingEnabled
+    UpdatePhysioSettingsBody:
+      type: object
+      description: |
+        Partial patch over the operational defaults slice of the
+        Physiotherapy module settings. Any field omitted is left
+        unchanged.
+      properties:
+        physioModuleEnabled:
+          type: boolean
+        physioDefaultSessionMinutes:
+          type: integer
+          minimum: 5
+          maximum: 240
+        physioGracePeriodMinutes:
+          type: integer
+          minimum: 0
+          maximum: 120
+        physioLateArrivalNotifyEnabled:
+          type: boolean
+        physioProgressReviewWeeks:
+          type: integer
+          minimum: 1
+          maximum: 52
+        physioSessionRecordingEnabled:
+          type: boolean
     Vitals:
       type: object
       properties:

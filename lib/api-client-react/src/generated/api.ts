@@ -180,6 +180,7 @@ import type {
   PathTestMaster,
   PathWorkQueueItem,
   Patient,
+  PhysioModuleSettings,
   PmjayPreAuthInput,
   PmjayTransaction,
   PmjayVerificationResult,
@@ -233,6 +234,7 @@ import type {
   UpdatePathSampleBody,
   UpdatePathTestMasterBody,
   UpdatePatientBody,
+  UpdatePhysioSettingsBody,
   UpdatePmjayTransaction200,
   UpdatePmjayTransactionBody,
   UpdateQueueEntryBody,
@@ -4613,6 +4615,180 @@ export const useUpdateSettings = <
   TContext
 > => {
   return useMutation(getUpdateSettingsMutationOptions(options));
+};
+
+/**
+ * Returns the operational defaults for the Physiotherapy addon
+(general settings: session/grace minutes, late-arrival therapist
+alert toggle, progress review interval, session recording).
+The actual API also returns billing rates, AI flags, notification
+templates, and outcome score config — those fields are not yet
+modelled in this spec slice and pass through as additional
+properties on the response.
+
+ * @summary Get Physiotherapy module settings
+ */
+export const getGetPhysioSettingsUrl = () => {
+  return `/api/physio/settings`;
+};
+
+export const getPhysioSettings = async (
+  options?: RequestInit,
+): Promise<PhysioModuleSettings> => {
+  return customFetch<PhysioModuleSettings>(getGetPhysioSettingsUrl(), {
+    ...options,
+    method: "GET",
+  });
+};
+
+export const getGetPhysioSettingsQueryKey = () => {
+  return [`/api/physio/settings`] as const;
+};
+
+export const getGetPhysioSettingsQueryOptions = <
+  TData = Awaited<ReturnType<typeof getPhysioSettings>>,
+  TError = ErrorType<unknown>,
+>(options?: {
+  query?: UseQueryOptions<
+    Awaited<ReturnType<typeof getPhysioSettings>>,
+    TError,
+    TData
+  >;
+  request?: SecondParameter<typeof customFetch>;
+}) => {
+  const { query: queryOptions, request: requestOptions } = options ?? {};
+
+  const queryKey = queryOptions?.queryKey ?? getGetPhysioSettingsQueryKey();
+
+  const queryFn: QueryFunction<
+    Awaited<ReturnType<typeof getPhysioSettings>>
+  > = ({ signal }) => getPhysioSettings({ signal, ...requestOptions });
+
+  return { queryKey, queryFn, ...queryOptions } as UseQueryOptions<
+    Awaited<ReturnType<typeof getPhysioSettings>>,
+    TError,
+    TData
+  > & { queryKey: QueryKey };
+};
+
+export type GetPhysioSettingsQueryResult = NonNullable<
+  Awaited<ReturnType<typeof getPhysioSettings>>
+>;
+export type GetPhysioSettingsQueryError = ErrorType<unknown>;
+
+/**
+ * @summary Get Physiotherapy module settings
+ */
+
+export function useGetPhysioSettings<
+  TData = Awaited<ReturnType<typeof getPhysioSettings>>,
+  TError = ErrorType<unknown>,
+>(options?: {
+  query?: UseQueryOptions<
+    Awaited<ReturnType<typeof getPhysioSettings>>,
+    TError,
+    TData
+  >;
+  request?: SecondParameter<typeof customFetch>;
+}): UseQueryResult<TData, TError> & { queryKey: QueryKey } {
+  const queryOptions = getGetPhysioSettingsQueryOptions(options);
+
+  const query = useQuery(queryOptions) as UseQueryResult<TData, TError> & {
+    queryKey: QueryKey;
+  };
+
+  return { ...query, queryKey: queryOptions.queryKey };
+}
+
+/**
+ * Partial update of the Physiotherapy module settings. Any fields
+omitted from the body are left unchanged. See
+`getPhysioSettings` for caveats about the response surface.
+
+ * @summary Update Physiotherapy module settings
+ */
+export const getUpdatePhysioSettingsUrl = () => {
+  return `/api/physio/settings`;
+};
+
+export const updatePhysioSettings = async (
+  updatePhysioSettingsBody: UpdatePhysioSettingsBody,
+  options?: RequestInit,
+): Promise<PhysioModuleSettings> => {
+  return customFetch<PhysioModuleSettings>(getUpdatePhysioSettingsUrl(), {
+    ...options,
+    method: "PUT",
+    headers: { "Content-Type": "application/json", ...options?.headers },
+    body: JSON.stringify(updatePhysioSettingsBody),
+  });
+};
+
+export const getUpdatePhysioSettingsMutationOptions = <
+  TError = ErrorType<unknown>,
+  TContext = unknown,
+>(options?: {
+  mutation?: UseMutationOptions<
+    Awaited<ReturnType<typeof updatePhysioSettings>>,
+    TError,
+    { data: BodyType<UpdatePhysioSettingsBody> },
+    TContext
+  >;
+  request?: SecondParameter<typeof customFetch>;
+}): UseMutationOptions<
+  Awaited<ReturnType<typeof updatePhysioSettings>>,
+  TError,
+  { data: BodyType<UpdatePhysioSettingsBody> },
+  TContext
+> => {
+  const mutationKey = ["updatePhysioSettings"];
+  const { mutation: mutationOptions, request: requestOptions } = options
+    ? options.mutation &&
+      "mutationKey" in options.mutation &&
+      options.mutation.mutationKey
+      ? options
+      : { ...options, mutation: { ...options.mutation, mutationKey } }
+    : { mutation: { mutationKey }, request: undefined };
+
+  const mutationFn: MutationFunction<
+    Awaited<ReturnType<typeof updatePhysioSettings>>,
+    { data: BodyType<UpdatePhysioSettingsBody> }
+  > = (props) => {
+    const { data } = props ?? {};
+
+    return updatePhysioSettings(data, requestOptions);
+  };
+
+  return { mutationFn, ...mutationOptions };
+};
+
+export type UpdatePhysioSettingsMutationResult = NonNullable<
+  Awaited<ReturnType<typeof updatePhysioSettings>>
+>;
+export type UpdatePhysioSettingsMutationBody =
+  BodyType<UpdatePhysioSettingsBody>;
+export type UpdatePhysioSettingsMutationError = ErrorType<unknown>;
+
+/**
+ * @summary Update Physiotherapy module settings
+ */
+export const useUpdatePhysioSettings = <
+  TError = ErrorType<unknown>,
+  TContext = unknown,
+>(options?: {
+  mutation?: UseMutationOptions<
+    Awaited<ReturnType<typeof updatePhysioSettings>>,
+    TError,
+    { data: BodyType<UpdatePhysioSettingsBody> },
+    TContext
+  >;
+  request?: SecondParameter<typeof customFetch>;
+}): UseMutationResult<
+  Awaited<ReturnType<typeof updatePhysioSettings>>,
+  TError,
+  { data: BodyType<UpdatePhysioSettingsBody> },
+  TContext
+> => {
+  return useMutation(getUpdatePhysioSettingsMutationOptions(options));
 };
 
 /**

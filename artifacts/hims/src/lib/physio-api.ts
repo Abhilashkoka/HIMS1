@@ -1003,6 +1003,13 @@ export interface PhysioModuleSettings {
   physioBillingGstRate: number;
   physioDefaultSessionMinutes: number;
   physioGracePeriodMinutes: number;
+  /**
+   * Task #1126 — when ON (default), the auto-promote `present → late`
+   * also fires a `physio_late_arrival` notification to the assigned
+   * therapist. Admins can flip it off from Physio Settings if they
+   * don't want the alerts.
+   */
+  physioLateArrivalNotifyEnabled: boolean;
   physioProgressReviewWeeks: number;
   physioSessionRecordingEnabled: boolean;
   physioOutcomeScoreConfig: PhysioOutcomeScoreConfig;

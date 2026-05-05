@@ -1402,6 +1402,143 @@ export const UpdateSettingsResponse = zod.object({
 });
 
 /**
+ * Returns the operational defaults for the Physiotherapy addon
+(general settings: session/grace minutes, late-arrival therapist
+alert toggle, progress review interval, session recording).
+The actual API also returns billing rates, AI flags, notification
+templates, and outcome score config — those fields are not yet
+modelled in this spec slice and pass through as additional
+properties on the response.
+
+ * @summary Get Physiotherapy module settings
+ */
+export const getPhysioSettingsResponsePhysioDefaultSessionMinutesMin = 5;
+export const getPhysioSettingsResponsePhysioDefaultSessionMinutesMax = 240;
+
+export const getPhysioSettingsResponsePhysioGracePeriodMinutesMin = 0;
+export const getPhysioSettingsResponsePhysioGracePeriodMinutesMax = 120;
+
+export const getPhysioSettingsResponsePhysioProgressReviewWeeksMax = 52;
+
+export const GetPhysioSettingsResponse = zod
+  .object({
+    physioModuleEnabled: zod
+      .boolean()
+      .describe("Master switch for the Physiotherapy addon."),
+    physioDefaultSessionMinutes: zod
+      .number()
+      .min(getPhysioSettingsResponsePhysioDefaultSessionMinutesMin)
+      .max(getPhysioSettingsResponsePhysioDefaultSessionMinutesMax)
+      .describe("Default session duration used by the appointment scheduler."),
+    physioGracePeriodMinutes: zod
+      .number()
+      .min(getPhysioSettingsResponsePhysioGracePeriodMinutesMin)
+      .max(getPhysioSettingsResponsePhysioGracePeriodMinutesMax)
+      .describe(
+        "Minutes after `startTime` before an unattended session is\nauto-promoted from `present` to `late`.\n",
+      ),
+    physioLateArrivalNotifyEnabled: zod
+      .boolean()
+      .describe(
+        "When ON (default), the auto-promote `present → late` also\nfires a `physio_late_arrival` notification (in-app +\nWhatsApp) to the assigned therapist. Admins can flip this\noff from the Physio Settings page to silence the alert\norg-wide without changing the grace period itself.\n",
+      ),
+    physioProgressReviewWeeks: zod
+      .number()
+      .min(1)
+      .max(getPhysioSettingsResponsePhysioProgressReviewWeeksMax)
+      .describe("Default cadence for scheduling progress reviews."),
+    physioSessionRecordingEnabled: zod
+      .boolean()
+      .describe("Whether session notes may attach video \/ audio recordings."),
+  })
+  .describe(
+    "Operational defaults slice of the full Physiotherapy module\nsettings record. Additional billing \/ AI \/ notification \/\noutcome score fields are returned by the API but not modelled\nhere yet.\n",
+  );
+
+/**
+ * Partial update of the Physiotherapy module settings. Any fields
+omitted from the body are left unchanged. See
+`getPhysioSettings` for caveats about the response surface.
+
+ * @summary Update Physiotherapy module settings
+ */
+export const updatePhysioSettingsBodyPhysioDefaultSessionMinutesMin = 5;
+export const updatePhysioSettingsBodyPhysioDefaultSessionMinutesMax = 240;
+
+export const updatePhysioSettingsBodyPhysioGracePeriodMinutesMin = 0;
+export const updatePhysioSettingsBodyPhysioGracePeriodMinutesMax = 120;
+
+export const updatePhysioSettingsBodyPhysioProgressReviewWeeksMax = 52;
+
+export const UpdatePhysioSettingsBody = zod
+  .object({
+    physioModuleEnabled: zod.boolean().optional(),
+    physioDefaultSessionMinutes: zod
+      .number()
+      .min(updatePhysioSettingsBodyPhysioDefaultSessionMinutesMin)
+      .max(updatePhysioSettingsBodyPhysioDefaultSessionMinutesMax)
+      .optional(),
+    physioGracePeriodMinutes: zod
+      .number()
+      .min(updatePhysioSettingsBodyPhysioGracePeriodMinutesMin)
+      .max(updatePhysioSettingsBodyPhysioGracePeriodMinutesMax)
+      .optional(),
+    physioLateArrivalNotifyEnabled: zod.boolean().optional(),
+    physioProgressReviewWeeks: zod
+      .number()
+      .min(1)
+      .max(updatePhysioSettingsBodyPhysioProgressReviewWeeksMax)
+      .optional(),
+    physioSessionRecordingEnabled: zod.boolean().optional(),
+  })
+  .describe(
+    "Partial patch over the operational defaults slice of the\nPhysiotherapy module settings. Any field omitted is left\nunchanged.\n",
+  );
+
+export const updatePhysioSettingsResponsePhysioDefaultSessionMinutesMin = 5;
+export const updatePhysioSettingsResponsePhysioDefaultSessionMinutesMax = 240;
+
+export const updatePhysioSettingsResponsePhysioGracePeriodMinutesMin = 0;
+export const updatePhysioSettingsResponsePhysioGracePeriodMinutesMax = 120;
+
+export const updatePhysioSettingsResponsePhysioProgressReviewWeeksMax = 52;
+
+export const UpdatePhysioSettingsResponse = zod
+  .object({
+    physioModuleEnabled: zod
+      .boolean()
+      .describe("Master switch for the Physiotherapy addon."),
+    physioDefaultSessionMinutes: zod
+      .number()
+      .min(updatePhysioSettingsResponsePhysioDefaultSessionMinutesMin)
+      .max(updatePhysioSettingsResponsePhysioDefaultSessionMinutesMax)
+      .describe("Default session duration used by the appointment scheduler."),
+    physioGracePeriodMinutes: zod
+      .number()
+      .min(updatePhysioSettingsResponsePhysioGracePeriodMinutesMin)
+      .max(updatePhysioSettingsResponsePhysioGracePeriodMinutesMax)
+      .describe(
+        "Minutes after `startTime` before an unattended session is\nauto-promoted from `present` to `late`.\n",
+      ),
+    physioLateArrivalNotifyEnabled: zod
+      .boolean()
+      .describe(
+        "When ON (default), the auto-promote `present → late` also\nfires a `physio_late_arrival` notification (in-app +\nWhatsApp) to the assigned therapist. Admins can flip this\noff from the Physio Settings page to silence the alert\norg-wide without changing the grace period itself.\n",
+      ),
+    physioProgressReviewWeeks: zod
+      .number()
+      .min(1)
+      .max(updatePhysioSettingsResponsePhysioProgressReviewWeeksMax)
+      .describe("Default cadence for scheduling progress reviews."),
+    physioSessionRecordingEnabled: zod
+      .boolean()
+      .describe("Whether session notes may attach video \/ audio recordings."),
+  })
+  .describe(
+    "Operational defaults slice of the full Physiotherapy module\nsettings record. Additional billing \/ AI \/ notification \/\noutcome score fields are returned by the API but not modelled\nhere yet.\n",
+  );
+
+/**
  * @summary Get dashboard statistics
  */
 export const GetDashboardStatsResponse = zod.object({

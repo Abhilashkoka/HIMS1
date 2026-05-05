@@ -1975,6 +1975,74 @@ export interface UpdateSettingsBody {
   patientDefaultBloodGroup?: string | null;
 }
 
+/**
+ * Operational defaults slice of the full Physiotherapy module
+settings record. Additional billing / AI / notification /
+outcome score fields are returned by the API but not modelled
+here yet.
+
+ */
+export interface PhysioModuleSettings {
+  /** Master switch for the Physiotherapy addon. */
+  physioModuleEnabled: boolean;
+  /**
+   * Default session duration used by the appointment scheduler.
+   * @minimum 5
+   * @maximum 240
+   */
+  physioDefaultSessionMinutes: number;
+  /**
+   * Minutes after `startTime` before an unattended session is
+auto-promoted from `present` to `late`.
+
+   * @minimum 0
+   * @maximum 120
+   */
+  physioGracePeriodMinutes: number;
+  /** When ON (default), the auto-promote `present → late` also
+fires a `physio_late_arrival` notification (in-app +
+WhatsApp) to the assigned therapist. Admins can flip this
+off from the Physio Settings page to silence the alert
+org-wide without changing the grace period itself.
+ */
+  physioLateArrivalNotifyEnabled: boolean;
+  /**
+   * Default cadence for scheduling progress reviews.
+   * @minimum 1
+   * @maximum 52
+   */
+  physioProgressReviewWeeks: number;
+  /** Whether session notes may attach video / audio recordings. */
+  physioSessionRecordingEnabled: boolean;
+}
+
+/**
+ * Partial patch over the operational defaults slice of the
+Physiotherapy module settings. Any field omitted is left
+unchanged.
+
+ */
+export interface UpdatePhysioSettingsBody {
+  physioModuleEnabled?: boolean;
+  /**
+   * @minimum 5
+   * @maximum 240
+   */
+  physioDefaultSessionMinutes?: number;
+  /**
+   * @minimum 0
+   * @maximum 120
+   */
+  physioGracePeriodMinutes?: number;
+  physioLateArrivalNotifyEnabled?: boolean;
+  /**
+   * @minimum 1
+   * @maximum 52
+   */
+  physioProgressReviewWeeks?: number;
+  physioSessionRecordingEnabled?: boolean;
+}
+
 export interface Vitals {
   id: number;
   patientId: number;
