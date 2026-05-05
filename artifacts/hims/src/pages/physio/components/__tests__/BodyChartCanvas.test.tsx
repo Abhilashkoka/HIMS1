@@ -141,6 +141,41 @@ describe("Task #1101: <BodyChartCanvas />", () => {
     expect(onChange).not.toHaveBeenCalled();
   });
 
+  // Task #1190 regression — Task #1136 fixed a bug where the back diagram
+  // was a byte-for-byte copy of the front. Lock in that the two views
+  // render structurally different SVG content so the bug can't silently
+  // come back.
+  it("renders a structurally different back diagram from the front", () => {
+    render(<BodyChartCanvas value={[]} onChange={vi.fn()} />);
+
+    const frontSvg = screen.getByTestId("body-chart-svg-front");
+    const backSvg = screen.getByTestId("body-chart-svg-back");
+
+    const frontPathDs = Array.from(frontSvg.querySelectorAll("path")).map(
+      (p) => p.getAttribute("d"),
+    );
+    const backPathDs = Array.from(backSvg.querySelectorAll("path")).map(
+      (p) => p.getAttribute("d"),
+    );
+
+    // Both views should actually have body-silhouette paths.
+    expect(frontPathDs.length).toBeGreaterThan(0);
+    expect(backPathDs.length).toBeGreaterThan(0);
+
+    // The back must not be a byte-for-byte copy of the front.
+    expect(backPathDs).not.toEqual(frontPathDs);
+    expect(backSvg.innerHTML).not.toBe(frontSvg.innerHTML);
+
+    // Back-only anatomy (spine / scapulae / iliac crest) should be on
+    // the back view and absent from the front view.
+    expect(
+      within(backSvg).getByTestId("body-chart-back-anatomy"),
+    ).toBeTruthy();
+    expect(
+      within(frontSvg).queryByTestId("body-chart-back-anatomy"),
+    ).toBeNull();
+  });
+
   it("renders a chip per marker showing pain type, view, and coords", () => {
     const onChange = vi.fn();
     const existing: PainMarker[] = [
