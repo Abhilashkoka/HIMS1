@@ -11,7 +11,8 @@
  * the same `physioApi.createAppointment` so the audit trail is
  * single-sourced.
  */
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
+import { useSearch } from "wouter";
 import { CalendarDays, Pencil, Plus, RefreshCw, X } from "lucide-react";
 import {
   physioApi,
@@ -85,6 +86,22 @@ export default function PhysioSchedule() {
   const [creating, setCreating] = useState(false);
   const [editTarget, setEditTarget] = useState<PhysioAppointment | null>(null);
   const [editing, setEditing] = useState(false);
+  // Task #1208 — deep-link highlight. The inbox row for a late-arrival
+  // notification links here as `/physio/schedule?appointmentId=N`.
+  // We resolve N to its date, jump the day picker, and briefly ring
+  // the matching row so the therapist doesn't have to scan the list.
+  const search = useSearch();
+  const appointmentIdParam = useMemo(() => {
+    const raw = new URLSearchParams(search).get("appointmentId");
+    if (!raw) return null;
+    const n = Number(raw);
+    return Number.isFinite(n) && n > 0 ? n : null;
+  }, [search]);
+  const [highlightId, setHighlightId] = useState<number | null>(null);
+  // Tracks which deep-linked id we've already resolved so manually
+  // changing the day picker after the jump doesn't re-trigger the
+  // lookup (which would yank the user back to the appointment's day).
+  const lastResolvedRef = useRef<number | null>(null);
   const [editForm, setEditForm] = useState({
     appointmentDate: today,
     startTime: "09:00",
@@ -136,6 +153,76 @@ export default function PhysioSchedule() {
     void reload();
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [day, statusFilter]);
+
+  // Task #1208 — resolve `?appointmentId=N` once per id. On a hit we
+  // jump the day picker to the appointment's date and remember the
+  // id so the row-render effect below can scroll it into view + ring
+  // it. Cancelled rows or unknown ids fall back to today with a toast
+  // so a stale notification link doesn't strand the therapist on an
+  // empty day. We don't clear the URL — keeping the param lets the
+  // therapist refresh and land back on the same row, and the
+  // `lastResolvedRef` guard prevents re-firing on subsequent renders.
+  useEffect(() => {
+    if (appointmentIdParam == null) return;
+    if (lastResolvedRef.current === appointmentIdParam) return;
+    lastResolvedRef.current = appointmentIdParam;
+    let cancelled = false;
+    void (async () => {
+      try {
+        const appt = await physioApi.getAppointment(appointmentIdParam);
+        if (cancelled) return;
+        if (appt.appointmentStatus === "cancelled") {
+          toast({
+            title: "That appointment was cancelled",
+            description: "Showing today's schedule instead.",
+          });
+          setHighlightId(null);
+          if (day !== today) setDay(today);
+          return;
+        }
+        setHighlightId(appt.id);
+        if (appt.appointmentDate !== day) setDay(appt.appointmentDate);
+      } catch (e) {
+        if (cancelled) return;
+        toast({
+          title: "Couldn't find that appointment",
+          description: "Showing today's schedule instead.",
+        });
+        setHighlightId(null);
+        if (day !== today) setDay(today);
+      }
+    })();
+    return () => {
+      cancelled = true;
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [appointmentIdParam]);
+
+  // Task #1208 — once the day's rows include the highlighted id,
+  // scroll the row into view and let the highlight class fade after
+  // a couple of seconds. The `transition-colors` on the row gives
+  // the ring/background a soft fade as it's removed.
+  useEffect(() => {
+    if (highlightId == null) return;
+    if (loading) return;
+    if (!rows.some((r) => r.id === highlightId)) return;
+    const scrollTimer = window.setTimeout(() => {
+      const el = document.querySelector<HTMLElement>(
+        `[data-testid="row-physio-appointment-${highlightId}"]`,
+      );
+      if (!el) return;
+      try {
+        el.scrollIntoView({ behavior: "smooth", block: "center" });
+      } catch {
+        el.scrollIntoView();
+      }
+    }, 0);
+    const clearTimer = window.setTimeout(() => setHighlightId(null), 2500);
+    return () => {
+      window.clearTimeout(scrollTimer);
+      window.clearTimeout(clearTimer);
+    };
+  }, [highlightId, loading, rows]);
 
   const grouped = useMemo(() => {
     return [...rows].sort((a, b) => a.startTime.localeCompare(b.startTime));
@@ -460,8 +547,14 @@ export default function PhysioSchedule() {
               {grouped.map((a) => (
                 <tr
                   key={a.id}
-                  className="border-t"
+                  className={
+                    "border-t transition-colors duration-700 " +
+                    (a.id === highlightId
+                      ? "bg-amber-100/70 ring-2 ring-amber-400"
+                      : "")
+                  }
                   data-testid={`row-physio-appointment-${a.id}`}
+                  data-highlighted={a.id === highlightId ? "true" : undefined}
                 >
                   <td className="px-3 py-2 font-mono text-xs">
                     {fmtShortTime(a.startTime)}
