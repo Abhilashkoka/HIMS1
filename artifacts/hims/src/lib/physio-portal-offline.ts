@@ -210,30 +210,102 @@ function pruneQueueForVersion(token: string, currentVersion: number): void {
 }
 
 /**
+ * A queued submission the server rejected with a 4xx. We drop these
+ * from the queue (re-trying would be pointless — the server will keep
+ * saying no) and surface them so the UI can show a one-time toast
+ * explaining that the patient's saved update couldn't be sent.
+ */
+export interface RejectedSubmission {
+  id: string;
+  logDate: string;
+  status: number;
+  code?: string;
+  message?: string;
+}
+
+export interface FlushQueueResult {
+  sent: number;
+  failed: number;
+  /** Entries dropped because the server returned a 4xx response. */
+  rejected: RejectedSubmission[];
+  remaining: number;
+}
+
+/**
+ * Returns the `queuedAt` of the oldest entry in the queue, or `null`
+ * if the queue is empty. Used by the offline banner to render
+ * "oldest update Xm ago" so a stuck queue is visible to the patient.
+ */
+export function getOldestQueuedAt(token: string): number | null {
+  const q = loadQueue(token);
+  if (q.length === 0) return null;
+  let oldest = q[0].queuedAt;
+  for (const e of q) if (e.queuedAt < oldest) oldest = e.queuedAt;
+  return oldest;
+}
+
+/**
+ * True when the error came back with a 4xx status. These are
+ * permanent rejections from the server's point of view (bad token,
+ * stale HEP version, validation failure) so we should drop the
+ * queued entry rather than retry it forever — see Task #1116.
+ *
+ * 5xx is *not* treated as a permanent rejection: those are usually
+ * transient and the patient's submission deserves another chance on
+ * the next reconnect, so the loop still stops on a 5xx like before.
+ */
+export function is4xxRejection(err: unknown): boolean {
+  if (!err || typeof err !== "object") return false;
+  if (!("status" in err)) return false;
+  const s = (err as { status: unknown }).status;
+  return typeof s === "number" && s >= 400 && s < 500;
+}
+
+/**
  * Replay every queued submission in queued-at order. Each submission
  * is sent through the caller-supplied `send` function so the portal
  * can use its existing `physioPortalPost` helper (and unit tests can
- * pass a stub). On the first failure we stop, keep the rest in the
- * queue, and return so a future reconnect can try again.
+ * pass a stub).
+ *
+ *  - Success → drop the entry, continue to the next.
+ *  - 4xx response → drop the entry, record it in `rejected`, and
+ *    continue to the next. The server will never accept this
+ *    submission, so retrying it forever would block every later
+ *    queued update behind it (Task #1116).
+ *  - Anything else (network error, 5xx, …) → keep the entry, stop
+ *    the loop, and let the next reconnect / "Try now" tap retry.
  */
 export async function flushQueue(
   token: string,
   send: (body: PortalComplianceLogBody) => Promise<unknown>,
-): Promise<{ sent: number; failed: number; remaining: number }> {
+): Promise<FlushQueueResult> {
   const queue = loadQueue(token).slice().sort((a, b) => a.queuedAt - b.queuedAt);
   let sent = 0;
   let failed = 0;
+  const rejected: RejectedSubmission[] = [];
   for (const entry of queue) {
     try {
       await send(entry.body);
       removeFromQueue(token, entry.id);
       sent += 1;
-    } catch {
+    } catch (e) {
+      if (is4xxRejection(e)) {
+        removeFromQueue(token, entry.id);
+        const er = e as { status: number; code?: string; message?: string };
+        rejected.push({
+          id: entry.id,
+          logDate: entry.body.logDate,
+          status: er.status,
+          code: er.code,
+          message: er.message,
+        });
+        continue;
+      }
       failed += 1;
       break;
     }
   }
-  return { sent, failed, remaining: loadQueue(token).length };
+  return { sent, failed, rejected, remaining: loadQueue(token).length };
 }
 
 /* ── Misc ────────────────────────────────────────────────────────── */

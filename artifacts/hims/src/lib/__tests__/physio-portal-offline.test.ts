@@ -5,6 +5,8 @@ import {
   clearQueue,
   enqueueSubmission,
   flushQueue,
+  getOldestQueuedAt,
+  is4xxRejection,
   isLikelyOffline,
   isNetworkFailure,
   loadCachedHep,
@@ -214,6 +216,7 @@ describe("flushQueue", () => {
 
     expect(result.sent).toBe(1);
     expect(result.failed).toBe(1);
+    expect(result.rejected).toEqual([]);
     expect(result.remaining).toBe(1);
     expect(loadQueue(TOKEN).map((e) => e.body.logDate)).toEqual(["2026-05-05"]);
   });
@@ -221,8 +224,101 @@ describe("flushQueue", () => {
   it("returns a no-op result when the queue is empty", async () => {
     const send = vi.fn();
     const result = await flushQueue(TOKEN, send);
-    expect(result).toEqual({ sent: 0, failed: 0, remaining: 0 });
+    expect(result).toEqual({ sent: 0, failed: 0, rejected: [], remaining: 0 });
     expect(send).not.toHaveBeenCalled();
+  });
+
+  it("drops a 4xx-rejected entry instead of retrying it forever, and continues with the rest (Task #1116)", async () => {
+    // Two queued days. The first one is bad data the server will
+    // permanently reject (e.g. validation failed); the second is
+    // fine. Without the 4xx-drop behaviour the bad entry would
+    // block every later entry behind it on every reconnect.
+    enqueueSubmission(TOKEN, makeBody("2026-05-04", { patientNotes: "bad" }), 1, 100);
+    enqueueSubmission(TOKEN, makeBody("2026-05-05"), 1, 200);
+    const send = vi
+      .fn()
+      .mockRejectedValueOnce({ status: 400, code: "PORTAL_LOG_INVALID", message: "no good" })
+      .mockResolvedValueOnce({ ok: true });
+
+    const result = await flushQueue(TOKEN, send);
+
+    expect(result.sent).toBe(1);
+    expect(result.failed).toBe(0);
+    expect(result.rejected).toHaveLength(1);
+    expect(result.rejected[0]).toMatchObject({
+      logDate: "2026-05-04",
+      status: 400,
+      code: "PORTAL_LOG_INVALID",
+    });
+    expect(result.remaining).toBe(0);
+    expect(loadQueue(TOKEN)).toEqual([]);
+  });
+
+  it("treats 5xx as transient: keeps the entry queued and stops the loop (Task #1116)", async () => {
+    enqueueSubmission(TOKEN, makeBody("2026-05-04"), 1, 100);
+    enqueueSubmission(TOKEN, makeBody("2026-05-05"), 1, 200);
+    const send = vi
+      .fn()
+      .mockRejectedValueOnce({ status: 503, code: "UPSTREAM_DOWN" });
+
+    const result = await flushQueue(TOKEN, send);
+
+    expect(result.sent).toBe(0);
+    expect(result.failed).toBe(1);
+    expect(result.rejected).toEqual([]);
+    expect(result.remaining).toBe(2);
+    expect(loadQueue(TOKEN).map((e) => e.body.logDate)).toEqual([
+      "2026-05-04",
+      "2026-05-05",
+    ]);
+    // We stop after the first non-4xx failure so we don't spam a
+    // brittle server.
+    expect(send).toHaveBeenCalledTimes(1);
+  });
+
+  it("a single stuck 4xx entry is dropped so the queue empties on the next manual retry (Task #1116)", async () => {
+    enqueueSubmission(TOKEN, makeBody("2026-05-04"), 1, 100);
+    const send = vi
+      .fn()
+      .mockRejectedValue({ status: 422, code: "HEP_VERSION_STALE" });
+
+    const result = await flushQueue(TOKEN, send);
+
+    expect(result.sent).toBe(0);
+    expect(result.rejected).toHaveLength(1);
+    expect(result.remaining).toBe(0);
+    expect(loadQueue(TOKEN)).toEqual([]);
+  });
+});
+
+describe("getOldestQueuedAt", () => {
+  it("returns null when the queue is empty so the banner can hide the age line", () => {
+    expect(getOldestQueuedAt(TOKEN)).toBeNull();
+  });
+
+  it("returns the smallest queuedAt across all entries", () => {
+    enqueueSubmission(TOKEN, makeBody("2026-05-04"), 1, 300);
+    enqueueSubmission(TOKEN, makeBody("2026-05-05"), 1, 100);
+    enqueueSubmission(TOKEN, makeBody("2026-05-06"), 1, 200);
+    expect(getOldestQueuedAt(TOKEN)).toBe(100);
+  });
+});
+
+describe("is4xxRejection", () => {
+  it("returns true for 400-499 status codes", () => {
+    expect(is4xxRejection({ status: 400 })).toBe(true);
+    expect(is4xxRejection({ status: 404 })).toBe(true);
+    expect(is4xxRejection({ status: 422 })).toBe(true);
+    expect(is4xxRejection({ status: 499 })).toBe(true);
+  });
+
+  it("returns false for 5xx, network errors, and missing status", () => {
+    expect(is4xxRejection({ status: 500 })).toBe(false);
+    expect(is4xxRejection({ status: 503 })).toBe(false);
+    expect(is4xxRejection(new TypeError("Failed to fetch"))).toBe(false);
+    expect(is4xxRejection({ code: "OFFLINE" })).toBe(false);
+    expect(is4xxRejection(null)).toBe(false);
+    expect(is4xxRejection(undefined)).toBe(false);
   });
 });
 

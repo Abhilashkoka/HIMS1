@@ -28,7 +28,7 @@
  */
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Link, useParams } from "wouter";
-import { Activity, CalendarClock, CloudOff, Send } from "lucide-react";
+import { Activity, CalendarClock, CloudOff, RefreshCw, Send } from "lucide-react";
 import {
   physioPortalGet,
   physioPortalPost,
@@ -39,11 +39,13 @@ import {
   cacheHepResponse,
   enqueueSubmission,
   flushQueue,
+  getOldestQueuedAt,
   isLikelyOffline,
   isNetworkFailure,
   loadCachedHep,
   loadQueue,
   type PortalComplianceLogBody,
+  type RejectedSubmission,
 } from "@/lib/physio-portal-offline";
 import type { PhysioHepComplianceLog } from "@/lib/physio-api";
 import { Button } from "@/components/ui/button";
@@ -69,15 +71,24 @@ export default function PatientHepPortal() {
   const [submitting, setSubmitting] = useState(false);
   const [submitted, setSubmitted] = useState<PhysioHepComplianceLog | null>(null);
   const [queuedNotice, setQueuedNotice] = useState<string | null>(null);
+  const [rejectedNotice, setRejectedNotice] = useState<string | null>(null);
   const [queuedCount, setQueuedCount] = useState<number>(() =>
     token ? loadQueue(token).length : 0,
   );
+  const [oldestQueuedAt, setOldestQueuedAt] = useState<number | null>(() =>
+    token ? getOldestQueuedAt(token) : null,
+  );
+  const [manualFlushing, setManualFlushing] = useState(false);
+  // Ticks once a minute so the "oldest update Xm ago" hint stays
+  // accurate without forcing a re-render on every state change.
+  const [now, setNow] = useState<number>(() => Date.now());
   const flushingRef = useRef(false);
 
   const refreshQueueCount = useCallback(() => {
     if (!token) return 0;
     const n = loadQueue(token).length;
     setQueuedCount(n);
+    setOldestQueuedAt(getOldestQueuedAt(token));
     return n;
   }, [token]);
 
@@ -105,9 +116,14 @@ export default function PatientHepPortal() {
    * browser tells us we're back online, and after a fresh fetch
    * succeeds.
    */
-  const flushPendingSubmissions = useCallback(async () => {
-    if (!token) return;
-    if (flushingRef.current) return;
+  const flushPendingSubmissions = useCallback(async (): Promise<{
+    sent: number;
+    failed: number;
+    rejected: RejectedSubmission[];
+    remaining: number;
+  } | null> => {
+    if (!token) return null;
+    if (flushingRef.current) return null;
     flushingRef.current = true;
     try {
       const result = await flushQueue(token, (body) =>
@@ -119,6 +135,19 @@ export default function PatientHepPortal() {
       const remaining = refreshQueueCount();
       if (result.sent > 0 && remaining === 0) {
         setQueuedNotice("Your saved updates have synced.");
+      }
+      // 4xx rejections are dropped from the queue (the server will
+      // never accept them) — show a one-time toast so the patient
+      // knows their saved update couldn't be sent and they should
+      // re-enter it. We only mention it once per flush; the entry is
+      // gone, so there's nothing to repeat on the next reconnect.
+      if (result.rejected.length > 0) {
+        const n = result.rejected.length;
+        setRejectedNotice(
+          n === 1
+            ? "1 saved update couldn't be synced and was discarded. Please log it again."
+            : `${n} saved updates couldn't be synced and were discarded. Please log them again.`,
+        );
       }
       // After a successful flush, refetch the HEP so the 14-day
       // adherence strip swaps the optimistic offline rows (negative
@@ -137,10 +166,36 @@ export default function PatientHepPortal() {
           /* ignore — optimistic rows are still good enough */
         }
       }
+      return result;
     } finally {
       flushingRef.current = false;
     }
   }, [token, refreshQueueCount, applyTodayLog]);
+
+  /**
+   * "Try now" handler — invoked when the patient taps the manual
+   * retry button on the offline banner. Same flush path as the
+   * online-event listener but with a small visible affordance:
+   *  - disables the button while in flight
+   *  - if nothing actually went out and nothing got dropped, tells
+   *    the patient the queue is still stuck so they don't tap it
+   *    over and over wondering whether anything happened.
+   */
+  const handleManualFlush = useCallback(async () => {
+    if (!token) return;
+    if (manualFlushing) return;
+    setManualFlushing(true);
+    setQueuedNotice(null);
+    setRejectedNotice(null);
+    try {
+      const result = await flushPendingSubmissions();
+      if (result && result.sent === 0 && result.rejected.length === 0 && result.remaining > 0) {
+        setQueuedNotice("Still can't reach the server. We'll keep trying.");
+      }
+    } finally {
+      setManualFlushing(false);
+    }
+  }, [token, manualFlushing, flushPendingSubmissions]);
 
   useEffect(() => {
     if (!token) return;
@@ -201,6 +256,16 @@ export default function PatientHepPortal() {
       window.removeEventListener("offline", onOffline);
     };
   }, [token, flushPendingSubmissions, refreshQueueCount]);
+
+  // Tick `now` once a minute so the offline banner's "oldest update
+  // Xm ago" hint stays accurate when the patient leaves the tab open
+  // on a stuck queue. We only run the timer when there's actually
+  // something to render so an empty queue doesn't wake the device.
+  useEffect(() => {
+    if (oldestQueuedAt == null) return;
+    const id = window.setInterval(() => setNow(Date.now()), 60_000);
+    return () => window.clearInterval(id);
+  }, [oldestQueuedAt]);
 
   const total = data?.exercises.length ?? 0;
   const completedCount = useMemo(() => Object.values(done).filter(Boolean).length, [done]);
@@ -335,15 +400,63 @@ export default function PatientHepPortal() {
 
       {(offline || queuedCount > 0) && (
         <div
-          className="mb-3 rounded-md border bg-slate-50 border-slate-200 p-2 text-xs text-slate-700 flex items-center gap-2"
+          className="mb-3 rounded-md border bg-slate-50 border-slate-200 p-2 text-xs text-slate-700 flex flex-wrap items-center gap-2"
           data-testid="portal-hep-offline-banner"
         >
           <CloudOff className="h-3.5 w-3.5 text-slate-500" />
-          <span className="flex-1">
-            {offline
-              ? "You're offline. We're showing your saved programme — anything you log will sync once you're back online."
-              : `You have ${queuedCount} update${queuedCount === 1 ? "" : "s"} waiting to sync.`}
+          <span className="flex-1 min-w-0">
+            {queuedCount > 0 ? (
+              <>
+                <span data-testid="portal-hep-queue-count">
+                  {queuedCount} update{queuedCount === 1 ? "" : "s"} waiting to sync
+                </span>
+                {oldestQueuedAt != null && (
+                  <>
+                    {" · "}
+                    <span data-testid="portal-hep-queue-oldest">
+                      oldest {formatAge(now - oldestQueuedAt)} ago
+                    </span>
+                  </>
+                )}
+                {offline && " · you appear to be offline"}
+              </>
+            ) : (
+              "You're offline. We're showing your saved programme — anything you log will sync once you're back online."
+            )}
           </span>
+          {queuedCount > 0 && (
+            <Button
+              size="sm"
+              variant="outline"
+              className="h-7 px-2 text-xs"
+              onClick={() => void handleManualFlush()}
+              disabled={manualFlushing}
+              data-testid="button-portal-hep-retry-sync"
+            >
+              <RefreshCw
+                className={`h-3.5 w-3.5 mr-1 ${manualFlushing ? "animate-spin" : ""}`}
+              />
+              {manualFlushing ? "Trying…" : "Try now"}
+            </Button>
+          )}
+        </div>
+      )}
+
+      {rejectedNotice && (
+        <div
+          className="mb-3 rounded-md border bg-amber-50 border-amber-200 p-2 text-xs text-amber-900 flex items-start gap-2"
+          data-testid="portal-hep-rejected-notice"
+          role="status"
+        >
+          <span className="flex-1">{rejectedNotice}</span>
+          <button
+            type="button"
+            className="text-amber-900 underline"
+            onClick={() => setRejectedNotice(null)}
+            data-testid="button-portal-hep-dismiss-rejected"
+          >
+            Dismiss
+          </button>
         </div>
       )}
 
@@ -462,4 +575,20 @@ function Shell({ children }: { children: React.ReactNode }) {
       </div>
     </div>
   );
+}
+
+/**
+ * Format an age in milliseconds as a short, patient-friendly string
+ * for the offline banner. Anything under a minute reads as "just now"
+ * to avoid an unhelpful "0m ago", which would otherwise show as soon
+ * as a submission is queued.
+ */
+export function formatAge(ageMs: number): string {
+  if (!Number.isFinite(ageMs) || ageMs < 60_000) return "just now";
+  const minutes = Math.floor(ageMs / 60_000);
+  if (minutes < 60) return `${minutes}m`;
+  const hours = Math.floor(minutes / 60);
+  if (hours < 24) return `${hours}h`;
+  const days = Math.floor(hours / 24);
+  return `${days}d`;
 }
