@@ -231,3 +231,92 @@ describe("Task #1116 e2e: PatientHepPortal Try-now button drains a stuck offline
     expect(portalGet).toHaveBeenCalledTimes(1);
   });
 });
+
+/**
+ * Task #1144 — when the patient comes back online and the cached HEP
+ * version no longer matches the server's, the cache supersede used to
+ * silently throw away every queued submission tagged against the old
+ * version. The portal now surfaces the same per-day "Your update for
+ * X couldn't be saved" notice the 4xx flush path uses, so the patient
+ * can see which days they need to re-enter against the new programme.
+ */
+describe("Task #1144 e2e: PatientHepPortal surfaces queue drops caused by a HEP version supersede", () => {
+  it("renders a per-day rejected notice when the initial fetch supersedes the cached HEP version", async () => {
+    // Patient went offline holding v1 of the HEP and queued two days
+    // worth of compliance logs against it. We use dates well in the
+    // past so the formatter produces stable "Mon 5 Jan"-style labels
+    // (today/yesterday would otherwise vary with the CI clock).
+    cacheHepResponse(TOKEN, makeHep(1));
+    enqueueSubmission(TOKEN, makeBody("2026-01-05"), 1, Date.now() - 4 * 60_000);
+    enqueueSubmission(TOKEN, makeBody("2026-01-06"), 1, Date.now() - 2 * 60_000);
+    expect(loadQueue(TOKEN)).toHaveLength(2);
+
+    // They reconnect — the initial fetch succeeds, but the therapist
+    // has re-published the HEP as v2 in the meantime. Old code path:
+    // the queued v1 submissions vanished without a peep.
+    portalGet.mockResolvedValueOnce(makeHep(2));
+
+    renderPortal();
+
+    // The notice surfaces both dropped days, each with a patient-
+    // language explanation of *why* (programme was updated).
+    const notice = await screen.findByTestId("portal-hep-rejected-notice");
+    expect(notice).toBeInTheDocument();
+
+    const line0 = await screen.findByTestId("portal-hep-rejected-line-0");
+    const line1 = await screen.findByTestId("portal-hep-rejected-line-1");
+    const lines = [line0.textContent ?? "", line1.textContent ?? ""].sort();
+    // Each line names the day and explains the supersede.
+    expect(lines[0]).toMatch(/5 Jan/);
+    expect(lines[0]).toMatch(/couldn't be saved/i);
+    expect(lines[0]).toMatch(/updated your programme/i);
+    expect(lines[1]).toMatch(/6 Jan/);
+    expect(lines[1]).toMatch(/updated your programme/i);
+
+    // The queue was drained as part of the supersede, so the offline
+    // banner's queue-count chip is gone.
+    await waitFor(() => {
+      expect(loadQueue(TOKEN)).toEqual([]);
+    });
+    expect(screen.queryByTestId("portal-hep-queue-count")).toBeNull();
+
+    // Tapping Dismiss clears the notice — same affordance the 4xx
+    // path uses, so we know we didn't accidentally fork the surface.
+    const user = userEvent.setup();
+    await user.click(screen.getByTestId("button-portal-hep-dismiss-rejected"));
+    expect(screen.queryByTestId("portal-hep-rejected-notice")).toBeNull();
+  });
+
+  it("does not show a notice when the cache lands on the same HEP version (no drops happened)", async () => {
+    cacheHepResponse(TOKEN, makeHep(2));
+    enqueueSubmission(TOKEN, makeBody("2026-05-04"), 2, Date.now() - 2 * 60_000);
+
+    // Server returns the same v2 — re-cache, queue is preserved.
+    portalGet.mockResolvedValueOnce(makeHep(2));
+    // The auto-flush after the fetch will try to send the queued
+    // entry; let it succeed so the queue empties cleanly.
+    portalPost.mockResolvedValueOnce({
+      id: 9100,
+      hepId: 7,
+      patientId: 0,
+      logDate: "2026-05-04",
+      exercisesCompleted: { "101": true, painScore: 2 },
+      overallCompliance: "done",
+      patientNotes: null,
+      loggedVia: "patient_app",
+      createdAt: "2026-05-05T09:00:00.000Z",
+    });
+    // The post-flush refetch lands on v2 too — still no supersede.
+    portalGet.mockResolvedValueOnce(makeHep(2));
+
+    renderPortal();
+
+    // Wait for the page to settle (queue drained).
+    await waitFor(() => {
+      expect(loadQueue(TOKEN)).toEqual([]);
+    });
+
+    // No rejected notice anywhere — nothing was actually dropped.
+    expect(screen.queryByTestId("portal-hep-rejected-notice")).toBeNull();
+  });
+});

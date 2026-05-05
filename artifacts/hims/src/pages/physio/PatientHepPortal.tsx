@@ -94,6 +94,20 @@ export default function PatientHepPortal() {
   }, [token]);
 
   /**
+   * Append a batch of dropped/rejected submissions to the visible
+   * notice rather than overwriting it. Both the offline flush and the
+   * cache-supersede path (Task #1144) feed into the same banner, and
+   * we don't want the second source to wipe the first when both fire
+   * in the same reconnect — the patient needs to see *every* day they
+   * lost so they know which ones to re-enter.
+   */
+  const appendRejectedNotice = useCallback((rejected: RejectedSubmission[]) => {
+    if (rejected.length === 0) return;
+    const lines = formatRejectedNotice(rejected);
+    setRejectedNotice((prev) => (prev && prev.length > 0 ? [...prev, ...lines] : lines));
+  }, []);
+
+  /**
    * Pre-tick "today's" exercises from a HEP response (whether it came
    * from the network or from the cache). Hoisted so cache loads and
    * post-flush refetches can share the same logic as fresh fetches.
@@ -144,7 +158,7 @@ export default function PatientHepPortal() {
       // flush; the entry is gone, so there's nothing to repeat on
       // the next reconnect.
       if (result.rejected.length > 0) {
-        setRejectedNotice(formatRejectedNotice(result.rejected));
+        appendRejectedNotice(result.rejected);
       }
       // After a successful flush, refetch the HEP so the 14-day
       // adherence strip swaps the optimistic offline rows (negative
@@ -155,7 +169,16 @@ export default function PatientHepPortal() {
           const fresh = await physioPortalGet<PhysioPortalHepResponse>(
             `api/physio/public/hep/${token}`,
           );
-          cacheHepResponse(token, fresh);
+          // The refetched HEP may be a newer version than what we had
+          // cached (therapist re-published mid-flush). cacheHepResponse
+          // returns any queued submissions it dropped as a result, so
+          // the patient sees the same per-day notice they get on the
+          // initial-fetch supersede path (Task #1144).
+          const dropped = cacheHepResponse(token, fresh);
+          if (dropped.length > 0) {
+            refreshQueueCount();
+            appendRejectedNotice(dropped);
+          }
           setData(fresh);
           setSource("network");
           applyTodayLog(fresh);
@@ -167,7 +190,7 @@ export default function PatientHepPortal() {
     } finally {
       flushingRef.current = false;
     }
-  }, [token, refreshQueueCount, applyTodayLog]);
+  }, [token, refreshQueueCount, applyTodayLog, appendRejectedNotice]);
 
   /**
    * "Try now" handler — invoked when the patient taps the manual
@@ -202,7 +225,16 @@ export default function PatientHepPortal() {
     physioPortalGet<PhysioPortalHepResponse>(`api/physio/public/hep/${token}`)
       .then((d) => {
         if (cancelled) return;
-        cacheHepResponse(token, d);
+        // If the cached HEP version we held was superseded by a
+        // freshly-published one, cacheHepResponse drops every queued
+        // submission tagged with the old version. Surface those days
+        // in the same per-day notice the 4xx flush path uses (Task
+        // #1144) — otherwise the patient sees nothing and has no way
+        // to know which day to re-enter.
+        const dropped = cacheHepResponse(token, d);
+        if (dropped.length > 0) {
+          appendRejectedNotice(dropped);
+        }
         setData(d);
         setSource("network");
         applyTodayLog(d);

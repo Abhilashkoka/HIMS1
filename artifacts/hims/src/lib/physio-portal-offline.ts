@@ -89,14 +89,24 @@ function safeStorage(): Storage | null {
  * which is how a newly-published HEP version invalidates the cache:
  * the next successful online fetch replaces the v1 entry with v2 and
  * any queued submission still tagged v1 is dropped from the queue.
+ *
+ * Returns the queued submissions (if any) that were dropped because
+ * they targeted a now-superseded HEP version, shaped as
+ * `RejectedSubmission` so the caller can feed them straight into
+ * `formatRejectedNotice` and surface a per-day "couldn't be saved"
+ * notice (Task #1144). Without that surface the patient would see
+ * nothing — same actionability problem as a 4xx silent drop.
+ *
+ * Same-version re-caches preserve the queue and return an empty
+ * array; callers don't need to special-case them.
  */
 export function cacheHepResponse(
   token: string,
   response: PhysioPortalHepResponse,
   now: number = Date.now(),
-): void {
+): RejectedSubmission[] {
   const store = safeStorage();
-  if (!store) return;
+  if (!store) return [];
   const previous = loadCachedHep(token);
   const envelope: CachedHep = {
     schema: 1,
@@ -111,10 +121,20 @@ export function cacheHepResponse(
   }
   // Drop any queued submission targeting an older HEP version. The
   // therapist has changed the programme, so replaying old completions
-  // would be misleading.
+  // would be misleading. Surface the dropped entries so the caller
+  // can tell the patient *which day(s)* were lost (Task #1144).
   if (previous && previous.hepVersion !== response.hep.hepVersion) {
-    pruneQueueForVersion(token, response.hep.hepVersion);
+    const dropped = pruneQueueForVersion(token, response.hep.hepVersion);
+    return dropped.map((entry) => ({
+      id: entry.id,
+      logDate: entry.body.logDate,
+      // Status 0 = "no server response", this is a client-side drop
+      // triggered by a cache supersede, not a server rejection.
+      status: 0,
+      code: "HEP_VERSION_STALE",
+    }));
   }
+  return [];
 }
 
 export function loadCachedHep(
@@ -203,10 +223,29 @@ export function clearQueue(token: string): void {
   writeQueue(token, []);
 }
 
-/** Drop queued submissions that don't match the live HEP version. */
-function pruneQueueForVersion(token: string, currentVersion: number): void {
-  const next = loadQueue(token).filter((e) => e.hepVersion === currentVersion);
-  writeQueue(token, next);
+/**
+ * Drop queued submissions that don't match the live HEP version and
+ * return the entries that were removed. Callers (currently only
+ * `cacheHepResponse`) use the returned list to surface a per-day
+ * "couldn't be saved" notice to the patient (Task #1144) — without
+ * that the supersede would silently throw away offline work.
+ */
+function pruneQueueForVersion(
+  token: string,
+  currentVersion: number,
+): QueuedComplianceLog[] {
+  const queue = loadQueue(token);
+  const dropped: QueuedComplianceLog[] = [];
+  const next: QueuedComplianceLog[] = [];
+  for (const entry of queue) {
+    if (entry.hepVersion === currentVersion) {
+      next.push(entry);
+    } else {
+      dropped.push(entry);
+    }
+  }
+  if (dropped.length > 0) writeQueue(token, next);
+  return dropped;
 }
 
 /**

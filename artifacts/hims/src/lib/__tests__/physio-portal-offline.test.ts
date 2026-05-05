@@ -144,8 +144,78 @@ describe("HEP response cache", () => {
   it("re-caching the same HEP version preserves queued submissions for that version", () => {
     cacheHepResponse(TOKEN, makeResponse(3));
     enqueueSubmission(TOKEN, makeBody("2026-05-04"), 3);
-    cacheHepResponse(TOKEN, makeResponse(3));
+    const dropped = cacheHepResponse(TOKEN, makeResponse(3));
     expect(loadQueue(TOKEN)).toHaveLength(1);
+    // Same-version recache must not surface a "couldn't be saved"
+    // notice — nothing was actually dropped (Task #1144).
+    expect(dropped).toEqual([]);
+  });
+
+  /**
+   * Task #1144 — the supersede path used to silently throw away
+   * every queued offline submission tagged with the old HEP
+   * version. cacheHepResponse now hands those entries back to the
+   * caller as RejectedSubmission rows so the portal can render the
+   * same per-day "Your update for X couldn't be saved" notice that
+   * the 4xx flush path (Task #1132) introduced.
+   */
+  it("returns the dropped queued submissions when a new HEP version supersedes the cached one (Task #1144)", () => {
+    cacheHepResponse(TOKEN, makeResponse(1));
+    enqueueSubmission(TOKEN, makeBody("2026-05-03"), 1, 100);
+    enqueueSubmission(TOKEN, makeBody("2026-05-04"), 1, 200);
+
+    const dropped = cacheHepResponse(TOKEN, makeResponse(2));
+
+    expect(dropped).toHaveLength(2);
+    expect(dropped.map((d) => d.logDate).sort()).toEqual([
+      "2026-05-03",
+      "2026-05-04",
+    ]);
+    // Code is HEP_VERSION_STALE so the existing describeRejectionCode
+    // translation ("Your physio updated your programme…") kicks in
+    // and the patient sees the right reason.
+    for (const r of dropped) {
+      expect(r.code).toBe("HEP_VERSION_STALE");
+      // Status is 0 because this is a client-side drop, not a server
+      // response — there is no HTTP status to report.
+      expect(r.status).toBe(0);
+      expect(r.id).toMatch(/.+/);
+    }
+    expect(loadQueue(TOKEN)).toEqual([]);
+  });
+
+  it("returns only the entries actually dropped — same-version queue items survive", () => {
+    cacheHepResponse(TOKEN, makeResponse(1));
+    enqueueSubmission(TOKEN, makeBody("2026-05-03"), 1);
+    // A queued entry already tagged for v2 (e.g. tab refreshed
+    // mid-publish) should not be dropped when v2 lands.
+    enqueueSubmission(TOKEN, makeBody("2026-05-04"), 2);
+
+    const dropped = cacheHepResponse(TOKEN, makeResponse(2));
+
+    expect(dropped.map((d) => d.logDate)).toEqual(["2026-05-03"]);
+    expect(loadQueue(TOKEN).map((e) => e.body.logDate)).toEqual(["2026-05-04"]);
+  });
+
+  it("returns an empty array when nothing was previously cached so a first-ever fetch is a no-op", () => {
+    enqueueSubmission(TOKEN, makeBody("2026-05-03"), 7);
+    const dropped = cacheHepResponse(TOKEN, makeResponse(7));
+    expect(dropped).toEqual([]);
+    // First-ever cache write must not nuke a queue we just enqueued
+    // (the patient may have queued before the first successful fetch).
+    expect(loadQueue(TOKEN)).toHaveLength(1);
+  });
+
+  it("dropped entries flow through formatRejectedNotice so they render as patient-language lines", () => {
+    cacheHepResponse(TOKEN, makeResponse(1));
+    enqueueSubmission(TOKEN, makeBody("2026-05-04"), 1);
+
+    const dropped = cacheHepResponse(TOKEN, makeResponse(2));
+    const lines = formatRejectedNotice(dropped, new Date(2026, 4, 10));
+
+    expect(lines).toHaveLength(1);
+    expect(lines[0]).toMatch(/Your update for Mon 4 May couldn't be saved/);
+    expect(lines[0]).toMatch(/updated your programme/i);
   });
 });
 
