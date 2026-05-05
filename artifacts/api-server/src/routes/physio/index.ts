@@ -13,6 +13,7 @@ import outcomesRouter from "./outcomes";
 import libraryRouter from "./library";
 import aiRouter from "./ai";
 import reportsRouter from "./reports";
+import billingRouter from "./billing";
 import { ensurePhysioTables } from "../../services/physio/bootstrap";
 
 /**
@@ -42,6 +43,7 @@ router.use(outcomesRouter);
 router.use(libraryRouter);
 router.use(aiRouter);
 router.use(reportsRouter);
+router.use(billingRouter);
 
 export default router;
 export { settingsRouter as physioSettingsRouter };

@@ -69,7 +69,16 @@ async function runPhysioDdl(): Promise<void> {
       ADD COLUMN IF NOT EXISTS physio_ai_movement_video_enabled   BOOLEAN NOT NULL DEFAULT FALSE,
       ADD COLUMN IF NOT EXISTS physio_ai_translate_enabled        BOOLEAN NOT NULL DEFAULT FALSE,
       ADD COLUMN IF NOT EXISTS physio_ai_surgeon_alert_enabled    BOOLEAN NOT NULL DEFAULT TRUE,
-      ADD COLUMN IF NOT EXISTS physio_ai_analytics_enabled        BOOLEAN NOT NULL DEFAULT TRUE
+      ADD COLUMN IF NOT EXISTS physio_ai_analytics_enabled        BOOLEAN NOT NULL DEFAULT TRUE,
+      -- Section 11: configurable per-session-type rates and GST.
+      -- Stored as JSONB so adding a session type later is a settings
+      -- write rather than a DDL change. Keys mirror the spec session
+      -- types: initial_assessment, treatment_session, progress_review,
+      -- discharge_assessment, tele_physio_session, ipd_session.
+      -- treatment_session is interpreted as a per-30-minutes rate and
+      -- is multiplied by ceil(durationMinutes / 30) at billing time.
+      ADD COLUMN IF NOT EXISTS physio_billing_rates       JSONB NOT NULL DEFAULT '{}'::jsonb,
+      ADD COLUMN IF NOT EXISTS physio_billing_gst_rate    NUMERIC(5,2) NOT NULL DEFAULT 0
   `);
 
   // ── physio_referrals ──
@@ -304,6 +313,51 @@ async function runPhysioDdl(): Promise<void> {
   await db.execute(sql`
     ALTER TABLE physio_session_notes
       ADD COLUMN IF NOT EXISTS signed_at TIMESTAMPTZ
+  `);
+  // Section 11: session-type drives the billing rate that the
+  // sign-off auto-bill helper looks up; billing_package_id links the
+  // session to a pre-paid package so a per-session bill isn't created
+  // a second time. Both are nullable for back-compat with legacy rows.
+  await db.execute(sql`
+    ALTER TABLE physio_session_notes
+      ADD COLUMN IF NOT EXISTS session_type VARCHAR(30),
+      ADD COLUMN IF NOT EXISTS billing_package_id INTEGER
+  `);
+
+  // ── physio_billing_packages ──
+  // Pre-paid bundle of N sessions a patient buys up-front. The bill
+  // for the package itself is created when the row is inserted (via
+  // POST /physio/packages) and stored in `package_bill_id` so finance
+  // sees the income at purchase time. `sessions_used` is incremented
+  // atomically when a signed session links to the package; once it
+  // reaches `total_sessions`, status flips to 'consumed'.
+  await db.execute(sql`
+    CREATE TABLE IF NOT EXISTS physio_billing_packages (
+      id SERIAL PRIMARY KEY,
+      org_id INTEGER NOT NULL DEFAULT 1,
+      branch_id INTEGER,
+      patient_id INTEGER NOT NULL,
+      episode_id INTEGER,
+      package_name VARCHAR(120) NOT NULL,
+      session_type VARCHAR(30) NOT NULL DEFAULT 'treatment_session',
+      total_sessions INTEGER NOT NULL,
+      sessions_used INTEGER NOT NULL DEFAULT 0,
+      price_amount NUMERIC(12,2) NOT NULL DEFAULT 0,
+      gst_rate NUMERIC(5,2) NOT NULL DEFAULT 0,
+      currency VARCHAR(8) NOT NULL DEFAULT 'INR',
+      status VARCHAR(15) NOT NULL DEFAULT 'active',
+      valid_until DATE,
+      package_bill_id INTEGER,
+      created_by INTEGER,
+      created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+      updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+      CONSTRAINT physio_billing_packages_total_positive CHECK (total_sessions > 0),
+      CONSTRAINT physio_billing_packages_used_nonneg CHECK (sessions_used >= 0),
+      CONSTRAINT physio_billing_packages_used_lte_total CHECK (sessions_used <= total_sessions)
+    );
+    CREATE INDEX IF NOT EXISTS physio_packages_org_patient_idx ON physio_billing_packages(org_id, patient_id);
+    CREATE INDEX IF NOT EXISTS physio_packages_episode_idx ON physio_billing_packages(episode_id);
+    CREATE INDEX IF NOT EXISTS physio_packages_status_idx ON physio_billing_packages(status);
   `);
 
   // ── physio_progress_reviews ──

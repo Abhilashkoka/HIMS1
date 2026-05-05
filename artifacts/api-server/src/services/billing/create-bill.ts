@@ -97,6 +97,15 @@ export interface CreatedPatientBill {
   payment_status: string;
   /** Full inserted row, untyped — consumers may need extra columns. */
   raw: Record<string, unknown>;
+  /**
+   * Set ONLY when the caller passed a `tx` runner. The `billing.posted`
+   * domain event is deferred so the caller can emit it after their
+   * outer transaction commits — preventing ghost events for bills
+   * that ultimately roll back. Callers that don't pass a tx still
+   * see the event fire synchronously inside this helper and
+   * `emitDeferredEvent` will be undefined.
+   */
+  emitDeferredEvent?: () => void;
 }
 
 function round2(n: number): number {
@@ -158,8 +167,17 @@ export function processBillItems(items: CreatePatientBillItem[]): {
   return { processed, subtotal, totalDiscount, totalTaxable, totalGst, totalNet };
 }
 
-async function generateBillNumber(branchId: number | null): Promise<string> {
-  const seqResult = await db.execute(sql`SELECT nextval('patient_bill_seq') as seq`);
+/**
+ * Drizzle's transaction callback parameter has the same `.execute()`
+ * surface as the global `db`. We accept either so callers that need
+ * to write the bill row inside a wider transaction (e.g. the physio
+ * sign-off path which locks the session row first) can do so without
+ * us having to re-type the entire drizzle transaction shape here.
+ */
+type DbOrTx = Pick<typeof db, "execute">;
+
+async function generateBillNumber(branchId: number | null, runner: DbOrTx): Promise<string> {
+  const seqResult = await runner.execute(sql`SELECT nextval('patient_bill_seq') as seq`);
   const seq = String(((seqResult as unknown as { rows: Array<{ seq: string }> }).rows[0]?.seq) ?? "0").padStart(4, "0");
   const year = new Date().getFullYear();
   const branch = branchId ? `B${branchId}` : "HQ";
@@ -170,8 +188,17 @@ async function generateBillNumber(branchId: number | null): Promise<string> {
  * Insert a `patient_bills` row and emit the `billing.posted` event.
  * Returns enough of the new row for callers to chain follow-up work
  * (visit linking, referral transactions, subscription accounting).
+ *
+ * Pass `tx` to run the INSERT inside an existing transaction so the
+ * bill row appears atomically with sibling writes (e.g. claim of
+ * `physio_session_notes.signed_at`). When omitted, the helper uses
+ * the global pool, preserving existing call-site semantics.
  */
-export async function createPatientBillRow(input: CreatePatientBillInput): Promise<CreatedPatientBill> {
+export async function createPatientBillRow(
+  input: CreatePatientBillInput,
+  tx?: DbOrTx,
+): Promise<CreatedPatientBill> {
+  const runner: DbOrTx = tx ?? db;
   const totals = input.totalsOverride
     ? {
         processed: processBillItems(input.items).processed,
@@ -189,9 +216,9 @@ export async function createPatientBillRow(input: CreatePatientBillInput): Promi
   const paymentStatus = input.paymentStatus ?? (isDraft ? "draft" : "pending");
   const amountPaid = input.amountPaid != null ? round2(input.amountPaid) : 0;
   const balanceDue = input.balanceDue != null ? round2(input.balanceDue) : finalNet;
-  const billNumber = await generateBillNumber(input.branchId);
+  const billNumber = await generateBillNumber(input.branchId, runner);
 
-  const result = await db.execute(sql`
+  const result = await runner.execute(sql`
     INSERT INTO patient_bills (
       bill_number, patient_id, doctor_id, visit_id, admission_id, bill_type, patient_category,
       items, subtotal, discount_amount, concession_amount, taxable_amount, gst_amount,
@@ -220,7 +247,7 @@ export async function createPatientBillRow(input: CreatePatientBillInput): Promi
   `);
 
   const created = (result.rows as Array<Record<string, unknown>>)[0]!;
-  emitBillingPosted({
+  const eventPayload = {
     orgId: Number(input.orgId ?? created["org_id"] ?? 0),
     bill: {
       id: Number(created["id"]),
@@ -235,12 +262,24 @@ export async function createPatientBillRow(input: CreatePatientBillInput): Promi
       is_draft: Boolean(created["is_draft"]),
       created_at: created["created_at"] as string | Date | null | undefined,
     },
-  });
+  };
+  // When the caller passed a tx, we MUST defer event emission until
+  // after the outer transaction commits — otherwise a rollback would
+  // leave subscribers seeing a `bill.created` event for a row that
+  // never persisted. Without a tx the legacy synchronous behaviour
+  // is preserved so existing call sites are unaffected.
+  let emitDeferredEvent: (() => void) | undefined;
+  if (tx) {
+    emitDeferredEvent = () => emitBillingPosted(eventPayload);
+  } else {
+    emitBillingPosted(eventPayload);
+  }
   return {
     id: Number(created["id"]),
     bill_number: String(created["bill_number"]),
     net_amount: String(created["net_amount"]),
     payment_status: String(created["payment_status"]),
     raw: created,
+    emitDeferredEvent,
   };
 }

@@ -65,6 +65,21 @@ const updateBody = z
     physioAiTranslateEnabled: z.boolean().optional(),
     physioAiSurgeonAlertEnabled: z.boolean().optional(),
     physioAiAnalyticsEnabled: z.boolean().optional(),
+    // Section 11 — billing rates & GST. Accept any subset of the
+    // canonical rate keys; the service layer drops unknown ones and
+    // merges the patch on top of the persisted JSONB map.
+    physioBillingRates: z
+      .object({
+        initial_assessment: z.number().nonnegative().optional(),
+        treatment_session: z.number().nonnegative().optional(),
+        progress_review: z.number().nonnegative().optional(),
+        discharge_assessment: z.number().nonnegative().optional(),
+        tele_physio_session: z.number().nonnegative().optional(),
+        ipd_session: z.number().nonnegative().optional(),
+      })
+      .partial()
+      .optional(),
+    physioBillingGstRate: z.number().min(0).max(100).optional(),
   })
   .strict();
 

@@ -43,6 +43,41 @@ const AI_FLAG_KEYS = [
 ] as const;
 export type PhysioAiFlagKey = (typeof AI_FLAG_KEYS)[number];
 
+/**
+ * Section 11 — billing rate map. Keys are the canonical session
+ * types from the spec; values are major-units currency amounts. The
+ * `treatment_session` rate is interpreted as per-30-minutes of
+ * `duration_minutes` (rounded UP, so 35 min bills two units); every
+ * other rate is flat per-session. `ipd_session` covers IPD bedside
+ * physio when the org has `physio_ipd_integration` on.
+ */
+export interface PhysioBillingRates {
+  initial_assessment: number;
+  treatment_session: number;
+  progress_review: number;
+  discharge_assessment: number;
+  tele_physio_session: number;
+  ipd_session: number;
+}
+
+export const PHYSIO_BILLING_RATE_KEYS: (keyof PhysioBillingRates)[] = [
+  "initial_assessment",
+  "treatment_session",
+  "progress_review",
+  "discharge_assessment",
+  "tele_physio_session",
+  "ipd_session",
+];
+
+export const DEFAULT_PHYSIO_BILLING_RATES: PhysioBillingRates = {
+  initial_assessment: 1500,
+  treatment_session: 800,
+  progress_review: 600,
+  discharge_assessment: 700,
+  tele_physio_session: 700,
+  ipd_session: 900,
+};
+
 export interface PhysioSettings {
   physioModuleEnabled: boolean;
   physioEnabledBranches: number[];
@@ -52,6 +87,10 @@ export interface PhysioSettings {
   physioIpdIntegration: boolean;
   physioHepPortalEnabled: boolean;
   physioTelePhysioEnabled: boolean;
+  /** Section 11: per-session-type rate map (major units). */
+  physioBillingRates: PhysioBillingRates;
+  /** Section 11: GST percentage applied to physio bills. */
+  physioBillingGstRate: number;
   // ── AI flags (Phase 10) ──
   physioAiMasterEnabled: boolean;
   physioAiAssessmentToolsEnabled: boolean;
@@ -81,6 +120,8 @@ const DEFAULTS: PhysioSettings = {
   physioIpdIntegration: false,
   physioHepPortalEnabled: true,
   physioTelePhysioEnabled: false,
+  physioBillingRates: { ...DEFAULT_PHYSIO_BILLING_RATES },
+  physioBillingGstRate: 0,
   physioAiMasterEnabled: true,
   physioAiAssessmentToolsEnabled: true,
   physioAiTreatmentPlanEnabled: true,
@@ -126,6 +167,28 @@ interface RawRow {
   physio_ai_translate_enabled: boolean | null;
   physio_ai_surgeon_alert_enabled: boolean | null;
   physio_ai_analytics_enabled: boolean | null;
+  physio_billing_rates: unknown;
+  physio_billing_gst_rate: string | number | null;
+}
+
+/**
+ * Coerce whatever the JSONB column hands back into a fully-populated
+ * PhysioBillingRates. Unknown keys are dropped, missing keys fall
+ * back to the spec defaults, and non-finite numbers are treated as
+ * "not set" so a bad write can't poison the rest of the map.
+ */
+function rowToBillingRates(raw: unknown): PhysioBillingRates {
+  const out: PhysioBillingRates = { ...DEFAULT_PHYSIO_BILLING_RATES };
+  if (raw && typeof raw === "object" && !Array.isArray(raw)) {
+    for (const key of PHYSIO_BILLING_RATE_KEYS) {
+      const v = (raw as Record<string, unknown>)[key];
+      const n = typeof v === "string" ? Number(v) : typeof v === "number" ? v : NaN;
+      if (Number.isFinite(n) && n >= 0) {
+        out[key] = n;
+      }
+    }
+  }
+  return out;
 }
 
 function rowToSettings(row: RawRow | undefined): PhysioSettings {
@@ -162,6 +225,12 @@ function rowToSettings(row: RawRow | undefined): PhysioSettings {
     physioAiTranslateEnabled: b(row.physio_ai_translate_enabled, DEFAULTS.physioAiTranslateEnabled),
     physioAiSurgeonAlertEnabled: b(row.physio_ai_surgeon_alert_enabled, DEFAULTS.physioAiSurgeonAlertEnabled),
     physioAiAnalyticsEnabled: b(row.physio_ai_analytics_enabled, DEFAULTS.physioAiAnalyticsEnabled),
+    physioBillingRates: rowToBillingRates(row.physio_billing_rates),
+    physioBillingGstRate: (() => {
+      const raw = row.physio_billing_gst_rate;
+      const n = typeof raw === "string" ? Number(raw) : typeof raw === "number" ? raw : NaN;
+      return Number.isFinite(n) && n >= 0 ? n : DEFAULTS.physioBillingGstRate;
+    })(),
   };
 }
 
@@ -200,7 +269,8 @@ export async function getPhysioSettings(orgId?: number | null): Promise<PhysioSe
            physio_ai_discharge_enabled, physio_ai_recovery_timeline_enabled,
            physio_ai_hep_suggest_enabled, physio_ai_movement_video_enabled,
            physio_ai_translate_enabled, physio_ai_surgeon_alert_enabled,
-           physio_ai_analytics_enabled
+           physio_ai_analytics_enabled,
+           physio_billing_rates, physio_billing_gst_rate
     FROM org_settings WHERE org_id = ${id} LIMIT 1
   `);
   const row = (result as unknown as { rows: RawRow[] }).rows?.[0];
@@ -230,6 +300,13 @@ export interface PhysioSettingsUpdate {
   physioAiTranslateEnabled?: boolean;
   physioAiSurgeonAlertEnabled?: boolean;
   physioAiAnalyticsEnabled?: boolean;
+  /**
+   * Section 11 — partial rate map. Only provided keys are merged on
+   * top of the persisted map; unknown keys are dropped silently to
+   * keep the JSONB schema closed.
+   */
+  physioBillingRates?: Partial<PhysioBillingRates>;
+  physioBillingGstRate?: number;
   /** User id performing the toggle; recorded on enable/disable. */
   actingUserId?: number | null;
 }
@@ -278,6 +355,28 @@ export async function updatePhysioSettings(
     if (v === undefined) continue;
     const col = AI_COLUMN_BY_KEY[k];
     setFragments.push(sql.raw(`${col} = ${v ? "TRUE" : "FALSE"}`));
+  }
+  if (patch.physioBillingRates !== undefined) {
+    // Merge partial patch on top of the existing persisted map so a
+    // PUT setting only `treatment_session` doesn't wipe the others.
+    // Reading the row inside the same statement keeps this atomic
+    // enough for our single-writer settings UI; concurrent writers
+    // would need SELECT … FOR UPDATE which is overkill here.
+    const existing = await getPhysioSettings(id);
+    const merged: PhysioBillingRates = { ...existing.physioBillingRates };
+    for (const key of PHYSIO_BILLING_RATE_KEYS) {
+      const v = patch.physioBillingRates[key];
+      if (typeof v === "number" && Number.isFinite(v) && v >= 0) {
+        merged[key] = v;
+      }
+    }
+    setFragments.push(sql`physio_billing_rates = ${JSON.stringify(merged)}::jsonb`);
+  }
+  if (patch.physioBillingGstRate !== undefined) {
+    const gst = Number(patch.physioBillingGstRate);
+    if (Number.isFinite(gst) && gst >= 0 && gst <= 100) {
+      setFragments.push(sql`physio_billing_gst_rate = ${gst}`);
+    }
   }
 
   if (setFragments.length > 0) {

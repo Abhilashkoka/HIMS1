@@ -258,6 +258,20 @@ export const physioSessionNotesTable = pgTable(
     ipdWard: varchar("ipd_ward", { length: 80 }),
     ipdBedNumber: varchar("ipd_bed_number", { length: 40 }),
     ipdPostOpDay: integer("ipd_post_op_day"),
+    /**
+     * Section 11 — drives the billing rate selected at sign-off.
+     * One of: initial_assessment | treatment_session | progress_review |
+     * discharge_assessment | tele_physio_session. Falls back to
+     * `treatment_session` when null.
+     */
+    sessionType: varchar("session_type", { length: 30 }),
+    /**
+     * When set, the session is consumed against a pre-paid package
+     * row (`physio_billing_packages`) instead of generating a fresh
+     * `patient_bills` row. The package's bill is the
+     * `billing_item_id` written back on sign-off.
+     */
+    billingPackageId: integer("billing_package_id"),
     billingItemId: integer("billing_item_id"),
     signedAt: timestamp("signed_at", { withTimezone: true }),
     createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
@@ -634,6 +648,49 @@ export const physioNotificationsLogTable = pgTable(
   },
   (t) => ({
     episodeIdx: index("physio_notif_episode_idx").on(t.episodeId),
+  }),
+);
+
+/**
+ * physio_billing_packages — Section 11.
+ *
+ * Pre-paid bundle of N sessions (e.g. "10-session physio package").
+ * `package_bill_id` links to the `patient_bills` row created when the
+ * package was sold; signed sessions consuming the package set
+ * `physio_session_notes.billing_package_id` to this row's id and
+ * mirror that bill id into `billing_item_id` for parity with the
+ * per-session billing path. CHECK constraints keep
+ * sessions_used between 0 and total_sessions inclusive.
+ */
+export const physioBillingPackagesTable = pgTable(
+  "physio_billing_packages",
+  {
+    id: serial("id").primaryKey(),
+    orgId: integer("org_id").notNull().default(1),
+    branchId: integer("branch_id"),
+    patientId: integer("patient_id").notNull(),
+    episodeId: integer("episode_id"),
+    packageName: varchar("package_name", { length: 120 }).notNull(),
+    /** Default consumption category — usually `treatment_session`. */
+    sessionType: varchar("session_type", { length: 30 }).notNull().default("treatment_session"),
+    totalSessions: integer("total_sessions").notNull(),
+    sessionsUsed: integer("sessions_used").notNull().default(0),
+    priceAmount: numeric("price_amount", { precision: 12, scale: 2 }).notNull().default("0"),
+    gstRate: numeric("gst_rate", { precision: 5, scale: 2 }).notNull().default("0"),
+    currency: varchar("currency", { length: 8 }).notNull().default("INR"),
+    /** active | consumed | cancelled | expired */
+    status: varchar("status", { length: 15 }).notNull().default("active"),
+    validUntil: date("valid_until"),
+    /** patient_bills.id for the package purchase invoice. */
+    packageBillId: integer("package_bill_id"),
+    createdBy: integer("created_by"),
+    createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+    updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
+  },
+  (t) => ({
+    orgPatientIdx: index("physio_packages_org_patient_idx").on(t.orgId, t.patientId),
+    episodeIdx: index("physio_packages_episode_idx").on(t.episodeId),
+    statusIdx: index("physio_packages_status_idx").on(t.status),
   }),
 );
 
