@@ -1,10 +1,11 @@
-name: HIMS – typecheck + vitest suite
+name: HIMS – test suites
 
 on:
   push:
     branches: [main]
     paths:
       - "artifacts/hims/**"
+      - "artifacts/api-server/**"
       - "lib/**"
       - "pnpm-lock.yaml"
       - "pnpm-workspace.yaml"
@@ -13,6 +14,7 @@ on:
   pull_request:
     paths:
       - "artifacts/hims/**"
+      - "artifacts/api-server/**"
       - "lib/**"
       - "pnpm-lock.yaml"
       - "pnpm-workspace.yaml"
@@ -73,3 +75,79 @@ jobs:
 
       - name: Run HIMS vitest suite
         run: pnpm --filter @workspace/hims run test
+
+  playwright:
+    name: Playwright e2e
+    runs-on: ubuntu-latest
+
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: postgres
+          POSTGRES_DB: hims_test
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U postgres"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+
+    env:
+      DATABASE_URL: postgres://postgres:postgres@localhost:5432/hims_test
+      SESSION_SECRET: ci-test-secret
+      NODE_ENV: test
+      CI: "true"
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 9
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+          cache: pnpm
+
+      - name: Install dependencies
+        run: pnpm install --frozen-lockfile
+
+      - name: Install Playwright browsers
+        run: pnpm --filter @workspace/hims exec playwright install --with-deps chromium
+
+      - name: Push schema to test database
+        run: pnpm --filter @workspace/db exec drizzle-kit push --force --config ./drizzle.config.ts
+
+      - name: Build API server
+        run: pnpm --filter @workspace/api-server run build
+
+      - name: Start API server
+        run: pnpm --filter @workspace/api-server run start &
+        env:
+          PORT: "8080"
+
+      - name: Start HIMS dev server
+        run: pnpm --filter @workspace/hims run dev &
+        env:
+          PORT: "21597"
+
+      - name: Wait for servers
+        run: |
+          timeout 60 bash -c 'until curl -sf http://localhost:8080/api/readyz > /dev/null 2>&1; do sleep 2; done'
+          timeout 60 bash -c 'until curl -sf http://localhost:21597 > /dev/null 2>&1; do sleep 2; done'
+
+      - name: Run Playwright e2e suite
+        run: pnpm --filter @workspace/hims run test:e2e
+
+      - name: Upload test traces
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: playwright-traces
+          path: artifacts/hims/test-results/
+          retention-days: 7
+          if-no-files-found: ignore

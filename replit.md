@@ -66,7 +66,11 @@ A self-contained, gateway-agnostic payments module that fail-closes when no gate
 Every navigable module is declared once in `lib/shared/src/module-registry.ts`. This single declaration automatically derives the Settings toggle list, Sidebar `MODULE_MAP`, backend `moduleGate` middleware path map, and frontend `<ModuleGate>` route guard. Module toggles are stored in `module_toggles` with precedence: branch override > org override > registry default. Admin REST endpoints are provided to manage module toggles.
 
 ## Testing
-The `hims` artifact includes a Vitest + React Testing Library suite. CI validation includes `test-hims`, `typecheck-hims`, and `build-hims` steps to ensure frontend quality, TypeScript correctness, and successful production builds.
+The `hims` artifact includes a Vitest + React Testing Library suite and a Playwright e2e suite (`artifacts/hims/e2e/`). CI validation (`.github/workflows/hims-tests.yml`) runs two parallel jobs on every change:
+- **vitest**: unit and accessibility tests (`pnpm --filter @workspace/hims run test`)
+- **playwright**: browser-level e2e tests against a real Postgres + API server + Vite dev server stack (`pnpm --filter @workspace/hims run test:e2e`). Traces are uploaded as CI artifacts on failure.
+
+Additional CI steps include `typecheck-hims` and `build-hims` for TypeScript correctness and production build validation.
 
 # External Dependencies
 
