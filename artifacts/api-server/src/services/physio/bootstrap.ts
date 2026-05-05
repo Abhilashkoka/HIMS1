@@ -697,6 +697,17 @@ async function runPhysioDdl(): Promise<void> {
     CREATE INDEX IF NOT EXISTS physio_appts_patient_idx ON physio_appointments(patient_id);
     CREATE INDEX IF NOT EXISTS physio_appts_status_idx ON physio_appointments(appointment_status);
   `);
+  // Task #1092: derived "late check-in" flag, written when a session
+  // note logged against a matching appointment exceeds the org's
+  // configured grace window (org_settings.physio_grace_period_minutes).
+  // NULL means "on-time or never checked in"; a positive integer is
+  // the lateness in whole minutes from start_time. The schedule UI
+  // surfaces this as a Late badge so receptionists can see the tag
+  // without joining session notes themselves.
+  await db.execute(sql`
+    ALTER TABLE physio_appointments
+      ADD COLUMN IF NOT EXISTS late_by_minutes INTEGER
+  `);
 
   // Patient self-service columns (Task #1081). Idempotent — older
   // installs without these columns will get them backfilled on boot.

@@ -1005,6 +1005,14 @@ export interface PhysioAppointment {
   billingInvoiceId: number | null;
   cancellationReason: string | null;
   noShowRiskScore: number | null;
+  /**
+   * Task #1092 — derived late-check-in flag. When the linked
+   * session note's recorded time exceeds the org's configured
+   * `physioGracePeriodMinutes` past `startTime`, the API stamps
+   * the lateness here (whole minutes). NULL means on-time or no
+   * check-in yet.
+   */
+  lateByMinutes: number | null;
   createdBy: number | null;
   createdAt: string;
   updatedAt: string;
@@ -1388,7 +1396,13 @@ export interface PhysioPlan {
 }
 
 // ── Phase 4 — Session Notes ─────────────────────────────────────
-export type AttendanceStatus = "present" | "cancelled" | "no_show" | "late_cancel";
+/**
+ * `late` (Task #1092) is the auto-derived "patient checked in past
+ * the org's configured grace window" status. The server promotes
+ * `present` → `late` automatically, but receptionists may also pick
+ * it explicitly from the session-note Attendance dropdown.
+ */
+export type AttendanceStatus = "present" | "late" | "cancelled" | "no_show" | "late_cancel";
 export type HepCompliance = "done" | "partial" | "not_done" | "no_hep";
 export type ProgressStatus = "on_track" | "ahead" | "behind" | "plateau" | "deteriorating";
 export interface PhysioSession {

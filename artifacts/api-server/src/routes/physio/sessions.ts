@@ -24,8 +24,9 @@ import {
   physioSessionNotesTable,
   physioCareEpisodesTable,
   physioTreatmentPlansTable,
+  physioAppointmentsTable,
 } from "@workspace/db";
-import { and, desc, eq, sql } from "drizzle-orm";
+import { and, asc, desc, eq, isNull, or, sql } from "drizzle-orm";
 import { requireAuth } from "../../middleware/auth";
 import { requireRbac } from "../../middleware/require-permission";
 import { ensurePhysioTables } from "../../services/physio/bootstrap";
@@ -40,11 +41,123 @@ import {
 
 const router = Router();
 
-const ATTENDANCE_STATUSES = ["present", "cancelled", "no_show", "late_cancel"] as const;
+// `late` (Task #1092) is a derived attendance flag: the patient *did*
+// attend, but checked in more than `physioGracePeriodMinutes` after the
+// appointment's `start_time`. Counter-wise it behaves like `present` —
+// see `counterColumnFor` below — so a late patient still counts toward
+// `sessions_completed`. Receptionists explicitly setting it from the
+// session-note UI is also accepted; the route otherwise auto-promotes
+// `present` → `late` whenever the grace window has been exceeded.
+const ATTENDANCE_STATUSES = ["present", "late", "cancelled", "no_show", "late_cancel"] as const;
 const HEP_COMPLIANCE = ["done", "partial", "not_done", "no_hep"] as const;
 const PROGRESS_STATUSES = ["on_track", "ahead", "behind", "plateau", "deteriorating"] as const;
 
 type AttendanceStatus = (typeof ATTENDANCE_STATUSES)[number];
+
+/** Status values that represent a patient who actually attended. */
+const ATTENDED_STATUSES: ReadonlySet<AttendanceStatus> = new Set(["present", "late"]);
+
+/**
+ * Parse an `HH:MM[:SS]` time string into seconds-since-midnight. The
+ * Postgres `time` columns we read from come back in the same shape so
+ * we can compare two of them numerically without having to anchor a
+ * date. Returns `null` for missing / malformed input so callers can
+ * skip the lateness derivation gracefully.
+ */
+function timeToSeconds(t: string | null | undefined): number | null {
+  if (!t) return null;
+  const m = /^(\d{2}):(\d{2})(?::(\d{2}))?$/.exec(t);
+  if (!m) return null;
+  const h = Number(m[1]);
+  const mm = Number(m[2]);
+  const ss = m[3] ? Number(m[3]) : 0;
+  if (!Number.isFinite(h) || !Number.isFinite(mm) || !Number.isFinite(ss)) return null;
+  return h * 3600 + mm * 60 + ss;
+}
+
+/**
+ * Find the appointment a session note is "checking in" for and decide
+ * whether the check-in is late per the org's configured grace window.
+ *
+ * Lookup is intentionally narrow (same org + patient + date, episode
+ * if known) so a session logged the day after a missed appointment
+ * doesn't accidentally pin lateness onto the wrong row. We prefer
+ * appointments that are still `scheduled` and have no `session_note_id`
+ * yet so an idempotent re-save updates the *same* appointment instead
+ * of jumping to a sibling slot.
+ *
+ * Returns:
+ *   - appointmentId: the matched appointment id (or null when no match)
+ *   - lateByMinutes: whole minutes past start_time when the session
+ *     time exceeds the grace window; null otherwise (including when the
+ *     session was on-time, or when we cannot compute lateness because
+ *     start_time / session_time was missing).
+ */
+async function deriveAppointmentLateness(
+  // Drizzle's PgTransaction and NodePgDatabase share the query API
+  // surface we use here (`select`, `update`, `where`, etc.). Typing
+  // the parameter loosely lets callers pass either without copy-
+  // pasting the (long) generic signatures.
+  tx: any,
+  args: {
+    orgId: number;
+    episodeId: number | null;
+    patientId: number;
+    sessionDate: string | null;
+    sessionTime: string | null;
+    sessionNoteId?: number | null;
+  },
+): Promise<{ appointmentId: number | null; lateByMinutes: number | null }> {
+  if (!args.sessionDate) return { appointmentId: null, lateByMinutes: null };
+  const conds: any[] = [
+    eq(physioAppointmentsTable.orgId, args.orgId),
+    eq(physioAppointmentsTable.patientId, args.patientId),
+    eq(physioAppointmentsTable.appointmentDate, args.sessionDate),
+  ];
+  if (args.episodeId != null) {
+    conds.push(eq(physioAppointmentsTable.episodeId, args.episodeId));
+  }
+  // Prefer an appointment already linked to this session note (so a
+  // PUT re-uses its previous match), then any unlinked appointment,
+  // then the closest-by-time scheduled slot.
+  const matchOr =
+    args.sessionNoteId != null
+      ? or(
+          eq(physioAppointmentsTable.sessionNoteId, args.sessionNoteId),
+          isNull(physioAppointmentsTable.sessionNoteId),
+        )
+      : isNull(physioAppointmentsTable.sessionNoteId);
+  conds.push(matchOr);
+  const rows: Array<{ id: number; startTime: string | null; sessionNoteId: number | null }> =
+    await tx
+      .select({
+        id: physioAppointmentsTable.id,
+        startTime: physioAppointmentsTable.startTime,
+        sessionNoteId: physioAppointmentsTable.sessionNoteId,
+      })
+      .from(physioAppointmentsTable)
+      .where(and(...conds))
+      .orderBy(asc(physioAppointmentsTable.startTime));
+  if (rows.length === 0) return { appointmentId: null, lateByMinutes: null };
+  // Prefer the row already linked to this session note; otherwise use
+  // the earliest scheduled time (which is what the caller almost
+  // certainly was checking in for when they only filled in a date).
+  const appt =
+    rows.find((r) => args.sessionNoteId != null && r.sessionNoteId === args.sessionNoteId) ??
+    rows[0]!;
+  const startSec = timeToSeconds(appt.startTime);
+  const sessionSec = timeToSeconds(args.sessionTime);
+  if (startSec == null || sessionSec == null) {
+    return { appointmentId: appt.id, lateByMinutes: null };
+  }
+  const settings = await getPhysioSettings(args.orgId);
+  const grace = Math.max(0, settings.physioGracePeriodMinutes);
+  const lateBy = Math.floor((sessionSec - startSec) / 60);
+  if (lateBy > grace) {
+    return { appointmentId: appt.id, lateByMinutes: lateBy };
+  }
+  return { appointmentId: appt.id, lateByMinutes: null };
+}
 
 function getOrgId(req: any): number {
   const id = Number(req.user?.orgId);
@@ -86,6 +199,7 @@ async function loadVisibleEpisode(req: any, episodeId: number) {
 function counterColumnFor(status: AttendanceStatus): "sessions_completed" | "sessions_cancelled" | "sessions_no_show" | null {
   switch (status) {
     case "present":
+    case "late":
       return "sessions_completed";
     case "cancelled":
     case "late_cancel":
@@ -249,8 +363,54 @@ router.post(
             ipdSession: parsed.data.ipdSession ?? false,
           } as any)
           .returning();
+        // Task #1092: if the patient was marked present (the default
+        // for a real check-in) and the session time exceeds the
+        // configured grace window relative to the matching scheduled
+        // appointment, auto-promote the row to `late` and pin the
+        // derived `late_by_minutes` onto the appointment so the
+        // schedule UI reflects it without joining session notes. We
+        // skip if the caller explicitly chose any non-attended status
+        // (cancelled / no_show / late_cancel) since those already tell
+        // their own story.
+        let finalStatus: AttendanceStatus = parsed.data.attendanceStatus;
+        if (ATTENDED_STATUSES.has(finalStatus)) {
+          const { appointmentId, lateByMinutes } = await deriveAppointmentLateness(tx, {
+            orgId: ep.orgId,
+            episodeId: ep.id,
+            patientId: ep.patientId,
+            sessionDate: (inserted as any).sessionDate ?? null,
+            sessionTime: (inserted as any).sessionTime ?? null,
+            sessionNoteId: (inserted as any).id,
+          });
+          if (appointmentId != null) {
+            // Always link the appointment to the new session note and
+            // refresh `late_by_minutes` (NULL if on-time) so the value
+            // is authoritative regardless of past state.
+            await tx
+              .update(physioAppointmentsTable)
+              .set({
+                sessionNoteId: (inserted as any).id,
+                lateByMinutes: lateByMinutes,
+                updatedAt: new Date(),
+              } as any)
+              .where(
+                and(
+                  eq(physioAppointmentsTable.id, appointmentId),
+                  eq(physioAppointmentsTable.orgId, ep.orgId),
+                ),
+              );
+            if (lateByMinutes != null && finalStatus === "present") {
+              await tx
+                .update(physioSessionNotesTable)
+                .set({ attendanceStatus: "late" } as any)
+                .where(eq(physioSessionNotesTable.id, (inserted as any).id));
+              (inserted as any).attendanceStatus = "late";
+              finalStatus = "late";
+            }
+          }
+        }
         // Bump the episode counter atomically with the insert.
-        const col = counterColumnFor(parsed.data.attendanceStatus);
+        const col = counterColumnFor(finalStatus);
         if (col) {
           await tx.execute(sql`
             UPDATE physio_care_episodes
@@ -325,6 +485,9 @@ router.put(
           .select({
             id: physioSessionNotesTable.id,
             episodeId: physioSessionNotesTable.episodeId,
+            patientId: physioSessionNotesTable.patientId,
+            sessionDate: physioSessionNotesTable.sessionDate,
+            sessionTime: physioSessionNotesTable.sessionTime,
             attendanceStatus: physioSessionNotesTable.attendanceStatus,
             signedAt: physioSessionNotesTable.signedAt,
           })
@@ -360,12 +523,66 @@ router.put(
         for (const k of fields) {
           if (parsed.data[k] !== undefined) patch[k as string] = parsed.data[k] as any;
         }
+        // Task #1092: when the caller marks the patient as attended
+        // (or amends the session date/time), re-evaluate lateness
+        // against the matching scheduled appointment so an edit that
+        // moves the check-in inside/outside the grace window stays
+        // consistent with the appointment's `late_by_minutes` flag.
+        const effectiveStatus: AttendanceStatus =
+          (parsed.data.attendanceStatus ?? (existing.attendanceStatus as AttendanceStatus));
+        const effectiveDate = (patch.sessionDate as string | undefined) ?? existing.sessionDate ?? null;
+        const effectiveTime = (patch.sessionTime as string | undefined) ?? existing.sessionTime ?? null;
+        const lateRecomputeRelevant =
+          parsed.data.attendanceStatus !== undefined ||
+          parsed.data.sessionDate !== undefined ||
+          parsed.data.sessionTime !== undefined;
+        let finalStatus: AttendanceStatus = effectiveStatus;
+        if (lateRecomputeRelevant && ATTENDED_STATUSES.has(effectiveStatus)) {
+          const { appointmentId, lateByMinutes } = await deriveAppointmentLateness(tx, {
+            orgId: ep.orgId,
+            episodeId: ep.id,
+            patientId: ep.patientId,
+            sessionDate: effectiveDate,
+            sessionTime: effectiveTime,
+            sessionNoteId: existing.id,
+          });
+          if (appointmentId != null) {
+            await tx
+              .update(physioAppointmentsTable)
+              .set({
+                sessionNoteId: existing.id,
+                lateByMinutes: lateByMinutes,
+                updatedAt: new Date(),
+              } as any)
+              .where(
+                and(
+                  eq(physioAppointmentsTable.id, appointmentId),
+                  eq(physioAppointmentsTable.orgId, ep.orgId),
+                ),
+              );
+            // Auto-promote `present` → `late` when lateness is
+            // detected; conversely, drop `late` back to `present` if
+            // the edit pulled the time inside the grace window. Other
+            // attendance values (cancelled, no_show, late_cancel) are
+            // left untouched — those are caller intent, not derived.
+            if (lateByMinutes != null && effectiveStatus === "present") {
+              patch.attendanceStatus = "late";
+              finalStatus = "late";
+            } else if (lateByMinutes == null && effectiveStatus === "late") {
+              patch.attendanceStatus = "present";
+              finalStatus = "present";
+            }
+          } else if (effectiveStatus === "late" && parsed.data.attendanceStatus === undefined) {
+            // No matching appointment any more (e.g. date moved); keep
+            // the explicit `late` if the caller set it but otherwise
+            // don't introduce drift.
+          }
+        }
         // If attendance changed, swap counters atomically.
-        const newStatus = parsed.data.attendanceStatus;
-        if (newStatus && newStatus !== existing.attendanceStatus) {
+        if (finalStatus !== existing.attendanceStatus) {
           const oldCol = counterColumnFor(existing.attendanceStatus as AttendanceStatus);
-          const newCol = counterColumnFor(newStatus);
-          if (oldCol) {
+          const newCol = counterColumnFor(finalStatus);
+          if (oldCol && oldCol !== newCol) {
             await tx.execute(sql`
               UPDATE physio_care_episodes
                  SET ${sql.raw(oldCol)} = GREATEST(${sql.raw(oldCol)} - 1, 0),
@@ -373,7 +590,7 @@ router.put(
                WHERE id = ${ep.id} AND org_id = ${ep.orgId}
             `);
           }
-          if (newCol) {
+          if (newCol && newCol !== oldCol) {
             await tx.execute(sql`
               UPDATE physio_care_episodes
                  SET ${sql.raw(newCol)} = ${sql.raw(newCol)} + 1,

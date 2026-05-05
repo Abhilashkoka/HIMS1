@@ -479,11 +479,25 @@ export default function PhysioSchedule() {
                   </td>
                   <td className="px-3 py-2">{a.physioId ? `#${a.physioId}` : "—"}</td>
                   <td className="px-3 py-2">
-                    <span
-                      className={`px-2 py-0.5 rounded text-xs capitalize ${STATUS_BADGE[a.appointmentStatus]}`}
-                    >
-                      {a.appointmentStatus.replace("_", " ")}
-                    </span>
+                    <div className="flex items-center gap-1 flex-wrap">
+                      <span
+                        className={`px-2 py-0.5 rounded text-xs capitalize ${STATUS_BADGE[a.appointmentStatus]}`}
+                      >
+                        {a.appointmentStatus.replace("_", " ")}
+                      </span>
+                      {/* Task #1092 — derived "Late" badge: appears when
+                          the linked session note's check-in time
+                          exceeded the org's grace window. */}
+                      {a.lateByMinutes != null && a.lateByMinutes > 0 && (
+                        <span
+                          className="px-2 py-0.5 rounded text-xs bg-amber-100 text-amber-800"
+                          title={`Checked in ${a.lateByMinutes} min after start`}
+                          data-testid={`badge-physio-late-${a.id}`}
+                        >
+                          Late +{a.lateByMinutes}m
+                        </span>
+                      )}
+                    </div>
                   </td>
                   <td className="px-3 py-2 text-xs">
                     {a.noShowRiskScore != null ? (

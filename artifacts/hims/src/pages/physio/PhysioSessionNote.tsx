@@ -379,6 +379,7 @@ export default function PhysioSessionNote() {
                 </SelectTrigger>
                 <SelectContent>
                   <SelectItem value="present">Present</SelectItem>
+                  <SelectItem value="late">Late</SelectItem>
                   <SelectItem value="cancelled">Cancelled</SelectItem>
                   <SelectItem value="late_cancel">Late cancel</SelectItem>
                   <SelectItem value="no_show">No-show</SelectItem>

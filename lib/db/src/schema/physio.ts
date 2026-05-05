@@ -683,6 +683,13 @@ export const physioAppointmentsTable = pgTable(
      *  notification rows. */
     rescheduleRequestedAt: timestamp("reschedule_requested_at", { withTimezone: true }),
     rescheduleRequestReason: text("reschedule_request_reason"),
+    /**
+     * Task #1092 — derived late-check-in flag. Written when a session
+     * note tied to this appointment is logged more than
+     * `org_settings.physio_grace_period_minutes` after `start_time`.
+     * NULL = on-time / no check-in yet; positive int = minutes late.
+     */
+    lateByMinutes: integer("late_by_minutes"),
     createdBy: integer("created_by"),
     createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
     updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
