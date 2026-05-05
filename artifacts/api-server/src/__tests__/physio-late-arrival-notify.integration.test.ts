@@ -211,10 +211,14 @@ describe("Task #1126 — late-arrival therapist notification", () => {
     expect(res.body.attendanceStatus).toBe("late");
 
     const notifs = await fetchLateArrivalNotifs(apptId);
-    // Registry: in_app + whatsapp ⇒ two rows per event.
-    expect(notifs.length).toBe(2);
+    // Registry: in_app + whatsapp + push ⇒ three rows per event.
+    // Task #1209 added the push channel so off-app therapists get a
+    // browser-level nudge as well; the dispatcher routes the push
+    // row to whichever Web Push subscriptions the assigned therapist
+    // has registered.
+    expect(notifs.length).toBe(3);
     const channels = notifs.map((n) => n.channel).sort();
-    expect(channels).toEqual(["in_app", "whatsapp"]);
+    expect(channels).toEqual(["in_app", "push", "whatsapp"]);
 
     const inApp = notifs.find((n) => n.channel === "in_app")!;
     expect(inApp.recipient_type).toBe("physio");
@@ -352,7 +356,7 @@ describe("Task #1126 — late-arrival therapist notification", () => {
     expect(r2.status).toBe(201);
     expect(r2.body.attendanceStatus).toBe("late");
     const notifs = await fetchLateArrivalNotifs(appt2);
-    expect(notifs.length).toBe(2);
+    expect(notifs.length).toBe(3);
   });
 
   it("PUT re-evaluation enqueues a notification when the edit flips present → late, but not when it flips late → present", async () => {
@@ -388,7 +392,7 @@ describe("Task #1126 — late-arrival therapist notification", () => {
     expect(update.body.attendanceStatus).toBe("late");
 
     const afterFlip = await fetchLateArrivalNotifs(apptId);
-    expect(afterFlip.length).toBe(2);
+    expect(afterFlip.length).toBe(3);
     const inApp = afterFlip.find((n) => n.channel === "in_app")!;
     expect(inApp.payload?.["minutes_late"]).toBe(40);
 
@@ -401,6 +405,6 @@ describe("Task #1126 — late-arrival therapist notification", () => {
     expect(fix.body.attendanceStatus).toBe("present");
 
     const afterFix = await fetchLateArrivalNotifs(apptId);
-    expect(afterFix.length).toBe(2); // unchanged
+    expect(afterFix.length).toBe(3); // unchanged
   });
 });

@@ -81,7 +81,19 @@ self.addEventListener("sync", ((event: Event & { tag?: string; waitUntil: (p: Pr
 }) as EventListener);
 
 self.addEventListener("push", (event) => {
-  let data: { title: string; body: string; tag: string; type?: string } = {
+  // Task #1209 — physio late-arrival pushes carry { title, body, tag,
+  // url, data: { notificationType, appointmentId } }. The legacy
+  // mobile query-alert payload only sets `type` and lets the click
+  // handler infer the URL. Both shapes are merged onto a single
+  // `data` object so notificationclick can pick a deep-link.
+  let data: {
+    title: string;
+    body: string;
+    tag: string;
+    url?: string;
+    type?: string;
+    data?: Record<string, unknown>;
+  } = {
     title: "HIMS Alert",
     body: "New notification",
     tag: "hims-alert",
@@ -106,16 +118,50 @@ self.addEventListener("push", (event) => {
 
 self.addEventListener("notificationclick", (event) => {
   event.notification.close();
-  const data = (event.notification.data ?? {}) as { type?: string };
-  let targetUrl = "/mobile";
-  if (data.type === "query_alert") targetUrl = "/mobile#query-alerts";
+  const data = (event.notification.data ?? {}) as {
+    type?: string;
+    url?: string;
+    data?: { url?: string };
+  };
+  // Task #1209 — physio pushes carry an explicit deep-link in
+  // `payload.url` (or nested `payload.data.url`); honour it ahead
+  // of the legacy mobile fallback so a tapped late-arrival lands
+  // on `/physio/schedule?appointmentId=N` directly.
+  const explicit =
+    (typeof data.url === "string" && data.url) ||
+    (typeof data.data?.url === "string" && data.data.url) ||
+    null;
+  let targetUrl = explicit ?? "/mobile";
+  if (!explicit && data.type === "query_alert") {
+    targetUrl = "/mobile#query-alerts";
+  }
   event.waitUntil(
     self.clients
       .matchAll({ type: "window", includeUncontrolled: true })
       .then((clients) => {
-        const existing = clients.find((c) => c.url.includes("/mobile"));
+        // Prefer an existing window already on the same path so we
+        // focus rather than spawn a duplicate tab. For the mobile
+        // fallback we keep the historical "any /mobile window will
+        // do" behaviour to match the prior contract.
+        const wantsMobileFallback = !explicit && targetUrl.startsWith("/mobile");
+        const existing = wantsMobileFallback
+          ? clients.find((c) => c.url.includes("/mobile"))
+          : clients.find((c) => {
+              try {
+                return new URL(c.url).pathname === targetUrl.split("?")[0];
+              } catch {
+                return false;
+              }
+            });
         if (existing) {
           void existing.focus();
+          if (!wantsMobileFallback && "navigate" in existing) {
+            try {
+              void (existing as WindowClient).navigate(targetUrl);
+            } catch {
+              /* navigate is best-effort; focusing is enough */
+            }
+          }
           return;
         }
         return self.clients.openWindow(targetUrl).then(() => undefined);

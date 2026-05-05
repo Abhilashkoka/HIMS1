@@ -21,6 +21,12 @@ import {
   type PhysioReportSummary,
   type PhysioUpcomingReview,
 } from "@/lib/physio-api";
+import {
+  disablePush,
+  enablePush,
+  getPushStatus,
+  type PhysioPushStatus,
+} from "@/lib/physio-push";
 import { PhysioSubNav } from "./components/PhysioSubNav";
 import { PhysioInboxRowItem, useInbox } from "./components/PhysioInbox";
 
@@ -75,6 +81,40 @@ export default function PhysioDashboard() {
   // live in `useInbox` so the dashboard card and the global header
   // bell stay in sync.
   const inbox = useInbox({ limit: 20 });
+
+  // Task #1209 — push opt-in card. Status drives a single UI state
+  // string so the user always sees what's happening (loading,
+  // unsupported, blocked, ready, enabled, server-not-configured).
+  const [pushStatus, setPushStatus] = useState<PhysioPushStatus | null>(null);
+  const [pushBusy, setPushBusy] = useState(false);
+  useEffect(() => {
+    let cancelled = false;
+    void (async () => {
+      const s = await getPushStatus();
+      if (!cancelled) setPushStatus(s);
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, []);
+  const handleEnablePush = useCallback(async () => {
+    setPushBusy(true);
+    try {
+      const s = await enablePush();
+      setPushStatus(s);
+    } finally {
+      setPushBusy(false);
+    }
+  }, []);
+  const handleDisablePush = useCallback(async () => {
+    setPushBusy(true);
+    try {
+      const s = await disablePush();
+      setPushStatus(s);
+    } finally {
+      setPushBusy(false);
+    }
+  }, []);
 
   useEffect(() => {
     let cancelled = false;
@@ -346,6 +386,13 @@ export default function PhysioDashboard() {
         error={inbox.error}
         onMarkRead={inbox.markRead}
         onMarkAllRead={inbox.markAllRead}
+      />
+
+      <PushOptInCard
+        status={pushStatus}
+        busy={pushBusy}
+        onEnable={handleEnablePush}
+        onDisable={handleDisablePush}
       />
 
       <UpcomingReviewsCard reviews={upcomingReviews} today={today} loading={loading} />
@@ -693,6 +740,118 @@ function OverdueReviewsCard({
  * all as read" clears a backlog when a clinician returns from a
  * stretch off-app and doesn't want to click each row.
  */
+/**
+ * Task #1209 — push opt-in card. Renders a single state string + a
+ * primary action so a therapist can register their browser for
+ * Web Push delivery of `physio_late_arrival` (and any future push-
+ * channelled physio alerts).
+ *
+ * State machine (pickState):
+ *   - null            → "Checking…" (initial async load)
+ *   - !supported      → unsupported browser banner, no action
+ *   - !serverConfigured → admin must enable push at the server
+ *   - permission='denied' → blocked at the OS / site-settings level
+ *   - subscribed      → "Push enabled" + Disable button
+ *   - default         → "Enable push" CTA
+ */
+function PushOptInCard({
+  status,
+  busy,
+  onEnable,
+  onDisable,
+}: {
+  status: PhysioPushStatus | null;
+  busy: boolean;
+  onEnable: () => void | Promise<void>;
+  onDisable: () => void | Promise<void>;
+}) {
+  let title = "Push notifications";
+  let body = "Checking your notification settings…";
+  let actionLabel: string | null = null;
+  let actionHandler: (() => void | Promise<void>) | null = null;
+  let tone: "muted" | "ok" | "warn" | "error" = "muted";
+  if (status) {
+    if (!status.supported) {
+      body =
+        "This browser doesn't support push notifications. Use a recent desktop Chrome / Edge / Firefox to receive late-arrival alerts when HIMS isn't open.";
+      tone = "warn";
+    } else if (!status.serverConfigured) {
+      body =
+        "Push notifications aren't enabled on this server. Ask your admin to configure the VAPID keys.";
+      tone = "warn";
+    } else if (status.permission === "denied") {
+      body =
+        "Notifications are blocked for this site. Open your browser's site settings and allow notifications, then refresh.";
+      tone = "error";
+    } else if (status.subscribed) {
+      body =
+        "You'll get a tap-to-open alert on this device when a patient arrives late, even if HIMS isn't the active tab.";
+      actionLabel = busy ? "Working…" : "Disable on this device";
+      actionHandler = onDisable;
+      tone = "ok";
+    } else {
+      body =
+        "Get a tap-to-open alert on this device when a patient arrives late, even if HIMS isn't open. We'll only use it for caseload alerts.";
+      actionLabel = busy ? "Enabling…" : "Enable push on this device";
+      actionHandler = onEnable;
+    }
+  }
+  const toneClass =
+    tone === "ok"
+      ? "border-emerald-200"
+      : tone === "warn"
+      ? "border-amber-200"
+      : tone === "error"
+      ? "border-red-200"
+      : "";
+  return (
+    <div
+      className={`rounded-md border bg-card mb-6 ${toneClass}`}
+      data-testid="card-physio-push-optin"
+    >
+      <div className="px-4 py-3 border-b flex items-center gap-2">
+        <Bell className="h-4 w-4 text-emerald-600" />
+        <h2 className="text-sm font-medium">{title}</h2>
+        {status?.subscribed && (
+          <span
+            className="ml-auto rounded-full px-2 py-0.5 text-xs font-medium bg-emerald-100 text-emerald-800"
+            data-testid="badge-physio-push-status"
+          >
+            Enabled
+          </span>
+        )}
+      </div>
+      <div className="p-4 space-y-3">
+        <p
+          className="text-sm text-muted-foreground"
+          data-testid="text-physio-push-body"
+        >
+          {body}
+        </p>
+        {status?.error && (
+          <p
+            className="text-xs text-red-600"
+            data-testid="text-physio-push-error"
+          >
+            {status.error}
+          </p>
+        )}
+        {actionLabel && actionHandler && (
+          <button
+            type="button"
+            disabled={busy}
+            onClick={() => void actionHandler!()}
+            className="rounded-md border bg-background px-3 py-1.5 text-sm hover:bg-accent disabled:opacity-50"
+            data-testid="btn-physio-push-toggle"
+          >
+            {actionLabel}
+          </button>
+        )}
+      </div>
+    </div>
+  );
+}
+
 function InboxCard({
   rows,
   unreadCount,

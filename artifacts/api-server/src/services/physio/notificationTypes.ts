@@ -135,7 +135,15 @@ export const PHYSIO_NOTIFICATION_REGISTRY: ReadonlyArray<PhysioNotificationRegis
   // already use. The org toggle on settings gates whether this row
   // is even enqueued — when off, callers don't call recordPhysioEvent
   // so no audit row is written.
-  { type: "physio_late_arrival",          channels: ["in_app", "whatsapp"], recipient: "physio",     label: "Patient running late" },
+  // Task #1209: also fan out to the `push` channel so a therapist
+  // who is off-app (browser closed, HIMS tab in another window)
+  // still gets a tappable nudge on their OS notification shelf.
+  // The dispatcher routes the push channel to every Web Push
+  // subscription the assigned therapist has registered via the
+  // dashboard opt-in card; if they haven't opted in, the dispatcher
+  // marks the push row `skipped` ("no push subscriptions") so the
+  // in-app + whatsapp channels still ship cleanly.
+  { type: "physio_late_arrival",          channels: ["in_app", "whatsapp", "push"], recipient: "physio",     label: "Patient running late" },
 ];
 
 export function isPhysioNotificationType(t: string): t is PhysioNotificationType {
@@ -260,9 +268,14 @@ export async function recordPhysioNotification(
 
     // Decide the initial status. in_app rows are delivered the moment
     // they are written (the audit row IS the in-app delivery), so we
-    // skip the dispatcher round-trip. push has no provider yet — we
-    // mark it `skipped` so it shows up as a known gap in the viewer
-    // rather than looping with a "transport not configured" failure.
+    // skip the dispatcher round-trip.
+    //
+    // Task #1209 — `push` rows used to be marked `skipped` here
+    // because no provider existed; they now flow through the regular
+    // dispatcher queue (see notifications-dispatcher.ts) which fans
+    // them out to every Web Push subscription the recipient has
+    // registered. The dispatcher itself decides whether the row ends
+    // up `sent`, `failed`, or `skipped` ("no push subscriptions").
     let status: "queued" | "sent" | "skipped" | "failed" = "queued";
     let sentAt: Date | null = rec.sentAt ?? null;
     let delivered = rec.delivered ?? false;
@@ -272,8 +285,9 @@ export async function recordPhysioNotification(
       sentAt = sentAt ?? new Date();
       delivered = true;
     } else if (channel === "push") {
-      status = "skipped";
-      errorMessage = "push transport not configured";
+      // Push rows have no `recipient` address — the dispatcher
+      // resolves the subscriptions itself from (org_id, recipient_id).
+      // Leave the row in `queued` so the dispatcher picks it up.
     } else if (!recipient) {
       // No contact address — short-circuit straight to failed so the
       // viewer surfaces the gap and the dispatcher doesn't churn.

@@ -78,6 +78,13 @@
       "when": 1782345604000,
       "tag": "0010_physio_notifications_read_at",
       "breakpoints": true
+    },
+    {
+      "idx": 11,
+      "version": "7",
+      "when": 1782345605000,
+      "tag": "0011_physio_push_subscriptions",
+      "breakpoints": true
     }
   ]
 }

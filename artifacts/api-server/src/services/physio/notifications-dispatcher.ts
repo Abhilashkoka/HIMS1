@@ -28,6 +28,12 @@ import type {
   PhysioNotificationChannel,
   PhysioNotificationType,
 } from "./notificationTypes";
+import { getPhysioPushProvider } from "./push-provider";
+import {
+  deleteSubscriptionByEndpointAdmin,
+  listSubscriptionsForUser,
+  touchSubscription,
+} from "./push-subscriptions";
 
 interface QueuedRow {
   id: number;
@@ -257,6 +263,41 @@ ${snoozeHtml}
   return { subject: copy.subject, text, html };
 }
 
+/**
+ * Task #1209 — deep link the SW navigates to on `notificationclick`.
+ *
+ * `physio_late_arrival` is the headline use-case: the assigned
+ * therapist taps the push and lands on `/physio/schedule` with the
+ * appointment id pinned so the slot is highlighted. Any other physio
+ * type that gets a push channel later falls back to the episode
+ * page, then to the schedule, then to the dashboard.
+ */
+function pushDeepLinkFor(row: QueuedRow): string {
+  if (row.notification_type === "physio_late_arrival") {
+    if (row.appointment_id != null) {
+      return `/physio/schedule?appointmentId=${row.appointment_id}`;
+    }
+    return "/physio/schedule";
+  }
+  if (row.episode_id != null) return `/physio/episodes/${row.episode_id}`;
+  if (row.appointment_id != null) {
+    return `/physio/schedule?appointmentId=${row.appointment_id}`;
+  }
+  return "/physio";
+}
+
+/**
+ * Stable per-row tag so successive late-arrival pushes for the same
+ * appointment collapse into a single visible notification on the OS
+ * shelf instead of stacking three identical bubbles.
+ */
+function pushTagFor(row: QueuedRow): string {
+  if (row.appointment_id != null) {
+    return `${row.notification_type}:${row.appointment_id}`;
+  }
+  return `${row.notification_type}:${row.id}`;
+}
+
 async function claimRow(id: number): Promise<QueuedRow | null> {
   const r = await db.execute(sql`
     UPDATE physio_notifications_log
@@ -380,16 +421,84 @@ async function dispatchOne(row: QueuedRow): Promise<{ sent: boolean; error?: str
     }
   }
   if (row.channel === "push") {
-    // No native push provider yet — record as skipped instead of
-    // looping with a "transport not configured" failure forever.
-    await db.execute(sql`
-      UPDATE physio_notifications_log
-         SET status = 'skipped',
-             error_message = 'push transport not configured',
-             updated_at = NOW()
-       WHERE id = ${row.id}
-    `);
-    return { sent: false, error: "push transport not configured" };
+    // Task #1209 — fan a single push row out to every browser /
+    // device subscription the assigned therapist has registered.
+    // Recipient must be a physio (the only role we currently allow
+    // push subscriptions for). When no subscription exists at all
+    // we mark the row `skipped` so the admin viewer surfaces the gap
+    // without us churning forever; one or more sends succeeding
+    // flips the row to `sent`; every endpoint failing is `failed`.
+    if (row.recipient_type !== "physio" || row.recipient_id == null) {
+      const err = `push channel only supports recipient_type='physio' (got ${row.recipient_type ?? "?"}/${row.recipient_id ?? "?"})`;
+      await markFailed(row.id, err);
+      return { sent: false, error: err };
+    }
+    const subs = await listSubscriptionsForUser(row.org_id, row.recipient_id);
+    if (subs.length === 0) {
+      await db.execute(sql`
+        UPDATE physio_notifications_log
+           SET status = 'skipped',
+               error_message = 'no push subscriptions registered for recipient',
+               updated_at = NOW()
+         WHERE id = ${row.id}
+      `);
+      return { sent: false, error: "no push subscriptions" };
+    }
+    const provider = getPhysioPushProvider();
+    const url = pushDeepLinkFor(row);
+    const tag = pushTagFor(row);
+    const payload = {
+      title: copyFor(row.notification_type).subject,
+      body: row.message ?? rendered.text.slice(0, 240),
+      url,
+      tag,
+      data: {
+        notificationType: row.notification_type,
+        appointmentId: row.appointment_id,
+        episodeId: row.episode_id,
+        url,
+      },
+    };
+    const errors: string[] = [];
+    let sent = 0;
+    for (const sub of subs) {
+      const r = await provider.send(
+        {
+          endpoint: sub.endpoint,
+          kind: sub.kind,
+          p256dhKey: sub.p256dhKey,
+          authKey: sub.authKey,
+        },
+        payload,
+      );
+      if (r.ok) {
+        sent += 1;
+        try {
+          await touchSubscription(sub.id);
+        } catch {
+          /* best-effort */
+        }
+        continue;
+      }
+      if (r.gone) {
+        // Push service told us the endpoint is dead — drop it so we
+        // don't keep retrying. The user can re-subscribe from the
+        // dashboard opt-in card next time they're on a real browser.
+        try {
+          await deleteSubscriptionByEndpointAdmin(row.org_id, sub.endpoint);
+        } catch {
+          /* best-effort */
+        }
+      }
+      errors.push(r.error ?? "push send failed");
+    }
+    if (sent > 0) {
+      await markSent(row.id, null);
+      return { sent: true };
+    }
+    const err = errors.join("; ").slice(0, 1000) || "push send failed";
+    await markFailed(row.id, err);
+    return { sent: false, error: err };
   }
 
   const err = `unsupported channel: ${row.channel}`;
