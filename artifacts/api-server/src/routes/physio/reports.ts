@@ -16,6 +16,7 @@
  * render them directly.
  */
 import { Router } from "express";
+import { z } from "zod";
 import { db } from "@workspace/db";
 import { sql, type SQL } from "drizzle-orm";
 import { requireAuth } from "../../middleware/auth";
@@ -533,6 +534,122 @@ router.get(
     } catch (err) {
       console.error("[physio/reports/ai-weekly] failed", err);
       res.status(500).json({ code: "PHYSIO_REPORT_FAILED", message: "Failed to generate weekly recap" });
+    }
+  },
+);
+
+// ── GET /reports/late-checkins ──────────────────────────────────
+//
+// Task #1139 — therapist-lead view on the Physio dashboard. The
+// existing late check-ins drill-down lists rows one-by-one, which
+// makes it hard to spot which therapist (or which day) had the most
+// late arrivals. This endpoint aggregates the same source as the
+// dashboard tile (`physio_appointments.late_by_minutes IS NOT NULL`
+// and > 0) two different ways:
+//
+//   • `byTherapist` — `physio_id`, late count, total late minutes for
+//     the requested date range. Used by the dashboard's
+//     "By therapist" rollup so leads can see staffing patterns.
+//   • `byDay` — late count + total late minutes per day across the
+//     trailing N days (default 14). Used to render the sparkline.
+//
+// Same RBAC + branch scoping as the rest of the dashboard tile.
+const lateCheckinQuery = z.object({
+  from: z.string().regex(/^\d{4}-\d{2}-\d{2}$/, "YYYY-MM-DD").optional(),
+  to: z.string().regex(/^\d{4}-\d{2}-\d{2}$/, "YYYY-MM-DD").optional(),
+  trendDays: z.coerce.number().int().min(1).max(60).default(14),
+});
+
+router.get(
+  "/physio/reports/late-checkins",
+  requireAuth,
+  requireRbac("physio", "physio_dashboard", null, "view"),
+  async (req, res) => {
+    try {
+      await ensurePhysioTables();
+      const org = getOrgId(req);
+      const q = lateCheckinQuery.safeParse(req.query);
+      if (!q.success) {
+        res.status(400).json({ code: "INVALID_QUERY", details: q.error.format() });
+        return;
+      }
+      const today = new Date().toISOString().slice(0, 10);
+      const to = q.data.to ?? today;
+      const from = q.data.from ?? to;
+      // Trend window: trendDays back from `to`, inclusive of both ends
+      // so a `trendDays=14` request returns 14 calendar days of data.
+      // The regex on `from`/`to` accepts impossible dates like
+      // "2026-13-40", so we re-parse here and 400 instead of falling
+      // through to a 500 on `NaN` arithmetic below.
+      const toMs = Date.parse(`${to}T00:00:00Z`);
+      const fromMs = Date.parse(`${from}T00:00:00Z`);
+      if (
+        !Number.isFinite(toMs) ||
+        !Number.isFinite(fromMs) ||
+        fromMs > toMs
+      ) {
+        res.status(400).json({ code: "INVALID_DATE_RANGE" });
+        return;
+      }
+      const trendFromMs = toMs - (q.data.trendDays - 1) * 86_400_000;
+      const trendFrom = new Date(trendFromMs).toISOString().slice(0, 10);
+
+      const branchClause = branchAnd(req, "physio_appointments.branch_id");
+
+      const [byTherapistRes, byDayRes] = await Promise.all([
+        db.execute(sql`
+          SELECT
+            physio_id,
+            COUNT(*)::int             AS late_count,
+            SUM(late_by_minutes)::int AS total_minutes
+          FROM physio_appointments
+          WHERE org_id = ${org}
+            AND late_by_minutes IS NOT NULL
+            AND late_by_minutes > 0
+            AND appointment_date BETWEEN ${from}::date AND ${to}::date${branchClause}
+          GROUP BY physio_id
+          ORDER BY late_count DESC, total_minutes DESC NULLS LAST
+          LIMIT 100
+        `),
+        db.execute(sql`
+          SELECT
+            appointment_date          AS date,
+            COUNT(*)::int             AS late_count,
+            SUM(late_by_minutes)::int AS total_minutes
+          FROM physio_appointments
+          WHERE org_id = ${org}
+            AND late_by_minutes IS NOT NULL
+            AND late_by_minutes > 0
+            AND appointment_date BETWEEN ${trendFrom}::date AND ${to}::date${branchClause}
+          GROUP BY appointment_date
+          ORDER BY appointment_date ASC
+        `),
+      ]);
+
+      const byTherapist = rows<any>(byTherapistRes).map((r) => ({
+        physioId: r.physio_id == null ? null : Number(r.physio_id),
+        lateCount: Number(r.late_count ?? 0),
+        totalMinutes: Number(r.total_minutes ?? 0),
+      }));
+      const byDay = rows<any>(byDayRes).map((r) => ({
+        date:
+          r.date instanceof Date
+            ? r.date.toISOString().slice(0, 10)
+            : String(r.date).slice(0, 10),
+        lateCount: Number(r.late_count ?? 0),
+        totalMinutes: Number(r.total_minutes ?? 0),
+      }));
+
+      res.json({
+        range: { from, to },
+        trend: { from: trendFrom, to, byDay },
+        byTherapist,
+      });
+    } catch (err) {
+      console.error("[physio/reports/late-checkins] failed", err);
+      res
+        .status(500)
+        .json({ code: "PHYSIO_REPORT_FAILED", message: "Failed to load late check-ins report" });
     }
   },
 );

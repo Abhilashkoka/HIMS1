@@ -12,6 +12,8 @@ import {
 import {
   physioApi,
   type PhysioAppointment,
+  type PhysioLateCheckinSummary,
+  type PhysioLateCheckinTherapistRow,
   type PhysioOverdueReview,
   type PhysioReferral,
   type PhysioReportSummary,
@@ -25,6 +27,11 @@ import { PhysioSubNav } from "./components/PhysioSubNav";
  */
 function isoDate(d: Date): string {
   return d.toISOString().slice(0, 10);
+}
+
+/** Task #1139 — UTC-stable +/- N days helper for the late-checkin range toggle. */
+function addDays(d: Date, n: number): Date {
+  return new Date(d.getTime() + n * 24 * 60 * 60 * 1000);
 }
 
 function fmtShortTime(t: string | null): string {
@@ -43,6 +50,22 @@ export default function PhysioDashboard() {
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [showLate, setShowLate] = useState(false);
+  // Task #1139 — therapist-lead view on the Physio dashboard. The
+  // by-therapist rollup + 14-day sparkline come from a dedicated
+  // aggregate endpoint that hits the same source as the per-row
+  // drill-down (`physio_appointments.late_by_minutes IS NOT NULL`
+  // and > 0). The range toggle re-fetches just the rollup window;
+  // the sparkline payload always covers the trailing 14 days so
+  // toggling the range never wipes the trend chart.
+  const [lateRange, setLateRange] = useState<"today" | "7d">("today");
+  const [lateSummary, setLateSummary] = useState<PhysioLateCheckinSummary | null>(null);
+  // Tri-state for the by-therapist rollup so the panel can distinguish
+  // "haven't loaded yet" (loading…) from "the fetch blew up" (couldn't
+  // load) — without this both look identical to a lead and an outage
+  // silently masquerades as a slow request.
+  const [lateSummaryStatus, setLateSummaryStatus] = useState<
+    "loading" | "ready" | "error"
+  >("loading");
 
   useEffect(() => {
     let cancelled = false;
@@ -82,6 +105,37 @@ export default function PhysioDashboard() {
       cancelled = true;
     };
   }, [today]);
+
+  // Task #1139 — load the by-therapist rollup + 14-day sparkline
+  // whenever the range toggle changes. Wrapped in its own effect so
+  // a failure here can never blank the rest of the dashboard, and
+  // re-fetching when the lead flips Today ↔ Last 7 days does not
+  // re-trigger any of the heavier dashboard queries above.
+  useEffect(() => {
+    let cancelled = false;
+    const to = today;
+    const from = lateRange === "today" ? today : isoDate(addDays(new Date(today), -6));
+    setLateSummaryStatus("loading");
+    (async () => {
+      try {
+        const summary = await physioApi.lateCheckinSummary({
+          from,
+          to,
+          trendDays: 14,
+        });
+        if (cancelled) return;
+        setLateSummary(summary);
+        setLateSummaryStatus("ready");
+      } catch {
+        if (cancelled) return;
+        setLateSummary(null);
+        setLateSummaryStatus("error");
+      }
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, [today, lateRange]);
 
   // Source of truth matches the schedule row badge — the appointments
   // route stamps `lateByMinutes` from `physio_appointments.late_by_minutes`
@@ -151,6 +205,19 @@ export default function PhysioDashboard() {
               </a>
             </Link>
           </div>
+          {/* Task #1139 — 14-day sparkline + by-therapist rollup. The
+              sparkline is always shown so a lead can spot recurring
+              pattern weeks even when today happens to be quiet, and
+              the rollup has its own range toggle (Today / Last 7 days)
+              so the lead can pivot between "what happened today" and
+              "who's been late repeatedly". */}
+          <LateTrendSparkline summary={lateSummary} status={lateSummaryStatus} />
+          <LateByTherapistSection
+            summary={lateSummary}
+            status={lateSummaryStatus}
+            range={lateRange}
+            onRangeChange={setLateRange}
+          />
           {lateCount === 0 ? (
             <div
               className="p-6 text-sm text-muted-foreground"
@@ -573,6 +640,260 @@ function DashKpi({ label, value, testid }: { label: string; value: number | stri
  * lead can see the count at a glance and immediately drill into who
  * was late by how many minutes.
  */
+/**
+ * Task #1139 — small inline sparkline of late check-ins per day for
+ * the trailing 14 days (whatever `summary.trend.byDay` carries). The
+ * goal here is "spot-the-pattern at a glance", not detailed
+ * analytics, so this is intentionally a single SVG polyline + bars
+ * with no axis chrome — the per-day count appears in `<title>` for
+ * keyboard / hover inspection. Days with zero late arrivals are
+ * filled in so the x-axis still feels evenly spaced.
+ */
+function LateTrendSparkline({
+  summary,
+  status,
+}: {
+  summary: PhysioLateCheckinSummary | null;
+  status: "loading" | "ready" | "error";
+}) {
+  const days = useMemo(() => {
+    if (!summary) return [] as { date: string; lateCount: number; totalMinutes: number }[];
+    const byDate = new Map(summary.trend.byDay.map((r) => [r.date, r]));
+    const out: { date: string; lateCount: number; totalMinutes: number }[] = [];
+    const start = new Date(`${summary.trend.from}T00:00:00Z`);
+    const end = new Date(`${summary.trend.to}T00:00:00Z`);
+    if (Number.isNaN(start.getTime()) || Number.isNaN(end.getTime())) return out;
+    for (let t = start.getTime(); t <= end.getTime(); t += 24 * 60 * 60 * 1000) {
+      const iso = new Date(t).toISOString().slice(0, 10);
+      const row = byDate.get(iso);
+      out.push({
+        date: iso,
+        lateCount: row?.lateCount ?? 0,
+        totalMinutes: row?.totalMinutes ?? 0,
+      });
+    }
+    return out;
+  }, [summary]);
+
+  if (!summary || days.length === 0) {
+    return (
+      <div
+        className="px-4 py-3 border-b text-xs text-muted-foreground"
+        data-testid="text-physio-dashboard-late-trend-empty"
+      >
+        Trend chart unavailable.
+      </div>
+    );
+  }
+
+  const max = Math.max(1, ...days.map((d) => d.lateCount));
+  const W = 280;
+  const H = 36;
+  const stepX = days.length > 1 ? W / (days.length - 1) : W;
+  const points = days
+    .map((d, i) => {
+      const x = i * stepX;
+      const y = H - (d.lateCount / max) * H;
+      return `${x.toFixed(1)},${y.toFixed(1)}`;
+    })
+    .join(" ");
+  const totalLate = days.reduce((acc, d) => acc + d.lateCount, 0);
+
+  return (
+    <div
+      className="px-4 py-3 border-b flex items-center gap-3"
+      data-testid="panel-physio-dashboard-late-trend"
+    >
+      <span className="text-xs uppercase tracking-wide text-muted-foreground">
+        Last {days.length} days
+      </span>
+      <svg
+        width={W}
+        height={H}
+        viewBox={`0 0 ${W} ${H}`}
+        role="img"
+        aria-label={`Late check-ins per day for the last ${days.length} days`}
+        data-testid="svg-physio-dashboard-late-trend"
+        className="overflow-visible"
+      >
+        <polyline
+          fill="none"
+          stroke="currentColor"
+          strokeWidth="1.5"
+          className="text-amber-500"
+          points={points}
+        />
+        {days.map((d, i) => {
+          const x = i * stepX;
+          const y = H - (d.lateCount / max) * H;
+          return (
+            <circle
+              key={d.date}
+              cx={x}
+              cy={y}
+              r={d.lateCount > 0 ? 2 : 1.2}
+              className={d.lateCount > 0 ? "fill-amber-600" : "fill-slate-300"}
+              data-testid={`dot-physio-dashboard-late-trend-${d.date}`}
+              data-late-count={d.lateCount}
+            >
+              <title>
+                {d.date}: {d.lateCount} late ({d.totalMinutes} min)
+              </title>
+            </circle>
+          );
+        })}
+      </svg>
+      <span
+        className="text-xs text-muted-foreground ml-auto"
+        data-testid="text-physio-dashboard-late-trend-total"
+      >
+        {totalLate} total
+      </span>
+    </div>
+  );
+}
+
+/**
+ * Task #1139 — "By therapist" rollup. Lets a therapist lead pivot
+ * the existing per-row drill-down into a per-physio aggregate so they
+ * can see who's been late most often (and by how many minutes) across
+ * either today or the trailing week. Source is the same as the
+ * KPI tile — `physio_appointments.late_by_minutes IS NOT NULL` and > 0
+ * — just grouped by `physio_id` server-side.
+ */
+function LateByTherapistSection({
+  summary,
+  status,
+  range,
+  onRangeChange,
+}: {
+  summary: PhysioLateCheckinSummary | null;
+  status: "loading" | "ready" | "error";
+  range: "today" | "7d";
+  onRangeChange: (r: "today" | "7d") => void;
+}) {
+  const rows: PhysioLateCheckinTherapistRow[] = summary?.byTherapist ?? [];
+  const totalCount = rows.reduce((acc, r) => acc + r.lateCount, 0);
+  const totalMinutes = rows.reduce((acc, r) => acc + r.totalMinutes, 0);
+  return (
+    <div
+      className="px-4 py-3 border-b"
+      data-testid="panel-physio-dashboard-late-by-therapist"
+    >
+      <div className="flex items-center gap-2 mb-2">
+        <h3 className="text-sm font-medium">By therapist</h3>
+        <div
+          className="ml-auto inline-flex rounded-md border text-xs overflow-hidden"
+          role="tablist"
+          aria-label="Late check-ins range"
+        >
+          <button
+            type="button"
+            role="tab"
+            aria-selected={range === "today"}
+            onClick={() => onRangeChange("today")}
+            data-testid="btn-physio-dashboard-late-range-today"
+            className={
+              "px-2 py-0.5 " +
+              (range === "today"
+                ? "bg-amber-100 text-amber-800"
+                : "bg-card hover:bg-accent")
+            }
+          >
+            Today
+          </button>
+          <button
+            type="button"
+            role="tab"
+            aria-selected={range === "7d"}
+            onClick={() => onRangeChange("7d")}
+            data-testid="btn-physio-dashboard-late-range-7d"
+            className={
+              "px-2 py-0.5 border-l " +
+              (range === "7d"
+                ? "bg-amber-100 text-amber-800"
+                : "bg-card hover:bg-accent")
+            }
+          >
+            Last 7 days
+          </button>
+        </div>
+      </div>
+      {status === "error" ? (
+        <div
+          className="text-xs text-destructive"
+          data-testid="text-physio-dashboard-late-by-therapist-error"
+        >
+          Couldn't load by-therapist rollup.
+        </div>
+      ) : status === "loading" || summary == null ? (
+        <div
+          className="text-xs text-muted-foreground"
+          data-testid="text-physio-dashboard-late-by-therapist-loading"
+        >
+          Loading…
+        </div>
+      ) : rows.length === 0 ? (
+        <div
+          className="text-xs text-muted-foreground"
+          data-testid="text-physio-dashboard-late-by-therapist-empty"
+        >
+          {range === "today"
+            ? "No late arrivals today."
+            : "No late arrivals in the last 7 days."}
+        </div>
+      ) : (
+        <div className="overflow-x-auto">
+          <table
+            className="w-full text-sm"
+            data-testid="table-physio-dashboard-late-by-therapist"
+          >
+            <thead className="bg-muted/40 text-left text-xs uppercase tracking-wide">
+              <tr>
+                <th className="px-3 py-1.5">Therapist</th>
+                <th className="px-3 py-1.5 text-right w-24">Late arrivals</th>
+                <th className="px-3 py-1.5 text-right w-32">Total minutes</th>
+              </tr>
+            </thead>
+            <tbody>
+              {rows.map((r) => {
+                const key = r.physioId == null ? "unassigned" : String(r.physioId);
+                return (
+                  <tr
+                    key={key}
+                    className="border-t"
+                    data-testid={`row-physio-dashboard-late-by-therapist-${key}`}
+                  >
+                    <td className="px-3 py-1.5">
+                      {r.physioId == null ? "Unassigned" : `#${r.physioId}`}
+                    </td>
+                    <td className="px-3 py-1.5 text-right font-mono">
+                      {r.lateCount}
+                    </td>
+                    <td className="px-3 py-1.5 text-right font-mono">
+                      {r.totalMinutes}m
+                    </td>
+                  </tr>
+                );
+              })}
+              <tr
+                className="border-t bg-muted/30"
+                data-testid="row-physio-dashboard-late-by-therapist-total"
+              >
+                <td className="px-3 py-1.5 text-xs uppercase tracking-wide text-muted-foreground">
+                  Total
+                </td>
+                <td className="px-3 py-1.5 text-right font-mono">{totalCount}</td>
+                <td className="px-3 py-1.5 text-right font-mono">{totalMinutes}m</td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+      )}
+    </div>
+  );
+}
+
 function LateCheckinsKpi({
   count,
   totalMinutes,

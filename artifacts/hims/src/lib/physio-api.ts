@@ -788,6 +788,27 @@ export const physioApi = {
         body: JSON.stringify(cancellationReason ? { cancellationReason } : {}),
       }),
     ),
+
+  // ── Task #1139 — late check-in rollups ─────────────────────────
+  /**
+   * Aggregated late check-in data for the dashboard's "By therapist"
+   * view + sparkline. Same source as the per-row drill-down
+   * (`physio_appointments.late_by_minutes IS NOT NULL` and > 0) but
+   * grouped by therapist (for the requested date range) and by day
+   * (for the trailing N-day trend).
+   */
+  lateCheckinSummary: async (
+    params: { from?: string; to?: string; trendDays?: number } = {},
+  ) => {
+    const qs = new URLSearchParams();
+    if (params.from) qs.set("from", params.from);
+    if (params.to) qs.set("to", params.to);
+    if (params.trendDays != null) qs.set("trendDays", String(params.trendDays));
+    const q = qs.toString();
+    return jsonOrThrow<PhysioLateCheckinSummary>(
+      await authFetch(`/api/physio/reports/late-checkins${q ? `?${q}` : ""}`),
+    );
+  },
 };
 
 // ── Module settings ─────────────────────────────────────────────
@@ -1214,6 +1235,32 @@ export interface PhysioReportAiWeekly {
   insights: string[];
   modelUsed: string;
   source: string;
+}
+
+/**
+ * Task #1139 — late check-in rollups returned by
+ * `GET /api/physio/reports/late-checkins`.
+ *
+ * `byTherapist` is the per-physio aggregate for the requested
+ * `range` (a day, or trailing N days), used for the dashboard's
+ * "By therapist" view. `trend.byDay` is the per-day series across
+ * the trailing N-day window (default 14) used to render the
+ * sparkline above the panel.
+ */
+export interface PhysioLateCheckinTherapistRow {
+  physioId: number | null;
+  lateCount: number;
+  totalMinutes: number;
+}
+export interface PhysioLateCheckinDayRow {
+  date: string;
+  lateCount: number;
+  totalMinutes: number;
+}
+export interface PhysioLateCheckinSummary {
+  range: { from: string; to: string };
+  trend: { from: string; to: string; byDay: PhysioLateCheckinDayRow[] };
+  byTherapist: PhysioLateCheckinTherapistRow[];
 }
 
 // ── Phase 5 — Progress Reviews ──────────────────────────────────

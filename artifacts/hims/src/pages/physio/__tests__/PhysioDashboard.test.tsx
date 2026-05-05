@@ -30,6 +30,7 @@ const { api } = vi.hoisted(() => ({
     listAppointments: vi.fn(),
     upcomingReviews: vi.fn(),
     listOverdueReviews: vi.fn(),
+    lateCheckinSummary: vi.fn(),
   },
 }));
 vi.mock("@/lib/physio-api", () => ({
@@ -90,6 +91,14 @@ beforeEach(() => {
   // can keep their original assumptions; the Task #1158 block below
   // overrides this on the cases that exercise the new widget.
   api.listOverdueReviews.mockResolvedValue({ reviews: [], count: 0, physioId: 7 });
+  // Task #1139 — by-therapist rollup + 14-day sparkline. Default to a
+  // benign payload so the tile-only tests above don't have to care.
+  // Test cases below override this for the rollup / sparkline assertions.
+  api.lateCheckinSummary.mockResolvedValue({
+    range: { from: "2026-05-05", to: "2026-05-05" },
+    trend: { from: "2026-04-22", to: "2026-05-05", byDay: [] },
+    byTherapist: [],
+  });
   api.listAppointments.mockResolvedValue({
     appointments: [
       // Two late check-ins (different therapists/times) plus one
@@ -181,6 +190,176 @@ describe("Task #1125: <PhysioDashboard /> — late check-in roll-up", () => {
     const kpi = await screen.findByTestId("kpi-physio-dashboard-late-checkins");
     expect(kpi.textContent).toContain("0");
     expect(screen.getByTestId("kpi-physio-dashboard-attendance")).toBeInTheDocument();
+  });
+});
+
+// Task #1139 — therapist-lead view on the late check-ins panel. The
+// dashboard now also shows:
+//   • a by-therapist rollup (count + total minutes) for the selected
+//     range (Today / Last 7 days);
+//   • a 14-day sparkline of late check-ins so leads can spot pattern
+//     weeks even when today happens to be quiet.
+// Both come from the new `lateCheckinSummary` aggregate endpoint.
+describe("Task #1139: <PhysioDashboard /> — late check-ins by therapist", () => {
+  it("requests today's rollup and a 14-day trend on mount", async () => {
+    render(<PhysioDashboard />);
+
+    await waitFor(() => {
+      expect(api.lateCheckinSummary).toHaveBeenCalled();
+    });
+    const args = api.lateCheckinSummary.mock.calls[0][0] as Record<string, unknown>;
+    expect(args.from).toBe(args.to); // today range by default
+    expect(args.trendDays).toBe(14);
+  });
+
+  it("renders the by-therapist rollup with count + total minutes per therapist", async () => {
+    api.lateCheckinSummary.mockResolvedValue({
+      range: { from: "2026-05-05", to: "2026-05-05" },
+      trend: { from: "2026-04-22", to: "2026-05-05", byDay: [] },
+      byTherapist: [
+        { physioId: 7, lateCount: 3, totalMinutes: 27 },
+        { physioId: 8, lateCount: 1, totalMinutes: 5 },
+        { physioId: null, lateCount: 1, totalMinutes: 2 },
+      ],
+    });
+    render(<PhysioDashboard />);
+
+    const kpi = await screen.findByTestId("kpi-physio-dashboard-late-checkins");
+    fireEvent.click(kpi);
+
+    const rollup = await screen.findByTestId(
+      "table-physio-dashboard-late-by-therapist",
+    );
+    expect(rollup).toBeInTheDocument();
+
+    const top = screen.getByTestId("row-physio-dashboard-late-by-therapist-7");
+    expect(top.textContent).toContain("#7");
+    expect(top.textContent).toContain("3");
+    expect(top.textContent).toContain("27m");
+
+    const second = screen.getByTestId("row-physio-dashboard-late-by-therapist-8");
+    expect(second.textContent).toContain("#8");
+    expect(second.textContent).toContain("5m");
+
+    // Unassigned appointments collapse into a labelled row instead of
+    // disappearing — leads still need to see that someone slipped
+    // through without a therapist on the booking.
+    const unassigned = screen.getByTestId(
+      "row-physio-dashboard-late-by-therapist-unassigned",
+    );
+    expect(unassigned.textContent).toContain("Unassigned");
+    expect(unassigned.textContent).toContain("2m");
+
+    // Total row sums everything so the lead doesn't have to add up
+    // the per-therapist counts in their head.
+    const total = screen.getByTestId("row-physio-dashboard-late-by-therapist-total");
+    expect(total.textContent).toContain("5"); // 3 + 1 + 1
+    expect(total.textContent).toContain("34m"); // 27 + 5 + 2
+  });
+
+  it("re-fetches the rollup with a 7-day window when 'Last 7 days' is selected", async () => {
+    render(<PhysioDashboard />);
+
+    const kpi = await screen.findByTestId("kpi-physio-dashboard-late-checkins");
+    fireEvent.click(kpi);
+
+    // Wait for the panel + initial fetch to settle.
+    await screen.findByTestId("panel-physio-dashboard-late-by-therapist");
+    await waitFor(() => {
+      expect(api.lateCheckinSummary).toHaveBeenCalled();
+    });
+    const initialCalls = api.lateCheckinSummary.mock.calls.length;
+
+    fireEvent.click(screen.getByTestId("btn-physio-dashboard-late-range-7d"));
+
+    await waitFor(() => {
+      expect(api.lateCheckinSummary.mock.calls.length).toBeGreaterThan(initialCalls);
+    });
+    const lastCall = api.lateCheckinSummary.mock.calls.at(-1)![0] as Record<
+      string,
+      unknown
+    >;
+    // The new request spans 7 days: from + 6 days = to.
+    const fromDate = new Date(`${lastCall.from as string}T00:00:00Z`).getTime();
+    const toDate = new Date(`${lastCall.to as string}T00:00:00Z`).getTime();
+    const dayMs = 24 * 60 * 60 * 1000;
+    expect(Math.round((toDate - fromDate) / dayMs)).toBe(6);
+  });
+
+  it("renders a 14-day sparkline using the trend payload", async () => {
+    api.lateCheckinSummary.mockResolvedValue({
+      range: { from: "2026-05-05", to: "2026-05-05" },
+      trend: {
+        from: "2026-04-22",
+        to: "2026-05-05",
+        byDay: [
+          { date: "2026-05-04", lateCount: 4, totalMinutes: 18 },
+          { date: "2026-05-05", lateCount: 2, totalMinutes: 17 },
+        ],
+      },
+      byTherapist: [],
+    });
+    render(<PhysioDashboard />);
+
+    const kpi = await screen.findByTestId("kpi-physio-dashboard-late-checkins");
+    fireEvent.click(kpi);
+
+    const svg = await screen.findByTestId("svg-physio-dashboard-late-trend");
+    expect(svg).toBeInTheDocument();
+
+    // Days with non-zero late counts are stamped on the chart so a
+    // lead can hover them to see the per-day count.
+    const peakDot = await screen.findByTestId(
+      "dot-physio-dashboard-late-trend-2026-05-04",
+    );
+    expect(peakDot.getAttribute("data-late-count")).toBe("4");
+
+    // Days with no late arrivals are still plotted (zero-filled) so
+    // the x-axis stays evenly spaced across the trailing 14 days.
+    const zeroDot = screen.getByTestId(
+      "dot-physio-dashboard-late-trend-2026-04-22",
+    );
+    expect(zeroDot.getAttribute("data-late-count")).toBe("0");
+
+    const total = screen.getByTestId("text-physio-dashboard-late-trend-total");
+    expect(total.textContent).toContain("6 total"); // 4 + 2
+  });
+
+  it("shows an empty rollup state when no therapist had late arrivals in the range", async () => {
+    render(<PhysioDashboard />); // default mock: empty byTherapist
+
+    const kpi = await screen.findByTestId("kpi-physio-dashboard-late-checkins");
+    fireEvent.click(kpi);
+
+    await waitFor(() => {
+      expect(
+        screen.getByTestId("text-physio-dashboard-late-by-therapist-empty"),
+      ).toBeInTheDocument();
+    });
+  });
+
+  it("still renders the rest of the dashboard if the late-checkin summary fetch fails", async () => {
+    api.lateCheckinSummary.mockRejectedValue(new Error("boom"));
+    render(<PhysioDashboard />);
+
+    const kpi = await screen.findByTestId("kpi-physio-dashboard-late-checkins");
+    fireEvent.click(kpi);
+
+    // The rollup surfaces an explicit "couldn't load" message instead
+    // of crashing the dashboard or sitting on a misleading "Loading…"
+    // placeholder. The per-row drill-down still renders off the
+    // existing appointments fetch.
+    await waitFor(() => {
+      expect(screen.getByTestId("table-physio-dashboard-late")).toBeInTheDocument();
+    });
+    await waitFor(() => {
+      expect(
+        screen.getByTestId("text-physio-dashboard-late-by-therapist-error"),
+      ).toBeInTheDocument();
+    });
+    expect(
+      screen.queryByTestId("text-physio-dashboard-late-by-therapist-loading"),
+    ).not.toBeInTheDocument();
   });
 });
 
