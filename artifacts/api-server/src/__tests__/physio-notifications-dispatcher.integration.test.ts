@@ -14,6 +14,21 @@ import request from "supertest";
 import jwt from "jsonwebtoken";
 import { db, doctorsTable, patientsTable } from "@workspace/db";
 import { eq, sql } from "drizzle-orm";
+
+// Task #1159 — mock the SMTP `sendMail` seam so the email dispatch
+// path can be exercised end-to-end without actually opening an SMTP
+// connection. `isEmailConfigured` is preserved from the real module so
+// the existing "SMTP not configured → failed" test below keeps
+// asserting the env-var contract unchanged.
+vi.mock("../services/email", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("../services/email")>();
+  return {
+    ...actual,
+    sendMail: vi.fn(async () => true),
+  };
+});
+import * as emailService from "../services/email";
+
 import { ensurePhysioTables } from "../services/physio/bootstrap";
 import {
   recordPhysioNotification,
@@ -293,6 +308,98 @@ describe("Physio notifications dispatcher", () => {
     expect(row.status).toBe("failed");
     expect(row.error_message).toBe("physio-carrier rejected");
     expect(row.failed_at).not.toBeNull();
+  });
+
+  it("dispatches a physio_review_due email through the SMTP seam with the deep-link anchor and clinician copy (Task #1159)", async () => {
+    // Stand the SMTP env vars up so the dispatcher's
+    // `isEmailConfigured()` gate passes; the mocked `sendMail` returns
+    // true without touching the network.
+    const prev = {
+      host: process.env["SMTP_HOST"],
+      port: process.env["SMTP_PORT"],
+      from: process.env["SMTP_FROM"],
+    };
+    process.env["SMTP_HOST"] = "smtp.test.invalid";
+    process.env["SMTP_PORT"] = "587";
+    process.env["SMTP_FROM"] = "noreply@hims.test";
+    const sendMailMock = vi.mocked(emailService.sendMail);
+    sendMailMock.mockClear();
+    sendMailMock.mockResolvedValue(true);
+
+    try {
+      const link = `https://hims.example.test/physio/episodes/4242?tab=reviews`;
+      // Mirror the J4 scheduler's payload shape so this test catches
+      // any drift between the row J4 writes and the body the
+      // dispatcher actually ships (subject, intro, deep-link anchor).
+      await recordPhysioNotification({
+        orgId: ORG,
+        notificationType: "physio_review_due",
+        channel: "email",
+        recipientType: "physio",
+        recipientId: DOCTOR_ID,
+        episodeId: 4242,
+        message: "Progress review for episode #4242 is overdue.",
+        payload: {
+          link,
+          detail: "Progress review for episode #4242 is overdue.",
+        },
+      });
+
+      const result = await dispatchPendingPhysioNotifications();
+      expect(result.sent).toBe(1);
+      expect(result.failed).toBe(0);
+
+      // Exactly one SMTP send, addressed to the seeded physio's
+      // mailbox, with the rendered subject + body shipped through.
+      expect(sendMailMock).toHaveBeenCalledTimes(1);
+      const msg = sendMailMock.mock.calls[0]![0] as {
+        to: string;
+        subject: string;
+        text: string;
+        html?: string;
+      };
+      expect(msg.to).toBe("doc-1080@example.test");
+      // Subject + intro come from `copyFor("physio_review_due")`.
+      // Asserting the literal strings (not just a substring of one
+      // word) catches future copy edits that would silently drift the
+      // clinician-facing wording.
+      expect(msg.subject).toBe("Physio progress review overdue");
+      expect(msg.text).toContain(
+        "A scheduled physiotherapy progress review is overdue. Please complete it as soon as possible so the patient's plan stays on track.",
+      );
+      // The deep-link rides in `payload.link` — plaintext renders it
+      // as `Open: <url>` and HTML wraps it in an "Open in HIMS"
+      // anchor. Both must point at the exact `?tab=reviews` URL the
+      // J4 scheduler builds via `buildPhysioEpisodeReviewsUrl`.
+      expect(msg.text).toContain(`Open: ${link}`);
+      expect(msg.html).toBeDefined();
+      expect(msg.html!).toContain(`<a href="${link}">Open in HIMS</a>`);
+      // The renderer also forwards the `payload.detail` line so the
+      // clinician sees which episode is overdue at a glance.
+      expect(msg.text).toContain("Progress review for episode #4242 is overdue.");
+
+      // Row flips to `sent` with `error_message` cleared so the
+      // admin notifications viewer shows it as delivered.
+      const r = await db.execute(sql`
+        SELECT status, sent_at, error_message FROM physio_notifications_log
+         WHERE org_id = ${ORG} AND notification_type = 'physio_review_due'
+         ORDER BY id DESC LIMIT 1
+      `);
+      const row = (r as unknown as {
+        rows: Array<{ status: string; sent_at: Date | null; error_message: string | null }>;
+      }).rows[0]!;
+      expect(row.status).toBe("sent");
+      expect(row.sent_at).not.toBeNull();
+      expect(row.error_message).toBeNull();
+    } finally {
+      if (prev.host === undefined) delete process.env["SMTP_HOST"];
+      else process.env["SMTP_HOST"] = prev.host;
+      if (prev.port === undefined) delete process.env["SMTP_PORT"];
+      else process.env["SMTP_PORT"] = prev.port;
+      if (prev.from === undefined) delete process.env["SMTP_FROM"];
+      else process.env["SMTP_FROM"] = prev.from;
+      sendMailMock.mockClear();
+    }
   });
 
   it("marks an email row failed when SMTP is not configured", async () => {
