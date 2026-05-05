@@ -262,6 +262,78 @@ test("admin can bulk-preview a list of reasons (Task #257)", async ({ page }) =>
   await expectToast(page, "Mapping removed");
 });
 
+test("admin can download bulk-preview results as CSV (Task #910)", async ({
+  page,
+}) => {
+  await login(page, { username: USERNAME, password: PASSWORD });
+  await page.goto("/admin/webhooks/cancellation-mappings");
+
+  const mappingPhrase = `${TAG} re-billed`;
+  const mappingCategory = `${TAG.toLowerCase()}_re_billed`;
+  await page.getByTestId("input-mapping-phrase").fill(mappingPhrase);
+  await page.getByTestId("input-mapping-category").fill(mappingCategory);
+  await page.getByTestId("button-add-mapping").click();
+  await expectToast(page, "Mapping added");
+
+  const batch = [
+    `Bill was ${mappingPhrase} today`,
+    "duplicate bill raised in error",
+    "",
+    `${TAG} mystery operator phrase`,
+  ].join("\n");
+
+  await page.getByTestId("textarea-bulk-preview").fill(batch);
+  await page.getByTestId("button-bulk-preview").click();
+
+  const result = page.getByTestId("bulk-preview-result");
+  await expect(result).toBeVisible();
+
+  const [download] = await Promise.all([
+    page.waitForEvent("download"),
+    page.getByTestId("button-bulk-preview-download-csv").click(),
+  ]);
+
+  const filename = download.suggestedFilename();
+  expect(filename).toMatch(
+    /^cancel-reason-preview-\d{4}-\d{2}-\d{2}\.csv$/,
+  );
+
+  const filePath = await download.path();
+  expect(filePath).toBeTruthy();
+  const fs = await import("fs");
+  const raw = fs.readFileSync(filePath!, "utf-8");
+
+  const noBom = raw.charCodeAt(0) === 0xfeff ? raw.slice(1) : raw;
+  const lines = noBom.split("\r\n");
+
+  expect(lines[0]).toBe("row,reason,source,matched_phrase,category");
+
+  expect(lines[1]).toContain("mapping");
+  expect(lines[1]).toContain(mappingPhrase);
+  expect(lines[1]).toContain(mappingCategory);
+
+  expect(lines[2]).toContain("builtin");
+  expect(lines[2]).toContain("duplicate");
+
+  expect(lines[3]).toBe("3,,empty,,");
+
+  expect(lines[4]).toContain("builtin");
+  expect(lines[4]).toContain("other");
+
+  const dataRows = lines.filter(
+    (l) => l.length > 0 && !l.startsWith("row,"),
+  );
+  expect(dataRows).toHaveLength(4);
+
+  page.once("dialog", (d) => d.accept());
+  await page
+    .locator(`tr[data-testid^="row-mapping-"]`)
+    .filter({ hasText: mappingPhrase })
+    .locator(`button[data-testid^="button-delete-mapping-"]`)
+    .click();
+  await expectToast(page, "Mapping removed");
+});
+
 test("admin can map an `other` row directly from the bulk preview (Task #865)", async ({
   page,
 }) => {
