@@ -68,10 +68,12 @@ beforeAll(async () => {
   // Module enablement is required so `forEachEnabledOrg` (used by the
   // outer scheduler tick) would let this org through; we call the per-
   // org job directly so we still seed it for symmetry with prod.
+  // Per Task #1148 we key on `org_id` (the multi-tenant discriminator
+  // from migration 0005); the surrogate `id` PK is not referenced.
   await db.execute(sql`
-    INSERT INTO org_settings (id, physio_module_enabled)
+    INSERT INTO org_settings (org_id, physio_module_enabled)
     VALUES (${ORG_ID}, TRUE)
-    ON CONFLICT (id) DO UPDATE SET physio_module_enabled = TRUE
+    ON CONFLICT (org_id) DO UPDATE SET physio_module_enabled = TRUE
   `);
 
   // Doctor row backs the assigned physio. The dispatcher resolves
@@ -149,7 +151,7 @@ afterAll(async () => {
     .execute(sql`DELETE FROM patients WHERE id IN (${PATIENT_WITH_PHYSIO}, ${PATIENT_WITHOUT_PHYSIO})`)
     .catch(() => {});
   await db
-    .execute(sql`DELETE FROM org_settings WHERE id = ${ORG_ID}`)
+    .execute(sql`DELETE FROM org_settings WHERE org_id = ${ORG_ID}`)
     .catch(() => {});
   await db
     .execute(sql`DELETE FROM auth_organizations WHERE id = ${ORG_ID}`)

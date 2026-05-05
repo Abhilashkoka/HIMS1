@@ -79,19 +79,20 @@ beforeAll(async () => {
   `);
 
   // Org row + physio module enablement so the feature guard lets
-  // /api/physio/notifications requests through. The `org_settings`
-  // table in this workspace keys on `id` (not `org_id`), so seed via
-  // `id` and enable the module flag directly. We also need a parent
-  // `auth_organizations` row because `auth_users.org_id` FKs into it.
+  // /api/physio/notifications requests through. Per Task #1148 we key
+  // on `org_settings.org_id` (the multi-tenant discriminator from
+  // migration 0005); the surrogate `id` PK is not referenced. We also
+  // need a parent `auth_organizations` row because `auth_users.org_id`
+  // FKs into it.
   await db.execute(sql`
     INSERT INTO auth_organizations (id, name, short_code, is_active)
     VALUES (${ORG}, 'Physio Test Org 1080', ${'PHY1080-' + ORG}, true)
     ON CONFLICT (id) DO NOTHING
   `);
   await db.execute(sql`
-    INSERT INTO org_settings (id, org_id, physio_module_enabled)
-    VALUES (${ORG}, ${ORG}, TRUE)
-    ON CONFLICT (id) DO UPDATE SET physio_module_enabled = TRUE
+    INSERT INTO org_settings (org_id, physio_module_enabled)
+    VALUES (${ORG}, TRUE)
+    ON CONFLICT (org_id) DO UPDATE SET physio_module_enabled = TRUE
   `);
 
   // Seed an auth user + active session so requireAuth's session

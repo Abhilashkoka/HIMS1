@@ -52,19 +52,11 @@ let token = "";
 async function seedFixtures(): Promise<void> {
   await ensurePhysioTables();
 
-  // The original org_settings table was a single-row config and didn't
-  // have an `org_id` column. The multi-tenant physio settings helpers
-  // expect to read/write per-org rows keyed on org_id, so make sure
-  // the column + uniqueness exist before seeding. ALTER ... IF NOT
-  // EXISTS makes this safe to run on every test boot.
-  await db.execute(sql`
-    ALTER TABLE org_settings
-      ADD COLUMN IF NOT EXISTS org_id INTEGER;
-  `);
-  await db.execute(sql`
-    CREATE UNIQUE INDEX IF NOT EXISTS org_settings_org_id_uq
-      ON org_settings(org_id);
-  `);
+  // `org_settings.org_id` and the unique index that the physio
+  // settings upserts rely on are part of the real schema (migration
+  // `lib/db/drizzle/0005_org_settings_org_id.sql`), and Task #1148
+  // removed the last `id`-keyed reader/writer, so no per-test DDL
+  // patch is needed here anymore.
 
   await db.execute(sql`
     INSERT INTO departments (id, name) VALUES (${DEPT_ID}, ${`Physio Reschedule Dept ${TAG}`})

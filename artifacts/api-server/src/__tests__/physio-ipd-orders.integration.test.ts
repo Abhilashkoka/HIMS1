@@ -31,13 +31,12 @@ import { ensurePhysioTables } from "../services/physio/bootstrap";
 const JWT_SECRET = process.env["SESSION_SECRET"] || "fallback-dev-secret";
 const TAG = `1076_${process.pid}`;
 
-// `org_settings` in this codebase is a single-tenant table keyed by
-// `id` (no `org_id` column). The production `updatePhysioSettings`
-// helper has a pre-existing schema mismatch that prevents toggling
-// flags through the helper, so this test toggles the columns directly
-// against the existing org row (id=1). `physioFeatureGuard` reads
-// `req.orgId` from the JWT and looks up that same row, so the JWT
-// carries orgId=1 to keep gate + UPDATEs aligned.
+// `org_settings` is per-tenant, keyed on `org_id` (the multi-tenant
+// discriminator from migration 0005). `physioFeatureGuard` reads
+// `req.orgId` from the JWT and looks up the row by `org_id`, so the
+// JWT carries the same org id that this suite seeds settings for.
+// Per Task #1148 we never reference the surrogate `id` PK as a
+// tenant key — we always go through `org_id`.
 const ORG_ID = 1;
 const BRANCH_ID = 1_076_991;
 const DOCTOR_ID = 1_076_701;
@@ -62,11 +61,15 @@ async function setPhysioFlags(opts: {
   moduleEnabled: boolean;
   ipdIntegration: boolean;
 }): Promise<void> {
+  // Per Task #1148, settings code paths key on `org_settings.org_id`.
+  // Upsert by `org_id` so the row exists for first-run, then flip the
+  // flags. The surrogate `id` PK is never referenced.
   await db.execute(sql`
-    UPDATE org_settings
-       SET physio_module_enabled  = ${opts.moduleEnabled},
-           physio_ipd_integration = ${opts.ipdIntegration}
-     WHERE id = ${ORG_ID}
+    INSERT INTO org_settings (org_id, physio_module_enabled, physio_ipd_integration)
+    VALUES (${ORG_ID}, ${opts.moduleEnabled}, ${opts.ipdIntegration})
+    ON CONFLICT (org_id) DO UPDATE
+      SET physio_module_enabled  = EXCLUDED.physio_module_enabled,
+          physio_ipd_integration = EXCLUDED.physio_ipd_integration
   `);
 }
 
@@ -89,8 +92,8 @@ async function seedFixtures(): Promise<void> {
     ON CONFLICT (id) DO NOTHING;
   `);
   // Physio module + IPD integration must be on so the feature guard
-  // lets these requests through. Toggling against the existing
-  // singleton org_settings row (id=1) — see the ORG_ID note above.
+  // lets these requests through. setPhysioFlags upserts on `org_id`
+  // (Task #1148) — see the ORG_ID note above.
   await setPhysioFlags({ moduleEnabled: true, ipdIntegration: true });
   // The shared admin session (id=1) is inactive in the seed DB which
   // makes `requireAuth` return 401. Re-activate it and refresh

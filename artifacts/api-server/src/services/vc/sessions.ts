@@ -385,10 +385,14 @@ export async function isRecordingPermitted(
   orgId: number,
   appointmentId: number,
 ): Promise<{ allowed: boolean; reason?: "ORG_TOGGLE_OFF" | "PATIENT_CONSENT_MISSING" }> {
+  // Per-tenant lookup keys on `org_settings.org_id` (the multi-tenant
+  // discriminator established by migration `0005_org_settings_org_id.sql`).
+  // `org_settings.id` is a surrogate PK only and MUST NOT be used as a
+  // tenant key — see Task #1148.
   const orgRow = await db.execute<{ vc_ai_ambient_scribe: boolean | null }>(sql`
     SELECT COALESCE(vc_ai_ambient_scribe, FALSE) AS vc_ai_ambient_scribe
       FROM org_settings
-     WHERE id = ${orgId}
+     WHERE org_id = ${orgId}
      LIMIT 1;
   `);
   if (!orgRow.rows[0]?.vc_ai_ambient_scribe) {

@@ -95,24 +95,22 @@ async function clearOrgState(): Promise<void> {
   await db.execute(sql`DELETE FROM vc_consents WHERE org_id = ${ORG_ID};`);
   await db.execute(sql`DELETE FROM vc_waiting_room WHERE org_id = ${ORG_ID};`);
   await db.execute(sql`DELETE FROM vc_appointments WHERE org_id = ${ORG_ID};`);
-  // org_settings is a singleton-per-org keyed by `id`. Reset our test
+  // org_settings is per-tenant, keyed on `org_id`. Reset our test
   // row's toggle without dropping it so other tests that rely on it
   // continue to find sane defaults.
   await db.execute(sql`
-    UPDATE org_settings SET vc_ai_ambient_scribe = FALSE WHERE id = ${ORG_ID};
+    UPDATE org_settings SET vc_ai_ambient_scribe = FALSE WHERE org_id = ${ORG_ID};
   `);
 }
 
 async function setOrgRecordingScribe(enabled: boolean): Promise<void> {
-  // org_settings.id is the per-org row pk (see services/vc/settings.ts).
-  // Insert if missing, then flip the toggle. `org_id` is NOT NULL on
-  // the real schema (migration 0005) and we mirror the historical
-  // "id == orgId" convention so VC's `eq(orgSettingsTable.id, id)`
-  // lookups continue to find the seeded row.
+  // Per Task #1148, all settings code paths key on `org_settings.org_id`
+  // (the multi-tenant discriminator from migration 0005). We upsert by
+  // `org_id`; the surrogate `id` PK is intentionally not referenced.
   await db.execute(sql`
-    INSERT INTO org_settings (id, org_id, vc_ai_ambient_scribe)
-    VALUES (${ORG_ID}, ${ORG_ID}, ${enabled})
-    ON CONFLICT (id) DO UPDATE SET vc_ai_ambient_scribe = EXCLUDED.vc_ai_ambient_scribe;
+    INSERT INTO org_settings (org_id, vc_ai_ambient_scribe)
+    VALUES (${ORG_ID}, ${enabled})
+    ON CONFLICT (org_id) DO UPDATE SET vc_ai_ambient_scribe = EXCLUDED.vc_ai_ambient_scribe;
   `);
 }
 

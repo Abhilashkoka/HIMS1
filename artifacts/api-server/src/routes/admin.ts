@@ -78,9 +78,29 @@ const orgUpdateSchema = z.object({
   website: z.string().optional(),
 }).strict();
 
-router.get("/admin/org", ...auth, async (_req, res) => {
+// `org_settings` is per-tenant: every row carries the `org_id` of the
+// tenant it belongs to. The legacy admin route used to match on
+// `org_settings.id` (a surrogate PK) which only worked because the
+// historical seed pinned `id = org_id = 1`. As soon as a real
+// multi-tenant deploy provisions an org whose surrogate PK doesn't
+// match its `org_id`, that pattern silently reads/writes the wrong
+// row. Per Task #1148 we always key on `org_id`, sourced from
+// `req.user.orgId` (with a `1` fallback to keep the historical
+// default-tenant behaviour intact for legacy tokens).
+const ADMIN_ORG_ID_FALLBACK = 1;
+function adminOrgId(req: { user?: { orgId?: number | null } }): number {
+  const v = req.user?.orgId;
+  return typeof v === "number" && v > 0 ? v : ADMIN_ORG_ID_FALLBACK;
+}
+
+router.get("/admin/org", ...auth, async (req, res) => {
   try {
-    const rows = await db.select().from(orgSettingsTable).limit(1);
+    const orgId = adminOrgId(req);
+    const rows = await db
+      .select()
+      .from(orgSettingsTable)
+      .where(eq(orgSettingsTable.orgId, orgId))
+      .limit(1);
     res.json(rows[0] || null);
   } catch (err) { dbError(res, err); }
 });
@@ -89,19 +109,26 @@ router.patch("/admin/org", requireAuth, requireRbac("admin",null,null,"edit"), a
   const parsed = orgUpdateSchema.safeParse(req.body);
   if (!parsed.success) { res.status(400).json({ error: parsed.error.message }); return; }
   try {
-    const rows = await db.select().from(orgSettingsTable).limit(1);
+    const orgId = adminOrgId(req);
+    const rows = await db
+      .select()
+      .from(orgSettingsTable)
+      .where(eq(orgSettingsTable.orgId, orgId))
+      .limit(1);
     if (rows.length === 0) {
-      // First-run create for the legacy single-tenant org_settings
-      // row. We pin `orgId = 1` to match the historical default tenant
-      // id used by VC/physio/MCH helpers; the migration that added
-      // `org_id` (`0005_org_settings_org_id.sql`) backfills existing
-      // rows the same way.
+      // First-run create for this tenant's org_settings row. We only
+      // populate `org_id` — `id` auto-fills from the serial sequence
+      // and is intentionally NOT used as a tenant discriminator.
       const [row] = await db.insert(orgSettingsTable)
-        .values({ ...parsed.data, orgId: 1, updatedAt: new Date() })
+        .values({ ...parsed.data, orgId, updatedAt: new Date() })
         .returning();
       res.json(row);
     } else {
-      const [row] = await db.update(orgSettingsTable).set({ ...parsed.data, updatedAt: new Date() }).where(eq(orgSettingsTable.id, rows[0].id)).returning();
+      const [row] = await db
+        .update(orgSettingsTable)
+        .set({ ...parsed.data, updatedAt: new Date() })
+        .where(eq(orgSettingsTable.orgId, orgId))
+        .returning();
       res.json(row);
     }
   } catch (err) { dbError(res, err); }

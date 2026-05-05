@@ -1553,7 +1553,14 @@ router.get("/inventory/purchase-orders/:id/pdf", async (req, res) => {
       .leftJoin(invItemsTable, eq(invPoItemsTable.itemId, invItemsTable.id))
       .where(eq(invPoItemsTable.poId, id));
 
-    const orgRows = await db.execute(sql`SELECT * FROM org_settings LIMIT 1`);
+    // Per-tenant lookup keys on `org_settings.org_id` (Task #1148).
+    // The PDF endpoint is a GET and may be hit by an unauthenticated
+    // browser print, so fall back to the historical default-tenant
+    // org_id (1) when no caller orgId is available.
+    const printerOrgId = ((req as any).user?.orgId as number | undefined) ?? 1;
+    const orgRows = await db.execute(
+      sql`SELECT * FROM org_settings WHERE org_id = ${printerOrgId} LIMIT 1`,
+    );
     const org = (orgRows as any).rows?.[0] || {};
 
     res.setHeader("Content-Type", "text/html");
@@ -2017,7 +2024,14 @@ router.get("/inventory/grn/:id/return-note", async (req, res) => {
 
     if (rejectedItems.length === 0) { res.status(400).json({ error: "No rejected items in this GRN" }); return; }
 
-    const orgRows = await db.execute(sql`SELECT * FROM org_settings LIMIT 1`);
+    // Per-tenant lookup keys on `org_settings.org_id` (Task #1148).
+    // The return-note endpoint is a GET that may be hit by an
+    // unauthenticated browser print, so fall back to the historical
+    // default-tenant org_id (1) when no caller orgId is available.
+    const printerOrgId = ((req as any).user?.orgId as number | undefined) ?? 1;
+    const orgRows = await db.execute(
+      sql`SELECT * FROM org_settings WHERE org_id = ${printerOrgId} LIMIT 1`,
+    );
     const org = (orgRows as any).rows?.[0] || {};
 
     res.setHeader("Content-Type", "text/html");

@@ -68,11 +68,16 @@ function resolveOrgId(orgId: number | null | undefined): number {
  * Returns sensible defaults when no `org_settings` row exists yet.
  *
  * `orgId` should come from `req.user.orgId` so per-org isolation holds.
+ *
+ * Per-tenant lookup keys on `org_settings.org_id` (the multi-tenant
+ * key established by migration `0005_org_settings_org_id.sql`).
+ * `org_settings.id` is now a pure surrogate PK and MUST NOT be used as
+ * a tenant discriminator — see Task #1148.
  */
 export async function getVcAiToggles(orgId: number | null | undefined): Promise<VcAiToggleState> {
   await ensureVcTables();
   const id = resolveOrgId(orgId);
-  const [row] = await db.select().from(orgSettingsTable).where(eq(orgSettingsTable.id, id)).limit(1);
+  const [row] = await db.select().from(orgSettingsTable).where(eq(orgSettingsTable.orgId, id)).limit(1);
   if (!row) {
     return {
       vcAiEnabled: true,
@@ -145,23 +150,28 @@ export async function updateVcAiToggles(
   if (Object.keys(updates).length === 0) {
     return getVcAiToggles(id);
   }
-  // Upsert into the per-org row.
-  const [exists] = await db.select({ id: orgSettingsTable.id }).from(orgSettingsTable).where(eq(orgSettingsTable.id, id)).limit(1);
+  // Upsert into the per-org row, keyed on `org_id` (the multi-tenant
+  // discriminator). `org_settings.id` is a surrogate PK only and is
+  // intentionally not referenced here — Task #1148.
+  const [exists] = await db
+    .select({ id: orgSettingsTable.id })
+    .from(orgSettingsTable)
+    .where(eq(orgSettingsTable.orgId, id))
+    .limit(1);
   if (exists) {
     await db.update(orgSettingsTable)
       .set({ ...updates, updatedAt: new Date() })
-      .where(eq(orgSettingsTable.id, id));
+      .where(eq(orgSettingsTable.orgId, id));
   } else {
     // First-run insert into the per-org org_settings row. Drizzle's
     // typed insert is too strict for a partial that touches only VC
     // columns (it expects every NOT-NULL column), so we go through the
     // typed `values()` cast against the column shape — this is the
-    // upsert pattern used elsewhere in the codebase. We populate both
-    // `id` and `org_id` with the same orgId so callers that match on
-    // either column find the row (see migration
-    // `0005_org_settings_org_id.sql` for the backfill convention).
+    // upsert pattern used elsewhere in the codebase. Only `org_id` is
+    // populated; `id` auto-fills from the serial sequence and must
+    // not be used as a tenant key (see migration
+    // `0005_org_settings_org_id.sql`).
     const insertValues: typeof orgSettingsTable.$inferInsert = {
-      id,
       orgId: id,
       ...updates,
     } as typeof orgSettingsTable.$inferInsert;

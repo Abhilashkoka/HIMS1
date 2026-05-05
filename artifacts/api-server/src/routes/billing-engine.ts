@@ -1190,6 +1190,15 @@ router.get("/billing/engine/receipts/:id", requireRbac("billing",null,null,"view
     // cancelled-bill read endpoint exposes (cancelledByName /
     // cancelledByRole). Both are NULL on receipts that have never been
     // cancelled.
+    //
+    // Per-tenant org-letterhead lookup keys on `org_settings.org_id`
+    // (Task #1148). The legacy `os.id = 1` join only worked because the
+    // historical seed pinned id == orgId for the default tenant; in a
+    // real multi-tenant deploy that pattern silently leaks one tenant's
+    // letterhead onto another tenant's receipt. Source the orgId from
+    // the JWT, with a `1` fallback for legacy tokens that pre-date the
+    // orgId claim.
+    const receiptOrgId = Number(req.user?.orgId ?? 1) || 1;
     const result = await db.execute(sql`
       SELECT pr.*,
         pb.bill_number, pb.items, pb.subtotal, pb.discount_amount,
@@ -1206,7 +1215,7 @@ router.get("/billing/engine/receipts/:id", requireRbac("billing",null,null,"view
       LEFT JOIN patients p ON pr.patient_id = p.id
       LEFT JOIN auth_users u  ON pr.cashier_id   = u.id
       LEFT JOIN auth_users cu ON pr.cancelled_by = cu.id
-      LEFT JOIN org_settings os ON os.id = 1
+      LEFT JOIN org_settings os ON os.org_id = ${receiptOrgId}
       WHERE pr.id = ${id}
     `);
     if (!result.rows.length) { res.status(404).json({ error: "Receipt not found" }); return; }

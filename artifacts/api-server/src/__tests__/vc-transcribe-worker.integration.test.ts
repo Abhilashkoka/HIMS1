@@ -114,10 +114,13 @@ describe("VC transcribe worker (Task #982)", () => {
     tmp = mkdtempSync(join(tmpdir(), "vc982-"));
     // The worker reads org settings via callAi → settings.ts. Make sure
     // both toggles are on so the AI calls go through to (mocked) axios.
+    // Per Task #1148, settings code paths key on `org_settings.org_id`
+    // (the multi-tenant discriminator); the surrogate `id` PK is not
+    // referenced, so we upsert on `org_id` only.
     await db.execute(sql`
-      INSERT INTO org_settings (id, org_id, vc_ai_session_transcription, vc_ai_clinical_summary)
-      VALUES (${ORG_ID}, ${ORG_ID}, TRUE, TRUE)
-      ON CONFLICT (id) DO UPDATE
+      INSERT INTO org_settings (org_id, vc_ai_session_transcription, vc_ai_clinical_summary)
+      VALUES (${ORG_ID}, TRUE, TRUE)
+      ON CONFLICT (org_id) DO UPDATE
         SET vc_ai_session_transcription = TRUE,
             vc_ai_clinical_summary = TRUE;
     `);
