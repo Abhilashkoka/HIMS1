@@ -312,8 +312,12 @@ export const physioApi = {
     ),
 
   // ── Phase 5 — Progress Reviews ────────────────────────────────
+  // `pending` is the next scheduled placeholder review (or null if
+  // none is currently scheduled — e.g. discharged episode). It is
+  // returned alongside the completed history so the episode page
+  // can show the next-due date without an extra round-trip.
   listReviews: async (episodeId: number) =>
-    jsonOrThrow<{ reviews: PhysioProgressReview[] }>(
+    jsonOrThrow<{ reviews: PhysioProgressReview[]; pending: PhysioProgressReview | null }>(
       await authFetch(`/api/physio/reviews/episode/${episodeId}`),
     ),
   getReview: async (id: number) =>
@@ -332,6 +336,14 @@ export const physioApi = {
         method: "PUT",
         headers: { "content-type": "application/json" },
         body: JSON.stringify(body),
+      }),
+    ),
+  rescheduleReview: async (id: number, scheduledDate: string) =>
+    jsonOrThrow<PhysioProgressReview>(
+      await authFetch(`/api/physio/reviews/${id}/reschedule`, {
+        method: "PUT",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ scheduledDate }),
       }),
     ),
 
@@ -1139,6 +1151,7 @@ export interface PhysioReportAiWeekly {
 // ── Phase 5 — Progress Reviews ──────────────────────────────────
 export type ReviewTrajectory = "improving" | "static" | "deteriorating" | "mixed";
 export type ReviewDecision = "continue" | "modify_plan" | "discharge" | "refer_back";
+export type ReviewStatus = "pending" | "completed";
 export interface PhysioProgressReview {
   id: number;
   orgId: number;
@@ -1157,6 +1170,9 @@ export interface PhysioProgressReview {
   clinicalDecision: ReviewDecision | null;
   planModificationNotes: string | null;
   referringDoctorNotified: boolean;
+  /** YYYY-MM-DD; only set on `pending` placeholder rows. */
+  scheduledDate: string | null;
+  reviewStatus: ReviewStatus;
   createdAt: string;
 }
 

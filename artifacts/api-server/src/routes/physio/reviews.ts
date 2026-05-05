@@ -73,11 +73,12 @@ router.get(
       }
       const ep = await loadVisibleEpisode(req, episodeId);
       if (!ep) { res.status(404).json({ code: "EPISODE_NOT_FOUND" }); return; }
-      // Pending placeholder rows are an internal scheduling mechanism
-      // for the J4 due-check job (see POST handler). They have no
-      // clinical content yet, so we hide them from the episode review
-      // history; the dashboard / inbox surface them via the
-      // `physio_review_due` notification stream instead.
+      // Completed reviews form the clinical history shown in the
+      // episode timeline. Pending placeholder rows are surfaced
+      // separately via `pending` so the UI can render them as a
+      // "next review due on …" banner without polluting the history
+      // list (and so the J4 dashboard / notification stream still
+      // owns the overdue-nag surface).
       const rows = await db
         .select()
         .from(physioProgressReviewsTable)
@@ -89,7 +90,24 @@ router.get(
           ),
         )
         .orderBy(desc(physioProgressReviewsTable.reviewDate));
-      res.json({ reviews: rows });
+      // There should only ever be one pending row per episode (the
+      // POST handler deletes the prior placeholder before scheduling
+      // the next one), but order by `scheduled_date` defensively in
+      // case a legacy install ended up with more than one — the
+      // clinician should see the next-due date, not an arbitrary one.
+      const [pending] = await db
+        .select()
+        .from(physioProgressReviewsTable)
+        .where(
+          and(
+            eq(physioProgressReviewsTable.episodeId, episodeId),
+            eq(physioProgressReviewsTable.orgId, ep.orgId),
+            eq(physioProgressReviewsTable.reviewStatus, "pending"),
+          ),
+        )
+        .orderBy(physioProgressReviewsTable.scheduledDate)
+        .limit(1);
+      res.json({ reviews: rows, pending: pending ?? null });
     } catch (err) {
       req.log?.error?.({ err }, "physio reviews list failed");
       res.status(500).json({ code: "PHYSIO_REVIEWS_LIST_FAILED" });
@@ -263,6 +281,97 @@ router.get(
     } catch (err) {
       req.log?.error?.({ err }, "physio review get failed");
       res.status(500).json({ code: "PHYSIO_REVIEW_GET_FAILED" });
+    }
+  },
+);
+
+const rescheduleBody = z
+  .object({
+    scheduledDate: z
+      .string()
+      .regex(/^\d{4}-\d{2}-\d{2}$/, "scheduledDate must be YYYY-MM-DD")
+      .refine((s) => {
+        // Reject syntactically-valid but semantically-invalid dates
+        // like 2026-99-99 or 2026-02-30 before they reach Postgres.
+        const [y, m, d] = s.split("-").map(Number);
+        const dt = new Date(Date.UTC(y, m - 1, d));
+        return (
+          dt.getUTCFullYear() === y &&
+          dt.getUTCMonth() === m - 1 &&
+          dt.getUTCDate() === d
+        );
+      }, "scheduledDate is not a valid calendar date"),
+  })
+  .strict();
+
+// Reschedule the pending placeholder review to a new date. Only
+// `pending` rows can be rescheduled — completed reviews represent
+// performed clinical work and editing their `scheduled_date` would
+// be meaningless. Kept as a dedicated route (rather than overloading
+// the generic PUT) so the J4 scheduler-facing fields stay isolated
+// from the clinical fields that the PUT handler accepts.
+router.put(
+  "/physio/reviews/:id/reschedule",
+  requireAuth,
+  requireRbac("physio", "physio_assessments", null, "edit"),
+  async (req, res) => {
+    try {
+      await ensurePhysioTables();
+      const orgId = getOrgId(req);
+      const id = Number(req.params.id);
+      if (!Number.isFinite(id) || id <= 0) {
+        res.status(400).json({ code: "INVALID_ID" });
+        return;
+      }
+      const parsed = rescheduleBody.safeParse(req.body);
+      if (!parsed.success) {
+        res.status(400).json({ code: "INVALID_BODY", details: parsed.error.format() });
+        return;
+      }
+      const [existing] = await db
+        .select({
+          id: physioProgressReviewsTable.id,
+          episodeId: physioProgressReviewsTable.episodeId,
+          reviewStatus: physioProgressReviewsTable.reviewStatus,
+        })
+        .from(physioProgressReviewsTable)
+        .where(
+          and(
+            eq(physioProgressReviewsTable.id, id),
+            eq(physioProgressReviewsTable.orgId, orgId),
+          ),
+        )
+        .limit(1);
+      if (!existing) { res.status(404).json({ code: "NOT_FOUND" }); return; }
+      if (existing.reviewStatus !== "pending") {
+        res.status(409).json({ code: "NOT_PENDING" });
+        return;
+      }
+      const ep = await loadVisibleEpisode(req, existing.episodeId);
+      if (!ep) { res.status(404).json({ code: "NOT_FOUND" }); return; }
+      const [row] = await db
+        .update(physioProgressReviewsTable)
+        .set({ scheduledDate: parsed.data.scheduledDate })
+        .where(
+          and(
+            eq(physioProgressReviewsTable.id, id),
+            eq(physioProgressReviewsTable.orgId, orgId),
+            eq(physioProgressReviewsTable.reviewStatus, "pending"),
+          ),
+        )
+        .returning();
+      // Defensive guard: if a concurrent request flipped the row to
+      // completed (or deleted it) between the pre-check and this
+      // UPDATE, the WHERE will match nothing and `row` will be
+      // undefined. Return 409 instead of leaking a `null` JSON body.
+      if (!row) {
+        res.status(409).json({ code: "NOT_PENDING" });
+        return;
+      }
+      res.json(row);
+    } catch (err) {
+      req.log?.error?.({ err }, "physio review reschedule failed");
+      res.status(500).json({ code: "PHYSIO_REVIEW_RESCHEDULE_FAILED" });
     }
   },
 );

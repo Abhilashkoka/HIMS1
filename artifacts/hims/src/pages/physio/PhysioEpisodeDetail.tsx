@@ -468,13 +468,18 @@ function ReviewsTab({ episodeId }: { episodeId: number }) {
   const { toast } = useToast();
   const [, setLocation] = useLocation();
   const [rows, setRows] = useState<PhysioProgressReview[]>([]);
+  const [pending, setPending] = useState<PhysioProgressReview | null>(null);
   const [loading, setLoading] = useState(true);
+  const [rescheduling, setRescheduling] = useState(false);
+  const [editingDate, setEditingDate] = useState<string>("");
 
   const reload = async () => {
     setLoading(true);
     try {
       const r = await physioApi.listReviews(episodeId);
       setRows(r.reviews);
+      setPending(r.pending ?? null);
+      setEditingDate(r.pending?.scheduledDate ?? "");
     } catch (e) {
       toast({ title: "Could not load reviews", description: (e as Error).message, variant: "destructive" });
     } finally {
@@ -482,6 +487,32 @@ function ReviewsTab({ episodeId }: { episodeId: number }) {
     }
   };
   useEffect(() => { void reload(); /* eslint-disable-next-line */ }, [episodeId]);
+
+  const reschedule = async () => {
+    if (!pending || !editingDate || editingDate === pending.scheduledDate) return;
+    setRescheduling(true);
+    try {
+      const updated = await physioApi.rescheduleReview(pending.id, editingDate);
+      setPending(updated);
+      setEditingDate(updated.scheduledDate ?? "");
+      toast({ title: "Next review rescheduled" });
+    } catch (e) {
+      toast({ title: "Reschedule failed", description: (e as Error).message, variant: "destructive" });
+    } finally {
+      setRescheduling(false);
+    }
+  };
+
+  // Highlight pending rows whose scheduled date has already passed
+  // so clinicians immediately see the review is overdue. Use the
+  // user's local calendar date (not UTC) so a clinician at 10pm
+  // local time doesn't see "today's" review flip to Overdue
+  // prematurely just because UTC has rolled over. A review whose
+  // scheduledDate IS today is still "Pending" — only strictly past
+  // dates count as overdue.
+  const now = new Date();
+  const todayIso = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, "0")}-${String(now.getDate()).padStart(2, "0")}`;
+  const isOverdue = !!(pending?.scheduledDate && pending.scheduledDate < todayIso);
 
   return (
     <div className="space-y-3">
@@ -498,48 +529,122 @@ function ReviewsTab({ episodeId }: { episodeId: number }) {
 
       {loading ? (
         <div className="text-sm text-muted-foreground">Loading…</div>
-      ) : rows.length === 0 ? (
-        <div className="text-sm text-muted-foreground">No reviews yet.</div>
       ) : (
-        <div className="space-y-2">
-          {rows.map((r) => (
+        <>
+          {pending && (
             <div
-              key={r.id}
-              className="rounded-md border bg-card p-3 text-sm cursor-pointer hover:border-primary/40 transition-colors"
-              onClick={() => setLocation(`/physio/episodes/${episodeId}/progress/${r.id}`)}
-              data-testid={`row-physio-review-${r.id}`}
+              className={`rounded-md border-l-4 p-3 text-sm ${
+                isOverdue
+                  ? "border-l-red-500 bg-red-50 dark:bg-red-950/20"
+                  : "border-l-amber-500 bg-amber-50 dark:bg-amber-950/20"
+              } border border-border`}
+              data-testid={`pending-physio-review-${pending.id}`}
             >
-              <div className="flex items-center justify-between">
+              <div className="flex items-center justify-between gap-2 flex-wrap">
                 <div className="flex items-center gap-2 flex-wrap">
-                  <span className="text-xs text-muted-foreground">{new Date(r.reviewDate).toLocaleDateString()}</span>
-                  {r.aiTrajectory && (
-                    <span className="text-xs px-2 py-0.5 rounded bg-blue-100 text-blue-700 capitalize">{r.aiTrajectory}</span>
-                  )}
-                  {r.clinicalDecision && (
-                    <span className="text-xs px-2 py-0.5 rounded bg-amber-100 text-amber-700 capitalize">
-                      {r.clinicalDecision.replace("_", " ")}
-                    </span>
-                  )}
-                  {r.sessionsSinceLast != null && (
-                    <span className="text-xs text-muted-foreground">{r.sessionsSinceLast} sessions since last</span>
-                  )}
+                  <span
+                    className={`text-xs font-medium px-2 py-0.5 rounded ${
+                      isOverdue
+                        ? "bg-red-100 text-red-700"
+                        : "bg-amber-100 text-amber-700"
+                    }`}
+                    data-testid="badge-pending-status"
+                  >
+                    {isOverdue ? "Overdue" : "Pending"}
+                  </span>
+                  <span className="text-xs text-muted-foreground">Next review due</span>
+                  <span className="font-medium" data-testid="text-pending-scheduled-date">
+                    {pending.scheduledDate
+                      ? new Date(pending.scheduledDate + "T00:00:00").toLocaleDateString()
+                      : "—"}
+                  </span>
                 </div>
                 <Button
                   size="sm"
-                  variant="ghost"
-                  className="text-xs"
-                  onClick={(e) => { e.stopPropagation(); setLocation(`/physio/episodes/${episodeId}/progress/${r.id}`); }}
-                  data-testid={`button-physio-review-open-${r.id}`}
+                  onClick={() => setLocation(`/physio/episodes/${episodeId}/progress/new`)}
+                  data-testid="button-physio-review-mark-complete"
                 >
-                  <ExternalLink className="h-3 w-3 mr-1" /> Open
+                  <FileSignature className="h-3 w-3 mr-1" /> Mark complete
                 </Button>
               </div>
-              {r.painScore != null && <div className="mt-1 text-xs">Pain: {r.painScore}/10</div>}
-              {r.aiTrajectoryDetail && <div className="mt-1 text-xs line-clamp-2"><span className="text-muted-foreground">Detail: </span>{r.aiTrajectoryDetail}</div>}
-              {r.planModificationNotes && <div className="text-xs line-clamp-2"><span className="text-muted-foreground">Mods: </span>{r.planModificationNotes}</div>}
+              <div className="mt-2 flex items-center gap-2">
+                <Label className="text-xs text-muted-foreground" htmlFor={`reschedule-${pending.id}`}>
+                  Reschedule:
+                </Label>
+                <Input
+                  id={`reschedule-${pending.id}`}
+                  type="date"
+                  className="h-8 w-44 text-xs"
+                  value={editingDate}
+                  onChange={(e) => setEditingDate(e.target.value)}
+                  data-testid="input-physio-review-reschedule"
+                />
+                <Button
+                  size="sm"
+                  variant="outline"
+                  onClick={() => void reschedule()}
+                  disabled={
+                    rescheduling || !editingDate || editingDate === pending.scheduledDate
+                  }
+                  data-testid="button-physio-review-reschedule"
+                >
+                  {rescheduling ? "Saving…" : "Save"}
+                </Button>
+              </div>
             </div>
-          ))}
-        </div>
+          )}
+
+          {rows.length === 0 && !pending ? (
+            <div className="text-sm text-muted-foreground">No reviews yet.</div>
+          ) : rows.length === 0 ? (
+            <div className="text-xs text-muted-foreground">
+              No completed reviews yet.
+            </div>
+          ) : (
+            <div className="space-y-2">
+              {rows.map((r) => (
+                <div
+                  key={r.id}
+                  className="rounded-md border bg-card p-3 text-sm cursor-pointer hover:border-primary/40 transition-colors"
+                  onClick={() => setLocation(`/physio/episodes/${episodeId}/progress/${r.id}`)}
+                  data-testid={`row-physio-review-${r.id}`}
+                >
+                  <div className="flex items-center justify-between">
+                    <div className="flex items-center gap-2 flex-wrap">
+                      <span className="text-xs px-2 py-0.5 rounded bg-emerald-100 text-emerald-700">
+                        Completed
+                      </span>
+                      <span className="text-xs text-muted-foreground">{new Date(r.reviewDate).toLocaleDateString()}</span>
+                      {r.aiTrajectory && (
+                        <span className="text-xs px-2 py-0.5 rounded bg-blue-100 text-blue-700 capitalize">{r.aiTrajectory}</span>
+                      )}
+                      {r.clinicalDecision && (
+                        <span className="text-xs px-2 py-0.5 rounded bg-amber-100 text-amber-700 capitalize">
+                          {r.clinicalDecision.replace("_", " ")}
+                        </span>
+                      )}
+                      {r.sessionsSinceLast != null && (
+                        <span className="text-xs text-muted-foreground">{r.sessionsSinceLast} sessions since last</span>
+                      )}
+                    </div>
+                    <Button
+                      size="sm"
+                      variant="ghost"
+                      className="text-xs"
+                      onClick={(e) => { e.stopPropagation(); setLocation(`/physio/episodes/${episodeId}/progress/${r.id}`); }}
+                      data-testid={`button-physio-review-open-${r.id}`}
+                    >
+                      <ExternalLink className="h-3 w-3 mr-1" /> Open
+                    </Button>
+                  </div>
+                  {r.painScore != null && <div className="mt-1 text-xs">Pain: {r.painScore}/10</div>}
+                  {r.aiTrajectoryDetail && <div className="mt-1 text-xs line-clamp-2"><span className="text-muted-foreground">Detail: </span>{r.aiTrajectoryDetail}</div>}
+                  {r.planModificationNotes && <div className="text-xs line-clamp-2"><span className="text-muted-foreground">Mods: </span>{r.planModificationNotes}</div>}
+                </div>
+              ))}
+            </div>
+          )}
+        </>
       )}
     </div>
   );
