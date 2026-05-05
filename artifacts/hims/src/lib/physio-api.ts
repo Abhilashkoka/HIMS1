@@ -491,6 +491,22 @@ export const physioApi = {
       physioHepPortalEnabled: boolean;
       physioTelePhysioEnabled: boolean;
     }>(await authFetch(`/api/physio/settings/integration-flags`)),
+  // Patch a subset of the physio module settings. The server's PUT body
+  // schema is `.strict()` so unknown keys 400. Filter `undefined` out
+  // here so an absent field never overwrites an existing value.
+  updateSettings: async (patch: PhysioSettingsUpdate) => {
+    const body: Record<string, unknown> = {};
+    for (const [k, v] of Object.entries(patch)) {
+      if (v !== undefined) body[k] = v;
+    }
+    return jsonOrThrow<PhysioModuleSettings>(
+      await authFetch(`/api/physio/settings`, {
+        method: "PUT",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify(body),
+      }),
+    );
+  },
 
   // ── Phase 11 — IPD Rehab Orders ──────────────────────────────────
   listIpdOrders: async (status?: PhysioIpdOrderStatus) => {
@@ -584,18 +600,129 @@ export const physioApi = {
 };
 
 // ── Module settings ─────────────────────────────────────────────
+/**
+ * Mirrors `PhysioSettings` from
+ * `artifacts/api-server/src/services/physio/settings.ts`. Keep the two
+ * shapes in sync — the settings page on the frontend assumes every
+ * field listed here is returned by `GET /api/physio/settings` and
+ * accepted by `PUT /api/physio/settings` (modulo the read-only audit
+ * fields, which the server rejects in the strict body schema).
+ */
+export interface PhysioBillingRates {
+  initial_assessment: number;
+  treatment_session: number;
+  progress_review: number;
+  discharge_assessment: number;
+  tele_physio_session: number;
+  ipd_session: number;
+}
+
+export const PHYSIO_BILLING_RATE_KEYS: (keyof PhysioBillingRates)[] = [
+  "initial_assessment",
+  "treatment_session",
+  "progress_review",
+  "discharge_assessment",
+  "tele_physio_session",
+  "ipd_session",
+];
+
+export type PhysioOutcomeScoreConfig = Record<string, string[]>;
+
+export const PHYSIO_NOTIFICATION_TEMPLATE_KEYS = [
+  "appointment_reminder",
+  "appointment_no_show",
+  "hep_assigned",
+  "hep_reminder",
+  "progress_review_due",
+  "discharge_summary",
+] as const;
+export type PhysioNotificationTemplateKey =
+  (typeof PHYSIO_NOTIFICATION_TEMPLATE_KEYS)[number];
+export type PhysioNotificationChannel = "sms" | "email" | "whatsapp";
+export interface PhysioNotificationTemplate {
+  subject?: string;
+  body: string;
+  channels: PhysioNotificationChannel[];
+}
+export type PhysioNotificationTemplateMap = Record<
+  PhysioNotificationTemplateKey,
+  PhysioNotificationTemplate
+>;
+
+export const PHYSIO_AI_FLAG_KEYS = [
+  "physioAiMasterEnabled",
+  "physioAiAssessmentToolsEnabled",
+  "physioAiTreatmentPlanEnabled",
+  "physioAiSoapEnabled",
+  "physioAiTrajectoryEnabled",
+  "physioAiIpdProtocolEnabled",
+  "physioAiPhaseAdvanceEnabled",
+  "physioAiNoShowEnabled",
+  "physioAiHepComplianceEnabled",
+  "physioAiOutcomeInterpretEnabled",
+  "physioAiDischargeEnabled",
+  "physioAiRecoveryTimelineEnabled",
+  "physioAiHepSuggestEnabled",
+  "physioAiMovementVideoEnabled",
+  "physioAiTranslateEnabled",
+  "physioAiSurgeonAlertEnabled",
+  "physioAiAnalyticsEnabled",
+] as const;
+export type PhysioAiFlagKey = (typeof PHYSIO_AI_FLAG_KEYS)[number];
+
 export interface PhysioModuleSettings {
   physioModuleEnabled: boolean;
   physioEnabledBranches: number[];
+  physioEnabledAt: string | null;
+  physioDisabledAt: string | null;
+  physioEnabledBy: number | null;
   physioIpdIntegration: boolean;
   physioHepPortalEnabled: boolean;
   physioTelePhysioEnabled: boolean;
+  physioBillingRates: PhysioBillingRates;
+  physioBillingGstRate: number;
+  physioDefaultSessionMinutes: number;
+  physioGracePeriodMinutes: number;
+  physioProgressReviewWeeks: number;
+  physioSessionRecordingEnabled: boolean;
+  physioOutcomeScoreConfig: PhysioOutcomeScoreConfig;
+  physioNotificationTemplates: PhysioNotificationTemplateMap;
   physioAiMasterEnabled: boolean;
+  physioAiAssessmentToolsEnabled: boolean;
+  physioAiTreatmentPlanEnabled: boolean;
+  physioAiSoapEnabled: boolean;
+  physioAiTrajectoryEnabled: boolean;
   physioAiIpdProtocolEnabled: boolean;
   physioAiPhaseAdvanceEnabled: boolean;
+  physioAiNoShowEnabled: boolean;
+  physioAiHepComplianceEnabled: boolean;
+  physioAiOutcomeInterpretEnabled: boolean;
+  physioAiDischargeEnabled: boolean;
+  physioAiRecoveryTimelineEnabled: boolean;
+  physioAiHepSuggestEnabled: boolean;
+  physioAiMovementVideoEnabled: boolean;
+  physioAiTranslateEnabled: boolean;
   physioAiSurgeonAlertEnabled: boolean;
-  [key: string]: boolean | number[];
+  physioAiAnalyticsEnabled: boolean;
 }
+
+export type PhysioSettingsUpdate = Partial<
+  Omit<
+    PhysioModuleSettings,
+    | "physioEnabledAt"
+    | "physioDisabledAt"
+    | "physioEnabledBy"
+    | "physioBillingRates"
+    | "physioNotificationTemplates"
+  >
+> & {
+  /** Partial billing rate map merged on top of the persisted map. */
+  physioBillingRates?: Partial<PhysioBillingRates>;
+  /** Partial template patch — keys not provided are kept as-is. */
+  physioNotificationTemplates?: Partial<
+    Record<PhysioNotificationTemplateKey, Partial<PhysioNotificationTemplate>>
+  >;
+};
 
 // ── Phase 11 — IPD Rehab Orders ─────────────────────────────────
 export type PhysioIpdOrderStatus = "active" | "completed" | "cancelled";

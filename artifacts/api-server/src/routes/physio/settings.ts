@@ -109,6 +109,33 @@ const updateBody = z
       .partial()
       .optional(),
     physioBillingGstRate: z.number().min(0).max(100).optional(),
+    // Section 12 — operational defaults
+    physioDefaultSessionMinutes: z.number().int().min(5).max(240).optional(),
+    physioGracePeriodMinutes: z.number().int().min(0).max(120).optional(),
+    physioProgressReviewWeeks: z.number().int().min(1).max(52).optional(),
+    physioSessionRecordingEnabled: z.boolean().optional(),
+    physioOutcomeScoreConfig: z
+      .record(z.string(), z.array(z.string().min(1).max(60)))
+      .optional(),
+    physioNotificationTemplates: z
+      .record(
+        z.enum([
+          "appointment_reminder",
+          "appointment_no_show",
+          "hep_assigned",
+          "hep_reminder",
+          "progress_review_due",
+          "discharge_summary",
+        ]),
+        z
+          .object({
+            subject: z.string().max(200).optional(),
+            body: z.string().min(1).max(2000).optional(),
+            channels: z.array(z.enum(["sms", "email", "whatsapp"])).optional(),
+          })
+          .strict(),
+      )
+      .optional(),
   })
   .strict();
 

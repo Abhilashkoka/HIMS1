@@ -78,6 +78,87 @@ export const DEFAULT_PHYSIO_BILLING_RATES: PhysioBillingRates = {
   ipd_session: 900,
 };
 
+/**
+ * Section 12 — outcome-score instrument enablement per specialty.
+ * The map is open-shape: keys are specialty slugs, values are arrays
+ * of canonical score-name strings. The defaults below mirror the
+ * recommended instruments per specialty in the spec.
+ */
+export type PhysioOutcomeScoreConfig = Record<string, string[]>;
+
+export const DEFAULT_PHYSIO_OUTCOME_SCORE_CONFIG: PhysioOutcomeScoreConfig = {
+  musculoskeletal: ["NPRS", "Oswestry", "DASH"],
+  orthopaedic: ["NPRS", "KOOS", "HOOS", "DASH"],
+  neurological: ["Berg Balance", "FIM", "NPRS"],
+  cardiopulmonary: ["6MWT", "Borg RPE", "NPRS"],
+  paediatric: ["GMFM", "NPRS"],
+  geriatric: ["Tinetti", "Berg Balance", "NPRS"],
+  sports: ["NPRS", "DASH", "KOOS"],
+  general: ["NPRS"],
+};
+
+export const PHYSIO_NOTIFICATION_TEMPLATE_KEYS = [
+  "appointment_reminder",
+  "appointment_no_show",
+  "hep_assigned",
+  "hep_reminder",
+  "progress_review_due",
+  "discharge_summary",
+] as const;
+export type PhysioNotificationTemplateKey =
+  (typeof PHYSIO_NOTIFICATION_TEMPLATE_KEYS)[number];
+
+export type PhysioNotificationChannel = "sms" | "email" | "whatsapp";
+
+export interface PhysioNotificationTemplate {
+  subject?: string;
+  body: string;
+  channels: PhysioNotificationChannel[];
+}
+
+export type PhysioNotificationTemplateMap = Partial<
+  Record<PhysioNotificationTemplateKey, PhysioNotificationTemplate>
+>;
+
+/**
+ * Sensible default copy for each notification template. Org admins
+ * can override any subset; the merge logic in `updatePhysioSettings`
+ * keeps unspecified templates on the defaults.
+ */
+export const DEFAULT_PHYSIO_NOTIFICATION_TEMPLATES: Required<
+  Record<PhysioNotificationTemplateKey, PhysioNotificationTemplate>
+> = {
+  appointment_reminder: {
+    subject: "Your physio appointment reminder",
+    body: "Reminder: your physio session is scheduled for {{appointment_time}}. Please arrive 5 minutes early.",
+    channels: ["sms", "whatsapp"],
+  },
+  appointment_no_show: {
+    subject: "We missed you at your physio session",
+    body: "We noticed you missed your physio session on {{appointment_date}}. Reply RESCHEDULE to book a new time.",
+    channels: ["sms"],
+  },
+  hep_assigned: {
+    subject: "Your home exercise programme is ready",
+    body: "Your physio has shared a home exercise programme with you. Tap the secure link to view it.",
+    channels: ["sms", "email", "whatsapp"],
+  },
+  hep_reminder: {
+    body: "Daily reminder: please log today's home exercise session in your patient portal.",
+    channels: ["whatsapp"],
+  },
+  progress_review_due: {
+    subject: "Progress review due",
+    body: "{{patient_name}}'s progress review is due. Please book a slot in the next 7 days.",
+    channels: ["email"],
+  },
+  discharge_summary: {
+    subject: "Your physio discharge summary",
+    body: "Attached is your physiotherapy discharge summary. Continue the maintenance programme as advised.",
+    channels: ["email"],
+  },
+};
+
 export interface PhysioSettings {
   physioModuleEnabled: boolean;
   physioEnabledBranches: number[];
@@ -91,6 +172,15 @@ export interface PhysioSettings {
   physioBillingRates: PhysioBillingRates;
   /** Section 11: GST percentage applied to physio bills. */
   physioBillingGstRate: number;
+  /** Section 12: org-level operational defaults. */
+  physioDefaultSessionMinutes: number;
+  physioGracePeriodMinutes: number;
+  physioProgressReviewWeeks: number;
+  physioSessionRecordingEnabled: boolean;
+  physioOutcomeScoreConfig: PhysioOutcomeScoreConfig;
+  physioNotificationTemplates: Required<
+    Record<PhysioNotificationTemplateKey, PhysioNotificationTemplate>
+  >;
   // ── AI flags (Phase 10) ──
   physioAiMasterEnabled: boolean;
   physioAiAssessmentToolsEnabled: boolean;
@@ -122,6 +212,19 @@ const DEFAULTS: PhysioSettings = {
   physioTelePhysioEnabled: false,
   physioBillingRates: { ...DEFAULT_PHYSIO_BILLING_RATES },
   physioBillingGstRate: 0,
+  physioDefaultSessionMinutes: 30,
+  physioGracePeriodMinutes: 10,
+  physioProgressReviewWeeks: 4,
+  physioSessionRecordingEnabled: false,
+  physioOutcomeScoreConfig: { ...DEFAULT_PHYSIO_OUTCOME_SCORE_CONFIG },
+  physioNotificationTemplates: {
+    appointment_reminder: { ...DEFAULT_PHYSIO_NOTIFICATION_TEMPLATES.appointment_reminder },
+    appointment_no_show: { ...DEFAULT_PHYSIO_NOTIFICATION_TEMPLATES.appointment_no_show },
+    hep_assigned: { ...DEFAULT_PHYSIO_NOTIFICATION_TEMPLATES.hep_assigned },
+    hep_reminder: { ...DEFAULT_PHYSIO_NOTIFICATION_TEMPLATES.hep_reminder },
+    progress_review_due: { ...DEFAULT_PHYSIO_NOTIFICATION_TEMPLATES.progress_review_due },
+    discharge_summary: { ...DEFAULT_PHYSIO_NOTIFICATION_TEMPLATES.discharge_summary },
+  },
   physioAiMasterEnabled: true,
   physioAiAssessmentToolsEnabled: true,
   physioAiTreatmentPlanEnabled: true,
@@ -169,6 +272,60 @@ interface RawRow {
   physio_ai_analytics_enabled: boolean | null;
   physio_billing_rates: unknown;
   physio_billing_gst_rate: string | number | null;
+  physio_default_session_minutes: number | null;
+  physio_grace_period_minutes: number | null;
+  physio_progress_review_weeks: number | null;
+  physio_session_recording_enabled: boolean | null;
+  physio_outcome_score_config: unknown;
+  physio_notification_templates: unknown;
+}
+
+const NOTIFICATION_CHANNELS: PhysioNotificationChannel[] = ["sms", "email", "whatsapp"];
+
+function rowToOutcomeScoreConfig(raw: unknown): PhysioOutcomeScoreConfig {
+  const out: PhysioOutcomeScoreConfig = { ...DEFAULT_PHYSIO_OUTCOME_SCORE_CONFIG };
+  if (raw && typeof raw === "object" && !Array.isArray(raw)) {
+    for (const [k, v] of Object.entries(raw as Record<string, unknown>)) {
+      if (!Array.isArray(v)) continue;
+      const cleaned = v
+        .filter((x) => typeof x === "string")
+        .map((x) => (x as string).trim())
+        .filter((x) => x.length > 0 && x.length <= 60);
+      if (cleaned.length > 0 || Object.prototype.hasOwnProperty.call(out, k)) {
+        out[k] = cleaned;
+      }
+    }
+  }
+  return out;
+}
+
+function rowToNotificationTemplates(
+  raw: unknown,
+): Required<Record<PhysioNotificationTemplateKey, PhysioNotificationTemplate>> {
+  const out = {
+    appointment_reminder: { ...DEFAULT_PHYSIO_NOTIFICATION_TEMPLATES.appointment_reminder },
+    appointment_no_show: { ...DEFAULT_PHYSIO_NOTIFICATION_TEMPLATES.appointment_no_show },
+    hep_assigned: { ...DEFAULT_PHYSIO_NOTIFICATION_TEMPLATES.hep_assigned },
+    hep_reminder: { ...DEFAULT_PHYSIO_NOTIFICATION_TEMPLATES.hep_reminder },
+    progress_review_due: { ...DEFAULT_PHYSIO_NOTIFICATION_TEMPLATES.progress_review_due },
+    discharge_summary: { ...DEFAULT_PHYSIO_NOTIFICATION_TEMPLATES.discharge_summary },
+  };
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return out;
+  for (const key of PHYSIO_NOTIFICATION_TEMPLATE_KEYS) {
+    const v = (raw as Record<string, unknown>)[key];
+    if (!v || typeof v !== "object" || Array.isArray(v)) continue;
+    const obj = v as Record<string, unknown>;
+    const body = typeof obj.body === "string" ? obj.body : out[key].body;
+    const subject =
+      typeof obj.subject === "string" && obj.subject.length > 0 ? obj.subject : out[key].subject;
+    const channels = Array.isArray(obj.channels)
+      ? (obj.channels.filter((c): c is PhysioNotificationChannel =>
+          NOTIFICATION_CHANNELS.includes(c as PhysioNotificationChannel),
+        ) as PhysioNotificationChannel[])
+      : out[key].channels;
+    out[key] = { body, ...(subject ? { subject } : {}), channels };
+  }
+  return out;
 }
 
 /**
@@ -231,6 +388,30 @@ function rowToSettings(row: RawRow | undefined): PhysioSettings {
       const n = typeof raw === "string" ? Number(raw) : typeof raw === "number" ? raw : NaN;
       return Number.isFinite(n) && n >= 0 ? n : DEFAULTS.physioBillingGstRate;
     })(),
+    physioDefaultSessionMinutes: (() => {
+      const v = row.physio_default_session_minutes;
+      return typeof v === "number" && Number.isFinite(v) && v > 0
+        ? v
+        : DEFAULTS.physioDefaultSessionMinutes;
+    })(),
+    physioGracePeriodMinutes: (() => {
+      const v = row.physio_grace_period_minutes;
+      return typeof v === "number" && Number.isFinite(v) && v >= 0
+        ? v
+        : DEFAULTS.physioGracePeriodMinutes;
+    })(),
+    physioProgressReviewWeeks: (() => {
+      const v = row.physio_progress_review_weeks;
+      return typeof v === "number" && Number.isFinite(v) && v > 0
+        ? v
+        : DEFAULTS.physioProgressReviewWeeks;
+    })(),
+    physioSessionRecordingEnabled: b(
+      row.physio_session_recording_enabled,
+      DEFAULTS.physioSessionRecordingEnabled,
+    ),
+    physioOutcomeScoreConfig: rowToOutcomeScoreConfig(row.physio_outcome_score_config),
+    physioNotificationTemplates: rowToNotificationTemplates(row.physio_notification_templates),
   };
 }
 
@@ -270,7 +451,10 @@ export async function getPhysioSettings(orgId?: number | null): Promise<PhysioSe
            physio_ai_hep_suggest_enabled, physio_ai_movement_video_enabled,
            physio_ai_translate_enabled, physio_ai_surgeon_alert_enabled,
            physio_ai_analytics_enabled,
-           physio_billing_rates, physio_billing_gst_rate
+           physio_billing_rates, physio_billing_gst_rate,
+           physio_default_session_minutes, physio_grace_period_minutes,
+           physio_progress_review_weeks, physio_session_recording_enabled,
+           physio_outcome_score_config, physio_notification_templates
     FROM org_settings WHERE org_id = ${id} LIMIT 1
   `);
   const row = (result as unknown as { rows: RawRow[] }).rows?.[0];
@@ -307,6 +491,17 @@ export interface PhysioSettingsUpdate {
    */
   physioBillingRates?: Partial<PhysioBillingRates>;
   physioBillingGstRate?: number;
+  /** Section 12 — operational defaults. */
+  physioDefaultSessionMinutes?: number;
+  physioGracePeriodMinutes?: number;
+  physioProgressReviewWeeks?: number;
+  physioSessionRecordingEnabled?: boolean;
+  /** Full replacement of the outcome-score config map. */
+  physioOutcomeScoreConfig?: PhysioOutcomeScoreConfig;
+  /** Partial template patch — keys not provided are kept as-is. */
+  physioNotificationTemplates?: Partial<
+    Record<PhysioNotificationTemplateKey, Partial<PhysioNotificationTemplate>>
+  >;
   /** User id performing the toggle; recorded on enable/disable. */
   actingUserId?: number | null;
 }
@@ -377,6 +572,74 @@ export async function updatePhysioSettings(
     if (Number.isFinite(gst) && gst >= 0 && gst <= 100) {
       setFragments.push(sql`physio_billing_gst_rate = ${gst}`);
     }
+  }
+  // Section 12 — operational defaults. Each numeric field has a sane
+  // upper bound so a fat-finger keeps the row valid even if the route
+  // schema is bypassed.
+  if (patch.physioDefaultSessionMinutes !== undefined) {
+    const v = Number(patch.physioDefaultSessionMinutes);
+    if (Number.isFinite(v) && v >= 5 && v <= 240) {
+      setFragments.push(sql`physio_default_session_minutes = ${Math.round(v)}`);
+    }
+  }
+  if (patch.physioGracePeriodMinutes !== undefined) {
+    const v = Number(patch.physioGracePeriodMinutes);
+    if (Number.isFinite(v) && v >= 0 && v <= 120) {
+      setFragments.push(sql`physio_grace_period_minutes = ${Math.round(v)}`);
+    }
+  }
+  if (patch.physioProgressReviewWeeks !== undefined) {
+    const v = Number(patch.physioProgressReviewWeeks);
+    if (Number.isFinite(v) && v >= 1 && v <= 52) {
+      setFragments.push(sql`physio_progress_review_weeks = ${Math.round(v)}`);
+    }
+  }
+  if (patch.physioSessionRecordingEnabled !== undefined) {
+    setFragments.push(
+      sql`physio_session_recording_enabled = ${patch.physioSessionRecordingEnabled}`,
+    );
+  }
+  if (patch.physioOutcomeScoreConfig !== undefined) {
+    // Outcome-score config is a full replacement: the UI sends the
+    // complete map per save. We still sanitise to drop non-string
+    // entries so the JSONB never contains junk.
+    const cleaned: PhysioOutcomeScoreConfig = {};
+    for (const [k, v] of Object.entries(patch.physioOutcomeScoreConfig)) {
+      if (!Array.isArray(v)) continue;
+      cleaned[k] = v
+        .filter((x) => typeof x === "string")
+        .map((x) => (x as string).trim())
+        .filter((x) => x.length > 0 && x.length <= 60);
+    }
+    setFragments.push(
+      sql`physio_outcome_score_config = ${JSON.stringify(cleaned)}::jsonb`,
+    );
+  }
+  if (patch.physioNotificationTemplates !== undefined) {
+    // Templates are merged onto the persisted map so a partial save
+    // (e.g. only updating the appointment_reminder body) does not
+    // wipe the other templates.
+    const existing = await getPhysioSettings(id);
+    const merged = { ...existing.physioNotificationTemplates };
+    for (const key of PHYSIO_NOTIFICATION_TEMPLATE_KEYS) {
+      const v = patch.physioNotificationTemplates[key];
+      if (!v) continue;
+      const prev = merged[key];
+      const body = typeof v.body === "string" ? v.body : prev.body;
+      const subject =
+        typeof v.subject === "string"
+          ? v.subject
+          : prev.subject;
+      const channels = Array.isArray(v.channels)
+        ? (v.channels.filter((c): c is PhysioNotificationChannel =>
+            NOTIFICATION_CHANNELS.includes(c as PhysioNotificationChannel),
+          ) as PhysioNotificationChannel[])
+        : prev.channels;
+      merged[key] = { body, ...(subject ? { subject } : {}), channels };
+    }
+    setFragments.push(
+      sql`physio_notification_templates = ${JSON.stringify(merged)}::jsonb`,
+    );
   }
 
   if (setFragments.length > 0) {

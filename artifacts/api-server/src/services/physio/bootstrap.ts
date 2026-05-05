@@ -78,7 +78,24 @@ async function runPhysioDdl(): Promise<void> {
       -- treatment_session is interpreted as a per-30-minutes rate and
       -- is multiplied by ceil(durationMinutes / 30) at billing time.
       ADD COLUMN IF NOT EXISTS physio_billing_rates       JSONB NOT NULL DEFAULT '{}'::jsonb,
-      ADD COLUMN IF NOT EXISTS physio_billing_gst_rate    NUMERIC(5,2) NOT NULL DEFAULT 0
+      ADD COLUMN IF NOT EXISTS physio_billing_gst_rate    NUMERIC(5,2) NOT NULL DEFAULT 0,
+      -- Section 12: org-level operational defaults consumed by the
+      -- appointments scheduler, the progress-review reminder cron, and
+      -- the session-note recording UI. Stored as plain integers/booleans
+      -- so the settings PUT can round-trip without JSONB merging.
+      ADD COLUMN IF NOT EXISTS physio_default_session_minutes  INTEGER NOT NULL DEFAULT 30,
+      ADD COLUMN IF NOT EXISTS physio_grace_period_minutes     INTEGER NOT NULL DEFAULT 10,
+      ADD COLUMN IF NOT EXISTS physio_progress_review_weeks    INTEGER NOT NULL DEFAULT 4,
+      ADD COLUMN IF NOT EXISTS physio_session_recording_enabled BOOLEAN NOT NULL DEFAULT FALSE,
+      -- Section 12: outcome-score instrument enablement per specialty.
+      -- Shape: { specialty: ["NPRS", "Oswestry", ...] }. Keys mirror
+      -- the physio_assessments.specialty enum; values are score names
+      -- consumed by the assessment + outcome tracker dropdowns.
+      ADD COLUMN IF NOT EXISTS physio_outcome_score_config JSONB NOT NULL DEFAULT '{}'::jsonb,
+      -- Section 12: notification template customisation. Shape:
+      -- { templateKey: { subject?, body, channels: ["sms","email","whatsapp"] } }.
+      -- Keys are appointment_reminder, hep_reminder, discharge_summary, etc.
+      ADD COLUMN IF NOT EXISTS physio_notification_templates JSONB NOT NULL DEFAULT '{}'::jsonb
   `);
 
   // ── physio_referrals ──

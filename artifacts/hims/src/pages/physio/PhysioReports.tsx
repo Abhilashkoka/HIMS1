@@ -12,6 +12,21 @@ import { useEffect, useState } from "react";
 import { Link } from "wouter";
 import { ArrowLeft, BarChart3, AlertTriangle, RefreshCw } from "lucide-react";
 import {
+  Bar,
+  BarChart,
+  CartesianGrid,
+  Cell,
+  Legend as RechartsLegend,
+  Line,
+  LineChart,
+  Pie,
+  PieChart,
+  ResponsiveContainer,
+  Tooltip,
+  XAxis,
+  YAxis,
+} from "recharts";
+import {
   physioApi,
   type PhysioReportSummary,
   type PhysioReportOutcomes,
@@ -19,6 +34,7 @@ import {
   type PhysioReportHep,
   type PhysioReportPerformance,
   type PhysioReportAiWeekly,
+  type PhysioReportIpdRehab,
 } from "@/lib/physio-api";
 import { PhysioSubNav } from "./components/PhysioSubNav";
 
@@ -38,6 +54,7 @@ export default function PhysioReports() {
   const [attendance, setAttendance] = useState<Loadable<PhysioReportAttendance>>(initial);
   const [hep, setHep] = useState<Loadable<PhysioReportHep>>(initial);
   const [perf, setPerf] = useState<Loadable<PhysioReportPerformance>>(initial);
+  const [ipd, setIpd] = useState<Loadable<PhysioReportIpdRehab>>(initial);
   const [weekly, setWeekly] = useState<Loadable<PhysioReportAiWeekly>>(initial);
   const [refreshKey, setRefreshKey] = useState(0);
 
@@ -53,6 +70,7 @@ export default function PhysioReports() {
     setAttendance({ data: null, error: null, loading: true });
     setHep({ data: null, error: null, loading: true });
     setPerf({ data: null, error: null, loading: true });
+    setIpd({ data: null, error: null, loading: true });
     setWeekly({ data: null, error: null, loading: true });
     const guard = <T,>(setter: React.Dispatch<React.SetStateAction<Loadable<T>>>) => ({
       ok: (d: T) => { if (!cancelled) setter({ data: d, error: null, loading: false }); },
@@ -63,6 +81,7 @@ export default function PhysioReports() {
     const a = guard(setAttendance); physioApi.reportAttendance(p).then(a.ok, a.err);
     const h = guard(setHep); physioApi.reportHepCompliance(p).then(h.ok, h.err);
     const pf = guard(setPerf); physioApi.reportPhysioPerformance(p).then(pf.ok, pf.err);
+    const i = guard(setIpd); physioApi.reportIpdRehab().then(i.ok, i.err);
     const w = guard(setWeekly); physioApi.reportAiWeekly().then(w.ok, w.err);
     return () => {
       cancelled = true;
@@ -132,26 +151,67 @@ export default function PhysioReports() {
 
       <Section title="Outcome scores" loadable={outcomes} testid="section-outcomes">
         {outcomes.data && outcomes.data.byScore.length > 0 ? (
-          <table className="w-full text-sm">
-            <thead><tr className="text-left text-muted-foreground">
-              <th className="px-3 py-2">Score</th>
-              <th className="px-3 py-2">Samples</th>
-              <th className="px-3 py-2">Avg</th>
-              <th className="px-3 py-2">Avg Δ vs baseline</th>
-              <th className="px-3 py-2">MCID achievement</th>
-            </tr></thead>
-            <tbody className="divide-y">
-              {outcomes.data.byScore.map((r) => (
-                <tr key={r.scoreName} data-testid={`row-physio-outcome-${r.scoreName}`}>
-                  <td className="px-3 py-2 font-medium">{r.scoreName}</td>
-                  <td className="px-3 py-2">{r.samples}</td>
-                  <td className="px-3 py-2">{r.avgScore}</td>
-                  <td className="px-3 py-2">{r.avgChange}</td>
-                  <td className="px-3 py-2">{r.mcidAchievementRate}%</td>
-                </tr>
-              ))}
-            </tbody>
-          </table>
+          <div className="space-y-4">
+            <div className="h-64 w-full" data-testid="chart-physio-outcomes">
+              <ResponsiveContainer width="100%" height="100%">
+                <BarChart
+                  data={outcomes.data.byScore.map((r) => ({
+                    scoreName: r.scoreName,
+                    avgChange: Number(r.avgChange) || 0,
+                    mcidAchievementRate: Number(r.mcidAchievementRate) || 0,
+                  }))}
+                  margin={{ top: 8, right: 12, left: 0, bottom: 8 }}
+                >
+                  <CartesianGrid strokeDasharray="3 3" stroke="#e2e8f0" />
+                  <XAxis dataKey="scoreName" tick={{ fontSize: 11 }} />
+                  <YAxis yAxisId="delta" tick={{ fontSize: 11 }} />
+                  <YAxis
+                    yAxisId="mcid"
+                    orientation="right"
+                    domain={[0, 100]}
+                    tick={{ fontSize: 11 }}
+                    unit="%"
+                  />
+                  <Tooltip />
+                  <RechartsLegend wrapperStyle={{ fontSize: 12 }} />
+                  <Bar
+                    yAxisId="delta"
+                    dataKey="avgChange"
+                    name="Avg Δ vs baseline"
+                    fill="#10b981"
+                    radius={[4, 4, 0, 0]}
+                  />
+                  <Bar
+                    yAxisId="mcid"
+                    dataKey="mcidAchievementRate"
+                    name="MCID achievement %"
+                    fill="#6366f1"
+                    radius={[4, 4, 0, 0]}
+                  />
+                </BarChart>
+              </ResponsiveContainer>
+            </div>
+            <table className="w-full text-sm">
+              <thead><tr className="text-left text-muted-foreground">
+                <th className="px-3 py-2">Score</th>
+                <th className="px-3 py-2">Samples</th>
+                <th className="px-3 py-2">Avg</th>
+                <th className="px-3 py-2">Avg Δ vs baseline</th>
+                <th className="px-3 py-2">MCID achievement</th>
+              </tr></thead>
+              <tbody className="divide-y">
+                {outcomes.data.byScore.map((r) => (
+                  <tr key={r.scoreName} data-testid={`row-physio-outcome-${r.scoreName}`}>
+                    <td className="px-3 py-2 font-medium">{r.scoreName}</td>
+                    <td className="px-3 py-2">{r.samples}</td>
+                    <td className="px-3 py-2">{r.avgScore}</td>
+                    <td className="px-3 py-2">{r.avgChange}</td>
+                    <td className="px-3 py-2">{r.mcidAchievementRate}%</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
         ) : (
           <Empty text="No outcome scores recorded in this period." />
         )}
@@ -159,7 +219,42 @@ export default function PhysioReports() {
 
       <Section title="Attendance trend" loadable={attendance} testid="section-attendance">
         {attendance.data && attendance.data.byDay.length > 0 ? (
-          <SimpleAttendanceChart data={attendance.data.byDay} />
+          <div className="space-y-4">
+            <div className="h-64 w-full" data-testid="chart-physio-attendance">
+              <ResponsiveContainer width="100%" height="100%">
+                <BarChart
+                  data={attendance.data.byDay.slice(-30)}
+                  margin={{ top: 8, right: 12, left: 0, bottom: 8 }}
+                >
+                  <CartesianGrid strokeDasharray="3 3" stroke="#e2e8f0" />
+                  <XAxis dataKey="date" tick={{ fontSize: 10 }} />
+                  <YAxis tick={{ fontSize: 11 }} />
+                  <Tooltip />
+                  <RechartsLegend wrapperStyle={{ fontSize: 12 }} />
+                  <Bar
+                    dataKey="attended"
+                    stackId="a"
+                    name="Attended"
+                    fill="#10b981"
+                  />
+                  <Bar
+                    dataKey="cancelled"
+                    stackId="a"
+                    name="Cancelled"
+                    fill="#f59e0b"
+                  />
+                  <Bar
+                    dataKey="lateCancels"
+                    stackId="a"
+                    name="Late cancels"
+                    fill="#fb923c"
+                  />
+                  <Bar dataKey="noShows" stackId="a" name="No-shows" fill="#ef4444" />
+                </BarChart>
+              </ResponsiveContainer>
+            </div>
+            <SimpleAttendanceChart data={attendance.data.byDay} />
+          </div>
         ) : (
           <Empty text="No sessions in this period." />
         )}
@@ -167,20 +262,66 @@ export default function PhysioReports() {
 
       <Section title="HEP compliance" loadable={hep} testid="section-hep">
         {hep.data ? (
-          <div>
-            <div className="text-sm mb-3">
+          <div className="space-y-4">
+            <div className="text-sm">
               Overall compliance rate:{" "}
               <span className="font-semibold" data-testid="text-physio-hep-rate">{hep.data.complianceRate}%</span>
             </div>
             {hep.data.distribution.length > 0 ? (
-              <ul className="text-sm space-y-1">
-                {hep.data.distribution.map((d) => (
-                  <li key={d.compliance} className="flex justify-between" data-testid={`row-physio-hep-${d.compliance}`}>
-                    <span className="capitalize">{d.compliance.replace("_", " ")}</span>
-                    <span className="text-muted-foreground">{d.sessions} sessions</span>
-                  </li>
-                ))}
-              </ul>
+              <div className="grid md:grid-cols-2 gap-4 items-center">
+                <div className="h-56 w-full" data-testid="chart-physio-hep">
+                  <ResponsiveContainer width="100%" height="100%">
+                    <PieChart>
+                      <Pie
+                        data={hep.data.distribution.map((d) => ({
+                          name: d.compliance.replace(/_/g, " "),
+                          value: d.sessions,
+                          key: d.compliance,
+                        }))}
+                        dataKey="value"
+                        nameKey="name"
+                        cx="50%"
+                        cy="50%"
+                        outerRadius={80}
+                        label={({ name, percent }) =>
+                          `${name} ${Math.round((percent ?? 0) * 100)}%`
+                        }
+                      >
+                        {hep.data.distribution.map((d) => (
+                          <Cell
+                            key={d.compliance}
+                            fill={
+                              d.compliance === "done" || d.compliance === "full"
+                                ? "#10b981"
+                                : d.compliance === "partial"
+                                  ? "#f59e0b"
+                                  : d.compliance === "not_done" ||
+                                      d.compliance === "missed"
+                                    ? "#ef4444"
+                                    : d.compliance === "no_hep"
+                                      ? "#94a3b8"
+                                      : "#cbd5e1"
+                            }
+                          />
+                        ))}
+                      </Pie>
+                      <Tooltip />
+                    </PieChart>
+                  </ResponsiveContainer>
+                </div>
+                <ul className="text-sm space-y-1">
+                  {hep.data.distribution.map((d) => (
+                    <li
+                      key={d.compliance}
+                      className="flex justify-between"
+                      data-testid={`row-physio-hep-${d.compliance}`}
+                    >
+                      <span className="capitalize">{d.compliance.replace("_", " ")}</span>
+                      <span className="text-muted-foreground">{d.sessions} sessions</span>
+                    </li>
+                  ))}
+                </ul>
+              </div>
             ) : (
               <Empty text="No HEP compliance data in this period." />
             )}
@@ -188,8 +329,68 @@ export default function PhysioReports() {
         ) : null}
       </Section>
 
+      <Section title="IPD rehab episodes" loadable={ipd} testid="section-ipd-rehab">
+        {ipd.data && ipd.data.byType.length > 0 ? (
+          <table className="w-full text-sm">
+            <thead><tr className="text-left text-muted-foreground">
+              <th className="px-3 py-2">Episode type</th>
+              <th className="px-3 py-2">Episodes</th>
+              <th className="px-3 py-2">Avg sessions</th>
+            </tr></thead>
+            <tbody className="divide-y">
+              {ipd.data.byType.map((r) => (
+                <tr key={r.episodeType} data-testid={`row-physio-ipd-${r.episodeType}`}>
+                  <td className="px-3 py-2 font-medium capitalize">{r.episodeType.replace(/_/g, " ")}</td>
+                  <td className="px-3 py-2">{r.episodes}</td>
+                  <td className="px-3 py-2">{r.avgSessions}</td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        ) : (
+          <Empty text="No IPD rehab episodes recorded." />
+        )}
+      </Section>
+
       <Section title="Per-physio performance" loadable={perf} testid="section-physio-performance">
         {perf.data && perf.data.byPhysio.length > 0 ? (
+          <div className="space-y-4">
+            <div className="h-64 w-full" data-testid="chart-physio-performance">
+              <ResponsiveContainer width="100%" height="100%">
+                <BarChart
+                  data={perf.data.byPhysio.map((r) => ({
+                    physio: `#${r.physioId}`,
+                    sessions: r.sessionsTotal,
+                    attended: r.sessionsAttended,
+                    attendanceRate: Number(r.attendanceRate) || 0,
+                  }))}
+                  margin={{ top: 8, right: 12, left: 0, bottom: 8 }}
+                >
+                  <CartesianGrid strokeDasharray="3 3" stroke="#e2e8f0" />
+                  <XAxis dataKey="physio" tick={{ fontSize: 11 }} />
+                  <YAxis yAxisId="count" tick={{ fontSize: 11 }} />
+                  <YAxis
+                    yAxisId="rate"
+                    orientation="right"
+                    domain={[0, 100]}
+                    tick={{ fontSize: 11 }}
+                    unit="%"
+                  />
+                  <Tooltip />
+                  <RechartsLegend wrapperStyle={{ fontSize: 12 }} />
+                  <Bar yAxisId="count" dataKey="sessions" name="Sessions" fill="#94a3b8" />
+                  <Bar yAxisId="count" dataKey="attended" name="Attended" fill="#10b981" />
+                  <Line
+                    yAxisId="rate"
+                    type="monotone"
+                    dataKey="attendanceRate"
+                    name="Attendance %"
+                    stroke="#6366f1"
+                    strokeWidth={2}
+                  />
+                </BarChart>
+              </ResponsiveContainer>
+            </div>
           <table className="w-full text-sm">
             <thead><tr className="text-left text-muted-foreground">
               <th className="px-3 py-2">Physio ID</th>
@@ -212,6 +413,7 @@ export default function PhysioReports() {
               ))}
             </tbody>
           </table>
+          </div>
         ) : (
           <Empty text="No physio activity in this period." />
         )}
