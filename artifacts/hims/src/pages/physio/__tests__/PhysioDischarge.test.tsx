@@ -1,0 +1,319 @@
+import { describe, it, expect, beforeEach, afterEach, vi } from "vitest";
+import { render, screen, cleanup, waitFor, fireEvent } from "@testing-library/react";
+
+// Task #1069 — lock down the new Phase 7 Discharge page so the
+// payload bug we just fixed (sending the AI-only `aiDischargeSummary`
+// field, which the strict zod schema rejects) cannot regress, and
+// the 409 paths + locked-after-letter-sent state stay correct.
+
+const toastSpy = vi.fn();
+vi.mock("@/hooks/use-toast", () => ({
+  useToast: () => ({ toast: toastSpy }),
+}));
+
+let mockParams: Record<string, string | undefined> = { episodeId: "11" };
+const setLocationSpy = vi.fn();
+vi.mock("wouter", async () => {
+  const actual = await vi.importActual<typeof import("wouter")>("wouter");
+  return {
+    ...actual,
+    useParams: () => mockParams,
+    useLocation: () => ["/physio/episodes/11/discharge", setLocationSpy],
+    Link: ({ href, children }: { href?: string; children: React.ReactNode }) =>
+      <a href={href}>{children}</a>,
+  };
+});
+
+vi.mock("../components/PhysioSubNav", () => ({
+  PhysioSubNav: () => <div data-testid="stub-physio-sub-nav" />,
+}));
+
+vi.mock("../components/AiInsightCard", () => ({
+  AiInsightCard: ({ content }: { content: React.ReactNode }) => (
+    <div data-testid="ai-insight-card">{content}</div>
+  ),
+}));
+
+const { api } = vi.hoisted(() => ({
+  api: {
+    getEpisode: vi.fn(),
+    getDischarge: vi.fn(),
+    getDischargeById: vi.fn(),
+    listSessions: vi.fn(),
+    listOutcomes: vi.fn(),
+    createDischarge: vi.fn(),
+    updateDischarge: vi.fn(),
+    sendDischargeLetter: vi.fn(),
+    ai: vi.fn(),
+  },
+}));
+vi.mock("@/lib/physio-api", () => ({
+  physioApi: api,
+}));
+
+import PhysioDischarge from "../PhysioDischarge";
+
+const EPISODE_ID = 11;
+
+const EPISODE = {
+  id: EPISODE_ID,
+  diagnosis: "Post-op ACL reconstruction",
+  sessionsCompleted: 12,
+  totalSessionsPlanned: 14,
+};
+
+const BASE_DISCHARGE = {
+  id: 55,
+  orgId: 1,
+  episodeId: EPISODE_ID,
+  patientId: 5,
+  physioId: null,
+  dischargeDate: "2026-04-25",
+  dischargeReason: "goals_met" as const,
+  totalSessionsAttended: 12,
+  finalPainScore: 2,
+  finalRomMeasurements: null,
+  finalFunctionalScores: null,
+  outcomeSummary: "Returned to running.",
+  percentageImprovement: null,
+  goalsAchieved: ["Walk pain-free"],
+  goalsPartial: [],
+  goalsNotAchieved: [],
+  residualLimitations: null,
+  dischargeHepPrescribed: true,
+  recommendations: "Continue HEP for 4 weeks.",
+  returnIfNeeded: true,
+  referralOnDischarge: null,
+  aiDischargeSummary: null,
+  dischargeLetterSent: false,
+  dischargeLetterSentAt: null,
+  createdAt: "2026-04-25T10:00:00.000Z",
+};
+
+beforeEach(() => {
+  toastSpy.mockReset();
+  setLocationSpy.mockReset();
+  for (const fn of Object.values(api)) fn.mockReset();
+  mockParams = { episodeId: String(EPISODE_ID) };
+
+  api.getEpisode.mockResolvedValue(EPISODE);
+  api.getDischarge.mockResolvedValue({ discharge: null });
+  api.listSessions.mockResolvedValue({ sessions: [] });
+  api.listOutcomes.mockResolvedValue({ outcomes: [] });
+});
+
+afterEach(() => {
+  cleanup();
+});
+
+describe("Task #1069: <PhysioDischarge /> — create flow", () => {
+  it("POSTs only allow-listed fields (never the AI-only aiDischargeSummary)", async () => {
+    api.createDischarge.mockResolvedValue({ ...BASE_DISCHARGE });
+
+    render(<PhysioDischarge />);
+
+    // Wait for the loading-state fall-through.
+    const reasonSel = await screen.findByTestId("select-physio-discharge-reason");
+    expect(reasonSel).toBeInTheDocument();
+
+    fireEvent.change(screen.getByTestId("input-physio-discharge-pain"), {
+      target: { value: "2" },
+    });
+    fireEvent.change(screen.getByTestId("textarea-physio-discharge-outcome"), {
+      target: { value: "Returned to running." },
+    });
+    fireEvent.change(screen.getByTestId("textarea-physio-discharge-goals-achieved"), {
+      target: { value: "Walk pain-free" },
+    });
+    fireEvent.change(screen.getByTestId("textarea-physio-discharge-recommendations"), {
+      target: { value: "Continue HEP for 4 weeks." },
+    });
+    fireEvent.click(screen.getByTestId("checkbox-physio-discharge-hep"));
+
+    fireEvent.click(screen.getByTestId("button-physio-discharge-save"));
+
+    await waitFor(() => expect(api.createDischarge).toHaveBeenCalledTimes(1));
+    const body = api.createDischarge.mock.calls[0][0] as Record<string, unknown>;
+
+    // The bug: the page used to forward the AI-drafted summary in
+    // `aiDischargeSummary`, but the strict zod schema rejects it.
+    expect(body).not.toHaveProperty("aiDischargeSummary");
+
+    // It also must not forward server-computed status fields.
+    expect(body).not.toHaveProperty("dischargeLetterSent");
+    expect(body).not.toHaveProperty("dischargeLetterSentAt");
+    expect(body).not.toHaveProperty("totalSessionsAttended");
+    expect(body).not.toHaveProperty("dischargeDate");
+
+    expect(body.episodeId).toBe(EPISODE_ID);
+    expect(body.dischargeReason).toBe("goals_met");
+    expect(body.finalPainScore).toBe(2);
+    expect(body.outcomeSummary).toBe("Returned to running.");
+    expect(body.goalsAchieved).toEqual(["Walk pain-free"]);
+    expect(body.recommendations).toBe("Continue HEP for 4 weeks.");
+    expect(body.dischargeHepPrescribed).toBe(true);
+    expect(body.returnIfNeeded).toBe(true);
+  });
+});
+
+describe("Task #1069: <PhysioDischarge /> — update flow", () => {
+  beforeEach(() => {
+    api.getDischarge.mockResolvedValue({ discharge: BASE_DISCHARGE });
+  });
+
+  it("PUTs only allow-listed fields (never aiDischargeSummary or letter-status)", async () => {
+    api.updateDischarge.mockResolvedValue({
+      ...BASE_DISCHARGE,
+      finalPainScore: 1,
+    });
+
+    render(<PhysioDischarge />);
+    // Hydrated form: outcome summary should be populated.
+    await waitFor(() =>
+      expect(screen.getByTestId("textarea-physio-discharge-outcome"))
+        .toHaveValue("Returned to running."),
+    );
+
+    fireEvent.change(screen.getByTestId("input-physio-discharge-pain"), {
+      target: { value: "1" },
+    });
+
+    fireEvent.click(screen.getByTestId("button-physio-discharge-save"));
+
+    await waitFor(() => expect(api.updateDischarge).toHaveBeenCalledTimes(1));
+    const [id, body] = api.updateDischarge.mock.calls[0] as [number, Record<string, unknown>];
+    expect(id).toBe(BASE_DISCHARGE.id);
+    expect(body).not.toHaveProperty("aiDischargeSummary");
+    expect(body).not.toHaveProperty("dischargeLetterSent");
+    expect(body).not.toHaveProperty("episodeId");
+    expect(body.finalPainScore).toBe(1);
+    expect(body.dischargeReason).toBe("goals_met");
+    expect(api.createDischarge).not.toHaveBeenCalled();
+  });
+});
+
+describe("Task #1069: <PhysioDischarge /> — 409 conflict handling", () => {
+  it("DISCHARGE_EXISTS reloads the existing discharge and surfaces a toast", async () => {
+    // First load: no discharge yet.
+    api.getDischarge.mockResolvedValueOnce({ discharge: null });
+    // POST fails with the 409 the server raises on the unique index.
+    api.createDischarge.mockRejectedValue(
+      Object.assign(new Error("DISCHARGE_EXISTS: already discharged"), {
+        status: 409,
+        body: { code: "DISCHARGE_EXISTS" },
+      }),
+    );
+    // Reload-after-conflict: the row that already exists.
+    api.getDischarge.mockResolvedValueOnce({ discharge: BASE_DISCHARGE });
+
+    render(<PhysioDischarge />);
+    await screen.findByTestId("select-physio-discharge-reason");
+
+    fireEvent.click(screen.getByTestId("button-physio-discharge-save"));
+
+    await waitFor(() => {
+      expect(toastSpy).toHaveBeenCalledWith(
+        expect.objectContaining({
+          title: "Already discharged",
+          variant: "destructive",
+        }),
+      );
+    });
+    // Got reloaded — the second getDischarge call after the POST failure.
+    expect(api.getDischarge).toHaveBeenCalledTimes(2);
+    // Existing row hydrated into the form.
+    await waitFor(() =>
+      expect(screen.getByTestId("textarea-physio-discharge-outcome"))
+        .toHaveValue("Returned to running."),
+    );
+  });
+
+  it("DISCHARGE_LOCKED warns the user without a second reload attempt", async () => {
+    api.getDischarge.mockResolvedValue({ discharge: BASE_DISCHARGE });
+    api.updateDischarge.mockRejectedValue(
+      Object.assign(new Error("DISCHARGE_LOCKED: letter sent"), {
+        status: 409,
+        body: { code: "DISCHARGE_LOCKED" },
+      }),
+    );
+
+    render(<PhysioDischarge />);
+    await waitFor(() =>
+      expect(screen.getByTestId("textarea-physio-discharge-outcome"))
+        .toHaveValue("Returned to running."),
+    );
+
+    fireEvent.click(screen.getByTestId("button-physio-discharge-save"));
+
+    await waitFor(() => {
+      expect(toastSpy).toHaveBeenCalledWith(
+        expect.objectContaining({
+          title: "Locked",
+          variant: "destructive",
+        }),
+      );
+    });
+    // Initial load only; we do not refetch on a LOCKED conflict.
+    expect(api.getDischarge).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe("Task #1069: <PhysioDischarge /> — locked-after-letter-sent state", () => {
+  it("hides save / send / AI buttons, shows the lock badge, and disables editing", async () => {
+    api.getDischarge.mockResolvedValue({
+      discharge: {
+        ...BASE_DISCHARGE,
+        dischargeLetterSent: true,
+        dischargeLetterSentAt: "2026-04-25T11:00:00.000Z",
+      },
+    });
+
+    render(<PhysioDischarge />);
+
+    expect(await screen.findByTestId("badge-physio-discharge-locked"))
+      .toBeInTheDocument();
+
+    expect(screen.queryByTestId("button-physio-discharge-save")).toBeNull();
+    expect(screen.queryByTestId("button-physio-discharge-send-letter")).toBeNull();
+    expect(screen.queryByTestId("button-physio-discharge-ai")).toBeNull();
+
+    // Inputs are read-only / disabled in the locked state.
+    expect(screen.getByTestId("input-physio-discharge-pain")).toHaveAttribute("readonly");
+    expect(screen.getByTestId("textarea-physio-discharge-outcome")).toHaveAttribute("readonly");
+    expect(screen.getByTestId("checkbox-physio-discharge-hep")).toBeDisabled();
+  });
+});
+
+describe("Task #1069: <PhysioDischarge /> — AI summary button", () => {
+  it("calls generateDischargeSummary and applies the draft into outcome summary", async () => {
+    api.ai.mockResolvedValue({
+      data: { summary_text: "AI-drafted discharge narrative." },
+      modelUsed: "test-model",
+      source: "live",
+      latencyMs: 21,
+    });
+
+    render(<PhysioDischarge />);
+    await screen.findByTestId("select-physio-discharge-reason");
+
+    fireEvent.click(screen.getByTestId("button-physio-discharge-ai"));
+
+    await waitFor(() => {
+      expect(api.ai).toHaveBeenCalledWith(
+        "generateDischargeSummary",
+        expect.objectContaining({
+          episode_id: EPISODE_ID,
+          diagnosis: "Post-op ACL reconstruction",
+        }),
+      );
+    });
+
+    const apply = await screen.findByTestId("button-physio-discharge-apply-ai");
+    fireEvent.click(apply);
+
+    await waitFor(() => {
+      expect(screen.getByTestId("textarea-physio-discharge-outcome"))
+        .toHaveValue("AI-drafted discharge narrative.");
+    });
+  });
+});
