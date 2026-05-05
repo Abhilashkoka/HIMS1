@@ -552,7 +552,12 @@ export default function PhysioReports() {
         ) : null}
       </Section>
 
-      <Section title="IPD rehab episodes" loadable={ipd} testid="section-ipd-rehab">
+      <Section
+        title="IPD rehab episodes"
+        subtitle={formatPeriodLabel(ipd.data?.period)}
+        loadable={ipd}
+        testid="section-ipd-rehab"
+      >
         {ipd.data && ipd.data.byType.length > 0 ? (
           <div className="space-y-4">
             <ChartContainer
@@ -894,11 +899,16 @@ function Kpi({ label, value, suffix, testid }: { label: string; value: number | 
 }
 
 function Section<T>({
-  title, loadable, children, testid,
-}: { title: string; loadable: Loadable<T>; children: React.ReactNode; testid: string }) {
+  title, subtitle, loadable, children, testid,
+}: { title: string; subtitle?: string; loadable: Loadable<T>; children: React.ReactNode; testid: string }) {
   return (
     <div className="rounded-md border bg-card mb-6" data-testid={testid}>
-      <div className="px-4 py-3 border-b text-sm font-medium">{title}</div>
+      <div className="px-4 py-3 border-b flex items-center justify-between gap-3">
+        <div className="text-sm font-medium">{title}</div>
+        {subtitle ? (
+          <div className="text-xs text-muted-foreground" data-testid={`${testid}-period`}>{subtitle}</div>
+        ) : null}
+      </div>
       <div className="p-4">
         {loadable.loading ? (
           <div className="text-sm text-muted-foreground">Loading…</div>
@@ -910,6 +920,40 @@ function Section<T>({
       </div>
     </div>
   );
+}
+
+/**
+ * Format a {from, to} window from any of the report endpoints into the
+ * compact "Apr 1 – May 1, 2026" label used in section headers, so the
+ * user can tell at a glance what the chart underneath actually covers.
+ * Years are collapsed when both endpoints fall in the same calendar
+ * year to keep the label short.
+ *
+ * Dates are formatted in UTC because the picker wraps `YYYY-MM-DD`
+ * inputs to `T00:00:00.000Z` / `T23:59:59.999Z` envelopes — rendering
+ * them in the browser's local zone would shift the label by a day for
+ * users west of UTC and confuse the very thing this label is meant to
+ * clarify.
+ */
+function formatPeriodLabel(period: { from: string; to: string } | undefined | null): string {
+  if (!period) return "";
+  const from = new Date(period.from);
+  const to = new Date(period.to);
+  if (Number.isNaN(from.getTime()) || Number.isNaN(to.getTime())) return "";
+  const sameYear = from.getUTCFullYear() === to.getUTCFullYear();
+  const fromStr = from.toLocaleDateString(undefined, {
+    month: "short",
+    day: "numeric",
+    timeZone: "UTC",
+    ...(sameYear ? {} : { year: "numeric" }),
+  });
+  const toStr = to.toLocaleDateString(undefined, {
+    month: "short",
+    day: "numeric",
+    year: "numeric",
+    timeZone: "UTC",
+  });
+  return `${fromStr} – ${toStr}`;
 }
 
 function Empty({ text }: { text: string }) {

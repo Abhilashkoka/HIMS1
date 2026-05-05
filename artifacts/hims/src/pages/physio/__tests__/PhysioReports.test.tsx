@@ -88,6 +88,7 @@ const HEP = {
 };
 
 const IPD = {
+  period: SUMMARY.period,
   byType: [
     { episodeType: "post_op", episodes: 5, avgSessions: 6 },
     { episodes: 3, episodeType: "stroke", avgSessions: 9 },

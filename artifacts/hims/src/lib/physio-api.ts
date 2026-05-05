@@ -1116,6 +1116,7 @@ export interface PhysioReportAttendance {
   byDay: { date: string; attended: number; noShows: number; cancelled: number; lateCancels: number }[];
 }
 export interface PhysioReportIpdRehab {
+  period: { from: string; to: string };
   byType: { episodeType: string; episodes: number; avgSessions: number }[];
 }
 export interface PhysioReportHep {

@@ -363,7 +363,7 @@ router.get(
         episodes: Number(row.episodes ?? 0),
         avgSessions: round1(Number(row.avg_sessions ?? 0)),
       }));
-      res.json({ byType });
+      res.json({ period: { from, to }, byType });
     } catch (err) {
       console.error("[physio/reports/ipd-rehab] failed", err);
       res.status(500).json({ code: "PHYSIO_REPORT_FAILED", message: "Failed to load IPD rehab report" });
