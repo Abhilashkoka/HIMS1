@@ -442,6 +442,203 @@ test("3 concurrent tabs: only the first PUT wins, losers get cascading 409s, chi
   await ctxC.close();
 });
 
+// Task #1019 — verify the collision dialog re-opens if the "Keep mine"
+// retry PUT *itself* races another concurrent write. After Tab B
+// resolves the first 409 with "Keep mine" the resolver re-issues the
+// PUT carrying the watermark from that 409 response. We gate this
+// retry mid-flight, sneak Tab C's commit in between (so the DB
+// watermark advances again), then release the gate. The retry must
+// then return 409 a second time, the dialog must re-open showing
+// Tab C's values as "theirs" (not Tab A's stale values from the first
+// dialog), and a second "Keep mine" must finally land Tab B's bundle.
+// Without the re-open the resolver would silently swallow the second
+// 409 and the chip would get stuck on a never-committed bundle.
+test("Keep-mine retry that itself collides re-opens the dialog with the newest writer's values, and a second Keep-mine resolves it", async ({ page, context, browser }) => {
+  await reseedDefaultView();
+
+  await login(page, { username: USERNAME, password: PASSWORD });
+  await page.goto("/admin/webhooks");
+  await waitForDefaultChipHydrated(page);
+
+  const { ctx: ctxA, page: tabA } = await spawnTab(browser, page, context, UA_TAB_A);
+  const { ctx: ctxB, page: tabB } = await spawnTab(browser, page, context, UA_TAB_B);
+  const { ctx: ctxC, page: tabC } = await spawnTab(browser, page, context, UA_TAB_C);
+
+  // ── Tab A wins the initial race ─────────────────────────────────────
+  await applyBundleToToolbar(tabA, A_VALUES);
+  const aStatus = await clickUpdateDefault(tabA);
+  expect(aStatus).toBe(200);
+
+  await expect
+    .poll(
+      async () => {
+        const r = await q<{ device_label: string | null }>(
+          `SELECT device_label FROM webhook_default_views WHERE user_id = $1`,
+          [fixtures.userId],
+        );
+        return r[0]?.device_label;
+      },
+      { timeout: 5_000 },
+    )
+    .toBe(DEVICE_LABEL_A);
+
+  // ── Tab B saves with seed watermark → first 409 ─────────────────────
+  await applyBundleToToolbar(tabB, B_VALUES);
+  const bStatus = await clickUpdateDefault(tabB);
+  expect(bStatus).toBe(409);
+
+  const conflictDialogB = tabB.getByTestId("dialog-default-view-conflict");
+  await expect(conflictDialogB).toBeVisible({ timeout: 10_000 });
+
+  // Sanity: first dialog shows Tab A's values as "theirs" (the
+  // server's authoritative row at the moment of the first conflict).
+  await expect(tabB.getByTestId("default-view-conflict-theirs-subUrlQuery"))
+    .toHaveText(A_VALUES.subUrlQuery);
+  await expect(tabB.getByTestId("default-view-conflict-theirs-pageSize"))
+    .toHaveText(String(A_VALUES.pageSize));
+
+  // ── Gate Tab B's *next* PUT (the Keep-mine retry) ───────────────────
+  // Once the retry enters the route handler it's held by `retryGate`.
+  // Subsequent PUTs (the second Keep-mine after the dialog re-opens)
+  // bypass the gate via the `retryHeld` latch so they aren't blocked
+  // by the same handler.
+  let releaseRetry: (() => void) | null = null;
+  const retryGate = new Promise<void>((resolve) => {
+    releaseRetry = resolve;
+  });
+  let retryHeld = false;
+
+  await tabB.route(
+    (url) =>
+      url.pathname.includes("/public-api/webhooks/default-view")
+      && !url.pathname.includes("/history"),
+    async (route) => {
+      if (route.request().method() === "PUT" && !retryHeld) {
+        retryHeld = true;
+        await retryGate;
+        await route.continue();
+      } else {
+        await route.continue();
+      }
+    },
+  );
+
+  // Click Keep mine — resolver synchronously closes the dialog and
+  // fires the retry PUT (which is now held by the gate above).
+  await tabB.getByTestId("button-default-view-conflict-keep-mine").click();
+  await expect(conflictDialogB).toBeHidden({ timeout: 5_000 });
+
+  // ── While Tab B's retry is gated, Tab C writes ──────────────────────
+  // Tab C still holds the seed watermark (it spawned before Tab A's
+  // commit) so its first PUT 409s against A's row. We resolve C with
+  // "Keep mine" — its own retry uses A's watermark from that 409 and
+  // commits cleanly (Tab B's gate is per-page, so it doesn't affect
+  // Tab C). After this dance the DB row is C's bundle / DEVICE_LABEL_C.
+  await applyBundleToToolbar(tabC, C_VALUES);
+  const cStatus = await clickUpdateDefault(tabC);
+  expect(cStatus).toBe(409);
+
+  const conflictDialogC = tabC.getByTestId("dialog-default-view-conflict");
+  await expect(conflictDialogC).toBeVisible({ timeout: 10_000 });
+  await tabC.getByTestId("button-default-view-conflict-keep-mine").click();
+  await expect(conflictDialogC).toBeHidden({ timeout: 5_000 });
+
+  await expect
+    .poll(
+      async () => {
+        const r = await q<{ device_label: string | null }>(
+          `SELECT device_label FROM webhook_default_views WHERE user_id = $1`,
+          [fixtures.userId],
+        );
+        return r[0]?.device_label;
+      },
+      { timeout: 10_000 },
+    )
+    .toBe(DEVICE_LABEL_C);
+
+  // ── Release Tab B's retry — it now races C's already-committed row,
+  // so the conditional UPDATE (expectedUpdatedAt = A's watermark) no
+  // longer matches and the server replies 409 a second time.
+  releaseRetry!();
+
+  // The dialog must re-open from the *second* 409 and the diff must
+  // now compare Tab B's pending bundle against TAB C's row — proving
+  // the resolver re-read `current` from the live retry response
+  // instead of caching the original 409's `current` (Tab A's row) or
+  // silently swallowing the second collision.
+  await expect(conflictDialogB).toBeVisible({ timeout: 10_000 });
+
+  await expect(tabB.getByTestId("default-view-conflict-theirs-subUrlQuery"))
+    .toHaveText(C_VALUES.subUrlQuery, { timeout: 5_000 });
+  await expect(tabB.getByTestId("default-view-conflict-theirs-minMb"))
+    .toHaveText(C_VALUES.minMb);
+  await expect(tabB.getByTestId("default-view-conflict-theirs-minRows"))
+    .toHaveText(C_VALUES.minRows);
+  await expect(tabB.getByTestId("default-view-conflict-theirs-pageSize"))
+    .toHaveText(String(C_VALUES.pageSize));
+  // C_VALUES.subSort = "bytes_desc" → readable label below.
+  await expect(tabB.getByTestId("default-view-conflict-theirs-sort"))
+    .toHaveText("Storage size, largest first");
+
+  // The "mine" side must still reflect Tab B's bundle (the resolver
+  // keeps `pending` across the retry so the admin's edit isn't lost).
+  await expect(tabB.getByTestId("default-view-conflict-mine-subUrlQuery"))
+    .toHaveText(B_VALUES.subUrlQuery);
+  await expect(tabB.getByTestId("default-view-conflict-mine-pageSize"))
+    .toHaveText(String(B_VALUES.pageSize));
+
+  // ── Second Keep-mine: the new retry uses C's watermark and lands.
+  // The retry is no longer gated (retryHeld latch lets it through).
+  await tabB.getByTestId("button-default-view-conflict-keep-mine").click();
+  await expect(conflictDialogB).toBeHidden({ timeout: 5_000 });
+
+  await expect
+    .poll(
+      async () => {
+        const r = await q<{ device_label: string | null }>(
+          `SELECT device_label FROM webhook_default_views WHERE user_id = $1`,
+          [fixtures.userId],
+        );
+        return r[0]?.device_label;
+      },
+      { timeout: 10_000 },
+    )
+    .toBe(DEVICE_LABEL_B);
+
+  await expect(tabB.getByTestId("chip-default-view")).toHaveAttribute(
+    "data-set-suffix",
+    new RegExp(`from ${DEVICE_LABEL_B}$`),
+    { timeout: 10_000 },
+  );
+
+  // ── Final DB assertion: Tab B's bundle is the durable winner ────────
+  const dbRow = await q<{
+    sub_sort: string | null;
+    min_mb: string;
+    min_rows: string;
+    sub_url_query: string;
+    page_size: number;
+    device_label: string | null;
+  }>(
+    `SELECT sub_sort, min_mb, min_rows, sub_url_query, page_size, device_label
+     FROM webhook_default_views WHERE user_id = $1`,
+    [fixtures.userId],
+  );
+  expect(dbRow).toHaveLength(1);
+  expect(dbRow[0]).toMatchObject({
+    sub_sort: B_VALUES.subSort,
+    min_mb: B_VALUES.minMb,
+    min_rows: B_VALUES.minRows,
+    sub_url_query: B_VALUES.subUrlQuery,
+    page_size: B_VALUES.pageSize,
+    device_label: DEVICE_LABEL_B,
+  });
+
+  await ctxA.close();
+  await ctxB.close();
+  await ctxC.close();
+});
+
 test("network latency on Tab A flips winner: delayed PUT loses to Tab B, third tab cascades correctly", async ({ page, context, browser }) => {
   await reseedDefaultView();
 
