@@ -290,3 +290,42 @@ describe("Task #1095: <PhysioReports /> — chart sections render with the activ
     }
   });
 });
+
+describe("Task #1112: <PhysioReports /> — one failing report does not blank the page", () => {
+  it("renders the failed section's *-error testid while every other section keeps mounting", async () => {
+    // Reject only the HEP compliance fetch; the page header explicitly
+    // promises that "per-card error states keep one slow report from
+    // blanking the screen", so the surviving sections must still render
+    // their chart containers, the KPI row must stay visible, and the
+    // failed section must surface its own `*-error` slot with the
+    // rejection's message.
+    api.reportHepCompliance.mockReset();
+    api.reportHepCompliance.mockRejectedValue(new Error("hep blew up"));
+
+    render(<PhysioReports />);
+
+    // Surviving sections still mount their chart containers — proxy
+    // for "the loader effect's per-endpoint guard didn't tear the
+    // whole page down on a single rejection".
+    await screen.findByTestId("chart-physio-outcomes");
+    expect(screen.getByTestId("chart-physio-attendance")).toBeInTheDocument();
+    expect(screen.getByTestId("chart-physio-ipd")).toBeInTheDocument();
+    expect(screen.getByTestId("chart-physio-performance")).toBeInTheDocument();
+
+    // KPI row stays visible — the summary endpoint is unaffected by
+    // the HEP rejection, so the top-of-page metrics must keep
+    // rendering even while one card is in its error state.
+    expect(screen.getByTestId("row-physio-kpis")).toBeInTheDocument();
+
+    // The failed section surfaces its *-error testid with the
+    // rejection's message (the Section wrapper renders
+    // `${testid}-error` from `loadable.error`).
+    const hepError = await screen.findByTestId("section-hep-error");
+    expect(hepError).toHaveTextContent("hep blew up");
+
+    // And the HEP section's chart container does NOT mount — so the
+    // assertion above isn't passing trivially because the wrapper
+    // rendered both the children and the error slot.
+    expect(screen.queryByTestId("chart-physio-hep")).not.toBeInTheDocument();
+  });
+});
