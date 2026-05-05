@@ -681,15 +681,34 @@ export const physioNotificationsLogTable = pgTable(
     appointmentId: integer("appointment_id"),
     recipientType: varchar("recipient_type", { length: 20 }),
     recipientId: integer("recipient_id"),
+    /** Resolved address (phone / email) used by the dispatcher. */
+    recipient: varchar("recipient", { length: 255 }),
     notificationType: varchar("notification_type", { length: 40 }),
     channel: varchar("channel", { length: 20 }),
     message: text("message"),
+    /** Free-form delivery payload (template variables). */
+    payload: jsonb("payload"),
+    /** queued | sending | sent | failed | skipped */
+    // Default 'sent' matches the bootstrap DDL: legacy audit-only
+    // rows (no dispatch wiring) are truthful as 'sent'. The
+    // dispatcher pipeline always sets status explicitly when it
+    // inserts a new row that needs delivery (queued / failed /
+    // skipped), so this default never silently auto-queues a row.
+    status: varchar("status", { length: 15 }).notNull().default("sent"),
+    /** Provider-side message id (when the SMS/WhatsApp seam returns one). */
+    providerMessageId: text("provider_message_id"),
+    /** Last failure reason — written when status flips to `failed`. */
+    errorMessage: text("error_message"),
     sentAt: timestamp("sent_at", { withTimezone: true }),
+    failedAt: timestamp("failed_at", { withTimezone: true }),
     delivered: boolean("delivered").notNull().default(false),
     createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+    updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
   },
   (t) => ({
     episodeIdx: index("physio_notif_episode_idx").on(t.episodeId),
+    statusIdx: index("physio_notif_status_idx").on(t.status, t.notificationType),
+    orgCreatedIdx: index("physio_notif_org_created_idx").on(t.orgId, t.createdAt),
   }),
 );
 

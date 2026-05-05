@@ -1,0 +1,435 @@
+/**
+ * Physio notifications dispatcher (Task #1080).
+ *
+ * Drains rows in `physio_notifications_log` whose `status='queued'` for
+ * the deliverable channels (sms / whatsapp / email), renders a body
+ * per `notification_type`, hands it to the same provider seam VC uses
+ * (`getSmsProvider` / `getWhatsAppProvider` / `sendMail`), and flips
+ * the row to `sent` (with `sent_at` + `provider_message_id`) or
+ * `failed` (with `failed_at` + a clear `error_message` so the admin
+ * notifications viewer can show what went wrong).
+ *
+ * `in_app` rows are written directly as `status='sent'` by
+ * `recordPhysioNotification` — the audit row IS the in-app delivery.
+ *
+ * Concurrency: rows are claimed atomically with
+ *   UPDATE ... SET status='sending' WHERE id=? AND status='queued'
+ * RETURNING the claimed row, so two concurrent dispatchers never
+ * double-send the same row. Stuck `sending` rows older than the
+ * reclaim window are flipped back to `queued` at the start of each
+ * batch.
+ */
+import { db } from "@workspace/db";
+import { sql } from "drizzle-orm";
+import { sendMail, isEmailConfigured } from "../email";
+import { getSmsProvider } from "../vc/sms-provider";
+import { getWhatsAppProvider } from "../vc/notifications-dispatcher";
+import type {
+  PhysioNotificationChannel,
+  PhysioNotificationType,
+} from "./notificationTypes";
+
+interface QueuedRow {
+  id: number;
+  org_id: number;
+  episode_id: number | null;
+  appointment_id: number | null;
+  recipient_type: string | null;
+  recipient_id: number | null;
+  recipient: string | null;
+  notification_type: PhysioNotificationType;
+  channel: PhysioNotificationChannel;
+  message: string | null;
+  payload: Record<string, unknown> | null;
+}
+
+interface RenderedMessage {
+  subject: string;
+  text: string;
+  html: string;
+}
+
+function escapeHtml(s: string): string {
+  return s
+    .replace(/&/g, "&amp;")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;")
+    .replace(/"/g, "&quot;")
+    .replace(/'/g, "&#39;");
+}
+
+function pickString(payload: Record<string, unknown> | null, key: string): string | null {
+  if (!payload) return null;
+  const v = payload[key];
+  if (typeof v === "string" && v.length > 0) return v;
+  if (typeof v === "number" && Number.isFinite(v)) return String(v);
+  return null;
+}
+
+/**
+ * Per-type subject line shown in the email rendering. SMS / WhatsApp
+ * bodies use a compact one-liner; email gets the full intro + signoff.
+ *
+ * Kept colocated with the dispatcher so adding a new physio
+ * notification type means touching one file (the registry) and this
+ * switch — exactly mirroring the VC pattern.
+ */
+function copyFor(type: PhysioNotificationType): { subject: string; intro: string } {
+  switch (type) {
+    case "physio_appointment_booked":
+      return {
+        subject: "Your physiotherapy appointment is booked",
+        intro: "Your physiotherapy appointment has been booked.",
+      };
+    case "physio_reminder_24h":
+      return {
+        subject: "Reminder: physio appointment tomorrow",
+        intro: "This is a reminder that your physiotherapy appointment is tomorrow.",
+      };
+    case "physio_reminder_1h":
+      return {
+        subject: "Your physio appointment is in 1 hour",
+        intro: "Your physiotherapy appointment starts in about 1 hour.",
+      };
+    case "physio_session_cancelled":
+      return {
+        subject: "Your physio session has been cancelled",
+        intro: "Your physiotherapy session has been cancelled.",
+      };
+    case "physio_hep_sent":
+      return {
+        subject: "Your home exercise programme is ready",
+        intro: "Your physiotherapist has sent you a home exercise programme.",
+      };
+    case "physio_hep_noncompliance":
+      return {
+        subject: "We've noticed you've missed a few HEP sessions",
+        intro:
+          "Your home exercise programme tracker shows a quiet patch — please log your sessions when you can.",
+      };
+    case "physio_discharge_letter_sent":
+      return {
+        subject: "Physio discharge letter — patient transition",
+        intro: "A physiotherapy discharge letter is attached for your patient.",
+      };
+    case "physio_ipd_surgeon_alert":
+      return {
+        subject: "Physio IPD alert raised",
+        intro: "A physiotherapy alert has been raised on your IPD patient.",
+      };
+    case "physio_ipd_to_opd_transition":
+      return {
+        subject: "Continuing your rehab as an outpatient",
+        intro:
+          "You're being transitioned from inpatient to outpatient physiotherapy.",
+      };
+    case "physio_progress_report":
+      return {
+        subject: "Physio progress report — patient update",
+        intro: "Your patient's physiotherapy progress report is attached.",
+      };
+    case "physio_plan_consent_required":
+      return {
+        subject: "Please confirm your physiotherapy plan",
+        intro:
+          "Your physiotherapist has shared a treatment plan that needs your confirmation before sessions begin.",
+      };
+    // Types that ride only in-app channels still get a sensible
+    // default in case the registry is widened to add an SMS channel.
+    case "physio_referral_created":
+      return {
+        subject: "New physio referral",
+        intro: "A new physiotherapy referral is awaiting triage.",
+      };
+    case "physio_hep_alert":
+      return {
+        subject: "HEP non-compliance alert",
+        intro: "A patient on your caseload is missing HEP sessions.",
+      };
+    case "physio_review_due":
+      return {
+        subject: "Progress review due",
+        intro: "A scheduled progress review is overdue.",
+      };
+    case "physio_ai_soap_ready":
+      return {
+        subject: "AI SOAP draft ready",
+        intro: "A new AI-drafted SOAP note is awaiting your review.",
+      };
+    case "physio_noshow_risk_high":
+      return {
+        subject: "High no-show risk patient",
+        intro:
+          "An upcoming patient has been flagged as a high no-show risk — please nudge them.",
+      };
+    case "physio_ipd_phase_approval":
+      return {
+        subject: "IPD physio phase approval needed",
+        intro: "An IPD rehab phase change is awaiting your approval.",
+      };
+  }
+}
+
+export function renderForRow(row: QueuedRow): RenderedMessage {
+  const copy = copyFor(row.notification_type);
+  const reason = pickString(row.payload, "reason") ?? row.message ?? null;
+  const detail = pickString(row.payload, "detail");
+  const lines = [
+    `Hi,`,
+    ``,
+    copy.intro,
+    detail ? detail : null,
+    reason ? `Reason: ${reason}` : null,
+    ``,
+    `— Your physiotherapy team`,
+  ].filter((l): l is string => l !== null);
+  const text = lines.join("\n");
+  const eIntro = escapeHtml(copy.intro);
+  const eDetail = detail ? escapeHtml(detail) : null;
+  const eReason = reason ? escapeHtml(reason) : null;
+  const html = `<p>Hi,</p>
+<p>${eIntro}</p>
+${eDetail ? `<p>${eDetail}</p>` : ""}
+${eReason ? `<p>Reason: ${eReason}</p>` : ""}
+<p>— Your physiotherapy team</p>`;
+  return { subject: copy.subject, text, html };
+}
+
+async function claimRow(id: number): Promise<QueuedRow | null> {
+  const r = await db.execute(sql`
+    UPDATE physio_notifications_log
+       SET status = 'sending', updated_at = NOW()
+     WHERE id = ${id} AND status = 'queued'
+     RETURNING id, org_id, episode_id, appointment_id, recipient_type, recipient_id,
+               recipient, notification_type, channel, message, payload
+  `);
+  const rows = (r as unknown as { rows: Array<Record<string, unknown>> }).rows;
+  if (rows.length === 0) return null;
+  const row = rows[0]!;
+  return {
+    id: Number(row["id"]),
+    org_id: Number(row["org_id"]),
+    episode_id: row["episode_id"] == null ? null : Number(row["episode_id"]),
+    appointment_id:
+      row["appointment_id"] == null ? null : Number(row["appointment_id"]),
+    recipient_type: (row["recipient_type"] as string | null) ?? null,
+    recipient_id:
+      row["recipient_id"] == null ? null : Number(row["recipient_id"]),
+    recipient: (row["recipient"] as string | null) ?? null,
+    notification_type: row["notification_type"] as PhysioNotificationType,
+    channel: row["channel"] as PhysioNotificationChannel,
+    message: (row["message"] as string | null) ?? null,
+    payload:
+      row["payload"] == null
+        ? null
+        : (row["payload"] as Record<string, unknown>),
+  };
+}
+
+async function markSent(id: number, providerMessageId: string | null): Promise<void> {
+  await db.execute(sql`
+    UPDATE physio_notifications_log
+       SET status = 'sent',
+           sent_at = NOW(),
+           delivered = TRUE,
+           provider_message_id = ${providerMessageId},
+           error_message = NULL,
+           updated_at = NOW()
+     WHERE id = ${id}
+  `);
+}
+
+async function markFailed(id: number, error: string): Promise<void> {
+  await db.execute(sql`
+    UPDATE physio_notifications_log
+       SET status = 'failed',
+           failed_at = NOW(),
+           error_message = ${error.slice(0, 1000)},
+           updated_at = NOW()
+     WHERE id = ${id}
+  `);
+}
+
+async function dispatchOne(row: QueuedRow): Promise<{ sent: boolean; error?: string }> {
+  const recipient = row.recipient?.trim() ?? "";
+  if (!recipient && row.channel !== "in_app" && row.channel !== "push") {
+    const err = `no recipient address resolved for ${row.recipient_type ?? "?"}/${row.recipient_id ?? "?"}`;
+    await markFailed(row.id, err);
+    return { sent: false, error: err };
+  }
+
+  const rendered = renderForRow(row);
+
+  if (row.channel === "in_app") {
+    // The audit row itself IS the in-app delivery — nothing more to
+    // ship. We mark sent so the admin viewer shows it as delivered.
+    await markSent(row.id, null);
+    return { sent: true };
+  }
+
+  if (row.channel === "sms") {
+    const r = await getSmsProvider().send({ to: recipient, body: rendered.text });
+    if (r.ok) {
+      await markSent(row.id, r.providerMessageId ?? null);
+      return { sent: true };
+    }
+    const err = r.error ?? "sms provider rejected message";
+    await markFailed(row.id, err);
+    return { sent: false, error: err };
+  }
+  if (row.channel === "whatsapp") {
+    const r = await getWhatsAppProvider().send({
+      to: recipient,
+      body: rendered.text,
+    });
+    if (r.ok) {
+      await markSent(row.id, r.providerMessageId ?? null);
+      return { sent: true };
+    }
+    const err = r.error ?? "whatsapp provider rejected message";
+    await markFailed(row.id, err);
+    return { sent: false, error: err };
+  }
+  if (row.channel === "email") {
+    if (!isEmailConfigured()) {
+      const err =
+        "email transport not configured (set SMTP_HOST + SMTP_PORT + SMTP_FROM)";
+      await markFailed(row.id, err);
+      return { sent: false, error: err };
+    }
+    try {
+      const ok = await sendMail({
+        to: recipient,
+        subject: rendered.subject,
+        text: rendered.text,
+        html: rendered.html,
+      });
+      if (ok) {
+        await markSent(row.id, null);
+        return { sent: true };
+      }
+      const err = "sendMail returned false";
+      await markFailed(row.id, err);
+      return { sent: false, error: err };
+    } catch (e) {
+      const err = e instanceof Error ? e.message : String(e);
+      await markFailed(row.id, err);
+      return { sent: false, error: err };
+    }
+  }
+  if (row.channel === "push") {
+    // No native push provider yet — record as skipped instead of
+    // looping with a "transport not configured" failure forever.
+    await db.execute(sql`
+      UPDATE physio_notifications_log
+         SET status = 'skipped',
+             error_message = 'push transport not configured',
+             updated_at = NOW()
+       WHERE id = ${row.id}
+    `);
+    return { sent: false, error: "push transport not configured" };
+  }
+
+  const err = `unsupported channel: ${row.channel}`;
+  await markFailed(row.id, err);
+  return { sent: false, error: err };
+}
+
+export interface PhysioDispatchResult {
+  scanned: number;
+  sent: number;
+  failed: number;
+}
+
+/**
+ * Drain queued physio-notification rows. Caller controls the batch
+ * size (default 200) and may restrict the drain to a single
+ * organization via `orgId` — the manual "Run dispatch" admin action
+ * MUST pass the caller's tenant id so an org-admin cannot trigger
+ * sends across organizations. Safe to run concurrently — the atomic
+ * `UPDATE ... WHERE status='queued'` claim guarantees each row is
+ * processed by exactly one worker.
+ */
+export async function dispatchPendingPhysioNotifications(
+  opts: { limit?: number; staleSendingMinutes?: number; orgId?: number | null } = {},
+): Promise<PhysioDispatchResult> {
+  const limit = Math.max(1, Math.min(1000, opts.limit ?? 200));
+  const staleMinutes = Math.max(1, opts.staleSendingMinutes ?? 10);
+  const orgId =
+    typeof opts.orgId === "number" && Number.isFinite(opts.orgId) && opts.orgId > 0
+      ? opts.orgId
+      : null;
+  const orgFilter = orgId == null ? sql`TRUE` : sql`org_id = ${orgId}`;
+
+  // Reclaim rows stuck in `sending` from a previous crashed worker.
+  // Org-scoped callers only reclaim their own stuck rows.
+  await db.execute(sql`
+    UPDATE physio_notifications_log
+       SET status = 'queued', updated_at = NOW()
+     WHERE status = 'sending'
+       AND updated_at < NOW() - (${staleMinutes}::int * INTERVAL '1 minute')
+       AND ${orgFilter}
+  `);
+
+  const r = await db.execute(sql`
+    SELECT id FROM physio_notifications_log
+     WHERE status = 'queued'
+       AND ${orgFilter}
+     ORDER BY id ASC
+     LIMIT ${limit}
+  `);
+  const ids = (r as unknown as { rows: Array<{ id: number }> }).rows.map((x) =>
+    Number(x.id),
+  );
+
+  let sent = 0;
+  let failed = 0;
+  for (const id of ids) {
+    const row = await claimRow(id);
+    if (!row) continue;
+    try {
+      const res = await dispatchOne(row);
+      if (res.sent) sent += 1;
+      else failed += 1;
+    } catch (e) {
+      const err = e instanceof Error ? e.message : String(e);
+      try {
+        await markFailed(row.id, err);
+      } catch {
+        /* swallow — best-effort */
+      }
+      failed += 1;
+    }
+  }
+  return { scanned: ids.length, sent, failed };
+}
+
+/**
+ * Dispatch a single notification row by id (used by the
+ * `physio:notification-dispatch` job handler). Silently no-ops when
+ * the row is not found or is no longer in `queued` status.
+ */
+export async function dispatchPhysioNotificationById(id: number): Promise<
+  | { sent: true }
+  | { sent: false; reason: "not_queued"; status?: string }
+  | { sent: false; reason: "send_failed"; error: string }
+> {
+  const row = await claimRow(id);
+  if (!row) {
+    const r = await db.execute(sql`
+      SELECT status FROM physio_notifications_log WHERE id = ${id}
+    `);
+    const rows = (r as unknown as { rows: Array<{ status: string }> }).rows;
+    return { sent: false, reason: "not_queued", status: rows[0]?.status };
+  }
+  const res = await dispatchOne(row);
+  if (res.sent) return { sent: true };
+  return { sent: false, reason: "send_failed", error: res.error ?? "unknown" };
+}
+
+export const __testing = {
+  renderForRow,
+  claimRow,
+  markSent,
+  markFailed,
+};

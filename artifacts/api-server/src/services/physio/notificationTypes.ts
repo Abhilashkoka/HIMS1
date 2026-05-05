@@ -40,8 +40,8 @@
  * channels + recipient role + label) so admin UI / preference
  * screens can render the same set the dispatcher actually honours.
  */
-import { db } from "@workspace/db";
-import { sql } from "drizzle-orm";
+import { db, doctorsTable, patientsTable } from "@workspace/db";
+import { eq, sql } from "drizzle-orm";
 import { ensurePhysioTables } from "./bootstrap";
 
 export const PHYSIO_NOTIFICATION_TYPES = [
@@ -153,6 +153,14 @@ export interface PhysioNotificationRecord {
   notificationType: PhysioNotificationType;
   channel: PhysioNotificationChannel;
   message?: string | null;
+  /** Optional pre-resolved recipient address (phone / email). When
+   * omitted the helper resolves it from the recipient_type +
+   * recipient_id pair. */
+  recipient?: string | null;
+  /** Free-form template variables forwarded to the dispatcher's
+   * renderer (e.g. `{ scheduledAt: "..." }`). Stored as JSONB so the
+   * admin viewer can show what the row was shipped with. */
+  payload?: Record<string, unknown> | null;
   /** When the provider seam acknowledged delivery; leave null when
    * the row is still queued. */
   sentAt?: Date | null;
@@ -160,26 +168,139 @@ export interface PhysioNotificationRecord {
 }
 
 /**
- * Append one audit-log row per attempted notification. Failures are
- * swallowed — the caller has already done the user-visible work
- * (booked the appointment, signed the SOAP). Losing an audit row
- * must never break a clinical write.
+ * Resolve the contact address (phone for sms/whatsapp, email for
+ * email) for the given recipient. Returns `null` when the recipient
+ * has no usable address — the dispatcher will mark the row as
+ * `failed` with a clear error message in that case so the admin
+ * notifications viewer surfaces the gap.
+ */
+async function resolveRecipientAddress(
+  recipientType: PhysioRecipientType | null | undefined,
+  recipientId: number | null | undefined,
+  channel: PhysioNotificationChannel,
+): Promise<string | null> {
+  if (channel === "in_app" || channel === "push") return null;
+  if (!recipientType || recipientId == null) return null;
+
+  if (recipientType === "patient") {
+    const [row] = await db
+      .select({ phone: patientsTable.phone, email: patientsTable.email })
+      .from(patientsTable)
+      .where(eq(patientsTable.id, recipientId))
+      .limit(1);
+    if (!row) return null;
+    if (channel === "email") return row.email?.trim() ? row.email.trim() : null;
+    return row.phone?.trim() ? row.phone.trim() : null;
+  }
+
+  if (
+    recipientType === "physio" ||
+    recipientType === "surgeon" ||
+    recipientType === "doctor"
+  ) {
+    const [row] = await db
+      .select({ phone: doctorsTable.phone, email: doctorsTable.email })
+      .from(doctorsTable)
+      .where(eq(doctorsTable.id, recipientId))
+      .limit(1);
+    if (!row) return null;
+    if (channel === "email") return row.email?.trim() ? row.email.trim() : null;
+    return row.phone?.trim() ? row.phone.trim() : null;
+  }
+
+  // coordinator / department — these are organisational inboxes, not
+  // contact targets. They only ever ride the in_app channel; we
+  // return null so the dispatcher records a "no recipient" failure if
+  // the registry ever widens to include sms/email for them.
+  return null;
+}
+
+/**
+ * Append one audit-log row per attempted notification AND queue the
+ * deliverable channels (sms / whatsapp / email) for the dispatcher
+ * (Task #1080). The audit-row insert is the source of truth — its
+ * failure aborts the dispatch but does not raise to the caller, since
+ * losing an audit row must never break a clinical write.
  */
 export async function recordPhysioNotification(
   rec: PhysioNotificationRecord,
 ): Promise<void> {
   try {
     await ensurePhysioTables();
-    await db.execute(sql`
+    const recipientType = rec.recipientType ?? null;
+    const recipientId = rec.recipientId ?? null;
+    const channel = rec.channel;
+
+    // Resolve the contact address up-front so the queued row already
+    // carries everything the dispatcher needs.
+    const recipient =
+      rec.recipient !== undefined && rec.recipient !== null
+        ? rec.recipient
+        : await resolveRecipientAddress(recipientType, recipientId, channel);
+
+    // Decide the initial status. in_app rows are delivered the moment
+    // they are written (the audit row IS the in-app delivery), so we
+    // skip the dispatcher round-trip. push has no provider yet — we
+    // mark it `skipped` so it shows up as a known gap in the viewer
+    // rather than looping with a "transport not configured" failure.
+    let status: "queued" | "sent" | "skipped" | "failed" = "queued";
+    let sentAt: Date | null = rec.sentAt ?? null;
+    let delivered = rec.delivered ?? false;
+    let errorMessage: string | null = null;
+    if (channel === "in_app") {
+      status = "sent";
+      sentAt = sentAt ?? new Date();
+      delivered = true;
+    } else if (channel === "push") {
+      status = "skipped";
+      errorMessage = "push transport not configured";
+    } else if (!recipient) {
+      // No contact address — short-circuit straight to failed so the
+      // viewer surfaces the gap and the dispatcher doesn't churn.
+      status = "failed";
+      errorMessage = `no recipient address resolved for ${
+        recipientType ?? "?"
+      }/${recipientId ?? "?"}`;
+    }
+
+    const payloadJson = rec.payload == null ? null : JSON.stringify(rec.payload);
+    const failedAt = status === "failed" ? new Date() : null;
+
+    const inserted = await db.execute(sql`
       INSERT INTO physio_notifications_log
         (org_id, episode_id, appointment_id, recipient_type, recipient_id,
-         notification_type, channel, message, sent_at, delivered)
+         recipient, notification_type, channel, message, payload,
+         status, sent_at, failed_at, error_message, delivered)
       VALUES
         (${rec.orgId}, ${rec.episodeId ?? null}, ${rec.appointmentId ?? null},
-         ${rec.recipientType ?? null}, ${rec.recipientId ?? null},
-         ${rec.notificationType}, ${rec.channel}, ${rec.message ?? null},
-         ${rec.sentAt ?? null}, ${rec.delivered ?? false})
+         ${recipientType}, ${recipientId},
+         ${recipient}, ${rec.notificationType}, ${channel}, ${rec.message ?? null},
+         ${payloadJson}::jsonb,
+         ${status}, ${sentAt}, ${failedAt}, ${errorMessage}, ${delivered})
+      RETURNING id
     `);
+    const rows = (
+      inserted as unknown as { rows: Array<{ id: number }> }
+    ).rows;
+    const logId = rows[0]?.id ?? null;
+
+    if (status === "queued" && logId != null) {
+      // Fire-and-forget enqueue. The queue adapter's `enqueue` is
+      // documented to never throw, but we guard anyway so a queue
+      // outage cannot break a clinical write. The dispatcher will
+      // also pick this row up on its next periodic drain via
+      // `dispatchPendingPhysioNotifications` if the in-process queue
+      // dropped the job.
+      try {
+        const { enqueuePhysioNotificationDispatch } = await import(
+          "../jobs"
+        );
+        await enqueuePhysioNotificationDispatch({ logId });
+      } catch (e) {
+        // eslint-disable-next-line no-console
+        console.warn("[physio/notifications] enqueue dispatch failed", e);
+      }
+    }
   } catch (e) {
     // eslint-disable-next-line no-console
     console.warn("[physio/notifications] record write failed", e);

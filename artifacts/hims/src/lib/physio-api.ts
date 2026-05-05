@@ -1328,3 +1328,87 @@ export interface PhysioSession {
   createdAt: string;
   updatedAt: string;
 }
+
+// ── Task #1080 — Notifications log viewer ───────────────────────
+export type PhysioNotificationStatus =
+  | "queued"
+  | "sending"
+  | "sent"
+  | "failed"
+  | "skipped";
+
+export interface PhysioNotificationLogRow {
+  id: number;
+  orgId: number | null;
+  episodeId: number | null;
+  appointmentId: number | null;
+  recipientType: string | null;
+  recipientId: number | null;
+  recipient: string | null;
+  notificationType: string;
+  channel: string;
+  message: string | null;
+  status: PhysioNotificationStatus;
+  providerMessageId: string | null;
+  errorMessage: string | null;
+  sentAt: string | null;
+  failedAt: string | null;
+  createdAt: string | null;
+  updatedAt: string | null;
+}
+
+export interface PhysioNotificationListResponse {
+  rows: PhysioNotificationLogRow[];
+  total: number;
+  limit: number;
+  offset: number;
+}
+
+export interface PhysioNotificationChannelCounts {
+  queued: number;
+  sending: number;
+  sent: number;
+  failed: number;
+  skipped: number;
+}
+
+export interface PhysioNotificationSummary {
+  lookbackHours: number;
+  channels: Record<string, PhysioNotificationChannelCounts>;
+}
+
+export const physioNotificationsApi = {
+  async list(opts: {
+    status?: string;
+    channel?: string;
+    type?: string;
+    limit?: number;
+    offset?: number;
+  } = {}): Promise<PhysioNotificationListResponse> {
+    const q = new URLSearchParams();
+    if (opts.status) q.set("status", opts.status);
+    if (opts.channel) q.set("channel", opts.channel);
+    if (opts.type) q.set("type", opts.type);
+    if (opts.limit != null) q.set("limit", String(opts.limit));
+    if (opts.offset != null) q.set("offset", String(opts.offset));
+    const qs = q.toString();
+    const res = await authFetch(`/api/physio/notifications${qs ? `?${qs}` : ""}`);
+    if (!res.ok) throw new Error(`HTTP ${res.status}`);
+    return res.json() as Promise<PhysioNotificationListResponse>;
+  },
+  async summary(lookbackHours = 24): Promise<PhysioNotificationSummary> {
+    const res = await authFetch(
+      `/api/physio/notifications/summary?lookbackHours=${lookbackHours}`,
+    );
+    if (!res.ok) throw new Error(`HTTP ${res.status}`);
+    return res.json() as Promise<PhysioNotificationSummary>;
+  },
+  async runDispatch(limit = 100): Promise<{ scanned: number; sent: number; failed: number }> {
+    const res = await authFetch(`/api/physio/notifications/run-dispatch`, {
+      method: "POST",
+      body: JSON.stringify({ limit }),
+    });
+    if (!res.ok) throw new Error(`HTTP ${res.status}`);
+    return res.json() as Promise<{ scanned: number; sent: number; failed: number }>;
+  },
+};

@@ -16,6 +16,7 @@ import aiRouter from "./ai";
 import reportsRouter from "./reports";
 import billingRouter from "./billing";
 import ipdOrdersRouter from "./ipd-orders";
+import notificationsRouter from "./notifications";
 import { ensurePhysioTables } from "../../services/physio/bootstrap";
 
 /**
@@ -48,6 +49,7 @@ router.use(aiRouter);
 router.use(reportsRouter);
 router.use(billingRouter);
 router.use(ipdOrdersRouter);
+router.use(notificationsRouter);
 
 export default router;
 export { settingsRouter as physioSettingsRouter };

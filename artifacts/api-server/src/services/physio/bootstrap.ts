@@ -699,6 +699,25 @@ async function runPhysioDdl(): Promise<void> {
     );
     CREATE INDEX IF NOT EXISTS physio_notif_episode_idx ON physio_notifications_log(episode_id);
   `);
+  // Task #1080 — wire dispatch status onto the audit log. Adding the
+  // status/recipient/payload columns idempotently lets older deployments
+  // pick up the dispatcher without a manual migration. Existing rows
+  // default to status='sent' so the dispatcher doesn't try to (re)send
+  // historical audit-only writes.
+  await db.execute(sql`
+    ALTER TABLE physio_notifications_log
+      ADD COLUMN IF NOT EXISTS recipient            VARCHAR(255),
+      ADD COLUMN IF NOT EXISTS payload              JSONB,
+      ADD COLUMN IF NOT EXISTS status               VARCHAR(15) NOT NULL DEFAULT 'sent',
+      ADD COLUMN IF NOT EXISTS provider_message_id  TEXT,
+      ADD COLUMN IF NOT EXISTS error_message        TEXT,
+      ADD COLUMN IF NOT EXISTS failed_at            TIMESTAMPTZ,
+      ADD COLUMN IF NOT EXISTS updated_at           TIMESTAMPTZ NOT NULL DEFAULT NOW();
+    CREATE INDEX IF NOT EXISTS physio_notif_status_idx
+      ON physio_notifications_log(status, notification_type);
+    CREATE INDEX IF NOT EXISTS physio_notif_org_created_idx
+      ON physio_notifications_log(org_id, created_at);
+  `);
 
   // ── physio_ai_logs ──
   await db.execute(sql`

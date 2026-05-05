@@ -16,6 +16,7 @@ import {
   dispatchNotificationById,
 } from "../vc/booking-notifications-dispatcher";
 import { enqueueIfNotSent } from "../vc/notifications";
+import { dispatchPhysioNotificationById } from "../physio/notifications-dispatcher";
 import { db, vcAppointmentsTable, patientsTable } from "@workspace/db";
 import { eq } from "drizzle-orm";
 
@@ -24,6 +25,9 @@ export interface VcNotificationDispatchPayload {
 }
 export interface VcReminder15MinPayload {
   appointmentId: number;
+}
+export interface PhysioNotificationDispatchPayload {
+  logId: number;
 }
 
 let initialised = false;
@@ -149,6 +153,28 @@ export function initJobHandlers(): void {
     /* concurrency */ 2
   );
 
+  // Task #1080 — drain a single physio_notifications_log row.
+  // The dispatcher writes the terminal status (`sent` / `failed` with
+  // error_message + failed_at) directly on the row. We deliberately do
+  // NOT reset failed rows back to `queued` and re-throw for queue
+  // retry — that pattern is unsafe because, if all queue attempts
+  // are exhausted between resets, the row can be left perpetually
+  // `queued` instead of reflecting the real terminal failure. Admins
+  // can re-attempt a failed row via the manual "Run dispatch" action
+  // or by calling `dispatchPhysioNotificationById` directly after
+  // re-queueing it; that keeps the row's `status` column the single
+  // authoritative record of delivery outcome.
+  q.registerHandler<PhysioNotificationDispatchPayload>(
+    JOB_NAMES.PHYSIO_NOTIFICATION_DISPATCH,
+    async ({ logId }) => {
+      const r = await dispatchPhysioNotificationById(logId);
+      if (r.sent) return { sent: true };
+      if (r.reason === "not_queued") return { skipped: true, status: r.status };
+      return { sent: false, error: r.error };
+    },
+    /* concurrency */ 4
+  );
+
   console.log(
     `[Jobs] Handlers registered: ${q.listQueues().join(", ")} (backend=${q.kind})`
   );
@@ -195,4 +221,15 @@ export async function enqueueVcReminder15Min(
   opts?: JobOptions
 ): Promise<string> {
   return getQueueAdapter().enqueue(JOB_NAMES.VC_REMINDER_15MIN, payload, opts);
+}
+
+export async function enqueuePhysioNotificationDispatch(
+  payload: PhysioNotificationDispatchPayload,
+  opts?: JobOptions
+): Promise<string> {
+  return getQueueAdapter().enqueue(
+    JOB_NAMES.PHYSIO_NOTIFICATION_DISPATCH,
+    payload,
+    opts,
+  );
 }
