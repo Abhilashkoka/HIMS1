@@ -1,5 +1,5 @@
 import { useState, useRef, useEffect, useCallback } from "react";
-import { Html5Qrcode } from "html5-qrcode";
+import type { Html5Qrcode as Html5QrcodeType } from "html5-qrcode";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { ScanLine, Camera, X, Loader2 } from "lucide-react";
@@ -25,7 +25,7 @@ export function BarcodeScanner({
   const [scanning, setScanning] = useState(false);
   const [error, setError] = useState("");
   const [lastScanned, setLastScanned] = useState("");
-  const scannerRef = useRef<Html5Qrcode | null>(null);
+  const scannerRef = useRef<Html5QrcodeType | null>(null);
   const containerId = useRef(`scanner-${Math.random().toString(36).slice(2)}`);
 
   const stopScanner = useCallback(async () => {
@@ -59,6 +59,7 @@ export function BarcodeScanner({
     }
 
     try {
+      const { Html5Qrcode } = await import("html5-qrcode");
       const scanner = new Html5Qrcode(containerId.current);
       scannerRef.current = scanner;
 
