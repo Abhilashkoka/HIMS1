@@ -235,10 +235,12 @@ describe("HEP response cache", () => {
 
 describe("compliance submission queue", () => {
   it("enqueueSubmission appends a queued entry with id, queuedAt and version", () => {
-    const entry = enqueueSubmission(TOKEN, makeBody("2026-05-04"), 1, 1_700_000_000_000);
-    expect(entry.id).toMatch(/.+/);
-    expect(entry.queuedAt).toBe(1_700_000_000_000);
-    expect(entry.hepVersion).toBe(1);
+    const result = enqueueSubmission(TOKEN, makeBody("2026-05-04"), 1, 1_700_000_000_000);
+    expect(result.entry.id).toMatch(/.+/);
+    expect(result.entry.queuedAt).toBe(1_700_000_000_000);
+    expect(result.entry.hepVersion).toBe(1);
+    // A normal enqueue persisted cleanly — no rejection to surface.
+    expect(result.rejected).toBeNull();
     expect(loadQueue(TOKEN)).toHaveLength(1);
   });
 
@@ -262,7 +264,7 @@ describe("compliance submission queue", () => {
   it("removeFromQueue / clearQueue work as expected", () => {
     const a = enqueueSubmission(TOKEN, makeBody("2026-05-04"), 1);
     enqueueSubmission(TOKEN, makeBody("2026-05-05"), 1);
-    removeFromQueue(TOKEN, a.id);
+    removeFromQueue(TOKEN, a.entry.id);
     expect(loadQueue(TOKEN).map((e) => e.body.logDate)).toEqual(["2026-05-05"]);
     clearQueue(TOKEN);
     expect(loadQueue(TOKEN)).toEqual([]);
@@ -271,6 +273,83 @@ describe("compliance submission queue", () => {
   it("loadQueue returns [] when storage holds garbage", () => {
     window.localStorage.setItem(`hims-portal-hep-queue:${TOKEN}`, "{not json");
     expect(loadQueue(TOKEN)).toEqual([]);
+  });
+
+  /**
+   * Task #1198 — when the device's localStorage is full, the
+   * `setItem` inside `writeQueue` throws (`QuotaExceededError` on
+   * shared/older Android phones). Before this task we silently
+   * swallowed the error, leaving the patient with the same "Saved
+   * locally, will sync when online" reassurance Task #1144 was meant
+   * to fix. Now we surface the un-persisted entry so the caller can
+   * render the per-day "couldn't be saved" notice with a quota-
+   * specific reason line.
+   */
+  describe("quota failures (Task #1198)", () => {
+    function stubQuotaFailureOnQueueWrites(): void {
+      // We only stub setItem for the queue key — leaving other keys
+      // (e.g. the HEP cache, used by setup) untouched so the test
+      // exercises the enqueue path in isolation.
+      const real = Storage.prototype.setItem;
+      vi.spyOn(Storage.prototype, "setItem").mockImplementation(function (
+        this: Storage,
+        key: string,
+        value: string,
+      ) {
+        if (key === `hims-portal-hep-queue:${TOKEN}`) {
+          const err = new DOMException(
+            "The quota has been exceeded.",
+            "QuotaExceededError",
+          );
+          throw err;
+        }
+        return real.call(this, key, value);
+      });
+    }
+
+    it("returns the un-persisted entry as a STORAGE_FULL rejection when the queue write throws", () => {
+      stubQuotaFailureOnQueueWrites();
+
+      const result = enqueueSubmission(
+        TOKEN,
+        makeBody("2026-05-04"),
+        1,
+        1_700_000_000_000,
+      );
+
+      expect(result.entry.body.logDate).toBe("2026-05-04");
+      expect(result.entry.id).toMatch(/.+/);
+      expect(result.rejected).not.toBeNull();
+      expect(result.rejected).toMatchObject({
+        id: result.entry.id,
+        logDate: "2026-05-04",
+        // Status 0 = client-side drop, no server response.
+        status: 0,
+        code: "STORAGE_FULL",
+      });
+      // The queue genuinely doesn't have the entry — we mustn't
+      // pretend it was saved.
+      expect(loadQueue(TOKEN)).toEqual([]);
+    });
+
+    it("still returns rejected: null on a successful enqueue (no false positives)", () => {
+      const result = enqueueSubmission(TOKEN, makeBody("2026-05-04"), 1, 100);
+      expect(result.rejected).toBeNull();
+      expect(loadQueue(TOKEN)).toHaveLength(1);
+    });
+
+    it("the rejection flows through formatRejectedNotice as a patient-language line that names the day and the reason", () => {
+      stubQuotaFailureOnQueueWrites();
+
+      const result = enqueueSubmission(TOKEN, makeBody("2026-05-04"), 1);
+      expect(result.rejected).not.toBeNull();
+      const lines = formatRejectedNotice([result.rejected!], new Date(2026, 4, 10));
+      expect(lines).toHaveLength(1);
+      expect(lines[0]).toMatch(/Your update for Mon 4 May couldn't be saved/);
+      expect(lines[0]).toMatch(/storage is full/i);
+      expect(lines[0]).toMatch(/freeing some space/i);
+      expect(lines[0]).toMatch(/different device/i);
+    });
   });
 });
 
@@ -464,6 +543,23 @@ describe("describeRejectionCode", () => {
   it("returns null for unknown codes (caller should fall back to a generic message)", () => {
     expect(describeRejectionCode("WHATEVER")).toBeNull();
     expect(describeRejectionCode(undefined)).toBeNull();
+  });
+
+  /**
+   * Task #1198 — `STORAGE_FULL` is the new code surfaced by
+   * `enqueueSubmission` when localStorage refuses the write (almost
+   * always a `QuotaExceededError` on a shared/older Android phone).
+   * The translation has to point at *both* possible fixes the
+   * patient can take themselves — clearing some space *or* using a
+   * different device — because we can't know which is realistic for
+   * any given phone.
+   */
+  it("translates STORAGE_FULL into patient language about freeing space or switching device", () => {
+    const out = describeRejectionCode("STORAGE_FULL");
+    expect(out).not.toBeNull();
+    expect(out!).toMatch(/storage is full/i);
+    expect(out!).toMatch(/freeing some space/i);
+    expect(out!).toMatch(/different device/i);
   });
 });
 

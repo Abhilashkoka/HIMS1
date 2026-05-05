@@ -287,6 +287,74 @@ describe("Task #1144 e2e: PatientHepPortal surfaces queue drops caused by a HEP 
     expect(screen.queryByTestId("portal-hep-rejected-notice")).toBeNull();
   });
 
+  /**
+   * Task #1198 — when localStorage is full on the patient's phone,
+   * `enqueueSubmission` returns the un-persisted entry as a
+   * `STORAGE_FULL` rejection. Before this task we silently swallowed
+   * the quota error and showed the patient the same "Saved locally"
+   * reassurance as a real queue, so they thought their day had been
+   * captured when it had actually been dropped on the floor. The
+   * portal must now feed the rejection through the same per-day
+   * notice path Tasks #1132/#1144 use, suppress the misleading
+   * "Saved locally" line, and not add an optimistic strip row that
+   * would vanish on the next reload.
+   */
+  it("renders a STORAGE_FULL notice (and skips 'Saved locally') when the queue write is refused mid-submit", async () => {
+    portalGet.mockResolvedValueOnce(makeHep(1));
+    // The submit POST fails as a network error (offline) so we fall
+    // into the enqueue branch.
+    portalPost.mockRejectedValueOnce(new TypeError("Failed to fetch"));
+
+    // Refuse only the queue-key write so the cache write earlier in
+    // the lifecycle still goes through and the test can drive the
+    // submit form.
+    const realSetItem = Storage.prototype.setItem;
+    const setItemSpy = vi
+      .spyOn(Storage.prototype, "setItem")
+      .mockImplementation(function (this: Storage, key: string, value: string) {
+        if (key === `hims-portal-hep-queue:${TOKEN}`) {
+          throw new DOMException(
+            "The quota has been exceeded.",
+            "QuotaExceededError",
+          );
+        }
+        return realSetItem.call(this, key, value);
+      });
+
+    try {
+      renderPortal();
+
+      const submit = await screen.findByTestId("button-portal-hep-submit");
+      const user = userEvent.setup();
+      await user.click(submit);
+
+      // The per-day rejected notice surfaces, named with today's
+      // log date and the quota-specific reason line.
+      const notice = await screen.findByTestId("portal-hep-rejected-notice");
+      expect(notice).toBeInTheDocument();
+      const line0 = await screen.findByTestId("portal-hep-rejected-line-0");
+      expect(line0.textContent ?? "").toMatch(/couldn't be saved/i);
+      expect(line0.textContent ?? "").toMatch(/storage is full/i);
+      expect(line0.textContent ?? "").toMatch(/freeing some space/i);
+      expect(line0.textContent ?? "").toMatch(/different device/i);
+
+      // Crucially, the misleading "Saved locally" reassurance from
+      // the normal-enqueue branch must NOT fire — the entry isn't
+      // actually on disk.
+      expect(screen.queryByTestId("portal-hep-queued-notice")).toBeNull();
+
+      // And no optimistic queue chip, because the queue genuinely
+      // didn't grow.
+      expect(screen.queryByTestId("portal-hep-queue-count")).toBeNull();
+
+      // Sanity: only the submit POST happened, no extra GETs.
+      expect(portalPost).toHaveBeenCalledTimes(1);
+      expect(portalGet).toHaveBeenCalledTimes(1);
+    } finally {
+      setItemSpy.mockRestore();
+    }
+  });
+
   it("does not show a notice when the cache lands on the same HEP version (no drops happened)", async () => {
     cacheHepResponse(TOKEN, makeHep(2));
     enqueueSubmission(TOKEN, makeBody("2026-05-04"), 2, Date.now() - 2 * 60_000);

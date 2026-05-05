@@ -330,31 +330,43 @@ export default function PatientHepPortal() {
       void flushPendingSubmissions();
     } catch (e) {
       if (isNetworkFailure(e)) {
-        enqueueSubmission(token, body, data.hep.hepVersion);
+        const { rejected } = enqueueSubmission(token, body, data.hep.hepVersion);
         refreshQueueCount();
-        setQueuedNotice("Saved locally, will sync when online.");
-        // Optimistically reflect the submission in the local 14-day
-        // strip so the patient gets the "streak" feedback even
-        // offline. The id is negative so it can't collide with a
-        // real server-issued row.
-        const optimistic: PhysioHepComplianceLog = {
-          id: -Date.now(),
-          hepId: data.hep.id,
-          patientId: 0,
-          logDate: body.logDate,
-          exercisesCompleted: body.exercisesCompleted ?? null,
-          overallCompliance: body.overallCompliance,
-          patientNotes: body.patientNotes ?? null,
-          loggedVia: "patient_app",
-          createdAt: new Date().toISOString(),
-        };
-        setData((prev) => {
-          if (!prev) return prev;
-          // Replace any existing log for the same day so the strip
-          // doesn't double-count repeat offline submissions.
-          const without = prev.recentLogs.filter((l) => l.logDate !== body.logDate);
-          return { ...prev, recentLogs: [optimistic, ...without] };
-        });
+        if (rejected) {
+          // The localStorage write was refused — almost always
+          // QuotaExceededError on a shared/older Android phone
+          // (Task #1198). The submission is *not* on disk, so we
+          // must NOT reassure the patient that it was queued and
+          // we must NOT add an optimistic strip row that will
+          // vanish on the next reload. Surface the per-day notice
+          // so they know to re-enter on a different device or
+          // after clearing space.
+          appendRejectedNotice([rejected]);
+        } else {
+          setQueuedNotice("Saved locally, will sync when online.");
+          // Optimistically reflect the submission in the local 14-day
+          // strip so the patient gets the "streak" feedback even
+          // offline. The id is negative so it can't collide with a
+          // real server-issued row.
+          const optimistic: PhysioHepComplianceLog = {
+            id: -Date.now(),
+            hepId: data.hep.id,
+            patientId: 0,
+            logDate: body.logDate,
+            exercisesCompleted: body.exercisesCompleted ?? null,
+            overallCompliance: body.overallCompliance,
+            patientNotes: body.patientNotes ?? null,
+            loggedVia: "patient_app",
+            createdAt: new Date().toISOString(),
+          };
+          setData((prev) => {
+            if (!prev) return prev;
+            // Replace any existing log for the same day so the strip
+            // doesn't double-count repeat offline submissions.
+            const without = prev.recentLogs.filter((l) => l.logDate !== body.logDate);
+            return { ...prev, recentLogs: [optimistic, ...without] };
+          });
+        }
       } else {
         const er = e as PortalApiError;
         alert(er?.message ?? `Could not log compliance (${er?.code ?? "ERROR"})`);

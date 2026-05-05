@@ -190,14 +190,40 @@ export function loadQueue(token: string): QueuedComplianceLog[] {
   }
 }
 
-function writeQueue(token: string, queue: QueuedComplianceLog[]): void {
+/**
+ * Persist the queue. Returns `true` when the write actually landed in
+ * storage and `false` when it was swallowed (no storage available, or
+ * `setItem` threw — most commonly a `QuotaExceededError` on a phone
+ * that's run out of space). Callers in the enqueue path use the
+ * `false` return to surface a per-day "couldn't be saved" notice
+ * (Task #1198) rather than reassuring the patient that their update
+ * was queued when it actually wasn't.
+ */
+function writeQueue(token: string, queue: QueuedComplianceLog[]): boolean {
   const store = safeStorage();
-  if (!store) return;
+  if (!store) return false;
   try {
     store.setItem(queueKey(token), JSON.stringify(queue));
+    return true;
   } catch {
-    /* ignore quota */
+    return false;
   }
+}
+
+/**
+ * Result of an attempted enqueue. `entry` is always the entry we
+ * tried to persist (so the caller can still optimistically render
+ * something if it wants), but `rejected` is non-null when the write
+ * was dropped on the floor — typically a `QuotaExceededError` on a
+ * device that's run out of storage. Callers feed `rejected` into the
+ * same `formatRejectedNotice` path Tasks #1132 and #1144 use so the
+ * patient sees *which day* couldn't be saved (Task #1198) instead of
+ * the misleading "Saved locally, will sync when online" reassurance
+ * that used to fire even when the queue write silently failed.
+ */
+export interface EnqueueSubmissionResult {
+  entry: QueuedComplianceLog;
+  rejected: RejectedSubmission | null;
 }
 
 /**
@@ -205,19 +231,39 @@ function writeQueue(token: string, queue: QueuedComplianceLog[]): void {
  * same `logDate`, it is replaced — the most recent attempt for a given
  * day is the one the patient meant, and we don't want a single offline
  * day to balloon into N rows on the server when connectivity returns.
+ *
+ * Returns `{ entry, rejected }`: `rejected` is non-null when the
+ * underlying `localStorage.setItem` threw (almost always a quota
+ * error on an older / shared Android phone). In that case the
+ * submission is *not* on disk and the queue is left in its previous
+ * state, so the caller must surface the per-day notice rather than
+ * pretending the entry was saved.
  */
 export function enqueueSubmission(
   token: string,
   body: PortalComplianceLogBody,
   hepVersion: number,
   now: number = Date.now(),
-): QueuedComplianceLog {
+): EnqueueSubmissionResult {
   const id = makeId();
   const entry: QueuedComplianceLog = { id, body, hepVersion, queuedAt: now };
   const next = loadQueue(token).filter((e) => e.body.logDate !== body.logDate);
   next.push(entry);
-  writeQueue(token, next);
-  return entry;
+  const persisted = writeQueue(token, next);
+  if (!persisted) {
+    return {
+      entry,
+      rejected: {
+        id,
+        logDate: body.logDate,
+        // Status 0 = no server response — this is a client-side drop
+        // caused by the browser refusing the localStorage write.
+        status: 0,
+        code: "STORAGE_FULL",
+      },
+    };
+  }
+  return { entry, rejected: null };
 }
 
 export function removeFromQueue(token: string, id: string): void {
@@ -292,6 +338,13 @@ export function describeRejectionCode(code: string | undefined): string | null {
     case "INVALID_BODY":
     case "PORTAL_LOG_INVALID":
       return "Some of the values didn't pass the server's checks — please re-enter today's update.";
+    case "STORAGE_FULL":
+      // Surfaced by enqueueSubmission when localStorage.setItem throws
+      // (typically a QuotaExceededError on a shared/older Android phone
+      // — Task #1198). Without this the patient sees the same "Saved
+      // locally, will sync when online" reassurance as a normal queue
+      // and has no idea their day was actually dropped.
+      return "Your phone's storage is full — try freeing some space or use a different device.";
     default:
       return null;
   }
