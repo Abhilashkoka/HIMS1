@@ -59,6 +59,20 @@ export default defineConfig({
     // runs at the end of `pnpm --filter @workspace/hims run build`.
     // The current budget is 700 KB gzipped; bump it in *both* places
     // if a portal change intentionally pushes it over.
+    //
+    // Task #1205 — the *full* precache list below (a strict superset
+    // of the portal closure: it also pins radix-vendor / icons-vendor
+    // / style-utils-vendor / router-vendor so the patient portal
+    // works fully offline) is enforced by
+    // `scripts/check-sw-precache-budget.mjs`, which also runs at the
+    // end of `pnpm --filter @workspace/hims run build`. The current
+    // budget is 1.5 MB raw / 500 KB gzipped — picked to keep us well
+    // under iOS Safari's per-install cache headroom so a single
+    // chunky vendor upgrade can't push the precache over and start
+    // failing offline installs silently. If you add a glob below or
+    // intentionally bump the precache size, update RAW_BUDGET_BYTES /
+    // GZIP_BUDGET_BYTES in that script AND the SW_PRECACHE_GLOBS
+    // mirror so the two stay in lockstep.
     VitePWA({
       strategies: "injectManifest",
       srcDir: "src",
