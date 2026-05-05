@@ -24,7 +24,49 @@ import { PhysioSubNav } from "./components/PhysioSubNav";
 import { AiInsightCard } from "./components/AiInsightCard";
 import { useToast } from "@/hooks/use-toast";
 
-type SectionKey = "summary" | "metrics" | "goals" | "recommendations" | "ai";
+type SectionKey = "summary" | "comparison" | "metrics" | "goals" | "recommendations" | "ai";
+
+interface OutcomeBeforeAfterRow {
+  scoreName: string;
+  before: { rawScore: number | null; date: string } | null;
+  after: { rawScore: number | null; date: string } | null;
+  delta: number | null;
+}
+
+function buildBeforeAfter(outcomes: PhysioOutcomeScore[]): OutcomeBeforeAfterRow[] {
+  const byName = new Map<string, PhysioOutcomeScore[]>();
+  for (const o of outcomes) {
+    const arr = byName.get(o.scoreName) ?? [];
+    arr.push(o);
+    byName.set(o.scoreName, arr);
+  }
+  const rows: OutcomeBeforeAfterRow[] = [];
+  for (const [scoreName, arr] of byName) {
+    const sorted = arr.slice().sort(
+      (a, b) => new Date(a.scoreDate).getTime() - new Date(b.scoreDate).getTime(),
+    );
+    const before = sorted.find((o) => o.measurementPoint === "baseline") ?? sorted[0];
+    const after =
+      sorted.slice().reverse().find((o) => o.measurementPoint === "discharge") ??
+      sorted[sorted.length - 1];
+    const beforeRaw = before?.rawScore != null ? Number(before.rawScore) : null;
+    const afterRaw = after?.rawScore != null ? Number(after.rawScore) : null;
+    const delta =
+      beforeRaw != null && afterRaw != null && before?.id !== after?.id
+        ? afterRaw - beforeRaw
+        : null;
+    rows.push({
+      scoreName,
+      before: before ? { rawScore: beforeRaw, date: before.scoreDate } : null,
+      after:
+        after && after.id !== before?.id
+          ? { rawScore: afterRaw, date: after.scoreDate }
+          : null,
+      delta,
+    });
+  }
+  return rows.sort((a, b) => a.scoreName.localeCompare(b.scoreName));
+}
 
 function Section({
   id,
@@ -103,8 +145,11 @@ export default function PhysioDischarge() {
   const [aiResult, setAiResult] = useState<AiDischargePayload | null>(null);
   const [aiMeta, setAiMeta] = useState<{ modelUsed?: string; source?: string; latencyMs?: number }>({});
 
+  const [beforeAfterRows, setBeforeAfterRows] = useState<OutcomeBeforeAfterRow[]>([]);
+  const [signed, setSigned] = useState(false);
+
   const [openSections, setOpenSections] = useState<Set<SectionKey>>(
-    new Set(["summary", "metrics", "goals", "recommendations"]),
+    new Set(["summary", "comparison", "metrics", "goals", "recommendations"]),
   );
 
   const toggleSection = useCallback((key: SectionKey) => {
@@ -120,6 +165,7 @@ export default function PhysioDischarge() {
 
   const populateFromRow = useCallback((d: PhysioDischargeAssessment) => {
     setDischarge(d);
+    if (d.dischargeLetterSent === true) setSigned(true);
     if (d.dischargeReason) setReason(d.dischargeReason);
     if (d.finalPainScore != null) setFinalPainScore(String(d.finalPainScore));
     if (d.outcomeSummary) setOutcomeSummary(d.outcomeSummary);
@@ -168,6 +214,23 @@ export default function PhysioDischarge() {
     })();
     return () => { cancelled = true; };
   }, [episodeId, routeDischargeId, populateFromRow, setLocation, toast]);
+
+  // Outcome before/after comparison — load once per episode
+  useEffect(() => {
+    let cancelled = false;
+    physioApi
+      .listOutcomes(episodeId)
+      .then((res) => {
+        if (cancelled) return;
+        setBeforeAfterRows(buildBeforeAfter(res.outcomes as PhysioOutcomeScore[]));
+      })
+      .catch(() => {
+        // non-fatal
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [episodeId]);
 
   const handleAiSummarise = async () => {
     setAiLoading(true);
@@ -273,6 +336,14 @@ export default function PhysioDischarge() {
 
   const handleSendLetter = async () => {
     if (!discharge) return;
+    if (!signed) {
+      toast({
+        title: "Sign first",
+        description: "Tick the sign box to confirm before sending the letter.",
+        variant: "destructive",
+      });
+      return;
+    }
     setSendingLetter(true);
     try {
       const updated = await physioApi.sendDischargeLetter(discharge.id);
@@ -343,11 +414,12 @@ export default function PhysioDischarge() {
               <Button
                 size="sm"
                 onClick={() => void handleSendLetter()}
-                disabled={sendingLetter}
+                disabled={sendingLetter || !signed}
+                title={signed ? undefined : "Sign the assessment to enable sending"}
                 data-testid="button-physio-discharge-send-letter"
               >
                 <FileSignature className="h-4 w-4 mr-1" />
-                {sendingLetter ? "Sending…" : "Send letter"}
+                {sendingLetter ? "Sending…" : "Sign & send letter"}
               </Button>
             )}
           </div>
@@ -427,6 +499,85 @@ export default function PhysioDischarge() {
             />
           </Section>
         )}
+
+        <Section
+          id="comparison"
+          title="Before vs after outcomes"
+          badge={
+            beforeAfterRows.length > 0 ? (
+              <span className="text-[10px] text-muted-foreground">
+                {beforeAfterRows.length}{" "}
+                {beforeAfterRows.length === 1 ? "score" : "scores"}
+              </span>
+            ) : undefined
+          }
+          open={openSections.has("comparison")}
+          onToggle={() => toggleSection("comparison")}
+        >
+          {beforeAfterRows.length === 0 ? (
+            <p
+              className="text-xs text-muted-foreground"
+              data-testid="text-physio-discharge-comparison-empty"
+            >
+              No outcome scores recorded for this episode yet.
+            </p>
+          ) : (
+            <div
+              className="overflow-x-auto"
+              data-testid="table-physio-discharge-comparison"
+            >
+              <table className="w-full text-xs">
+                <thead>
+                  <tr className="border-b text-left text-muted-foreground">
+                    <th className="py-1 pr-3 font-medium">Score</th>
+                    <th className="py-1 pr-3 font-medium">Before</th>
+                    <th className="py-1 pr-3 font-medium">After</th>
+                    <th className="py-1 font-medium">Change</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {beforeAfterRows.map((row) => (
+                    <tr
+                      key={row.scoreName}
+                      className="border-b last:border-b-0"
+                      data-testid={`row-physio-discharge-comparison-${row.scoreName}`}
+                    >
+                      <td className="py-1.5 pr-3 font-medium">{row.scoreName}</td>
+                      <td className="py-1.5 pr-3">
+                        {row.before?.rawScore != null
+                          ? `${row.before.rawScore} (${new Date(row.before.date).toLocaleDateString()})`
+                          : "—"}
+                      </td>
+                      <td className="py-1.5 pr-3">
+                        {row.after?.rawScore != null
+                          ? `${row.after.rawScore} (${new Date(row.after.date).toLocaleDateString()})`
+                          : "—"}
+                      </td>
+                      <td className="py-1.5">
+                        {row.delta == null ? (
+                          "—"
+                        ) : (
+                          <span
+                            className={
+                              row.delta > 0
+                                ? "text-emerald-700"
+                                : row.delta < 0
+                                  ? "text-red-700"
+                                  : "text-muted-foreground"
+                            }
+                          >
+                            {row.delta > 0 ? "+" : ""}
+                            {row.delta}
+                          </span>
+                        )}
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          )}
+        </Section>
 
         <Section
           id="goals"
@@ -537,7 +688,7 @@ export default function PhysioDischarge() {
         </Section>
 
         <div className="fixed bottom-0 left-0 right-0 border-t bg-card/95 backdrop-blur z-10">
-          <div className="max-w-5xl mx-auto p-3 flex items-center justify-between gap-2">
+          <div className="max-w-5xl mx-auto p-3 flex flex-wrap items-center justify-between gap-3">
             <Button
               variant="outline"
               size="sm"
@@ -546,6 +697,24 @@ export default function PhysioDischarge() {
             >
               Back to episode
             </Button>
+            {discharge && !isLocked && (
+              <label
+                className="flex items-center gap-2 text-xs"
+                data-testid="label-physio-discharge-sign"
+              >
+                <input
+                  type="checkbox"
+                  checked={signed}
+                  onChange={(e) => setSigned(e.target.checked)}
+                  data-testid="checkbox-physio-discharge-sign"
+                />
+                <FileSignature className="h-3.5 w-3.5" />
+                <span>
+                  I have reviewed this assessment and I am signing it as the
+                  attending physiotherapist.
+                </span>
+              </label>
+            )}
             {!isLocked && (
               <Button
                 onClick={() => void handleSave()}

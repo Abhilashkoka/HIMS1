@@ -24,7 +24,75 @@ import { PhysioSubNav } from "./components/PhysioSubNav";
 import { AiInsightCard } from "./components/AiInsightCard";
 import { useToast } from "@/hooks/use-toast";
 
-type SectionKey = "context" | "metrics" | "trajectory" | "decision" | "ai";
+type SectionKey = "context" | "outcomes" | "metrics" | "goals" | "trajectory" | "decision" | "ai";
+
+interface OutcomeCompareRow {
+  scoreName: string;
+  initial: { rawScore: number | null; date: string } | null;
+  current: { rawScore: number | null; date: string } | null;
+  delta: number | null;
+}
+
+function buildOutcomeComparison(outcomes: PhysioOutcomeScore[]): OutcomeCompareRow[] {
+  const byName = new Map<string, PhysioOutcomeScore[]>();
+  for (const o of outcomes) {
+    const arr = byName.get(o.scoreName) ?? [];
+    arr.push(o);
+    byName.set(o.scoreName, arr);
+  }
+  const rows: OutcomeCompareRow[] = [];
+  for (const [scoreName, arr] of byName) {
+    const sorted = arr.slice().sort(
+      (a, b) => new Date(a.scoreDate).getTime() - new Date(b.scoreDate).getTime(),
+    );
+    const baseline = sorted.find((o) => o.measurementPoint === "baseline") ?? sorted[0];
+    const current = sorted[sorted.length - 1];
+    const initialRaw = baseline?.rawScore != null ? Number(baseline.rawScore) : null;
+    const currentRaw = current?.rawScore != null ? Number(current.rawScore) : null;
+    const delta =
+      initialRaw != null && currentRaw != null && current?.id !== baseline?.id
+        ? currentRaw - initialRaw
+        : null;
+    rows.push({
+      scoreName,
+      initial: baseline ? { rawScore: initialRaw, date: baseline.scoreDate } : null,
+      current:
+        current && current.id !== baseline?.id
+          ? { rawScore: currentRaw, date: current.scoreDate }
+          : null,
+      delta,
+    });
+  }
+  return rows.sort((a, b) => a.scoreName.localeCompare(b.scoreName));
+}
+
+interface GoalsReviewStruct {
+  achieved: string[];
+  partial: string[];
+  notAchieved: string[];
+  notes: string;
+}
+
+function parseGoalsReview(input: unknown): GoalsReviewStruct {
+  const empty: GoalsReviewStruct = { achieved: [], partial: [], notAchieved: [], notes: "" };
+  if (!input || typeof input !== "object") return empty;
+  const obj = input as Record<string, unknown>;
+  return {
+    achieved: Array.isArray(obj.achieved) ? (obj.achieved as unknown[]).map((s) => String(s)) : [],
+    partial: Array.isArray(obj.partial) ? (obj.partial as unknown[]).map((s) => String(s)) : [],
+    notAchieved: Array.isArray(obj.notAchieved)
+      ? (obj.notAchieved as unknown[]).map((s) => String(s))
+      : [],
+    notes: typeof obj.notes === "string" ? obj.notes : "",
+  };
+}
+
+function splitLines(text: string): string[] {
+  return text
+    .split("\n")
+    .map((line) => line.trim())
+    .filter(Boolean);
+}
 
 function Section({
   id,
@@ -148,7 +216,11 @@ export default function PhysioProgressReview() {
   const [romNotes, setRomNotes] = useState("");
   const [strengthNotes, setStrengthNotes] = useState("");
   const [functionalNotes, setFunctionalNotes] = useState("");
+  const [goalsAchievedText, setGoalsAchievedText] = useState("");
+  const [goalsPartialText, setGoalsPartialText] = useState("");
+  const [goalsNotAchievedText, setGoalsNotAchievedText] = useState("");
   const [goalsReviewNotes, setGoalsReviewNotes] = useState("");
+  const [outcomeRows, setOutcomeRows] = useState<OutcomeCompareRow[]>([]);
   const [aiTrajectory, setAiTrajectory] = useState<ReviewTrajectory | "">("");
   const [aiTrajectoryDetail, setAiTrajectoryDetail] = useState("");
   const [clinicalDecision, setClinicalDecision] = useState<ReviewDecision | "">("");
@@ -160,7 +232,7 @@ export default function PhysioProgressReview() {
   const [aiMeta, setAiMeta] = useState<{ modelUsed?: string; source?: string; latencyMs?: number }>({});
 
   const [openSections, setOpenSections] = useState<Set<SectionKey>>(
-    new Set(["context", "metrics", "trajectory", "decision"]),
+    new Set(["context", "outcomes", "metrics", "goals", "trajectory", "decision"]),
   );
 
   const toggleSection = useCallback((key: SectionKey) => {
@@ -190,9 +262,11 @@ export default function PhysioProgressReview() {
         if (r.functionalScores && typeof r.functionalScores === "object" && (r.functionalScores as { notes?: string }).notes) {
           setFunctionalNotes(String((r.functionalScores as { notes?: string }).notes));
         }
-        if (r.goalsReview && typeof r.goalsReview === "object" && (r.goalsReview as { notes?: string }).notes) {
-          setGoalsReviewNotes(String((r.goalsReview as { notes?: string }).notes));
-        }
+        const parsedGoals = parseGoalsReview(r.goalsReview);
+        if (parsedGoals.achieved.length) setGoalsAchievedText(parsedGoals.achieved.join("\n"));
+        if (parsedGoals.partial.length) setGoalsPartialText(parsedGoals.partial.join("\n"));
+        if (parsedGoals.notAchieved.length) setGoalsNotAchievedText(parsedGoals.notAchieved.join("\n"));
+        if (parsedGoals.notes) setGoalsReviewNotes(parsedGoals.notes);
         if (r.aiTrajectory) setAiTrajectory(r.aiTrajectory);
         if (r.aiTrajectoryDetail) setAiTrajectoryDetail(r.aiTrajectoryDetail);
         if (r.clinicalDecision) setClinicalDecision(r.clinicalDecision);
@@ -230,6 +304,23 @@ export default function PhysioProgressReview() {
     })();
     return () => { cancelled = true; };
   }, [episodeId, isEdit]);
+
+  // Outcome comparison (initial vs current) — load once
+  useEffect(() => {
+    let cancelled = false;
+    physioApi
+      .listOutcomes(episodeId)
+      .then((res) => {
+        if (cancelled) return;
+        setOutcomeRows(buildOutcomeComparison(res.outcomes as PhysioOutcomeScore[]));
+      })
+      .catch(() => {
+        // non-fatal
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [episodeId]);
 
   const handleAiAnalyse = async () => {
     setAiLoading(true);
@@ -287,7 +378,13 @@ export default function PhysioProgressReview() {
     if (romNotes.trim()) body.romMeasurements = { notes: romNotes.trim() };
     if (strengthNotes.trim()) body.strengthTesting = { notes: strengthNotes.trim() };
     if (functionalNotes.trim()) body.functionalScores = { notes: functionalNotes.trim() };
-    if (goalsReviewNotes.trim()) body.goalsReview = { notes: goalsReviewNotes.trim() };
+    const achieved = splitLines(goalsAchievedText);
+    const partial = splitLines(goalsPartialText);
+    const notAchieved = splitLines(goalsNotAchievedText);
+    const notes = goalsReviewNotes.trim();
+    if (achieved.length || partial.length || notAchieved.length || notes) {
+      body.goalsReview = { achieved, partial, notAchieved, notes };
+    }
     if (aiTrajectory) body.aiTrajectory = aiTrajectory;
     if (aiTrajectoryDetail.trim()) body.aiTrajectoryDetail = aiTrajectoryDetail.trim();
     if (clinicalDecision) body.clinicalDecision = clinicalDecision;
@@ -423,13 +520,129 @@ export default function PhysioProgressReview() {
               data-testid="textarea-physio-review-functional"
             />
           </div>
+        </Section>
+
+        <Section
+          id="outcomes"
+          title="Outcome score comparison"
+          badge={
+            outcomeRows.length > 0 ? (
+              <span className="text-[10px] text-muted-foreground">
+                {outcomeRows.length} {outcomeRows.length === 1 ? "score" : "scores"}
+              </span>
+            ) : undefined
+          }
+          open={openSections.has("outcomes")}
+          onToggle={() => toggleSection("outcomes")}
+        >
+          {outcomeRows.length === 0 ? (
+            <p
+              className="text-xs text-muted-foreground"
+              data-testid="text-physio-review-outcomes-empty"
+            >
+              No outcome scores recorded for this episode yet.
+            </p>
+          ) : (
+            <div
+              className="overflow-x-auto"
+              data-testid="table-physio-review-outcomes"
+            >
+              <table className="w-full text-xs">
+                <thead>
+                  <tr className="border-b text-left text-muted-foreground">
+                    <th className="py-1 pr-3 font-medium">Score</th>
+                    <th className="py-1 pr-3 font-medium">Initial</th>
+                    <th className="py-1 pr-3 font-medium">Current</th>
+                    <th className="py-1 font-medium">Change</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {outcomeRows.map((row) => (
+                    <tr
+                      key={row.scoreName}
+                      className="border-b last:border-b-0"
+                      data-testid={`row-physio-review-outcome-${row.scoreName}`}
+                    >
+                      <td className="py-1.5 pr-3 font-medium">{row.scoreName}</td>
+                      <td className="py-1.5 pr-3">
+                        {row.initial?.rawScore != null
+                          ? `${row.initial.rawScore} (${new Date(row.initial.date).toLocaleDateString()})`
+                          : "—"}
+                      </td>
+                      <td className="py-1.5 pr-3">
+                        {row.current?.rawScore != null
+                          ? `${row.current.rawScore} (${new Date(row.current.date).toLocaleDateString()})`
+                          : "—"}
+                      </td>
+                      <td className="py-1.5">
+                        {row.delta == null ? (
+                          "—"
+                        ) : (
+                          <span
+                            className={
+                              row.delta > 0
+                                ? "text-emerald-700"
+                                : row.delta < 0
+                                  ? "text-red-700"
+                                  : "text-muted-foreground"
+                            }
+                          >
+                            {row.delta > 0 ? "+" : ""}
+                            {row.delta}
+                          </span>
+                        )}
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          )}
+        </Section>
+
+        <Section
+          id="goals"
+          title="Goals review"
+          open={openSections.has("goals")}
+          onToggle={() => toggleSection("goals")}
+        >
           <div>
-            <Label>Goals progress</Label>
+            <Label>Goals achieved (one per line)</Label>
+            <Textarea
+              rows={2}
+              value={goalsAchievedText}
+              onChange={(e) => setGoalsAchievedText(e.target.value)}
+              placeholder="Short/long-term goals the patient has met."
+              data-testid="textarea-physio-review-goals-achieved"
+            />
+          </div>
+          <div>
+            <Label>Goals partially achieved (one per line)</Label>
+            <Textarea
+              rows={2}
+              value={goalsPartialText}
+              onChange={(e) => setGoalsPartialText(e.target.value)}
+              placeholder="Goals showing progress but not yet met."
+              data-testid="textarea-physio-review-goals-partial"
+            />
+          </div>
+          <div>
+            <Label>Goals not achieved (one per line)</Label>
+            <Textarea
+              rows={2}
+              value={goalsNotAchievedText}
+              onChange={(e) => setGoalsNotAchievedText(e.target.value)}
+              placeholder="Goals with no measurable progress."
+              data-testid="textarea-physio-review-goals-not"
+            />
+          </div>
+          <div>
+            <Label>Goals notes</Label>
             <Textarea
               rows={2}
               value={goalsReviewNotes}
               onChange={(e) => setGoalsReviewNotes(e.target.value)}
-              placeholder="Which short/long-term goals are achieved or partial"
+              placeholder="Additional context on goal progress."
               data-testid="textarea-physio-review-goals"
             />
           </div>
