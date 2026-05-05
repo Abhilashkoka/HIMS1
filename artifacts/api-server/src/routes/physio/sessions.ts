@@ -33,6 +33,7 @@ import { ensurePhysioTables } from "../../services/physio/bootstrap";
 import { branchScopeWhere, resolveRequestBranchScope } from "../../lib/branch-scope";
 import { getPhysioSettings } from "../../services/physio/settings";
 import { recordPhysioEvent } from "../../services/physio/notificationTypes";
+import { isNotificationMuted } from "../../services/physio/snoozes";
 import { patientsTable } from "@workspace/db";
 import {
   applyPackageToSession,
@@ -236,6 +237,23 @@ async function maybeNotifyLateArrival(args: {
       // No therapist to notify — the appointment doesn't have one
       // yet. Skipping silently keeps the audit log honest (no row
       // claiming we tried to notify "?").
+      return;
+    }
+    // Task #1202 — per-therapist opt-out. The org-level
+    // `physioLateArrivalNotifyEnabled` toggle silences this nudge for
+    // everyone; this check additionally lets an individual physio
+    // mute just `physio_late_arrival` from their personal Notification
+    // preferences without forcing the admin to disable it org-wide.
+    // Skipping here (before `recordPhysioEvent`) means no audit row is
+    // written when the therapist has opted out — matching the
+    // semantics of the org-level gate above.
+    if (
+      await isNotificationMuted({
+        orgId: args.orgId,
+        physioId: args.physioId,
+        notificationType: "physio_late_arrival",
+      })
+    ) {
       return;
     }
     const [pat] = await db

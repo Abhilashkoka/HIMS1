@@ -966,6 +966,55 @@ export default function PhysioSettings() {
                 data-testid="switch-physio-mute-review-due"
               />
             </Row>
+            {/*
+              Task #1202 — per-therapist opt-out for the late-arrival
+              ping that Task #1146's org-wide admin toggle introduced.
+              This row only silences the nudge for the signed-in
+              physio; the org admin's master switch on the Module
+              settings page still gates whether the alert fires for
+              anyone at all.
+            */}
+            <Row
+              label="Mute late-arrival alerts"
+              hint="When on, you stop receiving the in-app + WhatsApp ping that fires when one of your patients checks in past the late grace window. The org-wide admin toggle still applies — turning this off here re-enables the alert only when the admin has it on."
+              testid="row-physio-mute-late-arrival"
+            >
+              <Switch
+                checked={mutedTypes.includes("physio_late_arrival")}
+                disabled={
+                  !mutedLoaded ||
+                  mutingType === "physio_late_arrival" ||
+                  !settings.physioModuleEnabled
+                }
+                onCheckedChange={async (v) => {
+                  const prev = mutedTypes;
+                  const next = v
+                    ? Array.from(new Set([...prev, "physio_late_arrival"]))
+                    : prev.filter((t) => t !== "physio_late_arrival");
+                  setMutedTypes(next);
+                  setMutingType("physio_late_arrival");
+                  try {
+                    const r = await physioNotificationsApi.setPreferences(next);
+                    setMutedTypes(r.mutedTypes);
+                    toast({
+                      title: v
+                        ? "Late-arrival alerts muted"
+                        : "Late-arrival alerts un-muted",
+                    });
+                  } catch (err) {
+                    setMutedTypes(prev);
+                    toast({
+                      title: "Could not save preference",
+                      description: (err as Error).message,
+                      variant: "destructive",
+                    });
+                  } finally {
+                    setMutingType(null);
+                  }
+                }}
+                data-testid="switch-physio-mute-late-arrival"
+              />
+            </Row>
           </Section>
 
           {/* ── Notification templates ───────────────────────────── */}

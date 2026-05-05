@@ -27,6 +27,7 @@ import { sql } from "drizzle-orm";
 
 import { ensurePhysioTables } from "../services/physio/bootstrap";
 import { updatePhysioSettings } from "../services/physio/settings";
+import { setNotificationMute } from "../services/physio/snoozes";
 
 const JWT_SECRET = process.env["SESSION_SECRET"] || "fallback-dev-secret";
 const TAG = `1126${process.pid}`;
@@ -357,6 +358,77 @@ describe("Task #1126 — late-arrival therapist notification", () => {
     expect(r2.body.attendanceStatus).toBe("late");
     const notifs = await fetchLateArrivalNotifs(appt2);
     expect(notifs.length).toBe(3);
+  });
+
+  it("does not enqueue when the assigned therapist has personally muted physio_late_arrival (Task #1202)", async () => {
+    // Org-wide toggle is ON via beforeEach; only the per-physio mute
+    // for this therapist should silence the ping. Other therapists in
+    // the same org continue to receive late-arrival alerts.
+    await setNotificationMute({
+      orgId: ORG_ID,
+      physioId: DOCTOR_ID,
+      notificationType: "physio_late_arrival",
+      muted: true,
+    });
+    try {
+      const epId = await createEpisode();
+      const today = new Date().toISOString().slice(0, 10);
+      const apptId = await createAppointment({
+        episodeId: epId,
+        date: today,
+        startTime: "13:00:00",
+      });
+      const res = await request()
+        .post("/api/physio/sessions")
+        .set("Authorization", `Bearer ${token}`)
+        .send({
+          episodeId: epId,
+          sessionDate: today,
+          sessionTime: "13:25",
+          attendanceStatus: "present",
+        });
+      expect(res.status).toBe(201);
+      // Auto-promote still happens — the mute only suppresses comms,
+      // not the clinical state change.
+      expect(res.body.attendanceStatus).toBe("late");
+      expect(await fetchLateArrivalNotifs(apptId)).toEqual([]);
+
+      // Un-mute and confirm the next late check-in resumes the ping.
+      await setNotificationMute({
+        orgId: ORG_ID,
+        physioId: DOCTOR_ID,
+        notificationType: "physio_late_arrival",
+        muted: false,
+      });
+      const ep2 = await createEpisode();
+      const appt2 = await createAppointment({
+        episodeId: ep2,
+        date: today,
+        startTime: "15:00:00",
+      });
+      const res2 = await request()
+        .post("/api/physio/sessions")
+        .set("Authorization", `Bearer ${token}`)
+        .send({
+          episodeId: ep2,
+          sessionDate: today,
+          sessionTime: "15:25",
+          attendanceStatus: "present",
+        });
+      expect(res2.status).toBe(201);
+      expect(res2.body.attendanceStatus).toBe("late");
+      expect((await fetchLateArrivalNotifs(appt2)).length).toBe(2);
+    } finally {
+      // Belt-and-braces cleanup so a failure mid-test doesn't leak the
+      // mute row into the next test's beforeEach (which clears
+      // notifications_log + appointments but not the mutes table).
+      await setNotificationMute({
+        orgId: ORG_ID,
+        physioId: DOCTOR_ID,
+        notificationType: "physio_late_arrival",
+        muted: false,
+      });
+    }
   });
 
   it("PUT re-evaluation enqueues a notification when the edit flips present → late, but not when it flips late → present", async () => {
