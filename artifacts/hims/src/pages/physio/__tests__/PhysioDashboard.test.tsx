@@ -29,6 +29,7 @@ const { api } = vi.hoisted(() => ({
     reportSummary: vi.fn(),
     listAppointments: vi.fn(),
     upcomingReviews: vi.fn(),
+    listOverdueReviews: vi.fn(),
   },
 }));
 vi.mock("@/lib/physio-api", () => ({
@@ -85,6 +86,10 @@ beforeEach(() => {
   api.queueReferrals.mockResolvedValue({ referrals: [] });
   api.reportSummary.mockResolvedValue(SUMMARY);
   api.upcomingReviews.mockResolvedValue({ reviews: [] });
+  // Default to "no overdue reviews" so existing late-checkin tests
+  // can keep their original assumptions; the Task #1158 block below
+  // overrides this on the cases that exercise the new widget.
+  api.listOverdueReviews.mockResolvedValue({ reviews: [], count: 0, physioId: 7 });
   api.listAppointments.mockResolvedValue({
     appointments: [
       // Two late check-ins (different therapists/times) plus one
@@ -322,6 +327,129 @@ describe("Task #1120: <PhysioDashboard /> — next reviews due widget", () => {
         screen.getByTestId("text-physio-dashboard-upcoming-reviews-empty"),
       ).toBeInTheDocument();
     });
+    expect(screen.getByTestId("kpi-physio-dashboard-attendance")).toBeInTheDocument();
+  });
+});
+
+describe("Task #1158: <PhysioDashboard /> — overdue reviews caseload card", () => {
+  it("requests the caller's own overdue reviews (physioId='me')", async () => {
+    render(<PhysioDashboard />);
+
+    await waitFor(() => {
+      expect(api.listOverdueReviews).toHaveBeenCalled();
+    });
+    expect(api.listOverdueReviews).toHaveBeenCalledWith("me");
+  });
+
+  it("lists every overdue review with episode, patient, days-overdue and a deep link", async () => {
+    api.listOverdueReviews.mockResolvedValue({
+      reviews: [
+        {
+          id: 901,
+          orgId: 1,
+          episodeId: 5001,
+          patientId: 701,
+          scheduledDate: "2026-04-28",
+          daysOverdue: 7,
+          primaryPhysioId: 7,
+          episodeNumber: "EP-2026-0001",
+          branchId: null,
+          patientFirstName: "Asha",
+          patientLastName: "Verma",
+        },
+        {
+          id: 902,
+          orgId: 1,
+          episodeId: 5002,
+          patientId: 702,
+          scheduledDate: "2026-05-05",
+          daysOverdue: 0,
+          primaryPhysioId: 7,
+          episodeNumber: null,
+          branchId: null,
+          patientFirstName: null,
+          patientLastName: null,
+        },
+      ],
+      count: 2,
+      physioId: 7,
+    });
+
+    render(<PhysioDashboard />);
+
+    const count = await screen.findByTestId(
+      "text-physio-dashboard-overdue-reviews-count",
+    );
+    expect(count.textContent).toContain("2 overdue reviews on your caseload");
+
+    const list = await screen.findByTestId(
+      "list-physio-dashboard-overdue-reviews",
+    );
+    expect(list).toBeInTheDocument();
+
+    const rowOne = screen.getByTestId("row-physio-dashboard-overdue-review-901");
+    expect(rowOne.textContent).toContain("EP-2026-0001");
+    expect(rowOne.textContent).toContain("Asha Verma");
+    expect(rowOne.textContent).toContain("Scheduled 2026-04-28");
+    expect(
+      screen.getByTestId("badge-physio-dashboard-overdue-review-901").textContent,
+    ).toContain("7 days overdue");
+
+    // The "Open" link goes to the episode's Progress tab (?tab=reviews)
+    // — one click takes the clinician straight to where they record
+    // the review, not just the episode summary. Wouter's <Link>
+    // wraps the inner anchor and stamps `href` on the wrapper, so
+    // the test inspects whichever element actually carries it.
+    const openLink = screen.getByTestId(
+      "link-physio-dashboard-overdue-review-901",
+    );
+    const linkHref =
+      openLink.getAttribute("href") ??
+      openLink.parentElement?.getAttribute("href");
+    expect(linkHref).toBe("/physio/episodes/5001?tab=reviews");
+
+    // Row with no episode number / no patient name falls back to
+    // "Episode #<id>" / "Patient #<id>" so the row is still actionable
+    // even when the upstream record is incomplete.
+    const rowTwo = screen.getByTestId("row-physio-dashboard-overdue-review-902");
+    expect(rowTwo.textContent).toContain("Episode #5002");
+    expect(rowTwo.textContent).toContain("Patient #702");
+    expect(
+      screen.getByTestId("badge-physio-dashboard-overdue-review-902").textContent,
+    ).toContain("Due today");
+  });
+
+  it("shows an empty state when no reviews are overdue on the caseload", async () => {
+    api.listOverdueReviews.mockResolvedValue({
+      reviews: [],
+      count: 0,
+      physioId: 7,
+    });
+    render(<PhysioDashboard />);
+
+    await waitFor(() => {
+      expect(
+        screen.getByTestId("text-physio-dashboard-overdue-reviews-empty"),
+      ).toBeInTheDocument();
+    });
+    expect(
+      screen.getByTestId("text-physio-dashboard-overdue-reviews-count").textContent,
+    ).toContain("All caught up");
+  });
+
+  it("still renders the rest of the dashboard if the overdue-reviews fetch fails", async () => {
+    api.listOverdueReviews.mockRejectedValue(new Error("boom"));
+    render(<PhysioDashboard />);
+
+    // The card still renders with its empty state instead of crashing
+    // the page or surfacing the raw error to the clinician.
+    await waitFor(() => {
+      expect(
+        screen.getByTestId("text-physio-dashboard-overdue-reviews-empty"),
+      ).toBeInTheDocument();
+    });
+    // And the rest of the dashboard (referrals card, KPI tiles)
+    // continues to mount.
     expect(screen.getByTestId("kpi-physio-dashboard-attendance")).toBeInTheDocument();
   });
 });

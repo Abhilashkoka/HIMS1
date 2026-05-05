@@ -353,6 +353,24 @@ export const physioApi = {
     jsonOrThrow<{ reviews: PhysioUpcomingReview[] }>(
       await authFetch(`/api/physio/reviews/upcoming?limit=${limit}`),
     ),
+  /**
+   * Task #1158 — list every overdue physio review for a clinician's
+   * caseload. The default `physioId=me` matches the JWT user; pass
+   * `"all"` to opt into the org-wide view (managers / coordinators).
+   *
+   * Complementary to `upcomingReviews`: this returns only the strictly
+   * overdue rows (the J4 cron set), with org/branch scope, used by the
+   * dashboard "Reviews due" triage card that deep-links into each
+   * episode's Progress tab.
+   */
+  listOverdueReviews: async (
+    physioId: number | "me" | "all" = "me",
+  ) =>
+    jsonOrThrow<PhysioOverdueReviewList>(
+      await authFetch(
+        `/api/physio/reviews/overdue?physioId=${encodeURIComponent(String(physioId))}`,
+      ),
+    ),
 
   // ── Phase 6 — HEP ─────────────────────────────────────────────
   listHeps: async (episodeId: number) =>
@@ -1159,6 +1177,33 @@ export interface PhysioReportAiWeekly {
 export type ReviewTrajectory = "improving" | "static" | "deteriorating" | "mixed";
 export type ReviewDecision = "continue" | "modify_plan" | "discharge" | "refer_back";
 export type ReviewStatus = "pending" | "completed";
+
+/**
+ * Task #1158 — one row per overdue physio review surfaced by
+ * `GET /api/physio/reviews/overdue`. The row is intentionally narrow
+ * (no clinical scoring fields) because the dashboard widget only
+ * needs enough info to identify the patient/episode and link to the
+ * episode's Progress tab — fetching the full `PhysioProgressReview`
+ * shape happens once the clinician opens the review.
+ */
+export interface PhysioOverdueReview {
+  id: number;
+  orgId: number;
+  episodeId: number;
+  patientId: number;
+  scheduledDate: string;
+  daysOverdue: number;
+  primaryPhysioId: number | null;
+  episodeNumber: string | null;
+  branchId: number | null;
+  patientFirstName: string | null;
+  patientLastName: string | null;
+}
+export interface PhysioOverdueReviewList {
+  reviews: PhysioOverdueReview[];
+  count: number;
+  physioId: number | null;
+}
 export interface PhysioProgressReview {
   id: number;
   orgId: number;

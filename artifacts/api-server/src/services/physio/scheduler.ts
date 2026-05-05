@@ -484,6 +484,122 @@ async function runHepComplianceCheck(orgId: number): Promise<void> {
   });
 }
 
+/**
+ * Shared SELECT for "every overdue physio review in this org".
+ *
+ * Used by:
+ *   - J4 (`runReviewDueCheck`) below to decide who to notify, and
+ *   - `GET /api/physio/reviews/overdue` (Task #1158) so the physio
+ *     dashboard can show clinicians the same set the cron is acting
+ *     on, minus already-completed reviews.
+ *
+ * The "minus already-completed" guarantee comes for free: the SELECT
+ * filters on `review_status = 'pending'` and the POST handler
+ * (`routes/physio/reviews.ts`) DELETEs the pending placeholder the
+ * moment the actual review row is inserted. So as soon as a clinician
+ * completes a review from the widget, the next refresh drops it from
+ * the list.
+ *
+ * Optional filters layer on top of the J4 baseline so the HTTP route
+ * can scope to a single physio and/or branch without duplicating the
+ * core query:
+ *   • `physioId`  — only reviews where the episode's primary physio
+ *     matches; the route maps `physioId=me` to the JWT userId.
+ *   • `branchIds` — restrict to episodes in the caller's branch
+ *     scope. `null` means no branch restriction (org admin / all-
+ *     branches users); an empty array means "deny all" so a user
+ *     with no branch grants gets an empty list rather than every
+ *     org's worth of reviews.
+ *   • `limit`     — defaults to the J4 cap of 200 so the widget never
+ *     accidentally pulls a runaway result set.
+ *
+ * Returns one row per overdue pending review (each episode currently
+ * has at most one pending placeholder — see the POST handler — so
+ * this naturally gives one row per episode).
+ */
+export interface OverdueReviewRow {
+  id: number;
+  orgId: number;
+  episodeId: number;
+  patientId: number;
+  scheduledDate: string;
+  daysOverdue: number;
+  primaryPhysioId: number | null;
+  episodeNumber: string | null;
+  branchId: number | null;
+  patientFirstName: string | null;
+  patientLastName: string | null;
+}
+
+export async function selectOverdueReviewsForOrg(
+  orgId: number,
+  opts: {
+    physioId?: number | null;
+    branchIds?: number[] | null;
+    limit?: number;
+  } = {},
+): Promise<OverdueReviewRow[]> {
+  const limit = Math.max(1, Math.min(500, opts.limit ?? 200));
+  const physioFilter =
+    opts.physioId != null
+      ? sql`AND e.primary_physio_id = ${opts.physioId}`
+      : sql``;
+  let branchFilter = sql``;
+  if (Array.isArray(opts.branchIds)) {
+    if (opts.branchIds.length === 0) {
+      branchFilter = sql`AND FALSE`;
+    } else {
+      branchFilter = sql`AND e.branch_id = ANY(ARRAY[${sql.join(
+        opts.branchIds.map((b) => sql`${b}`),
+        sql`, `,
+      )}]::int[])`;
+    }
+  }
+  const r = await db.execute(sql`
+    SELECT r.id,
+           r.org_id,
+           r.episode_id,
+           r.patient_id,
+           r.scheduled_date::text AS scheduled_date,
+           e.primary_physio_id,
+           e.episode_number,
+           e.branch_id,
+           p.first_name AS patient_first_name,
+           p.last_name  AS patient_last_name,
+           (CURRENT_DATE - r.scheduled_date)::int AS days_overdue
+    FROM physio_progress_reviews r
+    JOIN physio_care_episodes e ON e.id = r.episode_id
+    LEFT JOIN patients p ON p.id = r.patient_id
+    WHERE r.org_id = ${orgId}
+      AND r.review_status = 'pending'
+      AND r.scheduled_date <= CURRENT_DATE
+      ${physioFilter}
+      ${branchFilter}
+    ORDER BY r.scheduled_date ASC, r.id ASC
+    LIMIT ${limit}
+  `);
+  const rows = (r as { rows?: any[] }).rows ?? [];
+  return rows.map((row) => ({
+    id: Number(row.id),
+    orgId: Number(row.org_id),
+    episodeId: Number(row.episode_id),
+    patientId: Number(row.patient_id),
+    scheduledDate: String(row.scheduled_date),
+    daysOverdue: Math.max(0, Number(row.days_overdue ?? 0)),
+    primaryPhysioId:
+      row.primary_physio_id == null ? null : Number(row.primary_physio_id),
+    episodeNumber:
+      typeof row.episode_number === "string" && row.episode_number.length > 0
+        ? row.episode_number
+        : null,
+    branchId: row.branch_id == null ? null : Number(row.branch_id),
+    patientFirstName:
+      typeof row.patient_first_name === "string" ? row.patient_first_name : null,
+    patientLastName:
+      typeof row.patient_last_name === "string" ? row.patient_last_name : null,
+  }));
+}
+
 // ── J4 — Review-due daily check (Task #1119) ─────────────────────
 //
 // Spec §9 J4 + Task #1119 closure: scan `physio_progress_reviews`
@@ -505,42 +621,24 @@ async function runHepComplianceCheck(orgId: number): Promise<void> {
 // detail so both the in-app bell and the email dispatcher can render
 // a clinician-friendly nudge instead of a generic "review due".
 async function runReviewDueCheck(orgId: number): Promise<void> {
-  const r = await db.execute(sql`
-    SELECT r.id,
-           r.org_id,
-           r.episode_id,
-           r.scheduled_date,
-           e.primary_physio_id,
-           e.episode_number,
-           (CURRENT_DATE - r.scheduled_date)::int AS days_overdue
-    FROM physio_progress_reviews r
-    JOIN physio_care_episodes e ON e.id = r.episode_id
-    WHERE r.org_id = ${orgId}
-      AND r.review_status = 'pending'
-      AND r.scheduled_date <= CURRENT_DATE
-    LIMIT 200
-  `);
-  const rows = (r as { rows?: any[] }).rows ?? [];
+  const rows = await selectOverdueReviewsForOrg(orgId);
   let notified = 0;
   let skippedAlreadySent = 0;
   let skippedNoPhysio = 0;
   for (const row of rows) {
-    const physioId = row.primary_physio_id ?? null;
+    const physioId = row.primaryPhysioId;
     if (physioId == null) {
       // No assigned physio — nothing to notify. Track separately so
       // the audit row makes the gap visible for ops.
       skippedNoPhysio += 1;
       continue;
     }
-    if (await alreadyReviewDueToday(orgId, Number(row.episode_id))) {
+    if (await alreadyReviewDueToday(orgId, row.episodeId)) {
       skippedAlreadySent += 1;
       continue;
     }
-    const daysOverdue = Math.max(0, Number(row.days_overdue ?? 0));
-    const episodeLabel =
-      (typeof row.episode_number === "string" && row.episode_number.length > 0
-        ? row.episode_number
-        : null) ?? `Episode #${row.episode_id}`;
+    const daysOverdue = row.daysOverdue;
+    const episodeLabel = row.episodeNumber ?? `Episode #${row.episodeId}`;
     const detail =
       daysOverdue === 0
         ? `Progress review for ${episodeLabel} is due today.`
@@ -549,14 +647,14 @@ async function runReviewDueCheck(orgId: number): Promise<void> {
           } overdue.`;
     await recordPhysioEvent("physio_review_due", {
       orgId,
-      episodeId: row.episode_id ?? null,
+      episodeId: row.episodeId,
       recipientId: physioId,
       message: detail,
       payload: {
         detail,
         daysOverdue,
         episodeNumber: episodeLabel,
-        link: buildPhysioEpisodeReviewsUrl(Number(row.episode_id)),
+        link: buildPhysioEpisodeReviewsUrl(row.episodeId),
       },
     });
     notified += 1;

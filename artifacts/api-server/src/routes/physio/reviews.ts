@@ -26,6 +26,7 @@ import { requireRbac } from "../../middleware/require-permission";
 import { ensurePhysioTables } from "../../services/physio/bootstrap";
 import { branchScopeWhere, resolveRequestBranchScope } from "../../lib/branch-scope";
 import { getPhysioSettings } from "../../services/physio/settings";
+import { selectOverdueReviewsForOrg } from "../../services/physio/scheduler";
 
 const router = Router();
 
@@ -379,6 +380,77 @@ router.post(
     } catch (err) {
       req.log?.error?.({ err }, "physio review create failed");
       res.status(500).json({ code: "PHYSIO_REVIEW_CREATE_FAILED" });
+    }
+  },
+);
+
+/**
+ * Task #1158 — "My overdue reviews" caseload list.
+ *
+ * Returns the same set the J4 cron iterates each morning
+ * (`physio_progress_reviews` rows where `review_status = 'pending'
+ * AND scheduled_date <= CURRENT_DATE`), minus already-completed
+ * reviews — the SELECT only matches `pending` rows, and the POST
+ * handler DELETEs the pending placeholder the moment a review is
+ * actually completed, so a clinician completing one item from this
+ * list will see it disappear on the next refresh.
+ *
+ * Filtering:
+ *   - `physioId=me` (default) → scope to the JWT userId so a
+ *     clinician opening the widget sees only their own caseload.
+ *   - `physioId=<n>` → arbitrary physio id. Still scoped by the
+ *     caller's org_id and branch scope so RBAC and tenant isolation
+ *     remain in force; a manager looking at someone else's overdue
+ *     list cannot see another org or another branch's data.
+ *
+ * Branch scoping piggybacks on `resolveRequestBranchScope` (same
+ * helper used by `loadVisibleEpisode`) so a single-branch user only
+ * sees overdue reviews for episodes in their branch.
+ *
+ * Mounted BEFORE `GET /physio/reviews/:id` so the literal `/overdue`
+ * does not get tested against the numeric-id guard first.
+ */
+router.get(
+  "/physio/reviews/overdue",
+  requireAuth,
+  requireRbac("physio", "physio_assessments", null, "view"),
+  async (req, res) => {
+    try {
+      await ensurePhysioTables();
+      const orgId = getOrgId(req);
+      const scope = resolveRequestBranchScope(req);
+      const rawPhysio = String(req.query.physioId ?? "me");
+      let physioId: number | null = null;
+      if (rawPhysio === "" || rawPhysio === "me") {
+        const me = Number((req as any).user?.userId);
+        if (!Number.isFinite(me) || me <= 0) {
+          res.status(400).json({ code: "INVALID_PHYSIO_ID" });
+          return;
+        }
+        physioId = me;
+      } else if (rawPhysio === "all") {
+        // Explicit opt-out for managers viewing the org-wide picture.
+        physioId = null;
+      } else {
+        const n = Number(rawPhysio);
+        if (!Number.isFinite(n) || n <= 0) {
+          res.status(400).json({ code: "INVALID_PHYSIO_ID" });
+          return;
+        }
+        physioId = n;
+      }
+      const reviews = await selectOverdueReviewsForOrg(orgId, {
+        physioId,
+        branchIds: scope,
+      });
+      res.json({
+        reviews,
+        count: reviews.length,
+        physioId,
+      });
+    } catch (err) {
+      req.log?.error?.({ err }, "physio reviews overdue list failed");
+      res.status(500).json({ code: "PHYSIO_REVIEWS_OVERDUE_FAILED" });
     }
   },
 );

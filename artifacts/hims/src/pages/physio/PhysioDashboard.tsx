@@ -1,9 +1,18 @@
 import { useEffect, useMemo, useState } from "react";
 import { Link } from "wouter";
-import { Activity, ClipboardList, Folder, ArrowRight, BarChart3, Clock, CalendarClock } from "lucide-react";
+import {
+  Activity,
+  ClipboardList,
+  Folder,
+  ArrowRight,
+  BarChart3,
+  Clock,
+  CalendarClock,
+} from "lucide-react";
 import {
   physioApi,
   type PhysioAppointment,
+  type PhysioOverdueReview,
   type PhysioReferral,
   type PhysioReportSummary,
   type PhysioUpcomingReview,
@@ -30,6 +39,7 @@ export default function PhysioDashboard() {
   const [summary, setSummary] = useState<PhysioReportSummary | null>(null);
   const [todaysAppts, setTodaysAppts] = useState<PhysioAppointment[]>([]);
   const [upcomingReviews, setUpcomingReviews] = useState<PhysioUpcomingReview[]>([]);
+  const [overdueReviews, setOverdueReviews] = useState<PhysioOverdueReview[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [showLate, setShowLate] = useState(false);
@@ -46,11 +56,16 @@ export default function PhysioDashboard() {
         // reviews across the clinician's caseload for the "Next reviews
         // due" widget. Same `allSettled` shape so a failure here can
         // never blank the rest of the dashboard.
-        const [r, sRes, aRes, rvRes] = await Promise.allSettled([
+        // Task #1158 — and pull the caller's overdue progress reviews
+        // so a clinician returning from leave can also triage the
+        // whole overdue batch from a dedicated card instead of
+        // clicking through individual J4 emails.
+        const [r, sRes, aRes, rvRes, oRes] = await Promise.allSettled([
           physioApi.queueReferrals(),
           physioApi.reportSummary(),
           physioApi.listAppointments({ from: today, to: today, limit: 500 }),
           physioApi.upcomingReviews(10),
+          physioApi.listOverdueReviews("me"),
         ]);
         if (cancelled) return;
         if (r.status === "fulfilled") setQueue(r.value.referrals);
@@ -58,6 +73,7 @@ export default function PhysioDashboard() {
         if (sRes.status === "fulfilled") setSummary(sRes.value);
         if (aRes.status === "fulfilled") setTodaysAppts(aRes.value.appointments);
         if (rvRes.status === "fulfilled") setUpcomingReviews(rvRes.value.reviews);
+        if (oRes.status === "fulfilled") setOverdueReviews(oRes.value.reviews);
       } finally {
         if (!cancelled) setLoading(false);
       }
@@ -214,6 +230,8 @@ export default function PhysioDashboard() {
       </div>
 
       <UpcomingReviewsCard reviews={upcomingReviews} today={today} loading={loading} />
+
+      <OverdueReviewsCard reviews={overdueReviews} loading={loading} />
 
       <div className="rounded-md border bg-card">
         <div className="px-4 py-3 border-b flex items-center justify-between">
@@ -419,6 +437,114 @@ function UpcomingReviewsCard({
                   <a
                     className="text-xs text-emerald-700 hover:underline"
                     data-testid={`link-physio-dashboard-upcoming-review-${r.id}`}
+                  >
+                    Open
+                  </a>
+                </Link>
+              </li>
+            );
+          })}
+        </ul>
+      )}
+    </div>
+  );
+}
+
+/**
+ * Task #1158 — "Reviews due" caseload card.
+ *
+ * Lists every overdue progress review the J4 cron is currently
+ * pinging this clinician about. Each row deep-links into the
+ * episode's Progress tab (`?tab=reviews`) so a single click takes
+ * the physio straight to the place where they can record the review.
+ *
+ * Sits underneath the Task #1120 "Next reviews due" widget, which
+ * looks at a broader horizon (overdue + today + upcoming, capped at
+ * N rows). This card is the dedicated batch-triage view for strictly
+ * overdue work, with its own deep-link target (the Progress tab).
+ *
+ * Empty state intentionally celebrates "all clear" — a busy
+ * clinician should be able to glance at the dashboard and know
+ * whether any catch-up work is waiting without having to read the
+ * row count.
+ */
+function OverdueReviewsCard({
+  reviews,
+  loading,
+}: {
+  reviews: PhysioOverdueReview[];
+  loading: boolean;
+}) {
+  const count = reviews.length;
+  return (
+    <div
+      className="rounded-md border bg-card mb-6"
+      data-testid="card-physio-dashboard-overdue-reviews"
+    >
+      <div className="px-4 py-3 border-b flex items-center gap-2">
+        <CalendarClock className="h-4 w-4 text-emerald-700" />
+        <h2 className="text-sm font-medium">Reviews due</h2>
+        <span
+          className="text-xs text-muted-foreground"
+          data-testid="text-physio-dashboard-overdue-reviews-count"
+        >
+          {loading
+            ? "Loading…"
+            : count === 0
+            ? "All caught up"
+            : `${count} overdue review${count === 1 ? "" : "s"} on your caseload`}
+        </span>
+      </div>
+      {loading ? (
+        <div className="p-6 text-sm text-muted-foreground">Loading…</div>
+      ) : count === 0 ? (
+        <div
+          className="p-6 text-sm text-muted-foreground"
+          data-testid="text-physio-dashboard-overdue-reviews-empty"
+        >
+          No progress reviews are overdue on your caseload right now.
+        </div>
+      ) : (
+        <ul
+          className="divide-y"
+          data-testid="list-physio-dashboard-overdue-reviews"
+        >
+          {reviews.map((r) => {
+            const name =
+              [r.patientFirstName, r.patientLastName]
+                .filter((s): s is string => !!s && s.length > 0)
+                .join(" ") || `Patient #${r.patientId}`;
+            const episode = r.episodeNumber ?? `Episode #${r.episodeId}`;
+            const overdueLabel =
+              r.daysOverdue === 0
+                ? "Due today"
+                : `${r.daysOverdue} day${r.daysOverdue === 1 ? "" : "s"} overdue`;
+            return (
+              <li
+                key={r.id}
+                className="px-4 py-2 flex items-center gap-3"
+                data-testid={`row-physio-dashboard-overdue-review-${r.id}`}
+              >
+                <span className="font-mono text-xs">{episode}</span>
+                <span className="text-sm">{name}</span>
+                <span className="ml-auto text-xs text-muted-foreground">
+                  Scheduled {r.scheduledDate}
+                </span>
+                <span
+                  className={
+                    "px-2 py-0.5 rounded text-xs " +
+                    (r.daysOverdue === 0
+                      ? "bg-emerald-100 text-emerald-800"
+                      : "bg-amber-100 text-amber-800")
+                  }
+                  data-testid={`badge-physio-dashboard-overdue-review-${r.id}`}
+                >
+                  {overdueLabel}
+                </span>
+                <Link href={`/physio/episodes/${r.episodeId}?tab=reviews`}>
+                  <a
+                    className="text-xs text-emerald-700 hover:underline"
+                    data-testid={`link-physio-dashboard-overdue-review-${r.id}`}
                   >
                     Open
                   </a>
