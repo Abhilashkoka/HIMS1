@@ -213,10 +213,10 @@ router.get(
         spanDays <= 14 ? "day" : spanDays <= 120 ? "week" : "month";
       const bucketExpr =
         bucketUnit === "day"
-          ? sql`date_trunc('day', o.measured_at)::date`
+          ? sql`date_trunc('day', o.score_date)::date`
           : bucketUnit === "week"
-            ? sql`date_trunc('week', o.measured_at)::date`
-            : sql`date_trunc('month', o.measured_at)::date`;
+            ? sql`date_trunc('week', o.score_date)::date`
+            : sql`date_trunc('month', o.score_date)::date`;
 
       const [perScore, perBucket] = await Promise.all([
         db.execute(sql`
@@ -228,7 +228,7 @@ router.get(
             COUNT(*) FILTER (WHERE o.mcid_achieved IS TRUE)  AS mcid_count
           FROM physio_outcome_scores o
           JOIN physio_care_episodes e ON e.id = o.episode_id
-          WHERE o.org_id=${org} AND o.measured_at BETWEEN ${from} AND ${to}${branchClause}
+          WHERE o.org_id=${org} AND o.score_date BETWEEN ${from} AND ${to}${branchClause}
           GROUP BY o.score_name
           ORDER BY samples DESC
         `),
@@ -241,7 +241,7 @@ router.get(
             COUNT(*) FILTER (WHERE o.mcid_achieved IS TRUE)  AS mcid_count
           FROM physio_outcome_scores o
           JOIN physio_care_episodes e ON e.id = o.episode_id
-          WHERE o.org_id=${org} AND o.measured_at BETWEEN ${from} AND ${to}${branchClause}
+          WHERE o.org_id=${org} AND o.score_date BETWEEN ${from} AND ${to}${branchClause}
           GROUP BY bucket, o.score_name
           ORDER BY bucket ASC, samples DESC
         `),
