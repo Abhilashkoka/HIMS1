@@ -24,6 +24,14 @@ export interface OutcomeScoreFormProps {
   value: OutcomeScoreEntry[];
   onChange: (entries: OutcomeScoreEntry[]) => void;
   readOnly?: boolean;
+  /**
+   * Restrict the "Add outcome tool" dropdown to the canonical
+   * instrument codes enabled by the org's outcome-score config for
+   * the active specialty. Pass `null`/omit to show every instrument.
+   * Already-recorded entries are always rendered, even if their
+   * instrument is no longer enabled, so historical data isn't hidden.
+   */
+  enabledInstruments?: Set<OutcomeScoreName> | null;
 }
 
 interface QuestionnaireItem {
@@ -370,11 +378,20 @@ function QuestionnaireForm({
   );
 }
 
-export function OutcomeScoreForm({ value, onChange, readOnly }: OutcomeScoreFormProps) {
+export function OutcomeScoreForm({
+  value,
+  onChange,
+  readOnly,
+  enabledInstruments,
+}: OutcomeScoreFormProps) {
   const [addingTool, setAddingTool] = useState<OutcomeScoreName | "">("");
 
   const usedTools = new Set(value.map((e) => e.scoreName));
-  const availableTools = SCORE_TOOLS.filter((t) => !usedTools.has(t.name));
+  const availableTools = SCORE_TOOLS.filter((t) => {
+    if (usedTools.has(t.name)) return false;
+    if (enabledInstruments && !enabledInstruments.has(t.name)) return false;
+    return true;
+  });
 
   const addScore = () => {
     if (!addingTool) return;
@@ -593,6 +610,18 @@ export function OutcomeScoreForm({ value, onChange, readOnly }: OutcomeScoreForm
           </Button>
         </div>
       )}
+      {!readOnly &&
+        availableTools.length === 0 &&
+        enabledInstruments &&
+        enabledInstruments.size === 0 && (
+          <div
+            className="rounded border border-dashed bg-muted/30 px-3 py-2 text-xs text-muted-foreground"
+            data-testid="outcome-no-enabled-instruments"
+          >
+            No outcome instruments are enabled for this specialty. An admin can
+            enable instruments in Physio Settings → Clinical content.
+          </div>
+        )}
     </div>
   );
 }

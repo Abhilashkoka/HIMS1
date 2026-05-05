@@ -1,4 +1,4 @@
-import { useEffect, useState, useCallback } from "react";
+import { useEffect, useMemo, useState, useCallback } from "react";
 import { useParams, useLocation } from "wouter";
 import {
   ArrowLeft,
@@ -22,7 +22,14 @@ import {
   SelectValue,
 } from "@/components/ui/select";
 import { useToast } from "@/hooks/use-toast";
-import { physioApi, type PhysioAssessment } from "@/lib/physio-api";
+import {
+  physioApi,
+  resolveEnabledInstruments,
+  unionEnabledInstruments,
+  type OutcomeScoreName,
+  type PhysioAssessment,
+  type PhysioOutcomeScoreConfig,
+} from "@/lib/physio-api";
 import { PhysioSubNav } from "./components/PhysioSubNav";
 import { AiInsightCard } from "./components/AiInsightCard";
 import { BodyChartCanvas, type PainMarker } from "./components/BodyChartCanvas";
@@ -172,6 +179,47 @@ export default function PhysioInitialAssessment() {
   const [aiDiagnosisSuggestions, setAiDiagnosisSuggestions] = useState<string[]>([]);
   const [aiDiagnosisLabels, setAiDiagnosisLabels] = useState<Record<string, string>>({});
   const [aiMeta, setAiMeta] = useState<{ modelUsed?: string; source?: string; latencyMs?: number }>({});
+
+  // Org-level outcome-score config drives which instruments appear in
+  // the "Add outcome tool" dropdown. Loaded once on mount; missing
+  // settings (e.g. permission denied, network) leave the form fully
+  // unfiltered so the page never breaks the assessor's flow.
+  const [outcomeConfig, setOutcomeConfig] = useState<PhysioOutcomeScoreConfig | null>(null);
+  const [outcomeSpecialty, setOutcomeSpecialty] = useState<string>("");
+
+  useEffect(() => {
+    let cancelled = false;
+    // Use the lightweight clinician-readable endpoint — `getSettings`
+    // requires `physio_settings` view permission which therapists
+    // don't have. On error we leave `outcomeConfig` null so the
+    // dropdown fails open (better to show all instruments than to
+    // silently block clinical work if the network is flaky), but the
+    // happy path still strictly honours the admin config.
+    physioApi
+      .getOutcomeScoreConfig()
+      .then((r) => {
+        if (cancelled) return;
+        setOutcomeConfig(r.physioOutcomeScoreConfig ?? null);
+      })
+      .catch(() => {
+        /* non-fatal — fall back to unfiltered dropdown */
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, []);
+
+  const outcomeSpecialtyKeys = useMemo(
+    () => (outcomeConfig ? Object.keys(outcomeConfig).sort() : []),
+    [outcomeConfig],
+  );
+
+  const enabledInstruments = useMemo<Set<OutcomeScoreName> | null>(() => {
+    if (outcomeSpecialty) {
+      return resolveEnabledInstruments(outcomeConfig, outcomeSpecialty);
+    }
+    return unionEnabledInstruments(outcomeConfig);
+  }, [outcomeConfig, outcomeSpecialty]);
 
   const toggleSection = useCallback((key: SectionKey) => {
     setOpenSections((prev) => {
@@ -788,7 +836,40 @@ export default function PhysioInitialAssessment() {
             ) : undefined
           }
         >
-          <OutcomeScoreForm value={outcomeScores} onChange={setOutcomeScores} readOnly={isReadOnly} />
+          {outcomeSpecialtyKeys.length > 0 && (
+            <div
+              className="flex items-center gap-2 pb-1"
+              data-testid="row-physio-outcome-specialty-filter"
+            >
+              <Label className="text-xs text-muted-foreground">Specialty:</Label>
+              <Select
+                value={outcomeSpecialty || "__all__"}
+                onValueChange={(v) => setOutcomeSpecialty(v === "__all__" ? "" : v)}
+                disabled={isReadOnly}
+              >
+                <SelectTrigger
+                  className="h-8 w-56 text-xs"
+                  data-testid="select-physio-outcome-specialty"
+                >
+                  <SelectValue />
+                </SelectTrigger>
+                <SelectContent>
+                  <SelectItem value="__all__">All enabled instruments</SelectItem>
+                  {outcomeSpecialtyKeys.map((k) => (
+                    <SelectItem key={k} value={k}>
+                      {k.replace(/_/g, " ")}
+                    </SelectItem>
+                  ))}
+                </SelectContent>
+              </Select>
+            </div>
+          )}
+          <OutcomeScoreForm
+            value={outcomeScores}
+            onChange={setOutcomeScores}
+            readOnly={isReadOnly}
+            enabledInstruments={enabledInstruments}
+          />
         </Section>
 
         {/* Clinical Impression */}

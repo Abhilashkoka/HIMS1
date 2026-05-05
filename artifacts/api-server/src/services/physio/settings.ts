@@ -87,14 +87,14 @@ export const DEFAULT_PHYSIO_BILLING_RATES: PhysioBillingRates = {
 export type PhysioOutcomeScoreConfig = Record<string, string[]>;
 
 export const DEFAULT_PHYSIO_OUTCOME_SCORE_CONFIG: PhysioOutcomeScoreConfig = {
-  musculoskeletal: ["NPRS", "Oswestry", "DASH"],
-  orthopaedic: ["NPRS", "KOOS", "HOOS", "DASH"],
-  neurological: ["Berg Balance", "FIM", "NPRS"],
-  cardiopulmonary: ["6MWT", "Borg RPE", "NPRS"],
-  paediatric: ["GMFM", "NPRS"],
-  geriatric: ["Tinetti", "Berg Balance", "NPRS"],
-  sports: ["NPRS", "DASH", "KOOS"],
-  general: ["NPRS"],
+  musculoskeletal: ["NPRS", "ODI", "NDI", "DASH"],
+  orthopaedic: ["NPRS", "KOOS", "HOOS", "OKS", "WOMAC"],
+  neurological: ["BBS", "Barthel", "MAS", "NPRS"],
+  cardiopulmonary: ["NPRS", "PSFS"],
+  paediatric: ["NPRS", "PSFS"],
+  geriatric: ["BBS", "TUG", "Barthel", "NPRS"],
+  sports: ["NPRS", "LEFS", "DASH", "KOOS"],
+  general: ["NPRS", "PSFS"],
 };
 
 export const PHYSIO_NOTIFICATION_TEMPLATE_KEYS = [

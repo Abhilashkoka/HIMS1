@@ -44,12 +44,23 @@ const { api } = vi.hoisted(() => ({
     createOutcome: vi.fn(),
     updateOutcome: vi.fn(),
     deleteOutcome: vi.fn(),
+    getOutcomeScoreConfig: vi.fn(),
     ai: vi.fn(),
   },
 }));
-vi.mock("@/lib/physio-api", () => ({
-  physioApi: api,
-}));
+// Preserve the real helpers (resolveEnabledInstruments,
+// unionEnabledInstruments, INSTRUMENT_ALIASES) so the component
+// can still resolve admin-configured instrument scopes — only
+// the network-facing physioApi is stubbed.
+vi.mock("@/lib/physio-api", async () => {
+  const actual = await vi.importActual<typeof import("@/lib/physio-api")>(
+    "@/lib/physio-api",
+  );
+  return {
+    ...actual,
+    physioApi: api,
+  };
+});
 
 import PhysioOutcomeTracker from "../PhysioOutcomeTracker";
 
@@ -79,6 +90,9 @@ beforeEach(() => {
   for (const fn of Object.values(api)) fn.mockReset();
   api.listOutcomes.mockResolvedValue({ outcomes: [EXISTING_SCORE] });
   api.listPlans.mockResolvedValue({ plans: [] });
+  // No admin-configured restriction by default → every canonical
+  // instrument stays selectable, matching pre-#1086 behaviour.
+  api.getOutcomeScoreConfig.mockResolvedValue({ physioOutcomeScoreConfig: null });
 });
 
 afterEach(() => {

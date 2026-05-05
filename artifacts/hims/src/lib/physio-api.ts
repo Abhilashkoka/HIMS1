@@ -516,6 +516,14 @@ export const physioApi = {
       physioHepPortalEnabled: boolean;
       physioTelePhysioEnabled: boolean;
     }>(await authFetch(`/api/physio/settings/integration-flags`)),
+  // Lightweight outcome-score config — accessible to any authenticated
+  // user. Used by clinical surfaces (Initial Assessment, Outcome
+  // Tracker) to filter the instrument dropdown to admin-enabled
+  // instruments without requiring `physio_settings` view permission.
+  getOutcomeScoreConfig: async () =>
+    jsonOrThrow<{ physioOutcomeScoreConfig: PhysioOutcomeScoreConfig }>(
+      await authFetch(`/api/physio/settings/outcome-score-config`),
+    ),
   // Patch a subset of the physio module settings. The server's PUT body
   // schema is `.strict()` so unknown keys 400. Filter `undefined` out
   // here so an absent field never overwrites an existing value.
@@ -652,6 +660,114 @@ export const PHYSIO_BILLING_RATE_KEYS: (keyof PhysioBillingRates)[] = [
 ];
 
 export type PhysioOutcomeScoreConfig = Record<string, string[]>;
+
+/**
+ * Aliases admins may type into the per-specialty outcome-score config
+ * (free-text). Mapped to the canonical `OutcomeScoreName` codes used
+ * by the assessment + tracker dropdowns so the filter still works
+ * even when admins enter friendly labels like "Oswestry".
+ */
+const INSTRUMENT_ALIASES: Record<string, OutcomeScoreName> = {
+  nprs: "NPRS",
+  "numeric pain rating scale": "NPRS",
+  vas: "NPRS",
+  koos: "KOOS",
+  "knee injury and osteoarthritis outcome score": "KOOS",
+  hoos: "HOOS",
+  "hip disability and osteoarthritis outcome score": "HOOS",
+  oks: "OKS",
+  "oxford knee score": "OKS",
+  dash: "DASH",
+  "disabilities of the arm shoulder and hand": "DASH",
+  "quick dash": "DASH",
+  ndi: "NDI",
+  "neck disability index": "NDI",
+  odi: "ODI",
+  oswestry: "ODI",
+  "oswestry disability index": "ODI",
+  lefs: "LEFS",
+  "lower extremity functional scale": "LEFS",
+  tug: "TUG",
+  "timed up and go": "TUG",
+  bbs: "BBS",
+  "berg balance": "BBS",
+  "berg balance scale": "BBS",
+  womac: "WOMAC",
+  barthel: "Barthel",
+  "barthel index": "Barthel",
+  mas: "MAS",
+  "modified ashworth scale": "MAS",
+  "modified ashworth": "MAS",
+  psfs: "PSFS",
+  "patient specific functional scale": "PSFS",
+  other: "other",
+};
+
+function normaliseInstrument(raw: string): OutcomeScoreName | null {
+  const key = raw.trim().toLowerCase().replace(/[-_/]+/g, " ").replace(/\s+/g, " ");
+  return INSTRUMENT_ALIASES[key] ?? null;
+}
+
+/**
+ * Resolve the set of canonical `OutcomeScoreName` codes enabled for
+ * `specialty` under the org's outcome-score config.
+ *
+ * Returns:
+ *  - `null` when the caller should NOT filter (no config loaded, no
+ *    specialty selected, or the specialty key is missing from the
+ *    config entirely — treated as "unknown, fall back to unfiltered").
+ *  - An empty `Set` when the specialty key is present but explicitly
+ *    has zero enabled instruments — the admin has disabled them all
+ *    and the dropdown must show nothing for this specialty.
+ *  - A non-empty `Set` when at least one canonical instrument is
+ *    enabled.
+ */
+export function resolveEnabledInstruments(
+  config: PhysioOutcomeScoreConfig | null | undefined,
+  specialty: string | null | undefined,
+): Set<OutcomeScoreName> | null {
+  if (!config || !specialty) return null;
+  if (!Object.prototype.hasOwnProperty.call(config, specialty)) return null;
+  const list = config[specialty];
+  if (!Array.isArray(list)) return null;
+  const out = new Set<OutcomeScoreName>();
+  for (const raw of list) {
+    if (typeof raw !== "string") continue;
+    const canonical = normaliseInstrument(raw);
+    if (canonical) out.add(canonical);
+  }
+  return out;
+}
+
+/**
+ * Union of all canonical instruments enabled across every specialty
+ * in the org config. Used as the default narrow when the user has not
+ * picked a specialty filter — anything not enabled in any specialty
+ * is hidden from the dropdown.
+ *
+ * Returns:
+ *  - `null` only when no config is loaded at all (caller falls back
+ *    to unfiltered).
+ *  - An empty `Set` when a config exists but resolves to no canonical
+ *    instruments (admin saved an empty config, or every entry is an
+ *    unrecognised free-text label) — strict deny, NOT a fallback.
+ *  - A non-empty `Set` of every canonical instrument enabled anywhere.
+ */
+export function unionEnabledInstruments(
+  config: PhysioOutcomeScoreConfig | null | undefined,
+): Set<OutcomeScoreName> | null {
+  if (!config) return null;
+  const out = new Set<OutcomeScoreName>();
+  for (const list of Object.values(config)) {
+    if (!Array.isArray(list)) continue;
+    for (const raw of list) {
+      if (typeof raw !== "string") continue;
+      const canonical = normaliseInstrument(raw);
+      if (canonical) out.add(canonical);
+    }
+  }
+  return out;
+}
 
 export const PHYSIO_NOTIFICATION_TEMPLATE_KEYS = [
   "appointment_reminder",

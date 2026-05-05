@@ -69,6 +69,31 @@ router.get(
   },
 );
 
+/**
+ * Lightweight read-only endpoint exposing the per-specialty outcome
+ * score configuration. Required by clinical surfaces (Initial
+ * Assessment, Outcome Tracker) so the instrument dropdowns can be
+ * pre-filtered to admin-enabled instruments — these surfaces are used
+ * by therapists who do NOT have `physio_settings` permission, so the
+ * full `GET /physio/settings` endpoint is unsuitable.
+ */
+router.get(
+  "/physio/settings/outcome-score-config",
+  requireAuth,
+  async (req, res) => {
+    try {
+      const s = await getPhysioSettings(req.user?.orgId);
+      res.json({ physioOutcomeScoreConfig: s.physioOutcomeScoreConfig });
+    } catch (err) {
+      console.error("[physio/settings/outcome-score-config] GET failed", err);
+      res.status(500).json({
+        code: "PHYSIO_OUTCOME_CONFIG_LOAD_FAILED",
+        message: "Failed to load Physiotherapy outcome score configuration",
+      });
+    }
+  },
+);
+
 const updateBody = z
   .object({
     physioModuleEnabled: z.boolean().optional(),

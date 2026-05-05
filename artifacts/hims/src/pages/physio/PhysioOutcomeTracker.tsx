@@ -1,12 +1,15 @@
-import { useEffect, useState, useCallback } from "react";
+import { useEffect, useMemo, useState, useCallback } from "react";
 import { useParams, useLocation } from "wouter";
 import { ArrowLeft, Plus, Sparkles, Trash2, CheckCircle2 } from "lucide-react";
 import {
   physioApi,
+  resolveEnabledInstruments,
+  unionEnabledInstruments,
   type PhysioOutcomeScore,
   type OutcomeScoreName,
   type OutcomeMeasurementPoint,
   type PhysioPlan,
+  type PhysioOutcomeScoreConfig,
 } from "@/lib/physio-api";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -100,6 +103,72 @@ export default function PhysioOutcomeTracker() {
   const [aiLoadingId, setAiLoadingId] = useState<number | null>(null);
   const [aiResults, setAiResults] = useState<Record<number, { data: AiInterpretPayload; meta: { modelUsed?: string; source?: string; latencyMs?: number } }>>({});
 
+  // Org-level outcome-score config drives which instruments are
+  // selectable in the "Record outcome score" dropdown. The trend
+  // filter still lists every score the episode actually has so a
+  // newly-disabled instrument with historical data stays visible.
+  const [outcomeConfig, setOutcomeConfig] = useState<PhysioOutcomeScoreConfig | null>(null);
+  const [outcomeSpecialty, setOutcomeSpecialty] = useState<string>("");
+
+  useEffect(() => {
+    let cancelled = false;
+    // Use the lightweight clinician-readable endpoint — `getSettings`
+    // requires `physio_settings` view permission which therapists
+    // don't have. On error we leave `outcomeConfig` null so the
+    // dropdown fails open, but the happy path strictly honours the
+    // admin config.
+    physioApi
+      .getOutcomeScoreConfig()
+      .then((r) => {
+        if (cancelled) return;
+        setOutcomeConfig(r.physioOutcomeScoreConfig ?? null);
+      })
+      .catch(() => {
+        /* non-fatal — fall back to unfiltered dropdown */
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, []);
+
+  const outcomeSpecialtyKeys = useMemo(
+    () => (outcomeConfig ? Object.keys(outcomeConfig).sort() : []),
+    [outcomeConfig],
+  );
+
+  const enabledInstruments = useMemo<Set<OutcomeScoreName> | null>(() => {
+    if (outcomeSpecialty) {
+      return resolveEnabledInstruments(outcomeConfig, outcomeSpecialty);
+    }
+    return unionEnabledInstruments(outcomeConfig);
+  }, [outcomeConfig, outcomeSpecialty]);
+
+  // null → admin hasn't restricted (show every canonical instrument).
+  // Set (incl. empty) → admin has explicitly configured this scope, so
+  // honour it exactly — an empty set means "nothing selectable" and
+  // the form must surface a hint instead of silently showing all.
+  const selectableScoreNames = useMemo<OutcomeScoreName[]>(() => {
+    if (!enabledInstruments) return SCORE_NAMES;
+    return SCORE_NAMES.filter((n) => enabledInstruments.has(n));
+  }, [enabledInstruments]);
+
+  // Avoid an async race: if the form is already open with a default
+  // scoreName when the config arrives (or when the specialty filter
+  // narrows mid-edit on a NEW score), coerce it onto the first
+  // allowed instrument so a now-disallowed value can never be saved.
+  // Editing an existing score is left untouched — the original
+  // instrument stays visible even if it has since been disabled.
+  useEffect(() => {
+    if (!showForm || editingId != null) return;
+    if (selectableScoreNames.length === 0) return;
+    if (!selectableScoreNames.includes(form.scoreName)) {
+      setScoreNameAndMax(selectableScoreNames[0]);
+    }
+    // setScoreNameAndMax is stable enough; including it would loop
+    // because it captures `form` via the functional setter.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [showForm, editingId, selectableScoreNames, form.scoreName]);
+
   const reload = useCallback(async () => {
     setLoading(true);
     try {
@@ -148,7 +217,13 @@ export default function PhysioOutcomeTracker() {
 
   const startNew = () => {
     setEditingId(null);
-    setForm(emptyForm());
+    const fresh = emptyForm();
+    const first = selectableScoreNames[0];
+    if (first) {
+      fresh.scoreName = first;
+      fresh.maxScore = String(DEFAULT_MAX_BY_NAME[first] ?? fresh.maxScore);
+    }
+    setForm(fresh);
     setShowForm(true);
   };
 
@@ -295,20 +370,72 @@ export default function PhysioOutcomeTracker() {
 
         {showForm && (
           <div className="rounded-md border bg-card p-4 space-y-3" data-testid="form-physio-outcome">
-            <h2 className="text-sm font-medium">
-              {editingId != null ? "Edit score" : "Record outcome score"}
-            </h2>
+            <div className="flex items-center justify-between gap-2 flex-wrap">
+              <h2 className="text-sm font-medium">
+                {editingId != null ? "Edit score" : "Record outcome score"}
+              </h2>
+              {outcomeSpecialtyKeys.length > 0 && editingId == null && (
+                <div
+                  className="flex items-center gap-2"
+                  data-testid="row-physio-outcome-specialty-filter"
+                >
+                  <Label className="text-xs text-muted-foreground">Specialty:</Label>
+                  <Select
+                    value={outcomeSpecialty || "__all__"}
+                    onValueChange={(v) => {
+                      const next = v === "__all__" ? "" : v;
+                      setOutcomeSpecialty(next);
+                      const allowed = next
+                        ? resolveEnabledInstruments(outcomeConfig, next)
+                        : unionEnabledInstruments(outcomeConfig);
+                      if (allowed && !allowed.has(form.scoreName)) {
+                        const first = SCORE_NAMES.find((n) => allowed.has(n));
+                        if (first) setScoreNameAndMax(first);
+                      }
+                    }}
+                  >
+                    <SelectTrigger
+                      className="h-8 w-56 text-xs"
+                      data-testid="select-physio-outcome-specialty"
+                    >
+                      <SelectValue />
+                    </SelectTrigger>
+                    <SelectContent>
+                      <SelectItem value="__all__">All enabled instruments</SelectItem>
+                      {outcomeSpecialtyKeys.map((k) => (
+                        <SelectItem key={k} value={k}>
+                          {k.replace(/_/g, " ")}
+                        </SelectItem>
+                      ))}
+                    </SelectContent>
+                  </Select>
+                </div>
+              )}
+            </div>
+            {editingId == null && selectableScoreNames.length === 0 && (
+              <div
+                className="rounded border border-dashed bg-muted/30 px-3 py-2 text-xs text-muted-foreground"
+                data-testid="physio-outcome-no-enabled-instruments"
+              >
+                No outcome instruments are enabled
+                {outcomeSpecialty
+                  ? ` for the "${outcomeSpecialty.replace(/_/g, " ")}" specialty`
+                  : ""}
+                . An admin can enable instruments in Physio Settings → Clinical
+                content.
+              </div>
+            )}
             <div className="grid sm:grid-cols-4 gap-3">
               <div>
                 <Label>Score</Label>
                 <Select
                   value={form.scoreName}
                   onValueChange={(v) => setScoreNameAndMax(v as OutcomeScoreName)}
-                  disabled={editingId != null}
+                  disabled={editingId != null || selectableScoreNames.length === 0}
                 >
                   <SelectTrigger data-testid="select-physio-outcome-name"><SelectValue /></SelectTrigger>
                   <SelectContent>
-                    {SCORE_NAMES.map((n) => (
+                    {selectableScoreNames.map((n) => (
                       <SelectItem key={n} value={n}>{n}</SelectItem>
                     ))}
                   </SelectContent>
@@ -359,7 +486,11 @@ export default function PhysioOutcomeTracker() {
               />
             </div>
             <div className="flex items-center gap-2">
-              <Button onClick={() => void submit()} disabled={busy} data-testid="button-physio-outcome-save">
+              <Button
+                onClick={() => void submit()}
+                disabled={busy || (editingId == null && selectableScoreNames.length === 0)}
+                data-testid="button-physio-outcome-save"
+              >
                 {busy ? "Saving…" : editingId != null ? "Save changes" : "Save score"}
               </Button>
               <Button
