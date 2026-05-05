@@ -166,11 +166,16 @@ describe("Task #1095: <PhysioReports /> — chart sections render with the activ
     expect(api.reportPhysioPerformance).toHaveBeenCalledTimes(1);
 
     const firstCallPeriod = api.reportSummary.mock.calls[0][0] as { from: string; to: string };
+    // Task #1113: IPD rehab and the AI weekly recap must also receive
+    // the picker's period payload — they used to be called with no
+    // arguments, which silently ignored the active window.
     for (const fn of [
       api.reportOutcomes,
       api.reportAttendance,
       api.reportHepCompliance,
       api.reportPhysioPerformance,
+      api.reportIpdRehab,
+      api.reportAiWeekly,
     ]) {
       expect((fn.mock.calls[0][0] as { from: string; to: string }).from).toBe(firstCallPeriod.from);
       expect((fn.mock.calls[0][0] as { from: string; to: string }).to).toBe(firstCallPeriod.to);
@@ -207,6 +212,11 @@ describe("Task #1095: <PhysioReports /> — chart sections render with the activ
       api.reportAttendance,
       api.reportHepCompliance,
       api.reportPhysioPerformance,
+      // Task #1113: IPD rehab and AI weekly recap honour the picker
+      // too, so their *latest* call must carry the picker's new
+      // from/to envelope just like the other five aggregates.
+      api.reportIpdRehab,
+      api.reportAiWeekly,
     ]) {
       const calls = fn.mock.calls;
       const last = calls[calls.length - 1][0] as { from: string; to: string };
@@ -293,6 +303,11 @@ describe("Task #1095: <PhysioReports /> — chart sections render with the activ
       api.reportAttendance,
       api.reportHepCompliance,
       api.reportPhysioPerformance,
+      // Task #1113: IPD rehab and AI weekly recap also re-fire on
+      // refresh and must reuse the picker's *updated* window — not
+      // snap back to the default 30-day envelope or to a stale period.
+      api.reportIpdRehab,
+      api.reportAiWeekly,
     ]) {
       const last = fn.mock.calls[fn.mock.calls.length - 1][0] as { from: string; to: string };
       expect(last.from).toBe("2025-12-01T00:00:00.000Z");

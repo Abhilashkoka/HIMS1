@@ -177,8 +177,8 @@ export default function PhysioReports() {
     const a = guard(setAttendance); physioApi.reportAttendance(p).then(a.ok, a.err);
     const h = guard(setHep); physioApi.reportHepCompliance(p).then(h.ok, h.err);
     const pf = guard(setPerf); physioApi.reportPhysioPerformance(p).then(pf.ok, pf.err);
-    const i = guard(setIpd); physioApi.reportIpdRehab().then(i.ok, i.err);
-    const w = guard(setWeekly); physioApi.reportAiWeekly().then(w.ok, w.err);
+    const i = guard(setIpd); physioApi.reportIpdRehab(p).then(i.ok, i.err);
+    const w = guard(setWeekly); physioApi.reportAiWeekly(p).then(w.ok, w.err);
     return () => {
       cancelled = true;
     };

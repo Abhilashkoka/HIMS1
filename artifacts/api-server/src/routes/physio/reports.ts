@@ -336,7 +336,12 @@ router.get(
     try {
       await ensurePhysioTables();
       const org = getOrgId(req);
+      const { from, to } = parsePeriod(req);
       const branchClause = branchAnd(req, "physio_care_episodes.branch_id");
+      // Honour the page's date-range picker: count episodes whose
+      // start_date falls in the window. start_date may be null when an
+      // episode was created but not yet started, so fall back to
+      // created_at for those rows so they don't disappear silently.
       const r = await db.execute(sql`
         SELECT
           episode_type,
@@ -344,6 +349,12 @@ router.get(
           AVG(sessions_completed)::float                    AS avg_sessions
         FROM physio_care_episodes
         WHERE org_id=${org}${branchClause}
+          AND (
+            (start_date IS NOT NULL
+              AND start_date BETWEEN ${from}::date AND ${to}::date)
+            OR (start_date IS NULL
+              AND created_at BETWEEN ${from} AND ${to})
+          )
         GROUP BY episode_type
         ORDER BY episodes DESC
       `);
@@ -450,9 +461,27 @@ router.get(
     try {
       await ensurePhysioTables();
       const org = getOrgId(req);
-      const now = new Date();
-      const from = new Date(now.getTime() - 7 * 24 * 60 * 60 * 1000).toISOString();
-      const to = now.toISOString();
+      // Honour the page's date-range picker. When no `from`/`to` is
+      // supplied the recap falls back to the historical "last 7 days"
+      // window so the endpoint stays backwards compatible. When the
+      // caller does pass an explicit range, the AI prompt's period
+      // label switches to "the selected period" so the generated
+      // insights don't keep referring to "this week".
+      const hasExplicitFrom = typeof req.query?.from === "string" && req.query.from !== "";
+      const hasExplicitTo = typeof req.query?.to === "string" && req.query.to !== "";
+      const usingPicker = hasExplicitFrom || hasExplicitTo;
+      let from: string;
+      let to: string;
+      if (usingPicker) {
+        const parsed = parsePeriod(req);
+        from = parsed.from;
+        to = parsed.to;
+      } else {
+        const now = new Date();
+        from = new Date(now.getTime() - 7 * 24 * 60 * 60 * 1000).toISOString();
+        to = now.toISOString();
+      }
+      const periodLabel = usingPicker ? "the selected period" : "this week";
 
       const sessBranch = branchAnd(req, "physio_session_notes.branch_id");
       const refsBranch = branchAnd(req, "physio_referrals.branch_id");
@@ -482,7 +511,7 @@ router.get(
       const ai = await callPhysioAi(
         "generatePopulationAnalytics",
         {
-          period_label: "this week",
+          period_label: periodLabel,
           attendance_rate: attendance,
           hep_compliance_rate: hep,
           top_diagnosis: topDx,

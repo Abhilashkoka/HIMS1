@@ -562,9 +562,9 @@ export const physioApi = {
     jsonOrThrow<PhysioReportAttendance>(
       await authFetch(`/api/physio/reports/attendance${buildQs(period)}`),
     ),
-  reportIpdRehab: async () =>
+  reportIpdRehab: async (period: { from?: string; to?: string } = {}) =>
     jsonOrThrow<PhysioReportIpdRehab>(
-      await authFetch(`/api/physio/reports/ipd-rehab`),
+      await authFetch(`/api/physio/reports/ipd-rehab${buildQs(period)}`),
     ),
   reportHepCompliance: async (period: { from?: string; to?: string } = {}) =>
     jsonOrThrow<PhysioReportHep>(
@@ -574,9 +574,9 @@ export const physioApi = {
     jsonOrThrow<PhysioReportPerformance>(
       await authFetch(`/api/physio/reports/physio-performance${buildQs(period)}`),
     ),
-  reportAiWeekly: async () =>
+  reportAiWeekly: async (period: { from?: string; to?: string } = {}) =>
     jsonOrThrow<PhysioReportAiWeekly>(
-      await authFetch(`/api/physio/reports/ai-weekly`),
+      await authFetch(`/api/physio/reports/ai-weekly${buildQs(period)}`),
     ),
 
   // ── Physio module settings (master / IPD / HEP / tele toggles) ──
