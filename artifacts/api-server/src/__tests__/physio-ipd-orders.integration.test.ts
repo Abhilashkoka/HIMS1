@@ -445,19 +445,17 @@ describe("Task #1076 — physio IPD rehab orders", () => {
     // The IPD-orders router is mounted under `/api/physio/*`, which is
     // protected by the shared `physioFeatureGuard`. That guard reads
     // `physio_module_enabled` from `org_settings` via
-    // `getPhysioSettings`, which today queries `WHERE org_id = ?` —
-    // but the live `org_settings` schema in this branch only has an
-    // `id` primary key and no `org_id` column. The guard catches the
-    // SQL error and falls through (see `physio-feature-guard.ts` —
-    // "resolver outage shouldn't permanently lock physio out"), so a
-    // DB-level master-disable cannot be observed from a test until
-    // that pre-existing schema/code mismatch is fixed.
+    // `getPhysioSettings(orgId)` (queries `WHERE org_id = ?`). After
+    // Task #1122 normalised the org_settings schema (org_id column +
+    // non-partial UNIQUE index, backfilled `org_id = id`), the gate
+    // now correctly observes the master flag, so disabling the module
+    // makes the route reject with 403 PHYSIO_MODULE_DISABLED.
     //
     // The IPD integration sub-flag (`physioIpdIntegration`) is NOT
-    // enforced at the API edge in any case — the route guard only
-    // checks the master flag. The UI hiding behaviour is covered by
+    // enforced at the API edge — the route guard only checks the
+    // master flag. UI hiding behaviour for the sub-flag is covered by
     // the hims `IpdPhysioIntegrationGate.test.tsx` tests.
-    it.skip("disabling the master physio module blocks the IPD-orders route with PHYSIO_MODULE_DISABLED", async () => {
+    it("disabling the master physio module blocks the IPD-orders route with PHYSIO_MODULE_DISABLED", async () => {
       try {
         await setPhysioFlags({ moduleEnabled: false, ipdIntegration: true });
         const res = await request()
