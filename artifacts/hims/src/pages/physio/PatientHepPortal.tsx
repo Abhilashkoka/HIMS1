@@ -39,6 +39,7 @@ import {
   cacheHepResponse,
   enqueueSubmission,
   flushQueue,
+  formatRejectedNotice,
   getOldestQueuedAt,
   isLikelyOffline,
   isNetworkFailure,
@@ -71,7 +72,7 @@ export default function PatientHepPortal() {
   const [submitting, setSubmitting] = useState(false);
   const [submitted, setSubmitted] = useState<PhysioHepComplianceLog | null>(null);
   const [queuedNotice, setQueuedNotice] = useState<string | null>(null);
-  const [rejectedNotice, setRejectedNotice] = useState<string | null>(null);
+  const [rejectedNotice, setRejectedNotice] = useState<string[] | null>(null);
   const [queuedCount, setQueuedCount] = useState<number>(() =>
     token ? loadQueue(token).length : 0,
   );
@@ -138,16 +139,12 @@ export default function PatientHepPortal() {
       }
       // 4xx rejections are dropped from the queue (the server will
       // never accept them) — show a one-time toast so the patient
-      // knows their saved update couldn't be sent and they should
-      // re-enter it. We only mention it once per flush; the entry is
-      // gone, so there's nothing to repeat on the next reconnect.
+      // knows *which day* was lost and *why* (Task #1132), so they
+      // can re-enter the right one. We only mention it once per
+      // flush; the entry is gone, so there's nothing to repeat on
+      // the next reconnect.
       if (result.rejected.length > 0) {
-        const n = result.rejected.length;
-        setRejectedNotice(
-          n === 1
-            ? "1 saved update couldn't be synced and was discarded. Please log it again."
-            : `${n} saved updates couldn't be synced and were discarded. Please log them again.`,
-        );
+        setRejectedNotice(formatRejectedNotice(result.rejected));
       }
       // After a successful flush, refetch the HEP so the 14-day
       // adherence strip swaps the optimistic offline rows (negative
@@ -442,13 +439,22 @@ export default function PatientHepPortal() {
         </div>
       )}
 
-      {rejectedNotice && (
+      {rejectedNotice && rejectedNotice.length > 0 && (
         <div
           className="mb-3 rounded-md border bg-amber-50 border-amber-200 p-2 text-xs text-amber-900 flex items-start gap-2"
           data-testid="portal-hep-rejected-notice"
           role="status"
         >
-          <span className="flex-1">{rejectedNotice}</span>
+          <ul className="flex-1 space-y-1 list-disc list-inside">
+            {rejectedNotice.map((line, i) => (
+              <li
+                key={i}
+                data-testid={`portal-hep-rejected-line-${i}`}
+              >
+                {line}
+              </li>
+            ))}
+          </ul>
           <button
             type="button"
             className="text-amber-900 underline"

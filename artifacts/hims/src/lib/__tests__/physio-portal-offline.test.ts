@@ -3,8 +3,11 @@ import {
   cacheHepResponse,
   clearCachedHep,
   clearQueue,
+  describeRejectionCode,
   enqueueSubmission,
   flushQueue,
+  formatRejectedDate,
+  formatRejectedNotice,
   getOldestQueuedAt,
   is4xxRejection,
   isLikelyOffline,
@@ -13,6 +16,7 @@ import {
   loadQueue,
   removeFromQueue,
   type PortalComplianceLogBody,
+  type RejectedSubmission,
 } from "../physio-portal-offline";
 import type { PhysioPortalHepResponse } from "../physio-portal-api";
 
@@ -351,5 +355,96 @@ describe("isLikelyOffline", () => {
   it("returns false when navigator.onLine is true (best-effort hint)", () => {
     vi.stubGlobal("navigator", { onLine: true });
     expect(isLikelyOffline()).toBe(false);
+  });
+});
+
+/**
+ * Task #1132 — when an offline submission is rejected, the toast
+ * has to tell the patient *which day* was lost and, if the server
+ * gave a known reason code, *why*. Otherwise a patient who logged
+ * for several days on the bus has no way to know which day to
+ * re-enter.
+ */
+describe("describeRejectionCode", () => {
+  it("translates HEP_VERSION_STALE into patient language about a re-published programme", () => {
+    expect(describeRejectionCode("HEP_VERSION_STALE")).toMatch(/updated your programme/i);
+  });
+
+  it("translates the codes the public log endpoint can return on a 4xx", () => {
+    expect(describeRejectionCode("HEP_NOT_ACTIVE")).toMatch(/paused/i);
+    expect(describeRejectionCode("INVALID_HEP_TOKEN")).toMatch(/expired|replaced/i);
+    expect(describeRejectionCode("INVALID_BODY")).toMatch(/server's checks/i);
+    expect(describeRejectionCode("PORTAL_LOG_INVALID")).toMatch(/server's checks/i);
+  });
+
+  it("returns null for unknown codes (caller should fall back to a generic message)", () => {
+    expect(describeRejectionCode("WHATEVER")).toBeNull();
+    expect(describeRejectionCode(undefined)).toBeNull();
+  });
+});
+
+describe("formatRejectedDate", () => {
+  // Pin "today" so the test is stable regardless of when CI runs.
+  const today = new Date(2026, 4, 5); // 5 May 2026 (Tue)
+
+  it('renders today as "today"', () => {
+    expect(formatRejectedDate("2026-05-05", today)).toBe("today");
+  });
+
+  it('renders the previous day as "yesterday"', () => {
+    expect(formatRejectedDate("2026-05-04", today)).toBe("yesterday");
+  });
+
+  it("renders an arbitrary date as a short weekday/day/month label", () => {
+    // 4 May 2026 is a Monday — we render with weekday + day + month
+    // so the patient can map "Mon 4 May" back to a day they remember.
+    const out = formatRejectedDate("2026-05-04", new Date(2026, 4, 10));
+    expect(out).toMatch(/Mon/);
+    expect(out).toMatch(/4/);
+    expect(out).toMatch(/May/);
+  });
+
+  it("falls back to the raw string when the input isn't a valid date", () => {
+    expect(formatRejectedDate("not-a-date", today)).toBe("not-a-date");
+    expect(formatRejectedDate("2026-13-40", today)).toBe("2026-13-40");
+  });
+});
+
+describe("formatRejectedNotice", () => {
+  const today = new Date(2026, 4, 10); // 10 May 2026
+
+  function rej(logDate: string, code?: string): RejectedSubmission {
+    return { id: `r-${logDate}`, logDate, status: 400, code };
+  }
+
+  it("names the day of a single rejected submission so the patient knows what to re-enter", () => {
+    const lines = formatRejectedNotice([rej("2026-05-04")], today);
+    expect(lines).toHaveLength(1);
+    expect(lines[0]).toMatch(/Your update for Mon 4 May couldn't be saved/);
+    expect(lines[0]).toMatch(/Please log it again/);
+  });
+
+  it("explains a known reason code in patient language when present", () => {
+    const lines = formatRejectedNotice([rej("2026-05-04", "HEP_VERSION_STALE")], today);
+    expect(lines[0]).toMatch(/Your update for Mon 4 May couldn't be saved/);
+    expect(lines[0]).toMatch(/updated your programme/i);
+    // Should not also tack on the generic fallback when we have a real reason.
+    expect(lines[0]).not.toMatch(/Please log it again/);
+  });
+
+  it("emits one line per rejected day so multi-day offline batches are all named", () => {
+    const lines = formatRejectedNotice(
+      [rej("2026-05-04"), rej("2026-05-06", "HEP_VERSION_STALE")],
+      today,
+    );
+    expect(lines).toHaveLength(2);
+    expect(lines[0]).toMatch(/Mon 4 May/);
+    expect(lines[1]).toMatch(/Wed 6 May/);
+    expect(lines[1]).toMatch(/updated your programme/i);
+  });
+
+  it("falls back to the generic 'please log it again' for unknown codes", () => {
+    const lines = formatRejectedNotice([rej("2026-05-04", "WEIRD_NEW_CODE")], today);
+    expect(lines[0]).toMatch(/Please log it again/);
   });
 });

@@ -223,6 +223,93 @@ export interface RejectedSubmission {
   message?: string;
 }
 
+/**
+ * Patient-language explanation for a known server reason code (Task
+ * #1132). Returns `null` for codes we don't have a human translation
+ * for — the caller should fall back to a generic "please log it
+ * again" message in that case rather than dumping the raw code on
+ * the patient.
+ *
+ * The codes covered here are the ones the public log endpoint
+ * (`POST /api/physio/public/hep/:token/log`) can return on a 4xx,
+ * plus `HEP_VERSION_STALE` which the offline queue itself surfaces
+ * when a programme has been re-published while the patient was
+ * disconnected.
+ */
+export function describeRejectionCode(code: string | undefined): string | null {
+  switch (code) {
+    case "HEP_VERSION_STALE":
+      return "Your physio updated your programme — please log today against the new version.";
+    case "HEP_NOT_ACTIVE":
+      return "Your physio has paused this programme.";
+    case "INVALID_HEP_TOKEN":
+      return "Your programme link has expired or been replaced — please ask your physio for a new one.";
+    case "INVALID_BODY":
+    case "PORTAL_LOG_INVALID":
+      return "Some of the values didn't pass the server's checks — please re-enter today's update.";
+    default:
+      return null;
+  }
+}
+
+/**
+ * Render a `YYYY-MM-DD` log date in the patient-friendly form used in
+ * the rejected-update notice — "today" / "yesterday" when relevant,
+ * otherwise a short "Mon 4 May" style label. Falls back to the raw
+ * string if the input isn't a parseable date so we never show a
+ * blank notice.
+ */
+export function formatRejectedDate(logDate: string, today: Date = new Date()): string {
+  const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(logDate);
+  if (!m) return logDate;
+  const y = Number(m[1]);
+  const mo = Number(m[2]);
+  const d = Number(m[3]);
+  const dt = new Date(y, mo - 1, d);
+  if (
+    Number.isNaN(dt.getTime()) ||
+    dt.getFullYear() !== y ||
+    dt.getMonth() !== mo - 1 ||
+    dt.getDate() !== d
+  ) {
+    return logDate;
+  }
+  const todayKey = `${today.getFullYear()}-${String(today.getMonth() + 1).padStart(2, "0")}-${String(today.getDate()).padStart(2, "0")}`;
+  if (logDate === todayKey) return "today";
+  const yest = new Date(today.getFullYear(), today.getMonth(), today.getDate() - 1);
+  const yestKey = `${yest.getFullYear()}-${String(yest.getMonth() + 1).padStart(2, "0")}-${String(yest.getDate()).padStart(2, "0")}`;
+  if (logDate === yestKey) return "yesterday";
+  try {
+    return new Intl.DateTimeFormat("en-GB", {
+      weekday: "short",
+      day: "numeric",
+      month: "short",
+    }).format(dt);
+  } catch {
+    return logDate;
+  }
+}
+
+/**
+ * Build the patient-facing notice for one or more queued
+ * submissions the server rejected (Task #1132). Each rejection
+ * becomes its own line so the patient knows *which day* was lost
+ * and *why* — without that detail the previous "1 saved update
+ * couldn't be synced" toast left them guessing which day to
+ * re-enter after several offline days on the bus.
+ */
+export function formatRejectedNotice(
+  rejected: RejectedSubmission[],
+  today: Date = new Date(),
+): string[] {
+  return rejected.map((r) => {
+    const dateStr = formatRejectedDate(r.logDate, today);
+    const reason = describeRejectionCode(r.code);
+    const head = `Your update for ${dateStr} couldn't be saved.`;
+    return reason ? `${head} ${reason}` : `${head} Please log it again.`;
+  });
+}
+
 export interface FlushQueueResult {
   sent: number;
   failed: number;
