@@ -14,6 +14,7 @@
  * transaction so the listing screens stay consistent.
  */
 import { Router } from "express";
+import PDFDocument from "pdfkit";
 import { z } from "zod";
 import { db } from "@workspace/db";
 import {
@@ -680,6 +681,318 @@ function renderLetterHtml(ctx: LetterContext): string {
 </html>`;
 }
 
+// Build a filesystem- and email-safe filename for the PDF, e.g.
+// `discharge-letter-jane-smith-2026-05-05.pdf`. Falls back to the
+// patient id when no name is on file so the file is still uniquely
+// identifiable. We slug aggressively (ASCII lower-case, dashes only)
+// because some Windows mail clients still mangle Unicode filenames.
+function letterFilename(ctx: LetterContext): string {
+  const slug = (s: string) =>
+    s.toLowerCase()
+      .normalize("NFKD")
+      .replace(/[\u0300-\u036f]/g, "")
+      .replace(/[^a-z0-9]+/g, "-")
+      .replace(/^-+|-+$/g, "");
+  const namePart = ctx.patient
+    ? slug(`${ctx.patient.lastName ?? ""}-${ctx.patient.firstName ?? ""}`) ||
+      `patient-${ctx.discharge.patientId}`
+    : `patient-${ctx.discharge.patientId}`;
+  const dateSrc = ctx.discharge.dischargeDate ?? new Date();
+  const d = dateSrc instanceof Date ? dateSrc : new Date(dateSrc);
+  const datePart = Number.isNaN(d.getTime())
+    ? new Date().toISOString().slice(0, 10)
+    : d.toISOString().slice(0, 10);
+  return `discharge-letter-${namePart}-${datePart}.pdf`;
+}
+
+// Short, plain-text email body to accompany the PDF attachment.
+// Mail clients (and some GP inboxes) strip styling from rich HTML
+// bodies, so we keep the inline message minimal — enough that the
+// recipient knows what the attachment is and who it's about — and
+// rely on the PDF for the formal letter content.
+function letterEmailBody(ctx: LetterContext): string {
+  const patientName = ctx.patient
+    ? `${ctx.patient.firstName} ${ctx.patient.lastName}`.trim()
+    : `Patient #${ctx.discharge.patientId}`;
+  const physioName = ctx.physio
+    ? `Dr. ${ctx.physio.firstName} ${ctx.physio.lastName}`.trim()
+    : "the attending physiotherapist";
+  const dateStr = readableDate(ctx.discharge.dischargeDate) || readableDate(new Date());
+  const lines: string[] = [];
+  lines.push("Hello,");
+  lines.push("");
+  lines.push(
+    `Please find attached the physiotherapy discharge letter for ${patientName}` +
+      (ctx.patient ? ` (MRN ${ctx.patient.mrn})` : "") +
+      `, discharged on ${dateStr}.`,
+  );
+  lines.push("");
+  lines.push(
+    `The attached PDF contains the full clinical summary, outcomes and recommendations from ${physioName}.`,
+  );
+  lines.push("");
+  lines.push("Kind regards,");
+  lines.push(ctx.brand.brandName);
+  return lines.join("\n");
+}
+
+// PDFKit renderer for the discharge letter. Mirrors the structure of
+// `renderLetterHtml` so the two stay visually consistent — header
+// with brand colour rule, patient/episode meta block, then optional
+// sections for outcome summary, pain score, goals review, residual
+// limitations, recommendations and onward referral, and finally the
+// physio's sign-off. Returns the rendered PDF as a Buffer so callers
+// can stream it on a download response or attach it to an email
+// without touching disk.
+function renderLetterPdf(ctx: LetterContext): Promise<Buffer> {
+  const patientName = ctx.patient
+    ? `${ctx.patient.firstName} ${ctx.patient.lastName}`.trim()
+    : `Patient #${ctx.discharge.patientId}`;
+  const physioName = ctx.physio
+    ? `Dr. ${ctx.physio.firstName} ${ctx.physio.lastName}`.trim()
+    : "Attending Physiotherapist";
+  const referringName = ctx.referringDoctor
+    ? `Dr. ${ctx.referringDoctor.firstName} ${ctx.referringDoctor.lastName}`.trim()
+    : "";
+  // Sanitise the configured primary colour to a 6-digit hex so PDFKit
+  // accepts it (it rejects 3- and 8-digit forms that the HTML letter
+  // happily renders).
+  const rawPrimary = ctx.brand.primary;
+  const primaryColor = /^#[0-9a-fA-F]{6}$/.test(rawPrimary) ? rawPrimary : "#1A8FCF";
+
+  return new Promise((resolve, reject) => {
+    try {
+      const doc = new PDFDocument({
+        size: "A4",
+        margins: { top: 50, bottom: 60, left: 50, right: 50 },
+        info: {
+          Title: `Discharge Letter — ${patientName}`,
+          Author: ctx.brand.brandName,
+          Subject: "Physiotherapy Discharge Letter",
+        },
+      });
+
+      const chunks: Buffer[] = [];
+      doc.on("data", (chunk: Buffer) => chunks.push(chunk));
+      doc.on("end", () => resolve(Buffer.concat(chunks)));
+      doc.on("error", reject);
+
+      const pageWidth =
+        doc.page.width - doc.page.margins.left - doc.page.margins.right;
+      const left = doc.page.margins.left;
+
+      // ── Header ────────────────────────────────────────────────
+      doc
+        .fontSize(20)
+        .font("Helvetica-Bold")
+        .fillColor("#111111")
+        .text(ctx.brand.brandName, left, doc.y, { width: pageWidth });
+      if (ctx.brand.brandTagline) {
+        doc
+          .moveDown(0.1)
+          .fontSize(10)
+          .font("Helvetica")
+          .fillColor("#555555")
+          .text(ctx.brand.brandTagline, { width: pageWidth });
+      }
+      doc
+        .moveDown(0.2)
+        .fontSize(9)
+        .fillColor("#777777")
+        .text("Physiotherapy Discharge Letter", { width: pageWidth });
+      doc.moveDown(0.4);
+      const ruleY = doc.y;
+      doc
+        .moveTo(left, ruleY)
+        .lineTo(left + pageWidth, ruleY)
+        .lineWidth(2)
+        .strokeColor(primaryColor)
+        .stroke();
+      doc.moveDown(0.8);
+
+      // ── Meta block ────────────────────────────────────────────
+      const metaRows: Array<[string, string]> = [];
+      metaRows.push([
+        "Patient",
+        ctx.patient
+          ? `${patientName} (MRN ${ctx.patient.mrn})`
+          : patientName,
+      ]);
+      metaRows.push([
+        "Episode",
+        `#${ctx.episode.id}${ctx.episode.episodeNumber ? ` · ${ctx.episode.episodeNumber}` : ""}`,
+      ]);
+      if (ctx.episode.diagnosis) metaRows.push(["Diagnosis", ctx.episode.diagnosis]);
+      metaRows.push([
+        "Care period",
+        `${readableDate(ctx.episode.startDate)} – ${readableDate(ctx.discharge.dischargeDate)}`,
+      ]);
+      const sessionsAttended = ctx.discharge.totalSessionsAttended ?? ctx.episode.sessionsCompleted ?? 0;
+      metaRows.push([
+        "Sessions attended",
+        `${sessionsAttended}${ctx.episode.totalSessionsPlanned ? ` of ${ctx.episode.totalSessionsPlanned} planned` : ""}`,
+      ]);
+      metaRows.push(["Discharge reason", reasonLabel(ctx.discharge.dischargeReason)]);
+
+      const labelWidth = 110;
+      const valueWidth = pageWidth - labelWidth - 8;
+      doc.font("Helvetica").fontSize(11);
+      for (const [label, value] of metaRows) {
+        const rowTop = doc.y;
+        doc
+          .fillColor("#666666")
+          .text(label, left, rowTop, { width: labelWidth });
+        const labelHeight = doc.y - rowTop;
+        doc
+          .fillColor("#111111")
+          .text(value, left + labelWidth + 8, rowTop, { width: valueWidth });
+        const valueHeight = doc.y - rowTop;
+        // Re-anchor below whichever cell wrapped longer so the next
+        // row starts on a clean baseline.
+        doc.y = rowTop + Math.max(labelHeight, valueHeight) + 2;
+      }
+      doc.moveDown(0.6);
+
+      const section = (heading: string, body: () => void) => {
+        doc
+          .font("Helvetica-Bold")
+          .fontSize(10)
+          .fillColor("#444444")
+          .text(heading.toUpperCase(), { characterSpacing: 0.6 });
+        doc.moveDown(0.2);
+        doc.font("Helvetica").fontSize(11).fillColor("#111111");
+        body();
+        doc.moveDown(0.6);
+      };
+
+      const writeMultiline = (value: string) => {
+        doc.text(value, { width: pageWidth, lineGap: 2 });
+      };
+
+      const writeBullets = (items: string[]) => {
+        for (const item of items) {
+          doc.text(`• ${item}`, { width: pageWidth, lineGap: 2 });
+        }
+      };
+
+      const collectBullets = (raw: unknown): string[] => {
+        if (!Array.isArray(raw)) return [];
+        return raw
+          .map((v) => String(v ?? "").trim())
+          .filter((v) => v.length > 0);
+      };
+
+      if (ctx.discharge.outcomeSummary) {
+        section("Outcome summary", () => writeMultiline(ctx.discharge.outcomeSummary as string));
+      }
+
+      if (ctx.discharge.finalPainScore != null) {
+        section("Final pain score", () => doc.text(`${ctx.discharge.finalPainScore} / 10`, { width: pageWidth }));
+      }
+
+      const goalsAchieved = collectBullets(ctx.discharge.goalsAchieved);
+      const goalsPartial = collectBullets(ctx.discharge.goalsPartial);
+      const goalsNot = collectBullets(ctx.discharge.goalsNotAchieved);
+      if (goalsAchieved.length || goalsPartial.length || goalsNot.length) {
+        section("Goals review", () => {
+          if (goalsAchieved.length) {
+            doc.fillColor("#555555").fontSize(10).text("Achieved");
+            doc.fillColor("#111111").fontSize(11);
+            writeBullets(goalsAchieved);
+            doc.moveDown(0.2);
+          }
+          if (goalsPartial.length) {
+            doc.fillColor("#555555").fontSize(10).text("Partially achieved");
+            doc.fillColor("#111111").fontSize(11);
+            writeBullets(goalsPartial);
+            doc.moveDown(0.2);
+          }
+          if (goalsNot.length) {
+            doc.fillColor("#555555").fontSize(10).text("Not achieved");
+            doc.fillColor("#111111").fontSize(11);
+            writeBullets(goalsNot);
+          }
+        });
+      }
+
+      if (ctx.discharge.residualLimitations) {
+        section("Residual limitations", () =>
+          writeMultiline(ctx.discharge.residualLimitations as string),
+        );
+      }
+
+      if (ctx.discharge.recommendations) {
+        section("Recommendations & follow-up", () =>
+          writeMultiline(ctx.discharge.recommendations as string),
+        );
+      }
+
+      if (ctx.discharge.referralOnDischarge) {
+        section("Onward referral", () =>
+          writeMultiline(ctx.discharge.referralOnDischarge as string),
+        );
+      }
+
+      const followUpBits: string[] = [];
+      if (ctx.discharge.dischargeHepPrescribed) {
+        followUpBits.push("A home-exercise programme has been prescribed at discharge.");
+      }
+      if (ctx.discharge.returnIfNeeded) {
+        followUpBits.push("The patient may return for re-assessment if symptoms recur.");
+      }
+      if (followUpBits.length) {
+        doc
+          .font("Helvetica")
+          .fontSize(10)
+          .fillColor("#555555")
+          .text(followUpBits.join(" "), { width: pageWidth });
+        doc.moveDown(0.4);
+      }
+
+      if (referringName) {
+        doc
+          .font("Helvetica-Oblique")
+          .fontSize(10)
+          .fillColor("#555555")
+          .text(`Copy to: ${referringName} (referring clinician)`, { width: pageWidth });
+        doc.moveDown(0.4);
+      }
+
+      // ── Sign-off ─────────────────────────────────────────────
+      doc.moveDown(0.6);
+      const sigY = doc.y;
+      doc
+        .moveTo(left, sigY)
+        .lineTo(left + pageWidth, sigY)
+        .lineWidth(0.5)
+        .strokeColor("#dddddd")
+        .stroke();
+      doc.moveDown(0.6);
+      doc
+        .font("Helvetica")
+        .fontSize(11)
+        .fillColor("#111111")
+        .text("Yours sincerely,", { width: pageWidth });
+      doc.moveDown(2);
+      doc.font("Helvetica-Bold").text(physioName, { width: pageWidth });
+      doc
+        .font("Helvetica")
+        .fontSize(10)
+        .fillColor("#666666")
+        .text(`Physiotherapist · ${ctx.brand.brandName}`, { width: pageWidth });
+      doc
+        .moveDown(0.3)
+        .fontSize(9)
+        .fillColor("#999999")
+        .text(`Issued ${readableDate(new Date())}`, { width: pageWidth });
+
+      doc.end();
+    } catch (err) {
+      reject(err);
+    }
+  });
+}
+
 function letterPlainText(ctx: LetterContext): string {
   const patientName = ctx.patient
     ? `${ctx.patient.firstName} ${ctx.patient.lastName}`.trim()
@@ -770,6 +1083,57 @@ router.get(
   },
 );
 
+// Streamed PDF download. Same gating as the JSON letter endpoint
+// (saved discharge + assessment complete OR an already-locked row),
+// but returns the rendered PDF straight to the client so physios can
+// share or archive a properly formatted file. The Print action and
+// the dedicated "Download PDF" button on the discharge screen both
+// hit this route.
+router.get(
+  "/physio/discharge/:id/letter.pdf",
+  requireAuth,
+  requireRbac("physio", "physio_assessments", null, "view"),
+  async (req, res) => {
+    try {
+      await ensurePhysioTables();
+      const orgId = getOrgId(req);
+      const id = Number(req.params.id);
+      if (!Number.isFinite(id) || id <= 0) {
+        res.status(400).json({ code: "INVALID_ID" });
+        return;
+      }
+      const loaded = await loadLetterContext(orgId, id);
+      if (!loaded.ok) { res.status(loaded.status).json({ code: loaded.code }); return; }
+      const ep = await loadVisibleEpisode(req, loaded.ctx.discharge.episodeId);
+      if (!ep) { res.status(404).json({ code: "NOT_FOUND" }); return; }
+      if (!isAssessmentComplete(loaded.ctx.discharge)) {
+        res.status(422).json({
+          code: "ASSESSMENT_INCOMPLETE",
+          message: "Set a discharge reason and outcome summary before downloading the letter.",
+        });
+        return;
+      }
+      const pdf = await renderLetterPdf(loaded.ctx);
+      const filename = letterFilename(loaded.ctx);
+      res.setHeader("Content-Type", "application/pdf");
+      res.setHeader("Content-Length", String(pdf.length));
+      res.setHeader(
+        "Content-Disposition",
+        `attachment; filename="${filename}"`,
+      );
+      res.setHeader("Cache-Control", "private, no-store");
+      res.end(pdf);
+    } catch (err) {
+      req.log?.error?.({ err }, "physio discharge letter pdf render failed");
+      if (!res.headersSent) {
+        res.status(500).json({ code: "PHYSIO_DISCHARGE_LETTER_PDF_FAILED" });
+      } else {
+        res.end();
+      }
+    }
+  },
+);
+
 const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 
 const emailLetterBody = z
@@ -847,8 +1211,13 @@ router.post(
       // patient's email into the extra field.
       const unique = Array.from(new Set(recipients.map((r) => r.toLowerCase())));
 
-      const html = renderLetterHtml(loaded.ctx);
-      const text = letterPlainText(loaded.ctx);
+      // Send a short plain-text intro inline and ship the formal
+      // letter as a PDF attachment. Inline HTML letters get stripped
+      // by stricter mail clients and are awkward to archive — a PDF
+      // is what GPs and patients actually want to file.
+      const text = letterEmailBody(loaded.ctx);
+      const pdfBuffer = await renderLetterPdf(loaded.ctx);
+      const filename = letterFilename(loaded.ctx);
       const patientName = loaded.ctx.patient
         ? `${loaded.ctx.patient.firstName} ${loaded.ctx.patient.lastName}`.trim()
         : `Patient #${loaded.ctx.discharge.patientId}`;
@@ -858,13 +1227,19 @@ router.post(
         to: unique,
         subject,
         text,
-        html,
+        attachments: [
+          {
+            filename,
+            content: pdfBuffer,
+            contentType: "application/pdf",
+          },
+        ],
       });
       if (!sent) {
         res.status(503).json({ code: "EMAIL_NOT_CONFIGURED" });
         return;
       }
-      res.json({ sent: true, recipients: unique, missing });
+      res.json({ sent: true, recipients: unique, missing, attachment: filename });
     } catch (err) {
       req.log?.error?.({ err }, "physio discharge email-letter failed");
       res.status(500).json({ code: "PHYSIO_DISCHARGE_EMAIL_FAILED" });

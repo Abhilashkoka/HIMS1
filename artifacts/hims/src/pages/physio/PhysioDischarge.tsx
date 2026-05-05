@@ -1,6 +1,6 @@
 import { useEffect, useState, useCallback } from "react";
 import { useParams, useLocation } from "wouter";
-import { ArrowLeft, FileSignature, Sparkles, CheckCircle2, Lock, Printer, Mail } from "lucide-react";
+import { ArrowLeft, FileSignature, Sparkles, CheckCircle2, Lock, Download, Mail } from "lucide-react";
 import {
   physioApi,
   type PhysioDischargeAssessment,
@@ -375,32 +375,24 @@ export default function PhysioDischarge() {
           ? "Sign the assessment to enable printing/emailing"
           : undefined;
 
-  const handlePrintLetter = async () => {
+  const handleDownloadPdf = async () => {
     if (!discharge) return;
     setPrinting(true);
     try {
-      const letter = await physioApi.getDischargeLetter(discharge.id);
-      // noopener prevents the popup from accessing window.opener — the
-      // letter HTML comes from our own server, but the popup has its
-      // own document context anyway and shouldn't see our session.
-      const w = window.open("", "_blank", "noopener,noreferrer,width=900,height=1000");
-      if (!w) {
-        toast({
-          title: "Pop-up blocked",
-          description: "Allow pop-ups for this site to print the letter.",
-          variant: "destructive",
-        });
-        return;
-      }
-      try { (w as { opener: unknown }).opener = null; } catch { /* noop */ }
-      w.document.open();
-      w.document.write(letter.html);
-      w.document.close();
-      // Give the print stylesheet a beat to settle before triggering
-      // the print dialog so the @page margins land.
-      setTimeout(() => {
-        try { w.focus(); w.print(); } catch { /* noop */ }
-      }, 250);
+      const { blob, filename } = await physioApi.getDischargeLetterPdf(discharge.id);
+      // Trigger a real file save through a transient anchor so the
+      // browser uses the PDF filename the server picked rather than
+      // the route URL. The object URL is revoked on the next tick to
+      // keep memory tidy.
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement("a");
+      a.href = url;
+      a.download = filename;
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      setTimeout(() => URL.revokeObjectURL(url), 0);
+      toast({ title: "Letter downloaded", description: filename });
     } catch (e) {
       const err = e as Error & { body?: { code?: string; message?: string } };
       if (err?.body?.code === "ASSESSMENT_INCOMPLETE") {
@@ -408,11 +400,11 @@ export default function PhysioDischarge() {
           title: "Assessment not complete",
           description:
             err.body?.message ??
-            "Set a discharge reason and outcome summary, then save before printing.",
+            "Set a discharge reason and outcome summary, then save before downloading.",
           variant: "destructive",
         });
       } else {
-        toast({ title: "Print failed", description: err.message, variant: "destructive" });
+        toast({ title: "Download failed", description: err.message, variant: "destructive" });
       }
     } finally {
       setPrinting(false);
@@ -591,13 +583,13 @@ export default function PhysioDischarge() {
               <Button
                 variant="outline"
                 size="sm"
-                onClick={() => void handlePrintLetter()}
+                onClick={() => void handleDownloadPdf()}
                 disabled={!canPrintOrEmail || printing}
                 title={printEmailDisabledReason}
                 data-testid="button-physio-discharge-print"
               >
-                <Printer className="h-4 w-4 mr-1" />
-                {printing ? "Preparing…" : "Print letter"}
+                <Download className="h-4 w-4 mr-1" />
+                {printing ? "Preparing…" : "Download PDF"}
               </Button>
             )}
             {discharge && (

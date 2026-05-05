@@ -367,6 +367,33 @@ export const physioApi = {
         referringDoctor: { name: string; email: string | null } | null;
       };
     }>(await authFetch(`/api/physio/discharge/${id}/letter`)),
+  // Returns the rendered discharge letter as a PDF blob along with
+  // the server-suggested filename (read from Content-Disposition so
+  // the browser saves it as e.g. `discharge-letter-smith-jane-2026-05-05.pdf`).
+  // Errors come back as JSON, so on a non-2xx we still try to parse
+  // the body and surface the same `{code, message}` shape callers
+  // already handle for the JSON letter endpoint.
+  getDischargeLetterPdf: async (
+    id: number,
+  ): Promise<{ blob: Blob; filename: string }> => {
+    const res = await authFetch(`/api/physio/discharge/${id}/letter.pdf`);
+    if (!res.ok) {
+      let body: { code?: string; message?: string } | undefined;
+      try { body = await res.json(); } catch { /* non-JSON */ }
+      const err = new Error(body?.message ?? `HTTP_${res.status}`) as Error & {
+        body?: { code?: string; message?: string };
+        status?: number;
+      };
+      err.body = body;
+      err.status = res.status;
+      throw err;
+    }
+    const disposition = res.headers.get("content-disposition") ?? "";
+    const m = disposition.match(/filename="?([^";]+)"?/i);
+    const filename = m?.[1] ?? `discharge-letter-${id}.pdf`;
+    const blob = await res.blob();
+    return { blob, filename };
+  },
   emailDischargeLetter: async (
     id: number,
     body: {
@@ -375,7 +402,7 @@ export const physioApi = {
       additionalEmails?: string[];
     },
   ) =>
-    jsonOrThrow<{ sent: true; recipients: string[]; missing: string[] }>(
+    jsonOrThrow<{ sent: true; recipients: string[]; missing: string[]; attachment?: string }>(
       await authFetch(`/api/physio/discharge/${id}/email-letter`, {
         method: "POST",
         headers: { "content-type": "application/json" },
