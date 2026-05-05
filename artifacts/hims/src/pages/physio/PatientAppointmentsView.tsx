@@ -37,6 +37,7 @@ import { Button } from "@/components/ui/button";
 import { Label } from "@/components/ui/label";
 import { Textarea } from "@/components/ui/textarea";
 import { Badge } from "@/components/ui/badge";
+import { InstallPrompt } from "@/components/InstallPrompt";
 
 type ActionState =
   | { kind: "idle" }
@@ -151,9 +152,10 @@ export default function PatientAppointmentsView() {
       <header className="mb-4">
         <div className="flex items-center gap-2 mb-1">
           <CalendarClock className="h-5 w-5 text-emerald-600" />
-          <h1 className="text-xl font-semibold" data-testid="appts-title">
+          <h1 className="text-xl font-semibold flex-1" data-testid="appts-title">
             Your physio appointments
           </h1>
+          <InstallPrompt label="Install" />
         </div>
         <p className="text-sm text-muted-foreground">
           Confirm you'll be there, or ask the clinic to find a new slot.

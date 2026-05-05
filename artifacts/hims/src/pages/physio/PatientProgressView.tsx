@@ -26,6 +26,7 @@ import {
 } from "@/lib/physio-portal-api";
 import { HepComplianceBar } from "./components/HepComplianceBar";
 import { Badge } from "@/components/ui/badge";
+import { InstallPrompt } from "@/components/InstallPrompt";
 
 export default function PatientProgressView() {
   const params = useParams<{ token: string }>();
@@ -105,9 +106,10 @@ export default function PatientProgressView() {
       <header className="mb-4">
         <div className="flex items-center gap-2 mb-1">
           <BarChart3 className="h-5 w-5 text-emerald-600" />
-          <h1 className="text-xl font-semibold" data-testid="progress-title">
+          <h1 className="text-xl font-semibold flex-1" data-testid="progress-title">
             Your progress
           </h1>
+          <InstallPrompt label="Install" />
         </div>
         {hep.patient && (
           <p className="text-sm text-muted-foreground" data-testid="progress-patient">
