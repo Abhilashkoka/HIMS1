@@ -2,30 +2,51 @@
  * Physio Reports & Analytics — landing page (Phase 12).
  *
  * Pulls all six aggregate endpoints in parallel and renders KPI cards
- * + simple data tables. The endpoints are best-effort; per-card error
- * states keep one slow report from blanking the screen. The AI weekly
- * recap reuses the existing `/api/physio/ai/*` proxy under the hood,
- * so the same fallback behaviour applies — the panel always shows
- * *something*, badged with the model that produced it.
+ * + Recharts visualisations. The endpoints are best-effort; per-card
+ * error states keep one slow report from blanking the screen. The AI
+ * weekly recap reuses the existing `/api/physio/ai/*` proxy under the
+ * hood, so the same fallback behaviour applies — the panel always
+ * shows *something*, badged with the model that produced it.
+ *
+ * Charts are built on top of the shared `@/components/ui/chart`
+ * wrapper (ChartContainer / ChartTooltip / ChartLegend) so they pick
+ * up the design-system colour tokens and stay consistent with the
+ * other reporting dashboards in the app. Each section keeps its raw
+ * table available behind a "Show details" disclosure for users who
+ * still want the underlying numbers.
  */
 import { useEffect, useState } from "react";
 import { Link } from "wouter";
-import { ArrowLeft, BarChart3, AlertTriangle, RefreshCw } from "lucide-react";
 import {
+  ArrowLeft,
+  BarChart3,
+  AlertTriangle,
+  RefreshCw,
+  ChevronRight,
+} from "lucide-react";
+import {
+  Area,
+  AreaChart,
   Bar,
   BarChart,
   CartesianGrid,
   Cell,
-  Legend as RechartsLegend,
+  ComposedChart,
+  Label,
   Line,
-  LineChart,
   Pie,
   PieChart,
-  ResponsiveContainer,
-  Tooltip,
   XAxis,
   YAxis,
 } from "recharts";
+import {
+  ChartContainer,
+  ChartLegend,
+  ChartLegendContent,
+  ChartTooltip,
+  ChartTooltipContent,
+  type ChartConfig,
+} from "@/components/ui/chart";
 import {
   physioApi,
   type PhysioReportSummary,
@@ -45,6 +66,51 @@ function defaultPeriod(): { from: string; to: string } {
   const now = new Date();
   const from = new Date(now.getTime() - 30 * 24 * 60 * 60 * 1000);
   return { from: from.toISOString().slice(0, 10), to: now.toISOString().slice(0, 10) };
+}
+
+// ── Chart configs ──────────────────────────────────────────────
+// Each config drives the wrapper's CSS variables (`--color-<key>`)
+// AND the tooltip / legend label rendering. Keep dataKeys aligned
+// with the keys here or the colour swatches won't match.
+const outcomeConfig: ChartConfig = {
+  avgChange: { label: "Avg Δ vs baseline", color: "#10b981" },
+  mcidAchievementRate: { label: "MCID achievement %", color: "#6366f1" },
+};
+
+const attendanceConfig: ChartConfig = {
+  attended: { label: "Attended", color: "#10b981" },
+  cancelled: { label: "Cancelled", color: "#f59e0b" },
+  lateCancels: { label: "Late cancels", color: "#fb923c" },
+  noShows: { label: "No-shows", color: "#ef4444" },
+  attendanceRate: { label: "Attendance %", color: "#6366f1" },
+};
+
+const hepConfig: ChartConfig = {
+  done: { label: "Done", color: "#10b981" },
+  full: { label: "Full", color: "#10b981" },
+  partial: { label: "Partial", color: "#f59e0b" },
+  not_done: { label: "Not done", color: "#ef4444" },
+  missed: { label: "Missed", color: "#ef4444" },
+  no_hep: { label: "No HEP", color: "#94a3b8" },
+};
+
+const ipdConfig: ChartConfig = {
+  episodes: { label: "Episodes", color: "#0ea5e9" },
+  avgSessions: { label: "Avg sessions", color: "#6366f1" },
+};
+
+const perfConfig: ChartConfig = {
+  sessions: { label: "Sessions", color: "#94a3b8" },
+  attended: { label: "Attended", color: "#10b981" },
+  attendanceRate: { label: "Attendance %", color: "#6366f1" },
+};
+
+function hepColor(compliance: string): string {
+  if (compliance === "done" || compliance === "full") return "#10b981";
+  if (compliance === "partial") return "#f59e0b";
+  if (compliance === "not_done" || compliance === "missed") return "#ef4444";
+  if (compliance === "no_hep") return "#94a3b8";
+  return "#cbd5e1";
 }
 
 export default function PhysioReports() {
@@ -152,65 +218,71 @@ export default function PhysioReports() {
       <Section title="Outcome scores" loadable={outcomes} testid="section-outcomes">
         {outcomes.data && outcomes.data.byScore.length > 0 ? (
           <div className="space-y-4">
-            <div className="h-64 w-full" data-testid="chart-physio-outcomes">
-              <ResponsiveContainer width="100%" height="100%">
-                <BarChart
-                  data={outcomes.data.byScore.map((r) => ({
-                    scoreName: r.scoreName,
-                    avgChange: Number(r.avgChange) || 0,
-                    mcidAchievementRate: Number(r.mcidAchievementRate) || 0,
-                  }))}
-                  margin={{ top: 8, right: 12, left: 0, bottom: 8 }}
-                >
-                  <CartesianGrid strokeDasharray="3 3" stroke="#e2e8f0" />
-                  <XAxis dataKey="scoreName" tick={{ fontSize: 11 }} />
-                  <YAxis yAxisId="delta" tick={{ fontSize: 11 }} />
-                  <YAxis
-                    yAxisId="mcid"
-                    orientation="right"
-                    domain={[0, 100]}
-                    tick={{ fontSize: 11 }}
-                    unit="%"
-                  />
-                  <Tooltip />
-                  <RechartsLegend wrapperStyle={{ fontSize: 12 }} />
-                  <Bar
-                    yAxisId="delta"
-                    dataKey="avgChange"
-                    name="Avg Δ vs baseline"
-                    fill="#10b981"
-                    radius={[4, 4, 0, 0]}
-                  />
-                  <Bar
-                    yAxisId="mcid"
-                    dataKey="mcidAchievementRate"
-                    name="MCID achievement %"
-                    fill="#6366f1"
-                    radius={[4, 4, 0, 0]}
-                  />
-                </BarChart>
-              </ResponsiveContainer>
-            </div>
-            <table className="w-full text-sm">
-              <thead><tr className="text-left text-muted-foreground">
-                <th className="px-3 py-2">Score</th>
-                <th className="px-3 py-2">Samples</th>
-                <th className="px-3 py-2">Avg</th>
-                <th className="px-3 py-2">Avg Δ vs baseline</th>
-                <th className="px-3 py-2">MCID achievement</th>
-              </tr></thead>
-              <tbody className="divide-y">
-                {outcomes.data.byScore.map((r) => (
-                  <tr key={r.scoreName} data-testid={`row-physio-outcome-${r.scoreName}`}>
-                    <td className="px-3 py-2 font-medium">{r.scoreName}</td>
-                    <td className="px-3 py-2">{r.samples}</td>
-                    <td className="px-3 py-2">{r.avgScore}</td>
-                    <td className="px-3 py-2">{r.avgChange}</td>
-                    <td className="px-3 py-2">{r.mcidAchievementRate}%</td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
+            <ChartContainer
+              config={outcomeConfig}
+              className="aspect-auto h-64 w-full"
+              data-testid="chart-physio-outcomes"
+            >
+              <ComposedChart
+                data={outcomes.data.byScore.map((r) => ({
+                  scoreName: r.scoreName,
+                  avgChange: Number(r.avgChange) || 0,
+                  mcidAchievementRate: Number(r.mcidAchievementRate) || 0,
+                }))}
+                margin={{ top: 8, right: 12, left: 0, bottom: 8 }}
+              >
+                <CartesianGrid strokeDasharray="3 3" stroke="#e2e8f0" />
+                <XAxis dataKey="scoreName" tick={{ fontSize: 11 }} />
+                <YAxis yAxisId="delta" tick={{ fontSize: 11 }} />
+                <YAxis
+                  yAxisId="mcid"
+                  orientation="right"
+                  domain={[0, 100]}
+                  tick={{ fontSize: 11 }}
+                  unit="%"
+                />
+                <ChartTooltip content={<ChartTooltipContent indicator="dot" />} />
+                <ChartLegend content={<ChartLegendContent />} />
+                <Bar
+                  yAxisId="delta"
+                  dataKey="avgChange"
+                  name="Avg Δ vs baseline"
+                  fill="var(--color-avgChange)"
+                  radius={[4, 4, 0, 0]}
+                />
+                <Line
+                  yAxisId="mcid"
+                  type="monotone"
+                  dataKey="mcidAchievementRate"
+                  name="MCID achievement %"
+                  stroke="var(--color-mcidAchievementRate)"
+                  strokeWidth={2}
+                  dot={{ r: 3 }}
+                />
+              </ComposedChart>
+            </ChartContainer>
+            <DetailsToggle label="Show details" testid="details-physio-outcomes">
+              <table className="w-full text-sm">
+                <thead><tr className="text-left text-muted-foreground">
+                  <th className="px-3 py-2">Score</th>
+                  <th className="px-3 py-2">Samples</th>
+                  <th className="px-3 py-2">Avg</th>
+                  <th className="px-3 py-2">Avg Δ vs baseline</th>
+                  <th className="px-3 py-2">MCID achievement</th>
+                </tr></thead>
+                <tbody className="divide-y">
+                  {outcomes.data.byScore.map((r) => (
+                    <tr key={r.scoreName} data-testid={`row-physio-outcome-${r.scoreName}`}>
+                      <td className="px-3 py-2 font-medium">{r.scoreName}</td>
+                      <td className="px-3 py-2">{r.samples}</td>
+                      <td className="px-3 py-2">{r.avgScore}</td>
+                      <td className="px-3 py-2">{r.avgChange}</td>
+                      <td className="px-3 py-2">{r.mcidAchievementRate}%</td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </DetailsToggle>
           </div>
         ) : (
           <Empty text="No outcome scores recorded in this period." />
@@ -220,40 +292,110 @@ export default function PhysioReports() {
       <Section title="Attendance trend" loadable={attendance} testid="section-attendance">
         {attendance.data && attendance.data.byDay.length > 0 ? (
           <div className="space-y-4">
-            <div className="h-64 w-full" data-testid="chart-physio-attendance">
-              <ResponsiveContainer width="100%" height="100%">
-                <BarChart
-                  data={attendance.data.byDay.slice(-30)}
-                  margin={{ top: 8, right: 12, left: 0, bottom: 8 }}
-                >
-                  <CartesianGrid strokeDasharray="3 3" stroke="#e2e8f0" />
-                  <XAxis dataKey="date" tick={{ fontSize: 10 }} />
-                  <YAxis tick={{ fontSize: 11 }} />
-                  <Tooltip />
-                  <RechartsLegend wrapperStyle={{ fontSize: 12 }} />
-                  <Bar
-                    dataKey="attended"
-                    stackId="a"
-                    name="Attended"
-                    fill="#10b981"
-                  />
-                  <Bar
-                    dataKey="cancelled"
-                    stackId="a"
-                    name="Cancelled"
-                    fill="#f59e0b"
-                  />
-                  <Bar
-                    dataKey="lateCancels"
-                    stackId="a"
-                    name="Late cancels"
-                    fill="#fb923c"
-                  />
-                  <Bar dataKey="noShows" stackId="a" name="No-shows" fill="#ef4444" />
-                </BarChart>
-              </ResponsiveContainer>
-            </div>
-            <SimpleAttendanceChart data={attendance.data.byDay} />
+            <ChartContainer
+              config={attendanceConfig}
+              className="aspect-auto h-64 w-full"
+              data-testid="chart-physio-attendance"
+            >
+              <ComposedChart
+                data={attendance.data.byDay.slice(-30).map((d) => {
+                  const total = d.attended + d.noShows + d.cancelled + d.lateCancels;
+                  return {
+                    ...d,
+                    attendanceRate: total === 0 ? 0 : Math.round((d.attended / total) * 100),
+                  };
+                })}
+                margin={{ top: 8, right: 12, left: 0, bottom: 8 }}
+              >
+                <CartesianGrid strokeDasharray="3 3" stroke="#e2e8f0" />
+                <XAxis dataKey="date" tick={{ fontSize: 10 }} />
+                <YAxis yAxisId="count" tick={{ fontSize: 11 }} />
+                <YAxis
+                  yAxisId="rate"
+                  orientation="right"
+                  domain={[0, 100]}
+                  tick={{ fontSize: 11 }}
+                  unit="%"
+                />
+                <ChartTooltip content={<ChartTooltipContent indicator="dot" />} />
+                <ChartLegend content={<ChartLegendContent />} />
+                <Bar
+                  yAxisId="count"
+                  dataKey="attended"
+                  stackId="a"
+                  name="Attended"
+                  fill="var(--color-attended)"
+                />
+                <Bar
+                  yAxisId="count"
+                  dataKey="cancelled"
+                  stackId="a"
+                  name="Cancelled"
+                  fill="var(--color-cancelled)"
+                />
+                <Bar
+                  yAxisId="count"
+                  dataKey="lateCancels"
+                  stackId="a"
+                  name="Late cancels"
+                  fill="var(--color-lateCancels)"
+                />
+                <Bar
+                  yAxisId="count"
+                  dataKey="noShows"
+                  stackId="a"
+                  name="No-shows"
+                  fill="var(--color-noShows)"
+                />
+                <Line
+                  yAxisId="rate"
+                  type="monotone"
+                  dataKey="attendanceRate"
+                  name="Attendance %"
+                  stroke="var(--color-attendanceRate)"
+                  strokeWidth={2}
+                  dot={false}
+                />
+              </ComposedChart>
+            </ChartContainer>
+            <ChartContainer
+              config={attendanceConfig}
+              className="aspect-auto h-40 w-full"
+              data-testid="chart-physio-attendance-rate"
+            >
+              <AreaChart
+                data={attendance.data.byDay.map((d) => {
+                  const total = d.attended + d.noShows + d.cancelled + d.lateCancels;
+                  return {
+                    date: d.date,
+                    attendanceRate: total === 0 ? 0 : Math.round((d.attended / total) * 100),
+                  };
+                })}
+                margin={{ top: 8, right: 12, left: 0, bottom: 8 }}
+              >
+                <defs>
+                  <linearGradient id="physioAttendanceRateFill" x1="0" y1="0" x2="0" y2="1">
+                    <stop offset="0%" stopColor="var(--color-attendanceRate)" stopOpacity={0.35} />
+                    <stop offset="100%" stopColor="var(--color-attendanceRate)" stopOpacity={0} />
+                  </linearGradient>
+                </defs>
+                <CartesianGrid strokeDasharray="3 3" stroke="#e2e8f0" />
+                <XAxis dataKey="date" tick={{ fontSize: 10 }} />
+                <YAxis domain={[0, 100]} tick={{ fontSize: 11 }} unit="%" />
+                <ChartTooltip content={<ChartTooltipContent indicator="line" />} />
+                <Area
+                  type="monotone"
+                  dataKey="attendanceRate"
+                  name="Attendance %"
+                  stroke="var(--color-attendanceRate)"
+                  strokeWidth={2}
+                  fill="url(#physioAttendanceRateFill)"
+                />
+              </AreaChart>
+            </ChartContainer>
+            <DetailsToggle label="Show details" testid="details-physio-attendance">
+              <SimpleAttendanceChart data={attendance.data.byDay} />
+            </DetailsToggle>
           </div>
         ) : (
           <Empty text="No sessions in this period." />
@@ -269,55 +411,76 @@ export default function PhysioReports() {
             </div>
             {hep.data.distribution.length > 0 ? (
               <div className="grid md:grid-cols-2 gap-4 items-center">
-                <div className="h-56 w-full" data-testid="chart-physio-hep">
-                  <ResponsiveContainer width="100%" height="100%">
-                    <PieChart>
-                      <Pie
-                        data={hep.data.distribution.map((d) => ({
-                          name: d.compliance.replace(/_/g, " "),
-                          value: d.sessions,
-                          key: d.compliance,
-                        }))}
-                        dataKey="value"
-                        nameKey="name"
-                        cx="50%"
-                        cy="50%"
-                        outerRadius={80}
-                        label={({ name, percent }) =>
-                          `${name} ${Math.round((percent ?? 0) * 100)}%`
-                        }
-                      >
-                        {hep.data.distribution.map((d) => (
-                          <Cell
-                            key={d.compliance}
-                            fill={
-                              d.compliance === "done" || d.compliance === "full"
-                                ? "#10b981"
-                                : d.compliance === "partial"
-                                  ? "#f59e0b"
-                                  : d.compliance === "not_done" ||
-                                      d.compliance === "missed"
-                                    ? "#ef4444"
-                                    : d.compliance === "no_hep"
-                                      ? "#94a3b8"
-                                      : "#cbd5e1"
-                            }
-                          />
-                        ))}
-                      </Pie>
-                      <Tooltip />
-                    </PieChart>
-                  </ResponsiveContainer>
-                </div>
+                <ChartContainer
+                  config={hepConfig}
+                  className="aspect-auto h-56 w-full"
+                  data-testid="chart-physio-hep"
+                >
+                  <PieChart>
+                    <ChartTooltip content={<ChartTooltipContent hideLabel indicator="dot" />} />
+                    <Pie
+                      data={hep.data.distribution.map((d) => ({
+                        name: d.compliance.replace(/_/g, " "),
+                        value: d.sessions,
+                        key: d.compliance,
+                      }))}
+                      dataKey="value"
+                      nameKey="name"
+                      cx="50%"
+                      cy="50%"
+                      innerRadius={50}
+                      outerRadius={80}
+                      paddingAngle={2}
+                      label={({ name, percent }) =>
+                        `${name} ${Math.round((percent ?? 0) * 100)}%`
+                      }
+                    >
+                      {hep.data.distribution.map((d) => (
+                        <Cell key={d.compliance} fill={hepColor(d.compliance)} />
+                      ))}
+                      <Label
+                        position="center"
+                        content={({ viewBox }) => {
+                          if (!viewBox || !("cx" in viewBox)) return null;
+                          const { cx, cy } = viewBox as { cx: number; cy: number };
+                          return (
+                            <g>
+                              <text
+                                x={cx}
+                                y={cy - 6}
+                                textAnchor="middle"
+                                className="fill-foreground text-xl font-semibold"
+                              >
+                                {hep.data!.complianceRate}%
+                              </text>
+                              <text
+                                x={cx}
+                                y={cy + 12}
+                                textAnchor="middle"
+                                className="fill-muted-foreground text-[10px] uppercase tracking-wide"
+                              >
+                                Compliance
+                              </text>
+                            </g>
+                          );
+                        }}
+                      />
+                    </Pie>
+                  </PieChart>
+                </ChartContainer>
                 <ul className="text-sm space-y-1">
                   {hep.data.distribution.map((d) => (
                     <li
                       key={d.compliance}
-                      className="flex justify-between"
+                      className="flex items-center gap-2"
                       data-testid={`row-physio-hep-${d.compliance}`}
                     >
-                      <span className="capitalize">{d.compliance.replace("_", " ")}</span>
-                      <span className="text-muted-foreground">{d.sessions} sessions</span>
+                      <span
+                        className="h-2.5 w-2.5 rounded-sm shrink-0"
+                        style={{ backgroundColor: hepColor(d.compliance) }}
+                      />
+                      <span className="capitalize flex-1">{d.compliance.replace("_", " ")}</span>
+                      <span className="text-muted-foreground tabular-nums">{d.sessions} sessions</span>
                     </li>
                   ))}
                 </ul>
@@ -325,28 +488,98 @@ export default function PhysioReports() {
             ) : (
               <Empty text="No HEP compliance data in this period." />
             )}
+            {hep.data.distribution.length > 0 ? (
+              <DetailsToggle label="Show details" testid="details-physio-hep">
+                <table className="w-full text-sm">
+                  <thead><tr className="text-left text-muted-foreground">
+                    <th className="px-3 py-2">Compliance</th>
+                    <th className="px-3 py-2">Sessions</th>
+                    <th className="px-3 py-2">Share</th>
+                  </tr></thead>
+                  <tbody className="divide-y">
+                    {(() => {
+                      const total = hep.data.distribution.reduce((sum, d) => sum + d.sessions, 0);
+                      return hep.data.distribution.map((d) => (
+                        <tr key={d.compliance} data-testid={`row-physio-hep-detail-${d.compliance}`}>
+                          <td className="px-3 py-2 font-medium capitalize">{d.compliance.replace(/_/g, " ")}</td>
+                          <td className="px-3 py-2">{d.sessions}</td>
+                          <td className="px-3 py-2">
+                            {total === 0 ? "—" : `${Math.round((d.sessions / total) * 100)}%`}
+                          </td>
+                        </tr>
+                      ));
+                    })()}
+                  </tbody>
+                </table>
+              </DetailsToggle>
+            ) : null}
           </div>
         ) : null}
       </Section>
 
       <Section title="IPD rehab episodes" loadable={ipd} testid="section-ipd-rehab">
         {ipd.data && ipd.data.byType.length > 0 ? (
-          <table className="w-full text-sm">
-            <thead><tr className="text-left text-muted-foreground">
-              <th className="px-3 py-2">Episode type</th>
-              <th className="px-3 py-2">Episodes</th>
-              <th className="px-3 py-2">Avg sessions</th>
-            </tr></thead>
-            <tbody className="divide-y">
-              {ipd.data.byType.map((r) => (
-                <tr key={r.episodeType} data-testid={`row-physio-ipd-${r.episodeType}`}>
-                  <td className="px-3 py-2 font-medium capitalize">{r.episodeType.replace(/_/g, " ")}</td>
-                  <td className="px-3 py-2">{r.episodes}</td>
-                  <td className="px-3 py-2">{r.avgSessions}</td>
-                </tr>
-              ))}
-            </tbody>
-          </table>
+          <div className="space-y-4">
+            <ChartContainer
+              config={ipdConfig}
+              className="aspect-auto h-56 w-full"
+              data-testid="chart-physio-ipd"
+            >
+              <ComposedChart
+                data={ipd.data.byType.map((r) => ({
+                  episodeType: r.episodeType.replace(/_/g, " "),
+                  episodes: Number(r.episodes) || 0,
+                  avgSessions: Number(r.avgSessions) || 0,
+                }))}
+                margin={{ top: 8, right: 12, left: 0, bottom: 8 }}
+              >
+                <CartesianGrid strokeDasharray="3 3" stroke="#e2e8f0" />
+                <XAxis dataKey="episodeType" tick={{ fontSize: 11 }} />
+                <YAxis yAxisId="count" tick={{ fontSize: 11 }} />
+                <YAxis
+                  yAxisId="avg"
+                  orientation="right"
+                  tick={{ fontSize: 11 }}
+                />
+                <ChartTooltip content={<ChartTooltipContent indicator="dot" />} />
+                <ChartLegend content={<ChartLegendContent />} />
+                <Bar
+                  yAxisId="count"
+                  dataKey="episodes"
+                  name="Episodes"
+                  fill="var(--color-episodes)"
+                  radius={[4, 4, 0, 0]}
+                />
+                <Line
+                  yAxisId="avg"
+                  type="monotone"
+                  dataKey="avgSessions"
+                  name="Avg sessions"
+                  stroke="var(--color-avgSessions)"
+                  strokeWidth={2}
+                  dot={{ r: 3 }}
+                />
+              </ComposedChart>
+            </ChartContainer>
+            <DetailsToggle label="Show details" testid="details-physio-ipd">
+              <table className="w-full text-sm">
+                <thead><tr className="text-left text-muted-foreground">
+                  <th className="px-3 py-2">Episode type</th>
+                  <th className="px-3 py-2">Episodes</th>
+                  <th className="px-3 py-2">Avg sessions</th>
+                </tr></thead>
+                <tbody className="divide-y">
+                  {ipd.data.byType.map((r) => (
+                    <tr key={r.episodeType} data-testid={`row-physio-ipd-${r.episodeType}`}>
+                      <td className="px-3 py-2 font-medium capitalize">{r.episodeType.replace(/_/g, " ")}</td>
+                      <td className="px-3 py-2">{r.episodes}</td>
+                      <td className="px-3 py-2">{r.avgSessions}</td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </DetailsToggle>
+          </div>
         ) : (
           <Empty text="No IPD rehab episodes recorded." />
         )}
@@ -355,64 +588,79 @@ export default function PhysioReports() {
       <Section title="Per-physio performance" loadable={perf} testid="section-physio-performance">
         {perf.data && perf.data.byPhysio.length > 0 ? (
           <div className="space-y-4">
-            <div className="h-64 w-full" data-testid="chart-physio-performance">
-              <ResponsiveContainer width="100%" height="100%">
-                <BarChart
-                  data={perf.data.byPhysio.map((r) => ({
-                    physio: `#${r.physioId}`,
-                    sessions: r.sessionsTotal,
-                    attended: r.sessionsAttended,
-                    attendanceRate: Number(r.attendanceRate) || 0,
-                  }))}
-                  margin={{ top: 8, right: 12, left: 0, bottom: 8 }}
-                >
-                  <CartesianGrid strokeDasharray="3 3" stroke="#e2e8f0" />
-                  <XAxis dataKey="physio" tick={{ fontSize: 11 }} />
-                  <YAxis yAxisId="count" tick={{ fontSize: 11 }} />
-                  <YAxis
-                    yAxisId="rate"
-                    orientation="right"
-                    domain={[0, 100]}
-                    tick={{ fontSize: 11 }}
-                    unit="%"
-                  />
-                  <Tooltip />
-                  <RechartsLegend wrapperStyle={{ fontSize: 12 }} />
-                  <Bar yAxisId="count" dataKey="sessions" name="Sessions" fill="#94a3b8" />
-                  <Bar yAxisId="count" dataKey="attended" name="Attended" fill="#10b981" />
-                  <Line
-                    yAxisId="rate"
-                    type="monotone"
-                    dataKey="attendanceRate"
-                    name="Attendance %"
-                    stroke="#6366f1"
-                    strokeWidth={2}
-                  />
-                </BarChart>
-              </ResponsiveContainer>
-            </div>
-          <table className="w-full text-sm">
-            <thead><tr className="text-left text-muted-foreground">
-              <th className="px-3 py-2">Physio ID</th>
-              <th className="px-3 py-2">Sessions</th>
-              <th className="px-3 py-2">Attended</th>
-              <th className="px-3 py-2">Episodes</th>
-              <th className="px-3 py-2">Attendance</th>
-              <th className="px-3 py-2">Avg pain</th>
-            </tr></thead>
-            <tbody className="divide-y">
-              {perf.data.byPhysio.map((r) => (
-                <tr key={r.physioId} data-testid={`row-physio-performance-${r.physioId}`}>
-                  <td className="px-3 py-2">#{r.physioId}</td>
-                  <td className="px-3 py-2">{r.sessionsTotal}</td>
-                  <td className="px-3 py-2">{r.sessionsAttended}</td>
-                  <td className="px-3 py-2">{r.episodes}</td>
-                  <td className="px-3 py-2">{r.attendanceRate}%</td>
-                  <td className="px-3 py-2">{r.avgPain}</td>
-                </tr>
-              ))}
-            </tbody>
-          </table>
+            <ChartContainer
+              config={perfConfig}
+              className="aspect-auto h-64 w-full"
+              data-testid="chart-physio-performance"
+            >
+              <ComposedChart
+                data={perf.data.byPhysio.map((r) => ({
+                  physio: `#${r.physioId}`,
+                  sessions: r.sessionsTotal,
+                  attended: r.sessionsAttended,
+                  attendanceRate: Number(r.attendanceRate) || 0,
+                }))}
+                margin={{ top: 8, right: 12, left: 0, bottom: 8 }}
+              >
+                <CartesianGrid strokeDasharray="3 3" stroke="#e2e8f0" />
+                <XAxis dataKey="physio" tick={{ fontSize: 11 }} />
+                <YAxis yAxisId="count" tick={{ fontSize: 11 }} />
+                <YAxis
+                  yAxisId="rate"
+                  orientation="right"
+                  domain={[0, 100]}
+                  tick={{ fontSize: 11 }}
+                  unit="%"
+                />
+                <ChartTooltip content={<ChartTooltipContent indicator="dot" />} />
+                <ChartLegend content={<ChartLegendContent />} />
+                <Bar
+                  yAxisId="count"
+                  dataKey="sessions"
+                  name="Sessions"
+                  fill="var(--color-sessions)"
+                />
+                <Bar
+                  yAxisId="count"
+                  dataKey="attended"
+                  name="Attended"
+                  fill="var(--color-attended)"
+                />
+                <Line
+                  yAxisId="rate"
+                  type="monotone"
+                  dataKey="attendanceRate"
+                  name="Attendance %"
+                  stroke="var(--color-attendanceRate)"
+                  strokeWidth={2}
+                  dot={{ r: 3 }}
+                />
+              </ComposedChart>
+            </ChartContainer>
+            <DetailsToggle label="Show details" testid="details-physio-performance">
+              <table className="w-full text-sm">
+                <thead><tr className="text-left text-muted-foreground">
+                  <th className="px-3 py-2">Physio ID</th>
+                  <th className="px-3 py-2">Sessions</th>
+                  <th className="px-3 py-2">Attended</th>
+                  <th className="px-3 py-2">Episodes</th>
+                  <th className="px-3 py-2">Attendance</th>
+                  <th className="px-3 py-2">Avg pain</th>
+                </tr></thead>
+                <tbody className="divide-y">
+                  {perf.data.byPhysio.map((r) => (
+                    <tr key={r.physioId} data-testid={`row-physio-performance-${r.physioId}`}>
+                      <td className="px-3 py-2">#{r.physioId}</td>
+                      <td className="px-3 py-2">{r.sessionsTotal}</td>
+                      <td className="px-3 py-2">{r.sessionsAttended}</td>
+                      <td className="px-3 py-2">{r.episodes}</td>
+                      <td className="px-3 py-2">{r.attendanceRate}%</td>
+                      <td className="px-3 py-2">{r.avgPain}</td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </DetailsToggle>
           </div>
         ) : (
           <Empty text="No physio activity in this period." />
@@ -489,6 +737,28 @@ function Section<T>({
 
 function Empty({ text }: { text: string }) {
   return <div className="text-sm text-muted-foreground">{text}</div>;
+}
+
+/**
+ * Native <details> disclosure for the per-section "Show details" tables.
+ * Uses the browser primitive so keyboard / a11y is free, and so the
+ * raw numbers stay one click away from the chart for power users.
+ */
+function DetailsToggle({
+  label, testid, children,
+}: { label: string; testid: string; children: React.ReactNode }) {
+  return (
+    <details className="group rounded-md border border-dashed" data-testid={testid}>
+      <summary
+        className="flex cursor-pointer list-none items-center gap-1 px-3 py-2 text-xs text-muted-foreground hover:text-foreground"
+        data-testid={`${testid}-toggle`}
+      >
+        <ChevronRight className="h-3 w-3 transition-transform group-open:rotate-90" />
+        {label}
+      </summary>
+      <div className="overflow-x-auto border-t p-3">{children}</div>
+    </details>
+  );
 }
 
 function SimpleAttendanceChart({ data }: { data: { date: string; attended: number; noShows: number; cancelled: number; lateCancels: number }[] }) {
