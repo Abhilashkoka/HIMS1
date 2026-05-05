@@ -395,7 +395,7 @@ export default function PhysioHepBuilder() {
     }
   };
 
-  const send = async () => {
+  const send = async (mode: "send" | "resend" = "send") => {
     let target = hep;
     if (!target) {
       target = await save();
@@ -405,7 +405,26 @@ export default function PhysioHepBuilder() {
     try {
       const updated = await physioApi.sendHep(target.id);
       setHep(updated);
-      toast({ title: "HEP marked sent — share the patient link below" });
+      const sentChannel = updated.delivery?.sentChannel ?? null;
+      if (sentChannel) {
+        toast({
+          title:
+            mode === "resend"
+              ? `Patient link resent over ${sentChannel === "whatsapp" ? "WhatsApp" : "SMS"}`
+              : `Patient link sent over ${sentChannel === "whatsapp" ? "WhatsApp" : "SMS"}`,
+        });
+      } else {
+        // Provider/consent prevented a real send. Still surface the
+        // chip below so the therapist can hand-deliver.
+        const reasons = (updated.delivery?.attempts ?? [])
+          .map((a) => a.error)
+          .filter((s): s is string => Boolean(s));
+        toast({
+          title: "HEP marked sent — couldn't auto-deliver the link",
+          description: reasons[0] ?? "Share the link from the chip below with the patient.",
+          variant: "destructive",
+        });
+      }
     } catch (e) {
       toast({ title: "Send failed", description: (e as Error).message, variant: "destructive" });
     } finally {
@@ -616,12 +635,23 @@ export default function PhysioHepBuilder() {
           <Save className="h-4 w-4 mr-1" /> {saving ? "Saving…" : "Save draft"}
         </Button>
         <Button
-          onClick={() => void send()}
+          onClick={() => void send("send")}
           disabled={sending || saving}
           data-testid="button-hep-send"
         >
           <Send className="h-4 w-4 mr-1" /> {sending ? "Sending…" : "Save & send to patient"}
         </Button>
+        {hep?.sentToPatient && (
+          <Button
+            variant="outline"
+            onClick={() => void send("resend")}
+            disabled={sending || saving}
+            data-testid="button-hep-resend"
+            title="Re-send the patient portal link over WhatsApp/SMS"
+          >
+            <Send className="h-4 w-4 mr-1" /> {sending ? "Resending…" : "Resend link"}
+          </Button>
+        )}
       </div>
     </div>
   );

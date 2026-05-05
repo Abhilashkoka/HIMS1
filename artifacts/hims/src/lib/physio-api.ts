@@ -310,7 +310,7 @@ export const physioApi = {
       }),
     ),
   sendHep: async (id: number) =>
-    jsonOrThrow<PhysioHep>(
+    jsonOrThrow<PhysioHep & { delivery?: HepDeliveryResult }>(
       await authFetch(`/api/physio/hep/${id}/send`, { method: "POST" }),
     ),
   cancelHep: async (id: number) =>
@@ -1089,6 +1089,17 @@ export interface PhysioProgressReview {
 
 // ── Phase 6 — HEP ───────────────────────────────────────────────
 export type HepStatus = "active" | "superseded" | "completed" | "cancelled";
+export interface HepDeliveryAttempt {
+  channel: "whatsapp" | "sms";
+  ok: boolean;
+  providerMessageId?: string | null;
+  error?: string;
+  skipped?: "no_consent" | "no_phone" | "no_base_url";
+}
+export interface HepDeliveryResult {
+  attempts: HepDeliveryAttempt[];
+  sentChannel: "whatsapp" | "sms" | null;
+}
 export interface PhysioHep {
   id: number;
   orgId: number;

@@ -24,6 +24,7 @@ import {
   physioHepExercisesTable,
   physioHepComplianceLogsTable,
   physioCareEpisodesTable,
+  patientsTable,
 } from "@workspace/db";
 import { and, asc, desc, eq, sql } from "drizzle-orm";
 import { requireAuth } from "../../middleware/auth";
@@ -31,6 +32,10 @@ import { requireRbac } from "../../middleware/require-permission";
 import { ensurePhysioTables } from "../../services/physio/bootstrap";
 import { branchScopeWhere, resolveRequestBranchScope } from "../../lib/branch-scope";
 import { signHepToken } from "../physio-public";
+import { getSmsProvider } from "../../services/vc/sms-provider";
+import { getWhatsAppProvider } from "../../services/vc/notifications-dispatcher";
+import { publicBaseUrl } from "../../services/vc/booking-notifications-dispatcher";
+import { recordPhysioNotification } from "../../services/physio/notificationTypes";
 
 const router = Router();
 
@@ -361,6 +366,179 @@ router.get(
 );
 
 // ── POST /hep/:id/send ───────────────────────────────────────────
+/**
+ * Marks the HEP `sent_to_patient` and dispatches the patient-portal
+ * link to the patient over the same WhatsApp / SMS provider seams the
+ * VC reminders use. The request body is empty; calling the endpoint
+ * a second time (e.g. the "Resend link" action in the builder) is
+ * idempotent on the HEP row itself but appends a fresh audit row in
+ * `physio_notifications_log` for each channel that was attempted.
+ *
+ * Channel selection mirrors the spec: WhatsApp first when the
+ * patient has `whatsapp_consent`, falling back to SMS when WhatsApp
+ * is rejected by the provider (or unavailable for that patient).
+ * If the public base URL is unset the dispatch is skipped — the
+ * therapist still gets the chip URL inline so they can hand-deliver,
+ * and we record a `delivered=false` audit row noting the cause.
+ */
+function buildHepLinkMessage(args: {
+  patientFirstName: string | null;
+  url: string;
+  hepName: string | null;
+}): string {
+  const greeting = args.patientFirstName ? `Hi ${args.patientFirstName},` : "Hi,";
+  const what = args.hepName
+    ? `your home exercise plan "${args.hepName}" is ready.`
+    : `your home exercise plan is ready.`;
+  return [
+    greeting,
+    what,
+    `Open it here: ${args.url}`,
+    `Log your daily exercises in the same link to keep your therapist updated.`,
+    `— Your care team`,
+  ].join("\n");
+}
+
+interface HepDeliveryAttempt {
+  channel: "whatsapp" | "sms";
+  ok: boolean;
+  providerMessageId?: string | null;
+  error?: string;
+  skipped?: "no_consent" | "no_phone" | "no_base_url";
+}
+
+async function dispatchHepLink(args: {
+  orgId: number;
+  episodeId: number;
+  hepId: number;
+  patientId: number;
+  hepName: string | null;
+}): Promise<HepDeliveryAttempt[]> {
+  const attempts: HepDeliveryAttempt[] = [];
+  const [patient] = await db
+    .select({
+      id: patientsTable.id,
+      firstName: patientsTable.firstName,
+      phone: patientsTable.phone,
+      smsConsent: patientsTable.smsConsent,
+      whatsappConsent: patientsTable.whatsappConsent,
+    })
+    .from(patientsTable)
+    .where(eq(patientsTable.id, args.patientId))
+    .limit(1);
+
+  const base = publicBaseUrl();
+  if (!base) {
+    // No public host configured — skip provider calls but still log
+    // the intent so admins can spot the misconfiguration.
+    const skip = { ok: false as const, skipped: "no_base_url" as const, error: "PUBLIC_BASE_URL not configured" };
+    attempts.push({ channel: "whatsapp", ...skip });
+    attempts.push({ channel: "sms", ...skip });
+    for (const a of attempts) {
+      await recordPhysioNotification({
+        orgId: args.orgId,
+        episodeId: args.episodeId,
+        recipientType: "patient",
+        recipientId: args.patientId,
+        notificationType: "physio_hep_sent",
+        channel: a.channel,
+        message: a.error,
+        sentAt: null,
+        delivered: false,
+      });
+    }
+    return attempts;
+  }
+
+  const token = signHepToken(args.hepId);
+  const url = `${base}/physio/portal/hep/${token}`;
+  const body = buildHepLinkMessage({
+    patientFirstName: patient?.firstName ?? null,
+    url,
+    hepName: args.hepName,
+  });
+  const phone = patient?.phone?.trim() ?? "";
+
+  // Try WhatsApp first when the patient has consented and we have a
+  // phone number on file. We only count the dispatch as needing a
+  // fallback when the provider explicitly rejects the message; if
+  // the patient simply hasn't consented to WhatsApp, SMS is the
+  // primary channel.
+  let primaryDelivered = false;
+  if (patient?.whatsappConsent && phone) {
+    try {
+      const r = await getWhatsAppProvider().send({ to: phone, body });
+      attempts.push({
+        channel: "whatsapp",
+        ok: r.ok,
+        providerMessageId: r.providerMessageId ?? null,
+        error: r.ok ? undefined : r.error ?? "whatsapp provider rejected message",
+      });
+      primaryDelivered = r.ok;
+    } catch (e) {
+      attempts.push({
+        channel: "whatsapp",
+        ok: false,
+        error: e instanceof Error ? e.message : String(e),
+      });
+    }
+  } else {
+    attempts.push({
+      channel: "whatsapp",
+      ok: false,
+      skipped: !phone ? "no_phone" : "no_consent",
+      error: !phone ? "patient has no phone on file" : "patient has not consented to WhatsApp",
+    });
+  }
+
+  // SMS fallback: fires either when WhatsApp wasn't actually delivered
+  // or the patient never consented to WhatsApp in the first place.
+  if (!primaryDelivered) {
+    if (patient?.smsConsent && phone) {
+      try {
+        const r = await getSmsProvider().send({ to: phone, body });
+        attempts.push({
+          channel: "sms",
+          ok: r.ok,
+          providerMessageId: r.providerMessageId ?? null,
+          error: r.ok ? undefined : r.error ?? "sms provider rejected message",
+        });
+      } catch (e) {
+        attempts.push({
+          channel: "sms",
+          ok: false,
+          error: e instanceof Error ? e.message : String(e),
+        });
+      }
+    } else {
+      attempts.push({
+        channel: "sms",
+        ok: false,
+        skipped: !phone ? "no_phone" : "no_consent",
+        error: !phone ? "patient has no phone on file" : "patient has not consented to SMS",
+      });
+    }
+  }
+
+  // Audit every attempt, including skipped ones, so the
+  // physio_notifications_log row is the single source of truth for
+  // "what did we try to do for this HEP and when".
+  for (const a of attempts) {
+    await recordPhysioNotification({
+      orgId: args.orgId,
+      episodeId: args.episodeId,
+      recipientType: "patient",
+      recipientId: args.patientId,
+      notificationType: "physio_hep_sent",
+      channel: a.channel,
+      message: a.ok ? body : a.error ?? null,
+      sentAt: a.ok ? new Date() : null,
+      delivered: a.ok,
+    });
+  }
+  return attempts;
+}
+
 router.post(
   "/physio/hep/:id/send",
   requireAuth,
@@ -375,6 +553,8 @@ router.post(
         .select({
           id: physioHepProgramsTable.id,
           episodeId: physioHepProgramsTable.episodeId,
+          patientId: physioHepProgramsTable.patientId,
+          hepName: physioHepProgramsTable.hepName,
           hepStatus: physioHepProgramsTable.hepStatus,
         })
         .from(physioHepProgramsTable)
@@ -394,7 +574,22 @@ router.post(
         .set({ sentToPatient: true, sentAt: new Date(), updatedAt: new Date() } as any)
         .where(eq(physioHepProgramsTable.id, id))
         .returning();
-      res.json(row);
+
+      const delivery = await dispatchHepLink({
+        orgId,
+        episodeId: existing.episodeId,
+        hepId: existing.id,
+        patientId: existing.patientId,
+        hepName: existing.hepName,
+      });
+      const sent = delivery.find((a) => a.ok) ?? null;
+      res.json({
+        ...row,
+        delivery: {
+          attempts: delivery,
+          sentChannel: sent?.channel ?? null,
+        },
+      });
     } catch (err) {
       req.log?.error?.({ err }, "physio hep send failed");
       res.status(500).json({ code: "PHYSIO_HEP_SEND_FAILED" });

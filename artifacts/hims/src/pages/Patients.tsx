@@ -323,7 +323,7 @@ export default function Patients() {
     // backfill date. The server treats an absent field as "use the DB
     // default (NOW())" so walk-in flows are unchanged.
     const registeredAtIso = newPatient.registeredAt
-      ? new Date(`${newPatient.registeredAt}T00:00:00Z`)
+      ? new Date(`${newPatient.registeredAt}T00:00:00Z`).toISOString()
       : undefined;
 
     createPatient.mutate(
