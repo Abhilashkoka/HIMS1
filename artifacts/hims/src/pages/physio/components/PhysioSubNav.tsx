@@ -1,5 +1,6 @@
 import { Link, useLocation } from "wouter";
 import { cn } from "@/lib/utils";
+import { PhysioBellMenu } from "./PhysioBellMenu";
 
 const TABS: { href: string; label: string }[] = [
   { href: "/physio",            label: "Dashboard" },
@@ -18,7 +19,7 @@ export function PhysioSubNav() {
   return (
     <nav
       aria-label="Physiotherapy sections"
-      className="-mt-2 mb-4 flex gap-1 overflow-x-auto border-b border-border"
+      className="-mt-2 mb-4 flex items-center gap-1 overflow-x-auto border-b border-border"
       data-testid="physio-sub-nav"
     >
       {TABS.map((t) => {
@@ -44,6 +45,13 @@ export function PhysioSubNav() {
           </Link>
         );
       })}
+      {/* Task #1207 — global notification bell. Pushed to the right
+          edge of the sub-nav so the badge is visible on every physio
+          page (schedule, episode detail, reports, …) without each
+          page having to wire it up itself. */}
+      <div className="ml-auto flex items-center pl-2 pr-1">
+        <PhysioBellMenu />
+      </div>
     </nav>
   );
 }
