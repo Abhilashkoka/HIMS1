@@ -541,6 +541,46 @@ export const physioApi = {
         body: JSON.stringify(body),
       }),
     ),
+
+  // ── Phase 13 — Appointments ─────────────────────────────────────
+  listAppointments: async (
+    params: Record<string, string | number | undefined> = {},
+  ) => {
+    const qs = new URLSearchParams();
+    for (const [k, v] of Object.entries(params)) {
+      if (v !== undefined && v !== "") qs.set(k, String(v));
+    }
+    const q = qs.toString();
+    return jsonOrThrow<{ appointments: PhysioAppointment[]; limit: number; offset: number }>(
+      await authFetch(`/api/physio/appointments${q ? `?${q}` : ""}`),
+    );
+  },
+  getAppointment: async (id: number) =>
+    jsonOrThrow<PhysioAppointment>(await authFetch(`/api/physio/appointments/${id}`)),
+  createAppointment: async (body: Record<string, unknown>) =>
+    jsonOrThrow<PhysioAppointment>(
+      await authFetch(`/api/physio/appointments`, {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify(body),
+      }),
+    ),
+  updateAppointment: async (id: number, body: Record<string, unknown>) =>
+    jsonOrThrow<PhysioAppointment>(
+      await authFetch(`/api/physio/appointments/${id}`, {
+        method: "PUT",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify(body),
+      }),
+    ),
+  cancelAppointment: async (id: number, cancellationReason?: string) =>
+    jsonOrThrow<PhysioAppointment>(
+      await authFetch(`/api/physio/appointments/${id}/cancel`, {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify(cancellationReason ? { cancellationReason } : {}),
+      }),
+    ),
 };
 
 // ── Module settings ─────────────────────────────────────────────
@@ -587,6 +627,39 @@ export interface PhysioIpdRehabOrder {
   pendingPhaseRequestedAt: string | null;
   pendingPhaseRequestedBy: number | null;
   lastPhaseAdvancedAt: string | null;
+  createdAt: string;
+  updatedAt: string;
+}
+
+// ── Phase 13 — Appointments ────────────────────────────────────────
+export type AppointmentType =
+  | "initial_assessment"
+  | "session"
+  | "progress_review"
+  | "discharge";
+export type AppointmentStatus =
+  | "scheduled"
+  | "completed"
+  | "cancelled"
+  | "no_show";
+export interface PhysioAppointment {
+  id: number;
+  orgId: number;
+  branchId: number | null;
+  episodeId: number | null;
+  patientId: number;
+  physioId: number | null;
+  appointmentType: AppointmentType;
+  appointmentDate: string;
+  startTime: string;
+  endTime: string | null;
+  durationMinutes: number | null;
+  appointmentStatus: AppointmentStatus;
+  sessionNoteId: number | null;
+  billingInvoiceId: number | null;
+  cancellationReason: string | null;
+  noShowRiskScore: number | null;
+  createdBy: number | null;
   createdAt: string;
   updatedAt: string;
 }
@@ -647,7 +720,6 @@ export interface PhysioCreateAlertInput {
   aiGenerated?: boolean;
   aiModelUsed?: string;
 }
-
 function buildQs(p: { from?: string; to?: string }): string {
   const qs = new URLSearchParams();
   if (p.from) qs.set("from", p.from);

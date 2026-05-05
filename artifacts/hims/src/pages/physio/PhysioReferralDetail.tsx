@@ -1,10 +1,17 @@
 import { useEffect, useState } from "react";
 import { useParams, useLocation } from "wouter";
-import { Activity, ArrowLeft, Check } from "lucide-react";
-import { physioApi, type PhysioReferral } from "@/lib/physio-api";
+import { Activity, ArrowLeft, CalendarPlus, Check } from "lucide-react";
+import { physioApi, type PhysioReferral, type AppointmentType } from "@/lib/physio-api";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
+import {
+  Select,
+  SelectContent,
+  SelectItem,
+  SelectTrigger,
+  SelectValue,
+} from "@/components/ui/select";
 import { useToast } from "@/hooks/use-toast";
 import { PhysioSubNav } from "./components/PhysioSubNav";
 
@@ -17,6 +24,12 @@ export default function PhysioReferralDetail() {
   const [loading, setLoading] = useState(true);
   const [physioId, setPhysioId] = useState("");
   const [busy, setBusy] = useState(false);
+  const [bookingDate, setBookingDate] = useState(() =>
+    new Date().toISOString().slice(0, 10),
+  );
+  const [bookingTime, setBookingTime] = useState("09:00");
+  const [bookingType, setBookingType] = useState<AppointmentType>("initial_assessment");
+  const [bookingDuration, setBookingDuration] = useState("45");
 
   const reload = async () => {
     setLoading(true);
@@ -47,6 +60,30 @@ export default function PhysioReferralDetail() {
       toast({ title: "Referral accepted" });
     } catch (e) {
       toast({ title: "Accept failed", description: (e as Error).message, variant: "destructive" });
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const bookAppointment = async () => {
+    if (!row) return;
+    setBusy(true);
+    try {
+      await physioApi.createAppointment({
+        patientId: row.patientId,
+        physioId: row.assignedPhysioId ?? undefined,
+        appointmentType: bookingType,
+        appointmentDate: bookingDate,
+        startTime: bookingTime,
+        durationMinutes: Number(bookingDuration) || undefined,
+      });
+      toast({ title: "Appointment booked", description: `${bookingDate} at ${bookingTime}` });
+    } catch (e) {
+      toast({
+        title: "Booking failed",
+        description: (e as Error).message,
+        variant: "destructive",
+      });
     } finally {
       setBusy(false);
     }
@@ -126,13 +163,79 @@ export default function PhysioReferralDetail() {
       )}
 
       {(row.referralStatus === "accepted" || row.referralStatus === "pending") && (
-        <div className="rounded-md border bg-card p-4">
+        <div className="rounded-md border bg-card p-4 mb-4">
           <h2 className="text-sm font-medium mb-2">Start care episode</h2>
           <p className="text-xs text-muted-foreground mb-2">
             Creates a care episode and links it back to this referral. The referral moves to "in progress".
           </p>
           <Button onClick={() => void startEpisode()} disabled={busy} data-testid="button-physio-start-episode">
             Start episode
+          </Button>
+        </div>
+      )}
+
+      {row.referralStatus !== "cancelled" && row.referralStatus !== "discharged" && (
+        <div className="rounded-md border bg-card p-4">
+          <h2 className="text-sm font-medium mb-2">Book appointment</h2>
+          <p className="text-xs text-muted-foreground mb-3">
+            Schedules a physio appointment for the patient. An audit row is written
+            for the booking confirmation. Booking does not require a care episode —
+            link one later if needed.
+          </p>
+          <div className="grid sm:grid-cols-4 gap-3 mb-3">
+            <div className="grid gap-1.5">
+              <Label>Type</Label>
+              <Select
+                value={bookingType}
+                onValueChange={(v) => setBookingType(v as AppointmentType)}
+              >
+                <SelectTrigger data-testid="select-physio-referral-appt-type">
+                  <SelectValue />
+                </SelectTrigger>
+                <SelectContent>
+                  <SelectItem value="initial_assessment">Initial assessment</SelectItem>
+                  <SelectItem value="session">Session</SelectItem>
+                  <SelectItem value="progress_review">Progress review</SelectItem>
+                  <SelectItem value="discharge">Discharge</SelectItem>
+                </SelectContent>
+              </Select>
+            </div>
+            <div className="grid gap-1.5">
+              <Label htmlFor="ph-ref-bk-date">Date</Label>
+              <Input
+                id="ph-ref-bk-date"
+                type="date"
+                data-testid="input-physio-referral-appt-date"
+                value={bookingDate}
+                onChange={(e) => setBookingDate(e.target.value)}
+              />
+            </div>
+            <div className="grid gap-1.5">
+              <Label htmlFor="ph-ref-bk-time">Start time</Label>
+              <Input
+                id="ph-ref-bk-time"
+                type="time"
+                data-testid="input-physio-referral-appt-time"
+                value={bookingTime}
+                onChange={(e) => setBookingTime(e.target.value)}
+              />
+            </div>
+            <div className="grid gap-1.5">
+              <Label htmlFor="ph-ref-bk-dur">Duration (min)</Label>
+              <Input
+                id="ph-ref-bk-dur"
+                data-testid="input-physio-referral-appt-duration"
+                value={bookingDuration}
+                onChange={(e) => setBookingDuration(e.target.value)}
+              />
+            </div>
+          </div>
+          <Button
+            onClick={() => void bookAppointment()}
+            disabled={busy}
+            data-testid="button-physio-referral-book-appointment"
+          >
+            <CalendarPlus className="h-4 w-4 mr-1" /> Book appointment
           </Button>
         </div>
       )}

@@ -5,6 +5,7 @@ const TABS: { href: string; label: string }[] = [
   { href: "/physio",            label: "Dashboard" },
   { href: "/physio/referrals",  label: "Referral Queue" },
   { href: "/physio/episodes",   label: "Care Episodes" },
+  { href: "/physio/schedule",   label: "Schedule" },
   { href: "/physio/ipd-orders", label: "IPD Rehab" },
   { href: "/physio/library",    label: "Exercise Library" },
   { href: "/physio/reports",    label: "Reports" },

@@ -1,20 +1,44 @@
 /**
- * Physiotherapy & Rehab addon — background scheduler (Phase 11).
+ * Physiotherapy & Rehab addon — background scheduler (Phase 11 + 13).
  *
- * Cron-style ticks that mirror Section 11 of the spec:
- *   - HEP compliance daily check (07:00) — flag patients whose HEP
- *     log has been silent for 3+ consecutive days.
- *   - Review-due check (08:00) — flag episodes whose progress review
- *     is overdue (`next_review_date < today` and not done).
- *   - No-show risk score nightly (23:00) — score tomorrow's
- *     appointments using the heuristic in `aiFallback.ts` so the
- *     reception desk can over-book or send extra reminders.
- *   - Weekly population analytics (Mon 06:00) — pre-warms the
- *     `/reports/ai-weekly` cache by calling the AI endpoint and
- *     stashing the result on `physio_ai_logs`.
+ * Cron-style ticks that mirror Section 9 of the spec — six jobs, each
+ * gated per-org on `physio_module_enabled` so we never poke the data
+ * of a tenant that has switched the addon off:
  *
- * We use plain `setInterval` rather than node-cron / BullMQ because:
- *   1. No new dependency (matches how `vc/scheduler.ts` does it).
+ *   J1 — Daily 08:00 UTC : Appointment reminders
+ *        Queue 24-hour and 1-hour reminders for every scheduled
+ *        appointment in the next 25h. Logs one row per recipient on
+ *        `physio_notifications_log` and one summary on
+ *        `physio_ai_logs` so the audit trail survives provider
+ *        outages.
+ *
+ *   J2 — Daily 00:00 UTC : No-show risk scoring
+ *        Re-score tomorrow's appointments using the in-proc rule
+ *        engine in `aiFallback.ts`. High-risk patients (score ≥ 70)
+ *        get a `physio_noshow_risk_high` row written for the
+ *        coordinator inbox.
+ *
+ *   J3 — Daily 07:00 UTC : HEP compliance check
+ *        Find episodes with an active HEP whose log is silent for
+ *        3+ days; write `physio_hep_noncompliance` (patient) +
+ *        `physio_hep_alert` (physio) audit rows.
+ *
+ *   J4 — Daily 00:00 UTC : Progress reviews due
+ *        Find pending progress reviews whose `scheduled_date` is in
+ *        the past; write `physio_review_due` rows for the assigned
+ *        physio.
+ *
+ *   J5 — Sunday 00:00 UTC : Weekly population analytics
+ *        Pre-warm the AI weekly recap so the dashboard renders
+ *        instantly when an admin opens it Monday morning.
+ *
+ *   J6 — Monthly day-1 00:00 UTC : Stale episode sweep
+ *        Flag episodes still `active` after 90 days with no recent
+ *        session — these are usually clinically stale and should be
+ *        triaged for discharge or transfer.
+ *
+ * We use `setInterval` rather than node-cron / BullMQ because:
+ *   1. No new dependency (matches `vc/scheduler.ts`).
  *   2. The api-server is single-process in this monorepo. If a
  *      cluster is introduced later, `pg_advisory_lock` can gate the
  *      tick.
@@ -29,23 +53,37 @@ import { sql } from "drizzle-orm";
 import { ensurePhysioTables } from "./bootstrap";
 import { callPhysioAi } from "./aiService";
 import { fallbackInProc } from "./aiFallback";
+import { getPhysioSettings } from "./settings";
+import { recordPhysioEvent } from "./notificationTypes";
 
 const ONE_HOUR_MS = 60 * 60 * 1000;
+
+type JobKey =
+  | "appointmentReminders24h"
+  | "appointmentReminders1h"
+  | "noShowRisk"
+  | "hepCompliance"
+  | "reviewDue"
+  | "weeklyAnalytics"
+  | "staleEpisodes";
 
 interface SchedulerHandles {
   hourly: NodeJS.Timeout | null;
   started: boolean;
-  lastRun: Record<string, string | null>;
+  lastRun: Record<JobKey, string | null>;
 }
 
 const state: SchedulerHandles = {
   hourly: null,
   started: false,
   lastRun: {
+    appointmentReminders24h: null,
+    appointmentReminders1h: null,
+    noShowRisk: null,
     hepCompliance: null,
     reviewDue: null,
-    noShowRisk: null,
     weeklyAnalytics: null,
+    staleEpisodes: null,
   },
 };
 
@@ -90,28 +128,54 @@ export function stopPhysioScheduler(): void {
   state.started = false;
 }
 
+/**
+ * One pass of every job. Each job decides whether it's the right
+ * UTC hour and whether it's already run today, then iterates the
+ * orgs that have the addon enabled and dispatches.
+ */
 async function runTick(): Promise<void> {
   await ensurePhysioTables();
   const now = new Date();
   const hour = now.getUTCHours();
-  // We compare on UTC hour to keep the tests deterministic. In
-  // production the scheduler runs every hour anyway so the local
-  // wall-clock window is at most 60 minutes off.
+  const dow = now.getUTCDay(); // 0 = Sunday
+  const dom = now.getUTCDate();
 
-  if (shouldRun("hepCompliance", now, hour, 7)) await runHepComplianceCheck();
-  if (shouldRun("reviewDue", now, hour, 8)) await runReviewDueCheck();
-  if (shouldRun("noShowRisk", now, hour, 23)) await runNoShowRiskScoring();
-  if (now.getUTCDay() === 1 && shouldRun("weeklyAnalytics", now, hour, 6)) {
-    await runWeeklyAnalytics();
+  // J1a — Appointment reminders T-24h (08:00 UTC, once per day).
+  if (shouldRun("appointmentReminders24h", now, hour, 8)) {
+    await forEachEnabledOrg((orgId) => runAppointmentReminders24h(orgId));
+  }
+  // J1b — Appointment reminders T-1h. Runs every hourly tick (no
+  // hour gate). Idempotent dedupe is enforced inside the job by
+  // checking `physio_notifications_log` for an existing
+  // `physio_reminder_1h` row per appointment, so a single
+  // appointment can't get pinged twice if the server restarts mid-
+  // hour or `lastRun` is reset by tests.
+  if (shouldRunHourly("appointmentReminders1h", now)) {
+    await forEachEnabledOrg((orgId) => runAppointmentReminders1h(orgId));
+  }
+  // J2 — No-show risk (00:00 UTC).
+  if (shouldRun("noShowRisk", now, hour, 0)) {
+    await forEachEnabledOrg((orgId) => runNoShowRiskScoring(orgId));
+  }
+  // J3 — HEP compliance (07:00 UTC).
+  if (shouldRun("hepCompliance", now, hour, 7)) {
+    await forEachEnabledOrg((orgId) => runHepComplianceCheck(orgId));
+  }
+  // J4 — Progress reviews due (00:00 UTC).
+  if (shouldRun("reviewDue", now, hour, 0)) {
+    await forEachEnabledOrg((orgId) => runReviewDueCheck(orgId));
+  }
+  // J5 — Weekly analytics (Sunday 00:00 UTC).
+  if (dow === 0 && shouldRun("weeklyAnalytics", now, hour, 0)) {
+    await forEachEnabledOrg((orgId) => runWeeklyAnalytics(orgId));
+  }
+  // J6 — Stale episodes (1st of month 00:00 UTC).
+  if (dom === 1 && shouldRun("staleEpisodes", now, hour, 0)) {
+    await forEachEnabledOrg((orgId) => runStaleEpisodeSweep(orgId));
   }
 }
 
-function shouldRun(
-  job: keyof SchedulerHandles["lastRun"],
-  now: Date,
-  hour: number,
-  triggerHour: number,
-): boolean {
+function shouldRun(job: JobKey, now: Date, hour: number, triggerHour: number): boolean {
   if (hour !== triggerHour) return false;
   const today = now.toISOString().slice(0, 10);
   if (state.lastRun[job] === today) return false;
@@ -119,56 +183,148 @@ function shouldRun(
   return true;
 }
 
-// ── HEP compliance daily check ───────────────────────────────────
-async function runHepComplianceCheck(): Promise<void> {
-  // Find episodes with an active HEP that have no compliance entries
-  // logged in the last 3 days. Count them; the actual notification
-  // dispatch is wired through the in-app notifications system, which
-  // is best-effort (we just write a row to `physio_notifications_log`
-  // so the audit trail is honest about what we tried).
-  const r = await db.execute(sql`
-    SELECT e.id AS episode_id, e.org_id, e.patient_id
-    FROM physio_care_episodes e
-    JOIN physio_hep_programs h ON h.episode_id = e.id AND h.hep_status = 'active'
-    LEFT JOIN LATERAL (
-      SELECT MAX(log_date) AS last_log
-      FROM physio_hep_compliance_log c
-      WHERE c.hep_id = h.id
-    ) c ON true
-    WHERE e.episode_status = 'active'
-      AND (c.last_log IS NULL OR c.last_log < (CURRENT_DATE - INTERVAL '3 days'))
-    LIMIT 200
-  `);
-  const flagged = ((r as { rows?: any[] }).rows ?? []).length;
-  await audit("hepComplianceCheck", { flagged });
+/**
+ * Soft per-hour gate for jobs that should run every hour (e.g. T-1h
+ * appointment reminders). Tracks the YYYY-MM-DD-HH bucket in
+ * `lastRun` so a tick that fires twice in the same wall-clock hour
+ * (e.g. clock skew, manual `runTick()` from a test) is suppressed.
+ * Idempotency at the per-appointment level is enforced inside the
+ * job itself via `physio_notifications_log` lookup.
+ */
+function shouldRunHourly(job: JobKey, now: Date): boolean {
+  const bucket = `${now.toISOString().slice(0, 13)}`; // YYYY-MM-DDTHH
+  if (state.lastRun[job] === bucket) return false;
+  state.lastRun[job] = bucket;
+  return true;
 }
 
-// ── Review-due daily check ───────────────────────────────────────
-async function runReviewDueCheck(): Promise<void> {
-  const r = await db.execute(sql`
-    SELECT id, org_id, episode_id, scheduled_date
-    FROM physio_progress_reviews
-    WHERE review_status = 'pending'
-      AND scheduled_date < CURRENT_DATE
-    LIMIT 200
+/**
+ * Iterate every org that has the addon enabled. We list orgs that
+ * own physio rows and check each org's `physio_module_enabled` via
+ * the same helper the route guard uses, so flipping the toggle off
+ * during the day stops jobs at the next tick boundary.
+ */
+async function forEachEnabledOrg(
+  fn: (orgId: number) => Promise<void>,
+): Promise<void> {
+  const r = await db.execute<{ org_id: number }>(sql`
+    SELECT DISTINCT org_id FROM (
+      SELECT org_id FROM physio_care_episodes
+      UNION SELECT org_id FROM physio_appointments
+      UNION SELECT org_id FROM physio_referrals
+    ) t WHERE org_id IS NOT NULL
   `);
-  const overdue = ((r as { rows?: any[] }).rows ?? []).length;
-  await audit("reviewDueCheck", { overdue });
+  const rows = (r as { rows?: Array<{ org_id: number }> }).rows ?? [];
+  for (const row of rows) {
+    const orgId = Number(row.org_id);
+    if (!Number.isFinite(orgId)) continue;
+    try {
+      const settings = await getPhysioSettings(orgId);
+      if (!settings.physioModuleEnabled) continue;
+      await fn(orgId);
+    } catch (e) {
+      // eslint-disable-next-line no-console
+      console.warn(`[physio/scheduler] org ${orgId} job failed`, e);
+    }
+  }
 }
 
-// ── No-show risk nightly ────────────────────────────────────────
-async function runNoShowRiskScoring(): Promise<void> {
-  // Score tomorrow's appointments using the rule-engine fallback so
-  // we don't burn LLM budget on a batch job. Persist the score back
-  // on `physio_appointments.no_show_risk_score`.
+// ── J1a — Appointment reminders T-24h (daily 08:00 UTC) ──────────
+async function runAppointmentReminders24h(orgId: number): Promise<void> {
+  const tomorrow = await db.execute<{
+    id: number;
+    patient_id: number;
+    episode_id: number | null;
+  }>(sql`
+    SELECT id, patient_id, episode_id
+    FROM physio_appointments
+    WHERE org_id = ${orgId}
+      AND appointment_status = 'scheduled'
+      AND appointment_date = (CURRENT_DATE + INTERVAL '1 day')
+    LIMIT 500
+  `);
+  let queued24 = 0;
+  for (const row of (tomorrow as { rows?: any[] }).rows ?? []) {
+    if (await alreadyNotified(row.id, "physio_reminder_24h")) continue;
+    await recordPhysioEvent("physio_reminder_24h", {
+      orgId,
+      episodeId: row.episode_id ?? null,
+      appointmentId: row.id,
+      recipientId: row.patient_id,
+    });
+    queued24 += 1;
+  }
+  await audit(orgId, "appointmentReminders24h", { queued24 });
+}
+
+// ── J1b — Appointment reminders T-1h (every hour) ────────────────
+//
+// Selects appointments whose start_time falls in the [now+45min,
+// now+75min] window today, skipping any appointment that already has
+// a `physio_reminder_1h` row in the notifications log. Running every
+// hour means each appointment lands in this window for one tick and
+// receives exactly one T-1h ping.
+async function runAppointmentReminders1h(orgId: number): Promise<void> {
+  const soon = await db.execute<{
+    id: number;
+    patient_id: number;
+    episode_id: number | null;
+  }>(sql`
+    SELECT id, patient_id, episode_id
+    FROM physio_appointments
+    WHERE org_id = ${orgId}
+      AND appointment_status = 'scheduled'
+      AND appointment_date = CURRENT_DATE
+      AND start_time BETWEEN ((NOW() + INTERVAL '45 minutes')::time)
+                         AND ((NOW() + INTERVAL '75 minutes')::time)
+    LIMIT 500
+  `);
+  let queued1 = 0;
+  for (const row of (soon as { rows?: any[] }).rows ?? []) {
+    if (await alreadyNotified(row.id, "physio_reminder_1h")) continue;
+    await recordPhysioEvent("physio_reminder_1h", {
+      orgId,
+      episodeId: row.episode_id ?? null,
+      appointmentId: row.id,
+      recipientId: row.patient_id,
+    });
+    queued1 += 1;
+  }
+  await audit(orgId, "appointmentReminders1h", { queued1 });
+}
+
+/**
+ * Idempotency guard: have we already written a notification row of
+ * this type for this appointment? Used by the T-1h job to avoid
+ * double-pinging on retries / restarts within the same hour.
+ */
+async function alreadyNotified(
+  appointmentId: number,
+  notificationType: string,
+): Promise<boolean> {
+  const r = await db.execute<{ n: number }>(sql`
+    SELECT 1 AS n
+    FROM physio_notifications_log
+    WHERE appointment_id = ${appointmentId}
+      AND notification_type = ${notificationType}
+    LIMIT 1
+  `);
+  const rows = (r as { rows?: Array<{ n: number }> }).rows ?? [];
+  return rows.length > 0;
+}
+
+// ── J2 — No-show risk scoring ────────────────────────────────────
+async function runNoShowRiskScoring(orgId: number): Promise<void> {
   const tomorrow = await db.execute(sql`
     SELECT a.id, a.patient_id, a.start_time, a.episode_id
     FROM physio_appointments a
-    WHERE a.appointment_date = (CURRENT_DATE + INTERVAL '1 day')
+    WHERE a.org_id = ${orgId}
+      AND a.appointment_date = (CURRENT_DATE + INTERVAL '1 day')
       AND a.appointment_status = 'scheduled'
     LIMIT 500
   `);
   let scored = 0;
+  let highRisk = 0;
   for (const row of (tomorrow as { rows?: any[] }).rows ?? []) {
     const stats = await loadAppointmentStats(row.patient_id);
     const ai = fallbackInProc<{ no_show_risk_score: number }>("predictNoShow", {
@@ -178,14 +334,24 @@ async function runNoShowRiskScoring(): Promise<void> {
       session_number: stats.sessionNumber,
       appointment_hour: parseAppointmentHour(row.start_time),
     });
+    const score = Math.round(ai.no_show_risk_score);
     await db.execute(sql`
       UPDATE physio_appointments
-      SET no_show_risk_score = ${Math.round(ai.no_show_risk_score)}, updated_at = NOW()
+      SET no_show_risk_score = ${score}, updated_at = NOW()
       WHERE id = ${row.id}
     `);
     scored += 1;
+    if (score >= 70) {
+      highRisk += 1;
+      await recordPhysioEvent("physio_noshow_risk_high", {
+        orgId,
+        episodeId: row.episode_id ?? null,
+        appointmentId: row.id,
+        message: `Predicted no-show risk ${score}%`,
+      });
+    }
   }
-  await audit("noShowRisk", { scored });
+  await audit(orgId, "noShowRisk", { scored, highRisk });
 }
 
 async function loadAppointmentStats(patientId: number) {
@@ -218,32 +384,193 @@ function parseAppointmentHour(t: unknown): number | null {
   return m ? Number(m[1]) : null;
 }
 
-// ── Weekly population analytics ─────────────────────────────────
-async function runWeeklyAnalytics(): Promise<void> {
+// ── J3 — HEP compliance daily check ──────────────────────────────
+//
+// For each non-compliant patient we generate a personalised
+// motivational message via `monitorHepCompliance` (out-of-process
+// physio-ai when available, in-process rule engine fallback
+// otherwise) and persist it on the patient-facing notification row.
+// This satisfies spec §9 J3: "generate motivational message".
+async function runHepComplianceCheck(orgId: number): Promise<void> {
+  const r = await db.execute(sql`
+    SELECT
+      e.id           AS episode_id,
+      e.org_id,
+      e.patient_id,
+      e.primary_physio_id,
+      e.diagnosis    AS condition,
+      h.id           AS hep_id,
+      COALESCE(p.first_name, '') AS patient_name,
+      (
+        SELECT COUNT(*)::int FROM physio_hep_compliance_logs c2
+        WHERE c2.hep_id = h.id
+          AND c2.log_date >= (CURRENT_DATE - INTERVAL '14 days')
+          AND c2.overall_compliance IN ('done','partial')
+      ) AS done_recent,
+      (
+        SELECT COUNT(*)::int FROM physio_hep_compliance_logs c3
+        WHERE c3.hep_id = h.id
+          AND c3.log_date >= (CURRENT_DATE - INTERVAL '14 days')
+      ) AS total_recent,
+      EXTRACT(DAY FROM (CURRENT_DATE - COALESCE(c.last_log, CURRENT_DATE - INTERVAL '14 days')))::int AS missed_days
+    FROM physio_care_episodes e
+    JOIN physio_hep_programs h ON h.episode_id = e.id AND h.hep_status = 'active'
+    LEFT JOIN LATERAL (
+      SELECT MAX(log_date) AS last_log
+      FROM physio_hep_compliance_logs c
+      WHERE c.hep_id = h.id
+    ) c ON true
+    LEFT JOIN patients p ON p.id = e.patient_id
+    WHERE e.org_id = ${orgId}
+      AND e.episode_status = 'active'
+      AND (c.last_log IS NULL OR c.last_log < (CURRENT_DATE - INTERVAL '3 days'))
+    LIMIT 200
+  `);
+  const rows = (r as { rows?: any[] }).rows ?? [];
+  let messagesGenerated = 0;
+  for (const row of rows) {
+    // Generate motivational message for the patient. We use the AI
+    // wrapper so org-level enable/disable + audit logging on
+    // `physio_ai_logs` happen automatically; on failure we fall
+    // through to a minimal default so the nudge still ships.
+    const total = Number(row.total_recent ?? 0);
+    const done = Number(row.done_recent ?? 0);
+    const rate = total > 0 ? done / total : 0;
+    const aiInput = {
+      patient_name: row.patient_name || undefined,
+      condition: row.condition || undefined,
+      compliance_rate: rate,
+      consecutive_missed_days: Number(row.missed_days ?? 0),
+    };
+    let motivationalMessage = "";
+    try {
+      const ai = await callPhysioAi<{ motivational_message?: string }>(
+        "monitorHepCompliance",
+        aiInput,
+        { orgId, episodeId: row.episode_id ?? null },
+      );
+      if (ai.ok && ai.data?.motivational_message) {
+        motivationalMessage = ai.data.motivational_message;
+      }
+    } catch {
+      motivationalMessage = "";
+    }
+    if (!motivationalMessage) {
+      const fb = fallbackInProc<{ motivational_message: string }>(
+        "monitorHepCompliance",
+        aiInput,
+      );
+      motivationalMessage = fb.motivational_message;
+    }
+    if (motivationalMessage) messagesGenerated += 1;
+    // Patient-facing nudge — carries the generated message.
+    await recordPhysioEvent("physio_hep_noncompliance", {
+      orgId,
+      episodeId: row.episode_id ?? null,
+      recipientId: row.patient_id,
+      message: motivationalMessage || null,
+    });
+    // Physio inbox alert so the clinician can call.
+    await recordPhysioEvent("physio_hep_alert", {
+      orgId,
+      episodeId: row.episode_id ?? null,
+      recipientId: row.primary_physio_id ?? null,
+    });
+  }
+  await audit(orgId, "hepCompliance", {
+    flagged: rows.length,
+    messagesGenerated,
+  });
+}
+
+// ── J4 — Review-due daily check ──────────────────────────────────
+async function runReviewDueCheck(orgId: number): Promise<void> {
+  const r = await db.execute(sql`
+    SELECT r.id, r.org_id, r.episode_id, r.scheduled_date, e.primary_physio_id
+    FROM physio_progress_reviews r
+    JOIN physio_care_episodes e ON e.id = r.episode_id
+    WHERE r.org_id = ${orgId}
+      AND r.review_status = 'pending'
+      AND r.scheduled_date < CURRENT_DATE
+    LIMIT 200
+  `);
+  const rows = (r as { rows?: any[] }).rows ?? [];
+  for (const row of rows) {
+    await recordPhysioEvent("physio_review_due", {
+      orgId,
+      episodeId: row.episode_id ?? null,
+      recipientId: row.primary_physio_id ?? null,
+    });
+  }
+  await audit(orgId, "reviewDue", { overdue: rows.length });
+}
+
+// ── J5 — Weekly population analytics ─────────────────────────────
+async function runWeeklyAnalytics(orgId: number): Promise<void> {
   // Pre-warm the AI weekly recap so the dashboard renders instantly.
   // We don't store anything separate — the `physio_ai_logs` row from
   // `callPhysioAi` is the single source of truth, and the
   // `/reports/ai-weekly` endpoint re-computes on demand from the
   // freshest data anyway.
-  await callPhysioAi("generatePopulationAnalytics", { period_label: "this week" }).catch(() => null);
-  await audit("weeklyAnalytics", {});
+  await callPhysioAi(
+    "generatePopulationAnalytics",
+    { period_label: "this week" },
+    { orgId },
+  ).catch(() => null);
+  await audit(orgId, "weeklyAnalytics", {});
+}
+
+// ── J6 — Stale episode sweep (monthly) ───────────────────────────
+//
+// Spec §9 J6: monthly sweep that flags any active episode whose last
+// session note is older than 30 days (or which has no session notes
+// at all). We deliberately do NOT add a `start_date` floor — a brand
+// new episode that has been opened but never delivered a session for
+// 30 days is exactly the kind of clinical stall this job is meant to
+// surface.
+async function runStaleEpisodeSweep(orgId: number): Promise<void> {
+  const r = await db.execute(sql`
+    SELECT e.id, e.primary_physio_id
+    FROM physio_care_episodes e
+    LEFT JOIN LATERAL (
+      SELECT MAX(session_date) AS last_session
+      FROM physio_session_notes s
+      WHERE s.episode_id = e.id
+    ) s ON true
+    WHERE e.org_id = ${orgId}
+      AND e.episode_status = 'active'
+      AND (s.last_session IS NULL OR s.last_session < (CURRENT_DATE - INTERVAL '30 days'))
+    LIMIT 500
+  `);
+  const rows = (r as { rows?: any[] }).rows ?? [];
+  for (const row of rows) {
+    await recordPhysioEvent("physio_review_due", {
+      orgId,
+      episodeId: row.id ?? null,
+      recipientId: row.primary_physio_id ?? null,
+      message: "Episode appears stale (no session in 30+ days)",
+    });
+  }
+  await audit(orgId, "staleEpisodes", { stale: rows.length });
 }
 
 // ── Audit helper ─────────────────────────────────────────────────
 //
-// Scheduler ticks are cross-org by definition — they sweep tomorrow's
-// appointments across every tenant. Hard-coding `org_id = 1` would
-// misattribute the audit row to the default org. We use NULL instead
-// so analytics queries can clearly distinguish system-level events
-// from tenant-scoped AI calls. The column is nullable in the bootstrap
-// DDL and has been since Phase 9.
-async function audit(job: string, detail: Record<string, unknown>): Promise<void> {
+// One row per (org, job) tick on `physio_ai_logs` so the operations
+// dashboard can answer "did J3 run for org 7 this morning?" without
+// trawling logs. We record the org_id explicitly now (vs. NULL pre-
+// Task #1011) since each tick is per-org.
+async function audit(
+  orgId: number | null,
+  job: string,
+  detail: Record<string, unknown>,
+): Promise<void> {
   try {
     await db.execute(sql`
       INSERT INTO physio_ai_logs
         (org_id, ai_function, model_used, endpoint_called, latency_ms, success, response_preview)
       VALUES
-        (NULL, ${`scheduler:${job}`}, 'scheduler', 'inproc:scheduler', 0, TRUE,
+        (${orgId}, ${`scheduler:${job}`}, 'scheduler', 'inproc:scheduler', 0, TRUE,
          ${JSON.stringify(detail).slice(0, 400)})
     `);
   } catch (e) {
@@ -251,3 +578,16 @@ async function audit(job: string, detail: Record<string, unknown>): Promise<void
     console.warn("[physio/scheduler] audit write failed", e);
   }
 }
+
+// Test/diagnostic export so internal tooling can poke individual jobs
+// (e.g. an admin "run J3 now" button) without restarting the server.
+export const __scheduler = {
+  runAppointmentReminders24h,
+  runAppointmentReminders1h,
+  runNoShowRiskScoring,
+  runHepComplianceCheck,
+  runReviewDueCheck,
+  runWeeklyAnalytics,
+  runStaleEpisodeSweep,
+  forEachEnabledOrg,
+};

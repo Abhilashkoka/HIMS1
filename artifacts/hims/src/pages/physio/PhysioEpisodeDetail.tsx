@@ -20,7 +20,7 @@
  */
 import { useEffect, useState } from "react";
 import { useParams, useLocation } from "wouter";
-import { Activity, ArrowLeft, ExternalLink, FileSignature, FileText, Plus } from "lucide-react";
+import { Activity, ArrowLeft, CalendarPlus, ExternalLink, FileSignature, FileText, Plus } from "lucide-react";
 import {
   physioApi,
   type PhysioEpisode,
@@ -35,6 +35,8 @@ import {
   type PhysioHepExercise,
   type PhysioDischargeAssessment,
   type PhysioOutcomeScore,
+  type PhysioAppointment,
+  type AppointmentType,
 } from "@/lib/physio-api";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -168,6 +170,12 @@ export default function PhysioEpisodeDetail() {
               className="mb-4"
             />
           )}
+
+          <EpisodeBookingPanel
+            episodeId={id}
+            patientId={row.patientId}
+            primaryPhysioId={row.primaryPhysioId}
+          />
 
           <div className="rounded-md border bg-card p-4">
             <h2 className="text-sm font-medium mb-2">Change status</h2>
@@ -947,6 +955,201 @@ function DischargeTab({ episodeId }: { episodeId: number; onChange?: () => void 
         data-testid="empty-physio-discharge"
       >
         No discharge recorded. Open the discharge form to summarise outcomes, goals achieved, recommendations, and send the letter.
+      </div>
+    </div>
+  );
+}
+
+// ─── Phase 13: Inline appointment booking on Overview ────────────
+function EpisodeBookingPanel({
+  episodeId,
+  patientId,
+  primaryPhysioId,
+}: {
+  episodeId: number;
+  patientId: number;
+  primaryPhysioId: number | null;
+}) {
+  const { toast } = useToast();
+  const [items, setItems] = useState<PhysioAppointment[]>([]);
+  const [loading, setLoading] = useState(true);
+  const [busy, setBusy] = useState(false);
+  const [date, setDate] = useState(() => new Date().toISOString().slice(0, 10));
+  const [time, setTime] = useState("09:00");
+  const [type, setType] = useState<AppointmentType>("session");
+  const [duration, setDuration] = useState("30");
+
+  const reload = async () => {
+    setLoading(true);
+    try {
+      const r = await physioApi.listAppointments({ episodeId, limit: 25 });
+      setItems(r.appointments);
+    } catch (e) {
+      toast({
+        title: "Could not load appointments",
+        description: (e as Error).message,
+        variant: "destructive",
+      });
+    } finally {
+      setLoading(false);
+    }
+  };
+  useEffect(() => {
+    void reload();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [episodeId]);
+
+  const upcoming = items.filter(
+    (a) =>
+      a.appointmentStatus === "scheduled" &&
+      new Date(`${a.appointmentDate}T${a.startTime}`) >= new Date(),
+  );
+
+  const book = async () => {
+    setBusy(true);
+    try {
+      await physioApi.createAppointment({
+        episodeId,
+        patientId,
+        physioId: primaryPhysioId ?? undefined,
+        appointmentType: type,
+        appointmentDate: date,
+        startTime: time,
+        durationMinutes: Number(duration) || undefined,
+      });
+      toast({ title: "Appointment booked" });
+      void reload();
+    } catch (e) {
+      toast({
+        title: "Booking failed",
+        description: (e as Error).message,
+        variant: "destructive",
+      });
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const cancel = async (id: number) => {
+    if (!window.confirm("Cancel this appointment?")) return;
+    try {
+      await physioApi.cancelAppointment(id);
+      toast({ title: "Cancelled" });
+      void reload();
+    } catch (e) {
+      toast({
+        title: "Cancel failed",
+        description: (e as Error).message,
+        variant: "destructive",
+      });
+    }
+  };
+
+  return (
+    <div
+      className="rounded-md border bg-card p-4 mb-4"
+      data-testid="panel-physio-episode-booking"
+    >
+      <div className="flex items-center gap-2 mb-2">
+        <CalendarPlus className="h-4 w-4 text-emerald-600" />
+        <h2 className="text-sm font-medium">Book appointment</h2>
+      </div>
+      <div className="grid sm:grid-cols-4 gap-3 mb-3">
+        <div className="grid gap-1.5">
+          <Label>Type</Label>
+          <Select value={type} onValueChange={(v) => setType(v as AppointmentType)}>
+            <SelectTrigger data-testid="select-physio-episode-appt-type">
+              <SelectValue />
+            </SelectTrigger>
+            <SelectContent>
+              <SelectItem value="initial_assessment">Initial assessment</SelectItem>
+              <SelectItem value="session">Session</SelectItem>
+              <SelectItem value="progress_review">Progress review</SelectItem>
+              <SelectItem value="discharge">Discharge</SelectItem>
+            </SelectContent>
+          </Select>
+        </div>
+        <div className="grid gap-1.5">
+          <Label htmlFor="ph-ep-bk-date">Date</Label>
+          <Input
+            id="ph-ep-bk-date"
+            type="date"
+            data-testid="input-physio-episode-appt-date"
+            value={date}
+            onChange={(e) => setDate(e.target.value)}
+          />
+        </div>
+        <div className="grid gap-1.5">
+          <Label htmlFor="ph-ep-bk-time">Time</Label>
+          <Input
+            id="ph-ep-bk-time"
+            type="time"
+            data-testid="input-physio-episode-appt-time"
+            value={time}
+            onChange={(e) => setTime(e.target.value)}
+          />
+        </div>
+        <div className="grid gap-1.5">
+          <Label htmlFor="ph-ep-bk-dur">Duration (min)</Label>
+          <Input
+            id="ph-ep-bk-dur"
+            data-testid="input-physio-episode-appt-duration"
+            value={duration}
+            onChange={(e) => setDuration(e.target.value)}
+          />
+        </div>
+      </div>
+      <Button
+        onClick={() => void book()}
+        disabled={busy}
+        size="sm"
+        data-testid="button-physio-episode-book-appointment"
+      >
+        <CalendarPlus className="h-4 w-4 mr-1" /> Book
+      </Button>
+
+      <div className="mt-4">
+        <h3 className="text-xs uppercase tracking-wide text-muted-foreground mb-1">
+          Upcoming
+        </h3>
+        {loading ? (
+          <div className="text-xs text-muted-foreground">Loading…</div>
+        ) : upcoming.length === 0 ? (
+          <div className="text-xs text-muted-foreground">
+            No upcoming appointments scheduled.
+          </div>
+        ) : (
+          <ul className="text-sm divide-y" data-testid="list-physio-episode-upcoming">
+            {upcoming.slice(0, 5).map((a) => (
+              <li
+                key={a.id}
+                className="py-2 flex items-center gap-3"
+                data-testid={`row-physio-episode-appt-${a.id}`}
+              >
+                <span className="font-mono text-xs">
+                  {a.appointmentDate} {a.startTime.slice(0, 5)}
+                </span>
+                <span className="text-xs px-1.5 py-0.5 rounded bg-slate-100 capitalize">
+                  {a.appointmentType.replace("_", " ")}
+                </span>
+                {a.physioId && (
+                  <span className="text-xs text-muted-foreground">
+                    Physio #{a.physioId}
+                  </span>
+                )}
+                <Button
+                  size="sm"
+                  variant="ghost"
+                  className="ml-auto"
+                  onClick={() => void cancel(a.id)}
+                  data-testid={`button-physio-episode-appt-cancel-${a.id}`}
+                >
+                  Cancel
+                </Button>
+              </li>
+            ))}
+          </ul>
+        )}
       </div>
     </div>
   );
