@@ -1,4 +1,4 @@
-import { useEffect } from "react";
+import { lazy, Suspense, useEffect } from "react";
 import { Switch, Route, Router as WouterRouter, useLocation, useSearch } from "wouter";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { Toaster } from "@/components/ui/toaster";
@@ -18,113 +18,118 @@ setAuthTokenGetter(() =>
     : null,
 );
 
-import Login from "@/pages/Login";
-import NotFound from "@/pages/not-found";
-import Dashboard from "@/pages/Dashboard";
-import Patients from "@/pages/Patients";
-import PatientDetail from "@/pages/PatientDetail";
-import Doctors from "@/pages/Doctors";
-import VisitHistory from "@/pages/VisitHistory";
-import Prescriptions from "@/pages/Prescriptions";
-import IpdModule from "@/pages/IpdModule";
-import Settings from "@/pages/Settings";
-import VcDashboard from "@/pages/VcDashboard";
-import VcCompliance from "@/pages/VcCompliance";
-import VcReports from "@/pages/VcReports";
-import VcSettings from "@/pages/VcSettings";
-import VcIceServers from "@/pages/VcIceServers";
-import VcSchedule from "@/pages/VcSchedule";
-import VcAppointmentList from "@/pages/VcAppointmentList";
-import VcSubscriptions from "@/pages/VcSubscriptions";
-import VcCorporatePlans from "@/pages/vc/CorporatePlans";
-import VcSubscribePage from "@/pages/vc-portal/SubscribePage";
-import VcConsultationRoom from "@/pages/vc/VcConsultationRoom";
-import VcAiReview from "@/pages/vc/VcAiReview";
-import VcPostConsult from "@/pages/vc/VcPostConsult";
-import PhysioDashboard from "@/pages/physio/PhysioDashboard";
-import PhysioReferrals from "@/pages/physio/PhysioReferrals";
-import PhysioReferralDetail from "@/pages/physio/PhysioReferralDetail";
-import PhysioEpisodes from "@/pages/physio/PhysioEpisodes";
-import PhysioEpisodeDetail from "@/pages/physio/PhysioEpisodeDetail";
-import PhysioReports from "@/pages/physio/PhysioReports";
-import PhysioNotifications from "@/pages/physio/PhysioNotifications";
-import PhysioSettings from "@/pages/physio/PhysioSettings";
-import PhysioSchedule from "@/pages/physio/PhysioSchedule";
-import PhysioInitialAssessment from "@/pages/physio/PhysioInitialAssessment";
-import PhysioTreatmentPlan from "@/pages/physio/PhysioTreatmentPlan";
-import PhysioSessionNote from "@/pages/physio/PhysioSessionNote";
-import PhysioAiSoapReview from "@/pages/physio/PhysioAiSoapReview";
-import PhysioProgressReview from "@/pages/physio/PhysioProgressReview";
-import PhysioOutcomeTracker from "@/pages/physio/PhysioOutcomeTracker";
-import PhysioDischarge from "@/pages/physio/PhysioDischarge";
-import PhysioIpdOrders from "@/pages/physio/PhysioIpdOrders";
-import PhysioExerciseLibrary from "@/pages/physio/PhysioExerciseLibrary";
-import PhysioHepBuilder from "@/pages/physio/PhysioHepBuilder";
-import PatientHepPortal from "@/pages/physio/PatientHepPortal";
-import PatientProgressView from "@/pages/physio/PatientProgressView";
-import PatientAppointmentsView from "@/pages/physio/PatientAppointmentsView";
-import MchDashboard from "@/pages/mch/MchDashboard";
-import MchCouples from "@/pages/mch/MchCouples";
-import MchFertilityCycles from "@/pages/mch/MchFertilityCycles";
-import MchEmbryology from "@/pages/mch/MchEmbryology";
-import MchPregnancies from "@/pages/mch/MchPregnancies";
-import MchAnc from "@/pages/mch/MchAnc";
-import MchLabor from "@/pages/mch/MchLabor";
-import MchNewborns from "@/pages/mch/MchNewborns";
-import MchNicu from "@/pages/mch/MchNicu";
-import MchPediatrics from "@/pages/mch/MchPediatrics";
-import MchVaccinations from "@/pages/mch/MchVaccinations";
-import Consultation from "@/pages/Consultation";
-import Pathology from "@/pages/Pathology";
-import Radiology from "@/pages/Radiology";
-import IpdPatient from "@/pages/IpdPatient";
-import OperationTheater from "@/pages/OperationTheater";
-import HumanResources from "@/pages/HumanResources";
-import Inventory from "@/pages/Inventory";
-import BudgetControl from "@/pages/BudgetControl";
-import Administration from "@/pages/Administration";
-import RbacModule from "@/pages/admin/RbacModule";
-import WebhookSubscriptions from "@/pages/admin/WebhookSubscriptions";
-import WebhookSubscriptionDetail from "@/pages/admin/WebhookSubscriptionDetail";
-import CancellationMappings from "@/pages/admin/CancellationMappings";
-import BillsExplain from "@/pages/admin/BillsExplain";
-import SystemStatus from "@/pages/admin/SystemStatus";
-import PaymentGateways from "@/pages/admin/PaymentGateways";
-import PaymentsPending from "@/pages/admin/PaymentsPending";
-import Pharmacy from "@/pages/Pharmacy";
-import TpaInsurance from "@/pages/TpaInsurance";
-import Billing from "@/pages/Billing";
-import IpdAdvanceDeposits from "@/pages/IpdAdvanceDeposits";
-import PaymentReturn from "@/pages/PaymentReturn";
-import Mobile from "@/pages/Mobile";
-import FinancialReports from "@/pages/FinancialReports";
-import BloodBank from "@/pages/BloodBank";
-import Fleet from "@/pages/Fleet";
-import DutyRoster from "@/pages/DutyRoster";
-import OPDModule from "@/pages/OPDModule";
-import OPDAppointments from "@/pages/OPDAppointments";
-import ReferralManagement from "@/pages/ReferralManagement";
-import Finance from "@/pages/Finance";
-import DashboardManagement from "@/pages/DashboardManagement";
-import VendorPortal from "@/pages/vendor-portal";
-import VcJoinConsultation from "@/pages/vc-portal/JoinConsultation";
-import VcTriageForm from "@/pages/vc-portal/TriageForm";
-import VcConsentForm from "@/pages/vc-portal/ConsentForm";
-import VcOtpVerify from "@/pages/vc-portal/OtpVerify";
-import VcWaitingRoomLanding from "@/pages/vc-portal/WaitingRoomLanding";
-import VcFeedbackForm from "@/pages/vc-portal/FeedbackForm";
-import VcHrPortal from "@/pages/vc-portal/HrPortal";
-import CrmLeads from "@/pages/crm/Leads";
-import CrmAccounts from "@/pages/crm/Accounts";
-import CrmAccountDetail from "@/pages/crm/AccountDetail";
-import CrmPipelines from "@/pages/crm/Pipelines";
-import CrmDeals from "@/pages/crm/Deals";
-import CrmCampaigns from "@/pages/crm/Campaigns";
-import CrmProposals from "@/pages/crm/Proposals";
-import CrmOnboarding from "@/pages/crm/Onboarding";
-import CrmCustomerHealth from "@/pages/crm/CustomerHealth";
-import CrmPartners from "@/pages/crm/Partners";
-import CrmReports from "@/pages/crm/Reports";
+// Task #1142 — every page is lazy-imported so the patient portal (which
+// lives outside the authenticated shell) doesn't have to download the
+// entire admin/CRM/inventory app before it can render. Each `lazy()`
+// becomes its own dynamic chunk; Rollup also pulls shared deps out into
+// vendor chunks (see vite.config.ts `manualChunks`).
+const Login = lazy(() => import("@/pages/Login"));
+const NotFound = lazy(() => import("@/pages/not-found"));
+const Dashboard = lazy(() => import("@/pages/Dashboard"));
+const Patients = lazy(() => import("@/pages/Patients"));
+const PatientDetail = lazy(() => import("@/pages/PatientDetail"));
+const Doctors = lazy(() => import("@/pages/Doctors"));
+const VisitHistory = lazy(() => import("@/pages/VisitHistory"));
+const Prescriptions = lazy(() => import("@/pages/Prescriptions"));
+const IpdModule = lazy(() => import("@/pages/IpdModule"));
+const Settings = lazy(() => import("@/pages/Settings"));
+const VcDashboard = lazy(() => import("@/pages/VcDashboard"));
+const VcCompliance = lazy(() => import("@/pages/VcCompliance"));
+const VcReports = lazy(() => import("@/pages/VcReports"));
+const VcSettings = lazy(() => import("@/pages/VcSettings"));
+const VcIceServers = lazy(() => import("@/pages/VcIceServers"));
+const VcSchedule = lazy(() => import("@/pages/VcSchedule"));
+const VcAppointmentList = lazy(() => import("@/pages/VcAppointmentList"));
+const VcSubscriptions = lazy(() => import("@/pages/VcSubscriptions"));
+const VcCorporatePlans = lazy(() => import("@/pages/vc/CorporatePlans"));
+const VcSubscribePage = lazy(() => import("@/pages/vc-portal/SubscribePage"));
+const VcConsultationRoom = lazy(() => import("@/pages/vc/VcConsultationRoom"));
+const VcAiReview = lazy(() => import("@/pages/vc/VcAiReview"));
+const VcPostConsult = lazy(() => import("@/pages/vc/VcPostConsult"));
+const PhysioDashboard = lazy(() => import("@/pages/physio/PhysioDashboard"));
+const PhysioReferrals = lazy(() => import("@/pages/physio/PhysioReferrals"));
+const PhysioReferralDetail = lazy(() => import("@/pages/physio/PhysioReferralDetail"));
+const PhysioEpisodes = lazy(() => import("@/pages/physio/PhysioEpisodes"));
+const PhysioEpisodeDetail = lazy(() => import("@/pages/physio/PhysioEpisodeDetail"));
+const PhysioReports = lazy(() => import("@/pages/physio/PhysioReports"));
+const PhysioNotifications = lazy(() => import("@/pages/physio/PhysioNotifications"));
+const PhysioSettings = lazy(() => import("@/pages/physio/PhysioSettings"));
+const PhysioSchedule = lazy(() => import("@/pages/physio/PhysioSchedule"));
+const PhysioInitialAssessment = lazy(() => import("@/pages/physio/PhysioInitialAssessment"));
+const PhysioTreatmentPlan = lazy(() => import("@/pages/physio/PhysioTreatmentPlan"));
+const PhysioSessionNote = lazy(() => import("@/pages/physio/PhysioSessionNote"));
+const PhysioAiSoapReview = lazy(() => import("@/pages/physio/PhysioAiSoapReview"));
+const PhysioProgressReview = lazy(() => import("@/pages/physio/PhysioProgressReview"));
+const PhysioOutcomeTracker = lazy(() => import("@/pages/physio/PhysioOutcomeTracker"));
+const PhysioDischarge = lazy(() => import("@/pages/physio/PhysioDischarge"));
+const PhysioIpdOrders = lazy(() => import("@/pages/physio/PhysioIpdOrders"));
+const PhysioExerciseLibrary = lazy(() => import("@/pages/physio/PhysioExerciseLibrary"));
+const PhysioHepBuilder = lazy(() => import("@/pages/physio/PhysioHepBuilder"));
+const PatientHepPortal = lazy(() => import("@/pages/physio/PatientHepPortal"));
+const PatientProgressView = lazy(() => import("@/pages/physio/PatientProgressView"));
+const PatientAppointmentsView = lazy(() => import("@/pages/physio/PatientAppointmentsView"));
+const MchDashboard = lazy(() => import("@/pages/mch/MchDashboard"));
+const MchCouples = lazy(() => import("@/pages/mch/MchCouples"));
+const MchFertilityCycles = lazy(() => import("@/pages/mch/MchFertilityCycles"));
+const MchEmbryology = lazy(() => import("@/pages/mch/MchEmbryology"));
+const MchPregnancies = lazy(() => import("@/pages/mch/MchPregnancies"));
+const MchAnc = lazy(() => import("@/pages/mch/MchAnc"));
+const MchLabor = lazy(() => import("@/pages/mch/MchLabor"));
+const MchNewborns = lazy(() => import("@/pages/mch/MchNewborns"));
+const MchNicu = lazy(() => import("@/pages/mch/MchNicu"));
+const MchPediatrics = lazy(() => import("@/pages/mch/MchPediatrics"));
+const MchVaccinations = lazy(() => import("@/pages/mch/MchVaccinations"));
+const Consultation = lazy(() => import("@/pages/Consultation"));
+const Pathology = lazy(() => import("@/pages/Pathology"));
+const Radiology = lazy(() => import("@/pages/Radiology"));
+const IpdPatient = lazy(() => import("@/pages/IpdPatient"));
+const OperationTheater = lazy(() => import("@/pages/OperationTheater"));
+const HumanResources = lazy(() => import("@/pages/HumanResources"));
+const Inventory = lazy(() => import("@/pages/Inventory"));
+const BudgetControl = lazy(() => import("@/pages/BudgetControl"));
+const Administration = lazy(() => import("@/pages/Administration"));
+const RbacModule = lazy(() => import("@/pages/admin/RbacModule"));
+const WebhookSubscriptions = lazy(() => import("@/pages/admin/WebhookSubscriptions"));
+const WebhookSubscriptionDetail = lazy(() => import("@/pages/admin/WebhookSubscriptionDetail"));
+const CancellationMappings = lazy(() => import("@/pages/admin/CancellationMappings"));
+const BillsExplain = lazy(() => import("@/pages/admin/BillsExplain"));
+const SystemStatus = lazy(() => import("@/pages/admin/SystemStatus"));
+const PaymentGateways = lazy(() => import("@/pages/admin/PaymentGateways"));
+const PaymentsPending = lazy(() => import("@/pages/admin/PaymentsPending"));
+const Pharmacy = lazy(() => import("@/pages/Pharmacy"));
+const TpaInsurance = lazy(() => import("@/pages/TpaInsurance"));
+const Billing = lazy(() => import("@/pages/Billing"));
+const IpdAdvanceDeposits = lazy(() => import("@/pages/IpdAdvanceDeposits"));
+const PaymentReturn = lazy(() => import("@/pages/PaymentReturn"));
+const Mobile = lazy(() => import("@/pages/Mobile"));
+const FinancialReports = lazy(() => import("@/pages/FinancialReports"));
+const BloodBank = lazy(() => import("@/pages/BloodBank"));
+const Fleet = lazy(() => import("@/pages/Fleet"));
+const DutyRoster = lazy(() => import("@/pages/DutyRoster"));
+const OPDModule = lazy(() => import("@/pages/OPDModule"));
+const OPDAppointments = lazy(() => import("@/pages/OPDAppointments"));
+const ReferralManagement = lazy(() => import("@/pages/ReferralManagement"));
+const Finance = lazy(() => import("@/pages/Finance"));
+const DashboardManagement = lazy(() => import("@/pages/DashboardManagement"));
+const VendorPortal = lazy(() => import("@/pages/vendor-portal"));
+const VcJoinConsultation = lazy(() => import("@/pages/vc-portal/JoinConsultation"));
+const VcTriageForm = lazy(() => import("@/pages/vc-portal/TriageForm"));
+const VcConsentForm = lazy(() => import("@/pages/vc-portal/ConsentForm"));
+const VcOtpVerify = lazy(() => import("@/pages/vc-portal/OtpVerify"));
+const VcWaitingRoomLanding = lazy(() => import("@/pages/vc-portal/WaitingRoomLanding"));
+const VcFeedbackForm = lazy(() => import("@/pages/vc-portal/FeedbackForm"));
+const VcHrPortal = lazy(() => import("@/pages/vc-portal/HrPortal"));
+const CrmLeads = lazy(() => import("@/pages/crm/Leads"));
+const CrmAccounts = lazy(() => import("@/pages/crm/Accounts"));
+const CrmAccountDetail = lazy(() => import("@/pages/crm/AccountDetail"));
+const CrmPipelines = lazy(() => import("@/pages/crm/Pipelines"));
+const CrmDeals = lazy(() => import("@/pages/crm/Deals"));
+const CrmCampaigns = lazy(() => import("@/pages/crm/Campaigns"));
+const CrmProposals = lazy(() => import("@/pages/crm/Proposals"));
+const CrmOnboarding = lazy(() => import("@/pages/crm/Onboarding"));
+const CrmCustomerHealth = lazy(() => import("@/pages/crm/CustomerHealth"));
+const CrmPartners = lazy(() => import("@/pages/crm/Partners"));
+const CrmReports = lazy(() => import("@/pages/crm/Reports"));
 
 const queryClient = new QueryClient({
   defaultOptions: {
@@ -133,6 +138,20 @@ const queryClient = new QueryClient({
     },
   },
 });
+
+// Shared spinner used by Suspense fallbacks while a route's chunk
+// is downloading. Mirrors the auth-bootstrap spinner so the visual
+// transition between "loading auth" and "loading the page" is seamless.
+function PageLoading() {
+  return (
+    <div className="min-h-screen flex items-center justify-center bg-gray-50">
+      <div className="flex flex-col items-center gap-3">
+        <div className="h-8 w-8 border-2 border-primary border-t-transparent rounded-full animate-spin" />
+        <p className="text-sm text-muted-foreground">Loading...</p>
+      </div>
+    </div>
+  );
+}
 
 // When an already-signed-in admin lands on `/login` (bookmark, back button,
 // stale deep link, etc.) the protected route tree has no `/login` entry, so
@@ -153,14 +172,7 @@ function ProtectedRoutes() {
   const { isAuthenticated, isLoading } = useAuth();
 
   if (isLoading) {
-    return (
-      <div className="min-h-screen flex items-center justify-center bg-gray-50">
-        <div className="flex flex-col items-center gap-3">
-          <div className="h-8 w-8 border-2 border-primary border-t-transparent rounded-full animate-spin" />
-          <p className="text-sm text-muted-foreground">Loading...</p>
-        </div>
-      </div>
-    );
+    return <PageLoading />;
   }
 
   if (!isAuthenticated) {
@@ -297,26 +309,32 @@ function ProtectedRoutes() {
 
 function AppRoutes() {
   return (
-    <Switch>
-      <Route path="/vendor-portal/*?" component={VendorPortal} />
-      {/* VC patient portal (Task #958). These routes live OUTSIDE the
-          authenticated HMS shell — the patient identifies via the
-          one-time `:token` URL param validated by the public API. */}
-      <Route path="/vc/join/:token" component={VcJoinConsultation} />
-      <Route path="/vc/triage/:token" component={VcTriageForm} />
-      <Route path="/vc/consent/:token" component={VcConsentForm} />
-      <Route path="/vc/otp/:token" component={VcOtpVerify} />
-      <Route path="/vc/waiting-room/:token" component={VcWaitingRoomLanding} />
-      <Route path="/vc/feedback/:token" component={VcFeedbackForm} />
-      <Route path="/vc/hr/:companyToken" component={VcHrPortal} />
-      {/* Physio patient portal (Task #1009). Token-gated, no auth. */}
-      <Route path="/physio/portal/hep/:token" component={PatientHepPortal} />
-      <Route path="/physio/portal/progress/:token" component={PatientProgressView} />
-      <Route path="/physio/portal/appointments/:token" component={PatientAppointmentsView} />
-      <Route>
-        <ProtectedRoutes />
-      </Route>
-    </Switch>
+    // Single Suspense boundary at the top of the route tree so any
+    // lazy-loaded page (portal or admin) shows the same shell-level
+    // spinner while its chunk downloads, instead of unmounting the
+    // surrounding providers.
+    <Suspense fallback={<PageLoading />}>
+      <Switch>
+        <Route path="/vendor-portal/*?" component={VendorPortal} />
+        {/* VC patient portal (Task #958). These routes live OUTSIDE the
+            authenticated HMS shell — the patient identifies via the
+            one-time `:token` URL param validated by the public API. */}
+        <Route path="/vc/join/:token" component={VcJoinConsultation} />
+        <Route path="/vc/triage/:token" component={VcTriageForm} />
+        <Route path="/vc/consent/:token" component={VcConsentForm} />
+        <Route path="/vc/otp/:token" component={VcOtpVerify} />
+        <Route path="/vc/waiting-room/:token" component={VcWaitingRoomLanding} />
+        <Route path="/vc/feedback/:token" component={VcFeedbackForm} />
+        <Route path="/vc/hr/:companyToken" component={VcHrPortal} />
+        {/* Physio patient portal (Task #1009). Token-gated, no auth. */}
+        <Route path="/physio/portal/hep/:token" component={PatientHepPortal} />
+        <Route path="/physio/portal/progress/:token" component={PatientProgressView} />
+        <Route path="/physio/portal/appointments/:token" component={PatientAppointmentsView} />
+        <Route>
+          <ProtectedRoutes />
+        </Route>
+      </Switch>
+    </Suspense>
   );
 }
 

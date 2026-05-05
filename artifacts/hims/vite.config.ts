@@ -40,7 +40,17 @@ export default defineConfig({
     // Precaches the app shell so the patient portal loads offline.
     // `injectManifest` keeps the custom SW in `src/sw.ts`; the plugin
     // emits `dist/public/sw.js`, which `main.tsx` registers manually.
-    // The 16 MiB cap covers the current ~9 MB SPA bundle.
+    //
+    // Task #1142 — every page is now lazy-loaded (see App.tsx) and the
+    // patient portal pages live in their own `portal-physio-*.js`
+    // chunk (see `manualChunks` below). We only precache the assets a
+    // patient actually needs offline: the HTML shell, CSS, the entry
+    // chunk, the React/Query vendor chunks the entry pulls in
+    // synchronously, and the portal chunks themselves. Admin/CRM
+    // chunks load on demand and rely on the normal HTTP cache, so
+    // re-installs no longer have to download ~9 MB of unrelated
+    // code. The 2 MiB default `maximumFileSizeToCacheInBytes` is
+    // restored — no single precached file should exceed it now.
     VitePWA({
       strategies: "injectManifest",
       srcDir: "src",
@@ -48,8 +58,24 @@ export default defineConfig({
       injectRegister: false,
       manifest: false,
       injectManifest: {
-        maximumFileSizeToCacheInBytes: 16 * 1024 * 1024,
-        globPatterns: ["**/*.{js,css,html,svg,png,ico,webp,woff,woff2}"],
+        globPatterns: [
+          "index.html",
+          "manifest.json",
+          "favicon.svg",
+          "assets/index-*.css",
+          "assets/index-*.js",
+          "assets/react-vendor-*.js",
+          "assets/query-vendor-*.js",
+          "assets/router-vendor-*.js",
+          // Portal pages render Button/Label/Slider/Textarea/Badge
+          // (which wrap radix primitives) and lucide icons; both
+          // vendor chunks must be precached so the patient portal
+          // boots offline as well as online.
+          "assets/radix-vendor-*.js",
+          "assets/icons-vendor-*.js",
+          "assets/style-utils-vendor-*.js",
+          "assets/portal-*.js",
+        ],
       },
       devOptions: { enabled: false },
     }),
@@ -78,6 +104,131 @@ export default defineConfig({
   build: {
     outDir: path.resolve(import.meta.dirname, "dist/public"),
     emptyOutDir: true,
+    // Task #1142 — with everything lazy + vendor splitting below, no
+    // chunk should approach 1 MiB. If one ever does, the warning
+    // surfaces it again so we can decide whether to split further.
+    chunkSizeWarningLimit: 1000,
+    rollupOptions: {
+      output: {
+        // Task #1142 — explicit manual chunks so:
+        //  1. Patient portal pages share one predictably-named
+        //     `portal-physio-*.js` chunk that the SW precaches.
+        //  2. Heavy third-party libs (charts, PDF/Excel exporters,
+        //     WebRTC, etc.) only download for the page that needs
+        //     them, instead of riding inside the giant entry chunk.
+        manualChunks(id) {
+          if (id.includes("node_modules")) {
+            // Style utilities used by *every* UI component
+            // (Button, Badge, Label, …). Pinning them into their
+            // own chunk stops Rollup from co-locating them with
+            // the first big consumer it sees (recharts) — without
+            // this the patient portal's `cn()` import was dragging
+            // in the entire `charts-vendor` chunk.
+            if (
+              id.includes("/clsx/") ||
+              id.includes("/tailwind-merge/") ||
+              id.includes("/class-variance-authority/")
+            ) {
+              return "style-utils-vendor";
+            }
+            // React core — needed by the entry shell, kept stable so
+            // the SW can precache it under a known name.
+            if (
+              id.includes("/react-dom/") ||
+              id.includes("/react/") ||
+              id.includes("/scheduler/") ||
+              id.includes("/react-is/")
+            ) {
+              return "react-vendor";
+            }
+            if (id.includes("@tanstack/react-query")) {
+              return "query-vendor";
+            }
+            if (id.includes("/wouter/")) {
+              return "router-vendor";
+            }
+            if (id.includes("@radix-ui")) {
+              return "radix-vendor";
+            }
+            if (
+              id.includes("/recharts/") ||
+              id.includes("/d3-") ||
+              id.includes("/victory-vendor/")
+            ) {
+              return "charts-vendor";
+            }
+            // Heavy export libs are split per-package so no single
+            // chunk exceeds the 1 MB warning threshold. Each one is
+            // only pulled by a handful of admin/report pages, and
+            // splitting them lets the browser/HTTP cache keep them
+            // independently versioned.
+            if (id.includes("/jspdf")) {
+              return "jspdf-vendor";
+            }
+            if (id.includes("/html2canvas")) {
+              return "html2canvas-vendor";
+            }
+            if (id.includes("/exceljs")) {
+              return "exceljs-vendor";
+            }
+            if (id.includes("/file-saver")) {
+              return "file-saver-vendor";
+            }
+            if (
+              id.includes("/simple-peer") ||
+              id.includes("/socket.io-client") ||
+              id.includes("/engine.io-client")
+            ) {
+              return "realtime-vendor";
+            }
+            if (id.includes("/framer-motion")) {
+              return "motion-vendor";
+            }
+            if (
+              id.includes("/i18next") ||
+              id.includes("/react-i18next")
+            ) {
+              return "i18n-vendor";
+            }
+            if (id.includes("/lucide-react")) {
+              return "icons-vendor";
+            }
+            if (
+              id.includes("/@dnd-kit/") ||
+              id.includes("/react-grid-layout/")
+            ) {
+              return "dnd-vendor";
+            }
+            if (
+              id.includes("/html5-qrcode") ||
+              id.includes("/@zxing/") ||
+              id.includes("/jsbarcode") ||
+              id.includes("/qrcode.react")
+            ) {
+              return "qr-vendor";
+            }
+            return undefined;
+          }
+
+          // Patient (token-gated) portal pages + their helpers ride
+          // in one predictably-named chunk so the SW can precache
+          // them and patients on flaky 4G see the page render after
+          // a single small download.
+          if (
+            id.includes("/pages/physio/PatientHepPortal") ||
+            id.includes("/pages/physio/PatientAppointmentsView") ||
+            id.includes("/pages/physio/PatientProgressView") ||
+            id.includes("/pages/physio/components/HepComplianceBar") ||
+            id.includes("/lib/physio-portal-api") ||
+            id.includes("/lib/physio-portal-offline")
+          ) {
+            return "portal-physio";
+          }
+
+          return undefined;
+        },
+      },
+    },
   },
   server: {
     ...(port ? { port } : {}),
