@@ -21,6 +21,13 @@
  * call-sites do not need to change. Both resolve immediately and never
  * touch the database. Removing the call-sites can happen as a follow-up
  * cleanup; for this task they are intentionally cheap to keep.
+ *
+ * Task #1138 note: the `org_settings.org_id` column + unique index that
+ * `getPhysioSettings` / `updatePhysioSettings` rely on are already
+ * established by migration `0005_org_settings_org_id.sql`, which runs
+ * before `0006_physio_bootstrap.sql`. There is nothing for this stub
+ * to do at runtime to silence the historical "column org_id does not
+ * exist" log noise.
  */
 
 const NOOP = Promise.resolve();
