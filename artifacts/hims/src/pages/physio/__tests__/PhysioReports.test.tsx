@@ -53,9 +53,19 @@ const SUMMARY = {
 
 const OUTCOMES = {
   period: SUMMARY.period,
+  bucket: "week" as const,
   byScore: [
     { scoreName: "NPRS", samples: 10, avgScore: 4, avgChange: -2, mcidAchievementRate: 60 },
     { scoreName: "ODI", samples: 8, avgScore: 30, avgChange: -8, mcidAchievementRate: 50 },
+  ],
+  // Two consecutive weekly buckets per score so the trend chart has
+  // something to plot — verifies that the new over-time visualisation
+  // mounts alongside the existing per-score comparison chart.
+  byBucket: [
+    { bucket: "2026-04-13", scoreName: "NPRS", samples: 5, avgScore: 5, mcidAchievementRate: 50 },
+    { bucket: "2026-04-13", scoreName: "ODI", samples: 4, avgScore: 32, mcidAchievementRate: 40 },
+    { bucket: "2026-04-20", scoreName: "NPRS", samples: 5, avgScore: 3, mcidAchievementRate: 70 },
+    { bucket: "2026-04-20", scoreName: "ODI", samples: 4, avgScore: 28, mcidAchievementRate: 60 },
   ],
 };
 

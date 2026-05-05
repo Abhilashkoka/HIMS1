@@ -202,20 +202,52 @@ router.get(
       // is keyed to an episode, and episodes carry the branch. We join
       // through to apply the caller's branch scope.
       const branchClause = branchAnd(req, "e.branch_id");
-      const r = await db.execute(sql`
-        SELECT
-          o.score_name                                     AS score_name,
-          COUNT(*)                                         AS samples,
-          AVG(o.raw_score)::float                          AS avg_score,
-          AVG(o.change_from_baseline)::float               AS avg_change,
-          COUNT(*) FILTER (WHERE o.mcid_achieved IS TRUE)  AS mcid_count
-        FROM physio_outcome_scores o
-        JOIN physio_care_episodes e ON e.id = o.episode_id
-        WHERE o.org_id=${org} AND o.measured_at BETWEEN ${from} AND ${to}${branchClause}
-        GROUP BY o.score_name
-        ORDER BY samples DESC
-      `);
-      const byScore = rows<any>(r).map((row) => ({
+
+      // Auto-pick a bucket grain from the requested span so the trend
+      // chart stays legible: short windows get daily points, multi-week
+      // windows get a weekly cadence, and quarter-plus spans collapse
+      // to monthly aggregates so we don't spit out 90+ x-axis ticks.
+      const spanDays =
+        (new Date(to).getTime() - new Date(from).getTime()) / 86_400_000;
+      const bucketUnit: "day" | "week" | "month" =
+        spanDays <= 14 ? "day" : spanDays <= 120 ? "week" : "month";
+      const bucketExpr =
+        bucketUnit === "day"
+          ? sql`date_trunc('day', o.measured_at)::date`
+          : bucketUnit === "week"
+            ? sql`date_trunc('week', o.measured_at)::date`
+            : sql`date_trunc('month', o.measured_at)::date`;
+
+      const [perScore, perBucket] = await Promise.all([
+        db.execute(sql`
+          SELECT
+            o.score_name                                     AS score_name,
+            COUNT(*)                                         AS samples,
+            AVG(o.raw_score)::float                          AS avg_score,
+            AVG(o.change_from_baseline)::float               AS avg_change,
+            COUNT(*) FILTER (WHERE o.mcid_achieved IS TRUE)  AS mcid_count
+          FROM physio_outcome_scores o
+          JOIN physio_care_episodes e ON e.id = o.episode_id
+          WHERE o.org_id=${org} AND o.measured_at BETWEEN ${from} AND ${to}${branchClause}
+          GROUP BY o.score_name
+          ORDER BY samples DESC
+        `),
+        db.execute(sql`
+          SELECT
+            ${bucketExpr}                                    AS bucket,
+            o.score_name                                     AS score_name,
+            COUNT(*)                                         AS samples,
+            AVG(o.raw_score)::float                          AS avg_score,
+            COUNT(*) FILTER (WHERE o.mcid_achieved IS TRUE)  AS mcid_count
+          FROM physio_outcome_scores o
+          JOIN physio_care_episodes e ON e.id = o.episode_id
+          WHERE o.org_id=${org} AND o.measured_at BETWEEN ${from} AND ${to}${branchClause}
+          GROUP BY bucket, o.score_name
+          ORDER BY bucket ASC, samples DESC
+        `),
+      ]);
+
+      const byScore = rows<any>(perScore).map((row) => ({
         scoreName: row.score_name,
         samples: Number(row.samples ?? 0),
         avgScore: round1(Number(row.avg_score ?? 0)),
@@ -225,7 +257,31 @@ router.get(
             ? round1((Number(row.mcid_count ?? 0) / Number(row.samples)) * 100)
             : 0,
       }));
-      res.json({ period: { from, to }, byScore });
+
+      const byBucket = rows<any>(perBucket).map((row) => {
+        const bucket =
+          row.bucket instanceof Date
+            ? row.bucket.toISOString().slice(0, 10)
+            : String(row.bucket).slice(0, 10);
+        const samples = Number(row.samples ?? 0);
+        return {
+          bucket,
+          scoreName: row.score_name,
+          samples,
+          avgScore: round1(Number(row.avg_score ?? 0)),
+          mcidAchievementRate:
+            samples > 0
+              ? round1((Number(row.mcid_count ?? 0) / samples) * 100)
+              : 0,
+        };
+      });
+
+      res.json({
+        period: { from, to },
+        bucket: bucketUnit,
+        byScore,
+        byBucket,
+      });
     } catch (err) {
       console.error("[physio/reports/outcomes] failed", err);
       res.status(500).json({ code: "PHYSIO_REPORT_FAILED", message: "Failed to load outcomes report" });

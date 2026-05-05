@@ -34,6 +34,7 @@ import {
   ComposedChart,
   Label,
   Line,
+  LineChart,
   Pie,
   PieChart,
   XAxis,
@@ -76,6 +77,27 @@ const outcomeConfig: ChartConfig = {
   avgChange: { label: "Avg Δ vs baseline", color: "#10b981" },
   mcidAchievementRate: { label: "MCID achievement %", color: "#6366f1" },
 };
+
+// Palette used by the over-time trend chart so each score gets a stable
+// colour across both the avg-score and MCID-rate views. Recharts will
+// cycle through these in order; the first 6 cover almost every realistic
+// outcome panel.
+const trendPalette = [
+  "#10b981",
+  "#6366f1",
+  "#f59e0b",
+  "#ef4444",
+  "#0ea5e9",
+  "#a855f7",
+  "#14b8a6",
+  "#f43f5e",
+];
+
+function bucketAxisLabel(bucket: "day" | "week" | "month"): string {
+  if (bucket === "day") return "Day";
+  if (bucket === "week") return "Week starting";
+  return "Month";
+}
 
 const attendanceConfig: ChartConfig = {
   attended: { label: "Attended", color: "#10b981" },
@@ -123,6 +145,14 @@ export default function PhysioReports() {
   const [ipd, setIpd] = useState<Loadable<PhysioReportIpdRehab>>(initial);
   const [weekly, setWeekly] = useState<Loadable<PhysioReportAiWeekly>>(initial);
   const [refreshKey, setRefreshKey] = useState(0);
+  // Which metric the over-time outcome trend chart is showing. Avg
+  // score is the default because that's what physios already eyeball
+  // on individual patients; MCID rate is the population view that
+  // tells them whether they're hitting the clinically-meaningful
+  // threshold across the cohort.
+  const [outcomeTrendMetric, setOutcomeTrendMetric] = useState<
+    "avgScore" | "mcidAchievementRate"
+  >("avgScore");
 
   useEffect(() => {
     // Effect cleanup: when the user changes the date range or unmounts
@@ -218,6 +248,11 @@ export default function PhysioReports() {
       <Section title="Outcome scores" loadable={outcomes} testid="section-outcomes">
         {outcomes.data && outcomes.data.byScore.length > 0 ? (
           <div className="space-y-4">
+            <OutcomeTrendChart
+              data={outcomes.data}
+              metric={outcomeTrendMetric}
+              onMetricChange={setOutcomeTrendMetric}
+            />
             <ChartContainer
               config={outcomeConfig}
               className="aspect-auto h-64 w-full"
@@ -700,6 +735,148 @@ export default function PhysioReports() {
           </div>
         </div>
       ) : null}
+    </div>
+  );
+}
+
+/**
+ * Avg score / MCID rate over time, one line per outcome score.
+ *
+ * The server returns `byBucket` rows keyed on (bucket, scoreName) — we
+ * pivot them into a single array of `{ bucket, [scoreName]: value }`
+ * objects so Recharts can plot one `<Line>` per score against a shared
+ * x-axis. Score names with no sample in a bucket are left undefined,
+ * which Recharts will draw as a gap (instead of an artificial zero).
+ *
+ * The metric toggle lets physios flip between two clinically distinct
+ * views without re-fetching:
+ *   • avgScore — raw instrument value, useful for "are we getting
+ *     better numbers across the cohort?"
+ *   • mcidAchievementRate — % of measurements that hit the
+ *     minimum-clinically-important difference, the population-level
+ *     answer to "are improvements actually meaningful?"
+ */
+function OutcomeTrendChart({
+  data,
+  metric,
+  onMetricChange,
+}: {
+  data: PhysioReportOutcomes;
+  metric: "avgScore" | "mcidAchievementRate";
+  onMetricChange: (m: "avgScore" | "mcidAchievementRate") => void;
+}) {
+  // `byBucket` was added alongside the existing `byScore` shape; guard
+  // against older mocks / cached responses that pre-date the field so
+  // an undefined value can't crash the whole reports page.
+  const byBucket = data.byBucket ?? [];
+  const scoreNames = Array.from(new Set(byBucket.map((r) => r.scoreName)));
+  const buckets = Array.from(new Set(byBucket.map((r) => r.bucket))).sort();
+  const series = buckets.map((bucket) => {
+    const row: Record<string, string | number> = { bucket };
+    for (const name of scoreNames) {
+      const hit = byBucket.find(
+        (r) => r.bucket === bucket && r.scoreName === name,
+      );
+      if (hit) row[name] = hit[metric];
+    }
+    return row;
+  });
+
+  const config: ChartConfig = Object.fromEntries(
+    scoreNames.map((name, i) => [
+      name,
+      { label: name, color: trendPalette[i % trendPalette.length] },
+    ]),
+  );
+
+  const yUnit = metric === "mcidAchievementRate" ? "%" : undefined;
+  const yDomain: [number, number] | undefined =
+    metric === "mcidAchievementRate" ? [0, 100] : undefined;
+  const metricLabel =
+    metric === "avgScore" ? "Avg score" : "MCID achievement %";
+
+  return (
+    <div className="space-y-2" data-testid="block-physio-outcome-trend">
+      <div className="flex items-center justify-between">
+        <div className="text-xs uppercase tracking-wide text-muted-foreground">
+          {metricLabel} over time
+          <span className="ml-2 normal-case text-[10px] text-muted-foreground/70">
+            ({bucketAxisLabel(data.bucket).toLowerCase()} buckets)
+          </span>
+        </div>
+        <div
+          className="inline-flex rounded-md border bg-card p-0.5 text-xs"
+          role="tablist"
+          aria-label="Outcome trend metric"
+          data-testid="toggle-physio-outcome-trend"
+        >
+          <button
+            type="button"
+            role="tab"
+            aria-selected={metric === "avgScore"}
+            onClick={() => onMetricChange("avgScore")}
+            className={`px-2 py-1 rounded ${
+              metric === "avgScore"
+                ? "bg-accent text-foreground"
+                : "text-muted-foreground hover:text-foreground"
+            }`}
+            data-testid="button-physio-outcome-trend-avg"
+          >
+            Avg score
+          </button>
+          <button
+            type="button"
+            role="tab"
+            aria-selected={metric === "mcidAchievementRate"}
+            onClick={() => onMetricChange("mcidAchievementRate")}
+            className={`px-2 py-1 rounded ${
+              metric === "mcidAchievementRate"
+                ? "bg-accent text-foreground"
+                : "text-muted-foreground hover:text-foreground"
+            }`}
+            data-testid="button-physio-outcome-trend-mcid"
+          >
+            MCID rate
+          </button>
+        </div>
+      </div>
+      {series.length > 0 ? (
+        <ChartContainer
+          config={config}
+          className="aspect-auto h-64 w-full"
+          data-testid="chart-physio-outcome-trend"
+        >
+          <LineChart
+            data={series}
+            margin={{ top: 8, right: 12, left: 0, bottom: 8 }}
+          >
+            <CartesianGrid strokeDasharray="3 3" stroke="#e2e8f0" />
+            <XAxis dataKey="bucket" tick={{ fontSize: 10 }} />
+            <YAxis
+              tick={{ fontSize: 11 }}
+              domain={yDomain}
+              unit={yUnit}
+              allowDecimals
+            />
+            <ChartTooltip content={<ChartTooltipContent indicator="line" />} />
+            <ChartLegend content={<ChartLegendContent />} />
+            {scoreNames.map((name) => (
+              <Line
+                key={name}
+                type="monotone"
+                dataKey={name}
+                name={name}
+                stroke={`var(--color-${name})`}
+                strokeWidth={2}
+                dot={{ r: 3 }}
+                connectNulls
+              />
+            ))}
+          </LineChart>
+        </ChartContainer>
+      ) : (
+        <Empty text="No measurements available to plot a trend yet." />
+      )}
     </div>
   );
 }

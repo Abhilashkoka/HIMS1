@@ -1088,7 +1088,20 @@ export interface PhysioReportSummary {
 }
 export interface PhysioReportOutcomes {
   period: { from: string; to: string };
+  /**
+   * Time-bucket grain the server picked for `byBucket` based on the
+   * requested span: `day` for ≤14d, `week` for ≤120d, otherwise
+   * `month`. The frontend uses this to label the trend axis.
+   */
+  bucket: "day" | "week" | "month";
   byScore: { scoreName: string; samples: number; avgScore: number; avgChange: number; mcidAchievementRate: number }[];
+  /**
+   * One row per (bucket, scoreName) so the UI can render avg score
+   * and MCID achievement rate as a multi-series line over time.
+   * `bucket` is an ISO date string (YYYY-MM-DD) at the start of the
+   * day/week/month window.
+   */
+  byBucket: { bucket: string; scoreName: string; samples: number; avgScore: number; mcidAchievementRate: number }[];
 }
 export interface PhysioReportAttendance {
   period: { from: string; to: string };
