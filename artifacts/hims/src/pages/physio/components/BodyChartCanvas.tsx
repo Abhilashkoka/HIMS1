@@ -50,6 +50,26 @@ const SIDE_CYCLE: Record<BodySide, BodySide> = {
   midline: "left",
 };
 
+// Anatomical reading order for the printed laterality summary.
+const SIDE_SUMMARY_ORDER: BodySide[] = ["left", "right", "midline"];
+
+/**
+ * Tally markers by anatomical side for the printed/exported assessment.
+ * Exported so the summary can be unit-tested without rendering.
+ */
+export function summarizeMarkerSides(
+  markers: PainMarker[],
+): Record<BodySide, number> {
+  return markers.reduce(
+    (acc, m) => {
+      const side = ensureSide(m).side;
+      acc[side] += 1;
+      return acc;
+    },
+    { left: 0, right: 0, midline: 0 } as Record<BodySide, number>,
+  );
+}
+
 // The body SVG uses a 250-wide viewBox with x=125 as the visual centerline.
 // Anything within MIDLINE_TOLERANCE_PX of that line counts as midline so
 // spine / sternum clicks don't get arbitrarily snapped left or right.
@@ -321,6 +341,33 @@ export function BodyChartCanvas({ value, onChange, readOnly }: BodyChartCanvasPr
           >
             <RotateCcw className="h-3 w-3 mr-1" /> Clear all
           </Button>
+        </div>
+      )}
+
+      {readOnly && (
+        <div
+          className="text-xs text-muted-foreground"
+          data-testid="body-chart-side-summary"
+        >
+          {value.length === 0 ? (
+            "No pain markers recorded"
+          ) : (
+            <>
+              {value.length} marker{value.length !== 1 ? "s" : ""} —{" "}
+              {(() => {
+                const counts = summarizeMarkerSides(value);
+                return SIDE_SUMMARY_ORDER.map((side, i) => (
+                  <span
+                    key={side}
+                    data-testid={`body-chart-side-summary-${side}`}
+                  >
+                    {i > 0 ? ", " : ""}
+                    {counts[side]} {side}
+                  </span>
+                ));
+              })()}
+            </>
+          )}
         </div>
       )}
 

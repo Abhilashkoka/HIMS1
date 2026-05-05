@@ -14,6 +14,7 @@ import { render, screen, cleanup, fireEvent, within } from "@testing-library/rea
 import {
   BodyChartCanvas,
   deriveSideFromX,
+  summarizeMarkerSides,
   type PainMarker,
 } from "../BodyChartCanvas";
 
@@ -339,5 +340,90 @@ describe("Task #1189: body-side labelling", () => {
     fireEvent.click(screen.getByTestId("body-chart-chip-side-legacy"));
     const next = onChange.mock.calls[0][0] as PainMarker[];
     expect(next[0].side).toBe("right");
+  });
+});
+
+describe("Task #1204: printed laterality summary", () => {
+  describe("summarizeMarkerSides()", () => {
+    it("returns zeroes for an empty marker list", () => {
+      expect(summarizeMarkerSides([])).toEqual({
+        left: 0,
+        right: 0,
+        midline: 0,
+      });
+    });
+
+    it("tallies markers across all three sides", () => {
+      const markers: PainMarker[] = [
+        { id: "a", x: 60, y: 60, view: "back", painType: "sharp", side: "left" },
+        { id: "b", x: 70, y: 60, view: "back", painType: "dull", side: "left" },
+        { id: "c", x: 180, y: 60, view: "back", painType: "aching", side: "right" },
+        { id: "d", x: 125, y: 60, view: "front", painType: "burning", side: "midline" },
+      ];
+      expect(summarizeMarkerSides(markers)).toEqual({
+        left: 2,
+        right: 1,
+        midline: 1,
+      });
+    });
+
+    it("backfills the side from the coordinate for legacy markers", () => {
+      // Legacy persisted marker without a `side` field — the printed
+      // summary must still classify it instead of crashing or silently
+      // dropping it.
+      const legacy = [
+        { id: "legacy", x: 180, y: 80, view: "front", painType: "sharp" },
+      ] as unknown as PainMarker[];
+      // x=180 on the front view is the patient's LEFT.
+      expect(summarizeMarkerSides(legacy)).toEqual({
+        left: 1,
+        right: 0,
+        midline: 0,
+      });
+    });
+  });
+
+  it("renders a left / right / midline summary in the printed (readOnly) view", () => {
+    const markers: PainMarker[] = [
+      { id: "a", x: 60, y: 60, view: "back", painType: "sharp", side: "left" },
+      { id: "b", x: 70, y: 60, view: "back", painType: "dull", side: "left" },
+      { id: "c", x: 180, y: 60, view: "back", painType: "aching", side: "right" },
+      { id: "d", x: 125, y: 60, view: "front", painType: "burning", side: "midline" },
+    ];
+    render(<BodyChartCanvas value={markers} onChange={vi.fn()} readOnly />);
+
+    const summary = screen.getByTestId("body-chart-side-summary");
+    expect(summary.textContent).toMatch(/4 markers/);
+    expect(summary.textContent).toContain("2 left");
+    expect(summary.textContent).toContain("1 right");
+    expect(summary.textContent).toContain("1 midline");
+  });
+
+  it("uses the singular 'marker' wording when only one is recorded", () => {
+    const markers: PainMarker[] = [
+      { id: "only", x: 60, y: 60, view: "back", painType: "sharp", side: "left" },
+    ];
+    render(<BodyChartCanvas value={markers} onChange={vi.fn()} readOnly />);
+
+    const summary = screen.getByTestId("body-chart-side-summary");
+    expect(summary.textContent).toMatch(/^1 marker /);
+    expect(summary.textContent).not.toMatch(/markers/);
+  });
+
+  it("falls back to a friendly message when there are no markers in the printed view", () => {
+    render(<BodyChartCanvas value={[]} onChange={vi.fn()} readOnly />);
+
+    expect(
+      screen.getByTestId("body-chart-side-summary").textContent,
+    ).toBe("No pain markers recorded");
+  });
+
+  it("does not show the laterality summary in the editable view (already has its own footer)", () => {
+    const markers: PainMarker[] = [
+      { id: "a", x: 60, y: 60, view: "back", painType: "sharp", side: "left" },
+    ];
+    render(<BodyChartCanvas value={markers} onChange={vi.fn()} />);
+
+    expect(screen.queryByTestId("body-chart-side-summary")).toBeNull();
   });
 });
