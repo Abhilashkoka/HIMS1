@@ -27,7 +27,7 @@ export function ModuleGate({ children }: { children: React.ReactNode }) {
   // org that has not subscribed to the addon must see the "module
   // unavailable" screen at /vc, otherwise the page would just spin on
   // 403s from the API edge guard.
-  const STRICT_TOGGLE_MODULES = new Set(["vc"]);
+  const STRICT_TOGGLE_MODULES = new Set(["vc", "physio"]);
 
   // Don't gate before auth resolves — Login is rendered above this anyway.
   if (!isAuthenticated) return <>{children}</>;

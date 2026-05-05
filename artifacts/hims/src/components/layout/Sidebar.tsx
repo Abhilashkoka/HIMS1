@@ -147,17 +147,13 @@ const navigation: NavItem[] = [
       { i18nKey: "nav.crmReports", name: "Reports", href: "/crm/reports" },
     ],
   },
-  // Physiotherapy & Rehabilitation addon. Foundation entry — backend
-  // 403s with PHYSIO_MODULE_DISABLED until an Org Admin enables the
-  // module in Settings → Modules. A follow-up task will register
-  // `physio` in MODULE_REGISTRY so this entry hides automatically
-  // (matching the VC pattern via STRICT_TOGGLE_MODULES).
   {
     i18nKey: "nav.physio", name: "Physiotherapy", href: "/physio", icon: Activity,
     children: [
       { i18nKey: "nav.physioDashboard", name: "Dashboard", href: "/physio" },
       { i18nKey: "nav.physioReferrals", name: "Referrals", href: "/physio/referrals" },
       { i18nKey: "nav.physioEpisodes", name: "Care Episodes", href: "/physio/episodes" },
+      { i18nKey: "nav.physioReports", name: "Reports", href: "/physio/reports" },
     ],
   },
   // Mother & Child Care (MCH). Sub-items are rendered for everyone with
@@ -218,7 +214,7 @@ export function Sidebar({ collapsed, onToggle, mobileOpen, onMobileClose }: Side
   // an org that has not purchased the VC addon would still see the
   // "Virtual Consult" entry and hit a backend 403. The org-level toggle
   // is exposed instead in Settings → Modules → "Subscribe to VC".
-  const STRICT_TOGGLE_MODULES = new Set(["vc"]);
+  const STRICT_TOGGLE_MODULES = new Set(["vc", "physio"]);
   const isAdminViewer = hasRole("org_admin", "super_admin");
   const isModuleEnabled = (moduleKey: string | undefined) => {
     if (!moduleKey) return true;

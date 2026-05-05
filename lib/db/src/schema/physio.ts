@@ -1,13 +1,11 @@
 /**
- * Physiotherapy & Rehabilitation addon — core Drizzle declarations.
+ * Physiotherapy & Rehabilitation addon — Drizzle declarations.
  *
  * Lazy table creation lives in
  * `artifacts/api-server/src/services/physio/bootstrap.ts` — these
  * declarations exist for type-safety and IDE hints in services and
- * routes. Foundation scope intentionally only declares the most-used
- * tables; the rest of the spec's `physio_*` tables exist in the DDL
- * and will get Drizzle declarations as the corresponding feature
- * surfaces are built out.
+ * routes. All 18 spec tables are declared here; the DDL in
+ * `bootstrap.ts` must stay in sync.
  */
 import {
   pgTable,
@@ -21,6 +19,7 @@ import {
   jsonb,
   date,
   numeric,
+  time,
   index,
 } from "drizzle-orm/pg-core";
 
@@ -227,7 +226,7 @@ export const physioSessionNotesTable = pgTable(
     planId: integer("plan_id"),
     sessionNumber: integer("session_number"),
     sessionDate: date("session_date"),
-    sessionTime: varchar("session_time", { length: 8 }),
+    sessionTime: time("session_time"),
     durationMinutes: integer("duration_minutes"),
     /** present | cancelled | no_show | late_cancel */
     attendanceStatus: varchar("attendance_status", { length: 20 }).notNull().default("present"),
@@ -553,11 +552,96 @@ export const physioProtocolPhasesTable = pgTable(
   }),
 );
 
+export const physioIpdRehabOrdersTable = pgTable(
+  "physio_ipd_rehab_orders",
+  {
+    id: serial("id").primaryKey(),
+    orgId: integer("org_id").notNull().default(1),
+    branchId: integer("branch_id"),
+    ipdAdmissionId: integer("ipd_admission_id").notNull(),
+    patientId: integer("patient_id").notNull(),
+    orderingDoctorId: integer("ordering_doctor_id"),
+    physioReferralId: integer("physio_referral_id"),
+    surgeryType: varchar("surgery_type", { length: 120 }),
+    surgeryDate: date("surgery_date"),
+    postOpDay: integer("post_op_day"),
+    protocolId: integer("protocol_id"),
+    weightBearingStatus: varchar("weight_bearing_status", { length: 8 }),
+    romRestrictions: jsonb("rom_restrictions"),
+    dressingPrecautions: text("dressing_precautions"),
+    dvtProphylaxisStatus: text("dvt_prophylaxis_status"),
+    painManagementNotes: text("pain_management_notes"),
+    surgeonPrecautions: text("surgeon_precautions"),
+    /** physio | surgeon_approval | joint */
+    phaseAdvancementAuth: varchar("phase_advancement_auth", { length: 20 }),
+    /** active | completed | cancelled */
+    orderStatus: varchar("order_status", { length: 15 }).notNull().default("active"),
+    createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+    updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
+  },
+  (t) => ({
+    admissionIdx: index("physio_ipd_orders_admission_idx").on(t.ipdAdmissionId),
+  }),
+);
+
+export const physioAppointmentsTable = pgTable(
+  "physio_appointments",
+  {
+    id: serial("id").primaryKey(),
+    orgId: integer("org_id").notNull().default(1),
+    branchId: integer("branch_id"),
+    episodeId: integer("episode_id"),
+    patientId: integer("patient_id").notNull(),
+    physioId: integer("physio_id"),
+    /** initial_assessment | session | progress_review | discharge */
+    appointmentType: varchar("appointment_type", { length: 30 }).notNull().default("session"),
+    appointmentDate: date("appointment_date").notNull(),
+    startTime: time("start_time").notNull(),
+    endTime: time("end_time"),
+    durationMinutes: integer("duration_minutes"),
+    /** scheduled | completed | cancelled | no_show */
+    appointmentStatus: varchar("appointment_status", { length: 15 }).notNull().default("scheduled"),
+    sessionNoteId: integer("session_note_id"),
+    billingInvoiceId: integer("billing_invoice_id"),
+    cancellationReason: text("cancellation_reason"),
+    noShowRiskScore: integer("no_show_risk_score"),
+    createdBy: integer("created_by"),
+    createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+    updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
+  },
+  (t) => ({
+    physioDateIdx: index("physio_appts_physio_date_idx").on(t.physioId, t.appointmentDate),
+    patientIdx: index("physio_appts_patient_idx").on(t.patientId),
+    statusIdx: index("physio_appts_status_idx").on(t.appointmentStatus),
+  }),
+);
+
+export const physioNotificationsLogTable = pgTable(
+  "physio_notifications_log",
+  {
+    id: serial("id").primaryKey(),
+    orgId: integer("org_id").notNull().default(1),
+    episodeId: integer("episode_id"),
+    appointmentId: integer("appointment_id"),
+    recipientType: varchar("recipient_type", { length: 20 }),
+    recipientId: integer("recipient_id"),
+    notificationType: varchar("notification_type", { length: 40 }),
+    channel: varchar("channel", { length: 20 }),
+    message: text("message"),
+    sentAt: timestamp("sent_at", { withTimezone: true }),
+    delivered: boolean("delivered").notNull().default(false),
+    createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+  },
+  (t) => ({
+    episodeIdx: index("physio_notif_episode_idx").on(t.episodeId),
+  }),
+);
+
 export const physioAiLogsTable = pgTable(
   "physio_ai_logs",
   {
     id: bigserial("id", { mode: "number" }).primaryKey(),
-    orgId: integer("org_id").notNull().default(1),
+    orgId: integer("org_id").default(1),
     episodeId: integer("episode_id"),
     sessionId: integer("session_id"),
     aiFunction: varchar("ai_function", { length: 60 }).notNull(),

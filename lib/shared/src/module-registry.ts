@@ -82,6 +82,7 @@ export const MODULE_REGISTRY: ReadonlyArray<ModuleRegistryEntry> = [
   // paid addon: orgs that haven't enabled it must be blocked at the API
   // edge regardless of caller role.
   { key: "vc", label: "Virtual Consultation", description: "Telemedicine: video consultations, AI assist, subscriptions, corporate plans.", category: "clinical", defaultEnabled: false, paths: ["/vc"] },
+  { key: "physio", label: "Physiotherapy & Rehabilitation", description: "Referrals, assessments, treatment plans, session notes, HEP, IPD rehab protocols, outcome tracking, and AI-assisted clinical workflows.", category: "clinical", defaultEnabled: false, paths: ["/physio"] },
   { key: "mch", label: "Mother & Child Care", description: "Fertility (IUI/IVF) → Pregnancy → ANC → Labor & Delivery → NICU → Pediatrics. Auto-activates for fertility specialists, gynecologists, pediatricians.", category: "clinical", defaultEnabled: true, paths: ["/mch"] },
 
   // Operations
