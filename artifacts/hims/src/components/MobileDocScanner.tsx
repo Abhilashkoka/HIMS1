@@ -504,6 +504,14 @@ export function MobileDocScanner({
                   )}
                 </div>
                 <canvas ref={canvasRef} className="hidden" />
+                {cropping && (
+                  <p
+                    className="text-xs text-muted-foreground text-center mt-1"
+                    data-testid="crop-keyboard-hint"
+                  >
+                    Tab between handles · Arrow keys nudge 4px · Shift+Arrow nudges 16px
+                  </p>
+                )}
                 {cropping ? (
                   <div className="flex gap-2">
                     <Button size="sm" onClick={applyCrop} className="flex-1 h-10 bg-blue-600 hover:bg-blue-700">
