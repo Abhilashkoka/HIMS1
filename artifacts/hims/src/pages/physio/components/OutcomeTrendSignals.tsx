@@ -1,5 +1,5 @@
 import { useMemo } from "react";
-import { TrendingDown, Minus } from "lucide-react";
+import { TrendingDown, Minus, AlertTriangle } from "lucide-react";
 import type { PhysioOutcomeScore, OutcomeScoreName } from "@/lib/physio-api";
 
 export type ScoreDirection = "lower_better" | "higher_better";
@@ -26,7 +26,7 @@ export const SCORE_DIRECTIONS: Partial<Record<OutcomeScoreName, ScoreDirection>>
   PSFS: "higher_better",
 };
 
-export type TrendSignalKind = "regressed" | "plateau";
+export type TrendSignalKind = "regressed" | "plateau" | "baseline_regression";
 
 export interface TrendSignal {
   scoreName: OutcomeScoreName;
@@ -40,6 +40,7 @@ interface NumericReading {
   date: number;
   value: number;
   maxScore: number | null;
+  changeFromBaseline: number | null;
 }
 
 /**
@@ -89,8 +90,16 @@ export function computeOutcomeTrendSignals(
     const maxRaw = s.maxScore == null ? null : Number(s.maxScore);
     const maxScore =
       maxRaw != null && Number.isFinite(maxRaw) && maxRaw > 0 ? maxRaw : null;
+    let changeFromBaseline: number | null = null;
+    if (s.changeFromBaseline != null) {
+      const cfbTrimmed = String(s.changeFromBaseline).trim();
+      if (cfbTrimmed !== "") {
+        const cfb = Number(cfbTrimmed);
+        if (Number.isFinite(cfb)) changeFromBaseline = cfb;
+      }
+    }
     const list = grouped.get(s.scoreName) ?? [];
-    list.push({ date, value, maxScore });
+    list.push({ date, value, maxScore, changeFromBaseline });
     grouped.set(s.scoreName, list);
   }
 
@@ -110,6 +119,7 @@ export function computeOutcomeTrendSignals(
         ? rawDelta >= threshold
         : -rawDelta >= threshold;
 
+    let regressedFlagged = false;
     if (worsened) {
       const magnitude = Math.abs(rawDelta);
       signals.push({
@@ -118,10 +128,10 @@ export function computeOutcomeTrendSignals(
         delta: magnitude,
         message: `${name} worsened by ${formatDelta(magnitude)} since last reading`,
       });
-      continue;
+      regressedFlagged = true;
     }
 
-    if (readings.length >= 3) {
+    if (!regressedFlagged && readings.length >= 3) {
       const tail = readings.slice(-3);
       const tailMax = Math.max(...tail.map((r) => r.value));
       const tailMin = Math.min(...tail.map((r) => r.value));
@@ -145,9 +155,42 @@ export function computeOutcomeTrendSignals(
         });
       }
     }
+
+    // Baseline-regression: catches slow drifts back to (or past) the
+    // patient's first reading that don't trigger the per-step check.
+    // Skipped when the latest step already fired a regression so we
+    // don't double-flag the same instrument.
+    if (!regressedFlagged) {
+      const baselineDelta =
+        latest.changeFromBaseline != null
+          ? latest.changeFromBaseline
+          : latest.value - readings[0].value;
+      const worsenedFromBaseline =
+        direction === "lower_better"
+          ? baselineDelta >= threshold
+          : -baselineDelta >= threshold;
+      if (worsenedFromBaseline) {
+        const magnitude = Math.abs(baselineDelta);
+        signals.push({
+          scoreName: name,
+          kind: "baseline_regression",
+          delta: magnitude,
+          message: `${name} is ${formatDelta(magnitude)} worse than baseline`,
+        });
+      }
+    }
   }
 
-  signals.sort((a, b) => a.scoreName.localeCompare(b.scoreName));
+  const KIND_ORDER: Record<TrendSignalKind, number> = {
+    regressed: 0,
+    baseline_regression: 1,
+    plateau: 2,
+  };
+  signals.sort((a, b) => {
+    const byName = a.scoreName.localeCompare(b.scoreName);
+    if (byName !== 0) return byName;
+    return KIND_ORDER[a.kind] - KIND_ORDER[b.kind];
+  });
   return signals;
 }
 
@@ -161,11 +204,18 @@ export function OutcomeTrendSignals({ scores }: OutcomeTrendSignalsProps) {
   return (
     <div className="mt-2 space-y-1" data-testid="outcome-trend-signals">
       {signals.map((sig) => {
-        const Icon = sig.kind === "regressed" ? TrendingDown : Minus;
+        const Icon =
+          sig.kind === "regressed"
+            ? TrendingDown
+            : sig.kind === "baseline_regression"
+              ? AlertTriangle
+              : Minus;
         const tone =
           sig.kind === "regressed"
             ? "border-red-200 bg-red-50 text-red-700"
-            : "border-amber-200 bg-amber-50 text-amber-700";
+            : sig.kind === "baseline_regression"
+              ? "border-orange-300 bg-orange-50 text-orange-800"
+              : "border-amber-200 bg-amber-50 text-amber-700";
         return (
           <div
             key={`${sig.scoreName}-${sig.kind}`}

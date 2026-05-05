@@ -186,6 +186,161 @@ describe("computeOutcomeTrendSignals", () => {
     ]);
     expect(signals).toEqual([]);
   });
+
+  // Task #1152 — slow drifts back to baseline (or past it) won't
+  // trip the per-step regression check, so a separate baseline
+  // comparison surfaces them instead.
+  describe("baseline regression", () => {
+    it("flags a lower-better instrument when small steps add up to a worse-than-baseline reading", () => {
+      // ODI is 0–100, so the meaningful-change threshold is 5. A
+      // 2-point per-step climb stays under that threshold, but the
+      // cumulative 8-point drift back from baseline does not.
+      const signals = computeOutcomeTrendSignals([
+        score({
+          id: 1,
+          scoreDate: "2026-02-01",
+          scoreName: "ODI",
+          rawScore: "10",
+          maxScore: "100",
+        }),
+        score({
+          id: 2,
+          scoreDate: "2026-02-15",
+          scoreName: "ODI",
+          rawScore: "12",
+          maxScore: "100",
+        }),
+        score({
+          id: 3,
+          scoreDate: "2026-03-01",
+          scoreName: "ODI",
+          rawScore: "14",
+          maxScore: "100",
+        }),
+        score({
+          id: 4,
+          scoreDate: "2026-03-15",
+          scoreName: "ODI",
+          rawScore: "18",
+          maxScore: "100",
+        }),
+      ]);
+      expect(signals).toHaveLength(1);
+      expect(signals[0]).toMatchObject({
+        scoreName: "ODI",
+        kind: "baseline_regression",
+        delta: 8,
+        message: "ODI is 8 worse than baseline",
+      });
+    });
+
+    it("flags a higher-better instrument when function drifts down toward the baseline value", () => {
+      const signals = computeOutcomeTrendSignals([
+        score({
+          id: 1,
+          scoreDate: "2026-02-01",
+          scoreName: "KOOS",
+          rawScore: "70",
+          maxScore: "100",
+        }),
+        score({
+          id: 2,
+          scoreDate: "2026-02-15",
+          scoreName: "KOOS",
+          rawScore: "67",
+          maxScore: "100",
+        }),
+        score({
+          id: 3,
+          scoreDate: "2026-03-01",
+          scoreName: "KOOS",
+          rawScore: "64",
+          maxScore: "100",
+        }),
+        score({
+          id: 4,
+          scoreDate: "2026-03-15",
+          scoreName: "KOOS",
+          rawScore: "61",
+          maxScore: "100",
+        }),
+      ]);
+      expect(signals).toHaveLength(1);
+      expect(signals[0]).toMatchObject({
+        scoreName: "KOOS",
+        kind: "baseline_regression",
+        delta: 9,
+      });
+    });
+
+    it("does not double-fire when the latest step already triggers a per-step regression", () => {
+      // The first → last delta is also "worse than baseline", but the
+      // per-step regression already covers it so we suppress the
+      // baseline chip to avoid two red notes for one event.
+      const signals = computeOutcomeTrendSignals([
+        score({ id: 1, scoreDate: "2026-03-01", scoreName: "NPRS", rawScore: "2" }),
+        score({ id: 2, scoreDate: "2026-03-15", scoreName: "NPRS", rawScore: "5" }),
+      ]);
+      expect(signals).toHaveLength(1);
+      expect(signals[0].kind).toBe("regressed");
+    });
+
+    it("does not flag baseline regression when the latest reading is at or better than baseline", () => {
+      const signals = computeOutcomeTrendSignals([
+        score({ id: 1, scoreDate: "2026-02-01", scoreName: "NPRS", rawScore: "6" }),
+        score({ id: 2, scoreDate: "2026-02-15", scoreName: "NPRS", rawScore: "5" }),
+        score({ id: 3, scoreDate: "2026-03-01", scoreName: "NPRS", rawScore: "4" }),
+        score({ id: 4, scoreDate: "2026-03-15", scoreName: "NPRS", rawScore: "3" }),
+      ]);
+      expect(signals).toEqual([]);
+    });
+
+    it("can co-exist with a plateau chip when readings have stalled above baseline", () => {
+      // First reading is the baseline (NPRS=2). Subsequent readings
+      // plateau at NPRS=5, which is both stalled AND worse than the
+      // patient started — admins should see both notes.
+      const signals = computeOutcomeTrendSignals([
+        score({ id: 1, scoreDate: "2026-02-01", scoreName: "NPRS", rawScore: "2" }),
+        score({ id: 2, scoreDate: "2026-02-15", scoreName: "NPRS", rawScore: "5" }),
+        score({ id: 3, scoreDate: "2026-03-01", scoreName: "NPRS", rawScore: "5" }),
+        score({ id: 4, scoreDate: "2026-03-15", scoreName: "NPRS", rawScore: "5" }),
+      ]);
+      const kinds = signals.map((s) => s.kind).sort();
+      expect(kinds).toEqual(["baseline_regression", "plateau"]);
+    });
+
+    it("prefers the backend-provided changeFromBaseline when it disagrees with the earliest reading", () => {
+      // The earliest reading in this slice is ODI=20 (a follow-up),
+      // but the backend says the patient's true baseline was 13 — so
+      // changeFromBaseline=9 should drive the signal, not the slice's
+      // first row. Per-step delta of 2 stays under the threshold of 5
+      // for an ODI-style 0–100 instrument.
+      const signals = computeOutcomeTrendSignals([
+        score({
+          id: 1,
+          scoreDate: "2026-03-01",
+          scoreName: "ODI",
+          rawScore: "20",
+          maxScore: "100",
+          changeFromBaseline: "7",
+        }),
+        score({
+          id: 2,
+          scoreDate: "2026-03-15",
+          scoreName: "ODI",
+          rawScore: "22",
+          maxScore: "100",
+          changeFromBaseline: "9",
+        }),
+      ]);
+      expect(signals).toHaveLength(1);
+      expect(signals[0]).toMatchObject({
+        kind: "baseline_regression",
+        delta: 9,
+        message: "ODI is 9 worse than baseline",
+      });
+    });
+  });
 });
 
 describe("<OutcomeTrendSignals />", () => {
@@ -227,5 +382,48 @@ describe("<OutcomeTrendSignals />", () => {
     const note = screen.getByTestId("outcome-trend-signal-plateau-NPRS");
     expect(note.textContent).toContain("plateaued");
     expect(note.textContent).toContain("last 3 readings");
+  });
+
+  it("renders the baseline-regression note in its own amber-red tone", () => {
+    render(
+      <OutcomeTrendSignals
+        scores={[
+          score({
+            id: 1,
+            scoreDate: "2026-02-01",
+            scoreName: "ODI",
+            rawScore: "10",
+            maxScore: "100",
+          }),
+          score({
+            id: 2,
+            scoreDate: "2026-02-15",
+            scoreName: "ODI",
+            rawScore: "12",
+            maxScore: "100",
+          }),
+          score({
+            id: 3,
+            scoreDate: "2026-03-01",
+            scoreName: "ODI",
+            rawScore: "14",
+            maxScore: "100",
+          }),
+          score({
+            id: 4,
+            scoreDate: "2026-03-15",
+            scoreName: "ODI",
+            rawScore: "18",
+            maxScore: "100",
+          }),
+        ]}
+      />,
+    );
+    const note = screen.getByTestId(
+      "outcome-trend-signal-baseline_regression-ODI",
+    );
+    expect(note.textContent).toContain("ODI is 8 worse than baseline");
+    // Distinct tone vs. red `regressed` and amber `plateau` chips.
+    expect(note.className).toContain("orange");
   });
 });
