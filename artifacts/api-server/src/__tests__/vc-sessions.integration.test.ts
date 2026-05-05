@@ -105,10 +105,13 @@ async function clearOrgState(): Promise<void> {
 
 async function setOrgRecordingScribe(enabled: boolean): Promise<void> {
   // org_settings.id is the per-org row pk (see services/vc/settings.ts).
-  // Insert if missing, then flip the toggle.
+  // Insert if missing, then flip the toggle. `org_id` is NOT NULL on
+  // the real schema (migration 0005) and we mirror the historical
+  // "id == orgId" convention so VC's `eq(orgSettingsTable.id, id)`
+  // lookups continue to find the seeded row.
   await db.execute(sql`
-    INSERT INTO org_settings (id, vc_ai_ambient_scribe)
-    VALUES (${ORG_ID}, ${enabled})
+    INSERT INTO org_settings (id, org_id, vc_ai_ambient_scribe)
+    VALUES (${ORG_ID}, ${ORG_ID}, ${enabled})
     ON CONFLICT (id) DO UPDATE SET vc_ai_ambient_scribe = EXCLUDED.vc_ai_ambient_scribe;
   `);
 }

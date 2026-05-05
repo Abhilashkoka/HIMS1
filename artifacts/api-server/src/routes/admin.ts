@@ -91,7 +91,14 @@ router.patch("/admin/org", requireAuth, requireRbac("admin",null,null,"edit"), a
   try {
     const rows = await db.select().from(orgSettingsTable).limit(1);
     if (rows.length === 0) {
-      const [row] = await db.insert(orgSettingsTable).values({ ...parsed.data, updatedAt: new Date() }).returning();
+      // First-run create for the legacy single-tenant org_settings
+      // row. We pin `orgId = 1` to match the historical default tenant
+      // id used by VC/physio/MCH helpers; the migration that added
+      // `org_id` (`0005_org_settings_org_id.sql`) backfills existing
+      // rows the same way.
+      const [row] = await db.insert(orgSettingsTable)
+        .values({ ...parsed.data, orgId: 1, updatedAt: new Date() })
+        .returning();
       res.json(row);
     } else {
       const [row] = await db.update(orgSettingsTable).set({ ...parsed.data, updatedAt: new Date() }).where(eq(orgSettingsTable.id, rows[0].id)).returning();

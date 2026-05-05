@@ -89,8 +89,8 @@ beforeAll(async () => {
     ON CONFLICT (id) DO NOTHING
   `);
   await db.execute(sql`
-    INSERT INTO org_settings (id, physio_module_enabled)
-    VALUES (${ORG}, TRUE)
+    INSERT INTO org_settings (id, org_id, physio_module_enabled)
+    VALUES (${ORG}, ${ORG}, TRUE)
     ON CONFLICT (id) DO UPDATE SET physio_module_enabled = TRUE
   `);
 

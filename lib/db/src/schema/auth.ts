@@ -67,6 +67,15 @@ export const geoCitiesTable = pgTable("geo_cities", {
 
 export const orgSettingsTable = pgTable("org_settings", {
   id: serial("id").primaryKey(),
+  // Per-tenant key. Historically this table was a single-row config
+  // and many older code paths still match on `id` (which was the only
+  // tenant discriminator). Multi-tenant addons (physio, mch) key on
+  // `org_id` and upsert via `INSERT … ON CONFLICT (org_id)`, which
+  // requires both the column and a non-partial UNIQUE index — see
+  // migration `0005_org_settings_org_id.sql`. Backfill there sets
+  // `org_id = id` for pre-existing rows so callers that still match on
+  // `id` continue to find the right per-org row.
+  orgId: integer("org_id").notNull(),
   orgName: varchar("org_name", { length: 300 }).notNull().default("MedCore Hospital"),
   orgType: varchar("org_type", { length: 50 }).notNull().default("hospital"),
   logoUrl: varchar("logo_url", { length: 500 }),
@@ -109,7 +118,13 @@ export const orgSettingsTable = pgTable("org_settings", {
   /** Deepgram API key for live captions; required when vcAiLiveCaptionsDeepgram=true. */
   vcAiDeepgramApiKey: text("vc_ai_deepgram_api_key"),
   updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
-});
+}, (t) => ({
+  // Non-partial UNIQUE on org_id is required so the physio/mch settings
+  // upserts (`INSERT INTO org_settings (org_id) … ON CONFLICT (org_id)`)
+  // resolve to a valid arbiter index. Mirrors the migration in
+  // `lib/db/drizzle/0005_org_settings_org_id.sql`.
+  orgIdUq: uniqueIndex("org_settings_org_id_uq").on(t.orgId),
+}));
 
 export const authOrganizationsTable = pgTable("auth_organizations", {
   id: serial("id").primaryKey(),

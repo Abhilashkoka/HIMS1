@@ -15,6 +15,13 @@
       "when": 1777614400000,
       "tag": "0004_crm_tasks_followup_digest_indexes",
       "breakpoints": true
+    },
+    {
+      "idx": 2,
+      "version": "7",
+      "when": 1778025600000,
+      "tag": "0005_org_settings_org_id",
+      "breakpoints": true
     }
   ]
 }

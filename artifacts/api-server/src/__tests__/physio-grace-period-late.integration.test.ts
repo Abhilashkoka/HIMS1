@@ -50,22 +50,11 @@ let sessionId = 0;
 
 async function seedFixtures(): Promise<void> {
   await ensurePhysioTables();
-  // Some test environments only have `org_settings.id` (the orgs PK),
-  // while production has the `org_id` column the physio settings
-  // helpers write to. Add it idempotently so updatePhysioSettings can
-  // INSERT … ON CONFLICT (org_id) without crashing the suite.
-  await db.execute(sql`
-    ALTER TABLE org_settings
-      ADD COLUMN IF NOT EXISTS org_id INTEGER
-  `);
-  // ON CONFLICT (org_id) needs a non-partial unique index. NULL
-  // values in unique indexes are not de-duplicated by Postgres so
-  // pre-existing rows with NULL org_id (the orgs PK convention) do
-  // not block creation here.
-  await db.execute(sql`
-    CREATE UNIQUE INDEX IF NOT EXISTS org_settings_org_id_unique_idx
-      ON org_settings(org_id)
-  `);
+  // The `org_id` column + non-partial UNIQUE index that
+  // updatePhysioSettings relies on for `INSERT … ON CONFLICT (org_id)`
+  // are part of the real schema (migration
+  // `lib/db/drizzle/0005_org_settings_org_id.sql`), so no per-test DDL
+  // patch is needed here anymore.
   await db.execute(sql`
     INSERT INTO departments (id, name) VALUES (${DEPT_ID}, ${`Physio Late Dept ${TAG}`})
     ON CONFLICT (id) DO NOTHING;

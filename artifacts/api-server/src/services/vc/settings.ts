@@ -156,9 +156,13 @@ export async function updateVcAiToggles(
     // typed insert is too strict for a partial that touches only VC
     // columns (it expects every NOT-NULL column), so we go through the
     // typed `values()` cast against the column shape — this is the
-    // upsert pattern used elsewhere in the codebase.
+    // upsert pattern used elsewhere in the codebase. We populate both
+    // `id` and `org_id` with the same orgId so callers that match on
+    // either column find the row (see migration
+    // `0005_org_settings_org_id.sql` for the backfill convention).
     const insertValues: typeof orgSettingsTable.$inferInsert = {
       id,
+      orgId: id,
       ...updates,
     } as typeof orgSettingsTable.$inferInsert;
     await db.insert(orgSettingsTable).values(insertValues);

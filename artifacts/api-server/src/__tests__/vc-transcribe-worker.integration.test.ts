@@ -115,8 +115,8 @@ describe("VC transcribe worker (Task #982)", () => {
     // The worker reads org settings via callAi → settings.ts. Make sure
     // both toggles are on so the AI calls go through to (mocked) axios.
     await db.execute(sql`
-      INSERT INTO org_settings (id, vc_ai_session_transcription, vc_ai_clinical_summary)
-      VALUES (${ORG_ID}, TRUE, TRUE)
+      INSERT INTO org_settings (id, org_id, vc_ai_session_transcription, vc_ai_clinical_summary)
+      VALUES (${ORG_ID}, ${ORG_ID}, TRUE, TRUE)
       ON CONFLICT (id) DO UPDATE
         SET vc_ai_session_transcription = TRUE,
             vc_ai_clinical_summary = TRUE;
