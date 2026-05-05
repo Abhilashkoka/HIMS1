@@ -229,6 +229,14 @@ export default function PhysioReports() {
         </div>
       </div>
 
+      {formatPeriodLabel(summary.data?.period) ? (
+        <div
+          className="text-xs text-muted-foreground mb-2"
+          data-testid="row-physio-kpis-period"
+        >
+          {formatPeriodLabel(summary.data?.period)}
+        </div>
+      ) : null}
       <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4 mb-6" data-testid="row-physio-kpis">
         <Kpi label="Active episodes" value={s?.episodes.active} testid="kpi-physio-episodes-active" />
         <Kpi label="Pending referrals" value={s?.referrals.pending} testid="kpi-physio-referrals-pending" />
@@ -245,7 +253,12 @@ export default function PhysioReports() {
         />
       </div>
 
-      <Section title="Outcome scores" loadable={outcomes} testid="section-outcomes">
+      <Section
+        title="Outcome scores"
+        subtitle={formatPeriodLabel(outcomes.data?.period)}
+        loadable={outcomes}
+        testid="section-outcomes"
+      >
         {outcomes.data && outcomes.data.byScore.length > 0 ? (
           <div className="space-y-4">
             <OutcomeTrendChart
@@ -324,7 +337,12 @@ export default function PhysioReports() {
         )}
       </Section>
 
-      <Section title="Attendance trend" loadable={attendance} testid="section-attendance">
+      <Section
+        title="Attendance trend"
+        subtitle={formatPeriodLabel(attendance.data?.period)}
+        loadable={attendance}
+        testid="section-attendance"
+      >
         {attendance.data && attendance.data.byDay.length > 0 ? (
           <div className="space-y-4">
             <ChartContainer
@@ -437,7 +455,12 @@ export default function PhysioReports() {
         )}
       </Section>
 
-      <Section title="HEP compliance" loadable={hep} testid="section-hep">
+      <Section
+        title="HEP compliance"
+        subtitle={formatPeriodLabel(hep.data?.period)}
+        loadable={hep}
+        testid="section-hep"
+      >
         {hep.data ? (
           <div className="space-y-4">
             <div className="text-sm">
@@ -625,7 +648,12 @@ export default function PhysioReports() {
         )}
       </Section>
 
-      <Section title="Per-physio performance" loadable={perf} testid="section-physio-performance">
+      <Section
+        title="Per-physio performance"
+        subtitle={formatPeriodLabel(perf.data?.period)}
+        loadable={perf}
+        testid="section-physio-performance"
+      >
         {perf.data && perf.data.byPhysio.length > 0 ? (
           <div className="space-y-4">
             <ChartContainer
@@ -707,7 +735,12 @@ export default function PhysioReports() {
         )}
       </Section>
 
-      <Section title="AI weekly recap" loadable={weekly} testid="section-ai-weekly">
+      <Section
+        title="AI weekly recap"
+        subtitle={formatPeriodLabel(weekly.data?.period)}
+        loadable={weekly}
+        testid="section-ai-weekly"
+      >
         {weekly.data ? (
           <div>
             <div className="flex items-center gap-2 mb-3 text-xs text-muted-foreground">

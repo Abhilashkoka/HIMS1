@@ -159,6 +159,22 @@ describe("Task #1095: <PhysioReports /> — chart sections render with the activ
     expect(screen.getByTestId("chart-physio-ipd")).toBeInTheDocument();
     expect(screen.getByTestId("chart-physio-performance")).toBeInTheDocument();
 
+    // Task #1134 — every section header (and the KPI row) shows the
+    // active window so the user never has to scroll back to the date
+    // picker. The fixture period spans Apr 1 – May 1, 2026.
+    const expectedLabel = "Apr 1 – May 1, 2026";
+    for (const testid of [
+      "row-physio-kpis-period",
+      "section-outcomes-period",
+      "section-attendance-period",
+      "section-hep-period",
+      "section-ipd-rehab-period",
+      "section-physio-performance-period",
+      "section-ai-weekly-period",
+    ]) {
+      expect(screen.getByTestId(testid)).toHaveTextContent(expectedLabel);
+    }
+
     // Period-bound endpoints all received the same default-window period.
     expect(api.reportSummary).toHaveBeenCalledTimes(1);
     expect(api.reportOutcomes).toHaveBeenCalledTimes(1);
@@ -264,6 +280,54 @@ describe("Task #1095: <PhysioReports /> — chart sections render with the activ
     };
     expect(last.from).toMatch(/T00:00:00\.000Z$/);
     expect(last.to).toMatch(/T23:59:59\.999Z$/);
+  });
+
+  it("re-renders every section's period label when the endpoints echo a new window", async () => {
+    // Task #1134 — the labels live off each endpoint's `period` echo,
+    // so swapping the mocks to return a fresh window and forcing a
+    // re-fetch via the picker must roll all seven labels forward in
+    // lockstep. Without this, only the section whose period changed
+    // would update and the page would drift out of sync.
+    render(<PhysioReports />);
+    await screen.findByTestId("chart-physio-outcomes");
+
+    expect(screen.getByTestId("section-outcomes-period")).toHaveTextContent(
+      "Apr 1 – May 1, 2026",
+    );
+
+    const NEW_PERIOD = {
+      from: "2025-12-01T00:00:00.000Z",
+      to: "2025-12-31T23:59:59.999Z",
+    };
+    api.reportSummary.mockResolvedValue({ ...SUMMARY, period: NEW_PERIOD });
+    api.reportOutcomes.mockResolvedValue({ ...OUTCOMES, period: NEW_PERIOD });
+    api.reportAttendance.mockResolvedValue({ ...ATTENDANCE, period: NEW_PERIOD });
+    api.reportHepCompliance.mockResolvedValue({ ...HEP, period: NEW_PERIOD });
+    api.reportPhysioPerformance.mockResolvedValue({ ...PERF, period: NEW_PERIOD });
+    api.reportIpdRehab.mockResolvedValue({ ...IPD, period: NEW_PERIOD });
+    api.reportAiWeekly.mockResolvedValue({ ...WEEKLY, period: NEW_PERIOD });
+
+    fireEvent.change(screen.getByTestId("input-physio-reports-from"), {
+      target: { value: "2025-12-01" },
+    });
+    fireEvent.change(screen.getByTestId("input-physio-reports-to"), {
+      target: { value: "2025-12-31" },
+    });
+
+    const expectedLabel = "Dec 1 – Dec 31, 2025";
+    for (const testid of [
+      "row-physio-kpis-period",
+      "section-outcomes-period",
+      "section-attendance-period",
+      "section-hep-period",
+      "section-ipd-rehab-period",
+      "section-physio-performance-period",
+      "section-ai-weekly-period",
+    ]) {
+      await waitFor(() => {
+        expect(screen.getByTestId(testid)).toHaveTextContent(expectedLabel);
+      });
+    }
   });
 
   it("preserves the picker's updated window when refresh is clicked after a date change", async () => {
