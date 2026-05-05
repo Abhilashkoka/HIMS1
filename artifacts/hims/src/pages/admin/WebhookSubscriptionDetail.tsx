@@ -15,7 +15,7 @@ import {
 import {
   Sheet, SheetContent, SheetDescription, SheetHeader, SheetTitle,
 } from "@/components/ui/sheet";
-import { Webhook, ArrowLeft, RefreshCw, GitBranch, Globe, RotateCw, X, FileJson, Download, Copy, Terminal } from "lucide-react";
+import { Webhook, ArrowLeft, RefreshCw, GitBranch, Globe, RotateCw, X, FileJson, Download, Copy, Terminal, ArrowUpDown, ArrowUp, ArrowDown } from "lucide-react";
 
 const API = import.meta.env.VITE_API_URL || "/api";
 
@@ -40,6 +40,7 @@ interface Delivery {
   next_attempt_at: string | null;
   delivered_at: string | null;
   created_at: string;
+  request_body_bytes?: number | null;
 }
 
 interface DeliveryDetail {
@@ -221,6 +222,8 @@ export default function WebhookSubscriptionDetail() {
   const [since, setSince] = useState<string>("");
   const [until, setUntil] = useState<string>("");
 
+  const [sizeSort, setSizeSort] = useState<"" | "size_asc" | "size_desc">("");
+
   // Cursor stack — push the current page's nextCursor when paging forward,
   // pop when going back. Bottom of the stack (cursor=undefined) is page 1.
   const [cursors, setCursors] = useState<(number | undefined)[]>([undefined]);
@@ -245,9 +248,15 @@ export default function WebhookSubscriptionDetail() {
   const queryParams = useMemo(() => {
     const p = new URLSearchParams(filterParams);
     p.set("limit", String(PAGE_SIZE));
-    if (cursor != null) p.set("cursor", String(cursor));
+    if (sizeSort) {
+      p.set("sort", sizeSort);
+      const offset = (cursors.length - 1) * PAGE_SIZE;
+      if (offset > 0) p.set("offset", String(offset));
+    } else {
+      if (cursor != null) p.set("cursor", String(cursor));
+    }
     return p.toString();
-  }, [filterParams, cursor]);
+  }, [filterParams, cursor, sizeSort, cursors.length]);
 
   const detail = useQuery<{
     subscription: Subscription; rows: Delivery[]; nextCursor: number | null;
@@ -370,10 +379,11 @@ export default function WebhookSubscriptionDetail() {
     setEventType("");
     setSince("");
     setUntil("");
+    setSizeSort("");
     resetPaging();
   }
 
-  const hasActiveFilters = !!(status || eventType.trim() || since || until);
+  const hasActiveFilters = !!(status || eventType.trim() || since || until || sizeSort);
   const pageNumber = cursors.length;
 
   if (detail.isLoading && !detail.data) {
@@ -586,6 +596,27 @@ export default function WebhookSubscriptionDetail() {
                       <th className="text-left font-medium px-4 py-2">Status</th>
                       <th className="text-right font-medium px-4 py-2">Attempts</th>
                       <th className="text-right font-medium px-4 py-2">HTTP</th>
+                      <th
+                        className="text-right font-medium px-4 py-2 cursor-pointer select-none hover:text-foreground"
+                        onClick={() => {
+                          setSizeSort((prev) =>
+                            prev === "" ? "size_desc" : prev === "size_desc" ? "size_asc" : "",
+                          );
+                          resetPaging();
+                        }}
+                        data-testid="th-payload-size"
+                      >
+                        <span className="inline-flex items-center gap-1 justify-end">
+                          Payload size
+                          {sizeSort === "size_desc" ? (
+                            <ArrowDown className="h-3 w-3" />
+                          ) : sizeSort === "size_asc" ? (
+                            <ArrowUp className="h-3 w-3" />
+                          ) : (
+                            <ArrowUpDown className="h-3 w-3 opacity-40" />
+                          )}
+                        </span>
+                      </th>
                       <th className="text-left font-medium px-4 py-2">Next attempt</th>
                       <th className="text-left font-medium px-4 py-2">Last error</th>
                       <th className="text-right font-medium px-4 py-2"></th>
@@ -614,6 +645,9 @@ export default function WebhookSubscriptionDetail() {
                           <td className="px-4 py-2 text-right" data-testid={`cell-attempts-${d.id}`}>{d.attempts}</td>
                           <td className="px-4 py-2 text-right text-xs" data-testid={`cell-response-${d.id}`}>
                             {d.response_code ?? "—"}
+                          </td>
+                          <td className="px-4 py-2 text-right text-xs font-mono whitespace-nowrap" data-testid={`cell-payload-size-${d.id}`}>
+                            {formatBytes(d.request_body_bytes)}
                           </td>
                           <td className="px-4 py-2 text-xs text-muted-foreground whitespace-nowrap">
                             {fmtTs(d.next_attempt_at)}

@@ -1337,6 +1337,8 @@ export interface ListDeliveriesOptions {
   // querystring can't lock the admin out of their own log; the route
   // layer is what 400s on unknown values.
   dateField?: string;
+  sort?: string;
+  offset?: number;
 }
 
 const ALLOWED_DELIVERY_STATUSES = new Set([
@@ -1399,15 +1401,31 @@ export async function listDeliveriesForSubscription(
   const sinceClause = since ? sql`AND ${dateCol} >= ${since.toISOString()}::timestamptz` : sql``;
   const untilClause = until ? sql`AND ${dateCol} <= ${until.toISOString()}::timestamptz` : sql``;
 
+  const sortKey = typeof opts.sort === "string" ? opts.sort.trim().toLowerCase() : "";
+  const useSizeSort = sortKey === "size_asc" || sortKey === "size_desc";
+
   const cursorN = Number(opts.cursor);
-  const cursorClause = Number.isInteger(cursorN) && cursorN > 0
+  const cursorClause = !useSizeSort && Number.isInteger(cursorN) && cursorN > 0
     ? sql`AND id < ${cursorN}`
     : sql``;
+
+  const offsetVal = typeof opts.offset === "number" && opts.offset > 0 ? opts.offset : 0;
+  const offsetClause = useSizeSort && offsetVal > 0
+    ? sql`OFFSET ${offsetVal}`
+    : sql``;
+
+  const orderClause =
+    sortKey === "size_asc"
+      ? sql`ORDER BY COALESCE(request_body_bytes, 0) ASC, id DESC`
+      : sortKey === "size_desc"
+        ? sql`ORDER BY COALESCE(request_body_bytes, 0) DESC, id DESC`
+        : sql`ORDER BY id DESC`;
 
   const rowsRes = await db.execute(sql`
     SELECT id, subscription_id, event_id, event_type, status,
            attempts, response_code, last_error, payload,
            request_body, response_body,
+           request_body_bytes,
            next_attempt_at, delivered_at, created_at,
            COALESCE(array_length(dropped_response_headers, 1), 0)
              AS dropped_response_headers_count
@@ -1419,14 +1437,17 @@ export async function listDeliveriesForSubscription(
       ${sinceClause}
       ${untilClause}
       ${cursorClause}
-    ORDER BY id DESC
+    ${orderClause}
     LIMIT ${lim + 1}
+    ${offsetClause}
   `);
   const rows = (rowsRes as unknown as { rows: { id: number }[] }).rows;
   let nextCursor: number | null = null;
   if (rows.length > lim) {
     rows.pop();
-    nextCursor = rows[rows.length - 1]?.id ?? null;
+    nextCursor = useSizeSort
+      ? (offsetVal + lim)
+      : (rows[rows.length - 1]?.id ?? null);
   }
   return { rows, nextCursor };
 }

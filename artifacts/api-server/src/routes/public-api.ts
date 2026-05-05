@@ -2425,9 +2425,12 @@ router.get(
     }
     const dateField = dateFieldRaw === "" ? undefined : dateFieldRaw;
     const cursor = typeof req.query.cursor === "string" ? Number(req.query.cursor) : undefined;
+    const sortRaw = typeof req.query.sort === "string" ? req.query.sort.trim().toLowerCase() : "";
+    const sort = (["size_asc", "size_desc"] as const).find((s) => s === sortRaw) ?? undefined;
+    const offset = typeof req.query.offset === "string" ? Number(req.query.offset) : undefined;
     const { rows, nextCursor } = await listDeliveriesForSubscription(
       orgIdOf(req), subId,
-      { limit, status, eventType, since, until, cursor, dateField },
+      { limit, status, eventType, since, until, cursor, dateField, sort, offset },
     );
     const safeRows = stripDeliveryListBodyFields(rows as Array<Record<string, unknown>>);
     res.json({ subscription: sub, rows: safeRows, nextCursor, limit });
