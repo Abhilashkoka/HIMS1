@@ -43,6 +43,34 @@
       "when": 1778025600000,
       "tag": "0005_org_settings_org_id",
       "breakpoints": true
+    },
+    {
+      "idx": 6,
+      "version": "7",
+      "when": 1782345600000,
+      "tag": "0006_physio_bootstrap",
+      "breakpoints": true
+    },
+    {
+      "idx": 7,
+      "version": "7",
+      "when": 1782345601000,
+      "tag": "0007_mch_bootstrap",
+      "breakpoints": true
+    },
+    {
+      "idx": 8,
+      "version": "7",
+      "when": 1782345602000,
+      "tag": "0008_vc_bootstrap",
+      "breakpoints": true
+    },
+    {
+      "idx": 9,
+      "version": "7",
+      "when": 1782345603000,
+      "tag": "0009_physio_review_snoozes_mutes",
+      "breakpoints": true
     }
   ]
 }
