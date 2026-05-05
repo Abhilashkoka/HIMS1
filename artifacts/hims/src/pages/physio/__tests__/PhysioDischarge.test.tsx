@@ -323,6 +323,99 @@ describe("Task #1069: <PhysioDischarge /> — locked-after-letter-sent state", (
   });
 });
 
+describe("Task #1090: <PhysioDischarge /> — Print/Email letter button gating", () => {
+  it("does not render Print/Email buttons before a discharge row exists", async () => {
+    api.getDischarge.mockResolvedValue({ discharge: null });
+
+    render(<PhysioDischarge />);
+    // Wait for the page to settle past its loading state.
+    await screen.findByTestId("select-physio-discharge-reason");
+
+    // No discharge yet → the buttons are not even rendered (the JSX
+    // wraps each in `{discharge && …}`), so the "saved + signed" gate
+    // can't be bypassed by clicking them.
+    expect(screen.queryByTestId("button-physio-discharge-print")).toBeNull();
+    expect(screen.queryByTestId("button-physio-discharge-email")).toBeNull();
+  });
+
+  it("renders Print/Email disabled and tooltipped until the assessment is signed", async () => {
+    api.getDischarge.mockResolvedValue({ discharge: BASE_DISCHARGE });
+
+    render(<PhysioDischarge />);
+
+    const printBtn = await screen.findByTestId("button-physio-discharge-print");
+    const emailBtn = await screen.findByTestId("button-physio-discharge-email");
+    const signBox = await screen.findByTestId("checkbox-physio-discharge-sign");
+
+    // Discharge is saved and complete (BASE_DISCHARGE has reason +
+    // outcome summary) but the physio has not ticked the sign-off
+    // checkbox yet, so both action buttons must be disabled and the
+    // tooltip must explain why.
+    expect(signBox).not.toBeChecked();
+    expect(printBtn).toBeDisabled();
+    expect(emailBtn).toBeDisabled();
+    expect(printBtn).toHaveAttribute(
+      "title",
+      "Sign the assessment to enable printing/emailing",
+    );
+    expect(emailBtn).toHaveAttribute(
+      "title",
+      "Sign the assessment to enable printing/emailing",
+    );
+  });
+
+  it("enables Print/Email once the sign-off checkbox is ticked", async () => {
+    api.getDischarge.mockResolvedValue({ discharge: BASE_DISCHARGE });
+
+    render(<PhysioDischarge />);
+
+    const signBox = await screen.findByTestId("checkbox-physio-discharge-sign");
+    fireEvent.click(signBox);
+
+    await waitFor(() => expect(signBox).toBeChecked());
+
+    const printBtn = screen.getByTestId("button-physio-discharge-print");
+    const emailBtn = screen.getByTestId("button-physio-discharge-email");
+
+    expect(printBtn).not.toBeDisabled();
+    expect(emailBtn).not.toBeDisabled();
+    // Tooltip explanation goes away once the gate is open.
+    expect(printBtn).not.toHaveAttribute(
+      "title",
+      "Sign the assessment to enable printing/emailing",
+    );
+    expect(emailBtn).not.toHaveAttribute(
+      "title",
+      "Sign the assessment to enable printing/emailing",
+    );
+  });
+
+  it("enables Print/Email in the locked-after-letter-sent state without re-signing", async () => {
+    api.getDischarge.mockResolvedValue({
+      discharge: {
+        ...BASE_DISCHARGE,
+        dischargeLetterSent: true,
+        dischargeLetterSentAt: "2026-04-25T11:00:00.000Z",
+      },
+    });
+
+    render(<PhysioDischarge />);
+
+    // The sign-off checkbox is hidden once the letter is sent (the
+    // row is immutable), so the buttons must rely on the `isLocked`
+    // branch of the gate. Both should still be clickable so physios
+    // can re-print or re-email an issued letter.
+    expect(await screen.findByTestId("badge-physio-discharge-locked"))
+      .toBeInTheDocument();
+    expect(screen.queryByTestId("checkbox-physio-discharge-sign")).toBeNull();
+
+    const printBtn = screen.getByTestId("button-physio-discharge-print");
+    const emailBtn = screen.getByTestId("button-physio-discharge-email");
+    expect(printBtn).not.toBeDisabled();
+    expect(emailBtn).not.toBeDisabled();
+  });
+});
+
 describe("Task #1069: <PhysioDischarge /> — AI summary button", () => {
   it("calls generateDischargeSummary and applies the draft into outcome summary", async () => {
     api.ai.mockResolvedValue({
