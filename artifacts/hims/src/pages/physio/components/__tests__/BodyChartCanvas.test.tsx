@@ -6,8 +6,16 @@ import { render, screen, cleanup, fireEvent, within } from "@testing-library/rea
 // widget's input logic and the shape of the data it emits via
 // onChange so a regression in any of them is caught even though
 // the page-level test mocks the widgets out entirely.
+//
+// Task #1189 extended this widget with an explicit body-side label
+// (left / right / midline) on each marker, derived from the click
+// location and overridable from the chip row.
 
-import { BodyChartCanvas, type PainMarker } from "../BodyChartCanvas";
+import {
+  BodyChartCanvas,
+  deriveSideFromX,
+  type PainMarker,
+} from "../BodyChartCanvas";
 
 const ORIGINAL_GBCR = Element.prototype.getBoundingClientRect;
 
@@ -74,7 +82,7 @@ describe("Task #1101: <BodyChartCanvas />", () => {
   it("appends to the existing markers rather than replacing them", () => {
     const onChange = vi.fn();
     const existing: PainMarker[] = [
-      { id: "m1", x: 10, y: 10, view: "front", painType: "dull" },
+      { id: "m1", x: 10, y: 10, view: "front", painType: "dull", side: "right" },
     ];
     render(<BodyChartCanvas value={existing} onChange={onChange} />);
 
@@ -92,7 +100,7 @@ describe("Task #1101: <BodyChartCanvas />", () => {
   it("'Clear all' emits an empty array", () => {
     const onChange = vi.fn();
     const existing: PainMarker[] = [
-      { id: "m1", x: 10, y: 10, view: "front", painType: "sharp" },
+      { id: "m1", x: 10, y: 10, view: "front", painType: "sharp", side: "right" },
     ];
     render(<BodyChartCanvas value={existing} onChange={onChange} />);
 
@@ -104,18 +112,22 @@ describe("Task #1101: <BodyChartCanvas />", () => {
   it("removing a marker chip emits the array without that marker", () => {
     const onChange = vi.fn();
     const existing: PainMarker[] = [
-      { id: "keep", x: 10, y: 10, view: "front", painType: "sharp" },
-      { id: "drop", x: 20, y: 20, view: "back", painType: "dull" },
+      { id: "keep", x: 10, y: 10, view: "front", painType: "sharp", side: "right" },
+      { id: "drop", x: 20, y: 20, view: "back", painType: "dull", side: "left" },
     ];
     const { container } = render(
       <BodyChartCanvas value={existing} onChange={onChange} />,
     );
 
-    // The chip row exposes a Trash2 button per marker. There are also
-    // two svg <g> markers on the body diagrams, so target the chips.
-    const chipButtons = container.querySelectorAll('span[class*="rounded-full"] button');
-    expect(chipButtons.length).toBe(2);
-    fireEvent.click(chipButtons[1]);
+    // The chip row exposes a Trash2 button per marker. The side-toggle
+    // button also lives inside each chip span, so target the trailing
+    // (Trash) button of each chip explicitly.
+    const dropChip = container.querySelector(
+      '[data-testid="body-chart-chip-drop"]',
+    );
+    expect(dropChip).not.toBeNull();
+    const buttons = dropChip!.querySelectorAll("button");
+    fireEvent.click(buttons[buttons.length - 1]);
 
     expect(onChange).toHaveBeenCalledTimes(1);
     const next = onChange.mock.calls[0][0] as PainMarker[];
@@ -126,7 +138,7 @@ describe("Task #1101: <BodyChartCanvas />", () => {
   it("readOnly hides pain-type pickers and ignores SVG clicks", () => {
     const onChange = vi.fn();
     const existing: PainMarker[] = [
-      { id: "m1", x: 50, y: 50, view: "front", painType: "aching" },
+      { id: "m1", x: 50, y: 50, view: "front", painType: "aching", side: "right" },
     ];
     render(<BodyChartCanvas value={existing} onChange={onChange} readOnly />);
 
@@ -176,10 +188,10 @@ describe("Task #1101: <BodyChartCanvas />", () => {
     ).toBeNull();
   });
 
-  it("renders a chip per marker showing pain type, view, and coords", () => {
+  it("renders a chip per marker showing pain type, view, side, and coords", () => {
     const onChange = vi.fn();
     const existing: PainMarker[] = [
-      { id: "m1", x: 12, y: 34, view: "back", painType: "numbness" },
+      { id: "m1", x: 12, y: 34, view: "back", painType: "numbness", side: "left" },
     ];
     const { container } = render(
       <BodyChartCanvas value={existing} onChange={onChange} readOnly />,
@@ -192,5 +204,140 @@ describe("Task #1101: <BodyChartCanvas />", () => {
     expect(chips[0].textContent).toMatch(/Numbness/i);
     expect(chips[0].textContent).toMatch(/back/i);
     expect(chips[0].textContent).toContain("12,34");
+    expect(chips[0].textContent).toContain("[L]");
+  });
+});
+
+describe("Task #1189: body-side labelling", () => {
+  describe("deriveSideFromX()", () => {
+    it("front view: viewer-right is the patient's LEFT (anatomical mirroring)", () => {
+      // x > 125 on the front diagram is on the viewer's right, which is
+      // the patient's left.
+      expect(deriveSideFromX(180, "front")).toBe("left");
+    });
+
+    it("front view: viewer-left is the patient's RIGHT", () => {
+      expect(deriveSideFromX(60, "front")).toBe("right");
+    });
+
+    it("back view: viewer-left is the patient's LEFT (no mirroring)", () => {
+      expect(deriveSideFromX(60, "back")).toBe("left");
+    });
+
+    it("back view: viewer-right is the patient's RIGHT", () => {
+      expect(deriveSideFromX(180, "back")).toBe("right");
+    });
+
+    it("clicks within tolerance of x=125 are treated as midline on either view", () => {
+      expect(deriveSideFromX(125, "front")).toBe("midline");
+      expect(deriveSideFromX(127, "back")).toBe("midline");
+      expect(deriveSideFromX(120, "front")).toBe("midline");
+    });
+  });
+
+  it("clicking the front SVG attaches a derived side to the new marker", () => {
+    const onChange = vi.fn();
+    render(<BodyChartCanvas value={[]} onChange={onChange} />);
+
+    // clientX 30 on a 200-wide rect → SVG x = round(30 * 250/200) = 38,
+    // which is well left of 125 → patient's RIGHT on the front view.
+    fireEvent.click(screen.getByTestId("body-chart-svg-front"), {
+      clientX: 30,
+      clientY: 80,
+    });
+
+    const next = onChange.mock.calls[0][0] as PainMarker[];
+    expect(next[0].side).toBe("right");
+  });
+
+  it("clicking near the centerline produces a midline marker", () => {
+    const onChange = vi.fn();
+    render(<BodyChartCanvas value={[]} onChange={onChange} />);
+
+    // clientX 100 on a 200-wide rect → SVG x = round(100 * 250/200) = 125.
+    fireEvent.click(screen.getByTestId("body-chart-svg-front"), {
+      clientX: 100,
+      clientY: 80,
+    });
+
+    const next = onChange.mock.calls[0][0] as PainMarker[];
+    expect(next[0].side).toBe("midline");
+  });
+
+  it("clicking the side button on a chip cycles left → right → midline → left", () => {
+    const onChange = vi.fn();
+    let value: PainMarker[] = [
+      { id: "m1", x: 60, y: 60, view: "back", painType: "sharp", side: "left" },
+    ];
+    const { rerender } = render(
+      <BodyChartCanvas
+        value={value}
+        onChange={(next) => {
+          value = next;
+          onChange(next);
+        }}
+      />,
+    );
+
+    const click = () => {
+      fireEvent.click(screen.getByTestId("body-chart-chip-side-m1"));
+      rerender(
+        <BodyChartCanvas
+          value={value}
+          onChange={(next) => {
+            value = next;
+            onChange(next);
+          }}
+        />,
+      );
+    };
+
+    click();
+    expect(value[0].side).toBe("right");
+    click();
+    expect(value[0].side).toBe("midline");
+    click();
+    expect(value[0].side).toBe("left");
+  });
+
+  it("readOnly chips show the side as plain text, not as a button", () => {
+    const existing: PainMarker[] = [
+      { id: "ro", x: 60, y: 60, view: "front", painType: "dull", side: "midline" },
+    ];
+    render(<BodyChartCanvas value={existing} onChange={vi.fn()} readOnly />);
+
+    const sideEl = screen.getByTestId("body-chart-chip-side-ro");
+    expect(sideEl.tagName.toLowerCase()).toBe("span");
+    expect(sideEl.textContent).toContain("[M]");
+  });
+
+  it("legacy markers without a side field render with a midpoint-derived default", () => {
+    // Simulates persisted data from before the side field existed —
+    // the type cast mirrors what PhysioInitialAssessment does when it
+    // hydrates assessment.bodyChartData from the API.
+    const legacy = [
+      { id: "legacy", x: 180, y: 90, view: "front", painType: "aching" },
+    ] as unknown as PainMarker[];
+
+    render(<BodyChartCanvas value={legacy} onChange={vi.fn()} readOnly />);
+
+    // x=180 on the front view is the patient's LEFT.
+    const sideEl = screen.getByTestId("body-chart-chip-side-legacy");
+    expect(sideEl.textContent).toContain("[L]");
+  });
+
+  it("legacy markers without a side field don't crash the editable view either", () => {
+    const onChange = vi.fn();
+    const legacy = [
+      { id: "legacy", x: 60, y: 90, view: "back", painType: "burning" },
+    ] as unknown as PainMarker[];
+
+    render(<BodyChartCanvas value={legacy} onChange={onChange} />);
+
+    // The first cycle click should now write an explicit side back to
+    // the marker (cycling from the derived "left" → "right").
+    fireEvent.click(screen.getByTestId("body-chart-chip-side-legacy"));
+    const next = onChange.mock.calls[0][0] as PainMarker[];
+    expect(next[0].side).toBe("right");
   });
 });

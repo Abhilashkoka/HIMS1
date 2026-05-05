@@ -5,12 +5,15 @@ import { Trash2, RotateCcw } from "lucide-react";
 
 export type PainType = "sharp" | "dull" | "burning" | "aching" | "numbness";
 
+export type BodySide = "left" | "right" | "midline";
+
 export interface PainMarker {
   id: string;
   x: number;
   y: number;
   view: "front" | "back";
   painType: PainType;
+  side: BodySide;
 }
 
 const PAIN_COLORS: Record<PainType, string> = {
@@ -28,6 +31,54 @@ const PAIN_LABELS: Record<PainType, string> = {
   aching: "Aching",
   numbness: "Numbness",
 };
+
+const SIDE_LABELS: Record<BodySide, string> = {
+  left: "L",
+  right: "R",
+  midline: "M",
+};
+
+const SIDE_FULL_LABELS: Record<BodySide, string> = {
+  left: "Left",
+  right: "Right",
+  midline: "Midline",
+};
+
+const SIDE_CYCLE: Record<BodySide, BodySide> = {
+  left: "right",
+  right: "midline",
+  midline: "left",
+};
+
+// The body SVG uses a 250-wide viewBox with x=125 as the visual centerline.
+// Anything within MIDLINE_TOLERANCE_PX of that line counts as midline so
+// spine / sternum clicks don't get arbitrarily snapped left or right.
+const MIDLINE_CENTER_X = 125;
+const MIDLINE_TOLERANCE_PX = 6;
+
+/**
+ * Convert a marker's x-coordinate (and which view it was placed on) into an
+ * anatomical side from the *patient's* perspective. Front view is mirrored
+ * relative to the viewer (the patient is facing us), so a click on the
+ * viewer's right side of the front diagram is the patient's LEFT.
+ */
+export function deriveSideFromX(x: number, view: "front" | "back"): BodySide {
+  if (Math.abs(x - MIDLINE_CENTER_X) <= MIDLINE_TOLERANCE_PX) return "midline";
+  const onViewerLeft = x < MIDLINE_CENTER_X;
+  if (view === "front") {
+    return onViewerLeft ? "right" : "left";
+  }
+  return onViewerLeft ? "left" : "right";
+}
+
+/**
+ * Older saved markers may not have a `side` field yet. Backfill from the
+ * stored coordinate so legacy records still render and read unambiguously.
+ */
+function ensureSide(m: PainMarker): PainMarker {
+  if (m.side === "left" || m.side === "right" || m.side === "midline") return m;
+  return { ...m, side: deriveSideFromX(m.x, m.view) };
+}
 
 export interface BodyChartCanvasProps {
   value: PainMarker[];
@@ -170,7 +221,7 @@ function BodySvg({
               r={3}
               fill={PAIN_COLORS[m.painType]}
             />
-            <title>{PAIN_LABELS[m.painType]} pain — click to remove</title>
+            <title>{PAIN_LABELS[m.painType]} pain ({SIDE_FULL_LABELS[ensureSide(m).side]}) — click to remove</title>
           </g>
         ))}
       </svg>
@@ -184,7 +235,8 @@ export function BodyChartCanvas({ value, onChange, readOnly }: BodyChartCanvasPr
   const addMarker = useCallback(
     (x: number, y: number, view: "front" | "back") => {
       const id = `${view}-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
-      onChange([...value, { id, x, y, view, painType: activePainType }]);
+      const side = deriveSideFromX(x, view);
+      onChange([...value, { id, x, y, view, painType: activePainType, side }]);
     },
     [value, onChange, activePainType],
   );
@@ -192,6 +244,19 @@ export function BodyChartCanvas({ value, onChange, readOnly }: BodyChartCanvasPr
   const removeMarker = useCallback(
     (id: string) => {
       onChange(value.filter((m) => m.id !== id));
+    },
+    [value, onChange],
+  );
+
+  const cycleMarkerSide = useCallback(
+    (id: string) => {
+      onChange(
+        value.map((m) => {
+          if (m.id !== id) return m;
+          const current = ensureSide(m).side;
+          return { ...m, side: SIDE_CYCLE[current] };
+        }),
+      );
     },
     [value, onChange],
   );
@@ -261,21 +326,41 @@ export function BodyChartCanvas({ value, onChange, readOnly }: BodyChartCanvasPr
 
       {value.length > 0 && (
         <div className="flex flex-wrap gap-1">
-          {value.map((m) => (
-            <span
-              key={m.id}
-              className="inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-[10px] border"
-              style={{ borderColor: PAIN_COLORS[m.painType] }}
-            >
-              <span className="h-1.5 w-1.5 rounded-full" style={{ backgroundColor: PAIN_COLORS[m.painType] }} />
-              {PAIN_LABELS[m.painType]} ({m.view} {m.x},{m.y})
-              {!readOnly && (
-                <button type="button" onClick={() => removeMarker(m.id)} className="ml-0.5 opacity-50 hover:opacity-100">
-                  <Trash2 className="h-2.5 w-2.5" />
-                </button>
-              )}
-            </span>
-          ))}
+          {value.map((rawMarker) => {
+            const m = ensureSide(rawMarker);
+            return (
+              <span
+                key={m.id}
+                className="inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-[10px] border"
+                style={{ borderColor: PAIN_COLORS[m.painType] }}
+                data-testid={`body-chart-chip-${m.id}`}
+              >
+                <span className="h-1.5 w-1.5 rounded-full" style={{ backgroundColor: PAIN_COLORS[m.painType] }} />
+                {PAIN_LABELS[m.painType]}{" "}
+                {readOnly ? (
+                  <span data-testid={`body-chart-chip-side-${m.id}`}>
+                    [{SIDE_LABELS[m.side]}]
+                  </span>
+                ) : (
+                  <button
+                    type="button"
+                    onClick={() => cycleMarkerSide(m.id)}
+                    className="rounded px-1 -mx-0.5 font-medium hover:bg-muted"
+                    title={`Side: ${SIDE_FULL_LABELS[m.side]} — click to change`}
+                    data-testid={`body-chart-chip-side-${m.id}`}
+                  >
+                    [{SIDE_LABELS[m.side]}]
+                  </button>
+                )}{" "}
+                ({m.view} {m.x},{m.y})
+                {!readOnly && (
+                  <button type="button" onClick={() => removeMarker(m.id)} className="ml-0.5 opacity-50 hover:opacity-100">
+                    <Trash2 className="h-2.5 w-2.5" />
+                  </button>
+                )}
+              </span>
+            );
+          })}
         </div>
       )}
     </div>
