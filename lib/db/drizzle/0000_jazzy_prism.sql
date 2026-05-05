@@ -1,6 +1,16 @@
-CREATE TYPE "public"."rbac_action_category" AS ENUM('read', 'write', 'delete', 'approve', 'export', 'admin', 'financial');--> statement-breakpoint
-CREATE TYPE "public"."rbac_audit_result" AS ENUM('allowed', 'denied');--> statement-breakpoint
-CREATE TABLE "patients" (
+DO $$ BEGIN
+  CREATE TYPE "public"."rbac_action_category" AS ENUM('read', 'write', 'delete', 'approve', 'export', 'admin', 'financial');
+EXCEPTION
+  WHEN duplicate_object THEN NULL;
+  WHEN duplicate_table THEN NULL;
+END $$;--> statement-breakpoint
+DO $$ BEGIN
+  CREATE TYPE "public"."rbac_audit_result" AS ENUM('allowed', 'denied');
+EXCEPTION
+  WHEN duplicate_object THEN NULL;
+  WHEN duplicate_table THEN NULL;
+END $$;--> statement-breakpoint
+CREATE TABLE IF NOT EXISTS "patients" (
 	"id" serial PRIMARY KEY NOT NULL,
 	"mrn" varchar(20) NOT NULL,
 	"first_name" varchar(100) NOT NULL,
@@ -26,7 +36,7 @@ CREATE TABLE "patients" (
 	CONSTRAINT "patients_mrn_unique" UNIQUE("mrn")
 );
 --> statement-breakpoint
-CREATE TABLE "departments" (
+CREATE TABLE IF NOT EXISTS "departments" (
 	"id" serial PRIMARY KEY NOT NULL,
 	"name" varchar(100) NOT NULL,
 	"description" text,
@@ -38,7 +48,7 @@ CREATE TABLE "departments" (
 	CONSTRAINT "departments_name_unique" UNIQUE("name")
 );
 --> statement-breakpoint
-CREATE TABLE "doctors" (
+CREATE TABLE IF NOT EXISTS "doctors" (
 	"id" serial PRIMARY KEY NOT NULL,
 	"first_name" varchar(100) NOT NULL,
 	"last_name" varchar(100) NOT NULL,
@@ -55,7 +65,7 @@ CREATE TABLE "doctors" (
 	CONSTRAINT "doctors_license_number_unique" UNIQUE("license_number")
 );
 --> statement-breakpoint
-CREATE TABLE "cases" (
+CREATE TABLE IF NOT EXISTS "cases" (
 	"id" serial PRIMARY KEY NOT NULL,
 	"case_number" varchar(20) NOT NULL,
 	"patient_id" integer NOT NULL,
@@ -67,7 +77,7 @@ CREATE TABLE "cases" (
 	CONSTRAINT "cases_case_number_unique" UNIQUE("case_number")
 );
 --> statement-breakpoint
-CREATE TABLE "opd_queue" (
+CREATE TABLE IF NOT EXISTS "opd_queue" (
 	"id" serial PRIMARY KEY NOT NULL,
 	"branch_id" integer NOT NULL,
 	"patient_id" integer NOT NULL,
@@ -88,7 +98,7 @@ CREATE TABLE "opd_queue" (
 	"created_at" timestamp with time zone DEFAULT now() NOT NULL
 );
 --> statement-breakpoint
-CREATE TABLE "opd_visits" (
+CREATE TABLE IF NOT EXISTS "opd_visits" (
 	"id" serial PRIMARY KEY NOT NULL,
 	"patient_id" integer NOT NULL,
 	"doctor_id" integer NOT NULL,
@@ -103,7 +113,7 @@ CREATE TABLE "opd_visits" (
 	"updated_at" timestamp with time zone DEFAULT now() NOT NULL
 );
 --> statement-breakpoint
-CREATE TABLE "prescriptions" (
+CREATE TABLE IF NOT EXISTS "prescriptions" (
 	"id" serial PRIMARY KEY NOT NULL,
 	"patient_id" integer NOT NULL,
 	"doctor_id" integer NOT NULL,
@@ -125,7 +135,7 @@ CREATE TABLE "prescriptions" (
 	"created_at" timestamp with time zone DEFAULT now() NOT NULL
 );
 --> statement-breakpoint
-CREATE TABLE "lab_reports" (
+CREATE TABLE IF NOT EXISTS "lab_reports" (
 	"id" serial PRIMARY KEY NOT NULL,
 	"patient_id" integer NOT NULL,
 	"doctor_id" integer NOT NULL,
@@ -143,7 +153,7 @@ CREATE TABLE "lab_reports" (
 	"created_at" timestamp with time zone DEFAULT now() NOT NULL
 );
 --> statement-breakpoint
-CREATE TABLE "bills" (
+CREATE TABLE IF NOT EXISTS "bills" (
 	"id" serial PRIMARY KEY NOT NULL,
 	"patient_id" integer NOT NULL,
 	"bill_number" varchar(30) NOT NULL,
@@ -160,7 +170,7 @@ CREATE TABLE "bills" (
 	"created_at" timestamp with time zone DEFAULT now() NOT NULL
 );
 --> statement-breakpoint
-CREATE TABLE "beds" (
+CREATE TABLE IF NOT EXISTS "beds" (
 	"id" serial PRIMARY KEY NOT NULL,
 	"bed_number" varchar(20) NOT NULL,
 	"ward_id" integer NOT NULL,
@@ -168,7 +178,7 @@ CREATE TABLE "beds" (
 	"patient_id" integer
 );
 --> statement-breakpoint
-CREATE TABLE "ipd_admissions" (
+CREATE TABLE IF NOT EXISTS "ipd_admissions" (
 	"id" serial PRIMARY KEY NOT NULL,
 	"patient_id" integer NOT NULL,
 	"doctor_id" integer NOT NULL,
@@ -183,7 +193,7 @@ CREATE TABLE "ipd_admissions" (
 	"updated_at" timestamp with time zone DEFAULT now() NOT NULL
 );
 --> statement-breakpoint
-CREATE TABLE "wards" (
+CREATE TABLE IF NOT EXISTS "wards" (
 	"id" serial PRIMARY KEY NOT NULL,
 	"name" varchar(100) NOT NULL,
 	"block" varchar(50),
@@ -194,7 +204,7 @@ CREATE TABLE "wards" (
 	"created_at" timestamp with time zone DEFAULT now() NOT NULL
 );
 --> statement-breakpoint
-CREATE TABLE "appointments" (
+CREATE TABLE IF NOT EXISTS "appointments" (
 	"id" serial PRIMARY KEY NOT NULL,
 	"patient_id" integer NOT NULL,
 	"doctor_id" integer NOT NULL,
@@ -213,7 +223,7 @@ CREATE TABLE "appointments" (
 	"created_at" timestamp with time zone DEFAULT now() NOT NULL
 );
 --> statement-breakpoint
-CREATE TABLE "vitals" (
+CREATE TABLE IF NOT EXISTS "vitals" (
 	"id" serial PRIMARY KEY NOT NULL,
 	"patient_id" integer NOT NULL,
 	"blood_pressure_systolic" integer,
@@ -231,7 +241,7 @@ CREATE TABLE "vitals" (
 	"branch_id" integer
 );
 --> statement-breakpoint
-CREATE TABLE "settings" (
+CREATE TABLE IF NOT EXISTS "settings" (
 	"id" serial PRIMARY KEY NOT NULL,
 	"hospital_name" varchar(200) DEFAULT 'City Hospital' NOT NULL,
 	"hospital_logo" text,
@@ -288,7 +298,7 @@ CREATE TABLE "settings" (
 	"updated_at" timestamp with time zone DEFAULT now() NOT NULL
 );
 --> statement-breakpoint
-CREATE TABLE "activity_log" (
+CREATE TABLE IF NOT EXISTS "activity_log" (
 	"id" serial PRIMARY KEY NOT NULL,
 	"type" varchar(50) NOT NULL,
 	"description" text NOT NULL,
@@ -298,7 +308,7 @@ CREATE TABLE "activity_log" (
 	"timestamp" timestamp with time zone DEFAULT now() NOT NULL
 );
 --> statement-breakpoint
-CREATE TABLE "ot_bookings" (
+CREATE TABLE IF NOT EXISTS "ot_bookings" (
 	"id" serial PRIMARY KEY NOT NULL,
 	"ot_room_id" integer NOT NULL,
 	"patient_id" integer NOT NULL,
@@ -341,7 +351,7 @@ CREATE TABLE "ot_bookings" (
 	"updated_at" timestamp with time zone DEFAULT now() NOT NULL
 );
 --> statement-breakpoint
-CREATE TABLE "ot_rooms" (
+CREATE TABLE IF NOT EXISTS "ot_rooms" (
 	"id" serial PRIMARY KEY NOT NULL,
 	"name" varchar(100) NOT NULL,
 	"room_number" varchar(20) NOT NULL,
@@ -352,7 +362,7 @@ CREATE TABLE "ot_rooms" (
 	"created_at" timestamp with time zone DEFAULT now() NOT NULL
 );
 --> statement-breakpoint
-CREATE TABLE "path_billing" (
+CREATE TABLE IF NOT EXISTS "path_billing" (
 	"id" serial PRIMARY KEY NOT NULL,
 	"bill_number" varchar(20) NOT NULL,
 	"order_id" integer NOT NULL,
@@ -365,7 +375,7 @@ CREATE TABLE "path_billing" (
 	CONSTRAINT "path_billing_bill_number_unique" UNIQUE("bill_number")
 );
 --> statement-breakpoint
-CREATE TABLE "path_critical_alerts" (
+CREATE TABLE IF NOT EXISTS "path_critical_alerts" (
 	"id" serial PRIMARY KEY NOT NULL,
 	"result_id" integer NOT NULL,
 	"order_id" integer,
@@ -387,14 +397,14 @@ CREATE TABLE "path_critical_alerts" (
 	"acknowledged_at" timestamp with time zone
 );
 --> statement-breakpoint
-CREATE TABLE "path_order_tests" (
+CREATE TABLE IF NOT EXISTS "path_order_tests" (
 	"id" serial PRIMARY KEY NOT NULL,
 	"order_id" integer NOT NULL,
 	"test_id" integer NOT NULL,
 	"status" varchar(30) DEFAULT 'ordered' NOT NULL
 );
 --> statement-breakpoint
-CREATE TABLE "path_orders" (
+CREATE TABLE IF NOT EXISTS "path_orders" (
 	"id" serial PRIMARY KEY NOT NULL,
 	"order_number" varchar(20) NOT NULL,
 	"patient_id" integer NOT NULL,
@@ -407,7 +417,7 @@ CREATE TABLE "path_orders" (
 	CONSTRAINT "path_orders_order_number_unique" UNIQUE("order_number")
 );
 --> statement-breakpoint
-CREATE TABLE "path_qc_log" (
+CREATE TABLE IF NOT EXISTS "path_qc_log" (
 	"id" serial PRIMARY KEY NOT NULL,
 	"test_id" integer NOT NULL,
 	"batch_id" varchar(50),
@@ -423,7 +433,7 @@ CREATE TABLE "path_qc_log" (
 	"logged_at" timestamp with time zone DEFAULT now() NOT NULL
 );
 --> statement-breakpoint
-CREATE TABLE "path_reference_ranges" (
+CREATE TABLE IF NOT EXISTS "path_reference_ranges" (
 	"id" serial PRIMARY KEY NOT NULL,
 	"test_id" integer NOT NULL,
 	"parameter" varchar(200) NOT NULL,
@@ -439,7 +449,7 @@ CREATE TABLE "path_reference_ranges" (
 	"created_at" timestamp with time zone DEFAULT now() NOT NULL
 );
 --> statement-breakpoint
-CREATE TABLE "path_reports" (
+CREATE TABLE IF NOT EXISTS "path_reports" (
 	"id" serial PRIMARY KEY NOT NULL,
 	"order_id" integer NOT NULL,
 	"pdf_url" text,
@@ -448,7 +458,7 @@ CREATE TABLE "path_reports" (
 	"created_at" timestamp with time zone DEFAULT now() NOT NULL
 );
 --> statement-breakpoint
-CREATE TABLE "path_results" (
+CREATE TABLE IF NOT EXISTS "path_results" (
 	"id" serial PRIMARY KEY NOT NULL,
 	"sample_id" integer NOT NULL,
 	"test_id" integer NOT NULL,
@@ -468,7 +478,7 @@ CREATE TABLE "path_results" (
 	"approved_at" timestamp with time zone
 );
 --> statement-breakpoint
-CREATE TABLE "path_sample_events" (
+CREATE TABLE IF NOT EXISTS "path_sample_events" (
 	"id" serial PRIMARY KEY NOT NULL,
 	"sample_id" integer NOT NULL,
 	"event_name" varchar(100) NOT NULL,
@@ -476,7 +486,7 @@ CREATE TABLE "path_sample_events" (
 	"timestamp" timestamp with time zone DEFAULT now() NOT NULL
 );
 --> statement-breakpoint
-CREATE TABLE "path_samples" (
+CREATE TABLE IF NOT EXISTS "path_samples" (
 	"id" serial PRIMARY KEY NOT NULL,
 	"sample_number" varchar(30) NOT NULL,
 	"order_id" integer NOT NULL,
@@ -499,7 +509,7 @@ CREATE TABLE "path_samples" (
 	CONSTRAINT "path_samples_sample_number_unique" UNIQUE("sample_number")
 );
 --> statement-breakpoint
-CREATE TABLE "path_tat_config" (
+CREATE TABLE IF NOT EXISTS "path_tat_config" (
 	"id" serial PRIMARY KEY NOT NULL,
 	"test_id" integer NOT NULL,
 	"routine_tat" integer DEFAULT 1440 NOT NULL,
@@ -508,7 +518,7 @@ CREATE TABLE "path_tat_config" (
 	CONSTRAINT "path_tat_config_test_id_unique" UNIQUE("test_id")
 );
 --> statement-breakpoint
-CREATE TABLE "path_test_master" (
+CREATE TABLE IF NOT EXISTS "path_test_master" (
 	"id" serial PRIMARY KEY NOT NULL,
 	"name" varchar(200) NOT NULL,
 	"department" varchar(100) DEFAULT 'General' NOT NULL,
@@ -520,7 +530,7 @@ CREATE TABLE "path_test_master" (
 	"created_at" timestamp with time zone DEFAULT now() NOT NULL
 );
 --> statement-breakpoint
-CREATE TABLE "hr_applicants" (
+CREATE TABLE IF NOT EXISTS "hr_applicants" (
 	"id" serial PRIMARY KEY NOT NULL,
 	"branch_id" integer,
 	"recruitment_id" integer NOT NULL,
@@ -536,7 +546,7 @@ CREATE TABLE "hr_applicants" (
 	"created_at" timestamp with time zone DEFAULT now() NOT NULL
 );
 --> statement-breakpoint
-CREATE TABLE "hr_appraisal_cycles" (
+CREATE TABLE IF NOT EXISTS "hr_appraisal_cycles" (
 	"id" serial PRIMARY KEY NOT NULL,
 	"branch_id" integer,
 	"title" varchar(200) NOT NULL,
@@ -547,7 +557,7 @@ CREATE TABLE "hr_appraisal_cycles" (
 	"created_at" timestamp with time zone DEFAULT now() NOT NULL
 );
 --> statement-breakpoint
-CREATE TABLE "hr_appraisals" (
+CREATE TABLE IF NOT EXISTS "hr_appraisals" (
 	"id" serial PRIMARY KEY NOT NULL,
 	"branch_id" integer,
 	"employee_id" integer NOT NULL,
@@ -568,7 +578,7 @@ CREATE TABLE "hr_appraisals" (
 	"created_at" timestamp with time zone DEFAULT now() NOT NULL
 );
 --> statement-breakpoint
-CREATE TABLE "hr_attendance" (
+CREATE TABLE IF NOT EXISTS "hr_attendance" (
 	"id" serial PRIMARY KEY NOT NULL,
 	"branch_id" integer,
 	"employee_id" integer NOT NULL,
@@ -583,7 +593,7 @@ CREATE TABLE "hr_attendance" (
 	"created_at" timestamp with time zone DEFAULT now() NOT NULL
 );
 --> statement-breakpoint
-CREATE TABLE "hr_biometric_devices" (
+CREATE TABLE IF NOT EXISTS "hr_biometric_devices" (
 	"id" serial PRIMARY KEY NOT NULL,
 	"branch_id" integer,
 	"device_code" varchar(50) NOT NULL,
@@ -599,7 +609,7 @@ CREATE TABLE "hr_biometric_devices" (
 	CONSTRAINT "hr_biometric_devices_device_code_unique" UNIQUE("device_code")
 );
 --> statement-breakpoint
-CREATE TABLE "hr_biometric_logs" (
+CREATE TABLE IF NOT EXISTS "hr_biometric_logs" (
 	"id" serial PRIMARY KEY NOT NULL,
 	"branch_id" integer,
 	"device_id" integer NOT NULL,
@@ -614,7 +624,7 @@ CREATE TABLE "hr_biometric_logs" (
 	"created_at" timestamp with time zone DEFAULT now() NOT NULL
 );
 --> statement-breakpoint
-CREATE TABLE "hr_certifications" (
+CREATE TABLE IF NOT EXISTS "hr_certifications" (
 	"id" serial PRIMARY KEY NOT NULL,
 	"branch_id" integer,
 	"employee_id" integer NOT NULL,
@@ -628,7 +638,7 @@ CREATE TABLE "hr_certifications" (
 	"created_at" timestamp with time zone DEFAULT now() NOT NULL
 );
 --> statement-breakpoint
-CREATE TABLE "hr_clearance_items" (
+CREATE TABLE IF NOT EXISTS "hr_clearance_items" (
 	"id" serial PRIMARY KEY NOT NULL,
 	"branch_id" integer,
 	"separation_id" integer NOT NULL,
@@ -641,7 +651,7 @@ CREATE TABLE "hr_clearance_items" (
 	"created_at" timestamp with time zone DEFAULT now() NOT NULL
 );
 --> statement-breakpoint
-CREATE TABLE "hr_compliance_records" (
+CREATE TABLE IF NOT EXISTS "hr_compliance_records" (
 	"id" serial PRIMARY KEY NOT NULL,
 	"branch_id" integer,
 	"type" varchar(50) NOT NULL,
@@ -656,7 +666,7 @@ CREATE TABLE "hr_compliance_records" (
 	"created_at" timestamp with time zone DEFAULT now() NOT NULL
 );
 --> statement-breakpoint
-CREATE TABLE "hr_designations" (
+CREATE TABLE IF NOT EXISTS "hr_designations" (
 	"id" serial PRIMARY KEY NOT NULL,
 	"branch_id" integer,
 	"title" varchar(150) NOT NULL,
@@ -667,7 +677,7 @@ CREATE TABLE "hr_designations" (
 	CONSTRAINT "hr_designations_title_unique" UNIQUE("title")
 );
 --> statement-breakpoint
-CREATE TABLE "hr_duty_roster" (
+CREATE TABLE IF NOT EXISTS "hr_duty_roster" (
 	"id" serial PRIMARY KEY NOT NULL,
 	"branch_id" integer,
 	"employee_id" integer NOT NULL,
@@ -679,7 +689,7 @@ CREATE TABLE "hr_duty_roster" (
 	"created_at" timestamp with time zone DEFAULT now() NOT NULL
 );
 --> statement-breakpoint
-CREATE TABLE "hr_employees" (
+CREATE TABLE IF NOT EXISTS "hr_employees" (
 	"id" serial PRIMARY KEY NOT NULL,
 	"branch_id" integer,
 	"employee_code" varchar(20) NOT NULL,
@@ -717,7 +727,7 @@ CREATE TABLE "hr_employees" (
 	CONSTRAINT "hr_employees_employee_code_unique" UNIQUE("employee_code")
 );
 --> statement-breakpoint
-CREATE TABLE "hr_fnf_settlements" (
+CREATE TABLE IF NOT EXISTS "hr_fnf_settlements" (
 	"id" serial PRIMARY KEY NOT NULL,
 	"branch_id" integer,
 	"separation_id" integer NOT NULL,
@@ -742,7 +752,7 @@ CREATE TABLE "hr_fnf_settlements" (
 	CONSTRAINT "hr_fnf_settlements_separation_id_unique" UNIQUE("separation_id")
 );
 --> statement-breakpoint
-CREATE TABLE "hr_kras" (
+CREATE TABLE IF NOT EXISTS "hr_kras" (
 	"id" serial PRIMARY KEY NOT NULL,
 	"branch_id" integer,
 	"employee_id" integer NOT NULL,
@@ -757,7 +767,7 @@ CREATE TABLE "hr_kras" (
 	"created_at" timestamp with time zone DEFAULT now() NOT NULL
 );
 --> statement-breakpoint
-CREATE TABLE "hr_leave_types" (
+CREATE TABLE IF NOT EXISTS "hr_leave_types" (
 	"id" serial PRIMARY KEY NOT NULL,
 	"branch_id" integer,
 	"name" varchar(100) NOT NULL,
@@ -771,7 +781,7 @@ CREATE TABLE "hr_leave_types" (
 	CONSTRAINT "hr_leave_types_code_unique" UNIQUE("code")
 );
 --> statement-breakpoint
-CREATE TABLE "hr_leaves" (
+CREATE TABLE IF NOT EXISTS "hr_leaves" (
 	"id" serial PRIMARY KEY NOT NULL,
 	"branch_id" integer,
 	"employee_id" integer NOT NULL,
@@ -788,7 +798,7 @@ CREATE TABLE "hr_leaves" (
 	"created_at" timestamp with time zone DEFAULT now() NOT NULL
 );
 --> statement-breakpoint
-CREATE TABLE "hr_payroll" (
+CREATE TABLE IF NOT EXISTS "hr_payroll" (
 	"id" serial PRIMARY KEY NOT NULL,
 	"branch_id" integer,
 	"month" integer NOT NULL,
@@ -803,7 +813,7 @@ CREATE TABLE "hr_payroll" (
 	"created_at" timestamp with time zone DEFAULT now() NOT NULL
 );
 --> statement-breakpoint
-CREATE TABLE "hr_payslips" (
+CREATE TABLE IF NOT EXISTS "hr_payslips" (
 	"id" serial PRIMARY KEY NOT NULL,
 	"branch_id" integer,
 	"payroll_id" integer NOT NULL,
@@ -827,7 +837,7 @@ CREATE TABLE "hr_payslips" (
 	"created_at" timestamp with time zone DEFAULT now() NOT NULL
 );
 --> statement-breakpoint
-CREATE TABLE "hr_recruitment" (
+CREATE TABLE IF NOT EXISTS "hr_recruitment" (
 	"id" serial PRIMARY KEY NOT NULL,
 	"branch_id" integer,
 	"title" varchar(200) NOT NULL,
@@ -844,7 +854,7 @@ CREATE TABLE "hr_recruitment" (
 	"created_at" timestamp with time zone DEFAULT now() NOT NULL
 );
 --> statement-breakpoint
-CREATE TABLE "hr_roles" (
+CREATE TABLE IF NOT EXISTS "hr_roles" (
 	"id" serial PRIMARY KEY NOT NULL,
 	"branch_id" integer,
 	"employee_id" integer NOT NULL,
@@ -854,7 +864,7 @@ CREATE TABLE "hr_roles" (
 	"assigned_at" timestamp with time zone DEFAULT now() NOT NULL
 );
 --> statement-breakpoint
-CREATE TABLE "hr_separations" (
+CREATE TABLE IF NOT EXISTS "hr_separations" (
 	"id" serial PRIMARY KEY NOT NULL,
 	"branch_id" integer,
 	"employee_id" integer NOT NULL,
@@ -874,7 +884,7 @@ CREATE TABLE "hr_separations" (
 	"updated_at" timestamp with time zone DEFAULT now() NOT NULL
 );
 --> statement-breakpoint
-CREATE TABLE "hr_shifts" (
+CREATE TABLE IF NOT EXISTS "hr_shifts" (
 	"id" serial PRIMARY KEY NOT NULL,
 	"branch_id" integer,
 	"name" varchar(100) NOT NULL,
@@ -886,7 +896,7 @@ CREATE TABLE "hr_shifts" (
 	"created_at" timestamp with time zone DEFAULT now() NOT NULL
 );
 --> statement-breakpoint
-CREATE TABLE "hr_training_assignments" (
+CREATE TABLE IF NOT EXISTS "hr_training_assignments" (
 	"id" serial PRIMARY KEY NOT NULL,
 	"branch_id" integer,
 	"program_id" integer NOT NULL,
@@ -898,7 +908,7 @@ CREATE TABLE "hr_training_assignments" (
 	"created_at" timestamp with time zone DEFAULT now() NOT NULL
 );
 --> statement-breakpoint
-CREATE TABLE "hr_training_programs" (
+CREATE TABLE IF NOT EXISTS "hr_training_programs" (
 	"id" serial PRIMARY KEY NOT NULL,
 	"branch_id" integer,
 	"title" varchar(200) NOT NULL,
@@ -912,7 +922,7 @@ CREATE TABLE "hr_training_programs" (
 	"created_at" timestamp with time zone DEFAULT now() NOT NULL
 );
 --> statement-breakpoint
-CREATE TABLE "budget_allocations" (
+CREATE TABLE IF NOT EXISTS "budget_allocations" (
 	"id" serial PRIMARY KEY NOT NULL,
 	"branch_id" integer,
 	"department_id" integer NOT NULL,
@@ -926,7 +936,7 @@ CREATE TABLE "budget_allocations" (
 	"updated_at" timestamp with time zone DEFAULT now() NOT NULL
 );
 --> statement-breakpoint
-CREATE TABLE "budget_revision_requests" (
+CREATE TABLE IF NOT EXISTS "budget_revision_requests" (
 	"id" serial PRIMARY KEY NOT NULL,
 	"allocation_id" integer NOT NULL,
 	"requested_by" varchar(150) NOT NULL,
@@ -940,7 +950,7 @@ CREATE TABLE "budget_revision_requests" (
 	"created_at" timestamp with time zone DEFAULT now() NOT NULL
 );
 --> statement-breakpoint
-CREATE TABLE "budget_utilization" (
+CREATE TABLE IF NOT EXISTS "budget_utilization" (
 	"id" serial PRIMARY KEY NOT NULL,
 	"allocation_id" integer NOT NULL,
 	"reference_type" varchar(30) NOT NULL,
@@ -950,7 +960,7 @@ CREATE TABLE "budget_utilization" (
 	"created_at" timestamp with time zone DEFAULT now() NOT NULL
 );
 --> statement-breakpoint
-CREATE TABLE "inv_categories" (
+CREATE TABLE IF NOT EXISTS "inv_categories" (
 	"id" serial PRIMARY KEY NOT NULL,
 	"name" varchar(150) NOT NULL,
 	"parent_id" integer,
@@ -959,7 +969,7 @@ CREATE TABLE "inv_categories" (
 	"created_at" timestamp with time zone DEFAULT now() NOT NULL
 );
 --> statement-breakpoint
-CREATE TABLE "inv_comparative_statements" (
+CREATE TABLE IF NOT EXISTS "inv_comparative_statements" (
 	"id" serial PRIMARY KEY NOT NULL,
 	"quotation_id" integer NOT NULL,
 	"generated_by" varchar(150),
@@ -971,7 +981,7 @@ CREATE TABLE "inv_comparative_statements" (
 	"created_at" timestamp with time zone DEFAULT now() NOT NULL
 );
 --> statement-breakpoint
-CREATE TABLE "inv_department_returns" (
+CREATE TABLE IF NOT EXISTS "inv_department_returns" (
 	"id" serial PRIMARY KEY NOT NULL,
 	"return_number" varchar(30) NOT NULL,
 	"branch_id" integer,
@@ -989,7 +999,7 @@ CREATE TABLE "inv_department_returns" (
 	CONSTRAINT "inv_department_returns_return_number_unique" UNIQUE("return_number")
 );
 --> statement-breakpoint
-CREATE TABLE "inv_disposal_notes" (
+CREATE TABLE IF NOT EXISTS "inv_disposal_notes" (
 	"id" serial PRIMARY KEY NOT NULL,
 	"disposal_number" varchar(30) NOT NULL,
 	"branch_id" integer,
@@ -1010,7 +1020,7 @@ CREATE TABLE "inv_disposal_notes" (
 	CONSTRAINT "inv_disposal_notes_disposal_number_unique" UNIQUE("disposal_number")
 );
 --> statement-breakpoint
-CREATE TABLE "inv_grn_items" (
+CREATE TABLE IF NOT EXISTS "inv_grn_items" (
 	"id" serial PRIMARY KEY NOT NULL,
 	"grn_id" integer NOT NULL,
 	"item_id" integer NOT NULL,
@@ -1035,7 +1045,7 @@ CREATE TABLE "inv_grn_items" (
 	"is_expiry_tracked" boolean DEFAULT false
 );
 --> statement-breakpoint
-CREATE TABLE "inv_grn" (
+CREATE TABLE IF NOT EXISTS "inv_grn" (
 	"id" serial PRIMARY KEY NOT NULL,
 	"grn_number" varchar(30) NOT NULL,
 	"po_id" integer,
@@ -1070,7 +1080,7 @@ CREATE TABLE "inv_grn" (
 	CONSTRAINT "inv_grn_grn_number_unique" UNIQUE("grn_number")
 );
 --> statement-breakpoint
-CREATE TABLE "inv_hsn_codes" (
+CREATE TABLE IF NOT EXISTS "inv_hsn_codes" (
 	"id" serial PRIMARY KEY NOT NULL,
 	"code" varchar(20) NOT NULL,
 	"description" varchar(500) NOT NULL,
@@ -1080,7 +1090,7 @@ CREATE TABLE "inv_hsn_codes" (
 	CONSTRAINT "inv_hsn_codes_code_unique" UNIQUE("code")
 );
 --> statement-breakpoint
-CREATE TABLE "inv_indent_items" (
+CREATE TABLE IF NOT EXISTS "inv_indent_items" (
 	"id" serial PRIMARY KEY NOT NULL,
 	"indent_id" integer NOT NULL,
 	"item_id" integer NOT NULL,
@@ -1091,7 +1101,7 @@ CREATE TABLE "inv_indent_items" (
 	"remarks" text
 );
 --> statement-breakpoint
-CREATE TABLE "inv_indents" (
+CREATE TABLE IF NOT EXISTS "inv_indents" (
 	"id" serial PRIMARY KEY NOT NULL,
 	"indent_number" varchar(30) NOT NULL,
 	"branch_id" integer,
@@ -1110,7 +1120,7 @@ CREATE TABLE "inv_indents" (
 	CONSTRAINT "inv_indents_indent_number_unique" UNIQUE("indent_number")
 );
 --> statement-breakpoint
-CREATE TABLE "inv_issue_notes" (
+CREATE TABLE IF NOT EXISTS "inv_issue_notes" (
 	"id" serial PRIMARY KEY NOT NULL,
 	"issue_number" varchar(30) NOT NULL,
 	"branch_id" integer,
@@ -1131,7 +1141,7 @@ CREATE TABLE "inv_issue_notes" (
 	CONSTRAINT "inv_issue_notes_issue_number_unique" UNIQUE("issue_number")
 );
 --> statement-breakpoint
-CREATE TABLE "inv_itc_tracking" (
+CREATE TABLE IF NOT EXISTS "inv_itc_tracking" (
 	"id" serial PRIMARY KEY NOT NULL,
 	"grn_id" integer NOT NULL,
 	"vendor_id" integer NOT NULL,
@@ -1158,7 +1168,7 @@ CREATE TABLE "inv_itc_tracking" (
 	"updated_at" timestamp with time zone DEFAULT now() NOT NULL
 );
 --> statement-breakpoint
-CREATE TABLE "inv_items" (
+CREATE TABLE IF NOT EXISTS "inv_items" (
 	"id" serial PRIMARY KEY NOT NULL,
 	"item_code" varchar(30) NOT NULL,
 	"name" varchar(250) NOT NULL,
@@ -1183,7 +1193,7 @@ CREATE TABLE "inv_items" (
 	CONSTRAINT "inv_items_item_code_unique" UNIQUE("item_code")
 );
 --> statement-breakpoint
-CREATE TABLE "inv_notifications" (
+CREATE TABLE IF NOT EXISTS "inv_notifications" (
 	"id" serial PRIMARY KEY NOT NULL,
 	"user_id" integer,
 	"role" varchar(30),
@@ -1198,7 +1208,7 @@ CREATE TABLE "inv_notifications" (
 	"created_at" timestamp with time zone DEFAULT now() NOT NULL
 );
 --> statement-breakpoint
-CREATE TABLE "inv_po_items_hsn" (
+CREATE TABLE IF NOT EXISTS "inv_po_items_hsn" (
 	"id" serial PRIMARY KEY NOT NULL,
 	"po_item_id" integer NOT NULL,
 	"hsn_code" varchar(20),
@@ -1212,7 +1222,7 @@ CREATE TABLE "inv_po_items_hsn" (
 	"cess_amount" numeric(12, 2) DEFAULT '0'
 );
 --> statement-breakpoint
-CREATE TABLE "inv_po_items" (
+CREATE TABLE IF NOT EXISTS "inv_po_items" (
 	"id" serial PRIMARY KEY NOT NULL,
 	"po_id" integer NOT NULL,
 	"item_id" integer NOT NULL,
@@ -1226,7 +1236,7 @@ CREATE TABLE "inv_po_items" (
 	"item_remarks" text
 );
 --> statement-breakpoint
-CREATE TABLE "inv_purchase_orders" (
+CREATE TABLE IF NOT EXISTS "inv_purchase_orders" (
 	"id" serial PRIMARY KEY NOT NULL,
 	"po_number" varchar(30) NOT NULL,
 	"branch_id" integer,
@@ -1249,7 +1259,7 @@ CREATE TABLE "inv_purchase_orders" (
 	CONSTRAINT "inv_purchase_orders_po_number_unique" UNIQUE("po_number")
 );
 --> statement-breakpoint
-CREATE TABLE "inv_qr_scan_logs" (
+CREATE TABLE IF NOT EXISTS "inv_qr_scan_logs" (
 	"id" serial PRIMARY KEY NOT NULL,
 	"qr_uid" varchar(60) NOT NULL,
 	"vendor_qr_batch_id" integer,
@@ -1266,7 +1276,7 @@ CREATE TABLE "inv_qr_scan_logs" (
 	"created_at" timestamp with time zone DEFAULT now() NOT NULL
 );
 --> statement-breakpoint
-CREATE TABLE "inv_qr_templates" (
+CREATE TABLE IF NOT EXISTS "inv_qr_templates" (
 	"id" serial PRIMARY KEY NOT NULL,
 	"org_id" integer DEFAULT 1,
 	"template_name" varchar(100) NOT NULL,
@@ -1290,7 +1300,7 @@ CREATE TABLE "inv_qr_templates" (
 	"updated_at" timestamp with time zone DEFAULT now() NOT NULL
 );
 --> statement-breakpoint
-CREATE TABLE "inv_quotation_responses" (
+CREATE TABLE IF NOT EXISTS "inv_quotation_responses" (
 	"id" serial PRIMARY KEY NOT NULL,
 	"quotation_id" integer NOT NULL,
 	"vendor_id" integer NOT NULL,
@@ -1301,7 +1311,7 @@ CREATE TABLE "inv_quotation_responses" (
 	"remarks" text
 );
 --> statement-breakpoint
-CREATE TABLE "inv_quotations" (
+CREATE TABLE IF NOT EXISTS "inv_quotations" (
 	"id" serial PRIMARY KEY NOT NULL,
 	"org_id" integer DEFAULT 1,
 	"rfq_number" varchar(30) NOT NULL,
@@ -1316,7 +1326,7 @@ CREATE TABLE "inv_quotations" (
 	CONSTRAINT "inv_quotations_rfq_number_unique" UNIQUE("rfq_number")
 );
 --> statement-breakpoint
-CREATE TABLE "inv_rate_contracts" (
+CREATE TABLE IF NOT EXISTS "inv_rate_contracts" (
 	"id" serial PRIMARY KEY NOT NULL,
 	"contract_number" varchar(30) NOT NULL,
 	"vendor_id" integer NOT NULL,
@@ -1336,7 +1346,7 @@ CREATE TABLE "inv_rate_contracts" (
 	"created_at" timestamp with time zone DEFAULT now() NOT NULL
 );
 --> statement-breakpoint
-CREATE TABLE "inv_stock_adjustments" (
+CREATE TABLE IF NOT EXISTS "inv_stock_adjustments" (
 	"id" serial PRIMARY KEY NOT NULL,
 	"adjustment_number" varchar(30) NOT NULL,
 	"item_id" integer NOT NULL,
@@ -1359,7 +1369,7 @@ CREATE TABLE "inv_stock_adjustments" (
 	CONSTRAINT "inv_stock_adjustments_adjustment_number_unique" UNIQUE("adjustment_number")
 );
 --> statement-breakpoint
-CREATE TABLE "inv_stock_balance" (
+CREATE TABLE IF NOT EXISTS "inv_stock_balance" (
 	"id" serial PRIMARY KEY NOT NULL,
 	"item_id" integer NOT NULL,
 	"branch_id" integer,
@@ -1371,7 +1381,7 @@ CREATE TABLE "inv_stock_balance" (
 	"last_updated" timestamp with time zone DEFAULT now() NOT NULL
 );
 --> statement-breakpoint
-CREATE TABLE "inv_stock_ledger" (
+CREATE TABLE IF NOT EXISTS "inv_stock_ledger" (
 	"id" serial PRIMARY KEY NOT NULL,
 	"item_id" integer NOT NULL,
 	"branch_id" integer,
@@ -1392,7 +1402,7 @@ CREATE TABLE "inv_stock_ledger" (
 	"created_at" timestamp with time zone DEFAULT now() NOT NULL
 );
 --> statement-breakpoint
-CREATE TABLE "inv_stock_transfers" (
+CREATE TABLE IF NOT EXISTS "inv_stock_transfers" (
 	"id" serial PRIMARY KEY NOT NULL,
 	"transfer_number" varchar(30) NOT NULL,
 	"from_branch_id" integer,
@@ -1416,7 +1426,7 @@ CREATE TABLE "inv_stock_transfers" (
 	CONSTRAINT "inv_stock_transfers_transfer_number_unique" UNIQUE("transfer_number")
 );
 --> statement-breakpoint
-CREATE TABLE "inv_vendor_dispatch_notes" (
+CREATE TABLE IF NOT EXISTS "inv_vendor_dispatch_notes" (
 	"id" serial PRIMARY KEY NOT NULL,
 	"dispatch_uid" varchar(30) NOT NULL,
 	"vendor_id" integer,
@@ -1440,7 +1450,7 @@ CREATE TABLE "inv_vendor_dispatch_notes" (
 	CONSTRAINT "inv_vendor_dispatch_notes_dispatch_uid_unique" UNIQUE("dispatch_uid")
 );
 --> statement-breakpoint
-CREATE TABLE "inv_vendor_items" (
+CREATE TABLE IF NOT EXISTS "inv_vendor_items" (
 	"id" serial PRIMARY KEY NOT NULL,
 	"vendor_id" integer NOT NULL,
 	"item_id" integer NOT NULL,
@@ -1452,7 +1462,7 @@ CREATE TABLE "inv_vendor_items" (
 	"created_at" timestamp with time zone DEFAULT now() NOT NULL
 );
 --> statement-breakpoint
-CREATE TABLE "inv_vendor_performance" (
+CREATE TABLE IF NOT EXISTS "inv_vendor_performance" (
 	"id" serial PRIMARY KEY NOT NULL,
 	"vendor_id" integer NOT NULL,
 	"period_month" integer NOT NULL,
@@ -1470,7 +1480,7 @@ CREATE TABLE "inv_vendor_performance" (
 	"created_at" timestamp with time zone DEFAULT now() NOT NULL
 );
 --> statement-breakpoint
-CREATE TABLE "inv_vendor_portal_users" (
+CREATE TABLE IF NOT EXISTS "inv_vendor_portal_users" (
 	"id" serial PRIMARY KEY NOT NULL,
 	"vendor_id" integer NOT NULL,
 	"org_id" integer DEFAULT 1 NOT NULL,
@@ -1491,7 +1501,7 @@ CREATE TABLE "inv_vendor_portal_users" (
 	CONSTRAINT "inv_vendor_portal_users_email_unique" UNIQUE("email")
 );
 --> statement-breakpoint
-CREATE TABLE "inv_vendor_qr_batches" (
+CREATE TABLE IF NOT EXISTS "inv_vendor_qr_batches" (
 	"id" serial PRIMARY KEY NOT NULL,
 	"batch_uid" uuid DEFAULT gen_random_uuid() NOT NULL,
 	"purchase_order_id" integer NOT NULL,
@@ -1524,7 +1534,7 @@ CREATE TABLE "inv_vendor_qr_batches" (
 	CONSTRAINT "inv_vendor_qr_batches_batch_uid_unique" UNIQUE("batch_uid")
 );
 --> statement-breakpoint
-CREATE TABLE "inv_vendors" (
+CREATE TABLE IF NOT EXISTS "inv_vendors" (
 	"id" serial PRIMARY KEY NOT NULL,
 	"name" varchar(250) NOT NULL,
 	"contact_person" varchar(150),
@@ -1543,7 +1553,7 @@ CREATE TABLE "inv_vendors" (
 	"created_at" timestamp with time zone DEFAULT now() NOT NULL
 );
 --> statement-breakpoint
-CREATE TABLE "narcotic_register" (
+CREATE TABLE IF NOT EXISTS "narcotic_register" (
 	"id" serial PRIMARY KEY NOT NULL,
 	"item_id" integer NOT NULL,
 	"branch_id" integer,
@@ -1574,7 +1584,7 @@ CREATE TABLE "narcotic_register" (
 	"created_at" timestamp with time zone DEFAULT now() NOT NULL
 );
 --> statement-breakpoint
-CREATE TABLE "narcotic_stock_reconciliation" (
+CREATE TABLE IF NOT EXISTS "narcotic_stock_reconciliation" (
 	"id" serial PRIMARY KEY NOT NULL,
 	"item_id" integer NOT NULL,
 	"branch_id" integer,
@@ -1591,7 +1601,7 @@ CREATE TABLE "narcotic_stock_reconciliation" (
 	"created_at" timestamp with time zone DEFAULT now() NOT NULL
 );
 --> statement-breakpoint
-CREATE TABLE "narcotic_variance_alerts" (
+CREATE TABLE IF NOT EXISTS "narcotic_variance_alerts" (
 	"id" serial PRIMARY KEY NOT NULL,
 	"reconciliation_id" integer NOT NULL,
 	"item_id" integer NOT NULL,
@@ -1607,7 +1617,7 @@ CREATE TABLE "narcotic_variance_alerts" (
 	"created_at" timestamp with time zone DEFAULT now() NOT NULL
 );
 --> statement-breakpoint
-CREATE TABLE "auth_branch_entity_links" (
+CREATE TABLE IF NOT EXISTS "auth_branch_entity_links" (
 	"id" serial PRIMARY KEY NOT NULL,
 	"org_id" integer NOT NULL,
 	"branch_id" integer NOT NULL,
@@ -1622,7 +1632,7 @@ CREATE TABLE "auth_branch_entity_links" (
 	"updated_at" timestamp with time zone DEFAULT now() NOT NULL
 );
 --> statement-breakpoint
-CREATE TABLE "auth_branches" (
+CREATE TABLE IF NOT EXISTS "auth_branches" (
 	"id" serial PRIMARY KEY NOT NULL,
 	"org_id" integer,
 	"code" varchar(20) NOT NULL,
@@ -1640,7 +1650,7 @@ CREATE TABLE "auth_branches" (
 	CONSTRAINT "auth_branches_code_unique" UNIQUE("code")
 );
 --> statement-breakpoint
-CREATE TABLE "auth_entities" (
+CREATE TABLE IF NOT EXISTS "auth_entities" (
 	"id" serial PRIMARY KEY NOT NULL,
 	"org_id" integer NOT NULL,
 	"name" varchar(200) NOT NULL,
@@ -1664,7 +1674,7 @@ CREATE TABLE "auth_entities" (
 	"updated_at" timestamp with time zone DEFAULT now() NOT NULL
 );
 --> statement-breakpoint
-CREATE TABLE "auth_organizations" (
+CREATE TABLE IF NOT EXISTS "auth_organizations" (
 	"id" serial PRIMARY KEY NOT NULL,
 	"name" varchar(200) NOT NULL,
 	"short_code" varchar(20) NOT NULL,
@@ -1685,7 +1695,7 @@ CREATE TABLE "auth_organizations" (
 	CONSTRAINT "auth_organizations_short_code_unique" UNIQUE("short_code")
 );
 --> statement-breakpoint
-CREATE TABLE "auth_refresh_tokens" (
+CREATE TABLE IF NOT EXISTS "auth_refresh_tokens" (
 	"id" serial PRIMARY KEY NOT NULL,
 	"user_id" integer NOT NULL,
 	"token" varchar(500) NOT NULL,
@@ -1695,7 +1705,7 @@ CREATE TABLE "auth_refresh_tokens" (
 	CONSTRAINT "auth_refresh_tokens_token_unique" UNIQUE("token")
 );
 --> statement-breakpoint
-CREATE TABLE "auth_sessions" (
+CREATE TABLE IF NOT EXISTS "auth_sessions" (
 	"id" serial PRIMARY KEY NOT NULL,
 	"user_id" integer NOT NULL,
 	"branch_id" integer,
@@ -1707,7 +1717,7 @@ CREATE TABLE "auth_sessions" (
 	"created_at" timestamp with time zone DEFAULT now() NOT NULL
 );
 --> statement-breakpoint
-CREATE TABLE "auth_user_entity_roles" (
+CREATE TABLE IF NOT EXISTS "auth_user_entity_roles" (
 	"id" serial PRIMARY KEY NOT NULL,
 	"user_id" integer NOT NULL,
 	"entity_id" integer NOT NULL,
@@ -1718,7 +1728,7 @@ CREATE TABLE "auth_user_entity_roles" (
 	"updated_at" timestamp with time zone DEFAULT now() NOT NULL
 );
 --> statement-breakpoint
-CREATE TABLE "auth_users" (
+CREATE TABLE IF NOT EXISTS "auth_users" (
 	"id" serial PRIMARY KEY NOT NULL,
 	"org_id" integer,
 	"username" varchar(100) NOT NULL,
@@ -1745,7 +1755,7 @@ CREATE TABLE "auth_users" (
 	CONSTRAINT "auth_users_username_unique" UNIQUE("username")
 );
 --> statement-breakpoint
-CREATE TABLE "geo_cities" (
+CREATE TABLE IF NOT EXISTS "geo_cities" (
 	"id" serial PRIMARY KEY NOT NULL,
 	"state_id" integer NOT NULL,
 	"name" varchar(200) NOT NULL,
@@ -1754,7 +1764,7 @@ CREATE TABLE "geo_cities" (
 	"created_at" timestamp with time zone DEFAULT now() NOT NULL
 );
 --> statement-breakpoint
-CREATE TABLE "geo_continents" (
+CREATE TABLE IF NOT EXISTS "geo_continents" (
 	"id" serial PRIMARY KEY NOT NULL,
 	"name" varchar(100) NOT NULL,
 	"code" varchar(10) NOT NULL,
@@ -1764,7 +1774,7 @@ CREATE TABLE "geo_continents" (
 	CONSTRAINT "geo_continents_code_unique" UNIQUE("code")
 );
 --> statement-breakpoint
-CREATE TABLE "geo_countries" (
+CREATE TABLE IF NOT EXISTS "geo_countries" (
 	"id" serial PRIMARY KEY NOT NULL,
 	"continent_id" integer NOT NULL,
 	"name" varchar(200) NOT NULL,
@@ -1778,7 +1788,7 @@ CREATE TABLE "geo_countries" (
 	CONSTRAINT "geo_countries_code_unique" UNIQUE("code")
 );
 --> statement-breakpoint
-CREATE TABLE "geo_states" (
+CREATE TABLE IF NOT EXISTS "geo_states" (
 	"id" serial PRIMARY KEY NOT NULL,
 	"country_id" integer NOT NULL,
 	"name" varchar(200) NOT NULL,
@@ -1787,7 +1797,7 @@ CREATE TABLE "geo_states" (
 	"created_at" timestamp with time zone DEFAULT now() NOT NULL
 );
 --> statement-breakpoint
-CREATE TABLE "org_settings" (
+CREATE TABLE IF NOT EXISTS "org_settings" (
 	"id" serial PRIMARY KEY NOT NULL,
 	"org_name" varchar(300) DEFAULT 'MedCore Hospital' NOT NULL,
 	"org_type" varchar(50) DEFAULT 'hospital' NOT NULL,
@@ -1808,12 +1818,12 @@ CREATE TABLE "org_settings" (
 	"updated_at" timestamp with time zone DEFAULT now() NOT NULL
 );
 --> statement-breakpoint
-CREATE TABLE "drug_master" (
+CREATE TABLE IF NOT EXISTS "drug_master" (
 	"id" serial PRIMARY KEY NOT NULL,
 	"brand_name" varchar(255)
 );
 --> statement-breakpoint
-CREATE TABLE "medication_administration_records" (
+CREATE TABLE IF NOT EXISTS "medication_administration_records" (
 	"id" serial PRIMARY KEY NOT NULL,
 	"schedule_id" integer,
 	"order_id" integer NOT NULL,
@@ -1839,7 +1849,7 @@ CREATE TABLE "medication_administration_records" (
 	"updated_at" timestamp with time zone DEFAULT now() NOT NULL
 );
 --> statement-breakpoint
-CREATE TABLE "opened_multidose_vials" (
+CREATE TABLE IF NOT EXISTS "opened_multidose_vials" (
 	"id" serial PRIMARY KEY NOT NULL,
 	"vial_number" varchar(30) NOT NULL,
 	"drug_id" integer NOT NULL,
@@ -1871,7 +1881,7 @@ CREATE TABLE "opened_multidose_vials" (
 	"updated_at" timestamp with time zone DEFAULT now() NOT NULL
 );
 --> statement-breakpoint
-CREATE TABLE "opened_package_log" (
+CREATE TABLE IF NOT EXISTS "opened_package_log" (
 	"id" serial PRIMARY KEY NOT NULL,
 	"package_number" varchar(30) NOT NULL,
 	"item_name" varchar(255) NOT NULL,
@@ -1893,7 +1903,7 @@ CREATE TABLE "opened_package_log" (
 	"updated_at" timestamp with time zone DEFAULT now() NOT NULL
 );
 --> statement-breakpoint
-CREATE TABLE "udd_administration_schedule" (
+CREATE TABLE IF NOT EXISTS "udd_administration_schedule" (
 	"id" serial PRIMARY KEY NOT NULL,
 	"order_id" integer NOT NULL,
 	"admission_id" integer NOT NULL,
@@ -1905,7 +1915,7 @@ CREATE TABLE "udd_administration_schedule" (
 	"created_at" timestamp with time zone DEFAULT now() NOT NULL
 );
 --> statement-breakpoint
-CREATE TABLE "udd_cart_fill_items" (
+CREATE TABLE IF NOT EXISTS "udd_cart_fill_items" (
 	"id" serial PRIMARY KEY NOT NULL,
 	"cart_fill_id" integer NOT NULL,
 	"schedule_id" integer NOT NULL,
@@ -1925,7 +1935,7 @@ CREATE TABLE "udd_cart_fill_items" (
 	"created_at" timestamp with time zone DEFAULT now() NOT NULL
 );
 --> statement-breakpoint
-CREATE TABLE "udd_cart_fills" (
+CREATE TABLE IF NOT EXISTS "udd_cart_fills" (
 	"id" serial PRIMARY KEY NOT NULL,
 	"ward_id" integer NOT NULL,
 	"fill_date" date NOT NULL,
@@ -1945,13 +1955,13 @@ CREATE TABLE "udd_cart_fills" (
 	"updated_at" timestamp with time zone DEFAULT now() NOT NULL
 );
 --> statement-breakpoint
-CREATE TABLE "udd_frequency_config" (
+CREATE TABLE IF NOT EXISTS "udd_frequency_config" (
 	"frequency_code" varchar(20) PRIMARY KEY NOT NULL,
 	"scheduled_times" text[] NOT NULL,
 	"updated_at" timestamp DEFAULT now()
 );
 --> statement-breakpoint
-CREATE TABLE "udd_medication_orders" (
+CREATE TABLE IF NOT EXISTS "udd_medication_orders" (
 	"id" serial PRIMARY KEY NOT NULL,
 	"admission_id" integer NOT NULL,
 	"patient_id" integer NOT NULL,
@@ -1981,7 +1991,7 @@ CREATE TABLE "udd_medication_orders" (
 	"updated_at" timestamp with time zone DEFAULT now() NOT NULL
 );
 --> statement-breakpoint
-CREATE TABLE "udd_prn_requests" (
+CREATE TABLE IF NOT EXISTS "udd_prn_requests" (
 	"id" serial PRIMARY KEY NOT NULL,
 	"order_id" integer NOT NULL,
 	"admission_id" integer NOT NULL,
@@ -2004,7 +2014,7 @@ CREATE TABLE "udd_prn_requests" (
 	"updated_at" timestamp with time zone DEFAULT now() NOT NULL
 );
 --> statement-breakpoint
-CREATE TABLE "vial_usage_log" (
+CREATE TABLE IF NOT EXISTS "vial_usage_log" (
 	"id" serial PRIMARY KEY NOT NULL,
 	"vial_id" integer NOT NULL,
 	"withdrawn_qty_ml" numeric(10, 2) NOT NULL,
@@ -2019,7 +2029,7 @@ CREATE TABLE "vial_usage_log" (
 	"created_at" timestamp with time zone DEFAULT now() NOT NULL
 );
 --> statement-breakpoint
-CREATE TABLE "home_medications" (
+CREATE TABLE IF NOT EXISTS "home_medications" (
 	"id" serial PRIMARY KEY NOT NULL,
 	"reconciliation_id" integer NOT NULL,
 	"patient_id" integer NOT NULL,
@@ -2044,7 +2054,7 @@ CREATE TABLE "home_medications" (
 	"updated_at" timestamp with time zone DEFAULT now() NOT NULL
 );
 --> statement-breakpoint
-CREATE TABLE "medication_reconciliations" (
+CREATE TABLE IF NOT EXISTS "medication_reconciliations" (
 	"id" serial PRIMARY KEY NOT NULL,
 	"admission_id" integer NOT NULL,
 	"patient_id" integer NOT NULL,
@@ -2071,7 +2081,7 @@ CREATE TABLE "medication_reconciliations" (
 	"updated_at" timestamp with time zone DEFAULT now() NOT NULL
 );
 --> statement-breakpoint
-CREATE TABLE "reconciliation_discrepancies" (
+CREATE TABLE IF NOT EXISTS "reconciliation_discrepancies" (
 	"id" serial PRIMARY KEY NOT NULL,
 	"reconciliation_id" integer NOT NULL,
 	"home_medication_id" integer,
@@ -2096,7 +2106,7 @@ CREATE TABLE "reconciliation_discrepancies" (
 	"updated_at" timestamp with time zone DEFAULT now() NOT NULL
 );
 --> statement-breakpoint
-CREATE TABLE "bill_non_payables" (
+CREATE TABLE IF NOT EXISTS "bill_non_payables" (
 	"id" serial PRIMARY KEY NOT NULL,
 	"bill_id" integer NOT NULL,
 	"bill_item_id" integer,
@@ -2112,7 +2122,7 @@ CREATE TABLE "bill_non_payables" (
 	"created_at" timestamp with time zone DEFAULT now() NOT NULL
 );
 --> statement-breakpoint
-CREATE TABLE "insurance_bill_items" (
+CREATE TABLE IF NOT EXISTS "insurance_bill_items" (
 	"id" serial PRIMARY KEY NOT NULL,
 	"bill_id" integer NOT NULL,
 	"admission_id" integer NOT NULL,
@@ -2141,7 +2151,7 @@ CREATE TABLE "insurance_bill_items" (
 	"created_at" timestamp with time zone DEFAULT now() NOT NULL
 );
 --> statement-breakpoint
-CREATE TABLE "insurance_bills" (
+CREATE TABLE IF NOT EXISTS "insurance_bills" (
 	"id" serial PRIMARY KEY NOT NULL,
 	"admission_id" integer NOT NULL,
 	"patient_id" integer NOT NULL,
@@ -2178,7 +2188,7 @@ CREATE TABLE "insurance_bills" (
 	CONSTRAINT "insurance_bills_bill_number_unique" UNIQUE("bill_number")
 );
 --> statement-breakpoint
-CREATE TABLE "package_billing_groups" (
+CREATE TABLE IF NOT EXISTS "package_billing_groups" (
 	"id" serial PRIMARY KEY NOT NULL,
 	"bill_id" integer NOT NULL,
 	"admission_id" integer NOT NULL,
@@ -2199,7 +2209,7 @@ CREATE TABLE "package_billing_groups" (
 	"created_at" timestamp with time zone DEFAULT now() NOT NULL
 );
 --> statement-breakpoint
-CREATE TABLE "preauth_approvals" (
+CREATE TABLE IF NOT EXISTS "preauth_approvals" (
 	"id" serial PRIMARY KEY NOT NULL,
 	"preauth_id" integer NOT NULL,
 	"approval_type" varchar(20) DEFAULT 'full' NOT NULL,
@@ -2214,7 +2224,7 @@ CREATE TABLE "preauth_approvals" (
 	"created_at" timestamp with time zone DEFAULT now() NOT NULL
 );
 --> statement-breakpoint
-CREATE TABLE "preauth_documents" (
+CREATE TABLE IF NOT EXISTS "preauth_documents" (
 	"id" serial PRIMARY KEY NOT NULL,
 	"preauth_id" integer NOT NULL,
 	"document_name" varchar(200) NOT NULL,
@@ -2228,7 +2238,7 @@ CREATE TABLE "preauth_documents" (
 	"created_at" timestamp with time zone DEFAULT now() NOT NULL
 );
 --> statement-breakpoint
-CREATE TABLE "preauth_queries" (
+CREATE TABLE IF NOT EXISTS "preauth_queries" (
 	"id" serial PRIMARY KEY NOT NULL,
 	"preauth_id" integer NOT NULL,
 	"query_text" text NOT NULL,
@@ -2243,7 +2253,7 @@ CREATE TABLE "preauth_queries" (
 	"created_at" timestamp with time zone DEFAULT now() NOT NULL
 );
 --> statement-breakpoint
-CREATE TABLE "preauth_requests" (
+CREATE TABLE IF NOT EXISTS "preauth_requests" (
 	"id" serial PRIMARY KEY NOT NULL,
 	"preauth_number" varchar(30) NOT NULL,
 	"admission_id" integer,
@@ -2278,7 +2288,7 @@ CREATE TABLE "preauth_requests" (
 	CONSTRAINT "preauth_requests_preauth_number_unique" UNIQUE("preauth_number")
 );
 --> statement-breakpoint
-CREATE TABLE "cghs_transactions" (
+CREATE TABLE IF NOT EXISTS "cghs_transactions" (
 	"id" serial PRIMARY KEY NOT NULL,
 	"branch_id" integer,
 	"patient_id" integer NOT NULL,
@@ -2311,7 +2321,7 @@ CREATE TABLE "cghs_transactions" (
 	"updated_at" timestamp with time zone DEFAULT now() NOT NULL
 );
 --> statement-breakpoint
-CREATE TABLE "echs_transactions" (
+CREATE TABLE IF NOT EXISTS "echs_transactions" (
 	"id" serial PRIMARY KEY NOT NULL,
 	"branch_id" integer,
 	"patient_id" integer NOT NULL,
@@ -2343,7 +2353,7 @@ CREATE TABLE "echs_transactions" (
 	"updated_at" timestamp with time zone DEFAULT now() NOT NULL
 );
 --> statement-breakpoint
-CREATE TABLE "government_schemes" (
+CREATE TABLE IF NOT EXISTS "government_schemes" (
 	"id" serial PRIMARY KEY NOT NULL,
 	"scheme_code" varchar(30),
 	"scheme_name" varchar(200) NOT NULL,
@@ -2366,7 +2376,7 @@ CREATE TABLE "government_schemes" (
 	"updated_at" timestamp with time zone DEFAULT now() NOT NULL
 );
 --> statement-breakpoint
-CREATE TABLE "pmjay_transactions" (
+CREATE TABLE IF NOT EXISTS "pmjay_transactions" (
 	"id" serial PRIMARY KEY NOT NULL,
 	"branch_id" integer,
 	"patient_id" integer NOT NULL,
@@ -2403,7 +2413,7 @@ CREATE TABLE "pmjay_transactions" (
 	"updated_at" timestamp with time zone DEFAULT now() NOT NULL
 );
 --> statement-breakpoint
-CREATE TABLE "state_scheme_transactions" (
+CREATE TABLE IF NOT EXISTS "state_scheme_transactions" (
 	"id" serial PRIMARY KEY NOT NULL,
 	"patient_id" integer NOT NULL,
 	"admission_id" integer,
@@ -2435,7 +2445,7 @@ CREATE TABLE "state_scheme_transactions" (
 	"updated_at" timestamp with time zone DEFAULT now() NOT NULL
 );
 --> statement-breakpoint
-CREATE TABLE "audit_trail_tpa" (
+CREATE TABLE IF NOT EXISTS "audit_trail_tpa" (
 	"id" serial PRIMARY KEY NOT NULL,
 	"branch_id" integer,
 	"entity_type" varchar(30) NOT NULL,
@@ -2457,7 +2467,7 @@ CREATE TABLE "audit_trail_tpa" (
 	"created_at" timestamp with time zone DEFAULT now() NOT NULL
 );
 --> statement-breakpoint
-CREATE TABLE "bill_amendments" (
+CREATE TABLE IF NOT EXISTS "bill_amendments" (
 	"id" serial PRIMARY KEY NOT NULL,
 	"branch_id" integer,
 	"bill_id" integer NOT NULL,
@@ -2477,7 +2487,7 @@ CREATE TABLE "bill_amendments" (
 	CONSTRAINT "bill_amendments_amendment_number_unique" UNIQUE("amendment_number")
 );
 --> statement-breakpoint
-CREATE TABLE "fraud_alerts" (
+CREATE TABLE IF NOT EXISTS "fraud_alerts" (
 	"id" serial PRIMARY KEY NOT NULL,
 	"branch_id" integer,
 	"alert_number" varchar(30) NOT NULL,
@@ -2506,7 +2516,7 @@ CREATE TABLE "fraud_alerts" (
 	CONSTRAINT "fraud_alerts_alert_number_unique" UNIQUE("alert_number")
 );
 --> statement-breakpoint
-CREATE TABLE "advance_deposit_rules" (
+CREATE TABLE IF NOT EXISTS "advance_deposit_rules" (
 	"id" serial PRIMARY KEY NOT NULL,
 	"org_id" integer DEFAULT 1 NOT NULL,
 	"admission_type" varchar(30) NOT NULL,
@@ -2519,7 +2529,7 @@ CREATE TABLE "advance_deposit_rules" (
 	"created_at" timestamp with time zone DEFAULT now() NOT NULL
 );
 --> statement-breakpoint
-CREATE TABLE "doctor_consultation_rates" (
+CREATE TABLE IF NOT EXISTS "doctor_consultation_rates" (
 	"id" serial PRIMARY KEY NOT NULL,
 	"org_id" integer DEFAULT 1 NOT NULL,
 	"doctor_id" integer NOT NULL,
@@ -2532,7 +2542,7 @@ CREATE TABLE "doctor_consultation_rates" (
 	"created_at" timestamp with time zone DEFAULT now() NOT NULL
 );
 --> statement-breakpoint
-CREATE TABLE "health_checkup_packages" (
+CREATE TABLE IF NOT EXISTS "health_checkup_packages" (
 	"id" serial PRIMARY KEY NOT NULL,
 	"org_id" integer DEFAULT 1 NOT NULL,
 	"branch_id" integer,
@@ -2546,7 +2556,7 @@ CREATE TABLE "health_checkup_packages" (
 	"created_at" timestamp with time zone DEFAULT now() NOT NULL
 );
 --> statement-breakpoint
-CREATE TABLE "patient_category_rates" (
+CREATE TABLE IF NOT EXISTS "patient_category_rates" (
 	"id" serial PRIMARY KEY NOT NULL,
 	"service_rate_id" integer NOT NULL,
 	"patient_category" varchar(30) NOT NULL,
@@ -2555,7 +2565,7 @@ CREATE TABLE "patient_category_rates" (
 	"created_at" timestamp with time zone DEFAULT now() NOT NULL
 );
 --> statement-breakpoint
-CREATE TABLE "payment_gate_overrides" (
+CREATE TABLE IF NOT EXISTS "payment_gate_overrides" (
 	"id" serial PRIMARY KEY NOT NULL,
 	"service_type" varchar(50) NOT NULL,
 	"service_id" integer NOT NULL,
@@ -2564,7 +2574,7 @@ CREATE TABLE "payment_gate_overrides" (
 	"created_at" timestamp with time zone DEFAULT now() NOT NULL
 );
 --> statement-breakpoint
-CREATE TABLE "service_categories" (
+CREATE TABLE IF NOT EXISTS "service_categories" (
 	"id" serial PRIMARY KEY NOT NULL,
 	"org_id" integer DEFAULT 1 NOT NULL,
 	"name" varchar(200) NOT NULL,
@@ -2573,7 +2583,7 @@ CREATE TABLE "service_categories" (
 	"created_at" timestamp with time zone DEFAULT now() NOT NULL
 );
 --> statement-breakpoint
-CREATE TABLE "service_rate_history" (
+CREATE TABLE IF NOT EXISTS "service_rate_history" (
 	"id" serial PRIMARY KEY NOT NULL,
 	"service_rate_id" integer NOT NULL,
 	"old_rate" numeric(12, 2) NOT NULL,
@@ -2583,7 +2593,7 @@ CREATE TABLE "service_rate_history" (
 	"changed_at" timestamp with time zone DEFAULT now() NOT NULL
 );
 --> statement-breakpoint
-CREATE TABLE "service_rate_master" (
+CREATE TABLE IF NOT EXISTS "service_rate_master" (
 	"id" serial PRIMARY KEY NOT NULL,
 	"org_id" integer DEFAULT 1 NOT NULL,
 	"branch_id" integer,
@@ -2604,7 +2614,7 @@ CREATE TABLE "service_rate_master" (
 	"updated_at" timestamp with time zone DEFAULT now() NOT NULL
 );
 --> statement-breakpoint
-CREATE TABLE "surgery_advance_rules" (
+CREATE TABLE IF NOT EXISTS "surgery_advance_rules" (
 	"id" serial PRIMARY KEY NOT NULL,
 	"org_id" integer DEFAULT 1 NOT NULL,
 	"procedure_name" varchar(300) NOT NULL,
@@ -2617,7 +2627,7 @@ CREATE TABLE "surgery_advance_rules" (
 	"created_at" timestamp with time zone DEFAULT now() NOT NULL
 );
 --> statement-breakpoint
-CREATE TABLE "tax_configuration" (
+CREATE TABLE IF NOT EXISTS "tax_configuration" (
 	"id" serial PRIMARY KEY NOT NULL,
 	"org_id" integer DEFAULT 1 NOT NULL,
 	"service_category" varchar(100) NOT NULL,
@@ -2628,7 +2638,7 @@ CREATE TABLE "tax_configuration" (
 	"created_at" timestamp with time zone DEFAULT now() NOT NULL
 );
 --> statement-breakpoint
-CREATE TABLE "appointment_bills" (
+CREATE TABLE IF NOT EXISTS "appointment_bills" (
 	"id" serial PRIMARY KEY NOT NULL,
 	"bill_id" integer NOT NULL,
 	"appointment_id" integer NOT NULL,
@@ -2645,7 +2655,7 @@ CREATE TABLE "appointment_bills" (
 	"updated_at" timestamp with time zone DEFAULT now() NOT NULL
 );
 --> statement-breakpoint
-CREATE TABLE "billing_counters" (
+CREATE TABLE IF NOT EXISTS "billing_counters" (
 	"id" serial PRIMARY KEY NOT NULL,
 	"org_id" integer DEFAULT 1 NOT NULL,
 	"branch_id" integer,
@@ -2657,7 +2667,7 @@ CREATE TABLE "billing_counters" (
 	"updated_at" timestamp with time zone DEFAULT now() NOT NULL
 );
 --> statement-breakpoint
-CREATE TABLE "cash_denominations" (
+CREATE TABLE IF NOT EXISTS "cash_denominations" (
 	"id" serial PRIMARY KEY NOT NULL,
 	"receipt_id" integer NOT NULL,
 	"denomination" integer NOT NULL,
@@ -2665,7 +2675,7 @@ CREATE TABLE "cash_denominations" (
 	"amount" numeric(12, 2) NOT NULL
 );
 --> statement-breakpoint
-CREATE TABLE "cash_shifts" (
+CREATE TABLE IF NOT EXISTS "cash_shifts" (
 	"id" serial PRIMARY KEY NOT NULL,
 	"org_id" integer DEFAULT 1 NOT NULL,
 	"branch_id" integer,
@@ -2697,7 +2707,7 @@ CREATE TABLE "cash_shifts" (
 	"created_at" timestamp with time zone DEFAULT now() NOT NULL
 );
 --> statement-breakpoint
-CREATE TABLE "concession_requests" (
+CREATE TABLE IF NOT EXISTS "concession_requests" (
 	"id" serial PRIMARY KEY NOT NULL,
 	"org_id" integer DEFAULT 1 NOT NULL,
 	"branch_id" integer,
@@ -2723,7 +2733,7 @@ CREATE TABLE "concession_requests" (
 	"updated_at" timestamp with time zone DEFAULT now() NOT NULL
 );
 --> statement-breakpoint
-CREATE TABLE "health_checkup_bills" (
+CREATE TABLE IF NOT EXISTS "health_checkup_bills" (
 	"id" serial PRIMARY KEY NOT NULL,
 	"org_id" integer DEFAULT 1 NOT NULL,
 	"branch_id" integer,
@@ -2747,7 +2757,7 @@ CREATE TABLE "health_checkup_bills" (
 	"updated_at" timestamp with time zone DEFAULT now() NOT NULL
 );
 --> statement-breakpoint
-CREATE TABLE "opd_payment_waivers" (
+CREATE TABLE IF NOT EXISTS "opd_payment_waivers" (
 	"id" serial PRIMARY KEY NOT NULL,
 	"appointment_id" integer NOT NULL,
 	"patient_id" integer NOT NULL,
@@ -2757,7 +2767,7 @@ CREATE TABLE "opd_payment_waivers" (
 	"created_at" timestamp with time zone DEFAULT now() NOT NULL
 );
 --> statement-breakpoint
-CREATE TABLE "patient_bills" (
+CREATE TABLE IF NOT EXISTS "patient_bills" (
 	"id" serial PRIMARY KEY NOT NULL,
 	"org_id" integer DEFAULT 1 NOT NULL,
 	"branch_id" integer,
@@ -2797,7 +2807,7 @@ CREATE TABLE "patient_bills" (
 	"doctor_id" integer
 );
 --> statement-breakpoint
-CREATE TABLE "payment_exceptions" (
+CREATE TABLE IF NOT EXISTS "payment_exceptions" (
 	"id" serial PRIMARY KEY NOT NULL,
 	"org_id" integer DEFAULT 1 NOT NULL,
 	"branch_id" integer,
@@ -2824,7 +2834,7 @@ CREATE TABLE "payment_exceptions" (
 	"updated_at" timestamp with time zone DEFAULT now() NOT NULL
 );
 --> statement-breakpoint
-CREATE TABLE "payment_gate_log" (
+CREATE TABLE IF NOT EXISTS "payment_gate_log" (
 	"id" serial PRIMARY KEY NOT NULL,
 	"org_id" integer DEFAULT 1 NOT NULL,
 	"service_type" varchar(50) NOT NULL,
@@ -2840,7 +2850,7 @@ CREATE TABLE "payment_gate_log" (
 	"override_reason" text
 );
 --> statement-breakpoint
-CREATE TABLE "payment_receipts" (
+CREATE TABLE IF NOT EXISTS "payment_receipts" (
 	"id" serial PRIMARY KEY NOT NULL,
 	"org_id" integer DEFAULT 1 NOT NULL,
 	"branch_id" integer,
@@ -2869,7 +2879,7 @@ CREATE TABLE "payment_receipts" (
 	"created_at" timestamp with time zone DEFAULT now() NOT NULL
 );
 --> statement-breakpoint
-CREATE TABLE "radiology_order_bills" (
+CREATE TABLE IF NOT EXISTS "radiology_order_bills" (
 	"id" serial PRIMARY KEY NOT NULL,
 	"bill_id" integer NOT NULL,
 	"radiology_order_id" integer,
@@ -2886,7 +2896,7 @@ CREATE TABLE "radiology_order_bills" (
 	"updated_at" timestamp with time zone DEFAULT now() NOT NULL
 );
 --> statement-breakpoint
-CREATE TABLE "refund_requests" (
+CREATE TABLE IF NOT EXISTS "refund_requests" (
 	"id" serial PRIMARY KEY NOT NULL,
 	"org_id" integer DEFAULT 1 NOT NULL,
 	"branch_id" integer,
@@ -2922,7 +2932,7 @@ CREATE TABLE "refund_requests" (
 	"updated_at" timestamp with time zone DEFAULT now() NOT NULL
 );
 --> statement-breakpoint
-CREATE TABLE "bed_blocking_requests" (
+CREATE TABLE IF NOT EXISTS "bed_blocking_requests" (
 	"id" serial PRIMARY KEY NOT NULL,
 	"patient_id" integer NOT NULL,
 	"bed_id" integer NOT NULL,
@@ -2940,7 +2950,7 @@ CREATE TABLE "bed_blocking_requests" (
 	"updated_at" timestamp with time zone DEFAULT now() NOT NULL
 );
 --> statement-breakpoint
-CREATE TABLE "ipd_advance_deposits" (
+CREATE TABLE IF NOT EXISTS "ipd_advance_deposits" (
 	"id" serial PRIMARY KEY NOT NULL,
 	"deposit_number" varchar(40) NOT NULL,
 	"patient_id" integer NOT NULL,
@@ -2956,7 +2966,7 @@ CREATE TABLE "ipd_advance_deposits" (
 	"created_at" timestamp with time zone DEFAULT now() NOT NULL
 );
 --> statement-breakpoint
-CREATE TABLE "ipd_deposit_ledger" (
+CREATE TABLE IF NOT EXISTS "ipd_deposit_ledger" (
 	"id" serial PRIMARY KEY NOT NULL,
 	"admission_id" integer NOT NULL,
 	"patient_id" integer NOT NULL,
@@ -2971,7 +2981,7 @@ CREATE TABLE "ipd_deposit_ledger" (
 	"created_at" timestamp with time zone DEFAULT now() NOT NULL
 );
 --> statement-breakpoint
-CREATE TABLE "ipd_refunds" (
+CREATE TABLE IF NOT EXISTS "ipd_refunds" (
 	"id" serial PRIMARY KEY NOT NULL,
 	"admission_id" integer NOT NULL,
 	"patient_id" integer NOT NULL,
@@ -2991,7 +3001,7 @@ CREATE TABLE "ipd_refunds" (
 	"updated_at" timestamp with time zone DEFAULT now() NOT NULL
 );
 --> statement-breakpoint
-CREATE TABLE "ipd_running_bills" (
+CREATE TABLE IF NOT EXISTS "ipd_running_bills" (
 	"id" serial PRIMARY KEY NOT NULL,
 	"admission_id" integer NOT NULL,
 	"patient_id" integer NOT NULL,
@@ -3007,7 +3017,7 @@ CREATE TABLE "ipd_running_bills" (
 	"created_at" timestamp with time zone DEFAULT now() NOT NULL
 );
 --> statement-breakpoint
-CREATE TABLE "ipd_utilization_alerts" (
+CREATE TABLE IF NOT EXISTS "ipd_utilization_alerts" (
 	"id" serial PRIMARY KEY NOT NULL,
 	"admission_id" integer NOT NULL,
 	"patient_id" integer NOT NULL,
@@ -3022,7 +3032,7 @@ CREATE TABLE "ipd_utilization_alerts" (
 	"created_at" timestamp with time zone DEFAULT now() NOT NULL
 );
 --> statement-breakpoint
-CREATE TABLE "report_schedules" (
+CREATE TABLE IF NOT EXISTS "report_schedules" (
 	"id" serial PRIMARY KEY NOT NULL,
 	"org_id" integer DEFAULT 1 NOT NULL,
 	"report_type" varchar(60) NOT NULL,
@@ -3038,7 +3048,7 @@ CREATE TABLE "report_schedules" (
 	"updated_at" timestamp with time zone DEFAULT now() NOT NULL
 );
 --> statement-breakpoint
-CREATE TABLE "rbac_actions" (
+CREATE TABLE IF NOT EXISTS "rbac_actions" (
 	"id" serial PRIMARY KEY NOT NULL,
 	"action_key" varchar(50) NOT NULL,
 	"action_name" varchar(100) NOT NULL,
@@ -3047,7 +3057,7 @@ CREATE TABLE "rbac_actions" (
 	CONSTRAINT "rbac_actions_action_key_unique" UNIQUE("action_key")
 );
 --> statement-breakpoint
-CREATE TABLE "rbac_audit_logs" (
+CREATE TABLE IF NOT EXISTS "rbac_audit_logs" (
 	"id" bigserial PRIMARY KEY NOT NULL,
 	"org_id" integer,
 	"user_id" integer,
@@ -3067,7 +3077,7 @@ CREATE TABLE "rbac_audit_logs" (
 	"checked_at" timestamp with time zone DEFAULT now() NOT NULL
 );
 --> statement-breakpoint
-CREATE TABLE "rbac_modules" (
+CREATE TABLE IF NOT EXISTS "rbac_modules" (
 	"id" serial PRIMARY KEY NOT NULL,
 	"module_key" varchar(50) NOT NULL,
 	"module_name" varchar(100) NOT NULL,
@@ -3080,7 +3090,7 @@ CREATE TABLE "rbac_modules" (
 	CONSTRAINT "rbac_modules_module_key_unique" UNIQUE("module_key")
 );
 --> statement-breakpoint
-CREATE TABLE "permissions" (
+CREATE TABLE IF NOT EXISTS "permissions" (
 	"id" serial PRIMARY KEY NOT NULL,
 	"role_id" integer NOT NULL,
 	"module_id" integer NOT NULL,
@@ -3093,7 +3103,7 @@ CREATE TABLE "permissions" (
 	"created_at" timestamp with time zone DEFAULT now() NOT NULL
 );
 --> statement-breakpoint
-CREATE TABLE "roles" (
+CREATE TABLE IF NOT EXISTS "roles" (
 	"id" serial PRIMARY KEY NOT NULL,
 	"org_id" integer DEFAULT 1 NOT NULL,
 	"role_key" varchar(80) NOT NULL,
@@ -3109,7 +3119,7 @@ CREATE TABLE "roles" (
 	"updated_at" timestamp with time zone DEFAULT now() NOT NULL
 );
 --> statement-breakpoint
-CREATE TABLE "rbac_screens" (
+CREATE TABLE IF NOT EXISTS "rbac_screens" (
 	"id" serial PRIMARY KEY NOT NULL,
 	"module_id" integer NOT NULL,
 	"screen_key" varchar(80) NOT NULL,
@@ -3121,7 +3131,7 @@ CREATE TABLE "rbac_screens" (
 	"created_at" timestamp with time zone DEFAULT now() NOT NULL
 );
 --> statement-breakpoint
-CREATE TABLE "rbac_tabs" (
+CREATE TABLE IF NOT EXISTS "rbac_tabs" (
 	"id" serial PRIMARY KEY NOT NULL,
 	"screen_id" integer NOT NULL,
 	"tab_key" varchar(80) NOT NULL,
@@ -3132,7 +3142,7 @@ CREATE TABLE "rbac_tabs" (
 	"created_at" timestamp with time zone DEFAULT now() NOT NULL
 );
 --> statement-breakpoint
-CREATE TABLE "user_roles" (
+CREATE TABLE IF NOT EXISTS "user_roles" (
 	"id" serial PRIMARY KEY NOT NULL,
 	"user_id" integer NOT NULL,
 	"role_id" integer NOT NULL,
@@ -3147,7 +3157,7 @@ CREATE TABLE "user_roles" (
 	"created_at" timestamp with time zone DEFAULT now() NOT NULL
 );
 --> statement-breakpoint
-CREATE TABLE "branding_settings" (
+CREATE TABLE IF NOT EXISTS "branding_settings" (
 	"id" serial PRIMARY KEY NOT NULL,
 	"scope" varchar(20) NOT NULL,
 	"scope_id" integer,
@@ -3157,7 +3167,7 @@ CREATE TABLE "branding_settings" (
 	"updated_at" timestamp with time zone DEFAULT now() NOT NULL
 );
 --> statement-breakpoint
-CREATE TABLE "webhook_default_views" (
+CREATE TABLE IF NOT EXISTS "webhook_default_views" (
 	"org_id" integer NOT NULL,
 	"user_id" integer NOT NULL,
 	"sub_sort" text,
@@ -3169,7 +3179,7 @@ CREATE TABLE "webhook_default_views" (
 	CONSTRAINT "webhook_default_views_org_id_user_id_pk" PRIMARY KEY("org_id","user_id")
 );
 --> statement-breakpoint
-CREATE TABLE "crm_accounts" (
+CREATE TABLE IF NOT EXISTS "crm_accounts" (
 	"id" serial PRIMARY KEY NOT NULL,
 	"org_id" integer NOT NULL,
 	"branch_id" integer,
@@ -3226,7 +3236,7 @@ CREATE TABLE "crm_accounts" (
 	CONSTRAINT "crm_accounts_account_code_unique" UNIQUE("account_code")
 );
 --> statement-breakpoint
-CREATE TABLE "crm_contacts" (
+CREATE TABLE IF NOT EXISTS "crm_contacts" (
 	"id" serial PRIMARY KEY NOT NULL,
 	"org_id" integer NOT NULL,
 	"branch_id" integer,
@@ -3269,7 +3279,7 @@ CREATE TABLE "crm_contacts" (
 	"deleted_at" timestamp with time zone
 );
 --> statement-breakpoint
-CREATE TABLE "crm_leads" (
+CREATE TABLE IF NOT EXISTS "crm_leads" (
 	"id" serial PRIMARY KEY NOT NULL,
 	"org_id" integer NOT NULL,
 	"branch_id" integer,
@@ -3316,7 +3326,7 @@ CREATE TABLE "crm_leads" (
 	CONSTRAINT "crm_leads_lead_number_unique" UNIQUE("lead_number")
 );
 --> statement-breakpoint
-CREATE TABLE "crm_deal_stage_history" (
+CREATE TABLE IF NOT EXISTS "crm_deal_stage_history" (
 	"id" serial PRIMARY KEY NOT NULL,
 	"deal_id" integer NOT NULL,
 	"org_id" integer NOT NULL,
@@ -3328,7 +3338,7 @@ CREATE TABLE "crm_deal_stage_history" (
 	"reason" text
 );
 --> statement-breakpoint
-CREATE TABLE "crm_deals" (
+CREATE TABLE IF NOT EXISTS "crm_deals" (
 	"id" serial PRIMARY KEY NOT NULL,
 	"org_id" integer NOT NULL,
 	"branch_id" integer,
@@ -3376,7 +3386,7 @@ CREATE TABLE "crm_deals" (
 	CONSTRAINT "crm_deals_deal_number_unique" UNIQUE("deal_number")
 );
 --> statement-breakpoint
-CREATE TABLE "crm_pipeline_stages" (
+CREATE TABLE IF NOT EXISTS "crm_pipeline_stages" (
 	"id" serial PRIMARY KEY NOT NULL,
 	"pipeline_id" integer NOT NULL,
 	"org_id" integer NOT NULL,
@@ -3396,7 +3406,7 @@ CREATE TABLE "crm_pipeline_stages" (
 	"created_at" timestamp with time zone DEFAULT now()
 );
 --> statement-breakpoint
-CREATE TABLE "crm_pipelines" (
+CREATE TABLE IF NOT EXISTS "crm_pipelines" (
 	"id" serial PRIMARY KEY NOT NULL,
 	"org_id" integer NOT NULL,
 	"branch_id" integer,
@@ -3412,7 +3422,7 @@ CREATE TABLE "crm_pipelines" (
 	"updated_at" timestamp with time zone DEFAULT now()
 );
 --> statement-breakpoint
-CREATE TABLE "crm_activities" (
+CREATE TABLE IF NOT EXISTS "crm_activities" (
 	"id" serial PRIMARY KEY NOT NULL,
 	"org_id" integer NOT NULL,
 	"branch_id" integer,
@@ -3450,7 +3460,7 @@ CREATE TABLE "crm_activities" (
 	"updated_at" timestamp with time zone DEFAULT now()
 );
 --> statement-breakpoint
-CREATE TABLE "crm_tasks" (
+CREATE TABLE IF NOT EXISTS "crm_tasks" (
 	"id" serial PRIMARY KEY NOT NULL,
 	"org_id" integer NOT NULL,
 	"branch_id" integer,
@@ -3474,7 +3484,7 @@ CREATE TABLE "crm_tasks" (
 	"updated_at" timestamp with time zone DEFAULT now()
 );
 --> statement-breakpoint
-CREATE TABLE "crm_campaign_recipients" (
+CREATE TABLE IF NOT EXISTS "crm_campaign_recipients" (
 	"id" serial PRIMARY KEY NOT NULL,
 	"campaign_id" integer NOT NULL,
 	"org_id" integer NOT NULL,
@@ -3493,7 +3503,7 @@ CREATE TABLE "crm_campaign_recipients" (
 	"created_at" timestamp with time zone DEFAULT now()
 );
 --> statement-breakpoint
-CREATE TABLE "crm_campaigns" (
+CREATE TABLE IF NOT EXISTS "crm_campaigns" (
 	"id" serial PRIMARY KEY NOT NULL,
 	"org_id" integer NOT NULL,
 	"branch_id" integer,
@@ -3526,7 +3536,7 @@ CREATE TABLE "crm_campaigns" (
 	"updated_at" timestamp with time zone DEFAULT now()
 );
 --> statement-breakpoint
-CREATE TABLE "crm_email_templates" (
+CREATE TABLE IF NOT EXISTS "crm_email_templates" (
 	"id" serial PRIMARY KEY NOT NULL,
 	"org_id" integer NOT NULL,
 	"branch_id" integer,
@@ -3542,7 +3552,7 @@ CREATE TABLE "crm_email_templates" (
 	"updated_at" timestamp with time zone DEFAULT now()
 );
 --> statement-breakpoint
-CREATE TABLE "crm_proposal_line_items" (
+CREATE TABLE IF NOT EXISTS "crm_proposal_line_items" (
 	"id" serial PRIMARY KEY NOT NULL,
 	"proposal_id" integer NOT NULL,
 	"org_id" integer NOT NULL,
@@ -3559,7 +3569,7 @@ CREATE TABLE "crm_proposal_line_items" (
 	"display_order" integer
 );
 --> statement-breakpoint
-CREATE TABLE "crm_proposals" (
+CREATE TABLE IF NOT EXISTS "crm_proposals" (
 	"id" serial PRIMARY KEY NOT NULL,
 	"org_id" integer NOT NULL,
 	"branch_id" integer,
@@ -3605,7 +3615,7 @@ CREATE TABLE "crm_proposals" (
 	CONSTRAINT "crm_proposals_proposal_number_unique" UNIQUE("proposal_number")
 );
 --> statement-breakpoint
-CREATE TABLE "crm_onboarding_tasks" (
+CREATE TABLE IF NOT EXISTS "crm_onboarding_tasks" (
 	"id" serial PRIMARY KEY NOT NULL,
 	"onboarding_id" integer NOT NULL,
 	"org_id" integer NOT NULL,
@@ -3624,7 +3634,7 @@ CREATE TABLE "crm_onboarding_tasks" (
 	"created_at" timestamp with time zone DEFAULT now()
 );
 --> statement-breakpoint
-CREATE TABLE "crm_onboardings" (
+CREATE TABLE IF NOT EXISTS "crm_onboardings" (
 	"id" serial PRIMARY KEY NOT NULL,
 	"org_id" integer NOT NULL,
 	"branch_id" integer,
@@ -3654,7 +3664,7 @@ CREATE TABLE "crm_onboardings" (
 	CONSTRAINT "crm_onboardings_onboarding_number_unique" UNIQUE("onboarding_number")
 );
 --> statement-breakpoint
-CREATE TABLE "crm_account_health_scores" (
+CREATE TABLE IF NOT EXISTS "crm_account_health_scores" (
 	"id" serial PRIMARY KEY NOT NULL,
 	"org_id" integer NOT NULL,
 	"account_id" integer NOT NULL,
@@ -3674,7 +3684,7 @@ CREATE TABLE "crm_account_health_scores" (
 	"computed_at" timestamp with time zone DEFAULT now()
 );
 --> statement-breakpoint
-CREATE TABLE "crm_contracts" (
+CREATE TABLE IF NOT EXISTS "crm_contracts" (
 	"id" serial PRIMARY KEY NOT NULL,
 	"org_id" integer NOT NULL,
 	"branch_id" integer,
@@ -3702,7 +3712,7 @@ CREATE TABLE "crm_contracts" (
 	CONSTRAINT "crm_contracts_contract_number_unique" UNIQUE("contract_number")
 );
 --> statement-breakpoint
-CREATE TABLE "crm_partner_referrals" (
+CREATE TABLE IF NOT EXISTS "crm_partner_referrals" (
 	"id" serial PRIMARY KEY NOT NULL,
 	"org_id" integer NOT NULL,
 	"branch_id" integer,
@@ -3721,7 +3731,7 @@ CREATE TABLE "crm_partner_referrals" (
 	"created_at" timestamp with time zone DEFAULT now()
 );
 --> statement-breakpoint
-CREATE TABLE "crm_partners" (
+CREATE TABLE IF NOT EXISTS "crm_partners" (
 	"id" serial PRIMARY KEY NOT NULL,
 	"org_id" integer NOT NULL,
 	"branch_id" integer,
@@ -3754,7 +3764,7 @@ CREATE TABLE "crm_partners" (
 	CONSTRAINT "crm_partners_partner_number_unique" UNIQUE("partner_number")
 );
 --> statement-breakpoint
-CREATE TABLE "crm_documents" (
+CREATE TABLE IF NOT EXISTS "crm_documents" (
 	"id" serial PRIMARY KEY NOT NULL,
 	"org_id" integer NOT NULL,
 	"branch_id" integer,
@@ -3769,7 +3779,7 @@ CREATE TABLE "crm_documents" (
 	"uploaded_at" timestamp with time zone DEFAULT now()
 );
 --> statement-breakpoint
-CREATE TABLE "crm_notes" (
+CREATE TABLE IF NOT EXISTS "crm_notes" (
 	"id" serial PRIMARY KEY NOT NULL,
 	"org_id" integer NOT NULL,
 	"branch_id" integer,
@@ -3783,7 +3793,7 @@ CREATE TABLE "crm_notes" (
 	"updated_at" timestamp with time zone DEFAULT now()
 );
 --> statement-breakpoint
-CREATE TABLE "crm_segments" (
+CREATE TABLE IF NOT EXISTS "crm_segments" (
 	"id" serial PRIMARY KEY NOT NULL,
 	"org_id" integer NOT NULL,
 	"branch_id" integer,
@@ -3798,7 +3808,7 @@ CREATE TABLE "crm_segments" (
 	"created_at" timestamp with time zone DEFAULT now()
 );
 --> statement-breakpoint
-CREATE TABLE "crm_team_members" (
+CREATE TABLE IF NOT EXISTS "crm_team_members" (
 	"id" serial PRIMARY KEY NOT NULL,
 	"team_id" integer NOT NULL,
 	"user_id" integer NOT NULL,
@@ -3807,7 +3817,7 @@ CREATE TABLE "crm_team_members" (
 	"joined_at" timestamp with time zone DEFAULT now()
 );
 --> statement-breakpoint
-CREATE TABLE "crm_teams" (
+CREATE TABLE IF NOT EXISTS "crm_teams" (
 	"id" serial PRIMARY KEY NOT NULL,
 	"org_id" integer NOT NULL,
 	"branch_id" integer,
@@ -3819,531 +3829,2801 @@ CREATE TABLE "crm_teams" (
 	"created_at" timestamp with time zone DEFAULT now()
 );
 --> statement-breakpoint
-ALTER TABLE "doctors" ADD CONSTRAINT "doctors_department_id_departments_id_fk" FOREIGN KEY ("department_id") REFERENCES "public"."departments"("id") ON DELETE no action ON UPDATE no action;--> statement-breakpoint
-ALTER TABLE "cases" ADD CONSTRAINT "cases_patient_id_patients_id_fk" FOREIGN KEY ("patient_id") REFERENCES "public"."patients"("id") ON DELETE no action ON UPDATE no action;--> statement-breakpoint
-ALTER TABLE "opd_queue" ADD CONSTRAINT "opd_queue_patient_id_patients_id_fk" FOREIGN KEY ("patient_id") REFERENCES "public"."patients"("id") ON DELETE no action ON UPDATE no action;--> statement-breakpoint
-ALTER TABLE "opd_queue" ADD CONSTRAINT "opd_queue_doctor_id_doctors_id_fk" FOREIGN KEY ("doctor_id") REFERENCES "public"."doctors"("id") ON DELETE no action ON UPDATE no action;--> statement-breakpoint
-ALTER TABLE "opd_queue" ADD CONSTRAINT "opd_queue_case_id_cases_id_fk" FOREIGN KEY ("case_id") REFERENCES "public"."cases"("id") ON DELETE no action ON UPDATE no action;--> statement-breakpoint
-ALTER TABLE "opd_visits" ADD CONSTRAINT "opd_visits_patient_id_patients_id_fk" FOREIGN KEY ("patient_id") REFERENCES "public"."patients"("id") ON DELETE no action ON UPDATE no action;--> statement-breakpoint
-ALTER TABLE "opd_visits" ADD CONSTRAINT "opd_visits_doctor_id_doctors_id_fk" FOREIGN KEY ("doctor_id") REFERENCES "public"."doctors"("id") ON DELETE no action ON UPDATE no action;--> statement-breakpoint
-ALTER TABLE "opd_visits" ADD CONSTRAINT "opd_visits_case_id_cases_id_fk" FOREIGN KEY ("case_id") REFERENCES "public"."cases"("id") ON DELETE no action ON UPDATE no action;--> statement-breakpoint
-ALTER TABLE "prescriptions" ADD CONSTRAINT "prescriptions_patient_id_patients_id_fk" FOREIGN KEY ("patient_id") REFERENCES "public"."patients"("id") ON DELETE no action ON UPDATE no action;--> statement-breakpoint
-ALTER TABLE "prescriptions" ADD CONSTRAINT "prescriptions_doctor_id_doctors_id_fk" FOREIGN KEY ("doctor_id") REFERENCES "public"."doctors"("id") ON DELETE no action ON UPDATE no action;--> statement-breakpoint
-ALTER TABLE "prescriptions" ADD CONSTRAINT "prescriptions_visit_id_opd_visits_id_fk" FOREIGN KEY ("visit_id") REFERENCES "public"."opd_visits"("id") ON DELETE no action ON UPDATE no action;--> statement-breakpoint
-ALTER TABLE "prescriptions" ADD CONSTRAINT "prescriptions_case_id_cases_id_fk" FOREIGN KEY ("case_id") REFERENCES "public"."cases"("id") ON DELETE no action ON UPDATE no action;--> statement-breakpoint
-ALTER TABLE "lab_reports" ADD CONSTRAINT "lab_reports_patient_id_patients_id_fk" FOREIGN KEY ("patient_id") REFERENCES "public"."patients"("id") ON DELETE no action ON UPDATE no action;--> statement-breakpoint
-ALTER TABLE "lab_reports" ADD CONSTRAINT "lab_reports_doctor_id_doctors_id_fk" FOREIGN KEY ("doctor_id") REFERENCES "public"."doctors"("id") ON DELETE no action ON UPDATE no action;--> statement-breakpoint
-ALTER TABLE "bills" ADD CONSTRAINT "bills_patient_id_patients_id_fk" FOREIGN KEY ("patient_id") REFERENCES "public"."patients"("id") ON DELETE no action ON UPDATE no action;--> statement-breakpoint
-ALTER TABLE "beds" ADD CONSTRAINT "beds_ward_id_wards_id_fk" FOREIGN KEY ("ward_id") REFERENCES "public"."wards"("id") ON DELETE no action ON UPDATE no action;--> statement-breakpoint
-ALTER TABLE "beds" ADD CONSTRAINT "beds_patient_id_patients_id_fk" FOREIGN KEY ("patient_id") REFERENCES "public"."patients"("id") ON DELETE no action ON UPDATE no action;--> statement-breakpoint
-ALTER TABLE "ipd_admissions" ADD CONSTRAINT "ipd_admissions_patient_id_patients_id_fk" FOREIGN KEY ("patient_id") REFERENCES "public"."patients"("id") ON DELETE no action ON UPDATE no action;--> statement-breakpoint
-ALTER TABLE "ipd_admissions" ADD CONSTRAINT "ipd_admissions_doctor_id_doctors_id_fk" FOREIGN KEY ("doctor_id") REFERENCES "public"."doctors"("id") ON DELETE no action ON UPDATE no action;--> statement-breakpoint
-ALTER TABLE "ipd_admissions" ADD CONSTRAINT "ipd_admissions_case_id_cases_id_fk" FOREIGN KEY ("case_id") REFERENCES "public"."cases"("id") ON DELETE no action ON UPDATE no action;--> statement-breakpoint
-ALTER TABLE "ipd_admissions" ADD CONSTRAINT "ipd_admissions_bed_id_beds_id_fk" FOREIGN KEY ("bed_id") REFERENCES "public"."beds"("id") ON DELETE no action ON UPDATE no action;--> statement-breakpoint
-ALTER TABLE "wards" ADD CONSTRAINT "wards_department_id_departments_id_fk" FOREIGN KEY ("department_id") REFERENCES "public"."departments"("id") ON DELETE no action ON UPDATE no action;--> statement-breakpoint
-ALTER TABLE "wards" ADD CONSTRAINT "wards_branch_id_auth_branches_id_fk" FOREIGN KEY ("branch_id") REFERENCES "public"."auth_branches"("id") ON DELETE no action ON UPDATE no action;--> statement-breakpoint
-ALTER TABLE "appointments" ADD CONSTRAINT "appointments_patient_id_patients_id_fk" FOREIGN KEY ("patient_id") REFERENCES "public"."patients"("id") ON DELETE no action ON UPDATE no action;--> statement-breakpoint
-ALTER TABLE "appointments" ADD CONSTRAINT "appointments_doctor_id_doctors_id_fk" FOREIGN KEY ("doctor_id") REFERENCES "public"."doctors"("id") ON DELETE no action ON UPDATE no action;--> statement-breakpoint
-ALTER TABLE "vitals" ADD CONSTRAINT "vitals_patient_id_patients_id_fk" FOREIGN KEY ("patient_id") REFERENCES "public"."patients"("id") ON DELETE no action ON UPDATE no action;--> statement-breakpoint
-ALTER TABLE "ot_bookings" ADD CONSTRAINT "ot_bookings_ot_room_id_ot_rooms_id_fk" FOREIGN KEY ("ot_room_id") REFERENCES "public"."ot_rooms"("id") ON DELETE no action ON UPDATE no action;--> statement-breakpoint
-ALTER TABLE "ot_bookings" ADD CONSTRAINT "ot_bookings_patient_id_patients_id_fk" FOREIGN KEY ("patient_id") REFERENCES "public"."patients"("id") ON DELETE no action ON UPDATE no action;--> statement-breakpoint
-ALTER TABLE "ot_bookings" ADD CONSTRAINT "ot_bookings_doctor_id_doctors_id_fk" FOREIGN KEY ("doctor_id") REFERENCES "public"."doctors"("id") ON DELETE no action ON UPDATE no action;--> statement-breakpoint
-ALTER TABLE "ot_bookings" ADD CONSTRAINT "ot_bookings_case_id_cases_id_fk" FOREIGN KEY ("case_id") REFERENCES "public"."cases"("id") ON DELETE no action ON UPDATE no action;--> statement-breakpoint
-ALTER TABLE "ot_rooms" ADD CONSTRAINT "ot_rooms_branch_id_auth_branches_id_fk" FOREIGN KEY ("branch_id") REFERENCES "public"."auth_branches"("id") ON DELETE no action ON UPDATE no action;--> statement-breakpoint
-ALTER TABLE "path_billing" ADD CONSTRAINT "path_billing_order_id_path_orders_id_fk" FOREIGN KEY ("order_id") REFERENCES "public"."path_orders"("id") ON DELETE no action ON UPDATE no action;--> statement-breakpoint
-ALTER TABLE "path_critical_alerts" ADD CONSTRAINT "path_critical_alerts_result_id_path_results_id_fk" FOREIGN KEY ("result_id") REFERENCES "public"."path_results"("id") ON DELETE no action ON UPDATE no action;--> statement-breakpoint
-ALTER TABLE "path_critical_alerts" ADD CONSTRAINT "path_critical_alerts_order_id_path_orders_id_fk" FOREIGN KEY ("order_id") REFERENCES "public"."path_orders"("id") ON DELETE no action ON UPDATE no action;--> statement-breakpoint
-ALTER TABLE "path_critical_alerts" ADD CONSTRAINT "path_critical_alerts_patient_id_patients_id_fk" FOREIGN KEY ("patient_id") REFERENCES "public"."patients"("id") ON DELETE no action ON UPDATE no action;--> statement-breakpoint
-ALTER TABLE "path_order_tests" ADD CONSTRAINT "path_order_tests_order_id_path_orders_id_fk" FOREIGN KEY ("order_id") REFERENCES "public"."path_orders"("id") ON DELETE no action ON UPDATE no action;--> statement-breakpoint
-ALTER TABLE "path_order_tests" ADD CONSTRAINT "path_order_tests_test_id_path_test_master_id_fk" FOREIGN KEY ("test_id") REFERENCES "public"."path_test_master"("id") ON DELETE no action ON UPDATE no action;--> statement-breakpoint
-ALTER TABLE "path_orders" ADD CONSTRAINT "path_orders_patient_id_patients_id_fk" FOREIGN KEY ("patient_id") REFERENCES "public"."patients"("id") ON DELETE no action ON UPDATE no action;--> statement-breakpoint
-ALTER TABLE "path_orders" ADD CONSTRAINT "path_orders_doctor_id_doctors_id_fk" FOREIGN KEY ("doctor_id") REFERENCES "public"."doctors"("id") ON DELETE no action ON UPDATE no action;--> statement-breakpoint
-ALTER TABLE "path_orders" ADD CONSTRAINT "path_orders_case_id_cases_id_fk" FOREIGN KEY ("case_id") REFERENCES "public"."cases"("id") ON DELETE no action ON UPDATE no action;--> statement-breakpoint
-ALTER TABLE "path_qc_log" ADD CONSTRAINT "path_qc_log_test_id_path_test_master_id_fk" FOREIGN KEY ("test_id") REFERENCES "public"."path_test_master"("id") ON DELETE no action ON UPDATE no action;--> statement-breakpoint
-ALTER TABLE "path_reference_ranges" ADD CONSTRAINT "path_reference_ranges_test_id_path_test_master_id_fk" FOREIGN KEY ("test_id") REFERENCES "public"."path_test_master"("id") ON DELETE no action ON UPDATE no action;--> statement-breakpoint
-ALTER TABLE "path_reports" ADD CONSTRAINT "path_reports_order_id_path_orders_id_fk" FOREIGN KEY ("order_id") REFERENCES "public"."path_orders"("id") ON DELETE no action ON UPDATE no action;--> statement-breakpoint
-ALTER TABLE "path_results" ADD CONSTRAINT "path_results_sample_id_path_samples_id_fk" FOREIGN KEY ("sample_id") REFERENCES "public"."path_samples"("id") ON DELETE no action ON UPDATE no action;--> statement-breakpoint
-ALTER TABLE "path_results" ADD CONSTRAINT "path_results_test_id_path_test_master_id_fk" FOREIGN KEY ("test_id") REFERENCES "public"."path_test_master"("id") ON DELETE no action ON UPDATE no action;--> statement-breakpoint
-ALTER TABLE "path_sample_events" ADD CONSTRAINT "path_sample_events_sample_id_path_samples_id_fk" FOREIGN KEY ("sample_id") REFERENCES "public"."path_samples"("id") ON DELETE no action ON UPDATE no action;--> statement-breakpoint
-ALTER TABLE "path_samples" ADD CONSTRAINT "path_samples_order_id_path_orders_id_fk" FOREIGN KEY ("order_id") REFERENCES "public"."path_orders"("id") ON DELETE no action ON UPDATE no action;--> statement-breakpoint
-ALTER TABLE "path_tat_config" ADD CONSTRAINT "path_tat_config_test_id_path_test_master_id_fk" FOREIGN KEY ("test_id") REFERENCES "public"."path_test_master"("id") ON DELETE no action ON UPDATE no action;--> statement-breakpoint
-ALTER TABLE "hr_applicants" ADD CONSTRAINT "hr_applicants_branch_id_auth_branches_id_fk" FOREIGN KEY ("branch_id") REFERENCES "public"."auth_branches"("id") ON DELETE no action ON UPDATE no action;--> statement-breakpoint
-ALTER TABLE "hr_applicants" ADD CONSTRAINT "hr_applicants_recruitment_id_hr_recruitment_id_fk" FOREIGN KEY ("recruitment_id") REFERENCES "public"."hr_recruitment"("id") ON DELETE no action ON UPDATE no action;--> statement-breakpoint
-ALTER TABLE "hr_appraisal_cycles" ADD CONSTRAINT "hr_appraisal_cycles_branch_id_auth_branches_id_fk" FOREIGN KEY ("branch_id") REFERENCES "public"."auth_branches"("id") ON DELETE no action ON UPDATE no action;--> statement-breakpoint
-ALTER TABLE "hr_appraisals" ADD CONSTRAINT "hr_appraisals_branch_id_auth_branches_id_fk" FOREIGN KEY ("branch_id") REFERENCES "public"."auth_branches"("id") ON DELETE no action ON UPDATE no action;--> statement-breakpoint
-ALTER TABLE "hr_appraisals" ADD CONSTRAINT "hr_appraisals_employee_id_hr_employees_id_fk" FOREIGN KEY ("employee_id") REFERENCES "public"."hr_employees"("id") ON DELETE no action ON UPDATE no action;--> statement-breakpoint
-ALTER TABLE "hr_appraisals" ADD CONSTRAINT "hr_appraisals_cycle_id_hr_appraisal_cycles_id_fk" FOREIGN KEY ("cycle_id") REFERENCES "public"."hr_appraisal_cycles"("id") ON DELETE no action ON UPDATE no action;--> statement-breakpoint
-ALTER TABLE "hr_appraisals" ADD CONSTRAINT "hr_appraisals_peer_reviewer_id_hr_employees_id_fk" FOREIGN KEY ("peer_reviewer_id") REFERENCES "public"."hr_employees"("id") ON DELETE no action ON UPDATE no action;--> statement-breakpoint
-ALTER TABLE "hr_attendance" ADD CONSTRAINT "hr_attendance_branch_id_auth_branches_id_fk" FOREIGN KEY ("branch_id") REFERENCES "public"."auth_branches"("id") ON DELETE no action ON UPDATE no action;--> statement-breakpoint
-ALTER TABLE "hr_attendance" ADD CONSTRAINT "hr_attendance_employee_id_hr_employees_id_fk" FOREIGN KEY ("employee_id") REFERENCES "public"."hr_employees"("id") ON DELETE no action ON UPDATE no action;--> statement-breakpoint
-ALTER TABLE "hr_attendance" ADD CONSTRAINT "hr_attendance_shift_id_hr_shifts_id_fk" FOREIGN KEY ("shift_id") REFERENCES "public"."hr_shifts"("id") ON DELETE no action ON UPDATE no action;--> statement-breakpoint
-ALTER TABLE "hr_biometric_devices" ADD CONSTRAINT "hr_biometric_devices_branch_id_auth_branches_id_fk" FOREIGN KEY ("branch_id") REFERENCES "public"."auth_branches"("id") ON DELETE no action ON UPDATE no action;--> statement-breakpoint
-ALTER TABLE "hr_biometric_devices" ADD CONSTRAINT "hr_biometric_devices_department_id_departments_id_fk" FOREIGN KEY ("department_id") REFERENCES "public"."departments"("id") ON DELETE no action ON UPDATE no action;--> statement-breakpoint
-ALTER TABLE "hr_biometric_logs" ADD CONSTRAINT "hr_biometric_logs_branch_id_auth_branches_id_fk" FOREIGN KEY ("branch_id") REFERENCES "public"."auth_branches"("id") ON DELETE no action ON UPDATE no action;--> statement-breakpoint
-ALTER TABLE "hr_biometric_logs" ADD CONSTRAINT "hr_biometric_logs_device_id_hr_biometric_devices_id_fk" FOREIGN KEY ("device_id") REFERENCES "public"."hr_biometric_devices"("id") ON DELETE no action ON UPDATE no action;--> statement-breakpoint
-ALTER TABLE "hr_biometric_logs" ADD CONSTRAINT "hr_biometric_logs_employee_id_hr_employees_id_fk" FOREIGN KEY ("employee_id") REFERENCES "public"."hr_employees"("id") ON DELETE no action ON UPDATE no action;--> statement-breakpoint
-ALTER TABLE "hr_biometric_logs" ADD CONSTRAINT "hr_biometric_logs_attendance_id_hr_attendance_id_fk" FOREIGN KEY ("attendance_id") REFERENCES "public"."hr_attendance"("id") ON DELETE no action ON UPDATE no action;--> statement-breakpoint
-ALTER TABLE "hr_certifications" ADD CONSTRAINT "hr_certifications_branch_id_auth_branches_id_fk" FOREIGN KEY ("branch_id") REFERENCES "public"."auth_branches"("id") ON DELETE no action ON UPDATE no action;--> statement-breakpoint
-ALTER TABLE "hr_certifications" ADD CONSTRAINT "hr_certifications_employee_id_hr_employees_id_fk" FOREIGN KEY ("employee_id") REFERENCES "public"."hr_employees"("id") ON DELETE no action ON UPDATE no action;--> statement-breakpoint
-ALTER TABLE "hr_clearance_items" ADD CONSTRAINT "hr_clearance_items_branch_id_auth_branches_id_fk" FOREIGN KEY ("branch_id") REFERENCES "public"."auth_branches"("id") ON DELETE no action ON UPDATE no action;--> statement-breakpoint
-ALTER TABLE "hr_clearance_items" ADD CONSTRAINT "hr_clearance_items_separation_id_hr_separations_id_fk" FOREIGN KEY ("separation_id") REFERENCES "public"."hr_separations"("id") ON DELETE no action ON UPDATE no action;--> statement-breakpoint
-ALTER TABLE "hr_compliance_records" ADD CONSTRAINT "hr_compliance_records_branch_id_auth_branches_id_fk" FOREIGN KEY ("branch_id") REFERENCES "public"."auth_branches"("id") ON DELETE no action ON UPDATE no action;--> statement-breakpoint
-ALTER TABLE "hr_designations" ADD CONSTRAINT "hr_designations_branch_id_auth_branches_id_fk" FOREIGN KEY ("branch_id") REFERENCES "public"."auth_branches"("id") ON DELETE no action ON UPDATE no action;--> statement-breakpoint
-ALTER TABLE "hr_duty_roster" ADD CONSTRAINT "hr_duty_roster_branch_id_auth_branches_id_fk" FOREIGN KEY ("branch_id") REFERENCES "public"."auth_branches"("id") ON DELETE no action ON UPDATE no action;--> statement-breakpoint
-ALTER TABLE "hr_duty_roster" ADD CONSTRAINT "hr_duty_roster_employee_id_hr_employees_id_fk" FOREIGN KEY ("employee_id") REFERENCES "public"."hr_employees"("id") ON DELETE no action ON UPDATE no action;--> statement-breakpoint
-ALTER TABLE "hr_duty_roster" ADD CONSTRAINT "hr_duty_roster_shift_id_hr_shifts_id_fk" FOREIGN KEY ("shift_id") REFERENCES "public"."hr_shifts"("id") ON DELETE no action ON UPDATE no action;--> statement-breakpoint
-ALTER TABLE "hr_duty_roster" ADD CONSTRAINT "hr_duty_roster_department_id_departments_id_fk" FOREIGN KEY ("department_id") REFERENCES "public"."departments"("id") ON DELETE no action ON UPDATE no action;--> statement-breakpoint
-ALTER TABLE "hr_employees" ADD CONSTRAINT "hr_employees_branch_id_auth_branches_id_fk" FOREIGN KEY ("branch_id") REFERENCES "public"."auth_branches"("id") ON DELETE no action ON UPDATE no action;--> statement-breakpoint
-ALTER TABLE "hr_employees" ADD CONSTRAINT "hr_employees_department_id_departments_id_fk" FOREIGN KEY ("department_id") REFERENCES "public"."departments"("id") ON DELETE no action ON UPDATE no action;--> statement-breakpoint
-ALTER TABLE "hr_employees" ADD CONSTRAINT "hr_employees_designation_id_hr_designations_id_fk" FOREIGN KEY ("designation_id") REFERENCES "public"."hr_designations"("id") ON DELETE no action ON UPDATE no action;--> statement-breakpoint
-ALTER TABLE "hr_employees" ADD CONSTRAINT "hr_employees_doctor_id_doctors_id_fk" FOREIGN KEY ("doctor_id") REFERENCES "public"."doctors"("id") ON DELETE no action ON UPDATE no action;--> statement-breakpoint
-ALTER TABLE "hr_fnf_settlements" ADD CONSTRAINT "hr_fnf_settlements_branch_id_auth_branches_id_fk" FOREIGN KEY ("branch_id") REFERENCES "public"."auth_branches"("id") ON DELETE no action ON UPDATE no action;--> statement-breakpoint
-ALTER TABLE "hr_fnf_settlements" ADD CONSTRAINT "hr_fnf_settlements_separation_id_hr_separations_id_fk" FOREIGN KEY ("separation_id") REFERENCES "public"."hr_separations"("id") ON DELETE no action ON UPDATE no action;--> statement-breakpoint
-ALTER TABLE "hr_fnf_settlements" ADD CONSTRAINT "hr_fnf_settlements_employee_id_hr_employees_id_fk" FOREIGN KEY ("employee_id") REFERENCES "public"."hr_employees"("id") ON DELETE no action ON UPDATE no action;--> statement-breakpoint
-ALTER TABLE "hr_kras" ADD CONSTRAINT "hr_kras_branch_id_auth_branches_id_fk" FOREIGN KEY ("branch_id") REFERENCES "public"."auth_branches"("id") ON DELETE no action ON UPDATE no action;--> statement-breakpoint
-ALTER TABLE "hr_kras" ADD CONSTRAINT "hr_kras_employee_id_hr_employees_id_fk" FOREIGN KEY ("employee_id") REFERENCES "public"."hr_employees"("id") ON DELETE no action ON UPDATE no action;--> statement-breakpoint
-ALTER TABLE "hr_kras" ADD CONSTRAINT "hr_kras_cycle_id_hr_appraisal_cycles_id_fk" FOREIGN KEY ("cycle_id") REFERENCES "public"."hr_appraisal_cycles"("id") ON DELETE no action ON UPDATE no action;--> statement-breakpoint
-ALTER TABLE "hr_leave_types" ADD CONSTRAINT "hr_leave_types_branch_id_auth_branches_id_fk" FOREIGN KEY ("branch_id") REFERENCES "public"."auth_branches"("id") ON DELETE no action ON UPDATE no action;--> statement-breakpoint
-ALTER TABLE "hr_leaves" ADD CONSTRAINT "hr_leaves_branch_id_auth_branches_id_fk" FOREIGN KEY ("branch_id") REFERENCES "public"."auth_branches"("id") ON DELETE no action ON UPDATE no action;--> statement-breakpoint
-ALTER TABLE "hr_leaves" ADD CONSTRAINT "hr_leaves_employee_id_hr_employees_id_fk" FOREIGN KEY ("employee_id") REFERENCES "public"."hr_employees"("id") ON DELETE no action ON UPDATE no action;--> statement-breakpoint
-ALTER TABLE "hr_leaves" ADD CONSTRAINT "hr_leaves_leave_type_id_hr_leave_types_id_fk" FOREIGN KEY ("leave_type_id") REFERENCES "public"."hr_leave_types"("id") ON DELETE no action ON UPDATE no action;--> statement-breakpoint
-ALTER TABLE "hr_payroll" ADD CONSTRAINT "hr_payroll_branch_id_auth_branches_id_fk" FOREIGN KEY ("branch_id") REFERENCES "public"."auth_branches"("id") ON DELETE no action ON UPDATE no action;--> statement-breakpoint
-ALTER TABLE "hr_payslips" ADD CONSTRAINT "hr_payslips_branch_id_auth_branches_id_fk" FOREIGN KEY ("branch_id") REFERENCES "public"."auth_branches"("id") ON DELETE no action ON UPDATE no action;--> statement-breakpoint
-ALTER TABLE "hr_payslips" ADD CONSTRAINT "hr_payslips_payroll_id_hr_payroll_id_fk" FOREIGN KEY ("payroll_id") REFERENCES "public"."hr_payroll"("id") ON DELETE no action ON UPDATE no action;--> statement-breakpoint
-ALTER TABLE "hr_payslips" ADD CONSTRAINT "hr_payslips_employee_id_hr_employees_id_fk" FOREIGN KEY ("employee_id") REFERENCES "public"."hr_employees"("id") ON DELETE no action ON UPDATE no action;--> statement-breakpoint
-ALTER TABLE "hr_recruitment" ADD CONSTRAINT "hr_recruitment_branch_id_auth_branches_id_fk" FOREIGN KEY ("branch_id") REFERENCES "public"."auth_branches"("id") ON DELETE no action ON UPDATE no action;--> statement-breakpoint
-ALTER TABLE "hr_recruitment" ADD CONSTRAINT "hr_recruitment_department_id_departments_id_fk" FOREIGN KEY ("department_id") REFERENCES "public"."departments"("id") ON DELETE no action ON UPDATE no action;--> statement-breakpoint
-ALTER TABLE "hr_recruitment" ADD CONSTRAINT "hr_recruitment_designation_id_hr_designations_id_fk" FOREIGN KEY ("designation_id") REFERENCES "public"."hr_designations"("id") ON DELETE no action ON UPDATE no action;--> statement-breakpoint
-ALTER TABLE "hr_roles" ADD CONSTRAINT "hr_roles_branch_id_auth_branches_id_fk" FOREIGN KEY ("branch_id") REFERENCES "public"."auth_branches"("id") ON DELETE no action ON UPDATE no action;--> statement-breakpoint
-ALTER TABLE "hr_roles" ADD CONSTRAINT "hr_roles_employee_id_hr_employees_id_fk" FOREIGN KEY ("employee_id") REFERENCES "public"."hr_employees"("id") ON DELETE no action ON UPDATE no action;--> statement-breakpoint
-ALTER TABLE "hr_separations" ADD CONSTRAINT "hr_separations_branch_id_auth_branches_id_fk" FOREIGN KEY ("branch_id") REFERENCES "public"."auth_branches"("id") ON DELETE no action ON UPDATE no action;--> statement-breakpoint
-ALTER TABLE "hr_separations" ADD CONSTRAINT "hr_separations_employee_id_hr_employees_id_fk" FOREIGN KEY ("employee_id") REFERENCES "public"."hr_employees"("id") ON DELETE no action ON UPDATE no action;--> statement-breakpoint
-ALTER TABLE "hr_shifts" ADD CONSTRAINT "hr_shifts_branch_id_auth_branches_id_fk" FOREIGN KEY ("branch_id") REFERENCES "public"."auth_branches"("id") ON DELETE no action ON UPDATE no action;--> statement-breakpoint
-ALTER TABLE "hr_training_assignments" ADD CONSTRAINT "hr_training_assignments_branch_id_auth_branches_id_fk" FOREIGN KEY ("branch_id") REFERENCES "public"."auth_branches"("id") ON DELETE no action ON UPDATE no action;--> statement-breakpoint
-ALTER TABLE "hr_training_assignments" ADD CONSTRAINT "hr_training_assignments_program_id_hr_training_programs_id_fk" FOREIGN KEY ("program_id") REFERENCES "public"."hr_training_programs"("id") ON DELETE no action ON UPDATE no action;--> statement-breakpoint
-ALTER TABLE "hr_training_assignments" ADD CONSTRAINT "hr_training_assignments_employee_id_hr_employees_id_fk" FOREIGN KEY ("employee_id") REFERENCES "public"."hr_employees"("id") ON DELETE no action ON UPDATE no action;--> statement-breakpoint
-ALTER TABLE "hr_training_programs" ADD CONSTRAINT "hr_training_programs_branch_id_auth_branches_id_fk" FOREIGN KEY ("branch_id") REFERENCES "public"."auth_branches"("id") ON DELETE no action ON UPDATE no action;--> statement-breakpoint
-ALTER TABLE "hr_training_programs" ADD CONSTRAINT "hr_training_programs_department_id_departments_id_fk" FOREIGN KEY ("department_id") REFERENCES "public"."departments"("id") ON DELETE no action ON UPDATE no action;--> statement-breakpoint
-ALTER TABLE "budget_allocations" ADD CONSTRAINT "budget_allocations_branch_id_auth_branches_id_fk" FOREIGN KEY ("branch_id") REFERENCES "public"."auth_branches"("id") ON DELETE no action ON UPDATE no action;--> statement-breakpoint
-ALTER TABLE "budget_allocations" ADD CONSTRAINT "budget_allocations_department_id_departments_id_fk" FOREIGN KEY ("department_id") REFERENCES "public"."departments"("id") ON DELETE no action ON UPDATE no action;--> statement-breakpoint
-ALTER TABLE "budget_revision_requests" ADD CONSTRAINT "budget_revision_requests_allocation_id_budget_allocations_id_fk" FOREIGN KEY ("allocation_id") REFERENCES "public"."budget_allocations"("id") ON DELETE no action ON UPDATE no action;--> statement-breakpoint
-ALTER TABLE "budget_utilization" ADD CONSTRAINT "budget_utilization_allocation_id_budget_allocations_id_fk" FOREIGN KEY ("allocation_id") REFERENCES "public"."budget_allocations"("id") ON DELETE no action ON UPDATE no action;--> statement-breakpoint
-ALTER TABLE "inv_comparative_statements" ADD CONSTRAINT "inv_comparative_statements_quotation_id_inv_quotations_id_fk" FOREIGN KEY ("quotation_id") REFERENCES "public"."inv_quotations"("id") ON DELETE no action ON UPDATE no action;--> statement-breakpoint
-ALTER TABLE "inv_comparative_statements" ADD CONSTRAINT "inv_comparative_statements_l1_vendor_id_inv_vendors_id_fk" FOREIGN KEY ("l1_vendor_id") REFERENCES "public"."inv_vendors"("id") ON DELETE no action ON UPDATE no action;--> statement-breakpoint
-ALTER TABLE "inv_department_returns" ADD CONSTRAINT "inv_department_returns_branch_id_auth_branches_id_fk" FOREIGN KEY ("branch_id") REFERENCES "public"."auth_branches"("id") ON DELETE no action ON UPDATE no action;--> statement-breakpoint
-ALTER TABLE "inv_department_returns" ADD CONSTRAINT "inv_department_returns_department_id_departments_id_fk" FOREIGN KEY ("department_id") REFERENCES "public"."departments"("id") ON DELETE no action ON UPDATE no action;--> statement-breakpoint
-ALTER TABLE "inv_department_returns" ADD CONSTRAINT "inv_department_returns_issue_note_id_inv_issue_notes_id_fk" FOREIGN KEY ("issue_note_id") REFERENCES "public"."inv_issue_notes"("id") ON DELETE no action ON UPDATE no action;--> statement-breakpoint
-ALTER TABLE "inv_disposal_notes" ADD CONSTRAINT "inv_disposal_notes_branch_id_auth_branches_id_fk" FOREIGN KEY ("branch_id") REFERENCES "public"."auth_branches"("id") ON DELETE no action ON UPDATE no action;--> statement-breakpoint
-ALTER TABLE "inv_grn_items" ADD CONSTRAINT "inv_grn_items_grn_id_inv_grn_id_fk" FOREIGN KEY ("grn_id") REFERENCES "public"."inv_grn"("id") ON DELETE no action ON UPDATE no action;--> statement-breakpoint
-ALTER TABLE "inv_grn_items" ADD CONSTRAINT "inv_grn_items_item_id_inv_items_id_fk" FOREIGN KEY ("item_id") REFERENCES "public"."inv_items"("id") ON DELETE no action ON UPDATE no action;--> statement-breakpoint
-ALTER TABLE "inv_grn" ADD CONSTRAINT "inv_grn_po_id_inv_purchase_orders_id_fk" FOREIGN KEY ("po_id") REFERENCES "public"."inv_purchase_orders"("id") ON DELETE no action ON UPDATE no action;--> statement-breakpoint
-ALTER TABLE "inv_grn" ADD CONSTRAINT "inv_grn_branch_id_auth_branches_id_fk" FOREIGN KEY ("branch_id") REFERENCES "public"."auth_branches"("id") ON DELETE no action ON UPDATE no action;--> statement-breakpoint
-ALTER TABLE "inv_grn" ADD CONSTRAINT "inv_grn_vendor_id_inv_vendors_id_fk" FOREIGN KEY ("vendor_id") REFERENCES "public"."inv_vendors"("id") ON DELETE no action ON UPDATE no action;--> statement-breakpoint
-ALTER TABLE "inv_indent_items" ADD CONSTRAINT "inv_indent_items_indent_id_inv_indents_id_fk" FOREIGN KEY ("indent_id") REFERENCES "public"."inv_indents"("id") ON DELETE no action ON UPDATE no action;--> statement-breakpoint
-ALTER TABLE "inv_indent_items" ADD CONSTRAINT "inv_indent_items_item_id_inv_items_id_fk" FOREIGN KEY ("item_id") REFERENCES "public"."inv_items"("id") ON DELETE no action ON UPDATE no action;--> statement-breakpoint
-ALTER TABLE "inv_indents" ADD CONSTRAINT "inv_indents_branch_id_auth_branches_id_fk" FOREIGN KEY ("branch_id") REFERENCES "public"."auth_branches"("id") ON DELETE no action ON UPDATE no action;--> statement-breakpoint
-ALTER TABLE "inv_indents" ADD CONSTRAINT "inv_indents_department_id_departments_id_fk" FOREIGN KEY ("department_id") REFERENCES "public"."departments"("id") ON DELETE no action ON UPDATE no action;--> statement-breakpoint
-ALTER TABLE "inv_issue_notes" ADD CONSTRAINT "inv_issue_notes_branch_id_auth_branches_id_fk" FOREIGN KEY ("branch_id") REFERENCES "public"."auth_branches"("id") ON DELETE no action ON UPDATE no action;--> statement-breakpoint
-ALTER TABLE "inv_issue_notes" ADD CONSTRAINT "inv_issue_notes_department_id_departments_id_fk" FOREIGN KEY ("department_id") REFERENCES "public"."departments"("id") ON DELETE no action ON UPDATE no action;--> statement-breakpoint
-ALTER TABLE "inv_issue_notes" ADD CONSTRAINT "inv_issue_notes_patient_id_patients_id_fk" FOREIGN KEY ("patient_id") REFERENCES "public"."patients"("id") ON DELETE no action ON UPDATE no action;--> statement-breakpoint
-ALTER TABLE "inv_itc_tracking" ADD CONSTRAINT "inv_itc_tracking_grn_id_inv_grn_id_fk" FOREIGN KEY ("grn_id") REFERENCES "public"."inv_grn"("id") ON DELETE no action ON UPDATE no action;--> statement-breakpoint
-ALTER TABLE "inv_itc_tracking" ADD CONSTRAINT "inv_itc_tracking_vendor_id_inv_vendors_id_fk" FOREIGN KEY ("vendor_id") REFERENCES "public"."inv_vendors"("id") ON DELETE no action ON UPDATE no action;--> statement-breakpoint
-ALTER TABLE "inv_itc_tracking" ADD CONSTRAINT "inv_itc_tracking_branch_id_auth_branches_id_fk" FOREIGN KEY ("branch_id") REFERENCES "public"."auth_branches"("id") ON DELETE no action ON UPDATE no action;--> statement-breakpoint
-ALTER TABLE "inv_items" ADD CONSTRAINT "inv_items_category_id_inv_categories_id_fk" FOREIGN KEY ("category_id") REFERENCES "public"."inv_categories"("id") ON DELETE no action ON UPDATE no action;--> statement-breakpoint
-ALTER TABLE "inv_items" ADD CONSTRAINT "inv_items_sub_category_id_inv_categories_id_fk" FOREIGN KEY ("sub_category_id") REFERENCES "public"."inv_categories"("id") ON DELETE no action ON UPDATE no action;--> statement-breakpoint
-ALTER TABLE "inv_notifications" ADD CONSTRAINT "inv_notifications_branch_id_auth_branches_id_fk" FOREIGN KEY ("branch_id") REFERENCES "public"."auth_branches"("id") ON DELETE no action ON UPDATE no action;--> statement-breakpoint
-ALTER TABLE "inv_po_items_hsn" ADD CONSTRAINT "inv_po_items_hsn_po_item_id_inv_po_items_id_fk" FOREIGN KEY ("po_item_id") REFERENCES "public"."inv_po_items"("id") ON DELETE no action ON UPDATE no action;--> statement-breakpoint
-ALTER TABLE "inv_po_items" ADD CONSTRAINT "inv_po_items_po_id_inv_purchase_orders_id_fk" FOREIGN KEY ("po_id") REFERENCES "public"."inv_purchase_orders"("id") ON DELETE no action ON UPDATE no action;--> statement-breakpoint
-ALTER TABLE "inv_po_items" ADD CONSTRAINT "inv_po_items_item_id_inv_items_id_fk" FOREIGN KEY ("item_id") REFERENCES "public"."inv_items"("id") ON DELETE no action ON UPDATE no action;--> statement-breakpoint
-ALTER TABLE "inv_purchase_orders" ADD CONSTRAINT "inv_purchase_orders_branch_id_auth_branches_id_fk" FOREIGN KEY ("branch_id") REFERENCES "public"."auth_branches"("id") ON DELETE no action ON UPDATE no action;--> statement-breakpoint
-ALTER TABLE "inv_purchase_orders" ADD CONSTRAINT "inv_purchase_orders_vendor_id_inv_vendors_id_fk" FOREIGN KEY ("vendor_id") REFERENCES "public"."inv_vendors"("id") ON DELETE no action ON UPDATE no action;--> statement-breakpoint
-ALTER TABLE "inv_purchase_orders" ADD CONSTRAINT "inv_purchase_orders_indent_id_inv_indents_id_fk" FOREIGN KEY ("indent_id") REFERENCES "public"."inv_indents"("id") ON DELETE no action ON UPDATE no action;--> statement-breakpoint
-ALTER TABLE "inv_qr_scan_logs" ADD CONSTRAINT "inv_qr_scan_logs_vendor_qr_batch_id_inv_vendor_qr_batches_id_fk" FOREIGN KEY ("vendor_qr_batch_id") REFERENCES "public"."inv_vendor_qr_batches"("id") ON DELETE no action ON UPDATE no action;--> statement-breakpoint
-ALTER TABLE "inv_qr_scan_logs" ADD CONSTRAINT "inv_qr_scan_logs_purchase_order_id_inv_purchase_orders_id_fk" FOREIGN KEY ("purchase_order_id") REFERENCES "public"."inv_purchase_orders"("id") ON DELETE no action ON UPDATE no action;--> statement-breakpoint
-ALTER TABLE "inv_qr_scan_logs" ADD CONSTRAINT "inv_qr_scan_logs_po_line_item_id_inv_po_items_id_fk" FOREIGN KEY ("po_line_item_id") REFERENCES "public"."inv_po_items"("id") ON DELETE no action ON UPDATE no action;--> statement-breakpoint
-ALTER TABLE "inv_qr_scan_logs" ADD CONSTRAINT "inv_qr_scan_logs_grn_id_inv_grn_id_fk" FOREIGN KEY ("grn_id") REFERENCES "public"."inv_grn"("id") ON DELETE no action ON UPDATE no action;--> statement-breakpoint
-ALTER TABLE "inv_quotation_responses" ADD CONSTRAINT "inv_quotation_responses_quotation_id_inv_quotations_id_fk" FOREIGN KEY ("quotation_id") REFERENCES "public"."inv_quotations"("id") ON DELETE no action ON UPDATE no action;--> statement-breakpoint
-ALTER TABLE "inv_quotation_responses" ADD CONSTRAINT "inv_quotation_responses_vendor_id_inv_vendors_id_fk" FOREIGN KEY ("vendor_id") REFERENCES "public"."inv_vendors"("id") ON DELETE no action ON UPDATE no action;--> statement-breakpoint
-ALTER TABLE "inv_rate_contracts" ADD CONSTRAINT "inv_rate_contracts_vendor_id_inv_vendors_id_fk" FOREIGN KEY ("vendor_id") REFERENCES "public"."inv_vendors"("id") ON DELETE no action ON UPDATE no action;--> statement-breakpoint
-ALTER TABLE "inv_rate_contracts" ADD CONSTRAINT "inv_rate_contracts_item_id_inv_items_id_fk" FOREIGN KEY ("item_id") REFERENCES "public"."inv_items"("id") ON DELETE no action ON UPDATE no action;--> statement-breakpoint
-ALTER TABLE "inv_stock_adjustments" ADD CONSTRAINT "inv_stock_adjustments_item_id_inv_items_id_fk" FOREIGN KEY ("item_id") REFERENCES "public"."inv_items"("id") ON DELETE no action ON UPDATE no action;--> statement-breakpoint
-ALTER TABLE "inv_stock_adjustments" ADD CONSTRAINT "inv_stock_adjustments_branch_id_auth_branches_id_fk" FOREIGN KEY ("branch_id") REFERENCES "public"."auth_branches"("id") ON DELETE no action ON UPDATE no action;--> statement-breakpoint
-ALTER TABLE "inv_stock_balance" ADD CONSTRAINT "inv_stock_balance_item_id_inv_items_id_fk" FOREIGN KEY ("item_id") REFERENCES "public"."inv_items"("id") ON DELETE no action ON UPDATE no action;--> statement-breakpoint
-ALTER TABLE "inv_stock_balance" ADD CONSTRAINT "inv_stock_balance_branch_id_auth_branches_id_fk" FOREIGN KEY ("branch_id") REFERENCES "public"."auth_branches"("id") ON DELETE no action ON UPDATE no action;--> statement-breakpoint
-ALTER TABLE "inv_stock_ledger" ADD CONSTRAINT "inv_stock_ledger_item_id_inv_items_id_fk" FOREIGN KEY ("item_id") REFERENCES "public"."inv_items"("id") ON DELETE no action ON UPDATE no action;--> statement-breakpoint
-ALTER TABLE "inv_stock_ledger" ADD CONSTRAINT "inv_stock_ledger_branch_id_auth_branches_id_fk" FOREIGN KEY ("branch_id") REFERENCES "public"."auth_branches"("id") ON DELETE no action ON UPDATE no action;--> statement-breakpoint
-ALTER TABLE "inv_stock_transfers" ADD CONSTRAINT "inv_stock_transfers_from_branch_id_auth_branches_id_fk" FOREIGN KEY ("from_branch_id") REFERENCES "public"."auth_branches"("id") ON DELETE no action ON UPDATE no action;--> statement-breakpoint
-ALTER TABLE "inv_stock_transfers" ADD CONSTRAINT "inv_stock_transfers_to_branch_id_auth_branches_id_fk" FOREIGN KEY ("to_branch_id") REFERENCES "public"."auth_branches"("id") ON DELETE no action ON UPDATE no action;--> statement-breakpoint
-ALTER TABLE "inv_vendor_dispatch_notes" ADD CONSTRAINT "inv_vendor_dispatch_notes_vendor_id_inv_vendors_id_fk" FOREIGN KEY ("vendor_id") REFERENCES "public"."inv_vendors"("id") ON DELETE no action ON UPDATE no action;--> statement-breakpoint
-ALTER TABLE "inv_vendor_dispatch_notes" ADD CONSTRAINT "inv_vendor_dispatch_notes_purchase_order_id_inv_purchase_orders_id_fk" FOREIGN KEY ("purchase_order_id") REFERENCES "public"."inv_purchase_orders"("id") ON DELETE no action ON UPDATE no action;--> statement-breakpoint
-ALTER TABLE "inv_vendor_items" ADD CONSTRAINT "inv_vendor_items_vendor_id_inv_vendors_id_fk" FOREIGN KEY ("vendor_id") REFERENCES "public"."inv_vendors"("id") ON DELETE no action ON UPDATE no action;--> statement-breakpoint
-ALTER TABLE "inv_vendor_items" ADD CONSTRAINT "inv_vendor_items_item_id_inv_items_id_fk" FOREIGN KEY ("item_id") REFERENCES "public"."inv_items"("id") ON DELETE no action ON UPDATE no action;--> statement-breakpoint
-ALTER TABLE "inv_vendor_performance" ADD CONSTRAINT "inv_vendor_performance_vendor_id_inv_vendors_id_fk" FOREIGN KEY ("vendor_id") REFERENCES "public"."inv_vendors"("id") ON DELETE no action ON UPDATE no action;--> statement-breakpoint
-ALTER TABLE "inv_vendor_portal_users" ADD CONSTRAINT "inv_vendor_portal_users_vendor_id_inv_vendors_id_fk" FOREIGN KEY ("vendor_id") REFERENCES "public"."inv_vendors"("id") ON DELETE no action ON UPDATE no action;--> statement-breakpoint
-ALTER TABLE "inv_vendor_qr_batches" ADD CONSTRAINT "inv_vendor_qr_batches_purchase_order_id_inv_purchase_orders_id_fk" FOREIGN KEY ("purchase_order_id") REFERENCES "public"."inv_purchase_orders"("id") ON DELETE no action ON UPDATE no action;--> statement-breakpoint
-ALTER TABLE "inv_vendor_qr_batches" ADD CONSTRAINT "inv_vendor_qr_batches_po_line_item_id_inv_po_items_id_fk" FOREIGN KEY ("po_line_item_id") REFERENCES "public"."inv_po_items"("id") ON DELETE no action ON UPDATE no action;--> statement-breakpoint
-ALTER TABLE "inv_vendor_qr_batches" ADD CONSTRAINT "inv_vendor_qr_batches_vendor_id_inv_vendors_id_fk" FOREIGN KEY ("vendor_id") REFERENCES "public"."inv_vendors"("id") ON DELETE no action ON UPDATE no action;--> statement-breakpoint
-ALTER TABLE "inv_vendor_qr_batches" ADD CONSTRAINT "inv_vendor_qr_batches_vendor_portal_user_id_inv_vendor_portal_users_id_fk" FOREIGN KEY ("vendor_portal_user_id") REFERENCES "public"."inv_vendor_portal_users"("id") ON DELETE no action ON UPDATE no action;--> statement-breakpoint
-ALTER TABLE "inv_vendor_qr_batches" ADD CONSTRAINT "inv_vendor_qr_batches_qr_template_id_inv_qr_templates_id_fk" FOREIGN KEY ("qr_template_id") REFERENCES "public"."inv_qr_templates"("id") ON DELETE no action ON UPDATE no action;--> statement-breakpoint
-ALTER TABLE "narcotic_register" ADD CONSTRAINT "narcotic_register_item_id_inv_items_id_fk" FOREIGN KEY ("item_id") REFERENCES "public"."inv_items"("id") ON DELETE no action ON UPDATE no action;--> statement-breakpoint
-ALTER TABLE "narcotic_register" ADD CONSTRAINT "narcotic_register_branch_id_auth_branches_id_fk" FOREIGN KEY ("branch_id") REFERENCES "public"."auth_branches"("id") ON DELETE no action ON UPDATE no action;--> statement-breakpoint
-ALTER TABLE "narcotic_register" ADD CONSTRAINT "narcotic_register_patient_ref_id_patients_id_fk" FOREIGN KEY ("patient_ref_id") REFERENCES "public"."patients"("id") ON DELETE no action ON UPDATE no action;--> statement-breakpoint
-ALTER TABLE "narcotic_stock_reconciliation" ADD CONSTRAINT "narcotic_stock_reconciliation_item_id_inv_items_id_fk" FOREIGN KEY ("item_id") REFERENCES "public"."inv_items"("id") ON DELETE no action ON UPDATE no action;--> statement-breakpoint
-ALTER TABLE "narcotic_stock_reconciliation" ADD CONSTRAINT "narcotic_stock_reconciliation_branch_id_auth_branches_id_fk" FOREIGN KEY ("branch_id") REFERENCES "public"."auth_branches"("id") ON DELETE no action ON UPDATE no action;--> statement-breakpoint
-ALTER TABLE "narcotic_variance_alerts" ADD CONSTRAINT "narcotic_variance_alerts_reconciliation_id_narcotic_stock_reconciliation_id_fk" FOREIGN KEY ("reconciliation_id") REFERENCES "public"."narcotic_stock_reconciliation"("id") ON DELETE no action ON UPDATE no action;--> statement-breakpoint
-ALTER TABLE "narcotic_variance_alerts" ADD CONSTRAINT "narcotic_variance_alerts_item_id_inv_items_id_fk" FOREIGN KEY ("item_id") REFERENCES "public"."inv_items"("id") ON DELETE no action ON UPDATE no action;--> statement-breakpoint
-ALTER TABLE "narcotic_variance_alerts" ADD CONSTRAINT "narcotic_variance_alerts_branch_id_auth_branches_id_fk" FOREIGN KEY ("branch_id") REFERENCES "public"."auth_branches"("id") ON DELETE no action ON UPDATE no action;--> statement-breakpoint
-ALTER TABLE "auth_branch_entity_links" ADD CONSTRAINT "auth_branch_entity_links_org_id_auth_organizations_id_fk" FOREIGN KEY ("org_id") REFERENCES "public"."auth_organizations"("id") ON DELETE no action ON UPDATE no action;--> statement-breakpoint
-ALTER TABLE "auth_branch_entity_links" ADD CONSTRAINT "auth_branch_entity_links_branch_id_auth_branches_id_fk" FOREIGN KEY ("branch_id") REFERENCES "public"."auth_branches"("id") ON DELETE no action ON UPDATE no action;--> statement-breakpoint
-ALTER TABLE "auth_branch_entity_links" ADD CONSTRAINT "auth_branch_entity_links_entity_id_auth_entities_id_fk" FOREIGN KEY ("entity_id") REFERENCES "public"."auth_entities"("id") ON DELETE no action ON UPDATE no action;--> statement-breakpoint
-ALTER TABLE "auth_branches" ADD CONSTRAINT "auth_branches_org_id_auth_organizations_id_fk" FOREIGN KEY ("org_id") REFERENCES "public"."auth_organizations"("id") ON DELETE no action ON UPDATE no action;--> statement-breakpoint
-ALTER TABLE "auth_branches" ADD CONSTRAINT "auth_branches_city_id_geo_cities_id_fk" FOREIGN KEY ("city_id") REFERENCES "public"."geo_cities"("id") ON DELETE no action ON UPDATE no action;--> statement-breakpoint
-ALTER TABLE "auth_entities" ADD CONSTRAINT "auth_entities_org_id_auth_organizations_id_fk" FOREIGN KEY ("org_id") REFERENCES "public"."auth_organizations"("id") ON DELETE no action ON UPDATE no action;--> statement-breakpoint
-ALTER TABLE "auth_refresh_tokens" ADD CONSTRAINT "auth_refresh_tokens_user_id_auth_users_id_fk" FOREIGN KEY ("user_id") REFERENCES "public"."auth_users"("id") ON DELETE no action ON UPDATE no action;--> statement-breakpoint
-ALTER TABLE "auth_sessions" ADD CONSTRAINT "auth_sessions_user_id_auth_users_id_fk" FOREIGN KEY ("user_id") REFERENCES "public"."auth_users"("id") ON DELETE no action ON UPDATE no action;--> statement-breakpoint
-ALTER TABLE "auth_sessions" ADD CONSTRAINT "auth_sessions_branch_id_auth_branches_id_fk" FOREIGN KEY ("branch_id") REFERENCES "public"."auth_branches"("id") ON DELETE no action ON UPDATE no action;--> statement-breakpoint
-ALTER TABLE "auth_user_entity_roles" ADD CONSTRAINT "auth_user_entity_roles_user_id_auth_users_id_fk" FOREIGN KEY ("user_id") REFERENCES "public"."auth_users"("id") ON DELETE no action ON UPDATE no action;--> statement-breakpoint
-ALTER TABLE "auth_user_entity_roles" ADD CONSTRAINT "auth_user_entity_roles_entity_id_auth_entities_id_fk" FOREIGN KEY ("entity_id") REFERENCES "public"."auth_entities"("id") ON DELETE no action ON UPDATE no action;--> statement-breakpoint
-ALTER TABLE "auth_users" ADD CONSTRAINT "auth_users_org_id_auth_organizations_id_fk" FOREIGN KEY ("org_id") REFERENCES "public"."auth_organizations"("id") ON DELETE no action ON UPDATE no action;--> statement-breakpoint
-ALTER TABLE "auth_users" ADD CONSTRAINT "auth_users_branch_id_auth_branches_id_fk" FOREIGN KEY ("branch_id") REFERENCES "public"."auth_branches"("id") ON DELETE no action ON UPDATE no action;--> statement-breakpoint
-ALTER TABLE "geo_cities" ADD CONSTRAINT "geo_cities_state_id_geo_states_id_fk" FOREIGN KEY ("state_id") REFERENCES "public"."geo_states"("id") ON DELETE no action ON UPDATE no action;--> statement-breakpoint
-ALTER TABLE "geo_countries" ADD CONSTRAINT "geo_countries_continent_id_geo_continents_id_fk" FOREIGN KEY ("continent_id") REFERENCES "public"."geo_continents"("id") ON DELETE no action ON UPDATE no action;--> statement-breakpoint
-ALTER TABLE "geo_states" ADD CONSTRAINT "geo_states_country_id_geo_countries_id_fk" FOREIGN KEY ("country_id") REFERENCES "public"."geo_countries"("id") ON DELETE no action ON UPDATE no action;--> statement-breakpoint
-ALTER TABLE "medication_administration_records" ADD CONSTRAINT "medication_administration_records_schedule_id_udd_administration_schedule_id_fk" FOREIGN KEY ("schedule_id") REFERENCES "public"."udd_administration_schedule"("id") ON DELETE no action ON UPDATE no action;--> statement-breakpoint
-ALTER TABLE "medication_administration_records" ADD CONSTRAINT "medication_administration_records_order_id_udd_medication_orders_id_fk" FOREIGN KEY ("order_id") REFERENCES "public"."udd_medication_orders"("id") ON DELETE no action ON UPDATE no action;--> statement-breakpoint
-ALTER TABLE "medication_administration_records" ADD CONSTRAINT "medication_administration_records_admission_id_ipd_admissions_id_fk" FOREIGN KEY ("admission_id") REFERENCES "public"."ipd_admissions"("id") ON DELETE no action ON UPDATE no action;--> statement-breakpoint
-ALTER TABLE "medication_administration_records" ADD CONSTRAINT "medication_administration_records_patient_id_patients_id_fk" FOREIGN KEY ("patient_id") REFERENCES "public"."patients"("id") ON DELETE no action ON UPDATE no action;--> statement-breakpoint
-ALTER TABLE "medication_administration_records" ADD CONSTRAINT "medication_administration_records_administered_by_id_auth_users_id_fk" FOREIGN KEY ("administered_by_id") REFERENCES "public"."auth_users"("id") ON DELETE no action ON UPDATE no action;--> statement-breakpoint
-ALTER TABLE "medication_administration_records" ADD CONSTRAINT "medication_administration_records_witnessed_by_id_auth_users_id_fk" FOREIGN KEY ("witnessed_by_id") REFERENCES "public"."auth_users"("id") ON DELETE no action ON UPDATE no action;--> statement-breakpoint
-ALTER TABLE "opened_multidose_vials" ADD CONSTRAINT "opened_multidose_vials_drug_id_drug_master_id_fk" FOREIGN KEY ("drug_id") REFERENCES "public"."drug_master"("id") ON DELETE no action ON UPDATE no action;--> statement-breakpoint
-ALTER TABLE "opened_multidose_vials" ADD CONSTRAINT "opened_multidose_vials_opened_by_id_auth_users_id_fk" FOREIGN KEY ("opened_by_id") REFERENCES "public"."auth_users"("id") ON DELETE no action ON UPDATE no action;--> statement-breakpoint
-ALTER TABLE "opened_multidose_vials" ADD CONSTRAINT "opened_multidose_vials_linked_patient_id_patients_id_fk" FOREIGN KEY ("linked_patient_id") REFERENCES "public"."patients"("id") ON DELETE no action ON UPDATE no action;--> statement-breakpoint
-ALTER TABLE "opened_multidose_vials" ADD CONSTRAINT "opened_multidose_vials_discarded_by_id_auth_users_id_fk" FOREIGN KEY ("discarded_by_id") REFERENCES "public"."auth_users"("id") ON DELETE no action ON UPDATE no action;--> statement-breakpoint
-ALTER TABLE "udd_administration_schedule" ADD CONSTRAINT "udd_administration_schedule_order_id_udd_medication_orders_id_fk" FOREIGN KEY ("order_id") REFERENCES "public"."udd_medication_orders"("id") ON DELETE no action ON UPDATE no action;--> statement-breakpoint
-ALTER TABLE "udd_administration_schedule" ADD CONSTRAINT "udd_administration_schedule_admission_id_ipd_admissions_id_fk" FOREIGN KEY ("admission_id") REFERENCES "public"."ipd_admissions"("id") ON DELETE no action ON UPDATE no action;--> statement-breakpoint
-ALTER TABLE "udd_administration_schedule" ADD CONSTRAINT "udd_administration_schedule_patient_id_patients_id_fk" FOREIGN KEY ("patient_id") REFERENCES "public"."patients"("id") ON DELETE no action ON UPDATE no action;--> statement-breakpoint
-ALTER TABLE "udd_cart_fill_items" ADD CONSTRAINT "udd_cart_fill_items_cart_fill_id_udd_cart_fills_id_fk" FOREIGN KEY ("cart_fill_id") REFERENCES "public"."udd_cart_fills"("id") ON DELETE no action ON UPDATE no action;--> statement-breakpoint
-ALTER TABLE "udd_cart_fill_items" ADD CONSTRAINT "udd_cart_fill_items_schedule_id_udd_administration_schedule_id_fk" FOREIGN KEY ("schedule_id") REFERENCES "public"."udd_administration_schedule"("id") ON DELETE no action ON UPDATE no action;--> statement-breakpoint
-ALTER TABLE "udd_cart_fill_items" ADD CONSTRAINT "udd_cart_fill_items_order_id_udd_medication_orders_id_fk" FOREIGN KEY ("order_id") REFERENCES "public"."udd_medication_orders"("id") ON DELETE no action ON UPDATE no action;--> statement-breakpoint
-ALTER TABLE "udd_cart_fill_items" ADD CONSTRAINT "udd_cart_fill_items_patient_id_patients_id_fk" FOREIGN KEY ("patient_id") REFERENCES "public"."patients"("id") ON DELETE no action ON UPDATE no action;--> statement-breakpoint
-ALTER TABLE "udd_cart_fill_items" ADD CONSTRAINT "udd_cart_fill_items_admission_id_ipd_admissions_id_fk" FOREIGN KEY ("admission_id") REFERENCES "public"."ipd_admissions"("id") ON DELETE no action ON UPDATE no action;--> statement-breakpoint
-ALTER TABLE "udd_cart_fill_items" ADD CONSTRAINT "udd_cart_fill_items_packed_by_id_auth_users_id_fk" FOREIGN KEY ("packed_by_id") REFERENCES "public"."auth_users"("id") ON DELETE no action ON UPDATE no action;--> statement-breakpoint
-ALTER TABLE "udd_cart_fills" ADD CONSTRAINT "udd_cart_fills_ward_id_wards_id_fk" FOREIGN KEY ("ward_id") REFERENCES "public"."wards"("id") ON DELETE no action ON UPDATE no action;--> statement-breakpoint
-ALTER TABLE "udd_cart_fills" ADD CONSTRAINT "udd_cart_fills_generated_by_id_auth_users_id_fk" FOREIGN KEY ("generated_by_id") REFERENCES "public"."auth_users"("id") ON DELETE no action ON UPDATE no action;--> statement-breakpoint
-ALTER TABLE "udd_cart_fills" ADD CONSTRAINT "udd_cart_fills_verified_by_id_auth_users_id_fk" FOREIGN KEY ("verified_by_id") REFERENCES "public"."auth_users"("id") ON DELETE no action ON UPDATE no action;--> statement-breakpoint
-ALTER TABLE "udd_cart_fills" ADD CONSTRAINT "udd_cart_fills_second_verified_by_id_auth_users_id_fk" FOREIGN KEY ("second_verified_by_id") REFERENCES "public"."auth_users"("id") ON DELETE no action ON UPDATE no action;--> statement-breakpoint
-ALTER TABLE "udd_medication_orders" ADD CONSTRAINT "udd_medication_orders_admission_id_ipd_admissions_id_fk" FOREIGN KEY ("admission_id") REFERENCES "public"."ipd_admissions"("id") ON DELETE no action ON UPDATE no action;--> statement-breakpoint
-ALTER TABLE "udd_medication_orders" ADD CONSTRAINT "udd_medication_orders_patient_id_patients_id_fk" FOREIGN KEY ("patient_id") REFERENCES "public"."patients"("id") ON DELETE no action ON UPDATE no action;--> statement-breakpoint
-ALTER TABLE "udd_medication_orders" ADD CONSTRAINT "udd_medication_orders_drug_id_drug_master_id_fk" FOREIGN KEY ("drug_id") REFERENCES "public"."drug_master"("id") ON DELETE no action ON UPDATE no action;--> statement-breakpoint
-ALTER TABLE "udd_medication_orders" ADD CONSTRAINT "udd_medication_orders_ordered_by_id_auth_users_id_fk" FOREIGN KEY ("ordered_by_id") REFERENCES "public"."auth_users"("id") ON DELETE no action ON UPDATE no action;--> statement-breakpoint
-ALTER TABLE "udd_medication_orders" ADD CONSTRAINT "udd_medication_orders_activated_by_id_auth_users_id_fk" FOREIGN KEY ("activated_by_id") REFERENCES "public"."auth_users"("id") ON DELETE no action ON UPDATE no action;--> statement-breakpoint
-ALTER TABLE "udd_prn_requests" ADD CONSTRAINT "udd_prn_requests_order_id_udd_medication_orders_id_fk" FOREIGN KEY ("order_id") REFERENCES "public"."udd_medication_orders"("id") ON DELETE no action ON UPDATE no action;--> statement-breakpoint
-ALTER TABLE "udd_prn_requests" ADD CONSTRAINT "udd_prn_requests_admission_id_ipd_admissions_id_fk" FOREIGN KEY ("admission_id") REFERENCES "public"."ipd_admissions"("id") ON DELETE no action ON UPDATE no action;--> statement-breakpoint
-ALTER TABLE "udd_prn_requests" ADD CONSTRAINT "udd_prn_requests_patient_id_patients_id_fk" FOREIGN KEY ("patient_id") REFERENCES "public"."patients"("id") ON DELETE no action ON UPDATE no action;--> statement-breakpoint
-ALTER TABLE "udd_prn_requests" ADD CONSTRAINT "udd_prn_requests_requested_by_id_auth_users_id_fk" FOREIGN KEY ("requested_by_id") REFERENCES "public"."auth_users"("id") ON DELETE no action ON UPDATE no action;--> statement-breakpoint
-ALTER TABLE "udd_prn_requests" ADD CONSTRAINT "udd_prn_requests_reviewed_by_id_auth_users_id_fk" FOREIGN KEY ("reviewed_by_id") REFERENCES "public"."auth_users"("id") ON DELETE no action ON UPDATE no action;--> statement-breakpoint
-ALTER TABLE "udd_prn_requests" ADD CONSTRAINT "udd_prn_requests_dispensed_by_id_auth_users_id_fk" FOREIGN KEY ("dispensed_by_id") REFERENCES "public"."auth_users"("id") ON DELETE no action ON UPDATE no action;--> statement-breakpoint
-ALTER TABLE "vial_usage_log" ADD CONSTRAINT "vial_usage_log_vial_id_opened_multidose_vials_id_fk" FOREIGN KEY ("vial_id") REFERENCES "public"."opened_multidose_vials"("id") ON DELETE no action ON UPDATE no action;--> statement-breakpoint
-ALTER TABLE "vial_usage_log" ADD CONSTRAINT "vial_usage_log_patient_id_patients_id_fk" FOREIGN KEY ("patient_id") REFERENCES "public"."patients"("id") ON DELETE no action ON UPDATE no action;--> statement-breakpoint
-ALTER TABLE "vial_usage_log" ADD CONSTRAINT "vial_usage_log_withdrawn_by_id_auth_users_id_fk" FOREIGN KEY ("withdrawn_by_id") REFERENCES "public"."auth_users"("id") ON DELETE no action ON UPDATE no action;--> statement-breakpoint
-ALTER TABLE "home_medications" ADD CONSTRAINT "home_medications_reconciliation_id_medication_reconciliations_id_fk" FOREIGN KEY ("reconciliation_id") REFERENCES "public"."medication_reconciliations"("id") ON DELETE no action ON UPDATE no action;--> statement-breakpoint
-ALTER TABLE "home_medications" ADD CONSTRAINT "home_medications_patient_id_patients_id_fk" FOREIGN KEY ("patient_id") REFERENCES "public"."patients"("id") ON DELETE no action ON UPDATE no action;--> statement-breakpoint
-ALTER TABLE "medication_reconciliations" ADD CONSTRAINT "medication_reconciliations_admission_id_ipd_admissions_id_fk" FOREIGN KEY ("admission_id") REFERENCES "public"."ipd_admissions"("id") ON DELETE no action ON UPDATE no action;--> statement-breakpoint
-ALTER TABLE "medication_reconciliations" ADD CONSTRAINT "medication_reconciliations_patient_id_patients_id_fk" FOREIGN KEY ("patient_id") REFERENCES "public"."patients"("id") ON DELETE no action ON UPDATE no action;--> statement-breakpoint
-ALTER TABLE "medication_reconciliations" ADD CONSTRAINT "medication_reconciliations_pharmacist_id_auth_users_id_fk" FOREIGN KEY ("pharmacist_id") REFERENCES "public"."auth_users"("id") ON DELETE no action ON UPDATE no action;--> statement-breakpoint
-ALTER TABLE "medication_reconciliations" ADD CONSTRAINT "medication_reconciliations_doctor_id_auth_users_id_fk" FOREIGN KEY ("doctor_id") REFERENCES "public"."auth_users"("id") ON DELETE no action ON UPDATE no action;--> statement-breakpoint
-ALTER TABLE "reconciliation_discrepancies" ADD CONSTRAINT "reconciliation_discrepancies_reconciliation_id_medication_reconciliations_id_fk" FOREIGN KEY ("reconciliation_id") REFERENCES "public"."medication_reconciliations"("id") ON DELETE no action ON UPDATE no action;--> statement-breakpoint
-ALTER TABLE "reconciliation_discrepancies" ADD CONSTRAINT "reconciliation_discrepancies_home_medication_id_home_medications_id_fk" FOREIGN KEY ("home_medication_id") REFERENCES "public"."home_medications"("id") ON DELETE no action ON UPDATE no action;--> statement-breakpoint
-ALTER TABLE "bill_non_payables" ADD CONSTRAINT "bill_non_payables_bill_id_insurance_bills_id_fk" FOREIGN KEY ("bill_id") REFERENCES "public"."insurance_bills"("id") ON DELETE no action ON UPDATE no action;--> statement-breakpoint
-ALTER TABLE "bill_non_payables" ADD CONSTRAINT "bill_non_payables_bill_item_id_insurance_bill_items_id_fk" FOREIGN KEY ("bill_item_id") REFERENCES "public"."insurance_bill_items"("id") ON DELETE no action ON UPDATE no action;--> statement-breakpoint
-ALTER TABLE "bill_non_payables" ADD CONSTRAINT "bill_non_payables_branch_id_auth_branches_id_fk" FOREIGN KEY ("branch_id") REFERENCES "public"."auth_branches"("id") ON DELETE no action ON UPDATE no action;--> statement-breakpoint
-ALTER TABLE "insurance_bill_items" ADD CONSTRAINT "insurance_bill_items_bill_id_insurance_bills_id_fk" FOREIGN KEY ("bill_id") REFERENCES "public"."insurance_bills"("id") ON DELETE no action ON UPDATE no action;--> statement-breakpoint
-ALTER TABLE "insurance_bills" ADD CONSTRAINT "insurance_bills_admission_id_ipd_admissions_id_fk" FOREIGN KEY ("admission_id") REFERENCES "public"."ipd_admissions"("id") ON DELETE no action ON UPDATE no action;--> statement-breakpoint
-ALTER TABLE "insurance_bills" ADD CONSTRAINT "insurance_bills_patient_id_patients_id_fk" FOREIGN KEY ("patient_id") REFERENCES "public"."patients"("id") ON DELETE no action ON UPDATE no action;--> statement-breakpoint
-ALTER TABLE "insurance_bills" ADD CONSTRAINT "insurance_bills_branch_id_auth_branches_id_fk" FOREIGN KEY ("branch_id") REFERENCES "public"."auth_branches"("id") ON DELETE no action ON UPDATE no action;--> statement-breakpoint
-ALTER TABLE "package_billing_groups" ADD CONSTRAINT "package_billing_groups_bill_id_insurance_bills_id_fk" FOREIGN KEY ("bill_id") REFERENCES "public"."insurance_bills"("id") ON DELETE no action ON UPDATE no action;--> statement-breakpoint
-ALTER TABLE "preauth_approvals" ADD CONSTRAINT "preauth_approvals_preauth_id_preauth_requests_id_fk" FOREIGN KEY ("preauth_id") REFERENCES "public"."preauth_requests"("id") ON DELETE no action ON UPDATE no action;--> statement-breakpoint
-ALTER TABLE "preauth_documents" ADD CONSTRAINT "preauth_documents_preauth_id_preauth_requests_id_fk" FOREIGN KEY ("preauth_id") REFERENCES "public"."preauth_requests"("id") ON DELETE no action ON UPDATE no action;--> statement-breakpoint
-ALTER TABLE "preauth_queries" ADD CONSTRAINT "preauth_queries_preauth_id_preauth_requests_id_fk" FOREIGN KEY ("preauth_id") REFERENCES "public"."preauth_requests"("id") ON DELETE no action ON UPDATE no action;--> statement-breakpoint
-ALTER TABLE "preauth_requests" ADD CONSTRAINT "preauth_requests_admission_id_ipd_admissions_id_fk" FOREIGN KEY ("admission_id") REFERENCES "public"."ipd_admissions"("id") ON DELETE no action ON UPDATE no action;--> statement-breakpoint
-ALTER TABLE "preauth_requests" ADD CONSTRAINT "preauth_requests_patient_id_patients_id_fk" FOREIGN KEY ("patient_id") REFERENCES "public"."patients"("id") ON DELETE no action ON UPDATE no action;--> statement-breakpoint
-ALTER TABLE "preauth_requests" ADD CONSTRAINT "preauth_requests_doctor_id_doctors_id_fk" FOREIGN KEY ("doctor_id") REFERENCES "public"."doctors"("id") ON DELETE no action ON UPDATE no action;--> statement-breakpoint
-ALTER TABLE "preauth_requests" ADD CONSTRAINT "preauth_requests_branch_id_auth_branches_id_fk" FOREIGN KEY ("branch_id") REFERENCES "public"."auth_branches"("id") ON DELETE no action ON UPDATE no action;--> statement-breakpoint
-ALTER TABLE "cghs_transactions" ADD CONSTRAINT "cghs_transactions_branch_id_auth_branches_id_fk" FOREIGN KEY ("branch_id") REFERENCES "public"."auth_branches"("id") ON DELETE no action ON UPDATE no action;--> statement-breakpoint
-ALTER TABLE "cghs_transactions" ADD CONSTRAINT "cghs_transactions_patient_id_patients_id_fk" FOREIGN KEY ("patient_id") REFERENCES "public"."patients"("id") ON DELETE no action ON UPDATE no action;--> statement-breakpoint
-ALTER TABLE "cghs_transactions" ADD CONSTRAINT "cghs_transactions_admission_id_ipd_admissions_id_fk" FOREIGN KEY ("admission_id") REFERENCES "public"."ipd_admissions"("id") ON DELETE no action ON UPDATE no action;--> statement-breakpoint
-ALTER TABLE "cghs_transactions" ADD CONSTRAINT "cghs_transactions_scheme_id_government_schemes_id_fk" FOREIGN KEY ("scheme_id") REFERENCES "public"."government_schemes"("id") ON DELETE no action ON UPDATE no action;--> statement-breakpoint
-ALTER TABLE "echs_transactions" ADD CONSTRAINT "echs_transactions_branch_id_auth_branches_id_fk" FOREIGN KEY ("branch_id") REFERENCES "public"."auth_branches"("id") ON DELETE no action ON UPDATE no action;--> statement-breakpoint
-ALTER TABLE "echs_transactions" ADD CONSTRAINT "echs_transactions_patient_id_patients_id_fk" FOREIGN KEY ("patient_id") REFERENCES "public"."patients"("id") ON DELETE no action ON UPDATE no action;--> statement-breakpoint
-ALTER TABLE "echs_transactions" ADD CONSTRAINT "echs_transactions_admission_id_ipd_admissions_id_fk" FOREIGN KEY ("admission_id") REFERENCES "public"."ipd_admissions"("id") ON DELETE no action ON UPDATE no action;--> statement-breakpoint
-ALTER TABLE "echs_transactions" ADD CONSTRAINT "echs_transactions_scheme_id_government_schemes_id_fk" FOREIGN KEY ("scheme_id") REFERENCES "public"."government_schemes"("id") ON DELETE no action ON UPDATE no action;--> statement-breakpoint
-ALTER TABLE "pmjay_transactions" ADD CONSTRAINT "pmjay_transactions_branch_id_auth_branches_id_fk" FOREIGN KEY ("branch_id") REFERENCES "public"."auth_branches"("id") ON DELETE no action ON UPDATE no action;--> statement-breakpoint
-ALTER TABLE "pmjay_transactions" ADD CONSTRAINT "pmjay_transactions_patient_id_patients_id_fk" FOREIGN KEY ("patient_id") REFERENCES "public"."patients"("id") ON DELETE no action ON UPDATE no action;--> statement-breakpoint
-ALTER TABLE "pmjay_transactions" ADD CONSTRAINT "pmjay_transactions_admission_id_ipd_admissions_id_fk" FOREIGN KEY ("admission_id") REFERENCES "public"."ipd_admissions"("id") ON DELETE no action ON UPDATE no action;--> statement-breakpoint
-ALTER TABLE "pmjay_transactions" ADD CONSTRAINT "pmjay_transactions_scheme_id_government_schemes_id_fk" FOREIGN KEY ("scheme_id") REFERENCES "public"."government_schemes"("id") ON DELETE no action ON UPDATE no action;--> statement-breakpoint
-ALTER TABLE "state_scheme_transactions" ADD CONSTRAINT "state_scheme_transactions_patient_id_patients_id_fk" FOREIGN KEY ("patient_id") REFERENCES "public"."patients"("id") ON DELETE no action ON UPDATE no action;--> statement-breakpoint
-ALTER TABLE "state_scheme_transactions" ADD CONSTRAINT "state_scheme_transactions_admission_id_ipd_admissions_id_fk" FOREIGN KEY ("admission_id") REFERENCES "public"."ipd_admissions"("id") ON DELETE no action ON UPDATE no action;--> statement-breakpoint
-ALTER TABLE "state_scheme_transactions" ADD CONSTRAINT "state_scheme_transactions_scheme_id_government_schemes_id_fk" FOREIGN KEY ("scheme_id") REFERENCES "public"."government_schemes"("id") ON DELETE no action ON UPDATE no action;--> statement-breakpoint
-ALTER TABLE "audit_trail_tpa" ADD CONSTRAINT "audit_trail_tpa_branch_id_auth_branches_id_fk" FOREIGN KEY ("branch_id") REFERENCES "public"."auth_branches"("id") ON DELETE no action ON UPDATE no action;--> statement-breakpoint
-ALTER TABLE "audit_trail_tpa" ADD CONSTRAINT "audit_trail_tpa_bill_id_insurance_bills_id_fk" FOREIGN KEY ("bill_id") REFERENCES "public"."insurance_bills"("id") ON DELETE no action ON UPDATE no action;--> statement-breakpoint
-ALTER TABLE "audit_trail_tpa" ADD CONSTRAINT "audit_trail_tpa_preauth_id_preauth_requests_id_fk" FOREIGN KEY ("preauth_id") REFERENCES "public"."preauth_requests"("id") ON DELETE no action ON UPDATE no action;--> statement-breakpoint
-ALTER TABLE "audit_trail_tpa" ADD CONSTRAINT "audit_trail_tpa_admission_id_ipd_admissions_id_fk" FOREIGN KEY ("admission_id") REFERENCES "public"."ipd_admissions"("id") ON DELETE no action ON UPDATE no action;--> statement-breakpoint
-ALTER TABLE "audit_trail_tpa" ADD CONSTRAINT "audit_trail_tpa_patient_id_patients_id_fk" FOREIGN KEY ("patient_id") REFERENCES "public"."patients"("id") ON DELETE no action ON UPDATE no action;--> statement-breakpoint
-ALTER TABLE "audit_trail_tpa" ADD CONSTRAINT "audit_trail_tpa_user_id_auth_users_id_fk" FOREIGN KEY ("user_id") REFERENCES "public"."auth_users"("id") ON DELETE no action ON UPDATE no action;--> statement-breakpoint
-ALTER TABLE "bill_amendments" ADD CONSTRAINT "bill_amendments_branch_id_auth_branches_id_fk" FOREIGN KEY ("branch_id") REFERENCES "public"."auth_branches"("id") ON DELETE no action ON UPDATE no action;--> statement-breakpoint
-ALTER TABLE "bill_amendments" ADD CONSTRAINT "bill_amendments_bill_id_insurance_bills_id_fk" FOREIGN KEY ("bill_id") REFERENCES "public"."insurance_bills"("id") ON DELETE no action ON UPDATE no action;--> statement-breakpoint
-ALTER TABLE "bill_amendments" ADD CONSTRAINT "bill_amendments_requested_by_auth_users_id_fk" FOREIGN KEY ("requested_by") REFERENCES "public"."auth_users"("id") ON DELETE no action ON UPDATE no action;--> statement-breakpoint
-ALTER TABLE "bill_amendments" ADD CONSTRAINT "bill_amendments_approved_by_auth_users_id_fk" FOREIGN KEY ("approved_by") REFERENCES "public"."auth_users"("id") ON DELETE no action ON UPDATE no action;--> statement-breakpoint
-ALTER TABLE "bill_amendments" ADD CONSTRAINT "bill_amendments_rejected_by_auth_users_id_fk" FOREIGN KEY ("rejected_by") REFERENCES "public"."auth_users"("id") ON DELETE no action ON UPDATE no action;--> statement-breakpoint
-ALTER TABLE "fraud_alerts" ADD CONSTRAINT "fraud_alerts_branch_id_auth_branches_id_fk" FOREIGN KEY ("branch_id") REFERENCES "public"."auth_branches"("id") ON DELETE no action ON UPDATE no action;--> statement-breakpoint
-ALTER TABLE "fraud_alerts" ADD CONSTRAINT "fraud_alerts_bill_id_insurance_bills_id_fk" FOREIGN KEY ("bill_id") REFERENCES "public"."insurance_bills"("id") ON DELETE no action ON UPDATE no action;--> statement-breakpoint
-ALTER TABLE "fraud_alerts" ADD CONSTRAINT "fraud_alerts_preauth_id_preauth_requests_id_fk" FOREIGN KEY ("preauth_id") REFERENCES "public"."preauth_requests"("id") ON DELETE no action ON UPDATE no action;--> statement-breakpoint
-ALTER TABLE "fraud_alerts" ADD CONSTRAINT "fraud_alerts_admission_id_ipd_admissions_id_fk" FOREIGN KEY ("admission_id") REFERENCES "public"."ipd_admissions"("id") ON DELETE no action ON UPDATE no action;--> statement-breakpoint
-ALTER TABLE "fraud_alerts" ADD CONSTRAINT "fraud_alerts_patient_id_patients_id_fk" FOREIGN KEY ("patient_id") REFERENCES "public"."patients"("id") ON DELETE no action ON UPDATE no action;--> statement-breakpoint
-ALTER TABLE "fraud_alerts" ADD CONSTRAINT "fraud_alerts_assigned_to_auth_users_id_fk" FOREIGN KEY ("assigned_to") REFERENCES "public"."auth_users"("id") ON DELETE no action ON UPDATE no action;--> statement-breakpoint
-ALTER TABLE "fraud_alerts" ADD CONSTRAINT "fraud_alerts_resolved_by_auth_users_id_fk" FOREIGN KEY ("resolved_by") REFERENCES "public"."auth_users"("id") ON DELETE no action ON UPDATE no action;--> statement-breakpoint
-ALTER TABLE "fraud_alerts" ADD CONSTRAINT "fraud_alerts_reported_by_auth_users_id_fk" FOREIGN KEY ("reported_by") REFERENCES "public"."auth_users"("id") ON DELETE no action ON UPDATE no action;--> statement-breakpoint
-ALTER TABLE "patient_category_rates" ADD CONSTRAINT "patient_category_rates_service_rate_id_service_rate_master_id_fk" FOREIGN KEY ("service_rate_id") REFERENCES "public"."service_rate_master"("id") ON DELETE no action ON UPDATE no action;--> statement-breakpoint
-ALTER TABLE "service_rate_history" ADD CONSTRAINT "service_rate_history_service_rate_id_service_rate_master_id_fk" FOREIGN KEY ("service_rate_id") REFERENCES "public"."service_rate_master"("id") ON DELETE no action ON UPDATE no action;--> statement-breakpoint
-ALTER TABLE "service_rate_master" ADD CONSTRAINT "service_rate_master_service_category_id_service_categories_id_fk" FOREIGN KEY ("service_category_id") REFERENCES "public"."service_categories"("id") ON DELETE no action ON UPDATE no action;--> statement-breakpoint
-ALTER TABLE "appointment_bills" ADD CONSTRAINT "appointment_bills_bill_id_patient_bills_id_fk" FOREIGN KEY ("bill_id") REFERENCES "public"."patient_bills"("id") ON DELETE no action ON UPDATE no action;--> statement-breakpoint
-ALTER TABLE "appointment_bills" ADD CONSTRAINT "appointment_bills_appointment_id_appointments_id_fk" FOREIGN KEY ("appointment_id") REFERENCES "public"."appointments"("id") ON DELETE no action ON UPDATE no action;--> statement-breakpoint
-ALTER TABLE "cash_denominations" ADD CONSTRAINT "cash_denominations_receipt_id_payment_receipts_id_fk" FOREIGN KEY ("receipt_id") REFERENCES "public"."payment_receipts"("id") ON DELETE no action ON UPDATE no action;--> statement-breakpoint
-ALTER TABLE "cash_shifts" ADD CONSTRAINT "cash_shifts_counter_id_billing_counters_id_fk" FOREIGN KEY ("counter_id") REFERENCES "public"."billing_counters"("id") ON DELETE no action ON UPDATE no action;--> statement-breakpoint
-ALTER TABLE "concession_requests" ADD CONSTRAINT "concession_requests_bill_id_patient_bills_id_fk" FOREIGN KEY ("bill_id") REFERENCES "public"."patient_bills"("id") ON DELETE no action ON UPDATE no action;--> statement-breakpoint
-ALTER TABLE "concession_requests" ADD CONSTRAINT "concession_requests_patient_id_patients_id_fk" FOREIGN KEY ("patient_id") REFERENCES "public"."patients"("id") ON DELETE no action ON UPDATE no action;--> statement-breakpoint
-ALTER TABLE "health_checkup_bills" ADD CONSTRAINT "health_checkup_bills_bill_id_patient_bills_id_fk" FOREIGN KEY ("bill_id") REFERENCES "public"."patient_bills"("id") ON DELETE no action ON UPDATE no action;--> statement-breakpoint
-ALTER TABLE "health_checkup_bills" ADD CONSTRAINT "health_checkup_bills_patient_id_patients_id_fk" FOREIGN KEY ("patient_id") REFERENCES "public"."patients"("id") ON DELETE no action ON UPDATE no action;--> statement-breakpoint
-ALTER TABLE "opd_payment_waivers" ADD CONSTRAINT "opd_payment_waivers_appointment_id_appointments_id_fk" FOREIGN KEY ("appointment_id") REFERENCES "public"."appointments"("id") ON DELETE no action ON UPDATE no action;--> statement-breakpoint
-ALTER TABLE "opd_payment_waivers" ADD CONSTRAINT "opd_payment_waivers_patient_id_patients_id_fk" FOREIGN KEY ("patient_id") REFERENCES "public"."patients"("id") ON DELETE no action ON UPDATE no action;--> statement-breakpoint
-ALTER TABLE "patient_bills" ADD CONSTRAINT "patient_bills_patient_id_patients_id_fk" FOREIGN KEY ("patient_id") REFERENCES "public"."patients"("id") ON DELETE no action ON UPDATE no action;--> statement-breakpoint
-ALTER TABLE "payment_exceptions" ADD CONSTRAINT "payment_exceptions_patient_id_patients_id_fk" FOREIGN KEY ("patient_id") REFERENCES "public"."patients"("id") ON DELETE no action ON UPDATE no action;--> statement-breakpoint
-ALTER TABLE "payment_exceptions" ADD CONSTRAINT "payment_exceptions_bill_id_patient_bills_id_fk" FOREIGN KEY ("bill_id") REFERENCES "public"."patient_bills"("id") ON DELETE no action ON UPDATE no action;--> statement-breakpoint
-ALTER TABLE "payment_receipts" ADD CONSTRAINT "payment_receipts_bill_id_patient_bills_id_fk" FOREIGN KEY ("bill_id") REFERENCES "public"."patient_bills"("id") ON DELETE no action ON UPDATE no action;--> statement-breakpoint
-ALTER TABLE "payment_receipts" ADD CONSTRAINT "payment_receipts_patient_id_patients_id_fk" FOREIGN KEY ("patient_id") REFERENCES "public"."patients"("id") ON DELETE no action ON UPDATE no action;--> statement-breakpoint
-ALTER TABLE "radiology_order_bills" ADD CONSTRAINT "radiology_order_bills_bill_id_patient_bills_id_fk" FOREIGN KEY ("bill_id") REFERENCES "public"."patient_bills"("id") ON DELETE no action ON UPDATE no action;--> statement-breakpoint
-ALTER TABLE "radiology_order_bills" ADD CONSTRAINT "radiology_order_bills_patient_id_patients_id_fk" FOREIGN KEY ("patient_id") REFERENCES "public"."patients"("id") ON DELETE no action ON UPDATE no action;--> statement-breakpoint
-ALTER TABLE "refund_requests" ADD CONSTRAINT "refund_requests_bill_id_patient_bills_id_fk" FOREIGN KEY ("bill_id") REFERENCES "public"."patient_bills"("id") ON DELETE no action ON UPDATE no action;--> statement-breakpoint
-ALTER TABLE "refund_requests" ADD CONSTRAINT "refund_requests_patient_id_patients_id_fk" FOREIGN KEY ("patient_id") REFERENCES "public"."patients"("id") ON DELETE no action ON UPDATE no action;--> statement-breakpoint
-ALTER TABLE "bed_blocking_requests" ADD CONSTRAINT "bed_blocking_requests_patient_id_patients_id_fk" FOREIGN KEY ("patient_id") REFERENCES "public"."patients"("id") ON DELETE no action ON UPDATE no action;--> statement-breakpoint
-ALTER TABLE "bed_blocking_requests" ADD CONSTRAINT "bed_blocking_requests_bed_id_beds_id_fk" FOREIGN KEY ("bed_id") REFERENCES "public"."beds"("id") ON DELETE no action ON UPDATE no action;--> statement-breakpoint
-ALTER TABLE "ipd_advance_deposits" ADD CONSTRAINT "ipd_advance_deposits_patient_id_patients_id_fk" FOREIGN KEY ("patient_id") REFERENCES "public"."patients"("id") ON DELETE no action ON UPDATE no action;--> statement-breakpoint
-ALTER TABLE "ipd_advance_deposits" ADD CONSTRAINT "ipd_advance_deposits_admission_id_ipd_admissions_id_fk" FOREIGN KEY ("admission_id") REFERENCES "public"."ipd_admissions"("id") ON DELETE no action ON UPDATE no action;--> statement-breakpoint
-ALTER TABLE "ipd_advance_deposits" ADD CONSTRAINT "ipd_advance_deposits_bed_blocking_id_bed_blocking_requests_id_fk" FOREIGN KEY ("bed_blocking_id") REFERENCES "public"."bed_blocking_requests"("id") ON DELETE no action ON UPDATE no action;--> statement-breakpoint
-ALTER TABLE "ipd_advance_deposits" ADD CONSTRAINT "ipd_advance_deposits_receipt_id_payment_receipts_id_fk" FOREIGN KEY ("receipt_id") REFERENCES "public"."payment_receipts"("id") ON DELETE no action ON UPDATE no action;--> statement-breakpoint
-ALTER TABLE "ipd_deposit_ledger" ADD CONSTRAINT "ipd_deposit_ledger_admission_id_ipd_admissions_id_fk" FOREIGN KEY ("admission_id") REFERENCES "public"."ipd_admissions"("id") ON DELETE no action ON UPDATE no action;--> statement-breakpoint
-ALTER TABLE "ipd_deposit_ledger" ADD CONSTRAINT "ipd_deposit_ledger_patient_id_patients_id_fk" FOREIGN KEY ("patient_id") REFERENCES "public"."patients"("id") ON DELETE no action ON UPDATE no action;--> statement-breakpoint
-ALTER TABLE "ipd_deposit_ledger" ADD CONSTRAINT "ipd_deposit_ledger_deposit_id_ipd_advance_deposits_id_fk" FOREIGN KEY ("deposit_id") REFERENCES "public"."ipd_advance_deposits"("id") ON DELETE no action ON UPDATE no action;--> statement-breakpoint
-ALTER TABLE "ipd_refunds" ADD CONSTRAINT "ipd_refunds_admission_id_ipd_admissions_id_fk" FOREIGN KEY ("admission_id") REFERENCES "public"."ipd_admissions"("id") ON DELETE no action ON UPDATE no action;--> statement-breakpoint
-ALTER TABLE "ipd_refunds" ADD CONSTRAINT "ipd_refunds_patient_id_patients_id_fk" FOREIGN KEY ("patient_id") REFERENCES "public"."patients"("id") ON DELETE no action ON UPDATE no action;--> statement-breakpoint
-ALTER TABLE "ipd_running_bills" ADD CONSTRAINT "ipd_running_bills_admission_id_ipd_admissions_id_fk" FOREIGN KEY ("admission_id") REFERENCES "public"."ipd_admissions"("id") ON DELETE no action ON UPDATE no action;--> statement-breakpoint
-ALTER TABLE "ipd_running_bills" ADD CONSTRAINT "ipd_running_bills_patient_id_patients_id_fk" FOREIGN KEY ("patient_id") REFERENCES "public"."patients"("id") ON DELETE no action ON UPDATE no action;--> statement-breakpoint
-ALTER TABLE "ipd_utilization_alerts" ADD CONSTRAINT "ipd_utilization_alerts_admission_id_ipd_admissions_id_fk" FOREIGN KEY ("admission_id") REFERENCES "public"."ipd_admissions"("id") ON DELETE no action ON UPDATE no action;--> statement-breakpoint
-ALTER TABLE "ipd_utilization_alerts" ADD CONSTRAINT "ipd_utilization_alerts_patient_id_patients_id_fk" FOREIGN KEY ("patient_id") REFERENCES "public"."patients"("id") ON DELETE no action ON UPDATE no action;--> statement-breakpoint
-ALTER TABLE "permissions" ADD CONSTRAINT "permissions_role_id_roles_id_fk" FOREIGN KEY ("role_id") REFERENCES "public"."roles"("id") ON DELETE cascade ON UPDATE no action;--> statement-breakpoint
-ALTER TABLE "permissions" ADD CONSTRAINT "permissions_module_id_rbac_modules_id_fk" FOREIGN KEY ("module_id") REFERENCES "public"."rbac_modules"("id") ON DELETE cascade ON UPDATE no action;--> statement-breakpoint
-ALTER TABLE "permissions" ADD CONSTRAINT "permissions_screen_id_rbac_screens_id_fk" FOREIGN KEY ("screen_id") REFERENCES "public"."rbac_screens"("id") ON DELETE cascade ON UPDATE no action;--> statement-breakpoint
-ALTER TABLE "permissions" ADD CONSTRAINT "permissions_tab_id_rbac_tabs_id_fk" FOREIGN KEY ("tab_id") REFERENCES "public"."rbac_tabs"("id") ON DELETE cascade ON UPDATE no action;--> statement-breakpoint
-ALTER TABLE "permissions" ADD CONSTRAINT "permissions_action_id_rbac_actions_id_fk" FOREIGN KEY ("action_id") REFERENCES "public"."rbac_actions"("id") ON DELETE cascade ON UPDATE no action;--> statement-breakpoint
-ALTER TABLE "rbac_screens" ADD CONSTRAINT "rbac_screens_module_id_rbac_modules_id_fk" FOREIGN KEY ("module_id") REFERENCES "public"."rbac_modules"("id") ON DELETE cascade ON UPDATE no action;--> statement-breakpoint
-ALTER TABLE "rbac_tabs" ADD CONSTRAINT "rbac_tabs_screen_id_rbac_screens_id_fk" FOREIGN KEY ("screen_id") REFERENCES "public"."rbac_screens"("id") ON DELETE cascade ON UPDATE no action;--> statement-breakpoint
-ALTER TABLE "user_roles" ADD CONSTRAINT "user_roles_role_id_roles_id_fk" FOREIGN KEY ("role_id") REFERENCES "public"."roles"("id") ON DELETE cascade ON UPDATE no action;--> statement-breakpoint
-ALTER TABLE "crm_accounts" ADD CONSTRAINT "crm_accounts_org_id_auth_organizations_id_fk" FOREIGN KEY ("org_id") REFERENCES "public"."auth_organizations"("id") ON DELETE no action ON UPDATE no action;--> statement-breakpoint
-ALTER TABLE "crm_accounts" ADD CONSTRAINT "crm_accounts_branch_id_auth_branches_id_fk" FOREIGN KEY ("branch_id") REFERENCES "public"."auth_branches"("id") ON DELETE no action ON UPDATE no action;--> statement-breakpoint
-ALTER TABLE "crm_accounts" ADD CONSTRAINT "crm_accounts_assigned_to_auth_users_id_fk" FOREIGN KEY ("assigned_to") REFERENCES "public"."auth_users"("id") ON DELETE no action ON UPDATE no action;--> statement-breakpoint
-ALTER TABLE "crm_accounts" ADD CONSTRAINT "crm_accounts_hmis_org_id_auth_organizations_id_fk" FOREIGN KEY ("hmis_org_id") REFERENCES "public"."auth_organizations"("id") ON DELETE no action ON UPDATE no action;--> statement-breakpoint
-ALTER TABLE "crm_accounts" ADD CONSTRAINT "crm_accounts_duplicate_of_crm_accounts_id_fk" FOREIGN KEY ("duplicate_of") REFERENCES "public"."crm_accounts"("id") ON DELETE no action ON UPDATE no action;--> statement-breakpoint
-ALTER TABLE "crm_accounts" ADD CONSTRAINT "crm_accounts_created_by_auth_users_id_fk" FOREIGN KEY ("created_by") REFERENCES "public"."auth_users"("id") ON DELETE no action ON UPDATE no action;--> statement-breakpoint
-ALTER TABLE "crm_accounts" ADD CONSTRAINT "crm_accounts_updated_by_auth_users_id_fk" FOREIGN KEY ("updated_by") REFERENCES "public"."auth_users"("id") ON DELETE no action ON UPDATE no action;--> statement-breakpoint
-ALTER TABLE "crm_contacts" ADD CONSTRAINT "crm_contacts_org_id_auth_organizations_id_fk" FOREIGN KEY ("org_id") REFERENCES "public"."auth_organizations"("id") ON DELETE no action ON UPDATE no action;--> statement-breakpoint
-ALTER TABLE "crm_contacts" ADD CONSTRAINT "crm_contacts_branch_id_auth_branches_id_fk" FOREIGN KEY ("branch_id") REFERENCES "public"."auth_branches"("id") ON DELETE no action ON UPDATE no action;--> statement-breakpoint
-ALTER TABLE "crm_contacts" ADD CONSTRAINT "crm_contacts_account_id_crm_accounts_id_fk" FOREIGN KEY ("account_id") REFERENCES "public"."crm_accounts"("id") ON DELETE no action ON UPDATE no action;--> statement-breakpoint
-ALTER TABLE "crm_contacts" ADD CONSTRAINT "crm_contacts_assigned_to_auth_users_id_fk" FOREIGN KEY ("assigned_to") REFERENCES "public"."auth_users"("id") ON DELETE no action ON UPDATE no action;--> statement-breakpoint
-ALTER TABLE "crm_contacts" ADD CONSTRAINT "crm_contacts_created_by_auth_users_id_fk" FOREIGN KEY ("created_by") REFERENCES "public"."auth_users"("id") ON DELETE no action ON UPDATE no action;--> statement-breakpoint
-ALTER TABLE "crm_contacts" ADD CONSTRAINT "crm_contacts_updated_by_auth_users_id_fk" FOREIGN KEY ("updated_by") REFERENCES "public"."auth_users"("id") ON DELETE no action ON UPDATE no action;--> statement-breakpoint
-ALTER TABLE "crm_leads" ADD CONSTRAINT "crm_leads_org_id_auth_organizations_id_fk" FOREIGN KEY ("org_id") REFERENCES "public"."auth_organizations"("id") ON DELETE no action ON UPDATE no action;--> statement-breakpoint
-ALTER TABLE "crm_leads" ADD CONSTRAINT "crm_leads_branch_id_auth_branches_id_fk" FOREIGN KEY ("branch_id") REFERENCES "public"."auth_branches"("id") ON DELETE no action ON UPDATE no action;--> statement-breakpoint
-ALTER TABLE "crm_leads" ADD CONSTRAINT "crm_leads_assigned_to_auth_users_id_fk" FOREIGN KEY ("assigned_to") REFERENCES "public"."auth_users"("id") ON DELETE no action ON UPDATE no action;--> statement-breakpoint
-ALTER TABLE "crm_leads" ADD CONSTRAINT "crm_leads_qualified_by_auth_users_id_fk" FOREIGN KEY ("qualified_by") REFERENCES "public"."auth_users"("id") ON DELETE no action ON UPDATE no action;--> statement-breakpoint
-ALTER TABLE "crm_leads" ADD CONSTRAINT "crm_leads_converted_by_auth_users_id_fk" FOREIGN KEY ("converted_by") REFERENCES "public"."auth_users"("id") ON DELETE no action ON UPDATE no action;--> statement-breakpoint
-ALTER TABLE "crm_leads" ADD CONSTRAINT "crm_leads_created_by_auth_users_id_fk" FOREIGN KEY ("created_by") REFERENCES "public"."auth_users"("id") ON DELETE no action ON UPDATE no action;--> statement-breakpoint
-ALTER TABLE "crm_leads" ADD CONSTRAINT "crm_leads_updated_by_auth_users_id_fk" FOREIGN KEY ("updated_by") REFERENCES "public"."auth_users"("id") ON DELETE no action ON UPDATE no action;--> statement-breakpoint
-ALTER TABLE "crm_deal_stage_history" ADD CONSTRAINT "crm_deal_stage_history_deal_id_crm_deals_id_fk" FOREIGN KEY ("deal_id") REFERENCES "public"."crm_deals"("id") ON DELETE no action ON UPDATE no action;--> statement-breakpoint
-ALTER TABLE "crm_deal_stage_history" ADD CONSTRAINT "crm_deal_stage_history_org_id_auth_organizations_id_fk" FOREIGN KEY ("org_id") REFERENCES "public"."auth_organizations"("id") ON DELETE no action ON UPDATE no action;--> statement-breakpoint
-ALTER TABLE "crm_deal_stage_history" ADD CONSTRAINT "crm_deal_stage_history_from_stage_id_crm_pipeline_stages_id_fk" FOREIGN KEY ("from_stage_id") REFERENCES "public"."crm_pipeline_stages"("id") ON DELETE no action ON UPDATE no action;--> statement-breakpoint
-ALTER TABLE "crm_deal_stage_history" ADD CONSTRAINT "crm_deal_stage_history_to_stage_id_crm_pipeline_stages_id_fk" FOREIGN KEY ("to_stage_id") REFERENCES "public"."crm_pipeline_stages"("id") ON DELETE no action ON UPDATE no action;--> statement-breakpoint
-ALTER TABLE "crm_deal_stage_history" ADD CONSTRAINT "crm_deal_stage_history_changed_by_auth_users_id_fk" FOREIGN KEY ("changed_by") REFERENCES "public"."auth_users"("id") ON DELETE no action ON UPDATE no action;--> statement-breakpoint
-ALTER TABLE "crm_deals" ADD CONSTRAINT "crm_deals_org_id_auth_organizations_id_fk" FOREIGN KEY ("org_id") REFERENCES "public"."auth_organizations"("id") ON DELETE no action ON UPDATE no action;--> statement-breakpoint
-ALTER TABLE "crm_deals" ADD CONSTRAINT "crm_deals_branch_id_auth_branches_id_fk" FOREIGN KEY ("branch_id") REFERENCES "public"."auth_branches"("id") ON DELETE no action ON UPDATE no action;--> statement-breakpoint
-ALTER TABLE "crm_deals" ADD CONSTRAINT "crm_deals_account_id_crm_accounts_id_fk" FOREIGN KEY ("account_id") REFERENCES "public"."crm_accounts"("id") ON DELETE no action ON UPDATE no action;--> statement-breakpoint
-ALTER TABLE "crm_deals" ADD CONSTRAINT "crm_deals_pipeline_id_crm_pipelines_id_fk" FOREIGN KEY ("pipeline_id") REFERENCES "public"."crm_pipelines"("id") ON DELETE no action ON UPDATE no action;--> statement-breakpoint
-ALTER TABLE "crm_deals" ADD CONSTRAINT "crm_deals_stage_id_crm_pipeline_stages_id_fk" FOREIGN KEY ("stage_id") REFERENCES "public"."crm_pipeline_stages"("id") ON DELETE no action ON UPDATE no action;--> statement-breakpoint
-ALTER TABLE "crm_deals" ADD CONSTRAINT "crm_deals_primary_contact_id_crm_contacts_id_fk" FOREIGN KEY ("primary_contact_id") REFERENCES "public"."crm_contacts"("id") ON DELETE no action ON UPDATE no action;--> statement-breakpoint
-ALTER TABLE "crm_deals" ADD CONSTRAINT "crm_deals_converted_from_lead_crm_leads_id_fk" FOREIGN KEY ("converted_from_lead") REFERENCES "public"."crm_leads"("id") ON DELETE no action ON UPDATE no action;--> statement-breakpoint
-ALTER TABLE "crm_deals" ADD CONSTRAINT "crm_deals_assigned_to_auth_users_id_fk" FOREIGN KEY ("assigned_to") REFERENCES "public"."auth_users"("id") ON DELETE no action ON UPDATE no action;--> statement-breakpoint
-ALTER TABLE "crm_deals" ADD CONSTRAINT "crm_deals_created_by_auth_users_id_fk" FOREIGN KEY ("created_by") REFERENCES "public"."auth_users"("id") ON DELETE no action ON UPDATE no action;--> statement-breakpoint
-ALTER TABLE "crm_deals" ADD CONSTRAINT "crm_deals_updated_by_auth_users_id_fk" FOREIGN KEY ("updated_by") REFERENCES "public"."auth_users"("id") ON DELETE no action ON UPDATE no action;--> statement-breakpoint
-ALTER TABLE "crm_pipeline_stages" ADD CONSTRAINT "crm_pipeline_stages_pipeline_id_crm_pipelines_id_fk" FOREIGN KEY ("pipeline_id") REFERENCES "public"."crm_pipelines"("id") ON DELETE no action ON UPDATE no action;--> statement-breakpoint
-ALTER TABLE "crm_pipeline_stages" ADD CONSTRAINT "crm_pipeline_stages_org_id_auth_organizations_id_fk" FOREIGN KEY ("org_id") REFERENCES "public"."auth_organizations"("id") ON DELETE no action ON UPDATE no action;--> statement-breakpoint
-ALTER TABLE "crm_pipelines" ADD CONSTRAINT "crm_pipelines_org_id_auth_organizations_id_fk" FOREIGN KEY ("org_id") REFERENCES "public"."auth_organizations"("id") ON DELETE no action ON UPDATE no action;--> statement-breakpoint
-ALTER TABLE "crm_pipelines" ADD CONSTRAINT "crm_pipelines_branch_id_auth_branches_id_fk" FOREIGN KEY ("branch_id") REFERENCES "public"."auth_branches"("id") ON DELETE no action ON UPDATE no action;--> statement-breakpoint
-ALTER TABLE "crm_pipelines" ADD CONSTRAINT "crm_pipelines_created_by_auth_users_id_fk" FOREIGN KEY ("created_by") REFERENCES "public"."auth_users"("id") ON DELETE no action ON UPDATE no action;--> statement-breakpoint
-ALTER TABLE "crm_activities" ADD CONSTRAINT "crm_activities_org_id_auth_organizations_id_fk" FOREIGN KEY ("org_id") REFERENCES "public"."auth_organizations"("id") ON DELETE no action ON UPDATE no action;--> statement-breakpoint
-ALTER TABLE "crm_activities" ADD CONSTRAINT "crm_activities_branch_id_auth_branches_id_fk" FOREIGN KEY ("branch_id") REFERENCES "public"."auth_branches"("id") ON DELETE no action ON UPDATE no action;--> statement-breakpoint
-ALTER TABLE "crm_activities" ADD CONSTRAINT "crm_activities_lead_id_crm_leads_id_fk" FOREIGN KEY ("lead_id") REFERENCES "public"."crm_leads"("id") ON DELETE no action ON UPDATE no action;--> statement-breakpoint
-ALTER TABLE "crm_activities" ADD CONSTRAINT "crm_activities_account_id_crm_accounts_id_fk" FOREIGN KEY ("account_id") REFERENCES "public"."crm_accounts"("id") ON DELETE no action ON UPDATE no action;--> statement-breakpoint
-ALTER TABLE "crm_activities" ADD CONSTRAINT "crm_activities_contact_id_crm_contacts_id_fk" FOREIGN KEY ("contact_id") REFERENCES "public"."crm_contacts"("id") ON DELETE no action ON UPDATE no action;--> statement-breakpoint
-ALTER TABLE "crm_activities" ADD CONSTRAINT "crm_activities_deal_id_crm_deals_id_fk" FOREIGN KEY ("deal_id") REFERENCES "public"."crm_deals"("id") ON DELETE no action ON UPDATE no action;--> statement-breakpoint
-ALTER TABLE "crm_activities" ADD CONSTRAINT "crm_activities_assigned_to_auth_users_id_fk" FOREIGN KEY ("assigned_to") REFERENCES "public"."auth_users"("id") ON DELETE no action ON UPDATE no action;--> statement-breakpoint
-ALTER TABLE "crm_activities" ADD CONSTRAINT "crm_activities_created_by_auth_users_id_fk" FOREIGN KEY ("created_by") REFERENCES "public"."auth_users"("id") ON DELETE no action ON UPDATE no action;--> statement-breakpoint
-ALTER TABLE "crm_tasks" ADD CONSTRAINT "crm_tasks_org_id_auth_organizations_id_fk" FOREIGN KEY ("org_id") REFERENCES "public"."auth_organizations"("id") ON DELETE no action ON UPDATE no action;--> statement-breakpoint
-ALTER TABLE "crm_tasks" ADD CONSTRAINT "crm_tasks_branch_id_auth_branches_id_fk" FOREIGN KEY ("branch_id") REFERENCES "public"."auth_branches"("id") ON DELETE no action ON UPDATE no action;--> statement-breakpoint
-ALTER TABLE "crm_tasks" ADD CONSTRAINT "crm_tasks_activity_id_crm_activities_id_fk" FOREIGN KEY ("activity_id") REFERENCES "public"."crm_activities"("id") ON DELETE no action ON UPDATE no action;--> statement-breakpoint
-ALTER TABLE "crm_tasks" ADD CONSTRAINT "crm_tasks_lead_id_crm_leads_id_fk" FOREIGN KEY ("lead_id") REFERENCES "public"."crm_leads"("id") ON DELETE no action ON UPDATE no action;--> statement-breakpoint
-ALTER TABLE "crm_tasks" ADD CONSTRAINT "crm_tasks_account_id_crm_accounts_id_fk" FOREIGN KEY ("account_id") REFERENCES "public"."crm_accounts"("id") ON DELETE no action ON UPDATE no action;--> statement-breakpoint
-ALTER TABLE "crm_tasks" ADD CONSTRAINT "crm_tasks_deal_id_crm_deals_id_fk" FOREIGN KEY ("deal_id") REFERENCES "public"."crm_deals"("id") ON DELETE no action ON UPDATE no action;--> statement-breakpoint
-ALTER TABLE "crm_tasks" ADD CONSTRAINT "crm_tasks_contact_id_crm_contacts_id_fk" FOREIGN KEY ("contact_id") REFERENCES "public"."crm_contacts"("id") ON DELETE no action ON UPDATE no action;--> statement-breakpoint
-ALTER TABLE "crm_tasks" ADD CONSTRAINT "crm_tasks_assigned_to_auth_users_id_fk" FOREIGN KEY ("assigned_to") REFERENCES "public"."auth_users"("id") ON DELETE no action ON UPDATE no action;--> statement-breakpoint
-ALTER TABLE "crm_tasks" ADD CONSTRAINT "crm_tasks_created_by_auth_users_id_fk" FOREIGN KEY ("created_by") REFERENCES "public"."auth_users"("id") ON DELETE no action ON UPDATE no action;--> statement-breakpoint
-ALTER TABLE "crm_campaign_recipients" ADD CONSTRAINT "crm_campaign_recipients_campaign_id_crm_campaigns_id_fk" FOREIGN KEY ("campaign_id") REFERENCES "public"."crm_campaigns"("id") ON DELETE no action ON UPDATE no action;--> statement-breakpoint
-ALTER TABLE "crm_campaign_recipients" ADD CONSTRAINT "crm_campaign_recipients_org_id_auth_organizations_id_fk" FOREIGN KEY ("org_id") REFERENCES "public"."auth_organizations"("id") ON DELETE no action ON UPDATE no action;--> statement-breakpoint
-ALTER TABLE "crm_campaign_recipients" ADD CONSTRAINT "crm_campaign_recipients_lead_id_crm_leads_id_fk" FOREIGN KEY ("lead_id") REFERENCES "public"."crm_leads"("id") ON DELETE no action ON UPDATE no action;--> statement-breakpoint
-ALTER TABLE "crm_campaign_recipients" ADD CONSTRAINT "crm_campaign_recipients_contact_id_crm_contacts_id_fk" FOREIGN KEY ("contact_id") REFERENCES "public"."crm_contacts"("id") ON DELETE no action ON UPDATE no action;--> statement-breakpoint
-ALTER TABLE "crm_campaign_recipients" ADD CONSTRAINT "crm_campaign_recipients_account_id_crm_accounts_id_fk" FOREIGN KEY ("account_id") REFERENCES "public"."crm_accounts"("id") ON DELETE no action ON UPDATE no action;--> statement-breakpoint
-ALTER TABLE "crm_campaigns" ADD CONSTRAINT "crm_campaigns_org_id_auth_organizations_id_fk" FOREIGN KEY ("org_id") REFERENCES "public"."auth_organizations"("id") ON DELETE no action ON UPDATE no action;--> statement-breakpoint
-ALTER TABLE "crm_campaigns" ADD CONSTRAINT "crm_campaigns_branch_id_auth_branches_id_fk" FOREIGN KEY ("branch_id") REFERENCES "public"."auth_branches"("id") ON DELETE no action ON UPDATE no action;--> statement-breakpoint
-ALTER TABLE "crm_campaigns" ADD CONSTRAINT "crm_campaigns_email_template_id_crm_email_templates_id_fk" FOREIGN KEY ("email_template_id") REFERENCES "public"."crm_email_templates"("id") ON DELETE no action ON UPDATE no action;--> statement-breakpoint
-ALTER TABLE "crm_campaigns" ADD CONSTRAINT "crm_campaigns_created_by_auth_users_id_fk" FOREIGN KEY ("created_by") REFERENCES "public"."auth_users"("id") ON DELETE no action ON UPDATE no action;--> statement-breakpoint
-ALTER TABLE "crm_email_templates" ADD CONSTRAINT "crm_email_templates_org_id_auth_organizations_id_fk" FOREIGN KEY ("org_id") REFERENCES "public"."auth_organizations"("id") ON DELETE no action ON UPDATE no action;--> statement-breakpoint
-ALTER TABLE "crm_email_templates" ADD CONSTRAINT "crm_email_templates_branch_id_auth_branches_id_fk" FOREIGN KEY ("branch_id") REFERENCES "public"."auth_branches"("id") ON DELETE no action ON UPDATE no action;--> statement-breakpoint
-ALTER TABLE "crm_email_templates" ADD CONSTRAINT "crm_email_templates_created_by_auth_users_id_fk" FOREIGN KEY ("created_by") REFERENCES "public"."auth_users"("id") ON DELETE no action ON UPDATE no action;--> statement-breakpoint
-ALTER TABLE "crm_proposal_line_items" ADD CONSTRAINT "crm_proposal_line_items_proposal_id_crm_proposals_id_fk" FOREIGN KEY ("proposal_id") REFERENCES "public"."crm_proposals"("id") ON DELETE no action ON UPDATE no action;--> statement-breakpoint
-ALTER TABLE "crm_proposal_line_items" ADD CONSTRAINT "crm_proposal_line_items_org_id_auth_organizations_id_fk" FOREIGN KEY ("org_id") REFERENCES "public"."auth_organizations"("id") ON DELETE no action ON UPDATE no action;--> statement-breakpoint
-ALTER TABLE "crm_proposals" ADD CONSTRAINT "crm_proposals_org_id_auth_organizations_id_fk" FOREIGN KEY ("org_id") REFERENCES "public"."auth_organizations"("id") ON DELETE no action ON UPDATE no action;--> statement-breakpoint
-ALTER TABLE "crm_proposals" ADD CONSTRAINT "crm_proposals_branch_id_auth_branches_id_fk" FOREIGN KEY ("branch_id") REFERENCES "public"."auth_branches"("id") ON DELETE no action ON UPDATE no action;--> statement-breakpoint
-ALTER TABLE "crm_proposals" ADD CONSTRAINT "crm_proposals_deal_id_crm_deals_id_fk" FOREIGN KEY ("deal_id") REFERENCES "public"."crm_deals"("id") ON DELETE no action ON UPDATE no action;--> statement-breakpoint
-ALTER TABLE "crm_proposals" ADD CONSTRAINT "crm_proposals_account_id_crm_accounts_id_fk" FOREIGN KEY ("account_id") REFERENCES "public"."crm_accounts"("id") ON DELETE no action ON UPDATE no action;--> statement-breakpoint
-ALTER TABLE "crm_proposals" ADD CONSTRAINT "crm_proposals_contact_id_crm_contacts_id_fk" FOREIGN KEY ("contact_id") REFERENCES "public"."crm_contacts"("id") ON DELETE no action ON UPDATE no action;--> statement-breakpoint
-ALTER TABLE "crm_proposals" ADD CONSTRAINT "crm_proposals_parent_proposal_id_crm_proposals_id_fk" FOREIGN KEY ("parent_proposal_id") REFERENCES "public"."crm_proposals"("id") ON DELETE no action ON UPDATE no action;--> statement-breakpoint
-ALTER TABLE "crm_proposals" ADD CONSTRAINT "crm_proposals_created_by_auth_users_id_fk" FOREIGN KEY ("created_by") REFERENCES "public"."auth_users"("id") ON DELETE no action ON UPDATE no action;--> statement-breakpoint
-ALTER TABLE "crm_proposals" ADD CONSTRAINT "crm_proposals_updated_by_auth_users_id_fk" FOREIGN KEY ("updated_by") REFERENCES "public"."auth_users"("id") ON DELETE no action ON UPDATE no action;--> statement-breakpoint
-ALTER TABLE "crm_onboarding_tasks" ADD CONSTRAINT "crm_onboarding_tasks_onboarding_id_crm_onboardings_id_fk" FOREIGN KEY ("onboarding_id") REFERENCES "public"."crm_onboardings"("id") ON DELETE no action ON UPDATE no action;--> statement-breakpoint
-ALTER TABLE "crm_onboarding_tasks" ADD CONSTRAINT "crm_onboarding_tasks_org_id_auth_organizations_id_fk" FOREIGN KEY ("org_id") REFERENCES "public"."auth_organizations"("id") ON DELETE no action ON UPDATE no action;--> statement-breakpoint
-ALTER TABLE "crm_onboarding_tasks" ADD CONSTRAINT "crm_onboarding_tasks_assigned_to_auth_users_id_fk" FOREIGN KEY ("assigned_to") REFERENCES "public"."auth_users"("id") ON DELETE no action ON UPDATE no action;--> statement-breakpoint
-ALTER TABLE "crm_onboarding_tasks" ADD CONSTRAINT "crm_onboarding_tasks_completed_by_auth_users_id_fk" FOREIGN KEY ("completed_by") REFERENCES "public"."auth_users"("id") ON DELETE no action ON UPDATE no action;--> statement-breakpoint
-ALTER TABLE "crm_onboardings" ADD CONSTRAINT "crm_onboardings_org_id_auth_organizations_id_fk" FOREIGN KEY ("org_id") REFERENCES "public"."auth_organizations"("id") ON DELETE no action ON UPDATE no action;--> statement-breakpoint
-ALTER TABLE "crm_onboardings" ADD CONSTRAINT "crm_onboardings_branch_id_auth_branches_id_fk" FOREIGN KEY ("branch_id") REFERENCES "public"."auth_branches"("id") ON DELETE no action ON UPDATE no action;--> statement-breakpoint
-ALTER TABLE "crm_onboardings" ADD CONSTRAINT "crm_onboardings_deal_id_crm_deals_id_fk" FOREIGN KEY ("deal_id") REFERENCES "public"."crm_deals"("id") ON DELETE no action ON UPDATE no action;--> statement-breakpoint
-ALTER TABLE "crm_onboardings" ADD CONSTRAINT "crm_onboardings_account_id_crm_accounts_id_fk" FOREIGN KEY ("account_id") REFERENCES "public"."crm_accounts"("id") ON DELETE no action ON UPDATE no action;--> statement-breakpoint
-ALTER TABLE "crm_onboardings" ADD CONSTRAINT "crm_onboardings_primary_contact_id_crm_contacts_id_fk" FOREIGN KEY ("primary_contact_id") REFERENCES "public"."crm_contacts"("id") ON DELETE no action ON UPDATE no action;--> statement-breakpoint
-ALTER TABLE "crm_onboardings" ADD CONSTRAINT "crm_onboardings_hmis_org_id_auth_organizations_id_fk" FOREIGN KEY ("hmis_org_id") REFERENCES "public"."auth_organizations"("id") ON DELETE no action ON UPDATE no action;--> statement-breakpoint
-ALTER TABLE "crm_onboardings" ADD CONSTRAINT "crm_onboardings_assigned_to_auth_users_id_fk" FOREIGN KEY ("assigned_to") REFERENCES "public"."auth_users"("id") ON DELETE no action ON UPDATE no action;--> statement-breakpoint
-ALTER TABLE "crm_onboardings" ADD CONSTRAINT "crm_onboardings_client_poc_id_crm_contacts_id_fk" FOREIGN KEY ("client_poc_id") REFERENCES "public"."crm_contacts"("id") ON DELETE no action ON UPDATE no action;--> statement-breakpoint
-ALTER TABLE "crm_onboardings" ADD CONSTRAINT "crm_onboardings_created_by_auth_users_id_fk" FOREIGN KEY ("created_by") REFERENCES "public"."auth_users"("id") ON DELETE no action ON UPDATE no action;--> statement-breakpoint
-ALTER TABLE "crm_account_health_scores" ADD CONSTRAINT "crm_account_health_scores_org_id_auth_organizations_id_fk" FOREIGN KEY ("org_id") REFERENCES "public"."auth_organizations"("id") ON DELETE no action ON UPDATE no action;--> statement-breakpoint
-ALTER TABLE "crm_account_health_scores" ADD CONSTRAINT "crm_account_health_scores_account_id_crm_accounts_id_fk" FOREIGN KEY ("account_id") REFERENCES "public"."crm_accounts"("id") ON DELETE no action ON UPDATE no action;--> statement-breakpoint
-ALTER TABLE "crm_account_health_scores" ADD CONSTRAINT "crm_account_health_scores_hmis_org_id_auth_organizations_id_fk" FOREIGN KEY ("hmis_org_id") REFERENCES "public"."auth_organizations"("id") ON DELETE no action ON UPDATE no action;--> statement-breakpoint
-ALTER TABLE "crm_contracts" ADD CONSTRAINT "crm_contracts_org_id_auth_organizations_id_fk" FOREIGN KEY ("org_id") REFERENCES "public"."auth_organizations"("id") ON DELETE no action ON UPDATE no action;--> statement-breakpoint
-ALTER TABLE "crm_contracts" ADD CONSTRAINT "crm_contracts_branch_id_auth_branches_id_fk" FOREIGN KEY ("branch_id") REFERENCES "public"."auth_branches"("id") ON DELETE no action ON UPDATE no action;--> statement-breakpoint
-ALTER TABLE "crm_contracts" ADD CONSTRAINT "crm_contracts_account_id_crm_accounts_id_fk" FOREIGN KEY ("account_id") REFERENCES "public"."crm_accounts"("id") ON DELETE no action ON UPDATE no action;--> statement-breakpoint
-ALTER TABLE "crm_contracts" ADD CONSTRAINT "crm_contracts_deal_id_crm_deals_id_fk" FOREIGN KEY ("deal_id") REFERENCES "public"."crm_deals"("id") ON DELETE no action ON UPDATE no action;--> statement-breakpoint
-ALTER TABLE "crm_contracts" ADD CONSTRAINT "crm_contracts_proposal_id_crm_proposals_id_fk" FOREIGN KEY ("proposal_id") REFERENCES "public"."crm_proposals"("id") ON DELETE no action ON UPDATE no action;--> statement-breakpoint
-ALTER TABLE "crm_contracts" ADD CONSTRAINT "crm_contracts_created_by_auth_users_id_fk" FOREIGN KEY ("created_by") REFERENCES "public"."auth_users"("id") ON DELETE no action ON UPDATE no action;--> statement-breakpoint
-ALTER TABLE "crm_partner_referrals" ADD CONSTRAINT "crm_partner_referrals_org_id_auth_organizations_id_fk" FOREIGN KEY ("org_id") REFERENCES "public"."auth_organizations"("id") ON DELETE no action ON UPDATE no action;--> statement-breakpoint
-ALTER TABLE "crm_partner_referrals" ADD CONSTRAINT "crm_partner_referrals_branch_id_auth_branches_id_fk" FOREIGN KEY ("branch_id") REFERENCES "public"."auth_branches"("id") ON DELETE no action ON UPDATE no action;--> statement-breakpoint
-ALTER TABLE "crm_partner_referrals" ADD CONSTRAINT "crm_partner_referrals_partner_id_crm_partners_id_fk" FOREIGN KEY ("partner_id") REFERENCES "public"."crm_partners"("id") ON DELETE no action ON UPDATE no action;--> statement-breakpoint
-ALTER TABLE "crm_partner_referrals" ADD CONSTRAINT "crm_partner_referrals_lead_id_crm_leads_id_fk" FOREIGN KEY ("lead_id") REFERENCES "public"."crm_leads"("id") ON DELETE no action ON UPDATE no action;--> statement-breakpoint
-ALTER TABLE "crm_partner_referrals" ADD CONSTRAINT "crm_partner_referrals_deal_id_crm_deals_id_fk" FOREIGN KEY ("deal_id") REFERENCES "public"."crm_deals"("id") ON DELETE no action ON UPDATE no action;--> statement-breakpoint
-ALTER TABLE "crm_partner_referrals" ADD CONSTRAINT "crm_partner_referrals_account_id_crm_accounts_id_fk" FOREIGN KEY ("account_id") REFERENCES "public"."crm_accounts"("id") ON DELETE no action ON UPDATE no action;--> statement-breakpoint
-ALTER TABLE "crm_partners" ADD CONSTRAINT "crm_partners_org_id_auth_organizations_id_fk" FOREIGN KEY ("org_id") REFERENCES "public"."auth_organizations"("id") ON DELETE no action ON UPDATE no action;--> statement-breakpoint
-ALTER TABLE "crm_partners" ADD CONSTRAINT "crm_partners_branch_id_auth_branches_id_fk" FOREIGN KEY ("branch_id") REFERENCES "public"."auth_branches"("id") ON DELETE no action ON UPDATE no action;--> statement-breakpoint
-ALTER TABLE "crm_partners" ADD CONSTRAINT "crm_partners_created_by_auth_users_id_fk" FOREIGN KEY ("created_by") REFERENCES "public"."auth_users"("id") ON DELETE no action ON UPDATE no action;--> statement-breakpoint
-ALTER TABLE "crm_documents" ADD CONSTRAINT "crm_documents_org_id_auth_organizations_id_fk" FOREIGN KEY ("org_id") REFERENCES "public"."auth_organizations"("id") ON DELETE no action ON UPDATE no action;--> statement-breakpoint
-ALTER TABLE "crm_documents" ADD CONSTRAINT "crm_documents_branch_id_auth_branches_id_fk" FOREIGN KEY ("branch_id") REFERENCES "public"."auth_branches"("id") ON DELETE no action ON UPDATE no action;--> statement-breakpoint
-ALTER TABLE "crm_documents" ADD CONSTRAINT "crm_documents_uploaded_by_auth_users_id_fk" FOREIGN KEY ("uploaded_by") REFERENCES "public"."auth_users"("id") ON DELETE no action ON UPDATE no action;--> statement-breakpoint
-ALTER TABLE "crm_notes" ADD CONSTRAINT "crm_notes_org_id_auth_organizations_id_fk" FOREIGN KEY ("org_id") REFERENCES "public"."auth_organizations"("id") ON DELETE no action ON UPDATE no action;--> statement-breakpoint
-ALTER TABLE "crm_notes" ADD CONSTRAINT "crm_notes_branch_id_auth_branches_id_fk" FOREIGN KEY ("branch_id") REFERENCES "public"."auth_branches"("id") ON DELETE no action ON UPDATE no action;--> statement-breakpoint
-ALTER TABLE "crm_notes" ADD CONSTRAINT "crm_notes_created_by_auth_users_id_fk" FOREIGN KEY ("created_by") REFERENCES "public"."auth_users"("id") ON DELETE no action ON UPDATE no action;--> statement-breakpoint
-ALTER TABLE "crm_segments" ADD CONSTRAINT "crm_segments_org_id_auth_organizations_id_fk" FOREIGN KEY ("org_id") REFERENCES "public"."auth_organizations"("id") ON DELETE no action ON UPDATE no action;--> statement-breakpoint
-ALTER TABLE "crm_segments" ADD CONSTRAINT "crm_segments_branch_id_auth_branches_id_fk" FOREIGN KEY ("branch_id") REFERENCES "public"."auth_branches"("id") ON DELETE no action ON UPDATE no action;--> statement-breakpoint
-ALTER TABLE "crm_segments" ADD CONSTRAINT "crm_segments_created_by_auth_users_id_fk" FOREIGN KEY ("created_by") REFERENCES "public"."auth_users"("id") ON DELETE no action ON UPDATE no action;--> statement-breakpoint
-ALTER TABLE "crm_team_members" ADD CONSTRAINT "crm_team_members_team_id_crm_teams_id_fk" FOREIGN KEY ("team_id") REFERENCES "public"."crm_teams"("id") ON DELETE no action ON UPDATE no action;--> statement-breakpoint
-ALTER TABLE "crm_team_members" ADD CONSTRAINT "crm_team_members_user_id_auth_users_id_fk" FOREIGN KEY ("user_id") REFERENCES "public"."auth_users"("id") ON DELETE no action ON UPDATE no action;--> statement-breakpoint
-ALTER TABLE "crm_team_members" ADD CONSTRAINT "crm_team_members_org_id_auth_organizations_id_fk" FOREIGN KEY ("org_id") REFERENCES "public"."auth_organizations"("id") ON DELETE no action ON UPDATE no action;--> statement-breakpoint
-ALTER TABLE "crm_teams" ADD CONSTRAINT "crm_teams_org_id_auth_organizations_id_fk" FOREIGN KEY ("org_id") REFERENCES "public"."auth_organizations"("id") ON DELETE no action ON UPDATE no action;--> statement-breakpoint
-ALTER TABLE "crm_teams" ADD CONSTRAINT "crm_teams_branch_id_auth_branches_id_fk" FOREIGN KEY ("branch_id") REFERENCES "public"."auth_branches"("id") ON DELETE no action ON UPDATE no action;--> statement-breakpoint
-ALTER TABLE "crm_teams" ADD CONSTRAINT "crm_teams_team_lead_id_auth_users_id_fk" FOREIGN KEY ("team_lead_id") REFERENCES "public"."auth_users"("id") ON DELETE no action ON UPDATE no action;--> statement-breakpoint
-CREATE INDEX "idx_qr_scan_logs_qr_uid" ON "inv_qr_scan_logs" USING btree ("qr_uid");--> statement-breakpoint
-CREATE INDEX "idx_qr_scan_logs_batch" ON "inv_qr_scan_logs" USING btree ("vendor_qr_batch_id");--> statement-breakpoint
-CREATE INDEX "idx_qr_scan_logs_grn" ON "inv_qr_scan_logs" USING btree ("grn_id");--> statement-breakpoint
-CREATE INDEX "idx_qr_templates_org_category" ON "inv_qr_templates" USING btree ("org_id","product_category");--> statement-breakpoint
-CREATE INDEX "idx_vendor_dispatch_notes_vendor" ON "inv_vendor_dispatch_notes" USING btree ("vendor_id");--> statement-breakpoint
-CREATE INDEX "idx_vendor_dispatch_notes_po" ON "inv_vendor_dispatch_notes" USING btree ("purchase_order_id");--> statement-breakpoint
-CREATE INDEX "idx_vendor_portal_users_vendor" ON "inv_vendor_portal_users" USING btree ("vendor_id");--> statement-breakpoint
-CREATE INDEX "idx_vendor_portal_users_email" ON "inv_vendor_portal_users" USING btree ("email");--> statement-breakpoint
-CREATE INDEX "idx_vendor_qr_batches_po" ON "inv_vendor_qr_batches" USING btree ("purchase_order_id");--> statement-breakpoint
-CREATE INDEX "idx_vendor_qr_batches_vendor" ON "inv_vendor_qr_batches" USING btree ("vendor_id");--> statement-breakpoint
-CREATE INDEX "idx_vendor_qr_batches_uid" ON "inv_vendor_qr_batches" USING btree ("batch_uid");--> statement-breakpoint
-CREATE INDEX "idx_narcotic_register_item_id" ON "narcotic_register" USING btree ("item_id");--> statement-breakpoint
-CREATE INDEX "idx_narcotic_register_branch_id" ON "narcotic_register" USING btree ("branch_id");--> statement-breakpoint
-CREATE INDEX "idx_narcotic_register_batch_no" ON "narcotic_register" USING btree ("batch_no");--> statement-breakpoint
-CREATE INDEX "idx_narcotic_register_transaction_date" ON "narcotic_register" USING btree ("transaction_date");--> statement-breakpoint
-CREATE INDEX "idx_narcotic_register_transaction_type" ON "narcotic_register" USING btree ("transaction_type");--> statement-breakpoint
-CREATE INDEX "idx_narcotic_register_item_branch_batch" ON "narcotic_register" USING btree ("item_id","branch_id","batch_no","transaction_date","id");--> statement-breakpoint
-CREATE INDEX "idx_narcotic_register_date" ON "narcotic_register" USING btree ("transaction_date","id");--> statement-breakpoint
-CREATE INDEX "idx_narcotic_recon_item_id" ON "narcotic_stock_reconciliation" USING btree ("item_id");--> statement-breakpoint
-CREATE INDEX "idx_narcotic_recon_branch_id" ON "narcotic_stock_reconciliation" USING btree ("branch_id");--> statement-breakpoint
-CREATE INDEX "idx_narcotic_recon_date" ON "narcotic_stock_reconciliation" USING btree ("reconciliation_date");--> statement-breakpoint
-CREATE INDEX "idx_narcotic_alerts_status" ON "narcotic_variance_alerts" USING btree ("status");--> statement-breakpoint
-CREATE INDEX "idx_narcotic_alerts_severity" ON "narcotic_variance_alerts" USING btree ("severity");--> statement-breakpoint
-CREATE INDEX "idx_narcotic_alerts_recon_id" ON "narcotic_variance_alerts" USING btree ("reconciliation_id");--> statement-breakpoint
-CREATE UNIQUE INDEX "auth_branch_entity_links_uq" ON "auth_branch_entity_links" USING btree ("branch_id","entity_id","service_line");--> statement-breakpoint
-CREATE INDEX "auth_branch_entity_links_branch_idx" ON "auth_branch_entity_links" USING btree ("branch_id");--> statement-breakpoint
-CREATE INDEX "auth_branch_entity_links_entity_idx" ON "auth_branch_entity_links" USING btree ("entity_id");--> statement-breakpoint
-CREATE INDEX "auth_branch_entity_links_org_idx" ON "auth_branch_entity_links" USING btree ("org_id");--> statement-breakpoint
-CREATE UNIQUE INDEX "auth_entities_org_short_code_uq" ON "auth_entities" USING btree ("org_id","short_code");--> statement-breakpoint
-CREATE INDEX "auth_entities_org_idx" ON "auth_entities" USING btree ("org_id");--> statement-breakpoint
-CREATE UNIQUE INDEX "auth_user_entity_roles_uq" ON "auth_user_entity_roles" USING btree ("user_id","entity_id");--> statement-breakpoint
-CREATE INDEX "auth_user_entity_roles_user_idx" ON "auth_user_entity_roles" USING btree ("user_id");--> statement-breakpoint
-CREATE INDEX "auth_user_entity_roles_entity_idx" ON "auth_user_entity_roles" USING btree ("entity_id");--> statement-breakpoint
-CREATE INDEX "idx_home_meds_recon" ON "home_medications" USING btree ("reconciliation_id");--> statement-breakpoint
-CREATE INDEX "idx_home_meds_patient" ON "home_medications" USING btree ("patient_id");--> statement-breakpoint
-CREATE INDEX "idx_med_recon_admission" ON "medication_reconciliations" USING btree ("admission_id");--> statement-breakpoint
-CREATE INDEX "idx_med_recon_patient" ON "medication_reconciliations" USING btree ("patient_id");--> statement-breakpoint
-CREATE INDEX "idx_med_recon_status" ON "medication_reconciliations" USING btree ("status");--> statement-breakpoint
-CREATE INDEX "idx_med_recon_type" ON "medication_reconciliations" USING btree ("reconciliation_type");--> statement-breakpoint
-CREATE INDEX "idx_med_recon_org_branch" ON "medication_reconciliations" USING btree ("org_id","branch_id");--> statement-breakpoint
-CREATE INDEX "idx_recon_disc_recon" ON "reconciliation_discrepancies" USING btree ("reconciliation_id");--> statement-breakpoint
-CREATE INDEX "idx_recon_disc_status" ON "reconciliation_discrepancies" USING btree ("status");--> statement-breakpoint
-CREATE INDEX "idx_recon_disc_type" ON "reconciliation_discrepancies" USING btree ("discrepancy_type");--> statement-breakpoint
-CREATE INDEX "rbac_audit_user_idx" ON "rbac_audit_logs" USING btree ("user_id","checked_at");--> statement-breakpoint
-CREATE INDEX "rbac_audit_org_idx" ON "rbac_audit_logs" USING btree ("org_id","result");--> statement-breakpoint
-CREATE INDEX "rbac_audit_module_idx" ON "rbac_audit_logs" USING btree ("module_key","action_key");--> statement-breakpoint
-CREATE INDEX "permissions_role_idx" ON "permissions" USING btree ("role_id");--> statement-breakpoint
-CREATE INDEX "permissions_module_idx" ON "permissions" USING btree ("module_id");--> statement-breakpoint
-CREATE UNIQUE INDEX "roles_org_key_uq" ON "roles" USING btree ("org_id","role_key");--> statement-breakpoint
-CREATE UNIQUE INDEX "rbac_screens_module_key_uq" ON "rbac_screens" USING btree ("module_id","screen_key");--> statement-breakpoint
-CREATE UNIQUE INDEX "rbac_tabs_screen_key_uq" ON "rbac_tabs" USING btree ("screen_id","tab_key");--> statement-breakpoint
-CREATE UNIQUE INDEX "user_roles_user_role_org_uq" ON "user_roles" USING btree ("user_id","role_id","org_id");--> statement-breakpoint
-CREATE INDEX "user_roles_user_idx" ON "user_roles" USING btree ("user_id");--> statement-breakpoint
-CREATE INDEX "idx_crm_accounts_org_branch" ON "crm_accounts" USING btree ("org_id","branch_id");--> statement-breakpoint
-CREATE INDEX "idx_crm_accounts_status" ON "crm_accounts" USING btree ("org_id","account_status");--> statement-breakpoint
-CREATE INDEX "idx_crm_accounts_assigned" ON "crm_accounts" USING btree ("assigned_to");--> statement-breakpoint
-CREATE INDEX "idx_crm_accounts_hmis" ON "crm_accounts" USING btree ("hmis_org_id");--> statement-breakpoint
-CREATE INDEX "idx_crm_contacts_org_branch" ON "crm_contacts" USING btree ("org_id","branch_id");--> statement-breakpoint
-CREATE INDEX "idx_crm_contacts_account" ON "crm_contacts" USING btree ("account_id");--> statement-breakpoint
-CREATE INDEX "idx_crm_contacts_assigned" ON "crm_contacts" USING btree ("assigned_to");--> statement-breakpoint
-CREATE INDEX "idx_crm_leads_org_branch" ON "crm_leads" USING btree ("org_id","branch_id");--> statement-breakpoint
-CREATE INDEX "idx_crm_leads_status" ON "crm_leads" USING btree ("org_id","lead_status");--> statement-breakpoint
-CREATE INDEX "idx_crm_leads_assigned" ON "crm_leads" USING btree ("assigned_to");--> statement-breakpoint
-CREATE INDEX "idx_crm_deals_org_branch" ON "crm_deals" USING btree ("org_id","branch_id");--> statement-breakpoint
-CREATE INDEX "idx_crm_deals_stage" ON "crm_deals" USING btree ("stage_id","deal_status");--> statement-breakpoint
-CREATE INDEX "idx_crm_deals_account" ON "crm_deals" USING btree ("account_id");--> statement-breakpoint
-CREATE INDEX "idx_crm_deals_assigned" ON "crm_deals" USING btree ("assigned_to");--> statement-breakpoint
-CREATE INDEX "idx_crm_deals_close_date" ON "crm_deals" USING btree ("expected_close_date");--> statement-breakpoint
-CREATE INDEX "idx_crm_activities_deal" ON "crm_activities" USING btree ("deal_id");--> statement-breakpoint
-CREATE INDEX "idx_crm_activities_account" ON "crm_activities" USING btree ("account_id");--> statement-breakpoint
-CREATE INDEX "idx_crm_activities_assigned" ON "crm_activities" USING btree ("assigned_to");--> statement-breakpoint
-CREATE INDEX "idx_crm_activities_due" ON "crm_activities" USING btree ("due_date");--> statement-breakpoint
-CREATE INDEX "idx_crm_contracts_account" ON "crm_contracts" USING btree ("account_id");--> statement-breakpoint
-CREATE INDEX "idx_crm_contracts_end_date" ON "crm_contracts" USING btree ("end_date");
+DO $$ BEGIN
+  ALTER TABLE "doctors" ADD CONSTRAINT "doctors_department_id_departments_id_fk" FOREIGN KEY ("department_id") REFERENCES "public"."departments"("id") ON DELETE no action ON UPDATE no action;
+EXCEPTION
+  WHEN duplicate_object THEN NULL;
+  WHEN duplicate_table THEN NULL;
+END $$;--> statement-breakpoint
+DO $$ BEGIN
+  ALTER TABLE "cases" ADD CONSTRAINT "cases_patient_id_patients_id_fk" FOREIGN KEY ("patient_id") REFERENCES "public"."patients"("id") ON DELETE no action ON UPDATE no action;
+EXCEPTION
+  WHEN duplicate_object THEN NULL;
+  WHEN duplicate_table THEN NULL;
+END $$;--> statement-breakpoint
+DO $$ BEGIN
+  ALTER TABLE "opd_queue" ADD CONSTRAINT "opd_queue_patient_id_patients_id_fk" FOREIGN KEY ("patient_id") REFERENCES "public"."patients"("id") ON DELETE no action ON UPDATE no action;
+EXCEPTION
+  WHEN duplicate_object THEN NULL;
+  WHEN duplicate_table THEN NULL;
+END $$;--> statement-breakpoint
+DO $$ BEGIN
+  ALTER TABLE "opd_queue" ADD CONSTRAINT "opd_queue_doctor_id_doctors_id_fk" FOREIGN KEY ("doctor_id") REFERENCES "public"."doctors"("id") ON DELETE no action ON UPDATE no action;
+EXCEPTION
+  WHEN duplicate_object THEN NULL;
+  WHEN duplicate_table THEN NULL;
+END $$;--> statement-breakpoint
+DO $$ BEGIN
+  ALTER TABLE "opd_queue" ADD CONSTRAINT "opd_queue_case_id_cases_id_fk" FOREIGN KEY ("case_id") REFERENCES "public"."cases"("id") ON DELETE no action ON UPDATE no action;
+EXCEPTION
+  WHEN duplicate_object THEN NULL;
+  WHEN duplicate_table THEN NULL;
+END $$;--> statement-breakpoint
+DO $$ BEGIN
+  ALTER TABLE "opd_visits" ADD CONSTRAINT "opd_visits_patient_id_patients_id_fk" FOREIGN KEY ("patient_id") REFERENCES "public"."patients"("id") ON DELETE no action ON UPDATE no action;
+EXCEPTION
+  WHEN duplicate_object THEN NULL;
+  WHEN duplicate_table THEN NULL;
+END $$;--> statement-breakpoint
+DO $$ BEGIN
+  ALTER TABLE "opd_visits" ADD CONSTRAINT "opd_visits_doctor_id_doctors_id_fk" FOREIGN KEY ("doctor_id") REFERENCES "public"."doctors"("id") ON DELETE no action ON UPDATE no action;
+EXCEPTION
+  WHEN duplicate_object THEN NULL;
+  WHEN duplicate_table THEN NULL;
+END $$;--> statement-breakpoint
+DO $$ BEGIN
+  ALTER TABLE "opd_visits" ADD CONSTRAINT "opd_visits_case_id_cases_id_fk" FOREIGN KEY ("case_id") REFERENCES "public"."cases"("id") ON DELETE no action ON UPDATE no action;
+EXCEPTION
+  WHEN duplicate_object THEN NULL;
+  WHEN duplicate_table THEN NULL;
+END $$;--> statement-breakpoint
+DO $$ BEGIN
+  ALTER TABLE "prescriptions" ADD CONSTRAINT "prescriptions_patient_id_patients_id_fk" FOREIGN KEY ("patient_id") REFERENCES "public"."patients"("id") ON DELETE no action ON UPDATE no action;
+EXCEPTION
+  WHEN duplicate_object THEN NULL;
+  WHEN duplicate_table THEN NULL;
+END $$;--> statement-breakpoint
+DO $$ BEGIN
+  ALTER TABLE "prescriptions" ADD CONSTRAINT "prescriptions_doctor_id_doctors_id_fk" FOREIGN KEY ("doctor_id") REFERENCES "public"."doctors"("id") ON DELETE no action ON UPDATE no action;
+EXCEPTION
+  WHEN duplicate_object THEN NULL;
+  WHEN duplicate_table THEN NULL;
+END $$;--> statement-breakpoint
+DO $$ BEGIN
+  ALTER TABLE "prescriptions" ADD CONSTRAINT "prescriptions_visit_id_opd_visits_id_fk" FOREIGN KEY ("visit_id") REFERENCES "public"."opd_visits"("id") ON DELETE no action ON UPDATE no action;
+EXCEPTION
+  WHEN duplicate_object THEN NULL;
+  WHEN duplicate_table THEN NULL;
+END $$;--> statement-breakpoint
+DO $$ BEGIN
+  ALTER TABLE "prescriptions" ADD CONSTRAINT "prescriptions_case_id_cases_id_fk" FOREIGN KEY ("case_id") REFERENCES "public"."cases"("id") ON DELETE no action ON UPDATE no action;
+EXCEPTION
+  WHEN duplicate_object THEN NULL;
+  WHEN duplicate_table THEN NULL;
+END $$;--> statement-breakpoint
+DO $$ BEGIN
+  ALTER TABLE "lab_reports" ADD CONSTRAINT "lab_reports_patient_id_patients_id_fk" FOREIGN KEY ("patient_id") REFERENCES "public"."patients"("id") ON DELETE no action ON UPDATE no action;
+EXCEPTION
+  WHEN duplicate_object THEN NULL;
+  WHEN duplicate_table THEN NULL;
+END $$;--> statement-breakpoint
+DO $$ BEGIN
+  ALTER TABLE "lab_reports" ADD CONSTRAINT "lab_reports_doctor_id_doctors_id_fk" FOREIGN KEY ("doctor_id") REFERENCES "public"."doctors"("id") ON DELETE no action ON UPDATE no action;
+EXCEPTION
+  WHEN duplicate_object THEN NULL;
+  WHEN duplicate_table THEN NULL;
+END $$;--> statement-breakpoint
+DO $$ BEGIN
+  ALTER TABLE "bills" ADD CONSTRAINT "bills_patient_id_patients_id_fk" FOREIGN KEY ("patient_id") REFERENCES "public"."patients"("id") ON DELETE no action ON UPDATE no action;
+EXCEPTION
+  WHEN duplicate_object THEN NULL;
+  WHEN duplicate_table THEN NULL;
+END $$;--> statement-breakpoint
+DO $$ BEGIN
+  ALTER TABLE "beds" ADD CONSTRAINT "beds_ward_id_wards_id_fk" FOREIGN KEY ("ward_id") REFERENCES "public"."wards"("id") ON DELETE no action ON UPDATE no action;
+EXCEPTION
+  WHEN duplicate_object THEN NULL;
+  WHEN duplicate_table THEN NULL;
+END $$;--> statement-breakpoint
+DO $$ BEGIN
+  ALTER TABLE "beds" ADD CONSTRAINT "beds_patient_id_patients_id_fk" FOREIGN KEY ("patient_id") REFERENCES "public"."patients"("id") ON DELETE no action ON UPDATE no action;
+EXCEPTION
+  WHEN duplicate_object THEN NULL;
+  WHEN duplicate_table THEN NULL;
+END $$;--> statement-breakpoint
+DO $$ BEGIN
+  ALTER TABLE "ipd_admissions" ADD CONSTRAINT "ipd_admissions_patient_id_patients_id_fk" FOREIGN KEY ("patient_id") REFERENCES "public"."patients"("id") ON DELETE no action ON UPDATE no action;
+EXCEPTION
+  WHEN duplicate_object THEN NULL;
+  WHEN duplicate_table THEN NULL;
+END $$;--> statement-breakpoint
+DO $$ BEGIN
+  ALTER TABLE "ipd_admissions" ADD CONSTRAINT "ipd_admissions_doctor_id_doctors_id_fk" FOREIGN KEY ("doctor_id") REFERENCES "public"."doctors"("id") ON DELETE no action ON UPDATE no action;
+EXCEPTION
+  WHEN duplicate_object THEN NULL;
+  WHEN duplicate_table THEN NULL;
+END $$;--> statement-breakpoint
+DO $$ BEGIN
+  ALTER TABLE "ipd_admissions" ADD CONSTRAINT "ipd_admissions_case_id_cases_id_fk" FOREIGN KEY ("case_id") REFERENCES "public"."cases"("id") ON DELETE no action ON UPDATE no action;
+EXCEPTION
+  WHEN duplicate_object THEN NULL;
+  WHEN duplicate_table THEN NULL;
+END $$;--> statement-breakpoint
+DO $$ BEGIN
+  ALTER TABLE "ipd_admissions" ADD CONSTRAINT "ipd_admissions_bed_id_beds_id_fk" FOREIGN KEY ("bed_id") REFERENCES "public"."beds"("id") ON DELETE no action ON UPDATE no action;
+EXCEPTION
+  WHEN duplicate_object THEN NULL;
+  WHEN duplicate_table THEN NULL;
+END $$;--> statement-breakpoint
+DO $$ BEGIN
+  ALTER TABLE "wards" ADD CONSTRAINT "wards_department_id_departments_id_fk" FOREIGN KEY ("department_id") REFERENCES "public"."departments"("id") ON DELETE no action ON UPDATE no action;
+EXCEPTION
+  WHEN duplicate_object THEN NULL;
+  WHEN duplicate_table THEN NULL;
+END $$;--> statement-breakpoint
+DO $$ BEGIN
+  ALTER TABLE "wards" ADD CONSTRAINT "wards_branch_id_auth_branches_id_fk" FOREIGN KEY ("branch_id") REFERENCES "public"."auth_branches"("id") ON DELETE no action ON UPDATE no action;
+EXCEPTION
+  WHEN duplicate_object THEN NULL;
+  WHEN duplicate_table THEN NULL;
+END $$;--> statement-breakpoint
+DO $$ BEGIN
+  ALTER TABLE "appointments" ADD CONSTRAINT "appointments_patient_id_patients_id_fk" FOREIGN KEY ("patient_id") REFERENCES "public"."patients"("id") ON DELETE no action ON UPDATE no action;
+EXCEPTION
+  WHEN duplicate_object THEN NULL;
+  WHEN duplicate_table THEN NULL;
+END $$;--> statement-breakpoint
+DO $$ BEGIN
+  ALTER TABLE "appointments" ADD CONSTRAINT "appointments_doctor_id_doctors_id_fk" FOREIGN KEY ("doctor_id") REFERENCES "public"."doctors"("id") ON DELETE no action ON UPDATE no action;
+EXCEPTION
+  WHEN duplicate_object THEN NULL;
+  WHEN duplicate_table THEN NULL;
+END $$;--> statement-breakpoint
+DO $$ BEGIN
+  ALTER TABLE "vitals" ADD CONSTRAINT "vitals_patient_id_patients_id_fk" FOREIGN KEY ("patient_id") REFERENCES "public"."patients"("id") ON DELETE no action ON UPDATE no action;
+EXCEPTION
+  WHEN duplicate_object THEN NULL;
+  WHEN duplicate_table THEN NULL;
+END $$;--> statement-breakpoint
+DO $$ BEGIN
+  ALTER TABLE "ot_bookings" ADD CONSTRAINT "ot_bookings_ot_room_id_ot_rooms_id_fk" FOREIGN KEY ("ot_room_id") REFERENCES "public"."ot_rooms"("id") ON DELETE no action ON UPDATE no action;
+EXCEPTION
+  WHEN duplicate_object THEN NULL;
+  WHEN duplicate_table THEN NULL;
+END $$;--> statement-breakpoint
+DO $$ BEGIN
+  ALTER TABLE "ot_bookings" ADD CONSTRAINT "ot_bookings_patient_id_patients_id_fk" FOREIGN KEY ("patient_id") REFERENCES "public"."patients"("id") ON DELETE no action ON UPDATE no action;
+EXCEPTION
+  WHEN duplicate_object THEN NULL;
+  WHEN duplicate_table THEN NULL;
+END $$;--> statement-breakpoint
+DO $$ BEGIN
+  ALTER TABLE "ot_bookings" ADD CONSTRAINT "ot_bookings_doctor_id_doctors_id_fk" FOREIGN KEY ("doctor_id") REFERENCES "public"."doctors"("id") ON DELETE no action ON UPDATE no action;
+EXCEPTION
+  WHEN duplicate_object THEN NULL;
+  WHEN duplicate_table THEN NULL;
+END $$;--> statement-breakpoint
+DO $$ BEGIN
+  ALTER TABLE "ot_bookings" ADD CONSTRAINT "ot_bookings_case_id_cases_id_fk" FOREIGN KEY ("case_id") REFERENCES "public"."cases"("id") ON DELETE no action ON UPDATE no action;
+EXCEPTION
+  WHEN duplicate_object THEN NULL;
+  WHEN duplicate_table THEN NULL;
+END $$;--> statement-breakpoint
+DO $$ BEGIN
+  ALTER TABLE "ot_rooms" ADD CONSTRAINT "ot_rooms_branch_id_auth_branches_id_fk" FOREIGN KEY ("branch_id") REFERENCES "public"."auth_branches"("id") ON DELETE no action ON UPDATE no action;
+EXCEPTION
+  WHEN duplicate_object THEN NULL;
+  WHEN duplicate_table THEN NULL;
+END $$;--> statement-breakpoint
+DO $$ BEGIN
+  ALTER TABLE "path_billing" ADD CONSTRAINT "path_billing_order_id_path_orders_id_fk" FOREIGN KEY ("order_id") REFERENCES "public"."path_orders"("id") ON DELETE no action ON UPDATE no action;
+EXCEPTION
+  WHEN duplicate_object THEN NULL;
+  WHEN duplicate_table THEN NULL;
+END $$;--> statement-breakpoint
+DO $$ BEGIN
+  ALTER TABLE "path_critical_alerts" ADD CONSTRAINT "path_critical_alerts_result_id_path_results_id_fk" FOREIGN KEY ("result_id") REFERENCES "public"."path_results"("id") ON DELETE no action ON UPDATE no action;
+EXCEPTION
+  WHEN duplicate_object THEN NULL;
+  WHEN duplicate_table THEN NULL;
+END $$;--> statement-breakpoint
+DO $$ BEGIN
+  ALTER TABLE "path_critical_alerts" ADD CONSTRAINT "path_critical_alerts_order_id_path_orders_id_fk" FOREIGN KEY ("order_id") REFERENCES "public"."path_orders"("id") ON DELETE no action ON UPDATE no action;
+EXCEPTION
+  WHEN duplicate_object THEN NULL;
+  WHEN duplicate_table THEN NULL;
+END $$;--> statement-breakpoint
+DO $$ BEGIN
+  ALTER TABLE "path_critical_alerts" ADD CONSTRAINT "path_critical_alerts_patient_id_patients_id_fk" FOREIGN KEY ("patient_id") REFERENCES "public"."patients"("id") ON DELETE no action ON UPDATE no action;
+EXCEPTION
+  WHEN duplicate_object THEN NULL;
+  WHEN duplicate_table THEN NULL;
+END $$;--> statement-breakpoint
+DO $$ BEGIN
+  ALTER TABLE "path_order_tests" ADD CONSTRAINT "path_order_tests_order_id_path_orders_id_fk" FOREIGN KEY ("order_id") REFERENCES "public"."path_orders"("id") ON DELETE no action ON UPDATE no action;
+EXCEPTION
+  WHEN duplicate_object THEN NULL;
+  WHEN duplicate_table THEN NULL;
+END $$;--> statement-breakpoint
+DO $$ BEGIN
+  ALTER TABLE "path_order_tests" ADD CONSTRAINT "path_order_tests_test_id_path_test_master_id_fk" FOREIGN KEY ("test_id") REFERENCES "public"."path_test_master"("id") ON DELETE no action ON UPDATE no action;
+EXCEPTION
+  WHEN duplicate_object THEN NULL;
+  WHEN duplicate_table THEN NULL;
+END $$;--> statement-breakpoint
+DO $$ BEGIN
+  ALTER TABLE "path_orders" ADD CONSTRAINT "path_orders_patient_id_patients_id_fk" FOREIGN KEY ("patient_id") REFERENCES "public"."patients"("id") ON DELETE no action ON UPDATE no action;
+EXCEPTION
+  WHEN duplicate_object THEN NULL;
+  WHEN duplicate_table THEN NULL;
+END $$;--> statement-breakpoint
+DO $$ BEGIN
+  ALTER TABLE "path_orders" ADD CONSTRAINT "path_orders_doctor_id_doctors_id_fk" FOREIGN KEY ("doctor_id") REFERENCES "public"."doctors"("id") ON DELETE no action ON UPDATE no action;
+EXCEPTION
+  WHEN duplicate_object THEN NULL;
+  WHEN duplicate_table THEN NULL;
+END $$;--> statement-breakpoint
+DO $$ BEGIN
+  ALTER TABLE "path_orders" ADD CONSTRAINT "path_orders_case_id_cases_id_fk" FOREIGN KEY ("case_id") REFERENCES "public"."cases"("id") ON DELETE no action ON UPDATE no action;
+EXCEPTION
+  WHEN duplicate_object THEN NULL;
+  WHEN duplicate_table THEN NULL;
+END $$;--> statement-breakpoint
+DO $$ BEGIN
+  ALTER TABLE "path_qc_log" ADD CONSTRAINT "path_qc_log_test_id_path_test_master_id_fk" FOREIGN KEY ("test_id") REFERENCES "public"."path_test_master"("id") ON DELETE no action ON UPDATE no action;
+EXCEPTION
+  WHEN duplicate_object THEN NULL;
+  WHEN duplicate_table THEN NULL;
+END $$;--> statement-breakpoint
+DO $$ BEGIN
+  ALTER TABLE "path_reference_ranges" ADD CONSTRAINT "path_reference_ranges_test_id_path_test_master_id_fk" FOREIGN KEY ("test_id") REFERENCES "public"."path_test_master"("id") ON DELETE no action ON UPDATE no action;
+EXCEPTION
+  WHEN duplicate_object THEN NULL;
+  WHEN duplicate_table THEN NULL;
+END $$;--> statement-breakpoint
+DO $$ BEGIN
+  ALTER TABLE "path_reports" ADD CONSTRAINT "path_reports_order_id_path_orders_id_fk" FOREIGN KEY ("order_id") REFERENCES "public"."path_orders"("id") ON DELETE no action ON UPDATE no action;
+EXCEPTION
+  WHEN duplicate_object THEN NULL;
+  WHEN duplicate_table THEN NULL;
+END $$;--> statement-breakpoint
+DO $$ BEGIN
+  ALTER TABLE "path_results" ADD CONSTRAINT "path_results_sample_id_path_samples_id_fk" FOREIGN KEY ("sample_id") REFERENCES "public"."path_samples"("id") ON DELETE no action ON UPDATE no action;
+EXCEPTION
+  WHEN duplicate_object THEN NULL;
+  WHEN duplicate_table THEN NULL;
+END $$;--> statement-breakpoint
+DO $$ BEGIN
+  ALTER TABLE "path_results" ADD CONSTRAINT "path_results_test_id_path_test_master_id_fk" FOREIGN KEY ("test_id") REFERENCES "public"."path_test_master"("id") ON DELETE no action ON UPDATE no action;
+EXCEPTION
+  WHEN duplicate_object THEN NULL;
+  WHEN duplicate_table THEN NULL;
+END $$;--> statement-breakpoint
+DO $$ BEGIN
+  ALTER TABLE "path_sample_events" ADD CONSTRAINT "path_sample_events_sample_id_path_samples_id_fk" FOREIGN KEY ("sample_id") REFERENCES "public"."path_samples"("id") ON DELETE no action ON UPDATE no action;
+EXCEPTION
+  WHEN duplicate_object THEN NULL;
+  WHEN duplicate_table THEN NULL;
+END $$;--> statement-breakpoint
+DO $$ BEGIN
+  ALTER TABLE "path_samples" ADD CONSTRAINT "path_samples_order_id_path_orders_id_fk" FOREIGN KEY ("order_id") REFERENCES "public"."path_orders"("id") ON DELETE no action ON UPDATE no action;
+EXCEPTION
+  WHEN duplicate_object THEN NULL;
+  WHEN duplicate_table THEN NULL;
+END $$;--> statement-breakpoint
+DO $$ BEGIN
+  ALTER TABLE "path_tat_config" ADD CONSTRAINT "path_tat_config_test_id_path_test_master_id_fk" FOREIGN KEY ("test_id") REFERENCES "public"."path_test_master"("id") ON DELETE no action ON UPDATE no action;
+EXCEPTION
+  WHEN duplicate_object THEN NULL;
+  WHEN duplicate_table THEN NULL;
+END $$;--> statement-breakpoint
+DO $$ BEGIN
+  ALTER TABLE "hr_applicants" ADD CONSTRAINT "hr_applicants_branch_id_auth_branches_id_fk" FOREIGN KEY ("branch_id") REFERENCES "public"."auth_branches"("id") ON DELETE no action ON UPDATE no action;
+EXCEPTION
+  WHEN duplicate_object THEN NULL;
+  WHEN duplicate_table THEN NULL;
+END $$;--> statement-breakpoint
+DO $$ BEGIN
+  ALTER TABLE "hr_applicants" ADD CONSTRAINT "hr_applicants_recruitment_id_hr_recruitment_id_fk" FOREIGN KEY ("recruitment_id") REFERENCES "public"."hr_recruitment"("id") ON DELETE no action ON UPDATE no action;
+EXCEPTION
+  WHEN duplicate_object THEN NULL;
+  WHEN duplicate_table THEN NULL;
+END $$;--> statement-breakpoint
+DO $$ BEGIN
+  ALTER TABLE "hr_appraisal_cycles" ADD CONSTRAINT "hr_appraisal_cycles_branch_id_auth_branches_id_fk" FOREIGN KEY ("branch_id") REFERENCES "public"."auth_branches"("id") ON DELETE no action ON UPDATE no action;
+EXCEPTION
+  WHEN duplicate_object THEN NULL;
+  WHEN duplicate_table THEN NULL;
+END $$;--> statement-breakpoint
+DO $$ BEGIN
+  ALTER TABLE "hr_appraisals" ADD CONSTRAINT "hr_appraisals_branch_id_auth_branches_id_fk" FOREIGN KEY ("branch_id") REFERENCES "public"."auth_branches"("id") ON DELETE no action ON UPDATE no action;
+EXCEPTION
+  WHEN duplicate_object THEN NULL;
+  WHEN duplicate_table THEN NULL;
+END $$;--> statement-breakpoint
+DO $$ BEGIN
+  ALTER TABLE "hr_appraisals" ADD CONSTRAINT "hr_appraisals_employee_id_hr_employees_id_fk" FOREIGN KEY ("employee_id") REFERENCES "public"."hr_employees"("id") ON DELETE no action ON UPDATE no action;
+EXCEPTION
+  WHEN duplicate_object THEN NULL;
+  WHEN duplicate_table THEN NULL;
+END $$;--> statement-breakpoint
+DO $$ BEGIN
+  ALTER TABLE "hr_appraisals" ADD CONSTRAINT "hr_appraisals_cycle_id_hr_appraisal_cycles_id_fk" FOREIGN KEY ("cycle_id") REFERENCES "public"."hr_appraisal_cycles"("id") ON DELETE no action ON UPDATE no action;
+EXCEPTION
+  WHEN duplicate_object THEN NULL;
+  WHEN duplicate_table THEN NULL;
+END $$;--> statement-breakpoint
+DO $$ BEGIN
+  ALTER TABLE "hr_appraisals" ADD CONSTRAINT "hr_appraisals_peer_reviewer_id_hr_employees_id_fk" FOREIGN KEY ("peer_reviewer_id") REFERENCES "public"."hr_employees"("id") ON DELETE no action ON UPDATE no action;
+EXCEPTION
+  WHEN duplicate_object THEN NULL;
+  WHEN duplicate_table THEN NULL;
+END $$;--> statement-breakpoint
+DO $$ BEGIN
+  ALTER TABLE "hr_attendance" ADD CONSTRAINT "hr_attendance_branch_id_auth_branches_id_fk" FOREIGN KEY ("branch_id") REFERENCES "public"."auth_branches"("id") ON DELETE no action ON UPDATE no action;
+EXCEPTION
+  WHEN duplicate_object THEN NULL;
+  WHEN duplicate_table THEN NULL;
+END $$;--> statement-breakpoint
+DO $$ BEGIN
+  ALTER TABLE "hr_attendance" ADD CONSTRAINT "hr_attendance_employee_id_hr_employees_id_fk" FOREIGN KEY ("employee_id") REFERENCES "public"."hr_employees"("id") ON DELETE no action ON UPDATE no action;
+EXCEPTION
+  WHEN duplicate_object THEN NULL;
+  WHEN duplicate_table THEN NULL;
+END $$;--> statement-breakpoint
+DO $$ BEGIN
+  ALTER TABLE "hr_attendance" ADD CONSTRAINT "hr_attendance_shift_id_hr_shifts_id_fk" FOREIGN KEY ("shift_id") REFERENCES "public"."hr_shifts"("id") ON DELETE no action ON UPDATE no action;
+EXCEPTION
+  WHEN duplicate_object THEN NULL;
+  WHEN duplicate_table THEN NULL;
+END $$;--> statement-breakpoint
+DO $$ BEGIN
+  ALTER TABLE "hr_biometric_devices" ADD CONSTRAINT "hr_biometric_devices_branch_id_auth_branches_id_fk" FOREIGN KEY ("branch_id") REFERENCES "public"."auth_branches"("id") ON DELETE no action ON UPDATE no action;
+EXCEPTION
+  WHEN duplicate_object THEN NULL;
+  WHEN duplicate_table THEN NULL;
+END $$;--> statement-breakpoint
+DO $$ BEGIN
+  ALTER TABLE "hr_biometric_devices" ADD CONSTRAINT "hr_biometric_devices_department_id_departments_id_fk" FOREIGN KEY ("department_id") REFERENCES "public"."departments"("id") ON DELETE no action ON UPDATE no action;
+EXCEPTION
+  WHEN duplicate_object THEN NULL;
+  WHEN duplicate_table THEN NULL;
+END $$;--> statement-breakpoint
+DO $$ BEGIN
+  ALTER TABLE "hr_biometric_logs" ADD CONSTRAINT "hr_biometric_logs_branch_id_auth_branches_id_fk" FOREIGN KEY ("branch_id") REFERENCES "public"."auth_branches"("id") ON DELETE no action ON UPDATE no action;
+EXCEPTION
+  WHEN duplicate_object THEN NULL;
+  WHEN duplicate_table THEN NULL;
+END $$;--> statement-breakpoint
+DO $$ BEGIN
+  ALTER TABLE "hr_biometric_logs" ADD CONSTRAINT "hr_biometric_logs_device_id_hr_biometric_devices_id_fk" FOREIGN KEY ("device_id") REFERENCES "public"."hr_biometric_devices"("id") ON DELETE no action ON UPDATE no action;
+EXCEPTION
+  WHEN duplicate_object THEN NULL;
+  WHEN duplicate_table THEN NULL;
+END $$;--> statement-breakpoint
+DO $$ BEGIN
+  ALTER TABLE "hr_biometric_logs" ADD CONSTRAINT "hr_biometric_logs_employee_id_hr_employees_id_fk" FOREIGN KEY ("employee_id") REFERENCES "public"."hr_employees"("id") ON DELETE no action ON UPDATE no action;
+EXCEPTION
+  WHEN duplicate_object THEN NULL;
+  WHEN duplicate_table THEN NULL;
+END $$;--> statement-breakpoint
+DO $$ BEGIN
+  ALTER TABLE "hr_biometric_logs" ADD CONSTRAINT "hr_biometric_logs_attendance_id_hr_attendance_id_fk" FOREIGN KEY ("attendance_id") REFERENCES "public"."hr_attendance"("id") ON DELETE no action ON UPDATE no action;
+EXCEPTION
+  WHEN duplicate_object THEN NULL;
+  WHEN duplicate_table THEN NULL;
+END $$;--> statement-breakpoint
+DO $$ BEGIN
+  ALTER TABLE "hr_certifications" ADD CONSTRAINT "hr_certifications_branch_id_auth_branches_id_fk" FOREIGN KEY ("branch_id") REFERENCES "public"."auth_branches"("id") ON DELETE no action ON UPDATE no action;
+EXCEPTION
+  WHEN duplicate_object THEN NULL;
+  WHEN duplicate_table THEN NULL;
+END $$;--> statement-breakpoint
+DO $$ BEGIN
+  ALTER TABLE "hr_certifications" ADD CONSTRAINT "hr_certifications_employee_id_hr_employees_id_fk" FOREIGN KEY ("employee_id") REFERENCES "public"."hr_employees"("id") ON DELETE no action ON UPDATE no action;
+EXCEPTION
+  WHEN duplicate_object THEN NULL;
+  WHEN duplicate_table THEN NULL;
+END $$;--> statement-breakpoint
+DO $$ BEGIN
+  ALTER TABLE "hr_clearance_items" ADD CONSTRAINT "hr_clearance_items_branch_id_auth_branches_id_fk" FOREIGN KEY ("branch_id") REFERENCES "public"."auth_branches"("id") ON DELETE no action ON UPDATE no action;
+EXCEPTION
+  WHEN duplicate_object THEN NULL;
+  WHEN duplicate_table THEN NULL;
+END $$;--> statement-breakpoint
+DO $$ BEGIN
+  ALTER TABLE "hr_clearance_items" ADD CONSTRAINT "hr_clearance_items_separation_id_hr_separations_id_fk" FOREIGN KEY ("separation_id") REFERENCES "public"."hr_separations"("id") ON DELETE no action ON UPDATE no action;
+EXCEPTION
+  WHEN duplicate_object THEN NULL;
+  WHEN duplicate_table THEN NULL;
+END $$;--> statement-breakpoint
+DO $$ BEGIN
+  ALTER TABLE "hr_compliance_records" ADD CONSTRAINT "hr_compliance_records_branch_id_auth_branches_id_fk" FOREIGN KEY ("branch_id") REFERENCES "public"."auth_branches"("id") ON DELETE no action ON UPDATE no action;
+EXCEPTION
+  WHEN duplicate_object THEN NULL;
+  WHEN duplicate_table THEN NULL;
+END $$;--> statement-breakpoint
+DO $$ BEGIN
+  ALTER TABLE "hr_designations" ADD CONSTRAINT "hr_designations_branch_id_auth_branches_id_fk" FOREIGN KEY ("branch_id") REFERENCES "public"."auth_branches"("id") ON DELETE no action ON UPDATE no action;
+EXCEPTION
+  WHEN duplicate_object THEN NULL;
+  WHEN duplicate_table THEN NULL;
+END $$;--> statement-breakpoint
+DO $$ BEGIN
+  ALTER TABLE "hr_duty_roster" ADD CONSTRAINT "hr_duty_roster_branch_id_auth_branches_id_fk" FOREIGN KEY ("branch_id") REFERENCES "public"."auth_branches"("id") ON DELETE no action ON UPDATE no action;
+EXCEPTION
+  WHEN duplicate_object THEN NULL;
+  WHEN duplicate_table THEN NULL;
+END $$;--> statement-breakpoint
+DO $$ BEGIN
+  ALTER TABLE "hr_duty_roster" ADD CONSTRAINT "hr_duty_roster_employee_id_hr_employees_id_fk" FOREIGN KEY ("employee_id") REFERENCES "public"."hr_employees"("id") ON DELETE no action ON UPDATE no action;
+EXCEPTION
+  WHEN duplicate_object THEN NULL;
+  WHEN duplicate_table THEN NULL;
+END $$;--> statement-breakpoint
+DO $$ BEGIN
+  ALTER TABLE "hr_duty_roster" ADD CONSTRAINT "hr_duty_roster_shift_id_hr_shifts_id_fk" FOREIGN KEY ("shift_id") REFERENCES "public"."hr_shifts"("id") ON DELETE no action ON UPDATE no action;
+EXCEPTION
+  WHEN duplicate_object THEN NULL;
+  WHEN duplicate_table THEN NULL;
+END $$;--> statement-breakpoint
+DO $$ BEGIN
+  ALTER TABLE "hr_duty_roster" ADD CONSTRAINT "hr_duty_roster_department_id_departments_id_fk" FOREIGN KEY ("department_id") REFERENCES "public"."departments"("id") ON DELETE no action ON UPDATE no action;
+EXCEPTION
+  WHEN duplicate_object THEN NULL;
+  WHEN duplicate_table THEN NULL;
+END $$;--> statement-breakpoint
+DO $$ BEGIN
+  ALTER TABLE "hr_employees" ADD CONSTRAINT "hr_employees_branch_id_auth_branches_id_fk" FOREIGN KEY ("branch_id") REFERENCES "public"."auth_branches"("id") ON DELETE no action ON UPDATE no action;
+EXCEPTION
+  WHEN duplicate_object THEN NULL;
+  WHEN duplicate_table THEN NULL;
+END $$;--> statement-breakpoint
+DO $$ BEGIN
+  ALTER TABLE "hr_employees" ADD CONSTRAINT "hr_employees_department_id_departments_id_fk" FOREIGN KEY ("department_id") REFERENCES "public"."departments"("id") ON DELETE no action ON UPDATE no action;
+EXCEPTION
+  WHEN duplicate_object THEN NULL;
+  WHEN duplicate_table THEN NULL;
+END $$;--> statement-breakpoint
+DO $$ BEGIN
+  ALTER TABLE "hr_employees" ADD CONSTRAINT "hr_employees_designation_id_hr_designations_id_fk" FOREIGN KEY ("designation_id") REFERENCES "public"."hr_designations"("id") ON DELETE no action ON UPDATE no action;
+EXCEPTION
+  WHEN duplicate_object THEN NULL;
+  WHEN duplicate_table THEN NULL;
+END $$;--> statement-breakpoint
+DO $$ BEGIN
+  ALTER TABLE "hr_employees" ADD CONSTRAINT "hr_employees_doctor_id_doctors_id_fk" FOREIGN KEY ("doctor_id") REFERENCES "public"."doctors"("id") ON DELETE no action ON UPDATE no action;
+EXCEPTION
+  WHEN duplicate_object THEN NULL;
+  WHEN duplicate_table THEN NULL;
+END $$;--> statement-breakpoint
+DO $$ BEGIN
+  ALTER TABLE "hr_fnf_settlements" ADD CONSTRAINT "hr_fnf_settlements_branch_id_auth_branches_id_fk" FOREIGN KEY ("branch_id") REFERENCES "public"."auth_branches"("id") ON DELETE no action ON UPDATE no action;
+EXCEPTION
+  WHEN duplicate_object THEN NULL;
+  WHEN duplicate_table THEN NULL;
+END $$;--> statement-breakpoint
+DO $$ BEGIN
+  ALTER TABLE "hr_fnf_settlements" ADD CONSTRAINT "hr_fnf_settlements_separation_id_hr_separations_id_fk" FOREIGN KEY ("separation_id") REFERENCES "public"."hr_separations"("id") ON DELETE no action ON UPDATE no action;
+EXCEPTION
+  WHEN duplicate_object THEN NULL;
+  WHEN duplicate_table THEN NULL;
+END $$;--> statement-breakpoint
+DO $$ BEGIN
+  ALTER TABLE "hr_fnf_settlements" ADD CONSTRAINT "hr_fnf_settlements_employee_id_hr_employees_id_fk" FOREIGN KEY ("employee_id") REFERENCES "public"."hr_employees"("id") ON DELETE no action ON UPDATE no action;
+EXCEPTION
+  WHEN duplicate_object THEN NULL;
+  WHEN duplicate_table THEN NULL;
+END $$;--> statement-breakpoint
+DO $$ BEGIN
+  ALTER TABLE "hr_kras" ADD CONSTRAINT "hr_kras_branch_id_auth_branches_id_fk" FOREIGN KEY ("branch_id") REFERENCES "public"."auth_branches"("id") ON DELETE no action ON UPDATE no action;
+EXCEPTION
+  WHEN duplicate_object THEN NULL;
+  WHEN duplicate_table THEN NULL;
+END $$;--> statement-breakpoint
+DO $$ BEGIN
+  ALTER TABLE "hr_kras" ADD CONSTRAINT "hr_kras_employee_id_hr_employees_id_fk" FOREIGN KEY ("employee_id") REFERENCES "public"."hr_employees"("id") ON DELETE no action ON UPDATE no action;
+EXCEPTION
+  WHEN duplicate_object THEN NULL;
+  WHEN duplicate_table THEN NULL;
+END $$;--> statement-breakpoint
+DO $$ BEGIN
+  ALTER TABLE "hr_kras" ADD CONSTRAINT "hr_kras_cycle_id_hr_appraisal_cycles_id_fk" FOREIGN KEY ("cycle_id") REFERENCES "public"."hr_appraisal_cycles"("id") ON DELETE no action ON UPDATE no action;
+EXCEPTION
+  WHEN duplicate_object THEN NULL;
+  WHEN duplicate_table THEN NULL;
+END $$;--> statement-breakpoint
+DO $$ BEGIN
+  ALTER TABLE "hr_leave_types" ADD CONSTRAINT "hr_leave_types_branch_id_auth_branches_id_fk" FOREIGN KEY ("branch_id") REFERENCES "public"."auth_branches"("id") ON DELETE no action ON UPDATE no action;
+EXCEPTION
+  WHEN duplicate_object THEN NULL;
+  WHEN duplicate_table THEN NULL;
+END $$;--> statement-breakpoint
+DO $$ BEGIN
+  ALTER TABLE "hr_leaves" ADD CONSTRAINT "hr_leaves_branch_id_auth_branches_id_fk" FOREIGN KEY ("branch_id") REFERENCES "public"."auth_branches"("id") ON DELETE no action ON UPDATE no action;
+EXCEPTION
+  WHEN duplicate_object THEN NULL;
+  WHEN duplicate_table THEN NULL;
+END $$;--> statement-breakpoint
+DO $$ BEGIN
+  ALTER TABLE "hr_leaves" ADD CONSTRAINT "hr_leaves_employee_id_hr_employees_id_fk" FOREIGN KEY ("employee_id") REFERENCES "public"."hr_employees"("id") ON DELETE no action ON UPDATE no action;
+EXCEPTION
+  WHEN duplicate_object THEN NULL;
+  WHEN duplicate_table THEN NULL;
+END $$;--> statement-breakpoint
+DO $$ BEGIN
+  ALTER TABLE "hr_leaves" ADD CONSTRAINT "hr_leaves_leave_type_id_hr_leave_types_id_fk" FOREIGN KEY ("leave_type_id") REFERENCES "public"."hr_leave_types"("id") ON DELETE no action ON UPDATE no action;
+EXCEPTION
+  WHEN duplicate_object THEN NULL;
+  WHEN duplicate_table THEN NULL;
+END $$;--> statement-breakpoint
+DO $$ BEGIN
+  ALTER TABLE "hr_payroll" ADD CONSTRAINT "hr_payroll_branch_id_auth_branches_id_fk" FOREIGN KEY ("branch_id") REFERENCES "public"."auth_branches"("id") ON DELETE no action ON UPDATE no action;
+EXCEPTION
+  WHEN duplicate_object THEN NULL;
+  WHEN duplicate_table THEN NULL;
+END $$;--> statement-breakpoint
+DO $$ BEGIN
+  ALTER TABLE "hr_payslips" ADD CONSTRAINT "hr_payslips_branch_id_auth_branches_id_fk" FOREIGN KEY ("branch_id") REFERENCES "public"."auth_branches"("id") ON DELETE no action ON UPDATE no action;
+EXCEPTION
+  WHEN duplicate_object THEN NULL;
+  WHEN duplicate_table THEN NULL;
+END $$;--> statement-breakpoint
+DO $$ BEGIN
+  ALTER TABLE "hr_payslips" ADD CONSTRAINT "hr_payslips_payroll_id_hr_payroll_id_fk" FOREIGN KEY ("payroll_id") REFERENCES "public"."hr_payroll"("id") ON DELETE no action ON UPDATE no action;
+EXCEPTION
+  WHEN duplicate_object THEN NULL;
+  WHEN duplicate_table THEN NULL;
+END $$;--> statement-breakpoint
+DO $$ BEGIN
+  ALTER TABLE "hr_payslips" ADD CONSTRAINT "hr_payslips_employee_id_hr_employees_id_fk" FOREIGN KEY ("employee_id") REFERENCES "public"."hr_employees"("id") ON DELETE no action ON UPDATE no action;
+EXCEPTION
+  WHEN duplicate_object THEN NULL;
+  WHEN duplicate_table THEN NULL;
+END $$;--> statement-breakpoint
+DO $$ BEGIN
+  ALTER TABLE "hr_recruitment" ADD CONSTRAINT "hr_recruitment_branch_id_auth_branches_id_fk" FOREIGN KEY ("branch_id") REFERENCES "public"."auth_branches"("id") ON DELETE no action ON UPDATE no action;
+EXCEPTION
+  WHEN duplicate_object THEN NULL;
+  WHEN duplicate_table THEN NULL;
+END $$;--> statement-breakpoint
+DO $$ BEGIN
+  ALTER TABLE "hr_recruitment" ADD CONSTRAINT "hr_recruitment_department_id_departments_id_fk" FOREIGN KEY ("department_id") REFERENCES "public"."departments"("id") ON DELETE no action ON UPDATE no action;
+EXCEPTION
+  WHEN duplicate_object THEN NULL;
+  WHEN duplicate_table THEN NULL;
+END $$;--> statement-breakpoint
+DO $$ BEGIN
+  ALTER TABLE "hr_recruitment" ADD CONSTRAINT "hr_recruitment_designation_id_hr_designations_id_fk" FOREIGN KEY ("designation_id") REFERENCES "public"."hr_designations"("id") ON DELETE no action ON UPDATE no action;
+EXCEPTION
+  WHEN duplicate_object THEN NULL;
+  WHEN duplicate_table THEN NULL;
+END $$;--> statement-breakpoint
+DO $$ BEGIN
+  ALTER TABLE "hr_roles" ADD CONSTRAINT "hr_roles_branch_id_auth_branches_id_fk" FOREIGN KEY ("branch_id") REFERENCES "public"."auth_branches"("id") ON DELETE no action ON UPDATE no action;
+EXCEPTION
+  WHEN duplicate_object THEN NULL;
+  WHEN duplicate_table THEN NULL;
+END $$;--> statement-breakpoint
+DO $$ BEGIN
+  ALTER TABLE "hr_roles" ADD CONSTRAINT "hr_roles_employee_id_hr_employees_id_fk" FOREIGN KEY ("employee_id") REFERENCES "public"."hr_employees"("id") ON DELETE no action ON UPDATE no action;
+EXCEPTION
+  WHEN duplicate_object THEN NULL;
+  WHEN duplicate_table THEN NULL;
+END $$;--> statement-breakpoint
+DO $$ BEGIN
+  ALTER TABLE "hr_separations" ADD CONSTRAINT "hr_separations_branch_id_auth_branches_id_fk" FOREIGN KEY ("branch_id") REFERENCES "public"."auth_branches"("id") ON DELETE no action ON UPDATE no action;
+EXCEPTION
+  WHEN duplicate_object THEN NULL;
+  WHEN duplicate_table THEN NULL;
+END $$;--> statement-breakpoint
+DO $$ BEGIN
+  ALTER TABLE "hr_separations" ADD CONSTRAINT "hr_separations_employee_id_hr_employees_id_fk" FOREIGN KEY ("employee_id") REFERENCES "public"."hr_employees"("id") ON DELETE no action ON UPDATE no action;
+EXCEPTION
+  WHEN duplicate_object THEN NULL;
+  WHEN duplicate_table THEN NULL;
+END $$;--> statement-breakpoint
+DO $$ BEGIN
+  ALTER TABLE "hr_shifts" ADD CONSTRAINT "hr_shifts_branch_id_auth_branches_id_fk" FOREIGN KEY ("branch_id") REFERENCES "public"."auth_branches"("id") ON DELETE no action ON UPDATE no action;
+EXCEPTION
+  WHEN duplicate_object THEN NULL;
+  WHEN duplicate_table THEN NULL;
+END $$;--> statement-breakpoint
+DO $$ BEGIN
+  ALTER TABLE "hr_training_assignments" ADD CONSTRAINT "hr_training_assignments_branch_id_auth_branches_id_fk" FOREIGN KEY ("branch_id") REFERENCES "public"."auth_branches"("id") ON DELETE no action ON UPDATE no action;
+EXCEPTION
+  WHEN duplicate_object THEN NULL;
+  WHEN duplicate_table THEN NULL;
+END $$;--> statement-breakpoint
+DO $$ BEGIN
+  ALTER TABLE "hr_training_assignments" ADD CONSTRAINT "hr_training_assignments_program_id_hr_training_programs_id_fk" FOREIGN KEY ("program_id") REFERENCES "public"."hr_training_programs"("id") ON DELETE no action ON UPDATE no action;
+EXCEPTION
+  WHEN duplicate_object THEN NULL;
+  WHEN duplicate_table THEN NULL;
+END $$;--> statement-breakpoint
+DO $$ BEGIN
+  ALTER TABLE "hr_training_assignments" ADD CONSTRAINT "hr_training_assignments_employee_id_hr_employees_id_fk" FOREIGN KEY ("employee_id") REFERENCES "public"."hr_employees"("id") ON DELETE no action ON UPDATE no action;
+EXCEPTION
+  WHEN duplicate_object THEN NULL;
+  WHEN duplicate_table THEN NULL;
+END $$;--> statement-breakpoint
+DO $$ BEGIN
+  ALTER TABLE "hr_training_programs" ADD CONSTRAINT "hr_training_programs_branch_id_auth_branches_id_fk" FOREIGN KEY ("branch_id") REFERENCES "public"."auth_branches"("id") ON DELETE no action ON UPDATE no action;
+EXCEPTION
+  WHEN duplicate_object THEN NULL;
+  WHEN duplicate_table THEN NULL;
+END $$;--> statement-breakpoint
+DO $$ BEGIN
+  ALTER TABLE "hr_training_programs" ADD CONSTRAINT "hr_training_programs_department_id_departments_id_fk" FOREIGN KEY ("department_id") REFERENCES "public"."departments"("id") ON DELETE no action ON UPDATE no action;
+EXCEPTION
+  WHEN duplicate_object THEN NULL;
+  WHEN duplicate_table THEN NULL;
+END $$;--> statement-breakpoint
+DO $$ BEGIN
+  ALTER TABLE "budget_allocations" ADD CONSTRAINT "budget_allocations_branch_id_auth_branches_id_fk" FOREIGN KEY ("branch_id") REFERENCES "public"."auth_branches"("id") ON DELETE no action ON UPDATE no action;
+EXCEPTION
+  WHEN duplicate_object THEN NULL;
+  WHEN duplicate_table THEN NULL;
+END $$;--> statement-breakpoint
+DO $$ BEGIN
+  ALTER TABLE "budget_allocations" ADD CONSTRAINT "budget_allocations_department_id_departments_id_fk" FOREIGN KEY ("department_id") REFERENCES "public"."departments"("id") ON DELETE no action ON UPDATE no action;
+EXCEPTION
+  WHEN duplicate_object THEN NULL;
+  WHEN duplicate_table THEN NULL;
+END $$;--> statement-breakpoint
+DO $$ BEGIN
+  ALTER TABLE "budget_revision_requests" ADD CONSTRAINT "budget_revision_requests_allocation_id_budget_allocations_id_fk" FOREIGN KEY ("allocation_id") REFERENCES "public"."budget_allocations"("id") ON DELETE no action ON UPDATE no action;
+EXCEPTION
+  WHEN duplicate_object THEN NULL;
+  WHEN duplicate_table THEN NULL;
+END $$;--> statement-breakpoint
+DO $$ BEGIN
+  ALTER TABLE "budget_utilization" ADD CONSTRAINT "budget_utilization_allocation_id_budget_allocations_id_fk" FOREIGN KEY ("allocation_id") REFERENCES "public"."budget_allocations"("id") ON DELETE no action ON UPDATE no action;
+EXCEPTION
+  WHEN duplicate_object THEN NULL;
+  WHEN duplicate_table THEN NULL;
+END $$;--> statement-breakpoint
+DO $$ BEGIN
+  ALTER TABLE "inv_comparative_statements" ADD CONSTRAINT "inv_comparative_statements_quotation_id_inv_quotations_id_fk" FOREIGN KEY ("quotation_id") REFERENCES "public"."inv_quotations"("id") ON DELETE no action ON UPDATE no action;
+EXCEPTION
+  WHEN duplicate_object THEN NULL;
+  WHEN duplicate_table THEN NULL;
+END $$;--> statement-breakpoint
+DO $$ BEGIN
+  ALTER TABLE "inv_comparative_statements" ADD CONSTRAINT "inv_comparative_statements_l1_vendor_id_inv_vendors_id_fk" FOREIGN KEY ("l1_vendor_id") REFERENCES "public"."inv_vendors"("id") ON DELETE no action ON UPDATE no action;
+EXCEPTION
+  WHEN duplicate_object THEN NULL;
+  WHEN duplicate_table THEN NULL;
+END $$;--> statement-breakpoint
+DO $$ BEGIN
+  ALTER TABLE "inv_department_returns" ADD CONSTRAINT "inv_department_returns_branch_id_auth_branches_id_fk" FOREIGN KEY ("branch_id") REFERENCES "public"."auth_branches"("id") ON DELETE no action ON UPDATE no action;
+EXCEPTION
+  WHEN duplicate_object THEN NULL;
+  WHEN duplicate_table THEN NULL;
+END $$;--> statement-breakpoint
+DO $$ BEGIN
+  ALTER TABLE "inv_department_returns" ADD CONSTRAINT "inv_department_returns_department_id_departments_id_fk" FOREIGN KEY ("department_id") REFERENCES "public"."departments"("id") ON DELETE no action ON UPDATE no action;
+EXCEPTION
+  WHEN duplicate_object THEN NULL;
+  WHEN duplicate_table THEN NULL;
+END $$;--> statement-breakpoint
+DO $$ BEGIN
+  ALTER TABLE "inv_department_returns" ADD CONSTRAINT "inv_department_returns_issue_note_id_inv_issue_notes_id_fk" FOREIGN KEY ("issue_note_id") REFERENCES "public"."inv_issue_notes"("id") ON DELETE no action ON UPDATE no action;
+EXCEPTION
+  WHEN duplicate_object THEN NULL;
+  WHEN duplicate_table THEN NULL;
+END $$;--> statement-breakpoint
+DO $$ BEGIN
+  ALTER TABLE "inv_disposal_notes" ADD CONSTRAINT "inv_disposal_notes_branch_id_auth_branches_id_fk" FOREIGN KEY ("branch_id") REFERENCES "public"."auth_branches"("id") ON DELETE no action ON UPDATE no action;
+EXCEPTION
+  WHEN duplicate_object THEN NULL;
+  WHEN duplicate_table THEN NULL;
+END $$;--> statement-breakpoint
+DO $$ BEGIN
+  ALTER TABLE "inv_grn_items" ADD CONSTRAINT "inv_grn_items_grn_id_inv_grn_id_fk" FOREIGN KEY ("grn_id") REFERENCES "public"."inv_grn"("id") ON DELETE no action ON UPDATE no action;
+EXCEPTION
+  WHEN duplicate_object THEN NULL;
+  WHEN duplicate_table THEN NULL;
+END $$;--> statement-breakpoint
+DO $$ BEGIN
+  ALTER TABLE "inv_grn_items" ADD CONSTRAINT "inv_grn_items_item_id_inv_items_id_fk" FOREIGN KEY ("item_id") REFERENCES "public"."inv_items"("id") ON DELETE no action ON UPDATE no action;
+EXCEPTION
+  WHEN duplicate_object THEN NULL;
+  WHEN duplicate_table THEN NULL;
+END $$;--> statement-breakpoint
+DO $$ BEGIN
+  ALTER TABLE "inv_grn" ADD CONSTRAINT "inv_grn_po_id_inv_purchase_orders_id_fk" FOREIGN KEY ("po_id") REFERENCES "public"."inv_purchase_orders"("id") ON DELETE no action ON UPDATE no action;
+EXCEPTION
+  WHEN duplicate_object THEN NULL;
+  WHEN duplicate_table THEN NULL;
+END $$;--> statement-breakpoint
+DO $$ BEGIN
+  ALTER TABLE "inv_grn" ADD CONSTRAINT "inv_grn_branch_id_auth_branches_id_fk" FOREIGN KEY ("branch_id") REFERENCES "public"."auth_branches"("id") ON DELETE no action ON UPDATE no action;
+EXCEPTION
+  WHEN duplicate_object THEN NULL;
+  WHEN duplicate_table THEN NULL;
+END $$;--> statement-breakpoint
+DO $$ BEGIN
+  ALTER TABLE "inv_grn" ADD CONSTRAINT "inv_grn_vendor_id_inv_vendors_id_fk" FOREIGN KEY ("vendor_id") REFERENCES "public"."inv_vendors"("id") ON DELETE no action ON UPDATE no action;
+EXCEPTION
+  WHEN duplicate_object THEN NULL;
+  WHEN duplicate_table THEN NULL;
+END $$;--> statement-breakpoint
+DO $$ BEGIN
+  ALTER TABLE "inv_indent_items" ADD CONSTRAINT "inv_indent_items_indent_id_inv_indents_id_fk" FOREIGN KEY ("indent_id") REFERENCES "public"."inv_indents"("id") ON DELETE no action ON UPDATE no action;
+EXCEPTION
+  WHEN duplicate_object THEN NULL;
+  WHEN duplicate_table THEN NULL;
+END $$;--> statement-breakpoint
+DO $$ BEGIN
+  ALTER TABLE "inv_indent_items" ADD CONSTRAINT "inv_indent_items_item_id_inv_items_id_fk" FOREIGN KEY ("item_id") REFERENCES "public"."inv_items"("id") ON DELETE no action ON UPDATE no action;
+EXCEPTION
+  WHEN duplicate_object THEN NULL;
+  WHEN duplicate_table THEN NULL;
+END $$;--> statement-breakpoint
+DO $$ BEGIN
+  ALTER TABLE "inv_indents" ADD CONSTRAINT "inv_indents_branch_id_auth_branches_id_fk" FOREIGN KEY ("branch_id") REFERENCES "public"."auth_branches"("id") ON DELETE no action ON UPDATE no action;
+EXCEPTION
+  WHEN duplicate_object THEN NULL;
+  WHEN duplicate_table THEN NULL;
+END $$;--> statement-breakpoint
+DO $$ BEGIN
+  ALTER TABLE "inv_indents" ADD CONSTRAINT "inv_indents_department_id_departments_id_fk" FOREIGN KEY ("department_id") REFERENCES "public"."departments"("id") ON DELETE no action ON UPDATE no action;
+EXCEPTION
+  WHEN duplicate_object THEN NULL;
+  WHEN duplicate_table THEN NULL;
+END $$;--> statement-breakpoint
+DO $$ BEGIN
+  ALTER TABLE "inv_issue_notes" ADD CONSTRAINT "inv_issue_notes_branch_id_auth_branches_id_fk" FOREIGN KEY ("branch_id") REFERENCES "public"."auth_branches"("id") ON DELETE no action ON UPDATE no action;
+EXCEPTION
+  WHEN duplicate_object THEN NULL;
+  WHEN duplicate_table THEN NULL;
+END $$;--> statement-breakpoint
+DO $$ BEGIN
+  ALTER TABLE "inv_issue_notes" ADD CONSTRAINT "inv_issue_notes_department_id_departments_id_fk" FOREIGN KEY ("department_id") REFERENCES "public"."departments"("id") ON DELETE no action ON UPDATE no action;
+EXCEPTION
+  WHEN duplicate_object THEN NULL;
+  WHEN duplicate_table THEN NULL;
+END $$;--> statement-breakpoint
+DO $$ BEGIN
+  ALTER TABLE "inv_issue_notes" ADD CONSTRAINT "inv_issue_notes_patient_id_patients_id_fk" FOREIGN KEY ("patient_id") REFERENCES "public"."patients"("id") ON DELETE no action ON UPDATE no action;
+EXCEPTION
+  WHEN duplicate_object THEN NULL;
+  WHEN duplicate_table THEN NULL;
+END $$;--> statement-breakpoint
+DO $$ BEGIN
+  ALTER TABLE "inv_itc_tracking" ADD CONSTRAINT "inv_itc_tracking_grn_id_inv_grn_id_fk" FOREIGN KEY ("grn_id") REFERENCES "public"."inv_grn"("id") ON DELETE no action ON UPDATE no action;
+EXCEPTION
+  WHEN duplicate_object THEN NULL;
+  WHEN duplicate_table THEN NULL;
+END $$;--> statement-breakpoint
+DO $$ BEGIN
+  ALTER TABLE "inv_itc_tracking" ADD CONSTRAINT "inv_itc_tracking_vendor_id_inv_vendors_id_fk" FOREIGN KEY ("vendor_id") REFERENCES "public"."inv_vendors"("id") ON DELETE no action ON UPDATE no action;
+EXCEPTION
+  WHEN duplicate_object THEN NULL;
+  WHEN duplicate_table THEN NULL;
+END $$;--> statement-breakpoint
+DO $$ BEGIN
+  ALTER TABLE "inv_itc_tracking" ADD CONSTRAINT "inv_itc_tracking_branch_id_auth_branches_id_fk" FOREIGN KEY ("branch_id") REFERENCES "public"."auth_branches"("id") ON DELETE no action ON UPDATE no action;
+EXCEPTION
+  WHEN duplicate_object THEN NULL;
+  WHEN duplicate_table THEN NULL;
+END $$;--> statement-breakpoint
+DO $$ BEGIN
+  ALTER TABLE "inv_items" ADD CONSTRAINT "inv_items_category_id_inv_categories_id_fk" FOREIGN KEY ("category_id") REFERENCES "public"."inv_categories"("id") ON DELETE no action ON UPDATE no action;
+EXCEPTION
+  WHEN duplicate_object THEN NULL;
+  WHEN duplicate_table THEN NULL;
+END $$;--> statement-breakpoint
+DO $$ BEGIN
+  ALTER TABLE "inv_items" ADD CONSTRAINT "inv_items_sub_category_id_inv_categories_id_fk" FOREIGN KEY ("sub_category_id") REFERENCES "public"."inv_categories"("id") ON DELETE no action ON UPDATE no action;
+EXCEPTION
+  WHEN duplicate_object THEN NULL;
+  WHEN duplicate_table THEN NULL;
+END $$;--> statement-breakpoint
+DO $$ BEGIN
+  ALTER TABLE "inv_notifications" ADD CONSTRAINT "inv_notifications_branch_id_auth_branches_id_fk" FOREIGN KEY ("branch_id") REFERENCES "public"."auth_branches"("id") ON DELETE no action ON UPDATE no action;
+EXCEPTION
+  WHEN duplicate_object THEN NULL;
+  WHEN duplicate_table THEN NULL;
+END $$;--> statement-breakpoint
+DO $$ BEGIN
+  ALTER TABLE "inv_po_items_hsn" ADD CONSTRAINT "inv_po_items_hsn_po_item_id_inv_po_items_id_fk" FOREIGN KEY ("po_item_id") REFERENCES "public"."inv_po_items"("id") ON DELETE no action ON UPDATE no action;
+EXCEPTION
+  WHEN duplicate_object THEN NULL;
+  WHEN duplicate_table THEN NULL;
+END $$;--> statement-breakpoint
+DO $$ BEGIN
+  ALTER TABLE "inv_po_items" ADD CONSTRAINT "inv_po_items_po_id_inv_purchase_orders_id_fk" FOREIGN KEY ("po_id") REFERENCES "public"."inv_purchase_orders"("id") ON DELETE no action ON UPDATE no action;
+EXCEPTION
+  WHEN duplicate_object THEN NULL;
+  WHEN duplicate_table THEN NULL;
+END $$;--> statement-breakpoint
+DO $$ BEGIN
+  ALTER TABLE "inv_po_items" ADD CONSTRAINT "inv_po_items_item_id_inv_items_id_fk" FOREIGN KEY ("item_id") REFERENCES "public"."inv_items"("id") ON DELETE no action ON UPDATE no action;
+EXCEPTION
+  WHEN duplicate_object THEN NULL;
+  WHEN duplicate_table THEN NULL;
+END $$;--> statement-breakpoint
+DO $$ BEGIN
+  ALTER TABLE "inv_purchase_orders" ADD CONSTRAINT "inv_purchase_orders_branch_id_auth_branches_id_fk" FOREIGN KEY ("branch_id") REFERENCES "public"."auth_branches"("id") ON DELETE no action ON UPDATE no action;
+EXCEPTION
+  WHEN duplicate_object THEN NULL;
+  WHEN duplicate_table THEN NULL;
+END $$;--> statement-breakpoint
+DO $$ BEGIN
+  ALTER TABLE "inv_purchase_orders" ADD CONSTRAINT "inv_purchase_orders_vendor_id_inv_vendors_id_fk" FOREIGN KEY ("vendor_id") REFERENCES "public"."inv_vendors"("id") ON DELETE no action ON UPDATE no action;
+EXCEPTION
+  WHEN duplicate_object THEN NULL;
+  WHEN duplicate_table THEN NULL;
+END $$;--> statement-breakpoint
+DO $$ BEGIN
+  ALTER TABLE "inv_purchase_orders" ADD CONSTRAINT "inv_purchase_orders_indent_id_inv_indents_id_fk" FOREIGN KEY ("indent_id") REFERENCES "public"."inv_indents"("id") ON DELETE no action ON UPDATE no action;
+EXCEPTION
+  WHEN duplicate_object THEN NULL;
+  WHEN duplicate_table THEN NULL;
+END $$;--> statement-breakpoint
+DO $$ BEGIN
+  ALTER TABLE "inv_qr_scan_logs" ADD CONSTRAINT "inv_qr_scan_logs_vendor_qr_batch_id_inv_vendor_qr_batches_id_fk" FOREIGN KEY ("vendor_qr_batch_id") REFERENCES "public"."inv_vendor_qr_batches"("id") ON DELETE no action ON UPDATE no action;
+EXCEPTION
+  WHEN duplicate_object THEN NULL;
+  WHEN duplicate_table THEN NULL;
+END $$;--> statement-breakpoint
+DO $$ BEGIN
+  ALTER TABLE "inv_qr_scan_logs" ADD CONSTRAINT "inv_qr_scan_logs_purchase_order_id_inv_purchase_orders_id_fk" FOREIGN KEY ("purchase_order_id") REFERENCES "public"."inv_purchase_orders"("id") ON DELETE no action ON UPDATE no action;
+EXCEPTION
+  WHEN duplicate_object THEN NULL;
+  WHEN duplicate_table THEN NULL;
+END $$;--> statement-breakpoint
+DO $$ BEGIN
+  ALTER TABLE "inv_qr_scan_logs" ADD CONSTRAINT "inv_qr_scan_logs_po_line_item_id_inv_po_items_id_fk" FOREIGN KEY ("po_line_item_id") REFERENCES "public"."inv_po_items"("id") ON DELETE no action ON UPDATE no action;
+EXCEPTION
+  WHEN duplicate_object THEN NULL;
+  WHEN duplicate_table THEN NULL;
+END $$;--> statement-breakpoint
+DO $$ BEGIN
+  ALTER TABLE "inv_qr_scan_logs" ADD CONSTRAINT "inv_qr_scan_logs_grn_id_inv_grn_id_fk" FOREIGN KEY ("grn_id") REFERENCES "public"."inv_grn"("id") ON DELETE no action ON UPDATE no action;
+EXCEPTION
+  WHEN duplicate_object THEN NULL;
+  WHEN duplicate_table THEN NULL;
+END $$;--> statement-breakpoint
+DO $$ BEGIN
+  ALTER TABLE "inv_quotation_responses" ADD CONSTRAINT "inv_quotation_responses_quotation_id_inv_quotations_id_fk" FOREIGN KEY ("quotation_id") REFERENCES "public"."inv_quotations"("id") ON DELETE no action ON UPDATE no action;
+EXCEPTION
+  WHEN duplicate_object THEN NULL;
+  WHEN duplicate_table THEN NULL;
+END $$;--> statement-breakpoint
+DO $$ BEGIN
+  ALTER TABLE "inv_quotation_responses" ADD CONSTRAINT "inv_quotation_responses_vendor_id_inv_vendors_id_fk" FOREIGN KEY ("vendor_id") REFERENCES "public"."inv_vendors"("id") ON DELETE no action ON UPDATE no action;
+EXCEPTION
+  WHEN duplicate_object THEN NULL;
+  WHEN duplicate_table THEN NULL;
+END $$;--> statement-breakpoint
+DO $$ BEGIN
+  ALTER TABLE "inv_rate_contracts" ADD CONSTRAINT "inv_rate_contracts_vendor_id_inv_vendors_id_fk" FOREIGN KEY ("vendor_id") REFERENCES "public"."inv_vendors"("id") ON DELETE no action ON UPDATE no action;
+EXCEPTION
+  WHEN duplicate_object THEN NULL;
+  WHEN duplicate_table THEN NULL;
+END $$;--> statement-breakpoint
+DO $$ BEGIN
+  ALTER TABLE "inv_rate_contracts" ADD CONSTRAINT "inv_rate_contracts_item_id_inv_items_id_fk" FOREIGN KEY ("item_id") REFERENCES "public"."inv_items"("id") ON DELETE no action ON UPDATE no action;
+EXCEPTION
+  WHEN duplicate_object THEN NULL;
+  WHEN duplicate_table THEN NULL;
+END $$;--> statement-breakpoint
+DO $$ BEGIN
+  ALTER TABLE "inv_stock_adjustments" ADD CONSTRAINT "inv_stock_adjustments_item_id_inv_items_id_fk" FOREIGN KEY ("item_id") REFERENCES "public"."inv_items"("id") ON DELETE no action ON UPDATE no action;
+EXCEPTION
+  WHEN duplicate_object THEN NULL;
+  WHEN duplicate_table THEN NULL;
+END $$;--> statement-breakpoint
+DO $$ BEGIN
+  ALTER TABLE "inv_stock_adjustments" ADD CONSTRAINT "inv_stock_adjustments_branch_id_auth_branches_id_fk" FOREIGN KEY ("branch_id") REFERENCES "public"."auth_branches"("id") ON DELETE no action ON UPDATE no action;
+EXCEPTION
+  WHEN duplicate_object THEN NULL;
+  WHEN duplicate_table THEN NULL;
+END $$;--> statement-breakpoint
+DO $$ BEGIN
+  ALTER TABLE "inv_stock_balance" ADD CONSTRAINT "inv_stock_balance_item_id_inv_items_id_fk" FOREIGN KEY ("item_id") REFERENCES "public"."inv_items"("id") ON DELETE no action ON UPDATE no action;
+EXCEPTION
+  WHEN duplicate_object THEN NULL;
+  WHEN duplicate_table THEN NULL;
+END $$;--> statement-breakpoint
+DO $$ BEGIN
+  ALTER TABLE "inv_stock_balance" ADD CONSTRAINT "inv_stock_balance_branch_id_auth_branches_id_fk" FOREIGN KEY ("branch_id") REFERENCES "public"."auth_branches"("id") ON DELETE no action ON UPDATE no action;
+EXCEPTION
+  WHEN duplicate_object THEN NULL;
+  WHEN duplicate_table THEN NULL;
+END $$;--> statement-breakpoint
+DO $$ BEGIN
+  ALTER TABLE "inv_stock_ledger" ADD CONSTRAINT "inv_stock_ledger_item_id_inv_items_id_fk" FOREIGN KEY ("item_id") REFERENCES "public"."inv_items"("id") ON DELETE no action ON UPDATE no action;
+EXCEPTION
+  WHEN duplicate_object THEN NULL;
+  WHEN duplicate_table THEN NULL;
+END $$;--> statement-breakpoint
+DO $$ BEGIN
+  ALTER TABLE "inv_stock_ledger" ADD CONSTRAINT "inv_stock_ledger_branch_id_auth_branches_id_fk" FOREIGN KEY ("branch_id") REFERENCES "public"."auth_branches"("id") ON DELETE no action ON UPDATE no action;
+EXCEPTION
+  WHEN duplicate_object THEN NULL;
+  WHEN duplicate_table THEN NULL;
+END $$;--> statement-breakpoint
+DO $$ BEGIN
+  ALTER TABLE "inv_stock_transfers" ADD CONSTRAINT "inv_stock_transfers_from_branch_id_auth_branches_id_fk" FOREIGN KEY ("from_branch_id") REFERENCES "public"."auth_branches"("id") ON DELETE no action ON UPDATE no action;
+EXCEPTION
+  WHEN duplicate_object THEN NULL;
+  WHEN duplicate_table THEN NULL;
+END $$;--> statement-breakpoint
+DO $$ BEGIN
+  ALTER TABLE "inv_stock_transfers" ADD CONSTRAINT "inv_stock_transfers_to_branch_id_auth_branches_id_fk" FOREIGN KEY ("to_branch_id") REFERENCES "public"."auth_branches"("id") ON DELETE no action ON UPDATE no action;
+EXCEPTION
+  WHEN duplicate_object THEN NULL;
+  WHEN duplicate_table THEN NULL;
+END $$;--> statement-breakpoint
+DO $$ BEGIN
+  ALTER TABLE "inv_vendor_dispatch_notes" ADD CONSTRAINT "inv_vendor_dispatch_notes_vendor_id_inv_vendors_id_fk" FOREIGN KEY ("vendor_id") REFERENCES "public"."inv_vendors"("id") ON DELETE no action ON UPDATE no action;
+EXCEPTION
+  WHEN duplicate_object THEN NULL;
+  WHEN duplicate_table THEN NULL;
+END $$;--> statement-breakpoint
+DO $$ BEGIN
+  ALTER TABLE "inv_vendor_dispatch_notes" ADD CONSTRAINT "inv_vendor_dispatch_notes_purchase_order_id_inv_purchase_orders_id_fk" FOREIGN KEY ("purchase_order_id") REFERENCES "public"."inv_purchase_orders"("id") ON DELETE no action ON UPDATE no action;
+EXCEPTION
+  WHEN duplicate_object THEN NULL;
+  WHEN duplicate_table THEN NULL;
+END $$;--> statement-breakpoint
+DO $$ BEGIN
+  ALTER TABLE "inv_vendor_items" ADD CONSTRAINT "inv_vendor_items_vendor_id_inv_vendors_id_fk" FOREIGN KEY ("vendor_id") REFERENCES "public"."inv_vendors"("id") ON DELETE no action ON UPDATE no action;
+EXCEPTION
+  WHEN duplicate_object THEN NULL;
+  WHEN duplicate_table THEN NULL;
+END $$;--> statement-breakpoint
+DO $$ BEGIN
+  ALTER TABLE "inv_vendor_items" ADD CONSTRAINT "inv_vendor_items_item_id_inv_items_id_fk" FOREIGN KEY ("item_id") REFERENCES "public"."inv_items"("id") ON DELETE no action ON UPDATE no action;
+EXCEPTION
+  WHEN duplicate_object THEN NULL;
+  WHEN duplicate_table THEN NULL;
+END $$;--> statement-breakpoint
+DO $$ BEGIN
+  ALTER TABLE "inv_vendor_performance" ADD CONSTRAINT "inv_vendor_performance_vendor_id_inv_vendors_id_fk" FOREIGN KEY ("vendor_id") REFERENCES "public"."inv_vendors"("id") ON DELETE no action ON UPDATE no action;
+EXCEPTION
+  WHEN duplicate_object THEN NULL;
+  WHEN duplicate_table THEN NULL;
+END $$;--> statement-breakpoint
+DO $$ BEGIN
+  ALTER TABLE "inv_vendor_portal_users" ADD CONSTRAINT "inv_vendor_portal_users_vendor_id_inv_vendors_id_fk" FOREIGN KEY ("vendor_id") REFERENCES "public"."inv_vendors"("id") ON DELETE no action ON UPDATE no action;
+EXCEPTION
+  WHEN duplicate_object THEN NULL;
+  WHEN duplicate_table THEN NULL;
+END $$;--> statement-breakpoint
+DO $$ BEGIN
+  ALTER TABLE "inv_vendor_qr_batches" ADD CONSTRAINT "inv_vendor_qr_batches_purchase_order_id_inv_purchase_orders_id_fk" FOREIGN KEY ("purchase_order_id") REFERENCES "public"."inv_purchase_orders"("id") ON DELETE no action ON UPDATE no action;
+EXCEPTION
+  WHEN duplicate_object THEN NULL;
+  WHEN duplicate_table THEN NULL;
+END $$;--> statement-breakpoint
+DO $$ BEGIN
+  ALTER TABLE "inv_vendor_qr_batches" ADD CONSTRAINT "inv_vendor_qr_batches_po_line_item_id_inv_po_items_id_fk" FOREIGN KEY ("po_line_item_id") REFERENCES "public"."inv_po_items"("id") ON DELETE no action ON UPDATE no action;
+EXCEPTION
+  WHEN duplicate_object THEN NULL;
+  WHEN duplicate_table THEN NULL;
+END $$;--> statement-breakpoint
+DO $$ BEGIN
+  ALTER TABLE "inv_vendor_qr_batches" ADD CONSTRAINT "inv_vendor_qr_batches_vendor_id_inv_vendors_id_fk" FOREIGN KEY ("vendor_id") REFERENCES "public"."inv_vendors"("id") ON DELETE no action ON UPDATE no action;
+EXCEPTION
+  WHEN duplicate_object THEN NULL;
+  WHEN duplicate_table THEN NULL;
+END $$;--> statement-breakpoint
+DO $$ BEGIN
+  ALTER TABLE "inv_vendor_qr_batches" ADD CONSTRAINT "inv_vendor_qr_batches_vendor_portal_user_id_inv_vendor_portal_users_id_fk" FOREIGN KEY ("vendor_portal_user_id") REFERENCES "public"."inv_vendor_portal_users"("id") ON DELETE no action ON UPDATE no action;
+EXCEPTION
+  WHEN duplicate_object THEN NULL;
+  WHEN duplicate_table THEN NULL;
+END $$;--> statement-breakpoint
+DO $$ BEGIN
+  ALTER TABLE "inv_vendor_qr_batches" ADD CONSTRAINT "inv_vendor_qr_batches_qr_template_id_inv_qr_templates_id_fk" FOREIGN KEY ("qr_template_id") REFERENCES "public"."inv_qr_templates"("id") ON DELETE no action ON UPDATE no action;
+EXCEPTION
+  WHEN duplicate_object THEN NULL;
+  WHEN duplicate_table THEN NULL;
+END $$;--> statement-breakpoint
+DO $$ BEGIN
+  ALTER TABLE "narcotic_register" ADD CONSTRAINT "narcotic_register_item_id_inv_items_id_fk" FOREIGN KEY ("item_id") REFERENCES "public"."inv_items"("id") ON DELETE no action ON UPDATE no action;
+EXCEPTION
+  WHEN duplicate_object THEN NULL;
+  WHEN duplicate_table THEN NULL;
+END $$;--> statement-breakpoint
+DO $$ BEGIN
+  ALTER TABLE "narcotic_register" ADD CONSTRAINT "narcotic_register_branch_id_auth_branches_id_fk" FOREIGN KEY ("branch_id") REFERENCES "public"."auth_branches"("id") ON DELETE no action ON UPDATE no action;
+EXCEPTION
+  WHEN duplicate_object THEN NULL;
+  WHEN duplicate_table THEN NULL;
+END $$;--> statement-breakpoint
+DO $$ BEGIN
+  ALTER TABLE "narcotic_register" ADD CONSTRAINT "narcotic_register_patient_ref_id_patients_id_fk" FOREIGN KEY ("patient_ref_id") REFERENCES "public"."patients"("id") ON DELETE no action ON UPDATE no action;
+EXCEPTION
+  WHEN duplicate_object THEN NULL;
+  WHEN duplicate_table THEN NULL;
+END $$;--> statement-breakpoint
+DO $$ BEGIN
+  ALTER TABLE "narcotic_stock_reconciliation" ADD CONSTRAINT "narcotic_stock_reconciliation_item_id_inv_items_id_fk" FOREIGN KEY ("item_id") REFERENCES "public"."inv_items"("id") ON DELETE no action ON UPDATE no action;
+EXCEPTION
+  WHEN duplicate_object THEN NULL;
+  WHEN duplicate_table THEN NULL;
+END $$;--> statement-breakpoint
+DO $$ BEGIN
+  ALTER TABLE "narcotic_stock_reconciliation" ADD CONSTRAINT "narcotic_stock_reconciliation_branch_id_auth_branches_id_fk" FOREIGN KEY ("branch_id") REFERENCES "public"."auth_branches"("id") ON DELETE no action ON UPDATE no action;
+EXCEPTION
+  WHEN duplicate_object THEN NULL;
+  WHEN duplicate_table THEN NULL;
+END $$;--> statement-breakpoint
+DO $$ BEGIN
+  ALTER TABLE "narcotic_variance_alerts" ADD CONSTRAINT "narcotic_variance_alerts_reconciliation_id_narcotic_stock_reconciliation_id_fk" FOREIGN KEY ("reconciliation_id") REFERENCES "public"."narcotic_stock_reconciliation"("id") ON DELETE no action ON UPDATE no action;
+EXCEPTION
+  WHEN duplicate_object THEN NULL;
+  WHEN duplicate_table THEN NULL;
+END $$;--> statement-breakpoint
+DO $$ BEGIN
+  ALTER TABLE "narcotic_variance_alerts" ADD CONSTRAINT "narcotic_variance_alerts_item_id_inv_items_id_fk" FOREIGN KEY ("item_id") REFERENCES "public"."inv_items"("id") ON DELETE no action ON UPDATE no action;
+EXCEPTION
+  WHEN duplicate_object THEN NULL;
+  WHEN duplicate_table THEN NULL;
+END $$;--> statement-breakpoint
+DO $$ BEGIN
+  ALTER TABLE "narcotic_variance_alerts" ADD CONSTRAINT "narcotic_variance_alerts_branch_id_auth_branches_id_fk" FOREIGN KEY ("branch_id") REFERENCES "public"."auth_branches"("id") ON DELETE no action ON UPDATE no action;
+EXCEPTION
+  WHEN duplicate_object THEN NULL;
+  WHEN duplicate_table THEN NULL;
+END $$;--> statement-breakpoint
+DO $$ BEGIN
+  ALTER TABLE "auth_branch_entity_links" ADD CONSTRAINT "auth_branch_entity_links_org_id_auth_organizations_id_fk" FOREIGN KEY ("org_id") REFERENCES "public"."auth_organizations"("id") ON DELETE no action ON UPDATE no action;
+EXCEPTION
+  WHEN duplicate_object THEN NULL;
+  WHEN duplicate_table THEN NULL;
+END $$;--> statement-breakpoint
+DO $$ BEGIN
+  ALTER TABLE "auth_branch_entity_links" ADD CONSTRAINT "auth_branch_entity_links_branch_id_auth_branches_id_fk" FOREIGN KEY ("branch_id") REFERENCES "public"."auth_branches"("id") ON DELETE no action ON UPDATE no action;
+EXCEPTION
+  WHEN duplicate_object THEN NULL;
+  WHEN duplicate_table THEN NULL;
+END $$;--> statement-breakpoint
+DO $$ BEGIN
+  ALTER TABLE "auth_branch_entity_links" ADD CONSTRAINT "auth_branch_entity_links_entity_id_auth_entities_id_fk" FOREIGN KEY ("entity_id") REFERENCES "public"."auth_entities"("id") ON DELETE no action ON UPDATE no action;
+EXCEPTION
+  WHEN duplicate_object THEN NULL;
+  WHEN duplicate_table THEN NULL;
+END $$;--> statement-breakpoint
+DO $$ BEGIN
+  ALTER TABLE "auth_branches" ADD CONSTRAINT "auth_branches_org_id_auth_organizations_id_fk" FOREIGN KEY ("org_id") REFERENCES "public"."auth_organizations"("id") ON DELETE no action ON UPDATE no action;
+EXCEPTION
+  WHEN duplicate_object THEN NULL;
+  WHEN duplicate_table THEN NULL;
+END $$;--> statement-breakpoint
+DO $$ BEGIN
+  ALTER TABLE "auth_branches" ADD CONSTRAINT "auth_branches_city_id_geo_cities_id_fk" FOREIGN KEY ("city_id") REFERENCES "public"."geo_cities"("id") ON DELETE no action ON UPDATE no action;
+EXCEPTION
+  WHEN duplicate_object THEN NULL;
+  WHEN duplicate_table THEN NULL;
+END $$;--> statement-breakpoint
+DO $$ BEGIN
+  ALTER TABLE "auth_entities" ADD CONSTRAINT "auth_entities_org_id_auth_organizations_id_fk" FOREIGN KEY ("org_id") REFERENCES "public"."auth_organizations"("id") ON DELETE no action ON UPDATE no action;
+EXCEPTION
+  WHEN duplicate_object THEN NULL;
+  WHEN duplicate_table THEN NULL;
+END $$;--> statement-breakpoint
+DO $$ BEGIN
+  ALTER TABLE "auth_refresh_tokens" ADD CONSTRAINT "auth_refresh_tokens_user_id_auth_users_id_fk" FOREIGN KEY ("user_id") REFERENCES "public"."auth_users"("id") ON DELETE no action ON UPDATE no action;
+EXCEPTION
+  WHEN duplicate_object THEN NULL;
+  WHEN duplicate_table THEN NULL;
+END $$;--> statement-breakpoint
+DO $$ BEGIN
+  ALTER TABLE "auth_sessions" ADD CONSTRAINT "auth_sessions_user_id_auth_users_id_fk" FOREIGN KEY ("user_id") REFERENCES "public"."auth_users"("id") ON DELETE no action ON UPDATE no action;
+EXCEPTION
+  WHEN duplicate_object THEN NULL;
+  WHEN duplicate_table THEN NULL;
+END $$;--> statement-breakpoint
+DO $$ BEGIN
+  ALTER TABLE "auth_sessions" ADD CONSTRAINT "auth_sessions_branch_id_auth_branches_id_fk" FOREIGN KEY ("branch_id") REFERENCES "public"."auth_branches"("id") ON DELETE no action ON UPDATE no action;
+EXCEPTION
+  WHEN duplicate_object THEN NULL;
+  WHEN duplicate_table THEN NULL;
+END $$;--> statement-breakpoint
+DO $$ BEGIN
+  ALTER TABLE "auth_user_entity_roles" ADD CONSTRAINT "auth_user_entity_roles_user_id_auth_users_id_fk" FOREIGN KEY ("user_id") REFERENCES "public"."auth_users"("id") ON DELETE no action ON UPDATE no action;
+EXCEPTION
+  WHEN duplicate_object THEN NULL;
+  WHEN duplicate_table THEN NULL;
+END $$;--> statement-breakpoint
+DO $$ BEGIN
+  ALTER TABLE "auth_user_entity_roles" ADD CONSTRAINT "auth_user_entity_roles_entity_id_auth_entities_id_fk" FOREIGN KEY ("entity_id") REFERENCES "public"."auth_entities"("id") ON DELETE no action ON UPDATE no action;
+EXCEPTION
+  WHEN duplicate_object THEN NULL;
+  WHEN duplicate_table THEN NULL;
+END $$;--> statement-breakpoint
+DO $$ BEGIN
+  ALTER TABLE "auth_users" ADD CONSTRAINT "auth_users_org_id_auth_organizations_id_fk" FOREIGN KEY ("org_id") REFERENCES "public"."auth_organizations"("id") ON DELETE no action ON UPDATE no action;
+EXCEPTION
+  WHEN duplicate_object THEN NULL;
+  WHEN duplicate_table THEN NULL;
+END $$;--> statement-breakpoint
+DO $$ BEGIN
+  ALTER TABLE "auth_users" ADD CONSTRAINT "auth_users_branch_id_auth_branches_id_fk" FOREIGN KEY ("branch_id") REFERENCES "public"."auth_branches"("id") ON DELETE no action ON UPDATE no action;
+EXCEPTION
+  WHEN duplicate_object THEN NULL;
+  WHEN duplicate_table THEN NULL;
+END $$;--> statement-breakpoint
+DO $$ BEGIN
+  ALTER TABLE "geo_cities" ADD CONSTRAINT "geo_cities_state_id_geo_states_id_fk" FOREIGN KEY ("state_id") REFERENCES "public"."geo_states"("id") ON DELETE no action ON UPDATE no action;
+EXCEPTION
+  WHEN duplicate_object THEN NULL;
+  WHEN duplicate_table THEN NULL;
+END $$;--> statement-breakpoint
+DO $$ BEGIN
+  ALTER TABLE "geo_countries" ADD CONSTRAINT "geo_countries_continent_id_geo_continents_id_fk" FOREIGN KEY ("continent_id") REFERENCES "public"."geo_continents"("id") ON DELETE no action ON UPDATE no action;
+EXCEPTION
+  WHEN duplicate_object THEN NULL;
+  WHEN duplicate_table THEN NULL;
+END $$;--> statement-breakpoint
+DO $$ BEGIN
+  ALTER TABLE "geo_states" ADD CONSTRAINT "geo_states_country_id_geo_countries_id_fk" FOREIGN KEY ("country_id") REFERENCES "public"."geo_countries"("id") ON DELETE no action ON UPDATE no action;
+EXCEPTION
+  WHEN duplicate_object THEN NULL;
+  WHEN duplicate_table THEN NULL;
+END $$;--> statement-breakpoint
+DO $$ BEGIN
+  ALTER TABLE "medication_administration_records" ADD CONSTRAINT "medication_administration_records_schedule_id_udd_administration_schedule_id_fk" FOREIGN KEY ("schedule_id") REFERENCES "public"."udd_administration_schedule"("id") ON DELETE no action ON UPDATE no action;
+EXCEPTION
+  WHEN duplicate_object THEN NULL;
+  WHEN duplicate_table THEN NULL;
+END $$;--> statement-breakpoint
+DO $$ BEGIN
+  ALTER TABLE "medication_administration_records" ADD CONSTRAINT "medication_administration_records_order_id_udd_medication_orders_id_fk" FOREIGN KEY ("order_id") REFERENCES "public"."udd_medication_orders"("id") ON DELETE no action ON UPDATE no action;
+EXCEPTION
+  WHEN duplicate_object THEN NULL;
+  WHEN duplicate_table THEN NULL;
+END $$;--> statement-breakpoint
+DO $$ BEGIN
+  ALTER TABLE "medication_administration_records" ADD CONSTRAINT "medication_administration_records_admission_id_ipd_admissions_id_fk" FOREIGN KEY ("admission_id") REFERENCES "public"."ipd_admissions"("id") ON DELETE no action ON UPDATE no action;
+EXCEPTION
+  WHEN duplicate_object THEN NULL;
+  WHEN duplicate_table THEN NULL;
+END $$;--> statement-breakpoint
+DO $$ BEGIN
+  ALTER TABLE "medication_administration_records" ADD CONSTRAINT "medication_administration_records_patient_id_patients_id_fk" FOREIGN KEY ("patient_id") REFERENCES "public"."patients"("id") ON DELETE no action ON UPDATE no action;
+EXCEPTION
+  WHEN duplicate_object THEN NULL;
+  WHEN duplicate_table THEN NULL;
+END $$;--> statement-breakpoint
+DO $$ BEGIN
+  ALTER TABLE "medication_administration_records" ADD CONSTRAINT "medication_administration_records_administered_by_id_auth_users_id_fk" FOREIGN KEY ("administered_by_id") REFERENCES "public"."auth_users"("id") ON DELETE no action ON UPDATE no action;
+EXCEPTION
+  WHEN duplicate_object THEN NULL;
+  WHEN duplicate_table THEN NULL;
+END $$;--> statement-breakpoint
+DO $$ BEGIN
+  ALTER TABLE "medication_administration_records" ADD CONSTRAINT "medication_administration_records_witnessed_by_id_auth_users_id_fk" FOREIGN KEY ("witnessed_by_id") REFERENCES "public"."auth_users"("id") ON DELETE no action ON UPDATE no action;
+EXCEPTION
+  WHEN duplicate_object THEN NULL;
+  WHEN duplicate_table THEN NULL;
+END $$;--> statement-breakpoint
+DO $$ BEGIN
+  ALTER TABLE "opened_multidose_vials" ADD CONSTRAINT "opened_multidose_vials_drug_id_drug_master_id_fk" FOREIGN KEY ("drug_id") REFERENCES "public"."drug_master"("id") ON DELETE no action ON UPDATE no action;
+EXCEPTION
+  WHEN duplicate_object THEN NULL;
+  WHEN duplicate_table THEN NULL;
+END $$;--> statement-breakpoint
+DO $$ BEGIN
+  ALTER TABLE "opened_multidose_vials" ADD CONSTRAINT "opened_multidose_vials_opened_by_id_auth_users_id_fk" FOREIGN KEY ("opened_by_id") REFERENCES "public"."auth_users"("id") ON DELETE no action ON UPDATE no action;
+EXCEPTION
+  WHEN duplicate_object THEN NULL;
+  WHEN duplicate_table THEN NULL;
+END $$;--> statement-breakpoint
+DO $$ BEGIN
+  ALTER TABLE "opened_multidose_vials" ADD CONSTRAINT "opened_multidose_vials_linked_patient_id_patients_id_fk" FOREIGN KEY ("linked_patient_id") REFERENCES "public"."patients"("id") ON DELETE no action ON UPDATE no action;
+EXCEPTION
+  WHEN duplicate_object THEN NULL;
+  WHEN duplicate_table THEN NULL;
+END $$;--> statement-breakpoint
+DO $$ BEGIN
+  ALTER TABLE "opened_multidose_vials" ADD CONSTRAINT "opened_multidose_vials_discarded_by_id_auth_users_id_fk" FOREIGN KEY ("discarded_by_id") REFERENCES "public"."auth_users"("id") ON DELETE no action ON UPDATE no action;
+EXCEPTION
+  WHEN duplicate_object THEN NULL;
+  WHEN duplicate_table THEN NULL;
+END $$;--> statement-breakpoint
+DO $$ BEGIN
+  ALTER TABLE "udd_administration_schedule" ADD CONSTRAINT "udd_administration_schedule_order_id_udd_medication_orders_id_fk" FOREIGN KEY ("order_id") REFERENCES "public"."udd_medication_orders"("id") ON DELETE no action ON UPDATE no action;
+EXCEPTION
+  WHEN duplicate_object THEN NULL;
+  WHEN duplicate_table THEN NULL;
+END $$;--> statement-breakpoint
+DO $$ BEGIN
+  ALTER TABLE "udd_administration_schedule" ADD CONSTRAINT "udd_administration_schedule_admission_id_ipd_admissions_id_fk" FOREIGN KEY ("admission_id") REFERENCES "public"."ipd_admissions"("id") ON DELETE no action ON UPDATE no action;
+EXCEPTION
+  WHEN duplicate_object THEN NULL;
+  WHEN duplicate_table THEN NULL;
+END $$;--> statement-breakpoint
+DO $$ BEGIN
+  ALTER TABLE "udd_administration_schedule" ADD CONSTRAINT "udd_administration_schedule_patient_id_patients_id_fk" FOREIGN KEY ("patient_id") REFERENCES "public"."patients"("id") ON DELETE no action ON UPDATE no action;
+EXCEPTION
+  WHEN duplicate_object THEN NULL;
+  WHEN duplicate_table THEN NULL;
+END $$;--> statement-breakpoint
+DO $$ BEGIN
+  ALTER TABLE "udd_cart_fill_items" ADD CONSTRAINT "udd_cart_fill_items_cart_fill_id_udd_cart_fills_id_fk" FOREIGN KEY ("cart_fill_id") REFERENCES "public"."udd_cart_fills"("id") ON DELETE no action ON UPDATE no action;
+EXCEPTION
+  WHEN duplicate_object THEN NULL;
+  WHEN duplicate_table THEN NULL;
+END $$;--> statement-breakpoint
+DO $$ BEGIN
+  ALTER TABLE "udd_cart_fill_items" ADD CONSTRAINT "udd_cart_fill_items_schedule_id_udd_administration_schedule_id_fk" FOREIGN KEY ("schedule_id") REFERENCES "public"."udd_administration_schedule"("id") ON DELETE no action ON UPDATE no action;
+EXCEPTION
+  WHEN duplicate_object THEN NULL;
+  WHEN duplicate_table THEN NULL;
+END $$;--> statement-breakpoint
+DO $$ BEGIN
+  ALTER TABLE "udd_cart_fill_items" ADD CONSTRAINT "udd_cart_fill_items_order_id_udd_medication_orders_id_fk" FOREIGN KEY ("order_id") REFERENCES "public"."udd_medication_orders"("id") ON DELETE no action ON UPDATE no action;
+EXCEPTION
+  WHEN duplicate_object THEN NULL;
+  WHEN duplicate_table THEN NULL;
+END $$;--> statement-breakpoint
+DO $$ BEGIN
+  ALTER TABLE "udd_cart_fill_items" ADD CONSTRAINT "udd_cart_fill_items_patient_id_patients_id_fk" FOREIGN KEY ("patient_id") REFERENCES "public"."patients"("id") ON DELETE no action ON UPDATE no action;
+EXCEPTION
+  WHEN duplicate_object THEN NULL;
+  WHEN duplicate_table THEN NULL;
+END $$;--> statement-breakpoint
+DO $$ BEGIN
+  ALTER TABLE "udd_cart_fill_items" ADD CONSTRAINT "udd_cart_fill_items_admission_id_ipd_admissions_id_fk" FOREIGN KEY ("admission_id") REFERENCES "public"."ipd_admissions"("id") ON DELETE no action ON UPDATE no action;
+EXCEPTION
+  WHEN duplicate_object THEN NULL;
+  WHEN duplicate_table THEN NULL;
+END $$;--> statement-breakpoint
+DO $$ BEGIN
+  ALTER TABLE "udd_cart_fill_items" ADD CONSTRAINT "udd_cart_fill_items_packed_by_id_auth_users_id_fk" FOREIGN KEY ("packed_by_id") REFERENCES "public"."auth_users"("id") ON DELETE no action ON UPDATE no action;
+EXCEPTION
+  WHEN duplicate_object THEN NULL;
+  WHEN duplicate_table THEN NULL;
+END $$;--> statement-breakpoint
+DO $$ BEGIN
+  ALTER TABLE "udd_cart_fills" ADD CONSTRAINT "udd_cart_fills_ward_id_wards_id_fk" FOREIGN KEY ("ward_id") REFERENCES "public"."wards"("id") ON DELETE no action ON UPDATE no action;
+EXCEPTION
+  WHEN duplicate_object THEN NULL;
+  WHEN duplicate_table THEN NULL;
+END $$;--> statement-breakpoint
+DO $$ BEGIN
+  ALTER TABLE "udd_cart_fills" ADD CONSTRAINT "udd_cart_fills_generated_by_id_auth_users_id_fk" FOREIGN KEY ("generated_by_id") REFERENCES "public"."auth_users"("id") ON DELETE no action ON UPDATE no action;
+EXCEPTION
+  WHEN duplicate_object THEN NULL;
+  WHEN duplicate_table THEN NULL;
+END $$;--> statement-breakpoint
+DO $$ BEGIN
+  ALTER TABLE "udd_cart_fills" ADD CONSTRAINT "udd_cart_fills_verified_by_id_auth_users_id_fk" FOREIGN KEY ("verified_by_id") REFERENCES "public"."auth_users"("id") ON DELETE no action ON UPDATE no action;
+EXCEPTION
+  WHEN duplicate_object THEN NULL;
+  WHEN duplicate_table THEN NULL;
+END $$;--> statement-breakpoint
+DO $$ BEGIN
+  ALTER TABLE "udd_cart_fills" ADD CONSTRAINT "udd_cart_fills_second_verified_by_id_auth_users_id_fk" FOREIGN KEY ("second_verified_by_id") REFERENCES "public"."auth_users"("id") ON DELETE no action ON UPDATE no action;
+EXCEPTION
+  WHEN duplicate_object THEN NULL;
+  WHEN duplicate_table THEN NULL;
+END $$;--> statement-breakpoint
+DO $$ BEGIN
+  ALTER TABLE "udd_medication_orders" ADD CONSTRAINT "udd_medication_orders_admission_id_ipd_admissions_id_fk" FOREIGN KEY ("admission_id") REFERENCES "public"."ipd_admissions"("id") ON DELETE no action ON UPDATE no action;
+EXCEPTION
+  WHEN duplicate_object THEN NULL;
+  WHEN duplicate_table THEN NULL;
+END $$;--> statement-breakpoint
+DO $$ BEGIN
+  ALTER TABLE "udd_medication_orders" ADD CONSTRAINT "udd_medication_orders_patient_id_patients_id_fk" FOREIGN KEY ("patient_id") REFERENCES "public"."patients"("id") ON DELETE no action ON UPDATE no action;
+EXCEPTION
+  WHEN duplicate_object THEN NULL;
+  WHEN duplicate_table THEN NULL;
+END $$;--> statement-breakpoint
+DO $$ BEGIN
+  ALTER TABLE "udd_medication_orders" ADD CONSTRAINT "udd_medication_orders_drug_id_drug_master_id_fk" FOREIGN KEY ("drug_id") REFERENCES "public"."drug_master"("id") ON DELETE no action ON UPDATE no action;
+EXCEPTION
+  WHEN duplicate_object THEN NULL;
+  WHEN duplicate_table THEN NULL;
+END $$;--> statement-breakpoint
+DO $$ BEGIN
+  ALTER TABLE "udd_medication_orders" ADD CONSTRAINT "udd_medication_orders_ordered_by_id_auth_users_id_fk" FOREIGN KEY ("ordered_by_id") REFERENCES "public"."auth_users"("id") ON DELETE no action ON UPDATE no action;
+EXCEPTION
+  WHEN duplicate_object THEN NULL;
+  WHEN duplicate_table THEN NULL;
+END $$;--> statement-breakpoint
+DO $$ BEGIN
+  ALTER TABLE "udd_medication_orders" ADD CONSTRAINT "udd_medication_orders_activated_by_id_auth_users_id_fk" FOREIGN KEY ("activated_by_id") REFERENCES "public"."auth_users"("id") ON DELETE no action ON UPDATE no action;
+EXCEPTION
+  WHEN duplicate_object THEN NULL;
+  WHEN duplicate_table THEN NULL;
+END $$;--> statement-breakpoint
+DO $$ BEGIN
+  ALTER TABLE "udd_prn_requests" ADD CONSTRAINT "udd_prn_requests_order_id_udd_medication_orders_id_fk" FOREIGN KEY ("order_id") REFERENCES "public"."udd_medication_orders"("id") ON DELETE no action ON UPDATE no action;
+EXCEPTION
+  WHEN duplicate_object THEN NULL;
+  WHEN duplicate_table THEN NULL;
+END $$;--> statement-breakpoint
+DO $$ BEGIN
+  ALTER TABLE "udd_prn_requests" ADD CONSTRAINT "udd_prn_requests_admission_id_ipd_admissions_id_fk" FOREIGN KEY ("admission_id") REFERENCES "public"."ipd_admissions"("id") ON DELETE no action ON UPDATE no action;
+EXCEPTION
+  WHEN duplicate_object THEN NULL;
+  WHEN duplicate_table THEN NULL;
+END $$;--> statement-breakpoint
+DO $$ BEGIN
+  ALTER TABLE "udd_prn_requests" ADD CONSTRAINT "udd_prn_requests_patient_id_patients_id_fk" FOREIGN KEY ("patient_id") REFERENCES "public"."patients"("id") ON DELETE no action ON UPDATE no action;
+EXCEPTION
+  WHEN duplicate_object THEN NULL;
+  WHEN duplicate_table THEN NULL;
+END $$;--> statement-breakpoint
+DO $$ BEGIN
+  ALTER TABLE "udd_prn_requests" ADD CONSTRAINT "udd_prn_requests_requested_by_id_auth_users_id_fk" FOREIGN KEY ("requested_by_id") REFERENCES "public"."auth_users"("id") ON DELETE no action ON UPDATE no action;
+EXCEPTION
+  WHEN duplicate_object THEN NULL;
+  WHEN duplicate_table THEN NULL;
+END $$;--> statement-breakpoint
+DO $$ BEGIN
+  ALTER TABLE "udd_prn_requests" ADD CONSTRAINT "udd_prn_requests_reviewed_by_id_auth_users_id_fk" FOREIGN KEY ("reviewed_by_id") REFERENCES "public"."auth_users"("id") ON DELETE no action ON UPDATE no action;
+EXCEPTION
+  WHEN duplicate_object THEN NULL;
+  WHEN duplicate_table THEN NULL;
+END $$;--> statement-breakpoint
+DO $$ BEGIN
+  ALTER TABLE "udd_prn_requests" ADD CONSTRAINT "udd_prn_requests_dispensed_by_id_auth_users_id_fk" FOREIGN KEY ("dispensed_by_id") REFERENCES "public"."auth_users"("id") ON DELETE no action ON UPDATE no action;
+EXCEPTION
+  WHEN duplicate_object THEN NULL;
+  WHEN duplicate_table THEN NULL;
+END $$;--> statement-breakpoint
+DO $$ BEGIN
+  ALTER TABLE "vial_usage_log" ADD CONSTRAINT "vial_usage_log_vial_id_opened_multidose_vials_id_fk" FOREIGN KEY ("vial_id") REFERENCES "public"."opened_multidose_vials"("id") ON DELETE no action ON UPDATE no action;
+EXCEPTION
+  WHEN duplicate_object THEN NULL;
+  WHEN duplicate_table THEN NULL;
+END $$;--> statement-breakpoint
+DO $$ BEGIN
+  ALTER TABLE "vial_usage_log" ADD CONSTRAINT "vial_usage_log_patient_id_patients_id_fk" FOREIGN KEY ("patient_id") REFERENCES "public"."patients"("id") ON DELETE no action ON UPDATE no action;
+EXCEPTION
+  WHEN duplicate_object THEN NULL;
+  WHEN duplicate_table THEN NULL;
+END $$;--> statement-breakpoint
+DO $$ BEGIN
+  ALTER TABLE "vial_usage_log" ADD CONSTRAINT "vial_usage_log_withdrawn_by_id_auth_users_id_fk" FOREIGN KEY ("withdrawn_by_id") REFERENCES "public"."auth_users"("id") ON DELETE no action ON UPDATE no action;
+EXCEPTION
+  WHEN duplicate_object THEN NULL;
+  WHEN duplicate_table THEN NULL;
+END $$;--> statement-breakpoint
+DO $$ BEGIN
+  ALTER TABLE "home_medications" ADD CONSTRAINT "home_medications_reconciliation_id_medication_reconciliations_id_fk" FOREIGN KEY ("reconciliation_id") REFERENCES "public"."medication_reconciliations"("id") ON DELETE no action ON UPDATE no action;
+EXCEPTION
+  WHEN duplicate_object THEN NULL;
+  WHEN duplicate_table THEN NULL;
+END $$;--> statement-breakpoint
+DO $$ BEGIN
+  ALTER TABLE "home_medications" ADD CONSTRAINT "home_medications_patient_id_patients_id_fk" FOREIGN KEY ("patient_id") REFERENCES "public"."patients"("id") ON DELETE no action ON UPDATE no action;
+EXCEPTION
+  WHEN duplicate_object THEN NULL;
+  WHEN duplicate_table THEN NULL;
+END $$;--> statement-breakpoint
+DO $$ BEGIN
+  ALTER TABLE "medication_reconciliations" ADD CONSTRAINT "medication_reconciliations_admission_id_ipd_admissions_id_fk" FOREIGN KEY ("admission_id") REFERENCES "public"."ipd_admissions"("id") ON DELETE no action ON UPDATE no action;
+EXCEPTION
+  WHEN duplicate_object THEN NULL;
+  WHEN duplicate_table THEN NULL;
+END $$;--> statement-breakpoint
+DO $$ BEGIN
+  ALTER TABLE "medication_reconciliations" ADD CONSTRAINT "medication_reconciliations_patient_id_patients_id_fk" FOREIGN KEY ("patient_id") REFERENCES "public"."patients"("id") ON DELETE no action ON UPDATE no action;
+EXCEPTION
+  WHEN duplicate_object THEN NULL;
+  WHEN duplicate_table THEN NULL;
+END $$;--> statement-breakpoint
+DO $$ BEGIN
+  ALTER TABLE "medication_reconciliations" ADD CONSTRAINT "medication_reconciliations_pharmacist_id_auth_users_id_fk" FOREIGN KEY ("pharmacist_id") REFERENCES "public"."auth_users"("id") ON DELETE no action ON UPDATE no action;
+EXCEPTION
+  WHEN duplicate_object THEN NULL;
+  WHEN duplicate_table THEN NULL;
+END $$;--> statement-breakpoint
+DO $$ BEGIN
+  ALTER TABLE "medication_reconciliations" ADD CONSTRAINT "medication_reconciliations_doctor_id_auth_users_id_fk" FOREIGN KEY ("doctor_id") REFERENCES "public"."auth_users"("id") ON DELETE no action ON UPDATE no action;
+EXCEPTION
+  WHEN duplicate_object THEN NULL;
+  WHEN duplicate_table THEN NULL;
+END $$;--> statement-breakpoint
+DO $$ BEGIN
+  ALTER TABLE "reconciliation_discrepancies" ADD CONSTRAINT "reconciliation_discrepancies_reconciliation_id_medication_reconciliations_id_fk" FOREIGN KEY ("reconciliation_id") REFERENCES "public"."medication_reconciliations"("id") ON DELETE no action ON UPDATE no action;
+EXCEPTION
+  WHEN duplicate_object THEN NULL;
+  WHEN duplicate_table THEN NULL;
+END $$;--> statement-breakpoint
+DO $$ BEGIN
+  ALTER TABLE "reconciliation_discrepancies" ADD CONSTRAINT "reconciliation_discrepancies_home_medication_id_home_medications_id_fk" FOREIGN KEY ("home_medication_id") REFERENCES "public"."home_medications"("id") ON DELETE no action ON UPDATE no action;
+EXCEPTION
+  WHEN duplicate_object THEN NULL;
+  WHEN duplicate_table THEN NULL;
+END $$;--> statement-breakpoint
+DO $$ BEGIN
+  ALTER TABLE "bill_non_payables" ADD CONSTRAINT "bill_non_payables_bill_id_insurance_bills_id_fk" FOREIGN KEY ("bill_id") REFERENCES "public"."insurance_bills"("id") ON DELETE no action ON UPDATE no action;
+EXCEPTION
+  WHEN duplicate_object THEN NULL;
+  WHEN duplicate_table THEN NULL;
+END $$;--> statement-breakpoint
+DO $$ BEGIN
+  ALTER TABLE "bill_non_payables" ADD CONSTRAINT "bill_non_payables_bill_item_id_insurance_bill_items_id_fk" FOREIGN KEY ("bill_item_id") REFERENCES "public"."insurance_bill_items"("id") ON DELETE no action ON UPDATE no action;
+EXCEPTION
+  WHEN duplicate_object THEN NULL;
+  WHEN duplicate_table THEN NULL;
+END $$;--> statement-breakpoint
+DO $$ BEGIN
+  ALTER TABLE "bill_non_payables" ADD CONSTRAINT "bill_non_payables_branch_id_auth_branches_id_fk" FOREIGN KEY ("branch_id") REFERENCES "public"."auth_branches"("id") ON DELETE no action ON UPDATE no action;
+EXCEPTION
+  WHEN duplicate_object THEN NULL;
+  WHEN duplicate_table THEN NULL;
+END $$;--> statement-breakpoint
+DO $$ BEGIN
+  ALTER TABLE "insurance_bill_items" ADD CONSTRAINT "insurance_bill_items_bill_id_insurance_bills_id_fk" FOREIGN KEY ("bill_id") REFERENCES "public"."insurance_bills"("id") ON DELETE no action ON UPDATE no action;
+EXCEPTION
+  WHEN duplicate_object THEN NULL;
+  WHEN duplicate_table THEN NULL;
+END $$;--> statement-breakpoint
+DO $$ BEGIN
+  ALTER TABLE "insurance_bills" ADD CONSTRAINT "insurance_bills_admission_id_ipd_admissions_id_fk" FOREIGN KEY ("admission_id") REFERENCES "public"."ipd_admissions"("id") ON DELETE no action ON UPDATE no action;
+EXCEPTION
+  WHEN duplicate_object THEN NULL;
+  WHEN duplicate_table THEN NULL;
+END $$;--> statement-breakpoint
+DO $$ BEGIN
+  ALTER TABLE "insurance_bills" ADD CONSTRAINT "insurance_bills_patient_id_patients_id_fk" FOREIGN KEY ("patient_id") REFERENCES "public"."patients"("id") ON DELETE no action ON UPDATE no action;
+EXCEPTION
+  WHEN duplicate_object THEN NULL;
+  WHEN duplicate_table THEN NULL;
+END $$;--> statement-breakpoint
+DO $$ BEGIN
+  ALTER TABLE "insurance_bills" ADD CONSTRAINT "insurance_bills_branch_id_auth_branches_id_fk" FOREIGN KEY ("branch_id") REFERENCES "public"."auth_branches"("id") ON DELETE no action ON UPDATE no action;
+EXCEPTION
+  WHEN duplicate_object THEN NULL;
+  WHEN duplicate_table THEN NULL;
+END $$;--> statement-breakpoint
+DO $$ BEGIN
+  ALTER TABLE "package_billing_groups" ADD CONSTRAINT "package_billing_groups_bill_id_insurance_bills_id_fk" FOREIGN KEY ("bill_id") REFERENCES "public"."insurance_bills"("id") ON DELETE no action ON UPDATE no action;
+EXCEPTION
+  WHEN duplicate_object THEN NULL;
+  WHEN duplicate_table THEN NULL;
+END $$;--> statement-breakpoint
+DO $$ BEGIN
+  ALTER TABLE "preauth_approvals" ADD CONSTRAINT "preauth_approvals_preauth_id_preauth_requests_id_fk" FOREIGN KEY ("preauth_id") REFERENCES "public"."preauth_requests"("id") ON DELETE no action ON UPDATE no action;
+EXCEPTION
+  WHEN duplicate_object THEN NULL;
+  WHEN duplicate_table THEN NULL;
+END $$;--> statement-breakpoint
+DO $$ BEGIN
+  ALTER TABLE "preauth_documents" ADD CONSTRAINT "preauth_documents_preauth_id_preauth_requests_id_fk" FOREIGN KEY ("preauth_id") REFERENCES "public"."preauth_requests"("id") ON DELETE no action ON UPDATE no action;
+EXCEPTION
+  WHEN duplicate_object THEN NULL;
+  WHEN duplicate_table THEN NULL;
+END $$;--> statement-breakpoint
+DO $$ BEGIN
+  ALTER TABLE "preauth_queries" ADD CONSTRAINT "preauth_queries_preauth_id_preauth_requests_id_fk" FOREIGN KEY ("preauth_id") REFERENCES "public"."preauth_requests"("id") ON DELETE no action ON UPDATE no action;
+EXCEPTION
+  WHEN duplicate_object THEN NULL;
+  WHEN duplicate_table THEN NULL;
+END $$;--> statement-breakpoint
+DO $$ BEGIN
+  ALTER TABLE "preauth_requests" ADD CONSTRAINT "preauth_requests_admission_id_ipd_admissions_id_fk" FOREIGN KEY ("admission_id") REFERENCES "public"."ipd_admissions"("id") ON DELETE no action ON UPDATE no action;
+EXCEPTION
+  WHEN duplicate_object THEN NULL;
+  WHEN duplicate_table THEN NULL;
+END $$;--> statement-breakpoint
+DO $$ BEGIN
+  ALTER TABLE "preauth_requests" ADD CONSTRAINT "preauth_requests_patient_id_patients_id_fk" FOREIGN KEY ("patient_id") REFERENCES "public"."patients"("id") ON DELETE no action ON UPDATE no action;
+EXCEPTION
+  WHEN duplicate_object THEN NULL;
+  WHEN duplicate_table THEN NULL;
+END $$;--> statement-breakpoint
+DO $$ BEGIN
+  ALTER TABLE "preauth_requests" ADD CONSTRAINT "preauth_requests_doctor_id_doctors_id_fk" FOREIGN KEY ("doctor_id") REFERENCES "public"."doctors"("id") ON DELETE no action ON UPDATE no action;
+EXCEPTION
+  WHEN duplicate_object THEN NULL;
+  WHEN duplicate_table THEN NULL;
+END $$;--> statement-breakpoint
+DO $$ BEGIN
+  ALTER TABLE "preauth_requests" ADD CONSTRAINT "preauth_requests_branch_id_auth_branches_id_fk" FOREIGN KEY ("branch_id") REFERENCES "public"."auth_branches"("id") ON DELETE no action ON UPDATE no action;
+EXCEPTION
+  WHEN duplicate_object THEN NULL;
+  WHEN duplicate_table THEN NULL;
+END $$;--> statement-breakpoint
+DO $$ BEGIN
+  ALTER TABLE "cghs_transactions" ADD CONSTRAINT "cghs_transactions_branch_id_auth_branches_id_fk" FOREIGN KEY ("branch_id") REFERENCES "public"."auth_branches"("id") ON DELETE no action ON UPDATE no action;
+EXCEPTION
+  WHEN duplicate_object THEN NULL;
+  WHEN duplicate_table THEN NULL;
+END $$;--> statement-breakpoint
+DO $$ BEGIN
+  ALTER TABLE "cghs_transactions" ADD CONSTRAINT "cghs_transactions_patient_id_patients_id_fk" FOREIGN KEY ("patient_id") REFERENCES "public"."patients"("id") ON DELETE no action ON UPDATE no action;
+EXCEPTION
+  WHEN duplicate_object THEN NULL;
+  WHEN duplicate_table THEN NULL;
+END $$;--> statement-breakpoint
+DO $$ BEGIN
+  ALTER TABLE "cghs_transactions" ADD CONSTRAINT "cghs_transactions_admission_id_ipd_admissions_id_fk" FOREIGN KEY ("admission_id") REFERENCES "public"."ipd_admissions"("id") ON DELETE no action ON UPDATE no action;
+EXCEPTION
+  WHEN duplicate_object THEN NULL;
+  WHEN duplicate_table THEN NULL;
+END $$;--> statement-breakpoint
+DO $$ BEGIN
+  ALTER TABLE "cghs_transactions" ADD CONSTRAINT "cghs_transactions_scheme_id_government_schemes_id_fk" FOREIGN KEY ("scheme_id") REFERENCES "public"."government_schemes"("id") ON DELETE no action ON UPDATE no action;
+EXCEPTION
+  WHEN duplicate_object THEN NULL;
+  WHEN duplicate_table THEN NULL;
+END $$;--> statement-breakpoint
+DO $$ BEGIN
+  ALTER TABLE "echs_transactions" ADD CONSTRAINT "echs_transactions_branch_id_auth_branches_id_fk" FOREIGN KEY ("branch_id") REFERENCES "public"."auth_branches"("id") ON DELETE no action ON UPDATE no action;
+EXCEPTION
+  WHEN duplicate_object THEN NULL;
+  WHEN duplicate_table THEN NULL;
+END $$;--> statement-breakpoint
+DO $$ BEGIN
+  ALTER TABLE "echs_transactions" ADD CONSTRAINT "echs_transactions_patient_id_patients_id_fk" FOREIGN KEY ("patient_id") REFERENCES "public"."patients"("id") ON DELETE no action ON UPDATE no action;
+EXCEPTION
+  WHEN duplicate_object THEN NULL;
+  WHEN duplicate_table THEN NULL;
+END $$;--> statement-breakpoint
+DO $$ BEGIN
+  ALTER TABLE "echs_transactions" ADD CONSTRAINT "echs_transactions_admission_id_ipd_admissions_id_fk" FOREIGN KEY ("admission_id") REFERENCES "public"."ipd_admissions"("id") ON DELETE no action ON UPDATE no action;
+EXCEPTION
+  WHEN duplicate_object THEN NULL;
+  WHEN duplicate_table THEN NULL;
+END $$;--> statement-breakpoint
+DO $$ BEGIN
+  ALTER TABLE "echs_transactions" ADD CONSTRAINT "echs_transactions_scheme_id_government_schemes_id_fk" FOREIGN KEY ("scheme_id") REFERENCES "public"."government_schemes"("id") ON DELETE no action ON UPDATE no action;
+EXCEPTION
+  WHEN duplicate_object THEN NULL;
+  WHEN duplicate_table THEN NULL;
+END $$;--> statement-breakpoint
+DO $$ BEGIN
+  ALTER TABLE "pmjay_transactions" ADD CONSTRAINT "pmjay_transactions_branch_id_auth_branches_id_fk" FOREIGN KEY ("branch_id") REFERENCES "public"."auth_branches"("id") ON DELETE no action ON UPDATE no action;
+EXCEPTION
+  WHEN duplicate_object THEN NULL;
+  WHEN duplicate_table THEN NULL;
+END $$;--> statement-breakpoint
+DO $$ BEGIN
+  ALTER TABLE "pmjay_transactions" ADD CONSTRAINT "pmjay_transactions_patient_id_patients_id_fk" FOREIGN KEY ("patient_id") REFERENCES "public"."patients"("id") ON DELETE no action ON UPDATE no action;
+EXCEPTION
+  WHEN duplicate_object THEN NULL;
+  WHEN duplicate_table THEN NULL;
+END $$;--> statement-breakpoint
+DO $$ BEGIN
+  ALTER TABLE "pmjay_transactions" ADD CONSTRAINT "pmjay_transactions_admission_id_ipd_admissions_id_fk" FOREIGN KEY ("admission_id") REFERENCES "public"."ipd_admissions"("id") ON DELETE no action ON UPDATE no action;
+EXCEPTION
+  WHEN duplicate_object THEN NULL;
+  WHEN duplicate_table THEN NULL;
+END $$;--> statement-breakpoint
+DO $$ BEGIN
+  ALTER TABLE "pmjay_transactions" ADD CONSTRAINT "pmjay_transactions_scheme_id_government_schemes_id_fk" FOREIGN KEY ("scheme_id") REFERENCES "public"."government_schemes"("id") ON DELETE no action ON UPDATE no action;
+EXCEPTION
+  WHEN duplicate_object THEN NULL;
+  WHEN duplicate_table THEN NULL;
+END $$;--> statement-breakpoint
+DO $$ BEGIN
+  ALTER TABLE "state_scheme_transactions" ADD CONSTRAINT "state_scheme_transactions_patient_id_patients_id_fk" FOREIGN KEY ("patient_id") REFERENCES "public"."patients"("id") ON DELETE no action ON UPDATE no action;
+EXCEPTION
+  WHEN duplicate_object THEN NULL;
+  WHEN duplicate_table THEN NULL;
+END $$;--> statement-breakpoint
+DO $$ BEGIN
+  ALTER TABLE "state_scheme_transactions" ADD CONSTRAINT "state_scheme_transactions_admission_id_ipd_admissions_id_fk" FOREIGN KEY ("admission_id") REFERENCES "public"."ipd_admissions"("id") ON DELETE no action ON UPDATE no action;
+EXCEPTION
+  WHEN duplicate_object THEN NULL;
+  WHEN duplicate_table THEN NULL;
+END $$;--> statement-breakpoint
+DO $$ BEGIN
+  ALTER TABLE "state_scheme_transactions" ADD CONSTRAINT "state_scheme_transactions_scheme_id_government_schemes_id_fk" FOREIGN KEY ("scheme_id") REFERENCES "public"."government_schemes"("id") ON DELETE no action ON UPDATE no action;
+EXCEPTION
+  WHEN duplicate_object THEN NULL;
+  WHEN duplicate_table THEN NULL;
+END $$;--> statement-breakpoint
+DO $$ BEGIN
+  ALTER TABLE "audit_trail_tpa" ADD CONSTRAINT "audit_trail_tpa_branch_id_auth_branches_id_fk" FOREIGN KEY ("branch_id") REFERENCES "public"."auth_branches"("id") ON DELETE no action ON UPDATE no action;
+EXCEPTION
+  WHEN duplicate_object THEN NULL;
+  WHEN duplicate_table THEN NULL;
+END $$;--> statement-breakpoint
+DO $$ BEGIN
+  ALTER TABLE "audit_trail_tpa" ADD CONSTRAINT "audit_trail_tpa_bill_id_insurance_bills_id_fk" FOREIGN KEY ("bill_id") REFERENCES "public"."insurance_bills"("id") ON DELETE no action ON UPDATE no action;
+EXCEPTION
+  WHEN duplicate_object THEN NULL;
+  WHEN duplicate_table THEN NULL;
+END $$;--> statement-breakpoint
+DO $$ BEGIN
+  ALTER TABLE "audit_trail_tpa" ADD CONSTRAINT "audit_trail_tpa_preauth_id_preauth_requests_id_fk" FOREIGN KEY ("preauth_id") REFERENCES "public"."preauth_requests"("id") ON DELETE no action ON UPDATE no action;
+EXCEPTION
+  WHEN duplicate_object THEN NULL;
+  WHEN duplicate_table THEN NULL;
+END $$;--> statement-breakpoint
+DO $$ BEGIN
+  ALTER TABLE "audit_trail_tpa" ADD CONSTRAINT "audit_trail_tpa_admission_id_ipd_admissions_id_fk" FOREIGN KEY ("admission_id") REFERENCES "public"."ipd_admissions"("id") ON DELETE no action ON UPDATE no action;
+EXCEPTION
+  WHEN duplicate_object THEN NULL;
+  WHEN duplicate_table THEN NULL;
+END $$;--> statement-breakpoint
+DO $$ BEGIN
+  ALTER TABLE "audit_trail_tpa" ADD CONSTRAINT "audit_trail_tpa_patient_id_patients_id_fk" FOREIGN KEY ("patient_id") REFERENCES "public"."patients"("id") ON DELETE no action ON UPDATE no action;
+EXCEPTION
+  WHEN duplicate_object THEN NULL;
+  WHEN duplicate_table THEN NULL;
+END $$;--> statement-breakpoint
+DO $$ BEGIN
+  ALTER TABLE "audit_trail_tpa" ADD CONSTRAINT "audit_trail_tpa_user_id_auth_users_id_fk" FOREIGN KEY ("user_id") REFERENCES "public"."auth_users"("id") ON DELETE no action ON UPDATE no action;
+EXCEPTION
+  WHEN duplicate_object THEN NULL;
+  WHEN duplicate_table THEN NULL;
+END $$;--> statement-breakpoint
+DO $$ BEGIN
+  ALTER TABLE "bill_amendments" ADD CONSTRAINT "bill_amendments_branch_id_auth_branches_id_fk" FOREIGN KEY ("branch_id") REFERENCES "public"."auth_branches"("id") ON DELETE no action ON UPDATE no action;
+EXCEPTION
+  WHEN duplicate_object THEN NULL;
+  WHEN duplicate_table THEN NULL;
+END $$;--> statement-breakpoint
+DO $$ BEGIN
+  ALTER TABLE "bill_amendments" ADD CONSTRAINT "bill_amendments_bill_id_insurance_bills_id_fk" FOREIGN KEY ("bill_id") REFERENCES "public"."insurance_bills"("id") ON DELETE no action ON UPDATE no action;
+EXCEPTION
+  WHEN duplicate_object THEN NULL;
+  WHEN duplicate_table THEN NULL;
+END $$;--> statement-breakpoint
+DO $$ BEGIN
+  ALTER TABLE "bill_amendments" ADD CONSTRAINT "bill_amendments_requested_by_auth_users_id_fk" FOREIGN KEY ("requested_by") REFERENCES "public"."auth_users"("id") ON DELETE no action ON UPDATE no action;
+EXCEPTION
+  WHEN duplicate_object THEN NULL;
+  WHEN duplicate_table THEN NULL;
+END $$;--> statement-breakpoint
+DO $$ BEGIN
+  ALTER TABLE "bill_amendments" ADD CONSTRAINT "bill_amendments_approved_by_auth_users_id_fk" FOREIGN KEY ("approved_by") REFERENCES "public"."auth_users"("id") ON DELETE no action ON UPDATE no action;
+EXCEPTION
+  WHEN duplicate_object THEN NULL;
+  WHEN duplicate_table THEN NULL;
+END $$;--> statement-breakpoint
+DO $$ BEGIN
+  ALTER TABLE "bill_amendments" ADD CONSTRAINT "bill_amendments_rejected_by_auth_users_id_fk" FOREIGN KEY ("rejected_by") REFERENCES "public"."auth_users"("id") ON DELETE no action ON UPDATE no action;
+EXCEPTION
+  WHEN duplicate_object THEN NULL;
+  WHEN duplicate_table THEN NULL;
+END $$;--> statement-breakpoint
+DO $$ BEGIN
+  ALTER TABLE "fraud_alerts" ADD CONSTRAINT "fraud_alerts_branch_id_auth_branches_id_fk" FOREIGN KEY ("branch_id") REFERENCES "public"."auth_branches"("id") ON DELETE no action ON UPDATE no action;
+EXCEPTION
+  WHEN duplicate_object THEN NULL;
+  WHEN duplicate_table THEN NULL;
+END $$;--> statement-breakpoint
+DO $$ BEGIN
+  ALTER TABLE "fraud_alerts" ADD CONSTRAINT "fraud_alerts_bill_id_insurance_bills_id_fk" FOREIGN KEY ("bill_id") REFERENCES "public"."insurance_bills"("id") ON DELETE no action ON UPDATE no action;
+EXCEPTION
+  WHEN duplicate_object THEN NULL;
+  WHEN duplicate_table THEN NULL;
+END $$;--> statement-breakpoint
+DO $$ BEGIN
+  ALTER TABLE "fraud_alerts" ADD CONSTRAINT "fraud_alerts_preauth_id_preauth_requests_id_fk" FOREIGN KEY ("preauth_id") REFERENCES "public"."preauth_requests"("id") ON DELETE no action ON UPDATE no action;
+EXCEPTION
+  WHEN duplicate_object THEN NULL;
+  WHEN duplicate_table THEN NULL;
+END $$;--> statement-breakpoint
+DO $$ BEGIN
+  ALTER TABLE "fraud_alerts" ADD CONSTRAINT "fraud_alerts_admission_id_ipd_admissions_id_fk" FOREIGN KEY ("admission_id") REFERENCES "public"."ipd_admissions"("id") ON DELETE no action ON UPDATE no action;
+EXCEPTION
+  WHEN duplicate_object THEN NULL;
+  WHEN duplicate_table THEN NULL;
+END $$;--> statement-breakpoint
+DO $$ BEGIN
+  ALTER TABLE "fraud_alerts" ADD CONSTRAINT "fraud_alerts_patient_id_patients_id_fk" FOREIGN KEY ("patient_id") REFERENCES "public"."patients"("id") ON DELETE no action ON UPDATE no action;
+EXCEPTION
+  WHEN duplicate_object THEN NULL;
+  WHEN duplicate_table THEN NULL;
+END $$;--> statement-breakpoint
+DO $$ BEGIN
+  ALTER TABLE "fraud_alerts" ADD CONSTRAINT "fraud_alerts_assigned_to_auth_users_id_fk" FOREIGN KEY ("assigned_to") REFERENCES "public"."auth_users"("id") ON DELETE no action ON UPDATE no action;
+EXCEPTION
+  WHEN duplicate_object THEN NULL;
+  WHEN duplicate_table THEN NULL;
+END $$;--> statement-breakpoint
+DO $$ BEGIN
+  ALTER TABLE "fraud_alerts" ADD CONSTRAINT "fraud_alerts_resolved_by_auth_users_id_fk" FOREIGN KEY ("resolved_by") REFERENCES "public"."auth_users"("id") ON DELETE no action ON UPDATE no action;
+EXCEPTION
+  WHEN duplicate_object THEN NULL;
+  WHEN duplicate_table THEN NULL;
+END $$;--> statement-breakpoint
+DO $$ BEGIN
+  ALTER TABLE "fraud_alerts" ADD CONSTRAINT "fraud_alerts_reported_by_auth_users_id_fk" FOREIGN KEY ("reported_by") REFERENCES "public"."auth_users"("id") ON DELETE no action ON UPDATE no action;
+EXCEPTION
+  WHEN duplicate_object THEN NULL;
+  WHEN duplicate_table THEN NULL;
+END $$;--> statement-breakpoint
+DO $$ BEGIN
+  ALTER TABLE "patient_category_rates" ADD CONSTRAINT "patient_category_rates_service_rate_id_service_rate_master_id_fk" FOREIGN KEY ("service_rate_id") REFERENCES "public"."service_rate_master"("id") ON DELETE no action ON UPDATE no action;
+EXCEPTION
+  WHEN duplicate_object THEN NULL;
+  WHEN duplicate_table THEN NULL;
+END $$;--> statement-breakpoint
+DO $$ BEGIN
+  ALTER TABLE "service_rate_history" ADD CONSTRAINT "service_rate_history_service_rate_id_service_rate_master_id_fk" FOREIGN KEY ("service_rate_id") REFERENCES "public"."service_rate_master"("id") ON DELETE no action ON UPDATE no action;
+EXCEPTION
+  WHEN duplicate_object THEN NULL;
+  WHEN duplicate_table THEN NULL;
+END $$;--> statement-breakpoint
+DO $$ BEGIN
+  ALTER TABLE "service_rate_master" ADD CONSTRAINT "service_rate_master_service_category_id_service_categories_id_fk" FOREIGN KEY ("service_category_id") REFERENCES "public"."service_categories"("id") ON DELETE no action ON UPDATE no action;
+EXCEPTION
+  WHEN duplicate_object THEN NULL;
+  WHEN duplicate_table THEN NULL;
+END $$;--> statement-breakpoint
+DO $$ BEGIN
+  ALTER TABLE "appointment_bills" ADD CONSTRAINT "appointment_bills_bill_id_patient_bills_id_fk" FOREIGN KEY ("bill_id") REFERENCES "public"."patient_bills"("id") ON DELETE no action ON UPDATE no action;
+EXCEPTION
+  WHEN duplicate_object THEN NULL;
+  WHEN duplicate_table THEN NULL;
+END $$;--> statement-breakpoint
+DO $$ BEGIN
+  ALTER TABLE "appointment_bills" ADD CONSTRAINT "appointment_bills_appointment_id_appointments_id_fk" FOREIGN KEY ("appointment_id") REFERENCES "public"."appointments"("id") ON DELETE no action ON UPDATE no action;
+EXCEPTION
+  WHEN duplicate_object THEN NULL;
+  WHEN duplicate_table THEN NULL;
+END $$;--> statement-breakpoint
+DO $$ BEGIN
+  ALTER TABLE "cash_denominations" ADD CONSTRAINT "cash_denominations_receipt_id_payment_receipts_id_fk" FOREIGN KEY ("receipt_id") REFERENCES "public"."payment_receipts"("id") ON DELETE no action ON UPDATE no action;
+EXCEPTION
+  WHEN duplicate_object THEN NULL;
+  WHEN duplicate_table THEN NULL;
+END $$;--> statement-breakpoint
+DO $$ BEGIN
+  ALTER TABLE "cash_shifts" ADD CONSTRAINT "cash_shifts_counter_id_billing_counters_id_fk" FOREIGN KEY ("counter_id") REFERENCES "public"."billing_counters"("id") ON DELETE no action ON UPDATE no action;
+EXCEPTION
+  WHEN duplicate_object THEN NULL;
+  WHEN duplicate_table THEN NULL;
+END $$;--> statement-breakpoint
+DO $$ BEGIN
+  ALTER TABLE "concession_requests" ADD CONSTRAINT "concession_requests_bill_id_patient_bills_id_fk" FOREIGN KEY ("bill_id") REFERENCES "public"."patient_bills"("id") ON DELETE no action ON UPDATE no action;
+EXCEPTION
+  WHEN duplicate_object THEN NULL;
+  WHEN duplicate_table THEN NULL;
+END $$;--> statement-breakpoint
+DO $$ BEGIN
+  ALTER TABLE "concession_requests" ADD CONSTRAINT "concession_requests_patient_id_patients_id_fk" FOREIGN KEY ("patient_id") REFERENCES "public"."patients"("id") ON DELETE no action ON UPDATE no action;
+EXCEPTION
+  WHEN duplicate_object THEN NULL;
+  WHEN duplicate_table THEN NULL;
+END $$;--> statement-breakpoint
+DO $$ BEGIN
+  ALTER TABLE "health_checkup_bills" ADD CONSTRAINT "health_checkup_bills_bill_id_patient_bills_id_fk" FOREIGN KEY ("bill_id") REFERENCES "public"."patient_bills"("id") ON DELETE no action ON UPDATE no action;
+EXCEPTION
+  WHEN duplicate_object THEN NULL;
+  WHEN duplicate_table THEN NULL;
+END $$;--> statement-breakpoint
+DO $$ BEGIN
+  ALTER TABLE "health_checkup_bills" ADD CONSTRAINT "health_checkup_bills_patient_id_patients_id_fk" FOREIGN KEY ("patient_id") REFERENCES "public"."patients"("id") ON DELETE no action ON UPDATE no action;
+EXCEPTION
+  WHEN duplicate_object THEN NULL;
+  WHEN duplicate_table THEN NULL;
+END $$;--> statement-breakpoint
+DO $$ BEGIN
+  ALTER TABLE "opd_payment_waivers" ADD CONSTRAINT "opd_payment_waivers_appointment_id_appointments_id_fk" FOREIGN KEY ("appointment_id") REFERENCES "public"."appointments"("id") ON DELETE no action ON UPDATE no action;
+EXCEPTION
+  WHEN duplicate_object THEN NULL;
+  WHEN duplicate_table THEN NULL;
+END $$;--> statement-breakpoint
+DO $$ BEGIN
+  ALTER TABLE "opd_payment_waivers" ADD CONSTRAINT "opd_payment_waivers_patient_id_patients_id_fk" FOREIGN KEY ("patient_id") REFERENCES "public"."patients"("id") ON DELETE no action ON UPDATE no action;
+EXCEPTION
+  WHEN duplicate_object THEN NULL;
+  WHEN duplicate_table THEN NULL;
+END $$;--> statement-breakpoint
+DO $$ BEGIN
+  ALTER TABLE "patient_bills" ADD CONSTRAINT "patient_bills_patient_id_patients_id_fk" FOREIGN KEY ("patient_id") REFERENCES "public"."patients"("id") ON DELETE no action ON UPDATE no action;
+EXCEPTION
+  WHEN duplicate_object THEN NULL;
+  WHEN duplicate_table THEN NULL;
+END $$;--> statement-breakpoint
+DO $$ BEGIN
+  ALTER TABLE "payment_exceptions" ADD CONSTRAINT "payment_exceptions_patient_id_patients_id_fk" FOREIGN KEY ("patient_id") REFERENCES "public"."patients"("id") ON DELETE no action ON UPDATE no action;
+EXCEPTION
+  WHEN duplicate_object THEN NULL;
+  WHEN duplicate_table THEN NULL;
+END $$;--> statement-breakpoint
+DO $$ BEGIN
+  ALTER TABLE "payment_exceptions" ADD CONSTRAINT "payment_exceptions_bill_id_patient_bills_id_fk" FOREIGN KEY ("bill_id") REFERENCES "public"."patient_bills"("id") ON DELETE no action ON UPDATE no action;
+EXCEPTION
+  WHEN duplicate_object THEN NULL;
+  WHEN duplicate_table THEN NULL;
+END $$;--> statement-breakpoint
+DO $$ BEGIN
+  ALTER TABLE "payment_receipts" ADD CONSTRAINT "payment_receipts_bill_id_patient_bills_id_fk" FOREIGN KEY ("bill_id") REFERENCES "public"."patient_bills"("id") ON DELETE no action ON UPDATE no action;
+EXCEPTION
+  WHEN duplicate_object THEN NULL;
+  WHEN duplicate_table THEN NULL;
+END $$;--> statement-breakpoint
+DO $$ BEGIN
+  ALTER TABLE "payment_receipts" ADD CONSTRAINT "payment_receipts_patient_id_patients_id_fk" FOREIGN KEY ("patient_id") REFERENCES "public"."patients"("id") ON DELETE no action ON UPDATE no action;
+EXCEPTION
+  WHEN duplicate_object THEN NULL;
+  WHEN duplicate_table THEN NULL;
+END $$;--> statement-breakpoint
+DO $$ BEGIN
+  ALTER TABLE "radiology_order_bills" ADD CONSTRAINT "radiology_order_bills_bill_id_patient_bills_id_fk" FOREIGN KEY ("bill_id") REFERENCES "public"."patient_bills"("id") ON DELETE no action ON UPDATE no action;
+EXCEPTION
+  WHEN duplicate_object THEN NULL;
+  WHEN duplicate_table THEN NULL;
+END $$;--> statement-breakpoint
+DO $$ BEGIN
+  ALTER TABLE "radiology_order_bills" ADD CONSTRAINT "radiology_order_bills_patient_id_patients_id_fk" FOREIGN KEY ("patient_id") REFERENCES "public"."patients"("id") ON DELETE no action ON UPDATE no action;
+EXCEPTION
+  WHEN duplicate_object THEN NULL;
+  WHEN duplicate_table THEN NULL;
+END $$;--> statement-breakpoint
+DO $$ BEGIN
+  ALTER TABLE "refund_requests" ADD CONSTRAINT "refund_requests_bill_id_patient_bills_id_fk" FOREIGN KEY ("bill_id") REFERENCES "public"."patient_bills"("id") ON DELETE no action ON UPDATE no action;
+EXCEPTION
+  WHEN duplicate_object THEN NULL;
+  WHEN duplicate_table THEN NULL;
+END $$;--> statement-breakpoint
+DO $$ BEGIN
+  ALTER TABLE "refund_requests" ADD CONSTRAINT "refund_requests_patient_id_patients_id_fk" FOREIGN KEY ("patient_id") REFERENCES "public"."patients"("id") ON DELETE no action ON UPDATE no action;
+EXCEPTION
+  WHEN duplicate_object THEN NULL;
+  WHEN duplicate_table THEN NULL;
+END $$;--> statement-breakpoint
+DO $$ BEGIN
+  ALTER TABLE "bed_blocking_requests" ADD CONSTRAINT "bed_blocking_requests_patient_id_patients_id_fk" FOREIGN KEY ("patient_id") REFERENCES "public"."patients"("id") ON DELETE no action ON UPDATE no action;
+EXCEPTION
+  WHEN duplicate_object THEN NULL;
+  WHEN duplicate_table THEN NULL;
+END $$;--> statement-breakpoint
+DO $$ BEGIN
+  ALTER TABLE "bed_blocking_requests" ADD CONSTRAINT "bed_blocking_requests_bed_id_beds_id_fk" FOREIGN KEY ("bed_id") REFERENCES "public"."beds"("id") ON DELETE no action ON UPDATE no action;
+EXCEPTION
+  WHEN duplicate_object THEN NULL;
+  WHEN duplicate_table THEN NULL;
+END $$;--> statement-breakpoint
+DO $$ BEGIN
+  ALTER TABLE "ipd_advance_deposits" ADD CONSTRAINT "ipd_advance_deposits_patient_id_patients_id_fk" FOREIGN KEY ("patient_id") REFERENCES "public"."patients"("id") ON DELETE no action ON UPDATE no action;
+EXCEPTION
+  WHEN duplicate_object THEN NULL;
+  WHEN duplicate_table THEN NULL;
+END $$;--> statement-breakpoint
+DO $$ BEGIN
+  ALTER TABLE "ipd_advance_deposits" ADD CONSTRAINT "ipd_advance_deposits_admission_id_ipd_admissions_id_fk" FOREIGN KEY ("admission_id") REFERENCES "public"."ipd_admissions"("id") ON DELETE no action ON UPDATE no action;
+EXCEPTION
+  WHEN duplicate_object THEN NULL;
+  WHEN duplicate_table THEN NULL;
+END $$;--> statement-breakpoint
+DO $$ BEGIN
+  ALTER TABLE "ipd_advance_deposits" ADD CONSTRAINT "ipd_advance_deposits_bed_blocking_id_bed_blocking_requests_id_fk" FOREIGN KEY ("bed_blocking_id") REFERENCES "public"."bed_blocking_requests"("id") ON DELETE no action ON UPDATE no action;
+EXCEPTION
+  WHEN duplicate_object THEN NULL;
+  WHEN duplicate_table THEN NULL;
+END $$;--> statement-breakpoint
+DO $$ BEGIN
+  ALTER TABLE "ipd_advance_deposits" ADD CONSTRAINT "ipd_advance_deposits_receipt_id_payment_receipts_id_fk" FOREIGN KEY ("receipt_id") REFERENCES "public"."payment_receipts"("id") ON DELETE no action ON UPDATE no action;
+EXCEPTION
+  WHEN duplicate_object THEN NULL;
+  WHEN duplicate_table THEN NULL;
+END $$;--> statement-breakpoint
+DO $$ BEGIN
+  ALTER TABLE "ipd_deposit_ledger" ADD CONSTRAINT "ipd_deposit_ledger_admission_id_ipd_admissions_id_fk" FOREIGN KEY ("admission_id") REFERENCES "public"."ipd_admissions"("id") ON DELETE no action ON UPDATE no action;
+EXCEPTION
+  WHEN duplicate_object THEN NULL;
+  WHEN duplicate_table THEN NULL;
+END $$;--> statement-breakpoint
+DO $$ BEGIN
+  ALTER TABLE "ipd_deposit_ledger" ADD CONSTRAINT "ipd_deposit_ledger_patient_id_patients_id_fk" FOREIGN KEY ("patient_id") REFERENCES "public"."patients"("id") ON DELETE no action ON UPDATE no action;
+EXCEPTION
+  WHEN duplicate_object THEN NULL;
+  WHEN duplicate_table THEN NULL;
+END $$;--> statement-breakpoint
+DO $$ BEGIN
+  ALTER TABLE "ipd_deposit_ledger" ADD CONSTRAINT "ipd_deposit_ledger_deposit_id_ipd_advance_deposits_id_fk" FOREIGN KEY ("deposit_id") REFERENCES "public"."ipd_advance_deposits"("id") ON DELETE no action ON UPDATE no action;
+EXCEPTION
+  WHEN duplicate_object THEN NULL;
+  WHEN duplicate_table THEN NULL;
+END $$;--> statement-breakpoint
+DO $$ BEGIN
+  ALTER TABLE "ipd_refunds" ADD CONSTRAINT "ipd_refunds_admission_id_ipd_admissions_id_fk" FOREIGN KEY ("admission_id") REFERENCES "public"."ipd_admissions"("id") ON DELETE no action ON UPDATE no action;
+EXCEPTION
+  WHEN duplicate_object THEN NULL;
+  WHEN duplicate_table THEN NULL;
+END $$;--> statement-breakpoint
+DO $$ BEGIN
+  ALTER TABLE "ipd_refunds" ADD CONSTRAINT "ipd_refunds_patient_id_patients_id_fk" FOREIGN KEY ("patient_id") REFERENCES "public"."patients"("id") ON DELETE no action ON UPDATE no action;
+EXCEPTION
+  WHEN duplicate_object THEN NULL;
+  WHEN duplicate_table THEN NULL;
+END $$;--> statement-breakpoint
+DO $$ BEGIN
+  ALTER TABLE "ipd_running_bills" ADD CONSTRAINT "ipd_running_bills_admission_id_ipd_admissions_id_fk" FOREIGN KEY ("admission_id") REFERENCES "public"."ipd_admissions"("id") ON DELETE no action ON UPDATE no action;
+EXCEPTION
+  WHEN duplicate_object THEN NULL;
+  WHEN duplicate_table THEN NULL;
+END $$;--> statement-breakpoint
+DO $$ BEGIN
+  ALTER TABLE "ipd_running_bills" ADD CONSTRAINT "ipd_running_bills_patient_id_patients_id_fk" FOREIGN KEY ("patient_id") REFERENCES "public"."patients"("id") ON DELETE no action ON UPDATE no action;
+EXCEPTION
+  WHEN duplicate_object THEN NULL;
+  WHEN duplicate_table THEN NULL;
+END $$;--> statement-breakpoint
+DO $$ BEGIN
+  ALTER TABLE "ipd_utilization_alerts" ADD CONSTRAINT "ipd_utilization_alerts_admission_id_ipd_admissions_id_fk" FOREIGN KEY ("admission_id") REFERENCES "public"."ipd_admissions"("id") ON DELETE no action ON UPDATE no action;
+EXCEPTION
+  WHEN duplicate_object THEN NULL;
+  WHEN duplicate_table THEN NULL;
+END $$;--> statement-breakpoint
+DO $$ BEGIN
+  ALTER TABLE "ipd_utilization_alerts" ADD CONSTRAINT "ipd_utilization_alerts_patient_id_patients_id_fk" FOREIGN KEY ("patient_id") REFERENCES "public"."patients"("id") ON DELETE no action ON UPDATE no action;
+EXCEPTION
+  WHEN duplicate_object THEN NULL;
+  WHEN duplicate_table THEN NULL;
+END $$;--> statement-breakpoint
+DO $$ BEGIN
+  ALTER TABLE "permissions" ADD CONSTRAINT "permissions_role_id_roles_id_fk" FOREIGN KEY ("role_id") REFERENCES "public"."roles"("id") ON DELETE cascade ON UPDATE no action;
+EXCEPTION
+  WHEN duplicate_object THEN NULL;
+  WHEN duplicate_table THEN NULL;
+END $$;--> statement-breakpoint
+DO $$ BEGIN
+  ALTER TABLE "permissions" ADD CONSTRAINT "permissions_module_id_rbac_modules_id_fk" FOREIGN KEY ("module_id") REFERENCES "public"."rbac_modules"("id") ON DELETE cascade ON UPDATE no action;
+EXCEPTION
+  WHEN duplicate_object THEN NULL;
+  WHEN duplicate_table THEN NULL;
+END $$;--> statement-breakpoint
+DO $$ BEGIN
+  ALTER TABLE "permissions" ADD CONSTRAINT "permissions_screen_id_rbac_screens_id_fk" FOREIGN KEY ("screen_id") REFERENCES "public"."rbac_screens"("id") ON DELETE cascade ON UPDATE no action;
+EXCEPTION
+  WHEN duplicate_object THEN NULL;
+  WHEN duplicate_table THEN NULL;
+END $$;--> statement-breakpoint
+DO $$ BEGIN
+  ALTER TABLE "permissions" ADD CONSTRAINT "permissions_tab_id_rbac_tabs_id_fk" FOREIGN KEY ("tab_id") REFERENCES "public"."rbac_tabs"("id") ON DELETE cascade ON UPDATE no action;
+EXCEPTION
+  WHEN duplicate_object THEN NULL;
+  WHEN duplicate_table THEN NULL;
+END $$;--> statement-breakpoint
+DO $$ BEGIN
+  ALTER TABLE "permissions" ADD CONSTRAINT "permissions_action_id_rbac_actions_id_fk" FOREIGN KEY ("action_id") REFERENCES "public"."rbac_actions"("id") ON DELETE cascade ON UPDATE no action;
+EXCEPTION
+  WHEN duplicate_object THEN NULL;
+  WHEN duplicate_table THEN NULL;
+END $$;--> statement-breakpoint
+DO $$ BEGIN
+  ALTER TABLE "rbac_screens" ADD CONSTRAINT "rbac_screens_module_id_rbac_modules_id_fk" FOREIGN KEY ("module_id") REFERENCES "public"."rbac_modules"("id") ON DELETE cascade ON UPDATE no action;
+EXCEPTION
+  WHEN duplicate_object THEN NULL;
+  WHEN duplicate_table THEN NULL;
+END $$;--> statement-breakpoint
+DO $$ BEGIN
+  ALTER TABLE "rbac_tabs" ADD CONSTRAINT "rbac_tabs_screen_id_rbac_screens_id_fk" FOREIGN KEY ("screen_id") REFERENCES "public"."rbac_screens"("id") ON DELETE cascade ON UPDATE no action;
+EXCEPTION
+  WHEN duplicate_object THEN NULL;
+  WHEN duplicate_table THEN NULL;
+END $$;--> statement-breakpoint
+DO $$ BEGIN
+  ALTER TABLE "user_roles" ADD CONSTRAINT "user_roles_role_id_roles_id_fk" FOREIGN KEY ("role_id") REFERENCES "public"."roles"("id") ON DELETE cascade ON UPDATE no action;
+EXCEPTION
+  WHEN duplicate_object THEN NULL;
+  WHEN duplicate_table THEN NULL;
+END $$;--> statement-breakpoint
+DO $$ BEGIN
+  ALTER TABLE "crm_accounts" ADD CONSTRAINT "crm_accounts_org_id_auth_organizations_id_fk" FOREIGN KEY ("org_id") REFERENCES "public"."auth_organizations"("id") ON DELETE no action ON UPDATE no action;
+EXCEPTION
+  WHEN duplicate_object THEN NULL;
+  WHEN duplicate_table THEN NULL;
+END $$;--> statement-breakpoint
+DO $$ BEGIN
+  ALTER TABLE "crm_accounts" ADD CONSTRAINT "crm_accounts_branch_id_auth_branches_id_fk" FOREIGN KEY ("branch_id") REFERENCES "public"."auth_branches"("id") ON DELETE no action ON UPDATE no action;
+EXCEPTION
+  WHEN duplicate_object THEN NULL;
+  WHEN duplicate_table THEN NULL;
+END $$;--> statement-breakpoint
+DO $$ BEGIN
+  ALTER TABLE "crm_accounts" ADD CONSTRAINT "crm_accounts_assigned_to_auth_users_id_fk" FOREIGN KEY ("assigned_to") REFERENCES "public"."auth_users"("id") ON DELETE no action ON UPDATE no action;
+EXCEPTION
+  WHEN duplicate_object THEN NULL;
+  WHEN duplicate_table THEN NULL;
+END $$;--> statement-breakpoint
+DO $$ BEGIN
+  ALTER TABLE "crm_accounts" ADD CONSTRAINT "crm_accounts_hmis_org_id_auth_organizations_id_fk" FOREIGN KEY ("hmis_org_id") REFERENCES "public"."auth_organizations"("id") ON DELETE no action ON UPDATE no action;
+EXCEPTION
+  WHEN duplicate_object THEN NULL;
+  WHEN duplicate_table THEN NULL;
+END $$;--> statement-breakpoint
+DO $$ BEGIN
+  ALTER TABLE "crm_accounts" ADD CONSTRAINT "crm_accounts_duplicate_of_crm_accounts_id_fk" FOREIGN KEY ("duplicate_of") REFERENCES "public"."crm_accounts"("id") ON DELETE no action ON UPDATE no action;
+EXCEPTION
+  WHEN duplicate_object THEN NULL;
+  WHEN duplicate_table THEN NULL;
+END $$;--> statement-breakpoint
+DO $$ BEGIN
+  ALTER TABLE "crm_accounts" ADD CONSTRAINT "crm_accounts_created_by_auth_users_id_fk" FOREIGN KEY ("created_by") REFERENCES "public"."auth_users"("id") ON DELETE no action ON UPDATE no action;
+EXCEPTION
+  WHEN duplicate_object THEN NULL;
+  WHEN duplicate_table THEN NULL;
+END $$;--> statement-breakpoint
+DO $$ BEGIN
+  ALTER TABLE "crm_accounts" ADD CONSTRAINT "crm_accounts_updated_by_auth_users_id_fk" FOREIGN KEY ("updated_by") REFERENCES "public"."auth_users"("id") ON DELETE no action ON UPDATE no action;
+EXCEPTION
+  WHEN duplicate_object THEN NULL;
+  WHEN duplicate_table THEN NULL;
+END $$;--> statement-breakpoint
+DO $$ BEGIN
+  ALTER TABLE "crm_contacts" ADD CONSTRAINT "crm_contacts_org_id_auth_organizations_id_fk" FOREIGN KEY ("org_id") REFERENCES "public"."auth_organizations"("id") ON DELETE no action ON UPDATE no action;
+EXCEPTION
+  WHEN duplicate_object THEN NULL;
+  WHEN duplicate_table THEN NULL;
+END $$;--> statement-breakpoint
+DO $$ BEGIN
+  ALTER TABLE "crm_contacts" ADD CONSTRAINT "crm_contacts_branch_id_auth_branches_id_fk" FOREIGN KEY ("branch_id") REFERENCES "public"."auth_branches"("id") ON DELETE no action ON UPDATE no action;
+EXCEPTION
+  WHEN duplicate_object THEN NULL;
+  WHEN duplicate_table THEN NULL;
+END $$;--> statement-breakpoint
+DO $$ BEGIN
+  ALTER TABLE "crm_contacts" ADD CONSTRAINT "crm_contacts_account_id_crm_accounts_id_fk" FOREIGN KEY ("account_id") REFERENCES "public"."crm_accounts"("id") ON DELETE no action ON UPDATE no action;
+EXCEPTION
+  WHEN duplicate_object THEN NULL;
+  WHEN duplicate_table THEN NULL;
+END $$;--> statement-breakpoint
+DO $$ BEGIN
+  ALTER TABLE "crm_contacts" ADD CONSTRAINT "crm_contacts_assigned_to_auth_users_id_fk" FOREIGN KEY ("assigned_to") REFERENCES "public"."auth_users"("id") ON DELETE no action ON UPDATE no action;
+EXCEPTION
+  WHEN duplicate_object THEN NULL;
+  WHEN duplicate_table THEN NULL;
+END $$;--> statement-breakpoint
+DO $$ BEGIN
+  ALTER TABLE "crm_contacts" ADD CONSTRAINT "crm_contacts_created_by_auth_users_id_fk" FOREIGN KEY ("created_by") REFERENCES "public"."auth_users"("id") ON DELETE no action ON UPDATE no action;
+EXCEPTION
+  WHEN duplicate_object THEN NULL;
+  WHEN duplicate_table THEN NULL;
+END $$;--> statement-breakpoint
+DO $$ BEGIN
+  ALTER TABLE "crm_contacts" ADD CONSTRAINT "crm_contacts_updated_by_auth_users_id_fk" FOREIGN KEY ("updated_by") REFERENCES "public"."auth_users"("id") ON DELETE no action ON UPDATE no action;
+EXCEPTION
+  WHEN duplicate_object THEN NULL;
+  WHEN duplicate_table THEN NULL;
+END $$;--> statement-breakpoint
+DO $$ BEGIN
+  ALTER TABLE "crm_leads" ADD CONSTRAINT "crm_leads_org_id_auth_organizations_id_fk" FOREIGN KEY ("org_id") REFERENCES "public"."auth_organizations"("id") ON DELETE no action ON UPDATE no action;
+EXCEPTION
+  WHEN duplicate_object THEN NULL;
+  WHEN duplicate_table THEN NULL;
+END $$;--> statement-breakpoint
+DO $$ BEGIN
+  ALTER TABLE "crm_leads" ADD CONSTRAINT "crm_leads_branch_id_auth_branches_id_fk" FOREIGN KEY ("branch_id") REFERENCES "public"."auth_branches"("id") ON DELETE no action ON UPDATE no action;
+EXCEPTION
+  WHEN duplicate_object THEN NULL;
+  WHEN duplicate_table THEN NULL;
+END $$;--> statement-breakpoint
+DO $$ BEGIN
+  ALTER TABLE "crm_leads" ADD CONSTRAINT "crm_leads_assigned_to_auth_users_id_fk" FOREIGN KEY ("assigned_to") REFERENCES "public"."auth_users"("id") ON DELETE no action ON UPDATE no action;
+EXCEPTION
+  WHEN duplicate_object THEN NULL;
+  WHEN duplicate_table THEN NULL;
+END $$;--> statement-breakpoint
+DO $$ BEGIN
+  ALTER TABLE "crm_leads" ADD CONSTRAINT "crm_leads_qualified_by_auth_users_id_fk" FOREIGN KEY ("qualified_by") REFERENCES "public"."auth_users"("id") ON DELETE no action ON UPDATE no action;
+EXCEPTION
+  WHEN duplicate_object THEN NULL;
+  WHEN duplicate_table THEN NULL;
+END $$;--> statement-breakpoint
+DO $$ BEGIN
+  ALTER TABLE "crm_leads" ADD CONSTRAINT "crm_leads_converted_by_auth_users_id_fk" FOREIGN KEY ("converted_by") REFERENCES "public"."auth_users"("id") ON DELETE no action ON UPDATE no action;
+EXCEPTION
+  WHEN duplicate_object THEN NULL;
+  WHEN duplicate_table THEN NULL;
+END $$;--> statement-breakpoint
+DO $$ BEGIN
+  ALTER TABLE "crm_leads" ADD CONSTRAINT "crm_leads_created_by_auth_users_id_fk" FOREIGN KEY ("created_by") REFERENCES "public"."auth_users"("id") ON DELETE no action ON UPDATE no action;
+EXCEPTION
+  WHEN duplicate_object THEN NULL;
+  WHEN duplicate_table THEN NULL;
+END $$;--> statement-breakpoint
+DO $$ BEGIN
+  ALTER TABLE "crm_leads" ADD CONSTRAINT "crm_leads_updated_by_auth_users_id_fk" FOREIGN KEY ("updated_by") REFERENCES "public"."auth_users"("id") ON DELETE no action ON UPDATE no action;
+EXCEPTION
+  WHEN duplicate_object THEN NULL;
+  WHEN duplicate_table THEN NULL;
+END $$;--> statement-breakpoint
+DO $$ BEGIN
+  ALTER TABLE "crm_deal_stage_history" ADD CONSTRAINT "crm_deal_stage_history_deal_id_crm_deals_id_fk" FOREIGN KEY ("deal_id") REFERENCES "public"."crm_deals"("id") ON DELETE no action ON UPDATE no action;
+EXCEPTION
+  WHEN duplicate_object THEN NULL;
+  WHEN duplicate_table THEN NULL;
+END $$;--> statement-breakpoint
+DO $$ BEGIN
+  ALTER TABLE "crm_deal_stage_history" ADD CONSTRAINT "crm_deal_stage_history_org_id_auth_organizations_id_fk" FOREIGN KEY ("org_id") REFERENCES "public"."auth_organizations"("id") ON DELETE no action ON UPDATE no action;
+EXCEPTION
+  WHEN duplicate_object THEN NULL;
+  WHEN duplicate_table THEN NULL;
+END $$;--> statement-breakpoint
+DO $$ BEGIN
+  ALTER TABLE "crm_deal_stage_history" ADD CONSTRAINT "crm_deal_stage_history_from_stage_id_crm_pipeline_stages_id_fk" FOREIGN KEY ("from_stage_id") REFERENCES "public"."crm_pipeline_stages"("id") ON DELETE no action ON UPDATE no action;
+EXCEPTION
+  WHEN duplicate_object THEN NULL;
+  WHEN duplicate_table THEN NULL;
+END $$;--> statement-breakpoint
+DO $$ BEGIN
+  ALTER TABLE "crm_deal_stage_history" ADD CONSTRAINT "crm_deal_stage_history_to_stage_id_crm_pipeline_stages_id_fk" FOREIGN KEY ("to_stage_id") REFERENCES "public"."crm_pipeline_stages"("id") ON DELETE no action ON UPDATE no action;
+EXCEPTION
+  WHEN duplicate_object THEN NULL;
+  WHEN duplicate_table THEN NULL;
+END $$;--> statement-breakpoint
+DO $$ BEGIN
+  ALTER TABLE "crm_deal_stage_history" ADD CONSTRAINT "crm_deal_stage_history_changed_by_auth_users_id_fk" FOREIGN KEY ("changed_by") REFERENCES "public"."auth_users"("id") ON DELETE no action ON UPDATE no action;
+EXCEPTION
+  WHEN duplicate_object THEN NULL;
+  WHEN duplicate_table THEN NULL;
+END $$;--> statement-breakpoint
+DO $$ BEGIN
+  ALTER TABLE "crm_deals" ADD CONSTRAINT "crm_deals_org_id_auth_organizations_id_fk" FOREIGN KEY ("org_id") REFERENCES "public"."auth_organizations"("id") ON DELETE no action ON UPDATE no action;
+EXCEPTION
+  WHEN duplicate_object THEN NULL;
+  WHEN duplicate_table THEN NULL;
+END $$;--> statement-breakpoint
+DO $$ BEGIN
+  ALTER TABLE "crm_deals" ADD CONSTRAINT "crm_deals_branch_id_auth_branches_id_fk" FOREIGN KEY ("branch_id") REFERENCES "public"."auth_branches"("id") ON DELETE no action ON UPDATE no action;
+EXCEPTION
+  WHEN duplicate_object THEN NULL;
+  WHEN duplicate_table THEN NULL;
+END $$;--> statement-breakpoint
+DO $$ BEGIN
+  ALTER TABLE "crm_deals" ADD CONSTRAINT "crm_deals_account_id_crm_accounts_id_fk" FOREIGN KEY ("account_id") REFERENCES "public"."crm_accounts"("id") ON DELETE no action ON UPDATE no action;
+EXCEPTION
+  WHEN duplicate_object THEN NULL;
+  WHEN duplicate_table THEN NULL;
+END $$;--> statement-breakpoint
+DO $$ BEGIN
+  ALTER TABLE "crm_deals" ADD CONSTRAINT "crm_deals_pipeline_id_crm_pipelines_id_fk" FOREIGN KEY ("pipeline_id") REFERENCES "public"."crm_pipelines"("id") ON DELETE no action ON UPDATE no action;
+EXCEPTION
+  WHEN duplicate_object THEN NULL;
+  WHEN duplicate_table THEN NULL;
+END $$;--> statement-breakpoint
+DO $$ BEGIN
+  ALTER TABLE "crm_deals" ADD CONSTRAINT "crm_deals_stage_id_crm_pipeline_stages_id_fk" FOREIGN KEY ("stage_id") REFERENCES "public"."crm_pipeline_stages"("id") ON DELETE no action ON UPDATE no action;
+EXCEPTION
+  WHEN duplicate_object THEN NULL;
+  WHEN duplicate_table THEN NULL;
+END $$;--> statement-breakpoint
+DO $$ BEGIN
+  ALTER TABLE "crm_deals" ADD CONSTRAINT "crm_deals_primary_contact_id_crm_contacts_id_fk" FOREIGN KEY ("primary_contact_id") REFERENCES "public"."crm_contacts"("id") ON DELETE no action ON UPDATE no action;
+EXCEPTION
+  WHEN duplicate_object THEN NULL;
+  WHEN duplicate_table THEN NULL;
+END $$;--> statement-breakpoint
+DO $$ BEGIN
+  ALTER TABLE "crm_deals" ADD CONSTRAINT "crm_deals_converted_from_lead_crm_leads_id_fk" FOREIGN KEY ("converted_from_lead") REFERENCES "public"."crm_leads"("id") ON DELETE no action ON UPDATE no action;
+EXCEPTION
+  WHEN duplicate_object THEN NULL;
+  WHEN duplicate_table THEN NULL;
+END $$;--> statement-breakpoint
+DO $$ BEGIN
+  ALTER TABLE "crm_deals" ADD CONSTRAINT "crm_deals_assigned_to_auth_users_id_fk" FOREIGN KEY ("assigned_to") REFERENCES "public"."auth_users"("id") ON DELETE no action ON UPDATE no action;
+EXCEPTION
+  WHEN duplicate_object THEN NULL;
+  WHEN duplicate_table THEN NULL;
+END $$;--> statement-breakpoint
+DO $$ BEGIN
+  ALTER TABLE "crm_deals" ADD CONSTRAINT "crm_deals_created_by_auth_users_id_fk" FOREIGN KEY ("created_by") REFERENCES "public"."auth_users"("id") ON DELETE no action ON UPDATE no action;
+EXCEPTION
+  WHEN duplicate_object THEN NULL;
+  WHEN duplicate_table THEN NULL;
+END $$;--> statement-breakpoint
+DO $$ BEGIN
+  ALTER TABLE "crm_deals" ADD CONSTRAINT "crm_deals_updated_by_auth_users_id_fk" FOREIGN KEY ("updated_by") REFERENCES "public"."auth_users"("id") ON DELETE no action ON UPDATE no action;
+EXCEPTION
+  WHEN duplicate_object THEN NULL;
+  WHEN duplicate_table THEN NULL;
+END $$;--> statement-breakpoint
+DO $$ BEGIN
+  ALTER TABLE "crm_pipeline_stages" ADD CONSTRAINT "crm_pipeline_stages_pipeline_id_crm_pipelines_id_fk" FOREIGN KEY ("pipeline_id") REFERENCES "public"."crm_pipelines"("id") ON DELETE no action ON UPDATE no action;
+EXCEPTION
+  WHEN duplicate_object THEN NULL;
+  WHEN duplicate_table THEN NULL;
+END $$;--> statement-breakpoint
+DO $$ BEGIN
+  ALTER TABLE "crm_pipeline_stages" ADD CONSTRAINT "crm_pipeline_stages_org_id_auth_organizations_id_fk" FOREIGN KEY ("org_id") REFERENCES "public"."auth_organizations"("id") ON DELETE no action ON UPDATE no action;
+EXCEPTION
+  WHEN duplicate_object THEN NULL;
+  WHEN duplicate_table THEN NULL;
+END $$;--> statement-breakpoint
+DO $$ BEGIN
+  ALTER TABLE "crm_pipelines" ADD CONSTRAINT "crm_pipelines_org_id_auth_organizations_id_fk" FOREIGN KEY ("org_id") REFERENCES "public"."auth_organizations"("id") ON DELETE no action ON UPDATE no action;
+EXCEPTION
+  WHEN duplicate_object THEN NULL;
+  WHEN duplicate_table THEN NULL;
+END $$;--> statement-breakpoint
+DO $$ BEGIN
+  ALTER TABLE "crm_pipelines" ADD CONSTRAINT "crm_pipelines_branch_id_auth_branches_id_fk" FOREIGN KEY ("branch_id") REFERENCES "public"."auth_branches"("id") ON DELETE no action ON UPDATE no action;
+EXCEPTION
+  WHEN duplicate_object THEN NULL;
+  WHEN duplicate_table THEN NULL;
+END $$;--> statement-breakpoint
+DO $$ BEGIN
+  ALTER TABLE "crm_pipelines" ADD CONSTRAINT "crm_pipelines_created_by_auth_users_id_fk" FOREIGN KEY ("created_by") REFERENCES "public"."auth_users"("id") ON DELETE no action ON UPDATE no action;
+EXCEPTION
+  WHEN duplicate_object THEN NULL;
+  WHEN duplicate_table THEN NULL;
+END $$;--> statement-breakpoint
+DO $$ BEGIN
+  ALTER TABLE "crm_activities" ADD CONSTRAINT "crm_activities_org_id_auth_organizations_id_fk" FOREIGN KEY ("org_id") REFERENCES "public"."auth_organizations"("id") ON DELETE no action ON UPDATE no action;
+EXCEPTION
+  WHEN duplicate_object THEN NULL;
+  WHEN duplicate_table THEN NULL;
+END $$;--> statement-breakpoint
+DO $$ BEGIN
+  ALTER TABLE "crm_activities" ADD CONSTRAINT "crm_activities_branch_id_auth_branches_id_fk" FOREIGN KEY ("branch_id") REFERENCES "public"."auth_branches"("id") ON DELETE no action ON UPDATE no action;
+EXCEPTION
+  WHEN duplicate_object THEN NULL;
+  WHEN duplicate_table THEN NULL;
+END $$;--> statement-breakpoint
+DO $$ BEGIN
+  ALTER TABLE "crm_activities" ADD CONSTRAINT "crm_activities_lead_id_crm_leads_id_fk" FOREIGN KEY ("lead_id") REFERENCES "public"."crm_leads"("id") ON DELETE no action ON UPDATE no action;
+EXCEPTION
+  WHEN duplicate_object THEN NULL;
+  WHEN duplicate_table THEN NULL;
+END $$;--> statement-breakpoint
+DO $$ BEGIN
+  ALTER TABLE "crm_activities" ADD CONSTRAINT "crm_activities_account_id_crm_accounts_id_fk" FOREIGN KEY ("account_id") REFERENCES "public"."crm_accounts"("id") ON DELETE no action ON UPDATE no action;
+EXCEPTION
+  WHEN duplicate_object THEN NULL;
+  WHEN duplicate_table THEN NULL;
+END $$;--> statement-breakpoint
+DO $$ BEGIN
+  ALTER TABLE "crm_activities" ADD CONSTRAINT "crm_activities_contact_id_crm_contacts_id_fk" FOREIGN KEY ("contact_id") REFERENCES "public"."crm_contacts"("id") ON DELETE no action ON UPDATE no action;
+EXCEPTION
+  WHEN duplicate_object THEN NULL;
+  WHEN duplicate_table THEN NULL;
+END $$;--> statement-breakpoint
+DO $$ BEGIN
+  ALTER TABLE "crm_activities" ADD CONSTRAINT "crm_activities_deal_id_crm_deals_id_fk" FOREIGN KEY ("deal_id") REFERENCES "public"."crm_deals"("id") ON DELETE no action ON UPDATE no action;
+EXCEPTION
+  WHEN duplicate_object THEN NULL;
+  WHEN duplicate_table THEN NULL;
+END $$;--> statement-breakpoint
+DO $$ BEGIN
+  ALTER TABLE "crm_activities" ADD CONSTRAINT "crm_activities_assigned_to_auth_users_id_fk" FOREIGN KEY ("assigned_to") REFERENCES "public"."auth_users"("id") ON DELETE no action ON UPDATE no action;
+EXCEPTION
+  WHEN duplicate_object THEN NULL;
+  WHEN duplicate_table THEN NULL;
+END $$;--> statement-breakpoint
+DO $$ BEGIN
+  ALTER TABLE "crm_activities" ADD CONSTRAINT "crm_activities_created_by_auth_users_id_fk" FOREIGN KEY ("created_by") REFERENCES "public"."auth_users"("id") ON DELETE no action ON UPDATE no action;
+EXCEPTION
+  WHEN duplicate_object THEN NULL;
+  WHEN duplicate_table THEN NULL;
+END $$;--> statement-breakpoint
+DO $$ BEGIN
+  ALTER TABLE "crm_tasks" ADD CONSTRAINT "crm_tasks_org_id_auth_organizations_id_fk" FOREIGN KEY ("org_id") REFERENCES "public"."auth_organizations"("id") ON DELETE no action ON UPDATE no action;
+EXCEPTION
+  WHEN duplicate_object THEN NULL;
+  WHEN duplicate_table THEN NULL;
+END $$;--> statement-breakpoint
+DO $$ BEGIN
+  ALTER TABLE "crm_tasks" ADD CONSTRAINT "crm_tasks_branch_id_auth_branches_id_fk" FOREIGN KEY ("branch_id") REFERENCES "public"."auth_branches"("id") ON DELETE no action ON UPDATE no action;
+EXCEPTION
+  WHEN duplicate_object THEN NULL;
+  WHEN duplicate_table THEN NULL;
+END $$;--> statement-breakpoint
+DO $$ BEGIN
+  ALTER TABLE "crm_tasks" ADD CONSTRAINT "crm_tasks_activity_id_crm_activities_id_fk" FOREIGN KEY ("activity_id") REFERENCES "public"."crm_activities"("id") ON DELETE no action ON UPDATE no action;
+EXCEPTION
+  WHEN duplicate_object THEN NULL;
+  WHEN duplicate_table THEN NULL;
+END $$;--> statement-breakpoint
+DO $$ BEGIN
+  ALTER TABLE "crm_tasks" ADD CONSTRAINT "crm_tasks_lead_id_crm_leads_id_fk" FOREIGN KEY ("lead_id") REFERENCES "public"."crm_leads"("id") ON DELETE no action ON UPDATE no action;
+EXCEPTION
+  WHEN duplicate_object THEN NULL;
+  WHEN duplicate_table THEN NULL;
+END $$;--> statement-breakpoint
+DO $$ BEGIN
+  ALTER TABLE "crm_tasks" ADD CONSTRAINT "crm_tasks_account_id_crm_accounts_id_fk" FOREIGN KEY ("account_id") REFERENCES "public"."crm_accounts"("id") ON DELETE no action ON UPDATE no action;
+EXCEPTION
+  WHEN duplicate_object THEN NULL;
+  WHEN duplicate_table THEN NULL;
+END $$;--> statement-breakpoint
+DO $$ BEGIN
+  ALTER TABLE "crm_tasks" ADD CONSTRAINT "crm_tasks_deal_id_crm_deals_id_fk" FOREIGN KEY ("deal_id") REFERENCES "public"."crm_deals"("id") ON DELETE no action ON UPDATE no action;
+EXCEPTION
+  WHEN duplicate_object THEN NULL;
+  WHEN duplicate_table THEN NULL;
+END $$;--> statement-breakpoint
+DO $$ BEGIN
+  ALTER TABLE "crm_tasks" ADD CONSTRAINT "crm_tasks_contact_id_crm_contacts_id_fk" FOREIGN KEY ("contact_id") REFERENCES "public"."crm_contacts"("id") ON DELETE no action ON UPDATE no action;
+EXCEPTION
+  WHEN duplicate_object THEN NULL;
+  WHEN duplicate_table THEN NULL;
+END $$;--> statement-breakpoint
+DO $$ BEGIN
+  ALTER TABLE "crm_tasks" ADD CONSTRAINT "crm_tasks_assigned_to_auth_users_id_fk" FOREIGN KEY ("assigned_to") REFERENCES "public"."auth_users"("id") ON DELETE no action ON UPDATE no action;
+EXCEPTION
+  WHEN duplicate_object THEN NULL;
+  WHEN duplicate_table THEN NULL;
+END $$;--> statement-breakpoint
+DO $$ BEGIN
+  ALTER TABLE "crm_tasks" ADD CONSTRAINT "crm_tasks_created_by_auth_users_id_fk" FOREIGN KEY ("created_by") REFERENCES "public"."auth_users"("id") ON DELETE no action ON UPDATE no action;
+EXCEPTION
+  WHEN duplicate_object THEN NULL;
+  WHEN duplicate_table THEN NULL;
+END $$;--> statement-breakpoint
+DO $$ BEGIN
+  ALTER TABLE "crm_campaign_recipients" ADD CONSTRAINT "crm_campaign_recipients_campaign_id_crm_campaigns_id_fk" FOREIGN KEY ("campaign_id") REFERENCES "public"."crm_campaigns"("id") ON DELETE no action ON UPDATE no action;
+EXCEPTION
+  WHEN duplicate_object THEN NULL;
+  WHEN duplicate_table THEN NULL;
+END $$;--> statement-breakpoint
+DO $$ BEGIN
+  ALTER TABLE "crm_campaign_recipients" ADD CONSTRAINT "crm_campaign_recipients_org_id_auth_organizations_id_fk" FOREIGN KEY ("org_id") REFERENCES "public"."auth_organizations"("id") ON DELETE no action ON UPDATE no action;
+EXCEPTION
+  WHEN duplicate_object THEN NULL;
+  WHEN duplicate_table THEN NULL;
+END $$;--> statement-breakpoint
+DO $$ BEGIN
+  ALTER TABLE "crm_campaign_recipients" ADD CONSTRAINT "crm_campaign_recipients_lead_id_crm_leads_id_fk" FOREIGN KEY ("lead_id") REFERENCES "public"."crm_leads"("id") ON DELETE no action ON UPDATE no action;
+EXCEPTION
+  WHEN duplicate_object THEN NULL;
+  WHEN duplicate_table THEN NULL;
+END $$;--> statement-breakpoint
+DO $$ BEGIN
+  ALTER TABLE "crm_campaign_recipients" ADD CONSTRAINT "crm_campaign_recipients_contact_id_crm_contacts_id_fk" FOREIGN KEY ("contact_id") REFERENCES "public"."crm_contacts"("id") ON DELETE no action ON UPDATE no action;
+EXCEPTION
+  WHEN duplicate_object THEN NULL;
+  WHEN duplicate_table THEN NULL;
+END $$;--> statement-breakpoint
+DO $$ BEGIN
+  ALTER TABLE "crm_campaign_recipients" ADD CONSTRAINT "crm_campaign_recipients_account_id_crm_accounts_id_fk" FOREIGN KEY ("account_id") REFERENCES "public"."crm_accounts"("id") ON DELETE no action ON UPDATE no action;
+EXCEPTION
+  WHEN duplicate_object THEN NULL;
+  WHEN duplicate_table THEN NULL;
+END $$;--> statement-breakpoint
+DO $$ BEGIN
+  ALTER TABLE "crm_campaigns" ADD CONSTRAINT "crm_campaigns_org_id_auth_organizations_id_fk" FOREIGN KEY ("org_id") REFERENCES "public"."auth_organizations"("id") ON DELETE no action ON UPDATE no action;
+EXCEPTION
+  WHEN duplicate_object THEN NULL;
+  WHEN duplicate_table THEN NULL;
+END $$;--> statement-breakpoint
+DO $$ BEGIN
+  ALTER TABLE "crm_campaigns" ADD CONSTRAINT "crm_campaigns_branch_id_auth_branches_id_fk" FOREIGN KEY ("branch_id") REFERENCES "public"."auth_branches"("id") ON DELETE no action ON UPDATE no action;
+EXCEPTION
+  WHEN duplicate_object THEN NULL;
+  WHEN duplicate_table THEN NULL;
+END $$;--> statement-breakpoint
+DO $$ BEGIN
+  ALTER TABLE "crm_campaigns" ADD CONSTRAINT "crm_campaigns_email_template_id_crm_email_templates_id_fk" FOREIGN KEY ("email_template_id") REFERENCES "public"."crm_email_templates"("id") ON DELETE no action ON UPDATE no action;
+EXCEPTION
+  WHEN duplicate_object THEN NULL;
+  WHEN duplicate_table THEN NULL;
+END $$;--> statement-breakpoint
+DO $$ BEGIN
+  ALTER TABLE "crm_campaigns" ADD CONSTRAINT "crm_campaigns_created_by_auth_users_id_fk" FOREIGN KEY ("created_by") REFERENCES "public"."auth_users"("id") ON DELETE no action ON UPDATE no action;
+EXCEPTION
+  WHEN duplicate_object THEN NULL;
+  WHEN duplicate_table THEN NULL;
+END $$;--> statement-breakpoint
+DO $$ BEGIN
+  ALTER TABLE "crm_email_templates" ADD CONSTRAINT "crm_email_templates_org_id_auth_organizations_id_fk" FOREIGN KEY ("org_id") REFERENCES "public"."auth_organizations"("id") ON DELETE no action ON UPDATE no action;
+EXCEPTION
+  WHEN duplicate_object THEN NULL;
+  WHEN duplicate_table THEN NULL;
+END $$;--> statement-breakpoint
+DO $$ BEGIN
+  ALTER TABLE "crm_email_templates" ADD CONSTRAINT "crm_email_templates_branch_id_auth_branches_id_fk" FOREIGN KEY ("branch_id") REFERENCES "public"."auth_branches"("id") ON DELETE no action ON UPDATE no action;
+EXCEPTION
+  WHEN duplicate_object THEN NULL;
+  WHEN duplicate_table THEN NULL;
+END $$;--> statement-breakpoint
+DO $$ BEGIN
+  ALTER TABLE "crm_email_templates" ADD CONSTRAINT "crm_email_templates_created_by_auth_users_id_fk" FOREIGN KEY ("created_by") REFERENCES "public"."auth_users"("id") ON DELETE no action ON UPDATE no action;
+EXCEPTION
+  WHEN duplicate_object THEN NULL;
+  WHEN duplicate_table THEN NULL;
+END $$;--> statement-breakpoint
+DO $$ BEGIN
+  ALTER TABLE "crm_proposal_line_items" ADD CONSTRAINT "crm_proposal_line_items_proposal_id_crm_proposals_id_fk" FOREIGN KEY ("proposal_id") REFERENCES "public"."crm_proposals"("id") ON DELETE no action ON UPDATE no action;
+EXCEPTION
+  WHEN duplicate_object THEN NULL;
+  WHEN duplicate_table THEN NULL;
+END $$;--> statement-breakpoint
+DO $$ BEGIN
+  ALTER TABLE "crm_proposal_line_items" ADD CONSTRAINT "crm_proposal_line_items_org_id_auth_organizations_id_fk" FOREIGN KEY ("org_id") REFERENCES "public"."auth_organizations"("id") ON DELETE no action ON UPDATE no action;
+EXCEPTION
+  WHEN duplicate_object THEN NULL;
+  WHEN duplicate_table THEN NULL;
+END $$;--> statement-breakpoint
+DO $$ BEGIN
+  ALTER TABLE "crm_proposals" ADD CONSTRAINT "crm_proposals_org_id_auth_organizations_id_fk" FOREIGN KEY ("org_id") REFERENCES "public"."auth_organizations"("id") ON DELETE no action ON UPDATE no action;
+EXCEPTION
+  WHEN duplicate_object THEN NULL;
+  WHEN duplicate_table THEN NULL;
+END $$;--> statement-breakpoint
+DO $$ BEGIN
+  ALTER TABLE "crm_proposals" ADD CONSTRAINT "crm_proposals_branch_id_auth_branches_id_fk" FOREIGN KEY ("branch_id") REFERENCES "public"."auth_branches"("id") ON DELETE no action ON UPDATE no action;
+EXCEPTION
+  WHEN duplicate_object THEN NULL;
+  WHEN duplicate_table THEN NULL;
+END $$;--> statement-breakpoint
+DO $$ BEGIN
+  ALTER TABLE "crm_proposals" ADD CONSTRAINT "crm_proposals_deal_id_crm_deals_id_fk" FOREIGN KEY ("deal_id") REFERENCES "public"."crm_deals"("id") ON DELETE no action ON UPDATE no action;
+EXCEPTION
+  WHEN duplicate_object THEN NULL;
+  WHEN duplicate_table THEN NULL;
+END $$;--> statement-breakpoint
+DO $$ BEGIN
+  ALTER TABLE "crm_proposals" ADD CONSTRAINT "crm_proposals_account_id_crm_accounts_id_fk" FOREIGN KEY ("account_id") REFERENCES "public"."crm_accounts"("id") ON DELETE no action ON UPDATE no action;
+EXCEPTION
+  WHEN duplicate_object THEN NULL;
+  WHEN duplicate_table THEN NULL;
+END $$;--> statement-breakpoint
+DO $$ BEGIN
+  ALTER TABLE "crm_proposals" ADD CONSTRAINT "crm_proposals_contact_id_crm_contacts_id_fk" FOREIGN KEY ("contact_id") REFERENCES "public"."crm_contacts"("id") ON DELETE no action ON UPDATE no action;
+EXCEPTION
+  WHEN duplicate_object THEN NULL;
+  WHEN duplicate_table THEN NULL;
+END $$;--> statement-breakpoint
+DO $$ BEGIN
+  ALTER TABLE "crm_proposals" ADD CONSTRAINT "crm_proposals_parent_proposal_id_crm_proposals_id_fk" FOREIGN KEY ("parent_proposal_id") REFERENCES "public"."crm_proposals"("id") ON DELETE no action ON UPDATE no action;
+EXCEPTION
+  WHEN duplicate_object THEN NULL;
+  WHEN duplicate_table THEN NULL;
+END $$;--> statement-breakpoint
+DO $$ BEGIN
+  ALTER TABLE "crm_proposals" ADD CONSTRAINT "crm_proposals_created_by_auth_users_id_fk" FOREIGN KEY ("created_by") REFERENCES "public"."auth_users"("id") ON DELETE no action ON UPDATE no action;
+EXCEPTION
+  WHEN duplicate_object THEN NULL;
+  WHEN duplicate_table THEN NULL;
+END $$;--> statement-breakpoint
+DO $$ BEGIN
+  ALTER TABLE "crm_proposals" ADD CONSTRAINT "crm_proposals_updated_by_auth_users_id_fk" FOREIGN KEY ("updated_by") REFERENCES "public"."auth_users"("id") ON DELETE no action ON UPDATE no action;
+EXCEPTION
+  WHEN duplicate_object THEN NULL;
+  WHEN duplicate_table THEN NULL;
+END $$;--> statement-breakpoint
+DO $$ BEGIN
+  ALTER TABLE "crm_onboarding_tasks" ADD CONSTRAINT "crm_onboarding_tasks_onboarding_id_crm_onboardings_id_fk" FOREIGN KEY ("onboarding_id") REFERENCES "public"."crm_onboardings"("id") ON DELETE no action ON UPDATE no action;
+EXCEPTION
+  WHEN duplicate_object THEN NULL;
+  WHEN duplicate_table THEN NULL;
+END $$;--> statement-breakpoint
+DO $$ BEGIN
+  ALTER TABLE "crm_onboarding_tasks" ADD CONSTRAINT "crm_onboarding_tasks_org_id_auth_organizations_id_fk" FOREIGN KEY ("org_id") REFERENCES "public"."auth_organizations"("id") ON DELETE no action ON UPDATE no action;
+EXCEPTION
+  WHEN duplicate_object THEN NULL;
+  WHEN duplicate_table THEN NULL;
+END $$;--> statement-breakpoint
+DO $$ BEGIN
+  ALTER TABLE "crm_onboarding_tasks" ADD CONSTRAINT "crm_onboarding_tasks_assigned_to_auth_users_id_fk" FOREIGN KEY ("assigned_to") REFERENCES "public"."auth_users"("id") ON DELETE no action ON UPDATE no action;
+EXCEPTION
+  WHEN duplicate_object THEN NULL;
+  WHEN duplicate_table THEN NULL;
+END $$;--> statement-breakpoint
+DO $$ BEGIN
+  ALTER TABLE "crm_onboarding_tasks" ADD CONSTRAINT "crm_onboarding_tasks_completed_by_auth_users_id_fk" FOREIGN KEY ("completed_by") REFERENCES "public"."auth_users"("id") ON DELETE no action ON UPDATE no action;
+EXCEPTION
+  WHEN duplicate_object THEN NULL;
+  WHEN duplicate_table THEN NULL;
+END $$;--> statement-breakpoint
+DO $$ BEGIN
+  ALTER TABLE "crm_onboardings" ADD CONSTRAINT "crm_onboardings_org_id_auth_organizations_id_fk" FOREIGN KEY ("org_id") REFERENCES "public"."auth_organizations"("id") ON DELETE no action ON UPDATE no action;
+EXCEPTION
+  WHEN duplicate_object THEN NULL;
+  WHEN duplicate_table THEN NULL;
+END $$;--> statement-breakpoint
+DO $$ BEGIN
+  ALTER TABLE "crm_onboardings" ADD CONSTRAINT "crm_onboardings_branch_id_auth_branches_id_fk" FOREIGN KEY ("branch_id") REFERENCES "public"."auth_branches"("id") ON DELETE no action ON UPDATE no action;
+EXCEPTION
+  WHEN duplicate_object THEN NULL;
+  WHEN duplicate_table THEN NULL;
+END $$;--> statement-breakpoint
+DO $$ BEGIN
+  ALTER TABLE "crm_onboardings" ADD CONSTRAINT "crm_onboardings_deal_id_crm_deals_id_fk" FOREIGN KEY ("deal_id") REFERENCES "public"."crm_deals"("id") ON DELETE no action ON UPDATE no action;
+EXCEPTION
+  WHEN duplicate_object THEN NULL;
+  WHEN duplicate_table THEN NULL;
+END $$;--> statement-breakpoint
+DO $$ BEGIN
+  ALTER TABLE "crm_onboardings" ADD CONSTRAINT "crm_onboardings_account_id_crm_accounts_id_fk" FOREIGN KEY ("account_id") REFERENCES "public"."crm_accounts"("id") ON DELETE no action ON UPDATE no action;
+EXCEPTION
+  WHEN duplicate_object THEN NULL;
+  WHEN duplicate_table THEN NULL;
+END $$;--> statement-breakpoint
+DO $$ BEGIN
+  ALTER TABLE "crm_onboardings" ADD CONSTRAINT "crm_onboardings_primary_contact_id_crm_contacts_id_fk" FOREIGN KEY ("primary_contact_id") REFERENCES "public"."crm_contacts"("id") ON DELETE no action ON UPDATE no action;
+EXCEPTION
+  WHEN duplicate_object THEN NULL;
+  WHEN duplicate_table THEN NULL;
+END $$;--> statement-breakpoint
+DO $$ BEGIN
+  ALTER TABLE "crm_onboardings" ADD CONSTRAINT "crm_onboardings_hmis_org_id_auth_organizations_id_fk" FOREIGN KEY ("hmis_org_id") REFERENCES "public"."auth_organizations"("id") ON DELETE no action ON UPDATE no action;
+EXCEPTION
+  WHEN duplicate_object THEN NULL;
+  WHEN duplicate_table THEN NULL;
+END $$;--> statement-breakpoint
+DO $$ BEGIN
+  ALTER TABLE "crm_onboardings" ADD CONSTRAINT "crm_onboardings_assigned_to_auth_users_id_fk" FOREIGN KEY ("assigned_to") REFERENCES "public"."auth_users"("id") ON DELETE no action ON UPDATE no action;
+EXCEPTION
+  WHEN duplicate_object THEN NULL;
+  WHEN duplicate_table THEN NULL;
+END $$;--> statement-breakpoint
+DO $$ BEGIN
+  ALTER TABLE "crm_onboardings" ADD CONSTRAINT "crm_onboardings_client_poc_id_crm_contacts_id_fk" FOREIGN KEY ("client_poc_id") REFERENCES "public"."crm_contacts"("id") ON DELETE no action ON UPDATE no action;
+EXCEPTION
+  WHEN duplicate_object THEN NULL;
+  WHEN duplicate_table THEN NULL;
+END $$;--> statement-breakpoint
+DO $$ BEGIN
+  ALTER TABLE "crm_onboardings" ADD CONSTRAINT "crm_onboardings_created_by_auth_users_id_fk" FOREIGN KEY ("created_by") REFERENCES "public"."auth_users"("id") ON DELETE no action ON UPDATE no action;
+EXCEPTION
+  WHEN duplicate_object THEN NULL;
+  WHEN duplicate_table THEN NULL;
+END $$;--> statement-breakpoint
+DO $$ BEGIN
+  ALTER TABLE "crm_account_health_scores" ADD CONSTRAINT "crm_account_health_scores_org_id_auth_organizations_id_fk" FOREIGN KEY ("org_id") REFERENCES "public"."auth_organizations"("id") ON DELETE no action ON UPDATE no action;
+EXCEPTION
+  WHEN duplicate_object THEN NULL;
+  WHEN duplicate_table THEN NULL;
+END $$;--> statement-breakpoint
+DO $$ BEGIN
+  ALTER TABLE "crm_account_health_scores" ADD CONSTRAINT "crm_account_health_scores_account_id_crm_accounts_id_fk" FOREIGN KEY ("account_id") REFERENCES "public"."crm_accounts"("id") ON DELETE no action ON UPDATE no action;
+EXCEPTION
+  WHEN duplicate_object THEN NULL;
+  WHEN duplicate_table THEN NULL;
+END $$;--> statement-breakpoint
+DO $$ BEGIN
+  ALTER TABLE "crm_account_health_scores" ADD CONSTRAINT "crm_account_health_scores_hmis_org_id_auth_organizations_id_fk" FOREIGN KEY ("hmis_org_id") REFERENCES "public"."auth_organizations"("id") ON DELETE no action ON UPDATE no action;
+EXCEPTION
+  WHEN duplicate_object THEN NULL;
+  WHEN duplicate_table THEN NULL;
+END $$;--> statement-breakpoint
+DO $$ BEGIN
+  ALTER TABLE "crm_contracts" ADD CONSTRAINT "crm_contracts_org_id_auth_organizations_id_fk" FOREIGN KEY ("org_id") REFERENCES "public"."auth_organizations"("id") ON DELETE no action ON UPDATE no action;
+EXCEPTION
+  WHEN duplicate_object THEN NULL;
+  WHEN duplicate_table THEN NULL;
+END $$;--> statement-breakpoint
+DO $$ BEGIN
+  ALTER TABLE "crm_contracts" ADD CONSTRAINT "crm_contracts_branch_id_auth_branches_id_fk" FOREIGN KEY ("branch_id") REFERENCES "public"."auth_branches"("id") ON DELETE no action ON UPDATE no action;
+EXCEPTION
+  WHEN duplicate_object THEN NULL;
+  WHEN duplicate_table THEN NULL;
+END $$;--> statement-breakpoint
+DO $$ BEGIN
+  ALTER TABLE "crm_contracts" ADD CONSTRAINT "crm_contracts_account_id_crm_accounts_id_fk" FOREIGN KEY ("account_id") REFERENCES "public"."crm_accounts"("id") ON DELETE no action ON UPDATE no action;
+EXCEPTION
+  WHEN duplicate_object THEN NULL;
+  WHEN duplicate_table THEN NULL;
+END $$;--> statement-breakpoint
+DO $$ BEGIN
+  ALTER TABLE "crm_contracts" ADD CONSTRAINT "crm_contracts_deal_id_crm_deals_id_fk" FOREIGN KEY ("deal_id") REFERENCES "public"."crm_deals"("id") ON DELETE no action ON UPDATE no action;
+EXCEPTION
+  WHEN duplicate_object THEN NULL;
+  WHEN duplicate_table THEN NULL;
+END $$;--> statement-breakpoint
+DO $$ BEGIN
+  ALTER TABLE "crm_contracts" ADD CONSTRAINT "crm_contracts_proposal_id_crm_proposals_id_fk" FOREIGN KEY ("proposal_id") REFERENCES "public"."crm_proposals"("id") ON DELETE no action ON UPDATE no action;
+EXCEPTION
+  WHEN duplicate_object THEN NULL;
+  WHEN duplicate_table THEN NULL;
+END $$;--> statement-breakpoint
+DO $$ BEGIN
+  ALTER TABLE "crm_contracts" ADD CONSTRAINT "crm_contracts_created_by_auth_users_id_fk" FOREIGN KEY ("created_by") REFERENCES "public"."auth_users"("id") ON DELETE no action ON UPDATE no action;
+EXCEPTION
+  WHEN duplicate_object THEN NULL;
+  WHEN duplicate_table THEN NULL;
+END $$;--> statement-breakpoint
+DO $$ BEGIN
+  ALTER TABLE "crm_partner_referrals" ADD CONSTRAINT "crm_partner_referrals_org_id_auth_organizations_id_fk" FOREIGN KEY ("org_id") REFERENCES "public"."auth_organizations"("id") ON DELETE no action ON UPDATE no action;
+EXCEPTION
+  WHEN duplicate_object THEN NULL;
+  WHEN duplicate_table THEN NULL;
+END $$;--> statement-breakpoint
+DO $$ BEGIN
+  ALTER TABLE "crm_partner_referrals" ADD CONSTRAINT "crm_partner_referrals_branch_id_auth_branches_id_fk" FOREIGN KEY ("branch_id") REFERENCES "public"."auth_branches"("id") ON DELETE no action ON UPDATE no action;
+EXCEPTION
+  WHEN duplicate_object THEN NULL;
+  WHEN duplicate_table THEN NULL;
+END $$;--> statement-breakpoint
+DO $$ BEGIN
+  ALTER TABLE "crm_partner_referrals" ADD CONSTRAINT "crm_partner_referrals_partner_id_crm_partners_id_fk" FOREIGN KEY ("partner_id") REFERENCES "public"."crm_partners"("id") ON DELETE no action ON UPDATE no action;
+EXCEPTION
+  WHEN duplicate_object THEN NULL;
+  WHEN duplicate_table THEN NULL;
+END $$;--> statement-breakpoint
+DO $$ BEGIN
+  ALTER TABLE "crm_partner_referrals" ADD CONSTRAINT "crm_partner_referrals_lead_id_crm_leads_id_fk" FOREIGN KEY ("lead_id") REFERENCES "public"."crm_leads"("id") ON DELETE no action ON UPDATE no action;
+EXCEPTION
+  WHEN duplicate_object THEN NULL;
+  WHEN duplicate_table THEN NULL;
+END $$;--> statement-breakpoint
+DO $$ BEGIN
+  ALTER TABLE "crm_partner_referrals" ADD CONSTRAINT "crm_partner_referrals_deal_id_crm_deals_id_fk" FOREIGN KEY ("deal_id") REFERENCES "public"."crm_deals"("id") ON DELETE no action ON UPDATE no action;
+EXCEPTION
+  WHEN duplicate_object THEN NULL;
+  WHEN duplicate_table THEN NULL;
+END $$;--> statement-breakpoint
+DO $$ BEGIN
+  ALTER TABLE "crm_partner_referrals" ADD CONSTRAINT "crm_partner_referrals_account_id_crm_accounts_id_fk" FOREIGN KEY ("account_id") REFERENCES "public"."crm_accounts"("id") ON DELETE no action ON UPDATE no action;
+EXCEPTION
+  WHEN duplicate_object THEN NULL;
+  WHEN duplicate_table THEN NULL;
+END $$;--> statement-breakpoint
+DO $$ BEGIN
+  ALTER TABLE "crm_partners" ADD CONSTRAINT "crm_partners_org_id_auth_organizations_id_fk" FOREIGN KEY ("org_id") REFERENCES "public"."auth_organizations"("id") ON DELETE no action ON UPDATE no action;
+EXCEPTION
+  WHEN duplicate_object THEN NULL;
+  WHEN duplicate_table THEN NULL;
+END $$;--> statement-breakpoint
+DO $$ BEGIN
+  ALTER TABLE "crm_partners" ADD CONSTRAINT "crm_partners_branch_id_auth_branches_id_fk" FOREIGN KEY ("branch_id") REFERENCES "public"."auth_branches"("id") ON DELETE no action ON UPDATE no action;
+EXCEPTION
+  WHEN duplicate_object THEN NULL;
+  WHEN duplicate_table THEN NULL;
+END $$;--> statement-breakpoint
+DO $$ BEGIN
+  ALTER TABLE "crm_partners" ADD CONSTRAINT "crm_partners_created_by_auth_users_id_fk" FOREIGN KEY ("created_by") REFERENCES "public"."auth_users"("id") ON DELETE no action ON UPDATE no action;
+EXCEPTION
+  WHEN duplicate_object THEN NULL;
+  WHEN duplicate_table THEN NULL;
+END $$;--> statement-breakpoint
+DO $$ BEGIN
+  ALTER TABLE "crm_documents" ADD CONSTRAINT "crm_documents_org_id_auth_organizations_id_fk" FOREIGN KEY ("org_id") REFERENCES "public"."auth_organizations"("id") ON DELETE no action ON UPDATE no action;
+EXCEPTION
+  WHEN duplicate_object THEN NULL;
+  WHEN duplicate_table THEN NULL;
+END $$;--> statement-breakpoint
+DO $$ BEGIN
+  ALTER TABLE "crm_documents" ADD CONSTRAINT "crm_documents_branch_id_auth_branches_id_fk" FOREIGN KEY ("branch_id") REFERENCES "public"."auth_branches"("id") ON DELETE no action ON UPDATE no action;
+EXCEPTION
+  WHEN duplicate_object THEN NULL;
+  WHEN duplicate_table THEN NULL;
+END $$;--> statement-breakpoint
+DO $$ BEGIN
+  ALTER TABLE "crm_documents" ADD CONSTRAINT "crm_documents_uploaded_by_auth_users_id_fk" FOREIGN KEY ("uploaded_by") REFERENCES "public"."auth_users"("id") ON DELETE no action ON UPDATE no action;
+EXCEPTION
+  WHEN duplicate_object THEN NULL;
+  WHEN duplicate_table THEN NULL;
+END $$;--> statement-breakpoint
+DO $$ BEGIN
+  ALTER TABLE "crm_notes" ADD CONSTRAINT "crm_notes_org_id_auth_organizations_id_fk" FOREIGN KEY ("org_id") REFERENCES "public"."auth_organizations"("id") ON DELETE no action ON UPDATE no action;
+EXCEPTION
+  WHEN duplicate_object THEN NULL;
+  WHEN duplicate_table THEN NULL;
+END $$;--> statement-breakpoint
+DO $$ BEGIN
+  ALTER TABLE "crm_notes" ADD CONSTRAINT "crm_notes_branch_id_auth_branches_id_fk" FOREIGN KEY ("branch_id") REFERENCES "public"."auth_branches"("id") ON DELETE no action ON UPDATE no action;
+EXCEPTION
+  WHEN duplicate_object THEN NULL;
+  WHEN duplicate_table THEN NULL;
+END $$;--> statement-breakpoint
+DO $$ BEGIN
+  ALTER TABLE "crm_notes" ADD CONSTRAINT "crm_notes_created_by_auth_users_id_fk" FOREIGN KEY ("created_by") REFERENCES "public"."auth_users"("id") ON DELETE no action ON UPDATE no action;
+EXCEPTION
+  WHEN duplicate_object THEN NULL;
+  WHEN duplicate_table THEN NULL;
+END $$;--> statement-breakpoint
+DO $$ BEGIN
+  ALTER TABLE "crm_segments" ADD CONSTRAINT "crm_segments_org_id_auth_organizations_id_fk" FOREIGN KEY ("org_id") REFERENCES "public"."auth_organizations"("id") ON DELETE no action ON UPDATE no action;
+EXCEPTION
+  WHEN duplicate_object THEN NULL;
+  WHEN duplicate_table THEN NULL;
+END $$;--> statement-breakpoint
+DO $$ BEGIN
+  ALTER TABLE "crm_segments" ADD CONSTRAINT "crm_segments_branch_id_auth_branches_id_fk" FOREIGN KEY ("branch_id") REFERENCES "public"."auth_branches"("id") ON DELETE no action ON UPDATE no action;
+EXCEPTION
+  WHEN duplicate_object THEN NULL;
+  WHEN duplicate_table THEN NULL;
+END $$;--> statement-breakpoint
+DO $$ BEGIN
+  ALTER TABLE "crm_segments" ADD CONSTRAINT "crm_segments_created_by_auth_users_id_fk" FOREIGN KEY ("created_by") REFERENCES "public"."auth_users"("id") ON DELETE no action ON UPDATE no action;
+EXCEPTION
+  WHEN duplicate_object THEN NULL;
+  WHEN duplicate_table THEN NULL;
+END $$;--> statement-breakpoint
+DO $$ BEGIN
+  ALTER TABLE "crm_team_members" ADD CONSTRAINT "crm_team_members_team_id_crm_teams_id_fk" FOREIGN KEY ("team_id") REFERENCES "public"."crm_teams"("id") ON DELETE no action ON UPDATE no action;
+EXCEPTION
+  WHEN duplicate_object THEN NULL;
+  WHEN duplicate_table THEN NULL;
+END $$;--> statement-breakpoint
+DO $$ BEGIN
+  ALTER TABLE "crm_team_members" ADD CONSTRAINT "crm_team_members_user_id_auth_users_id_fk" FOREIGN KEY ("user_id") REFERENCES "public"."auth_users"("id") ON DELETE no action ON UPDATE no action;
+EXCEPTION
+  WHEN duplicate_object THEN NULL;
+  WHEN duplicate_table THEN NULL;
+END $$;--> statement-breakpoint
+DO $$ BEGIN
+  ALTER TABLE "crm_team_members" ADD CONSTRAINT "crm_team_members_org_id_auth_organizations_id_fk" FOREIGN KEY ("org_id") REFERENCES "public"."auth_organizations"("id") ON DELETE no action ON UPDATE no action;
+EXCEPTION
+  WHEN duplicate_object THEN NULL;
+  WHEN duplicate_table THEN NULL;
+END $$;--> statement-breakpoint
+DO $$ BEGIN
+  ALTER TABLE "crm_teams" ADD CONSTRAINT "crm_teams_org_id_auth_organizations_id_fk" FOREIGN KEY ("org_id") REFERENCES "public"."auth_organizations"("id") ON DELETE no action ON UPDATE no action;
+EXCEPTION
+  WHEN duplicate_object THEN NULL;
+  WHEN duplicate_table THEN NULL;
+END $$;--> statement-breakpoint
+DO $$ BEGIN
+  ALTER TABLE "crm_teams" ADD CONSTRAINT "crm_teams_branch_id_auth_branches_id_fk" FOREIGN KEY ("branch_id") REFERENCES "public"."auth_branches"("id") ON DELETE no action ON UPDATE no action;
+EXCEPTION
+  WHEN duplicate_object THEN NULL;
+  WHEN duplicate_table THEN NULL;
+END $$;--> statement-breakpoint
+DO $$ BEGIN
+  ALTER TABLE "crm_teams" ADD CONSTRAINT "crm_teams_team_lead_id_auth_users_id_fk" FOREIGN KEY ("team_lead_id") REFERENCES "public"."auth_users"("id") ON DELETE no action ON UPDATE no action;
+EXCEPTION
+  WHEN duplicate_object THEN NULL;
+  WHEN duplicate_table THEN NULL;
+END $$;--> statement-breakpoint
+CREATE INDEX IF NOT EXISTS "idx_qr_scan_logs_qr_uid" ON "inv_qr_scan_logs" USING btree ("qr_uid");--> statement-breakpoint
+CREATE INDEX IF NOT EXISTS "idx_qr_scan_logs_batch" ON "inv_qr_scan_logs" USING btree ("vendor_qr_batch_id");--> statement-breakpoint
+CREATE INDEX IF NOT EXISTS "idx_qr_scan_logs_grn" ON "inv_qr_scan_logs" USING btree ("grn_id");--> statement-breakpoint
+CREATE INDEX IF NOT EXISTS "idx_qr_templates_org_category" ON "inv_qr_templates" USING btree ("org_id","product_category");--> statement-breakpoint
+CREATE INDEX IF NOT EXISTS "idx_vendor_dispatch_notes_vendor" ON "inv_vendor_dispatch_notes" USING btree ("vendor_id");--> statement-breakpoint
+CREATE INDEX IF NOT EXISTS "idx_vendor_dispatch_notes_po" ON "inv_vendor_dispatch_notes" USING btree ("purchase_order_id");--> statement-breakpoint
+CREATE INDEX IF NOT EXISTS "idx_vendor_portal_users_vendor" ON "inv_vendor_portal_users" USING btree ("vendor_id");--> statement-breakpoint
+CREATE INDEX IF NOT EXISTS "idx_vendor_portal_users_email" ON "inv_vendor_portal_users" USING btree ("email");--> statement-breakpoint
+CREATE INDEX IF NOT EXISTS "idx_vendor_qr_batches_po" ON "inv_vendor_qr_batches" USING btree ("purchase_order_id");--> statement-breakpoint
+CREATE INDEX IF NOT EXISTS "idx_vendor_qr_batches_vendor" ON "inv_vendor_qr_batches" USING btree ("vendor_id");--> statement-breakpoint
+CREATE INDEX IF NOT EXISTS "idx_vendor_qr_batches_uid" ON "inv_vendor_qr_batches" USING btree ("batch_uid");--> statement-breakpoint
+CREATE INDEX IF NOT EXISTS "idx_narcotic_register_item_id" ON "narcotic_register" USING btree ("item_id");--> statement-breakpoint
+CREATE INDEX IF NOT EXISTS "idx_narcotic_register_branch_id" ON "narcotic_register" USING btree ("branch_id");--> statement-breakpoint
+CREATE INDEX IF NOT EXISTS "idx_narcotic_register_batch_no" ON "narcotic_register" USING btree ("batch_no");--> statement-breakpoint
+CREATE INDEX IF NOT EXISTS "idx_narcotic_register_transaction_date" ON "narcotic_register" USING btree ("transaction_date");--> statement-breakpoint
+CREATE INDEX IF NOT EXISTS "idx_narcotic_register_transaction_type" ON "narcotic_register" USING btree ("transaction_type");--> statement-breakpoint
+CREATE INDEX IF NOT EXISTS "idx_narcotic_register_item_branch_batch" ON "narcotic_register" USING btree ("item_id","branch_id","batch_no","transaction_date","id");--> statement-breakpoint
+CREATE INDEX IF NOT EXISTS "idx_narcotic_register_date" ON "narcotic_register" USING btree ("transaction_date","id");--> statement-breakpoint
+CREATE INDEX IF NOT EXISTS "idx_narcotic_recon_item_id" ON "narcotic_stock_reconciliation" USING btree ("item_id");--> statement-breakpoint
+CREATE INDEX IF NOT EXISTS "idx_narcotic_recon_branch_id" ON "narcotic_stock_reconciliation" USING btree ("branch_id");--> statement-breakpoint
+CREATE INDEX IF NOT EXISTS "idx_narcotic_recon_date" ON "narcotic_stock_reconciliation" USING btree ("reconciliation_date");--> statement-breakpoint
+CREATE INDEX IF NOT EXISTS "idx_narcotic_alerts_status" ON "narcotic_variance_alerts" USING btree ("status");--> statement-breakpoint
+CREATE INDEX IF NOT EXISTS "idx_narcotic_alerts_severity" ON "narcotic_variance_alerts" USING btree ("severity");--> statement-breakpoint
+CREATE INDEX IF NOT EXISTS "idx_narcotic_alerts_recon_id" ON "narcotic_variance_alerts" USING btree ("reconciliation_id");--> statement-breakpoint
+CREATE UNIQUE INDEX IF NOT EXISTS "auth_branch_entity_links_uq" ON "auth_branch_entity_links" USING btree ("branch_id","entity_id","service_line");--> statement-breakpoint
+CREATE INDEX IF NOT EXISTS "auth_branch_entity_links_branch_idx" ON "auth_branch_entity_links" USING btree ("branch_id");--> statement-breakpoint
+CREATE INDEX IF NOT EXISTS "auth_branch_entity_links_entity_idx" ON "auth_branch_entity_links" USING btree ("entity_id");--> statement-breakpoint
+CREATE INDEX IF NOT EXISTS "auth_branch_entity_links_org_idx" ON "auth_branch_entity_links" USING btree ("org_id");--> statement-breakpoint
+CREATE UNIQUE INDEX IF NOT EXISTS "auth_entities_org_short_code_uq" ON "auth_entities" USING btree ("org_id","short_code");--> statement-breakpoint
+CREATE INDEX IF NOT EXISTS "auth_entities_org_idx" ON "auth_entities" USING btree ("org_id");--> statement-breakpoint
+CREATE UNIQUE INDEX IF NOT EXISTS "auth_user_entity_roles_uq" ON "auth_user_entity_roles" USING btree ("user_id","entity_id");--> statement-breakpoint
+CREATE INDEX IF NOT EXISTS "auth_user_entity_roles_user_idx" ON "auth_user_entity_roles" USING btree ("user_id");--> statement-breakpoint
+CREATE INDEX IF NOT EXISTS "auth_user_entity_roles_entity_idx" ON "auth_user_entity_roles" USING btree ("entity_id");--> statement-breakpoint
+CREATE INDEX IF NOT EXISTS "idx_home_meds_recon" ON "home_medications" USING btree ("reconciliation_id");--> statement-breakpoint
+CREATE INDEX IF NOT EXISTS "idx_home_meds_patient" ON "home_medications" USING btree ("patient_id");--> statement-breakpoint
+CREATE INDEX IF NOT EXISTS "idx_med_recon_admission" ON "medication_reconciliations" USING btree ("admission_id");--> statement-breakpoint
+CREATE INDEX IF NOT EXISTS "idx_med_recon_patient" ON "medication_reconciliations" USING btree ("patient_id");--> statement-breakpoint
+CREATE INDEX IF NOT EXISTS "idx_med_recon_status" ON "medication_reconciliations" USING btree ("status");--> statement-breakpoint
+CREATE INDEX IF NOT EXISTS "idx_med_recon_type" ON "medication_reconciliations" USING btree ("reconciliation_type");--> statement-breakpoint
+CREATE INDEX IF NOT EXISTS "idx_med_recon_org_branch" ON "medication_reconciliations" USING btree ("org_id","branch_id");--> statement-breakpoint
+CREATE INDEX IF NOT EXISTS "idx_recon_disc_recon" ON "reconciliation_discrepancies" USING btree ("reconciliation_id");--> statement-breakpoint
+CREATE INDEX IF NOT EXISTS "idx_recon_disc_status" ON "reconciliation_discrepancies" USING btree ("status");--> statement-breakpoint
+CREATE INDEX IF NOT EXISTS "idx_recon_disc_type" ON "reconciliation_discrepancies" USING btree ("discrepancy_type");--> statement-breakpoint
+CREATE INDEX IF NOT EXISTS "rbac_audit_user_idx" ON "rbac_audit_logs" USING btree ("user_id","checked_at");--> statement-breakpoint
+CREATE INDEX IF NOT EXISTS "rbac_audit_org_idx" ON "rbac_audit_logs" USING btree ("org_id","result");--> statement-breakpoint
+CREATE INDEX IF NOT EXISTS "rbac_audit_module_idx" ON "rbac_audit_logs" USING btree ("module_key","action_key");--> statement-breakpoint
+CREATE INDEX IF NOT EXISTS "permissions_role_idx" ON "permissions" USING btree ("role_id");--> statement-breakpoint
+CREATE INDEX IF NOT EXISTS "permissions_module_idx" ON "permissions" USING btree ("module_id");--> statement-breakpoint
+CREATE UNIQUE INDEX IF NOT EXISTS "roles_org_key_uq" ON "roles" USING btree ("org_id","role_key");--> statement-breakpoint
+CREATE UNIQUE INDEX IF NOT EXISTS "rbac_screens_module_key_uq" ON "rbac_screens" USING btree ("module_id","screen_key");--> statement-breakpoint
+CREATE UNIQUE INDEX IF NOT EXISTS "rbac_tabs_screen_key_uq" ON "rbac_tabs" USING btree ("screen_id","tab_key");--> statement-breakpoint
+CREATE UNIQUE INDEX IF NOT EXISTS "user_roles_user_role_org_uq" ON "user_roles" USING btree ("user_id","role_id","org_id");--> statement-breakpoint
+CREATE INDEX IF NOT EXISTS "user_roles_user_idx" ON "user_roles" USING btree ("user_id");--> statement-breakpoint
+CREATE INDEX IF NOT EXISTS "idx_crm_accounts_org_branch" ON "crm_accounts" USING btree ("org_id","branch_id");--> statement-breakpoint
+CREATE INDEX IF NOT EXISTS "idx_crm_accounts_status" ON "crm_accounts" USING btree ("org_id","account_status");--> statement-breakpoint
+CREATE INDEX IF NOT EXISTS "idx_crm_accounts_assigned" ON "crm_accounts" USING btree ("assigned_to");--> statement-breakpoint
+CREATE INDEX IF NOT EXISTS "idx_crm_accounts_hmis" ON "crm_accounts" USING btree ("hmis_org_id");--> statement-breakpoint
+CREATE INDEX IF NOT EXISTS "idx_crm_contacts_org_branch" ON "crm_contacts" USING btree ("org_id","branch_id");--> statement-breakpoint
+CREATE INDEX IF NOT EXISTS "idx_crm_contacts_account" ON "crm_contacts" USING btree ("account_id");--> statement-breakpoint
+CREATE INDEX IF NOT EXISTS "idx_crm_contacts_assigned" ON "crm_contacts" USING btree ("assigned_to");--> statement-breakpoint
+CREATE INDEX IF NOT EXISTS "idx_crm_leads_org_branch" ON "crm_leads" USING btree ("org_id","branch_id");--> statement-breakpoint
+CREATE INDEX IF NOT EXISTS "idx_crm_leads_status" ON "crm_leads" USING btree ("org_id","lead_status");--> statement-breakpoint
+CREATE INDEX IF NOT EXISTS "idx_crm_leads_assigned" ON "crm_leads" USING btree ("assigned_to");--> statement-breakpoint
+CREATE INDEX IF NOT EXISTS "idx_crm_deals_org_branch" ON "crm_deals" USING btree ("org_id","branch_id");--> statement-breakpoint
+CREATE INDEX IF NOT EXISTS "idx_crm_deals_stage" ON "crm_deals" USING btree ("stage_id","deal_status");--> statement-breakpoint
+CREATE INDEX IF NOT EXISTS "idx_crm_deals_account" ON "crm_deals" USING btree ("account_id");--> statement-breakpoint
+CREATE INDEX IF NOT EXISTS "idx_crm_deals_assigned" ON "crm_deals" USING btree ("assigned_to");--> statement-breakpoint
+CREATE INDEX IF NOT EXISTS "idx_crm_deals_close_date" ON "crm_deals" USING btree ("expected_close_date");--> statement-breakpoint
+CREATE INDEX IF NOT EXISTS "idx_crm_activities_deal" ON "crm_activities" USING btree ("deal_id");--> statement-breakpoint
+CREATE INDEX IF NOT EXISTS "idx_crm_activities_account" ON "crm_activities" USING btree ("account_id");--> statement-breakpoint
+CREATE INDEX IF NOT EXISTS "idx_crm_activities_assigned" ON "crm_activities" USING btree ("assigned_to");--> statement-breakpoint
+CREATE INDEX IF NOT EXISTS "idx_crm_activities_due" ON "crm_activities" USING btree ("due_date");--> statement-breakpoint
+CREATE INDEX IF NOT EXISTS "idx_crm_contracts_account" ON "crm_contracts" USING btree ("account_id");--> statement-breakpoint
+CREATE INDEX IF NOT EXISTS "idx_crm_contracts_end_date" ON "crm_contracts" USING btree ("end_date");

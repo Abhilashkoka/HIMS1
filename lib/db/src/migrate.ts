@@ -1,10 +1,17 @@
 /**
  * Run pending Drizzle migrations against DATABASE_URL.
  *
- * Usage:   pnpm --filter @workspace/db run migrate
- * Pre-req: a baseline migration has been generated (`pnpm db:generate`) and,
- *          for an already-populated database, marked applied via
- *          `pnpm --filter @workspace/db run baseline`.
+ * Usage: pnpm --filter @workspace/db run migrate
+ *
+ * This is the single entry point for applying schema changes — it works
+ * from a clean checkout against any database (fresh, populated by
+ * `db:push`, or partially migrated). It applies only the SQL whose hash
+ * is not already in `drizzle.__drizzle_migrations`.
+ *
+ * For this to be safe to re-run, every committed migration SQL file must
+ * be idempotent (CREATE TABLE IF NOT EXISTS, DO $$ … EXCEPTION WHEN
+ * duplicate_object … END $$ for CREATE TYPE / ADD CONSTRAINT, etc.). See
+ * `.local/skills/pnpm-workspace/references/db.md`.
  */
 import path from "node:path";
 import { fileURLToPath } from "node:url";
