@@ -44,13 +44,22 @@ const BODY_FRONT_PATHS = [
   "M135,108 L135,140 L140,170 L150,200 L158,200 L155,170 L153,140 L150,108Z",
 ];
 
+// Posterior silhouette — intentionally distinct from BODY_FRONT_PATHS so
+// clinicians can tell front vs back at a glance. Same 250x220 viewBox so
+// any previously-stored marker x/y still lands in the same body region.
 const BODY_BACK_PATHS = [
-  "M100,30 Q100,10 110,8 Q120,6 125,10 Q130,6 140,8 Q150,10 150,30 Q150,40 125,42 Q100,40 100,30Z",
-  "M108,44 L100,70 L95,100 L100,108 L115,108 L120,80 L125,80 L130,80 L135,108 L150,108 L155,100 L150,70 L142,44Z",
-  "M100,70 L80,65 L60,80 L58,100 L62,100 L72,85 L95,100Z",
-  "M150,70 L170,65 L190,80 L192,100 L188,100 L178,85 L155,100Z",
-  "M100,108 L97,140 L95,170 L92,200 L100,200 L110,170 L115,140 L115,108Z",
-  "M135,108 L135,140 L140,170 L150,200 L158,200 L155,170 L153,140 L150,108Z",
+  // Back of head — smoother round skull with no chin/jaw indents
+  "M100,30 Q100,8 125,8 Q150,8 150,30 Q150,42 125,42 Q100,42 100,30Z",
+  // Upper back / shoulders — broader yoke without the chest contour notch
+  "M108,44 L102,70 L96,100 L100,108 L150,108 L154,100 L148,70 L142,44Z",
+  // Left arm (triceps side)
+  "M102,70 L82,68 L62,84 L58,102 L64,104 L74,88 L96,100Z",
+  // Right arm (triceps side)
+  "M148,70 L168,68 L188,84 L192,102 L186,104 L178,88 L154,100Z",
+  // Left leg (back of thigh + calf bulge)
+  "M100,108 L97,140 L91,170 L89,200 L100,200 L107,170 L113,140 L115,108Z",
+  // Right leg (back of thigh + calf bulge)
+  "M135,108 L137,140 L143,170 L150,200 L161,200 L159,170 L153,140 L150,108Z",
 ];
 
 function BodySvg({
@@ -100,7 +109,49 @@ function BodySvg({
         {paths.map((d, i) => (
           <path key={i} d={d} fill="none" stroke="currentColor" strokeWidth="1.5" opacity="0.3" />
         ))}
-        <line x1="125" y1="42" x2="125" y2="108" stroke="currentColor" strokeWidth="0.5" opacity="0.15" />
+        {view === "front" ? (
+          <line x1="125" y1="42" x2="125" y2="108" stroke="currentColor" strokeWidth="0.5" opacity="0.15" />
+        ) : (
+          <g data-testid="body-chart-back-anatomy">
+            {/* Spine — the most obvious posterior landmark */}
+            <line
+              x1="125"
+              y1="44"
+              x2="125"
+              y2="108"
+              stroke="currentColor"
+              strokeWidth="1"
+              opacity="0.55"
+              strokeDasharray="2 1.5"
+            />
+            {/* Left scapula */}
+            <path
+              d="M110,54 Q117,64 121,74"
+              fill="none"
+              stroke="currentColor"
+              strokeWidth="0.7"
+              opacity="0.4"
+            />
+            {/* Right scapula */}
+            <path
+              d="M140,54 Q133,64 129,74"
+              fill="none"
+              stroke="currentColor"
+              strokeWidth="0.7"
+              opacity="0.4"
+            />
+            {/* Beltline / iliac crest */}
+            <line
+              x1="103"
+              y1="100"
+              x2="147"
+              y2="100"
+              stroke="currentColor"
+              strokeWidth="0.5"
+              opacity="0.3"
+            />
+          </g>
+        )}
 
         {viewMarkers.map((m) => (
           <g key={m.id} onClick={(e) => { e.stopPropagation(); if (!readOnly) onRemove(m.id); }}>
