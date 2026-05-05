@@ -9587,6 +9587,8 @@ export default function WebhookSubscriptions() {
   const [editEventsRaw, setEditEventsRaw] = useState("");
   const [editActive, setEditActive] = useState(true);
   const [editError, setEditError] = useState<string | null>(null);
+  const [showDisableConfirm, setShowDisableConfirm] = useState(false);
+  const skipDisableConfirmRef = useRef(false);
 
   function onClickEdit(sub: Subscription) {
     const events = sub.event_types ?? sub.eventTypes ?? [];
@@ -9650,6 +9652,22 @@ export default function WebhookSubscriptions() {
     },
   });
 
+  function commitEdit() {
+    if (!editTarget) return;
+    const trimmedUrl = editUrl.trim();
+    const eventTypes = editEventsRaw
+      .split(",")
+      .map((s) => s.trim())
+      .filter(Boolean);
+    setEditError(null);
+    updateSubscriptionMut.mutate({
+      id: editTarget.id,
+      url: trimmedUrl,
+      eventTypes,
+      active: editActive,
+    });
+  }
+
   function onClickSaveEdit() {
     if (!editTarget) return;
     const trimmedUrl = editUrl.trim();
@@ -9665,13 +9683,12 @@ export default function WebhookSubscriptions() {
       setEditError("At least one event type is required.");
       return;
     }
-    setEditError(null);
-    updateSubscriptionMut.mutate({
-      id: editTarget.id,
-      url: trimmedUrl,
-      eventTypes,
-      active: editActive,
-    });
+    const wasActive = (editTarget.active ?? editTarget.is_active ?? editTarget.isActive ?? true) === true;
+    if (wasActive && !editActive && !skipDisableConfirmRef.current) {
+      setShowDisableConfirm(true);
+      return;
+    }
+    commitEdit();
   }
 
   // Test-event dialog. testBranch: "" = org-wide, otherwise stringified
@@ -20036,6 +20053,53 @@ export default function WebhookSubscriptions() {
           </DialogFooter>
         </DialogContent>
       </Dialog>
+
+      <AlertDialog
+        open={showDisableConfirm}
+        onOpenChange={(open) => {
+          if (!open) setShowDisableConfirm(false);
+        }}
+      >
+        <AlertDialogContent data-testid="dialog-confirm-disable-subscription">
+          <AlertDialogHeader>
+            <AlertDialogTitle>Disable this subscription?</AlertDialogTitle>
+            <AlertDialogDescription>
+              The partner will stop receiving events immediately and won't
+              get any new deliveries until you re-enable it.
+            </AlertDialogDescription>
+          </AlertDialogHeader>
+          <div className="flex items-center gap-2 px-1">
+            <Checkbox
+              id="checkbox-skip-disable-confirm"
+              data-testid="checkbox-skip-disable-confirm"
+              onCheckedChange={(v) => {
+                skipDisableConfirmRef.current = v === true;
+              }}
+            />
+            <Label
+              htmlFor="checkbox-skip-disable-confirm"
+              className="text-sm font-normal cursor-pointer"
+            >
+              Don't ask again this session
+            </Label>
+          </div>
+          <AlertDialogFooter>
+            <AlertDialogCancel data-testid="button-cancel-disable-subscription">
+              Cancel
+            </AlertDialogCancel>
+            <AlertDialogAction
+              onClick={(e) => {
+                e.preventDefault();
+                setShowDisableConfirm(false);
+                commitEdit();
+              }}
+              data-testid="button-confirm-disable-subscription"
+            >
+              Yes, disable
+            </AlertDialogAction>
+          </AlertDialogFooter>
+        </AlertDialogContent>
+      </AlertDialog>
 
       {/* Per-subscription edit history (actor + before/after diff). */}
       <Dialog
