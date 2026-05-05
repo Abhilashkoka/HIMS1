@@ -55,6 +55,7 @@ import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { useToast } from "@/hooks/use-toast";
 import { ProgressStatusBadge } from "./components/ProgressStatusBadge";
 import { AiInsightCard } from "./components/AiInsightCard";
+import { OutcomeTrendChart } from "./components/OutcomeTrendChart";
 
 export default function PhysioEpisodeDetail() {
   const params = useParams<{ id: string }>();
@@ -905,6 +906,7 @@ function OutcomesTab({ episodeId }: { episodeId: number }) {
 
   const recent = rows.slice(0, 5);
   const tracker = `/physio/episodes/${episodeId}/outcomes`;
+  const mcidCount = rows.filter((s) => s.mcidAchieved === true).length;
 
   return (
     <div className="space-y-3">
@@ -926,6 +928,23 @@ function OutcomesTab({ episodeId }: { episodeId: number }) {
           No outcome scores recorded yet. Open the tracker to record a baseline.
         </div>
       ) : (
+        <>
+          <div data-testid="physio-episode-outcomes-trend">
+            <div className="flex items-center justify-between mb-2">
+              <h3 className="text-xs uppercase tracking-wide text-muted-foreground">
+                Trend
+              </h3>
+              {mcidCount > 0 && (
+                <span
+                  className="text-xs px-2 py-0.5 rounded bg-emerald-100 text-emerald-700"
+                  data-testid="physio-episode-outcomes-mcid-count"
+                >
+                  {mcidCount} MCID achieved
+                </span>
+              )}
+            </div>
+            <OutcomeTrendChart scores={rows} height={200} />
+          </div>
         <div className="space-y-2">
           {recent.map((s) => (
             <div
@@ -966,6 +985,7 @@ function OutcomesTab({ episodeId }: { episodeId: number }) {
             </Button>
           )}
         </div>
+        </>
       )}
     </div>
   );
