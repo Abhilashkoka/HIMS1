@@ -1,5 +1,5 @@
 /**
- * PatientHepPortal — Task #1009.
+ * PatientHepPortal — Task #1009 + Task #1079.
  *
  * Public, token-gated page rendered at
  *   /physio/portal/hep/:token
@@ -15,18 +15,36 @@
  *  - Record a 0–10 pain score and a free-text note.
  *  - See a 14-day adherence strip so they have a sense of streak.
  *
- * Out of scope per the task: full PWA install / offline cache,
- * push notifications, AI translation, video upload from camera.
+ * Task #1079 — offline support. Patients do their HEP at home, in the
+ * gym, or on the bus, where mobile data is flaky. We now:
+ *  - Cache the HEP response in localStorage on every successful
+ *    fetch and fall back to it when the network is down. The cache
+ *    is keyed by URL token and versioned by `hep.hepVersion` so a
+ *    newly-published HEP automatically supersedes the old cache.
+ *  - Queue the daily compliance submission locally if the POST
+ *    fails (network down, fetch threw) and replay it as soon as the
+ *    browser fires `online`. The patient sees an immediate "Saved
+ *    locally, will sync when online" so they're not left wondering.
  */
-import { useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Link, useParams } from "wouter";
-import { Activity, CalendarClock, Send } from "lucide-react";
+import { Activity, CalendarClock, CloudOff, Send } from "lucide-react";
 import {
   physioPortalGet,
   physioPortalPost,
   type PhysioPortalHepResponse,
   type PortalApiError,
 } from "@/lib/physio-portal-api";
+import {
+  cacheHepResponse,
+  enqueueSubmission,
+  flushQueue,
+  isLikelyOffline,
+  isNetworkFailure,
+  loadCachedHep,
+  loadQueue,
+  type PortalComplianceLogBody,
+} from "@/lib/physio-portal-offline";
 import type { PhysioHepComplianceLog } from "@/lib/physio-api";
 import { Button } from "@/components/ui/button";
 import { Label } from "@/components/ui/label";
@@ -35,9 +53,13 @@ import { Slider } from "@/components/ui/slider";
 import { ExerciseCard } from "./components/ExerciseCard";
 import { HepComplianceBar } from "./components/HepComplianceBar";
 
+type PortalSource = "network" | "cache" | "none";
+
 export default function PatientHepPortal() {
   const params = useParams<{ token: string }>();
+  const token = params.token ?? "";
   const [data, setData] = useState<PhysioPortalHepResponse | null>(null);
+  const [source, setSource] = useState<PortalSource>("none");
   const [err, setErr] = useState<PortalApiError | null>(null);
   const [loading, setLoading] = useState(true);
   const [done, setDone] = useState<Record<number, boolean>>({});
@@ -45,37 +67,139 @@ export default function PatientHepPortal() {
   const [notes, setNotes] = useState("");
   const [submitting, setSubmitting] = useState(false);
   const [submitted, setSubmitted] = useState<PhysioHepComplianceLog | null>(null);
+  const [queuedNotice, setQueuedNotice] = useState<string | null>(null);
+  const [queuedCount, setQueuedCount] = useState<number>(() =>
+    token ? loadQueue(token).length : 0,
+  );
+  const flushingRef = useRef(false);
+
+  const refreshQueueCount = useCallback(() => {
+    if (!token) return 0;
+    const n = loadQueue(token).length;
+    setQueuedCount(n);
+    return n;
+  }, [token]);
+
+  /**
+   * Pre-tick "today's" exercises from a HEP response (whether it came
+   * from the network or from the cache). Hoisted so cache loads and
+   * post-flush refetches can share the same logic as fresh fetches.
+   */
+  const applyTodayLog = useCallback((d: PhysioPortalHepResponse) => {
+    const today = new Date().toISOString().slice(0, 10);
+    const todayLog = d.recentLogs.find((l) => l.logDate === today);
+    if (todayLog && todayLog.exercisesCompleted && typeof todayLog.exercisesCompleted === "object") {
+      const ec = todayLog.exercisesCompleted as Record<string, unknown>;
+      const next: Record<number, boolean> = {};
+      for (const ex of d.exercises) {
+        if (ec[String(ex.id)] === true) next[ex.id] = true;
+      }
+      setDone(next);
+    }
+  }, []);
+
+  /**
+   * Replay any queued submissions for this token. Called on mount
+   * (in case the patient closed the tab while offline), whenever the
+   * browser tells us we're back online, and after a fresh fetch
+   * succeeds.
+   */
+  const flushPendingSubmissions = useCallback(async () => {
+    if (!token) return;
+    if (flushingRef.current) return;
+    flushingRef.current = true;
+    try {
+      const result = await flushQueue(token, (body) =>
+        physioPortalPost<PhysioHepComplianceLog>(
+          `api/physio/public/hep/${token}/log`,
+          body,
+        ),
+      );
+      const remaining = refreshQueueCount();
+      if (result.sent > 0 && remaining === 0) {
+        setQueuedNotice("Your saved updates have synced.");
+      }
+      // After a successful flush, refetch the HEP so the 14-day
+      // adherence strip swaps the optimistic offline rows (negative
+      // ids) for the canonical server rows. Best-effort: if the
+      // refetch itself fails, we keep the optimistic UI.
+      if (result.sent > 0) {
+        try {
+          const fresh = await physioPortalGet<PhysioPortalHepResponse>(
+            `api/physio/public/hep/${token}`,
+          );
+          cacheHepResponse(token, fresh);
+          setData(fresh);
+          setSource("network");
+          applyTodayLog(fresh);
+        } catch {
+          /* ignore — optimistic rows are still good enough */
+        }
+      }
+    } finally {
+      flushingRef.current = false;
+    }
+  }, [token, refreshQueueCount, applyTodayLog]);
 
   useEffect(() => {
+    if (!token) return;
     let cancelled = false;
     setLoading(true);
     setErr(null);
-    physioPortalGet<PhysioPortalHepResponse>(`api/physio/public/hep/${params.token}`)
+    physioPortalGet<PhysioPortalHepResponse>(`api/physio/public/hep/${token}`)
       .then((d) => {
         if (cancelled) return;
+        cacheHepResponse(token, d);
         setData(d);
-        // pre-tick exercises completed in today's most recent log
-        const today = new Date().toISOString().slice(0, 10);
-        const todayLog = d.recentLogs.find((l) => l.logDate === today);
-        if (todayLog && todayLog.exercisesCompleted && typeof todayLog.exercisesCompleted === "object") {
-          const ec = todayLog.exercisesCompleted as Record<string, unknown>;
-          const next: Record<number, boolean> = {};
-          for (const ex of d.exercises) {
-            if (ec[String(ex.id)] === true) next[ex.id] = true;
-          }
-          setDone(next);
-        }
+        setSource("network");
+        applyTodayLog(d);
+        // The page is live again — try to drain anything we queued
+        // while the user was offline.
+        void flushPendingSubmissions();
       })
-      .catch((e: PortalApiError) => {
-        if (!cancelled) setErr(e);
+      .catch((e: PortalApiError | unknown) => {
+        if (cancelled) return;
+        // Network failure: fall back to the last known good cache so
+        // the patient can still see their programme and tick today's
+        // exercises off. Server errors (4xx/5xx) still surface as a
+        // hard failure — the link may have been revoked.
+        if (isNetworkFailure(e)) {
+          const cached = loadCachedHep(token);
+          if (cached) {
+            setData(cached.response);
+            setSource("cache");
+            applyTodayLog(cached.response);
+            return;
+          }
+        }
+        setErr((e ?? { status: 0, code: "OFFLINE" }) as PortalApiError);
       })
       .finally(() => {
         if (!cancelled) setLoading(false);
       });
+    refreshQueueCount();
     return () => {
       cancelled = true;
     };
-  }, [params.token]);
+  }, [token, applyTodayLog, flushPendingSubmissions, refreshQueueCount]);
+
+  // Listen for the browser flipping back online and drain the queue.
+  useEffect(() => {
+    if (!token) return;
+    const onOnline = () => {
+      void flushPendingSubmissions();
+    };
+    const onOffline = () => {
+      // Just refresh the badge — nothing to send.
+      refreshQueueCount();
+    };
+    window.addEventListener("online", onOnline);
+    window.addEventListener("offline", onOffline);
+    return () => {
+      window.removeEventListener("online", onOnline);
+      window.removeEventListener("offline", onOffline);
+    };
+  }, [token, flushPendingSubmissions, refreshQueueCount]);
 
   const total = data?.exercises.length ?? 0;
   const completedCount = useMemo(() => Object.values(done).filter(Boolean).length, [done]);
@@ -89,23 +213,57 @@ export default function PatientHepPortal() {
   const submit = async () => {
     if (!data) return;
     setSubmitting(true);
+    setQueuedNotice(null);
+    const exercisesCompleted: Record<string, boolean | number> = { painScore: pain };
+    for (const ex of data.exercises) exercisesCompleted[String(ex.id)] = !!done[ex.id];
+    const body: PortalComplianceLogBody = {
+      overallCompliance: overall,
+      exercisesCompleted,
+      painScore: pain,
+      patientNotes: notes || undefined,
+      logDate: new Date().toISOString().slice(0, 10),
+    };
     try {
-      const exercisesCompleted: Record<string, boolean | number> = { painScore: pain };
-      for (const ex of data.exercises) exercisesCompleted[String(ex.id)] = !!done[ex.id];
       const log = await physioPortalPost<PhysioHepComplianceLog>(
-        `api/physio/public/hep/${params.token}/log`,
-        {
-          overallCompliance: overall,
-          exercisesCompleted,
-          painScore: pain,
-          patientNotes: notes || undefined,
-        },
+        `api/physio/public/hep/${token}/log`,
+        body,
       );
       setSubmitted(log);
       setData((prev) => (prev ? { ...prev, recentLogs: [log, ...prev.recentLogs] } : prev));
+      // A successful POST means we have signal — drain anything else
+      // that might have been queued earlier.
+      void flushPendingSubmissions();
     } catch (e) {
-      const er = e as PortalApiError;
-      alert(er?.message ?? `Could not log compliance (${er?.code ?? "ERROR"})`);
+      if (isNetworkFailure(e)) {
+        enqueueSubmission(token, body, data.hep.hepVersion);
+        refreshQueueCount();
+        setQueuedNotice("Saved locally, will sync when online.");
+        // Optimistically reflect the submission in the local 14-day
+        // strip so the patient gets the "streak" feedback even
+        // offline. The id is negative so it can't collide with a
+        // real server-issued row.
+        const optimistic: PhysioHepComplianceLog = {
+          id: -Date.now(),
+          hepId: data.hep.id,
+          patientId: 0,
+          logDate: body.logDate,
+          exercisesCompleted: body.exercisesCompleted ?? null,
+          overallCompliance: body.overallCompliance,
+          patientNotes: body.patientNotes ?? null,
+          loggedVia: "patient_app",
+          createdAt: new Date().toISOString(),
+        };
+        setData((prev) => {
+          if (!prev) return prev;
+          // Replace any existing log for the same day so the strip
+          // doesn't double-count repeat offline submissions.
+          const without = prev.recentLogs.filter((l) => l.logDate !== body.logDate);
+          return { ...prev, recentLogs: [optimistic, ...without] };
+        });
+      } else {
+        const er = e as PortalApiError;
+        alert(er?.message ?? `Could not log compliance (${er?.code ?? "ERROR"})`);
+      }
     } finally {
       setSubmitting(false);
     }
@@ -142,6 +300,8 @@ export default function PatientHepPortal() {
     );
   }
 
+  const offline = source === "cache" || isLikelyOffline();
+
   return (
     <Shell>
       <header className="mb-4">
@@ -167,6 +327,20 @@ export default function PatientHepPortal() {
           </p>
         )}
       </header>
+
+      {(offline || queuedCount > 0) && (
+        <div
+          className="mb-3 rounded-md border bg-slate-50 border-slate-200 p-2 text-xs text-slate-700 flex items-center gap-2"
+          data-testid="portal-hep-offline-banner"
+        >
+          <CloudOff className="h-3.5 w-3.5 text-slate-500" />
+          <span className="flex-1">
+            {offline
+              ? "You're offline. We're showing your saved programme — anything you log will sync once you're back online."
+              : `You have ${queuedCount} update${queuedCount === 1 ? "" : "s"} waiting to sync.`}
+          </span>
+        </div>
+      )}
 
       <section className="rounded-md border bg-card p-3 mb-4">
         <HepComplianceBar
@@ -237,6 +411,14 @@ export default function PatientHepPortal() {
           {submitted && (
             <span className="text-xs text-emerald-700" data-testid="portal-hep-submitted">
               Saved! Thanks for the update.
+            </span>
+          )}
+          {queuedNotice && (
+            <span
+              className="text-xs text-amber-700"
+              data-testid="portal-hep-queued-notice"
+            >
+              {queuedNotice}
             </span>
           )}
           <Button
