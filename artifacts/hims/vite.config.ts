@@ -51,6 +51,14 @@ export default defineConfig({
     // re-installs no longer have to download ~9 MB of unrelated
     // code. The 2 MiB default `maximumFileSizeToCacheInBytes` is
     // restored — no single precached file should exceed it now.
+    //
+    // Task #1200 — the gzipped size of the patient-portal initial
+    // load closure (entry CSS + entry JS + react-vendor +
+    // query-vendor + portal-* chunks — a subset of the precache list
+    // below) is enforced by `scripts/check-portal-budget.mjs`, which
+    // runs at the end of `pnpm --filter @workspace/hims run build`.
+    // The current budget is 700 KB gzipped; bump it in *both* places
+    // if a portal change intentionally pushes it over.
     VitePWA({
       strategies: "injectManifest",
       srcDir: "src",
