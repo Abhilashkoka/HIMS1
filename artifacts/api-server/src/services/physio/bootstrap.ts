@@ -85,6 +85,12 @@ async function runPhysioDdl(): Promise<void> {
       -- so the settings PUT can round-trip without JSONB merging.
       ADD COLUMN IF NOT EXISTS physio_default_session_minutes  INTEGER NOT NULL DEFAULT 30,
       ADD COLUMN IF NOT EXISTS physio_grace_period_minutes     INTEGER NOT NULL DEFAULT 10,
+      -- Task #1126: per-org toggle for the late-arrival therapist
+      -- nudge fired by sessions.ts when the auto-promote
+      -- present → late triggers. Default ON so existing orgs get the
+      -- nudge as soon as the column lands; admins can flip it off
+      -- from Physio Settings if they don't want the alerts.
+      ADD COLUMN IF NOT EXISTS physio_late_arrival_notify_enabled BOOLEAN NOT NULL DEFAULT TRUE,
       ADD COLUMN IF NOT EXISTS physio_progress_review_weeks    INTEGER NOT NULL DEFAULT 4,
       ADD COLUMN IF NOT EXISTS physio_session_recording_enabled BOOLEAN NOT NULL DEFAULT FALSE,
       -- Section 12: outcome-score instrument enablement per specialty.

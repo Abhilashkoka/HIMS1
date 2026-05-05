@@ -175,6 +175,14 @@ export interface PhysioSettings {
   /** Section 12: org-level operational defaults. */
   physioDefaultSessionMinutes: number;
   physioGracePeriodMinutes: number;
+  /**
+   * Task #1126 — when ON, the session-note auto-promote `present → late`
+   * also fires a `physio_late_arrival` notification to the assigned
+   * therapist (in-app + WhatsApp). Defaults ON so existing orgs get the
+   * nudge as soon as the column is added; admins can flip it off from
+   * Physio Settings if they don't want the alerts.
+   */
+  physioLateArrivalNotifyEnabled: boolean;
   physioProgressReviewWeeks: number;
   physioSessionRecordingEnabled: boolean;
   physioOutcomeScoreConfig: PhysioOutcomeScoreConfig;
@@ -214,6 +222,7 @@ const DEFAULTS: PhysioSettings = {
   physioBillingGstRate: 0,
   physioDefaultSessionMinutes: 30,
   physioGracePeriodMinutes: 10,
+  physioLateArrivalNotifyEnabled: true,
   physioProgressReviewWeeks: 4,
   physioSessionRecordingEnabled: false,
   physioOutcomeScoreConfig: { ...DEFAULT_PHYSIO_OUTCOME_SCORE_CONFIG },
@@ -274,6 +283,7 @@ interface RawRow {
   physio_billing_gst_rate: string | number | null;
   physio_default_session_minutes: number | null;
   physio_grace_period_minutes: number | null;
+  physio_late_arrival_notify_enabled: boolean | null;
   physio_progress_review_weeks: number | null;
   physio_session_recording_enabled: boolean | null;
   physio_outcome_score_config: unknown;
@@ -400,6 +410,10 @@ function rowToSettings(row: RawRow | undefined): PhysioSettings {
         ? v
         : DEFAULTS.physioGracePeriodMinutes;
     })(),
+    physioLateArrivalNotifyEnabled: b(
+      row.physio_late_arrival_notify_enabled,
+      DEFAULTS.physioLateArrivalNotifyEnabled,
+    ),
     physioProgressReviewWeeks: (() => {
       const v = row.physio_progress_review_weeks;
       return typeof v === "number" && Number.isFinite(v) && v > 0
@@ -453,6 +467,7 @@ export async function getPhysioSettings(orgId?: number | null): Promise<PhysioSe
            physio_ai_analytics_enabled,
            physio_billing_rates, physio_billing_gst_rate,
            physio_default_session_minutes, physio_grace_period_minutes,
+           physio_late_arrival_notify_enabled,
            physio_progress_review_weeks, physio_session_recording_enabled,
            physio_outcome_score_config, physio_notification_templates
     FROM org_settings WHERE org_id = ${id} LIMIT 1
@@ -494,6 +509,8 @@ export interface PhysioSettingsUpdate {
   /** Section 12 — operational defaults. */
   physioDefaultSessionMinutes?: number;
   physioGracePeriodMinutes?: number;
+  /** Task #1126 — toggle the late-arrival therapist nudge. */
+  physioLateArrivalNotifyEnabled?: boolean;
   physioProgressReviewWeeks?: number;
   physioSessionRecordingEnabled?: boolean;
   /** Full replacement of the outcome-score config map. */
@@ -587,6 +604,11 @@ export async function updatePhysioSettings(
     if (Number.isFinite(v) && v >= 0 && v <= 120) {
       setFragments.push(sql`physio_grace_period_minutes = ${Math.round(v)}`);
     }
+  }
+  if (patch.physioLateArrivalNotifyEnabled !== undefined) {
+    setFragments.push(
+      sql`physio_late_arrival_notify_enabled = ${patch.physioLateArrivalNotifyEnabled}`,
+    );
   }
   if (patch.physioProgressReviewWeeks !== undefined) {
     const v = Number(patch.physioProgressReviewWeeks);

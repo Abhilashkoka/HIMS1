@@ -32,6 +32,8 @@ import { requireRbac } from "../../middleware/require-permission";
 import { ensurePhysioTables } from "../../services/physio/bootstrap";
 import { branchScopeWhere, resolveRequestBranchScope } from "../../lib/branch-scope";
 import { getPhysioSettings } from "../../services/physio/settings";
+import { recordPhysioEvent } from "../../services/physio/notificationTypes";
+import { patientsTable } from "@workspace/db";
 import {
   applyPackageToSession,
   createBillForSession,
@@ -107,8 +109,22 @@ async function deriveAppointmentLateness(
     sessionTime: string | null;
     sessionNoteId?: number | null;
   },
-): Promise<{ appointmentId: number | null; lateByMinutes: number | null }> {
-  if (!args.sessionDate) return { appointmentId: null, lateByMinutes: null };
+): Promise<{
+  appointmentId: number | null;
+  lateByMinutes: number | null;
+  /** Therapist linked to the matched appointment (NULL when the
+   *  scheduled slot has none). Returned alongside the appointment id
+   *  so the late-arrival notification (Task #1126) doesn't need a
+   *  second SELECT to find its recipient. */
+  physioId: number | null;
+  /** Scheduled `start_time` of the matched appointment (HH:MM[:SS]),
+   *  used by the late-arrival notification body so the therapist sees
+   *  the original slot that was missed. */
+  startTime: string | null;
+}> {
+  if (!args.sessionDate) {
+    return { appointmentId: null, lateByMinutes: null, physioId: null, startTime: null };
+  }
   const conds: any[] = [
     eq(physioAppointmentsTable.orgId, args.orgId),
     eq(physioAppointmentsTable.patientId, args.patientId),
@@ -128,17 +144,24 @@ async function deriveAppointmentLateness(
         )
       : isNull(physioAppointmentsTable.sessionNoteId);
   conds.push(matchOr);
-  const rows: Array<{ id: number; startTime: string | null; sessionNoteId: number | null }> =
-    await tx
-      .select({
-        id: physioAppointmentsTable.id,
-        startTime: physioAppointmentsTable.startTime,
-        sessionNoteId: physioAppointmentsTable.sessionNoteId,
-      })
-      .from(physioAppointmentsTable)
-      .where(and(...conds))
-      .orderBy(asc(physioAppointmentsTable.startTime));
-  if (rows.length === 0) return { appointmentId: null, lateByMinutes: null };
+  const rows: Array<{
+    id: number;
+    startTime: string | null;
+    sessionNoteId: number | null;
+    physioId: number | null;
+  }> = await tx
+    .select({
+      id: physioAppointmentsTable.id,
+      startTime: physioAppointmentsTable.startTime,
+      sessionNoteId: physioAppointmentsTable.sessionNoteId,
+      physioId: physioAppointmentsTable.physioId,
+    })
+    .from(physioAppointmentsTable)
+    .where(and(...conds))
+    .orderBy(asc(physioAppointmentsTable.startTime));
+  if (rows.length === 0) {
+    return { appointmentId: null, lateByMinutes: null, physioId: null, startTime: null };
+  }
   // Prefer the row already linked to this session note; otherwise use
   // the earliest scheduled time (which is what the caller almost
   // certainly was checking in for when they only filled in a date).
@@ -148,15 +171,116 @@ async function deriveAppointmentLateness(
   const startSec = timeToSeconds(appt.startTime);
   const sessionSec = timeToSeconds(args.sessionTime);
   if (startSec == null || sessionSec == null) {
-    return { appointmentId: appt.id, lateByMinutes: null };
+    return {
+      appointmentId: appt.id,
+      lateByMinutes: null,
+      physioId: appt.physioId,
+      startTime: appt.startTime,
+    };
   }
   const settings = await getPhysioSettings(args.orgId);
   const grace = Math.max(0, settings.physioGracePeriodMinutes);
   const lateBy = Math.floor((sessionSec - startSec) / 60);
   if (lateBy > grace) {
-    return { appointmentId: appt.id, lateByMinutes: lateBy };
+    return {
+      appointmentId: appt.id,
+      lateByMinutes: lateBy,
+      physioId: appt.physioId,
+      startTime: appt.startTime,
+    };
   }
-  return { appointmentId: appt.id, lateByMinutes: null };
+  return {
+    appointmentId: appt.id,
+    lateByMinutes: null,
+    physioId: appt.physioId,
+    startTime: appt.startTime,
+  };
+}
+
+/**
+ * Task #1126 — fire a `physio_late_arrival` event to the assigned
+ * therapist (in-app + WhatsApp via the dispatcher) when the
+ * auto-promote `present → late` triggers. Gated by
+ * `physioLateArrivalNotifyEnabled` so admins can silence the nudge
+ * from Physio Settings without changing code.
+ *
+ * Patient-facing comms infra (the same dispatcher VC uses) reads the
+ * `payload` blob to render `Reason: …` after the intro line, so we
+ * pack the patient name, scheduled time, and minutes-late into a
+ * single human-readable detail. The recipient (`physioId`) falls back
+ * to the session note's `physioId` when the appointment doesn't have
+ * one — the typical case for a walk-in with a scheduled slot but no
+ * named therapist yet.
+ *
+ * Awaited (not fire-and-forget) so the audit row is persisted before
+ * the HTTP response returns — that's what callers/tests expect when
+ * they read `physio_notifications_log` right after the 2xx. The whole
+ * call is still wrapped in try/catch so a comms outage cannot block a
+ * clinical write; the dispatcher itself swallows provider failures
+ * after the audit row is recorded with a `failed` status.
+ */
+async function maybeNotifyLateArrival(args: {
+  orgId: number;
+  episodeId: number | null;
+  appointmentId: number;
+  patientId: number;
+  physioId: number | null;
+  scheduledStartTime: string | null;
+  sessionTime: string | null;
+  lateByMinutes: number;
+}): Promise<void> {
+  try {
+    const settings = await getPhysioSettings(args.orgId);
+    if (!settings.physioLateArrivalNotifyEnabled) return;
+    if (args.physioId == null) {
+      // No therapist to notify — the appointment doesn't have one
+      // yet. Skipping silently keeps the audit log honest (no row
+      // claiming we tried to notify "?").
+      return;
+    }
+    const [pat] = await db
+      .select({
+        firstName: patientsTable.firstName,
+        lastName: patientsTable.lastName,
+      })
+      .from(patientsTable)
+      .where(eq(patientsTable.id, args.patientId))
+      .limit(1);
+    const patientName = pat
+      ? `${pat.firstName ?? ""} ${pat.lastName ?? ""}`.trim() || `Patient #${args.patientId}`
+      : `Patient #${args.patientId}`;
+    // Trim seconds off the scheduled time so the therapist sees a
+    // clean "09:00" instead of "09:00:00".
+    const scheduled =
+      args.scheduledStartTime != null
+        ? args.scheduledStartTime.slice(0, 5)
+        : "the scheduled slot";
+    const detail =
+      `${patientName} checked in at ${args.sessionTime ?? "now"} ` +
+      `for the ${scheduled} slot — ${args.lateByMinutes} minute(s) late.`;
+    await recordPhysioEvent("physio_late_arrival", {
+      orgId: args.orgId,
+      episodeId: args.episodeId,
+      appointmentId: args.appointmentId,
+      recipientType: "physio",
+      recipientId: args.physioId,
+      message: detail,
+      payload: {
+        detail,
+        patient_id: args.patientId,
+        patient_name: patientName,
+        scheduled_time: scheduled,
+        check_in_time: args.sessionTime ?? null,
+        minutes_late: args.lateByMinutes,
+      },
+    });
+  } catch (e) {
+    // Best-effort — never block the session-note write on a comms
+    // failure. The dispatcher's own audit log surfaces unsent rows
+    // separately for admins to investigate.
+    // eslint-disable-next-line no-console
+    console.warn("[physio/sessions] late-arrival notify failed", e);
+  }
 }
 
 function getOrgId(req: any): number {
@@ -373,15 +497,25 @@ router.post(
         // (cancelled / no_show / late_cancel) since those already tell
         // their own story.
         let finalStatus: AttendanceStatus = parsed.data.attendanceStatus;
+        // Captured outside the auto-promote `if` so the post-commit
+        // late-arrival notify (Task #1126) can fire on the data we
+        // already loaded inside the transaction without re-querying.
+        let lateNotify: {
+          appointmentId: number;
+          physioId: number | null;
+          startTime: string | null;
+          lateByMinutes: number;
+        } | null = null;
         if (ATTENDED_STATUSES.has(finalStatus)) {
-          const { appointmentId, lateByMinutes } = await deriveAppointmentLateness(tx, {
-            orgId: ep.orgId,
-            episodeId: ep.id,
-            patientId: ep.patientId,
-            sessionDate: (inserted as any).sessionDate ?? null,
-            sessionTime: (inserted as any).sessionTime ?? null,
-            sessionNoteId: (inserted as any).id,
-          });
+          const { appointmentId, lateByMinutes, physioId, startTime } =
+            await deriveAppointmentLateness(tx, {
+              orgId: ep.orgId,
+              episodeId: ep.id,
+              patientId: ep.patientId,
+              sessionDate: (inserted as any).sessionDate ?? null,
+              sessionTime: (inserted as any).sessionTime ?? null,
+              sessionNoteId: (inserted as any).id,
+            });
           if (appointmentId != null) {
             // Always link the appointment to the new session note and
             // refresh `late_by_minutes` (NULL if on-time) so the value
@@ -406,6 +540,16 @@ router.post(
                 .where(eq(physioSessionNotesTable.id, (inserted as any).id));
               (inserted as any).attendanceStatus = "late";
               finalStatus = "late";
+              // Therapist falls back to the session note's physioId
+              // when the appointment row has none (walk-in into a
+              // scheduled slot that was created without a named
+              // therapist).
+              lateNotify = {
+                appointmentId,
+                physioId: physioId ?? ((inserted as any).physioId ?? null),
+                startTime,
+                lateByMinutes,
+              };
             }
           }
         }
@@ -419,9 +563,24 @@ router.post(
              WHERE id = ${ep.id} AND org_id = ${ep.orgId}
           `);
         }
-        return inserted;
+        return { inserted, lateNotify };
       });
-      res.status(201).json(result);
+      // Fire the late-arrival nudge AFTER the transaction commits so
+      // a rolled-back create can never leave a ghost notification row
+      // pointing at a non-existent appointment / session.
+      if (result.lateNotify) {
+        await maybeNotifyLateArrival({
+          orgId: ep.orgId,
+          episodeId: ep.id,
+          appointmentId: result.lateNotify.appointmentId,
+          patientId: ep.patientId,
+          physioId: result.lateNotify.physioId,
+          scheduledStartTime: result.lateNotify.startTime,
+          sessionTime: (result.inserted as any).sessionTime ?? null,
+          lateByMinutes: result.lateNotify.lateByMinutes,
+        });
+      }
+      res.status(201).json(result.inserted);
     } catch (err) {
       req.log?.error?.({ err }, "physio session create failed");
       res.status(500).json({ code: "PHYSIO_SESSION_CREATE_FAILED" });
@@ -537,15 +696,27 @@ router.put(
           parsed.data.sessionDate !== undefined ||
           parsed.data.sessionTime !== undefined;
         let finalStatus: AttendanceStatus = effectiveStatus;
+        // Capture the inputs the post-commit late-arrival notify
+        // (Task #1126) needs so we can fire it without a second SELECT.
+        // Only set when this PUT actually flips status `present` →
+        // `late`; pure no-op edits and `late` → `present` corrections
+        // must NOT re-notify.
+        let lateNotify: {
+          appointmentId: number;
+          physioId: number | null;
+          startTime: string | null;
+          lateByMinutes: number;
+        } | null = null;
         if (lateRecomputeRelevant && ATTENDED_STATUSES.has(effectiveStatus)) {
-          const { appointmentId, lateByMinutes } = await deriveAppointmentLateness(tx, {
-            orgId: ep.orgId,
-            episodeId: ep.id,
-            patientId: ep.patientId,
-            sessionDate: effectiveDate,
-            sessionTime: effectiveTime,
-            sessionNoteId: existing.id,
-          });
+          const { appointmentId, lateByMinutes, physioId, startTime } =
+            await deriveAppointmentLateness(tx, {
+              orgId: ep.orgId,
+              episodeId: ep.id,
+              patientId: ep.patientId,
+              sessionDate: effectiveDate,
+              sessionTime: effectiveTime,
+              sessionNoteId: existing.id,
+            });
           if (appointmentId != null) {
             await tx
               .update(physioAppointmentsTable)
@@ -568,6 +739,16 @@ router.put(
             if (lateByMinutes != null && effectiveStatus === "present") {
               patch.attendanceStatus = "late";
               finalStatus = "late";
+              // Only notify when this PUT actually flipped the row
+              // into `late`. The pre-existing-late case is excluded by
+              // the `effectiveStatus === "present"` guard above, so
+              // therapists never get duplicate nudges from a re-save.
+              lateNotify = {
+                appointmentId,
+                physioId,
+                startTime,
+                lateByMinutes,
+              };
             } else if (lateByMinutes == null && effectiveStatus === "late") {
               patch.attendanceStatus = "present";
               finalStatus = "present";
@@ -609,9 +790,26 @@ router.put(
             ),
           )
           .returning();
-        return row;
+        return { row, lateNotify, ep };
       });
-      res.json(result);
+      // Post-commit late-arrival notify (Task #1126). Mirrors the POST
+      // path: fire only after the transaction commits so a rolled-back
+      // edit can never produce a stranded notification row.
+      if (result.lateNotify) {
+        await maybeNotifyLateArrival({
+          orgId: result.ep.orgId,
+          episodeId: result.ep.id,
+          appointmentId: result.lateNotify.appointmentId,
+          patientId: result.ep.patientId,
+          physioId:
+            result.lateNotify.physioId ??
+            ((result.row as any)?.physioId ?? null),
+          scheduledStartTime: result.lateNotify.startTime,
+          sessionTime: (result.row as any)?.sessionTime ?? null,
+          lateByMinutes: result.lateNotify.lateByMinutes,
+        });
+      }
+      res.json(result.row);
     } catch (err: any) {
       const status = err?.status ?? 500;
       const code = err?.code ?? "PHYSIO_SESSION_UPDATE_FAILED";

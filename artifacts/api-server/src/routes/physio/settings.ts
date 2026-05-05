@@ -137,6 +137,12 @@ const updateBody = z
     // Section 12 — operational defaults
     physioDefaultSessionMinutes: z.number().int().min(5).max(240).optional(),
     physioGracePeriodMinutes: z.number().int().min(0).max(120).optional(),
+    // Task #1126 — toggles whether the auto-promote `present → late`
+    // also fires a notification to the assigned therapist. Optional
+    // so the existing settings PUT shape stays backward-compatible;
+    // the column itself defaults to TRUE in the DDL so orgs that
+    // never touch this still get the alert.
+    physioLateArrivalNotifyEnabled: z.boolean().optional(),
     physioProgressReviewWeeks: z.number().int().min(1).max(52).optional(),
     physioSessionRecordingEnabled: z.boolean().optional(),
     physioOutcomeScoreConfig: z

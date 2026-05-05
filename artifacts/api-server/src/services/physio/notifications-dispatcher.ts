@@ -167,6 +167,12 @@ function copyFor(type: PhysioNotificationType): { subject: string; intro: string
         subject: "IPD physio phase approval needed",
         intro: "An IPD rehab phase change is awaiting your approval.",
       };
+    case "physio_late_arrival":
+      return {
+        subject: "Patient running late",
+        intro:
+          "A patient on your schedule has just checked in past the grace window.",
+      };
   }
 }
 

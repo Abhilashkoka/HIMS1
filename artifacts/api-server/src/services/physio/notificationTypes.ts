@@ -64,6 +64,10 @@ export const PHYSIO_NOTIFICATION_TYPES = [
   "physio_plan_consent_required",
   "physio_reschedule_requested",
   "physio_appointment_confirmed",
+  // Task #1126: real-time nudge to the assigned therapist when a
+  // patient's check-in crosses the configured grace window so they
+  // can re-plan the slot instead of finding out at the waiting room.
+  "physio_late_arrival",
 ] as const;
 
 export type PhysioNotificationType = (typeof PHYSIO_NOTIFICATION_TYPES)[number];
@@ -120,6 +124,12 @@ export const PHYSIO_NOTIFICATION_REGISTRY: ReadonlyArray<PhysioNotificationRegis
   { type: "physio_plan_consent_required", channels: ["whatsapp"],          recipient: "patient",    label: "Plan consent required" },
   { type: "physio_reschedule_requested",  channels: ["in_app"],            recipient: "coordinator",label: "Patient asked to reschedule" },
   { type: "physio_appointment_confirmed", channels: ["in_app"],            recipient: "coordinator",label: "Patient confirmed attendance" },
+  // Task #1126: in-app for the assigned therapist plus an optional
+  // WhatsApp ping using the same provider seam other physio comms
+  // already use. The org toggle on settings gates whether this row
+  // is even enqueued — when off, callers don't call recordPhysioEvent
+  // so no audit row is written.
+  { type: "physio_late_arrival",          channels: ["in_app", "whatsapp"], recipient: "physio",     label: "Patient running late" },
 ];
 
 export function isPhysioNotificationType(t: string): t is PhysioNotificationType {
