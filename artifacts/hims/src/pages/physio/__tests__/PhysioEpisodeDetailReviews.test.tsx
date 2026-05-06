@@ -272,6 +272,82 @@ describe("Task #1093 — episode Reviews tab pending banner", () => {
     expect(screen.queryByTestId(/^pending-physio-review-/)).toBeNull();
   });
 
+  // Task #1223 — when the inbox links here with ?reviewId=N (from
+  // the J4 `physio_review_due` notification payload), the matching
+  // pending banner / history row should ring briefly so the
+  // therapist sees what triggered the notification, and an unknown
+  // id should toast instead of silently landing nowhere.
+  describe("?reviewId deep-link highlight", () => {
+    const originalSearch = window.location.search;
+    const originalScroll = (Element.prototype as unknown as { scrollIntoView?: () => void }).scrollIntoView;
+    beforeEach(() => {
+      // jsdom doesn't implement scrollIntoView; the highlight effect
+      // calls it via querySelector — stub it so we don't throw.
+      (Element.prototype as unknown as { scrollIntoView: () => void }).scrollIntoView = () => {};
+    });
+    afterEach(() => {
+      window.history.replaceState({}, "", "/" + originalSearch);
+      if (originalScroll) {
+        (Element.prototype as unknown as { scrollIntoView?: () => void }).scrollIntoView = originalScroll;
+      } else {
+        delete (Element.prototype as unknown as { scrollIntoView?: () => void }).scrollIntoView;
+      }
+    });
+
+    it("rings the matching pending banner when ?reviewId matches", async () => {
+      window.history.replaceState({}, "", "/?reviewId=558");
+      api.listReviews.mockResolvedValue({
+        reviews: [],
+        pending: makeReview({
+          id: 558,
+          reviewStatus: "pending",
+          scheduledDate: "2099-06-15",
+        }),
+      });
+
+      render(<PhysioEpisodeDetail />);
+
+      const banner = await screen.findByTestId("pending-physio-review-558");
+      await waitFor(() => {
+        expect(banner.getAttribute("data-highlighted")).toBe("true");
+      });
+    });
+
+    it("rings the matching history row when ?reviewId points at a completed review", async () => {
+      window.history.replaceState({}, "", "/?reviewId=100");
+      api.listReviews.mockResolvedValue({
+        reviews: [makeReview({ id: 100, reviewStatus: "completed" })],
+        pending: null,
+      });
+
+      render(<PhysioEpisodeDetail />);
+
+      const row = await screen.findByTestId("row-physio-review-100");
+      await waitFor(() => {
+        expect(row.getAttribute("data-highlighted")).toBe("true");
+      });
+    });
+
+    it("toasts and skips the highlight when ?reviewId is unknown", async () => {
+      window.history.replaceState({}, "", "/?reviewId=9999");
+      api.listReviews.mockResolvedValue({
+        reviews: [makeReview({ id: 100, reviewStatus: "completed" })],
+        pending: null,
+      });
+
+      render(<PhysioEpisodeDetail />);
+
+      await screen.findByTestId("row-physio-review-100");
+      await waitFor(() => {
+        expect(toastSpy).toHaveBeenCalledWith(
+          expect.objectContaining({ title: expect.stringMatching(/find that review/i) }),
+        );
+      });
+      const row = screen.getByTestId("row-physio-review-100");
+      expect(row.getAttribute("data-highlighted")).toBeNull();
+    });
+  });
+
   it("visually distinguishes the completed history rows with a Completed badge", async () => {
     api.listReviews.mockResolvedValue({
       reviews: [makeReview({ id: 100, reviewStatus: "completed" })],

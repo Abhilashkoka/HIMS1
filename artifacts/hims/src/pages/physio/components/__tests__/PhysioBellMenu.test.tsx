@@ -172,9 +172,12 @@ describe("Task #1207: <PhysioBellMenu />", () => {
 
     const reviewRow = screen.getByTestId("row-physio-bell-inbox-42");
     expect(reviewRow.textContent).toContain("Progress review due");
+    // Task #1223 — `physio_review_due` rows now deep-link to the
+    // Reviews tab so the matching banner / row can ring on arrival.
+    // When no `reviewId` is in the payload we still force the tab.
     const reviewLink = screen.getByTestId("link-physio-bell-inbox-42");
     expect(reviewLink.closest("a[href]")?.getAttribute("href")).toBe(
-      "/physio/episodes/5001",
+      "/physio/episodes/5001?tab=reviews",
     );
   });
 

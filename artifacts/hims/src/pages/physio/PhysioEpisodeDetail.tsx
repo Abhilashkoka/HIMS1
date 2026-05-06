@@ -18,7 +18,7 @@
  * live behind their own pages and will plug into the JSONB columns
  * exposed here.
  */
-import { useEffect, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { useParams, useLocation } from "wouter";
 import { Activity, ArrowLeft, BellOff, CalendarPlus, ExternalLink, FileSignature, FileText, Plus } from "lucide-react";
 import {
@@ -85,11 +85,28 @@ export function resolveInitialTab(search: string): PhysioEpisodeTab {
     ) {
       return candidate as PhysioEpisodeTab;
     }
+    // Task #1223 — when the inbox links here without an explicit
+    // `?tab=` but DOES carry a highlight target, jump to the tab that
+    // owns the target so the auto-scroll has something to land on.
+    if (params.get("reviewId")) return "reviews";
+    if (params.get("soapDraftId")) return "sessions";
   } catch {
     // URLSearchParams is forgiving, but defensively fall through to
     // the default tab if anything throws.
   }
   return "overview";
+}
+
+function parsePositiveIntParam(search: string, key: string): number | null {
+  try {
+    const raw = new URLSearchParams(search ?? "").get(key);
+    if (!raw) return null;
+    const n = Number(raw);
+    if (!Number.isFinite(n) || n <= 0) return null;
+    return Math.trunc(n);
+  } catch {
+    return null;
+  }
 }
 
 export default function PhysioEpisodeDetail() {
@@ -109,6 +126,17 @@ export default function PhysioEpisodeDetail() {
   const [activeTab, setActiveTab] = useState<PhysioEpisodeTab>(() =>
     resolveInitialTab(typeof window !== "undefined" ? window.location.search : ""),
   );
+  // Task #1223 — read the inbox deep-link highlight ids once on mount.
+  // We snapshot here (not via wouter's `useSearch`) so the hand-off
+  // mirrors the existing `?tab=` resolution and a manual click on
+  // another tab below doesn't re-trigger the highlight.
+  const initialHighlights = useMemo(() => {
+    const search = typeof window !== "undefined" ? window.location.search : "";
+    return {
+      reviewId: parsePositiveIntParam(search, "reviewId"),
+      soapDraftId: parsePositiveIntParam(search, "soapDraftId"),
+    };
+  }, []);
 
   const reload = async () => {
     setLoading(true);
@@ -277,10 +305,14 @@ export default function PhysioEpisodeDetail() {
           <PlanTab episodeId={id} />
         </TabsContent>
         <TabsContent value="sessions">
-          <SessionsTab episodeId={id} onChange={() => void reload()} />
+          <SessionsTab
+            episodeId={id}
+            onChange={() => void reload()}
+            highlightSessionId={initialHighlights.soapDraftId}
+          />
         </TabsContent>
         <TabsContent value="reviews">
-          <ReviewsTab episodeId={id} />
+          <ReviewsTab episodeId={id} highlightReviewId={initialHighlights.reviewId} />
         </TabsContent>
         <TabsContent value="hep">
           <HepTab episodeId={id} />
@@ -491,11 +523,31 @@ function PlanTab({ episodeId }: { episodeId: number }) {
 }
 
 // ─── Phase 4: Sessions tab ───────────────────────────────────────
-function SessionsTab({ episodeId }: { episodeId: number; onChange: () => void }) {
+function SessionsTab({
+  episodeId,
+  highlightSessionId,
+}: {
+  episodeId: number;
+  onChange: () => void;
+  highlightSessionId?: number | null;
+}) {
   const { toast } = useToast();
   const [, setLocation] = useLocation();
   const [rows, setRows] = useState<PhysioSession[]>([]);
   const [loading, setLoading] = useState(true);
+  // Task #1223 — locally-mirrored highlight so we can clear it after
+  // the fade window without mutating the parent's URL-derived prop.
+  const [highlight, setHighlight] = useState<number | null>(
+    highlightSessionId ?? null,
+  );
+  const lastResolvedRef = useRef<number | null>(null);
+
+  useEffect(() => {
+    if (highlightSessionId == null) return;
+    if (lastResolvedRef.current === highlightSessionId) return;
+    lastResolvedRef.current = highlightSessionId;
+    setHighlight(highlightSessionId);
+  }, [highlightSessionId]);
 
   const reload = async () => {
     setLoading(true);
@@ -509,6 +561,41 @@ function SessionsTab({ episodeId }: { episodeId: number; onChange: () => void })
     }
   };
   useEffect(() => { void reload(); /* eslint-disable-next-line */ }, [episodeId]);
+
+  // Task #1223 — once the rows are loaded, scroll the highlighted
+  // entry into view and let the ring fade after a couple of seconds.
+  // An unknown / archived id falls back to a brief toast so a stale
+  // notification never strands the therapist on a tab they didn't
+  // mean to open.
+  useEffect(() => {
+    if (highlight == null) return;
+    if (loading) return;
+    const found = rows.some((r) => r.id === highlight);
+    if (!found) {
+      toast({
+        title: "Couldn't find that SOAP draft",
+        description: "It may have been signed or removed.",
+      });
+      setHighlight(null);
+      return;
+    }
+    const scrollTimer = window.setTimeout(() => {
+      const el = document.querySelector<HTMLElement>(
+        `[data-testid="timeline-entry-${highlight}"]`,
+      );
+      if (!el) return;
+      try {
+        el.scrollIntoView({ behavior: "smooth", block: "center" });
+      } catch {
+        el.scrollIntoView();
+      }
+    }, 0);
+    const clearTimer = window.setTimeout(() => setHighlight(null), 2500);
+    return () => {
+      window.clearTimeout(scrollTimer);
+      window.clearTimeout(clearTimer);
+    };
+  }, [highlight, loading, rows, toast]);
 
   return (
     <div className="space-y-3">
@@ -525,6 +612,7 @@ function SessionsTab({ episodeId }: { episodeId: number; onChange: () => void })
         <SessionTimeline
           sessions={rows}
           onSessionClick={(id) => setLocation(`/physio/episodes/${episodeId}/session/${id}`)}
+          highlightSessionId={highlight}
         />
       )}
     </div>
@@ -538,7 +626,13 @@ function SessionsTab({ episodeId }: { episodeId: number; onChange: () => void })
 // surfaced inline on the pending banner. Email CTAs deep-link here
 // with `?tab=reviews&snooze=N`; we honour that exactly once on first
 // render so a single click from the inbox parks the reminder.
-function ReviewsTab({ episodeId }: { episodeId: number }) {
+function ReviewsTab({
+  episodeId,
+  highlightReviewId,
+}: {
+  episodeId: number;
+  highlightReviewId?: number | null;
+}) {
   const { toast } = useToast();
   const [, setLocation] = useLocation();
   const [rows, setRows] = useState<PhysioProgressReview[]>([]);
@@ -550,6 +644,19 @@ function ReviewsTab({ episodeId }: { episodeId: number }) {
     snoozedUntil: string;
   } | null>(null);
   const [snoozing, setSnoozing] = useState<number | null>(null);
+  // Task #1223 — locally-mirrored highlight so we can clear it after
+  // the fade window without mutating the parent's URL-derived prop.
+  const [highlight, setHighlight] = useState<number | null>(
+    highlightReviewId ?? null,
+  );
+  const lastResolvedRef = useRef<number | null>(null);
+
+  useEffect(() => {
+    if (highlightReviewId == null) return;
+    if (lastResolvedRef.current === highlightReviewId) return;
+    lastResolvedRef.current = highlightReviewId;
+    setHighlight(highlightReviewId);
+  }, [highlightReviewId]);
 
   const reload = async () => {
     setLoading(true);
@@ -608,6 +715,45 @@ function ReviewsTab({ episodeId }: { episodeId: number }) {
       .finally(() => setSnoozing(null));
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [loading, episodeId]);
+
+  // Task #1223 — once the rows + pending banner are loaded, scroll
+  // the highlighted review into view and let the ring fade after a
+  // couple of seconds. The pending banner uses
+  // `pending-physio-review-${id}` and history rows use
+  // `row-physio-review-${id}` — match either. An unknown id (already
+  // signed, archived, or otherwise gone) toasts and clears so a stale
+  // notification never strands the therapist on a dead link.
+  useEffect(() => {
+    if (highlight == null) return;
+    if (loading) return;
+    const isPending = pending?.id === highlight;
+    const isRow = rows.some((r) => r.id === highlight);
+    if (!isPending && !isRow) {
+      toast({
+        title: "Couldn't find that review",
+        description: "It may have been completed or removed.",
+      });
+      setHighlight(null);
+      return;
+    }
+    const scrollTimer = window.setTimeout(() => {
+      const selector = isPending
+        ? `[data-testid="pending-physio-review-${highlight}"]`
+        : `[data-testid="row-physio-review-${highlight}"]`;
+      const el = document.querySelector<HTMLElement>(selector);
+      if (!el) return;
+      try {
+        el.scrollIntoView({ behavior: "smooth", block: "center" });
+      } catch {
+        el.scrollIntoView();
+      }
+    }, 0);
+    const clearTimer = window.setTimeout(() => setHighlight(null), 2500);
+    return () => {
+      window.clearTimeout(scrollTimer);
+      window.clearTimeout(clearTimer);
+    };
+  }, [highlight, loading, pending, rows, toast]);
 
   const reschedule = async () => {
     if (!pending || !editingDate || editingDate === pending.scheduledDate) return;
@@ -683,12 +829,15 @@ function ReviewsTab({ episodeId }: { episodeId: number }) {
         <>
           {pending && (
             <div
-              className={`rounded-md border-l-4 p-3 text-sm ${
+              className={`rounded-md border-l-4 p-3 text-sm transition-colors ${
                 isOverdue
                   ? "border-l-red-500 bg-red-50 dark:bg-red-950/20"
                   : "border-l-amber-500 bg-amber-50 dark:bg-amber-950/20"
-              } border border-border`}
+              } border border-border ${
+                highlight === pending.id ? "ring-2 ring-amber-400" : ""
+              }`}
               data-testid={`pending-physio-review-${pending.id}`}
+              data-highlighted={highlight === pending.id ? "true" : undefined}
             >
               <div className="flex items-center justify-between gap-2 flex-wrap">
                 <div className="flex items-center gap-2 flex-wrap">
@@ -803,9 +952,12 @@ function ReviewsTab({ episodeId }: { episodeId: number }) {
               {rows.map((r) => (
                 <div
                   key={r.id}
-                  className="rounded-md border bg-card p-3 text-sm cursor-pointer hover:border-primary/40 transition-colors"
+                  className={`rounded-md border bg-card p-3 text-sm cursor-pointer hover:border-primary/40 transition-colors ${
+                    highlight === r.id ? "ring-2 ring-amber-400 bg-amber-100/70" : ""
+                  }`}
                   onClick={() => setLocation(`/physio/episodes/${episodeId}/progress/${r.id}`)}
                   data-testid={`row-physio-review-${r.id}`}
+                  data-highlighted={highlight === r.id ? "true" : undefined}
                 >
                   <div className="flex items-center justify-between">
                     <div className="flex items-center gap-2 flex-wrap">

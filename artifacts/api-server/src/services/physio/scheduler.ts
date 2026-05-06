@@ -690,7 +690,11 @@ async function runReviewDueCheck(orgId: number): Promise<void> {
         detail,
         daysOverdue,
         episodeNumber: episodeLabel,
-        link: buildPhysioEpisodeReviewsUrl(row.episodeId),
+        // Task #1223 — surface the pending review's id so the inbox
+        // can deep-link straight to that row inside the Progress tab
+        // (mirrors the appointmentId hop used by `physio_late_arrival`).
+        reviewId: row.id,
+        link: buildPhysioEpisodeReviewsUrl(row.episodeId, { reviewId: row.id }),
         snoozeLinks,
       },
     });
@@ -741,7 +745,7 @@ async function alreadyReviewDueToday(
  */
 export function buildPhysioEpisodeReviewsUrl(
   episodeId: number,
-  opts?: { snoozeDays?: number },
+  opts?: { snoozeDays?: number; reviewId?: number | null },
 ): string {
   const base =
     process.env["PUBLIC_BASE_URL"] ||
@@ -756,7 +760,14 @@ export function buildPhysioEpisodeReviewsUrl(
     opts?.snoozeDays && Number.isFinite(opts.snoozeDays) && opts.snoozeDays > 0
       ? `&snooze=${Math.trunc(opts.snoozeDays)}`
       : "";
-  const path = `/physio/episodes/${episodeId}?tab=reviews${snoozePart}`;
+  // Task #1223 — when we know the pending review's id, append it so
+  // PhysioEpisodeDetail can scroll/ring the matching banner instead
+  // of just dropping the user on the tab.
+  const reviewPart =
+    opts?.reviewId != null && Number.isFinite(opts.reviewId) && opts.reviewId > 0
+      ? `&reviewId=${Math.trunc(opts.reviewId)}`
+      : "";
+  const path = `/physio/episodes/${episodeId}?tab=reviews${snoozePart}${reviewPart}`;
   if (base) {
     const trimmed = base.replace(/\/+$/, "");
     return `${trimmed}${path}`;

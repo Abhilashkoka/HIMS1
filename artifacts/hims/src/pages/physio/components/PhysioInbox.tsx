@@ -146,6 +146,20 @@ export function inboxRowLabel(type: string): string {
   }
 }
 
+function pickPositiveInt(
+  payload: Record<string, unknown> | null,
+  key: string,
+): number | null {
+  if (!payload) return null;
+  const v = payload[key];
+  if (typeof v === "number" && Number.isFinite(v) && v > 0) return Math.trunc(v);
+  if (typeof v === "string") {
+    const n = Number(v);
+    if (Number.isFinite(n) && n > 0) return Math.trunc(n);
+  }
+  return null;
+}
+
 export function inboxRowLink(row: PhysioInboxRow): string {
   // `physio_late_arrival` rows always carry an `appointmentId` and
   // refer to today's schedule slot — so the schedule view (with the
@@ -158,7 +172,30 @@ export function inboxRowLink(row: PhysioInboxRow): string {
     }
     return "/physio/schedule";
   }
-  if (row.episodeId != null) return `/physio/episodes/${row.episodeId}`;
+  if (row.episodeId != null) {
+    // Task #1223 — for non-late inbox rows, pre-select the relevant
+    // tab and (when the dispatcher embedded the target id in the
+    // payload) tell PhysioEpisodeDetail which review/SOAP draft to
+    // scroll + ring on arrival. Mirrors the appointmentId hop used by
+    // the schedule deep-link.
+    const params = new URLSearchParams();
+    if (row.notificationType === "physio_review_due") {
+      params.set("tab", "reviews");
+      const reviewId = pickPositiveInt(row.payload, "reviewId");
+      if (reviewId != null) params.set("reviewId", String(reviewId));
+    } else if (row.notificationType === "physio_ai_soap_ready") {
+      params.set("tab", "sessions");
+      // The dispatcher writes the source session id into the payload —
+      // we accept either `soapDraftId` or the more conventional
+      // `sessionId` so older rows still land on the right tab.
+      const draftId =
+        pickPositiveInt(row.payload, "soapDraftId") ??
+        pickPositiveInt(row.payload, "sessionId");
+      if (draftId != null) params.set("soapDraftId", String(draftId));
+    }
+    const qs = params.toString();
+    return `/physio/episodes/${row.episodeId}${qs ? `?${qs}` : ""}`;
+  }
   if (row.appointmentId != null) {
     return `/physio/schedule?appointmentId=${row.appointmentId}`;
   }

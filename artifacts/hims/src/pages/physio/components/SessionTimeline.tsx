@@ -6,6 +6,11 @@ import { ProgressStatusBadge } from "./ProgressStatusBadge";
 export interface SessionTimelineProps {
   sessions: PhysioSession[];
   onSessionClick?: (sessionId: number) => void;
+  // Task #1223 — when a `physio_ai_soap_ready` inbox row is opened,
+  // PhysioEpisodeDetail forwards the matching session id here so we
+  // can ring the corresponding entry. Cleared by the parent after a
+  // brief fade so the highlight is transient.
+  highlightSessionId?: number | null;
 }
 
 function AttendanceBadge({ status }: { status: string }) {
@@ -28,16 +33,25 @@ function TimelineEntry({
   session,
   isLast,
   onSessionClick,
+  highlighted = false,
 }: {
   session: PhysioSession;
   isLast: boolean;
   onSessionClick?: (id: number) => void;
+  highlighted?: boolean;
 }) {
   const [expanded, setExpanded] = useState(false);
   const isSigned = session.signedAt != null;
 
   return (
-    <div className="flex gap-3" data-testid={`timeline-entry-${session.id}`}>
+    <div
+      className={
+        "flex gap-3 rounded-md transition-colors " +
+        (highlighted ? "ring-2 ring-amber-400 bg-amber-100/70 px-2 py-1" : "")
+      }
+      data-testid={`timeline-entry-${session.id}`}
+      data-highlighted={highlighted ? "true" : undefined}
+    >
       <div className="flex flex-col items-center">
         <div
           className={`w-8 h-8 rounded-full flex items-center justify-center text-xs font-medium border-2 ${
@@ -122,7 +136,7 @@ function TimelineEntry({
   );
 }
 
-export function SessionTimeline({ sessions, onSessionClick }: SessionTimelineProps) {
+export function SessionTimeline({ sessions, onSessionClick, highlightSessionId = null }: SessionTimelineProps) {
   const sorted = [...sessions].sort((a, b) => {
     const dateA = a.sessionDate || "";
     const dateB = b.sessionDate || "";
@@ -146,6 +160,7 @@ export function SessionTimeline({ sessions, onSessionClick }: SessionTimelinePro
           session={s}
           isLast={idx === sorted.length - 1}
           onSessionClick={onSessionClick}
+          highlighted={highlightSessionId === s.id}
         />
       ))}
     </div>
