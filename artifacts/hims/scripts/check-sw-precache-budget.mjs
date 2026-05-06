@@ -70,7 +70,13 @@ import {
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const ROOT = resolve(__dirname, "..");
-const DIST = resolve(ROOT, "dist", "public");
+// `SW_PRECACHE_DIST_DIR` is a test-only override so the soft-warn /
+// hard-fail unit tests can point the script at a synthetic dist tree
+// without having to run a full Vite build. Production builds leave
+// this unset and use the real `dist/public/` from the Vite output.
+const DIST = process.env.SW_PRECACHE_DIST_DIR
+  ? resolve(process.env.SW_PRECACHE_DIST_DIR)
+  : resolve(ROOT, "dist", "public");
 
 // 1.5 MB raw / 500 KB gzipped — generous headroom over the
 // ~1016 KiB raw / ~310 KiB gzipped measured at the time this script
@@ -87,9 +93,20 @@ const DIST = resolve(ROOT, "dist", "public");
 // ~1228.8 KB raw / 400 KB gzipped). Move this in lockstep with the
 // hard budget below; the same matching note next to `globPatterns`
 // in `artifacts/hims/vite.config.ts` calls out both numbers.
-const RAW_BUDGET_BYTES = 1536 * 1024;
-const GZIP_BUDGET_BYTES = 500 * 1024;
-const SOFT_WARN_RATIO = 0.8;
+// `SW_PRECACHE_RAW_BUDGET_BYTES` / `SW_PRECACHE_GZIP_BUDGET_BYTES` /
+// `SW_PRECACHE_SOFT_WARN_RATIO` are test-only overrides so the unit
+// tests can drive the under-soft / soft-warn / hard-fail branches
+// against a tiny synthetic dist tree without having to assemble
+// >1.2 MB of fixture bytes. Production builds leave them unset.
+function envNumber(name, fallback) {
+  const raw = process.env[name];
+  if (raw === undefined || raw === "") return fallback;
+  const n = Number(raw);
+  return Number.isFinite(n) ? n : fallback;
+}
+const RAW_BUDGET_BYTES = envNumber("SW_PRECACHE_RAW_BUDGET_BYTES", 1536 * 1024);
+const GZIP_BUDGET_BYTES = envNumber("SW_PRECACHE_GZIP_BUDGET_BYTES", 500 * 1024);
+const SOFT_WARN_RATIO = envNumber("SW_PRECACHE_SOFT_WARN_RATIO", 0.8);
 
 // Mirror of the `globPatterns` array in `artifacts/hims/vite.config.ts`
 // (`VitePWA({ injectManifest: { globPatterns } })`). Keep these two
