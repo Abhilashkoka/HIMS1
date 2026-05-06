@@ -126,6 +126,8 @@ const SW_PRECACHE_GLOBS = [
   "assets/radix-vendor-*.js",
   "assets/icons-vendor-*.js",
   "assets/style-utils-vendor-*.js",
+  "assets/i18n-vendor-*.js",
+  "assets/jspdf-vendor-*.js",
   "assets/portal-*.js",
 ];
 

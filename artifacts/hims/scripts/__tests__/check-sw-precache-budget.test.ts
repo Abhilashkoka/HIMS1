@@ -31,6 +31,8 @@ const FIXTURE_FILES: ReadonlyArray<{ rel: string; size: number }> = [
   { rel: "assets/radix-vendor-abc123.js", size: 4 * 1024 },
   { rel: "assets/icons-vendor-abc123.js", size: 4 * 1024 },
   { rel: "assets/style-utils-vendor-abc123.js", size: 4 * 1024 },
+  { rel: "assets/i18n-vendor-abc123.js", size: 4 * 1024 },
+  { rel: "assets/jspdf-vendor-abc123.js", size: 4 * 1024 },
   { rel: "assets/portal-physio-abc123.js", size: 4 * 1024 },
 ];
 
