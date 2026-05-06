@@ -212,6 +212,72 @@ describe("Task #1208: <PhysioSchedule /> — deep link highlight", () => {
     expect(dayInput.value).toBe(TODAY);
   });
 
+  it("shows a 'Jump to today' button after deep-linking to a past day and snaps back when clicked", async () => {
+    // Task #1224 — picking up the deep-link to a past appointment
+    // (e.g. a late-arrival notification opened the next morning)
+    // should surface a one-tap way back to today's schedule. The
+    // button must NOT appear when the picker is already on today.
+    const PAST = (() => {
+      const d = new Date();
+      d.setUTCDate(d.getUTCDate() - 7);
+      return d.toISOString().slice(0, 10);
+    })();
+    api.getAppointment.mockResolvedValue(
+      appt({ id: 88, appointmentDate: PAST, startTime: "09:00:00" }),
+    );
+    api.listAppointments.mockImplementation(async (params: Record<string, string>) => {
+      if (params.from === PAST && params.to === PAST) {
+        return {
+          appointments: [appt({ id: 88, appointmentDate: PAST, startTime: "09:00:00" })],
+          limit: 500,
+          offset: 0,
+        };
+      }
+      return { appointments: [], limit: 500, offset: 0 };
+    });
+
+    searchHolder.value = "appointmentId=88";
+    const { default: userEvent } = await import("@testing-library/user-event");
+    const user = userEvent.setup();
+    render(<PhysioSchedule />);
+
+    // Wait until the deep-link jump has flipped the day picker.
+    await waitFor(() => {
+      const dayInput = screen.getByTestId(
+        "input-physio-schedule-day",
+      ) as HTMLInputElement;
+      expect(dayInput.value).toBe(PAST);
+    });
+
+    const jump = screen.getByTestId("button-physio-schedule-jump-today");
+    expect(jump).toBeTruthy();
+
+    await user.click(jump);
+
+    await waitFor(() => {
+      const dayInput = screen.getByTestId(
+        "input-physio-schedule-day",
+      ) as HTMLInputElement;
+      expect(dayInput.value).toBe(TODAY);
+    });
+
+    // Once we're back on today, the button hides itself.
+    expect(
+      screen.queryByTestId("button-physio-schedule-jump-today"),
+    ).toBeNull();
+  });
+
+  it("does not render 'Jump to today' on the default (today) view", async () => {
+    render(<PhysioSchedule />);
+    // Wait for the initial load so the day picker has settled.
+    await waitFor(() => {
+      expect(api.listAppointments).toHaveBeenCalled();
+    });
+    expect(
+      screen.queryByTestId("button-physio-schedule-jump-today"),
+    ).toBeNull();
+  });
+
   it("falls back to today with a toast when the appointment is cancelled", async () => {
     api.getAppointment.mockResolvedValue(
       appt({

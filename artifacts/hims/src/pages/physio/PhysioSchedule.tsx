@@ -506,6 +506,21 @@ export default function PhysioSchedule() {
           data-testid="input-physio-schedule-day"
           className="w-44"
         />
+        {/* Task #1224 — after a notification deep-link drops the
+            therapist on a past (or future) day, give them a one-tap
+            way back to today instead of forcing them to fiddle with
+            the date picker. Hidden when already on today so it
+            doesn't add noise to the normal flow. */}
+        {day !== today && (
+          <Button
+            variant="outline"
+            size="sm"
+            onClick={() => setDay(today)}
+            data-testid="button-physio-schedule-jump-today"
+          >
+            <CalendarDays className="h-4 w-4 mr-1" /> Jump to today
+          </Button>
+        )}
         <Select value={statusFilter} onValueChange={(v) => setStatusFilter(v as any)}>
           <SelectTrigger className="w-44" data-testid="select-physio-schedule-status">
             <SelectValue placeholder="Status" />
