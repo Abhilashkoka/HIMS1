@@ -351,3 +351,15 @@ export function useAuth() {
   if (!ctx) throw new Error("useAuth must be used within AuthProvider");
   return ctx;
 }
+
+/**
+ * Soft variant of `useAuth` that returns `null` instead of throwing
+ * when the consumer is rendered outside an `<AuthProvider>` (typical
+ * in unit tests that mount a single page in isolation). Use this for
+ * non-essential UI that should degrade to a sensible default rather
+ * than blow up the whole render — e.g. an RBAC-gated picker that
+ * hides itself when the auth state is unknown.
+ */
+export function useOptionalAuth(): AuthContextType | null {
+  return useContext(AuthContext);
+}

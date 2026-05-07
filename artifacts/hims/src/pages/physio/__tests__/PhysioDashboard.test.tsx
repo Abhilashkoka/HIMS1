@@ -23,6 +23,24 @@ vi.mock("../components/PhysioSubNav", () => ({
   PhysioSubNav: () => <div data-testid="stub-physio-sub-nav" />,
 }));
 
+// Task #1172 — the overdue-reviews caseload picker is gated on the
+// caller's role via `useOptionalAuth`. Stubbing the hook here lets
+// individual tests pretend the page is being rendered for a manager
+// (which surfaces the picker) or a rank-and-file physiotherapist
+// (which keeps the picker hidden, the pre-1172 behaviour). Tests
+// that don't override the mock fall through to `null` (no auth
+// context), matching the legacy assumption.
+const { authMock } = vi.hoisted(() => ({
+  authMock: { current: null as null | { user: { id: number; role: string } } },
+}));
+vi.mock("@/contexts/AuthContext", () => ({
+  useOptionalAuth: () => authMock.current,
+  useAuth: () => {
+    if (!authMock.current) throw new Error("useAuth must be used within AuthProvider");
+    return authMock.current;
+  },
+}));
+
 const { api } = vi.hoisted(() => ({
   api: {
     queueReferrals: vi.fn(),
@@ -87,6 +105,7 @@ function appt(overrides: Partial<{
 }
 
 beforeEach(() => {
+  authMock.current = null;
   for (const fn of Object.values(api)) fn.mockReset();
   api.queueReferrals.mockResolvedValue({ referrals: [] });
   api.reportSummary.mockResolvedValue(SUMMARY);
@@ -659,5 +678,169 @@ describe("Task #1158: <PhysioDashboard /> — overdue reviews caseload card", ()
     // And the rest of the dashboard (referrals card, KPI tiles)
     // continues to mount.
     expect(screen.getByTestId("kpi-physio-dashboard-attendance")).toBeInTheDocument();
+  });
+});
+
+describe("Task #1172: <PhysioDashboard /> — overdue reviews caseload picker", () => {
+  it("hides the picker for non-manager roles (regular physiotherapist)", async () => {
+    authMock.current = { user: { id: 7, role: "physiotherapist" } };
+    render(<PhysioDashboard />);
+
+    // The card itself still renders (the physio's own caseload), but
+    // there is no caseload picker — the dropdown is gated to manager
+    // roles only so a rank-and-file clinician cannot peek at someone
+    // else's queue.
+    await screen.findByTestId("card-physio-dashboard-overdue-reviews");
+    expect(
+      screen.queryByTestId("select-physio-dashboard-overdue-reviews-physio"),
+    ).toBeNull();
+
+    // Initial fetch still defaults to the caller's own caseload.
+    expect(api.listOverdueReviews).toHaveBeenCalledWith("me");
+  });
+
+  it("shows the picker for branch_admin and lets them switch to the whole team / a specific physio", async () => {
+    authMock.current = { user: { id: 99, role: "branch_admin" } };
+    api.listOverdueReviews.mockResolvedValueOnce({
+      reviews: [],
+      count: 0,
+      physioId: 99,
+    });
+
+    render(<PhysioDashboard />);
+    const picker = (await screen.findByTestId(
+      "select-physio-dashboard-overdue-reviews-physio",
+    )) as HTMLSelectElement;
+    expect(picker.value).toBe("me");
+
+    // Flip to "Whole team" — should re-fire the API with "all" and
+    // surface the rows that come back, including a per-physio entry
+    // derived from the result set.
+    api.listOverdueReviews.mockResolvedValueOnce({
+      reviews: [
+        {
+          id: 1,
+          orgId: 1,
+          episodeId: 5001,
+          patientId: 701,
+          scheduledDate: "2026-04-28",
+          daysOverdue: 9,
+          primaryPhysioId: 7,
+          episodeNumber: "EP-0001",
+          branchId: null,
+          patientFirstName: "Asha",
+          patientLastName: "Verma",
+        },
+        {
+          id: 2,
+          orgId: 1,
+          episodeId: 5002,
+          patientId: 702,
+          scheduledDate: "2026-04-30",
+          daysOverdue: 7,
+          primaryPhysioId: 8,
+          episodeNumber: "EP-0002",
+          branchId: null,
+          patientFirstName: null,
+          patientLastName: null,
+        },
+      ],
+      count: 2,
+      physioId: null,
+    });
+    fireEvent.change(picker, { target: { value: "all" } });
+
+    await waitFor(() => {
+      expect(api.listOverdueReviews).toHaveBeenLastCalledWith("all");
+    });
+    await waitFor(() => {
+      expect(
+        screen.getByTestId("text-physio-dashboard-overdue-reviews-count").textContent,
+      ).toContain("across the team");
+    });
+
+    // The dropdown is now hydrated with per-physio options derived
+    // from the `physioId=all` result.
+    const refetchedPicker = screen.getByTestId(
+      "select-physio-dashboard-overdue-reviews-physio",
+    ) as HTMLSelectElement;
+    const optionValues = Array.from(refetchedPicker.options).map((o) => o.value);
+    expect(optionValues).toEqual(expect.arrayContaining(["me", "all", "7", "8"]));
+
+    // Drilling into a specific physio re-fires the API with the
+    // numeric id (not the string), which is the contract
+    // `listOverdueReviews` expects.
+    api.listOverdueReviews.mockResolvedValueOnce({
+      reviews: [],
+      count: 0,
+      physioId: 8,
+    });
+    fireEvent.change(refetchedPicker, { target: { value: "8" } });
+    await waitFor(() => {
+      expect(api.listOverdueReviews).toHaveBeenLastCalledWith(8);
+    });
+  });
+
+  it("re-fetches when a manager flips back to 'My caseload' after viewing the team", async () => {
+    // Regression for the first attempt at this task: switching back to
+    // "me" must replace the stale team rows with the caller's own
+    // caseload, not silently leave the previous "all" data on screen
+    // under the "My caseload" label.
+    authMock.current = { user: { id: 99, role: "branch_admin" } };
+    api.listOverdueReviews.mockResolvedValueOnce({
+      reviews: [],
+      count: 0,
+      physioId: 99,
+    });
+
+    render(<PhysioDashboard />);
+    const picker = (await screen.findByTestId(
+      "select-physio-dashboard-overdue-reviews-physio",
+    )) as HTMLSelectElement;
+
+    api.listOverdueReviews.mockResolvedValueOnce({
+      reviews: [
+        {
+          id: 31,
+          orgId: 1,
+          episodeId: 6001,
+          patientId: 801,
+          scheduledDate: "2026-04-25",
+          daysOverdue: 12,
+          primaryPhysioId: 7,
+          episodeNumber: "EP-TEAM-0001",
+          branchId: null,
+          patientFirstName: "Team",
+          patientLastName: "Patient",
+        },
+      ],
+      count: 1,
+      physioId: null,
+    });
+    fireEvent.change(picker, { target: { value: "all" } });
+    await waitFor(() => {
+      expect(api.listOverdueReviews).toHaveBeenLastCalledWith("all");
+    });
+    await screen.findByTestId("row-physio-dashboard-overdue-review-31");
+
+    // Flip back to "My caseload" — the API must be called again with
+    // "me" and the stale team row must disappear.
+    api.listOverdueReviews.mockResolvedValueOnce({
+      reviews: [],
+      count: 0,
+      physioId: 99,
+    });
+    fireEvent.change(picker, { target: { value: "me" } });
+    await waitFor(() => {
+      expect(api.listOverdueReviews).toHaveBeenLastCalledWith("me");
+    });
+    await waitFor(() => {
+      expect(
+        screen.queryByTestId("row-physio-dashboard-overdue-review-31"),
+      ).toBeNull();
+    });
+    expect(
+      screen.getByTestId("text-physio-dashboard-overdue-reviews-count").textContent,
+    ).toContain("All caught up");
   });
 });

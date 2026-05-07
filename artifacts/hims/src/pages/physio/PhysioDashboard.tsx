@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Link } from "wouter";
 import {
   Activity,
@@ -29,6 +29,30 @@ import {
 } from "@/lib/physio-push";
 import { PhysioSubNav } from "./components/PhysioSubNav";
 import { PhysioInboxRowItem, useInbox } from "./components/PhysioInbox";
+import { useOptionalAuth } from "@/contexts/AuthContext";
+
+/**
+ * Task #1172 — roles permitted to switch the "Reviews due" caseload
+ * card off their personal queue and onto another physio's caseload (or
+ * the org-wide picture). Aligns with the seed RBAC roles in
+ * `services/rbac/seed-data.ts`: org/super admins are unrestricted by
+ * design, while branch admins, hospital admins, and the medical
+ * superintendent are the operational coordinators who already supervise
+ * physiotherapy staffing in HIMS. `physiotherapist` (the rank-and-file
+ * clinician) is intentionally omitted so the picker stays hidden for
+ * the typical caseload owner — they continue to see only their own
+ * queue, matching the pre-1172 behaviour and avoiding any data leakage.
+ */
+const PHYSIO_REVIEW_MANAGER_ROLES = new Set<string>([
+  "super_admin",
+  "org_admin",
+  "hospital_admin",
+  "medical_superintendent",
+  "branch_admin",
+]);
+
+/** Selection key for the overdue-reviews picker. */
+type OverduePhysioSelection = "me" | "all" | number;
 
 /**
  * Physio dashboard — landing page for the Physiotherapy & Rehab module.
@@ -56,6 +80,15 @@ export default function PhysioDashboard() {
   const [todaysAppts, setTodaysAppts] = useState<PhysioAppointment[]>([]);
   const [upcomingReviews, setUpcomingReviews] = useState<PhysioUpcomingReview[]>([]);
   const [overdueReviews, setOverdueReviews] = useState<PhysioOverdueReview[]>([]);
+  // Task #1172 — managers can pivot the "Reviews due" card off their
+  // own caseload onto another physio's queue (or the org-wide picture).
+  // Default stays "me" so non-managers and the initial render keep the
+  // pre-1172 behaviour. The selection drives both the API call and the
+  // copy in the card header.
+  const auth = useOptionalAuth();
+  const isOverdueManager = !!auth?.user && PHYSIO_REVIEW_MANAGER_ROLES.has(auth.user.role);
+  const [overdueSelection, setOverdueSelection] = useState<OverduePhysioSelection>("me");
+  const [overdueLoading, setOverdueLoading] = useState(true);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [showLate, setShowLate] = useState(false);
@@ -147,13 +180,49 @@ export default function PhysioDashboard() {
         if (rvRes.status === "fulfilled") setUpcomingReviews(rvRes.value.reviews);
         if (oRes.status === "fulfilled") setOverdueReviews(oRes.value.reviews);
       } finally {
-        if (!cancelled) setLoading(false);
+        if (!cancelled) {
+          setLoading(false);
+          setOverdueLoading(false);
+        }
       }
     })();
     return () => {
       cancelled = true;
     };
   }, [today]);
+
+  // Task #1172 — re-fetch the overdue card when a manager flips the
+  // selector. Skipped on the very first render so we don't double-fire
+  // alongside the bulk dashboard fetch above (which already issues
+  // `listOverdueReviews("me")` on mount). The guard is a ref rather
+  // than `selection === "me"` so that switching back to "My caseload"
+  // after viewing another physio still re-fetches and replaces the
+  // stale team-wide rows — otherwise the card would keep showing
+  // someone else's caseload under the "My caseload" label.
+  const overdueDidMount = useRef(false);
+  useEffect(() => {
+    if (!overdueDidMount.current) {
+      overdueDidMount.current = true;
+      return;
+    }
+    let cancelled = false;
+    setOverdueLoading(true);
+    (async () => {
+      try {
+        const res = await physioApi.listOverdueReviews(overdueSelection);
+        if (cancelled) return;
+        setOverdueReviews(res.reviews);
+      } catch {
+        if (cancelled) return;
+        setOverdueReviews([]);
+      } finally {
+        if (!cancelled) setOverdueLoading(false);
+      }
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, [overdueSelection]);
 
   // Task #1139 — load the by-therapist rollup + 14-day sparkline
   // whenever the range toggle changes. Wrapped in its own effect so
@@ -397,7 +466,14 @@ export default function PhysioDashboard() {
 
       <UpcomingReviewsCard reviews={upcomingReviews} today={today} loading={loading} />
 
-      <OverdueReviewsCard reviews={overdueReviews} loading={loading} />
+      <OverdueReviewsCard
+        reviews={overdueReviews}
+        loading={overdueLoading || loading}
+        canManage={isOverdueManager}
+        selection={overdueSelection}
+        onSelectionChange={setOverdueSelection}
+        currentUserId={auth?.user?.id ?? null}
+      />
 
       <div className="rounded-md border bg-card">
         <div className="px-4 py-3 border-b flex items-center justify-between">
@@ -637,11 +713,47 @@ function UpcomingReviewsCard({
 function OverdueReviewsCard({
   reviews,
   loading,
+  canManage,
+  selection,
+  onSelectionChange,
+  currentUserId,
 }: {
   reviews: PhysioOverdueReview[];
   loading: boolean;
+  /** Task #1172 — show the per-physio picker only for manager-class roles. */
+  canManage: boolean;
+  selection: OverduePhysioSelection;
+  onSelectionChange: (next: OverduePhysioSelection) => void;
+  currentUserId: number | null;
 }) {
   const count = reviews.length;
+  // Task #1172 — derive the per-physio dropdown options from the rows
+  // currently in scope (the "all" view is the natural source). This
+  // avoids a new endpoint just to populate the picker — managers see
+  // every physio that has overdue work right now, which is the only
+  // set they need to triage. The current user is filtered out because
+  // they already have the dedicated "My caseload" entry above.
+  const perPhysioIds = useMemo(() => {
+    const ids = new Set<number>();
+    for (const r of reviews) {
+      if (r.primaryPhysioId == null) continue;
+      if (currentUserId != null && r.primaryPhysioId === currentUserId) continue;
+      ids.add(r.primaryPhysioId);
+    }
+    return Array.from(ids).sort((a, b) => a - b);
+  }, [reviews, currentUserId]);
+
+  // Task #1172 — header copy mirrors the active selection so it's
+  // obvious whose caseload the row count refers to. Keeps the
+  // pre-1172 wording for "me" so existing tests / docs still match.
+  const scopeLabel =
+    selection === "me"
+      ? "on your caseload"
+      : selection === "all"
+        ? "across the team"
+        : `for physio #${selection}`;
+  const selectValue =
+    selection === "me" ? "me" : selection === "all" ? "all" : String(selection);
   return (
     <div
       className="rounded-md border bg-card mb-6"
@@ -657,9 +769,48 @@ function OverdueReviewsCard({
           {loading
             ? "Loading…"
             : count === 0
-            ? "All caught up"
-            : `${count} overdue review${count === 1 ? "" : "s"} on your caseload`}
+              ? "All caught up"
+              : selection === "me"
+                ? `${count} overdue review${count === 1 ? "" : "s"} on your caseload`
+                : `${count} overdue review${count === 1 ? "" : "s"} ${scopeLabel}`}
         </span>
+        {canManage && (
+          <label className="ml-auto flex items-center gap-2 text-xs text-muted-foreground">
+            <span>Caseload</span>
+            <select
+              className="h-7 rounded border bg-background px-2 text-xs"
+              data-testid="select-physio-dashboard-overdue-reviews-physio"
+              value={selectValue}
+              onChange={(e) => {
+                const v = e.target.value;
+                if (v === "me") onSelectionChange("me");
+                else if (v === "all") onSelectionChange("all");
+                else {
+                  const n = Number(v);
+                  if (Number.isFinite(n) && n > 0) onSelectionChange(n);
+                }
+              }}
+            >
+              <option value="me">My caseload</option>
+              <option value="all">Whole team</option>
+              {perPhysioIds.map((id) => (
+                <option key={id} value={String(id)}>
+                  Physio #{id}
+                </option>
+              ))}
+              {/* When viewing a specific physio that's no longer in
+                  the result set (e.g. they cleared their queue),
+                  keep their id selectable so the dropdown reflects
+                  the active value rather than silently snapping to
+                  "My caseload". */}
+              {typeof selection === "number" &&
+                !perPhysioIds.includes(selection) &&
+                selection !== currentUserId && (
+                  <option value={String(selection)}>Physio #{selection}</option>
+                )}
+            </select>
+          </label>
+        )}
       </div>
       {loading ? (
         <div className="p-6 text-sm text-muted-foreground">Loading…</div>
