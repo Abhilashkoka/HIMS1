@@ -64,6 +64,95 @@ export const painMarkerSchema = z
 
 export const bodyChartDataSchema = z.array(painMarkerSchema);
 
+// ── Other heavy assessment payload fields (Task #1214) ───────────
+//
+// Task #1203 documented the bodyChartData shape on the wire.
+// The remaining JSONB fields below were still typed `z.unknown()`
+// even though each one has a concrete client-side TypeScript type
+// (see `artifacts/hims/src/pages/physio/components/*` and the
+// PhysioInitialAssessment page). That meant a renamed sub-field
+// would only be caught at runtime in the UI. These schemas mirror
+// each component's interface so the wire contract is type-safe.
+//
+// Compatibility constraints (same pattern as painMarkerSchema):
+//   - Identifying fields (joint+plane, muscleGroup, region+testName,
+//     scoreName) are required; everything else is optional/nullable
+//     so legacy assessments saved before a column became canonical
+//     still parse and re-save cleanly.
+//   - Every object uses `.passthrough()` so a newer client writing
+//     through an older server doesn't silently lose forward-
+//     compatible extra keys (annotations, AI metadata, etc.).
+
+// Free-text labels selected from the RED_FLAGS / YELLOW_FLAGS lists
+// in PhysioInitialAssessment.tsx. The client persists them as a
+// `string[]` (Array.from(Set<string>)).
+export const flagsSchema = z.array(z.string());
+
+// Mirrors `RomEntry` from RomMeasurementTable.tsx.
+export const romEntrySchema = z
+  .object({
+    joint: z.string(),
+    plane: z.string(),
+    activeRom: z.number().nullable().optional(),
+    passiveRom: z.number().nullable().optional(),
+    endFeel: z.string().optional(),
+    painOnMovement: z.boolean().optional(),
+  })
+  .passthrough();
+export const romMeasurementsSchema = z.array(romEntrySchema);
+
+// Mirrors `StrengthEntry` from StrengthTestGrid.tsx.
+const STRENGTH_SIDES = ["left", "right", "bilateral"] as const;
+export const strengthEntrySchema = z
+  .object({
+    muscleGroup: z.string(),
+    side: z.enum(STRENGTH_SIDES).optional(),
+    grade: z.number().nullable().optional(),
+    painOnTesting: z.boolean().optional(),
+  })
+  .passthrough();
+export const strengthTestingSchema = z.array(strengthEntrySchema);
+
+// Mirrors `SpecialTestEntry` from SpecialTestsPanel.tsx.
+const SPECIAL_TEST_RESULTS = ["positive", "negative", "not_performed"] as const;
+export const specialTestEntrySchema = z
+  .object({
+    region: z.string(),
+    testName: z.string(),
+    result: z.enum(SPECIAL_TEST_RESULTS).optional(),
+    notes: z.string().optional(),
+  })
+  .passthrough();
+export const specialTestsSchema = z.array(specialTestEntrySchema);
+
+// Mirrors `OutcomeScoreEntry` from OutcomeScoreForm.tsx, which uses
+// the canonical `OutcomeScoreName` codes from the physio API client.
+const OUTCOME_SCORE_NAMES = [
+  "NPRS", "KOOS", "OKS", "DASH", "NDI", "ODI", "LEFS", "TUG", "BBS",
+  "HOOS", "WOMAC", "Barthel", "MAS", "PSFS", "other",
+] as const;
+export const functionalScoreEntrySchema = z
+  .object({
+    scoreName: z.enum(OUTCOME_SCORE_NAMES),
+    rawScore: z.number().nullable().optional(),
+    maxScore: z.number().nullable().optional(),
+    percentageScore: z.number().nullable().optional(),
+    severity: z.string().optional(),
+    itemResponses: z.array(z.number()).optional(),
+  })
+  .passthrough();
+export const functionalScoresSchema = z.array(functionalScoreEntrySchema);
+
+// `neurologicalFindings` is reserved for a future dedicated panel
+// (the current Observation & Neurological section only uses the
+// free-text `posturalFindings` / `gaitFindings` columns). It still
+// has to land in JSONB if a client sends a structured payload
+// today, so we accept any object and pass keys through. This pins
+// the wire contract to "must be an object", which is stricter than
+// `z.unknown()` while not over-committing to a shape we haven't
+// frozen in the UI yet.
+export const neurologicalFindingsSchema = z.object({}).passthrough();
+
 function getOrgId(req: any): number {
   const id = Number(req.user?.orgId);
   if (!Number.isFinite(id) || id <= 0) throw Object.assign(new Error("missing orgId"), { status: 401 });
@@ -152,15 +241,15 @@ const createBody = z
     previousEpisodes: z.boolean().optional(),
     previousPhysio: z.boolean().optional(),
     previousPhysioOutcome: z.string().optional(),
-    redFlags: z.unknown().optional(),
-    yellowFlags: z.unknown().optional(),
+    redFlags: flagsSchema.optional(),
+    yellowFlags: flagsSchema.optional(),
     posturalFindings: z.string().optional(),
     gaitFindings: z.string().optional(),
-    romMeasurements: z.unknown().optional(),
-    strengthTesting: z.unknown().optional(),
-    specialTests: z.unknown().optional(),
-    neurologicalFindings: z.unknown().optional(),
-    functionalScores: z.unknown().optional(),
+    romMeasurements: romMeasurementsSchema.optional(),
+    strengthTesting: strengthTestingSchema.optional(),
+    specialTests: specialTestsSchema.optional(),
+    neurologicalFindings: neurologicalFindingsSchema.optional(),
+    functionalScores: functionalScoresSchema.optional(),
     clinicalImpression: z.string().optional(),
     physioDiagnosis: z.string().optional(),
     icd10Suggestion: z.string().max(20).optional(),
@@ -277,15 +366,15 @@ const updateBody = z
     previousEpisodes: z.boolean().nullable().optional(),
     previousPhysio: z.boolean().nullable().optional(),
     previousPhysioOutcome: z.string().nullable().optional(),
-    redFlags: z.unknown().nullable().optional(),
-    yellowFlags: z.unknown().nullable().optional(),
+    redFlags: flagsSchema.nullable().optional(),
+    yellowFlags: flagsSchema.nullable().optional(),
     posturalFindings: z.string().nullable().optional(),
     gaitFindings: z.string().nullable().optional(),
-    romMeasurements: z.unknown().nullable().optional(),
-    strengthTesting: z.unknown().nullable().optional(),
-    specialTests: z.unknown().nullable().optional(),
-    neurologicalFindings: z.unknown().nullable().optional(),
-    functionalScores: z.unknown().nullable().optional(),
+    romMeasurements: romMeasurementsSchema.nullable().optional(),
+    strengthTesting: strengthTestingSchema.nullable().optional(),
+    specialTests: specialTestsSchema.nullable().optional(),
+    neurologicalFindings: neurologicalFindingsSchema.nullable().optional(),
+    functionalScores: functionalScoresSchema.nullable().optional(),
     clinicalImpression: z.string().nullable().optional(),
     physioDiagnosis: z.string().nullable().optional(),
     icd10Suggestion: z.string().max(20).nullable().optional(),
