@@ -30,6 +30,8 @@ import { ensurePhysioTables } from "../../services/physio/bootstrap";
 import {
   PHYSIO_NOTIFICATION_CHANNELS,
   PHYSIO_NOTIFICATION_TYPES,
+  PHYSIO_RECIPIENT_TYPES,
+  type PhysioRecipientType,
 } from "../../services/physio/notificationTypes";
 import { dispatchPendingPhysioNotifications } from "../../services/physio/notifications-dispatcher";
 
@@ -236,16 +238,69 @@ router.get(
  * therapist physically cannot read another therapist's inbox via
  * this endpoint, and admins reading the full audit trail use the
  * existing `GET /physio/notifications` viewer instead.
+ *
+ * Task #1220 — receptionists and clinic admins also need an inbox
+ * bell in their headers. They never own personal `recipient_id`
+ * rows; the dispatcher addresses their alerts to organisational
+ * inboxes (`coordinator` for reception staff, `department` for
+ * admins). The `?recipientType=` query param widens the scope to
+ * those org-wide buckets, with role-gating to prevent a therapist
+ * from peeking at the reception inbox (or vice versa).
  */
+const RECEPTION_ROLES = new Set([
+  "receptionist",
+  "front_desk",
+  "vc_coordinator",
+  "branch_manager",
+]);
+const ADMIN_ROLES = new Set([
+  "org_admin",
+  "super_admin",
+  "branch_admin",
+]);
+
+function callerCanUseRecipientType(role: string, t: PhysioRecipientType): boolean {
+  if (t === "physio") return true; // every authenticated user can ask for their own
+  if (t === "coordinator") return RECEPTION_ROLES.has(role) || ADMIN_ROLES.has(role);
+  if (t === "department") return ADMIN_ROLES.has(role);
+  return false;
+}
+
+function isOrgWideRecipient(t: PhysioRecipientType): boolean {
+  // coordinator + department are organisational inboxes — the
+  // dispatcher never assigns them to a specific user, so we filter
+  // by org+recipient_type only and skip the recipient_id clause.
+  return t === "coordinator" || t === "department";
+}
+
+function parseRecipientType(req: unknown): PhysioRecipientType {
+  const raw = (req as { query?: Record<string, unknown> }).query?.["recipientType"];
+  if (typeof raw !== "string" || raw === "") return "physio";
+  if ((PHYSIO_RECIPIENT_TYPES as readonly string[]).includes(raw)) {
+    return raw as PhysioRecipientType;
+  }
+  return "physio";
+}
+
 router.get("/physio/notifications/inbox", requireAuth, async (req, res) => {
   await ensurePhysioTables();
   const orgId = requireOrgScope(req, res);
   if (orgId == null) return;
-  const userId = Number((req as unknown as { user?: { userId?: number } }).user?.userId);
+  const authUser = (req as unknown as { user?: { userId?: number; role?: string } }).user;
+  const userId = Number(authUser?.userId);
   if (!Number.isFinite(userId) || userId <= 0) {
     res.status(401).json({
       error: "Token missing user id; please sign in again.",
       code: "TOKEN_MISSING_USER",
+    });
+    return;
+  }
+  const recipientType = parseRecipientType(req);
+  const role = authUser?.role ?? "";
+  if (!callerCanUseRecipientType(role, recipientType)) {
+    res.status(403).json({
+      error: "You don't have access to that notification inbox.",
+      code: "INBOX_FORBIDDEN_FOR_ROLE",
     });
     return;
   }
@@ -256,12 +311,13 @@ router.get("/physio/notifications/inbox", requireAuth, async (req, res) => {
   const typeFilter =
     typeof req.query["type"] === "string" ? (req.query["type"] as string) : "";
 
+  const orgWide = isOrgWideRecipient(recipientType);
   const filters: ReturnType<typeof sql>[] = [
     sql`org_id = ${orgId}`,
-    sql`recipient_type = 'physio'`,
-    sql`recipient_id = ${userId}`,
+    sql`recipient_type = ${recipientType}`,
     sql`channel = 'in_app'`,
   ];
+  if (!orgWide) filters.push(sql`recipient_id = ${userId}`);
   if (unreadOnly) filters.push(sql`read_at IS NULL`);
   if (
     typeFilter &&
@@ -279,14 +335,17 @@ router.get("/physio/notifications/inbox", requireAuth, async (req, res) => {
      ORDER BY id DESC
      LIMIT ${limit}
   `);
+  const unreadFilters: ReturnType<typeof sql>[] = [
+    sql`org_id = ${orgId}`,
+    sql`recipient_type = ${recipientType}`,
+    sql`channel = 'in_app'`,
+    sql`read_at IS NULL`,
+  ];
+  if (!orgWide) unreadFilters.push(sql`recipient_id = ${userId}`);
   const unread = await db.execute(sql`
     SELECT COUNT(*)::int AS n
       FROM physio_notifications_log
-     WHERE org_id = ${orgId}
-       AND recipient_type = 'physio'
-       AND recipient_id = ${userId}
-       AND channel = 'in_app'
-       AND read_at IS NULL
+     WHERE ${sql.join(unreadFilters, sql` AND `)}
   `);
   const rows = (r as unknown as { rows: Array<Record<string, unknown>> }).rows;
   const unreadRow = (unread as unknown as { rows: Array<{ n: number }> }).rows[0];
@@ -334,13 +393,21 @@ router.post(
     await ensurePhysioTables();
     const orgId = requireOrgScope(req, res);
     if (orgId == null) return;
-    const userId = Number(
-      (req as unknown as { user?: { userId?: number } }).user?.userId,
-    );
+    const authUser = (req as unknown as { user?: { userId?: number; role?: string } }).user;
+    const userId = Number(authUser?.userId);
     if (!Number.isFinite(userId) || userId <= 0) {
       res.status(401).json({
         error: "Token missing user id; please sign in again.",
         code: "TOKEN_MISSING_USER",
+      });
+      return;
+    }
+    const recipientType = parseRecipientType(req);
+    const role = authUser?.role ?? "";
+    if (!callerCanUseRecipientType(role, recipientType)) {
+      res.status(403).json({
+        error: "You don't have access to that notification inbox.",
+        code: "INBOX_FORBIDDEN_FOR_ROLE",
       });
       return;
     }
@@ -349,15 +416,19 @@ router.post(
       res.status(400).json({ error: "Invalid notification id" });
       return;
     }
+    const orgWide = isOrgWideRecipient(recipientType);
+    const updateFilters: ReturnType<typeof sql>[] = [
+      sql`id = ${id}`,
+      sql`org_id = ${orgId}`,
+      sql`recipient_type = ${recipientType}`,
+      sql`channel = 'in_app'`,
+    ];
+    if (!orgWide) updateFilters.push(sql`recipient_id = ${userId}`);
     const r = await db.execute(sql`
       UPDATE physio_notifications_log
          SET read_at = COALESCE(read_at, NOW()),
              updated_at = NOW()
-       WHERE id = ${id}
-         AND org_id = ${orgId}
-         AND recipient_type = 'physio'
-         AND recipient_id = ${userId}
-         AND channel = 'in_app'
+       WHERE ${sql.join(updateFilters, sql` AND `)}
        RETURNING id, read_at
     `);
     const rows = (r as unknown as {
@@ -391,9 +462,8 @@ router.post(
     await ensurePhysioTables();
     const orgId = requireOrgScope(req, res);
     if (orgId == null) return;
-    const userId = Number(
-      (req as unknown as { user?: { userId?: number } }).user?.userId,
-    );
+    const authUser = (req as unknown as { user?: { userId?: number; role?: string } }).user;
+    const userId = Number(authUser?.userId);
     if (!Number.isFinite(userId) || userId <= 0) {
       res.status(401).json({
         error: "Token missing user id; please sign in again.",
@@ -401,15 +471,28 @@ router.post(
       });
       return;
     }
+    const recipientType = parseRecipientType(req);
+    const role = authUser?.role ?? "";
+    if (!callerCanUseRecipientType(role, recipientType)) {
+      res.status(403).json({
+        error: "You don't have access to that notification inbox.",
+        code: "INBOX_FORBIDDEN_FOR_ROLE",
+      });
+      return;
+    }
+    const orgWide = isOrgWideRecipient(recipientType);
+    const updateFilters: ReturnType<typeof sql>[] = [
+      sql`org_id = ${orgId}`,
+      sql`recipient_type = ${recipientType}`,
+      sql`channel = 'in_app'`,
+      sql`read_at IS NULL`,
+    ];
+    if (!orgWide) updateFilters.push(sql`recipient_id = ${userId}`);
     const r = await db.execute(sql`
       UPDATE physio_notifications_log
          SET read_at = NOW(),
              updated_at = NOW()
-       WHERE org_id = ${orgId}
-         AND recipient_type = 'physio'
-         AND recipient_id = ${userId}
-         AND channel = 'in_app'
-         AND read_at IS NULL
+       WHERE ${sql.join(updateFilters, sql` AND `)}
        RETURNING id
     `);
     const rows = (r as unknown as { rows: Array<{ id: number }> }).rows;

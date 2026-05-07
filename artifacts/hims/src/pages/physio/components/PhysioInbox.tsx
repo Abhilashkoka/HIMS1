@@ -31,9 +31,21 @@ export type PhysioInboxApi = PhysioInboxState & {
  * tab in a back pocket doesn't hammer the API. `markRead` /
  * `markAllRead` flip state optimistically and re-fetch on success
  * so a second tab reading the same caseload converges quickly.
+ *
+ * Task #1220 — `recipientType` lets the same hook power the new
+ * receptionist (`coordinator`) and admin (`department`) bells in
+ * `Layout.tsx` alongside the original therapist (`physio`) bell.
  */
-export function useInbox(opts: { limit?: number; pollMs?: number } = {}): PhysioInboxApi {
-  const { limit = 20, pollMs = 30_000 } = opts;
+export type InboxRecipientType = "physio" | "coordinator" | "department";
+
+export function useInbox(
+  opts: {
+    limit?: number;
+    pollMs?: number;
+    recipientType?: InboxRecipientType;
+  } = {},
+): PhysioInboxApi {
+  const { limit = 20, pollMs = 30_000, recipientType = "physio" } = opts;
   const [rows, setRows] = useState<PhysioInboxRow[]>([]);
   const [unreadCount, setUnreadCount] = useState(0);
   const [error, setError] = useState<string | null>(null);
@@ -42,7 +54,7 @@ export function useInbox(opts: { limit?: number; pollMs?: number } = {}): Physio
 
   const refresh = useCallback(async () => {
     try {
-      const r = await physioNotificationsApi.listInbox({ limit });
+      const r = await physioNotificationsApi.listInbox({ limit, recipientType });
       if (cancelledRef.current) return;
       setRows(r.rows);
       setUnreadCount(r.unreadCount);
@@ -53,7 +65,7 @@ export function useInbox(opts: { limit?: number; pollMs?: number } = {}): Physio
     } finally {
       if (!cancelledRef.current) setLoading(false);
     }
-  }, [limit]);
+  }, [limit, recipientType]);
 
   useEffect(() => {
     cancelledRef.current = false;
@@ -108,12 +120,12 @@ export function useInbox(opts: { limit?: number; pollMs?: number } = {}): Physio
       );
       setUnreadCount((n) => Math.max(0, n - 1));
       try {
-        await physioNotificationsApi.markInboxRead(id);
+        await physioNotificationsApi.markInboxRead(id, { recipientType });
       } finally {
         void refresh();
       }
     },
-    [refresh],
+    [refresh, recipientType],
   );
 
   const markAllRead = useCallback(async () => {
@@ -122,11 +134,11 @@ export function useInbox(opts: { limit?: number; pollMs?: number } = {}): Physio
     );
     setUnreadCount(0);
     try {
-      await physioNotificationsApi.markAllInboxRead();
+      await physioNotificationsApi.markAllInboxRead({ recipientType });
     } finally {
       void refresh();
     }
-  }, [refresh]);
+  }, [refresh, recipientType]);
 
   return { rows, unreadCount, error, loading, refresh, markRead, markAllRead };
 }

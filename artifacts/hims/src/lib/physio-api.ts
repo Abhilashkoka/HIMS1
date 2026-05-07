@@ -1757,7 +1757,15 @@ export const physioNotificationsApi = {
   // addressed to the calling user with `channel='in_app'` (defaults
   // to unread only). The bell badge on the physio dashboard reads
   // `unreadCount`, the dropdown reads `rows`.
-  async listInbox(opts: { unread?: boolean; limit?: number; type?: string } = {}): Promise<{
+  async listInbox(opts: {
+    unread?: boolean;
+    limit?: number;
+    type?: string;
+    // Task #1220 — receptionists pass `coordinator`, admins pass
+    // `department` so they see the org-wide inbox addressed to their
+    // role instead of (the empty) personal physio inbox.
+    recipientType?: "physio" | "coordinator" | "department";
+  } = {}): Promise<{
     rows: PhysioInboxRow[];
     unreadCount: number;
     limit: number;
@@ -1766,6 +1774,7 @@ export const physioNotificationsApi = {
     if (opts.unread === false) q.set("unread", "false");
     if (opts.limit != null) q.set("limit", String(opts.limit));
     if (opts.type) q.set("type", opts.type);
+    if (opts.recipientType) q.set("recipientType", opts.recipientType);
     const qs = q.toString();
     const res = await authFetch(`/api/physio/notifications/inbox${qs ? `?${qs}` : ""}`);
     if (!res.ok) throw new Error(`HTTP ${res.status}`);
@@ -1775,15 +1784,22 @@ export const physioNotificationsApi = {
       limit: number;
     }>;
   },
-  async markInboxRead(id: number): Promise<{ id: number; readAt: string | null }> {
-    const res = await authFetch(`/api/physio/notifications/inbox/${id}/read`, {
+  async markInboxRead(
+    id: number,
+    opts: { recipientType?: "physio" | "coordinator" | "department" } = {},
+  ): Promise<{ id: number; readAt: string | null }> {
+    const qs = opts.recipientType ? `?recipientType=${opts.recipientType}` : "";
+    const res = await authFetch(`/api/physio/notifications/inbox/${id}/read${qs}`, {
       method: "POST",
     });
     if (!res.ok) throw new Error(`HTTP ${res.status}`);
     return res.json() as Promise<{ id: number; readAt: string | null }>;
   },
-  async markAllInboxRead(): Promise<{ updated: number }> {
-    const res = await authFetch(`/api/physio/notifications/inbox/read-all`, {
+  async markAllInboxRead(
+    opts: { recipientType?: "physio" | "coordinator" | "department" } = {},
+  ): Promise<{ updated: number }> {
+    const qs = opts.recipientType ? `?recipientType=${opts.recipientType}` : "";
+    const res = await authFetch(`/api/physio/notifications/inbox/read-all${qs}`, {
       method: "POST",
     });
     if (!res.ok) throw new Error(`HTTP ${res.status}`);

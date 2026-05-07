@@ -231,7 +231,12 @@ describe("Task #1207: <PhysioBellMenu />", () => {
       const badge = screen.getByTestId("badge-physio-bell-count");
       expect(badge.textContent).toBe("1");
     });
-    expect(notifApi.markInboxRead).toHaveBeenCalledWith(51);
+    // Task #1220 — useInbox now forwards the recipient scope so the
+    // same hook can power the receptionist/admin bells too. The
+    // physio bell continues to scope to the therapist's own inbox.
+    expect(notifApi.markInboxRead).toHaveBeenCalledWith(51, {
+      recipientType: "physio",
+    });
   });
 
   it("clears the badge when 'Mark all as read' is pressed", async () => {

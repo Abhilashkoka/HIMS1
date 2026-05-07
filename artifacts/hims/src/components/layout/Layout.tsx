@@ -2,6 +2,7 @@ import { ReactNode, useState, useEffect } from "react";
 import { Sidebar } from "./Sidebar";
 import { Menu, Building2 } from "lucide-react";
 import { NotificationBell } from "@/components/NotificationBell";
+import { InboxBellMenu } from "@/components/InboxBellMenu";
 import { BranchSwitcher } from "@/components/layout/BranchSwitcher";
 import { EntitySwitcher } from "@/components/layout/EntitySwitcher";
 import { ApiReplicaUptime } from "@/components/ApiReplicaUptime";
@@ -19,6 +20,17 @@ export function Layout({ children }: LayoutProps) {
   const { canSwitch, selectedBranchName } = useBranch();
   const showAdminBell = isAuthenticated && hasRole("org_admin", "super_admin");
   const isAdmin = !!user && (user.role === "org_admin" || user.role === "super_admin");
+  // Task #1220 — surface the same in-app bell that physiotherapists
+  // got in their sub-nav (Task #1207) for the two roles that also
+  // receive in-app notifications but used to have to navigate to a
+  // dashboard card to find them. Each role only sees rows addressed
+  // to its server-side `recipient_type` bucket, so a receptionist
+  // never sees therapist alerts and vice versa.
+  const showReceptionInboxBell =
+    isAuthenticated &&
+    hasRole("receptionist", "front_desk", "vc_coordinator", "branch_manager");
+  const showAdminInboxBell =
+    isAuthenticated && hasRole("org_admin", "super_admin", "branch_admin");
   // Task #493 — the API replica uptime indicator is gated to all admin
   // roles the underlying /public-api/system/uptime endpoint allows
   // (org/super/branch admin), not just the entity-switcher set
@@ -117,6 +129,22 @@ export function Layout({ children }: LayoutProps) {
             />
             <EntitySwitcher />
             {canSwitch && <BranchSwitcher />}
+            {showReceptionInboxBell && (
+              <InboxBellMenu
+                recipientType="coordinator"
+                surface="reception"
+                heading="Notifications"
+                emptyMessage="You're all caught up — no new front-desk alerts."
+              />
+            )}
+            {showAdminInboxBell && (
+              <InboxBellMenu
+                recipientType="department"
+                surface="admin"
+                heading="Notifications"
+                emptyMessage="You're all caught up — no new department alerts."
+              />
+            )}
             {showAdminBell && <NotificationBell />}
           </div>
         </div>
