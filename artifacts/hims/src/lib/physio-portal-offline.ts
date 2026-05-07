@@ -101,28 +101,53 @@ function safeStorage(): Storage | null {
 /* ── HEP cache ───────────────────────────────────────────────────── */
 
 /**
+ * Outcome of a `cacheHepResponse` call.
+ *
+ * `dropped` is the per-day list of queued submissions thrown away
+ * because the cache supersede (v1 → v2) made them stale (Task #1144).
+ * Callers feed it straight into `formatRejectedNotice`.
+ *
+ * `cacheWriteFailed` is `true` when the underlying
+ * `localStorage.setItem` for the HEP cache envelope threw — almost
+ * always a `QuotaExceededError` on a shared/older Android phone. The
+ * page in front of the patient renders fine right now (the response
+ * is in memory), but the next time they open the portal with no
+ * signal they'll see the generic "this link doesn't seem to work"
+ * error instead of their cached programme. The portal surfaces a
+ * one-time warning so they can act before they're stranded without
+ * signal (Task #1217).
+ */
+export interface CacheHepResponseResult {
+  dropped: RejectedSubmission[];
+  cacheWriteFailed: boolean;
+}
+
+/**
  * Persist the most recent successful HEP fetch. Always overwrites,
  * which is how a newly-published HEP version invalidates the cache:
  * the next successful online fetch replaces the v1 entry with v2 and
  * any queued submission still tagged v1 is dropped from the queue.
  *
- * Returns the queued submissions (if any) that were dropped because
- * they targeted a now-superseded HEP version, shaped as
- * `RejectedSubmission` so the caller can feed them straight into
- * `formatRejectedNotice` and surface a per-day "couldn't be saved"
- * notice (Task #1144). Without that surface the patient would see
- * nothing — same actionability problem as a 4xx silent drop.
- *
- * Same-version re-caches preserve the queue and return an empty
- * array; callers don't need to special-case them.
+ * Returns `{ dropped, cacheWriteFailed }`:
+ *  - `dropped` lists the queued submissions thrown away by a HEP
+ *    version supersede so the caller can render the per-day
+ *    "couldn't be saved" notice (Task #1144). Same-version re-caches
+ *    return `[]` and callers don't need to special-case them.
+ *  - `cacheWriteFailed` is `true` when the storage write was
+ *    refused (typically `QuotaExceededError`). Reserved as its own
+ *    field rather than a synthetic `RejectedSubmission` because the
+ *    failure isn't tied to a specific log day — the patient needs a
+ *    different warning ("we couldn't save your programme for offline
+ *    use") rather than a per-day "your update for X" line
+ *    (Task #1217).
  */
 export function cacheHepResponse(
   token: string,
   response: PhysioPortalHepResponse,
   now: number = Date.now(),
-): RejectedSubmission[] {
+): CacheHepResponseResult {
   const store = safeStorage();
-  if (!store) return [];
+  if (!store) return { dropped: [], cacheWriteFailed: false };
   const previous = loadCachedHep(token);
   const envelope: CachedHep = {
     schema: 1,
@@ -130,18 +155,24 @@ export function cacheHepResponse(
     hepVersion: response.hep.hepVersion,
     response,
   };
+  let cacheWriteFailed = false;
   try {
     store.setItem(cacheKey(token), JSON.stringify(envelope));
   } catch {
-    /* quota or serialization failure — fall through, cache is best-effort */
+    // Quota or serialization failure — the live page still renders
+    // from the in-memory response, but the next offline open will
+    // have no cache to fall back to. Flag it so the caller can warn
+    // the patient (Task #1217).
+    cacheWriteFailed = true;
   }
   // Drop any queued submission targeting an older HEP version. The
   // therapist has changed the programme, so replaying old completions
   // would be misleading. Surface the dropped entries so the caller
   // can tell the patient *which day(s)* were lost (Task #1144).
+  let dropped: RejectedSubmission[] = [];
   if (previous && previous.hepVersion !== response.hep.hepVersion) {
-    const dropped = pruneQueueForVersion(token, response.hep.hepVersion);
-    return dropped.map((entry) => ({
+    const droppedEntries = pruneQueueForVersion(token, response.hep.hepVersion);
+    dropped = droppedEntries.map((entry) => ({
       id: entry.id,
       logDate: entry.body.logDate,
       // Status 0 = "no server response", this is a client-side drop
@@ -150,7 +181,7 @@ export function cacheHepResponse(
       code: "HEP_VERSION_STALE",
     }));
   }
-  return [];
+  return { dropped, cacheWriteFailed };
 }
 
 export function loadCachedHep(

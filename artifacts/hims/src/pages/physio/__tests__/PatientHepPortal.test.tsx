@@ -355,6 +355,85 @@ describe("Task #1144 e2e: PatientHepPortal surfaces queue drops caused by a HEP 
     }
   });
 
+  /**
+   * Task #1217 — when the patient's phone is full, the HEP cache
+   * write is silently refused. The page in front of them right now
+   * still renders fine from the in-memory response, but the next
+   * time they open the link without signal they'll see the generic
+   * "this link doesn't seem to work" error instead of their cached
+   * programme. The portal must warn them up-front using the same
+   * dismissible notice surface Tasks #1132 / #1144 / #1198 use.
+   */
+  describe("Task #1217: cache-write-failed warning", () => {
+    it("renders a dismissible warning when the HEP cache write is refused, even though the page still loads", async () => {
+      portalGet.mockResolvedValueOnce(makeHep(1));
+
+      const realSetItem = Storage.prototype.setItem;
+      const setItemSpy = vi
+        .spyOn(Storage.prototype, "setItem")
+        .mockImplementation(function (this: Storage, key: string, value: string) {
+          if (key === `hims-portal-hep-cache:${TOKEN}`) {
+            throw new DOMException(
+              "The quota has been exceeded.",
+              "QuotaExceededError",
+            );
+          }
+          return realSetItem.call(this, key, value);
+        });
+
+      try {
+        renderPortal();
+
+        // The page renders fine — the response is in memory, the
+        // patient can still see and tick exercises today.
+        expect(await screen.findByTestId("portal-hep-title")).toBeInTheDocument();
+
+        // The warning surfaces with patient-language guidance about
+        // *both* fixes they can take (clear space or different
+        // device) and the consequence (won't load offline).
+        const notice = await screen.findByTestId(
+          "portal-hep-cache-write-failed-notice",
+        );
+        expect(notice.textContent ?? "").toMatch(/couldn't save your programme/i);
+        expect(notice.textContent ?? "").toMatch(/freeing some space/i);
+        expect(notice.textContent ?? "").toMatch(/different device/i);
+        expect(notice.textContent ?? "").toMatch(/without signal/i);
+
+        // Tapping Dismiss removes the warning, same affordance the
+        // rejected-notice (Tasks #1132/#1144) uses.
+        const user = userEvent.setup();
+        await user.click(
+          screen.getByTestId("button-portal-hep-dismiss-cache-write-failed"),
+        );
+        expect(
+          screen.queryByTestId("portal-hep-cache-write-failed-notice"),
+        ).toBeNull();
+      } finally {
+        setItemSpy.mockRestore();
+      }
+    });
+
+    it("does NOT show the warning when the cache write succeeds (no false positives)", async () => {
+      portalGet.mockResolvedValueOnce(makeHep(1));
+
+      renderPortal();
+
+      // Wait for the page to settle so any async cache write has
+      // happened before we assert the negative.
+      await screen.findByTestId("portal-hep-title");
+      await waitFor(() => {
+        // Sanity: the cache really did land in storage.
+        expect(
+          window.localStorage.getItem(`hims-portal-hep-cache:${TOKEN}`),
+        ).not.toBeNull();
+      });
+
+      expect(
+        screen.queryByTestId("portal-hep-cache-write-failed-notice"),
+      ).toBeNull();
+    });
+  });
+
   it("does not show a notice when the cache lands on the same HEP version (no drops happened)", async () => {
     cacheHepResponse(TOKEN, makeHep(2));
     enqueueSubmission(TOKEN, makeBody("2026-05-04"), 2, Date.now() - 2 * 60_000);

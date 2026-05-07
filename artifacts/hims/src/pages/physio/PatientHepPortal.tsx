@@ -73,6 +73,15 @@ export default function PatientHepPortal() {
   const [submitted, setSubmitted] = useState<PhysioHepComplianceLog | null>(null);
   const [queuedNotice, setQueuedNotice] = useState<string | null>(null);
   const [rejectedNotice, setRejectedNotice] = useState<string[] | null>(null);
+  // Task #1217 — flips true the first time `cacheHepResponse` reports
+  // its localStorage write was refused (typically QuotaExceededError
+  // on a shared/older Android phone). The page renders fine *now*
+  // from the in-memory response, but the next offline open will have
+  // no cache to fall back to. We surface a one-time, dismissible
+  // warning so the patient can act before they're stranded without
+  // signal. The ref guards against re-firing on every refetch.
+  const [cacheWriteFailedNotice, setCacheWriteFailedNotice] = useState<boolean>(false);
+  const cacheWriteFailedShownRef = useRef(false);
   const [queuedCount, setQueuedCount] = useState<number>(() =>
     token ? loadQueue(token).length : 0,
   );
@@ -105,6 +114,20 @@ export default function PatientHepPortal() {
     if (rejected.length === 0) return;
     const lines = formatRejectedNotice(rejected);
     setRejectedNotice((prev) => (prev && prev.length > 0 ? [...prev, ...lines] : lines));
+  }, []);
+
+  /**
+   * Task #1217 — surface a one-time warning when `cacheHepResponse`
+   * reports its storage write was refused. We gate on a ref so the
+   * banner doesn't keep popping back into existence after the patient
+   * dismisses it (every successful refetch re-attempts the cache
+   * write, and on a full-disk phone every attempt will keep failing).
+   */
+  const noteCacheWriteFailure = useCallback((cacheWriteFailed: boolean) => {
+    if (!cacheWriteFailed) return;
+    if (cacheWriteFailedShownRef.current) return;
+    cacheWriteFailedShownRef.current = true;
+    setCacheWriteFailedNotice(true);
   }, []);
 
   /**
@@ -173,12 +196,15 @@ export default function PatientHepPortal() {
           // cached (therapist re-published mid-flush). cacheHepResponse
           // returns any queued submissions it dropped as a result, so
           // the patient sees the same per-day notice they get on the
-          // initial-fetch supersede path (Task #1144).
-          const dropped = cacheHepResponse(token, fresh);
+          // initial-fetch supersede path (Task #1144). It also flags
+          // cache-write failures so we can warn the patient that their
+          // offline copy didn't save (Task #1217).
+          const { dropped, cacheWriteFailed } = cacheHepResponse(token, fresh);
           if (dropped.length > 0) {
             refreshQueueCount();
             appendRejectedNotice(dropped);
           }
+          noteCacheWriteFailure(cacheWriteFailed);
           setData(fresh);
           setSource("network");
           applyTodayLog(fresh);
@@ -190,7 +216,7 @@ export default function PatientHepPortal() {
     } finally {
       flushingRef.current = false;
     }
-  }, [token, refreshQueueCount, applyTodayLog, appendRejectedNotice]);
+  }, [token, refreshQueueCount, applyTodayLog, appendRejectedNotice, noteCacheWriteFailure]);
 
   /**
    * "Try now" handler — invoked when the patient taps the manual
@@ -230,11 +256,14 @@ export default function PatientHepPortal() {
         // submission tagged with the old version. Surface those days
         // in the same per-day notice the 4xx flush path uses (Task
         // #1144) — otherwise the patient sees nothing and has no way
-        // to know which day to re-enter.
-        const dropped = cacheHepResponse(token, d);
+        // to know which day to re-enter. It also flags cache-write
+        // failures so we can warn the patient that their programme
+        // didn't save for offline use (Task #1217).
+        const { dropped, cacheWriteFailed } = cacheHepResponse(token, d);
         if (dropped.length > 0) {
           appendRejectedNotice(dropped);
         }
+        noteCacheWriteFailure(cacheWriteFailed);
         setData(d);
         setSource("network");
         applyTodayLog(d);
@@ -266,7 +295,7 @@ export default function PatientHepPortal() {
     return () => {
       cancelled = true;
     };
-  }, [token, applyTodayLog, flushPendingSubmissions, refreshQueueCount]);
+  }, [token, applyTodayLog, flushPendingSubmissions, refreshQueueCount, appendRejectedNotice, noteCacheWriteFailure]);
 
   // Listen for the browser flipping back online and drain the queue.
   useEffect(() => {
@@ -495,6 +524,27 @@ export default function PatientHepPortal() {
               {manualFlushing ? "Trying…" : "Try now"}
             </Button>
           )}
+        </div>
+      )}
+
+      {cacheWriteFailedNotice && (
+        <div
+          className="mb-3 rounded-md border bg-amber-50 border-amber-200 p-2 text-xs text-amber-900 flex items-start gap-2"
+          data-testid="portal-hep-cache-write-failed-notice"
+          role="status"
+        >
+          <CloudOff className="h-3.5 w-3.5 text-amber-700 mt-0.5" />
+          <span className="flex-1">
+            We couldn't save your programme for offline use — try freeing some space on your phone or open this link on a different device. Otherwise it may not load next time you're without signal.
+          </span>
+          <button
+            type="button"
+            className="text-amber-900 underline"
+            onClick={() => setCacheWriteFailedNotice(false)}
+            data-testid="button-portal-hep-dismiss-cache-write-failed"
+          >
+            Dismiss
+          </button>
         </div>
       )}
 

@@ -160,11 +160,13 @@ describe("HEP response cache", () => {
   it("re-caching the same HEP version preserves queued submissions for that version", () => {
     cacheHepResponse(TOKEN, makeResponse(3));
     enqueueSubmission(TOKEN, makeBody("2026-05-04"), 3);
-    const dropped = cacheHepResponse(TOKEN, makeResponse(3));
+    const { dropped, cacheWriteFailed } = cacheHepResponse(TOKEN, makeResponse(3));
     expect(loadQueue(TOKEN)).toHaveLength(1);
     // Same-version recache must not surface a "couldn't be saved"
     // notice — nothing was actually dropped (Task #1144).
     expect(dropped).toEqual([]);
+    // Cache write succeeded so no Task #1217 warning either.
+    expect(cacheWriteFailed).toBe(false);
   });
 
   /**
@@ -180,7 +182,7 @@ describe("HEP response cache", () => {
     enqueueSubmission(TOKEN, makeBody("2026-05-03"), 1, 100);
     enqueueSubmission(TOKEN, makeBody("2026-05-04"), 1, 200);
 
-    const dropped = cacheHepResponse(TOKEN, makeResponse(2));
+    const { dropped } = cacheHepResponse(TOKEN, makeResponse(2));
 
     expect(dropped).toHaveLength(2);
     expect(dropped.map((d) => d.logDate).sort()).toEqual([
@@ -207,7 +209,7 @@ describe("HEP response cache", () => {
     // mid-publish) should not be dropped when v2 lands.
     enqueueSubmission(TOKEN, makeBody("2026-05-04"), 2);
 
-    const dropped = cacheHepResponse(TOKEN, makeResponse(2));
+    const { dropped } = cacheHepResponse(TOKEN, makeResponse(2));
 
     expect(dropped.map((d) => d.logDate)).toEqual(["2026-05-03"]);
     expect(loadQueue(TOKEN).map((e) => e.body.logDate)).toEqual(["2026-05-04"]);
@@ -215,18 +217,88 @@ describe("HEP response cache", () => {
 
   it("returns an empty array when nothing was previously cached so a first-ever fetch is a no-op", () => {
     enqueueSubmission(TOKEN, makeBody("2026-05-03"), 7);
-    const dropped = cacheHepResponse(TOKEN, makeResponse(7));
+    const { dropped } = cacheHepResponse(TOKEN, makeResponse(7));
     expect(dropped).toEqual([]);
     // First-ever cache write must not nuke a queue we just enqueued
     // (the patient may have queued before the first successful fetch).
     expect(loadQueue(TOKEN)).toHaveLength(1);
   });
 
+  /**
+   * Task #1217 — when the patient's phone is full, the
+   * `localStorage.setItem` for the HEP cache envelope throws (almost
+   * always `QuotaExceededError`). Before this task we silently
+   * swallowed it and the page rendered fine — but the *next* time
+   * the patient opened the portal without signal they'd see the
+   * generic "this link doesn't seem to work" error instead of their
+   * cached programme. `cacheHepResponse` now flags the failure on
+   * the result so the portal can warn them up-front.
+   */
+  describe("cache write quota failures (Task #1217)", () => {
+    function stubQuotaFailureOnCacheWrites(): void {
+      // Only fail the HEP cache key — leave queue writes etc.
+      // alone so this test exercises the cache-write path in
+      // isolation.
+      const real = Storage.prototype.setItem;
+      vi.spyOn(Storage.prototype, "setItem").mockImplementation(function (
+        this: Storage,
+        key: string,
+        value: string,
+      ) {
+        if (key === `hims-portal-hep-cache:${TOKEN}`) {
+          throw new DOMException(
+            "The quota has been exceeded.",
+            "QuotaExceededError",
+          );
+        }
+        return real.call(this, key, value);
+      });
+    }
+
+    it("flags cacheWriteFailed: true when localStorage.setItem throws on the cache key", () => {
+      stubQuotaFailureOnCacheWrites();
+
+      const result = cacheHepResponse(TOKEN, makeResponse(1));
+
+      expect(result.cacheWriteFailed).toBe(true);
+      // Nothing was actually persisted, so a follow-up read returns
+      // null — the patient genuinely has no offline copy.
+      expect(loadCachedHep(TOKEN)).toBeNull();
+      // No supersede happened (nothing was previously cached) so
+      // there is no per-day drop list either.
+      expect(result.dropped).toEqual([]);
+    });
+
+    it("flags cacheWriteFailed: false on a successful cache write so callers don't false-positive", () => {
+      const result = cacheHepResponse(TOKEN, makeResponse(1));
+      expect(result.cacheWriteFailed).toBe(false);
+      expect(loadCachedHep(TOKEN)).not.toBeNull();
+    });
+
+    it("still drops superseded queue entries even when the cache write itself failed", () => {
+      // Patient is holding a v1 cache + a v1-tagged queued entry.
+      // Server now returns v2. The cache write for v2 fails (full
+      // disk), but we must still prune the now-stale queue entry —
+      // otherwise a later flush would POST it against v2 and the
+      // server would reject it.
+      cacheHepResponse(TOKEN, makeResponse(1));
+      enqueueSubmission(TOKEN, makeBody("2026-05-04"), 1);
+
+      stubQuotaFailureOnCacheWrites();
+
+      const result = cacheHepResponse(TOKEN, makeResponse(2));
+      expect(result.cacheWriteFailed).toBe(true);
+      expect(result.dropped).toHaveLength(1);
+      expect(result.dropped[0].code).toBe("HEP_VERSION_STALE");
+      expect(loadQueue(TOKEN)).toEqual([]);
+    });
+  });
+
   it("dropped entries flow through formatRejectedNotice so they render as patient-language lines", () => {
     cacheHepResponse(TOKEN, makeResponse(1));
     enqueueSubmission(TOKEN, makeBody("2026-05-04"), 1);
 
-    const dropped = cacheHepResponse(TOKEN, makeResponse(2));
+    const { dropped } = cacheHepResponse(TOKEN, makeResponse(2));
     const lines = formatRejectedNotice(dropped, new Date(2026, 4, 10));
 
     expect(lines).toHaveLength(1);
