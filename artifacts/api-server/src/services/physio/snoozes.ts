@@ -129,6 +129,49 @@ export async function clearReviewSnoozeForPhysio(opts: {
 }
 
 /**
+ * Drop every snooze row for a given (org, episode) regardless of
+ * which physio set it. Used by the discharge/close pathway (Task
+ * #1176): once an episode is no longer active, no future review
+ * notification will fire for it, so the snooze rows are pure clutter.
+ * Idempotent — returns the number of rows removed for audit/logging.
+ */
+export async function clearReviewSnoozesForEpisode(opts: {
+  orgId: number;
+  episodeId: number;
+}): Promise<number> {
+  await ensurePhysioTables();
+  const r = await db.execute(sql`
+    DELETE FROM physio_review_snoozes
+     WHERE org_id = ${opts.orgId}
+       AND episode_id = ${opts.episodeId}
+  `);
+  return Number((r as unknown as { rowCount?: number }).rowCount ?? 0);
+}
+
+/**
+ * Periodic GC for snoozes whose `snoozed_until` is more than 90 days
+ * in the past (Task #1176). Lives on the J6 monthly tick. We never
+ * GC future-dated rows — those are still doing work — and we never
+ * GC rows that just expired, so a clinician inspecting "why isn't
+ * this episode silenced any more" within the same week can still
+ * see the prior snooze. Returns the number of rows removed for the
+ * scheduler audit summary.
+ */
+export async function purgeStaleReviewSnoozes(opts: {
+  orgId: number;
+  olderThanDays?: number;
+}): Promise<number> {
+  await ensurePhysioTables();
+  const days = Math.max(1, Math.trunc(opts.olderThanDays ?? 90));
+  const r = await db.execute(sql`
+    DELETE FROM physio_review_snoozes
+     WHERE org_id = ${opts.orgId}
+       AND snoozed_until < NOW() - (${days}::int * INTERVAL '1 day')
+  `);
+  return Number((r as unknown as { rowCount?: number }).rowCount ?? 0);
+}
+
+/**
  * Read the active snooze for a (physio, episode) — returns null if
  * no row, or if the row exists but `snoozed_until` is already in the
  * past. We never garbage-collect expired rows; the next snooze on

@@ -16,6 +16,7 @@ import { and, desc, eq, sql } from "drizzle-orm";
 import { requireAuth } from "../../middleware/auth";
 import { requireRbac } from "../../middleware/require-permission";
 import { ensurePhysioTables } from "../../services/physio/bootstrap";
+import { clearReviewSnoozesForEpisode } from "../../services/physio/snoozes";
 import { branchScopeWhere, resolveRequestBranchScope } from "../../lib/branch-scope";
 
 const router = Router();
@@ -305,6 +306,21 @@ router.put(
         .where(and(...conds))
         .returning();
       if (!row) { res.status(404).json({ code: "NOT_FOUND" }); return; }
+      // Task #1176 — once an episode leaves the active queue, no
+      // future review reminders will fire for it, so per-(physio,
+      // episode) snoozes are pure clutter. Clear them on any
+      // terminal status transition. Best-effort: a failure here
+      // shouldn't fail the status PUT itself.
+      if (
+        parsed.data.episodeStatus === "discharged" ||
+        parsed.data.episodeStatus === "transferred"
+      ) {
+        try {
+          await clearReviewSnoozesForEpisode({ orgId, episodeId: id });
+        } catch (e) {
+          req.log?.warn?.({ err: e, episodeId: id }, "physio snooze cleanup failed");
+        }
+      }
       res.json(row);
     } catch (err) {
       req.log?.error?.({ err }, "physio episode status failed");

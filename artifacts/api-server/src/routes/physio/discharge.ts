@@ -170,6 +170,15 @@ router.post(
                    updated_at = NOW()
              WHERE id = ${ep.id} AND org_id = ${ep.orgId}
           `);
+          // Task #1176 — discharge implies no future review reminders
+          // for this episode, so any per-(physio, episode) snoozes
+          // are pure clutter from this point on. Drop them inside
+          // the same tx so failure rolls back atomically.
+          await tx.execute(sql`
+            DELETE FROM physio_review_snoozes
+             WHERE org_id = ${ep.orgId}
+               AND episode_id = ${ep.id}
+          `);
           return row;
         } catch (e: any) {
           if (String(e?.code) === "23505") {

@@ -57,6 +57,7 @@ import { getPhysioSettings } from "./settings";
 import { recordPhysioEvent } from "./notificationTypes";
 import {
   getReviewSilenceReason,
+  purgeStaleReviewSnoozes,
   REVIEW_SNOOZE_PRESETS,
 } from "./snoozes";
 
@@ -173,7 +174,10 @@ async function runTick(): Promise<void> {
   if (dow === 0 && shouldRun("weeklyAnalytics", now, hour, 0)) {
     await forEachEnabledOrg((orgId) => runWeeklyAnalytics(orgId));
   }
-  // J6 — Stale episodes (1st of month 00:00 UTC).
+  // J6 — Stale episodes (1st of month 00:00 UTC). Also a fine
+  // home for the snooze table GC (Task #1176): purge any
+  // physio_review_snoozes row whose `snoozed_until` is more than
+  // 90 days in the past so the table doesn't grow without a ceiling.
   if (dom === 1 && shouldRun("staleEpisodes", now, hour, 0)) {
     await forEachEnabledOrg((orgId) => runStaleEpisodeSweep(orgId));
   }
@@ -868,11 +872,21 @@ async function runStaleEpisodeSweep(orgId: number): Promise<void> {
     });
     notified += 1;
   }
+  // Task #1176 — same monthly tick GCs snooze rows whose
+  // `snoozed_until` is >90 days in the past so the table is bounded.
+  let purgedSnoozes = 0;
+  try {
+    purgedSnoozes = await purgeStaleReviewSnoozes({ orgId });
+  } catch (e) {
+    // eslint-disable-next-line no-console
+    console.warn("[physio/scheduler] purgeStaleReviewSnoozes failed", e);
+  }
   await audit(orgId, "staleEpisodes", {
     stale: rows.length,
     notified,
     skippedSilenced,
     skippedNoPhysio,
+    purgedSnoozes,
   });
 }
 
