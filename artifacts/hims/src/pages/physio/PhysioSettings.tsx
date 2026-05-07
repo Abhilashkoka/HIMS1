@@ -33,6 +33,12 @@ import {
   ExternalLink,
 } from "lucide-react";
 import { Switch } from "@/components/ui/switch";
+import {
+  Tooltip,
+  TooltipContent,
+  TooltipProvider,
+  TooltipTrigger,
+} from "@/components/ui/tooltip";
 import { useToast } from "@/hooks/use-toast";
 import { authFetch } from "@/lib/authFetch";
 import {
@@ -45,6 +51,7 @@ import {
   type PhysioBillingRates,
   type PhysioModuleSettings,
   type PhysioNotificationChannel,
+  type PhysioNotificationPreferenceType,
   type PhysioNotificationTemplate,
   type PhysioNotificationTemplateKey,
   type PhysioOutcomeScoreConfig,
@@ -225,6 +232,14 @@ export default function PhysioSettings() {
   const [mutedTypes, setMutedTypes] = useState<string[]>([]);
   const [mutedLoaded, setMutedLoaded] = useState(false);
   const [mutingType, setMutingType] = useState<string | null>(null);
+  // Task #1210 — catalogue of physio-recipient notification types
+  // returned alongside `mutedTypes` from the same GET. We default to
+  // an empty array so an older backend (no `availableTypes` in the
+  // response) renders no rows rather than crashing — that matches
+  // the prior behaviour of "non-physio user → blank section".
+  const [availableTypes, setAvailableTypes] = useState<
+    PhysioNotificationPreferenceType[]
+  >([]);
 
   useEffect(() => {
     let cancelled = false;
@@ -269,9 +284,26 @@ export default function PhysioSettings() {
         // and `mutedLoaded=true`, which renders the toggle as "off".
         try {
           const prefs = await physioNotificationsApi.getPreferences();
-          if (!cancelled) setMutedTypes(prefs.mutedTypes);
+          if (!cancelled) {
+            setMutedTypes(prefs.mutedTypes);
+            // Task #1210 — render one row per registry-projected
+            // type. Older backends omit `availableTypes`; in that
+            // case we fall back to the two original hard-coded types
+            // so the section still works while a deploy is rolling.
+            setAvailableTypes(
+              prefs.availableTypes && prefs.availableTypes.length > 0
+                ? prefs.availableTypes
+                : [
+                    { type: "physio_review_due", label: "Progress review due", gated: true },
+                    { type: "physio_late_arrival", label: "Patient running late", gated: true },
+                  ],
+            );
+          }
         } catch {
-          if (!cancelled) setMutedTypes([]);
+          if (!cancelled) {
+            setMutedTypes([]);
+            setAvailableTypes([]);
+          }
         } finally {
           if (!cancelled) setMutedLoaded(true);
         }
@@ -925,96 +957,96 @@ export default function PhysioSettings() {
               reminders until you turn it back on. Per-episode snoozes
               are managed from the episode's Progress tab.
             </div>
-            <Row
-              label="Mute overdue review reminders"
-              hint="When on, the daily 'review is overdue' nag is suppressed across every episode you cover. Per-episode snoozes are unaffected."
-              testid="row-physio-mute-review-due"
-            >
-              <Switch
-                checked={mutedTypes.includes("physio_review_due")}
-                disabled={
-                  !mutedLoaded ||
-                  mutingType === "physio_review_due" ||
-                  !settings.physioModuleEnabled
-                }
-                onCheckedChange={async (v) => {
-                  const prev = mutedTypes;
-                  const next = v
-                    ? Array.from(new Set([...prev, "physio_review_due"]))
-                    : prev.filter((t) => t !== "physio_review_due");
-                  setMutedTypes(next);
-                  setMutingType("physio_review_due");
-                  try {
-                    const r = await physioNotificationsApi.setPreferences(next);
-                    setMutedTypes(r.mutedTypes);
-                    toast({
-                      title: v
-                        ? "Overdue review reminders muted"
-                        : "Overdue review reminders un-muted",
-                    });
-                  } catch (err) {
-                    setMutedTypes(prev);
-                    toast({
-                      title: "Could not save preference",
-                      description: (err as Error).message,
-                      variant: "destructive",
-                    });
-                  } finally {
-                    setMutingType(null);
-                  }
-                }}
-                data-testid="switch-physio-mute-review-due"
-              />
-            </Row>
             {/*
-              Task #1202 — per-therapist opt-out for the late-arrival
-              ping that Task #1146's org-wide admin toggle introduced.
-              This row only silences the nudge for the signed-in
-              physio; the org admin's master switch on the Module
-              settings page still gates whether the alert fires for
-              anyone at all.
+              Task #1210 — render one row per physio-recipient
+              notification type from the registry instead of
+              hand-rolling each row. The two original types
+              (`physio_review_due` from Task #1157 and
+              `physio_late_arrival` from Task #1202) now flow through
+              the same loop, alongside `physio_hep_alert` and
+              `physio_ai_soap_ready` whose dispatch sites learned to
+              honour the per-physio mute in the same task. A type
+              whose dispatch site is not yet wired (`gated=false`)
+              still saves the toggle (the storage is type-keyed) but
+              renders a "coming soon" tooltip so the gap is visible.
             */}
-            <Row
-              label="Mute late-arrival alerts"
-              hint="When on, you stop receiving the in-app + WhatsApp ping that fires when one of your patients checks in past the late grace window. The org-wide admin toggle still applies — turning this off here re-enables the alert only when the admin has it on."
-              testid="row-physio-mute-late-arrival"
-            >
-              <Switch
-                checked={mutedTypes.includes("physio_late_arrival")}
-                disabled={
-                  !mutedLoaded ||
-                  mutingType === "physio_late_arrival" ||
-                  !settings.physioModuleEnabled
-                }
-                onCheckedChange={async (v) => {
-                  const prev = mutedTypes;
-                  const next = v
-                    ? Array.from(new Set([...prev, "physio_late_arrival"]))
-                    : prev.filter((t) => t !== "physio_late_arrival");
-                  setMutedTypes(next);
-                  setMutingType("physio_late_arrival");
-                  try {
-                    const r = await physioNotificationsApi.setPreferences(next);
-                    setMutedTypes(r.mutedTypes);
-                    toast({
-                      title: v
-                        ? "Late-arrival alerts muted"
-                        : "Late-arrival alerts un-muted",
-                    });
-                  } catch (err) {
-                    setMutedTypes(prev);
-                    toast({
-                      title: "Could not save preference",
-                      description: (err as Error).message,
-                      variant: "destructive",
-                    });
-                  } finally {
-                    setMutingType(null);
+            {availableTypes.map((entry) => {
+              const isMuted = mutedTypes.includes(entry.type);
+              const isSaving = mutingType === entry.type;
+              const switchEl = (
+                <Switch
+                  checked={isMuted}
+                  disabled={
+                    !mutedLoaded ||
+                    isSaving ||
+                    !settings.physioModuleEnabled
                   }
-                }}
-                data-testid="switch-physio-mute-late-arrival"
-              />
-            </Row>
+                  onCheckedChange={async (v) => {
+                    const prev = mutedTypes;
+                    const next = v
+                      ? Array.from(new Set([...prev, entry.type]))
+                      : prev.filter((t) => t !== entry.type);
+                    setMutedTypes(next);
+                    setMutingType(entry.type);
+                    try {
+                      const r = await physioNotificationsApi.setPreferences(next);
+                      setMutedTypes(r.mutedTypes);
+                      toast({
+                        title: v
+                          ? `Muted: ${entry.label}`
+                          : `Un-muted: ${entry.label}`,
+                      });
+                    } catch (err) {
+                      setMutedTypes(prev);
+                      toast({
+                        title: "Could not save preference",
+                        description: (err as Error).message,
+                        variant: "destructive",
+                      });
+                    } finally {
+                      setMutingType(null);
+                    }
+                  }}
+                  data-testid={`switch-physio-mute-${entry.type}`}
+                />
+              );
+              return (
+                <Row
+                  key={entry.type}
+                  label={
+                    entry.gated
+                      ? `Mute: ${entry.label}`
+                      : `Mute: ${entry.label} (coming soon)`
+                  }
+                  hint={
+                    entry.gated
+                      ? "When on, this notification is suppressed for you across every channel it would normally use. Org-wide admin toggles still apply."
+                      : "Your preference is saved, but the dispatcher does not yet honour this mute. It will start working once the dispatch site for this notification type is wired up."
+                  }
+                  testid={`row-physio-mute-${entry.type}`}
+                >
+                  {entry.gated ? (
+                    switchEl
+                  ) : (
+                    <TooltipProvider>
+                      <Tooltip>
+                        <TooltipTrigger asChild>
+                          <span data-testid={`tooltip-physio-mute-${entry.type}-trigger`}>
+                            {switchEl}
+                          </span>
+                        </TooltipTrigger>
+                        <TooltipContent side="left" className="max-w-xs text-xs">
+                          Coming soon — the dispatch path for this
+                          notification has not been wired to honour
+                          the mute yet. Your preference is saved and
+                          will take effect as soon as it is.
+                        </TooltipContent>
+                      </Tooltip>
+                    </TooltipProvider>
+                  )}
+                </Row>
+              );
+            })}
           </Section>
 
           {/* ── Notification templates ───────────────────────────── */}

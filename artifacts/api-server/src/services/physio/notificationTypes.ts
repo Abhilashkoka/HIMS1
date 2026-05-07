@@ -157,6 +157,29 @@ export const PHYSIO_NOTIFICATION_REGISTRY: ReadonlyArray<PhysioNotificationRegis
   { type: "physio_queued_log_dropped",    channels: ["email"],             recipient: "patient",    label: "Saved updates dropped after programme change" },
 ];
 
+/**
+ * Task #1210 — notification types whose dispatch path currently
+ * consults `isNotificationMuted()` before writing the audit row, so
+ * the per-physio mute toggle on the personal Notification preferences
+ * section actually has an effect for these types. The settings UI
+ * keys off this list to enable / disable the per-row "coming soon"
+ * tooltip: a row whose type is *not* in this set still saves the
+ * mute (the table is type-keyed and the storage tolerates it), but
+ * the dispatch site has not yet been wired to honour it, so the UI
+ * surfaces that gap honestly instead of pretending it works.
+ *
+ * Add to this list whenever a new dispatch site adds an
+ * `isNotificationMuted` guard for the physio recipient — that's the
+ * single signal both the prefs UI and any future audit tooling key
+ * off.
+ */
+export const PHYSIO_DISPATCH_GATED_TYPES: ReadonlyArray<PhysioNotificationType> = [
+  "physio_review_due",
+  "physio_late_arrival",
+  "physio_hep_alert",
+  "physio_ai_soap_ready",
+];
+
 export function isPhysioNotificationType(t: string): t is PhysioNotificationType {
   return (PHYSIO_NOTIFICATION_TYPES as readonly string[]).includes(t);
 }

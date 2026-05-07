@@ -44,6 +44,8 @@ import {
 } from "../../services/physio/snoozes";
 import {
   isPhysioNotificationType,
+  PHYSIO_DISPATCH_GATED_TYPES,
+  PHYSIO_NOTIFICATION_REGISTRY,
   PHYSIO_NOTIFICATION_TYPES,
   type PhysioNotificationType,
 } from "../../services/physio/notificationTypes";
@@ -255,7 +257,22 @@ router.get(
         return;
       }
       const muted = await getMutedNotificationTypes({ orgId, physioId });
-      res.json({ mutedTypes: muted });
+      // Task #1210 — also project the catalogue of physio-recipient
+      // notification types from the registry so the prefs UI can
+      // render one row per type (with the registry's `label`)
+      // instead of hand-rolling each row. `gated` tells the UI
+      // whether the dispatch site has been wired to honour the mute
+      // — types not yet gated still save the mute (the storage is
+      // type-keyed) but the UI surfaces a "coming soon" tooltip.
+      const gated = new Set<string>(PHYSIO_DISPATCH_GATED_TYPES as readonly string[]);
+      const availableTypes = PHYSIO_NOTIFICATION_REGISTRY
+        .filter((r) => r.recipient === "physio")
+        .map((r) => ({
+          type: r.type,
+          label: r.label,
+          gated: gated.has(r.type),
+        }));
+      res.json({ mutedTypes: muted, availableTypes });
     } catch (err) {
       req.log?.error?.({ err }, "physio notification prefs read failed");
       res.status(500).json({ code: "PHYSIO_NOTIF_PREFS_READ_FAILED" });

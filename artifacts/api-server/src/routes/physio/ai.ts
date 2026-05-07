@@ -29,6 +29,7 @@ import {
 import type { PhysioAiFn } from "../../services/physio/aiTypes";
 import { recordPhysioEvent } from "../../services/physio/notificationTypes";
 import { buildPhysioEpisodeSoapDraftUrl } from "../../services/physio/scheduler";
+import { isNotificationMuted } from "../../services/physio/snoozes";
 
 const router = Router();
 
@@ -195,6 +196,20 @@ async function emitPhysioAiSoapReady(p: {
       .rows ?? [];
   const physioId = epRows[0]?.primary_physio_id ?? null;
   if (physioId == null) return;
+
+  // Task #1210 — honour the per-physio mute on `physio_ai_soap_ready`
+  // from their personal Notification preferences. Skip before the
+  // dupe check so a muted therapist sees no audit row at all (same
+  // semantics as the late-arrival mute in `routes/physio/sessions.ts`).
+  if (
+    await isNotificationMuted({
+      orgId: p.orgId,
+      physioId,
+      notificationType: "physio_ai_soap_ready",
+    })
+  ) {
+    return;
+  }
 
   const dupeRes = await db.execute<{ n: number }>(sql`
     SELECT 1 AS n

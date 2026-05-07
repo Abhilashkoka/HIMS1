@@ -1677,6 +1677,23 @@ export interface PhysioNotificationLogRow {
 }
 
 // Task #1147 — therapist in-app inbox row shape.
+/**
+ * Task #1210 — one entry in the catalogue returned by
+ * `physioNotificationsApi.getPreferences()`'s `availableTypes` field.
+ * Mirrors the shape projected from the backend
+ * `PHYSIO_NOTIFICATION_REGISTRY` (filtered to recipient='physio'):
+ *  - `type`  is the notification-type key (e.g. `physio_review_due`).
+ *  - `label` is the registry's human label (e.g. "Progress review due").
+ *  - `gated` is true when the dispatch site has been wired to honour
+ *    the per-physio mute; false means the toggle still saves but the
+ *    UI shows a "coming soon" tooltip explaining the gap.
+ */
+export interface PhysioNotificationPreferenceType {
+  type: string;
+  label: string;
+  gated: boolean;
+}
+
 export interface PhysioInboxRow {
   id: number;
   episodeId: number | null;
@@ -1761,12 +1778,25 @@ export const physioNotificationsApi = {
   // Task #1157 — per-physio mute prefs. `mutedTypes` is the full,
   // exhaustive list of currently-muted notification types — PUT
   // replaces (not patches) the set so the UI just sends back what
-  // it has on screen. Only `physio_review_due` is currently honoured
-  // by the scheduler, but the storage is type-keyed for growth.
-  async getPreferences(): Promise<{ mutedTypes: string[] }> {
+  // it has on screen.
+  //
+  // Task #1210 — the GET also returns `availableTypes`: the
+  // catalogue of physio-recipient notification types projected from
+  // the backend registry, so the prefs UI can render one toggle per
+  // type (using the registry's `label`) instead of hard-coding rows.
+  // `gated=false` means the dispatch site has not yet been wired to
+  // honour the mute, so the UI surfaces a "coming soon" tooltip
+  // while still saving the toggle state.
+  async getPreferences(): Promise<{
+    mutedTypes: string[];
+    availableTypes?: PhysioNotificationPreferenceType[];
+  }> {
     const res = await authFetch(`/api/physio/notifications/preferences`);
     if (!res.ok) throw new Error(`HTTP ${res.status}`);
-    return res.json() as Promise<{ mutedTypes: string[] }>;
+    return res.json() as Promise<{
+      mutedTypes: string[];
+      availableTypes?: PhysioNotificationPreferenceType[];
+    }>;
   },
   // Task #1147 — therapist's in-app inbox feed. Returns the rows
   // addressed to the calling user with `channel='in_app'` (defaults

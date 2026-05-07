@@ -57,6 +57,7 @@ import { getPhysioSettings } from "./settings";
 import { recordPhysioEvent } from "./notificationTypes";
 import {
   getReviewSilenceReason,
+  isNotificationMuted,
   purgeStaleReviewSnoozes,
   REVIEW_SNOOZE_PRESETS,
 } from "./snoozes";
@@ -480,11 +481,27 @@ async function runHepComplianceCheck(orgId: number): Promise<void> {
       message: motivationalMessage || null,
     });
     // Physio inbox alert so the clinician can call.
-    await recordPhysioEvent("physio_hep_alert", {
-      orgId,
-      episodeId: row.episode_id ?? null,
-      recipientId: row.primary_physio_id ?? null,
-    });
+    // Task #1210 — honour the per-physio mute on `physio_hep_alert`
+    // from their personal Notification preferences. The patient-
+    // facing nudge above always ships (it's not addressed to the
+    // physio); only the inbox alert is silenced for an opted-out
+    // therapist. Skipping before `recordPhysioEvent` means no audit
+    // row is written, matching the late-arrival mute semantics.
+    const hepAlertPhysioId = row.primary_physio_id ?? null;
+    const hepAlertMuted =
+      hepAlertPhysioId != null &&
+      (await isNotificationMuted({
+        orgId,
+        physioId: hepAlertPhysioId,
+        notificationType: "physio_hep_alert",
+      }));
+    if (!hepAlertMuted) {
+      await recordPhysioEvent("physio_hep_alert", {
+        orgId,
+        episodeId: row.episode_id ?? null,
+        recipientId: hepAlertPhysioId,
+      });
+    }
   }
   await audit(orgId, "hepCompliance", {
     flagged: rows.length,
