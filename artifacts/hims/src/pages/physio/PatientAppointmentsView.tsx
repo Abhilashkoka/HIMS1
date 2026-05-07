@@ -289,8 +289,25 @@ export default function PatientAppointmentsView() {
       void flushPending();
     } catch (e) {
       if (isNetworkFailure(e)) {
-        enqueueAppointmentAction(token, { kind: "confirm", apptId });
+        const { rejected: storageRejection } = enqueueAppointmentAction(token, {
+          kind: "confirm",
+          apptId,
+        });
         refreshQueueCount();
+        if (storageRejection) {
+          // The localStorage write was refused — almost always
+          // QuotaExceededError on a shared/older Android phone
+          // (Task #1216). The action is *not* on disk, so we must
+          // NOT reassure the patient that it was queued and we must
+          // NOT optimistically flip the row to "You confirmed" —
+          // that lie would have them turn up thinking they'd
+          // confirmed when they hadn't. Surface the per-action
+          // notice with the STORAGE_FULL reason line via the same
+          // rejected-notice path Task #1183 set up.
+          setRejected((prev) => [...(prev ?? []), storageRejection]);
+          setAction({ kind: "idle" });
+          return;
+        }
         // Optimistic update so the row immediately shows "You confirmed"
         // — same UX promise as the HEP portal's offline submit.
         apply(makeOptimisticConfirm(apptId, data));
@@ -320,12 +337,22 @@ export default function PatientAppointmentsView() {
       void flushPending();
     } catch (e) {
       if (isNetworkFailure(e)) {
-        enqueueAppointmentAction(token, {
+        const { rejected: storageRejection } = enqueueAppointmentAction(token, {
           kind: "reschedule",
           apptId,
           reason: reasonText,
         });
         refreshQueueCount();
+        if (storageRejection) {
+          // Same quota story as the confirm branch (Task #1216) —
+          // the reschedule request never made it to disk so we
+          // must not pretend it did. Don't clear the typed reason
+          // either: the patient may want to copy it elsewhere or
+          // re-tap on a different device.
+          setRejected((prev) => [...(prev ?? []), storageRejection]);
+          setAction({ kind: "idle" });
+          return;
+        }
         apply(makeOptimisticReschedule(apptId, reasonText, data));
         setReason("");
         setQueuedNotice("Saved locally, will sync when online.");

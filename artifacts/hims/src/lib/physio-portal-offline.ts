@@ -700,14 +700,44 @@ export function loadAppointmentQueue(token: string): QueuedAppointmentEntry[] {
   }
 }
 
-function writeAppointmentQueue(token: string, queue: QueuedAppointmentEntry[]): void {
+/**
+ * Persist the appointment queue. Returns `true` when the write
+ * actually landed in storage and `false` when it was swallowed (no
+ * storage available, or `setItem` threw — most commonly a
+ * `QuotaExceededError` on a phone that's run out of space). Mirrors
+ * `writeQueue` for the HEP queue (Task #1198) so the enqueue path
+ * can surface a per-action "couldn't be saved" notice instead of
+ * reassuring the patient that their confirm/reschedule was queued
+ * when it actually wasn't (Task #1216).
+ */
+function writeAppointmentQueue(
+  token: string,
+  queue: QueuedAppointmentEntry[],
+): boolean {
   const store = safeStorage();
-  if (!store) return;
+  if (!store) return false;
   try {
     store.setItem(apptsQueueKey(token), JSON.stringify(queue));
+    return true;
   } catch {
-    /* ignore quota */
+    return false;
   }
+}
+
+/**
+ * Result of an attempted enqueue. `entry` is always the entry we
+ * tried to persist, but `rejected` is non-null when the write was
+ * dropped on the floor — typically a `QuotaExceededError` on a
+ * device that's run out of storage. Callers feed `rejected` into
+ * the same `formatRejectedAppointmentNotice` path Task #1183 uses
+ * so the patient sees *which session* couldn't be saved (Task
+ * #1216) instead of the misleading "Saved locally, will sync when
+ * online" reassurance that used to fire even when the queue write
+ * silently failed.
+ */
+export interface EnqueueAppointmentActionResult {
+  entry: QueuedAppointmentEntry;
+  rejected: RejectedAppointmentAction | null;
 }
 
 /**
@@ -715,20 +745,41 @@ function writeAppointmentQueue(token: string, queue: QueuedAppointmentEntry[]): 
  * so a patient who taps "I'll be there" twice in rapid succession
  * still produces a single POST on reconnect — and a fresh reschedule
  * reason replaces an earlier one for the same appointment.
+ *
+ * Returns `{ entry, rejected }`: `rejected` is non-null when the
+ * underlying `localStorage.setItem` threw (almost always a quota
+ * error on an older / shared Android phone). In that case the
+ * action is *not* on disk and the queue is left in its previous
+ * state, so the caller must surface the per-action notice rather
+ * than pretending the confirm/reschedule was saved.
  */
 export function enqueueAppointmentAction(
   token: string,
   action: QueuedAppointmentAction,
   now: number = Date.now(),
-): QueuedAppointmentEntry {
+): EnqueueAppointmentActionResult {
   const id = makeId();
   const entry: QueuedAppointmentEntry = { id, action, queuedAt: now };
   const next = loadAppointmentQueue(token).filter(
     (e) => !(e.action.apptId === action.apptId && e.action.kind === action.kind),
   );
   next.push(entry);
-  writeAppointmentQueue(token, next);
-  return entry;
+  const persisted = writeAppointmentQueue(token, next);
+  if (!persisted) {
+    return {
+      entry,
+      rejected: {
+        id,
+        apptId: action.apptId,
+        kind: action.kind,
+        // Status 0 = no server response — this is a client-side drop
+        // caused by the browser refusing the localStorage write.
+        status: 0,
+        code: "STORAGE_FULL",
+      },
+    };
+  }
+  return { entry, rejected: null };
 }
 
 export function removeFromAppointmentQueue(token: string, id: string): void {
@@ -797,6 +848,17 @@ export function describeAppointmentRejectionCode(
       return "This session is no longer on your list — your clinic may have cancelled or moved it.";
     case "INVALID_HEP_TOKEN":
       return "Your appointments link has expired or been replaced — please ask your physio for a new one.";
+    case "STORAGE_FULL":
+      // Surfaced by enqueueAppointmentAction when localStorage.setItem
+      // throws (typically a QuotaExceededError on a shared/older
+      // Android phone — Task #1216). Without this the patient sees
+      // the same "Saved locally, will sync when online" reassurance
+      // as a normal queue and has no idea their tap was actually
+      // dropped — they'd show up to the appointment thinking they
+      // confirmed when they hadn't. Reuses the same patient-language
+      // wording as `describeRejectionCode` for the HEP queue (Task
+      // #1198) so both surfaces tell the patient the same thing.
+      return "Your phone's storage is full — try freeing some space or use a different device.";
     default:
       return null;
   }

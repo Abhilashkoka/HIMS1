@@ -28,6 +28,7 @@ import {
   removeFromQueue,
   type PortalComplianceLogBody,
   type QueuedAppointmentAction,
+  type RejectedAppointmentAction,
   type RejectedSubmission,
 } from "../physio-portal-offline";
 import type {
@@ -768,14 +769,15 @@ describe("appointments cache", () => {
 
 describe("appointment action queue", () => {
   it("enqueueAppointmentAction appends a queued entry with id and queuedAt", () => {
-    const e = enqueueAppointmentAction(
+    const result = enqueueAppointmentAction(
       TOKEN,
       { kind: "confirm", apptId: 7700 },
       1_700_000_000_000,
     );
-    expect(e.id).toMatch(/.+/);
-    expect(e.queuedAt).toBe(1_700_000_000_000);
-    expect(e.action).toEqual({ kind: "confirm", apptId: 7700 });
+    expect(result.entry.id).toMatch(/.+/);
+    expect(result.entry.queuedAt).toBe(1_700_000_000_000);
+    expect(result.entry.action).toEqual({ kind: "confirm", apptId: 7700 });
+    expect(result.rejected).toBeNull();
     expect(loadAppointmentQueue(TOKEN)).toHaveLength(1);
   });
 
@@ -822,10 +824,131 @@ describe("appointment action queue", () => {
   it("removeFromAppointmentQueue / clearAppointmentQueue work as expected", () => {
     const a = enqueueAppointmentAction(TOKEN, { kind: "confirm", apptId: 7700 });
     enqueueAppointmentAction(TOKEN, { kind: "confirm", apptId: 7800 });
-    removeFromAppointmentQueue(TOKEN, a.id);
+    removeFromAppointmentQueue(TOKEN, a.entry.id);
     expect(loadAppointmentQueue(TOKEN).map((e) => e.action.apptId)).toEqual([7800]);
     clearAppointmentQueue(TOKEN);
     expect(loadAppointmentQueue(TOKEN)).toEqual([]);
+  });
+
+  /**
+   * Task #1216 — sister behaviour to the HEP queue's STORAGE_FULL
+   * coverage (Task #1198). When the device's localStorage is full,
+   * the `setItem` inside `writeAppointmentQueue` throws
+   * (`QuotaExceededError` on shared/older Android phones). Before
+   * this task we silently swallowed the error, leaving the patient
+   * with the misleading "Saved locally, will sync when online"
+   * reassurance — so they'd turn up to the appointment thinking
+   * they'd confirmed when they actually hadn't. Now we surface the
+   * un-persisted action so the caller can render the per-action
+   * "couldn't be saved" notice with a quota-specific reason line.
+   */
+  describe("quota failures (Task #1216)", () => {
+    function stubQuotaFailureOnApptQueueWrites(): void {
+      // We only stub setItem for the appointment queue key — leaving
+      // other keys (e.g. the appointments cache used by setup)
+      // untouched so the test exercises the enqueue path in isolation.
+      const real = Storage.prototype.setItem;
+      vi.spyOn(Storage.prototype, "setItem").mockImplementation(function (
+        this: Storage,
+        key: string,
+        value: string,
+      ) {
+        if (key === `hims-portal-appts-queue:${TOKEN}`) {
+          throw new DOMException(
+            "The quota has been exceeded.",
+            "QuotaExceededError",
+          );
+        }
+        return real.call(this, key, value);
+      });
+    }
+
+    it("returns the un-persisted entry as a STORAGE_FULL rejection when the queue write throws", () => {
+      stubQuotaFailureOnApptQueueWrites();
+
+      const result = enqueueAppointmentAction(
+        TOKEN,
+        { kind: "confirm", apptId: 7700 },
+        1_700_000_000_000,
+      );
+
+      expect(result.entry.action).toEqual({ kind: "confirm", apptId: 7700 });
+      expect(result.entry.id).toMatch(/.+/);
+      expect(result.rejected).not.toBeNull();
+      expect(result.rejected).toMatchObject({
+        id: result.entry.id,
+        apptId: 7700,
+        kind: "confirm",
+        // Status 0 = client-side drop, no server response.
+        status: 0,
+        code: "STORAGE_FULL",
+      });
+      // The queue genuinely doesn't have the entry — we mustn't
+      // pretend it was saved.
+      expect(loadAppointmentQueue(TOKEN)).toEqual([]);
+    });
+
+    it("tags reschedule rejections with the reschedule kind so the notice picks the right verb", () => {
+      stubQuotaFailureOnApptQueueWrites();
+
+      const result = enqueueAppointmentAction(TOKEN, {
+        kind: "reschedule",
+        apptId: 7800,
+        reason: "double booked",
+      });
+
+      expect(result.rejected).not.toBeNull();
+      expect(result.rejected).toMatchObject({
+        apptId: 7800,
+        kind: "reschedule",
+        status: 0,
+        code: "STORAGE_FULL",
+      });
+      expect(loadAppointmentQueue(TOKEN)).toEqual([]);
+    });
+
+    it("still returns rejected: null on a successful enqueue (no false positives)", () => {
+      const result = enqueueAppointmentAction(
+        TOKEN,
+        { kind: "confirm", apptId: 7700 },
+        100,
+      );
+      expect(result.rejected).toBeNull();
+      expect(loadAppointmentQueue(TOKEN)).toHaveLength(1);
+    });
+
+    it("the rejection flows through formatRejectedAppointmentNotice as a patient-language line that names the session and the reason", () => {
+      stubQuotaFailureOnApptQueueWrites();
+
+      const result = enqueueAppointmentAction(TOKEN, {
+        kind: "confirm",
+        apptId: 7700,
+      });
+      expect(result.rejected).not.toBeNull();
+      const appts = [
+        makeAppt({ id: 7700, appointmentDate: "2026-05-04", startTime: "10:00" }),
+      ];
+      const lines = formatRejectedAppointmentNotice(
+        [result.rejected!],
+        appts,
+        new Date(2026, 4, 10),
+      );
+      expect(lines).toHaveLength(1);
+      expect(lines[0]).toMatch(/Your request to confirm your session on Mon 4 May at 10:00 AM couldn't be saved/);
+      expect(lines[0]).toMatch(/storage is full/i);
+      expect(lines[0]).toMatch(/freeing some space/i);
+      expect(lines[0]).toMatch(/different device/i);
+    });
+
+    it("describeAppointmentRejectionCode translates STORAGE_FULL with the same wording the HEP queue uses", () => {
+      const out = describeAppointmentRejectionCode("STORAGE_FULL");
+      expect(out).not.toBeNull();
+      expect(out!).toMatch(/storage is full/i);
+      expect(out!).toMatch(/freeing some space/i);
+      expect(out!).toMatch(/different device/i);
+      // Sanity: the exact same line both surfaces show.
+      expect(out).toBe(describeRejectionCode("STORAGE_FULL"));
+    });
   });
 
   it("loadAppointmentQueue returns [] when storage holds garbage", () => {
