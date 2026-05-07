@@ -184,6 +184,105 @@ describe("POST /physio/public/hep/:token/log — stale HEP version (Task #1199)"
     expect(rows.length).toBe(0);
   });
 
+  // Task #1229 — when a patient's offline queue flushes back several
+  // stale-HEP days in quick succession (e.g. 4/5/6 May) the dispatcher
+  // must collapse them into a single queued email naming every
+  // affected day, instead of three near-identical messages.
+  it("collapses multiple stale-HEP POSTs in a flush window into one queued email", async () => {
+    const days = ["2020-05-04", "2020-05-05", "2020-05-06"]; // Mon/Tue/Wed
+    for (const d of days) {
+      const r = await request(app)
+        .post(`/physio/public/hep/${token}/log`)
+        .send({
+          overallCompliance: "done",
+          hepVersion: 1,
+          logDate: d,
+        });
+      expect(r.status).toBe(409);
+      expect(r.body.code).toBe("HEP_VERSION_STALE");
+    }
+
+    const rows = await waitForDroppedNotification();
+    // Exactly one queued email, not three.
+    expect(rows.length).toBe(1);
+    expect(rows[0].channel).toBe("email");
+
+    const message = String(rows[0].message);
+    // Each affected day still appears in the body so the patient
+    // knows which ones need re-entering.
+    expect(message).toMatch(/4 May/);
+    expect(message).toMatch(/5 May/);
+    expect(message).toMatch(/6 May/);
+    // Reason wording survives the merge.
+    expect(message).toMatch(/updated your programme/i);
+
+    const payload = rows[0].payload as Record<string, unknown> | null;
+    expect(payload).not.toBeNull();
+    expect(payload?.["logDates"]).toEqual(days);
+
+    // The dispatcher's renderer still ships a single coherent email
+    // body with every day named.
+    const rendered = physioTesting.renderForRow({
+      id: rows[0].id,
+      org_id: ORG_ID,
+      episode_id: EPISODE_ID,
+      appointment_id: null,
+      recipient_type: "patient",
+      recipient_id: PATIENT_ID,
+      recipient: "physio1199@test.local",
+      notification_type: "physio_queued_log_dropped",
+      channel: "email",
+      message,
+      payload,
+    });
+    expect(rendered.subject).toBe("Your saved updates couldn't be carried over");
+    for (const fragment of ["4 May", "5 May", "6 May"]) {
+      expect(rendered.text).toMatch(fragment);
+      expect(rendered.html).toMatch(fragment);
+    }
+  });
+
+  // Task #1229 — once the dispatcher has shipped the first email,
+  // a follow-up dropped day must enqueue a *new* row instead of
+  // being silently merged into the already-sent one. This pins the
+  // boundary between "still in the flush window" and "this is a
+  // genuinely new incident".
+  it("does not merge a follow-up day into a row the dispatcher already sent", async () => {
+    const r1 = await request(app)
+      .post(`/physio/public/hep/${token}/log`)
+      .send({ overallCompliance: "done", hepVersion: 1, logDate: "2020-05-04" });
+    expect(r1.status).toBe(409);
+
+    const first = await waitForDroppedNotification();
+    expect(first.length).toBe(1);
+
+    // Simulate the dispatcher having claimed and shipped this row.
+    await db.execute(sql`
+      UPDATE physio_notifications_log
+         SET status = 'sent', sent_at = NOW()
+       WHERE id = ${first[0].id};
+    `);
+
+    const r2 = await request(app)
+      .post(`/physio/public/hep/${token}/log`)
+      .send({ overallCompliance: "done", hepVersion: 1, logDate: "2020-05-05" });
+    expect(r2.status).toBe(409);
+
+    const after = await waitForDroppedNotification();
+    // A second queued row exists alongside the already-sent first row.
+    expect(after.length).toBe(2);
+    const statuses = await db.execute(sql`
+      SELECT status FROM physio_notifications_log
+       WHERE recipient_id = ${PATIENT_ID}
+         AND notification_type = 'physio_queued_log_dropped'
+       ORDER BY id ASC;
+    `);
+    const statusList = (
+      (statuses as { rows?: Array<{ status: string }> }).rows ?? []
+    ).map((s) => s.status);
+    expect(statusList).toEqual(["sent", "queued"]);
+  });
+
   it("accepts the body when hepVersion is omitted (back-compat for old clients)", async () => {
     const r = await request(app)
       .post(`/physio/public/hep/${token}/log`)

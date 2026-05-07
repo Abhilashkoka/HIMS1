@@ -204,6 +204,13 @@ export interface PhysioNotificationRecord {
    * the row is still queued. */
   sentAt?: Date | null;
   delivered?: boolean;
+  /** Task #1229 — delay the dispatcher pickup by this many ms. Used
+   * by the dropped-update batcher to give follow-up rejections in the
+   * same offline-flush window time to merge into this row instead of
+   * the dispatcher claiming and shipping it immediately. The row is
+   * still inserted right away with `status='queued'`; only the queue
+   * job that triggers `dispatchPhysioNotificationById` is delayed. */
+  enqueueDelayMs?: number;
 }
 
 /**
@@ -340,7 +347,14 @@ export async function recordPhysioNotification(
         const { enqueuePhysioNotificationDispatch } = await import(
           "../jobs"
         );
-        await enqueuePhysioNotificationDispatch({ logId });
+        const delayMs =
+          typeof rec.enqueueDelayMs === "number" && rec.enqueueDelayMs > 0
+            ? rec.enqueueDelayMs
+            : undefined;
+        await enqueuePhysioNotificationDispatch(
+          { logId },
+          delayMs != null ? { delayMs } : undefined,
+        );
       } catch (e) {
         // eslint-disable-next-line no-console
         console.warn("[physio/notifications] enqueue dispatch failed", e);

@@ -38,7 +38,7 @@ import { and, asc, desc, eq, gte, lt, sql } from "drizzle-orm";
 import { ensurePhysioTables } from "../services/physio/bootstrap";
 import { fallbackInProc } from "../services/physio/aiFallback";
 import { recordPhysioEvent } from "../services/physio/notificationTypes";
-import { formatRejectedNoticeForStaleHep } from "../services/physio/rejected-log-notice";
+import { queueOrMergeDroppedLogNotice } from "../services/physio/dropped-log-notice-batcher";
 
 const TOKEN_BYTES = 16;
 const TOKEN_HEX_LEN = TOKEN_BYTES * 2;
@@ -256,19 +256,20 @@ router.post(
       ) {
         const logDate =
           parsed.data.logDate ?? new Date().toISOString().slice(0, 10);
-        const detail = formatRejectedNoticeForStaleHep(logDate);
-        void recordPhysioEvent("physio_queued_log_dropped", {
+        // Task #1229 — collapse multiple stale-HEP rejections from
+        // the same patient + HEP into a single queued email naming
+        // every affected day. We `await` the helper (rather than
+        // fire-and-forget) so a follow-up POST in the same flush
+        // sees the row this one wrote and merges into it cleanly
+        // instead of racing past it.
+        await queueOrMergeDroppedLogNotice({
           orgId: hep.orgId,
           episodeId: hep.episodeId ?? null,
-          recipientId: hep.patientId,
-          message: detail,
-          payload: {
-            detail,
-            logDate,
-            hepId: hep.id,
-            staleHepVersion: parsed.data.hepVersion,
-            currentHepVersion: hep.hepVersion,
-          },
+          patientId: hep.patientId,
+          hepId: hep.id,
+          logDate,
+          staleHepVersion: parsed.data.hepVersion,
+          currentHepVersion: hep.hepVersion,
         });
         res.status(409).json({
           code: "HEP_VERSION_STALE",
