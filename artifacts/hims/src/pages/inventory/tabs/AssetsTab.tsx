@@ -10,8 +10,6 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@
 import { Textarea } from '@/components/ui/textarea';
 import { ArrowLeftRight, Plus, Search, AlertTriangle, TrendingDown, IndianRupee, Eye, ArrowLeft, FileCheck, Activity, Bell, QrCode, Wrench, Monitor } from 'lucide-react';
 
-import { Line } from 'recharts';
-
 import { API, useFetch, fmtCurrency, StatCard } from '../_shared';
 function AssetsTab() {
   const qc = useQueryClient();

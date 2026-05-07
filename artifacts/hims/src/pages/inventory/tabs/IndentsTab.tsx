@@ -12,7 +12,6 @@ import { Textarea } from '@/components/ui/textarea';
 import { Plus, Search, AlertTriangle, IndianRupee, CheckCircle, XCircle, Eye, Upload, ArrowLeft, Link, X, Building2 } from 'lucide-react';
 import { BarcodeScanner } from '@/components/BarcodeScanner';
 
-import { Line } from 'recharts';
 import { API, useFetch, fmtCurrency, StatusBadge } from '../_shared';
 function ShortageAnalysisView({ user, onBack, onIndentsCreated }: { user: any; onBack: () => void; onIndentsCreated: () => void }) {
   const [step, setStep] = useState<"analyze" | "verify">("analyze");

@@ -8,7 +8,7 @@ import { Label } from '@/components/ui/label';
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select';
 import { Dialog, DialogContent, DialogHeader, DialogTitle } from '@/components/ui/dialog';
 import { Textarea } from '@/components/ui/textarea';
-import { ClipboardList, Plus, AlertTriangle, CheckCircle, ArrowLeft, Link, FileCheck, Activity, X, Printer, Bell, Monitor, Thermometer } from 'lucide-react';
+import { ClipboardList, Plus, AlertTriangle, CheckCircle, ArrowLeft, Link, FileCheck, Activity, X, Printer, Bell, Thermometer } from 'lucide-react';
 
 import { XAxis, YAxis, Tooltip, ResponsiveContainer, LineChart, Line, CartesianGrid, ReferenceLine } from 'recharts';
 import { API, useFetch, StatCard } from '../_shared';

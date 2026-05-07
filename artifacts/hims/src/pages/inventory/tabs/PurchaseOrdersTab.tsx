@@ -11,7 +11,6 @@ import { Textarea } from '@/components/ui/textarea';
 import { Plus, Search, IndianRupee, CheckCircle, XCircle, Eye, Download, ArrowLeft, FileCheck, X } from 'lucide-react';
 import { BarcodeScanner } from '@/components/BarcodeScanner';
 
-import { Line } from 'recharts';
 import { API, useFetch, fmtCurrency, StatusBadge } from '../_shared';
 function PurchaseOrdersTab() {
   const [statusFilter, setStatusFilter] = useState("all");
