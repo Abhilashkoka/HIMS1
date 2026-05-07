@@ -25,8 +25,12 @@ export type PhysioInboxApi = PhysioInboxState & {
 };
 
 /**
- * Hook: poll the in-app inbox every `pollMs` (default 30s, matching
- * the task brief — "polls the inbox every ~30 seconds"). Polling is
+ * Hook: stream the in-app inbox over SSE so new alerts surface
+ * within ~1 s of the server writing them (Task #1221). The previous
+ * 30 s polling loop (Task #1207) is kept as a thin fallback for the
+ * brief windows when the EventSource is closed — until the SSE
+ * `inbox_ready` frame lands, and again after the connection drops
+ * (until the browser's automatic reconnect succeeds). Polling is
  * paused whenever the browser tab is hidden so a clinician's open
  * tab in a back pocket doesn't hammer the API. `markRead` /
  * `markAllRead` flip state optimistically and re-fetch on success
@@ -71,28 +75,111 @@ export function useInbox(
     cancelledRef.current = false;
     void refresh();
     let timer: ReturnType<typeof setInterval> | null = null;
-    const start = () => {
+    let es: EventSource | null = null;
+    let sseConnected = false;
+    const startPolling = () => {
       if (timer != null) return;
       timer = setInterval(() => {
         if (typeof document !== "undefined" && document.hidden) return;
         void refresh();
       }, pollMs);
     };
-    const stop = () => {
+    const stopPolling = () => {
       if (timer == null) return;
       clearInterval(timer);
       timer = null;
     };
-    start();
+
+    // Open the realtime stream. We still kick off the polling timer
+    // immediately as a safety net — the `inbox_ready` frame stops it
+    // the moment the server confirms the channel is live, and an
+    // `error` event re-arms it if the socket later drops.
+    startPolling();
+    const token =
+      typeof window !== "undefined"
+        ? window.localStorage.getItem("hims_access_token")
+        : null;
+    if (
+      token &&
+      typeof window !== "undefined" &&
+      typeof window.EventSource !== "undefined"
+    ) {
+      try {
+        es = new window.EventSource(
+          `/api/physio/notifications/inbox/stream?token=${encodeURIComponent(token)}`,
+        );
+        es.addEventListener("inbox_ready", (ev) => {
+          if (cancelledRef.current) return;
+          sseConnected = true;
+          stopPolling();
+          // Reconcile in case rows landed between the initial REST
+          // fetch and the first SSE frame.
+          void refresh();
+          // Use the server's authoritative unread count as a quick
+          // patch even before the refresh resolves so the badge
+          // doesn't flicker.
+          try {
+            const data = JSON.parse((ev as MessageEvent).data) as {
+              unreadCount: number | null;
+            };
+            if (typeof data.unreadCount === "number") {
+              setUnreadCount(data.unreadCount);
+            }
+          } catch {}
+        });
+        es.addEventListener("inbox_new", (ev) => {
+          if (cancelledRef.current) return;
+          try {
+            const data = JSON.parse((ev as MessageEvent).data) as {
+              row: PhysioInboxRow;
+            };
+            const incoming = data.row;
+            if (!incoming || typeof incoming.id !== "number") return;
+            // Dedupe both the row list AND the unread bump — if the
+            // emitter ever fires the same row id twice (e.g. on a
+            // reconnect race) we don't want the badge to drift up
+            // past the true server-side count.
+            let inserted = false;
+            setRows((prev) => {
+              if (prev.some((r) => r.id === incoming.id)) return prev;
+              inserted = true;
+              return [incoming, ...prev].slice(0, limit);
+            });
+            if (inserted && incoming.readAt == null) {
+              setUnreadCount((n) => n + 1);
+            }
+            setError(null);
+          } catch {
+            // If parsing fails, fall back to a full refresh so we
+            // never silently miss a new alert.
+            void refresh();
+          }
+        });
+        es.onerror = () => {
+          // EventSource auto-reconnects; while it's down, fall back
+          // to polling so the badge still moves on the original ~30 s
+          // cadence. We deliberately don't surface the error — the
+          // last-good badge is more useful than a red banner here.
+          sseConnected = false;
+          startPolling();
+        };
+      } catch {
+        // EventSource construction blew up (e.g., CSP) — fall back to
+        // the polling-only path silently.
+        es = null;
+      }
+    }
+
     const onVisibility = () => {
       if (typeof document === "undefined") return;
       if (document.hidden) {
-        stop();
+        stopPolling();
       } else {
-        // Refresh immediately on return so the badge isn't stale up
-        // to a full poll interval.
+        // Refresh immediately on return so the badge isn't stale —
+        // the SSE event for anything that fired while we were hidden
+        // may have been missed if the connection was severed.
         void refresh();
-        start();
+        if (!sseConnected) startPolling();
       }
     };
     if (typeof document !== "undefined") {
@@ -100,12 +187,16 @@ export function useInbox(
     }
     return () => {
       cancelledRef.current = true;
-      stop();
+      stopPolling();
+      if (es) {
+        es.close();
+        es = null;
+      }
       if (typeof document !== "undefined") {
         document.removeEventListener("visibilitychange", onVisibility);
       }
     };
-  }, [refresh, pollMs]);
+  }, [refresh, pollMs, limit]);
 
   const markRead = useCallback(
     async (id: number) => {

@@ -24,7 +24,7 @@
 import { Router } from "express";
 import { db } from "@workspace/db";
 import { sql } from "drizzle-orm";
-import { requireAuth } from "../../middleware/auth";
+import { authenticateToken, requireAuth } from "../../middleware/auth";
 import { requireRbac } from "../../middleware/require-permission";
 import { ensurePhysioTables } from "../../services/physio/bootstrap";
 import {
@@ -34,6 +34,7 @@ import {
   type PhysioRecipientType,
 } from "../../services/physio/notificationTypes";
 import { dispatchPendingPhysioNotifications } from "../../services/physio/notifications-dispatcher";
+import emitter from "../../realtime/realtimeEmitter";
 
 const router = Router();
 
@@ -379,6 +380,118 @@ router.get("/physio/notifications/inbox", requireAuth, async (req, res) => {
     limit,
   });
 });
+
+/**
+ * Task #1221 — Server-Sent Events stream for the in-app inbox.
+ *
+ * The bell badge used to lag up to ~30 s behind reality because the
+ * client polled `/inbox` on a timer. This stream pushes a row the
+ * instant the dispatcher writes it to `physio_notifications_log`
+ * (see `recordPhysioNotification` in `notificationTypes.ts`), so the
+ * clinician sees "patient is running late" within ~1 s of the row
+ * landing. The client keeps the polling loop as a thin fallback for
+ * the few seconds between losing the socket and the browser's
+ * automatic EventSource reconnect.
+ *
+ * Auth: EventSource cannot send headers, so the access token comes
+ * in via `?token=` like the dashboards SSE router. Each connection
+ * subscribes to exactly one channel — `physio_inbox:{orgId}:{userId}`
+ * — which is also the security boundary: a session physically cannot
+ * subscribe to another user's inbox stream because the channel name
+ * is derived from the verified JWT, not from query input.
+ */
+router.get(
+  "/physio/notifications/inbox/stream",
+  async (req, res) => {
+    await ensurePhysioTables();
+    const token =
+      (typeof req.query["token"] === "string" ? req.query["token"] : "") ||
+      req.headers.authorization?.replace(/^Bearer\s+/i, "") ||
+      "";
+    if (!token) {
+      res.status(401).json({ error: "Auth required" });
+      return;
+    }
+    const auth = await authenticateToken(token);
+    if (!auth.ok) {
+      res.status(auth.status).json({ error: auth.error, code: auth.code });
+      return;
+    }
+    const orgId = Number(auth.payload.orgId);
+    const userId = Number(auth.payload.userId);
+    if (!Number.isFinite(orgId) || orgId <= 0) {
+      res.status(401).json({
+        error: "Token missing organization assignment; please sign in again.",
+        code: "TOKEN_MISSING_ORG",
+      });
+      return;
+    }
+    if (!Number.isFinite(userId) || userId <= 0) {
+      res.status(401).json({
+        error: "Token missing user id; please sign in again.",
+        code: "TOKEN_MISSING_USER",
+      });
+      return;
+    }
+
+    res.setHeader("Content-Type", "text/event-stream");
+    res.setHeader("Cache-Control", "no-cache, no-transform");
+    res.setHeader("Connection", "keep-alive");
+    res.setHeader("X-Accel-Buffering", "no");
+    res.flushHeaders?.();
+
+    const sendEvent = (eventName: string, data: unknown) => {
+      if (res.writableEnded) return;
+      res.write(`event: ${eventName}\n`);
+      res.write(`data: ${JSON.stringify(data)}\n\n`);
+    };
+
+    // Initial "ready" frame so the client knows the channel is open
+    // and can stop the fallback poll immediately. Carries the current
+    // unread count so the badge converges even if the very first
+    // poll hadn't landed yet.
+    try {
+      const r = await db.execute(sql`
+        SELECT COUNT(*)::int AS n
+          FROM physio_notifications_log
+         WHERE org_id = ${orgId}
+           AND recipient_type = 'physio'
+           AND recipient_id = ${userId}
+           AND channel = 'in_app'
+           AND read_at IS NULL
+      `);
+      const n =
+        (r as unknown as { rows: Array<{ n: number }> }).rows[0]?.n ?? 0;
+      sendEvent("inbox_ready", { unreadCount: n });
+    } catch {
+      sendEvent("inbox_ready", { unreadCount: null });
+    }
+
+    const channel = `physio_inbox:${orgId}:${userId}`;
+    const handler = (payload: { row?: Record<string, unknown> }) => {
+      if (res.writableEnded) return;
+      sendEvent("inbox_new", payload);
+    };
+    emitter.on(channel, handler);
+
+    // Heartbeat — both to keep proxies from severing idle SSE
+    // connections and to surface a server crash to the client (the
+    // gap in `:` comments triggers EventSource's reconnect path).
+    const heartbeat = setInterval(() => {
+      if (res.writableEnded) {
+        clearInterval(heartbeat);
+        return;
+      }
+      res.write(`: heartbeat ${Date.now()}\n\n`);
+    }, 25_000);
+
+    req.on("close", () => {
+      clearInterval(heartbeat);
+      emitter.off(channel, handler);
+      if (!res.writableEnded) res.end();
+    });
+  },
+);
 
 /**
  * Mark a single inbox row as read. Tenant- AND recipient-scoped so a

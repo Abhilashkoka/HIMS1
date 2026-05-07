@@ -1,6 +1,37 @@
 import { describe, it, expect, beforeEach, afterEach, vi } from "vitest";
 import { render, cleanup, waitFor, act } from "@testing-library/react";
 
+// Task #1221 — `useInbox` now opens a Server-Sent Events stream so
+// new alerts surface within ~1 s instead of waiting on the 30 s
+// polling tick. We mock `EventSource` per test below to exercise
+// that path without spinning up a real server.
+
+type Listener = (ev: MessageEvent) => void;
+class MockEventSource {
+  static instances: MockEventSource[] = [];
+  url: string;
+  onerror: ((e: unknown) => void) | null = null;
+  closed = false;
+  private listeners: Record<string, Listener[]> = {};
+  constructor(url: string) {
+    this.url = url;
+    MockEventSource.instances.push(this);
+  }
+  addEventListener(name: string, fn: Listener) {
+    (this.listeners[name] ||= []).push(fn);
+  }
+  emit(name: string, data: unknown) {
+    const ev = { data: JSON.stringify(data) } as MessageEvent;
+    (this.listeners[name] ?? []).forEach((fn) => fn(ev));
+  }
+  fail() {
+    this.onerror?.(new Event("error"));
+  }
+  close() {
+    this.closed = true;
+  }
+}
+
 // Task #1207 — focused tests for the `useInbox` polling hook that
 // powers both the dashboard "Notifications" card (Task #1147) and
 // the new global header bell. The bell brief is "polls the inbox
@@ -35,16 +66,25 @@ function Probe({ pollMs }: { pollMs: number }) {
   );
 }
 
+const originalEventSource = (globalThis as { EventSource?: unknown }).EventSource;
+
 beforeEach(() => {
   notifApi.listInbox.mockReset();
   notifApi.markInboxRead.mockReset();
   notifApi.markAllInboxRead.mockReset();
   notifApi.markInboxRead.mockResolvedValue({ id: 1, readAt: null });
   notifApi.markAllInboxRead.mockResolvedValue({ updated: 0 });
+  MockEventSource.instances = [];
+  // Provide a token so the SSE branch is exercised; without it the
+  // hook silently falls back to polling-only.
+  window.localStorage.setItem("hims_access_token", "test-token");
+  (globalThis as { EventSource?: unknown }).EventSource = MockEventSource;
 });
 
 afterEach(() => {
   cleanup();
+  window.localStorage.removeItem("hims_access_token");
+  (globalThis as { EventSource?: unknown }).EventSource = originalEventSource;
 });
 
 describe("useInbox()", () => {
@@ -133,6 +173,110 @@ describe("useInbox()", () => {
       expect(getByTestId("probe-unread").textContent).toBe("0");
     });
     expect(notifApi.markAllInboxRead).toHaveBeenCalled();
+  });
+
+  it("Task #1221: lights up the badge from an SSE inbox_new push without waiting on the poll", async () => {
+    notifApi.listInbox.mockResolvedValue({
+      rows: [],
+      unreadCount: 0,
+      limit: 20,
+    });
+
+    const { getByTestId } = render(<Probe pollMs={60_000} />);
+
+    // Initial REST fetch settles → badge is at zero, EventSource opened.
+    await waitFor(() => {
+      expect(getByTestId("probe-unread").textContent).toBe("0");
+      expect(MockEventSource.instances.length).toBe(1);
+    });
+    const es = MockEventSource.instances[0]!;
+    expect(es.url).toContain("/api/physio/notifications/inbox/stream");
+    expect(es.url).toContain("token=test-token");
+
+    // Server signals the channel is live with the current count.
+    await act(async () => {
+      es.emit("inbox_ready", { unreadCount: 0 });
+    });
+
+    // A new alert arrives over SSE — the badge ticks up to 1 within
+    // a single render cycle, even though `pollMs` is a full minute
+    // and the REST mock hasn't been re-armed.
+    await act(async () => {
+      es.emit("inbox_new", {
+        row: {
+          id: 99,
+          episodeId: null,
+          appointmentId: 8800,
+          notificationType: "physio_late_arrival",
+          message: "Late",
+          payload: { detail: "Patient · 5 min late" },
+          sentAt: "2026-05-07T10:00:00.000Z",
+          createdAt: "2026-05-07T10:00:00.000Z",
+          readAt: null,
+        },
+      });
+    });
+
+    await waitFor(() => {
+      expect(getByTestId("probe-unread").textContent).toBe("1");
+      expect(getByTestId("probe-rows").textContent).toBe("1");
+    });
+    // The list call count is still small — the SSE push, not a
+    // poll, drove the badge update.
+    expect(notifApi.listInbox.mock.calls.length).toBeLessThan(3);
+  });
+
+  it("Task #1221: falls back to polling when the SSE stream errors out", async () => {
+    notifApi.listInbox.mockResolvedValue({
+      rows: [],
+      unreadCount: 0,
+      limit: 20,
+    });
+
+    const { getByTestId } = render(<Probe pollMs={20} />);
+
+    await waitFor(() => {
+      expect(MockEventSource.instances.length).toBe(1);
+    });
+    const es = MockEventSource.instances[0]!;
+    // Confirm SSE is live first so polling is paused.
+    await act(async () => {
+      es.emit("inbox_ready", { unreadCount: 0 });
+    });
+    const baselineCalls = notifApi.listInbox.mock.calls.length;
+
+    // Now the socket drops — the hook must re-arm the polling timer
+    // so the badge keeps moving until EventSource reconnects.
+    notifApi.listInbox.mockResolvedValue({
+      rows: [
+        {
+          id: 7,
+          episodeId: null,
+          appointmentId: null,
+          notificationType: "physio_review_due",
+          message: null,
+          payload: null,
+          sentAt: null,
+          createdAt: null,
+          readAt: null,
+        },
+      ],
+      unreadCount: 1,
+      limit: 20,
+    });
+    await act(async () => {
+      es.fail();
+    });
+
+    await waitFor(
+      () => {
+        expect(notifApi.listInbox.mock.calls.length).toBeGreaterThan(
+          baselineCalls,
+        );
+        expect(getByTestId("probe-unread").textContent).toBe("1");
+      },
+      { timeout: 2000 },
+    );
   });
 
   it("captures the error message when the fetch fails", async () => {

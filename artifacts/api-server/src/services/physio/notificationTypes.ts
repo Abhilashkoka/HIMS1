@@ -329,12 +329,55 @@ export async function recordPhysioNotification(
          ${recipient}, ${rec.notificationType}, ${channel}, ${rec.message ?? null},
          ${payloadJson}::jsonb,
          ${status}, ${sentAt}, ${failedAt}, ${errorMessage}, ${delivered})
-      RETURNING id
+      RETURNING id, created_at
     `);
     const rows = (
-      inserted as unknown as { rows: Array<{ id: number }> }
+      inserted as unknown as { rows: Array<{ id: number; created_at: Date | string | null }> }
     ).rows;
     const logId = rows[0]?.id ?? null;
+    const createdAt = rows[0]?.created_at ?? null;
+
+    // Task #1221 — push the new in-app row out over SSE so the bell
+    // lights up within ~1 s instead of waiting for the client-side
+    // 30 s poll. Only fires for in-app rows addressed to a specific
+    // physio user — that's the only thing the bell stream consumes.
+    if (
+      channel === "in_app" &&
+      recipientType === "physio" &&
+      recipientId != null &&
+      logId != null
+    ) {
+      try {
+        const { default: emitter } = await import(
+          "../../realtime/realtimeEmitter"
+        );
+        emitter.emitChange(
+          `physio_inbox:${rec.orgId}:${recipientId}`,
+          {
+            row: {
+              id: Number(logId),
+              episodeId: rec.episodeId ?? null,
+              appointmentId: rec.appointmentId ?? null,
+              notificationType: rec.notificationType,
+              message: rec.message ?? null,
+              payload: rec.payload ?? null,
+              sentAt:
+                sentAt instanceof Date
+                  ? sentAt.toISOString()
+                  : (sentAt as string | null) ?? null,
+              createdAt:
+                createdAt instanceof Date
+                  ? createdAt.toISOString()
+                  : (createdAt as string | null) ?? null,
+              readAt: null,
+            },
+          },
+        );
+      } catch (e) {
+        // eslint-disable-next-line no-console
+        console.warn("[physio/notifications] inbox SSE emit failed", e);
+      }
+    }
 
     if (status === "queued" && logId != null) {
       // Fire-and-forget enqueue. The queue adapter's `enqueue` is
