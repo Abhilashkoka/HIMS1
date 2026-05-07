@@ -38,6 +38,7 @@
 import { test, expect, type Page, type Route } from "@playwright/test";
 import { pool } from "@workspace/db";
 import { login } from "./_helpers/auth";
+import { ensurePhysioEnabledForOrg } from "./_helpers/physio-module";
 
 const TAG = `phyt${Math.random().toString(36).slice(2, 8)}`;
 const PASSWORD = "TestPass123!";
@@ -99,41 +100,13 @@ test.beforeAll(async () => {
   );
   fixtures.userId = userRows[0]!.id;
 
-  // Physio is a strict-toggle paid addon (`defaultEnabled: false` in
-  // MODULE_REGISTRY). The frontend `ModuleGate` short-circuits any
-  // /physio route to a "Module unavailable" screen whenever
-  // `/api/auth/permissions` reports physio as disabled, so the episode
-  // detail page never renders and there'd be no Tabs to assert
-  // against.
-  //
-  // Task #1178 fixed the long-standing bug where `routes/rbac.ts`
-  // hardcoded `ORG_ID = 1` when resolving `disabledModulesForCaller`.
-  // The resolver now reads the caller's actual org from the JWT, so
-  // we can (and should) enable physio under the seeded throwaway org
-  // instead of polluting org 1.
-  await q(
-    `CREATE TABLE IF NOT EXISTS module_toggles (
-       id          SERIAL PRIMARY KEY,
-       org_id      INTEGER NOT NULL,
-       branch_id   INTEGER,
-       module_key  VARCHAR(50) NOT NULL,
-       is_enabled  BOOLEAN NOT NULL DEFAULT TRUE,
-       updated_by  INTEGER,
-       created_at  TIMESTAMPTZ NOT NULL DEFAULT NOW(),
-       updated_at  TIMESTAMPTZ NOT NULL DEFAULT NOW()
-     )`,
-  );
-  await q(
-    `CREATE UNIQUE INDEX IF NOT EXISTS module_toggles_org_uq
-       ON module_toggles(org_id, module_key) WHERE branch_id IS NULL`,
-  );
-  await q(
-    `INSERT INTO module_toggles (org_id, branch_id, module_key, is_enabled)
-     VALUES ($1, NULL, 'physio', TRUE)
-     ON CONFLICT (org_id, module_key) WHERE branch_id IS NULL
-     DO UPDATE SET is_enabled = TRUE`,
-    [fixtures.orgId],
-  );
+  // Enable physio for the seeded throwaway org so ModuleGate doesn't
+  // short-circuit /physio routes to "Module unavailable". Task #1178
+  // fixed the long-standing rbac.ts bug that hardcoded ORG_ID=1, so
+  // we can now key the toggle to our actual org. See
+  // `_helpers/physio-module.ts` for the full rationale; the row is
+  // cleaned up in afterAll alongside the org.
+  await ensurePhysioEnabledForOrg(fixtures.orgId);
 });
 
 test.afterAll(async () => {

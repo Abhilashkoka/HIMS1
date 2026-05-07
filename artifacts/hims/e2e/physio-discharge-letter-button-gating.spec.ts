@@ -35,6 +35,7 @@
 import { test, expect, type Page, type Route } from "@playwright/test";
 import { pool } from "@workspace/db";
 import { login } from "./_helpers/auth";
+import { ensurePhysioEnabledForOrg } from "./_helpers/physio-module";
 
 const TAG = `phyd${Math.random().toString(36).slice(2, 8)}`;
 const PASSWORD = "TestPass123!";
@@ -96,6 +97,15 @@ test.beforeAll(async () => {
     ],
   );
   fixtures.userId = userRows[0]!.id;
+
+  // Enable physio for the seeded throwaway org so ModuleGate doesn't
+  // short-circuit /physio routes to "Module unavailable" — without
+  // this, the discharge page would render the "Module unavailable"
+  // screen and the gating assertions would have nothing to bind to.
+  // Task #1178 fixed the rbac.ts ORG_ID=1 hardcoding so we can now
+  // key the toggle to our actual seeded org. The row is cleaned up
+  // in afterAll alongside the org.
+  await ensurePhysioEnabledForOrg(fixtures.orgId);
 });
 
 test.afterAll(async () => {
@@ -116,6 +126,9 @@ test.afterAll(async () => {
     ]).catch(() => undefined);
   }
   if (fixtures.orgId) {
+    await q(`DELETE FROM module_toggles WHERE org_id = $1`, [
+      fixtures.orgId,
+    ]).catch(() => undefined);
     await q(`DELETE FROM auth_organizations WHERE id = $1`, [
       fixtures.orgId,
     ]).catch(() => undefined);
