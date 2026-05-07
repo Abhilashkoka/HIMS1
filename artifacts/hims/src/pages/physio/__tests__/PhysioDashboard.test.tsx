@@ -413,6 +413,100 @@ describe("Task #1139: <PhysioDashboard /> — late check-ins by therapist", () =
   });
 });
 
+// Task #1193 — clicking a therapist row in the by-therapist rollup
+// pivots the per-row drill-down to that therapist only, with a
+// clearly-visible "All therapists" affordance to clear the filter
+// and the active filter mirrored in the panel header.
+describe("Task #1193: <PhysioDashboard /> — per-therapist filter chip", () => {
+  beforeEach(() => {
+    api.lateCheckinSummary.mockResolvedValue({
+      range: { from: "2026-05-05", to: "2026-05-05" },
+      trend: { from: "2026-04-22", to: "2026-05-05", byDay: [] },
+      byTherapist: [
+        { physioId: 7, lateCount: 1, totalMinutes: 12 },
+        { physioId: 8, lateCount: 1, totalMinutes: 5 },
+      ],
+    });
+  });
+
+  it("filters the per-row drill-down to the clicked therapist's late check-ins", async () => {
+    render(<PhysioDashboard />);
+
+    const kpi = await screen.findByTestId("kpi-physio-dashboard-late-checkins");
+    fireEvent.click(kpi);
+
+    // Both therapists' rows are visible in the unfiltered drill-down.
+    await screen.findByTestId("row-physio-dashboard-late-11");
+    expect(screen.getByTestId("row-physio-dashboard-late-12")).toBeInTheDocument();
+
+    // Click Dr. Smith's (physio #7) rollup row → drill-down narrows
+    // to that therapist's late check-ins only.
+    fireEvent.click(screen.getByTestId("row-physio-dashboard-late-by-therapist-7"));
+
+    await waitFor(() => {
+      expect(screen.queryByTestId("row-physio-dashboard-late-12")).toBeNull();
+    });
+    expect(screen.getByTestId("row-physio-dashboard-late-11")).toBeInTheDocument();
+
+    // Active filter is mirrored in the panel header so the lead knows
+    // what they're looking at, with the therapist's name surfaced from
+    // the server-side join.
+    const chip = screen.getByTestId("chip-physio-dashboard-late-filter");
+    expect(chip.textContent).toContain("Dr. Smith");
+
+    // The selected rollup row is flagged for visual highlighting.
+    expect(
+      screen
+        .getByTestId("row-physio-dashboard-late-by-therapist-7")
+        .getAttribute("data-selected"),
+    ).toBe("true");
+  });
+
+  it("restores the unfiltered view via the 'All therapists' affordance", async () => {
+    render(<PhysioDashboard />);
+
+    const kpi = await screen.findByTestId("kpi-physio-dashboard-late-checkins");
+    fireEvent.click(kpi);
+
+    await screen.findByTestId("row-physio-dashboard-late-by-therapist-7");
+    fireEvent.click(screen.getByTestId("row-physio-dashboard-late-by-therapist-7"));
+
+    await waitFor(() => {
+      expect(screen.queryByTestId("row-physio-dashboard-late-12")).toBeNull();
+    });
+
+    // Clear via the header chip's "All therapists" button → drill-down
+    // is restored and the filter chip is gone.
+    fireEvent.click(screen.getByTestId("btn-physio-dashboard-late-filter-clear"));
+
+    await waitFor(() => {
+      expect(screen.getByTestId("row-physio-dashboard-late-12")).toBeInTheDocument();
+    });
+    expect(screen.queryByTestId("chip-physio-dashboard-late-filter")).toBeNull();
+  });
+
+  it("toggles the filter off when the same therapist row is clicked again", async () => {
+    render(<PhysioDashboard />);
+
+    const kpi = await screen.findByTestId("kpi-physio-dashboard-late-checkins");
+    fireEvent.click(kpi);
+
+    await screen.findByTestId("row-physio-dashboard-late-by-therapist-7");
+    fireEvent.click(screen.getByTestId("row-physio-dashboard-late-by-therapist-7"));
+
+    await waitFor(() => {
+      expect(screen.queryByTestId("row-physio-dashboard-late-12")).toBeNull();
+    });
+
+    fireEvent.click(screen.getByTestId("row-physio-dashboard-late-by-therapist-7"));
+
+    await waitFor(() => {
+      expect(screen.getByTestId("row-physio-dashboard-late-12")).toBeInTheDocument();
+    });
+    expect(screen.queryByTestId("chip-physio-dashboard-late-filter")).toBeNull();
+  });
+});
+
 // Task #1120 — "Next reviews due" widget. The widget should:
 //   • render a row per pending review with patient + episode context;
 //   • visually distinguish overdue / today / upcoming buckets so a

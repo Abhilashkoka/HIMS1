@@ -106,6 +106,14 @@ export default function PhysioDashboard() {
   // the sparkline payload always covers the trailing 14 days so
   // toggling the range never wipes the trend chart.
   const [lateRange, setLateRange] = useState<"today" | "7d">("today");
+  // Task #1193 — clicking a therapist row in the by-therapist rollup
+  // pivots the per-row drill-down (and the panel header) to that
+  // therapist only. `null` means "show all therapists" (the default,
+  // unfiltered view). For unassigned appointments we use the literal
+  // string "unassigned" so it matches the rollup row key shape.
+  const [selectedTherapistKey, setSelectedTherapistKey] = useState<
+    string | null
+  >(null);
   const [lateSummary, setLateSummary] = useState<PhysioLateCheckinSummary | null>(null);
   // Tri-state for the by-therapist rollup so the panel can distinguish
   // "haven't loaded yet" (loading…) from "the fetch blew up" (couldn't
@@ -265,15 +273,43 @@ export default function PhysioDashboard() {
   // route stamps `lateByMinutes` from `physio_appointments.late_by_minutes`
   // (see `routes/physio/sessions.ts`), so filtering on `> 0` here gives
   // the same set the schedule highlights.
-  const lateAppointments = useMemo(
+  const allLateAppointments = useMemo(
     () =>
       todaysAppts
         .filter((a) => a.lateByMinutes != null && a.lateByMinutes > 0)
         .sort((a, b) => a.startTime.localeCompare(b.startTime)),
     [todaysAppts],
   );
-  const lateCount = lateAppointments.length;
+  // Task #1193 — when a lead clicks a therapist row in the rollup we
+  // narrow the per-row drill-down (table-physio-dashboard-late) to
+  // that therapist's late check-ins only. The KPI tile + total
+  // counters keep showing the unfiltered numbers so the headline
+  // figure doesn't shift when the lead is just slicing the data.
+  const lateAppointments = useMemo(() => {
+    if (selectedTherapistKey == null) return allLateAppointments;
+    return allLateAppointments.filter((a) => {
+      const key = a.physioId == null ? "unassigned" : String(a.physioId);
+      return key === selectedTherapistKey;
+    });
+  }, [allLateAppointments, selectedTherapistKey]);
+  const lateCount = allLateAppointments.length;
   const totalLateMinutes = useMemo(
+    () => allLateAppointments.reduce((acc, a) => acc + (a.lateByMinutes ?? 0), 0),
+    [allLateAppointments],
+  );
+  // Pretty label for the active therapist filter so the panel header
+  // can say "Showing Dr. Smith" instead of just "#7".
+  const selectedTherapistLabel = useMemo(() => {
+    if (selectedTherapistKey == null) return null;
+    if (selectedTherapistKey === "unassigned") return "Unassigned";
+    const match = allLateAppointments.find(
+      (a) => a.physioId != null && String(a.physioId) === selectedTherapistKey,
+    );
+    if (match?.physioName) return match.physioName;
+    return `#${selectedTherapistKey}`;
+  }, [selectedTherapistKey, allLateAppointments]);
+  const filteredLateCount = lateAppointments.length;
+  const filteredLateMinutes = useMemo(
     () => lateAppointments.reduce((acc, a) => acc + (a.lateByMinutes ?? 0), 0),
     [lateAppointments],
   );
@@ -312,7 +348,7 @@ export default function PhysioDashboard() {
           className="rounded-md border bg-card mb-6"
           data-testid="panel-physio-dashboard-late-checkins"
         >
-          <div className="px-4 py-3 border-b flex items-center gap-2">
+          <div className="px-4 py-3 border-b flex items-center gap-2 flex-wrap">
             <Clock className="h-4 w-4 text-amber-600" />
             <h2 className="text-sm font-medium">Late check-ins today</h2>
             <span className="text-xs text-muted-foreground">
@@ -320,6 +356,31 @@ export default function PhysioDashboard() {
                 ? "No late arrivals"
                 : `${lateCount} patient${lateCount === 1 ? "" : "s"} · ${totalLateMinutes} min total`}
             </span>
+            {/* Task #1193 — when a therapist row in the rollup is
+                clicked, surface the active filter in the panel header
+                with a clearly-visible "Clear" affordance so the lead
+                always knows whether they're looking at the full list
+                or a single-therapist slice. */}
+            {selectedTherapistKey != null && (
+              <span
+                className="inline-flex items-center gap-1 rounded-full bg-amber-100 text-amber-800 px-2 py-0.5 text-xs"
+                data-testid="chip-physio-dashboard-late-filter"
+              >
+                <span>
+                  Showing {selectedTherapistLabel} ·{" "}
+                  {filteredLateCount} late · {filteredLateMinutes}m
+                </span>
+                <button
+                  type="button"
+                  className="ml-1 underline decoration-dotted hover:no-underline"
+                  onClick={() => setSelectedTherapistKey(null)}
+                  data-testid="btn-physio-dashboard-late-filter-clear"
+                  aria-label="Show late check-ins for all therapists"
+                >
+                  All therapists
+                </button>
+              </span>
+            )}
             <Link href="/physio/schedule">
               <a
                 className="ml-auto text-xs text-emerald-700 hover:underline"
@@ -341,6 +402,8 @@ export default function PhysioDashboard() {
             status={lateSummaryStatus}
             range={lateRange}
             onRangeChange={setLateRange}
+            selectedKey={selectedTherapistKey}
+            onSelect={setSelectedTherapistKey}
           />
           {lateCount === 0 ? (
             <div
@@ -348,6 +411,13 @@ export default function PhysioDashboard() {
               data-testid="text-physio-dashboard-late-empty"
             >
               No late check-ins recorded for {today}.
+            </div>
+          ) : filteredLateCount === 0 ? (
+            <div
+              className="p-6 text-sm text-muted-foreground"
+              data-testid="text-physio-dashboard-late-filter-empty"
+            >
+              No late check-ins for {selectedTherapistLabel} today.
             </div>
           ) : (
             <div className="overflow-x-auto">
@@ -1369,11 +1439,17 @@ function LateByTherapistSection({
   status,
   range,
   onRangeChange,
+  selectedKey,
+  onSelect,
 }: {
   summary: PhysioLateCheckinSummary | null;
   status: "loading" | "ready" | "error";
   range: "today" | "7d";
   onRangeChange: (r: "today" | "7d") => void;
+  // Task #1193 — clicking a therapist row pivots the per-row drill-down
+  // to that therapist only. `selectedKey === null` means "show all".
+  selectedKey: string | null;
+  onSelect: (key: string | null) => void;
 }) {
   const rows: PhysioLateCheckinTherapistRow[] = summary?.byTherapist ?? [];
   const totalCount = rows.reduce((acc, r) => acc + r.lateCount, 0);
@@ -1461,11 +1537,36 @@ function LateByTherapistSection({
             <tbody>
               {rows.map((r) => {
                 const key = r.physioId == null ? "unassigned" : String(r.physioId);
+                // Task #1193 — rows act like filter chips: clicking
+                // toggles the per-row drill-down between "this
+                // therapist only" and the unfiltered view. The active
+                // row is highlighted so the lead can see what's
+                // filtering the table below.
+                const isSelected = selectedKey === key;
                 return (
                   <tr
                     key={key}
-                    className="border-t"
+                    className={
+                      "border-t cursor-pointer hover:bg-accent/50 " +
+                      (isSelected ? "bg-amber-50" : "")
+                    }
+                    role="button"
+                    tabIndex={0}
+                    aria-pressed={isSelected}
+                    aria-label={
+                      r.physioId == null
+                        ? `Filter late check-ins to unassigned appointments`
+                        : `Filter late check-ins to therapist ${r.physioId}`
+                    }
+                    onClick={() => onSelect(isSelected ? null : key)}
+                    onKeyDown={(e) => {
+                      if (e.key === "Enter" || e.key === " ") {
+                        e.preventDefault();
+                        onSelect(isSelected ? null : key);
+                      }
+                    }}
                     data-testid={`row-physio-dashboard-late-by-therapist-${key}`}
+                    data-selected={isSelected ? "true" : "false"}
                   >
                     <td className="px-3 py-1.5">
                       {r.physioId == null ? "Unassigned" : `#${r.physioId}`}
@@ -1484,7 +1585,18 @@ function LateByTherapistSection({
                 data-testid="row-physio-dashboard-late-by-therapist-total"
               >
                 <td className="px-3 py-1.5 text-xs uppercase tracking-wide text-muted-foreground">
-                  Total
+                  {selectedKey != null ? (
+                    <button
+                      type="button"
+                      className="underline decoration-dotted hover:no-underline"
+                      onClick={() => onSelect(null)}
+                      data-testid="btn-physio-dashboard-late-by-therapist-clear"
+                    >
+                      Clear filter · Total
+                    </button>
+                  ) : (
+                    "Total"
+                  )}
                 </td>
                 <td className="px-3 py-1.5 text-right font-mono">{totalCount}</td>
                 <td className="px-3 py-1.5 text-right font-mono">{totalMinutes}m</td>
