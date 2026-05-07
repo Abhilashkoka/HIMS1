@@ -1596,7 +1596,7 @@ type PurgerAlertHistoryEntry = {
   occurredAt: string;
 };
 
-function PurgerAlertHistoryPanel() {
+export function PurgerAlertHistoryPanel() {
   const [expanded, setExpanded] = useState(false);
   const [filter, setFilter] = useState<
     "all" | "shared_view_events" | "delivery_body" | "filter_rescue"
