@@ -7,9 +7,15 @@ import {
   ArrowRight,
   BarChart3,
   Bell,
+  Check,
   Clock,
   CalendarClock,
+  CalendarDays,
+  X,
 } from "lucide-react";
+import { Button } from "@/components/ui/button";
+import { Input } from "@/components/ui/input";
+import { useToast } from "@/hooks/use-toast";
 import {
   physioApi,
   type PhysioAppointment,
@@ -473,6 +479,9 @@ export default function PhysioDashboard() {
         selection={overdueSelection}
         onSelectionChange={setOverdueSelection}
         currentUserId={auth?.user?.id ?? null}
+        onResolve={(id) =>
+          setOverdueReviews((prev) => prev.filter((r) => r.id !== id))
+        }
       />
 
       <div className="rounded-md border bg-card">
@@ -717,6 +726,7 @@ function OverdueReviewsCard({
   selection,
   onSelectionChange,
   currentUserId,
+  onResolve,
 }: {
   reviews: PhysioOverdueReview[];
   loading: boolean;
@@ -725,7 +735,24 @@ function OverdueReviewsCard({
   selection: OverduePhysioSelection;
   onSelectionChange: (next: OverduePhysioSelection) => void;
   currentUserId: number | null;
+  // Task #1173 — invoked when an inline Complete or Reschedule action
+  // succeeds so the parent can drop the row from the widget without
+  // a full page reload. Counts and the empty state then update in
+  // place from the parent's state.
+  onResolve: (id: number) => void;
 }) {
+  const { toast } = useToast();
+  // `null` = no row in reschedule mode; otherwise the review id whose
+  // date picker is currently open. Tracked at the card level so only
+  // one row is in edit mode at a time.
+  const [reschedulingId, setReschedulingId] = useState<number | null>(null);
+  const [editingDate, setEditingDate] = useState<string>("");
+  // Per-row busy state so the spinner labels track the action that
+  // is actually in flight ("Completing…" vs "Saving…") and the right
+  // row is disabled while a request is pending.
+  const [busy, setBusy] = useState<{ id: number; kind: "complete" | "reschedule" } | null>(
+    null,
+  );
   const count = reviews.length;
   // Task #1172 — derive the per-physio dropdown options from the rows
   // currently in scope (the "all" view is the natural source). This
@@ -754,6 +781,48 @@ function OverdueReviewsCard({
         : `for physio #${selection}`;
   const selectValue =
     selection === "me" ? "me" : selection === "all" ? "all" : String(selection);
+
+  const handleComplete = async (r: PhysioOverdueReview) => {
+    setBusy({ id: r.id, kind: "complete" });
+    try {
+      // Same endpoint the Progress tab's "Mark complete" CTA targets;
+      // the POST handler DELETEs the pending placeholder and inserts
+      // a completed row in the same transaction, so the J4 cron stops
+      // nagging on this episode immediately.
+      await physioApi.createReview({ episodeId: r.episodeId });
+      onResolve(r.id);
+      toast({ title: "Review marked complete" });
+    } catch (e) {
+      toast({
+        title: "Could not complete review",
+        description: (e as Error).message,
+        variant: "destructive",
+      });
+    } finally {
+      setBusy(null);
+    }
+  };
+
+  const handleReschedule = async (r: PhysioOverdueReview) => {
+    if (!editingDate || editingDate === r.scheduledDate) return;
+    setBusy({ id: r.id, kind: "reschedule" });
+    try {
+      await physioApi.rescheduleReview(r.id, editingDate);
+      onResolve(r.id);
+      setReschedulingId(null);
+      setEditingDate("");
+      toast({ title: "Review rescheduled" });
+    } catch (e) {
+      toast({
+        title: "Could not reschedule review",
+        description: (e as Error).message,
+        variant: "destructive",
+      });
+    } finally {
+      setBusy(null);
+    }
+  };
+
   return (
     <div
       className="rounded-md border bg-card mb-6"
@@ -836,36 +905,119 @@ function OverdueReviewsCard({
               r.daysOverdue === 0
                 ? "Due today"
                 : `${r.daysOverdue} day${r.daysOverdue === 1 ? "" : "s"} overdue`;
+            const rowBusy = busy?.id === r.id;
+            const isCompleting = rowBusy && busy?.kind === "complete";
+            const isSavingReschedule = rowBusy && busy?.kind === "reschedule";
+            const isRescheduling = reschedulingId === r.id;
             return (
               <li
                 key={r.id}
-                className="px-4 py-2 flex items-center gap-3"
+                className="px-4 py-2 flex flex-col gap-2"
                 data-testid={`row-physio-dashboard-overdue-review-${r.id}`}
               >
-                <span className="font-mono text-xs">{episode}</span>
-                <span className="text-sm">{name}</span>
-                <span className="ml-auto text-xs text-muted-foreground">
-                  Scheduled {r.scheduledDate}
-                </span>
-                <span
-                  className={
-                    "px-2 py-0.5 rounded text-xs " +
-                    (r.daysOverdue === 0
-                      ? "bg-emerald-100 text-emerald-800"
-                      : "bg-amber-100 text-amber-800")
-                  }
-                  data-testid={`badge-physio-dashboard-overdue-review-${r.id}`}
-                >
-                  {overdueLabel}
-                </span>
-                <Link href={`/physio/episodes/${r.episodeId}?tab=reviews`}>
-                  <a
-                    className="text-xs text-emerald-700 hover:underline"
-                    data-testid={`link-physio-dashboard-overdue-review-${r.id}`}
+                <div className="flex items-center gap-3 flex-wrap">
+                  <span className="font-mono text-xs">{episode}</span>
+                  <span className="text-sm">{name}</span>
+                  <span className="ml-auto text-xs text-muted-foreground">
+                    Scheduled {r.scheduledDate}
+                  </span>
+                  <span
+                    className={
+                      "px-2 py-0.5 rounded text-xs " +
+                      (r.daysOverdue === 0
+                        ? "bg-emerald-100 text-emerald-800"
+                        : "bg-amber-100 text-amber-800")
+                    }
+                    data-testid={`badge-physio-dashboard-overdue-review-${r.id}`}
                   >
-                    Open
-                  </a>
-                </Link>
+                    {overdueLabel}
+                  </span>
+                  {/*
+                    Task #1173 — inline actions. Server-side RBAC
+                    matches the Progress tab (createReview →
+                    physio_assessments.create; rescheduleReview →
+                    physio_assessments.edit), so a clinician without
+                    permission gets a 403 toast on submit rather than
+                    a hidden button — same pattern the rest of the
+                    physio surface uses.
+                  */}
+                  <Button
+                    size="sm"
+                    variant="outline"
+                    onClick={() => void handleComplete(r)}
+                    disabled={rowBusy || isRescheduling}
+                    data-testid={`button-physio-dashboard-overdue-review-complete-${r.id}`}
+                  >
+                    <Check className="h-3 w-3 mr-1" />
+                    {isCompleting ? "Completing…" : "Complete review"}
+                  </Button>
+                  <Button
+                    size="sm"
+                    variant="outline"
+                    onClick={() => {
+                      setReschedulingId(r.id);
+                      setEditingDate(r.scheduledDate);
+                    }}
+                    disabled={rowBusy || isRescheduling}
+                    data-testid={`button-physio-dashboard-overdue-review-reschedule-${r.id}`}
+                  >
+                    <CalendarDays className="h-3 w-3 mr-1" />
+                    Reschedule
+                  </Button>
+                  <Link href={`/physio/episodes/${r.episodeId}?tab=reviews`}>
+                    <a
+                      className="text-xs text-emerald-700 hover:underline"
+                      data-testid={`link-physio-dashboard-overdue-review-${r.id}`}
+                    >
+                      Open
+                    </a>
+                  </Link>
+                </div>
+                {isRescheduling && (
+                  <div
+                    className="flex items-center gap-2 flex-wrap pl-1"
+                    data-testid={`row-physio-dashboard-overdue-review-reschedule-${r.id}`}
+                  >
+                    <label
+                      className="text-xs text-muted-foreground"
+                      htmlFor={`overdue-reschedule-${r.id}`}
+                    >
+                      New date:
+                    </label>
+                    <Input
+                      id={`overdue-reschedule-${r.id}`}
+                      type="date"
+                      className="h-8 w-44 text-xs"
+                      value={editingDate}
+                      onChange={(e) => setEditingDate(e.target.value)}
+                      data-testid={`input-physio-dashboard-overdue-review-reschedule-${r.id}`}
+                    />
+                    <Button
+                      size="sm"
+                      onClick={() => void handleReschedule(r)}
+                      disabled={
+                        isSavingReschedule ||
+                        !editingDate ||
+                        editingDate === r.scheduledDate
+                      }
+                      data-testid={`button-physio-dashboard-overdue-review-reschedule-save-${r.id}`}
+                    >
+                      {isSavingReschedule ? "Saving…" : "Save"}
+                    </Button>
+                    <Button
+                      size="sm"
+                      variant="ghost"
+                      onClick={() => {
+                        setReschedulingId(null);
+                        setEditingDate("");
+                      }}
+                      disabled={isSavingReschedule}
+                      data-testid={`button-physio-dashboard-overdue-review-reschedule-cancel-${r.id}`}
+                    >
+                      <X className="h-3 w-3" />
+                    </Button>
+                  </div>
+                )}
               </li>
             );
           })}

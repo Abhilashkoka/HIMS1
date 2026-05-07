@@ -48,6 +48,8 @@ const { api } = vi.hoisted(() => ({
     listAppointments: vi.fn(),
     upcomingReviews: vi.fn(),
     listOverdueReviews: vi.fn(),
+    createReview: vi.fn(),
+    rescheduleReview: vi.fn(),
     lateCheckinSummary: vi.fn(),
   },
 }));
@@ -842,5 +844,168 @@ describe("Task #1172: <PhysioDashboard /> — overdue reviews caseload picker", 
     expect(
       screen.getByTestId("text-physio-dashboard-overdue-reviews-count").textContent,
     ).toContain("All caught up");
+  });
+});
+
+describe("Task #1173: <PhysioDashboard /> — inline complete / reschedule on overdue rows", () => {
+  const seedOverdue = () => {
+    api.listOverdueReviews.mockResolvedValue({
+      reviews: [
+        {
+          id: 901,
+          orgId: 1,
+          episodeId: 5001,
+          patientId: 701,
+          scheduledDate: "2026-04-28",
+          daysOverdue: 7,
+          primaryPhysioId: 7,
+          episodeNumber: "EP-2026-0001",
+          branchId: null,
+          patientFirstName: "Asha",
+          patientLastName: "Verma",
+        },
+        {
+          id: 902,
+          orgId: 1,
+          episodeId: 5002,
+          patientId: 702,
+          scheduledDate: "2026-05-05",
+          daysOverdue: 0,
+          primaryPhysioId: 7,
+          episodeNumber: "EP-2026-0002",
+          branchId: null,
+          patientFirstName: "Bob",
+          patientLastName: "Singh",
+        },
+      ],
+      count: 2,
+      physioId: 7,
+    });
+  };
+
+  it("Complete review fires createReview, removes the row in place and updates the count", async () => {
+    seedOverdue();
+    api.createReview.mockResolvedValue({ id: 12345 });
+
+    render(<PhysioDashboard />);
+
+    const completeBtn = await screen.findByTestId(
+      "button-physio-dashboard-overdue-review-complete-901",
+    );
+    fireEvent.click(completeBtn);
+
+    await waitFor(() => {
+      expect(api.createReview).toHaveBeenCalledWith({ episodeId: 5001 });
+    });
+
+    await waitFor(() => {
+      expect(
+        screen.queryByTestId("row-physio-dashboard-overdue-review-901"),
+      ).not.toBeInTheDocument();
+    });
+
+    expect(
+      screen.getByTestId("row-physio-dashboard-overdue-review-902"),
+    ).toBeInTheDocument();
+    expect(
+      screen.getByTestId("text-physio-dashboard-overdue-reviews-count").textContent,
+    ).toContain("1 overdue review");
+    expect(api.listOverdueReviews).toHaveBeenCalledTimes(1);
+  });
+
+  it("Reschedule opens an inline date picker, posts the new date and removes the row", async () => {
+    seedOverdue();
+    api.rescheduleReview.mockResolvedValue({
+      id: 901,
+      scheduledDate: "2026-06-01",
+    });
+
+    render(<PhysioDashboard />);
+
+    fireEvent.click(
+      await screen.findByTestId(
+        "button-physio-dashboard-overdue-review-reschedule-901",
+      ),
+    );
+    const input = await screen.findByTestId(
+      "input-physio-dashboard-overdue-review-reschedule-901",
+    );
+    fireEvent.change(input, { target: { value: "2026-06-01" } });
+    fireEvent.click(
+      screen.getByTestId(
+        "button-physio-dashboard-overdue-review-reschedule-save-901",
+      ),
+    );
+
+    await waitFor(() => {
+      expect(api.rescheduleReview).toHaveBeenCalledWith(901, "2026-06-01");
+    });
+    await waitFor(() => {
+      expect(
+        screen.queryByTestId("row-physio-dashboard-overdue-review-901"),
+      ).not.toBeInTheDocument();
+    });
+    expect(
+      screen.getByTestId("text-physio-dashboard-overdue-reviews-count").textContent,
+    ).toContain("1 overdue review");
+  });
+
+  it("falls back to the empty state once the last overdue row is resolved inline", async () => {
+    api.listOverdueReviews.mockResolvedValue({
+      reviews: [
+        {
+          id: 901,
+          orgId: 1,
+          episodeId: 5001,
+          patientId: 701,
+          scheduledDate: "2026-04-28",
+          daysOverdue: 7,
+          primaryPhysioId: 7,
+          episodeNumber: "EP-2026-0001",
+          branchId: null,
+          patientFirstName: "Asha",
+          patientLastName: "Verma",
+        },
+      ],
+      count: 1,
+      physioId: 7,
+    });
+    api.createReview.mockResolvedValue({ id: 99 });
+
+    render(<PhysioDashboard />);
+    fireEvent.click(
+      await screen.findByTestId(
+        "button-physio-dashboard-overdue-review-complete-901",
+      ),
+    );
+
+    await waitFor(() => {
+      expect(
+        screen.getByTestId("text-physio-dashboard-overdue-reviews-empty"),
+      ).toBeInTheDocument();
+    });
+    expect(
+      screen.getByTestId("text-physio-dashboard-overdue-reviews-count").textContent,
+    ).toContain("All caught up");
+  });
+
+  it("keeps the row in place if the inline complete request fails", async () => {
+    seedOverdue();
+    api.createReview.mockRejectedValue(new Error("server boom"));
+
+    render(<PhysioDashboard />);
+    fireEvent.click(
+      await screen.findByTestId(
+        "button-physio-dashboard-overdue-review-complete-901",
+      ),
+    );
+
+    await waitFor(() => expect(api.createReview).toHaveBeenCalled());
+    expect(
+      screen.getByTestId("row-physio-dashboard-overdue-review-901"),
+    ).toBeInTheDocument();
+    expect(
+      screen.getByTestId("text-physio-dashboard-overdue-reviews-count").textContent,
+    ).toContain("2 overdue reviews");
   });
 });
