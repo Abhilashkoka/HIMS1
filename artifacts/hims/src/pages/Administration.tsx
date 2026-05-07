@@ -1964,6 +1964,17 @@ interface StallCountAlertDTO {
   state: StallCountAlertStateDTO;
 }
 
+/** Task #1286 — per-URL webhook delivery summary surfaced in the panel. */
+interface WebhookDeliverySummary {
+  url: string;
+  lastSuccessAt: string | null;
+  lastSuccessStatusCode: number | null;
+  lastErrorAt: string | null;
+  lastErrorStatusCode: number | null;
+  lastErrorMessage: string | null;
+  lastAttemptAt: string | null;
+}
+
 interface PurgerAlertSettingsResponse {
   alertEnabled: boolean;
   stallMinutes: number;
@@ -1973,6 +1984,8 @@ interface PurgerAlertSettingsResponse {
   webhookUrls: string[];
   smtpConfigured: boolean;
   state: PurgerAlertStateRow[];
+  /** Task #1286 — last-success / last-error per configured webhook URL. */
+  webhookDeliveries: WebhookDeliverySummary[];
   stallCountAlert: StallCountAlertDTO;
 }
 
@@ -2047,6 +2060,19 @@ function PurgerAlertTab() {
     onError: (e: Error) => toast({ title: "Error", description: e.message, variant: "destructive" }),
   });
 
+  const [lastTestResult, setLastTestResult] = useState<{
+    status: string;
+    recipientCount: number;
+    webhookCount?: number;
+    webhookConfigured?: number;
+    webhookResults?: Array<{
+      url: string;
+      ok: boolean;
+      statusCode: number | null;
+      error: string | null;
+    }>;
+  } | null>(null);
+
   const sendTest = useMutation({
     mutationFn: async (purgerType: PurgerAlertStateRow["purgerType"]) => {
       const r = await authFetch(`${API}/admin/webhook-purger-alert-settings/send-test`, {
@@ -2060,9 +2086,17 @@ function PurgerAlertTab() {
         recipientCount: number;
         webhookCount?: number;
         webhookConfigured?: number;
+        webhookResults?: Array<{
+          url: string;
+          ok: boolean;
+          statusCode: number | null;
+          error: string | null;
+        }>;
       }>;
     },
     onSuccess: (r) => {
+      setLastTestResult(r);
+      qc.invalidateQueries({ queryKey: ["admin-purger-alert-settings"] });
       let title = "Test alert not sent";
       let desc = `Status: ${r.status.replace(/^skipped_/, "").replace(/_/g, " ")}.`;
       if (r.status === "sent") {
@@ -2073,15 +2107,20 @@ function PurgerAlertTab() {
           parts.push(`${r.webhookCount ?? 0}/${webhookConfigured} webhook URL(s) reached`);
         }
         desc = `${parts.join("; ")}.`;
+        const failed = (r.webhookResults ?? []).filter((w) => !w.ok);
+        if (failed.length > 0) {
+          desc += ` ${failed.length} URL(s) failed — see the list below.`;
+        }
       } else if (r.status === "send_failed") {
         title = "Test alert failed";
         desc = "All deliveries failed. Check SMTP / webhook destinations and server logs.";
       }
-      toast({
-        title,
-        description: desc,
-        variant: r.status === "send_failed" ? "destructive" : undefined,
-      });
+      const variant: "destructive" | undefined =
+        r.status === "send_failed" ||
+        (r.webhookResults ?? []).some((w) => !w.ok)
+          ? "destructive"
+          : undefined;
+      toast({ title, description: desc, variant });
     },
     onError: (e: Error) => toast({ title: "Error", description: e.message, variant: "destructive" }),
   });
@@ -2289,6 +2328,102 @@ function PurgerAlertTab() {
           </table>
         </div>
 
+        {(merged.webhookUrls ?? []).length > 0 && (
+          <div className="rounded-md border" data-testid="card-purger-alert-webhook-deliveries">
+            <div className="border-b px-3 py-2 text-xs uppercase tracking-wide text-muted-foreground bg-muted/30">
+              Per-URL delivery status
+            </div>
+            <table className="w-full text-sm" data-testid="table-purger-alert-webhook-deliveries">
+              <thead className="text-xs text-muted-foreground">
+                <tr className="border-b">
+                  <th className="px-3 py-2 text-left font-medium">URL</th>
+                  <th className="px-3 py-2 text-left font-medium">Last success</th>
+                  <th className="px-3 py-2 text-left font-medium">Last error</th>
+                </tr>
+              </thead>
+              <tbody>
+                {(merged.webhookDeliveries ?? []).map((d) => {
+                  const neverDelivered = !d.lastSuccessAt && !d.lastErrorAt;
+                  const failingNow =
+                    !!d.lastErrorAt &&
+                    (!d.lastSuccessAt ||
+                      new Date(d.lastErrorAt).getTime() >
+                        new Date(d.lastSuccessAt).getTime());
+                  return (
+                    <tr
+                      key={d.url}
+                      className="border-t first:border-t-0 align-top"
+                      data-testid={`row-purger-alert-webhook-delivery-${d.url}`}
+                    >
+                      <td className="px-3 py-2 font-mono text-xs break-all max-w-[260px]">
+                        <div className="flex items-center gap-2">
+                          {failingNow ? (
+                            <Badge variant="destructive" className="text-[10px]">
+                              Failing
+                            </Badge>
+                          ) : neverDelivered ? (
+                            <Badge variant="outline" className="text-[10px]">
+                              Untested
+                            </Badge>
+                          ) : (
+                            <Badge
+                              variant="outline"
+                              className="text-emerald-700 border-emerald-300 text-[10px]"
+                            >
+                              OK
+                            </Badge>
+                          )}
+                          <span className="truncate" title={d.url}>{d.url}</span>
+                        </div>
+                      </td>
+                      <td className="px-3 py-2 text-xs whitespace-nowrap">
+                        {d.lastSuccessAt ? (
+                          <span className="text-emerald-700">
+                            {fmtSince(d.lastSuccessAt)}
+                            {d.lastSuccessStatusCode != null && (
+                              <span className="text-muted-foreground ml-1">
+                                (HTTP {d.lastSuccessStatusCode})
+                              </span>
+                            )}
+                          </span>
+                        ) : (
+                          <span className="text-muted-foreground">Never</span>
+                        )}
+                      </td>
+                      <td className="px-3 py-2 text-xs">
+                        {d.lastErrorAt ? (
+                          <div className="space-y-0.5">
+                            <div className="text-destructive whitespace-nowrap">
+                              {fmtSince(d.lastErrorAt)}
+                              {d.lastErrorStatusCode != null && (
+                                <span className="text-muted-foreground ml-1">
+                                  (HTTP {d.lastErrorStatusCode})
+                                </span>
+                              )}
+                            </div>
+                            {d.lastErrorMessage && (
+                              <div
+                                className="text-muted-foreground break-words max-w-[320px]"
+                                title={d.lastErrorMessage}
+                              >
+                                {d.lastErrorMessage.length > 140
+                                  ? d.lastErrorMessage.slice(0, 140) + "…"
+                                  : d.lastErrorMessage}
+                              </div>
+                            )}
+                          </div>
+                        ) : (
+                          <span className="text-muted-foreground">None</span>
+                        )}
+                      </td>
+                    </tr>
+                  );
+                })}
+              </tbody>
+            </table>
+          </div>
+        )}
+
         <div className="flex flex-wrap gap-2 pt-2">
           <Button
             onClick={handleSave}
@@ -2307,6 +2442,53 @@ function PurgerAlertTab() {
             {sendTest.isPending ? "Sending..." : "Send test alert"}
           </Button>
         </div>
+
+        {lastTestResult && (lastTestResult.webhookResults ?? []).length > 0 && (
+          <div
+            className="rounded-md border"
+            data-testid="card-purger-alert-test-results"
+          >
+            <div className="border-b px-3 py-2 text-xs uppercase tracking-wide text-muted-foreground bg-muted/30">
+              Last test results
+            </div>
+            <ul className="divide-y text-xs">
+              {(lastTestResult.webhookResults ?? []).map((w) => (
+                <li
+                  key={w.url}
+                  className="px-3 py-2 flex items-start gap-2"
+                  data-testid={`row-purger-alert-test-result-${w.url}`}
+                >
+                  {w.ok ? (
+                    <Badge
+                      variant="outline"
+                      className="text-emerald-700 border-emerald-300 text-[10px]"
+                    >
+                      Pass
+                    </Badge>
+                  ) : (
+                    <Badge variant="destructive" className="text-[10px]">
+                      Fail
+                    </Badge>
+                  )}
+                  <div className="flex-1 min-w-0">
+                    <div className="font-mono break-all">{w.url}</div>
+                    {w.ok ? (
+                      w.statusCode != null && (
+                        <div className="text-muted-foreground">
+                          HTTP {w.statusCode}
+                        </div>
+                      )
+                    ) : (
+                      <div className="text-destructive break-words">
+                        {w.error ?? "Delivery failed"}
+                      </div>
+                    )}
+                  </div>
+                </li>
+              ))}
+            </ul>
+          </div>
+        )}
       </CardContent>
     </Card>
   );

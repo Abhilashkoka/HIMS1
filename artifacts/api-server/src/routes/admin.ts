@@ -36,6 +36,7 @@ import {
   updatePurgerAlertSettings,
   listPurgerAlertState,
   runPurgerAlertTest,
+  listWebhookDeliverySummaries,
 } from "../services/webhook-purger-alert";
 import {
   getStallCountAlertSettings,
@@ -1171,10 +1172,17 @@ router.get("/admin/webhook-purger-alert-settings", ...adminOnly, async (_req, re
       getStallCountAlertSettings(),
       getStallCountAlertState(),
     ]);
+    // Task #1286 — per-URL last-success / last-error so admins can
+    // self-diagnose a rotated Slack URL or deleted PagerDuty key
+    // without crawling server logs.
+    const webhookDeliveries = await listWebhookDeliverySummaries(
+      settings.webhookUrls,
+    );
     res.json({
       ...settings,
       smtpConfigured: isEmailConfigured(),
       state,
+      webhookDeliveries,
       stallCountAlert: {
         ...stallCountSettings,
         state: stallCountState,
@@ -1218,7 +1226,9 @@ router.patch("/admin/webhook-purger-alert-settings", ...adminOnly, async (req, r
 });
 
 const purgerAlertTestSchema = z.object({
-  purgerType: z.enum(["delivery_body", "shared_view_events"]).optional(),
+  purgerType: z
+    .enum(["delivery_body", "shared_view_events", "filter_rescue"])
+    .optional(),
 }).strict();
 
 router.post("/admin/webhook-purger-alert-settings/send-test", ...adminOnly, async (req, res) => {

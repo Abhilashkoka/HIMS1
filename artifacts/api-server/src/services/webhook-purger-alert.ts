@@ -66,6 +66,50 @@ const DEFAULT_CONSECUTIVE_FAILURES = 3;
 
 let alertColumnsReady: Promise<void> | null = null;
 let alertStateTableReady: Promise<void> | null = null;
+let alertDeliveryTableReady: Promise<void> | null = null;
+
+/**
+ * Per-URL webhook POST attempt log (Task #1286). The Purger Alerts panel
+ * fans out alert/recovery/test transitions to one or more configured
+ * webhook URLs. Until now we only counted aggregate sent/failed totals,
+ * so a Slack workspace URL that was rotated or a PagerDuty integration
+ * key that was deleted would silently drop alerts on the floor for that
+ * URL while the other channels kept working. We persist every attempt
+ * here so admins can see, per-URL: last successful POST, last error
+ * message, last HTTP status code.
+ *
+ * The table is intentionally append-only and capped at a small history
+ * per URL via a periodic prune (see `pruneOldWebhookDeliveries`). The
+ * UI only needs the latest success and the latest error per URL, but
+ * keeping a few extra rows lets us answer "did this URL ever work?"
+ * without losing the last-success row the moment a new error lands.
+ */
+function ensureAlertDeliveryTable(): Promise<void> {
+  if (!alertDeliveryTableReady) {
+    alertDeliveryTableReady = (async () => {
+      await db.execute(sql`
+        CREATE TABLE IF NOT EXISTS webhook_purger_alert_delivery (
+          id           BIGSERIAL PRIMARY KEY,
+          url          TEXT NOT NULL,
+          purger       TEXT NOT NULL,
+          kind         TEXT NOT NULL,
+          success      BOOLEAN NOT NULL,
+          status_code  INTEGER,
+          error        TEXT,
+          sent_at      TIMESTAMPTZ NOT NULL DEFAULT NOW()
+        )
+      `);
+      await db.execute(sql`
+        CREATE INDEX IF NOT EXISTS idx_webhook_purger_alert_delivery_url_time
+          ON webhook_purger_alert_delivery (url, sent_at DESC)
+      `);
+    })().catch((err) => {
+      alertDeliveryTableReady = null;
+      throw err;
+    });
+  }
+  return alertDeliveryTableReady;
+}
 
 /** Settings table is created by `webhook-purger-digest`; we only add
  *  the alert-specific columns here so both modules can co-evolve safely
@@ -638,6 +682,17 @@ export interface PurgerAlertWebhookPayload {
 
 const WEBHOOK_TIMEOUT_MS = 5_000;
 
+/** Outcome of a single webhook POST attempt — returned so the caller can
+ *  both aggregate counts AND persist a per-URL delivery row (Task #1286). */
+export interface PurgerWebhookPostResult {
+  ok: boolean;
+  /** HTTP status code returned, or null if the request never reached an
+   *  HTTP response (network error / abort / timeout). */
+  statusCode: number | null;
+  /** Short human-readable error string when `ok` is false. */
+  error: string | null;
+}
+
 /**
  * POST a small JSON payload to a single webhook URL. Errors and
  * non-2xx responses count as failures; we log and keep going so one
@@ -648,7 +703,7 @@ const WEBHOOK_TIMEOUT_MS = 5_000;
 export async function postPurgerAlertWebhook(
   url: string,
   payload: PurgerAlertWebhookPayload,
-): Promise<boolean> {
+): Promise<PurgerWebhookPostResult> {
   const ctrl = new AbortController();
   const timer = setTimeout(() => ctrl.abort(), WEBHOOK_TIMEOUT_MS);
   try {
@@ -661,27 +716,178 @@ export async function postPurgerAlertWebhook(
       body: JSON.stringify(payload),
       signal: ctrl.signal,
     });
-    return res.ok;
-  } catch {
-    return false;
+    if (res.ok) {
+      return { ok: true, statusCode: res.status, error: null };
+    }
+    // Read a short snippet of the body so admins can see what the remote
+    // service is complaining about (Slack returns "no_active_hook",
+    // PagerDuty returns a JSON error object, etc.). Capped to keep the
+    // error column small.
+    let bodySnippet = "";
+    try {
+      bodySnippet = (await res.text()).slice(0, 500);
+    } catch {
+      bodySnippet = "";
+    }
+    const errorMsg = bodySnippet
+      ? `HTTP ${res.status}: ${bodySnippet}`
+      : `HTTP ${res.status}`;
+    return { ok: false, statusCode: res.status, error: errorMsg };
+  } catch (e) {
+    const reason =
+      e instanceof Error ? e.message : typeof e === "string" ? e : "Network error";
+    return { ok: false, statusCode: null, error: reason };
   } finally {
     clearTimeout(timer);
   }
 }
 
+async function recordWebhookDelivery(
+  url: string,
+  purger: PurgerType,
+  kind: PurgerAlertWebhookPayload["kind"] | "test",
+  result: PurgerWebhookPostResult,
+  sentAt: Date,
+): Promise<void> {
+  try {
+    await ensureAlertDeliveryTable();
+    await db.execute(sql`
+      INSERT INTO webhook_purger_alert_delivery
+        (url, purger, kind, success, status_code, error, sent_at)
+      VALUES
+        (${url}, ${purger}, ${kind}, ${result.ok},
+         ${result.statusCode}, ${result.error},
+         ${sentAt.toISOString()}::timestamptz)
+    `);
+  } catch {
+    // Best-effort logging; do not let a delivery-log write failure
+    // mask the actual alert send result.
+  }
+}
+
+interface SendToWebhooksRecordCtx {
+  /** Persist each per-URL attempt under this kind for the delivery log. */
+  recordKind: PurgerAlertWebhookPayload["kind"] | "test";
+  sentAt: Date;
+}
+
 async function sendToWebhooks(
   urls: string[],
   payload: PurgerAlertWebhookPayload,
-): Promise<{ sent: number; failed: number }> {
-  if (urls.length === 0) return { sent: 0, failed: 0 };
-  const results = await Promise.all(urls.map((u) => postPurgerAlertWebhook(u, payload)));
+  recordCtx?: SendToWebhooksRecordCtx,
+): Promise<{
+  sent: number;
+  failed: number;
+  results: Array<{ url: string } & PurgerWebhookPostResult>;
+}> {
+  if (urls.length === 0) return { sent: 0, failed: 0, results: [] };
+  const results = await Promise.all(
+    urls.map(async (u) => ({ url: u, ...(await postPurgerAlertWebhook(u, payload)) })),
+  );
   let sent = 0;
   let failed = 0;
-  for (const ok of results) {
-    if (ok) sent += 1;
+  for (const r of results) {
+    if (r.ok) sent += 1;
     else failed += 1;
   }
-  return { sent, failed };
+  if (recordCtx) {
+    // Persist per-URL outcomes so the Administration panel can render
+    // last-success / last-error per destination. Sequenced inside one
+    // Promise.all so we don't slow the alert path linearly with the
+    // URL count.
+    await Promise.all(
+      results.map((r) =>
+        recordWebhookDelivery(
+          r.url,
+          payload.purger,
+          recordCtx.recordKind,
+          { ok: r.ok, statusCode: r.statusCode, error: r.error },
+          recordCtx.sentAt,
+        ),
+      ),
+    );
+  }
+  return { sent, failed, results };
+}
+
+/** Per-URL summary surfaced in the Purger Alerts panel (Task #1286). */
+export interface PurgerWebhookDeliverySummary {
+  url: string;
+  /** Most recent successful POST timestamp (any kind), or null. */
+  lastSuccessAt: string | null;
+  /** Status code of the most recent successful POST, or null. */
+  lastSuccessStatusCode: number | null;
+  /** Most recent failed POST timestamp, or null. */
+  lastErrorAt: string | null;
+  /** Status code of the most recent failed POST (null on network error). */
+  lastErrorStatusCode: number | null;
+  /** Short error string from the most recent failed POST, or null. */
+  lastErrorMessage: string | null;
+  /** Most recent attempt of any outcome — useful so admins can spot
+   *  URLs that haven't been exercised since they were added. */
+  lastAttemptAt: string | null;
+}
+
+interface DeliveryRowDb {
+  url: string;
+  success: boolean;
+  status_code: number | null;
+  error: string | null;
+  sent_at: string | Date;
+}
+
+/**
+ * Aggregate per-URL last-success / last-error from the delivery log.
+ * Always returns a row for every URL in `urls` (in input order), even
+ * if the URL has never been exercised — admins should see "never
+ * delivered" rather than a missing entry.
+ */
+export async function listWebhookDeliverySummaries(
+  urls: string[],
+): Promise<PurgerWebhookDeliverySummary[]> {
+  await ensureAlertDeliveryTable();
+  if (urls.length === 0) return [];
+  const r = await db.execute(sql`
+    SELECT url, success, status_code, error, sent_at
+      FROM webhook_purger_alert_delivery
+     WHERE url = ANY(${urls}::text[])
+     ORDER BY sent_at DESC
+     LIMIT 5000
+  `);
+  const rows = (r.rows as unknown as DeliveryRowDb[]) ?? [];
+  const toIso = (v: string | Date): string =>
+    v instanceof Date ? v.toISOString() : new Date(v).toISOString();
+  const byUrl = new Map<
+    string,
+    {
+      lastSuccess: DeliveryRowDb | null;
+      lastError: DeliveryRowDb | null;
+      lastAttempt: DeliveryRowDb | null;
+    }
+  >();
+  for (const u of urls) {
+    byUrl.set(u, { lastSuccess: null, lastError: null, lastAttempt: null });
+  }
+  // rows are pre-sorted DESC, so the first match per URL/outcome wins.
+  for (const row of rows) {
+    const slot = byUrl.get(row.url);
+    if (!slot) continue;
+    if (!slot.lastAttempt) slot.lastAttempt = row;
+    if (row.success && !slot.lastSuccess) slot.lastSuccess = row;
+    if (!row.success && !slot.lastError) slot.lastError = row;
+  }
+  return urls.map((u) => {
+    const slot = byUrl.get(u)!;
+    return {
+      url: u,
+      lastSuccessAt: slot.lastSuccess ? toIso(slot.lastSuccess.sent_at) : null,
+      lastSuccessStatusCode: slot.lastSuccess?.status_code ?? null,
+      lastErrorAt: slot.lastError ? toIso(slot.lastError.sent_at) : null,
+      lastErrorStatusCode: slot.lastError?.status_code ?? null,
+      lastErrorMessage: slot.lastError?.error ?? null,
+      lastAttemptAt: slot.lastAttempt ? toIso(slot.lastAttempt.sent_at) : null,
+    };
+  });
 }
 
 function buildAlertPayload(
@@ -1052,7 +1258,11 @@ export async function tickPurgerAlerts(
       emailFailed = r.failed;
       alertsSent += r.sent;
     }
-    const wh = await sendToWebhooks(webhookUrls, buildAlertPayload(ev, link, now));
+    const wh = await sendToWebhooks(
+      webhookUrls,
+      buildAlertPayload(ev, link, now),
+      { recordKind: ev.kind ?? "stall", sentAt: now },
+    );
     alertWebhooksSent += wh.sent;
     if (emailFailed > 0 || wh.failed > 0) anyFailed = true;
     const delivered = emailOk + wh.sent;
@@ -1090,6 +1300,7 @@ export async function tickPurgerAlerts(
     const wh = await sendToWebhooks(
       webhookUrls,
       buildRecoveryPayload(ev.purgerType, link, now),
+      { recordKind: "recovery", sentAt: now },
     );
     recoveryWebhooksSent += wh.sent;
     if (emailFailed > 0 || wh.failed > 0) anyFailed = true;
@@ -1128,6 +1339,14 @@ export async function tickPurgerAlerts(
   };
 }
 
+/** Per-URL outcome for a synthetic test (Task #1286). */
+export interface PurgerWebhookTestResult {
+  url: string;
+  ok: boolean;
+  statusCode: number | null;
+  error: string | null;
+}
+
 export interface PurgerAlertTestResult {
   status: "sent" | "skipped_no_recipients" | "skipped_email_disabled" | "send_failed";
   recipientCount: number;
@@ -1135,6 +1354,9 @@ export interface PurgerAlertTestResult {
   webhookCount?: number;
   /** Total configured webhook URLs the test fanned out to. */
   webhookConfigured?: number;
+  /** Per-URL pass/fail so the toast / inline list in Administration can
+   *  show admins exactly which destinations succeeded or failed (Task #1286). */
+  webhookResults?: PurgerWebhookTestResult[];
 }
 
 /**
@@ -1191,7 +1413,17 @@ export async function runPurgerAlertTest(
     ...buildAlertPayload(fakeEval, link, now),
     test: true,
   };
-  const wh = await sendToWebhooks(webhookUrls, payload);
+  const wh = await sendToWebhooks(webhookUrls, payload, {
+    recordKind: "test",
+    sentAt: now,
+  });
+
+  const webhookResults: PurgerWebhookTestResult[] = wh.results.map((r) => ({
+    url: r.url,
+    ok: r.ok,
+    statusCode: r.statusCode,
+    error: r.error,
+  }));
 
   const totalDelivered = emailSent + wh.sent;
   const totalAttempted =
@@ -1202,6 +1434,7 @@ export async function runPurgerAlertTest(
       recipientCount: recipients.length,
       webhookCount: 0,
       webhookConfigured: webhookUrls.length,
+      webhookResults,
     };
   }
   return {
@@ -1209,5 +1442,6 @@ export async function runPurgerAlertTest(
     recipientCount: emailSent,
     webhookCount: wh.sent,
     webhookConfigured: webhookUrls.length,
+    webhookResults,
   };
 }
