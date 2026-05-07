@@ -6,11 +6,13 @@ import {
   clearCachedAppointments,
   clearCachedHep,
   clearQueue,
+  describeAppointmentRejectionCode,
   describeRejectionCode,
   enqueueAppointmentAction,
   enqueueSubmission,
   flushAppointmentQueue,
   flushQueue,
+  formatRejectedAppointmentNotice,
   formatRejectedDate,
   formatRejectedNotice,
   getOldestAppointmentQueuedAt,
@@ -884,5 +886,147 @@ describe("flushAppointmentQueue", () => {
     const result = await flushAppointmentQueue(TOKEN, send);
     expect(result).toEqual({ sent: 0, failed: 0, rejected: [], remaining: 0, applied: [] });
     expect(send).not.toHaveBeenCalled();
+  });
+});
+
+/**
+ * Task #1183 — when an offline confirm or reschedule is rejected,
+ * the notice must tell the patient *which appointment* was lost so
+ * they can re-tap the right row. Mirrors the HEP `describeRejectionCode`
+ * coverage for the codes the appointment endpoints can return on a 4xx.
+ */
+describe("describeAppointmentRejectionCode", () => {
+  it("translates APPT_NOT_CONFIRMABLE into patient language about a changed session", () => {
+    const out = describeAppointmentRejectionCode("APPT_NOT_CONFIRMABLE");
+    expect(out).not.toBeNull();
+    expect(out!).toMatch(/changed/i);
+    expect(out!).toMatch(/confirm/i);
+  });
+
+  it("translates APPT_NOT_RESCHEDULABLE into patient language pointing at calling the clinic", () => {
+    const out = describeAppointmentRejectionCode("APPT_NOT_RESCHEDULABLE");
+    expect(out).not.toBeNull();
+    expect(out!).toMatch(/can't be rescheduled/i);
+    expect(out!).toMatch(/call the clinic/i);
+  });
+
+  it("translates APPT_NOT_FOUND into patient language about a missing session", () => {
+    const out = describeAppointmentRejectionCode("APPT_NOT_FOUND");
+    expect(out).not.toBeNull();
+    expect(out!).toMatch(/no longer on your list/i);
+  });
+
+  it("translates INVALID_HEP_TOKEN into patient language about an expired link", () => {
+    const out = describeAppointmentRejectionCode("INVALID_HEP_TOKEN");
+    expect(out).not.toBeNull();
+    expect(out!).toMatch(/expired|replaced/i);
+  });
+
+  it("returns null for unknown codes (caller should fall back to generic)", () => {
+    expect(describeAppointmentRejectionCode("WHATEVER")).toBeNull();
+    expect(describeAppointmentRejectionCode(undefined)).toBeNull();
+  });
+});
+
+describe("formatRejectedAppointmentNotice", () => {
+  const today = new Date(2026, 4, 10); // 10 May 2026
+
+  function makeRej(
+    apptId: number,
+    kind: "confirm" | "reschedule",
+    code?: string,
+  ): RejectedAppointmentAction {
+    return { id: `r-${apptId}-${kind}`, apptId, kind, status: 409, code };
+  }
+
+  it("names the appointment date and time so the patient knows which row was lost", () => {
+    const appts = [
+      makeAppt({ id: 7700, appointmentDate: "2026-05-04", startTime: "10:00" }),
+    ];
+    const lines = formatRejectedAppointmentNotice(
+      [makeRej(7700, "confirm", "APPT_NOT_CONFIRMABLE")],
+      appts,
+      today,
+    );
+    expect(lines).toHaveLength(1);
+    expect(lines[0]).toMatch(/confirm/i);
+    expect(lines[0]).toMatch(/Mon 4 May/);
+    expect(lines[0]).toMatch(/10:00 AM/);
+    expect(lines[0]).toMatch(/changed/i);
+  });
+
+  it("uses 'reschedule' wording for reschedule rejections", () => {
+    const appts = [
+      makeAppt({ id: 7800, appointmentDate: "2026-05-12", startTime: "14:30" }),
+    ];
+    const lines = formatRejectedAppointmentNotice(
+      [makeRej(7800, "reschedule", "APPT_NOT_RESCHEDULABLE")],
+      appts,
+      today,
+    );
+    expect(lines[0]).toMatch(/reschedule/i);
+    expect(lines[0]).toMatch(/2:30 PM/);
+    expect(lines[0]).toMatch(/call the clinic/i);
+  });
+
+  it("emits one line per dropped action across a multi-day batch", () => {
+    const appts = [
+      makeAppt({ id: 7700, appointmentDate: "2026-05-04", startTime: "10:00" }),
+      makeAppt({ id: 7800, appointmentDate: "2026-05-12", startTime: "14:30" }),
+      makeAppt({ id: 7900, appointmentDate: "2026-05-15", startTime: "09:15" }),
+    ];
+    const lines = formatRejectedAppointmentNotice(
+      [
+        makeRej(7700, "confirm", "APPT_NOT_CONFIRMABLE"),
+        makeRej(7800, "reschedule", "APPT_NOT_RESCHEDULABLE"),
+        makeRej(7900, "confirm", "APPT_NOT_FOUND"),
+      ],
+      appts,
+      today,
+    );
+    expect(lines).toHaveLength(3);
+    expect(lines[0]).toMatch(/Mon 4 May/);
+    expect(lines[1]).toMatch(/Tue 12 May/);
+    expect(lines[1]).toMatch(/2:30 PM/);
+    expect(lines[2]).toMatch(/Fri 15 May/);
+    expect(lines[2]).toMatch(/9:15 AM/);
+    expect(lines[2]).toMatch(/no longer on your list/i);
+  });
+
+  it("falls back to 'your session' when the appointment is no longer in the cached list", () => {
+    const lines = formatRejectedAppointmentNotice(
+      [makeRej(9999, "confirm", "APPT_NOT_FOUND")],
+      [],
+      today,
+    );
+    expect(lines[0]).toMatch(/Your request to confirm your session couldn't be saved/);
+    expect(lines[0]).toMatch(/no longer on your list/i);
+    // Should not produce "on null" / "at " for missing data.
+    expect(lines[0]).not.toMatch(/null|undefined|on \./);
+  });
+
+  it("omits the time when the appointment row has a date but no startTime", () => {
+    const appts = [
+      makeAppt({ id: 7700, appointmentDate: "2026-05-04", startTime: null }),
+    ];
+    const lines = formatRejectedAppointmentNotice(
+      [makeRej(7700, "confirm")],
+      appts,
+      today,
+    );
+    expect(lines[0]).toMatch(/Mon 4 May/);
+    expect(lines[0]).not.toMatch(/ at /);
+  });
+
+  it("falls back to a generic 'please try again' for unknown codes", () => {
+    const appts = [
+      makeAppt({ id: 7700, appointmentDate: "2026-05-04", startTime: "10:00" }),
+    ];
+    const lines = formatRejectedAppointmentNotice(
+      [makeRej(7700, "confirm", "WEIRD_NEW_CODE")],
+      appts,
+      today,
+    );
+    expect(lines[0]).toMatch(/Please try again/);
   });
 });

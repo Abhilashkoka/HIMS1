@@ -741,6 +741,89 @@ export interface FlushAppointmentQueueResult {
 }
 
 /**
+ * Patient-language explanation for a known server reason code on a
+ * rejected appointment action (Task #1183). Returns `null` for codes
+ * we don't have a translation for so the caller falls back to a
+ * generic "please try again" line rather than dumping the raw code
+ * on the patient.
+ *
+ * Mirrors `describeRejectionCode` for the HEP queue but covers the
+ * codes the appointment endpoints
+ * (`POST /api/physio/public/my-appointments/:token/:apptId/confirm`
+ * and `.../reschedule`) can return on a 4xx — most commonly when the
+ * appointment moved to a non-scheduled status (cancelled, completed)
+ * while the patient was offline.
+ */
+export function describeAppointmentRejectionCode(
+  code: string | undefined,
+): string | null {
+  switch (code) {
+    case "APPT_NOT_CONFIRMABLE":
+      return "This session has changed since you tapped — please check the latest list and confirm again if it's still on.";
+    case "APPT_NOT_RESCHEDULABLE":
+      return "This session can't be rescheduled here anymore — please call the clinic.";
+    case "APPT_NOT_FOUND":
+      return "This session is no longer on your list — your clinic may have cancelled or moved it.";
+    case "INVALID_HEP_TOKEN":
+      return "Your appointments link has expired or been replaced — please ask your physio for a new one.";
+    default:
+      return null;
+  }
+}
+
+/**
+ * Render an appointment's `HH:MM[:SS]` start time as a 12-hour
+ * "10:00 AM" label. Falls back to the raw input if the shape isn't
+ * what we expect so we never strand the patient with a blank label.
+ */
+function formatRejectedTime(t: string): string {
+  const m = /^(\d{1,2}):(\d{2})/.exec(t);
+  if (!m) return t;
+  const h = Number(m[1]);
+  const mm = m[2];
+  const am = h < 12;
+  const h12 = h % 12 === 0 ? 12 : h % 12;
+  return `${h12}:${mm} ${am ? "AM" : "PM"}`;
+}
+
+/**
+ * Build the patient-facing notice for one or more queued appointment
+ * actions the server rejected (Task #1183). Each rejection becomes
+ * its own line that names *which* appointment was lost — date and
+ * (when known) start time — and *why* in patient language. Without
+ * this detail a patient who queued confirms / reschedules for
+ * several upcoming sessions over a multi-day outage had no way to
+ * tell which row to re-tap.
+ *
+ * `appointments` is the union of upcoming + past from the latest
+ * cached or fetched `PhysioPortalMyAppointmentsResponse`. When the
+ * appointment is no longer in either list (e.g. the server dropped
+ * it entirely) we fall back to "your session" rather than leaving a
+ * blank — the reason code usually carries enough context on its own.
+ */
+export function formatRejectedAppointmentNotice(
+  rejected: RejectedAppointmentAction[],
+  appointments: PhysioPortalMyAppointment[],
+  today: Date = new Date(),
+): string[] {
+  return rejected.map((r) => {
+    const verb = r.kind === "confirm" ? "confirm" : "reschedule";
+    const appt = appointments.find((a) => a.id === r.apptId);
+    let when = "your session";
+    if (appt && appt.appointmentDate) {
+      const dateStr = formatRejectedDate(appt.appointmentDate, today);
+      const timeStr = appt.startTime ? formatRejectedTime(appt.startTime) : null;
+      when = timeStr
+        ? `your session on ${dateStr} at ${timeStr}`
+        : `your session on ${dateStr}`;
+    }
+    const head = `Your request to ${verb} ${when} couldn't be saved.`;
+    const reason = describeAppointmentRejectionCode(r.code);
+    return reason ? `${head} ${reason}` : `${head} Please try again.`;
+  });
+}
+
+/**
  * Replay every queued appointment action in queued-at order. Mirrors
  * `flushQueue` for HEP submissions:
  *  - success → drop the entry, record the returned appointment so

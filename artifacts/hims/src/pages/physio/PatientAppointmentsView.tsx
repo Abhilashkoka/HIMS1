@@ -57,6 +57,7 @@ import {
   cacheAppointments,
   enqueueAppointmentAction,
   flushAppointmentQueue,
+  formatRejectedAppointmentNotice,
   getOldestAppointmentQueuedAt,
   isLikelyOffline,
   isNetworkFailure,
@@ -91,7 +92,12 @@ export default function PatientAppointmentsView() {
   const [reason, setReason] = useState("");
   const [actionError, setActionError] = useState<string | null>(null);
   const [queuedNotice, setQueuedNotice] = useState<string | null>(null);
-  const [rejectedNotice, setRejectedNotice] = useState<string[] | null>(null);
+  // Holds the raw rejected actions from the latest flush so we can
+  // format the notice at render time against the most up-to-date
+  // appointment list — that lets `formatRejectedAppointmentNotice`
+  // name the date/time of each lost action (Task #1183) even when
+  // the list is later refreshed in place.
+  const [rejected, setRejected] = useState<RejectedAppointmentAction[] | null>(null);
   const [queuedCount, setQueuedCount] = useState<number>(() =>
     token ? loadAppointmentQueue(token).length : 0,
   );
@@ -157,7 +163,7 @@ export default function PatientAppointmentsView() {
         setQueuedNotice("Your saved updates have synced.");
       }
       if (result.rejected.length > 0) {
-        setRejectedNotice(formatRejectedAppointmentNotice(result.rejected));
+        setRejected(result.rejected);
       }
       return result;
     } finally {
@@ -175,7 +181,7 @@ export default function PatientAppointmentsView() {
     if (manualFlushing) return;
     setManualFlushing(true);
     setQueuedNotice(null);
-    setRejectedNotice(null);
+    setRejected(null);
     try {
       const result = await flushPending();
       if (result && result.sent === 0 && result.rejected.length === 0 && result.remaining > 0) {
@@ -421,14 +427,17 @@ export default function PatientAppointmentsView() {
         </div>
       )}
 
-      {rejectedNotice && rejectedNotice.length > 0 && (
+      {rejected && rejected.length > 0 && (
         <div
           className="mb-3 rounded-md border bg-amber-50 border-amber-200 p-2 text-xs text-amber-900 flex items-start gap-2"
           data-testid="appts-rejected-notice"
           role="status"
         >
           <ul className="flex-1 space-y-1 list-disc list-inside">
-            {rejectedNotice.map((line, i) => (
+            {formatRejectedAppointmentNotice(rejected, [
+              ...(data?.upcoming ?? []),
+              ...(data?.past ?? []),
+            ]).map((line, i) => (
               <li key={i} data-testid={`appts-rejected-line-${i}`}>
                 {line}
               </li>
@@ -437,7 +446,7 @@ export default function PatientAppointmentsView() {
           <button
             type="button"
             className="text-amber-900 underline"
-            onClick={() => setRejectedNotice(null)}
+            onClick={() => setRejected(null)}
             data-testid="button-appts-dismiss-rejected"
           >
             Dismiss
@@ -545,22 +554,6 @@ export default function PatientAppointmentsView() {
       </p>
     </Shell>
   );
-}
-
-/**
- * Build a patient-facing notice for one or more queued appointment
- * actions the server rejected. We name the action ("confirming" /
- * "asking to reschedule") so the patient knows what was lost — the
- * row itself is gone from the optimistic UI by the time we
- * subsequently re-render from server data.
- */
-export function formatRejectedAppointmentNotice(
-  rejected: RejectedAppointmentAction[],
-): string[] {
-  return rejected.map((r) => {
-    const verb = r.kind === "confirm" ? "confirming your session" : "asking to reschedule";
-    return `Your request (${verb}) couldn't be saved. Please try again.`;
-  });
 }
 
 function makeOptimisticConfirm(
