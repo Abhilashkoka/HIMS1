@@ -10,8 +10,6 @@ import { Dialog, DialogContent, DialogHeader, DialogTitle } from '@/components/u
 import { Textarea } from '@/components/ui/textarea';
 import { FileText, ClipboardList, Plus, AlertTriangle, ChevronRight, CheckCircle, Clock, Eye, ArrowLeft, FileCheck, Printer, RotateCcw } from 'lucide-react';
 
-import { jsPDF } from 'jspdf';
-import autoTable from 'jspdf-autotable';
 import { API, useFetch, StatCard } from '../_shared';
 function RecallTab() {
   const qc = useQueryClient();
@@ -87,9 +85,11 @@ function RecallTab() {
     if (r.ok) { qc.invalidateQueries({ queryKey: ["recalls"] }); qc.invalidateQueries({ queryKey: ["recall-stats"] }); qc.invalidateQueries({ queryKey: ["recall-detail"] }); }
   };
 
-  const printRecallCertificate = () => {
+  const printRecallCertificate = async () => {
     if (!recallDetail) return;
     const rc = recallDetail.recall;
+    const { jsPDF } = await import('jspdf');
+    const { default: autoTable } = await import('jspdf-autotable');
     const doc = new jsPDF();
     doc.setFontSize(16);
     doc.text("RECALL CERTIFICATE", 105, 20, { align: "center" });
@@ -121,9 +121,11 @@ function RecallTab() {
     doc.save(`Recall_Certificate_${rc.recall_number}.pdf`);
   };
 
-  const printPatientImpactReport = () => {
+  const printPatientImpactReport = async () => {
     if (!patientImpact) return;
     const rc = patientImpact.recall;
+    const { jsPDF } = await import('jspdf');
+    const { default: autoTable } = await import('jspdf-autotable');
     const doc = new jsPDF();
     doc.setFontSize(16);
     doc.text("PATIENT IMPACT REPORT", 105, 20, { align: "center" });

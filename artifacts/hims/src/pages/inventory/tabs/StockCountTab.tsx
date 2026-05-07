@@ -11,8 +11,6 @@ import { Textarea } from '@/components/ui/textarea';
 import { Plus, Search, ArrowLeft, X, Printer, Calendar } from 'lucide-react';
 import { BarcodeScanner } from '@/components/BarcodeScanner';
 
-import { jsPDF } from 'jspdf';
-import autoTable from 'jspdf-autotable';
 import { API, useFetch, StatusBadge } from '../_shared';
 function StockCountTab() {
   const [view, setView] = useState<"list" | "create" | "detail" | "count-entry">("list");
@@ -110,8 +108,10 @@ function StockCountTab() {
     } else alert(d.error || "Error");
   };
 
-  const printCountSheet = () => {
+  const printCountSheet = async () => {
     if (!detail) return;
+    const { jsPDF } = await import('jspdf');
+    const { default: autoTable } = await import('jspdf-autotable');
     const doc = new jsPDF();
     doc.setFontSize(14); doc.text(`Stock Count Sheet - ${detail.schedule.title || ""}`, 14, 20);
     doc.setFontSize(9);

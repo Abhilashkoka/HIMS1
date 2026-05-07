@@ -102,15 +102,16 @@ export default defineConfig({
           "assets/radix-vendor-*.js",
           "assets/icons-vendor-*.js",
           "assets/style-utils-vendor-*.js",
-          // The shared `index-*` chunk (loaded by every page including
-          // the patient portal) statically imports react-i18next and a
-          // small jsPDF helper that Rollup hoists out of the inventory
-          // print routes. If either vendor chunk is missing offline,
-          // module evaluation throws and the portal renders a blank
-          // page. Precaching them keeps the offline reload path working
-          // (Task #1230) and stays well under the SW precache budget.
+          // i18n is statically imported by `src/main.tsx` (`import "./i18n";`),
+          // so the entry chunk references `i18n-vendor` synchronously. If
+          // this glob is dropped, an offline reload still serves
+          // `/index.html` from the precache but the browser fails to
+          // fetch `assets/i18n-vendor-*.js`, the entry never finishes
+          // evaluating, React never mounts and the patient sees a blank
+          // page — exactly the regression the
+          // `portal-hep-offline-fresh-device*` Playwright specs guard
+          // against (Task #1225).
           "assets/i18n-vendor-*.js",
-          "assets/jspdf-vendor-*.js",
           "assets/portal-*.js",
         ],
       },
@@ -207,9 +208,17 @@ export default defineConfig({
             // only pulled by a handful of admin/report pages, and
             // splitting them lets the browser/HTTP cache keep them
             // independently versioned.
-            if (id.includes("/jspdf")) {
-              return "jspdf-vendor";
-            }
+            //
+            // NOTE: `jspdf` and `jspdf-autotable` are intentionally
+            // NOT pinned to a manual chunk. All in-app usages are
+            // dynamic `await import("jspdf")` calls, so Rollup will
+            // auto-split them into their own async chunk. Pinning
+            // them here previously caused Vite to hoist the
+            // `__vitePreload` helper into `jspdf-vendor`, which in
+            // turn forced the entry chunk to statically import
+            // `jspdf-vendor`. That broke the patient PWA when offline
+            // (the SW does not precache `jspdf-vendor`, so the static
+            // import failed and React never mounted). See Task #1225.
             if (id.includes("/html2canvas")) {
               return "html2canvas-vendor";
             }

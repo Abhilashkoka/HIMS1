@@ -126,8 +126,14 @@ const SW_PRECACHE_GLOBS = [
   "assets/radix-vendor-*.js",
   "assets/icons-vendor-*.js",
   "assets/style-utils-vendor-*.js",
+  // i18n-vendor is statically referenced by the entry chunk
+  // (`src/main.tsx` does `import "./i18n";`); without precaching it
+  // an offline reload boots the SW shell but fails to fetch
+  // `i18n-vendor-*.js`, the React app never mounts, and the
+  // `portal-hep-offline-fresh-device*` specs go red. Keep this in
+  // lockstep with the matching glob in `artifacts/hims/vite.config.ts`
+  // (Task #1225).
   "assets/i18n-vendor-*.js",
-  "assets/jspdf-vendor-*.js",
   "assets/portal-*.js",
 ];
 

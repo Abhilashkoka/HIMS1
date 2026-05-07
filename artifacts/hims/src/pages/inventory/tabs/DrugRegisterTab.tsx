@@ -9,8 +9,6 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@
 
 import { FileText, BookOpen, Trash2, BarChart3, Plus, AlertTriangle, CheckCircle, Download, ArrowLeft, FileCheck, X, Printer, Bell, ShieldAlert, FileSpreadsheet, ClipboardCheck, RotateCcw } from 'lucide-react';
 
-import { jsPDF } from 'jspdf';
-import autoTable from 'jspdf-autotable';
 import { API, narcAuthHeaders, useFetch, useAuthFetch, StatCard } from '../_shared';
 function DrugRegisterTab() {
   const qc = useQueryClient();
@@ -258,8 +256,10 @@ function DrugRegisterTab() {
     URL.revokeObjectURL(url);
   };
 
-  const printRegister = () => {
+  const printRegister = async () => {
     if (!register || register.length === 0) { alert("No data to print"); return; }
+    const { jsPDF } = await import('jspdf');
+    const { default: autoTable } = await import('jspdf-autotable');
     const doc = new jsPDF({ orientation: "landscape" });
     doc.setFontSize(14);
     doc.text("NARCOTIC / CONTROLLED SUBSTANCE REGISTER", 148, 12, { align: "center" });
@@ -308,8 +308,10 @@ function DrugRegisterTab() {
     doc.save(`Narcotic_Register_${itemName.replace(/\s/g, "_")}.pdf`);
   };
 
-  const printCdsco = () => {
+  const printCdsco = async () => {
     if (!cdscoData) return;
+    const { jsPDF } = await import('jspdf');
+    const { default: autoTable } = await import('jspdf-autotable');
     const doc = new jsPDF({ orientation: "landscape" });
     doc.setFontSize(14);
     doc.text("CDSCO INSPECTION REPORT", 148, 12, { align: "center" });

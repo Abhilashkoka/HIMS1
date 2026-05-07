@@ -11,7 +11,6 @@ import { Textarea } from '@/components/ui/textarea';
 import { ArrowLeftRight, Plus, Search, AlertTriangle, TrendingDown, IndianRupee, Eye, ArrowLeft, FileCheck, Activity, Bell, QrCode, Wrench, Monitor } from 'lucide-react';
 
 import { Line } from 'recharts';
-import { jsPDF } from 'jspdf';
 
 import { API, useFetch, fmtCurrency, StatCard } from '../_shared';
 function AssetsTab() {
@@ -149,7 +148,8 @@ function AssetsTab() {
     loadDetail(id);
   };
 
-  const printQr = (asset: any) => {
+  const printQr = async (asset: any) => {
+    const { jsPDF } = await import('jspdf');
     const doc = new jsPDF({ unit: "mm", format: [80, 50] });
     doc.setFontSize(8);
     doc.text(asset.asset_tag, 5, 8);

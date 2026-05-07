@@ -30,3 +30,15 @@ id = "eD2aaUofFiApLPJH9Cyhk"
 uri = "file://docs/exports/HIMS-Modules-and-Modular-Install-Analysis.docx"
 type = "word_document"
 title = "HIMS Modules & Modular Install Analysis (fresh copy)"
+
+[[outputs]]
+id = "g0eOdYr-K-5Oz-4KYbtjE"
+uri = "file://.local/dbg/before.jpeg"
+type = "image"
+title = "Before reload"
+
+[[outputs]]
+id = "-ZLIHtQI1fjxlm5hgunul"
+uri = "file://.local/dbg/last.jpeg"
+type = "image"
+title = "After offline reload"

@@ -11,8 +11,6 @@ import { Textarea } from '@/components/ui/textarea';
 import { ClipboardList, Plus, AlertTriangle, CheckCircle, ArrowLeft, Link, FileCheck, Activity, X, Printer, Bell, Monitor, Thermometer } from 'lucide-react';
 
 import { XAxis, YAxis, Tooltip, ResponsiveContainer, LineChart, Line, CartesianGrid, ReferenceLine } from 'recharts';
-import { jsPDF } from 'jspdf';
-import autoTable from 'jspdf-autotable';
 import { API, useFetch, StatCard } from '../_shared';
 function ColdChainTab() {
   const qc = useQueryClient();
@@ -144,8 +142,10 @@ function ColdChainTab() {
     setImpactData(await r.json());
   };
 
-  const printCompliance = () => {
+  const printCompliance = async () => {
     if (!complianceData) return;
+    const { jsPDF } = await import('jspdf');
+    const { default: autoTable } = await import('jspdf-autotable');
     const doc = new jsPDF();
     doc.setFontSize(14);
     doc.text("DAILY TEMPERATURE RECORD", 105, 12, { align: "center" });
