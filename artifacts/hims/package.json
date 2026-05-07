@@ -5,7 +5,7 @@
   "type": "module",
   "scripts": {
     "dev": "vite --config vite.config.ts --host 0.0.0.0",
-    "build": "vite build --config vite.config.ts && node ./scripts/check-portal-budget.mjs && node ./scripts/check-sw-precache-budget.mjs && node ./scripts/check-sw-precache-graph.mjs && node ./scripts/check-chunk-budget.mjs && node ./scripts/check-page-chunk-budget.mjs",
+    "build": "vite build --config vite.config.ts && node ./scripts/check-portal-budget.mjs && node ./scripts/check-sw-precache-budget.mjs && node ./scripts/check-sw-precache-graph.mjs && node ./scripts/check-chunk-budget.mjs && node ./scripts/check-page-chunk-budget.mjs && node ./scripts/check-route-closure-budget.mjs",
     "serve": "vite preview --config vite.config.ts --host 0.0.0.0",
     "typecheck": "tsc -p tsconfig.json --noEmit",
     "test": "vitest run",
@@ -15,7 +15,8 @@
     "check:sw-precache-budget": "node ./scripts/check-sw-precache-budget.mjs",
     "check:sw-precache-graph": "node ./scripts/check-sw-precache-graph.mjs",
     "check:chunk-budget": "node ./scripts/check-chunk-budget.mjs",
-    "check:page-chunk-budget": "node ./scripts/check-page-chunk-budget.mjs"
+    "check:page-chunk-budget": "node ./scripts/check-page-chunk-budget.mjs",
+    "check:route-closure-budget": "node ./scripts/check-route-closure-budget.mjs"
   },
   "devDependencies": {
     "@hookform/resolvers": "^3.10.0",
