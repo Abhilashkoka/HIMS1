@@ -503,6 +503,36 @@ let filterRescuePurgeHistoryRunsOverride:
     }
   | null = null;
 
+// Task #1296: per-test override for the org-admin only purger-digest
+// activity card (`/admin/webhook-purger-digest-activity`). Lets the
+// new vs-previous-24h delta-arrow tests drive a `previous` block with
+// counts that differ from the current window so the regression vs
+// improvement colour/arrow branches can be asserted, without bleeding
+// into the dozens of other tests that rely on the catch-all empty
+// fixture below. Defaults to null so the existing no-delta branch is
+// the default for every other test.
+type PurgerActivityBlock = {
+  ticks: number;
+  cleared: number;
+  avgDurationMs: number;
+  failures: number;
+  nearCap: number;
+  lastRanAt: string | null;
+  batchCap: number;
+};
+let purgerDigestActivityOverride:
+  | {
+      windowFrom: string;
+      windowTo: string;
+      deliveryBody: PurgerActivityBlock;
+      sharedViewEvents: PurgerActivityBlock;
+      previous?: {
+        deliveryBody: PurgerActivityBlock;
+        sharedViewEvents: PurgerActivityBlock;
+      };
+    }
+  | null = null;
+
 vi.mock("@/lib/authFetch", () => ({
   authFetch: vi.fn(async (url: string, init?: RequestInit) => {
     const json = (data: unknown, status = 200) =>
@@ -960,6 +990,10 @@ vi.mock("@/lib/authFetch", () => ({
     // shape the page expects so the .map() over both purgers doesn't
     // crash when the URL falls through to the catch-all.
     if (url.includes("/admin/webhook-purger-digest-activity")) {
+      // Task #1296: per-test override wins so the new delta-arrow
+      // tests can drive a `previous` block; otherwise fall through
+      // to the legacy empty fixture used by every other test.
+      if (purgerDigestActivityOverride) return json(purgerDigestActivityOverride);
       const empty = {
         ticks: 0,
         cleared: 0,
@@ -1151,6 +1185,10 @@ describe("WebhookSubscriptions retention staleness", () => {
     // override so the new mirror diagnostics-dialog test's fixture
     // doesn't leak into unrelated tests.
     filterRescuePurgeHistoryRunsOverride = null;
+    // Task #1296: clear the purger-digest activity override so the
+    // delta-arrow tests' `previous` block doesn't bleed into the
+    // dozens of other tests that rely on the empty catch-all fixture.
+    purgerDigestActivityOverride = null;
     // Task #881: reset the noisiest-subscriptions fixture so the new
     // link-target test's non-empty rows payload doesn't leak into
     // any unrelated tests that happen to trip the bytesHeld
@@ -13825,5 +13863,197 @@ describe("Task #438: Default-view history diff fragment in the Manage views dial
     );
     expect(olderDiff).toHaveAttribute("data-diff-kind", "changes");
     expect(olderDiff).toHaveTextContent("min_mb 50 → 75");
+  });
+});
+
+describe("Task #1296: vs-previous-24h delta arrows on the purger activity card", () => {
+  // The file-wide afterEach is scoped inside the first describe block
+  // (`WebhookSubscriptions retention staleness`), so we need our own
+  // cleanup hooks to keep the DOM, role override, and per-test fixture
+  // from bleeding across the three cases below.
+  beforeEach(() => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    vi.setSystemTime(NOW);
+  });
+  afterEach(() => {
+    cleanup();
+    vi.useRealTimers();
+    vi.clearAllMocks();
+    mockedRoles.length = 0;
+    purgerDigestActivityOverride = null;
+  });
+
+  // Task #1296 — Task #517 added a small "vs previous 24h" delta beside
+  // each metric on the org-admin "Last 24h purger activity" card. The
+  // existing default mock omits `previous`, so the no-delta branch is
+  // already covered. These tests pin the regression-vs-improvement
+  // semantics for the worse-up direction (failures and near-cap stalls):
+  // an UP arrow with the red colour class when the count grew, a DOWN
+  // arrow with the emerald colour class when the count shrank. A
+  // forward-compat case re-asserts that omitting `previous` renders no
+  // delta at all so an older deploy keeps degrading gracefully.
+  const blankActivity = {
+    ticks: 1,
+    cleared: 0,
+    avgDurationMs: 0,
+    failures: 0,
+    nearCap: 0,
+    lastRanAt: null,
+    batchCap: 1000,
+  };
+
+  it("renders an up arrow with the regression (red) colour when failures grew vs the previous 24h", async () => {
+    mockedRoles.push("org_admin");
+    retentionStats = {
+      ...baseRetentionStats,
+      retentionDays: 30,
+      lastPurgeAt: new Date(NOW - 5 * 60_000).toISOString(),
+      lastPurgeCleared: 0,
+      purgeIntervalMs: 30 * 60_000,
+      purgedCount: 0,
+      totalDeliveries: 0,
+    };
+    purgerDigestActivityOverride = {
+      windowFrom: new Date(NOW - 24 * 3600_000).toISOString(),
+      windowTo: new Date(NOW).toISOString(),
+      // Current window is worse than the previous: failures up
+      // (2 → 5) and near-cap stalls up (1 → 4) for the delivery-body
+      // purger. Shared-view-events stays empty so this case stays
+      // focused on the regression branch only.
+      deliveryBody: { ...blankActivity, failures: 5, nearCap: 4 },
+      sharedViewEvents: { ...blankActivity },
+      previous: {
+        deliveryBody: { ...blankActivity, failures: 2, nearCap: 1 },
+        sharedViewEvents: { ...blankActivity },
+      },
+    };
+
+    renderPage();
+
+    const failuresDelta = await screen.findByTestId(
+      "text-purger-digest-failures-delta-delivery-body",
+    );
+    // Worse-up + grew → red regression colour, "up" aria direction,
+    // textual sign "+" with the absolute diff (5 − 2 = 3).
+    expect(failuresDelta.className).toMatch(/text-red-600/);
+    expect(failuresDelta.className).not.toMatch(/text-emerald-600/);
+    expect(failuresDelta).toHaveAttribute(
+      "aria-label",
+      "up 3 vs previous 24 hours",
+    );
+    expect(failuresDelta.textContent).toContain("+");
+    expect(failuresDelta.textContent).toContain("3");
+
+    // Near-cap stalls share the same worse-up semantics, so a grew
+    // count must paint the same regression branch (4 − 1 = 3).
+    const nearCapDelta = screen.getByTestId(
+      "text-purger-digest-near-cap-delta-delivery-body",
+    );
+    expect(nearCapDelta.className).toMatch(/text-red-600/);
+    expect(nearCapDelta).toHaveAttribute(
+      "aria-label",
+      "up 3 vs previous 24 hours",
+    );
+  });
+
+  it("renders a down arrow with the improvement (emerald) colour when failures shrank vs the previous 24h", async () => {
+    mockedRoles.push("org_admin");
+    retentionStats = {
+      ...baseRetentionStats,
+      retentionDays: 30,
+      lastPurgeAt: new Date(NOW - 5 * 60_000).toISOString(),
+      lastPurgeCleared: 0,
+      purgeIntervalMs: 30 * 60_000,
+      purgedCount: 0,
+      totalDeliveries: 0,
+    };
+    purgerDigestActivityOverride = {
+      windowFrom: new Date(NOW - 24 * 3600_000).toISOString(),
+      windowTo: new Date(NOW).toISOString(),
+      // Mirror of the regression case: failures down (5 → 1) and
+      // near-cap stalls down (3 → 0) for the delivery-body purger.
+      deliveryBody: { ...blankActivity, failures: 1, nearCap: 0 },
+      sharedViewEvents: { ...blankActivity },
+      previous: {
+        deliveryBody: { ...blankActivity, failures: 5, nearCap: 3 },
+        sharedViewEvents: { ...blankActivity },
+      },
+    };
+
+    renderPage();
+
+    const failuresDelta = await screen.findByTestId(
+      "text-purger-digest-failures-delta-delivery-body",
+    );
+    // Worse-up + shrank → emerald improvement colour, "down" aria
+    // direction, textual sign "−" with the absolute diff (5 − 1 = 4).
+    expect(failuresDelta.className).toMatch(/text-emerald-600/);
+    expect(failuresDelta.className).not.toMatch(/text-red-600/);
+    expect(failuresDelta).toHaveAttribute(
+      "aria-label",
+      "down 4 vs previous 24 hours",
+    );
+    expect(failuresDelta.textContent).toContain("−");
+    expect(failuresDelta.textContent).toContain("4");
+
+    const nearCapDelta = screen.getByTestId(
+      "text-purger-digest-near-cap-delta-delivery-body",
+    );
+    expect(nearCapDelta.className).toMatch(/text-emerald-600/);
+    expect(nearCapDelta).toHaveAttribute(
+      "aria-label",
+      "down 3 vs previous 24 hours",
+    );
+  });
+
+  it("renders no delta element when the response omits `previous` (older-deploy / forward-compat path)", async () => {
+    mockedRoles.push("org_admin");
+    retentionStats = {
+      ...baseRetentionStats,
+      retentionDays: 30,
+      lastPurgeAt: new Date(NOW - 5 * 60_000).toISOString(),
+      lastPurgeCleared: 0,
+      purgeIntervalMs: 30 * 60_000,
+      purgedCount: 0,
+      totalDeliveries: 0,
+    };
+    // Same shape as the default catch-all but with non-zero counts so
+    // we know the card actually rendered (and we're not just asserting
+    // a blank card has no deltas). Crucially: NO `previous` key — this
+    // is what an older API deploy looks like to a freshly-shipped
+    // client, and the page must degrade silently.
+    purgerDigestActivityOverride = {
+      windowFrom: new Date(NOW - 24 * 3600_000).toISOString(),
+      windowTo: new Date(NOW).toISOString(),
+      deliveryBody: { ...blankActivity, failures: 5, nearCap: 4 },
+      sharedViewEvents: { ...blankActivity, failures: 2, nearCap: 1 },
+    };
+
+    renderPage();
+
+    // Anchor on the headline failure count so we know the card mounted
+    // before asserting the absence of the delta sibling.
+    const failures = await screen.findByTestId(
+      "text-purger-digest-failures-delivery-body",
+    );
+    expect(failures.textContent).toContain("5");
+    // Every delta variant must be absent across both purgers.
+    expect(
+      screen.queryByTestId("text-purger-digest-failures-delta-delivery-body"),
+    ).toBeNull();
+    expect(
+      screen.queryByTestId("text-purger-digest-near-cap-delta-delivery-body"),
+    ).toBeNull();
+    expect(
+      screen.queryByTestId("text-purger-digest-cleared-delta-delivery-body"),
+    ).toBeNull();
+    expect(
+      screen.queryByTestId("text-purger-digest-avg-duration-delta-delivery-body"),
+    ).toBeNull();
+    expect(
+      screen.queryByTestId(
+        "text-purger-digest-failures-delta-shared-view-events",
+      ),
+    ).toBeNull();
   });
 });
