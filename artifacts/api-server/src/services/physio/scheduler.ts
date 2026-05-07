@@ -775,6 +775,29 @@ export function buildPhysioEpisodeReviewsUrl(
   return path;
 }
 
+/**
+ * Build the deep-link target the AI-SOAP-ready inbox row points at.
+ * Mirrors `buildPhysioEpisodeReviewsUrl` but lands on the Sessions
+ * tab with the originating session id wired into `soapDraftId` so
+ * `PhysioEpisodeDetail` scrolls + rings the matching session card.
+ */
+export function buildPhysioEpisodeSoapDraftUrl(
+  episodeId: number,
+  sessionId: number,
+): string {
+  const base =
+    process.env["PUBLIC_BASE_URL"] ||
+    (process.env["REPLIT_DEV_DOMAIN"]
+      ? `https://${process.env["REPLIT_DEV_DOMAIN"]}`
+      : null);
+  const path = `/physio/episodes/${episodeId}?tab=sessions&soapDraftId=${sessionId}`;
+  if (base) {
+    const trimmed = base.replace(/\/+$/, "");
+    return `${trimmed}${path}`;
+  }
+  return path;
+}
+
 // ── J5 — Weekly population analytics ─────────────────────────────
 async function runWeeklyAnalytics(orgId: number): Promise<void> {
   // Pre-warm the AI weekly recap so the dashboard renders instantly.

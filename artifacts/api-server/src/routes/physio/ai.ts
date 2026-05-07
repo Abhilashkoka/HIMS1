@@ -17,6 +17,8 @@
  * a primitive.
  */
 import { Router } from "express";
+import { db } from "@workspace/db";
+import { sql } from "drizzle-orm";
 import { requireAuth } from "../../middleware/auth";
 import { requireRbac } from "../../middleware/require-permission";
 import { callPhysioAi, isValidPhysioAiFn, probePhysioAi } from "../../services/physio/aiService";
@@ -25,6 +27,8 @@ import {
   type PhysioSettings,
 } from "../../services/physio/settings";
 import type { PhysioAiFn } from "../../services/physio/aiTypes";
+import { recordPhysioEvent } from "../../services/physio/notificationTypes";
+import { buildPhysioEpisodeSoapDraftUrl } from "../../services/physio/scheduler";
 
 const router = Router();
 
@@ -109,6 +113,28 @@ router.post(
       userId: req.user?.userId ?? null,
     };
     const result = await callPhysioAi(fn, req.body, ctx);
+
+    // When an AI SOAP draft has been generated for a known session,
+    // nudge the episode's primary physio so a therapist who didn't
+    // initiate the call (e.g. the post-session pipeline ran for a
+    // colleague's session) sees an in-app inbox row pointing straight
+    // at the draft. Best-effort — never block the AI response.
+    if (
+      fn === "generateSoapNotes" &&
+      ctx.episodeId != null &&
+      ctx.sessionId != null &&
+      hasSoapDraftContent(result.data)
+    ) {
+      void emitPhysioAiSoapReady({
+        orgId: ctx.orgId ?? null,
+        episodeId: ctx.episodeId,
+        sessionId: ctx.sessionId,
+      }).catch((e) => {
+        // eslint-disable-next-line no-console
+        console.warn("[physio/ai] soap-ready notify failed", e);
+      });
+    }
+
     res.json({
       data: result.data,
       source: result.source,
@@ -117,6 +143,86 @@ router.post(
     });
   },
 );
+
+/**
+ * The fallback rule engine returns the same shape as the real
+ * service (`{subjective, objective, assessment, plan, ...}`). We
+ * only fire the inbox nudge when the draft actually has clinician-
+ * usable text in at least one section — a fully-empty payload
+ * means the AI call effectively returned nothing for the therapist
+ * to review.
+ */
+function hasSoapDraftContent(data: unknown): boolean {
+  if (!data || typeof data !== "object") return false;
+  const d = data as Record<string, unknown>;
+  for (const key of ["subjective", "objective", "assessment", "plan"]) {
+    const v = d[key];
+    if (typeof v === "string" && v.trim().length > 0) return true;
+  }
+  return false;
+}
+
+/**
+ * Emit `physio_ai_soap_ready` for the assigned physio of the
+ * episode the SOAP draft belongs to.
+ *
+ * Idempotency: skipped if any `physio_ai_soap_ready` row already
+ * exists for the same (org_id, episode_id, payload.sessionId), so
+ * a therapist re-clicking "Generate AI SOAP" on the same session
+ * does not stack the inbox.
+ *
+ * Recipient resolution: the episode's `primary_physio_id` is the
+ * "owning physio" the task brief calls out — the user who initiated
+ * the AI call may be a covering colleague, registrar, or admin. If
+ * the episode has no assigned physio we silently skip (parity with
+ * J4's `skippedNoPhysio` branch).
+ */
+async function emitPhysioAiSoapReady(p: {
+  orgId: number | null;
+  episodeId: number;
+  sessionId: number;
+}): Promise<void> {
+  if (p.orgId == null) return;
+
+  const epRes = await db.execute<{ primary_physio_id: number | null }>(sql`
+    SELECT primary_physio_id
+      FROM physio_care_episodes
+     WHERE id = ${p.episodeId} AND org_id = ${p.orgId}
+     LIMIT 1
+  `);
+  const epRows =
+    (epRes as unknown as { rows?: Array<{ primary_physio_id: number | null }> })
+      .rows ?? [];
+  const physioId = epRows[0]?.primary_physio_id ?? null;
+  if (physioId == null) return;
+
+  const dupeRes = await db.execute<{ n: number }>(sql`
+    SELECT 1 AS n
+      FROM physio_notifications_log
+     WHERE org_id = ${p.orgId}
+       AND episode_id = ${p.episodeId}
+       AND notification_type = 'physio_ai_soap_ready'
+       AND (payload->>'sessionId')::int = ${p.sessionId}
+     LIMIT 1
+  `);
+  const dupeRows = (dupeRes as unknown as { rows?: Array<{ n: number }> }).rows ?? [];
+  if (dupeRows.length > 0) return;
+
+  const link = buildPhysioEpisodeSoapDraftUrl(p.episodeId, p.sessionId);
+  await recordPhysioEvent("physio_ai_soap_ready", {
+    orgId: p.orgId,
+    episodeId: p.episodeId,
+    recipientId: physioId,
+    message: "AI SOAP draft ready for review",
+    payload: {
+      detail: "AI SOAP draft ready for review",
+      sessionId: p.sessionId,
+      soapDraftId: p.sessionId,
+      episodeId: p.episodeId,
+      link,
+    },
+  });
+}
 
 function parseIntField(body: unknown, key: string): number | null {
   if (!body || typeof body !== "object") return null;
