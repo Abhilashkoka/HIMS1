@@ -14,8 +14,21 @@ import {
 } from "../services/rbac/engine";
 import { disabledModulesForCaller, ensureModuleTogglesTable } from "../services/module-toggles";
 import { getMchSettings, mchScopesForSpecialty } from "../services/mch/settings";
+import { getUserOrgId, requireUserOrgId } from "../lib/tenant-scope";
 
-const ORG_ID = 1;
+/**
+ * Legacy fallback used only by GET handlers when the JWT predates
+ * Phase-2b and carries no `orgId`. Writes are guarded by
+ * `requireUserOrgId` (which also matches the fail-closed gate in
+ * `requireAuth` for non-GET methods), so legacy callers can still
+ * read but can never accidentally mutate org 1's data.
+ */
+const LEGACY_ORG_ID = 1;
+
+function readOrgId(req: Request): number {
+  return getUserOrgId(req) ?? LEGACY_ORG_ID;
+}
+
 const router: IRouter = Router();
 
 function isAdmin(req: Request) {
@@ -27,9 +40,9 @@ function requireAdmin(req: Request, res: Response, next: any) {
   next();
 }
 
-function auditCtx(req: Request) {
+function auditCtx(req: Request, orgId: number) {
   return {
-    orgId: ORG_ID,
+    orgId,
     userId: req.user!.userId,
     userName: req.user!.username,
     ipAddress: req.ip,
@@ -43,12 +56,13 @@ function auditCtx(req: Request) {
 router.get("/auth/permissions", requireAuth, async (req: Request, res: Response) => {
   try {
     if (!req.user) { res.status(401).json({ error: "Auth required" }); return; }
+    const orgId = readOrgId(req);
     const allBranches = await db.select({ id: authBranchesTable.id, name: authBranchesTable.name })
       .from(authBranchesTable).where(eq(authBranchesTable.isActive, true)).orderBy(asc(authBranchesTable.name));
     await ensureModuleTogglesTable();
     let mchScopes: string[] | undefined;
     try {
-      const mchSettings = await getMchSettings(ORG_ID);
+      const mchSettings = await getMchSettings(orgId);
       if (mchSettings.mchModuleEnabled && mchSettings.mchAutoActivateBySpecialty) {
         const empRow = await db.execute(
           sql`SELECT d.specialization
@@ -67,7 +81,7 @@ router.get("/auth/permissions", requireAuth, async (req: Request, res: Response)
     } catch (_e) { /* non-fatal */ }
 
     if (isAdmin(req)) {
-      const disabledModules = await disabledModulesForCaller(ORG_ID, allBranches.map(b => b.id));
+      const disabledModules = await disabledModulesForCaller(orgId, allBranches.map(b => b.id));
       res.json({
         admin: true, permissions: {},
         allowedBranchIds: null,
@@ -77,11 +91,11 @@ router.get("/auth/permissions", requireAuth, async (req: Request, res: Response)
       });
       return;
     }
-    const perms = await getUserPermissionMap(req.user.userId, ORG_ID);
-    const scope = await getUserBranchScope(req.user.userId, ORG_ID);
+    const perms = await getUserPermissionMap(req.user.userId, orgId);
+    const scope = await getUserBranchScope(req.user.userId, orgId);
     const visibleBranches = scope === null ? allBranches : allBranches.filter(b => scope.includes(b.id));
     const disabledModules = await disabledModulesForCaller(
-      ORG_ID,
+      orgId,
       scope === null ? null : scope,
     );
     res.json({
@@ -135,10 +149,11 @@ router.get("/admin/rbac/structure", requireAuth, requireAdmin, async (_req, res)
 });
 
 // ── ADMIN: roles CRUD (org-scoped) ──────────────
-router.get("/admin/rbac/roles", requireAuth, requireAdmin, async (_req, res) => {
+router.get("/admin/rbac/roles", requireAuth, requireAdmin, async (req, res) => {
   try {
+    const orgId = readOrgId(req);
     const roles = await db.select().from(rbacRolesTable)
-      .where(eq(rbacRolesTable.orgId, ORG_ID))
+      .where(eq(rbacRolesTable.orgId, orgId))
       .orderBy(asc(rbacRolesTable.roleName));
     res.json({ roles });
   } catch (e: any) { res.status(500).json({ error: e.message }); }
@@ -146,24 +161,28 @@ router.get("/admin/rbac/roles", requireAuth, requireAdmin, async (_req, res) => 
 
 router.post("/admin/rbac/roles", requireAuth, requireAdmin, async (req, res) => {
   try {
+    const orgId = requireUserOrgId(req, res);
+    if (orgId === null) return;
     const { roleKey, roleName, description, color, parentRoleId } = req.body;
     if (!roleKey || !roleName) { res.status(400).json({ error: "roleKey and roleName required" }); return; }
     const [role] = await db.insert(rbacRolesTable).values({
-      orgId: ORG_ID, roleKey, roleName, description, color: color || "#6B7280",
+      orgId, roleKey, roleName, description, color: color || "#6B7280",
       parentRoleId: parentRoleId || null, isSystemRole: false, isActive: true,
       createdBy: req.user!.userId,
     }).returning();
-    await logAdminMutation({ ...auditCtx(req), actionKey: "role_create", resourceId: role.id, reason: roleKey });
+    await logAdminMutation({ ...auditCtx(req, orgId), actionKey: "role_create", resourceId: role.id, reason: roleKey });
     res.json({ role });
   } catch (e: any) { res.status(500).json({ error: e.message }); }
 });
 
 router.put("/admin/rbac/roles/:id", requireAuth, requireAdmin, async (req, res) => {
   try {
+    const orgId = requireUserOrgId(req, res);
+    if (orgId === null) return;
     const id = Number(req.params.id);
     const { roleName, description, color, parentRoleId, isActive } = req.body;
     const [existing] = await db.select().from(rbacRolesTable)
-      .where(and(eq(rbacRolesTable.id, id), eq(rbacRolesTable.orgId, ORG_ID))).limit(1);
+      .where(and(eq(rbacRolesTable.id, id), eq(rbacRolesTable.orgId, orgId))).limit(1);
     if (!existing) { res.status(404).json({ error: "Role not found" }); return; }
     if (existing.isSystemRole) { res.status(403).json({ error: "Cannot edit system role" }); return; }
     const [role] = await db.update(rbacRolesTable).set({
@@ -173,23 +192,25 @@ router.put("/admin/rbac/roles/:id", requireAuth, requireAdmin, async (req, res) 
       parentRoleId: parentRoleId === undefined ? existing.parentRoleId : parentRoleId,
       isActive: isActive ?? existing.isActive,
       updatedBy: req.user!.userId, updatedAt: new Date(),
-    }).where(and(eq(rbacRolesTable.id, id), eq(rbacRolesTable.orgId, ORG_ID))).returning();
+    }).where(and(eq(rbacRolesTable.id, id), eq(rbacRolesTable.orgId, orgId))).returning();
     await invalidateAllCaches();
-    await logAdminMutation({ ...auditCtx(req), actionKey: "role_update", resourceId: id, reason: existing.roleKey });
+    await logAdminMutation({ ...auditCtx(req, orgId), actionKey: "role_update", resourceId: id, reason: existing.roleKey });
     res.json({ role });
   } catch (e: any) { res.status(500).json({ error: e.message }); }
 });
 
 router.delete("/admin/rbac/roles/:id", requireAuth, requireAdmin, async (req, res) => {
   try {
+    const orgId = requireUserOrgId(req, res);
+    if (orgId === null) return;
     const id = Number(req.params.id);
     const [existing] = await db.select().from(rbacRolesTable)
-      .where(and(eq(rbacRolesTable.id, id), eq(rbacRolesTable.orgId, ORG_ID))).limit(1);
+      .where(and(eq(rbacRolesTable.id, id), eq(rbacRolesTable.orgId, orgId))).limit(1);
     if (!existing) { res.status(404).json({ error: "Role not found" }); return; }
     if (existing.isSystemRole) { res.status(403).json({ error: "Cannot delete system role" }); return; }
-    await db.delete(rbacRolesTable).where(and(eq(rbacRolesTable.id, id), eq(rbacRolesTable.orgId, ORG_ID)));
+    await db.delete(rbacRolesTable).where(and(eq(rbacRolesTable.id, id), eq(rbacRolesTable.orgId, orgId)));
     await invalidateAllCaches();
-    await logAdminMutation({ ...auditCtx(req), actionKey: "role_delete", resourceId: id, reason: existing.roleKey });
+    await logAdminMutation({ ...auditCtx(req, orgId), actionKey: "role_delete", resourceId: id, reason: existing.roleKey });
     res.json({ success: true });
   } catch (e: any) { res.status(500).json({ error: e.message }); }
 });
@@ -197,9 +218,10 @@ router.delete("/admin/rbac/roles/:id", requireAuth, requireAdmin, async (req, re
 // ── ADMIN: role permissions ─────────────────────
 router.get("/admin/rbac/roles/:id/permissions", requireAuth, requireAdmin, async (req, res) => {
   try {
+    const orgId = readOrgId(req);
     const id = Number(req.params.id);
     const [role] = await db.select().from(rbacRolesTable)
-      .where(and(eq(rbacRolesTable.id, id), eq(rbacRolesTable.orgId, ORG_ID))).limit(1);
+      .where(and(eq(rbacRolesTable.id, id), eq(rbacRolesTable.orgId, orgId))).limit(1);
     if (!role) { res.status(404).json({ error: "Role not found" }); return; }
     const perms = await db.select().from(rbacPermissionsTable).where(eq(rbacPermissionsTable.roleId, id));
     res.json({ permissions: perms });
@@ -208,11 +230,13 @@ router.get("/admin/rbac/roles/:id/permissions", requireAuth, requireAdmin, async
 
 router.put("/admin/rbac/roles/:id/permissions", requireAuth, requireAdmin, async (req, res) => {
   try {
+    const orgId = requireUserOrgId(req, res);
+    if (orgId === null) return;
     const id = Number(req.params.id);
     const { permissions } = req.body as { permissions: { moduleId: number; screenId: number | null; tabId: number | null; actionId: number; isAllowed: boolean }[] };
     if (!Array.isArray(permissions)) { res.status(400).json({ error: "permissions array required" }); return; }
     const [role] = await db.select().from(rbacRolesTable)
-      .where(and(eq(rbacRolesTable.id, id), eq(rbacRolesTable.orgId, ORG_ID))).limit(1);
+      .where(and(eq(rbacRolesTable.id, id), eq(rbacRolesTable.orgId, orgId))).limit(1);
     if (!role) { res.status(404).json({ error: "Role not found" }); return; }
     if (role.roleKey === "super_admin") { res.status(403).json({ error: "Cannot modify super_admin permissions" }); return; }
 
@@ -230,7 +254,7 @@ router.put("/admin/rbac/roles/:id/permissions", requireAuth, requireAdmin, async
       }
     });
     await invalidateAllCaches();
-    await logAdminMutation({ ...auditCtx(req), actionKey: "permissions_write", resourceId: id, reason: `${role.roleKey} (${permissions.length} entries)` });
+    await logAdminMutation({ ...auditCtx(req, orgId), actionKey: "permissions_write", resourceId: id, reason: `${role.roleKey} (${permissions.length} entries)` });
     res.json({ success: true, count: permissions.length });
   } catch (e: any) { res.status(500).json({ error: e.message }); }
 });
@@ -248,6 +272,7 @@ router.get("/admin/rbac/users", requireAuth, requireAdmin, async (_req, res) => 
 
 router.get("/admin/rbac/users/:userId/roles", requireAuth, requireAdmin, async (req, res) => {
   try {
+    const orgId = readOrgId(req);
     const userId = Number(req.params.userId);
     const rows = await db.select({
       id: rbacUserRolesTable.id, roleId: rbacUserRolesTable.roleId, isPrimary: rbacUserRolesTable.isPrimary,
@@ -257,7 +282,7 @@ router.get("/admin/rbac/users/:userId/roles", requireAuth, requireAdmin, async (
       roleKey: rbacRolesTable.roleKey, roleName: rbacRolesTable.roleName, color: rbacRolesTable.color,
     }).from(rbacUserRolesTable)
       .leftJoin(rbacRolesTable, eq(rbacRolesTable.id, rbacUserRolesTable.roleId))
-      .where(and(eq(rbacUserRolesTable.userId, userId), eq(rbacUserRolesTable.orgId, ORG_ID)));
+      .where(and(eq(rbacUserRolesTable.userId, userId), eq(rbacUserRolesTable.orgId, orgId)));
     res.json({ assignments: rows });
   } catch (e: any) { res.status(500).json({ error: e.message }); }
 });
@@ -273,6 +298,8 @@ router.get("/admin/rbac/branches", requireAuth, requireAdmin, async (_req, res) 
 
 router.post("/admin/rbac/users/:userId/roles", requireAuth, requireAdmin, async (req, res) => {
   try {
+    const orgId = requireUserOrgId(req, res);
+    if (orgId === null) return;
     const userId = Number(req.params.userId);
     const { roleId, branchId, branchIds, validUntil, isPrimary } = req.body as {
       roleId: number; branchId?: number | null; branchIds?: number[] | null;
@@ -281,7 +308,7 @@ router.post("/admin/rbac/users/:userId/roles", requireAuth, requireAdmin, async 
     if (!roleId) { res.status(400).json({ error: "roleId required" }); return; }
     // Validate role belongs to org
     const [role] = await db.select().from(rbacRolesTable)
-      .where(and(eq(rbacRolesTable.id, roleId), eq(rbacRolesTable.orgId, ORG_ID))).limit(1);
+      .where(and(eq(rbacRolesTable.id, roleId), eq(rbacRolesTable.orgId, orgId))).limit(1);
     if (!role) { res.status(404).json({ error: "Role not found in this org" }); return; }
 
     // Normalize branch payload.
@@ -306,7 +333,7 @@ router.post("/admin/rbac/users/:userId/roles", requireAuth, requireAdmin, async 
     }
 
     const [existing] = await db.select().from(rbacUserRolesTable).where(and(
-      eq(rbacUserRolesTable.userId, userId), eq(rbacUserRolesTable.roleId, roleId), eq(rbacUserRolesTable.orgId, ORG_ID),
+      eq(rbacUserRolesTable.userId, userId), eq(rbacUserRolesTable.roleId, roleId), eq(rbacUserRolesTable.orgId, orgId),
     )).limit(1);
     if (existing) {
       await db.update(rbacUserRolesTable).set({
@@ -316,28 +343,30 @@ router.post("/admin/rbac/users/:userId/roles", requireAuth, requireAdmin, async 
       }).where(eq(rbacUserRolesTable.id, existing.id));
     } else {
       await db.insert(rbacUserRolesTable).values({
-        userId, roleId, orgId: ORG_ID,
+        userId, roleId, orgId,
         branchId: normalizedBranchId, branchIds: normalizedBranchIds,
         validUntil: validUntil ?? null, isPrimary: !!isPrimary,
         assignedBy: req.user!.userId, isActive: true,
       });
     }
-    await invalidateUserCache(userId, ORG_ID);
+    await invalidateUserCache(userId, orgId);
     const scopeDesc = normalizedBranchIds === null ? "all branches" : `branches=[${normalizedBranchIds.join(",")}]`;
-    await logAdminMutation({ ...auditCtx(req), actionKey: "user_role_assign", resourceId: userId, reason: `role=${role.roleKey} (${scopeDesc})` });
+    await logAdminMutation({ ...auditCtx(req, orgId), actionKey: "user_role_assign", resourceId: userId, reason: `role=${role.roleKey} (${scopeDesc})` });
     res.json({ success: true });
   } catch (e: any) { res.status(500).json({ error: e.message }); }
 });
 
 router.delete("/admin/rbac/users/:userId/roles/:roleId", requireAuth, requireAdmin, async (req, res) => {
   try {
+    const orgId = requireUserOrgId(req, res);
+    if (orgId === null) return;
     const userId = Number(req.params.userId);
     const roleId = Number(req.params.roleId);
     await db.delete(rbacUserRolesTable).where(and(
-      eq(rbacUserRolesTable.userId, userId), eq(rbacUserRolesTable.roleId, roleId), eq(rbacUserRolesTable.orgId, ORG_ID),
+      eq(rbacUserRolesTable.userId, userId), eq(rbacUserRolesTable.roleId, roleId), eq(rbacUserRolesTable.orgId, orgId),
     ));
-    await invalidateUserCache(userId, ORG_ID);
-    await logAdminMutation({ ...auditCtx(req), actionKey: "user_role_revoke", resourceId: userId, reason: `roleId=${roleId}` });
+    await invalidateUserCache(userId, orgId);
+    await logAdminMutation({ ...auditCtx(req, orgId), actionKey: "user_role_revoke", resourceId: userId, reason: `roleId=${roleId}` });
     res.json({ success: true });
   } catch (e: any) { res.status(500).json({ error: e.message }); }
 });
@@ -352,10 +381,11 @@ function safeKey(v: unknown): string | undefined {
 
 router.get("/admin/rbac/audit-logs", requireAuth, requireAdmin, async (req, res) => {
   try {
+    const orgId = readOrgId(req);
     const limit = Math.min(Number(req.query.limit) || 200, 500);
     const moduleKey = safeKey(req.query.moduleKey);
     const actionKey = safeKey(req.query.actionKey);
-    const logs = await getRecentAuditLogs(ORG_ID, limit, { moduleKey, actionKey });
+    const logs = await getRecentAuditLogs(orgId, limit, { moduleKey, actionKey });
     res.json({ logs });
   } catch (e: any) { res.status(500).json({ error: e.message }); }
 });

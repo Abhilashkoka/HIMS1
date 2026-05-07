@@ -106,15 +106,11 @@ test.beforeAll(async () => {
   // detail page never renders and there'd be no Tabs to assert
   // against.
   //
-  // Important quirk: `routes/rbac.ts` hardcodes `ORG_ID = 1` when it
-  // resolves `disabledModulesForCaller`, so the toggle row that
-  // matters here is the one keyed to org 1 — NOT to our seeded
-  // throwaway org. We only insert the org-level row (branch_id IS
-  // NULL), which the resolver falls back to whenever a branch has no
-  // explicit override. We also leave the row in place on cleanup
-  // because (a) other physio specs depend on the same shared dev DB
-  // having physio enabled at org 1, and (b) it represents a one-time
-  // dev-environment subscription, not a per-test resource.
+  // Task #1178 fixed the long-standing bug where `routes/rbac.ts`
+  // hardcoded `ORG_ID = 1` when resolving `disabledModulesForCaller`.
+  // The resolver now reads the caller's actual org from the JWT, so
+  // we can (and should) enable physio under the seeded throwaway org
+  // instead of polluting org 1.
   await q(
     `CREATE TABLE IF NOT EXISTS module_toggles (
        id          SERIAL PRIMARY KEY,
@@ -133,9 +129,10 @@ test.beforeAll(async () => {
   );
   await q(
     `INSERT INTO module_toggles (org_id, branch_id, module_key, is_enabled)
-     VALUES (1, NULL, 'physio', TRUE)
+     VALUES ($1, NULL, 'physio', TRUE)
      ON CONFLICT (org_id, module_key) WHERE branch_id IS NULL
      DO UPDATE SET is_enabled = TRUE`,
+    [fixtures.orgId],
   );
 });
 
@@ -157,6 +154,9 @@ test.afterAll(async () => {
     ]).catch(() => undefined);
   }
   if (fixtures.orgId) {
+    await q(`DELETE FROM module_toggles WHERE org_id = $1`, [
+      fixtures.orgId,
+    ]).catch(() => undefined);
     await q(`DELETE FROM auth_organizations WHERE id = $1`, [
       fixtures.orgId,
     ]).catch(() => undefined);
