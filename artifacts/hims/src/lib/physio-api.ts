@@ -1704,9 +1704,24 @@ export interface PhysioNotificationChannelCounts {
   skipped: number;
 }
 
+export interface PhysioNotificationSilencedCounts {
+  total: number;
+  snoozed: number;
+  muted: number;
+  // J6 stale-episode sweep stores a single boolean-silenced counter
+  // because the silence reason isn't differentiated at the row level.
+  // The viewer surfaces this in the tooltip so admins know the
+  // bucket exists but isn't broken down by snooze vs mute.
+  silencedUnspecified: number;
+}
+
 export interface PhysioNotificationSummary {
   lookbackHours: number;
   channels: Record<string, PhysioNotificationChannelCounts>;
+  // Task #1175 — counts of reminder ticks suppressed by per-episode
+  // snooze or per-physio mute. Optional for back-compat with older
+  // server builds that don't yet emit the field.
+  silenced?: PhysioNotificationSilencedCounts;
 }
 
 export const physioNotificationsApi = {

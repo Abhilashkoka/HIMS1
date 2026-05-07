@@ -176,6 +176,37 @@ export default function PhysioNotifications() {
             <AlertTriangle className="mr-1 inline h-4 w-4" /> Failed to load summary: {summaryError}
           </div>
         ) : (
+          <>
+          {/* Task #1175 — silenced chip rolling up snoozed +
+              muted reminders that the scheduler never queued.
+              Tooltip explains whether the silence was a per-
+              episode snooze or a per-physio mute. */}
+          {summary?.silenced && summary.silenced.total > 0 ? (
+            <div
+              className="mb-3 inline-flex flex-wrap items-center gap-2 rounded border border-violet-300 bg-violet-50 px-3 py-2 text-sm text-violet-900 dark:border-violet-700 dark:bg-violet-900/20 dark:text-violet-200"
+              data-testid="physio-notifications-summary-silenced"
+              title={
+                `Reminders the scheduler suppressed in the last ${summary.lookbackHours}h:\n` +
+                `• Snoozed (per-episode): ${summary.silenced.snoozed}\n` +
+                `• Muted (per-physio): ${summary.silenced.muted}` +
+                (summary.silenced.silencedUnspecified > 0
+                  ? `\n• Stale-episode sweep (snooze or mute): ${summary.silenced.silencedUnspecified}`
+                  : "")
+              }
+            >
+              <span className="font-medium" data-testid="physio-notifications-silenced-total">
+                {summary.silenced.total}
+              </span>
+              <span>silenced</span>
+              <span className="text-xs text-violet-700 dark:text-violet-300">
+                (snoozed {summary.silenced.snoozed} · muted {summary.silenced.muted}
+                {summary.silenced.silencedUnspecified > 0
+                  ? ` · other ${summary.silenced.silencedUnspecified}`
+                  : ""}
+                )
+              </span>
+            </div>
+          ) : null}
           <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-5">
             {CHANNELS.map((ch) => {
               const c = summary?.channels[ch] ?? {
@@ -214,6 +245,7 @@ export default function PhysioNotifications() {
               );
             })}
           </div>
+          </>
         )}
       </div>
 

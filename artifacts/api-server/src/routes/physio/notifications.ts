@@ -208,7 +208,71 @@ router.get(
       const s = row.status as (typeof STATUSES)[number];
       if (s in byChannel[ch]!) byChannel[ch]![s] = row.n;
     }
-    res.json({ lookbackHours, channels: byChannel });
+
+    // Task #1175 — surface snoozed / muted reminder skips that the
+    // scheduler records in `physio_ai_logs` but never writes to
+    // `physio_notifications_log` (because we never queued a row in
+    // the first place). Without this, an admin investigating "why
+    // didn't Dr. X get the nag?" can't tell snooze from a delivery
+    // failure. The audit JSON already carries `skippedSnoozed`
+    // (per-episode snooze for `physio_review_due`), `skippedMuted`
+    // (per-physio mute for `physio_review_due`), and
+    // `skippedSilenced` (J6 stale-episode sweep, where a single
+    // counter rolls up both reasons because the silence query is
+    // boolean). We split the response into snoozed / muted /
+    // silenced buckets so the UI can render a tooltip telling the
+    // admin whether the silence was per-episode or per-physio.
+    let silencedSnoozed = 0;
+    let silencedMuted = 0;
+    let silencedRolled = 0;
+    try {
+      const auditRows = await db.execute(sql`
+        SELECT response_preview
+          FROM physio_ai_logs
+         WHERE org_id = ${orgId}
+           AND ai_function LIKE 'scheduler:%'
+           AND created_at >= NOW() - (${lookbackHours}::int * INTERVAL '1 hour')
+      `);
+      const ar = (auditRows as unknown as {
+        rows: Array<{ response_preview: string | null }>;
+      }).rows;
+      for (const a of ar) {
+        if (!a.response_preview) continue;
+        let parsed: Record<string, unknown> | null = null;
+        try {
+          parsed = JSON.parse(a.response_preview) as Record<string, unknown>;
+        } catch {
+          continue;
+        }
+        const s = Number(parsed["skippedSnoozed"]);
+        const m = Number(parsed["skippedMuted"]);
+        const r2 = Number(parsed["skippedSilenced"]);
+        if (Number.isFinite(s)) silencedSnoozed += s;
+        if (Number.isFinite(m)) silencedMuted += m;
+        if (Number.isFinite(r2)) silencedRolled += r2;
+      }
+    } catch (e) {
+      // Audit table isn't critical for the existing per-channel
+      // chips — log and fall through with zeros so the dashboard
+      // still renders if `physio_ai_logs` is unavailable.
+      // eslint-disable-next-line no-console
+      console.warn("[physio/notifications] silenced audit lookup failed", e);
+    }
+
+    res.json({
+      lookbackHours,
+      channels: byChannel,
+      silenced: {
+        total: silencedSnoozed + silencedMuted + silencedRolled,
+        snoozed: silencedSnoozed,
+        muted: silencedMuted,
+        // J6 stale-episode silences are stored as a single counter
+        // because the silence query is boolean. We surface the
+        // bucket separately so the tooltip can be honest about not
+        // knowing the per-row reason.
+        silencedUnspecified: silencedRolled,
+      },
+    });
   },
 );
 
