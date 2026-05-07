@@ -2394,6 +2394,49 @@ function PurgeHistoryCsvExportButton(props: {
     [quick, fromInput, toInput],
   );
 
+  // Task #510 — debounced "≈ N ticks" preview next to the confirm
+  // button so admins know how many rows the chosen window will produce
+  // before they download. Hits the count companion endpoint introduced
+  // alongside this UI; the count route shares the role gate, range
+  // parser, and underlying table query as the .csv route, so the
+  // preview is guaranteed to match what the export will write. Custom-
+  // range typing is debounced (250ms) so each keystroke doesn't spam
+  // the server. Only fetches when the popover is open and the resolved
+  // range is valid — invalid ranges already surface an inline error.
+  const countEndpoint =
+    props.endpoint === "purge-history.csv"
+      ? "/public-api/webhooks/purge-history.count"
+      : "/public-api/webhooks/shared-view-events/purge-history.count";
+  const [debouncedRange, setDebouncedRange] = useState<{
+    fromIso: string | null;
+    toIso: string | null;
+  }>({ fromIso: resolved.fromIso, toIso: resolved.toIso });
+  useEffect(() => {
+    if (!open || resolved.error) return;
+    const t = setTimeout(() => {
+      setDebouncedRange({ fromIso: resolved.fromIso, toIso: resolved.toIso });
+    }, 250);
+    return () => clearTimeout(t);
+  }, [open, resolved.fromIso, resolved.toIso, resolved.error]);
+  const countQs = useMemo(() => {
+    const p = new URLSearchParams();
+    if (debouncedRange.fromIso) p.set("from", debouncedRange.fromIso);
+    if (debouncedRange.toIso) p.set("to", debouncedRange.toIso);
+    const qs = p.toString();
+    return qs ? `?${qs}` : "";
+  }, [debouncedRange.fromIso, debouncedRange.toIso]);
+  const countQuery = useQuery<{ count: number; cap: number }>({
+    queryKey: [
+      "public-api-purge-history-count",
+      countEndpoint,
+      debouncedRange.fromIso,
+      debouncedRange.toIso,
+    ],
+    queryFn: () => jsonFetch(`${countEndpoint}${countQs}`),
+    enabled: open && resolved.error === null,
+    staleTime: 10_000,
+  });
+
   const submit = async () => {
     if (resolved.error) return;
     setBusy(true);
@@ -2503,7 +2546,27 @@ function PurgeHistoryCsvExportButton(props: {
             {resolved.error}
           </p>
         ) : null}
-        <div className="flex justify-end gap-2 pt-1">
+        <div className="flex items-center justify-between gap-2 pt-1">
+          <p
+            className="text-xs text-muted-foreground"
+            data-testid={`text-${props.testIdPrefix}-export-count`}
+            aria-live="polite"
+          >
+            {resolved.error
+              ? "—"
+              : countQuery.isError
+                ? "Count unavailable"
+                : countQuery.data
+                  ? (() => {
+                      const { count, cap } = countQuery.data;
+                      const capped = cap > 0 && count >= cap;
+                      return capped
+                        ? `≈ ${count} ticks (table capped)`
+                        : `≈ ${count} tick${count === 1 ? "" : "s"}`;
+                    })()
+                  : "Counting…"}
+          </p>
+          <div className="flex gap-2">
           <Button
             size="sm"
             variant="ghost"
@@ -2522,6 +2585,7 @@ function PurgeHistoryCsvExportButton(props: {
             <Download className="h-4 w-4 mr-1" />
             {busy ? "Downloading…" : "Download CSV"}
           </Button>
+          </div>
         </div>
       </PopoverContent>
     </Popover>

@@ -3643,6 +3643,40 @@ export async function* streamDeliveryBodyPurgeHistory(opts: {
 }
 
 /**
+ * Count companion to `streamDeliveryBodyPurgeHistory` for the admin
+ * "≈ N ticks" preview next to the CSV export confirm button (Task #510).
+ * Returns the number of `webhook_purge_runs` rows matching the same
+ * optional [fromIso, toIso) window the CSV export honours, alongside
+ * the rolling table cap so the UI can render "≈ 200 ticks (table
+ * capped)" when an admin picks "All". The table is hard-capped at
+ * `PURGE_RUNS_HISTORY_CAP` rows by the prune trigger, so the count is
+ * naturally bounded — we still return `cap` so the frontend doesn't
+ * have to hard-code the value.
+ */
+export async function countDeliveryBodyPurgeHistory(opts: {
+  fromIso?: string;
+  toIso?: string;
+}): Promise<{ count: number; cap: number }> {
+  await bootstrapWebhooks();
+  const fromClause: SQL = opts.fromIso
+    ? sql`AND ran_at >= ${opts.fromIso}::timestamptz`
+    : sql``;
+  const toClause: SQL = opts.toIso
+    ? sql`AND ran_at < ${opts.toIso}::timestamptz`
+    : sql``;
+  const r = await db.execute(sql`
+    SELECT COUNT(*)::bigint AS n
+    FROM webhook_purge_runs
+    WHERE 1=1
+      ${fromClause}
+      ${toClause}
+  `);
+  const rows = (r as unknown as { rows: Array<{ n: number | string }> }).rows;
+  const count = Number(rows[0]?.n ?? 0);
+  return { count, cap: PURGE_RUNS_HISTORY_CAP };
+}
+
+/**
  * Recent purge ticks for the admin Webhooks UI. Ordered newest first.
  * Returns up to `limit` rows (clamped to [1, PURGE_RUNS_HISTORY_CAP]).
  * Not org-scoped — the purger itself is global (one process tick

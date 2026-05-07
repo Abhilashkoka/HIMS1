@@ -56,6 +56,7 @@ import {
   getBytesHeldWarnThresholdSetting,
   setBytesHeldWarnOverride,
   InvalidBytesHeldWarnOverrideError,
+  countDeliveryBodyPurgeHistory,
   streamDeliveryBodyPurgeHistory,
   listDeliveryAudit,
   listSubscriptionAudit,
@@ -96,6 +97,7 @@ import {
   listSharedViewEventActors,
   getSharedViewEventsRetentionStats,
   getSharedViewEventsPurgeHistory,
+  countSharedViewEventsPurgeHistory,
   streamSharedViewEventsPurgeHistory,
   SHARED_VIEW_EVENTS_CHANNEL,
   SHARED_VIEW_PRESENCE_CHANNEL,
@@ -3862,6 +3864,52 @@ router.get(
       }
     }
     res.end();
+  }
+);
+
+// Task #510 — count companion to the two CSV export routes above so
+// the admin "Export CSV" popover can render an "≈ N ticks" preview
+// next to the confirm button before they download. Same role gate
+// (org/super only) and same `from`/`to` parsing as the .csv routes
+// so a date window the count agrees with is guaranteed to match
+// what the download will produce. Returns the configured table cap
+// alongside the count so the UI can show "≈ 200 ticks (table
+// capped)" when an admin picks "All" without hard-coding the value.
+router.get(
+  "/public-api/webhooks/purge-history.count",
+  requireAuth,
+  requireRole("org_admin", "super_admin"),
+  async (req, res) => {
+    const fromIso = parseRangeIso(req.query["from"]);
+    const toIso = parseRangeIso(req.query["to"]);
+    if (fromIso === undefined || toIso === undefined) {
+      res.status(400).json({ error: "invalid_date_range" });
+      return;
+    }
+    const out = await countDeliveryBodyPurgeHistory({
+      ...(fromIso !== null ? { fromIso } : {}),
+      ...(toIso !== null ? { toIso } : {}),
+    });
+    res.json(out);
+  }
+);
+
+router.get(
+  "/public-api/webhooks/shared-view-events/purge-history.count",
+  requireAuth,
+  requireRole("org_admin", "super_admin"),
+  async (req, res) => {
+    const fromIso = parseRangeIso(req.query["from"]);
+    const toIso = parseRangeIso(req.query["to"]);
+    if (fromIso === undefined || toIso === undefined) {
+      res.status(400).json({ error: "invalid_date_range" });
+      return;
+    }
+    const out = await countSharedViewEventsPurgeHistory({
+      ...(fromIso !== null ? { fromIso } : {}),
+      ...(toIso !== null ? { toIso } : {}),
+    });
+    res.json(out);
   }
 );
 

@@ -2942,6 +2942,37 @@ export async function* streamSharedViewEventsPurgeHistory(opts: {
 }
 
 /**
+ * Count companion to `streamSharedViewEventsPurgeHistory` for the
+ * admin "≈ N ticks" preview next to the CSV export confirm button
+ * (Task #510). Mirrors `countDeliveryBodyPurgeHistory` on the
+ * delivery-body side so both export popovers consume the same shape.
+ * Returns `cap` from the rolling table cap so the UI can render
+ * "≈ 200 ticks (table capped)" without hard-coding the value.
+ */
+export async function countSharedViewEventsPurgeHistory(opts: {
+  fromIso?: string;
+  toIso?: string;
+}): Promise<{ count: number; cap: number }> {
+  await bootstrapSavedViews();
+  const fromClause: SQL = opts.fromIso
+    ? sql`AND ran_at >= ${opts.fromIso}::timestamptz`
+    : sql``;
+  const toClause: SQL = opts.toIso
+    ? sql`AND ran_at < ${opts.toIso}::timestamptz`
+    : sql``;
+  const r = await db.execute(sql`
+    SELECT COUNT(*)::bigint AS n
+    FROM webhook_shared_view_events_purge_history
+    WHERE 1=1
+      ${fromClause}
+      ${toClause}
+  `);
+  const rows = (r as unknown as { rows: Array<{ n: number | string }> }).rows;
+  const count = Number(rows[0]?.n ?? 0);
+  return { count, cap: SHARED_VIEW_EVENTS_PURGE_HISTORY_CAP };
+}
+
+/**
  * Recent shared-view-events prune ticks for the admin Webhooks UI.
  * Ordered newest-first; the React side reverses so the time axis flows
  * left→right. Not org-scoped — the purger is a process-wide background
