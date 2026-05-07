@@ -1994,6 +1994,141 @@ const PURGER_LABEL: Record<PurgerAlertStateRow["purgerType"], string> = {
   shared_view_events: "Shared-view-events purger",
 };
 
+/** Task #511 — fully-qualified label map for the history list, which
+ *  also includes the filter-rescue purger. We keep the narrower
+ *  PURGER_LABEL above for the current-status table because that table
+ *  was originally typed for the two long-standing purgers. */
+const PURGER_HISTORY_LABEL: Record<string, string> = {
+  delivery_body: "Delivery-body purger",
+  shared_view_events: "Shared-view-events purger",
+  filter_rescue: "Filter-rescue events purger",
+};
+
+interface PurgerAlertHistoryRow {
+  id: number;
+  purgerType: "delivery_body" | "shared_view_events" | "filter_rescue";
+  kind: "stall" | "consecutive_failures" | "recovery";
+  message: string | null;
+  recipientsCount: number;
+  sentAt: string;
+}
+
+interface PurgerAlertHistoryPage {
+  rows: PurgerAlertHistoryRow[];
+  hasMore: boolean;
+  limit: number;
+  offset: number;
+}
+
+function PurgerAlertHistoryTable() {
+  const { data, isLoading, error } = useQuery<PurgerAlertHistoryPage>({
+    queryKey: ["admin-purger-alert-history"],
+    queryFn: async () => {
+      const r = await authFetch(
+        `${API}/admin/webhook-purger-alert-history?limit=50`,
+      );
+      if (!r.ok) {
+        const body = await r.json().catch(() => ({}));
+        throw new Error(body?.error || `Failed to load (HTTP ${r.status}).`);
+      }
+      return r.json();
+    },
+    refetchInterval: 60_000,
+    retry: false,
+  });
+
+  const fmtTime = (iso: string) => {
+    const d = new Date(iso);
+    if (Number.isNaN(d.getTime())) return iso;
+    return d.toLocaleString();
+  };
+
+  const kindBadge = (kind: PurgerAlertHistoryRow["kind"]) => {
+    if (kind === "recovery") {
+      return (
+        <Badge
+          variant="outline"
+          className="text-emerald-700 border-emerald-300"
+        >
+          Recovery
+        </Badge>
+      );
+    }
+    if (kind === "consecutive_failures") {
+      return <Badge variant="destructive">Consecutive failures</Badge>;
+    }
+    return <Badge variant="destructive">Stall</Badge>;
+  };
+
+  return (
+    <div className="rounded-md border" data-testid="card-purger-alert-history">
+      <div className="border-b px-3 py-2 text-xs uppercase tracking-wide text-muted-foreground bg-muted/30">
+        Recent purger alerts
+      </div>
+      {isLoading ? (
+        <div className="px-3 py-3 text-sm text-muted-foreground">Loading…</div>
+      ) : error ? (
+        <div
+          className="px-3 py-3 text-sm text-destructive"
+          data-testid="text-purger-alert-history-error"
+        >
+          {error instanceof Error
+            ? error.message
+            : "Could not load alert history."}
+        </div>
+      ) : !data || data.rows.length === 0 ? (
+        <div
+          className="px-3 py-3 text-sm text-muted-foreground"
+          data-testid="text-purger-alert-history-empty"
+        >
+          No alerts have been delivered yet.
+        </div>
+      ) : (
+        <table
+          className="w-full text-sm"
+          data-testid="table-purger-alert-history"
+        >
+          <thead className="text-xs text-muted-foreground">
+            <tr className="border-b">
+              <th className="px-3 py-2 text-left font-medium whitespace-nowrap">
+                Time
+              </th>
+              <th className="px-3 py-2 text-left font-medium">Purger</th>
+              <th className="px-3 py-2 text-left font-medium">Kind</th>
+              <th className="px-3 py-2 text-left font-medium">Message</th>
+            </tr>
+          </thead>
+          <tbody>
+            {data.rows.map((row) => (
+              <tr
+                key={row.id}
+                className="border-t first:border-t-0 align-top"
+                data-testid={`row-purger-alert-history-${row.id}`}
+              >
+                <td className="px-3 py-2 text-xs whitespace-nowrap">
+                  {fmtTime(row.sentAt)}
+                </td>
+                <td className="px-3 py-2 text-xs">
+                  {PURGER_HISTORY_LABEL[row.purgerType] ?? row.purgerType}
+                </td>
+                <td className="px-3 py-2">{kindBadge(row.kind)}</td>
+                <td className="px-3 py-2 text-xs text-muted-foreground break-words max-w-[420px]">
+                  {row.message ?? "(no message)"}
+                </td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      )}
+      {data?.hasMore && (
+        <div className="border-t px-3 py-2 text-xs text-muted-foreground">
+          Showing the most recent {data.rows.length} alerts.
+        </div>
+      )}
+    </div>
+  );
+}
+
 function PurgerAlertTab() {
   const { data, isLoading, error } = useQuery<PurgerAlertSettingsResponse>({
     queryKey: ["admin-purger-alert-settings"],
@@ -2423,6 +2558,8 @@ function PurgerAlertTab() {
             </table>
           </div>
         )}
+
+        <PurgerAlertHistoryTable />
 
         <div className="flex flex-wrap gap-2 pt-2">
           <Button

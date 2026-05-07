@@ -67,6 +67,133 @@ const DEFAULT_CONSECUTIVE_FAILURES = 3;
 let alertColumnsReady: Promise<void> | null = null;
 let alertStateTableReady: Promise<void> | null = null;
 let alertDeliveryTableReady: Promise<void> | null = null;
+let alertHistoryTableReady: Promise<void> | null = null;
+
+/**
+ * Per-incident alert/recovery history (Task #511). Each row records a
+ * single delivered notification (alert OR recovery) so admins can look
+ * back over the past week/month and answer questions like "how often
+ * did the delivery-body purger stall?" or "when did the last recovery
+ * land?". The current `webhook_purger_alert_state` row only tracks the
+ * latest transition, which is enough to drive the UI badge but tells
+ * us nothing historical.
+ *
+ * The history is intentionally append-only and small per-row so we
+ * can keep months of incidents without bloating storage.
+ */
+function ensureAlertHistoryTable(): Promise<void> {
+  if (!alertHistoryTableReady) {
+    alertHistoryTableReady = (async () => {
+      await db.execute(sql`
+        CREATE TABLE IF NOT EXISTS webhook_purger_alert_history (
+          id                BIGSERIAL PRIMARY KEY,
+          purger_type       TEXT NOT NULL,
+          kind              TEXT NOT NULL,
+          message           TEXT,
+          recipients_count  INTEGER NOT NULL DEFAULT 0,
+          sent_at           TIMESTAMPTZ NOT NULL DEFAULT NOW()
+        )
+      `);
+      await db.execute(sql`
+        CREATE INDEX IF NOT EXISTS idx_webhook_purger_alert_history_sent_at
+          ON webhook_purger_alert_history (sent_at DESC)
+      `);
+    })().catch((err) => {
+      alertHistoryTableReady = null;
+      throw err;
+    });
+  }
+  return alertHistoryTableReady;
+}
+
+async function recordAlertHistory(
+  purgerType: PurgerType,
+  kind: "stall" | "consecutive_failures" | "recovery",
+  message: string | null,
+  recipientsCount: number,
+  sentAt: Date,
+): Promise<void> {
+  try {
+    await ensureAlertHistoryTable();
+    await db.execute(sql`
+      INSERT INTO webhook_purger_alert_history
+        (purger_type, kind, message, recipients_count, sent_at)
+      VALUES
+        (${purgerType}, ${kind}, ${message}, ${recipientsCount},
+         ${sentAt.toISOString()}::timestamptz)
+    `);
+  } catch {
+    // Best-effort logging — never let history insert failure mask the
+    // actual alert send result.
+  }
+}
+
+export interface PurgerAlertHistoryRow {
+  id: number;
+  purgerType: PurgerType;
+  kind: "stall" | "consecutive_failures" | "recovery";
+  message: string | null;
+  recipientsCount: number;
+  sentAt: string;
+}
+
+export interface PurgerAlertHistoryPage {
+  rows: PurgerAlertHistoryRow[];
+  /** True if more rows exist beyond the returned page. */
+  hasMore: boolean;
+  limit: number;
+  offset: number;
+}
+
+interface HistoryRowDb {
+  id: number | string;
+  purger_type: string;
+  kind: string;
+  message: string | null;
+  recipients_count: number | string;
+  sent_at: string | Date;
+}
+
+export async function listPurgerAlertHistory(
+  opts: { limit?: number; offset?: number } = {},
+): Promise<PurgerAlertHistoryPage> {
+  await ensureAlertHistoryTable();
+  const limit = Math.min(200, Math.max(1, Number(opts.limit) || 50));
+  const offset = Math.max(0, Number(opts.offset) || 0);
+  // +1 row to detect hasMore without a separate COUNT(*).
+  const r = await db.execute(sql`
+    SELECT id, purger_type, kind, message, recipients_count, sent_at
+      FROM webhook_purger_alert_history
+     ORDER BY sent_at DESC, id DESC
+     LIMIT ${limit + 1}
+     OFFSET ${offset}
+  `);
+  const raw = (r.rows as unknown as HistoryRowDb[]) ?? [];
+  const hasMore = raw.length > limit;
+  const slice = hasMore ? raw.slice(0, limit) : raw;
+  const toIso = (v: string | Date): string =>
+    v instanceof Date ? v.toISOString() : new Date(v).toISOString();
+  const rows: PurgerAlertHistoryRow[] = slice.map((row) => {
+    const kind: PurgerAlertHistoryRow["kind"] =
+      row.kind === "recovery" || row.kind === "consecutive_failures"
+        ? row.kind
+        : "stall";
+    const purgerType: PurgerType =
+      row.purger_type === "shared_view_events" ||
+      row.purger_type === "filter_rescue"
+        ? row.purger_type
+        : "delivery_body";
+    return {
+      id: Number(row.id),
+      purgerType,
+      kind,
+      message: row.message,
+      recipientsCount: Math.max(0, Number(row.recipients_count) || 0),
+      sentAt: toIso(row.sent_at),
+    };
+  });
+  return { rows, hasMore, limit, offset };
+}
 
 /**
  * Per-URL webhook POST attempt log (Task #1286). The Purger Alerts panel
@@ -1283,6 +1410,15 @@ export async function tickPurgerAlerts(
         null,
         now,
       );
+      // Task #511 — append to incident history so admins can browse
+      // past stalls/recoveries from the Purger Digest tab.
+      await recordAlertHistory(
+        ev.purgerType,
+        ev.kind ?? "stall",
+        ev.message,
+        emailOk + wh.sent,
+        now,
+      );
       committedTransitions += 1;
     }
   }
@@ -1314,6 +1450,15 @@ export async function tickPurgerAlerts(
         ev.message,
         null,
         now,
+        now,
+      );
+      // Task #511 — record the recovery alongside alerts so admins
+      // can see both sides of every incident in the history list.
+      await recordAlertHistory(
+        ev.purgerType,
+        "recovery",
+        ev.message,
+        emailOk + wh.sent,
         now,
       );
       committedTransitions += 1;

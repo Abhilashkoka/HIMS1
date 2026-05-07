@@ -37,6 +37,7 @@ import {
   listPurgerAlertState,
   runPurgerAlertTest,
   listWebhookDeliverySummaries,
+  listPurgerAlertHistory,
 } from "../services/webhook-purger-alert";
 import {
   getStallCountAlertSettings,
@@ -1277,6 +1278,26 @@ router.post("/admin/webhook-purger-alert-settings/send-test", ...adminOnly, asyn
     res.json(r);
   } catch (err) { dbError(res, err); }
 });
+
+// Task #511 — read-only history of delivered alert/recovery
+// notifications so admins can see past purger incidents. Backed by
+// `webhook_purger_alert_history`, which is appended to from the
+// scheduler tick whenever an alert or recovery is actually delivered.
+router.get(
+  "/admin/webhook-purger-alert-history",
+  ...adminOnly,
+  async (req, res) => {
+    try {
+      const limit = Math.min(
+        200,
+        Math.max(1, Number(req.query.limit ?? 50) || 50),
+      );
+      const offset = Math.max(0, Number(req.query.offset ?? 0) || 0);
+      const page = await listPurgerAlertHistory({ limit, offset });
+      res.json(page);
+    } catch (err) { dbError(res, err); }
+  },
+);
 
 // Task #263 — configurable thresholds for the rolling stall-count
 // alert (delivery-body purger only). The state is read-only and is
