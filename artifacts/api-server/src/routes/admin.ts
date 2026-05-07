@@ -1057,12 +1057,23 @@ router.post("/admin/webhook-purger-digest-settings/send-now", ...adminOnly, asyn
 // reuse `collectPurgerActivity` (the same helper the digest uses) over a
 // `now - 24h` window so the two views can never drift. No idempotency
 // state is touched here — the route is read-only.
+//
+// Task #517: also compute a previous-24h window (now-48h … now-24h) and
+// return it under `previous` so the card can render a small "vs previous
+// 24h" delta beside each metric. The current-window numbers continue to
+// live at the top level (deliveryBody / sharedViewEvents) so the daily
+// digest email and any other existing consumer keep working unchanged.
 router.get("/admin/webhook-purger-digest-activity", ...adminOnly, async (_req, res) => {
   try {
     const windowTo = new Date();
     const windowFrom = new Date(windowTo.getTime() - 24 * 60 * 60 * 1000);
-    const activity = await collectPurgerActivity(windowFrom, windowTo);
-    res.json(activity);
+    const previousTo = windowFrom;
+    const previousFrom = new Date(previousTo.getTime() - 24 * 60 * 60 * 1000);
+    const [activity, previous] = await Promise.all([
+      collectPurgerActivity(windowFrom, windowTo),
+      collectPurgerActivity(previousFrom, previousTo),
+    ]);
+    res.json({ ...activity, previous });
   } catch (err) { dbError(res, err); }
 });
 

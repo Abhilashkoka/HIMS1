@@ -11626,26 +11626,30 @@ export default function WebhookSubscriptions() {
   // page reload (the digest links recipients here from their inbox);
   // we keep it on the page-wide 60s polling cadence so an admin who
   // leaves the tab open still sees fresh totals.
+  // Task #517: the route now also returns a `previous` block holding the
+  // same shape for the prior 24h window (now-48h … now-24h). The card
+  // uses it to render a small "vs previous 24h" delta beside each
+  // metric. `previous` is optional for forward-compat — if a deploy
+  // serves the older shape the card simply renders without deltas.
+  type PurgerActivityBlock = {
+    ticks: number;
+    cleared: number;
+    avgDurationMs: number;
+    failures: number;
+    nearCap: number;
+    lastRanAt: string | null;
+    batchCap: number;
+  };
   const purgerDigestActivityQuery = useQuery<{
     windowFrom: string;
     windowTo: string;
-    deliveryBody: {
-      ticks: number;
-      cleared: number;
-      avgDurationMs: number;
-      failures: number;
-      nearCap: number;
-      lastRanAt: string | null;
-      batchCap: number;
-    };
-    sharedViewEvents: {
-      ticks: number;
-      cleared: number;
-      avgDurationMs: number;
-      failures: number;
-      nearCap: number;
-      lastRanAt: string | null;
-      batchCap: number;
+    deliveryBody: PurgerActivityBlock;
+    sharedViewEvents: PurgerActivityBlock;
+    previous?: {
+      windowFrom: string;
+      windowTo: string;
+      deliveryBody: PurgerActivityBlock;
+      sharedViewEvents: PurgerActivityBlock;
     };
   }>({
     queryKey: ["admin-webhook-purger-digest-activity"],
@@ -11764,6 +11768,62 @@ export default function WebhookSubscriptions() {
     const mm = String(s.minuteOfHour).padStart(2, "0");
     return `Daily at ${hh}:${mm} ${s.timezone}`;
   }, [purgerDigestSettingsQuery.data]);
+
+  // Task #517 — render a small "vs previous 24h" delta beside each
+  // metric on the activity card. `direction` decides which way reads
+  // as a regression: for `worse-up` (failures, near-cap, avg duration)
+  // an increase is red and a decrease is green; for `neutral` (rows
+  // cleared — more cleared isn't strictly bad, it tracks workload) we
+  // still show the arrow but stay muted so admins aren't visually
+  // alarmed by a healthy spike. Returns null when we have no
+  // previous-window value to compare against (older deploy, or
+  // identical to current — nothing useful to show).
+  const renderPurgerDelta = (
+    current: number,
+    previous: number | undefined,
+    opts: { direction: "worse-up" | "neutral"; format?: (n: number) => string; testid: string },
+  ) => {
+    if (previous === undefined || !Number.isFinite(previous)) return null;
+    const diff = current - previous;
+    const fmt = opts.format ?? ((n: number) => n.toLocaleString());
+    if (diff === 0) {
+      return (
+        <span
+          className="ml-2 inline-flex items-center gap-0.5 text-xs font-normal text-muted-foreground"
+          data-testid={opts.testid}
+          aria-label="No change vs previous 24 hours"
+          title="No change vs previous 24h"
+        >
+          <ArrowUpDown className="h-3 w-3 opacity-50" aria-hidden="true" />
+          0
+        </span>
+      );
+    }
+    const isUp = diff > 0;
+    const isRegression = opts.direction === "worse-up" ? isUp : false;
+    const isImprovement = opts.direction === "worse-up" ? !isUp : false;
+    const colourClass = isRegression
+      ? "text-red-600 dark:text-red-400"
+      : isImprovement
+        ? "text-emerald-600 dark:text-emerald-400"
+        : "text-muted-foreground";
+    const Arrow = isUp ? ArrowUp : ArrowDown;
+    const sign = isUp ? "+" : "−";
+    const labelDir = isUp ? "up" : "down";
+    const ariaLabel = `${labelDir} ${fmt(Math.abs(diff))} vs previous 24 hours`;
+    return (
+      <span
+        className={`ml-2 inline-flex items-center gap-0.5 text-xs font-normal ${colourClass}`}
+        data-testid={opts.testid}
+        aria-label={ariaLabel}
+        title={`${sign}${fmt(Math.abs(diff))} vs previous 24h`}
+      >
+        <Arrow className="h-3 w-3" aria-hidden="true" />
+        {sign}
+        {fmt(Math.abs(diff))}
+      </span>
+    );
+  };
 
   return (
     <div className="p-8 max-w-6xl space-y-6">
@@ -11926,13 +11986,15 @@ export default function WebhookSubscriptions() {
                     key: "delivery-body" as const,
                     label: "Delivery-body purger",
                     activity: purgerDigestActivityQuery.data.deliveryBody,
+                    previous: purgerDigestActivityQuery.data.previous?.deliveryBody,
                   },
                   {
                     key: "shared-view-events" as const,
                     label: "Shared-view-events purger",
                     activity: purgerDigestActivityQuery.data.sharedViewEvents,
+                    previous: purgerDigestActivityQuery.data.previous?.sharedViewEvents,
                   },
-                ]).map(({ key, label, activity }) => (
+                ]).map(({ key, label, activity, previous }) => (
                   <div
                     key={key}
                     className="rounded-md border bg-muted/20 p-3 space-y-2"
@@ -11944,6 +12006,16 @@ export default function WebhookSubscriptions() {
                         {activity.ticks} tick{activity.ticks === 1 ? "" : "s"}
                       </Badge>
                     </div>
+                    {/*
+                      Task #517 — each metric line below renders a small
+                      "vs previous 24h" delta beside the headline number
+                      so admins can spot a regression without digging
+                      through the trend chart bars. Failures, near-cap
+                      stalls and avg duration use `worse-up` semantics
+                      (more = red, less = green); rows-cleared stays
+                      neutral because volume tracks workload, not
+                      health.
+                    */}
                     <dl className="grid grid-cols-2 gap-x-3 gap-y-1.5 text-sm">
                       <dt className="text-muted-foreground">Rows cleared</dt>
                       <dd
@@ -11951,6 +12023,10 @@ export default function WebhookSubscriptions() {
                         data-testid={`text-purger-digest-cleared-${key}`}
                       >
                         {activity.cleared.toLocaleString()}
+                        {renderPurgerDelta(activity.cleared, previous?.cleared, {
+                          direction: "neutral",
+                          testid: `text-purger-digest-cleared-delta-${key}`,
+                        })}
                       </dd>
                       <dt className="text-muted-foreground">Avg duration</dt>
                       <dd
@@ -11958,6 +12034,11 @@ export default function WebhookSubscriptions() {
                         data-testid={`text-purger-digest-avg-duration-${key}`}
                       >
                         {formatPurgerMs(activity.avgDurationMs)}
+                        {renderPurgerDelta(activity.avgDurationMs, previous?.avgDurationMs, {
+                          direction: "worse-up",
+                          format: formatPurgerMs,
+                          testid: `text-purger-digest-avg-duration-delta-${key}`,
+                        })}
                       </dd>
                       <dt className="text-muted-foreground">Failed ticks</dt>
                       <dd
@@ -11969,6 +12050,10 @@ export default function WebhookSubscriptions() {
                         data-testid={`text-purger-digest-failures-${key}`}
                       >
                         {activity.failures.toLocaleString()}
+                        {renderPurgerDelta(activity.failures, previous?.failures, {
+                          direction: "worse-up",
+                          testid: `text-purger-digest-failures-delta-${key}`,
+                        })}
                       </dd>
                       <dt className="text-muted-foreground">
                         Near-cap stalls
@@ -11987,6 +12072,10 @@ export default function WebhookSubscriptions() {
                         data-testid={`text-purger-digest-near-cap-${key}`}
                       >
                         {activity.nearCap.toLocaleString()}
+                        {renderPurgerDelta(activity.nearCap, previous?.nearCap, {
+                          direction: "worse-up",
+                          testid: `text-purger-digest-near-cap-delta-${key}`,
+                        })}
                       </dd>
                     </dl>
                   </div>
