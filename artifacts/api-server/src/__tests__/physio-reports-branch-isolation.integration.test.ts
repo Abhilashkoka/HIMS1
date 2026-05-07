@@ -22,15 +22,6 @@
  * `auth_users.branch_id` for the non-admin user. The test setup file
  * already mocks `hasPermission` to always allow, so we don't need to
  * seed the physio_reports permission to drive the route.
- *
- * Note on `physio_discharge_summaries`: the /reports/summary
- * aggregation joins this table for the discharges KPI, but the
- * shared bootstrap creates `physio_discharge_assessments` instead.
- * To keep this test focused on branch isolation (not on the
- * unrelated naming bug) we materialise a minimal compatible table
- * via CREATE TABLE IF NOT EXISTS in the fixture. Without it the
- * /summary endpoint would 500 on the missing relation and we
- * couldn't observe what the branch filter is actually doing.
  */
 import "./setup";
 import { describe, it, expect, beforeAll, afterAll } from "vitest";
@@ -146,11 +137,11 @@ async function insertSession_Note(
 }
 
 async function insertDischargeSummary(
-  episodeId: number, daysAgo: number,
+  episodeId: number, patientId: number, daysAgo: number,
 ): Promise<void> {
   await db.execute(sql`
-    INSERT INTO physio_discharge_summaries (org_id, episode_id, signed_at)
-    VALUES (${ORG_ID}, ${episodeId}, NOW() - (${daysAgo} || ' days')::interval)
+    INSERT INTO physio_discharge_assessments (org_id, episode_id, patient_id, discharge_date)
+    VALUES (${ORG_ID}, ${episodeId}, ${patientId}, NOW() - (${daysAgo} || ' days')::interval)
   `);
 }
 
@@ -162,16 +153,16 @@ beforeAll(async () => {
 
   await ensurePhysioTables();
 
-  // Materialise the legacy `physio_discharge_summaries` table the
-  // /summary route still references (see header comment). Idempotent.
+  // Enable the physio addon for this test's org. The strict
+  // physioFeatureGuard 403s any traffic when the org-level
+  // `org_settings.physio_module_enabled` flag is off (physio is an
+  // opt-in addon), so without this row every request below would
+  // short-circuit before hitting the report SQL we actually want to
+  // assert on.
   await db.execute(sql`
-    CREATE TABLE IF NOT EXISTS physio_discharge_summaries (
-      id SERIAL PRIMARY KEY,
-      org_id INTEGER NOT NULL,
-      episode_id INTEGER NOT NULL,
-      signed_at TIMESTAMPTZ,
-      created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
-    );
+    INSERT INTO org_settings (org_id, physio_module_enabled)
+    VALUES (${ORG_ID}, true)
+    ON CONFLICT (org_id) DO UPDATE SET physio_module_enabled = true;
   `);
 
   await insertBranch(BRANCH_A, `PHY-BR-A-${TAG}`, `Physio Branch A ${TAG}`);
@@ -254,9 +245,9 @@ beforeAll(async () => {
   // Discharges — 1 in branch A, 2 in branch B. The route's discharge
   // subquery joins through episodes for branch scope, so leakage here
   // would be the most subtle of the bunch.
-  await insertDischargeSummary(episodeA1, 1);
-  await insertDischargeSummary(episodeB1, 1);
-  await insertDischargeSummary(episodeB2, 1);
+  await insertDischargeSummary(episodeA1, PATIENT_A, 1);
+  await insertDischargeSummary(episodeB1, PATIENT_B, 1);
+  await insertDischargeSummary(episodeB2, PATIENT_B, 1);
 
   await insertUser(USER_BRANCH_A, `phy-a-${TAG}`, "physiotherapist", BRANCH_A);
   await insertUser(USER_ORG_ADMIN, `phy-org-${TAG}`, "org_admin", null);
@@ -291,7 +282,7 @@ beforeAll(async () => {
 
 afterAll(async () => {
   await db
-    .execute(sql`DELETE FROM physio_discharge_summaries WHERE org_id = ${ORG_ID};`)
+    .execute(sql`DELETE FROM physio_discharge_assessments WHERE org_id = ${ORG_ID};`)
     .catch(() => {});
   await db
     .execute(sql`DELETE FROM physio_session_notes WHERE org_id = ${ORG_ID};`)
@@ -317,6 +308,9 @@ afterAll(async () => {
   await db.execute(sql`DELETE FROM departments WHERE id = ${DEPT_ID};`).catch(() => {});
   await db
     .execute(sql`DELETE FROM auth_branches WHERE id IN (${BRANCH_A}, ${BRANCH_B});`)
+    .catch(() => {});
+  await db
+    .execute(sql`DELETE FROM module_toggles WHERE org_id = ${ORG_ID} AND module_key = 'physio';`)
     .catch(() => {});
 });
 
