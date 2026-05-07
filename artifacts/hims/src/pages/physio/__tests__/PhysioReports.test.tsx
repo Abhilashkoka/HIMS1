@@ -470,5 +470,62 @@ describe("Task #1112: <PhysioReports /> — one failing report does not blank th
     // assertion above isn't passing trivially because the wrapper
     // rendered both the children and the error slot.
     expect(screen.queryByTestId("chart-physio-hep")).not.toBeInTheDocument();
+
+    // Task #1185 — the failed section's header still shows the
+    // requested window (sourced from the picker state) so the user
+    // can tell which range the busted card was trying to plot. The
+    // KPI row caption falls through the same fallback, so it must
+    // also stay visible if the summary endpoint had errored. Here
+    // the summary mock is fine, so we just confirm the HEP header
+    // displays the picker's default 30-day window.
+    const hepPeriod = screen.getByTestId("section-hep-period");
+    expect(hepPeriod).toBeInTheDocument();
+    expect(hepPeriod.textContent ?? "").toMatch(/\d/);
+    expect(screen.getByTestId("row-physio-kpis-period")).toBeInTheDocument();
+  });
+
+  it("still shows the picker's window above the KPI row and on every section header when every endpoint fails", async () => {
+    // Task #1185 — when *all* endpoints reject, none of them echo a
+    // `period` back, so the page must fall through to the picker
+    // state for both the KPI row caption and every section subtitle.
+    // Without this, a global outage (auth flap, gateway timeout, …)
+    // would blank the date context the user just configured.
+    for (const fn of Object.values(api)) {
+      fn.mockReset();
+      fn.mockRejectedValue(new Error("everything is on fire"));
+    }
+
+    render(<PhysioReports />);
+
+    // Pin the picker to a known window so the assertions don't
+    // depend on whatever the default 30-day envelope happens to be
+    // at test-clock time.
+    fireEvent.change(screen.getByTestId("input-physio-reports-from"), {
+      target: { value: "2026-03-01" },
+    });
+    fireEvent.change(screen.getByTestId("input-physio-reports-to"), {
+      target: { value: "2026-03-31" },
+    });
+
+    const expectedLabel = "Mar 1 – Mar 31, 2026";
+    for (const testid of [
+      "row-physio-kpis-period",
+      "section-outcomes-period",
+      "section-attendance-period",
+      "section-hep-period",
+      "section-ipd-rehab-period",
+      "section-physio-performance-period",
+      "section-ai-weekly-period",
+    ]) {
+      await waitFor(() => {
+        expect(screen.getByTestId(testid)).toHaveTextContent(expectedLabel);
+      });
+    }
+
+    // The error slot for each section is still rendered alongside the
+    // header — proves the period label sits in the header, not in the
+    // children, and so survives the error branch in <Section>.
+    expect(await screen.findByTestId("section-outcomes-error")).toBeInTheDocument();
+    expect(screen.getByTestId("section-hep-error")).toBeInTheDocument();
   });
 });

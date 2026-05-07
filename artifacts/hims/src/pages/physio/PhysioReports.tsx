@@ -185,6 +185,15 @@ export default function PhysioReports() {
   }, [period.from, period.to, refreshKey]);
 
   const s = summary.data;
+  // Fallback period derived from the picker's current state, in the
+  // same `T00:00:00.000Z` / `T23:59:59.999Z` envelope the loader sends
+  // to each endpoint. We use this as a fallback for the section
+  // subtitles and the KPI row caption so the user can still see which
+  // window the failed card was *trying* to plot — task #1185.
+  const pickerPeriod = {
+    from: `${period.from}T00:00:00.000Z`,
+    to: `${period.to}T23:59:59.999Z`,
+  };
   return (
     <div className="p-6 max-w-6xl mx-auto" data-testid="page-physio-reports">
       <PhysioSubNav />
@@ -229,12 +238,12 @@ export default function PhysioReports() {
         </div>
       </div>
 
-      {formatPeriodLabel(summary.data?.period) ? (
+      {formatPeriodLabel(summary.data?.period ?? pickerPeriod) ? (
         <div
           className="text-xs text-muted-foreground mb-2"
           data-testid="row-physio-kpis-period"
         >
-          {formatPeriodLabel(summary.data?.period)}
+          {formatPeriodLabel(summary.data?.period ?? pickerPeriod)}
         </div>
       ) : null}
       <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4 mb-6" data-testid="row-physio-kpis">
@@ -255,7 +264,7 @@ export default function PhysioReports() {
 
       <Section
         title="Outcome scores"
-        subtitle={formatPeriodLabel(outcomes.data?.period)}
+        subtitle={formatPeriodLabel(outcomes.data?.period ?? pickerPeriod)}
         loadable={outcomes}
         testid="section-outcomes"
       >
@@ -339,7 +348,7 @@ export default function PhysioReports() {
 
       <Section
         title="Attendance trend"
-        subtitle={formatPeriodLabel(attendance.data?.period)}
+        subtitle={formatPeriodLabel(attendance.data?.period ?? pickerPeriod)}
         loadable={attendance}
         testid="section-attendance"
       >
@@ -457,7 +466,7 @@ export default function PhysioReports() {
 
       <Section
         title="HEP compliance"
-        subtitle={formatPeriodLabel(hep.data?.period)}
+        subtitle={formatPeriodLabel(hep.data?.period ?? pickerPeriod)}
         loadable={hep}
         testid="section-hep"
       >
@@ -577,7 +586,7 @@ export default function PhysioReports() {
 
       <Section
         title="IPD rehab episodes"
-        subtitle={formatPeriodLabel(ipd.data?.period)}
+        subtitle={formatPeriodLabel(ipd.data?.period ?? pickerPeriod)}
         loadable={ipd}
         testid="section-ipd-rehab"
       >
@@ -650,7 +659,7 @@ export default function PhysioReports() {
 
       <Section
         title="Per-physio performance"
-        subtitle={formatPeriodLabel(perf.data?.period)}
+        subtitle={formatPeriodLabel(perf.data?.period ?? pickerPeriod)}
         loadable={perf}
         testid="section-physio-performance"
       >
@@ -737,7 +746,7 @@ export default function PhysioReports() {
 
       <Section
         title="AI weekly recap"
-        subtitle={formatPeriodLabel(weekly.data?.period)}
+        subtitle={formatPeriodLabel(weekly.data?.period ?? pickerPeriod)}
         loadable={weekly}
         testid="section-ai-weekly"
       >
