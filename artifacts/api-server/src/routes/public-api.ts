@@ -3509,6 +3509,99 @@ router.get(
   }
 );
 
+// Task #1292 — CSV companion to the purger-alert-history JSON route
+// above. On-call leads use this for post-incident reviews and monthly
+// reliability reports; rendering server-side (rather than building the
+// CSV client-side from the JSON) means the spreadsheet sees the same
+// rows the panel does even if the browser-side filter is mid-edit, and
+// it stays consistent with the other purger CSV exports above. Same
+// query params (`purgerKey`, `sinceDays`) and same role gate as the
+// JSON route. An empty result still writes the header row so the
+// download is always a well-formed file.
+router.get(
+  "/public-api/webhooks/purger-alert-history.csv",
+  requireAuth,
+  requireRole("org_admin", "super_admin"),
+  async (req, res) => {
+    const rawKey = req.query["purgerKey"];
+    let purgerKey:
+      | "shared_view_events"
+      | "delivery_body"
+      | "filter_rescue"
+      | undefined = undefined;
+    if (typeof rawKey === "string" && rawKey !== "") {
+      if (!isPurgerKey(rawKey)) {
+        res.status(400).json({ error: "unknown purger key" });
+        return;
+      }
+      purgerKey = rawKey;
+    }
+    const rawSince = req.query["sinceDays"];
+    const sinceDays =
+      typeof rawSince === "string" && rawSince !== ""
+        ? Number(rawSince)
+        : undefined;
+    const rawLimit = req.query["limit"];
+    const limit =
+      typeof rawLimit === "string" && rawLimit !== ""
+        ? Number(rawLimit)
+        : undefined;
+    const events = await listPurgerAlertHistory({
+      ...(purgerKey ? { purgerKey } : {}),
+      ...(limit !== undefined && Number.isFinite(limit) ? { limit } : {}),
+      ...(sinceDays !== undefined && Number.isFinite(sinceDays)
+        ? { sinceDays }
+        : {}),
+    });
+    res.setHeader("Content-Type", "text/csv; charset=utf-8");
+    const stamp = new Date().toISOString().slice(0, 10);
+    res.setHeader(
+      "Content-Disposition",
+      `attachment; filename="purger-alert-history-${stamp}.csv"`,
+    );
+    // UTF-8 BOM mirrors the shared-view-events.csv route so Excel on
+    // Windows opens the file with non-Latin error messages intact.
+    const headers = [
+      "timestamp",
+      "purger",
+      "event_type",
+      "severity",
+      "streak_count",
+      "failure_hours_elapsed",
+      "email_attempted",
+      "email_sent",
+      "email_recipient_count",
+      "slack_attempted",
+      "slack_sent",
+      "webhook_attempted",
+      "webhook_sent",
+      "latest_error",
+    ];
+    res.write("\uFEFF" + headers.join(",") + "\n");
+    for (const ev of events) {
+      res.write(
+        [
+          ev.occurredAt,
+          ev.purgerKey,
+          ev.eventType,
+          ev.severity ?? "",
+          ev.streakCount,
+          ev.failureHoursElapsed != null ? ev.failureHoursElapsed : "",
+          ev.emailAttempted ? "true" : "false",
+          ev.emailSent ? "true" : "false",
+          ev.emailRecipientCount,
+          ev.slackAttempted ? "true" : "false",
+          ev.slackSent ? "true" : "false",
+          ev.webhookAttempted ? "true" : "false",
+          ev.webhookSent ? "true" : "false",
+          csvEscapePurgeField(ev.latestError),
+        ].join(",") + "\n",
+      );
+    }
+    res.end();
+  }
+);
+
 // Snooze a purger's out-of-band alerts for `hours` hours. The in-app
 // admin alert (bell + digest) keeps surfacing the failure — snoozing
 // only mutes the page on email/Slack/webhook so on-call isn't paged

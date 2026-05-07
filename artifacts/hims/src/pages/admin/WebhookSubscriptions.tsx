@@ -1776,6 +1776,10 @@ export function PurgerAlertHistoryPanel() {
   const [filter, setFilter] = useState<
     "all" | "shared_view_events" | "delivery_body" | "filter_rescue"
   >("all");
+  const { toast } = useToast();
+  // Task #1292 — disables the Download CSV button while the request
+  // is in flight so a double-click can't kick off two downloads.
+  const [downloadingCsv, setDownloadingCsv] = useState(false);
   // Defer the network call until the admin opens the panel — most page
   // loads will leave it collapsed and we don't want to pay the query
   // cost just to render the chevron.
@@ -1860,6 +1864,63 @@ export function PurgerAlertHistoryPanel() {
                 {recoveredCount} recover{recoveredCount === 1 ? "y" : "ies"}
               </span>
             ) : null}
+            {/* Task #1292 — server-rendered CSV with the same filter
+                as the panel. Cannot use a plain `<a download>` because
+                the route is auth-gated by Bearer token in a header,
+                not a cookie — see downloadPurgeTicksCsv below for the
+                same constraint. We fetch via authFetch and stream the
+                response body to a Blob, then trigger a programmatic
+                download. */}
+            <Button
+              type="button"
+              variant="outline"
+              size="sm"
+              className={`h-7${historyQuery.data ? "" : " ml-auto"}`}
+              disabled={downloadingCsv}
+              onClick={async () => {
+                setDownloadingCsv(true);
+                try {
+                  const params = new URLSearchParams();
+                  params.set("limit", "200");
+                  if (filter !== "all") params.set("purgerKey", filter);
+                  const r = await authFetch(
+                    `${API}/public-api/webhooks/purger-alert-history.csv?${params.toString()}`,
+                  );
+                  if (!r.ok) {
+                    let msg: string;
+                    try {
+                      const body = await r.json();
+                      msg = body?.error || `Request failed (${r.status})`;
+                    } catch {
+                      msg = `Request failed (${r.status})`;
+                    }
+                    throw new Error(msg);
+                  }
+                  const blob = await r.blob();
+                  const url = URL.createObjectURL(blob);
+                  const a = document.createElement("a");
+                  a.href = url;
+                  const stamp = new Date().toISOString().slice(0, 10);
+                  a.download = `purger-alert-history-${stamp}.csv`;
+                  document.body.appendChild(a);
+                  a.click();
+                  a.remove();
+                  URL.revokeObjectURL(url);
+                } catch (e) {
+                  toast({
+                    title: "Could not download CSV",
+                    description: e instanceof Error ? e.message : String(e),
+                    variant: "destructive",
+                  });
+                } finally {
+                  setDownloadingCsv(false);
+                }
+              }}
+              data-testid="btn-purger-alert-history-download-csv"
+            >
+              <Download className="h-3.5 w-3.5 mr-1" />
+              {downloadingCsv ? "Downloading…" : "Download CSV"}
+            </Button>
           </div>
           {historyQuery.isLoading ? (
             <p
