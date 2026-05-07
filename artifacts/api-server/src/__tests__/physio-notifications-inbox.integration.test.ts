@@ -45,19 +45,10 @@ let otherSessionId = 0;
 
 async function seedFixtures(): Promise<void> {
   await ensurePhysioTables();
-  // The original org_settings table was a single-row config and
-  // didn't have an `org_id` column. The multi-tenant physio settings
-  // helpers expect to read/write per-org rows keyed on org_id, so
-  // make sure the column + uniqueness exist before seeding. (Mirrors
-  // physio-reviews-crud.integration.test.ts.)
-  await db.execute(sql`
-    ALTER TABLE org_settings
-      ADD COLUMN IF NOT EXISTS org_id INTEGER;
-  `);
-  await db.execute(sql`
-    CREATE UNIQUE INDEX IF NOT EXISTS org_settings_org_id_uq
-      ON org_settings(org_id);
-  `);
+  // `org_settings.org_id` + its unique index are now ensured by the
+  // physio bootstrap (see services/physio/bootstrap.ts) and migration
+  // 0005 (lib/db/drizzle/0005_org_settings_org_id.sql), so no in-test
+  // ALTER is required here.
   // Task #1147 — apply the read_at column + partial unread index
   // (migration 0010) on test DBs that haven't run the migration. The
   // bootstrap helper only ensures the original 0006 shape, so we

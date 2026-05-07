@@ -86,18 +86,10 @@ async function insertBranch(id: number, code: string, name: string): Promise<voi
 async function seedFixtures(): Promise<void> {
   await ensurePhysioTables();
 
-  // The original org_settings table was a single-row config and didn't
-  // have an `org_id` column. The multi-tenant physio settings helpers
-  // expect to read/write per-org rows keyed on org_id, so make sure
-  // the column + uniqueness exist before seeding.
-  await db.execute(sql`
-    ALTER TABLE org_settings
-      ADD COLUMN IF NOT EXISTS org_id INTEGER;
-  `);
-  await db.execute(sql`
-    CREATE UNIQUE INDEX IF NOT EXISTS org_settings_org_id_uq
-      ON org_settings(org_id);
-  `);
+  // `org_settings.org_id` + its unique index are now ensured by the
+  // physio bootstrap (services/physio/bootstrap.ts) and migration 0005
+  // (lib/db/drizzle/0005_org_settings_org_id.sql), so no in-test ALTER
+  // is required here.
 
   await insertBranch(BRANCH_A, `PHY-BR-A-${TAG}`, `Physio Branch A ${TAG}`);
   await insertBranch(BRANCH_B, `PHY-BR-B-${TAG}`, `Physio Branch B ${TAG}`);

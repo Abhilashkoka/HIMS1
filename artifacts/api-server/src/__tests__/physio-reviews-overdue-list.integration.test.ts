@@ -57,14 +57,10 @@ let otherPhysioToken = "";
 async function seedFixtures(): Promise<void> {
   await ensurePhysioTables();
 
-  await db.execute(sql`
-    ALTER TABLE org_settings
-      ADD COLUMN IF NOT EXISTS org_id INTEGER;
-  `);
-  await db.execute(sql`
-    CREATE UNIQUE INDEX IF NOT EXISTS org_settings_org_id_uq
-      ON org_settings(org_id);
-  `);
+  // `org_settings.org_id` + its unique index are now ensured by the
+  // physio bootstrap (services/physio/bootstrap.ts) and migration 0005
+  // (lib/db/drizzle/0005_org_settings_org_id.sql), so no in-test ALTER
+  // is required here.
 
   await db.execute(sql`
     INSERT INTO departments (id, name) VALUES (${DEPT_ID}, ${`Physio Overdue Dept ${TAG}`})
