@@ -644,6 +644,11 @@ function ReviewsTab({
     snoozedUntil: string;
   } | null>(null);
   const [snoozing, setSnoozing] = useState<number | null>(null);
+  // Task #1174 — "Custom…" snooze picker. When `customOpen` is true we
+  // show an inline numeric input (1–90 days) so clinicians can park a
+  // review for an arbitrary window like "until next month's clinic".
+  const [customOpen, setCustomOpen] = useState(false);
+  const [customDays, setCustomDays] = useState<string>("14");
   // Task #1223 — locally-mirrored highlight so we can clear it after
   // the fade window without mutating the parent's URL-derived prop.
   const [highlight, setHighlight] = useState<number | null>(
@@ -770,7 +775,7 @@ function ReviewsTab({
     }
   };
 
-  const applySnooze = async (days: number) => {
+  const applySnooze = async (days: number): Promise<boolean> => {
     setSnoozing(days);
     try {
       const r = await physioApi.snoozeReview(episodeId, days);
@@ -779,8 +784,10 @@ function ReviewsTab({
         title: `Reminder snoozed for ${days} day${days === 1 ? "" : "s"}`,
         description: `You won't be nudged again until ${new Date(r.snooze.snoozedUntil).toLocaleString()}.`,
       });
+      return true;
     } catch (e) {
       toast({ title: "Snooze failed", description: (e as Error).message, variant: "destructive" });
+      return false;
     } finally {
       setSnoozing(null);
     }
@@ -935,6 +942,64 @@ function ReviewsTab({
                     >
                       {snoozing === 7 ? "Saving…" : "1 week"}
                     </Button>
+                    {/* Task #1174 — "Custom…" opens an inline 1–90 day picker.
+                        We keep the two presets above untouched so email CTAs
+                        (which deep-link via ?snooze=N with the same presets)
+                        still match the in-app shortcuts. */}
+                    {customOpen ? (
+                      <>
+                        <Input
+                          type="number"
+                          min={1}
+                          max={90}
+                          value={customDays}
+                          onChange={(e) => setCustomDays(e.target.value)}
+                          className="h-8 w-20"
+                          data-testid="input-physio-review-snooze-custom-days"
+                          aria-label="Snooze for custom number of days (1 to 90)"
+                        />
+                        <span className="text-xs text-muted-foreground">days</span>
+                        <Button
+                          size="sm"
+                          variant="outline"
+                          disabled={
+                            snoozing !== null ||
+                            !Number.isInteger(Number(customDays)) ||
+                            Number(customDays) < 1 ||
+                            Number(customDays) > 90
+                          }
+                          onClick={() => {
+                            const n = Number(customDays);
+                            if (!Number.isInteger(n) || n < 1 || n > 90) return;
+                            void applySnooze(n).then((ok) => {
+                              if (ok) setCustomOpen(false);
+                            });
+                          }}
+                          data-testid="button-physio-review-snooze-custom-apply"
+                        >
+                          {snoozing !== null ? "Saving…" : "Apply"}
+                        </Button>
+                        <Button
+                          size="sm"
+                          variant="ghost"
+                          onClick={() => setCustomOpen(false)}
+                          disabled={snoozing !== null}
+                          data-testid="button-physio-review-snooze-custom-cancel"
+                        >
+                          Cancel
+                        </Button>
+                      </>
+                    ) : (
+                      <Button
+                        size="sm"
+                        variant="outline"
+                        onClick={() => setCustomOpen(true)}
+                        disabled={snoozing !== null}
+                        data-testid="button-physio-review-snooze-custom"
+                      >
+                        Custom…
+                      </Button>
+                    )}
                   </>
                 )}
               </div>
