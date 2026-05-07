@@ -272,10 +272,20 @@ export default function PatientHepPortal() {
   useEffect(() => {
     if (!token) return;
     const onOnline = () => {
+      // Bump `now` so `isLikelyOffline()` is re-evaluated on the next
+      // render — without a state change the `offline` derivation in the
+      // render body would otherwise stay stuck on its last value until
+      // the patient interacts with the page.
+      setNow(Date.now());
       void flushPendingSubmissions();
     };
     const onOffline = () => {
-      // Just refresh the badge — nothing to send.
+      // Force a render so the `offline` derivation (which reads
+      // `navigator.onLine` via `isLikelyOffline()`) re-evaluates
+      // immediately — `refreshQueueCount` alone bails on unchanged
+      // state and would leave the banner hidden until the next
+      // interaction.
+      setNow(Date.now());
       refreshQueueCount();
     };
     window.addEventListener("online", onOnline);
