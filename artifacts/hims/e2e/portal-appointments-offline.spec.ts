@@ -172,3 +172,124 @@ test("patient appointments portal still works with the network unplugged, then d
   // not just the optimistic update).
   await expect(page.getByTestId(`appt-${APPT_ID}-confirmed`)).toBeVisible();
 });
+
+/**
+ * Sister case to the confirm spec above — the reschedule branch has
+ * its own moving parts (a typed reason that has to round-trip
+ * through the queue and land on the POST body when we reconnect).
+ * A regression where the queued entry forgot to persist `reason`,
+ * or where the replay sent `{}` instead of `{ reason }`, would not
+ * be caught by the confirm spec, so we drive the full flow end to
+ * end here too.
+ */
+test("patient appointments portal queues an offline reschedule with the typed reason and replays it on reconnect", async ({
+  page,
+  context,
+}) => {
+  const RESCHEDULE_REASON =
+    "Travelling that morning, can't make it — please call after 4pm";
+
+  let networkUp = true;
+  // Capture every body the page POSTs to the reschedule endpoint so
+  // we can assert the replayed request carries the typed reason
+  // verbatim (not `{}`, not a stale empty string).
+  const rescheduleBodies: unknown[] = [];
+
+  await page.route(
+    `**/api/physio/public/my-appointments/${TOKEN}`,
+    async (route: Route) => {
+      if (!networkUp) return route.abort("failed");
+      await route.fulfill({
+        status: 200,
+        contentType: "application/json",
+        body: JSON.stringify(appointmentsResponse()),
+      });
+    },
+  );
+
+  await page.route(
+    `**/api/physio/public/my-appointments/${TOKEN}/${APPT_ID}/reschedule`,
+    async (route: Route) => {
+      if (!networkUp) return route.abort("failed");
+      const raw = route.request().postData();
+      rescheduleBodies.push(raw ? JSON.parse(raw) : null);
+      const today = todayIso();
+      await route.fulfill({
+        status: 200,
+        contentType: "application/json",
+        body: JSON.stringify({
+          appointment: {
+            id: APPT_ID,
+            appointmentDate: today,
+            startTime: "10:00",
+            endTime: "10:30",
+            appointmentType: "follow_up",
+            appointmentStatus: "scheduled",
+            patientConfirmedAt: null,
+            rescheduleRequestedAt: new Date().toISOString(),
+            rescheduleRequestReason: RESCHEDULE_REASON,
+          },
+        }),
+      });
+    },
+  );
+
+  // ── Phase 1: load online so the cache is primed ──────────────────
+  await page.goto(`/physio/portal/appointments/${TOKEN}`);
+  await expect(page.getByTestId(`appt-${APPT_ID}`)).toBeVisible();
+  await expect(page.getByTestId("appts-offline-banner")).toHaveCount(0);
+
+  // ── Phase 2: pull the plug ───────────────────────────────────────
+  networkUp = false;
+  await context.setOffline(true);
+  await expect(page.getByTestId("appts-offline-banner")).toBeVisible();
+
+  // ── Phase 3: ask to reschedule, type a reason, submit offline ────
+  await page.getByTestId(`button-reschedule-${APPT_ID}`).click();
+  await page
+    .getByTestId("appts-reschedule-reason")
+    .fill(RESCHEDULE_REASON);
+  await page.getByTestId("button-reschedule-submit").click();
+
+  // The optimistic "Reschedule requested — clinic will call you"
+  // badge must appear immediately so the patient sees their tap
+  // landed even though the network is dead.
+  await expect(
+    page.getByTestId(`appt-${APPT_ID}-reschedule-pending`),
+  ).toBeVisible();
+  await expect(
+    page.getByTestId(`appt-${APPT_ID}-reschedule-pending`),
+  ).toContainText(/Reschedule requested — clinic will call you/);
+  await expect(page.getByTestId("appts-queued-notice")).toContainText(
+    /Saved locally, will sync when online/,
+  );
+  await expect(page.getByTestId("appts-queue-count")).toContainText(
+    /1 update waiting to sync/,
+  );
+  // Nothing should have actually reached the server while offline.
+  expect(rescheduleBodies.length).toBe(0);
+
+  // ── Phase 4: reconnect and watch the queue replay ────────────────
+  networkUp = true;
+  await context.setOffline(false);
+
+  await expect(page.getByTestId("appts-queued-notice")).toContainText(
+    /synced/,
+  );
+  await expect
+    .poll(() => rescheduleBodies.length, { timeout: 10_000 })
+    .toBe(1);
+
+  // The whole point of this spec: the typed reason has to survive
+  // the queue round-trip and land on the replayed POST body exactly
+  // as the patient typed it — not `{}`, not a truncated string.
+  expect(rescheduleBodies[0]).toEqual({ reason: RESCHEDULE_REASON });
+
+  // Optimistic badge is still there after the real server response
+  // takes over (now backed by `rescheduleRequestedAt` from the
+  // mocked reply, not just the local optimistic patch).
+  await expect(
+    page.getByTestId(`appt-${APPT_ID}-reschedule-pending`),
+  ).toBeVisible();
+  await expect(page.getByTestId("appts-offline-banner")).toHaveCount(0);
+});
