@@ -33,6 +33,7 @@ import {
   ChevronRight,
   Video,
   Heart,
+  Footprints,
   X,
 } from "lucide-react";
 import { useState } from "react";
@@ -148,7 +149,7 @@ const navigation: NavItem[] = [
     ],
   },
   {
-    i18nKey: "nav.physio", name: "Physiotherapy", href: "/physio", icon: Activity,
+    i18nKey: "nav.physio", name: "Physiotherapy", href: "/physio", icon: Footprints,
     children: [
       { i18nKey: "nav.physioDashboard", name: "Dashboard", href: "/physio" },
       { i18nKey: "nav.physioReferrals", name: "Referrals", href: "/physio/referrals" },
