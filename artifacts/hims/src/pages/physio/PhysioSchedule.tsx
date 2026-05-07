@@ -577,7 +577,21 @@ export default function PhysioSchedule() {
                       <span className="text-muted-foreground"> – {fmtShortTime(a.endTime)}</span>
                     )}
                   </td>
-                  <td className="px-3 py-2">#{a.patientId}</td>
+                  <td className="px-3 py-2">
+                    {a.patientName ? (
+                      <div className="flex flex-col">
+                        <span>{a.patientName}</span>
+                        <span
+                          className="text-xs text-muted-foreground"
+                          title={`Patient ID ${a.patientId}`}
+                        >
+                          #{a.patientId}
+                        </span>
+                      </div>
+                    ) : (
+                      <span title={`Patient ID ${a.patientId}`}>#{a.patientId}</span>
+                    )}
+                  </td>
                   <td className="px-3 py-2">
                     <span
                       className={`px-2 py-0.5 rounded text-xs ${TYPE_BADGE[a.appointmentType]}`}
@@ -585,7 +599,25 @@ export default function PhysioSchedule() {
                       {TYPE_LABEL[a.appointmentType]}
                     </span>
                   </td>
-                  <td className="px-3 py-2">{a.physioId ? `#${a.physioId}` : "—"}</td>
+                  <td className="px-3 py-2">
+                    {a.physioId ? (
+                      a.physioName ? (
+                        <div className="flex flex-col">
+                          <span>{a.physioName}</span>
+                          <span
+                            className="text-xs text-muted-foreground"
+                            title={`Therapist ID ${a.physioId}`}
+                          >
+                            #{a.physioId}
+                          </span>
+                        </div>
+                      ) : (
+                        <span title={`Therapist ID ${a.physioId}`}>#{a.physioId}</span>
+                      )
+                    ) : (
+                      "—"
+                    )}
+                  </td>
                   <td className="px-3 py-2">
                     <div className="flex items-center gap-1 flex-wrap">
                       <span
