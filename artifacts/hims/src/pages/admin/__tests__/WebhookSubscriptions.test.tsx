@@ -391,6 +391,27 @@ let deliveriesListResponse: Record<string, unknown> = {
   offset: 0,
 };
 
+// Task #524: per-test fixture for the GET
+// /public-api/webhooks/audit-history/filters response. Task #417
+// promoted the audit-panel filter set from device-local localStorage
+// to per-user server storage; the page's hydration effect reads
+// `data.filters.actorUserId` and would crash on an undefined `filters`
+// slot if the catch-all `{}` reply ever reached it. Default to the
+// blank, fully-populated bundle so the entire suite renders cleanly
+// without opting in. Tests that want to assert "server already has
+// filters set" can override this in their own setup the same way
+// `subsListResponse`, `sharedViewEventsHead`, etc. are overridden;
+// the reset in afterEach below scrubs the override between tests.
+let auditHistoryFiltersResponse: { filters: Record<string, unknown> } = {
+  filters: {
+    actorUserId: null,
+    viewName: "",
+    action: "all",
+    fromDate: "",
+    toDate: "",
+  },
+};
+
 // Task #250: per-test fixtures for the new "Slow `/v1/bills` calls"
 // audit-log card rendered next to Recent deliveries. Defaults match
 // the server bootstrap (empty log + 250ms threshold + sample-rate
@@ -655,25 +676,18 @@ vi.mock("@/lib/authFetch", () => ({
         return new Response(null, { status: 204 });
       }
     }
-    // Task #498: the audit-history/filters endpoint is hit on every
-    // mount via the auditHistoryFiltersQuery. Without an explicit
-    // route, the catch-all `{}` reply surfaces as `data.filters ===
-    // undefined`, which crashes the hydration effect when it calls
-    // `isBlankHistoryFilters(server)`. Reply with the blank shape so
-    // the page renders cleanly. Tests that need to assert non-blank
-    // server-side filters can still override this in future work.
-    if (url.includes("/audit-history/filters")) {
-      // `fromDate` / `toDate` keep the page's `activeHistoryFilters`
-      // hydration safe once the audit-filters query has settled.
-      return json({
-        filters: {
-          actorUserId: null,
-          viewName: "",
-          action: "all",
-          fromDate: "",
-          toDate: "",
-        },
-      });
+    // Task #524: the audit-history/filters endpoint is hit on every
+    // mount via the auditHistoryFiltersQuery (Task #417). Without an
+    // explicit route the catch-all `{}` reply surfaces as
+    // `data.filters === undefined` and crashes the hydration effect
+    // when it calls `isBlankHistoryFilters(server)`, taking the entire
+    // suite down. Read the fixture so individual tests can override
+    // the server-side filter bundle (reset in afterEach below). The
+    // PUT/DELETE branches just need to succeed so the page's
+    // change-pusher and Clear-filters paths don't explode either.
+    if (url.includes("/public-api/webhooks/audit-history/filters")) {
+      if (method === "PUT" || method === "DELETE") return json({ ok: true });
+      return json(auditHistoryFiltersResponse);
     }
     if (url.includes("/retention-stats")) return json(retentionStats);
     // Task #881 — noisiest-subscriptions panel feed. Match BEFORE the
@@ -919,21 +933,9 @@ vi.mock("@/lib/authFetch", () => ({
     }
     if (/\/public-api\/webhooks(\?|$)/.test(url)) return json(subsListResponse);
     if (url.includes("/admin/branches")) return json([]);
-    // Task #417 added a per-user server store for the audit-panel filters.
-    // The page's hydration effect dereferences `data.filters.actorUserId`,
-    // so the previous catch-all `{}` reply crashed the tree (`actorUserId`
-    // of undefined). Return a blank, well-typed bundle by default so every
-    // test using `renderPage()` hydrates cleanly. Tests that want to pin
-    // non-blank server filters can intercept this URL ahead of the
-    // catch-all in the future; today none do. PUT/DELETE just need to
-    // succeed so the page's update-on-edit and clear-on-reset paths don't
-    // explode either.
-    if (url.includes("/public-api/webhooks/audit-history/filters")) {
-      if (method === "PUT" || method === "DELETE") return json({ ok: true });
-      return json({
-        filters: { actorUserId: null, viewName: "", action: "all" },
-      });
-    }
+    // Task #524: audit-history/filters is handled earlier (above) via
+    // the `auditHistoryFiltersResponse` fixture. Keep this block free
+    // of a second handler so per-test overrides flow through one path.
     // Task #500 purger snooze states — must answer with a `{ states }`
     // envelope so the org-admin gated query doesn't crash on
     // `data.states.find` when the URL falls through to the catch-all.
@@ -1122,6 +1124,18 @@ describe("WebhookSubscriptions retention staleness", () => {
     sharedViewEventsOlder = {};
     sharedViewsRows = [];
     sharedViewEventsHeadShouldFail = false;
+    // Task #524: reset the audit-history/filters fixture so a test
+    // that pinned a non-blank server bundle doesn't leak that into
+    // the next test's hydration path.
+    auditHistoryFiltersResponse = {
+      filters: {
+        actorUserId: null,
+        viewName: "",
+        action: "all",
+        fromDate: "",
+        toDate: "",
+      },
+    };
     // Task #356: reset the listSubscriptions fixture so an earlier
     // test that simulated "rows hidden by filter" doesn't leak its
     // override into unrelated cases.
@@ -11955,6 +11969,17 @@ describe("WebhookSubscriptions realtime offline indicator", () => {
     sharedViewEventsOlder = {};
     sharedViewsRows = [];
     sharedViewEventsHeadShouldFail = false;
+    // Task #524: reset the audit-history/filters fixture so a pinned
+    // server bundle from one test doesn't bleed into the next.
+    auditHistoryFiltersResponse = {
+      filters: {
+        actorUserId: null,
+        viewName: "",
+        action: "all",
+        fromDate: "",
+        toDate: "",
+      },
+    };
     subsListResponse = { rows: [] };
     deliveriesListResponse = {
       rows: [],
