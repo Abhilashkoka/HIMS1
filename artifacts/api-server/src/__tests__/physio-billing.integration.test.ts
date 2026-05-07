@@ -41,9 +41,34 @@ const USER_ID = 1_012_601;
 let app: any;
 let request: any;
 let token = "";
+let sessionId = 0;
 
 async function seedFixtures(): Promise<void> {
   await ensurePhysioTables();
+  // auth_users.branch_id has a FK to auth_branches, so seed the
+  // branch row before inserting the user.
+  await db.execute(sql`
+    INSERT INTO auth_branches (id, code, name, branch_type, is_active)
+    VALUES (${BRANCH_ID}, ${`PB-${TAG}`.slice(0, 20)}, ${`Physio Billing Branch ${TAG}`},
+            'branch', true)
+    ON CONFLICT (id) DO NOTHING;
+  `);
+  // Real auth_users + auth_sessions rows are required so
+  // authenticateToken() in middleware/auth.ts accepts the JWT.
+  // Without this, every request fails with
+  // "Session expired or invalid" (401).
+  await db.execute(sql`
+    INSERT INTO auth_users (id, username, password_hash, full_name, role, branch_id, is_active)
+    VALUES (${USER_ID}, ${`phy-${TAG}`}, 'x', 'Physio Billing Test',
+            'physiotherapist', ${BRANCH_ID}, true)
+    ON CONFLICT (id) DO NOTHING;
+  `);
+  const s = await db.execute<{ id: number }>(sql`
+    INSERT INTO auth_sessions (user_id, branch_id, last_active_at, expires_at, is_active)
+    VALUES (${USER_ID}, ${BRANCH_ID}, NOW(), NOW() + INTERVAL '1 hour', true)
+    RETURNING id
+  `);
+  sessionId = Number(s.rows[0]!.id);
   await db.execute(sql`
     INSERT INTO departments (id, name) VALUES (${DEPT_ID}, ${`Physio Test Dept ${TAG}`})
     ON CONFLICT (id) DO NOTHING;
@@ -128,7 +153,7 @@ beforeAll(async () => {
       role: "physiotherapist",
       branchId: BRANCH_ID,
       orgId: ORG_ID,
-      sessionId: 1,
+      sessionId,
     },
     JWT_SECRET,
     { expiresIn: "1h" },
@@ -149,6 +174,14 @@ afterAll(async () => {
     .catch(() => {});
   await db
     .execute(sql`DELETE FROM departments WHERE id = ${DEPT_ID};`)
+    .catch(() => {});
+  if (sessionId) {
+    await db
+      .execute(sql`DELETE FROM auth_sessions WHERE id = ${sessionId};`)
+      .catch(() => {});
+  }
+  await db
+    .execute(sql`DELETE FROM auth_users WHERE id = ${USER_ID};`)
     .catch(() => {});
 });
 

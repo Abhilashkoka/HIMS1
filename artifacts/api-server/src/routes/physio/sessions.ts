@@ -1021,7 +1021,16 @@ router.post(
       // Tx has committed. Safe to fire the domain event so finance /
       // public-api consumers see the new physio_session bill.
       emitBillEvent?.();
-      res.json({ ...row, billing: billingResult });
+      // The raw row from `RETURNING *` is snake_case; expose the
+      // commonly-consumed `signed_at`/`updated_at` as camelCase too
+      // so callers can rely on the same shape as our drizzle-mapped
+      // GET responses (e.g. `signedAt` rather than `signed_at`).
+      res.json({
+        ...row,
+        signedAt: row.signed_at,
+        updatedAt: row.updated_at,
+        billing: billingResult,
+      });
     } catch (err: any) {
       const status = err?.status ?? 500;
       const code = err?.code ?? "PHYSIO_SESSION_SIGN_FAILED";
