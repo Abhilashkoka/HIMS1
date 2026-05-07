@@ -1284,9 +1284,52 @@ type DeliveryAlertStateDTO = {
   consecFailuresThreshold: number;
   failureHoursThreshold: number;
   cooldownHours: number;
+  // Task #1289 — per-subscription override slots (null = inherit).
+  consecFailuresOverride: number | null;
+  failureHoursOverride: number | null;
+  cooldownHoursOverride: number | null;
+  // Per-org override slots, surfaced so each row can show an
+  // "org default" hint without an extra fetch.
+  orgConsecFailures: number | null;
+  orgFailureHours: number | null;
+  orgCooldownHours: number | null;
   emailConfigured: boolean;
   slackConfigured: boolean;
   webhookConfigured: boolean;
+};
+
+// Task #1289 — DTO for the org-level threshold settings card. Mirrors
+// the server's `OrgDeliveryAlertThresholds` shape: `overrides` is what
+// the admin has saved (null per slot = "inherit"), `effective` is what
+// the evaluator currently uses for any subscription that has no
+// per-row override of its own, and `envDefaults` is what the org
+// would inherit if every override were cleared.
+type DeliveryAlertThresholdsDTO = {
+  thresholds: {
+    orgId: number;
+    overrides: {
+      consecFailures: number | null;
+      failureHours: number | null;
+      cooldownHours: number | null;
+    };
+    effective: {
+      consecFailures: number;
+      failureHours: number;
+      cooldownHours: number;
+    };
+    envDefaults: {
+      consecFailures: number;
+      failureHours: number;
+      cooldownHours: number;
+    };
+    updatedAt: string | null;
+    updatedByUserId: number | null;
+  };
+  limits: {
+    consecFailures: { min: number; max: number };
+    failureHours: { min: number; max: number };
+    cooldownHours: { min: number; max: number };
+  };
 };
 
 // Compact inline snooze chip rendered next to each subscription's row
@@ -1302,14 +1345,66 @@ function DeliveryAlertSnoozeControl({
   state,
   onSnooze,
   onUnsnooze,
+  onSaveOverrides,
   isMutating,
+  isSavingOverrides,
 }: {
   subscriptionId: number;
   state: DeliveryAlertStateDTO | null;
   onSnooze: (hours: number) => void;
   onUnsnooze: () => void;
+  onSaveOverrides: (overrides: {
+    consecFailures: number | null;
+    failureHours: number | null;
+    cooldownHours: number | null;
+  }) => void;
   isMutating: boolean;
+  isSavingOverrides: boolean;
 }) {
+  // Task #1289 — local form state for the per-row threshold override
+  // editor. Hydrated from `state` on every open so a popover that's
+  // been left dangling picks up server-side changes (e.g. another
+  // admin edited the row) the next time it's expanded.
+  const [overConsec, setOverConsec] = useState<string>("");
+  const [overHours, setOverHours] = useState<string>("");
+  const [overCooldown, setOverCooldown] = useState<string>("");
+  useEffect(() => {
+    if (!state) return;
+    setOverConsec(
+      state.consecFailuresOverride == null ? "" : String(state.consecFailuresOverride),
+    );
+    setOverHours(
+      state.failureHoursOverride == null ? "" : String(state.failureHoursOverride),
+    );
+    setOverCooldown(
+      state.cooldownHoursOverride == null ? "" : String(state.cooldownHoursOverride),
+    );
+  }, [
+    state?.consecFailuresOverride,
+    state?.failureHoursOverride,
+    state?.cooldownHoursOverride,
+    state,
+  ]);
+  const submitOverrides = () => {
+    const parse = (s: string): number | null => {
+      const t = s.trim();
+      if (t === "") return null;
+      const n = Number(t);
+      if (!Number.isFinite(n) || n <= 0) return null;
+      return Math.floor(n);
+    };
+    onSaveOverrides({
+      consecFailures: parse(overConsec),
+      failureHours: parse(overHours),
+      cooldownHours: parse(overCooldown),
+    });
+  };
+  const inheritedFrom = (sub: number | null, org: number | null) =>
+    sub != null
+      ? "this row"
+      : org != null
+        ? "org default"
+        : "platform default";
   const snoozeUntilMs = state?.snoozedUntil
     ? new Date(state.snoozedUntil).getTime()
     : 0;
@@ -1367,7 +1462,7 @@ function DeliveryAlertSnoozeControl({
           <BellOff className="h-3.5 w-3.5" />
         </Button>
       </PopoverTrigger>
-      <PopoverContent align="end" className="w-56 p-2">
+      <PopoverContent align="end" className="w-72 p-2">
         <div className="text-xs text-muted-foreground mb-2">
           Mute on-call paging for this subscription:
         </div>
@@ -1391,11 +1486,91 @@ function DeliveryAlertSnoozeControl({
           </Button>
         ))}
         {state ? (
-          <div className="mt-2 border-t pt-2 text-[10px] text-muted-foreground space-y-1">
+          <div
+            className="mt-2 border-t pt-2 text-[10px] text-muted-foreground space-y-2"
+            data-testid={`block-delivery-alert-overrides-${subscriptionId}`}
+          >
             <div>
               Pages on {state.consecFailuresThreshold} consecutive failures
-              or {state.failureHoursThreshold}h of failures.
-              Cooldown {state.cooldownHours}h.
+              ({inheritedFrom(state.consecFailuresOverride, state.orgConsecFailures)})
+              or {state.failureHoursThreshold}h of failures
+              ({inheritedFrom(state.failureHoursOverride, state.orgFailureHours)}).
+              Cooldown {state.cooldownHours}h
+              ({inheritedFrom(state.cooldownHoursOverride, state.orgCooldownHours)}).
+            </div>
+            <div className="grid grid-cols-3 gap-1.5">
+              <label className="space-y-0.5">
+                <span className="block uppercase tracking-wide text-[9px]">Failures</span>
+                <input
+                  type="number"
+                  min={1}
+                  inputMode="numeric"
+                  value={overConsec}
+                  onChange={(e) => setOverConsec(e.target.value)}
+                  placeholder={String(state.orgConsecFailures ?? state.consecFailuresThreshold)}
+                  className="w-full rounded border border-input bg-background px-1.5 py-1 text-[11px]"
+                  data-testid={`input-delivery-alert-override-consec-${subscriptionId}`}
+                />
+              </label>
+              <label className="space-y-0.5">
+                <span className="block uppercase tracking-wide text-[9px]">Window (h)</span>
+                <input
+                  type="number"
+                  min={1}
+                  inputMode="numeric"
+                  value={overHours}
+                  onChange={(e) => setOverHours(e.target.value)}
+                  placeholder={String(state.orgFailureHours ?? state.failureHoursThreshold)}
+                  className="w-full rounded border border-input bg-background px-1.5 py-1 text-[11px]"
+                  data-testid={`input-delivery-alert-override-hours-${subscriptionId}`}
+                />
+              </label>
+              <label className="space-y-0.5">
+                <span className="block uppercase tracking-wide text-[9px]">Cooldown (h)</span>
+                <input
+                  type="number"
+                  min={1}
+                  inputMode="numeric"
+                  value={overCooldown}
+                  onChange={(e) => setOverCooldown(e.target.value)}
+                  placeholder={String(state.orgCooldownHours ?? state.cooldownHours)}
+                  className="w-full rounded border border-input bg-background px-1.5 py-1 text-[11px]"
+                  data-testid={`input-delivery-alert-override-cooldown-${subscriptionId}`}
+                />
+              </label>
+            </div>
+            <div className="flex justify-end gap-1">
+              <Button
+                type="button"
+                size="sm"
+                variant="ghost"
+                className="h-6 px-2 text-[10px]"
+                disabled={isSavingOverrides}
+                onClick={() => {
+                  setOverConsec("");
+                  setOverHours("");
+                  setOverCooldown("");
+                  onSaveOverrides({
+                    consecFailures: null,
+                    failureHours: null,
+                    cooldownHours: null,
+                  });
+                }}
+                data-testid={`btn-delivery-alert-override-clear-${subscriptionId}`}
+              >
+                Inherit
+              </Button>
+              <Button
+                type="button"
+                size="sm"
+                variant="outline"
+                className="h-6 px-2 text-[10px]"
+                disabled={isSavingOverrides}
+                onClick={submitOverrides}
+                data-testid={`btn-delivery-alert-override-save-${subscriptionId}`}
+              >
+                {isSavingOverrides ? "Saving..." : "Save overrides"}
+              </Button>
             </div>
             <div className="flex flex-wrap gap-1">
               {(
@@ -11412,6 +11587,110 @@ export default function WebhookSubscriptions() {
     },
   });
 
+  // Task #1289 — per-subscription threshold override mutation. Same
+  // cache key as the snooze mutations so the popover (and any chip
+  // text) refreshes immediately after a save.
+  const saveDeliveryAlertOverridesMutation = useMutation({
+    mutationFn: async (vars: {
+      subscriptionId: number;
+      consecFailures: number | null;
+      failureHours: number | null;
+      cooldownHours: number | null;
+    }) =>
+      jsonFetch<{ state: DeliveryAlertStateDTO }>(
+        `/public-api/webhooks/${vars.subscriptionId}/delivery-alert/thresholds`,
+        {
+          method: "PUT",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            consecFailures: vars.consecFailures,
+            failureHours: vars.failureHours,
+            cooldownHours: vars.cooldownHours,
+          }),
+        },
+      ),
+    onSuccess: () => {
+      void qc.invalidateQueries({ queryKey: ["public-api-webhook-delivery-alerts"] });
+      toast({ title: "Alert thresholds updated for this subscription" });
+    },
+    onError: (e) => {
+      toast({
+        title: "Could not save thresholds",
+        description: e instanceof Error ? e.message : "Unknown error",
+        variant: "destructive",
+      });
+    },
+  });
+
+  // Task #1289 — org-level threshold settings card. Hydrated from the
+  // GET endpoint and saved via PUT; only org/super admins can read or
+  // mutate (route is gated to that role pair). Branch admins still
+  // see the per-row override editor in the snooze popover but can't
+  // change the org default.
+  const deliveryAlertThresholdsQuery = useQuery<DeliveryAlertThresholdsDTO>({
+    queryKey: ["public-api-webhook-delivery-alert-thresholds"],
+    queryFn: () => jsonFetch("/public-api/webhooks/delivery-alert-thresholds"),
+    enabled: isOrgAdmin,
+  });
+  const [orgThreshConsec, setOrgThreshConsec] = useState("");
+  const [orgThreshHours, setOrgThreshHours] = useState("");
+  const [orgThreshCooldown, setOrgThreshCooldown] = useState("");
+  const [orgThreshDirty, setOrgThreshDirty] = useState(false);
+  useEffect(() => {
+    const t = deliveryAlertThresholdsQuery.data?.thresholds;
+    if (!t || orgThreshDirty) return;
+    setOrgThreshConsec(
+      t.overrides.consecFailures == null ? "" : String(t.overrides.consecFailures),
+    );
+    setOrgThreshHours(
+      t.overrides.failureHours == null ? "" : String(t.overrides.failureHours),
+    );
+    setOrgThreshCooldown(
+      t.overrides.cooldownHours == null ? "" : String(t.overrides.cooldownHours),
+    );
+  }, [deliveryAlertThresholdsQuery.data, orgThreshDirty]);
+
+  const saveOrgDeliveryAlertThresholdsMutation = useMutation({
+    mutationFn: async () => {
+      const parse = (s: string): number | null => {
+        const t = s.trim();
+        if (t === "") return null;
+        const n = Number(t);
+        if (!Number.isFinite(n) || n <= 0) return null;
+        return Math.floor(n);
+      };
+      return jsonFetch<DeliveryAlertThresholdsDTO>(
+        "/public-api/webhooks/delivery-alert-thresholds",
+        {
+          method: "PUT",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            consecFailures: parse(orgThreshConsec),
+            failureHours: parse(orgThreshHours),
+            cooldownHours: parse(orgThreshCooldown),
+          }),
+        },
+      );
+    },
+    onSuccess: () => {
+      setOrgThreshDirty(false);
+      void qc.invalidateQueries({
+        queryKey: ["public-api-webhook-delivery-alert-thresholds"],
+      });
+      void qc.invalidateQueries({
+        queryKey: ["public-api-webhook-delivery-alerts"],
+      });
+      toast({ title: "Org-level alert thresholds saved" });
+    },
+    onError: (e) => {
+      toast({
+        title: "Could not save thresholds",
+        description: e instanceof Error ? e.message : "Unknown error",
+        variant: "destructive",
+      });
+    },
+  });
+
   // Per-org alert destinations. When a channel is set here it overrides
   // the platform default for that channel; channels left blank fall back
   // to the platform default.
@@ -13262,6 +13541,131 @@ export default function WebhookSubscriptions() {
                   </div>
                 </div>
               </div>
+            </div>
+          ) : null}
+          {/* Task #1289 — org-level delivery-alert thresholds. Sits
+              right under the destinations card so admins find both
+              "where alerts go" and "when alerts fire" in one place. */}
+          {isOrgAdmin ? (
+            <div
+              className="mt-4 border rounded-md p-3 bg-muted/20"
+              data-testid="delivery-alert-thresholds-card"
+            >
+              <div className="flex items-center justify-between gap-2 mb-2">
+                <div>
+                  <div className="font-medium text-sm">
+                    Delivery alert thresholds
+                  </div>
+                  <div className="text-xs text-muted-foreground">
+                    When the per-subscription delivery-failure alerter pages
+                    on-call. Leave a field blank to inherit the platform
+                    default; per-subscription overrides on each row beat
+                    these org-level values.
+                  </div>
+                </div>
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="outline"
+                  onClick={() => saveOrgDeliveryAlertThresholdsMutation.mutate()}
+                  disabled={
+                    !orgThreshDirty
+                    || saveOrgDeliveryAlertThresholdsMutation.isPending
+                  }
+                  data-testid="button-save-delivery-alert-thresholds"
+                >
+                  Save
+                </Button>
+              </div>
+              {deliveryAlertThresholdsQuery.data ? (
+                <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
+                  <div>
+                    <Label className="text-xs">
+                      Consecutive failures
+                    </Label>
+                    <Input
+                      type="number"
+                      min={1}
+                      inputMode="numeric"
+                      value={orgThreshConsec}
+                      onChange={(e) => {
+                        setOrgThreshConsec(e.target.value);
+                        setOrgThreshDirty(true);
+                      }}
+                      placeholder={String(
+                        deliveryAlertThresholdsQuery.data.thresholds.envDefaults.consecFailures,
+                      )}
+                      data-testid="input-delivery-alert-threshold-consec"
+                    />
+                    <div className="text-[10px] text-muted-foreground mt-1">
+                      In effect:{" "}
+                      <span data-testid="text-delivery-alert-threshold-consec-effective">
+                        {deliveryAlertThresholdsQuery.data.thresholds.effective.consecFailures}
+                      </span>
+                      {" · platform default "}
+                      {deliveryAlertThresholdsQuery.data.thresholds.envDefaults.consecFailures}
+                    </div>
+                  </div>
+                  <div>
+                    <Label className="text-xs">
+                      Failure window (hours)
+                    </Label>
+                    <Input
+                      type="number"
+                      min={1}
+                      inputMode="numeric"
+                      value={orgThreshHours}
+                      onChange={(e) => {
+                        setOrgThreshHours(e.target.value);
+                        setOrgThreshDirty(true);
+                      }}
+                      placeholder={String(
+                        deliveryAlertThresholdsQuery.data.thresholds.envDefaults.failureHours,
+                      )}
+                      data-testid="input-delivery-alert-threshold-hours"
+                    />
+                    <div className="text-[10px] text-muted-foreground mt-1">
+                      In effect:{" "}
+                      <span data-testid="text-delivery-alert-threshold-hours-effective">
+                        {deliveryAlertThresholdsQuery.data.thresholds.effective.failureHours}h
+                      </span>
+                      {" · platform default "}
+                      {deliveryAlertThresholdsQuery.data.thresholds.envDefaults.failureHours}h
+                    </div>
+                  </div>
+                  <div>
+                    <Label className="text-xs">
+                      Cooldown between pages (hours)
+                    </Label>
+                    <Input
+                      type="number"
+                      min={1}
+                      inputMode="numeric"
+                      value={orgThreshCooldown}
+                      onChange={(e) => {
+                        setOrgThreshCooldown(e.target.value);
+                        setOrgThreshDirty(true);
+                      }}
+                      placeholder={String(
+                        deliveryAlertThresholdsQuery.data.thresholds.envDefaults.cooldownHours,
+                      )}
+                      data-testid="input-delivery-alert-threshold-cooldown"
+                    />
+                    <div className="text-[10px] text-muted-foreground mt-1">
+                      In effect:{" "}
+                      <span data-testid="text-delivery-alert-threshold-cooldown-effective">
+                        {deliveryAlertThresholdsQuery.data.thresholds.effective.cooldownHours}h
+                      </span>
+                      {" · platform default "}
+                      {deliveryAlertThresholdsQuery.data.thresholds.envDefaults.cooldownHours}h
+                    </div>
+                  </div>
+                </div>
+              ) : (
+                <div className="text-xs text-muted-foreground">
+                  Loading thresholds...
+                </div>
+              )}
             </div>
           ) : null}
           {retentionQuery.data && retentionQuery.data.recentTicks.length > 0 ? (
@@ -16832,11 +17236,21 @@ export default function WebhookSubscriptions() {
                                     subscriptionId: Number(s.id),
                                   })
                                 }
+                                onSaveOverrides={(overrides) =>
+                                  saveDeliveryAlertOverridesMutation.mutate({
+                                    subscriptionId: Number(s.id),
+                                    ...overrides,
+                                  })
+                                }
                                 isMutating={
                                   (snoozeDeliveryAlertMutation.isPending
                                     && snoozeDeliveryAlertMutation.variables?.subscriptionId === Number(s.id))
                                   || (unsnoozeDeliveryAlertMutation.isPending
                                     && unsnoozeDeliveryAlertMutation.variables?.subscriptionId === Number(s.id))
+                                }
+                                isSavingOverrides={
+                                  saveDeliveryAlertOverridesMutation.isPending
+                                  && saveDeliveryAlertOverridesMutation.variables?.subscriptionId === Number(s.id)
                                 }
                               />
                             ) : null}

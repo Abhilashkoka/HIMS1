@@ -31,6 +31,17 @@ const DEFAULT_CONSEC_FAILURES = 5;
 const DEFAULT_FAILURE_HOURS = 1;
 const DEFAULT_COOLDOWN_HOURS = 1;
 
+// Bounds applied to admin-supplied threshold overrides. Same caps used
+// for the org-level settings card AND the per-subscription override
+// editor on the WebhookSubscriptions page; the upserts below reject
+// anything outside the range so a typo can't permanently mute on-call
+// or page on every single failure.
+export const THRESHOLD_LIMITS = {
+  consecFailures: { min: 1, max: 1000 },
+  failureHours: { min: 1, max: 24 * 30 },
+  cooldownHours: { min: 1, max: 24 * 30 },
+} as const;
+
 function readPositiveInt(name: string, fallback: number): number {
   const raw = process.env[name];
   if (raw === undefined || raw === "") return fallback;
@@ -39,24 +50,100 @@ function readPositiveInt(name: string, fallback: number): number {
   return Math.floor(n);
 }
 
-function readConsecFailures(): number {
+function envConsecFailures(): number {
   return readPositiveInt(
     "WEBHOOK_DELIVERY_ALERT_CONSEC_FAILURES",
     DEFAULT_CONSEC_FAILURES,
   );
 }
-function readFailureHours(): number {
+function envFailureHours(): number {
   return readPositiveInt(
     "WEBHOOK_DELIVERY_ALERT_FAILURE_HOURS",
     DEFAULT_FAILURE_HOURS,
   );
 }
-function readCooldownMs(): number {
-  const hours = readPositiveInt(
+function envCooldownHours(): number {
+  return readPositiveInt(
     "WEBHOOK_DELIVERY_ALERT_COOLDOWN_HOURS",
     DEFAULT_COOLDOWN_HOURS,
   );
-  return hours * 60 * 60 * 1000;
+}
+
+// Task #1289 — admins can tune the consecutive-failure / failure-window
+// / cooldown thresholds at the org level (settings card on the
+// Webhooks page), and also override them per subscription (editor on
+// each row). Resolution order is *most specific wins*:
+//
+//   subscription override > org override > env default
+//
+// All three values are nullable — a NULL means "fall through to the
+// next level". The env defaults are read fresh on every evaluation so
+// an env change still takes effect for orgs without overrides without
+// a process restart.
+export interface ResolvedThresholds {
+  consecFailures: number;
+  failureHours: number;
+  cooldownHours: number;
+}
+
+export interface OverrideSlots {
+  consecFailures: number | null;
+  failureHours: number | null;
+  cooldownHours: number | null;
+}
+
+function resolveThresholds(
+  org: OverrideSlots,
+  sub: OverrideSlots,
+): ResolvedThresholds {
+  return {
+    consecFailures:
+      sub.consecFailures ?? org.consecFailures ?? envConsecFailures(),
+    failureHours:
+      sub.failureHours ?? org.failureHours ?? envFailureHours(),
+    cooldownHours:
+      sub.cooldownHours ?? org.cooldownHours ?? envCooldownHours(),
+  };
+}
+
+function clampOverride(
+  raw: unknown,
+  bounds: { min: number; max: number },
+  label: string,
+): number | null {
+  if (raw === null || raw === undefined || raw === "") return null;
+  const n = Number(raw);
+  if (!Number.isFinite(n)) {
+    throw new Error(`${label} must be a positive integer`);
+  }
+  const i = Math.floor(n);
+  if (i < bounds.min || i > bounds.max) {
+    throw new Error(
+      `${label} must be between ${bounds.min} and ${bounds.max}`,
+    );
+  }
+  return i;
+}
+
+function parseOverrideSlots(input: unknown): OverrideSlots {
+  const obj = (input ?? {}) as Record<string, unknown>;
+  return {
+    consecFailures: clampOverride(
+      obj["consecFailures"],
+      THRESHOLD_LIMITS.consecFailures,
+      "Consecutive failures threshold",
+    ),
+    failureHours: clampOverride(
+      obj["failureHours"],
+      THRESHOLD_LIMITS.failureHours,
+      "Failure window (hours)",
+    ),
+    cooldownHours: clampOverride(
+      obj["cooldownHours"],
+      THRESHOLD_LIMITS.cooldownHours,
+      "Cooldown (hours)",
+    ),
+  };
 }
 
 let stateTableReady: Promise<void> | null = null;
@@ -79,12 +166,49 @@ function ensureStateTable(): Promise<void> {
           updated_at          TIMESTAMPTZ NOT NULL DEFAULT NOW()
         )
       `);
+      // Task #1289 — per-subscription threshold overrides. Nullable so
+      // a subscription that hasn't customised anything still falls
+      // through to the org-level (and then env) defaults. ADD COLUMN
+      // IF NOT EXISTS keeps the migration idempotent on re-deploys.
+      await db.execute(sql`
+        ALTER TABLE webhook_subscription_alert_state
+          ADD COLUMN IF NOT EXISTS consec_failures_override INTEGER,
+          ADD COLUMN IF NOT EXISTS failure_hours_override   INTEGER,
+          ADD COLUMN IF NOT EXISTS cooldown_hours_override  INTEGER
+      `);
     })().catch(err => {
       stateTableReady = null;
       throw err;
     });
   }
   return stateTableReady;
+}
+
+let orgThresholdsTableReady: Promise<void> | null = null;
+
+function ensureOrgThresholdsTable(): Promise<void> {
+  if (!orgThresholdsTableReady) {
+    orgThresholdsTableReady = (async () => {
+      // Task #1289 — per-org override row for the three delivery-alert
+      // thresholds. NULL columns mean "fall through to the env
+      // default"; a row exists per org as soon as an admin saves
+      // anything via the settings card.
+      await db.execute(sql`
+        CREATE TABLE IF NOT EXISTS webhook_delivery_alert_thresholds (
+          org_id              INTEGER PRIMARY KEY,
+          consec_failures     INTEGER,
+          failure_hours       INTEGER,
+          cooldown_hours      INTEGER,
+          updated_at          TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+          updated_by_user_id  INTEGER
+        )
+      `);
+    })().catch(err => {
+      orgThresholdsTableReady = null;
+      throw err;
+    });
+  }
+  return orgThresholdsTableReady;
 }
 
 export interface DeliveryFailureAlertState {
@@ -94,9 +218,25 @@ export interface DeliveryFailureAlertState {
   snoozedUntil: string | null;
   snoozedByUserId: number | null;
   snoozedAt: string | null;
+  // Effective (resolved) thresholds the evaluator currently uses for
+  // this subscription, after merging env defaults < org overrides <
+  // per-subscription overrides. The UI renders these in the snooze
+  // popover so admins see exactly what's in effect.
   consecFailuresThreshold: number;
   failureHoursThreshold: number;
   cooldownHours: number;
+  // Per-subscription override slots (null when the row falls through
+  // to the org/env default). Surfaced so the row-level editor can
+  // pre-populate its inputs without an extra round-trip.
+  consecFailuresOverride: number | null;
+  failureHoursOverride: number | null;
+  cooldownHoursOverride: number | null;
+  // Per-org override slots (same row's org). The bulk listing returns
+  // these so the UI can show "org default · 8 / 2h / 4h" hint text on
+  // every row without hitting the org-thresholds endpoint per row.
+  orgConsecFailures: number | null;
+  orgFailureHours: number | null;
+  orgCooldownHours: number | null;
   emailConfigured: boolean;
   slackConfigured: boolean;
   webhookConfigured: boolean;
@@ -109,6 +249,9 @@ interface StateRow {
   snoozed_until: string | Date | null;
   snoozed_by_user_id: number | string | null;
   snoozed_at: string | Date | null;
+  consec_failures_override?: number | string | null;
+  failure_hours_override?: number | string | null;
+  cooldown_hours_override?: number | string | null;
 }
 
 function toIso(v: string | Date | null | undefined): string | null {
@@ -116,11 +259,28 @@ function toIso(v: string | Date | null | undefined): string | null {
   return v instanceof Date ? v.toISOString() : new Date(v).toISOString();
 }
 
+function intOrNull(v: number | string | null | undefined): number | null {
+  if (v === null || v === undefined) return null;
+  const n = Number(v);
+  return Number.isFinite(n) ? n : null;
+}
+
+function rowToOverrides(row: StateRow | undefined): OverrideSlots {
+  return {
+    consecFailures: intOrNull(row?.consec_failures_override ?? null),
+    failureHours: intOrNull(row?.failure_hours_override ?? null),
+    cooldownHours: intOrNull(row?.cooldown_hours_override ?? null),
+  };
+}
+
 function rowToState(
   row: StateRow | undefined,
   subscriptionId: number,
   channels: { emailConfigured: boolean; slackConfigured: boolean; webhookConfigured: boolean },
+  org: OverrideSlots,
 ): DeliveryFailureAlertState {
+  const sub = rowToOverrides(row);
+  const resolved = resolveThresholds(org, sub);
   return {
     subscriptionId,
     lastAlertAt: toIso(row?.last_alert_at),
@@ -129,9 +289,15 @@ function rowToState(
     snoozedByUserId:
       row?.snoozed_by_user_id == null ? null : Number(row.snoozed_by_user_id),
     snoozedAt: toIso(row?.snoozed_at),
-    consecFailuresThreshold: readConsecFailures(),
-    failureHoursThreshold: readFailureHours(),
-    cooldownHours: Math.round(readCooldownMs() / (60 * 60 * 1000)),
+    consecFailuresThreshold: resolved.consecFailures,
+    failureHoursThreshold: resolved.failureHours,
+    cooldownHours: resolved.cooldownHours,
+    consecFailuresOverride: sub.consecFailures,
+    failureHoursOverride: sub.failureHours,
+    cooldownHoursOverride: sub.cooldownHours,
+    orgConsecFailures: org.consecFailures,
+    orgFailureHours: org.failureHours,
+    orgCooldownHours: org.cooldownHours,
     ...channels,
   };
 }
@@ -141,17 +307,20 @@ export async function getDeliveryFailureAlertState(
   orgId: number,
 ): Promise<DeliveryFailureAlertState> {
   await ensureStateTable();
-  const [r, channels] = await Promise.all([
+  const [r, channels, org] = await Promise.all([
     db.execute(sql`
       SELECT subscription_id, last_alert_at, last_alert_streak,
-             snoozed_until, snoozed_by_user_id, snoozed_at
+             snoozed_until, snoozed_by_user_id, snoozed_at,
+             consec_failures_override, failure_hours_override,
+             cooldown_hours_override
         FROM webhook_subscription_alert_state
        WHERE subscription_id = ${subscriptionId}
     `),
     snapshotOrgChannelConfig(orgId),
+    getOrgDeliveryAlertThresholds(orgId),
   ]);
   const row = (r as unknown as { rows: StateRow[] }).rows[0];
-  return rowToState(row, subscriptionId, channels);
+  return rowToState(row, subscriptionId, channels, org.overrides);
 }
 
 // Bulk variant for the WebhookSubscriptions page so it can hydrate
@@ -166,21 +335,133 @@ export async function listDeliveryFailureAlertStatesForOrg(
   await ensureStateTable();
   const ids = subscriptionIds.filter(n => Number.isFinite(n) && n > 0);
   if (ids.length === 0) return [];
-  const [r, channels] = await Promise.all([
+  const [r, channels, org] = await Promise.all([
     db.execute(sql`
       SELECT s.subscription_id, s.last_alert_at, s.last_alert_streak,
-             s.snoozed_until, s.snoozed_by_user_id, s.snoozed_at
+             s.snoozed_until, s.snoozed_by_user_id, s.snoozed_at,
+             s.consec_failures_override, s.failure_hours_override,
+             s.cooldown_hours_override
         FROM webhook_subscription_alert_state s
         JOIN webhook_subscriptions sub ON sub.id = s.subscription_id
        WHERE sub.org_id = ${orgId}
          AND s.subscription_id = ANY(${ids}::bigint[])
     `),
     snapshotOrgChannelConfig(orgId),
+    getOrgDeliveryAlertThresholds(orgId),
   ]);
   const rows = (r as unknown as { rows: StateRow[] }).rows;
   const byId = new Map<number, StateRow>();
   for (const row of rows) byId.set(Number(row.subscription_id), row);
-  return ids.map(id => rowToState(byId.get(id), id, channels));
+  return ids.map(id => rowToState(byId.get(id), id, channels, org.overrides));
+}
+
+// ------------------------------------------------------------------
+// Org-level threshold overrides (Task #1289).
+// ------------------------------------------------------------------
+
+export interface OrgDeliveryAlertThresholds {
+  orgId: number;
+  overrides: OverrideSlots;
+  effective: ResolvedThresholds;
+  envDefaults: ResolvedThresholds;
+  updatedAt: string | null;
+  updatedByUserId: number | null;
+}
+
+interface OrgThresholdRow {
+  org_id: number | string;
+  consec_failures: number | string | null;
+  failure_hours: number | string | null;
+  cooldown_hours: number | string | null;
+  updated_at: string | Date | null;
+  updated_by_user_id: number | string | null;
+}
+
+function envSlots(): ResolvedThresholds {
+  return {
+    consecFailures: envConsecFailures(),
+    failureHours: envFailureHours(),
+    cooldownHours: envCooldownHours(),
+  };
+}
+
+export async function getOrgDeliveryAlertThresholds(
+  orgId: number,
+): Promise<OrgDeliveryAlertThresholds> {
+  await ensureOrgThresholdsTable();
+  const r = await db.execute(sql`
+    SELECT org_id, consec_failures, failure_hours, cooldown_hours,
+           updated_at, updated_by_user_id
+      FROM webhook_delivery_alert_thresholds
+     WHERE org_id = ${orgId}
+  `);
+  const row = (r as unknown as { rows: OrgThresholdRow[] }).rows[0];
+  const overrides: OverrideSlots = {
+    consecFailures: intOrNull(row?.consec_failures ?? null),
+    failureHours: intOrNull(row?.failure_hours ?? null),
+    cooldownHours: intOrNull(row?.cooldown_hours ?? null),
+  };
+  const env = envSlots();
+  return {
+    orgId,
+    overrides,
+    effective: resolveThresholds(overrides, {
+      consecFailures: null,
+      failureHours: null,
+      cooldownHours: null,
+    }),
+    envDefaults: env,
+    updatedAt: toIso(row?.updated_at ?? null),
+    updatedByUserId:
+      row?.updated_by_user_id == null ? null : Number(row.updated_by_user_id),
+  };
+}
+
+export async function setOrgDeliveryAlertThresholds(opts: {
+  orgId: number;
+  overrides: unknown;
+  userId: number | null;
+}): Promise<OrgDeliveryAlertThresholds> {
+  await ensureOrgThresholdsTable();
+  const slots = parseOverrideSlots(opts.overrides);
+  await db.execute(sql`
+    INSERT INTO webhook_delivery_alert_thresholds
+      (org_id, consec_failures, failure_hours, cooldown_hours,
+       updated_at, updated_by_user_id)
+    VALUES (${opts.orgId}, ${slots.consecFailures}, ${slots.failureHours},
+            ${slots.cooldownHours}, NOW(), ${opts.userId})
+    ON CONFLICT (org_id) DO UPDATE SET
+      consec_failures    = EXCLUDED.consec_failures,
+      failure_hours      = EXCLUDED.failure_hours,
+      cooldown_hours     = EXCLUDED.cooldown_hours,
+      updated_at         = NOW(),
+      updated_by_user_id = EXCLUDED.updated_by_user_id
+  `);
+  return getOrgDeliveryAlertThresholds(opts.orgId);
+}
+
+// ------------------------------------------------------------------
+// Per-subscription threshold overrides (Task #1289).
+// ------------------------------------------------------------------
+
+export async function setSubscriptionDeliveryAlertOverrides(opts: {
+  subscriptionId: number;
+  overrides: unknown;
+}): Promise<void> {
+  await ensureStateTable();
+  const slots = parseOverrideSlots(opts.overrides);
+  await db.execute(sql`
+    INSERT INTO webhook_subscription_alert_state
+      (subscription_id, consec_failures_override, failure_hours_override,
+       cooldown_hours_override, updated_at)
+    VALUES (${opts.subscriptionId}, ${slots.consecFailures},
+            ${slots.failureHours}, ${slots.cooldownHours}, NOW())
+    ON CONFLICT (subscription_id) DO UPDATE SET
+      consec_failures_override = EXCLUDED.consec_failures_override,
+      failure_hours_override   = EXCLUDED.failure_hours_override,
+      cooldown_hours_override  = EXCLUDED.cooldown_hours_override,
+      updated_at               = NOW()
+  `);
 }
 
 const MAX_SNOOZE_HOURS = 24 * 30;
@@ -346,16 +627,32 @@ export async function evaluateDeliveryFailureAlert(opts: {
   now?: Date;
 }): Promise<DeliveryEvaluationResult> {
   const now = opts.now ?? new Date();
-  const consecThreshold = readConsecFailures();
-  const failureHours = readFailureHours();
-  const cooldownMs = readCooldownMs();
+  await ensureStateTable();
+  // Task #1289 — resolve thresholds with the *most specific wins*
+  // chain: per-subscription override > per-org override > env default.
+  // We pull the row up-front so the per-sub override is honoured on
+  // the very same evaluation it's set, with no caching delay.
+  const [orgThresholds, stateRowsRes] = await Promise.all([
+    getOrgDeliveryAlertThresholds(opts.orgId),
+    db.execute(sql`
+      SELECT consec_failures_override, failure_hours_override,
+             cooldown_hours_override
+        FROM webhook_subscription_alert_state
+       WHERE subscription_id = ${opts.subscriptionId}
+    `),
+  ]);
+  const subRow = (stateRowsRes as unknown as { rows: StateRow[] }).rows[0];
+  const subOverrides = rowToOverrides(subRow);
+  const resolved = resolveThresholds(orgThresholds.overrides, subOverrides);
+  const consecThreshold = resolved.consecFailures;
+  const failureHours = resolved.failureHours;
+  const cooldownMs = resolved.cooldownHours * 60 * 60 * 1000;
   const thresholds = {
     consecFailures: consecThreshold,
     failureHours,
     cooldownMs,
   };
 
-  await ensureStateTable();
   const streak = await loadStreakForSubscription(
     opts.subscriptionId,
     consecThreshold,

@@ -126,6 +126,10 @@ import {
   listDeliveryFailureAlertStatesForOrg,
   snoozeDeliveryFailureAlert,
   unsnoozeDeliveryFailureAlert,
+  getOrgDeliveryAlertThresholds,
+  setOrgDeliveryAlertThresholds,
+  setSubscriptionDeliveryAlertOverrides,
+  THRESHOLD_LIMITS as DELIVERY_ALERT_THRESHOLD_LIMITS,
 } from "../services/public-api/delivery-failure-alerts";
 import {
   getApiReplicaUptime,
@@ -3666,6 +3670,114 @@ router.post(
     await unsnoozeDeliveryFailureAlert({ subscriptionId: subId });
     const state = await getDeliveryFailureAlertState(subId, orgId);
     return res.json({ state });
+  }
+);
+
+// ---------------------------------------------------------------------
+// Task #1289 — admin-tunable delivery-alert thresholds. Two surfaces:
+//   - org-level overrides (settings card on the Webhooks page)
+//   - per-subscription overrides (editor on each row's snooze popover)
+// Resolution chain in the evaluator is "most specific wins":
+//   sub override > org override > env default. NULL values fall through.
+// ---------------------------------------------------------------------
+
+const deliveryAlertThresholdsSchema = z.object({
+  consecFailures: z
+    .number()
+    .int()
+    .min(DELIVERY_ALERT_THRESHOLD_LIMITS.consecFailures.min)
+    .max(DELIVERY_ALERT_THRESHOLD_LIMITS.consecFailures.max)
+    .nullable()
+    .optional(),
+  failureHours: z
+    .number()
+    .int()
+    .min(DELIVERY_ALERT_THRESHOLD_LIMITS.failureHours.min)
+    .max(DELIVERY_ALERT_THRESHOLD_LIMITS.failureHours.max)
+    .nullable()
+    .optional(),
+  cooldownHours: z
+    .number()
+    .int()
+    .min(DELIVERY_ALERT_THRESHOLD_LIMITS.cooldownHours.min)
+    .max(DELIVERY_ALERT_THRESHOLD_LIMITS.cooldownHours.max)
+    .nullable()
+    .optional(),
+}).strict();
+
+router.get(
+  "/public-api/webhooks/delivery-alert-thresholds",
+  requireAuth,
+  requireRole("org_admin", "super_admin"),
+  async (req, res) => {
+    const orgId = orgIdOf(req);
+    if (!orgId) return res.status(400).json({ error: "org not identified" });
+    const thresholds = await getOrgDeliveryAlertThresholds(orgId);
+    return res.json({ thresholds, limits: DELIVERY_ALERT_THRESHOLD_LIMITS });
+  }
+);
+
+router.put(
+  "/public-api/webhooks/delivery-alert-thresholds",
+  requireAuth,
+  requireRole("org_admin", "super_admin"),
+  async (req, res) => {
+    const orgId = orgIdOf(req);
+    if (!orgId) return res.status(400).json({ error: "org not identified" });
+    const userId = userIdOf(req);
+    const parsed = deliveryAlertThresholdsSchema.safeParse(req.body ?? {});
+    if (!parsed.success) {
+      return res.status(400).json({
+        error: "invalid_thresholds",
+        details: parsed.error.flatten(),
+      });
+    }
+    try {
+      const thresholds = await setOrgDeliveryAlertThresholds({
+        orgId,
+        overrides: parsed.data,
+        userId: userId ?? null,
+      });
+      return res.json({ thresholds, limits: DELIVERY_ALERT_THRESHOLD_LIMITS });
+    } catch (e) {
+      return res.status(400).json({
+        error: e instanceof Error ? e.message : "failed to save thresholds",
+      });
+    }
+  }
+);
+
+router.put(
+  "/public-api/webhooks/:id/delivery-alert/thresholds",
+  requireAuth,
+  requireRole("org_admin", "super_admin", "branch_admin"),
+  async (req, res, next) => {
+    if (!/^\d+$/.test(String(req.params.id))) { next(); return; }
+    const orgId = orgIdOf(req);
+    if (!orgId) return res.status(400).json({ error: "org not identified" });
+    const scope = resolveRequestBranchScope(req);
+    const subId = Number(req.params.id);
+    const sub = await getSubscription(orgId, subId, scope);
+    if (!sub) return res.status(404).json({ error: "not_found" });
+    const parsed = deliveryAlertThresholdsSchema.safeParse(req.body ?? {});
+    if (!parsed.success) {
+      return res.status(400).json({
+        error: "invalid_thresholds",
+        details: parsed.error.flatten(),
+      });
+    }
+    try {
+      await setSubscriptionDeliveryAlertOverrides({
+        subscriptionId: subId,
+        overrides: parsed.data,
+      });
+      const state = await getDeliveryFailureAlertState(subId, orgId);
+      return res.json({ state });
+    } catch (e) {
+      return res.status(400).json({
+        error: e instanceof Error ? e.message : "failed to save overrides",
+      });
+    }
   }
 );
 
