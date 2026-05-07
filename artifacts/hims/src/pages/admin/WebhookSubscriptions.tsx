@@ -11665,6 +11665,106 @@ export default function WebhookSubscriptions() {
     return `${(ms / 1000).toFixed(2)} s`;
   };
 
+  // Task #516 — recent send rows from `webhook_purger_digest_log` so the
+  // 24h activity card can show "Last digest sent: <time> (<status>)" and
+  // distinguish "the digest hasn't gone out yet today" from "the digest
+  // went out and these are the same numbers". We pull the latest few
+  // rows and pick the most recent non-`send_failed` entry — that's the
+  // last actual send (sent / sent_partial / skipped_*); pure infra
+  // failures shouldn't be advertised as "last digest sent".
+  const purgerDigestLogQuery = useQuery<{
+    entries: Array<{
+      digestDate: string;
+      periodId: string;
+      status: string;
+      recipients: number;
+      sentAt: string;
+    }>;
+  }>({
+    queryKey: ["admin-webhook-purger-digest-log-latest"],
+    queryFn: () => jsonFetch("/admin/webhook-purger-digest-log?limit=5"),
+    enabled: isOrgAdmin,
+    refetchInterval: 60_000,
+  });
+
+  // Task #516 — digest schedule (hour/minute/timezone) for the hover
+  // tooltip on the "Last digest sent" line. Reuses the existing settings
+  // endpoint so the card and the admin schedule editor cannot disagree.
+  const purgerDigestSettingsQuery = useQuery<{
+    enabled: boolean;
+    frequency: "daily";
+    hourOfDay: number;
+    minuteOfHour: number;
+    timezone: string;
+  }>({
+    queryKey: ["admin-webhook-purger-digest-settings-schedule"],
+    queryFn: () => jsonFetch("/admin/webhook-purger-digest-settings"),
+    enabled: isOrgAdmin,
+  });
+
+  // Pick the most recent log row whose status reflects an actual send
+  // attempt that completed end-to-end (sent, sent_partial, or any of the
+  // intentional skipped_* outcomes). `send_failed` rows are skipped so
+  // an SMTP outage doesn't get advertised as "last digest sent".
+  const lastPurgerDigestEntry = useMemo(() => {
+    const entries = purgerDigestLogQuery.data?.entries ?? [];
+    return entries.find(e => e.status !== "send_failed") ?? null;
+  }, [purgerDigestLogQuery.data]);
+
+  // Compact "5 minutes ago" / "2 hours ago" / "Yesterday" formatter for
+  // the inline label. The full ISO timestamp is preserved in the hover
+  // tooltip so admins can grab it for incident notes.
+  const formatDigestRelative = (iso: string): string => {
+    const t = new Date(iso).getTime();
+    if (!Number.isFinite(t)) return iso;
+    const diffMs = Date.now() - t;
+    if (diffMs < 0) return "just now";
+    const sec = Math.floor(diffMs / 1000);
+    if (sec < 60) return `${sec}s ago`;
+    const min = Math.floor(sec / 60);
+    if (min < 60) return `${min} minute${min === 1 ? "" : "s"} ago`;
+    const hr = Math.floor(min / 60);
+    if (hr < 24) return `${hr} hour${hr === 1 ? "" : "s"} ago`;
+    const d = Math.floor(hr / 24);
+    if (d === 1) return "yesterday";
+    if (d < 30) return `${d} days ago`;
+    const mo = Math.floor(d / 30);
+    return `${mo} month${mo === 1 ? "" : "s"} ago`;
+  };
+
+  // Human label for each status — keeps the tooltip and the badge text
+  // in sync with the server-side `PurgerDigestStatus` union.
+  const purgerDigestStatusLabel = (status: string): string => {
+    switch (status) {
+      case "sent":
+        return "sent";
+      case "sent_partial":
+        return "sent (partial)";
+      case "skipped_email_disabled":
+        return "skipped — email disabled";
+      case "skipped_no_recipients":
+        return "skipped — no recipients";
+      case "skipped_already_sent":
+        return "skipped — already sent";
+      case "send_failed":
+        return "send failed";
+      default:
+        return status;
+    }
+  };
+
+  // Render-friendly schedule string for the tooltip, e.g.
+  // "Daily at 07:00 UTC". Matches the wording in the task spec so an
+  // admin reading the tooltip recognises the value from the settings
+  // editor.
+  const purgerDigestScheduleLabel = useMemo(() => {
+    const s = purgerDigestSettingsQuery.data;
+    if (!s) return null;
+    const hh = String(s.hourOfDay).padStart(2, "0");
+    const mm = String(s.minuteOfHour).padStart(2, "0");
+    return `Daily at ${hh}:${mm} ${s.timezone}`;
+  }, [purgerDigestSettingsQuery.data]);
+
   return (
     <div className="p-8 max-w-6xl space-y-6">
       <AdminSubNav />
@@ -11748,6 +11848,61 @@ export default function WebhookSubscriptions() {
               the previous 24&nbsp;hours. Use this to confirm a digest's
               numbers without re-running the calculation.
             </CardDescription>
+            {/*
+              Task #516 — "Last digest sent" line under the card
+              description so an admin can tell "the digest hasn't gone
+              out yet today" from "the digest went out and these are
+              the same numbers the email summarised". Hovering reveals
+              the full ISO timestamp and the configured digest schedule
+              (e.g. "Daily at 07:00 UTC"). Sourced from the existing
+              /admin/webhook-purger-digest-log endpoint — no new
+              backend.
+            */}
+            {purgerDigestLogQuery.isLoading ? (
+              <p
+                className="text-xs text-muted-foreground"
+                data-testid="text-purger-digest-last-sent-loading"
+              >
+                Loading last digest send…
+              </p>
+            ) : lastPurgerDigestEntry ? (
+              <p
+                className="text-xs text-muted-foreground"
+                data-testid="text-purger-digest-last-sent"
+                title={
+                  `Sent at ${lastPurgerDigestEntry.sentAt}` +
+                  (purgerDigestScheduleLabel
+                    ? ` • Schedule: ${purgerDigestScheduleLabel}`
+                    : "")
+                }
+              >
+                Last digest sent:{" "}
+                <span
+                  className="font-medium text-foreground"
+                  data-testid="text-purger-digest-last-sent-when"
+                >
+                  {formatDigestRelative(lastPurgerDigestEntry.sentAt)}
+                </span>{" "}
+                <span
+                  className="ml-1"
+                  data-testid="text-purger-digest-last-sent-status"
+                >
+                  ({purgerDigestStatusLabel(lastPurgerDigestEntry.status)})
+                </span>
+              </p>
+            ) : (
+              <p
+                className="text-xs text-muted-foreground"
+                data-testid="text-purger-digest-last-sent-none"
+                title={
+                  purgerDigestScheduleLabel
+                    ? `Schedule: ${purgerDigestScheduleLabel}`
+                    : undefined
+                }
+              >
+                Last digest sent: no digest has been sent yet.
+              </p>
+            )}
           </CardHeader>
           <CardContent>
             {purgerDigestActivityQuery.isLoading ? (
