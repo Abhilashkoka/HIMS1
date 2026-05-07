@@ -167,7 +167,9 @@ router.get(
           patientName: sql<
             string | null
           >`nullif(trim(concat(coalesce(${patientsTable.firstName}, ''), ' ', coalesce(${patientsTable.lastName}, ''))), '')`,
-          physioName: authUsersTable.fullName,
+          physioName: sql<
+            string | null
+          >`nullif(trim(coalesce(${authUsersTable.fullName}, ${authUsersTable.username}, '')), '')`,
         })
         .from(physioAppointmentsTable)
         .leftJoin(

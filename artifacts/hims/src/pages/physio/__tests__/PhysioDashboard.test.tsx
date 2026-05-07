@@ -146,7 +146,9 @@ beforeEach(() => {
         startTime: "10:30:00",
         lateByMinutes: 5,
         patientName: "John Other",
-        physioName: "Dr. Lee",
+        // Server-side join falls back to username when full_name is
+        // missing so the therapist column never collapses to a bare id.
+        physioName: "ortho-physio-2",
       }),
       appt({ id: 13, patientId: 503, physioId: 7, startTime: "11:00:00", lateByMinutes: null }),
       // `lateByMinutes === 0` is the "checked in inside grace window"
@@ -201,7 +203,7 @@ describe("Task #1125: <PhysioDashboard /> — late check-in roll-up", () => {
     const rowTwo = screen.getByTestId("row-physio-dashboard-late-12");
     expect(rowTwo.textContent).toContain("10:30");
     expect(rowTwo.textContent).toContain("John Other");
-    expect(rowTwo.textContent).toContain("Dr. Lee");
+    expect(rowTwo.textContent).toContain("ortho-physio-2");
     expect(rowTwo.textContent).toContain("#502");
     expect(rowTwo.textContent).toContain("#8");
     expect(rowTwo.textContent).toContain("+5m");
@@ -267,9 +269,13 @@ describe("Task #1139: <PhysioDashboard /> — late check-ins by therapist", () =
       range: { from: "2026-05-05", to: "2026-05-05" },
       trend: { from: "2026-04-22", to: "2026-05-05", byDay: [] },
       byTherapist: [
-        { physioId: 7, lateCount: 3, totalMinutes: 27 },
-        { physioId: 8, lateCount: 1, totalMinutes: 5 },
-        { physioId: null, lateCount: 1, totalMinutes: 2 },
+        // Full name available — render it as the primary label.
+        { physioId: 7, physioName: "Dr. Asha Patel", lateCount: 3, totalMinutes: 27 },
+        // No full_name on the user row, but the server-side
+        // COALESCE falls back to the username so the lead still
+        // sees a human-readable label instead of just "#8".
+        { physioId: 8, physioName: "ortho-physio-2", lateCount: 1, totalMinutes: 5 },
+        { physioId: null, physioName: null, lateCount: 1, totalMinutes: 2 },
       ],
     });
     render(<PhysioDashboard />);
@@ -283,11 +289,15 @@ describe("Task #1139: <PhysioDashboard /> — late check-ins by therapist", () =
     expect(rollup).toBeInTheDocument();
 
     const top = screen.getByTestId("row-physio-dashboard-late-by-therapist-7");
+    expect(top.textContent).toContain("Dr. Asha Patel");
     expect(top.textContent).toContain("#7");
     expect(top.textContent).toContain("3");
     expect(top.textContent).toContain("27m");
 
+    // Username fallback: when full_name is null/blank the server
+    // returns the username instead of leaving the row faceless.
     const second = screen.getByTestId("row-physio-dashboard-late-by-therapist-8");
+    expect(second.textContent).toContain("ortho-physio-2");
     expect(second.textContent).toContain("#8");
     expect(second.textContent).toContain("5m");
 

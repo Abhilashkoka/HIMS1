@@ -1569,7 +1569,26 @@ function LateByTherapistSection({
                     data-selected={isSelected ? "true" : "false"}
                   >
                     <td className="px-3 py-1.5">
-                      {r.physioId == null ? "Unassigned" : `#${r.physioId}`}
+                      {r.physioId == null ? (
+                        "Unassigned"
+                      ) : r.physioName ? (
+                        <div>
+                          <div
+                            data-testid={`text-physio-dashboard-late-by-therapist-name-${key}`}
+                          >
+                            {r.physioName}
+                          </div>
+                          <div className="text-xs text-muted-foreground">
+                            #{r.physioId}
+                          </div>
+                        </div>
+                      ) : (
+                        <span
+                          data-testid={`text-physio-dashboard-late-by-therapist-name-${key}`}
+                        >
+                          #{r.physioId}
+                        </span>
+                      )}
                     </td>
                     <td className="px-3 py-1.5 text-right font-mono">
                       {r.lateCount}

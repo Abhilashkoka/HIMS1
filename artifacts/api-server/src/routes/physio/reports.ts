@@ -599,15 +599,19 @@ router.get(
       const [byTherapistRes, byDayRes] = await Promise.all([
         db.execute(sql`
           SELECT
-            physio_id,
-            COUNT(*)::int             AS late_count,
-            SUM(late_by_minutes)::int AS total_minutes
+            physio_appointments.physio_id              AS physio_id,
+            NULLIF(TRIM(COALESCE(auth_users.full_name, auth_users.username, '')), '')
+                                                       AS physio_name,
+            COUNT(*)::int                              AS late_count,
+            SUM(late_by_minutes)::int                  AS total_minutes
           FROM physio_appointments
+          LEFT JOIN auth_users
+            ON auth_users.id = physio_appointments.physio_id
           WHERE org_id = ${org}
             AND late_by_minutes IS NOT NULL
             AND late_by_minutes > 0
             AND appointment_date BETWEEN ${from}::date AND ${to}::date${branchClause}
-          GROUP BY physio_id
+          GROUP BY physio_appointments.physio_id, auth_users.full_name, auth_users.username
           ORDER BY late_count DESC, total_minutes DESC NULLS LAST
           LIMIT 100
         `),
@@ -628,6 +632,10 @@ router.get(
 
       const byTherapist = rows<any>(byTherapistRes).map((r) => ({
         physioId: r.physio_id == null ? null : Number(r.physio_id),
+        physioName:
+          typeof r.physio_name === "string" && r.physio_name.trim() !== ""
+            ? r.physio_name
+            : null,
         lateCount: Number(r.late_count ?? 0),
         totalMinutes: Number(r.total_minutes ?? 0),
       }));

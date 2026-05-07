@@ -1266,6 +1266,7 @@ export interface PhysioReportAiWeekly {
  */
 export interface PhysioLateCheckinTherapistRow {
   physioId: number | null;
+  physioName?: string | null;
   lateCount: number;
   totalMinutes: number;
 }
