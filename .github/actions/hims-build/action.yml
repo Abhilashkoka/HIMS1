@@ -10,23 +10,88 @@ outputs:
   cache-hit:
     description: "true when the cached dist/ was restored, false when a fresh build ran"
     value: ${{ steps.cache-hims-build.outputs.cache-hit }}
+  cache-key-paths:
+    description: >
+      Newline-separated list of path patterns the cache key hashes. Callers
+      can use this to detect a stale key (cache miss with no keyed-input
+      change in the PR diff).
+    value: ${{ steps.cache-key-paths.outputs.paths }}
 
 runs:
   using: composite
   steps:
+    # ---------------------------------------------------------------------
+    # HIMS dist cache key inputs
+    # ---------------------------------------------------------------------
+    # Every path pattern below is hashed into the cache key. If `vite build`
+    # for HIMS starts depending on a NEW file (a new top-level config, a new
+    # sibling lib dir, a new env-var-driven build flag, …) you MUST add it
+    # here AND to the `cache-key-paths` step output below — otherwise the
+    # cache will keep hitting on stale output.
+    #
+    # Conversely, do NOT add patterns that don't affect the build output
+    # (docs, tests, e2e specs, lint configs, …) — that just causes
+    # unnecessary rebuilds and defeats the cache.
+    #
+    # Why each entry is here:
+    #   artifacts/hims/src/**           — TS/TSX/CSS source vite bundles
+    #   artifacts/hims/public/**        — static assets vite copies into dist/
+    #   artifacts/hims/index.html       — the HTML shell vite transforms
+    #   artifacts/hims/vite.config.ts   — build config (plugins, aliases, …)
+    #   artifacts/hims/tsconfig.json    — TS settings that affect emit
+    #   artifacts/hims/package.json     — declared deps + build scripts
+    #   artifacts/hims/scripts/check-*.mjs — budget/lint scripts run at build
+    #   tsconfig.base.json              — inherited strict TS defaults
+    #   lib/**/src/**                   — shared lib source HIMS imports
+    #   lib/**/package.json             — shared lib dep manifests
+    #   lib/**/tsconfig.json            — shared lib TS settings
+    #   pnpm-lock.yaml                  — resolved transitive deps
+    #   pnpm-workspace.yaml             — workspace + catalog pins
+    # ---------------------------------------------------------------------
     - name: Restore cached HIMS production bundle
       id: cache-hims-build
       uses: actions/cache@v4
       with:
         path: artifacts/hims/dist
-        # Keep this list in sync with every input that changes the output of
-        # `vite build` for HIMS: source, html shell, the static `public/`
-        # assets vite copies into `dist/public`, vite/tsconfig (incl. the
-        # inherited root `tsconfig.base.json`), package.json, the
-        # budget-check scripts, the shared libs HIMS imports, and the
-        # lockfiles. When any of those change the cache misses and we
-        # rebuild; otherwise we reuse the previous dist.
         key: hims-dist-${{ runner.os }}-${{ hashFiles('artifacts/hims/src/**', 'artifacts/hims/public/**', 'artifacts/hims/index.html', 'artifacts/hims/vite.config.ts', 'artifacts/hims/tsconfig.json', 'artifacts/hims/package.json', 'artifacts/hims/scripts/check-*.mjs', 'tsconfig.base.json', 'lib/**/src/**', 'lib/**/package.json', 'lib/**/tsconfig.json', 'pnpm-lock.yaml', 'pnpm-workspace.yaml') }}
+
+    - name: Log HIMS dist cache result
+      shell: bash
+      env:
+        CACHE_HIT: ${{ steps.cache-hims-build.outputs.cache-hit }}
+      run: |
+        if [ "$CACHE_HIT" = "true" ]; then
+          echo "::notice title=HIMS dist cache::HIT — reusing cached artifacts/hims/dist (skipping vite build)"
+        else
+          echo "::notice title=HIMS dist cache::MISS — rebuilding artifacts/hims/dist with vite build"
+        fi
+
+    # Expose the keyed input patterns so the calling workflow can detect a
+    # stale key (cache miss without any keyed input changing in the diff).
+    # Keep this list in sync with the `hashFiles(...)` call above.
+    - name: Expose cache-key path patterns
+      id: cache-key-paths
+      shell: bash
+      run: |
+        {
+          echo 'paths<<EOF'
+          cat <<'PATTERNS'
+        artifacts/hims/src/**
+        artifacts/hims/public/**
+        artifacts/hims/index.html
+        artifacts/hims/vite.config.ts
+        artifacts/hims/tsconfig.json
+        artifacts/hims/package.json
+        artifacts/hims/scripts/check-*.mjs
+        tsconfig.base.json
+        lib/**/src/**
+        lib/**/package.json
+        lib/**/tsconfig.json
+        pnpm-lock.yaml
+        pnpm-workspace.yaml
+        PATTERNS
+          echo 'EOF'
+        } >> "$GITHUB_OUTPUT"
 
     - name: Build HIMS production bundle
       if: steps.cache-hims-build.outputs.cache-hit != 'true'
