@@ -116,6 +116,15 @@ function ensureAlertColumns(): Promise<void> {
         ALTER TABLE webhook_purger_digest_settings
           ADD COLUMN IF NOT EXISTS alert_extra_recipients TEXT[] NOT NULL DEFAULT '{}'
       `);
+      // Task #512 — outbound webhook destinations (Slack incoming webhooks,
+      // PagerDuty/Opsgenie generic events, MS Teams connectors, etc.) so
+      // alert/recovery transitions page on-call instantly. Stored alongside
+      // the existing email recipient list; both fan-outs run on every
+      // healthy<->alerting transition.
+      await db.execute(sql`
+        ALTER TABLE webhook_purger_digest_settings
+          ADD COLUMN IF NOT EXISTS alert_webhook_urls TEXT[] NOT NULL DEFAULT '{}'
+      `);
     })().catch((err) => {
       alertColumnsReady = null;
       throw err;
@@ -161,6 +170,7 @@ export interface PurgerAlertSettings {
   stallMinutes: number;
   consecutiveFailures: number;
   extraRecipients: string[];
+  webhookUrls: string[];
 }
 
 interface AlertSettingsRow {
@@ -168,6 +178,7 @@ interface AlertSettingsRow {
   alert_stall_minutes: number;
   alert_consecutive_failures: number;
   alert_extra_recipients: string[] | null;
+  alert_webhook_urls: string[] | null;
 }
 
 function normalizeRecipients(input: unknown): string[] {
@@ -183,11 +194,45 @@ function normalizeRecipients(input: unknown): string[] {
   return [...out].sort();
 }
 
+/**
+ * Validate, dedupe, and normalize a list of webhook URLs. Only http/https
+ * URLs are accepted — Slack incoming webhooks, PagerDuty/Opsgenie REST
+ * endpoints, MS Teams connectors, and generic JSON sinks all fit. We
+ * preserve the URL casing because path segments are often case-sensitive
+ * (Slack tokens, PagerDuty integration keys), unlike email addresses.
+ */
+export function normalizeWebhookUrls(input: unknown): string[] {
+  if (!Array.isArray(input)) return [];
+  const out: string[] = [];
+  const seen = new Set<string>();
+  for (const v of input) {
+    if (typeof v !== "string") continue;
+    const trimmed = v.trim();
+    if (!trimmed) continue;
+    let parsed: URL;
+    try {
+      parsed = new URL(trimmed);
+    } catch {
+      throw new Error(`Invalid webhook URL: ${trimmed}`);
+    }
+    if (parsed.protocol !== "https:" && parsed.protocol !== "http:") {
+      throw new Error(
+        `Invalid webhook URL (only http/https supported): ${trimmed}`,
+      );
+    }
+    const canonical = parsed.toString();
+    if (seen.has(canonical)) continue;
+    seen.add(canonical);
+    out.push(canonical);
+  }
+  return out;
+}
+
 export async function getPurgerAlertSettings(): Promise<PurgerAlertSettings> {
   await ensureAlertColumns();
   const r = await db.execute(sql`
     SELECT alert_enabled, alert_stall_minutes, alert_consecutive_failures,
-           alert_extra_recipients
+           alert_extra_recipients, alert_webhook_urls
       FROM webhook_purger_digest_settings WHERE id = 1
   `);
   const row = r.rows[0] as unknown as AlertSettingsRow | undefined;
@@ -197,7 +242,18 @@ export async function getPurgerAlertSettings(): Promise<PurgerAlertSettings> {
       stallMinutes: DEFAULT_STALL_MINUTES,
       consecutiveFailures: DEFAULT_CONSECUTIVE_FAILURES,
       extraRecipients: [],
+      webhookUrls: [],
     };
+  }
+  // The webhook URL list was already validated on write, so we don't
+  // re-throw on bad rows; an admin can re-save the list to clean it up.
+  let webhookUrls: string[] = [];
+  try {
+    webhookUrls = normalizeWebhookUrls(row.alert_webhook_urls);
+  } catch {
+    webhookUrls = Array.isArray(row.alert_webhook_urls)
+      ? row.alert_webhook_urls.filter((v): v is string => typeof v === "string")
+      : [];
   }
   return {
     alertEnabled: !!row.alert_enabled,
@@ -207,6 +263,7 @@ export async function getPurgerAlertSettings(): Promise<PurgerAlertSettings> {
       Number(row.alert_consecutive_failures) || DEFAULT_CONSECUTIVE_FAILURES,
     ),
     extraRecipients: normalizeRecipients(row.alert_extra_recipients),
+    webhookUrls,
   };
 }
 
@@ -215,6 +272,7 @@ export interface PurgerAlertSettingsUpdate {
   stallMinutes?: number;
   consecutiveFailures?: number;
   extraRecipients?: string[];
+  webhookUrls?: string[];
 }
 
 export async function updatePurgerAlertSettings(
@@ -235,7 +293,15 @@ export async function updatePurgerAlertSettings(
       patch.extraRecipients !== undefined
         ? normalizeRecipients(patch.extraRecipients)
         : cur.extraRecipients,
+    webhookUrls:
+      patch.webhookUrls !== undefined
+        ? normalizeWebhookUrls(patch.webhookUrls)
+        : cur.webhookUrls,
   };
+
+  if (next.webhookUrls.length > 50) {
+    throw new Error("webhookUrls cannot exceed 50 entries");
+  }
 
   if (
     !Number.isInteger(next.stallMinutes) ||
@@ -258,6 +324,7 @@ export async function updatePurgerAlertSettings(
             alert_stall_minutes = $2,
             alert_consecutive_failures = $3,
             alert_extra_recipients = $4::text[],
+            alert_webhook_urls = $5::text[],
             updated_at = NOW()
       WHERE id = 1`,
     [
@@ -265,6 +332,7 @@ export async function updatePurgerAlertSettings(
       next.stallMinutes,
       next.consecutiveFailures,
       next.extraRecipients,
+      next.webhookUrls,
     ],
   );
   return await getPurgerAlertSettings();
@@ -546,6 +614,106 @@ export interface PurgerAlertTickResult {
   recoveriesSent: number;
   /** Number of purgers whose state transitioned this tick. */
   transitions: number;
+  /** Total alert webhook POSTs that succeeded (per-URL, per-purger). */
+  alertWebhooksSent?: number;
+  /** Total recovery webhook POSTs that succeeded. */
+  recoveryWebhooksSent?: number;
+}
+
+/** JSON payload posted to each configured webhook URL on transition. */
+export interface PurgerAlertWebhookPayload {
+  purger: PurgerType;
+  purgerLabel: string;
+  /** "stall" / "consecutive_failures" for alerts; "recovery" for recovery transitions. */
+  kind: "stall" | "consecutive_failures" | "recovery";
+  /** "alerting" or "healthy" — the new state being transitioned into. */
+  status: "alerting" | "healthy";
+  message: string;
+  /** ISO timestamp the new state began (i.e. the transition time). */
+  since: string;
+  dashboardUrl: string;
+  /** Identifier so admins can distinguish synthetic test posts from real alerts. */
+  test?: boolean;
+}
+
+const WEBHOOK_TIMEOUT_MS = 5_000;
+
+/**
+ * POST a small JSON payload to a single webhook URL. Errors and
+ * non-2xx responses count as failures; we log and keep going so one
+ * broken integration cannot block alerts to the rest. Times out
+ * aggressively because purger ticks run every minute and we don't
+ * want a hung Slack incident to cascade into a stuck scheduler.
+ */
+export async function postPurgerAlertWebhook(
+  url: string,
+  payload: PurgerAlertWebhookPayload,
+): Promise<boolean> {
+  const ctrl = new AbortController();
+  const timer = setTimeout(() => ctrl.abort(), WEBHOOK_TIMEOUT_MS);
+  try {
+    const res = await fetch(url, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        "User-Agent": "HIMS-PurgerAlerts/1.0",
+      },
+      body: JSON.stringify(payload),
+      signal: ctrl.signal,
+    });
+    return res.ok;
+  } catch {
+    return false;
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+async function sendToWebhooks(
+  urls: string[],
+  payload: PurgerAlertWebhookPayload,
+): Promise<{ sent: number; failed: number }> {
+  if (urls.length === 0) return { sent: 0, failed: 0 };
+  const results = await Promise.all(urls.map((u) => postPurgerAlertWebhook(u, payload)));
+  let sent = 0;
+  let failed = 0;
+  for (const ok of results) {
+    if (ok) sent += 1;
+    else failed += 1;
+  }
+  return { sent, failed };
+}
+
+function buildAlertPayload(
+  ev: PurgerEvaluationResult,
+  link: string,
+  since: Date,
+): PurgerAlertWebhookPayload {
+  return {
+    purger: ev.purgerType,
+    purgerLabel: PURGER_LABELS[ev.purgerType],
+    kind: ev.kind ?? "stall",
+    status: "alerting",
+    message: ev.message,
+    since: since.toISOString(),
+    dashboardUrl: link,
+  };
+}
+
+function buildRecoveryPayload(
+  purgerType: PurgerType,
+  link: string,
+  recoveredAt: Date,
+): PurgerAlertWebhookPayload {
+  return {
+    purger: purgerType,
+    purgerLabel: PURGER_LABELS[purgerType],
+    kind: "recovery",
+    status: "healthy",
+    message: `${PURGER_LABELS[purgerType]} has recovered — recorded a successful tick at ${recoveredAt.toISOString()}.`,
+    since: recoveredAt.toISOString(),
+    dashboardUrl: link,
+  };
 }
 
 async function loadHistoryFor(
@@ -831,54 +999,71 @@ export async function tickPurgerAlerts(
   }
 
   const recipients = await getPurgerDigestRecipients(settings.extraRecipients);
-  if (recipients.length === 0) {
-    // Do NOT commit the transition — once the admin adds recipients
-    // the next minute's tick will re-detect the transition and finally
-    // send the alert/recovery. Operationally this means an incident
-    // that occurred while no one was on the recipient list still gets
-    // notified the moment a recipient is configured.
+  const webhookUrls = settings.webhookUrls;
+  // Task #512 — webhook URLs are an alternative delivery channel, so
+  // we only short-circuit when *neither* channel is reachable.
+  if (recipients.length === 0 && webhookUrls.length === 0) {
+    // Do NOT commit the transition — once the admin adds recipients or
+    // a webhook URL the next minute's tick will re-detect the transition
+    // and finally deliver the alert/recovery.
     return {
       status: "skipped_no_recipients",
       evaluations,
       alertsSent: 0,
       recoveriesSent: 0,
       transitions: 0,
+      alertWebhooksSent: 0,
+      recoveryWebhooksSent: 0,
     };
   }
 
-  if (!isEmailConfigured()) {
-    // Same retry-on-config-fix semantics as the no_recipients branch:
-    // leave the persisted state alone so the alert/recovery is delivered
-    // as soon as SMTP is wired up.
+  const emailReady = recipients.length > 0 && isEmailConfigured();
+  // If the only delivery channel is email and SMTP is not configured,
+  // skip with the same retry-on-config-fix semantics. Webhook-only
+  // setups continue without email.
+  if (!emailReady && webhookUrls.length === 0) {
     return {
       status: "skipped_email_disabled",
       evaluations,
       alertsSent: 0,
       recoveriesSent: 0,
       transitions: 0,
+      alertWebhooksSent: 0,
+      recoveryWebhooksSent: 0,
     };
   }
 
   const link = buildWebhooksPageUrl();
   let alertsSent = 0;
   let recoveriesSent = 0;
+  let alertWebhooksSent = 0;
+  let recoveryWebhooksSent = 0;
   let anyFailed = false;
   let anySucceeded = false;
   let committedTransitions = 0;
 
   for (const ev of transitionsToAlert) {
-    const msg = renderPurgerAlertEmail(ev, link);
-    const r = await sendToRecipients(recipients, msg);
-    if (r.failed > 0) anyFailed = true;
-    if (r.sent > 0) anySucceeded = true;
-    alertsSent += r.sent;
-    if (r.sent > 0) {
-      // Only commit the state transition once at least one recipient
-      // received the alert. If every send failed (e.g. SMTP outage),
-      // we deliberately leave the persisted state alone so the next
-      // tick re-detects the transition and retries delivery — that
-      // way a transient mail outage cannot permanently swallow an
-      // incident notification.
+    let emailOk = 0;
+    let emailFailed = 0;
+    if (emailReady) {
+      const msg = renderPurgerAlertEmail(ev, link);
+      const r = await sendToRecipients(recipients, msg);
+      emailOk = r.sent;
+      emailFailed = r.failed;
+      alertsSent += r.sent;
+    }
+    const wh = await sendToWebhooks(webhookUrls, buildAlertPayload(ev, link, now));
+    alertWebhooksSent += wh.sent;
+    if (emailFailed > 0 || wh.failed > 0) anyFailed = true;
+    const delivered = emailOk + wh.sent;
+    if (delivered > 0) anySucceeded = true;
+    if (delivered > 0) {
+      // Only commit the state transition once *some* channel actually
+      // delivered the alert. If every send failed (e.g. SMTP outage AND
+      // every webhook timed out), we deliberately leave the persisted
+      // state alone so the next tick re-detects the transition and
+      // retries delivery — a transient outage can't permanently swallow
+      // an incident notification.
       await recordTransition(
         ev.purgerType,
         "alerting",
@@ -893,15 +1078,24 @@ export async function tickPurgerAlerts(
   }
 
   for (const ev of transitionsToRecovered) {
-    const msg = renderPurgerRecoveryEmail(ev.purgerType, link, now);
-    const r = await sendToRecipients(recipients, msg);
-    if (r.failed > 0) anyFailed = true;
-    if (r.sent > 0) anySucceeded = true;
-    recoveriesSent += r.sent;
-    if (r.sent > 0) {
-      // Same retry-on-total-failure semantics as the alerting branch:
-      // only flip back to healthy after at least one recovery email
-      // has actually gone out.
+    let emailOk = 0;
+    let emailFailed = 0;
+    if (emailReady) {
+      const msg = renderPurgerRecoveryEmail(ev.purgerType, link, now);
+      const r = await sendToRecipients(recipients, msg);
+      emailOk = r.sent;
+      emailFailed = r.failed;
+      recoveriesSent += r.sent;
+    }
+    const wh = await sendToWebhooks(
+      webhookUrls,
+      buildRecoveryPayload(ev.purgerType, link, now),
+    );
+    recoveryWebhooksSent += wh.sent;
+    if (emailFailed > 0 || wh.failed > 0) anyFailed = true;
+    const delivered = emailOk + wh.sent;
+    if (delivered > 0) anySucceeded = true;
+    if (delivered > 0) {
       await recordTransition(
         ev.purgerType,
         "healthy",
@@ -915,10 +1109,12 @@ export async function tickPurgerAlerts(
     }
   }
 
+  const totalAlerts = alertsSent + alertWebhooksSent;
+  const totalRecoveries = recoveriesSent + recoveryWebhooksSent;
   let status: PurgerAlertTickStatus;
   if (!anySucceeded && anyFailed) status = "send_failed";
-  else if (alertsSent > 0 && recoveriesSent > 0) status = "alerts_and_recoveries";
-  else if (alertsSent > 0) status = "alerts_sent";
+  else if (totalAlerts > 0 && totalRecoveries > 0) status = "alerts_and_recoveries";
+  else if (totalAlerts > 0) status = "alerts_sent";
   else status = "recoveries_sent";
 
   return {
@@ -927,18 +1123,26 @@ export async function tickPurgerAlerts(
     alertsSent,
     recoveriesSent,
     transitions: committedTransitions,
+    alertWebhooksSent,
+    recoveryWebhooksSent,
   };
 }
 
 export interface PurgerAlertTestResult {
   status: "sent" | "skipped_no_recipients" | "skipped_email_disabled" | "send_failed";
   recipientCount: number;
+  /** How many of the configured webhook URLs received the test payload OK. */
+  webhookCount?: number;
+  /** Total configured webhook URLs the test fanned out to. */
+  webhookConfigured?: number;
 }
 
 /**
  * Send a synthetic test alert for the given purger type so admins can
  * verify the wiring without waiting for a real stall. Does NOT change
- * the persisted alert state — purely a delivery test.
+ * the persisted alert state — purely a delivery test. Task #512: the
+ * test fans out to email recipients AND configured webhook URLs so a
+ * single button exercises both delivery paths.
  */
 export async function runPurgerAlertTest(
   purgerType: PurgerType = "delivery_body",
@@ -947,11 +1151,23 @@ export async function runPurgerAlertTest(
   await ensureAlertColumns();
   const settings = await getPurgerAlertSettings();
   const recipients = await getPurgerDigestRecipients(settings.extraRecipients);
-  if (recipients.length === 0) {
-    return { status: "skipped_no_recipients", recipientCount: 0 };
+  const webhookUrls = settings.webhookUrls;
+  if (recipients.length === 0 && webhookUrls.length === 0) {
+    return {
+      status: "skipped_no_recipients",
+      recipientCount: 0,
+      webhookCount: 0,
+      webhookConfigured: 0,
+    };
   }
-  if (!isEmailConfigured()) {
-    return { status: "skipped_email_disabled", recipientCount: recipients.length };
+  const emailReady = recipients.length > 0 && isEmailConfigured();
+  if (!emailReady && webhookUrls.length === 0) {
+    return {
+      status: "skipped_email_disabled",
+      recipientCount: recipients.length,
+      webhookCount: 0,
+      webhookConfigured: 0,
+    };
   }
   const fakeEval: PurgerEvaluationResult = {
     purgerType,
@@ -963,10 +1179,35 @@ export async function runPurgerAlertTest(
     consecutiveFailureCount: settings.consecutiveFailures,
   };
   const link = buildWebhooksPageUrl();
-  const msg = renderPurgerAlertEmail(fakeEval, link);
-  const r = await sendToRecipients(recipients, msg);
-  if (r.sent === 0) {
-    return { status: "send_failed", recipientCount: recipients.length };
+
+  let emailSent = 0;
+  if (emailReady) {
+    const msg = renderPurgerAlertEmail(fakeEval, link);
+    const r = await sendToRecipients(recipients, msg);
+    emailSent = r.sent;
   }
-  return { status: "sent", recipientCount: r.sent };
+
+  const payload: PurgerAlertWebhookPayload = {
+    ...buildAlertPayload(fakeEval, link, now),
+    test: true,
+  };
+  const wh = await sendToWebhooks(webhookUrls, payload);
+
+  const totalDelivered = emailSent + wh.sent;
+  const totalAttempted =
+    (emailReady ? recipients.length : 0) + webhookUrls.length;
+  if (totalDelivered === 0 && totalAttempted > 0) {
+    return {
+      status: "send_failed",
+      recipientCount: recipients.length,
+      webhookCount: 0,
+      webhookConfigured: webhookUrls.length,
+    };
+  }
+  return {
+    status: "sent",
+    recipientCount: emailSent,
+    webhookCount: wh.sent,
+    webhookConfigured: webhookUrls.length,
+  };
 }

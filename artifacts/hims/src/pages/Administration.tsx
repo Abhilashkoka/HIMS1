@@ -1969,6 +1969,8 @@ interface PurgerAlertSettingsResponse {
   stallMinutes: number;
   consecutiveFailures: number;
   extraRecipients: string[];
+  /** Task #512 — outbound webhook URLs alerts/recoveries POST to. */
+  webhookUrls: string[];
   smtpConfigured: boolean;
   state: PurgerAlertStateRow[];
   stallCountAlert: StallCountAlertDTO;
@@ -2002,12 +2004,21 @@ function PurgerAlertTab() {
   const [form, setForm] = useState<Partial<PurgerAlertSettingsResponse>>({});
   const [recipientsText, setRecipientsText] = useState<string>("");
   const [recipientsTouched, setRecipientsTouched] = useState(false);
+  // Task #512 — webhook URLs textarea, sibling to the recipients
+  // textarea. Stored as newline-separated text so each URL stays on its
+  // own line and doesn't conflict with `,` or `;` in query strings.
+  const [webhooksText, setWebhooksText] = useState<string>("");
+  const [webhooksTouched, setWebhooksTouched] = useState(false);
+  const [webhooksError, setWebhooksError] = useState<string | null>(null);
 
   useEffect(() => {
     if (data) {
       setForm({});
       setRecipientsText((data.extraRecipients ?? []).join(", "));
       setRecipientsTouched(false);
+      setWebhooksText((data.webhookUrls ?? []).join("\n"));
+      setWebhooksTouched(false);
+      setWebhooksError(null);
     }
   }, [data]);
 
@@ -2030,6 +2041,7 @@ function PurgerAlertTab() {
       qc.invalidateQueries({ queryKey: ["admin-purger-alert-settings"] });
       setForm({});
       setRecipientsTouched(false);
+      setWebhooksTouched(false);
       toast({ title: "Saved", description: "Purger alert settings updated." });
     },
     onError: (e: Error) => toast({ title: "Error", description: e.message, variant: "destructive" }),
@@ -2043,17 +2055,27 @@ function PurgerAlertTab() {
         body: JSON.stringify({ purgerType }),
       });
       if (!r.ok) throw new Error((await r.json().catch(() => ({}))).error || "Send failed");
-      return r.json() as Promise<{ status: string; recipientCount: number }>;
+      return r.json() as Promise<{
+        status: string;
+        recipientCount: number;
+        webhookCount?: number;
+        webhookConfigured?: number;
+      }>;
     },
     onSuccess: (r) => {
       let title = "Test alert not sent";
       let desc = `Status: ${r.status.replace(/^skipped_/, "").replace(/_/g, " ")}.`;
       if (r.status === "sent") {
         title = "Test alert sent";
-        desc = `Delivered to ${r.recipientCount} recipient(s).`;
+        const webhookConfigured = r.webhookConfigured ?? 0;
+        const parts = [`Delivered to ${r.recipientCount} email recipient(s)`];
+        if (webhookConfigured > 0) {
+          parts.push(`${r.webhookCount ?? 0}/${webhookConfigured} webhook URL(s) reached`);
+        }
+        desc = `${parts.join("; ")}.`;
       } else if (r.status === "send_failed") {
         title = "Test alert failed";
-        desc = "All sends failed. Check SMTP configuration and server logs.";
+        desc = "All deliveries failed. Check SMTP / webhook destinations and server logs.";
       }
       toast({
         title,
@@ -2083,10 +2105,51 @@ function PurgerAlertTab() {
   const parseRecipients = (text: string): string[] =>
     text.split(/[\n,;]+/).map(s => s.trim()).filter(Boolean);
 
+  // Task #512 — webhook URLs are newline-separated so query strings with
+  // commas/semicolons in them remain intact. Validates http/https client-
+  // side too so admins get instant feedback before saving.
+  const parseWebhookUrls = (
+    text: string,
+  ): { urls: string[]; error: string | null } => {
+    const urls: string[] = [];
+    for (const raw of text.split(/[\n]+/)) {
+      const trimmed = raw.trim();
+      if (!trimmed) continue;
+      let parsed: URL;
+      try {
+        parsed = new URL(trimmed);
+      } catch {
+        return { urls: [], error: `Invalid URL: ${trimmed}` };
+      }
+      if (parsed.protocol !== "https:" && parsed.protocol !== "http:") {
+        return {
+          urls: [],
+          error: `Only http/https URLs are allowed: ${trimmed}`,
+        };
+      }
+      urls.push(parsed.toString());
+    }
+    return { urls, error: null };
+  };
+
   const handleSave = () => {
     const patch: Partial<PurgerAlertSettingsResponse> = { ...form };
     if (recipientsTouched) {
       patch.extraRecipients = parseRecipients(recipientsText);
+    }
+    if (webhooksTouched) {
+      const { urls, error: parseErr } = parseWebhookUrls(webhooksText);
+      if (parseErr) {
+        setWebhooksError(parseErr);
+        toast({
+          title: "Invalid webhook URL",
+          description: parseErr,
+          variant: "destructive",
+        });
+        return;
+      }
+      setWebhooksError(null);
+      patch.webhookUrls = urls;
     }
     if (Object.keys(patch).length === 0) {
       toast({ title: "No changes", description: "Nothing to save." });
@@ -2111,7 +2174,7 @@ function PurgerAlertTab() {
       <CardHeader>
         <CardTitle>Purger Stall Alerts</CardTitle>
         <CardDescription>
-          Sends a near-real-time email when a webhook purger stops succeeding for too long, or when several ticks in a row fail. A "recovered" email follows once the purger ticks successfully again. Closes the gap between failures and the next daily digest.
+          Sends a near-real-time email and/or webhook (Slack, PagerDuty, Opsgenie, MS Teams, generic JSON sink) when a webhook purger stops succeeding for too long, or when several ticks in a row fail. A "recovered" notification follows once the purger ticks successfully again. Closes the gap between failures and the next daily digest.
         </CardDescription>
       </CardHeader>
       <CardContent className="space-y-6">
@@ -2120,7 +2183,7 @@ function PurgerAlertTab() {
             <AlertTriangle className="h-4 w-4 mt-0.5 flex-shrink-0" />
             <div>
               <div className="font-medium">SMTP is not configured.</div>
-              <div className="text-xs mt-0.5">Alerts will only be delivered once SMTP is set on the server.</div>
+              <div className="text-xs mt-0.5">Email alerts will only be delivered once SMTP is set on the server. Webhook URLs (Slack, PagerDuty, MS Teams, etc.) still work without SMTP.</div>
             </div>
           </div>
         )}
@@ -2174,6 +2237,29 @@ function PurgerAlertTab() {
           </p>
         </div>
 
+        <div className="space-y-2">
+          <Label>Webhook URLs</Label>
+          <Textarea
+            value={webhooksText}
+            onChange={(e) => {
+              setWebhooksText(e.target.value);
+              setWebhooksTouched(true);
+              setWebhooksError(null);
+            }}
+            placeholder={"https://hooks.slack.com/services/T000/B000/xxxx\nhttps://events.pagerduty.com/integration/<key>/enqueue"}
+            rows={3}
+            data-testid="textarea-purger-alert-webhook-urls"
+          />
+          <p className="text-xs text-muted-foreground">
+            One URL per line. Each transition (alert / recovery) POSTs a small JSON payload (<code>purger</code>, <code>kind</code>, <code>message</code>, <code>since</code>, <code>dashboardUrl</code>) so Slack incoming webhooks, PagerDuty/Opsgenie events, MS Teams connectors, or any generic JSON sink can page on-call.
+          </p>
+          {webhooksError && (
+            <p className="text-xs text-destructive" data-testid="text-purger-alert-webhook-error">
+              {webhooksError}
+            </p>
+          )}
+        </div>
+
         <div className="rounded-md border">
           <div className="border-b px-3 py-2 text-xs uppercase tracking-wide text-muted-foreground bg-muted/30">Current status</div>
           <table className="w-full text-sm" data-testid="table-purger-alert-state">
@@ -2206,7 +2292,7 @@ function PurgerAlertTab() {
         <div className="flex flex-wrap gap-2 pt-2">
           <Button
             onClick={handleSave}
-            disabled={save.isPending || (Object.keys(form).length === 0 && !recipientsTouched)}
+            disabled={save.isPending || (Object.keys(form).length === 0 && !recipientsTouched && !webhooksTouched)}
             data-testid="button-save-purger-alert"
           >
             {save.isPending ? "Saving..." : "Save settings"}

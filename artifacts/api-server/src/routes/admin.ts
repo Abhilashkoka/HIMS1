@@ -1184,6 +1184,14 @@ const purgerAlertUpdateSchema = z.object({
   // full daily digest. The role-derived recipients (org/super admins
   // + finance leads) are always included in addition to these.
   extraRecipients: z.array(z.string().email().max(254)).max(50).optional(),
+  // Task #512 — outbound webhook URLs (Slack incoming webhooks,
+  // PagerDuty/Opsgenie generic events, MS Teams connectors, generic
+  // JSON sinks). Validated as http/https URLs and capped to keep the
+  // alert tick fan-out bounded.
+  webhookUrls: z
+    .array(z.string().url().max(2048).regex(/^https?:\/\//i))
+    .max(50)
+    .optional(),
 }).strict();
 
 router.patch("/admin/webhook-purger-alert-settings", ...adminOnly, async (req, res) => {
