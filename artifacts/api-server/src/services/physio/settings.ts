@@ -1,5 +1,5 @@
-import { db } from "@workspace/db";
-import { sql } from "drizzle-orm";
+import { db, orgSettingsTable } from "@workspace/db";
+import { eq, sql } from "drizzle-orm";
 import { ensurePhysioTables } from "./bootstrap";
 
 /**
@@ -253,42 +253,48 @@ const DEFAULTS: PhysioSettings = {
   physioAiAnalyticsEnabled: true,
 };
 
-interface RawRow {
-  physio_module_enabled: boolean | null;
-  physio_enabled_branches: unknown;
-  physio_enabled_at: Date | string | null;
-  physio_disabled_at: Date | string | null;
-  physio_enabled_by: number | null;
-  physio_ipd_integration: boolean | null;
-  physio_hep_portal_enabled: boolean | null;
-  physio_tele_physio_enabled: boolean | null;
-  physio_ai_master_enabled: boolean | null;
-  physio_ai_assessment_tools_enabled: boolean | null;
-  physio_ai_treatment_plan_enabled: boolean | null;
-  physio_ai_soap_enabled: boolean | null;
-  physio_ai_trajectory_enabled: boolean | null;
-  physio_ai_ipd_protocol_enabled: boolean | null;
-  physio_ai_phase_advance_enabled: boolean | null;
-  physio_ai_no_show_enabled: boolean | null;
-  physio_ai_hep_compliance_enabled: boolean | null;
-  physio_ai_outcome_interpret_enabled: boolean | null;
-  physio_ai_discharge_enabled: boolean | null;
-  physio_ai_recovery_timeline_enabled: boolean | null;
-  physio_ai_hep_suggest_enabled: boolean | null;
-  physio_ai_movement_video_enabled: boolean | null;
-  physio_ai_translate_enabled: boolean | null;
-  physio_ai_surgeon_alert_enabled: boolean | null;
-  physio_ai_analytics_enabled: boolean | null;
-  physio_billing_rates: unknown;
-  physio_billing_gst_rate: string | number | null;
-  physio_default_session_minutes: number | null;
-  physio_grace_period_minutes: number | null;
-  physio_late_arrival_notify_enabled: boolean | null;
-  physio_progress_review_weeks: number | null;
-  physio_session_recording_enabled: boolean | null;
-  physio_outcome_score_config: unknown;
-  physio_notification_templates: unknown;
-}
+/**
+ * Shape of the row returned by the typed SELECT below. Sourced from
+ * `orgSettingsTable` so the typechecker catches any future column
+ * rename — no hand-typed `physio_*` strings live in this module
+ * outside the schema declaration in `lib/db/src/schema/auth.ts`.
+ */
+type RawRow = {
+  physioModuleEnabled: boolean | null;
+  physioEnabledBranches: unknown;
+  physioEnabledAt: Date | string | null;
+  physioDisabledAt: Date | string | null;
+  physioEnabledBy: number | null;
+  physioIpdIntegration: boolean | null;
+  physioHepPortalEnabled: boolean | null;
+  physioTelePhysioEnabled: boolean | null;
+  physioAiMasterEnabled: boolean | null;
+  physioAiAssessmentToolsEnabled: boolean | null;
+  physioAiTreatmentPlanEnabled: boolean | null;
+  physioAiSoapEnabled: boolean | null;
+  physioAiTrajectoryEnabled: boolean | null;
+  physioAiIpdProtocolEnabled: boolean | null;
+  physioAiPhaseAdvanceEnabled: boolean | null;
+  physioAiNoShowEnabled: boolean | null;
+  physioAiHepComplianceEnabled: boolean | null;
+  physioAiOutcomeInterpretEnabled: boolean | null;
+  physioAiDischargeEnabled: boolean | null;
+  physioAiRecoveryTimelineEnabled: boolean | null;
+  physioAiHepSuggestEnabled: boolean | null;
+  physioAiMovementVideoEnabled: boolean | null;
+  physioAiTranslateEnabled: boolean | null;
+  physioAiSurgeonAlertEnabled: boolean | null;
+  physioAiAnalyticsEnabled: boolean | null;
+  physioBillingRates: unknown;
+  physioBillingGstRate: string | number | null;
+  physioDefaultSessionMinutes: number | null;
+  physioGracePeriodMinutes: number | null;
+  physioLateArrivalNotifyEnabled: boolean | null;
+  physioProgressReviewWeeks: number | null;
+  physioSessionRecordingEnabled: boolean | null;
+  physioOutcomeScoreConfig: unknown;
+  physioNotificationTemplates: unknown;
+};
 
 const NOTIFICATION_CHANNELS: PhysioNotificationChannel[] = ["sms", "email", "whatsapp"];
 
@@ -360,120 +366,153 @@ function rowToBillingRates(raw: unknown): PhysioBillingRates {
 
 function rowToSettings(row: RawRow | undefined): PhysioSettings {
   if (!row) return { ...DEFAULTS };
-  const branches = Array.isArray(row.physio_enabled_branches)
-    ? (row.physio_enabled_branches.filter((v) => typeof v === "number") as number[])
+  const branches = Array.isArray(row.physioEnabledBranches)
+    ? (row.physioEnabledBranches.filter((v) => typeof v === "number") as number[])
     : [];
   const toIso = (v: Date | string | null): string | null =>
     v == null ? null : v instanceof Date ? v.toISOString() : String(v);
   const b = (v: boolean | null, def: boolean) => (v == null ? def : v);
   return {
-    physioModuleEnabled: b(row.physio_module_enabled, DEFAULTS.physioModuleEnabled),
+    physioModuleEnabled: b(row.physioModuleEnabled, DEFAULTS.physioModuleEnabled),
     physioEnabledBranches: branches,
-    physioEnabledAt: toIso(row.physio_enabled_at),
-    physioDisabledAt: toIso(row.physio_disabled_at),
-    physioEnabledBy: row.physio_enabled_by,
-    physioIpdIntegration: b(row.physio_ipd_integration, DEFAULTS.physioIpdIntegration),
-    physioHepPortalEnabled: b(row.physio_hep_portal_enabled, DEFAULTS.physioHepPortalEnabled),
-    physioTelePhysioEnabled: b(row.physio_tele_physio_enabled, DEFAULTS.physioTelePhysioEnabled),
-    physioAiMasterEnabled: b(row.physio_ai_master_enabled, DEFAULTS.physioAiMasterEnabled),
-    physioAiAssessmentToolsEnabled: b(row.physio_ai_assessment_tools_enabled, DEFAULTS.physioAiAssessmentToolsEnabled),
-    physioAiTreatmentPlanEnabled: b(row.physio_ai_treatment_plan_enabled, DEFAULTS.physioAiTreatmentPlanEnabled),
-    physioAiSoapEnabled: b(row.physio_ai_soap_enabled, DEFAULTS.physioAiSoapEnabled),
-    physioAiTrajectoryEnabled: b(row.physio_ai_trajectory_enabled, DEFAULTS.physioAiTrajectoryEnabled),
-    physioAiIpdProtocolEnabled: b(row.physio_ai_ipd_protocol_enabled, DEFAULTS.physioAiIpdProtocolEnabled),
-    physioAiPhaseAdvanceEnabled: b(row.physio_ai_phase_advance_enabled, DEFAULTS.physioAiPhaseAdvanceEnabled),
-    physioAiNoShowEnabled: b(row.physio_ai_no_show_enabled, DEFAULTS.physioAiNoShowEnabled),
-    physioAiHepComplianceEnabled: b(row.physio_ai_hep_compliance_enabled, DEFAULTS.physioAiHepComplianceEnabled),
-    physioAiOutcomeInterpretEnabled: b(row.physio_ai_outcome_interpret_enabled, DEFAULTS.physioAiOutcomeInterpretEnabled),
-    physioAiDischargeEnabled: b(row.physio_ai_discharge_enabled, DEFAULTS.physioAiDischargeEnabled),
-    physioAiRecoveryTimelineEnabled: b(row.physio_ai_recovery_timeline_enabled, DEFAULTS.physioAiRecoveryTimelineEnabled),
-    physioAiHepSuggestEnabled: b(row.physio_ai_hep_suggest_enabled, DEFAULTS.physioAiHepSuggestEnabled),
-    physioAiMovementVideoEnabled: b(row.physio_ai_movement_video_enabled, DEFAULTS.physioAiMovementVideoEnabled),
-    physioAiTranslateEnabled: b(row.physio_ai_translate_enabled, DEFAULTS.physioAiTranslateEnabled),
-    physioAiSurgeonAlertEnabled: b(row.physio_ai_surgeon_alert_enabled, DEFAULTS.physioAiSurgeonAlertEnabled),
-    physioAiAnalyticsEnabled: b(row.physio_ai_analytics_enabled, DEFAULTS.physioAiAnalyticsEnabled),
-    physioBillingRates: rowToBillingRates(row.physio_billing_rates),
+    physioEnabledAt: toIso(row.physioEnabledAt),
+    physioDisabledAt: toIso(row.physioDisabledAt),
+    physioEnabledBy: row.physioEnabledBy,
+    physioIpdIntegration: b(row.physioIpdIntegration, DEFAULTS.physioIpdIntegration),
+    physioHepPortalEnabled: b(row.physioHepPortalEnabled, DEFAULTS.physioHepPortalEnabled),
+    physioTelePhysioEnabled: b(row.physioTelePhysioEnabled, DEFAULTS.physioTelePhysioEnabled),
+    physioAiMasterEnabled: b(row.physioAiMasterEnabled, DEFAULTS.physioAiMasterEnabled),
+    physioAiAssessmentToolsEnabled: b(row.physioAiAssessmentToolsEnabled, DEFAULTS.physioAiAssessmentToolsEnabled),
+    physioAiTreatmentPlanEnabled: b(row.physioAiTreatmentPlanEnabled, DEFAULTS.physioAiTreatmentPlanEnabled),
+    physioAiSoapEnabled: b(row.physioAiSoapEnabled, DEFAULTS.physioAiSoapEnabled),
+    physioAiTrajectoryEnabled: b(row.physioAiTrajectoryEnabled, DEFAULTS.physioAiTrajectoryEnabled),
+    physioAiIpdProtocolEnabled: b(row.physioAiIpdProtocolEnabled, DEFAULTS.physioAiIpdProtocolEnabled),
+    physioAiPhaseAdvanceEnabled: b(row.physioAiPhaseAdvanceEnabled, DEFAULTS.physioAiPhaseAdvanceEnabled),
+    physioAiNoShowEnabled: b(row.physioAiNoShowEnabled, DEFAULTS.physioAiNoShowEnabled),
+    physioAiHepComplianceEnabled: b(row.physioAiHepComplianceEnabled, DEFAULTS.physioAiHepComplianceEnabled),
+    physioAiOutcomeInterpretEnabled: b(row.physioAiOutcomeInterpretEnabled, DEFAULTS.physioAiOutcomeInterpretEnabled),
+    physioAiDischargeEnabled: b(row.physioAiDischargeEnabled, DEFAULTS.physioAiDischargeEnabled),
+    physioAiRecoveryTimelineEnabled: b(row.physioAiRecoveryTimelineEnabled, DEFAULTS.physioAiRecoveryTimelineEnabled),
+    physioAiHepSuggestEnabled: b(row.physioAiHepSuggestEnabled, DEFAULTS.physioAiHepSuggestEnabled),
+    physioAiMovementVideoEnabled: b(row.physioAiMovementVideoEnabled, DEFAULTS.physioAiMovementVideoEnabled),
+    physioAiTranslateEnabled: b(row.physioAiTranslateEnabled, DEFAULTS.physioAiTranslateEnabled),
+    physioAiSurgeonAlertEnabled: b(row.physioAiSurgeonAlertEnabled, DEFAULTS.physioAiSurgeonAlertEnabled),
+    physioAiAnalyticsEnabled: b(row.physioAiAnalyticsEnabled, DEFAULTS.physioAiAnalyticsEnabled),
+    physioBillingRates: rowToBillingRates(row.physioBillingRates),
     physioBillingGstRate: (() => {
-      const raw = row.physio_billing_gst_rate;
+      const raw = row.physioBillingGstRate;
       const n = typeof raw === "string" ? Number(raw) : typeof raw === "number" ? raw : NaN;
       return Number.isFinite(n) && n >= 0 ? n : DEFAULTS.physioBillingGstRate;
     })(),
     physioDefaultSessionMinutes: (() => {
-      const v = row.physio_default_session_minutes;
+      const v = row.physioDefaultSessionMinutes;
       return typeof v === "number" && Number.isFinite(v) && v > 0
         ? v
         : DEFAULTS.physioDefaultSessionMinutes;
     })(),
     physioGracePeriodMinutes: (() => {
-      const v = row.physio_grace_period_minutes;
+      const v = row.physioGracePeriodMinutes;
       return typeof v === "number" && Number.isFinite(v) && v >= 0
         ? v
         : DEFAULTS.physioGracePeriodMinutes;
     })(),
     physioLateArrivalNotifyEnabled: b(
-      row.physio_late_arrival_notify_enabled,
+      row.physioLateArrivalNotifyEnabled,
       DEFAULTS.physioLateArrivalNotifyEnabled,
     ),
     physioProgressReviewWeeks: (() => {
-      const v = row.physio_progress_review_weeks;
+      const v = row.physioProgressReviewWeeks;
       return typeof v === "number" && Number.isFinite(v) && v > 0
         ? v
         : DEFAULTS.physioProgressReviewWeeks;
     })(),
     physioSessionRecordingEnabled: b(
-      row.physio_session_recording_enabled,
+      row.physioSessionRecordingEnabled,
       DEFAULTS.physioSessionRecordingEnabled,
     ),
-    physioOutcomeScoreConfig: rowToOutcomeScoreConfig(row.physio_outcome_score_config),
-    physioNotificationTemplates: rowToNotificationTemplates(row.physio_notification_templates),
+    physioOutcomeScoreConfig: rowToOutcomeScoreConfig(row.physioOutcomeScoreConfig),
+    physioNotificationTemplates: rowToNotificationTemplates(row.physioNotificationTemplates),
   };
 }
 
-const AI_COLUMN_BY_KEY: Record<PhysioAiFlagKey, string> = {
-  physioAiMasterEnabled: "physio_ai_master_enabled",
-  physioAiAssessmentToolsEnabled: "physio_ai_assessment_tools_enabled",
-  physioAiTreatmentPlanEnabled: "physio_ai_treatment_plan_enabled",
-  physioAiSoapEnabled: "physio_ai_soap_enabled",
-  physioAiTrajectoryEnabled: "physio_ai_trajectory_enabled",
-  physioAiIpdProtocolEnabled: "physio_ai_ipd_protocol_enabled",
-  physioAiPhaseAdvanceEnabled: "physio_ai_phase_advance_enabled",
-  physioAiNoShowEnabled: "physio_ai_no_show_enabled",
-  physioAiHepComplianceEnabled: "physio_ai_hep_compliance_enabled",
-  physioAiOutcomeInterpretEnabled: "physio_ai_outcome_interpret_enabled",
-  physioAiDischargeEnabled: "physio_ai_discharge_enabled",
-  physioAiRecoveryTimelineEnabled: "physio_ai_recovery_timeline_enabled",
-  physioAiHepSuggestEnabled: "physio_ai_hep_suggest_enabled",
-  physioAiMovementVideoEnabled: "physio_ai_movement_video_enabled",
-  physioAiTranslateEnabled: "physio_ai_translate_enabled",
-  physioAiSurgeonAlertEnabled: "physio_ai_surgeon_alert_enabled",
-  physioAiAnalyticsEnabled: "physio_ai_analytics_enabled",
-};
+/**
+ * Identity map of AI flag keys. Each key matches both the
+ * `PhysioSettingsUpdate` patch property and the matching field on
+ * `orgSettingsTable`, so the `satisfies` clause below makes a future
+ * column rename in `lib/db/src/schema/auth.ts` fail compilation here
+ * rather than silently no-op the UPDATE (the bug Task #1182 prevents).
+ */
+const AI_FLAG_TO_COLUMN_KEY = {
+  physioAiMasterEnabled: "physioAiMasterEnabled",
+  physioAiAssessmentToolsEnabled: "physioAiAssessmentToolsEnabled",
+  physioAiTreatmentPlanEnabled: "physioAiTreatmentPlanEnabled",
+  physioAiSoapEnabled: "physioAiSoapEnabled",
+  physioAiTrajectoryEnabled: "physioAiTrajectoryEnabled",
+  physioAiIpdProtocolEnabled: "physioAiIpdProtocolEnabled",
+  physioAiPhaseAdvanceEnabled: "physioAiPhaseAdvanceEnabled",
+  physioAiNoShowEnabled: "physioAiNoShowEnabled",
+  physioAiHepComplianceEnabled: "physioAiHepComplianceEnabled",
+  physioAiOutcomeInterpretEnabled: "physioAiOutcomeInterpretEnabled",
+  physioAiDischargeEnabled: "physioAiDischargeEnabled",
+  physioAiRecoveryTimelineEnabled: "physioAiRecoveryTimelineEnabled",
+  physioAiHepSuggestEnabled: "physioAiHepSuggestEnabled",
+  physioAiMovementVideoEnabled: "physioAiMovementVideoEnabled",
+  physioAiTranslateEnabled: "physioAiTranslateEnabled",
+  physioAiSurgeonAlertEnabled: "physioAiSurgeonAlertEnabled",
+  physioAiAnalyticsEnabled: "physioAiAnalyticsEnabled",
+} as const satisfies Record<
+  PhysioAiFlagKey,
+  keyof typeof orgSettingsTable.$inferInsert
+>;
 
 export async function getPhysioSettings(orgId?: number | null): Promise<PhysioSettings> {
   await ensurePhysioTables();
   const id = typeof orgId === "number" ? orgId : ORG_ID_FALLBACK;
-  const result = await db.execute(sql`
-    SELECT physio_module_enabled, physio_enabled_branches, physio_enabled_at,
-           physio_disabled_at, physio_enabled_by, physio_ipd_integration,
-           physio_hep_portal_enabled, physio_tele_physio_enabled,
-           physio_ai_master_enabled, physio_ai_assessment_tools_enabled,
-           physio_ai_treatment_plan_enabled, physio_ai_soap_enabled,
-           physio_ai_trajectory_enabled, physio_ai_ipd_protocol_enabled,
-           physio_ai_phase_advance_enabled, physio_ai_no_show_enabled,
-           physio_ai_hep_compliance_enabled, physio_ai_outcome_interpret_enabled,
-           physio_ai_discharge_enabled, physio_ai_recovery_timeline_enabled,
-           physio_ai_hep_suggest_enabled, physio_ai_movement_video_enabled,
-           physio_ai_translate_enabled, physio_ai_surgeon_alert_enabled,
-           physio_ai_analytics_enabled,
-           physio_billing_rates, physio_billing_gst_rate,
-           physio_default_session_minutes, physio_grace_period_minutes,
-           physio_late_arrival_notify_enabled,
-           physio_progress_review_weeks, physio_session_recording_enabled,
-           physio_outcome_score_config, physio_notification_templates
-    FROM org_settings WHERE org_id = ${id} LIMIT 1
-  `);
-  const row = (result as unknown as { rows: RawRow[] }).rows?.[0];
-  return rowToSettings(row);
+  // Typed SELECT against orgSettingsTable: the column references are
+  // checked at compile time, so renaming any physio_* column in the
+  // schema would surface as a TS error here rather than a silent
+  // 500 at runtime.
+  const rows = await db
+    .select({
+      physioModuleEnabled: orgSettingsTable.physioModuleEnabled,
+      physioEnabledBranches: orgSettingsTable.physioEnabledBranches,
+      physioEnabledAt: orgSettingsTable.physioEnabledAt,
+      physioDisabledAt: orgSettingsTable.physioDisabledAt,
+      physioEnabledBy: orgSettingsTable.physioEnabledBy,
+      physioIpdIntegration: orgSettingsTable.physioIpdIntegration,
+      physioHepPortalEnabled: orgSettingsTable.physioHepPortalEnabled,
+      physioTelePhysioEnabled: orgSettingsTable.physioTelePhysioEnabled,
+      physioAiMasterEnabled: orgSettingsTable.physioAiMasterEnabled,
+      physioAiAssessmentToolsEnabled: orgSettingsTable.physioAiAssessmentToolsEnabled,
+      physioAiTreatmentPlanEnabled: orgSettingsTable.physioAiTreatmentPlanEnabled,
+      physioAiSoapEnabled: orgSettingsTable.physioAiSoapEnabled,
+      physioAiTrajectoryEnabled: orgSettingsTable.physioAiTrajectoryEnabled,
+      physioAiIpdProtocolEnabled: orgSettingsTable.physioAiIpdProtocolEnabled,
+      physioAiPhaseAdvanceEnabled: orgSettingsTable.physioAiPhaseAdvanceEnabled,
+      physioAiNoShowEnabled: orgSettingsTable.physioAiNoShowEnabled,
+      physioAiHepComplianceEnabled: orgSettingsTable.physioAiHepComplianceEnabled,
+      physioAiOutcomeInterpretEnabled: orgSettingsTable.physioAiOutcomeInterpretEnabled,
+      physioAiDischargeEnabled: orgSettingsTable.physioAiDischargeEnabled,
+      physioAiRecoveryTimelineEnabled: orgSettingsTable.physioAiRecoveryTimelineEnabled,
+      physioAiHepSuggestEnabled: orgSettingsTable.physioAiHepSuggestEnabled,
+      physioAiMovementVideoEnabled: orgSettingsTable.physioAiMovementVideoEnabled,
+      physioAiTranslateEnabled: orgSettingsTable.physioAiTranslateEnabled,
+      physioAiSurgeonAlertEnabled: orgSettingsTable.physioAiSurgeonAlertEnabled,
+      physioAiAnalyticsEnabled: orgSettingsTable.physioAiAnalyticsEnabled,
+      physioBillingRates: orgSettingsTable.physioBillingRates,
+      physioBillingGstRate: orgSettingsTable.physioBillingGstRate,
+      physioDefaultSessionMinutes: orgSettingsTable.physioDefaultSessionMinutes,
+      physioGracePeriodMinutes: orgSettingsTable.physioGracePeriodMinutes,
+      physioLateArrivalNotifyEnabled: orgSettingsTable.physioLateArrivalNotifyEnabled,
+      physioProgressReviewWeeks: orgSettingsTable.physioProgressReviewWeeks,
+      physioSessionRecordingEnabled: orgSettingsTable.physioSessionRecordingEnabled,
+      physioOutcomeScoreConfig: orgSettingsTable.physioOutcomeScoreConfig,
+      physioNotificationTemplates: orgSettingsTable.physioNotificationTemplates,
+    })
+    .from(orgSettingsTable)
+    .where(eq(orgSettingsTable.orgId, id))
+    .limit(1);
+  return rowToSettings(rows[0] as RawRow | undefined);
 }
 
 export interface PhysioSettingsUpdate {
@@ -535,38 +574,49 @@ export async function updatePhysioSettings(
     ON CONFLICT (org_id) DO NOTHING
   `);
 
-  const setFragments: ReturnType<typeof sql>[] = [];
+  // Each entry below assigns to a typed `orgSettingsTable.<field>`
+  // property, so the typechecker would reject any future column rename
+  // that wasn't propagated through the schema. Values default to
+  // primitives (or `sql\`NOW()\`` for server-side timestamps) which
+  // Drizzle binds as parameters — no hand-typed `physio_*` strings.
+  type OrgSettingsUpdate = Parameters<
+    ReturnType<typeof db.update<typeof orgSettingsTable>>["set"]
+  >[0];
+  const setValues: OrgSettingsUpdate = {};
+
   if (patch.physioModuleEnabled !== undefined) {
-    setFragments.push(sql`physio_module_enabled = ${patch.physioModuleEnabled}`);
+    setValues.physioModuleEnabled = patch.physioModuleEnabled;
     if (patch.physioModuleEnabled) {
-      setFragments.push(sql`physio_enabled_at = NOW()`);
-      setFragments.push(sql`physio_disabled_at = NULL`);
+      setValues.physioEnabledAt = sql`NOW()`;
+      setValues.physioDisabledAt = null;
       if (patch.actingUserId != null) {
-        setFragments.push(sql`physio_enabled_by = ${patch.actingUserId}`);
+        setValues.physioEnabledBy = patch.actingUserId;
       }
     } else {
-      setFragments.push(sql`physio_disabled_at = NOW()`);
+      setValues.physioDisabledAt = sql`NOW()`;
     }
   }
   if (patch.physioEnabledBranches !== undefined) {
     const cleaned = patch.physioEnabledBranches.filter((b) => Number.isInteger(b));
-    setFragments.push(sql`physio_enabled_branches = ${JSON.stringify(cleaned)}::jsonb`);
+    setValues.physioEnabledBranches = cleaned;
   }
   if (patch.physioIpdIntegration !== undefined) {
-    setFragments.push(sql`physio_ipd_integration = ${patch.physioIpdIntegration}`);
+    setValues.physioIpdIntegration = patch.physioIpdIntegration;
   }
   if (patch.physioHepPortalEnabled !== undefined) {
-    setFragments.push(sql`physio_hep_portal_enabled = ${patch.physioHepPortalEnabled}`);
+    setValues.physioHepPortalEnabled = patch.physioHepPortalEnabled;
   }
   if (patch.physioTelePhysioEnabled !== undefined) {
-    setFragments.push(sql`physio_tele_physio_enabled = ${patch.physioTelePhysioEnabled}`);
+    setValues.physioTelePhysioEnabled = patch.physioTelePhysioEnabled;
   }
-  // AI flags — generic loop, all share the same on-off pattern.
+  // AI flags — generic loop, all share the same on-off pattern. The
+  // AI_COLUMN_BY_KEY map now resolves to typed Drizzle columns, so a
+  // rename in the schema would surface here as a TS error rather than
+  // a silent UPDATE that no-ops.
   for (const k of AI_FLAG_KEYS) {
     const v = patch[k];
     if (v === undefined) continue;
-    const col = AI_COLUMN_BY_KEY[k];
-    setFragments.push(sql.raw(`${col} = ${v ? "TRUE" : "FALSE"}`));
+    setValues[AI_FLAG_TO_COLUMN_KEY[k]] = v;
   }
   if (patch.physioBillingRates !== undefined) {
     // Merge partial patch on top of the existing persisted map so a
@@ -582,12 +632,13 @@ export async function updatePhysioSettings(
         merged[key] = v;
       }
     }
-    setFragments.push(sql`physio_billing_rates = ${JSON.stringify(merged)}::jsonb`);
+    setValues.physioBillingRates = merged;
   }
   if (patch.physioBillingGstRate !== undefined) {
     const gst = Number(patch.physioBillingGstRate);
     if (Number.isFinite(gst) && gst >= 0 && gst <= 100) {
-      setFragments.push(sql`physio_billing_gst_rate = ${gst}`);
+      // numeric() column expects a string in Drizzle's pg client.
+      setValues.physioBillingGstRate = String(gst);
     }
   }
   // Section 12 — operational defaults. Each numeric field has a sane
@@ -596,30 +647,26 @@ export async function updatePhysioSettings(
   if (patch.physioDefaultSessionMinutes !== undefined) {
     const v = Number(patch.physioDefaultSessionMinutes);
     if (Number.isFinite(v) && v >= 5 && v <= 240) {
-      setFragments.push(sql`physio_default_session_minutes = ${Math.round(v)}`);
+      setValues.physioDefaultSessionMinutes = Math.round(v);
     }
   }
   if (patch.physioGracePeriodMinutes !== undefined) {
     const v = Number(patch.physioGracePeriodMinutes);
     if (Number.isFinite(v) && v >= 0 && v <= 120) {
-      setFragments.push(sql`physio_grace_period_minutes = ${Math.round(v)}`);
+      setValues.physioGracePeriodMinutes = Math.round(v);
     }
   }
   if (patch.physioLateArrivalNotifyEnabled !== undefined) {
-    setFragments.push(
-      sql`physio_late_arrival_notify_enabled = ${patch.physioLateArrivalNotifyEnabled}`,
-    );
+    setValues.physioLateArrivalNotifyEnabled = patch.physioLateArrivalNotifyEnabled;
   }
   if (patch.physioProgressReviewWeeks !== undefined) {
     const v = Number(patch.physioProgressReviewWeeks);
     if (Number.isFinite(v) && v >= 1 && v <= 52) {
-      setFragments.push(sql`physio_progress_review_weeks = ${Math.round(v)}`);
+      setValues.physioProgressReviewWeeks = Math.round(v);
     }
   }
   if (patch.physioSessionRecordingEnabled !== undefined) {
-    setFragments.push(
-      sql`physio_session_recording_enabled = ${patch.physioSessionRecordingEnabled}`,
-    );
+    setValues.physioSessionRecordingEnabled = patch.physioSessionRecordingEnabled;
   }
   if (patch.physioOutcomeScoreConfig !== undefined) {
     // Outcome-score config is a full replacement: the UI sends the
@@ -633,9 +680,7 @@ export async function updatePhysioSettings(
         .map((x) => (x as string).trim())
         .filter((x) => x.length > 0 && x.length <= 60);
     }
-    setFragments.push(
-      sql`physio_outcome_score_config = ${JSON.stringify(cleaned)}::jsonb`,
-    );
+    setValues.physioOutcomeScoreConfig = cleaned;
   }
   if (patch.physioNotificationTemplates !== undefined) {
     // Templates are merged onto the persisted map so a partial save
@@ -659,15 +704,14 @@ export async function updatePhysioSettings(
         : prev.channels;
       merged[key] = { body, ...(subject ? { subject } : {}), channels };
     }
-    setFragments.push(
-      sql`physio_notification_templates = ${JSON.stringify(merged)}::jsonb`,
-    );
+    setValues.physioNotificationTemplates = merged;
   }
 
-  if (setFragments.length > 0) {
-    await db.execute(
-      sql`UPDATE org_settings SET ${sql.join(setFragments, sql`, `)} WHERE org_id = ${id}`,
-    );
+  if (Object.keys(setValues).length > 0) {
+    await db
+      .update(orgSettingsTable)
+      .set(setValues as Partial<typeof orgSettingsTable.$inferInsert>)
+      .where(eq(orgSettingsTable.orgId, id));
   }
 
   return getPhysioSettings(id);

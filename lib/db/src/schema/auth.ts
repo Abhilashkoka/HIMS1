@@ -1,4 +1,4 @@
-import { pgTable, serial, varchar, text, boolean, timestamp, integer, jsonb, date, bigint, uniqueIndex, index } from "drizzle-orm/pg-core";
+import { pgTable, serial, varchar, text, boolean, timestamp, integer, jsonb, date, bigint, numeric, uniqueIndex, index } from "drizzle-orm/pg-core";
 import { createInsertSchema } from "drizzle-zod";
 
 export const SERVICE_LINES = [
@@ -117,6 +117,46 @@ export const orgSettingsTable = pgTable("org_settings", {
   vcAiNoShowPredictor: boolean("vc_ai_no_show_predictor").notNull().default(true),
   /** Deepgram API key for live captions; required when vcAiLiveCaptionsDeepgram=true. */
   vcAiDeepgramApiKey: text("vc_ai_deepgram_api_key"),
+  // ── Physiotherapy module flags & operational defaults ──
+  // Source of truth for the physio_* columns is migration
+  // `0006_physio_bootstrap.sql`. These typed declarations mirror it so
+  // the physio settings helper (`services/physio/settings.ts`) can use
+  // typed Drizzle column references and the typechecker will catch any
+  // future column rename at compile time (Task #1182).
+  physioModuleEnabled: boolean("physio_module_enabled").notNull().default(false),
+  physioEnabledBranches: jsonb("physio_enabled_branches").notNull().default([]),
+  physioEnabledAt: timestamp("physio_enabled_at", { withTimezone: true }),
+  physioDisabledAt: timestamp("physio_disabled_at", { withTimezone: true }),
+  physioEnabledBy: integer("physio_enabled_by"),
+  physioIpdIntegration: boolean("physio_ipd_integration").notNull().default(false),
+  physioHepPortalEnabled: boolean("physio_hep_portal_enabled").notNull().default(true),
+  physioTelePhysioEnabled: boolean("physio_tele_physio_enabled").notNull().default(false),
+  physioAiMasterEnabled: boolean("physio_ai_master_enabled").notNull().default(true),
+  physioAiAssessmentToolsEnabled: boolean("physio_ai_assessment_tools_enabled").notNull().default(true),
+  physioAiTreatmentPlanEnabled: boolean("physio_ai_treatment_plan_enabled").notNull().default(true),
+  physioAiSoapEnabled: boolean("physio_ai_soap_enabled").notNull().default(true),
+  physioAiTrajectoryEnabled: boolean("physio_ai_trajectory_enabled").notNull().default(true),
+  physioAiIpdProtocolEnabled: boolean("physio_ai_ipd_protocol_enabled").notNull().default(true),
+  physioAiPhaseAdvanceEnabled: boolean("physio_ai_phase_advance_enabled").notNull().default(true),
+  physioAiNoShowEnabled: boolean("physio_ai_no_show_enabled").notNull().default(true),
+  physioAiHepComplianceEnabled: boolean("physio_ai_hep_compliance_enabled").notNull().default(true),
+  physioAiOutcomeInterpretEnabled: boolean("physio_ai_outcome_interpret_enabled").notNull().default(true),
+  physioAiDischargeEnabled: boolean("physio_ai_discharge_enabled").notNull().default(true),
+  physioAiRecoveryTimelineEnabled: boolean("physio_ai_recovery_timeline_enabled").notNull().default(true),
+  physioAiHepSuggestEnabled: boolean("physio_ai_hep_suggest_enabled").notNull().default(true),
+  physioAiMovementVideoEnabled: boolean("physio_ai_movement_video_enabled").notNull().default(false),
+  physioAiTranslateEnabled: boolean("physio_ai_translate_enabled").notNull().default(false),
+  physioAiSurgeonAlertEnabled: boolean("physio_ai_surgeon_alert_enabled").notNull().default(true),
+  physioAiAnalyticsEnabled: boolean("physio_ai_analytics_enabled").notNull().default(true),
+  physioBillingRates: jsonb("physio_billing_rates").notNull().default({}),
+  physioBillingGstRate: numeric("physio_billing_gst_rate", { precision: 5, scale: 2 }).notNull().default("0"),
+  physioDefaultSessionMinutes: integer("physio_default_session_minutes").notNull().default(30),
+  physioGracePeriodMinutes: integer("physio_grace_period_minutes").notNull().default(10),
+  physioLateArrivalNotifyEnabled: boolean("physio_late_arrival_notify_enabled").notNull().default(true),
+  physioProgressReviewWeeks: integer("physio_progress_review_weeks").notNull().default(4),
+  physioSessionRecordingEnabled: boolean("physio_session_recording_enabled").notNull().default(false),
+  physioOutcomeScoreConfig: jsonb("physio_outcome_score_config").notNull().default({}),
+  physioNotificationTemplates: jsonb("physio_notification_templates").notNull().default({}),
   updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
 }, (t) => ({
   // Non-partial UNIQUE on org_id is required so the physio/mch settings
