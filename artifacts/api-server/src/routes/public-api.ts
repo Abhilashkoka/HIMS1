@@ -119,6 +119,12 @@ import {
   sendPurgerAlertTest,
 } from "../services/public-api/purger-failure-alerts";
 import {
+  getDeliveryFailureAlertState,
+  listDeliveryFailureAlertStatesForOrg,
+  snoozeDeliveryFailureAlert,
+  unsnoozeDeliveryFailureAlert,
+} from "../services/public-api/delivery-failure-alerts";
+import {
   getApiReplicaUptime,
   getApiSystemInfo,
   checkSystemHealth,
@@ -3501,6 +3507,115 @@ router.post(
       return res.status(400).json({ error: "unknown purger key" });
     }
     const state = await unsnoozePurgerAlert({ purgerKey: key });
+    return res.json({ state });
+  }
+);
+
+// ---------------------------------------------------------------------
+// Task #507 — per-subscription delivery-failure alert state. Mirrors
+// the purger-alert routes above but keyed by webhook subscription so
+// each row on the WebhookSubscriptions page can show its own snooze
+// chip and configured-channel hint. Branch admins are allowed because
+// a branch admin can already see the subscription rows their scope
+// covers; the helpers below scope by org_id + subscription ownership
+// so a branch admin can't snooze a subscription they can't see.
+// ---------------------------------------------------------------------
+
+router.get(
+  "/public-api/webhooks/delivery-alerts",
+  requireAuth,
+  requireRole("org_admin", "super_admin", "branch_admin"),
+  async (req, res) => {
+    const orgId = orgIdOf(req);
+    if (!orgId) return res.status(400).json({ error: "org not identified" });
+    const scope = resolveRequestBranchScope(req);
+    // Pull every subscription id the caller can see directly from
+    // webhook_subscriptions — `listSubscriptions` would clamp at 200
+    // rows and silently miss state hydration for orgs with more than
+    // that many subs (each row on the WebhookSubscriptions page needs
+    // its snooze chip, regardless of which page of the table they're
+    // looking at).
+    const branchClause = scope === null || scope === undefined
+      ? sql``
+      : scope.length === 0
+        ? sql` AND FALSE`
+        : sql` AND branch_id = ANY(${scope}::int[])`;
+    const idRowsRes = await db.execute(sql`
+      SELECT id FROM webhook_subscriptions
+       WHERE org_id = ${orgId}${branchClause}
+    `);
+    const idRows = (idRowsRes as unknown as {
+      rows: Array<{ id: number | string }>;
+    }).rows;
+    const ids = idRows
+      .map(r => Number(r.id))
+      .filter(n => Number.isFinite(n));
+    const states = await listDeliveryFailureAlertStatesForOrg(orgId, ids);
+    return res.json({ states });
+  }
+);
+
+router.get(
+  "/public-api/webhooks/:id/delivery-alert",
+  requireAuth,
+  requireRole("org_admin", "super_admin", "branch_admin"),
+  async (req, res, next) => {
+    if (!/^\d+$/.test(String(req.params.id))) { next(); return; }
+    const orgId = orgIdOf(req);
+    if (!orgId) return res.status(400).json({ error: "org not identified" });
+    const scope = resolveRequestBranchScope(req);
+    const subId = Number(req.params.id);
+    const sub = await getSubscription(orgId, subId, scope);
+    if (!sub) return res.status(404).json({ error: "not_found" });
+    const state = await getDeliveryFailureAlertState(subId, orgId);
+    return res.json({ state });
+  }
+);
+
+router.post(
+  "/public-api/webhooks/:id/delivery-alert/snooze",
+  requireAuth,
+  requireRole("org_admin", "super_admin", "branch_admin"),
+  async (req, res, next) => {
+    if (!/^\d+$/.test(String(req.params.id))) { next(); return; }
+    const orgId = orgIdOf(req);
+    if (!orgId) return res.status(400).json({ error: "org not identified" });
+    const scope = resolveRequestBranchScope(req);
+    const subId = Number(req.params.id);
+    const sub = await getSubscription(orgId, subId, scope);
+    if (!sub) return res.status(404).json({ error: "not_found" });
+    const userId = userIdOf(req);
+    if (userId == null) return res.status(401).json({ error: "user not identified" });
+    const hours = Number(req.body?.hours);
+    if (!Number.isFinite(hours) || hours <= 0) {
+      return res.status(400).json({ error: "hours must be a positive number" });
+    }
+    try {
+      await snoozeDeliveryFailureAlert({ subscriptionId: subId, hours, userId });
+      const state = await getDeliveryFailureAlertState(subId, orgId);
+      return res.json({ state });
+    } catch (e) {
+      return res.status(400).json({
+        error: e instanceof Error ? e.message : "snooze failed",
+      });
+    }
+  }
+);
+
+router.post(
+  "/public-api/webhooks/:id/delivery-alert/unsnooze",
+  requireAuth,
+  requireRole("org_admin", "super_admin", "branch_admin"),
+  async (req, res, next) => {
+    if (!/^\d+$/.test(String(req.params.id))) { next(); return; }
+    const orgId = orgIdOf(req);
+    if (!orgId) return res.status(400).json({ error: "org not identified" });
+    const scope = resolveRequestBranchScope(req);
+    const subId = Number(req.params.id);
+    const sub = await getSubscription(orgId, subId, scope);
+    if (!sub) return res.status(404).json({ error: "not_found" });
+    await unsnoozeDeliveryFailureAlert({ subscriptionId: subId });
+    const state = await getDeliveryFailureAlertState(subId, orgId);
     return res.json({ state });
   }
 );

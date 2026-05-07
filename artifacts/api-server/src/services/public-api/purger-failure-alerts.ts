@@ -775,7 +775,7 @@ async function resolvePlatformAdminEmails(): Promise<string[]> {
   return [...emails].sort();
 }
 
-interface DispatchResult {
+export interface DispatchResult {
   email: { attempted: boolean; sent: boolean; recipientCount: number };
   slack: { attempted: boolean; sent: boolean };
   webhook: { attempted: boolean; sent: boolean };
@@ -887,6 +887,113 @@ async function postJson(
     console.error("[PurgerAlerts] webhook POST failed:", e);
     return false;
   }
+}
+
+// Task #507 — single-org variant of the email/slack/webhook dispatch
+// fan-out used by the per-subscription delivery-failure alerter. The
+// purger-failure path above pages every configured org because the
+// purger is process-wide background infra; a delivery failure belongs
+// to exactly one subscription, so we want to page only the owning
+// org's destinations (with the same env-fallback semantics so a fresh
+// install is still covered by `PURGER_ALERT_*` env vars).
+export async function dispatchAlertToOrg(opts: {
+  orgId: number;
+  subject: string;
+  text: string;
+  slackText: string;
+  payload: Record<string, unknown>;
+}): Promise<DispatchResult> {
+  let dest: OrgAlertDestinations | null = null;
+  try {
+    dest = await getOrgAlertDestinations(opts.orgId);
+  } catch (e) {
+    console.error("[DeliveryAlerts] failed to load org destinations:", e);
+  }
+
+  // Email --------------------------------------------------------------
+  let email: DispatchResult["email"] = {
+    attempted: false,
+    sent: false,
+    recipientCount: 0,
+  };
+  let recipients: string[] = dest?.emails ?? [];
+  if (recipients.length === 0) {
+    // Org didn't configure its own list — fall back to the same
+    // platform-admin + digest-extras pool the purger uses.
+    const [adminEmails, extras] = await Promise.all([
+      resolvePlatformAdminEmails(),
+      getDigestExtraRecipients().catch(() => [] as string[]),
+    ]);
+    recipients = [...new Set([...adminEmails, ...extras])].sort();
+  }
+  if (recipients.length > 0) {
+    if (!isEmailConfigured()) {
+      email = { attempted: false, sent: false, recipientCount: recipients.length };
+    } else {
+      try {
+        const sent = await sendMail({
+          to: recipients,
+          subject: opts.subject,
+          text: opts.text,
+        });
+        email = { attempted: true, sent, recipientCount: recipients.length };
+      } catch (e) {
+        console.error("[DeliveryAlerts] email dispatch failed:", e);
+        email = { attempted: true, sent: false, recipientCount: recipients.length };
+      }
+    }
+  }
+
+  // Slack --------------------------------------------------------------
+  let slack: DispatchResult["slack"] = { attempted: false, sent: false };
+  const slackUrl = dest?.slackWebhookUrl
+    ?? process.env["PURGER_ALERT_SLACK_WEBHOOK_URL"]
+    ?? null;
+  if (slackUrl) {
+    const body = buildSlackBody(opts.slackText, opts.payload);
+    const ok = await postJson(slackUrl, body, !!dest?.slackWebhookUrl);
+    slack = { attempted: true, sent: ok };
+  }
+
+  // Generic webhook ----------------------------------------------------
+  let webhook: DispatchResult["webhook"] = { attempted: false, sent: false };
+  const webhookUrl = dest?.genericWebhookUrl
+    ?? process.env["PURGER_ALERT_WEBHOOK_URL"]
+    ?? null;
+  if (webhookUrl) {
+    const body = JSON.stringify(opts.payload);
+    const ok = await postJson(webhookUrl, body, !!dest?.genericWebhookUrl);
+    webhook = { attempted: true, sent: ok };
+  }
+
+  return { email, slack, webhook };
+}
+
+// Task #507 — channel-availability snapshot for one org. Combines the
+// org's own destinations (if any) with the env defaults so the
+// per-subscription snooze chip can show "email ✓ · slack ✗ · webhook ✗"
+// without duplicating env-parsing logic.
+export async function snapshotOrgChannelConfig(orgId: number): Promise<{
+  emailConfigured: boolean;
+  slackConfigured: boolean;
+  webhookConfigured: boolean;
+}> {
+  let dest: OrgAlertDestinations | null = null;
+  try {
+    dest = await getOrgAlertDestinations(orgId);
+  } catch (e) {
+    console.error("[DeliveryAlerts] failed to load org destinations:", e);
+  }
+  return {
+    // SMTP being wired is enough — even when the org didn't configure
+    // its own list, the dispatch path falls back to platform admins +
+    // the digest extras pool so the alert still has a recipient.
+    emailConfigured: isEmailConfigured(),
+    slackConfigured:
+      !!dest?.slackWebhookUrl || !!process.env["PURGER_ALERT_SLACK_WEBHOOK_URL"],
+    webhookConfigured:
+      !!dest?.genericWebhookUrl || !!process.env["PURGER_ALERT_WEBHOOK_URL"],
+  };
 }
 
 async function dispatchSlack(opts: {

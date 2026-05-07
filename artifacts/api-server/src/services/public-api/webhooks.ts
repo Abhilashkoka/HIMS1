@@ -4,6 +4,7 @@ import { createHash, createHmac, randomBytes, timingSafeEqual } from "crypto";
 import { validateEgressUrl } from "../abdm/gateway";
 import { upsertAdminAlert, resolveAdminAlert } from "../admin-alerts";
 import { evaluatePurgerFailureAlert } from "./purger-failure-alerts";
+import { evaluateDeliveryFailureAlert } from "./delivery-failure-alerts";
 import emitter from "../../realtime/realtimeEmitter";
 import { ALL_WEBHOOK_EVENT_NAMES, RETIRED_EVENT_NAMES } from "./webhook-events";
 
@@ -1970,6 +1971,12 @@ async function runFlushPass(): Promise<{ delivered: number; failed: number; retr
       payload: Record<string, unknown>; attempts: number;
       url: string; secret: string; active: boolean;
     }> }).rows;
+    // Task #507: subscriptions whose attempts in this pass landed in
+    // a non-success terminal state (failed permanently or queued for
+    // retry). After the pass we re-evaluate the trailing failure
+    // streak for each one and dispatch out-of-band alerts via the
+    // delivery-failure alerter (best-effort; never aborts the loop).
+    const subsToReevaluate = new Map<number, { url: string }>();
     for (const r of rows) {
       if (!r.active) {
         await db.execute(sql`UPDATE webhook_deliveries SET status='cancelled' WHERE id = ${r.id}`);
@@ -2113,6 +2120,7 @@ async function runFlushPass(): Promise<{ delivered: number; failed: number; retr
           WHERE id=${r.id}
         `);
         failed++;
+        subsToReevaluate.set(r.subscription_id, { url: r.url });
       } else {
         const backoff = BACKOFF_SECONDS[Math.min(newAttempts - 1, BACKOFF_SECONDS.length - 1)];
         await db.execute(sql`
@@ -2130,6 +2138,37 @@ async function runFlushPass(): Promise<{ delivered: number; failed: number; retr
           WHERE id=${r.id}
         `);
         retried++;
+        subsToReevaluate.set(r.subscription_id, { url: r.url });
+      }
+    }
+    // Task #507: fan out the delivery-failure alerter for every
+    // subscription that just had a non-success outcome in this pass.
+    // Each call enforces its own per-subscription cooldown + admin
+    // snooze so this never spams; any thrown error is swallowed so an
+    // alerting hiccup can't abort the loop (the loop's outcome was
+    // already persisted above).
+    if (subsToReevaluate.size > 0) {
+      const owners = await db.execute(sql`
+        SELECT id, org_id FROM webhook_subscriptions
+         WHERE id = ANY(${[...subsToReevaluate.keys()]}::bigint[])
+      `);
+      const ownerRows = (owners as unknown as {
+        rows: Array<{ id: number | string; org_id: number | string }>;
+      }).rows;
+      for (const o of ownerRows) {
+        const subId = Number(o.id);
+        const orgId = Number(o.org_id);
+        const meta = subsToReevaluate.get(subId);
+        if (!meta || !Number.isFinite(orgId)) continue;
+        try {
+          await evaluateDeliveryFailureAlert({
+            subscriptionId: subId,
+            orgId,
+            subscriptionUrl: meta.url,
+          });
+        } catch (e) {
+          console.error("[Webhooks] delivery-failure alert evaluation failed:", e);
+        }
       }
     }
   }

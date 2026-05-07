@@ -1271,6 +1271,166 @@ type PurgerAlertStateDTO = {
   webhookConfigured: boolean;
 };
 
+// Task #507 — per-subscription delivery-failure alert state. Same
+// shape as the purger DTO above (so we can lean on the same mental
+// model in the UI) but keyed by `subscriptionId`.
+type DeliveryAlertStateDTO = {
+  subscriptionId: number;
+  lastAlertAt: string | null;
+  lastAlertStreak: number;
+  snoozedUntil: string | null;
+  snoozedByUserId: number | null;
+  snoozedAt: string | null;
+  consecFailuresThreshold: number;
+  failureHoursThreshold: number;
+  cooldownHours: number;
+  emailConfigured: boolean;
+  slackConfigured: boolean;
+  webhookConfigured: boolean;
+};
+
+// Compact inline snooze chip rendered next to each subscription's row
+// actions. Three states:
+//   - Muted     → amber chip with "Until {time}" + Unmute button
+//   - Recently paged → bell icon with last-paged timestamp + Snooze
+//   - Quiet     → small Snooze button only
+// All three open the same Popover with the canned 1h/4h/24h/7d
+// presets used by the purger snooze control above so admins don't
+// have to relearn the gesture.
+function DeliveryAlertSnoozeControl({
+  subscriptionId,
+  state,
+  onSnooze,
+  onUnsnooze,
+  isMutating,
+}: {
+  subscriptionId: number;
+  state: DeliveryAlertStateDTO | null;
+  onSnooze: (hours: number) => void;
+  onUnsnooze: () => void;
+  isMutating: boolean;
+}) {
+  const snoozeUntilMs = state?.snoozedUntil
+    ? new Date(state.snoozedUntil).getTime()
+    : 0;
+  const isSnoozed = snoozeUntilMs > Date.now();
+  const lastAlertMs = state?.lastAlertAt
+    ? new Date(state.lastAlertAt).getTime()
+    : 0;
+  // Highlight the row's chip when we paged on this sub in the last
+  // 24h — admins skimming the table can spot recently-troubled
+  // partners at a glance.
+  const recentlyPaged = lastAlertMs > 0 && Date.now() - lastAlertMs < 24 * 60 * 60 * 1000;
+  if (isSnoozed) {
+    return (
+      <span
+        className="inline-flex items-center gap-1"
+        data-testid={`block-delivery-alert-snooze-${subscriptionId}`}
+      >
+        <span
+          className="inline-flex items-center gap-1 rounded-md border border-amber-300 bg-amber-50 px-1.5 py-0.5 text-[11px] text-amber-900 dark:border-amber-700 dark:bg-amber-950 dark:text-amber-200"
+          data-testid={`text-delivery-alert-snoozed-${subscriptionId}`}
+          title={`On-call paging muted until ${new Date(snoozeUntilMs).toLocaleString()}`}
+        >
+          <BellOff className="h-3 w-3" />
+          Muted
+        </span>
+        <Button
+          type="button"
+          variant="ghost"
+          size="sm"
+          className="h-7 px-1.5 text-xs"
+          disabled={isMutating}
+          onClick={onUnsnooze}
+          data-testid={`btn-delivery-alert-unsnooze-${subscriptionId}`}
+        >
+          Unmute
+        </Button>
+      </span>
+    );
+  }
+  return (
+    <Popover>
+      <PopoverTrigger asChild>
+        <Button
+          type="button"
+          variant="ghost"
+          size="sm"
+          className={`h-7 px-1.5 ${recentlyPaged ? "text-amber-700 dark:text-amber-300" : "text-muted-foreground"}`}
+          disabled={isMutating}
+          title={recentlyPaged
+            ? `Paged on this subscription at ${new Date(lastAlertMs).toLocaleString()} (streak ${state?.lastAlertStreak ?? 0})`
+            : "Mute on-call paging for this subscription"}
+          data-testid={`btn-delivery-alert-snooze-${subscriptionId}`}
+          data-recently-paged={recentlyPaged ? "1" : "0"}
+        >
+          <BellOff className="h-3.5 w-3.5" />
+        </Button>
+      </PopoverTrigger>
+      <PopoverContent align="end" className="w-56 p-2">
+        <div className="text-xs text-muted-foreground mb-2">
+          Mute on-call paging for this subscription:
+        </div>
+        {[
+          { label: "1 hour", hours: 1 },
+          { label: "4 hours", hours: 4 },
+          { label: "24 hours", hours: 24 },
+          { label: "7 days", hours: 24 * 7 },
+        ].map(opt => (
+          <Button
+            key={opt.hours}
+            type="button"
+            variant="ghost"
+            size="sm"
+            className="w-full justify-start"
+            disabled={isMutating}
+            onClick={() => onSnooze(opt.hours)}
+            data-testid={`btn-delivery-alert-snooze-${subscriptionId}-${opt.hours}h`}
+          >
+            {opt.label}
+          </Button>
+        ))}
+        {state ? (
+          <div className="mt-2 border-t pt-2 text-[10px] text-muted-foreground space-y-1">
+            <div>
+              Pages on {state.consecFailuresThreshold} consecutive failures
+              or {state.failureHoursThreshold}h of failures.
+              Cooldown {state.cooldownHours}h.
+            </div>
+            <div className="flex flex-wrap gap-1">
+              {(
+                [
+                  { label: "email", on: state.emailConfigured },
+                  { label: "slack", on: state.slackConfigured },
+                  { label: "webhook", on: state.webhookConfigured },
+                ] as const
+              ).map(c => (
+                <span
+                  key={c.label}
+                  className={
+                    c.on
+                      ? "rounded bg-emerald-100 px-1 py-0.5 text-emerald-800 dark:bg-emerald-900 dark:text-emerald-200"
+                      : "rounded bg-muted px-1 py-0.5 text-muted-foreground line-through"
+                  }
+                  data-testid={`badge-delivery-channel-${subscriptionId}-${c.label}`}
+                  data-on={c.on ? "1" : "0"}
+                >
+                  {c.label}
+                </span>
+              ))}
+            </div>
+            {state.lastAlertAt ? (
+              <div data-testid={`text-delivery-alert-last-${subscriptionId}`}>
+                Last paged {new Date(state.lastAlertAt).toLocaleString()} (streak {state.lastAlertStreak})
+              </div>
+            ) : null}
+          </div>
+        ) : null}
+      </PopoverContent>
+    </Popover>
+  );
+}
+
 function PurgerAlertSnoozeControl({
   state,
   onSnooze,
@@ -10877,6 +11037,72 @@ export default function WebhookSubscriptions() {
     },
   });
 
+  // Task #507 — per-subscription delivery-failure alert state. Hydrated
+  // for every visible row so the inline snooze chip can render without
+  // an N+1 fetch. Branch admins can also see this (the route allows
+  // them) so the chip works on rows in their scope. Polled at 60s like
+  // the purger alerts so the snooze countdown stays roughly fresh.
+  const deliveryAlertsQuery = useQuery<{ states: DeliveryAlertStateDTO[] }>({
+    queryKey: ["public-api-webhook-delivery-alerts"],
+    queryFn: () => jsonFetch("/public-api/webhooks/delivery-alerts"),
+    refetchInterval: 60_000,
+  });
+  const deliveryAlertStateById = useMemo(() => {
+    const m = new Map<number, DeliveryAlertStateDTO>();
+    for (const s of deliveryAlertsQuery.data?.states ?? []) {
+      m.set(Number(s.subscriptionId), s);
+    }
+    return m;
+  }, [deliveryAlertsQuery.data]);
+
+  const snoozeDeliveryAlertMutation = useMutation({
+    mutationFn: async (vars: { subscriptionId: number; hours: number }) =>
+      jsonFetch<{ state: DeliveryAlertStateDTO }>(
+        `/public-api/webhooks/${vars.subscriptionId}/delivery-alert/snooze`,
+        {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ hours: vars.hours }),
+        },
+      ),
+    onSuccess: () => {
+      void qc.invalidateQueries({ queryKey: ["public-api-webhook-delivery-alerts"] });
+      toast({
+        title: "On-call alerts muted",
+        description: "We won't page on this subscription until the snooze expires.",
+      });
+    },
+    onError: (e) => {
+      toast({
+        title: "Could not mute alerts",
+        description: e instanceof Error ? e.message : "Unknown error",
+        variant: "destructive",
+      });
+    },
+  });
+  const unsnoozeDeliveryAlertMutation = useMutation({
+    mutationFn: async (vars: { subscriptionId: number }) =>
+      jsonFetch<{ state: DeliveryAlertStateDTO }>(
+        `/public-api/webhooks/${vars.subscriptionId}/delivery-alert/unsnooze`,
+        {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: "{}",
+        },
+      ),
+    onSuccess: () => {
+      void qc.invalidateQueries({ queryKey: ["public-api-webhook-delivery-alerts"] });
+      toast({ title: "On-call alerts re-enabled" });
+    },
+    onError: (e) => {
+      toast({
+        title: "Could not unmute alerts",
+        description: e instanceof Error ? e.message : "Unknown error",
+        variant: "destructive",
+      });
+    },
+  });
+
   // Per-org alert destinations. When a channel is set here it overrides
   // the platform default for that channel; channels left blank fall back
   // to the platform default.
@@ -16267,6 +16493,33 @@ export default function WebhookSubscriptions() {
                         </td>
                         <td className="px-4 py-2 text-right whitespace-nowrap">
                           <div className="flex items-center justify-end gap-1">
+                            {/* Task #507: per-subscription on-call snooze.
+                                Hidden on disabled rows because a disabled
+                                sub doesn't deliver and so can't generate
+                                pages. */}
+                            {!isDisabled ? (
+                              <DeliveryAlertSnoozeControl
+                                subscriptionId={Number(s.id)}
+                                state={deliveryAlertStateById.get(Number(s.id)) ?? null}
+                                onSnooze={(hours) =>
+                                  snoozeDeliveryAlertMutation.mutate({
+                                    subscriptionId: Number(s.id),
+                                    hours,
+                                  })
+                                }
+                                onUnsnooze={() =>
+                                  unsnoozeDeliveryAlertMutation.mutate({
+                                    subscriptionId: Number(s.id),
+                                  })
+                                }
+                                isMutating={
+                                  (snoozeDeliveryAlertMutation.isPending
+                                    && snoozeDeliveryAlertMutation.variables?.subscriptionId === Number(s.id))
+                                  || (unsnoozeDeliveryAlertMutation.isPending
+                                    && unsnoozeDeliveryAlertMutation.variables?.subscriptionId === Number(s.id))
+                                }
+                              />
+                            ) : null}
                             <Link href={`/admin/webhooks/${s.id}`}>
                               <Button
                                 size="sm"
