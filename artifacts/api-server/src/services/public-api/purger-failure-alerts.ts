@@ -74,6 +74,17 @@ const ADMIN_ALERT_CODES: Record<PurgerKey, string> = {
 export const DEFAULT_CONSEC_FAILURES = 3;
 export const DEFAULT_FAILURE_HOURS = 6;
 export const DEFAULT_COOLDOWN_HOURS = 6;
+// Task #1291 — re-page on-call once an open incident has been
+// outstanding for this many hours without a recovery. Defaults to 12h
+// (matches the "12+ hours without recovering" example in the spec).
+// Configurable via env so installs with different on-call SLAs can
+// tune up or down.
+export const DEFAULT_ESCALATE_HOURS = 12;
+// How often the escalator scheduler ticks. Default 1h — short enough
+// that a freshly-crossed escalation threshold doesn't sit unnoticed
+// for long, but long enough that we never beat on the DB. Configurable
+// via env for the same reason as above.
+export const DEFAULT_ESCALATOR_INTERVAL_MS = 60 * 60 * 1000;
 
 function readPositiveInt(name: string, fallback: number): number {
   const raw = process.env[name];
@@ -92,6 +103,15 @@ function readFailureHours(): number {
 function readCooldownMs(): number {
   const hours = readPositiveInt("PURGER_ALERT_COOLDOWN_HOURS", DEFAULT_COOLDOWN_HOURS);
   return hours * 60 * 60 * 1000;
+}
+function readEscalateHours(): number {
+  return readPositiveInt("PURGER_ALERT_ESCALATE_HOURS", DEFAULT_ESCALATE_HOURS);
+}
+function readEscalatorIntervalMs(): number {
+  return readPositiveInt(
+    "PURGER_ALERT_ESCALATOR_INTERVAL_MS",
+    DEFAULT_ESCALATOR_INTERVAL_MS,
+  );
 }
 
 let stateTableReady: Promise<void> | null = null;
@@ -122,6 +142,20 @@ function ensureStateTable(): Promise<void> {
       await db.execute(sql`
         ALTER TABLE purger_failure_alert_state
           ADD COLUMN IF NOT EXISTS open_incident_at TIMESTAMPTZ
+      `);
+      // Task #1291 — record whether the open incident has already been
+      // escalated to on-call (re-paged after running too long without
+      // recovery) so the escalator only re-pages once per incident.
+      // `escalation_count` is bumped each time so future tweaks can
+      // escalate multiple times if needed; the current implementation
+      // gates on `escalated_at IS NULL` so we re-page exactly once.
+      await db.execute(sql`
+        ALTER TABLE purger_failure_alert_state
+          ADD COLUMN IF NOT EXISTS escalated_at TIMESTAMPTZ
+      `);
+      await db.execute(sql`
+        ALTER TABLE purger_failure_alert_state
+          ADD COLUMN IF NOT EXISTS escalation_count INTEGER NOT NULL DEFAULT 0
       `);
     })().catch(err => {
       stateTableReady = null;
@@ -161,6 +195,14 @@ function ensureHistoryTable(): Promise<void> {
           webhook_sent             BOOLEAN NOT NULL DEFAULT false,
           occurred_at              TIMESTAMPTZ NOT NULL DEFAULT NOW()
         )
+      `);
+      // Task #1291 — flag history rows that were dispatched by the
+      // open-incident escalator (re-page after a long-running outage)
+      // so the "Past purger alerts" panel can render an "Escalated"
+      // badge on those rows.
+      await db.execute(sql`
+        ALTER TABLE purger_failure_alert_history
+          ADD COLUMN IF NOT EXISTS escalated BOOLEAN NOT NULL DEFAULT false
       `);
       await db.execute(sql`
         CREATE INDEX IF NOT EXISTS purger_failure_alert_history_key_at_idx
@@ -225,6 +267,11 @@ export interface PurgerAlertHistoryEntry {
   slackSent: boolean;
   webhookAttempted: boolean;
   webhookSent: boolean;
+  // Task #1291 — true when this row was emitted by the open-incident
+  // escalator (re-page after a long-running outage) rather than the
+  // first-cross dispatch. The "Past purger alerts" UI uses this to
+  // render an "Escalated" badge on the row.
+  escalated: boolean;
   occurredAt: string;
 }
 
@@ -244,6 +291,7 @@ interface HistoryDbRow {
   slack_sent: boolean | null;
   webhook_attempted: boolean | null;
   webhook_sent: boolean | null;
+  escalated: boolean | null;
   occurred_at: string | Date;
 }
 
@@ -279,6 +327,7 @@ function rowToHistoryEntry(row: HistoryDbRow): PurgerAlertHistoryEntry | null {
     slackSent: row.slack_sent === true,
     webhookAttempted: row.webhook_attempted === true,
     webhookSent: row.webhook_sent === true,
+    escalated: row.escalated === true,
     occurredAt: toIso(row.occurred_at),
   };
 }
@@ -307,7 +356,7 @@ export async function listPurgerAlertHistory(opts?: {
                streak_started_at, failure_hours_elapsed, latest_error,
                email_attempted, email_sent, email_recipient_count,
                slack_attempted, slack_sent,
-               webhook_attempted, webhook_sent, occurred_at
+               webhook_attempted, webhook_sent, escalated, occurred_at
           FROM purger_failure_alert_history
          WHERE purger_key = ${opts.purgerKey}
            AND occurred_at >= ${cutoffIso}::timestamptz
@@ -319,7 +368,7 @@ export async function listPurgerAlertHistory(opts?: {
                streak_started_at, failure_hours_elapsed, latest_error,
                email_attempted, email_sent, email_recipient_count,
                slack_attempted, slack_sent,
-               webhook_attempted, webhook_sent, occurred_at
+               webhook_attempted, webhook_sent, escalated, occurred_at
           FROM purger_failure_alert_history
          WHERE occurred_at >= ${cutoffIso}::timestamptz
          ORDER BY id DESC
@@ -343,6 +392,10 @@ interface RecordHistoryInput {
   failureHoursElapsed?: number | null;
   latestError?: string | null;
   dispatch?: DispatchResult | null;
+  // Task #1291 — set true when this row was emitted by the
+  // open-incident escalator (re-page after a long-running outage).
+  // Defaults to false so existing call sites keep their behaviour.
+  escalated?: boolean;
   occurredAt?: Date;
 }
 
@@ -357,7 +410,7 @@ async function recordAlertHistory(input: RecordHistoryInput): Promise<void> {
          failure_hours_elapsed, latest_error,
          email_attempted, email_sent, email_recipient_count,
          slack_attempted, slack_sent,
-         webhook_attempted, webhook_sent, occurred_at)
+         webhook_attempted, webhook_sent, escalated, occurred_at)
       VALUES
         (${input.purgerKey}, ${input.eventType}, ${input.severity ?? null},
          ${input.streakCount ?? 0},
@@ -368,6 +421,7 @@ async function recordAlertHistory(input: RecordHistoryInput): Promise<void> {
          ${d?.email.recipientCount ?? 0},
          ${d?.slack.attempted ?? false}, ${d?.slack.sent ?? false},
          ${d?.webhook.attempted ?? false}, ${d?.webhook.sent ?? false},
+         ${input.escalated === true},
          ${now.toISOString()}::timestamptz)
     `);
   } catch (e) {
@@ -1498,9 +1552,13 @@ export async function evaluatePurgerFailureAlert(opts: {
           dispatch: null,
           occurredAt: now,
         });
+        // Task #1291 — also clear `escalated_at` so a future incident
+        // on the same purger can re-page on-call without being silently
+        // suppressed by the prior incident's escalation marker.
         await db.execute(sql`
           UPDATE purger_failure_alert_state
              SET open_incident_at = NULL,
+                 escalated_at = NULL,
                  updated_at = NOW()
            WHERE purger_key = ${opts.purgerKey}
         `);
@@ -1644,4 +1702,271 @@ export async function evaluatePurgerFailureAlert(opts: {
   });
 
   return { decision: "alerted", streak, thresholds, dispatch };
+}
+
+// =====================================================================
+// Task #1291 — open-incident escalation.
+//
+// `evaluatePurgerFailureAlert` (above) records `open_incident_at` on
+// the singleton state row when it dispatches the first alert of a
+// streak, and clears it on recovery. The cooldown logic intentionally
+// suppresses re-pages within that window so on-call doesn't get spammed
+// every time the purger ticks — but that means an incident that quietly
+// stays open for 12+ hours without recovering goes unnoticed unless an
+// admin happens to open the Webhooks page.
+//
+// `evaluateOpenIncidentEscalations` closes that gap. On every tick it:
+//   - SELECTs every state row with `open_incident_at` set
+//   - for each, checks whether the open incident has been outstanding
+//     for more than the configured threshold (default 12h, env-overridable)
+//   - skips rows that are still snoozed (admin has muted on-call paging
+//     while they investigate) or already escalated (the once-per-incident
+//     gate)
+//   - dispatches on every configured channel with a clearly-marked
+//     "ESCALATED" subject/payload, refreshes the in-app admin alert at
+//     `critical` severity, stamps `escalated_at`, and appends a history
+//     row with `escalated=true`.
+//
+// All side effects are best-effort: the scheduler must never throw out
+// of the timer callback, otherwise a single transient DB hiccup could
+// deactivate paging for the rest of the process lifetime.
+// =====================================================================
+
+export interface OpenIncidentEscalationResult {
+  purgerKey: PurgerKey;
+  decision:
+    | "no_open_incident"
+    | "below_threshold"
+    | "snoozed"
+    | "already_escalated"
+    | "escalated";
+  openIncidentAt: string | null;
+  hoursElapsed: number;
+  thresholdHours: number;
+  dispatch: DispatchResult | null;
+}
+
+interface OpenIncidentRow {
+  purger_key: string;
+  open_incident_at: string | Date | null;
+  snoozed_until: string | Date | null;
+  escalated_at: string | Date | null;
+  last_alert_streak: number | string | null;
+}
+
+function renderEscalationContent(opts: {
+  purgerKey: PurgerKey;
+  openedAt: Date;
+  hoursElapsed: number;
+  thresholdHours: number;
+  streak: number;
+}): { subject: string; text: string; slackText: string } {
+  const label = PURGER_LABELS[opts.purgerKey];
+  const opened = opts.openedAt.toISOString().slice(0, 19).replace("T", " ");
+  const hrs = opts.hoursElapsed.toFixed(1);
+  const subject = `[HIMS] ESCALATED: ${label} incident still open after ${hrs}h`;
+  const text = [
+    `${label} has had an open failure incident for ${hrs}h ` +
+      `(threshold ${opts.thresholdHours}h) without recovering.`,
+    `Incident opened at ${opened} UTC. Streak when last paged: ${opts.streak}.`,
+    ``,
+    `Open the admin Webhooks page to inspect the recent tick history ` +
+      `and resolve the underlying issue.`,
+  ].join("\n");
+  const slackText =
+    `:rotating_light: *ESCALATED — ${label}* — incident open for ${hrs}h ` +
+    `(threshold ${opts.thresholdHours}h) without recovery.`;
+  return { subject, text, slackText };
+}
+
+export async function evaluateOpenIncidentEscalations(opts?: {
+  now?: Date;
+}): Promise<OpenIncidentEscalationResult[]> {
+  await ensureStateTable();
+  await ensureHistoryTable();
+  const now = opts?.now ?? new Date();
+  const thresholdHours = readEscalateHours();
+  const thresholdMs = thresholdHours * 60 * 60 * 1000;
+
+  const r = await db.execute(sql`
+    SELECT purger_key, open_incident_at, snoozed_until, escalated_at,
+           last_alert_streak
+      FROM purger_failure_alert_state
+     WHERE open_incident_at IS NOT NULL
+  `);
+  const rows = (r as unknown as { rows: OpenIncidentRow[] }).rows;
+
+  const results: OpenIncidentEscalationResult[] = [];
+  for (const row of rows) {
+    if (!isPurgerKey(row.purger_key)) continue;
+    const openedAt = row.open_incident_at
+      ? row.open_incident_at instanceof Date
+        ? row.open_incident_at
+        : new Date(row.open_incident_at)
+      : null;
+    if (!openedAt) {
+      results.push({
+        purgerKey: row.purger_key,
+        decision: "no_open_incident",
+        openIncidentAt: null,
+        hoursElapsed: 0,
+        thresholdHours,
+        dispatch: null,
+      });
+      continue;
+    }
+    const elapsedMs = now.getTime() - openedAt.getTime();
+    const hoursElapsed = elapsedMs / (60 * 60 * 1000);
+    if (elapsedMs < thresholdMs) {
+      results.push({
+        purgerKey: row.purger_key,
+        decision: "below_threshold",
+        openIncidentAt: openedAt.toISOString(),
+        hoursElapsed,
+        thresholdHours,
+        dispatch: null,
+      });
+      continue;
+    }
+    if (row.escalated_at) {
+      results.push({
+        purgerKey: row.purger_key,
+        decision: "already_escalated",
+        openIncidentAt: openedAt.toISOString(),
+        hoursElapsed,
+        thresholdHours,
+        dispatch: null,
+      });
+      continue;
+    }
+    const snoozedUntil = row.snoozed_until
+      ? row.snoozed_until instanceof Date
+        ? row.snoozed_until
+        : new Date(row.snoozed_until)
+      : null;
+    if (snoozedUntil && snoozedUntil.getTime() > now.getTime()) {
+      // Same policy as the first-cross dispatch: snooze mutes on-call
+      // paging but the in-app alert is left alone (admins can still see
+      // the incident in the bell + the existing critical admin alert).
+      results.push({
+        purgerKey: row.purger_key,
+        decision: "snoozed",
+        openIncidentAt: openedAt.toISOString(),
+        hoursElapsed,
+        thresholdHours,
+        dispatch: null,
+      });
+      continue;
+    }
+
+    const streak = Number(row.last_alert_streak ?? 0);
+    const content = renderEscalationContent({
+      purgerKey: row.purger_key,
+      openedAt,
+      hoursElapsed,
+      thresholdHours,
+      streak,
+    });
+    const payload: Record<string, unknown> = {
+      purgerKey: row.purger_key,
+      label: PURGER_LABELS[row.purger_key],
+      escalation: true,
+      openIncidentAt: openedAt.toISOString(),
+      hoursElapsed: Number(hoursElapsed.toFixed(2)),
+      thresholdHours,
+      streakCount: streak,
+    };
+
+    const [email, slack, webhook] = await Promise.all([
+      dispatchEmail({ subject: content.subject, text: content.text }),
+      dispatchSlack({ slackText: content.slackText, payload }),
+      dispatchGenericWebhook({ payload }),
+    ]);
+    const dispatch: DispatchResult = { email, slack, webhook };
+
+    // Refresh the in-app admin alert at critical severity so the bell +
+    // the email digest carry the escalation signal even if every
+    // out-of-band channel is unconfigured.
+    try {
+      await upsertAdminAlert({
+        code: ADMIN_ALERT_CODES[row.purger_key],
+        title:
+          `${PURGER_LABELS[row.purger_key]} incident still open after ` +
+          `${hoursElapsed.toFixed(1)}h — escalated to on-call`,
+        severity: "critical",
+        payload,
+      });
+    } catch (e) {
+      console.error("[PurgerAlerts] failed to upsert escalation admin alert:", e);
+    }
+
+    // Stamp the once-per-incident escalation marker so a subsequent
+    // tick doesn't re-page on-call again until the incident has
+    // recovered (which clears `escalated_at` in the recovery path).
+    try {
+      await db.execute(sql`
+        UPDATE purger_failure_alert_state
+           SET escalated_at = ${now.toISOString()}::timestamptz,
+               escalation_count = COALESCE(escalation_count, 0) + 1,
+               updated_at = NOW()
+         WHERE purger_key = ${row.purger_key}
+      `);
+    } catch (e) {
+      console.error("[PurgerAlerts] failed to mark escalation:", e);
+    }
+
+    await recordAlertHistory({
+      purgerKey: row.purger_key,
+      eventType: "alerted",
+      severity: "critical",
+      streakCount: streak,
+      streakStartedAt: openedAt,
+      failureHoursElapsed: Number(hoursElapsed.toFixed(2)),
+      latestError: null,
+      dispatch,
+      escalated: true,
+      occurredAt: now,
+    });
+
+    results.push({
+      purgerKey: row.purger_key,
+      decision: "escalated",
+      openIncidentAt: openedAt.toISOString(),
+      hoursElapsed,
+      thresholdHours,
+      dispatch,
+    });
+  }
+  return results;
+}
+
+let escalatorTimer: NodeJS.Timeout | null = null;
+
+/**
+ * Periodic scheduler that calls `evaluateOpenIncidentEscalations` so
+ * long-running open incidents re-page on-call once. Idempotent (a
+ * second start is a no-op so duplicate boot calls don't double up).
+ * Errors inside the tick are swallowed — alerting must never crash
+ * the API process.
+ */
+export function startPurgerIncidentEscalator(intervalMs?: number): void {
+  if (escalatorTimer) return;
+  const iv = intervalMs ?? readEscalatorIntervalMs();
+  escalatorTimer = setInterval(() => {
+    void evaluateOpenIncidentEscalations().catch(e =>
+      console.error("[PurgerAlerts] escalator tick error:", e),
+    );
+  }, iv);
+  if (typeof escalatorTimer.unref === "function") escalatorTimer.unref();
+  console.log(
+    `[PurgerAlerts] open-incident escalator armed ` +
+      `(every ${iv}ms, threshold ${readEscalateHours()}h)`,
+  );
+}
+
+export function stopPurgerIncidentEscalator(): void {
+  if (escalatorTimer) {
+    clearInterval(escalatorTimer);
+    escalatorTimer = null;
+  }
 }

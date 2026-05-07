@@ -1589,6 +1589,10 @@ type PurgerAlertHistoryEntry = {
   slackSent: boolean;
   webhookAttempted: boolean;
   webhookSent: boolean;
+  // Task #1291 — true when this row was emitted by the open-incident
+  // escalator (re-page after a long-running outage) rather than the
+  // first-cross dispatch. Renders as an "Escalated" badge below.
+  escalated?: boolean;
   occurredAt: string;
 };
 
@@ -1744,6 +1748,15 @@ function PurgerAlertHistoryPanel() {
                           : "Recovered"}
                       </span>
                       <span className="font-medium">{ev.label}</span>
+                      {ev.escalated ? (
+                        <span
+                          className="inline-flex items-center rounded border border-red-400 bg-red-100 px-1.5 py-0.5 text-[11px] font-semibold uppercase tracking-wide text-red-800 dark:border-red-600 dark:bg-red-900 dark:text-red-100"
+                          title="Re-paged on-call because the open incident exceeded the configured threshold"
+                          data-testid={`badge-purger-alert-history-escalated-${ev.id}`}
+                        >
+                          Escalated
+                        </span>
+                      ) : null}
                       <time
                         className="ml-auto text-xs text-muted-foreground"
                         dateTime={ev.occurredAt}

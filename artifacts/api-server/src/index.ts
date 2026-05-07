@@ -63,6 +63,16 @@ startUndoStagingJanitor();
 // can't grow unboundedly. The summary panel only ever queries the
 // last 30 days, so anything older is dead weight.
 startFilterRescueEventsPurger();
+// Task #1291 — re-page on-call when a purger incident has been open
+// for too long without recovering (default 12h). The first-cross
+// alert dispatch + cooldown gates an admin sees on the WebhookSubscriptions
+// page intentionally suppress repeats while the streak continues, so a
+// silent long-running outage would otherwise stay un-paged after the
+// initial alert. This scheduled tick (default hourly) closes that gap
+// by inspecting `purger_failure_alert_state.open_incident_at` and
+// re-paging once per incident.
+import { startPurgerIncidentEscalator } from "./services/public-api/purger-failure-alerts";
+startPurgerIncidentEscalator();
 import { bootstrapAiTables, bootstrapVendorPortalTables } from "./services/ai-bootstrap";
 import { bootstrapVcTables } from "./services/vc/bootstrap";
 import { bootstrapMfaColumns } from "./services/mfa-bootstrap";
