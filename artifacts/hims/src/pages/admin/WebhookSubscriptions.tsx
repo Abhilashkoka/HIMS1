@@ -1566,6 +1566,238 @@ function PurgerAlertSnoozeControl({
   );
 }
 
+// Task #508 — collapsible audit-history panel for past purger alerts.
+// Backed by `/public-api/webhooks/purger-alert-history` (org/super-admin
+// only). The component owns its own React Query, expand/collapse, and
+// per-purger filter state so it can drop into the Webhooks page without
+// threading anything from the parent. Default-collapsed so the long
+// timeline doesn't dominate the viewport for healthy installs.
+type PurgerAlertHistoryEntry = {
+  id: number;
+  purgerKey: "shared_view_events" | "delivery_body" | "filter_rescue";
+  label: string;
+  eventType: "alerted" | "recovered";
+  severity: "warning" | "critical" | null;
+  streakCount: number;
+  streakStartedAt: string | null;
+  failureHoursElapsed: number | null;
+  latestError: string | null;
+  emailAttempted: boolean;
+  emailSent: boolean;
+  emailRecipientCount: number;
+  slackAttempted: boolean;
+  slackSent: boolean;
+  webhookAttempted: boolean;
+  webhookSent: boolean;
+  occurredAt: string;
+};
+
+function PurgerAlertHistoryPanel() {
+  const [expanded, setExpanded] = useState(false);
+  const [filter, setFilter] = useState<
+    "all" | "shared_view_events" | "delivery_body" | "filter_rescue"
+  >("all");
+  // Defer the network call until the admin opens the panel — most page
+  // loads will leave it collapsed and we don't want to pay the query
+  // cost just to render the chevron.
+  const historyQuery = useQuery<{ events: PurgerAlertHistoryEntry[] }>({
+    queryKey: ["public-api-webhook-purger-alert-history", filter],
+    queryFn: () =>
+      jsonFetch(
+        filter === "all"
+          ? "/public-api/webhooks/purger-alert-history?limit=200"
+          : `/public-api/webhooks/purger-alert-history?limit=200&purgerKey=${filter}`,
+      ),
+    enabled: expanded,
+    staleTime: 30_000,
+  });
+  const events = historyQuery.data?.events ?? [];
+  const totalCount = events.length;
+  const alertedCount = events.filter(e => e.eventType === "alerted").length;
+  const recoveredCount = events.filter(e => e.eventType === "recovered").length;
+  return (
+    <Card data-testid="card-purger-alert-history">
+      <CardHeader>
+        <div className="flex items-center justify-between gap-2">
+          <div>
+            <CardTitle className="flex items-center gap-2">
+              <Bell className="h-5 w-5" /> Past purger alerts
+            </CardTitle>
+            <CardDescription>
+              Audit trail of every dispatched on-call alert and recovery
+              for the background purgers, for the last ~30 days.
+            </CardDescription>
+          </div>
+          <Button
+            type="button"
+            variant="outline"
+            size="sm"
+            onClick={() => setExpanded(v => !v)}
+            data-testid="btn-purger-alert-history-toggle"
+            aria-expanded={expanded}
+          >
+            {expanded ? "Hide" : "Show"} history
+            <ChevronRight
+              className={`h-4 w-4 ml-1 transition-transform ${
+                expanded ? "rotate-90" : ""
+              }`}
+            />
+          </Button>
+        </div>
+      </CardHeader>
+      {expanded ? (
+        <CardContent>
+          <div
+            className="flex flex-wrap items-center gap-2 mb-3"
+            data-testid="block-purger-alert-history-filters"
+          >
+            {(
+              [
+                { v: "all", label: "All purgers" },
+                { v: "shared_view_events", label: "Shared-view events" },
+                { v: "delivery_body", label: "Delivery body" },
+                { v: "filter_rescue", label: "Filter rescue" },
+              ] as const
+            ).map(opt => (
+              <Button
+                key={opt.v}
+                type="button"
+                size="sm"
+                variant={filter === opt.v ? "default" : "outline"}
+                className="h-7"
+                onClick={() => setFilter(opt.v)}
+                data-testid={`btn-purger-alert-history-filter-${opt.v}`}
+              >
+                {opt.label}
+              </Button>
+            ))}
+            {historyQuery.data ? (
+              <span
+                className="ml-auto text-xs text-muted-foreground"
+                data-testid="text-purger-alert-history-summary"
+              >
+                {totalCount} event{totalCount === 1 ? "" : "s"} —{" "}
+                {alertedCount} alert{alertedCount === 1 ? "" : "s"},{" "}
+                {recoveredCount} recover{recoveredCount === 1 ? "y" : "ies"}
+              </span>
+            ) : null}
+          </div>
+          {historyQuery.isLoading ? (
+            <p
+              className="text-sm text-muted-foreground"
+              data-testid="text-purger-alert-history-loading"
+            >
+              Loading purger alert history…
+            </p>
+          ) : historyQuery.isError ? (
+            <p
+              className="text-sm text-destructive"
+              data-testid="text-purger-alert-history-error"
+            >
+              Failed to load purger alert history.
+            </p>
+          ) : events.length === 0 ? (
+            <p
+              className="text-sm text-muted-foreground"
+              data-testid="text-purger-alert-history-empty"
+            >
+              No purger alerts dispatched in the last ~30 days. The
+              purgers have either been healthy, or the configured
+              thresholds haven't been crossed.
+            </p>
+          ) : (
+            <ol
+              className="space-y-2"
+              data-testid="list-purger-alert-history"
+            >
+              {events.map(ev => {
+                const when = new Date(ev.occurredAt);
+                const isAlert = ev.eventType === "alerted";
+                const channelChips: Array<{ label: string; on: boolean }> = [
+                  { label: "email", on: ev.emailSent },
+                  { label: "slack", on: ev.slackSent },
+                  { label: "webhook", on: ev.webhookSent },
+                ];
+                return (
+                  <li
+                    key={ev.id}
+                    className={`rounded-md border p-2 text-sm ${
+                      isAlert
+                        ? ev.severity === "critical"
+                          ? "border-red-300 bg-red-50 dark:border-red-700 dark:bg-red-950"
+                          : "border-amber-300 bg-amber-50 dark:border-amber-700 dark:bg-amber-950"
+                        : "border-emerald-300 bg-emerald-50 dark:border-emerald-700 dark:bg-emerald-950"
+                    }`}
+                    data-testid={`row-purger-alert-history-${ev.id}`}
+                    data-event-type={ev.eventType}
+                    data-purger-key={ev.purgerKey}
+                  >
+                    <div className="flex flex-wrap items-center gap-2">
+                      <span
+                        className="inline-flex items-center rounded px-1.5 py-0.5 text-[11px] font-medium uppercase tracking-wide"
+                        data-testid={`badge-purger-alert-history-event-${ev.id}`}
+                      >
+                        {isAlert
+                          ? ev.severity === "critical"
+                            ? "Critical alert"
+                            : "Alert"
+                          : "Recovered"}
+                      </span>
+                      <span className="font-medium">{ev.label}</span>
+                      <time
+                        className="ml-auto text-xs text-muted-foreground"
+                        dateTime={ev.occurredAt}
+                        title={when.toISOString()}
+                        data-testid={`text-purger-alert-history-time-${ev.id}`}
+                      >
+                        {when.toLocaleString()}
+                      </time>
+                    </div>
+                    {isAlert ? (
+                      <div className="mt-1 text-xs text-muted-foreground">
+                        Streak: {ev.streakCount} consecutive failure
+                        {ev.streakCount === 1 ? "" : "s"}
+                        {ev.failureHoursElapsed != null
+                          ? ` over ${ev.failureHoursElapsed.toFixed(1)}h`
+                          : ""}
+                        {ev.latestError ? ` · Latest: ${ev.latestError}` : ""}
+                      </div>
+                    ) : null}
+                    {isAlert ? (
+                      <div className="mt-1 flex flex-wrap items-center gap-1">
+                        {channelChips.map(c => (
+                          <span
+                            key={c.label}
+                            className={
+                              c.on
+                                ? "rounded bg-emerald-100 px-1.5 py-0.5 text-[10px] text-emerald-800 dark:bg-emerald-900 dark:text-emerald-200"
+                                : "rounded bg-muted px-1.5 py-0.5 text-[10px] text-muted-foreground line-through"
+                            }
+                            data-testid={`badge-purger-alert-history-channel-${ev.id}-${c.label}`}
+                            data-on={c.on ? "1" : "0"}
+                          >
+                            {c.label}
+                          </span>
+                        ))}
+                        {ev.emailRecipientCount > 0 ? (
+                          <span className="text-[10px] text-muted-foreground">
+                            ({ev.emailRecipientCount} recipient
+                            {ev.emailRecipientCount === 1 ? "" : "s"})
+                          </span>
+                        ) : null}
+                      </div>
+                    ) : null}
+                  </li>
+                );
+              })}
+            </ol>
+          )}
+        </CardContent>
+      ) : null}
+    </Card>
+  );
+}
+
 function PurgeTickHistory({
   ticks,
   stalls24h,
@@ -12311,6 +12543,17 @@ export default function WebhookSubscriptions() {
           </CardContent>
         </Card>
       ) : null}
+
+      {/*
+        Task #508 — collapsible "Past purger alerts" panel. The state
+        row only tracks the *current* failure streak; this panel
+        surfaces the full audit history (alert dispatches + recoveries)
+        for the last ~30 days so on-call can spot recurring patterns
+        ("the purger failed every Tuesday morning for three weeks")
+        without scraping inbox archives. Pruning is server-side
+        (PURGER_ALERT_HISTORY_RETENTION_DAYS, default 30d).
+      */}
+      {isOrgAdmin ? <PurgerAlertHistoryPanel /> : null}
 
       <Card data-testid="card-webhook-retention">
         <CardHeader>

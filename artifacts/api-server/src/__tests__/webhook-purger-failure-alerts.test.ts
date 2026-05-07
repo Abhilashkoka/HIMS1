@@ -41,8 +41,34 @@ type StateRow = {
   snoozed_until: Date | null;
   snoozed_by_user_id: number | null;
   snoozed_at: Date | null;
+  // Task #508 — set when an alert is dispatched, cleared when the
+  // recovery path records the matching "recovered" history row.
+  open_incident_at: Date | null;
 };
 const stateRows = new Map<string, StateRow>();
+
+// Task #508 — append-only audit history of dispatched alerts and
+// recoveries. Mirrors the columns of `purger_failure_alert_history`.
+type HistoryEventRow = {
+  id: number;
+  purger_key: string;
+  event_type: string;
+  severity: string | null;
+  streak_count: number;
+  streak_started_at: Date | null;
+  failure_hours_elapsed: number | null;
+  latest_error: string | null;
+  email_attempted: boolean;
+  email_sent: boolean;
+  email_recipient_count: number;
+  slack_attempted: boolean;
+  slack_sent: boolean;
+  webhook_attempted: boolean;
+  webhook_sent: boolean;
+  occurred_at: Date;
+};
+const historyRows: HistoryEventRow[] = [];
+let historyNextId = 1;
 
 // Per-org alert destinations mock store.
 type DestRow = {
@@ -220,6 +246,7 @@ vi.mock("@workspace/db", () => ({
           snoozed_until: null,
           snoozed_by_user_id: null,
           snoozed_at: null,
+          open_incident_at: null,
         };
         // The snooze upsert binds (key, untilIso, userId) and updates
         // the snooze columns. The last-alert upsert binds (key,
@@ -248,8 +275,107 @@ vi.mock("@workspace/db", () => ({
           // strs[0] is key, strs[1] is now-iso. nums[0] is the streak count.
           existing.last_alert_at = strs[1] ? new Date(strs[1]) : new Date();
           existing.last_alert_streak = nums[0] ?? 0;
+          // Task #508 — alert dispatch also opens an incident; the
+          // recovery path will read this back and append a "recovered"
+          // history row before clearing it. COALESCE preserves the
+          // earliest open timestamp on subsequent re-alerts.
+          if (existing.open_incident_at == null) {
+            existing.open_incident_at = existing.last_alert_at;
+          }
         }
         stateRows.set(key, existing);
+        return { rows: [] };
+      }
+
+      // Task #508 — purger_failure_alert_history table mocks.
+      if (text.includes("from purger_failure_alert_history") && text.startsWith("select")) {
+        const stringParams = params.filter(p => typeof p === "string") as string[];
+        const numParams = params.filter(p => typeof p === "number") as number[];
+        // The cutoff ISO is always present (params include the ISO
+        // timestamp string). The optional purgerKey filter is the
+        // OTHER string param when present.
+        const purgerKeyFilter = stringParams.find(s => isPurgerKeyString(s));
+        const cutoffIso = stringParams.find(s => !isPurgerKeyString(s));
+        const cutoffMs = cutoffIso ? new Date(cutoffIso).getTime() : 0;
+        const limit = numParams[numParams.length - 1] ?? historyRows.length;
+        const filtered = historyRows
+          .filter(r => r.occurred_at.getTime() >= cutoffMs)
+          .filter(r => !purgerKeyFilter || r.purger_key === purgerKeyFilter)
+          .sort((a, b) => b.id - a.id)
+          .slice(0, limit);
+        return { rows: filtered };
+      }
+      if (text.includes("insert into purger_failure_alert_history")) {
+        const stringParams = params.filter(p => typeof p === "string") as string[];
+        const numParams = params.filter(p => typeof p === "number") as number[];
+        const boolParams = params.filter(p => typeof p === "boolean") as boolean[];
+        // Positional binds in the INSERT (see purger-failure-alerts.ts):
+        //   purgerKey, eventType, severity|null, streakCount,
+        //   streakStartedAt|null, failureHoursElapsed|null,
+        //   latestError|null,
+        //   emailAttempted, emailSent, emailRecipientCount,
+        //   slackAttempted, slackSent,
+        //   webhookAttempted, webhookSent, nowIso
+        const purgerKey = stringParams[0] ?? "";
+        const eventType = stringParams[1] ?? "alerted";
+        const severity =
+          stringParams[2] && (stringParams[2] === "warning" || stringParams[2] === "critical")
+            ? stringParams[2]
+            : null;
+        // streak_started_at + occurred_at are ISO strings; latest_error
+        // and severity are also strings, so we identify by position
+        // among the non-key/non-event/non-severity strings.
+        const tailStrings = stringParams.slice(severity ? 3 : 2);
+        const startedIso =
+          tailStrings.find(s => /T\d\d:\d\d/.test(s)) ?? null;
+        const occurredIso = tailStrings[tailStrings.length - 1] ?? null;
+        const latestError =
+          tailStrings.find(
+            s => s !== startedIso && s !== occurredIso,
+          ) ?? null;
+        historyRows.push({
+          id: historyNextId++,
+          purger_key: purgerKey,
+          event_type: eventType,
+          severity,
+          streak_count: numParams[0] ?? 0,
+          streak_started_at: startedIso ? new Date(startedIso) : null,
+          failure_hours_elapsed:
+            numParams.length > 1 ? numParams[1] ?? null : null,
+          latest_error: latestError,
+          email_attempted: boolParams[0] === true,
+          email_sent: boolParams[1] === true,
+          email_recipient_count: numParams[numParams.length - 1] ?? 0,
+          slack_attempted: boolParams[2] === true,
+          slack_sent: boolParams[3] === true,
+          webhook_attempted: boolParams[4] === true,
+          webhook_sent: boolParams[5] === true,
+          occurred_at: occurredIso ? new Date(occurredIso) : new Date(),
+        });
+        return { rows: [] };
+      }
+      if (text.includes("delete from purger_failure_alert_history")) {
+        const cutoffIso = (params.find(p => typeof p === "string") as string | undefined) ?? null;
+        if (cutoffIso) {
+          const cutoffMs = new Date(cutoffIso).getTime();
+          for (let i = historyRows.length - 1; i >= 0; i--) {
+            if (historyRows[i]!.occurred_at.getTime() < cutoffMs) {
+              historyRows.splice(i, 1);
+            }
+          }
+        }
+        return { rows: [] };
+      }
+      // Task #508 — UPDATE clearing open_incident_at on recovery.
+      if (
+        text.includes("update purger_failure_alert_state") &&
+        text.includes("open_incident_at = null")
+      ) {
+        const key = String(params.find(p => typeof p === "string"));
+        const existing = stateRows.get(key);
+        if (existing) {
+          (existing as StateRow & { open_incident_at?: Date | null }).open_incident_at = null;
+        }
         return { rows: [] };
       }
 
@@ -257,6 +383,10 @@ vi.mock("@workspace/db", () => ({
     }),
   },
 }));
+
+function isPurgerKeyString(s: string): boolean {
+  return s === "shared_view_events" || s === "delivery_body" || s === "filter_rescue";
+}
 
 vi.mock("../services/admin-alerts", () => ({
   ADMIN_ALERTS_CHANNEL: "admin_alerts",
@@ -329,6 +459,8 @@ import {
   getOrgAlertDestinations,
   upsertOrgAlertDestinations,
   sendPurgerAlertTest,
+  listPurgerAlertHistory,
+  pruneOldAlertHistory,
 } from "../services/public-api/purger-failure-alerts";
 
 function pushTick(
@@ -352,6 +484,11 @@ beforeEach(() => {
   deliveryBodyHistory.length = 0;
   filterRescueStateRow = null;
   stateRows.clear();
+  // Task #508 — purger_failure_alert_history is append-only and
+  // cross-test pollution would otherwise let "alerted" rows from a
+  // prior test bleed into another's `listPurgerAlertHistory` calls.
+  historyRows.length = 0;
+  historyNextId = 1;
   destRows.clear();
   adminAlertUpserts.length = 0;
   adminAlertResolves.length = 0;
@@ -1283,5 +1420,121 @@ describe("sendPurgerAlertTest", () => {
     await sendPurgerAlertTest({ orgId: 1, channel: "slack" });
     // No purger row should have been created/updated by the test send.
     expect(stateRows.size).toBe(0);
+  });
+});
+
+// Task #508 — verify the audit history is populated on dispatch and
+// recovery, that listPurgerAlertHistory honours filters, and that the
+// retention prune drops rows older than the cutoff.
+describe("purger alert history (Task #508)", () => {
+  it("records an 'alerted' row when an alert is dispatched", async () => {
+    const now = new Date("2026-05-07T12:00:00Z");
+    for (let i = 0; i < DEFAULT_CONSEC_FAILURES; i++) {
+      pushTick(sharedViewHistory, {
+        ago: { hours: DEFAULT_FAILURE_HOURS + 1 + i },
+        success: false,
+        error: "boom",
+      });
+    }
+    process.env.PURGER_ALERT_EMAIL_RECIPIENTS = "ops@example.com";
+    await evaluatePurgerFailureAlert({
+      purgerKey: "shared_view_events",
+      now,
+    });
+    const events = await listPurgerAlertHistory({ sinceDays: 30, limit: 50 });
+    const alerted = events.filter(e => e.eventType === "alerted");
+    expect(alerted.length).toBeGreaterThan(0);
+    expect(alerted[0]!.purgerKey).toBe("shared_view_events");
+    expect(alerted[0]!.severity === "warning" || alerted[0]!.severity === "critical").toBe(
+      true,
+    );
+    expect(alerted[0]!.streakCount).toBeGreaterThanOrEqual(DEFAULT_CONSEC_FAILURES);
+    delete process.env.PURGER_ALERT_EMAIL_RECIPIENTS;
+  });
+
+  it("records a 'recovered' row and clears the open incident on next healthy tick", async () => {
+    const baseTime = new Date("2026-05-07T12:00:00Z");
+    for (let i = 0; i < DEFAULT_CONSEC_FAILURES; i++) {
+      pushTick(sharedViewHistory, {
+        ago: { hours: DEFAULT_FAILURE_HOURS + 1 + i },
+        success: false,
+        error: "boom",
+      });
+    }
+    process.env.PURGER_ALERT_EMAIL_RECIPIENTS = "ops@example.com";
+    await evaluatePurgerFailureAlert({
+      purgerKey: "shared_view_events",
+      now: baseTime,
+    });
+    // Now swap in a single fresh successful tick — evaluator should
+    // detect recovery, append the matching history row, and clear the
+    // open incident timestamp on the state row.
+    sharedViewHistory.length = 0;
+    pushTick(sharedViewHistory, { ago: { minutes: 5 }, success: true });
+    const recoveryTime = new Date(baseTime.getTime() + 60 * 60 * 1000);
+    await evaluatePurgerFailureAlert({
+      purgerKey: "shared_view_events",
+      now: recoveryTime,
+    });
+    const events = await listPurgerAlertHistory({
+      purgerKey: "shared_view_events",
+      sinceDays: 30,
+      limit: 50,
+    });
+    expect(events.some(e => e.eventType === "recovered")).toBe(true);
+    const stateRow = stateRows.get("shared_view_events")!;
+    expect(stateRow.open_incident_at).toBeNull();
+    delete process.env.PURGER_ALERT_EMAIL_RECIPIENTS;
+  });
+
+  it("filters by purgerKey and prunes rows older than retention", async () => {
+    // Seed two historical rows directly via the helper, one fresh and
+    // one well past the 30-day cutoff.
+    historyRows.length = 0;
+    historyNextId = 1;
+    historyRows.push({
+      id: historyNextId++,
+      purger_key: "delivery_body",
+      event_type: "alerted",
+      severity: "warning",
+      streak_count: 3,
+      streak_started_at: new Date("2026-05-01T00:00:00Z"),
+      failure_hours_elapsed: 7,
+      latest_error: "old",
+      email_attempted: false,
+      email_sent: false,
+      email_recipient_count: 0,
+      slack_attempted: false,
+      slack_sent: false,
+      webhook_attempted: false,
+      webhook_sent: false,
+      occurred_at: new Date("2026-03-01T00:00:00Z"), // ~67d old
+    });
+    historyRows.push({
+      id: historyNextId++,
+      purger_key: "filter_rescue",
+      event_type: "alerted",
+      severity: "critical",
+      streak_count: 5,
+      streak_started_at: new Date("2026-05-06T00:00:00Z"),
+      failure_hours_elapsed: 12,
+      latest_error: "new",
+      email_attempted: true,
+      email_sent: true,
+      email_recipient_count: 2,
+      slack_attempted: false,
+      slack_sent: false,
+      webhook_attempted: false,
+      webhook_sent: false,
+      occurred_at: new Date("2026-05-07T00:00:00Z"),
+    });
+    const filtered = await listPurgerAlertHistory({
+      purgerKey: "filter_rescue",
+      sinceDays: 30,
+    });
+    expect(filtered.map(e => e.purgerKey)).toEqual(["filter_rescue"]);
+    await pruneOldAlertHistory(new Date("2026-05-07T12:00:00Z"));
+    expect(historyRows.find(r => r.latest_error === "old")).toBeUndefined();
+    expect(historyRows.find(r => r.latest_error === "new")).toBeDefined();
   });
 });

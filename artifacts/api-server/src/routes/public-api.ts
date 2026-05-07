@@ -117,6 +117,7 @@ import {
   getOrgAlertDestinations,
   upsertOrgAlertDestinations,
   sendPurgerAlertTest,
+  listPurgerAlertHistory,
 } from "../services/public-api/purger-failure-alerts";
 import {
   getDeliveryFailureAlertState,
@@ -3453,6 +3454,52 @@ router.get(
   requireRole("org_admin", "super_admin"),
   async (_req, res) => {
     res.json({ states: await listPurgerAlertStates() });
+  }
+);
+
+// Task #508 — read-only audit history of dispatched purger alerts and
+// recoveries. The state row above tracks only the *current* failure
+// streak; this endpoint backs a "Past purger alerts" panel on the
+// admin Webhooks page so on-call can spot patterns ("the purger
+// failed every Tuesday morning for three weeks") without scraping
+// emails. Optional `purgerKey` narrows to one purger; `limit` and
+// `sinceDays` cap the response. Same role gate as the state read
+// (org/super admin only).
+router.get(
+  "/public-api/webhooks/purger-alert-history",
+  requireAuth,
+  requireRole("org_admin", "super_admin"),
+  async (req, res) => {
+    const rawKey = req.query["purgerKey"];
+    let purgerKey:
+      | "shared_view_events"
+      | "delivery_body"
+      | "filter_rescue"
+      | undefined = undefined;
+    if (typeof rawKey === "string" && rawKey !== "") {
+      if (!isPurgerKey(rawKey)) {
+        return res.status(400).json({ error: "unknown purger key" });
+      }
+      purgerKey = rawKey;
+    }
+    const rawLimit = req.query["limit"];
+    const limit =
+      typeof rawLimit === "string" && rawLimit !== ""
+        ? Number(rawLimit)
+        : undefined;
+    const rawSince = req.query["sinceDays"];
+    const sinceDays =
+      typeof rawSince === "string" && rawSince !== ""
+        ? Number(rawSince)
+        : undefined;
+    const events = await listPurgerAlertHistory({
+      ...(purgerKey ? { purgerKey } : {}),
+      ...(limit !== undefined && Number.isFinite(limit) ? { limit } : {}),
+      ...(sinceDays !== undefined && Number.isFinite(sinceDays)
+        ? { sinceDays }
+        : {}),
+    });
+    return res.json({ events });
   }
 );
 

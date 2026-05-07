@@ -115,12 +115,267 @@ function ensureStateTable(): Promise<void> {
           updated_at             TIMESTAMPTZ NOT NULL DEFAULT NOW()
         )
       `);
+      // Task #508 — track whether there's currently an "open" incident
+      // (i.e. an alert dispatched without a recovery yet) so the
+      // history table only records one recovery row per streak,
+      // rather than one per successful tick after a failure.
+      await db.execute(sql`
+        ALTER TABLE purger_failure_alert_state
+          ADD COLUMN IF NOT EXISTS open_incident_at TIMESTAMPTZ
+      `);
     })().catch(err => {
       stateTableReady = null;
       throw err;
     });
   }
   return stateTableReady;
+}
+
+// Task #508 — append-only history of dispatched alerts and recoveries.
+// The state row above tracks only the *current* failure streak; this
+// table preserves the full incident timeline so admins can spot
+// patterns like "the purger failed every Tuesday morning for the last
+// three weeks". Pruned by `pruneOldAlertHistory` (default 30d) on every
+// insert so the table can't grow unbounded.
+let historyTableReady: Promise<void> | null = null;
+
+function ensureHistoryTable(): Promise<void> {
+  if (!historyTableReady) {
+    historyTableReady = (async () => {
+      await db.execute(sql`
+        CREATE TABLE IF NOT EXISTS purger_failure_alert_history (
+          id                       BIGSERIAL PRIMARY KEY,
+          purger_key               TEXT NOT NULL,
+          event_type               TEXT NOT NULL,
+          severity                 TEXT,
+          streak_count             INTEGER NOT NULL DEFAULT 0,
+          streak_started_at        TIMESTAMPTZ,
+          failure_hours_elapsed    DOUBLE PRECISION,
+          latest_error             TEXT,
+          email_attempted          BOOLEAN NOT NULL DEFAULT false,
+          email_sent               BOOLEAN NOT NULL DEFAULT false,
+          email_recipient_count    INTEGER NOT NULL DEFAULT 0,
+          slack_attempted          BOOLEAN NOT NULL DEFAULT false,
+          slack_sent               BOOLEAN NOT NULL DEFAULT false,
+          webhook_attempted        BOOLEAN NOT NULL DEFAULT false,
+          webhook_sent             BOOLEAN NOT NULL DEFAULT false,
+          occurred_at              TIMESTAMPTZ NOT NULL DEFAULT NOW()
+        )
+      `);
+      await db.execute(sql`
+        CREATE INDEX IF NOT EXISTS purger_failure_alert_history_key_at_idx
+          ON purger_failure_alert_history (purger_key, occurred_at DESC)
+      `);
+      await db.execute(sql`
+        CREATE INDEX IF NOT EXISTS purger_failure_alert_history_at_idx
+          ON purger_failure_alert_history (occurred_at DESC)
+      `);
+    })().catch(err => {
+      historyTableReady = null;
+      throw err;
+    });
+  }
+  return historyTableReady;
+}
+
+// Default 30-day retention to match the wording in the task spec
+// ("the last ~30 days"). Configurable via env so the same code can
+// host longer retention windows on installs that retain incident
+// history for compliance reasons.
+export const DEFAULT_HISTORY_RETENTION_DAYS = 30;
+
+function readHistoryRetentionDays(): number {
+  return readPositiveInt(
+    "PURGER_ALERT_HISTORY_RETENTION_DAYS",
+    DEFAULT_HISTORY_RETENTION_DAYS,
+  );
+}
+
+export async function pruneOldAlertHistory(now: Date = new Date()): Promise<void> {
+  await ensureHistoryTable();
+  const days = readHistoryRetentionDays();
+  const cutoff = new Date(now.getTime() - days * 24 * 60 * 60 * 1000);
+  try {
+    await db.execute(sql`
+      DELETE FROM purger_failure_alert_history
+       WHERE occurred_at < ${cutoff.toISOString()}::timestamptz
+    `);
+  } catch (e) {
+    // Best-effort — pruning is a housekeeping nicety; never let a
+    // delete failure abort the alerter (which calls this from inside
+    // the dispatch path).
+    console.error("[PurgerAlerts] failed to prune alert history:", e);
+  }
+}
+
+export interface PurgerAlertHistoryEntry {
+  id: number;
+  purgerKey: PurgerKey;
+  label: string;
+  eventType: "alerted" | "recovered";
+  severity: "warning" | "critical" | null;
+  streakCount: number;
+  streakStartedAt: string | null;
+  failureHoursElapsed: number | null;
+  latestError: string | null;
+  emailAttempted: boolean;
+  emailSent: boolean;
+  emailRecipientCount: number;
+  slackAttempted: boolean;
+  slackSent: boolean;
+  webhookAttempted: boolean;
+  webhookSent: boolean;
+  occurredAt: string;
+}
+
+interface HistoryDbRow {
+  id: number | string;
+  purger_key: string;
+  event_type: string;
+  severity: string | null;
+  streak_count: number | string | null;
+  streak_started_at: string | Date | null;
+  failure_hours_elapsed: number | string | null;
+  latest_error: string | null;
+  email_attempted: boolean | null;
+  email_sent: boolean | null;
+  email_recipient_count: number | string | null;
+  slack_attempted: boolean | null;
+  slack_sent: boolean | null;
+  webhook_attempted: boolean | null;
+  webhook_sent: boolean | null;
+  occurred_at: string | Date;
+}
+
+function rowToHistoryEntry(row: HistoryDbRow): PurgerAlertHistoryEntry | null {
+  if (!isPurgerKey(row.purger_key)) return null;
+  if (row.event_type !== "alerted" && row.event_type !== "recovered") return null;
+  const toIso = (v: string | Date): string =>
+    v instanceof Date ? v.toISOString() : new Date(v).toISOString();
+  const toIsoOrNull = (v: string | Date | null): string | null =>
+    v == null ? null : toIso(v);
+  const severity =
+    row.severity === "warning" || row.severity === "critical"
+      ? row.severity
+      : null;
+  const failureHoursElapsed =
+    row.failure_hours_elapsed == null
+      ? null
+      : Number(row.failure_hours_elapsed);
+  return {
+    id: Number(row.id),
+    purgerKey: row.purger_key,
+    label: PURGER_LABELS[row.purger_key],
+    eventType: row.event_type,
+    severity,
+    streakCount: Number(row.streak_count ?? 0),
+    streakStartedAt: toIsoOrNull(row.streak_started_at),
+    failureHoursElapsed,
+    latestError: row.latest_error ?? null,
+    emailAttempted: row.email_attempted === true,
+    emailSent: row.email_sent === true,
+    emailRecipientCount: Number(row.email_recipient_count ?? 0),
+    slackAttempted: row.slack_attempted === true,
+    slackSent: row.slack_sent === true,
+    webhookAttempted: row.webhook_attempted === true,
+    webhookSent: row.webhook_sent === true,
+    occurredAt: toIso(row.occurred_at),
+  };
+}
+
+const HISTORY_DEFAULT_LIMIT = 200;
+const HISTORY_MAX_LIMIT = 1000;
+
+export async function listPurgerAlertHistory(opts?: {
+  purgerKey?: PurgerKey;
+  limit?: number;
+  sinceDays?: number;
+}): Promise<PurgerAlertHistoryEntry[]> {
+  await ensureHistoryTable();
+  const rawLimit = opts?.limit ?? HISTORY_DEFAULT_LIMIT;
+  const limit = Math.min(
+    Math.max(1, Number.isFinite(rawLimit) ? Math.floor(rawLimit) : HISTORY_DEFAULT_LIMIT),
+    HISTORY_MAX_LIMIT,
+  );
+  const sinceDays = opts?.sinceDays ?? readHistoryRetentionDays();
+  const cutoffIso = new Date(
+    Date.now() - sinceDays * 24 * 60 * 60 * 1000,
+  ).toISOString();
+  const r = opts?.purgerKey
+    ? await db.execute(sql`
+        SELECT id, purger_key, event_type, severity, streak_count,
+               streak_started_at, failure_hours_elapsed, latest_error,
+               email_attempted, email_sent, email_recipient_count,
+               slack_attempted, slack_sent,
+               webhook_attempted, webhook_sent, occurred_at
+          FROM purger_failure_alert_history
+         WHERE purger_key = ${opts.purgerKey}
+           AND occurred_at >= ${cutoffIso}::timestamptz
+         ORDER BY id DESC
+         LIMIT ${limit}
+      `)
+    : await db.execute(sql`
+        SELECT id, purger_key, event_type, severity, streak_count,
+               streak_started_at, failure_hours_elapsed, latest_error,
+               email_attempted, email_sent, email_recipient_count,
+               slack_attempted, slack_sent,
+               webhook_attempted, webhook_sent, occurred_at
+          FROM purger_failure_alert_history
+         WHERE occurred_at >= ${cutoffIso}::timestamptz
+         ORDER BY id DESC
+         LIMIT ${limit}
+      `);
+  const rows = (r as unknown as { rows: HistoryDbRow[] }).rows;
+  const out: PurgerAlertHistoryEntry[] = [];
+  for (const row of rows) {
+    const entry = rowToHistoryEntry(row);
+    if (entry) out.push(entry);
+  }
+  return out;
+}
+
+interface RecordHistoryInput {
+  purgerKey: PurgerKey;
+  eventType: "alerted" | "recovered";
+  severity?: "warning" | "critical" | null;
+  streakCount?: number;
+  streakStartedAt?: Date | null;
+  failureHoursElapsed?: number | null;
+  latestError?: string | null;
+  dispatch?: DispatchResult | null;
+  occurredAt?: Date;
+}
+
+async function recordAlertHistory(input: RecordHistoryInput): Promise<void> {
+  await ensureHistoryTable();
+  const now = input.occurredAt ?? new Date();
+  const d = input.dispatch ?? null;
+  try {
+    await db.execute(sql`
+      INSERT INTO purger_failure_alert_history
+        (purger_key, event_type, severity, streak_count, streak_started_at,
+         failure_hours_elapsed, latest_error,
+         email_attempted, email_sent, email_recipient_count,
+         slack_attempted, slack_sent,
+         webhook_attempted, webhook_sent, occurred_at)
+      VALUES
+        (${input.purgerKey}, ${input.eventType}, ${input.severity ?? null},
+         ${input.streakCount ?? 0},
+         ${input.streakStartedAt ? input.streakStartedAt.toISOString() : null}::timestamptz,
+         ${input.failureHoursElapsed ?? null},
+         ${input.latestError ?? null},
+         ${d?.email.attempted ?? false}, ${d?.email.sent ?? false},
+         ${d?.email.recipientCount ?? 0},
+         ${d?.slack.attempted ?? false}, ${d?.slack.sent ?? false},
+         ${d?.webhook.attempted ?? false}, ${d?.webhook.sent ?? false},
+         ${now.toISOString()}::timestamptz)
+    `);
+  } catch (e) {
+    console.error("[PurgerAlerts] failed to record alert history:", e);
+  }
+  // Prune in the same code path so the table stays bounded without
+  // needing a separate scheduler. Best-effort.
+  await pruneOldAlertHistory(now);
 }
 
 // Task #509 — per-org override of the alert dispatch destinations.
@@ -1218,6 +1473,41 @@ export async function evaluatePurgerFailureAlert(opts: {
     } catch (e) {
       console.error("[PurgerAlerts] failed to resolve admin alert:", e);
     }
+    // Task #508 — close out the open incident in the audit history if
+    // we have one. Read the state row directly so we only record one
+    // recovery row per streak (rather than one per successful tick
+    // after a failure). The same UPSERT clears `open_incident_at` so
+    // a subsequent recovery tick is a no-op for the history.
+    try {
+      const stateRes = await db.execute(sql`
+        SELECT open_incident_at FROM purger_failure_alert_state
+         WHERE purger_key = ${opts.purgerKey}
+      `);
+      const stateRow = (stateRes as unknown as {
+        rows: Array<{ open_incident_at: string | Date | null }>;
+      }).rows[0];
+      if (stateRow?.open_incident_at) {
+        await recordAlertHistory({
+          purgerKey: opts.purgerKey,
+          eventType: "recovered",
+          severity: null,
+          streakCount: 0,
+          streakStartedAt: null,
+          failureHoursElapsed: null,
+          latestError: null,
+          dispatch: null,
+          occurredAt: now,
+        });
+        await db.execute(sql`
+          UPDATE purger_failure_alert_state
+             SET open_incident_at = NULL,
+                 updated_at = NOW()
+           WHERE purger_key = ${opts.purgerKey}
+        `);
+      }
+    } catch (e) {
+      console.error("[PurgerAlerts] failed to record recovery history:", e);
+    }
     return { decision: "no_failure", streak, thresholds, dispatch: null };
   }
 
@@ -1316,19 +1606,42 @@ export async function evaluatePurgerFailureAlert(opts: {
   // otherwise re-evaluate every tick and rebuild the same payload
   // for nothing.)
   try {
+    // Task #508 — also stamp `open_incident_at` on first dispatch
+    // for this streak so the no_failure recovery path knows there is
+    // an unresolved incident to close out in the audit history. We
+    // use COALESCE on update so a re-page within the same streak
+    // doesn't overwrite the original incident-start timestamp.
     await db.execute(sql`
       INSERT INTO purger_failure_alert_state
-        (purger_key, last_alert_at, last_alert_streak, updated_at)
+        (purger_key, last_alert_at, last_alert_streak,
+         open_incident_at, updated_at)
       VALUES (${opts.purgerKey}, ${now.toISOString()}::timestamptz,
-              ${streak.count}, NOW())
+              ${streak.count}, ${now.toISOString()}::timestamptz, NOW())
       ON CONFLICT (purger_key) DO UPDATE SET
         last_alert_at      = EXCLUDED.last_alert_at,
         last_alert_streak  = EXCLUDED.last_alert_streak,
+        open_incident_at   = COALESCE(purger_failure_alert_state.open_incident_at,
+                                      EXCLUDED.open_incident_at),
         updated_at         = NOW()
     `);
   } catch (e) {
     console.error("[PurgerAlerts] failed to record last_alert_at:", e);
   }
+
+  // Task #508 — append the dispatched alert to the audit history.
+  // Best-effort; never throws because `recordAlertHistory` swallows
+  // its own errors and the dispatch path must remain robust.
+  await recordAlertHistory({
+    purgerKey: opts.purgerKey,
+    eventType: "alerted",
+    severity,
+    streakCount: streak.count,
+    streakStartedAt: streak.startedAt,
+    failureHoursElapsed: Number(failureHoursElapsed.toFixed(2)),
+    latestError: streak.latestError,
+    dispatch,
+    occurredAt: now,
+  });
 
   return { decision: "alerted", streak, thresholds, dispatch };
 }
