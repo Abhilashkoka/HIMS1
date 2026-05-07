@@ -10,7 +10,8 @@
   "scripts": {
     "push": "drizzle-kit push --config ./drizzle.config.ts",
     "push-force": "drizzle-kit push --force --config ./drizzle.config.ts",
-    "generate": "drizzle-kit generate --config ./drizzle.config.ts",
+    "generate": "drizzle-kit generate --config ./drizzle.config.ts && tsx ./src/rewrite-migrations.ts",
+    "rewrite-migrations": "tsx ./src/rewrite-migrations.ts",
     "migrate": "tsx ./src/migrate.ts",
     "baseline": "tsx ./src/migrate-baseline.ts",
     "studio": "drizzle-kit studio --config ./drizzle.config.ts"
