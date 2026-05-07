@@ -1,0 +1,34 @@
+name: Build HIMS production bundle (with shared cache)
+description: >
+  Restores the cached `artifacts/hims/dist` bundle keyed on every input that
+  affects `vite build` for HIMS, and rebuilds it on a cache miss. The cache
+  key is defined here (rather than inline in each workflow) so the e2e job
+  and the deploy/publish job stay bit-for-bit in sync — when the inputs are
+  identical, both jobs reuse the same artifact instead of rebuilding.
+
+outputs:
+  cache-hit:
+    description: "true when the cached dist/ was restored, false when a fresh build ran"
+    value: ${{ steps.cache-hims-build.outputs.cache-hit }}
+
+runs:
+  using: composite
+  steps:
+    - name: Restore cached HIMS production bundle
+      id: cache-hims-build
+      uses: actions/cache@v4
+      with:
+        path: artifacts/hims/dist
+        # Keep this list in sync with every input that changes the output of
+        # `vite build` for HIMS: source, html shell, the static `public/`
+        # assets vite copies into `dist/public`, vite/tsconfig (incl. the
+        # inherited root `tsconfig.base.json`), package.json, the
+        # budget-check scripts, the shared libs HIMS imports, and the
+        # lockfiles. When any of those change the cache misses and we
+        # rebuild; otherwise we reuse the previous dist.
+        key: hims-dist-${{ runner.os }}-${{ hashFiles('artifacts/hims/src/**', 'artifacts/hims/public/**', 'artifacts/hims/index.html', 'artifacts/hims/vite.config.ts', 'artifacts/hims/tsconfig.json', 'artifacts/hims/package.json', 'artifacts/hims/scripts/check-*.mjs', 'tsconfig.base.json', 'lib/**/src/**', 'lib/**/package.json', 'lib/**/tsconfig.json', 'pnpm-lock.yaml', 'pnpm-workspace.yaml') }}
+
+    - name: Build HIMS production bundle
+      if: steps.cache-hims-build.outputs.cache-hit != 'true'
+      shell: bash
+      run: pnpm --filter @workspace/hims run build

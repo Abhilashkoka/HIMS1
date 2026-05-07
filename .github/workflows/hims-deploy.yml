@@ -1,0 +1,67 @@
+name: HIMS – deploy
+
+# Build the production HIMS bundle and upload it as a workflow artifact
+# ready for promotion. We deliberately reuse the same composite action
+# (`./.github/actions/hims-build`) — and therefore the same cache key —
+# as the e2e job in `hims-tests.yml`. When this workflow runs right
+# after CI on the same commit, the cache hits and we ship the exact
+# `artifacts/hims/dist` bundle that just passed Playwright, bit-for-bit.
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - "artifacts/hims/**"
+      - "lib/**"
+      - "pnpm-lock.yaml"
+      - "pnpm-workspace.yaml"
+      - "tsconfig.base.json"
+      - ".github/workflows/hims-deploy.yml"
+      - ".github/actions/hims-build/**"
+  workflow_dispatch:
+
+jobs:
+  deploy:
+    name: Build & publish HIMS bundle
+    runs-on: ubuntu-latest
+
+    env:
+      NODE_ENV: production
+      CI: "true"
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 9
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+          cache: pnpm
+
+      - name: Install dependencies
+        run: pnpm install --frozen-lockfile
+
+      # Reuses the cached `artifacts/hims/dist` produced by the e2e job
+      # whenever the inputs are unchanged. On a cache miss this builds
+      # and repopulates the cache so the next run benefits.
+      - name: Build HIMS production bundle (cached)
+        id: hims-build
+        uses: ./.github/actions/hims-build
+
+      - name: Report cache outcome
+        run: |
+          if [ "${{ steps.hims-build.outputs.cache-hit }}" = "true" ]
+          then echo "Reused cached HIMS bundle from the e2e job."
+          else echo "Built a fresh HIMS bundle and populated the shared cache."
+          fi
+
+      - name: Upload HIMS bundle
+        uses: actions/upload-artifact@v4
+        with:
+          name: hims-dist
+          path: artifacts/hims/dist
+          retention-days: 14
+          if-no-files-found: error

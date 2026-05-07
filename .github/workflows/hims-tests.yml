@@ -11,6 +11,7 @@ on:
       - "pnpm-workspace.yaml"
       - "tsconfig.base.json"
       - ".github/workflows/hims-tests.yml"
+      - ".github/actions/hims-build/**"
   pull_request:
     paths:
       - "artifacts/hims/**"
@@ -20,6 +21,7 @@ on:
       - "pnpm-workspace.yaml"
       - "tsconfig.base.json"
       - ".github/workflows/hims-tests.yml"
+      - ".github/actions/hims-build/**"
 
 jobs:
   typecheck:
@@ -125,24 +127,13 @@ jobs:
       - name: Build API server
         run: pnpm --filter @workspace/api-server run build
 
-      # Cache the built HIMS production bundle so the playwright `webServer`
-      # only has to run `vite preview`. The key covers every input that
-      # changes the output of `vite build` for HIMS: source, html shell,
-      # the static `public/` assets vite copies into `dist/public`,
-      # vite/tsconfig (incl. the inherited root `tsconfig.base.json`),
-      # package.json, the budget-check scripts, the shared libs HIMS
-      # imports, and the lockfiles. When any of those change the cache
-      # misses and we rebuild; otherwise we reuse the previous dist.
-      - name: Restore cached HIMS production bundle
-        id: cache-hims-build
-        uses: actions/cache@v4
-        with:
-          path: artifacts/hims/dist
-          key: hims-dist-${{ runner.os }}-${{ hashFiles('artifacts/hims/src/**', 'artifacts/hims/public/**', 'artifacts/hims/index.html', 'artifacts/hims/vite.config.ts', 'artifacts/hims/tsconfig.json', 'artifacts/hims/package.json', 'artifacts/hims/scripts/check-*.mjs', 'tsconfig.base.json', 'lib/**/src/**', 'lib/**/package.json', 'lib/**/tsconfig.json', 'pnpm-lock.yaml', 'pnpm-workspace.yaml') }}
-
-      - name: Build HIMS production bundle
-        if: steps.cache-hims-build.outputs.cache-hit != 'true'
-        run: pnpm --filter @workspace/hims run build
+      # Restore (or build) the HIMS production bundle via the shared
+      # composite action so the playwright `webServer` only has to run
+      # `vite preview`. The same composite action is used by the
+      # deploy/publish workflow, which guarantees the deployed bundle
+      # is bit-for-bit identical to the one that just passed e2e.
+      - name: Build HIMS production bundle (cached)
+        uses: ./.github/actions/hims-build
 
       - name: Start API server
         run: pnpm --filter @workspace/api-server run start &
