@@ -12454,11 +12454,20 @@ export default function WebhookSubscriptions() {
     lastRanAt: string | null;
     batchCap: number;
   };
+  // Task #1297: admins can flip the comparison window between "vs
+  // yesterday" (the noisy previous-24h block, default) and a steadier
+  // "vs 7-day avg". The selector value is included in the query key so
+  // each baseline keeps its own React Query cache entry and the
+  // refetch is automatic on switch.
+  const [purgerActivityBaseline, setPurgerActivityBaseline] = useState<
+    "prev24h" | "avg7d"
+  >("prev24h");
   const purgerDigestActivityQuery = useQuery<{
     windowFrom: string;
     windowTo: string;
     deliveryBody: PurgerActivityBlock;
     sharedViewEvents: PurgerActivityBlock;
+    baseline?: "prev24h" | "avg7d";
     previous?: {
       windowFrom: string;
       windowTo: string;
@@ -12466,8 +12475,11 @@ export default function WebhookSubscriptions() {
       sharedViewEvents: PurgerActivityBlock;
     };
   }>({
-    queryKey: ["admin-webhook-purger-digest-activity"],
-    queryFn: () => jsonFetch("/admin/webhook-purger-digest-activity"),
+    queryKey: ["admin-webhook-purger-digest-activity", purgerActivityBaseline],
+    queryFn: () =>
+      jsonFetch(
+        `/admin/webhook-purger-digest-activity?baseline=${purgerActivityBaseline}`,
+      ),
     enabled: isOrgAdmin,
     refetchInterval: 60_000,
   });
@@ -12592,6 +12604,15 @@ export default function WebhookSubscriptions() {
   // alarmed by a healthy spike. Returns null when we have no
   // previous-window value to compare against (older deploy, or
   // identical to current — nothing useful to show).
+  // Task #1297: phrase the delta tooltip/aria-label in terms of the
+  // active baseline so screen-reader users hear "vs 7-day average" when
+  // that's what they selected, not the hard-coded "previous 24 hours".
+  const baselineShortLabel =
+    purgerActivityBaseline === "avg7d" ? "7-day avg" : "previous 24h";
+  const baselineLongLabel =
+    purgerActivityBaseline === "avg7d"
+      ? "7-day average"
+      : "previous 24 hours";
   const renderPurgerDelta = (
     current: number,
     previous: number | undefined,
@@ -12605,8 +12626,8 @@ export default function WebhookSubscriptions() {
         <span
           className="ml-2 inline-flex items-center gap-0.5 text-xs font-normal text-muted-foreground"
           data-testid={opts.testid}
-          aria-label="No change vs previous 24 hours"
-          title="No change vs previous 24h"
+          aria-label={`No change vs ${baselineLongLabel}`}
+          title={`No change vs ${baselineShortLabel}`}
         >
           <ArrowUpDown className="h-3 w-3 opacity-50" aria-hidden="true" />
           0
@@ -12624,13 +12645,13 @@ export default function WebhookSubscriptions() {
     const Arrow = isUp ? ArrowUp : ArrowDown;
     const sign = isUp ? "+" : "−";
     const labelDir = isUp ? "up" : "down";
-    const ariaLabel = `${labelDir} ${fmt(Math.abs(diff))} vs previous 24 hours`;
+    const ariaLabel = `${labelDir} ${fmt(Math.abs(diff))} vs ${baselineLongLabel}`;
     return (
       <span
         className={`ml-2 inline-flex items-center gap-0.5 text-xs font-normal ${colourClass}`}
         data-testid={opts.testid}
         aria-label={ariaLabel}
-        title={`${sign}${fmt(Math.abs(diff))} vs previous 24h`}
+        title={`${sign}${fmt(Math.abs(diff))} vs ${baselineShortLabel}`}
       >
         <Arrow className="h-3 w-3" aria-hidden="true" />
         {sign}
@@ -12714,13 +12735,48 @@ export default function WebhookSubscriptions() {
       {isOrgAdmin ? (
         <Card data-testid="card-webhook-purger-digest-activity">
           <CardHeader>
-            <CardTitle className="flex items-center gap-2">
-              <Clock className="h-5 w-5" /> Last 24h purger activity
-            </CardTitle>
+            <div className="flex items-start justify-between gap-3">
+              <CardTitle className="flex items-center gap-2">
+                <Clock className="h-5 w-5" /> Last 24h purger activity
+              </CardTitle>
+              {/*
+                Task #1297 — admins can pick which baseline the deltas
+                compare against. "vs yesterday" is the original noisy
+                previous-24h block (great for day-over-day spike
+                spotting); "vs 7-day avg" is a steadier rolling baseline
+                that won't flip every arrow red just because of a
+                weekend dip or a single bad batch. The selection lives
+                in component state and re-keys the React Query cache so
+                switching is instantaneous + cached per choice.
+              */}
+              <Select
+                value={purgerActivityBaseline}
+                onValueChange={(v) =>
+                  setPurgerActivityBaseline(v === "avg7d" ? "avg7d" : "prev24h")
+                }
+              >
+                <SelectTrigger
+                  className="h-8 w-[170px] text-xs"
+                  aria-label="Comparison window"
+                  data-testid="select-purger-digest-baseline"
+                >
+                  <SelectValue />
+                </SelectTrigger>
+                <SelectContent>
+                  <SelectItem value="prev24h" data-testid="option-purger-baseline-prev24h">
+                    vs yesterday
+                  </SelectItem>
+                  <SelectItem value="avg7d" data-testid="option-purger-baseline-avg7d">
+                    vs 7-day avg
+                  </SelectItem>
+                </SelectContent>
+              </Select>
+            </div>
             <CardDescription>
               Same totals the daily purger digest email summarises, for
               the previous 24&nbsp;hours. Use this to confirm a digest's
-              numbers without re-running the calculation.
+              numbers without re-running the calculation. Deltas compare
+              against the {baselineLongLabel}.
             </CardDescription>
             {/*
               Task #516 — "Last digest sent" line under the card

@@ -1064,17 +1064,55 @@ router.post("/admin/webhook-purger-digest-settings/send-now", ...adminOnly, asyn
 // 24h" delta beside each metric. The current-window numbers continue to
 // live at the top level (deliveryBody / sharedViewEvents) so the daily
 // digest email and any other existing consumer keep working unchanged.
-router.get("/admin/webhook-purger-digest-activity", ...adminOnly, async (_req, res) => {
+//
+// Task #1297: accept an optional `baseline=prev24h|avg7d` query param so
+// admins can switch the comparison window from the noisy previous-24h
+// block to a steadier 7-day rolling average (computed over the 7 days
+// immediately preceding the current 24h window, with tick-counted
+// metrics scaled down to a per-day equivalent so the existing delta
+// math on the frontend keeps working). Defaults to `prev24h` for
+// backwards compatibility — older clients (and the digest email link)
+// keep seeing the same payload.
+router.get("/admin/webhook-purger-digest-activity", ...adminOnly, async (req, res) => {
   try {
+    const baselineRaw = typeof req.query.baseline === "string" ? req.query.baseline : "prev24h";
+    const baseline: "prev24h" | "avg7d" =
+      baselineRaw === "avg7d" ? "avg7d" : "prev24h";
     const windowTo = new Date();
     const windowFrom = new Date(windowTo.getTime() - 24 * 60 * 60 * 1000);
+    if (baseline === "avg7d") {
+      const previousTo = windowFrom;
+      const previousFrom = new Date(previousTo.getTime() - 7 * 24 * 60 * 60 * 1000);
+      const [activity, previousRaw] = await Promise.all([
+        collectPurgerActivity(windowFrom, windowTo),
+        collectPurgerActivity(previousFrom, previousTo),
+      ]);
+      const scale = (block: typeof previousRaw.deliveryBody) => ({
+        ...block,
+        ticks: Math.round(block.ticks / 7),
+        cleared: Math.round(block.cleared / 7),
+        failures: Math.round(block.failures / 7),
+        nearCap: Math.round(block.nearCap / 7),
+      });
+      res.json({
+        ...activity,
+        baseline,
+        previous: {
+          windowFrom: previousRaw.windowFrom,
+          windowTo: previousRaw.windowTo,
+          deliveryBody: scale(previousRaw.deliveryBody),
+          sharedViewEvents: scale(previousRaw.sharedViewEvents),
+        },
+      });
+      return;
+    }
     const previousTo = windowFrom;
     const previousFrom = new Date(previousTo.getTime() - 24 * 60 * 60 * 1000);
     const [activity, previous] = await Promise.all([
       collectPurgerActivity(windowFrom, windowTo),
       collectPurgerActivity(previousFrom, previousTo),
     ]);
-    res.json({ ...activity, previous });
+    res.json({ ...activity, baseline, previous });
   } catch (err) { dbError(res, err); }
 });
 
