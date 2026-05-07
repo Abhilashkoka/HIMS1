@@ -72,9 +72,18 @@ export async function physioFeatureGuard(
       return;
     }
   } catch (err) {
-    // Resolver outage shouldn't permanently lock physio out — fall
-    // through and let downstream auth/role checks decide.
-    console.error("[physioFeatureGuard] resolver error", err);
+    // Fail closed. Physio is a strict addon gate: if the resolver
+    // can't tell us whether the org/branch is entitled, we must NOT
+    // wave traffic through. A 503 is safer than a silent 200 that
+    // would mask the next schema regression (Task #1180).
+    req.log?.error?.({ err }, "[physioFeatureGuard] resolver error");
+    res.status(503).json({
+      code: "PHYSIO_GATE_UNAVAILABLE",
+      moduleKey: "physio",
+      message:
+        "The Physiotherapy module entitlement check is temporarily unavailable. Please retry shortly.",
+    });
+    return;
   }
   next();
 }
