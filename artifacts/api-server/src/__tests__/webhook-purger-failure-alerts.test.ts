@@ -44,6 +44,11 @@ type StateRow = {
   // Task #508 — set when an alert is dispatched, cleared when the
   // recovery path records the matching "recovered" history row.
   open_incident_at: Date | null;
+  // Task #1291 — stamped by the open-incident escalator when it
+  // re-pages on-call; cleared on recovery so a future incident on
+  // the same purger can escalate again.
+  escalated_at: Date | null;
+  escalation_count: number;
 };
 const stateRows = new Map<string, StateRow>();
 
@@ -65,6 +70,7 @@ type HistoryEventRow = {
   slack_sent: boolean;
   webhook_attempted: boolean;
   webhook_sent: boolean;
+  escalated: boolean;
   occurred_at: Date;
 };
 const historyRows: HistoryEventRow[] = [];
@@ -215,6 +221,20 @@ vi.mock("@workspace/db", () => ({
         return { rows: [] };
       }
 
+      // Task #1291 — escalator SELECT pulls every state row with an
+      // open incident. The production query filters with
+      // `WHERE open_incident_at IS NOT NULL`; we honour that here so a
+      // recovered row sitting around in the mock (e.g. last_alert_at
+      // set, open_incident_at cleared) doesn't get surfaced to the
+      // escalator. Match this before the generic SELECT below.
+      if (
+        text.includes("from purger_failure_alert_state") &&
+        text.startsWith("select") &&
+        text.includes("open_incident_at is not null")
+      ) {
+        const rows = [...stateRows.values()].filter(r => r.open_incident_at != null);
+        return { rows };
+      }
       // SELECT from purger_failure_alert_state. Two callers:
       //   - getPurgerAlertState(key)        ⇒ has a WHERE purger_key = ?
       //     binding (a string param), returns the matching row or none.
@@ -247,6 +267,8 @@ vi.mock("@workspace/db", () => ({
           snoozed_by_user_id: null,
           snoozed_at: null,
           open_incident_at: null,
+          escalated_at: null,
+          escalation_count: 0,
         };
         // The snooze upsert binds (key, untilIso, userId) and updates
         // the snooze columns. The last-alert upsert binds (key,
@@ -350,6 +372,9 @@ vi.mock("@workspace/db", () => ({
           slack_sent: boolParams[3] === true,
           webhook_attempted: boolParams[4] === true,
           webhook_sent: boolParams[5] === true,
+          // Task #1291 — the escalator passes `escalated=true` as the
+          // 7th boolean bind; first-cross dispatches default to false.
+          escalated: boolParams[6] === true,
           occurred_at: occurredIso ? new Date(occurredIso) : new Date(),
         });
         return { rows: [] };
@@ -367,6 +392,8 @@ vi.mock("@workspace/db", () => ({
         return { rows: [] };
       }
       // Task #508 — UPDATE clearing open_incident_at on recovery.
+      // Task #1291 — the recovery UPDATE also clears escalated_at so a
+      // future incident can re-escalate; mirror that here.
       if (
         text.includes("update purger_failure_alert_state") &&
         text.includes("open_incident_at = null")
@@ -374,11 +401,30 @@ vi.mock("@workspace/db", () => ({
         const key = String(params.find(p => typeof p === "string"));
         const existing = stateRows.get(key);
         if (existing) {
-          (existing as StateRow & { open_incident_at?: Date | null }).open_incident_at = null;
+          existing.open_incident_at = null;
+          if (text.includes("escalated_at = null")) {
+            existing.escalated_at = null;
+          }
         }
         return { rows: [] };
       }
-
+      // Task #1291 — UPDATE stamping escalated_at and bumping
+      // escalation_count when the open-incident escalator re-pages.
+      if (
+        text.includes("update purger_failure_alert_state") &&
+        text.includes("escalated_at =") &&
+        !text.includes("escalated_at = null")
+      ) {
+        const stringParams = params.filter(p => typeof p === "string") as string[];
+        const key = stringParams.find(s => isPurgerKeyString(s));
+        const stampIso = stringParams.find(s => !isPurgerKeyString(s));
+        const existing = key ? stateRows.get(key) : undefined;
+        if (existing) {
+          existing.escalated_at = stampIso ? new Date(stampIso) : new Date();
+          existing.escalation_count = (existing.escalation_count ?? 0) + 1;
+        }
+        return { rows: [] };
+      }
       return { rows: [] };
     }),
   },
@@ -461,6 +507,8 @@ import {
   sendPurgerAlertTest,
   listPurgerAlertHistory,
   pruneOldAlertHistory,
+  evaluateOpenIncidentEscalations,
+  DEFAULT_ESCALATE_HOURS,
 } from "../services/public-api/purger-failure-alerts";
 
 function pushTick(
@@ -1536,5 +1584,180 @@ describe("purger alert history (Task #508)", () => {
     await pruneOldAlertHistory(new Date("2026-05-07T12:00:00Z"));
     expect(historyRows.find(r => r.latest_error === "old")).toBeUndefined();
     expect(historyRows.find(r => r.latest_error === "new")).toBeDefined();
+  });
+});
+
+// =====================================================================
+// Task #1291 — open-incident escalator coverage.
+//
+// Task #1291 added `evaluateOpenIncidentEscalations`: every tick the
+// escalator scheduler scans state rows with `open_incident_at` set
+// and re-pages on-call once when the incident has been outstanding
+// longer than the configured threshold (default 12h). The behaviours
+// below pin down the once-per-incident gate, the snooze interaction,
+// the env-var threshold override, the recovery path that clears
+// `escalated_at`, and the `escalated=true` history row.
+// =====================================================================
+
+function seedOpenIncident(opts: {
+  purgerKey: "shared_view_events" | "delivery_body" | "filter_rescue";
+  openedHoursAgo: number;
+  streak?: number;
+  snoozedUntil?: Date | null;
+  escalatedAt?: Date | null;
+}) {
+  const openedAt = new Date(Date.now() - opts.openedHoursAgo * 60 * 60 * 1000);
+  stateRows.set(opts.purgerKey, {
+    purger_key: opts.purgerKey,
+    last_alert_at: openedAt,
+    last_alert_streak: opts.streak ?? 3,
+    snoozed_until: opts.snoozedUntil ?? null,
+    snoozed_by_user_id: opts.snoozedUntil ? 7 : null,
+    snoozed_at: opts.snoozedUntil ? new Date() : null,
+    open_incident_at: openedAt,
+    escalated_at: opts.escalatedAt ?? null,
+    escalation_count: opts.escalatedAt ? 1 : 0,
+  });
+}
+
+describe("evaluateOpenIncidentEscalations (Task #1291)", () => {
+  it("is a no-op when the open incident is below the escalation threshold", async () => {
+    seedOpenIncident({
+      purgerKey: "shared_view_events",
+      openedHoursAgo: DEFAULT_ESCALATE_HOURS - 1,
+    });
+    const r = await evaluateOpenIncidentEscalations();
+    expect(r).toHaveLength(1);
+    expect(r[0]?.decision).toBe("below_threshold");
+    expect(r[0]?.dispatch).toBeNull();
+    // No paging side effects.
+    expect(adminAlertUpserts).toHaveLength(0);
+    expect(mailCalls).toHaveLength(0);
+    expect(fetchCalls).toHaveLength(0);
+    // State row was not mutated.
+    const row = stateRows.get("shared_view_events")!;
+    expect(row.escalated_at).toBeNull();
+    expect(row.escalation_count).toBe(0);
+  });
+
+  it("dispatches once and stamps escalated_at + writes an escalated history row when the threshold is crossed", async () => {
+    process.env["PURGER_ALERT_SLACK_WEBHOOK_URL"] = "https://slack.example/hook";
+    process.env["PURGER_ALERT_WEBHOOK_URL"] = "https://generic.example/hook";
+    seedOpenIncident({
+      purgerKey: "shared_view_events",
+      openedHoursAgo: DEFAULT_ESCALATE_HOURS + 1,
+      streak: 5,
+    });
+    const r = await evaluateOpenIncidentEscalations();
+    expect(r).toHaveLength(1);
+    expect(r[0]?.decision).toBe("escalated");
+    // Out-of-band channels both fired with the escalation payload.
+    expect(fetchCalls.map(c => c.url).sort()).toEqual([
+      "https://generic.example/hook",
+      "https://slack.example/hook",
+    ]);
+    // The generic-webhook payload carries the structured escalation
+    // marker (Slack uses a free-text rendering of the same incident).
+    const generic = fetchCalls.find(c => c.url === "https://generic.example/hook");
+    expect((generic?.body as { escalation?: boolean })?.escalation).toBe(true);
+    const slack = fetchCalls.find(c => c.url === "https://slack.example/hook");
+    expect(JSON.stringify(slack?.body ?? {})).toMatch(/ESCALATED/);
+    // In-app admin alert refreshed at critical severity with the
+    // escalation marker in the title.
+    expect(adminAlertUpserts).toHaveLength(1);
+    expect(adminAlertUpserts[0]?.severity).toBe("critical");
+    expect(adminAlertUpserts[0]?.title).toMatch(/escalated to on-call/i);
+    expect(adminAlertUpserts[0]?.code).toBe(
+      "webhooks.shared_view_events_purger.repeated_failures",
+    );
+    // State row was stamped so a subsequent tick won't re-page.
+    const row = stateRows.get("shared_view_events")!;
+    expect(row.escalated_at).not.toBeNull();
+    expect(row.escalation_count).toBe(1);
+    // History row is appended with escalated=true.
+    const events = await listPurgerAlertHistory({ sinceDays: 30, limit: 50 });
+    const esc = events.find(e => e.escalated === true);
+    expect(esc).toBeDefined();
+    expect(esc?.eventType).toBe("alerted");
+    expect(esc?.severity).toBe("critical");
+    expect(esc?.purgerKey).toBe("shared_view_events");
+  });
+
+  it("re-paging is gated once-per-incident: a second tick is a no-op while escalated_at is set", async () => {
+    process.env["PURGER_ALERT_SLACK_WEBHOOK_URL"] = "https://slack.example/hook";
+    seedOpenIncident({
+      purgerKey: "delivery_body",
+      openedHoursAgo: DEFAULT_ESCALATE_HOURS + 2,
+    });
+    const first = await evaluateOpenIncidentEscalations();
+    expect(first[0]?.decision).toBe("escalated");
+    expect(fetchCalls).toHaveLength(1);
+    const upsertsAfterFirst = adminAlertUpserts.length;
+
+    // Second tick: same row, still well past threshold, but escalated_at
+    // has been stamped — escalator must short-circuit without paging.
+    const second = await evaluateOpenIncidentEscalations();
+    expect(second).toHaveLength(1);
+    expect(second[0]?.decision).toBe("already_escalated");
+    expect(second[0]?.dispatch).toBeNull();
+    expect(fetchCalls).toHaveLength(1); // unchanged
+    expect(adminAlertUpserts).toHaveLength(upsertsAfterFirst); // unchanged
+    // escalation_count did not bump again.
+    expect(stateRows.get("delivery_body")?.escalation_count).toBe(1);
+  });
+
+  it("snooze suppresses the escalation page (and leaves escalated_at unset)", async () => {
+    process.env["PURGER_ALERT_SLACK_WEBHOOK_URL"] = "https://slack.example/hook";
+    seedOpenIncident({
+      purgerKey: "shared_view_events",
+      openedHoursAgo: DEFAULT_ESCALATE_HOURS + 3,
+      snoozedUntil: new Date(Date.now() + 60 * 60 * 1000),
+    });
+    const r = await evaluateOpenIncidentEscalations();
+    expect(r[0]?.decision).toBe("snoozed");
+    expect(r[0]?.dispatch).toBeNull();
+    expect(fetchCalls).toHaveLength(0);
+    expect(mailCalls).toHaveLength(0);
+    expect(adminAlertUpserts).toHaveLength(0);
+    // Critically, the snooze must NOT pre-stamp escalated_at — once the
+    // snooze expires the escalator should still be free to re-page.
+    expect(stateRows.get("shared_view_events")?.escalated_at).toBeNull();
+  });
+
+  it("recovery clears escalated_at so a future incident on the same purger can re-escalate", async () => {
+    // Pre-existing state: an incident was already escalated.
+    seedOpenIncident({
+      purgerKey: "shared_view_events",
+      openedHoursAgo: DEFAULT_ESCALATE_HOURS + 5,
+      escalatedAt: new Date(Date.now() - 60 * 60 * 1000),
+    });
+    // Healthy tick arrives — recovery path runs.
+    pushTick(sharedViewHistory, { ago: { minutes: 0 }, success: true });
+    const r = await evaluatePurgerFailureAlert({ purgerKey: "shared_view_events" });
+    expect(r.decision).toBe("no_failure");
+    const row = stateRows.get("shared_view_events")!;
+    expect(row.open_incident_at).toBeNull();
+    expect(row.escalated_at).toBeNull();
+    // A subsequent escalator tick now sees no open incident at all.
+    const esc = await evaluateOpenIncidentEscalations();
+    expect(esc).toEqual([]);
+  });
+
+  it("PURGER_ALERT_ESCALATE_HOURS env override raises the bar (incident under override does not page)", async () => {
+    process.env["PURGER_ALERT_SLACK_WEBHOOK_URL"] = "https://slack.example/hook";
+    // Open incident is past the *default* (12h) but under our override
+    // (24h) — the escalator must respect the override and decide
+    // 'below_threshold' rather than re-paging.
+    process.env["PURGER_ALERT_ESCALATE_HOURS"] = "24";
+    seedOpenIncident({
+      purgerKey: "shared_view_events",
+      openedHoursAgo: DEFAULT_ESCALATE_HOURS + 1,
+    });
+    const r = await evaluateOpenIncidentEscalations();
+    expect(r[0]?.decision).toBe("below_threshold");
+    expect(r[0]?.thresholdHours).toBe(24);
+    expect(fetchCalls).toHaveLength(0);
+    expect(adminAlertUpserts).toHaveLength(0);
+    delete process.env["PURGER_ALERT_ESCALATE_HOURS"];
   });
 });
