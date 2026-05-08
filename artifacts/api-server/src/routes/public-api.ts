@@ -116,6 +116,7 @@ import {
   listPurgerAlertStates,
   snoozePurgerAlert,
   unsnoozePurgerAlert,
+  acknowledgePurgerAlert,
   getOrgAlertDestinations,
   upsertOrgAlertDestinations,
   sendPurgerAlertTest,
@@ -3725,6 +3726,56 @@ router.post(
     } catch (e) {
       return res.status(400).json({
         error: e instanceof Error ? e.message : "snooze failed",
+      });
+    }
+  }
+);
+
+// Task #1300 — admin "I'm working on it" acknowledgement that
+// suppresses further on-call escalation cycles for a currently-open
+// purger incident *without* muting the original alert (snooze does
+// both, which is the wrong shape when an admin is actively
+// investigating and wants the next incident to still page on-call).
+//
+// Distinct from `/snooze`:
+//   - requires an existing open incident (returns 409 otherwise so the
+//     UI can show "no open incident to acknowledge" instead of a silent
+//     no-op)
+//   - does NOT touch `snoozed_until` — incoming alerts continue to fire
+//     and the bell + email digest keep surfacing the failure
+//   - cleared automatically by the recovery path so a future incident
+//     on the same purger pages on-call normally
+//   - audited via the existing `purger_failure_alert_history` table
+//     (event_type='acknowledged', acknowledged_by_user_id captured) so
+//     post-incident reviews show who claimed the page
+router.post(
+  "/public-api/webhooks/purger-alerts/:key/acknowledge",
+  requireAuth,
+  requireRole("org_admin", "super_admin"),
+  async (req, res) => {
+    const key = req.params["key"];
+    if (!isPurgerKey(key)) {
+      return res.status(400).json({ error: "unknown purger key" });
+    }
+    const userId = userIdOf(req);
+    if (userId == null) {
+      return res.status(401).json({ error: "user not identified" });
+    }
+    try {
+      const result = await acknowledgePurgerAlert({
+        purgerKey: key,
+        userId,
+      });
+      if (result.decision === "no_open_incident") {
+        return res.status(409).json({
+          error: "no open incident to acknowledge",
+          state: result.state,
+        });
+      }
+      return res.json({ state: result.state, decision: result.decision });
+    } catch (e) {
+      return res.status(400).json({
+        error: e instanceof Error ? e.message : "acknowledge failed",
       });
     }
   }

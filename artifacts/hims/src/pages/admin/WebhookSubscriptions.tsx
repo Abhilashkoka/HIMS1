@@ -1284,6 +1284,13 @@ type PurgerAlertStateDTO = {
   snoozedUntil: string | null;
   snoozedByUserId: number | null;
   snoozedAt: string | null;
+  // Task #1300 — currently-open incident + admin "I'm working on it"
+  // acknowledgement. Distinct from snooze: acknowledgement only
+  // suppresses the *escalation* re-page for the open incident; the
+  // first-cross alert and per-incident in-app notifications still fire.
+  openIncidentAt: string | null;
+  acknowledgedAt: string | null;
+  acknowledgedByUserId: number | null;
   consecFailuresThreshold: number;
   failureHoursThreshold: number;
   cooldownHours: number;
@@ -1689,17 +1696,27 @@ function PurgerAlertSnoozeControl({
   state,
   onSnooze,
   onUnsnooze,
+  onAcknowledge,
   isMutating,
 }: {
   state: PurgerAlertStateDTO;
   onSnooze: (hours: number) => void;
   onUnsnooze: () => void;
+  // Task #1300 — fired when the admin confirms "I'm working on it" for
+  // the currently-open incident. Parent owns the mutation + cache
+  // invalidation; this component just renders the button + chip.
+  onAcknowledge: () => void;
   isMutating: boolean;
 }) {
   const snoozeUntilMs = state.snoozedUntil
     ? new Date(state.snoozedUntil).getTime()
     : 0;
   const isSnoozed = snoozeUntilMs > Date.now();
+  // Task #1300 — only meaningful while a real incident is open. The
+  // backend treats "ack with no open incident" as 409 so we don't even
+  // want to show the button in that state.
+  const hasOpenIncident = !!state.openIncidentAt;
+  const isAcknowledged = !!state.acknowledgedAt;
   const channelChips: Array<{ label: string; on: boolean }> = [
     { label: "email", on: state.emailConfigured },
     { label: "slack", on: state.slackConfigured },
@@ -1737,6 +1754,37 @@ function PurgerAlertSnoozeControl({
         </span>
       ) : null}
       <span className="ml-auto flex items-center gap-2">
+        {/* Task #1300 — admin "I'm working on it" acknowledgement. */}
+        {hasOpenIncident && isAcknowledged ? (
+          <span
+            className="inline-flex items-center gap-1 rounded-md border border-sky-300 bg-sky-50 px-2 py-0.5 text-sky-900 dark:border-sky-700 dark:bg-sky-950 dark:text-sky-200"
+            data-testid={`text-purger-alert-acknowledged-${state.purgerKey}`}
+            title={`Incident acknowledged at ${new Date(state.acknowledgedAt!).toLocaleString()} — escalation re-pages suppressed until recovery.`}
+          >
+            Acknowledged {new Date(state.acknowledgedAt!).toLocaleString()}
+          </span>
+        ) : hasOpenIncident && !isSnoozed ? (
+          <Button
+            type="button"
+            variant="outline"
+            size="sm"
+            className="h-7"
+            disabled={isMutating}
+            onClick={() => {
+              const ok = window.confirm(
+                "Acknowledge this open purger incident?\n\n" +
+                  "On-call escalation re-pages will be suppressed until the " +
+                  "purger recovers. The original alert and in-app notifications " +
+                  "are NOT muted (snooze does that).",
+              );
+              if (ok) onAcknowledge();
+            }}
+            data-testid={`btn-purger-alert-acknowledge-${state.purgerKey}`}
+            title="Suppress further on-call escalation re-pages for this open incident without muting the original alert."
+          >
+            Acknowledge incident
+          </Button>
+        ) : null}
         {isSnoozed ? (
           <>
             <span
@@ -1830,7 +1878,10 @@ type PurgerAlertHistoryEntry = {
   id: number;
   purgerKey: "shared_view_events" | "delivery_body" | "filter_rescue";
   label: string;
-  eventType: "alerted" | "recovered";
+  // Task #1300 — `acknowledged` is admin "I'm working on it" audit
+  // entry; renders as a sky-tinted neutral row in the timeline.
+  eventType: "alerted" | "recovered" | "acknowledged";
+  acknowledgedByUserId?: number | null;
   severity: "warning" | "critical" | null;
   streakCount: number;
   streakStartedAt: string | null;
@@ -2221,6 +2272,10 @@ export function PurgerAlertHistoryPanel() {
               {events.map(ev => {
                 const when = new Date(ev.occurredAt);
                 const isAlert = ev.eventType === "alerted";
+                // Task #1300 — admin "I'm working on it" rows render
+                // sky/neutral, distinct from alert (red/amber) and
+                // recovery (emerald) so the timeline reads at a glance.
+                const isAck = ev.eventType === "acknowledged";
                 const channelChips: Array<{ label: string; on: boolean }> = [
                   { label: "email", on: ev.emailSent },
                   { label: "slack", on: ev.slackSent },
@@ -2234,6 +2289,8 @@ export function PurgerAlertHistoryPanel() {
                         ? ev.severity === "critical"
                           ? "border-red-300 bg-red-50 dark:border-red-700 dark:bg-red-950"
                           : "border-amber-300 bg-amber-50 dark:border-amber-700 dark:bg-amber-950"
+                        : isAck
+                        ? "border-sky-300 bg-sky-50 dark:border-sky-700 dark:bg-sky-950"
                         : "border-emerald-300 bg-emerald-50 dark:border-emerald-700 dark:bg-emerald-950"
                     }`}
                     data-testid={`row-purger-alert-history-${ev.id}`}
@@ -2249,6 +2306,8 @@ export function PurgerAlertHistoryPanel() {
                           ? ev.severity === "critical"
                             ? "Critical alert"
                             : "Alert"
+                          : isAck
+                          ? "Acknowledged"
                           : "Recovered"}
                       </span>
                       <span className="font-medium">{ev.label}</span>
@@ -11990,6 +12049,44 @@ export default function WebhookSubscriptions() {
     },
   });
 
+  // Task #1300 — admin "I'm working on it" acknowledgement. Distinct
+  // from snooze: only suppresses the *escalation* re-page for the
+  // currently-open incident; the original alert and in-app
+  // notifications still fire and a future incident on the same purger
+  // will page on-call normally.
+  const acknowledgePurgerAlertMutation = useMutation({
+    mutationFn: async (vars: { purgerKey: "shared_view_events" | "delivery_body" | "filter_rescue" }) =>
+      jsonFetch<{ state: PurgerAlertStateDTO; decision: string }>(
+        `/public-api/webhooks/purger-alerts/${vars.purgerKey}/acknowledge`,
+        {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: "{}",
+        },
+      ),
+    onSuccess: (data) => {
+      void qc.invalidateQueries({ queryKey: ["public-api-webhook-purger-alerts"] });
+      // Refresh the audit-history panel so the new acknowledged row
+      // shows up without a manual reload.
+      void qc.invalidateQueries({ queryKey: ["public-api-webhook-purger-alert-history"] });
+      toast({
+        title:
+          data?.decision === "already_acknowledged"
+            ? "Incident already acknowledged"
+            : "Incident acknowledged",
+        description:
+          "On-call escalation re-pages are suppressed until the purger recovers.",
+      });
+    },
+    onError: (e) => {
+      toast({
+        title: "Could not acknowledge incident",
+        description: e instanceof Error ? e.message : "Unknown error",
+        variant: "destructive",
+      });
+    },
+  });
+
   const unsnoozePurgerAlertMutation = useMutation({
     mutationFn: async (vars: { purgerKey: "shared_view_events" | "delivery_body" | "filter_rescue" }) =>
       jsonFetch<{ state: PurgerAlertStateDTO }>(
@@ -14150,9 +14247,13 @@ export default function WebhookSubscriptions() {
                 onUnsnooze={() =>
                   unsnoozePurgerAlertMutation.mutate({ purgerKey: "delivery_body" })
                 }
+                onAcknowledge={() =>
+                  acknowledgePurgerAlertMutation.mutate({ purgerKey: "delivery_body" })
+                }
                 isMutating={
                   snoozePurgerAlertMutation.isPending ||
-                  unsnoozePurgerAlertMutation.isPending
+                  unsnoozePurgerAlertMutation.isPending ||
+                  acknowledgePurgerAlertMutation.isPending
                 }
               />
             </div>
@@ -14565,9 +14666,13 @@ export default function WebhookSubscriptions() {
                     onUnsnooze={() =>
                       unsnoozePurgerAlertMutation.mutate({ purgerKey: "shared_view_events" })
                     }
+                    onAcknowledge={() =>
+                      acknowledgePurgerAlertMutation.mutate({ purgerKey: "shared_view_events" })
+                    }
                     isMutating={
                       snoozePurgerAlertMutation.isPending ||
-                      unsnoozePurgerAlertMutation.isPending
+                      unsnoozePurgerAlertMutation.isPending ||
+                      acknowledgePurgerAlertMutation.isPending
                     }
                   />
                 ) : null}
@@ -14998,9 +15103,13 @@ export default function WebhookSubscriptions() {
                 onUnsnooze={() =>
                   unsnoozePurgerAlertMutation.mutate({ purgerKey: "filter_rescue" })
                 }
+                onAcknowledge={() =>
+                  acknowledgePurgerAlertMutation.mutate({ purgerKey: "filter_rescue" })
+                }
                 isMutating={
                   snoozePurgerAlertMutation.isPending ||
-                  unsnoozePurgerAlertMutation.isPending
+                  unsnoozePurgerAlertMutation.isPending ||
+                  acknowledgePurgerAlertMutation.isPending
                 }
               />
             ) : null}

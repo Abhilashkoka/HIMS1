@@ -157,6 +157,23 @@ function ensureStateTable(): Promise<void> {
         ALTER TABLE purger_failure_alert_state
           ADD COLUMN IF NOT EXISTS escalation_count INTEGER NOT NULL DEFAULT 0
       `);
+      // Task #1300 — explicit "I'm working on it" acknowledgement that
+      // suppresses further on-call escalation cycles for this incident
+      // without muting the original alert (which `snoozed_until` would
+      // do). `acknowledged_at IS NOT NULL` makes the open-incident
+      // escalator skip the row exactly the way `escalated_at` already
+      // does, but the two are tracked separately so the history panel
+      // can attribute who acknowledged the incident and at what time.
+      // Cleared by the recovery path alongside `escalated_at` so a
+      // future incident on the same purger isn't silently suppressed.
+      await db.execute(sql`
+        ALTER TABLE purger_failure_alert_state
+          ADD COLUMN IF NOT EXISTS acknowledged_at TIMESTAMPTZ
+      `);
+      await db.execute(sql`
+        ALTER TABLE purger_failure_alert_state
+          ADD COLUMN IF NOT EXISTS acknowledged_by_user_id INTEGER
+      `);
     })().catch(err => {
       stateTableReady = null;
       throw err;
@@ -203,6 +220,15 @@ function ensureHistoryTable(): Promise<void> {
       await db.execute(sql`
         ALTER TABLE purger_failure_alert_history
           ADD COLUMN IF NOT EXISTS escalated BOOLEAN NOT NULL DEFAULT false
+      `);
+      // Task #1300 — capture *who* acknowledged an open incident on the
+      // matching `event_type='acknowledged'` audit row. Nullable on
+      // alert/recovery rows (only set on acknowledgement). Added via
+      // ADD COLUMN IF NOT EXISTS so existing installs migrate in place
+      // on next boot without needing a separate migration step.
+      await db.execute(sql`
+        ALTER TABLE purger_failure_alert_history
+          ADD COLUMN IF NOT EXISTS acknowledged_by_user_id INTEGER
       `);
       await db.execute(sql`
         CREATE INDEX IF NOT EXISTS purger_failure_alert_history_key_at_idx
@@ -254,7 +280,12 @@ export interface PurgerAlertHistoryEntry {
   id: number;
   purgerKey: PurgerKey;
   label: string;
-  eventType: "alerted" | "recovered";
+  // Task #1300 — `acknowledged` is recorded when an admin presses
+  // "Acknowledge incident" on the Webhooks page; the row is preserved
+  // in the same audit history so post-incident reviews can see who
+  // signalled "I'm working on it" without scraping the snooze trail.
+  eventType: "alerted" | "recovered" | "acknowledged";
+  acknowledgedByUserId?: number | null;
   severity: "warning" | "critical" | null;
   streakCount: number;
   streakStartedAt: string | null;
@@ -292,12 +323,19 @@ interface HistoryDbRow {
   webhook_attempted: boolean | null;
   webhook_sent: boolean | null;
   escalated: boolean | null;
+  acknowledged_by_user_id?: number | string | null;
   occurred_at: string | Date;
 }
 
 function rowToHistoryEntry(row: HistoryDbRow): PurgerAlertHistoryEntry | null {
   if (!isPurgerKey(row.purger_key)) return null;
-  if (row.event_type !== "alerted" && row.event_type !== "recovered") return null;
+  if (
+    row.event_type !== "alerted" &&
+    row.event_type !== "recovered" &&
+    row.event_type !== "acknowledged"
+  ) {
+    return null;
+  }
   const toIso = (v: string | Date): string =>
     v instanceof Date ? v.toISOString() : new Date(v).toISOString();
   const toIsoOrNull = (v: string | Date | null): string | null =>
@@ -328,6 +366,10 @@ function rowToHistoryEntry(row: HistoryDbRow): PurgerAlertHistoryEntry | null {
     webhookAttempted: row.webhook_attempted === true,
     webhookSent: row.webhook_sent === true,
     escalated: row.escalated === true,
+    acknowledgedByUserId:
+      row.acknowledged_by_user_id == null
+        ? null
+        : Number(row.acknowledged_by_user_id),
     occurredAt: toIso(row.occurred_at),
   };
 }
@@ -430,7 +472,8 @@ export async function listPurgerAlertHistory(opts?: {
                  streak_started_at, failure_hours_elapsed, latest_error,
                  email_attempted, email_sent, email_recipient_count,
                  slack_attempted, slack_sent,
-                 webhook_attempted, webhook_sent, escalated, occurred_at
+                 webhook_attempted, webhook_sent, escalated,
+                 acknowledged_by_user_id, occurred_at
             FROM purger_failure_alert_history
            WHERE purger_key = ${opts.purgerKey}
              AND occurred_at >= ${effectiveFromIso}::timestamptz
@@ -443,7 +486,8 @@ export async function listPurgerAlertHistory(opts?: {
                  streak_started_at, failure_hours_elapsed, latest_error,
                  email_attempted, email_sent, email_recipient_count,
                  slack_attempted, slack_sent,
-                 webhook_attempted, webhook_sent, escalated, occurred_at
+                 webhook_attempted, webhook_sent, escalated,
+                 acknowledged_by_user_id, occurred_at
             FROM purger_failure_alert_history
            WHERE purger_key = ${opts.purgerKey}
              AND occurred_at >= ${effectiveFromIso}::timestamptz
@@ -456,7 +500,8 @@ export async function listPurgerAlertHistory(opts?: {
                  streak_started_at, failure_hours_elapsed, latest_error,
                  email_attempted, email_sent, email_recipient_count,
                  slack_attempted, slack_sent,
-                 webhook_attempted, webhook_sent, escalated, occurred_at
+                 webhook_attempted, webhook_sent, escalated,
+                 acknowledged_by_user_id, occurred_at
             FROM purger_failure_alert_history
            WHERE occurred_at >= ${effectiveFromIso}::timestamptz
              AND occurred_at <= ${toIso}::timestamptz
@@ -468,7 +513,8 @@ export async function listPurgerAlertHistory(opts?: {
                  streak_started_at, failure_hours_elapsed, latest_error,
                  email_attempted, email_sent, email_recipient_count,
                  slack_attempted, slack_sent,
-                 webhook_attempted, webhook_sent, escalated, occurred_at
+                 webhook_attempted, webhook_sent, escalated,
+                 acknowledged_by_user_id, occurred_at
             FROM purger_failure_alert_history
            WHERE occurred_at >= ${effectiveFromIso}::timestamptz
            ORDER BY id DESC
@@ -485,7 +531,7 @@ export async function listPurgerAlertHistory(opts?: {
 
 interface RecordHistoryInput {
   purgerKey: PurgerKey;
-  eventType: "alerted" | "recovered";
+  eventType: "alerted" | "recovered" | "acknowledged";
   severity?: "warning" | "critical" | null;
   streakCount?: number;
   streakStartedAt?: Date | null;
@@ -496,6 +542,11 @@ interface RecordHistoryInput {
   // open-incident escalator (re-page after a long-running outage).
   // Defaults to false so existing call sites keep their behaviour.
   escalated?: boolean;
+  // Task #1300 — for acknowledgement rows, the admin who pressed the
+  // "Acknowledge incident" button. Stored on the history row so the
+  // audit trail attributes the action even after the state row is
+  // cleared on recovery.
+  acknowledgedByUserId?: number | null;
   occurredAt?: Date;
 }
 
@@ -510,7 +561,8 @@ async function recordAlertHistory(input: RecordHistoryInput): Promise<void> {
          failure_hours_elapsed, latest_error,
          email_attempted, email_sent, email_recipient_count,
          slack_attempted, slack_sent,
-         webhook_attempted, webhook_sent, escalated, occurred_at)
+         webhook_attempted, webhook_sent, escalated,
+         acknowledged_by_user_id, occurred_at)
       VALUES
         (${input.purgerKey}, ${input.eventType}, ${input.severity ?? null},
          ${input.streakCount ?? 0},
@@ -522,6 +574,7 @@ async function recordAlertHistory(input: RecordHistoryInput): Promise<void> {
          ${d?.slack.attempted ?? false}, ${d?.slack.sent ?? false},
          ${d?.webhook.attempted ?? false}, ${d?.webhook.sent ?? false},
          ${input.escalated === true},
+         ${input.acknowledgedByUserId ?? null},
          ${now.toISOString()}::timestamptz)
     `);
   } catch (e) {
@@ -798,6 +851,15 @@ export interface PurgerAlertState {
   emailConfigured: boolean;
   slackConfigured: boolean;
   webhookConfigured: boolean;
+  // Task #1300 — incident state for the open-incident escalator + the
+  // new "Acknowledge incident" admin control. `openIncidentAt` mirrors
+  // the `open_incident_at` state column (set on first alert dispatch,
+  // cleared on recovery); `acknowledgedAt` / `acknowledgedByUserId` are
+  // populated when an admin presses the new Acknowledge button (also
+  // cleared on recovery so a future incident isn't silently muted).
+  openIncidentAt: string | null;
+  acknowledgedAt: string | null;
+  acknowledgedByUserId: number | null;
 }
 
 interface StateRow {
@@ -807,6 +869,9 @@ interface StateRow {
   snoozed_until: string | Date | null;
   snoozed_by_user_id: number | string | null;
   snoozed_at: string | Date | null;
+  open_incident_at?: string | Date | null;
+  acknowledged_at?: string | Date | null;
+  acknowledged_by_user_id?: number | string | null;
 }
 
 interface ChannelConfigSnapshot {
@@ -866,6 +931,12 @@ function rowToState(
     emailConfigured: channels.email,
     slackConfigured: channels.slack,
     webhookConfigured: channels.webhook,
+    openIncidentAt: toIso(row?.open_incident_at),
+    acknowledgedAt: toIso(row?.acknowledged_at),
+    acknowledgedByUserId:
+      row?.acknowledged_by_user_id == null
+        ? null
+        : Number(row.acknowledged_by_user_id),
   };
 }
 
@@ -874,7 +945,8 @@ export async function getPurgerAlertState(key: PurgerKey): Promise<PurgerAlertSt
   const [r, channels] = await Promise.all([
     db.execute(sql`
       SELECT purger_key, last_alert_at, last_alert_streak,
-             snoozed_until, snoozed_by_user_id, snoozed_at
+             snoozed_until, snoozed_by_user_id, snoozed_at,
+             open_incident_at, acknowledged_at, acknowledged_by_user_id
         FROM purger_failure_alert_state
        WHERE purger_key = ${key}
     `),
@@ -889,7 +961,8 @@ export async function listPurgerAlertStates(): Promise<PurgerAlertState[]> {
   const [r, channels] = await Promise.all([
     db.execute(sql`
       SELECT purger_key, last_alert_at, last_alert_streak,
-             snoozed_until, snoozed_by_user_id, snoozed_at
+             snoozed_until, snoozed_by_user_id, snoozed_at,
+             open_incident_at, acknowledged_at, acknowledged_by_user_id
         FROM purger_failure_alert_state
     `),
     snapshotChannelConfig(),
@@ -951,6 +1024,76 @@ export async function unsnoozePurgerAlert(opts: {
       updated_at         = NOW()
   `);
   return getPurgerAlertState(opts.purgerKey);
+}
+
+// Task #1300 — explicit "I'm working on it" acknowledgement that
+// suppresses further on-call escalation cycles for the currently-open
+// incident without muting the original alert (which `snoozePurgerAlert`
+// would do — snoozing also blocks the *next* incident's first page,
+// which an admin actively investigating doesn't want).
+//
+// Contract:
+//   - requires an open incident (`open_incident_at IS NOT NULL`); if
+//     none is open we return the unchanged state without writing so the
+//     UI can render a deterministic "no incident to acknowledge" hint
+//   - idempotent: re-acknowledging an already-acknowledged incident is
+//     a no-op (we don't overwrite the original `acknowledged_at` /
+//     `acknowledged_by_user_id` so the audit trail keeps the first
+//     acknowledger's identity)
+//   - records a history row with event_type='acknowledged' so the
+//     existing audit panel / CSV export attribute the action
+//   - cleared automatically on recovery (the no_failure recovery path
+//     nulls `acknowledged_at` alongside `escalated_at`) so a future
+//     incident on the same purger isn't silently muted
+export interface AcknowledgePurgerAlertResult {
+  state: PurgerAlertState;
+  decision: "acknowledged" | "already_acknowledged" | "no_open_incident";
+}
+
+export async function acknowledgePurgerAlert(opts: {
+  purgerKey: PurgerKey;
+  userId: number;
+  now?: Date;
+}): Promise<AcknowledgePurgerAlertResult> {
+  await ensureStateTable();
+  const now = opts.now ?? new Date();
+  // Read the row *before* the update so we can distinguish "no open
+  // incident" (button shouldn't have been clickable) from "already
+  // acknowledged" (idempotent re-press) without an extra round trip.
+  const before = await getPurgerAlertState(opts.purgerKey);
+  if (!before.openIncidentAt) {
+    return { state: before, decision: "no_open_incident" };
+  }
+  if (before.acknowledgedAt) {
+    return { state: before, decision: "already_acknowledged" };
+  }
+  await db.execute(sql`
+    UPDATE purger_failure_alert_state
+       SET acknowledged_at         = ${now.toISOString()}::timestamptz,
+           acknowledged_by_user_id = ${opts.userId},
+           updated_at              = NOW()
+     WHERE purger_key = ${opts.purgerKey}
+       AND open_incident_at IS NOT NULL
+       AND acknowledged_at IS NULL
+  `);
+  // Record an audit-history row so post-incident reviews show who
+  // signalled "I'm working on it" without scraping the snooze trail.
+  await recordAlertHistory({
+    purgerKey: opts.purgerKey,
+    eventType: "acknowledged",
+    severity: null,
+    streakCount: before.lastAlertStreak,
+    streakStartedAt: before.openIncidentAt
+      ? new Date(before.openIncidentAt)
+      : null,
+    failureHoursElapsed: null,
+    latestError: null,
+    dispatch: null,
+    acknowledgedByUserId: opts.userId,
+    occurredAt: now,
+  });
+  const state = await getPurgerAlertState(opts.purgerKey);
+  return { state, decision: "acknowledged" };
 }
 
 interface HistoryRow {
@@ -1655,10 +1798,15 @@ export async function evaluatePurgerFailureAlert(opts: {
         // Task #1291 — also clear `escalated_at` so a future incident
         // on the same purger can re-page on-call without being silently
         // suppressed by the prior incident's escalation marker.
+        // Task #1300 — same rationale for the new `acknowledged_at` /
+        // `acknowledged_by_user_id` columns: a fresh incident must not
+        // inherit the previous incident's "I'm working on it" mute.
         await db.execute(sql`
           UPDATE purger_failure_alert_state
              SET open_incident_at = NULL,
                  escalated_at = NULL,
+                 acknowledged_at = NULL,
+                 acknowledged_by_user_id = NULL,
                  updated_at = NOW()
            WHERE purger_key = ${opts.purgerKey}
         `);
@@ -1838,6 +1986,7 @@ export interface OpenIncidentEscalationResult {
     | "no_open_incident"
     | "below_threshold"
     | "snoozed"
+    | "acknowledged"
     | "already_escalated"
     | "escalated";
   openIncidentAt: string | null;
@@ -1851,6 +2000,10 @@ interface OpenIncidentRow {
   open_incident_at: string | Date | null;
   snoozed_until: string | Date | null;
   escalated_at: string | Date | null;
+  // Task #1300 — admins can flag a long-running incident as "I'm
+  // working on it" without snoozing future incidents; the escalator
+  // treats this exactly the way it treats `escalated_at` (skip).
+  acknowledged_at: string | Date | null;
   last_alert_streak: number | string | null;
 }
 
@@ -1888,9 +2041,14 @@ export async function evaluateOpenIncidentEscalations(opts?: {
   const thresholdHours = readEscalateHours();
   const thresholdMs = thresholdHours * 60 * 60 * 1000;
 
+  // Task #1300 — `acknowledged_at IS NULL` lets the SELECT skip
+  // already-acknowledged incidents at the row-source level (no
+  // unnecessary per-row work below). The Postgres planner happily
+  // applies the predicate even though we still re-check it below for
+  // the per-row `decision: "acknowledged"` shortcut.
   const r = await db.execute(sql`
     SELECT purger_key, open_incident_at, snoozed_until, escalated_at,
-           last_alert_streak
+           acknowledged_at, last_alert_streak
       FROM purger_failure_alert_state
      WHERE open_incident_at IS NOT NULL
   `);
@@ -1932,6 +2090,21 @@ export async function evaluateOpenIncidentEscalations(opts?: {
       results.push({
         purgerKey: row.purger_key,
         decision: "already_escalated",
+        openIncidentAt: openedAt.toISOString(),
+        hoursElapsed,
+        thresholdHours,
+        dispatch: null,
+      });
+      continue;
+    }
+    // Task #1300 — admin has acknowledged the incident ("I'm working
+    // on it"); skip the re-page exactly the way `escalated_at` already
+    // does. The in-app alert and history row are left intact so the
+    // bell + email digest still surface the underlying failure.
+    if (row.acknowledged_at) {
+      results.push({
+        purgerKey: row.purger_key,
+        decision: "acknowledged",
         openIncidentAt: openedAt.toISOString(),
         hoursElapsed,
         thresholdHours,
