@@ -16,6 +16,7 @@ import {
   getPurgerAlertSettings,
   listPurgerAlertHistory,
   listPurgerAlertState,
+  listWebhookDeliverySummaries,
   pruneOldAlertHistory,
   runPurgerAlertTest,
   tickPurgerAlerts,
@@ -540,6 +541,151 @@ describe("runPurgerAlertTest", () => {
     }
 
     await updatePurgerAlertSettings({ extraRecipients: [] });
+  });
+});
+
+describe("runPurgerAlertTest — per-URL webhook results (Task #1286)", () => {
+  it("returns one ok:true and one ok:false (with status 500 + error) when one webhook URL is broken", async () => {
+    const okUrl = "https://example.com/__patest__/ok";
+    const failUrl = "https://example.com/__patest__/fail";
+
+    // Wire two webhook URLs onto the singleton settings row. No email
+    // recipients so the test exercises *only* the webhook fan-out.
+    await updatePurgerAlertSettings({
+      extraRecipients: [],
+      webhookUrls: [okUrl, failUrl],
+    });
+
+    // Stub fetch so the OK URL responds 200 and the FAIL URL responds
+    // 500 with a body the implementation will surface as the error
+    // string. Anything else is a configuration mistake in the test.
+    const fetchSpy = vi
+      .spyOn(globalThis, "fetch")
+      .mockImplementation(async (input: Parameters<typeof fetch>[0]) => {
+        const url = typeof input === "string" ? input : (input as URL).toString();
+        if (url === okUrl) {
+          return new Response("", { status: 200 });
+        }
+        if (url === failUrl) {
+          return new Response("upstream is down", { status: 500 });
+        }
+        throw new Error(`unexpected fetch url ${url}`);
+      });
+
+    try {
+      const r = await runPurgerAlertTest("delivery_body");
+
+      // The synthetic test status is "sent" because at least one
+      // destination accepted the POST. The per-URL grid is what
+      // actually surfaces the broken URL to admins.
+      expect(r.status).toBe("sent");
+      expect(r.webhookConfigured).toBe(2);
+      expect(r.webhookCount).toBe(1);
+      expect(r.webhookResults).toBeDefined();
+      const results = r.webhookResults!;
+      expect(results.length).toBe(2);
+
+      const okRow = results.find((x) => x.url === okUrl);
+      const failRow = results.find((x) => x.url === failUrl);
+      expect(okRow).toBeDefined();
+      expect(failRow).toBeDefined();
+      expect(okRow!.ok).toBe(true);
+      expect(failRow!.ok).toBe(false);
+      expect(failRow!.statusCode).toBe(500);
+      expect(typeof failRow!.error).toBe("string");
+      expect(failRow!.error!.length).toBeGreaterThan(0);
+      expect(failRow!.error).toMatch(/500/);
+    } finally {
+      fetchSpy.mockRestore();
+      await updatePurgerAlertSettings({ webhookUrls: [] });
+    }
+  });
+});
+
+describe("listWebhookDeliverySummaries — per-URL aggregation (Task #1286)", () => {
+  it("picks the right last-success and last-error rows per URL", async () => {
+    const okUrl = `https://example.com/__patest__/aggok-${process.pid}`;
+    const failUrl = `https://example.com/__patest__/aggfail-${process.pid}`;
+
+    // Clear any prior delivery rows for these URLs so the aggregation
+    // below is deterministic across re-runs.
+    await db.execute(sql`
+      DELETE FROM webhook_purger_alert_delivery
+       WHERE url IN (${okUrl}, ${failUrl})
+    `);
+
+    // Three rows for the OK URL: two successes (the newer one wins as
+    // last-success) and one older failure that *must not* be picked
+    // as last-success.
+    const oldSuccess = new Date(Date.now() - 60 * 60 * 1000); // 1h ago
+    const olderFailure = new Date(Date.now() - 90 * 60 * 1000); // 1.5h ago
+    const newestSuccess = new Date(Date.now() - 5 * 60 * 1000); // 5m ago
+    await db.execute(sql`
+      INSERT INTO webhook_purger_alert_delivery
+        (url, purger, kind, success, status_code, error, sent_at)
+      VALUES
+        (${okUrl}, 'delivery_body', 'stall', true,  200, NULL,
+         ${oldSuccess.toISOString()}::timestamptz),
+        (${okUrl}, 'delivery_body', 'stall', false, 503, 'HTTP 503: brief outage',
+         ${olderFailure.toISOString()}::timestamptz),
+        (${okUrl}, 'delivery_body', 'recovery', true, 200, NULL,
+         ${newestSuccess.toISOString()}::timestamptz)
+    `);
+
+    // Two rows for the FAIL URL: an older success (must surface as
+    // last-success) and a newer 500 (must surface as last-error with
+    // its status code and error message).
+    const failOldSuccess = new Date(Date.now() - 120 * 60 * 1000); // 2h ago
+    const failNewestError = new Date(Date.now() - 1 * 60 * 1000); // 1m ago
+    await db.execute(sql`
+      INSERT INTO webhook_purger_alert_delivery
+        (url, purger, kind, success, status_code, error, sent_at)
+      VALUES
+        (${failUrl}, 'delivery_body', 'stall', true,  200, NULL,
+         ${failOldSuccess.toISOString()}::timestamptz),
+        (${failUrl}, 'delivery_body', 'test',  false, 500, 'HTTP 500: upstream is down',
+         ${failNewestError.toISOString()}::timestamptz)
+    `);
+
+    const summaries = await listWebhookDeliverySummaries([okUrl, failUrl]);
+    expect(summaries.length).toBe(2);
+    // Returned in input order so admins see rows in the same order
+    // they configured them.
+    expect(summaries[0].url).toBe(okUrl);
+    expect(summaries[1].url).toBe(failUrl);
+
+    const ok = summaries[0];
+    expect(ok.lastSuccessAt).toBe(newestSuccess.toISOString());
+    expect(ok.lastSuccessStatusCode).toBe(200);
+    expect(ok.lastErrorAt).toBe(olderFailure.toISOString());
+    expect(ok.lastErrorStatusCode).toBe(503);
+    expect(ok.lastErrorMessage).toMatch(/503/);
+    expect(ok.lastAttemptAt).toBe(newestSuccess.toISOString());
+
+    const fail = summaries[1];
+    expect(fail.lastSuccessAt).toBe(failOldSuccess.toISOString());
+    expect(fail.lastSuccessStatusCode).toBe(200);
+    expect(fail.lastErrorAt).toBe(failNewestError.toISOString());
+    expect(fail.lastErrorStatusCode).toBe(500);
+    expect(fail.lastErrorMessage).toMatch(/500/);
+    expect(fail.lastErrorMessage).toMatch(/upstream is down/);
+    expect(fail.lastAttemptAt).toBe(failNewestError.toISOString());
+
+    // A URL that has never been exercised must still come back with
+    // null fields so the UI can render a "never delivered" placeholder
+    // instead of dropping the row.
+    const unknownUrl = `https://example.com/__patest__/unused-${process.pid}`;
+    const withUnknown = await listWebhookDeliverySummaries([unknownUrl]);
+    expect(withUnknown.length).toBe(1);
+    expect(withUnknown[0].url).toBe(unknownUrl);
+    expect(withUnknown[0].lastSuccessAt).toBeNull();
+    expect(withUnknown[0].lastErrorAt).toBeNull();
+    expect(withUnknown[0].lastAttemptAt).toBeNull();
+
+    await db.execute(sql`
+      DELETE FROM webhook_purger_alert_delivery
+       WHERE url IN (${okUrl}, ${failUrl})
+    `);
   });
 });
 

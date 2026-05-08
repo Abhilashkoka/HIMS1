@@ -1358,10 +1358,21 @@ export async function listWebhookDeliverySummaries(
 ): Promise<PurgerWebhookDeliverySummary[]> {
   await ensureAlertDeliveryTable();
   if (urls.length === 0) return [];
+  // Drizzle's tagged-template interpolates a JS array as a comma-
+  // separated parameter list, which Postgres reads as a `record` and
+  // refuses to cast to `text[]` ("cannot cast type record to text[]").
+  // Build an explicit IN-list of one parameter per URL so each value
+  // is bound as a TEXT scalar — same effect as ANY(::text[]) without
+  // the cast trap, and Task #1286 explicitly needs to query several
+  // URLs at once when admins configure more than one webhook.
+  const inList = sql.join(
+    urls.map((u) => sql`${u}`),
+    sql`, `,
+  );
   const r = await db.execute(sql`
     SELECT url, success, status_code, error, sent_at
       FROM webhook_purger_alert_delivery
-     WHERE url = ANY(${urls}::text[])
+     WHERE url IN (${inList})
      ORDER BY sent_at DESC
      LIMIT 5000
   `);
