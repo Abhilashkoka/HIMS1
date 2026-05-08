@@ -911,8 +911,21 @@ export async function runPurgerSchedulerTick(): Promise<void> {
   // tick. Lazy-imported so an import-time failure inside the alert
   // module can never prevent the daily digest from running.
   try {
-    const { tickPurgerAlerts } = await import("./webhook-purger-alert");
+    const { tickPurgerAlerts, pruneOldAlertHistory } = await import(
+      "./webhook-purger-alert"
+    );
     const a = await tickPurgerAlerts();
+    // Task #1311 — house-keep the append-only alert history table so it
+    // doesn't grow without bound over years of operation. Best-effort,
+    // never throws, and only the scheduler runs it (UI reads are
+    // unaffected by the trim).
+    const pruned = await pruneOldAlertHistory();
+    if (pruned.expiredRemoved > 0 || pruned.overflowRemoved > 0) {
+      console.log(
+        `[Webhook Purger Alert] Pruned alert history ` +
+          `(expired=${pruned.expiredRemoved}, overflow=${pruned.overflowRemoved}).`,
+      );
+    }
     if (
       a.status === "alerts_sent" ||
       a.status === "recoveries_sent" ||

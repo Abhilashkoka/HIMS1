@@ -128,6 +128,96 @@ async function recordAlertHistory(
   }
 }
 
+/**
+ * Task #1311 — `webhook_purger_alert_history` is append-only (one row
+ * per delivered alert/recovery email or webhook). Without retention it
+ * grows without bound over years of operation, even though the UI only
+ * ever surfaces the most recent ~50 rows. We periodically prune rows
+ * older than the configured retention window AND cap the absolute row
+ * count so an extremely chatty install (lots of incidents per day)
+ * still stays bounded.
+ *
+ * Both knobs are configurable via env so high-compliance installs can
+ * keep more, and noisy installs can keep less:
+ *   - WEBHOOK_PURGER_ALERT_HISTORY_RETENTION_DAYS (default 365)
+ *   - WEBHOOK_PURGER_ALERT_HISTORY_MAX_ROWS       (default 5000)
+ */
+export const DEFAULT_ALERT_HISTORY_RETENTION_DAYS = 365;
+export const DEFAULT_ALERT_HISTORY_MAX_ROWS = 5000;
+
+function readPositiveInt(name: string, fallback: number): number {
+  const raw = process.env[name];
+  if (raw === undefined || raw === "") return fallback;
+  const n = Number(raw);
+  if (!Number.isFinite(n) || n <= 0) return fallback;
+  return Math.floor(n);
+}
+
+function readAlertHistoryRetentionDays(): number {
+  return readPositiveInt(
+    "WEBHOOK_PURGER_ALERT_HISTORY_RETENTION_DAYS",
+    DEFAULT_ALERT_HISTORY_RETENTION_DAYS,
+  );
+}
+
+function readAlertHistoryMaxRows(): number {
+  return readPositiveInt(
+    "WEBHOOK_PURGER_ALERT_HISTORY_MAX_ROWS",
+    DEFAULT_ALERT_HISTORY_MAX_ROWS,
+  );
+}
+
+export interface PrunedAlertHistoryStats {
+  /** Rows removed because they were older than the retention window. */
+  expiredRemoved: number;
+  /** Rows removed beyond the absolute row cap (newest kept). */
+  overflowRemoved: number;
+}
+
+/**
+ * Delete alert-history rows older than the configured retention window
+ * AND trim the table down to the configured maximum row count. Safe to
+ * call from the scheduler tick — best-effort, never throws (a delete
+ * failure here must not mask the real alert/recovery dispatch result).
+ */
+export async function pruneOldAlertHistory(
+  now: Date = new Date(),
+): Promise<PrunedAlertHistoryStats> {
+  const stats: PrunedAlertHistoryStats = {
+    expiredRemoved: 0,
+    overflowRemoved: 0,
+  };
+  try {
+    await ensureAlertHistoryTable();
+    const days = readAlertHistoryRetentionDays();
+    const cutoff = new Date(now.getTime() - days * 24 * 60 * 60 * 1000);
+    const expired = await db.execute(sql`
+      DELETE FROM webhook_purger_alert_history
+       WHERE sent_at < ${cutoff.toISOString()}::timestamptz
+    `);
+    stats.expiredRemoved = Number(
+      (expired as unknown as { rowCount?: number | null }).rowCount ?? 0,
+    );
+
+    const maxRows = readAlertHistoryMaxRows();
+    const overflow = await db.execute(sql`
+      DELETE FROM webhook_purger_alert_history
+       WHERE id IN (
+         SELECT id FROM webhook_purger_alert_history
+          ORDER BY sent_at DESC, id DESC
+          OFFSET ${maxRows}
+       )
+    `);
+    stats.overflowRemoved = Number(
+      (overflow as unknown as { rowCount?: number | null }).rowCount ?? 0,
+    );
+  } catch (e) {
+    // Best-effort housekeeping — the next scheduler tick will retry.
+    console.error("[Webhook Purger Alert] failed to prune alert history:", e);
+  }
+  return stats;
+}
+
 export interface PurgerAlertHistoryRow {
   id: number;
   purgerType: PurgerType;

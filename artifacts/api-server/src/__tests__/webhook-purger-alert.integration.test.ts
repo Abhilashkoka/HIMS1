@@ -14,7 +14,9 @@ import { db, pool } from "@workspace/db";
 import { sql } from "drizzle-orm";
 import {
   getPurgerAlertSettings,
+  listPurgerAlertHistory,
   listPurgerAlertState,
+  pruneOldAlertHistory,
   runPurgerAlertTest,
   tickPurgerAlerts,
   updatePurgerAlertSettings,
@@ -549,6 +551,56 @@ describe("settings table compatibility", () => {
     expect(u.enabled).toBe(true);
     const a = await getPurgerAlertSettings();
     expect(typeof a.stallMinutes).toBe("number");
+  });
+});
+
+describe("pruneOldAlertHistory (Task #1311)", () => {
+  beforeEach(async () => {
+    await db.execute(sql`DELETE FROM webhook_purger_alert_history`);
+  });
+
+  it("removes rows older than the configured retention window and keeps recent ones", async () => {
+    const now = new Date();
+    const old = new Date(now.getTime() - 400 * 24 * 60 * 60 * 1000);
+    const recent = new Date(now.getTime() - 5 * 24 * 60 * 60 * 1000);
+    for (const ts of [old, old, old, recent, recent]) {
+      await db.execute(sql`
+        INSERT INTO webhook_purger_alert_history
+          (purger_type, kind, message, recipients_count, sent_at)
+        VALUES ('delivery_body', 'stall', 'x', 1, ${ts.toISOString()}::timestamptz)
+      `);
+    }
+    const stats = await pruneOldAlertHistory(now);
+    expect(stats.expiredRemoved).toBe(3);
+    const page = await listPurgerAlertHistory({ limit: 100 });
+    expect(page.rows.length).toBe(2);
+  });
+
+  it("trims the table to the configured maximum row count", async () => {
+    process.env.WEBHOOK_PURGER_ALERT_HISTORY_MAX_ROWS = "5";
+    try {
+      const now = new Date();
+      // Insert 8 fresh rows, all within retention window. Trim should
+      // leave the 5 most recent.
+      for (let i = 0; i < 8; i++) {
+        const ts = new Date(now.getTime() - i * 60_000);
+        await db.execute(sql`
+          INSERT INTO webhook_purger_alert_history
+            (purger_type, kind, message, recipients_count, sent_at)
+          VALUES ('delivery_body', 'stall', ${`r${i}`}, 1, ${ts.toISOString()}::timestamptz)
+        `);
+      }
+      const stats = await pruneOldAlertHistory(now);
+      expect(stats.expiredRemoved).toBe(0);
+      expect(stats.overflowRemoved).toBe(3);
+      const page = await listPurgerAlertHistory({ limit: 100 });
+      expect(page.rows.length).toBe(5);
+      // The newest 5 messages should survive (r0..r4).
+      const messages = page.rows.map(r => r.message).sort();
+      expect(messages).toEqual(["r0", "r1", "r2", "r3", "r4"]);
+    } finally {
+      delete process.env.WEBHOOK_PURGER_ALERT_HISTORY_MAX_ROWS;
+    }
   });
 });
 
