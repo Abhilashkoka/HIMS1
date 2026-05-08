@@ -245,15 +245,46 @@ interface HistoryRowDb {
 }
 
 export async function listPurgerAlertHistory(
-  opts: { limit?: number; offset?: number } = {},
+  opts: {
+    limit?: number;
+    offset?: number;
+    /** Task #1310 — restrict to a single purger (All purgers when omitted). */
+    purgerType?: PurgerType;
+    /** Task #1310 — inclusive lower bound on sent_at (ISO 8601). */
+    from?: string | Date;
+    /** Task #1310 — inclusive upper bound on sent_at (ISO 8601). */
+    to?: string | Date;
+  } = {},
 ): Promise<PurgerAlertHistoryPage> {
   await ensureAlertHistoryTable();
   const limit = Math.min(200, Math.max(1, Number(opts.limit) || 50));
   const offset = Math.max(0, Number(opts.offset) || 0);
+  const conds: ReturnType<typeof sql>[] = [];
+  if (
+    opts.purgerType === "delivery_body" ||
+    opts.purgerType === "shared_view_events" ||
+    opts.purgerType === "filter_rescue"
+  ) {
+    conds.push(sql`purger_type = ${opts.purgerType}`);
+  }
+  const toDate = (v: string | Date | undefined): Date | null => {
+    if (v === undefined) return null;
+    const d = v instanceof Date ? v : new Date(v);
+    return Number.isNaN(d.getTime()) ? null : d;
+  };
+  const fromD = toDate(opts.from);
+  const toD = toDate(opts.to);
+  if (fromD) conds.push(sql`sent_at >= ${fromD.toISOString()}::timestamptz`);
+  if (toD) conds.push(sql`sent_at <= ${toD.toISOString()}::timestamptz`);
+  const where =
+    conds.length === 0
+      ? sql``
+      : sql`WHERE ${sql.join(conds, sql` AND `)}`;
   // +1 row to detect hasMore without a separate COUNT(*).
   const r = await db.execute(sql`
     SELECT id, purger_type, kind, message, recipients_count, sent_at
       FROM webhook_purger_alert_history
+     ${where}
      ORDER BY sent_at DESC, id DESC
      LIMIT ${limit + 1}
      OFFSET ${offset}

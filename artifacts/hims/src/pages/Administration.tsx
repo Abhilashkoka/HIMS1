@@ -2021,11 +2021,55 @@ interface PurgerAlertHistoryPage {
 }
 
 function PurgerAlertHistoryTable() {
+  // Task #1310 — admins narrow this audit list by purger and date range
+  // (or quick presets) so SLA reporting on a single purger over a single
+  // window doesn't require eyeballing 50 rows of mixed history.
+  const [purgerFilter, setPurgerFilter] = useState<string>("all");
+  const [fromDate, setFromDate] = useState<string>("");
+  const [toDate, setToDate] = useState<string>("");
+
+  const applyPreset = (days: number) => {
+    const now = new Date();
+    const start = new Date(now.getTime() - days * 24 * 60 * 60 * 1000);
+    // <input type="date"> wants YYYY-MM-DD in local time.
+    const fmt = (d: Date) =>
+      `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
+    setFromDate(fmt(start));
+    setToDate(fmt(now));
+  };
+  const clearFilters = () => {
+    setPurgerFilter("all");
+    setFromDate("");
+    setToDate("");
+  };
+
+  // Convert the date inputs into ISO timestamps spanning the chosen
+  // calendar days end-to-end (00:00 to 23:59:59 local).
+  const fromIso = useMemo(() => {
+    if (!fromDate) return "";
+    const d = new Date(`${fromDate}T00:00:00`);
+    return Number.isNaN(d.getTime()) ? "" : d.toISOString();
+  }, [fromDate]);
+  const toIso = useMemo(() => {
+    if (!toDate) return "";
+    const d = new Date(`${toDate}T23:59:59.999`);
+    return Number.isNaN(d.getTime()) ? "" : d.toISOString();
+  }, [toDate]);
+
   const { data, isLoading, error } = useQuery<PurgerAlertHistoryPage>({
-    queryKey: ["admin-purger-alert-history"],
+    queryKey: [
+      "admin-purger-alert-history",
+      purgerFilter,
+      fromIso,
+      toIso,
+    ],
     queryFn: async () => {
+      const params = new URLSearchParams({ limit: "50" });
+      if (purgerFilter !== "all") params.set("purgerType", purgerFilter);
+      if (fromIso) params.set("from", fromIso);
+      if (toIso) params.set("to", toIso);
       const r = await authFetch(
-        `${API}/admin/webhook-purger-alert-history?limit=50`,
+        `${API}/admin/webhook-purger-alert-history?${params.toString()}`,
       );
       if (!r.ok) {
         const body = await r.json().catch(() => ({}));
@@ -2064,6 +2108,80 @@ function PurgerAlertHistoryTable() {
     <div className="rounded-md border" data-testid="card-purger-alert-history">
       <div className="border-b px-3 py-2 text-xs uppercase tracking-wide text-muted-foreground bg-muted/30">
         Recent purger alerts
+      </div>
+      <div
+        className="border-b px-3 py-2 flex flex-wrap items-end gap-2 bg-muted/10"
+        data-testid="filters-purger-alert-history"
+      >
+        <div className="flex flex-col">
+          <label className="text-xs text-muted-foreground mb-1">Purger</label>
+          <Select value={purgerFilter} onValueChange={setPurgerFilter}>
+            <SelectTrigger
+              className="h-8 w-[200px]"
+              data-testid="select-purger-alert-history-purger"
+            >
+              <SelectValue />
+            </SelectTrigger>
+            <SelectContent>
+              <SelectItem value="all">All purgers</SelectItem>
+              <SelectItem value="delivery_body">Delivery-body</SelectItem>
+              <SelectItem value="shared_view_events">Shared-view-events</SelectItem>
+              <SelectItem value="filter_rescue">Filter-rescue</SelectItem>
+            </SelectContent>
+          </Select>
+        </div>
+        <div className="flex flex-col">
+          <label className="text-xs text-muted-foreground mb-1">From</label>
+          <Input
+            type="date"
+            className="h-8 w-[150px]"
+            value={fromDate}
+            onChange={(e) => setFromDate(e.target.value)}
+            data-testid="input-purger-alert-history-from"
+          />
+        </div>
+        <div className="flex flex-col">
+          <label className="text-xs text-muted-foreground mb-1">To</label>
+          <Input
+            type="date"
+            className="h-8 w-[150px]"
+            value={toDate}
+            onChange={(e) => setToDate(e.target.value)}
+            data-testid="input-purger-alert-history-to"
+          />
+        </div>
+        <div className="flex items-center gap-1">
+          <Button
+            type="button"
+            variant="outline"
+            size="sm"
+            className="h-8"
+            onClick={() => applyPreset(7)}
+            data-testid="button-purger-alert-history-preset-7d"
+          >
+            Last 7 days
+          </Button>
+          <Button
+            type="button"
+            variant="outline"
+            size="sm"
+            className="h-8"
+            onClick={() => applyPreset(30)}
+            data-testid="button-purger-alert-history-preset-30d"
+          >
+            Last 30 days
+          </Button>
+          <Button
+            type="button"
+            variant="ghost"
+            size="sm"
+            className="h-8"
+            onClick={clearFilters}
+            data-testid="button-purger-alert-history-clear"
+          >
+            Clear
+          </Button>
+        </div>
       </div>
       {isLoading ? (
         <div className="px-3 py-3 text-sm text-muted-foreground">Loading…</div>

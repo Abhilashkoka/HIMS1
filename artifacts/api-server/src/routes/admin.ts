@@ -1293,7 +1293,29 @@ router.get(
         Math.max(1, Number(req.query.limit ?? 50) || 50),
       );
       const offset = Math.max(0, Number(req.query.offset ?? 0) || 0);
-      const page = await listPurgerAlertHistory({ limit, offset });
+      // Task #1310 — admins narrow the audit list by purger and time
+      // window. Unknown values fall through to "no filter" so the table
+      // keeps rendering even when the client sends junk.
+      const rawPurger = String(req.query.purgerType ?? "").trim();
+      const purgerType =
+        rawPurger === "delivery_body" ||
+        rawPurger === "shared_view_events" ||
+        rawPurger === "filter_rescue"
+          ? rawPurger
+          : undefined;
+      const fromRaw = req.query.from;
+      const toRaw = req.query.to;
+      const from =
+        typeof fromRaw === "string" && fromRaw.trim() ? fromRaw.trim() : undefined;
+      const to =
+        typeof toRaw === "string" && toRaw.trim() ? toRaw.trim() : undefined;
+      const page = await listPurgerAlertHistory({
+        limit,
+        offset,
+        purgerType,
+        from,
+        to,
+      });
       res.json(page);
     } catch (err) { dbError(res, err); }
   },
