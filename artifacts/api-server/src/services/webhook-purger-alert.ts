@@ -1453,15 +1453,22 @@ interface DeliveryAttemptRowDb {
  */
 export async function listWebhookDeliveriesForUrl(
   url: string,
-  opts: { limit?: number } = {},
+  opts: { limit?: number; success?: boolean } = {},
 ): Promise<PurgerWebhookDeliveryAttempt[]> {
   await ensureAlertDeliveryTable();
   if (!url) return [];
   const limit = Math.min(100, Math.max(1, Number(opts.limit) || 20));
+  // Task #1340 — when admins flip "Failures only" in the history dialog
+  // we narrow the SQL filter so the small cap (~20) is spent on failure
+  // rows rather than getting padded out by green ones.
+  const successFilter =
+    opts.success === undefined
+      ? sql``
+      : sql` AND success = ${opts.success}`;
   const r = await db.execute(sql`
     SELECT id, url, purger, kind, success, status_code, error, sent_at
       FROM webhook_purger_alert_delivery
-     WHERE url = ${url}
+     WHERE url = ${url}${successFilter}
      ORDER BY sent_at DESC, id DESC
      LIMIT ${limit}
   `);

@@ -1367,8 +1367,19 @@ router.get(
         100,
         Math.max(1, Number(req.query.limit ?? 20) || 20),
       );
-      const rows = await listWebhookDeliveriesForUrl(url, { limit });
-      res.json({ url, rows, limit });
+      // Task #1340 — accept `success=true` / `success=false` so the
+      // "Failures only" toggle in the history dialog narrows the SQL
+      // filter rather than dropping rows client-side (which would waste
+      // the trailing cap on green rows).
+      const rawSuccess = req.query.success;
+      let successFilter: boolean | undefined;
+      if (rawSuccess === "true") successFilter = true;
+      else if (rawSuccess === "false") successFilter = false;
+      const rows = await listWebhookDeliveriesForUrl(url, {
+        limit,
+        success: successFilter,
+      });
+      res.json({ url, rows, limit, success: successFilter ?? null });
     } catch (err) { dbError(res, err); }
   },
 );

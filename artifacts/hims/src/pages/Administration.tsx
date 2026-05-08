@@ -1992,6 +1992,8 @@ interface WebhookDeliveryHistoryResponse {
   url: string;
   rows: WebhookDeliveryAttempt[];
   limit: number;
+  /** Task #1340 — echoes the success filter the server applied (null = both). */
+  success?: boolean | null;
 }
 
 interface PurgerAlertSettingsResponse {
@@ -2366,13 +2368,21 @@ function PurgerAlertTab() {
   // Task #1302 - selected URL drives the per-URL trailing delivery
   // history dialog. Null when the dialog is closed.
   const [historyUrl, setHistoryUrl] = useState<string | null>(null);
+  // Task #1340 — "Failures only" toggle inside the history dialog. Lives
+  // in component state so it resets on every dialog open (no persistence).
+  const [historyFailuresOnly, setHistoryFailuresOnly] = useState(false);
   const historyQuery = useQuery<WebhookDeliveryHistoryResponse>({
-    queryKey: ["admin-purger-alert-deliveries", historyUrl],
+    queryKey: [
+      "admin-purger-alert-deliveries",
+      historyUrl,
+      historyFailuresOnly,
+    ],
     enabled: historyUrl != null,
     queryFn: async () => {
       const r = await authFetch(
         API + "/admin/webhook-purger-alert-deliveries?url=" +
-          encodeURIComponent(historyUrl as string) + "&limit=20",
+          encodeURIComponent(historyUrl as string) + "&limit=20" +
+          (historyFailuresOnly ? "&success=false" : ""),
       );
       if (!r.ok) {
         const body = await r.json().catch(() => ({}));
@@ -2958,7 +2968,15 @@ if not hmac.compare_digest(v1, expected):
 
       <Dialog
         open={historyUrl != null}
-        onOpenChange={(o) => { if (!o) setHistoryUrl(null); }}
+        onOpenChange={(o) => {
+          if (!o) {
+            setHistoryUrl(null);
+            // Task #1340 — reset the "Failures only" toggle so it
+            // defaults back to off the next time admins open the
+            // dialog (state is per-open, not persisted).
+            setHistoryFailuresOnly(false);
+          }
+        }}
       >
         <DialogContent
           className="max-w-2xl"
@@ -2973,6 +2991,20 @@ if not hmac.compare_digest(v1, expected):
               data-testid="text-purger-alert-webhook-history-url"
             >
               {historyUrl}
+            </div>
+            <div className="flex items-center gap-2 pt-1">
+              <Switch
+                id="purger-alert-webhook-history-failures-only"
+                checked={historyFailuresOnly}
+                onCheckedChange={(v) => setHistoryFailuresOnly(!!v)}
+                data-testid="switch-purger-alert-webhook-history-failures-only"
+              />
+              <Label
+                htmlFor="purger-alert-webhook-history-failures-only"
+                className="text-xs cursor-pointer"
+              >
+                Failures only
+              </Label>
             </div>
             {historyQuery.isLoading && (
               <div
@@ -2995,7 +3027,9 @@ if not hmac.compare_digest(v1, expected):
                 className="text-sm text-muted-foreground"
                 data-testid="text-purger-alert-webhook-history-empty"
               >
-                No POSTs recorded for this URL yet.
+                {historyFailuresOnly
+                  ? "No failed POSTs recorded for this URL in the recent window."
+                  : "No POSTs recorded for this URL yet."}
               </div>
             )}
             {historyQuery.data && historyQuery.data.rows.length > 0 && (
