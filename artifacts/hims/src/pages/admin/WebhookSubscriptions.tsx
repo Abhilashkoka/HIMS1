@@ -92,6 +92,27 @@ const DEL_BRANCH_KEY = "hims.webhookDeliveries.branch";
 const DEL_PAGE_SIZE_KEY = "hims.webhookDeliveries.pageSize";
 const VALID_DEL_STATUSES = ["all", "delivered", "failed", "pending"];
 
+// Task #1308 — persist each admin's chosen "vs yesterday / vs 7-day avg"
+// comparison window for the Last 24h purger activity card. The selector
+// previously lived in component state only and reset to the default on
+// every reload / tab switch, forcing admins who prefer the steadier
+// 7-day baseline to re-pick it on every visit. The key is scoped per
+// user.id so a different admin signing in on the same browser sees
+// their own choice, not the previous user's.
+const PURGER_BASELINE_KEY_PREFIX = "hims.webhookPurgerActivity.baseline";
+function purgerBaselineKeyFor(userId: number | null | undefined): string | null {
+  if (userId == null) return null;
+  return `${PURGER_BASELINE_KEY_PREFIX}.${userId}`;
+}
+function readPersistedPurgerBaseline(
+  userId: number | null | undefined,
+): "prev24h" | "avg7d" {
+  const key = purgerBaselineKeyFor(userId);
+  if (!key) return "prev24h";
+  const raw = readLS(key);
+  return raw === "avg7d" ? "avg7d" : "prev24h";
+}
+
 // Task #426: floor for the "purger hasn't run since startup" stall
 // banner. We normally fire the warning once the API replica has been
 // up for more than 2× the configured purge interval, but at very short
@@ -12578,9 +12599,26 @@ export default function WebhookSubscriptions() {
   // "vs 7-day avg". The selector value is included in the query key so
   // each baseline keeps its own React Query cache entry and the
   // refetch is automatic on switch.
-  const [purgerActivityBaseline, setPurgerActivityBaseline] = useState<
+  // Task #1308: lazy initial state reads the per-user persisted choice
+  // synchronously so the first paint matches what the admin picked last
+  // visit (no flash of the default "vs yesterday"). The effect below
+  // re-syncs whenever user.id changes (login/logout/admin switch on the
+  // same browser) so a different admin doesn't inherit the previous
+  // user's preference.
+  const [purgerActivityBaseline, setPurgerActivityBaselineState] = useState<
     "prev24h" | "avg7d"
-  >("prev24h");
+  >(() => readPersistedPurgerBaseline(user?.id));
+  useEffect(() => {
+    setPurgerActivityBaselineState(readPersistedPurgerBaseline(user?.id));
+  }, [user?.id]);
+  const setPurgerActivityBaseline = useCallback(
+    (value: "prev24h" | "avg7d") => {
+      setPurgerActivityBaselineState(value);
+      const key = purgerBaselineKeyFor(user?.id);
+      if (key) writeLS(key, value);
+    },
+    [user?.id],
+  );
   const purgerDigestActivityQuery = useQuery<{
     windowFrom: string;
     windowTo: string;
