@@ -4091,7 +4091,12 @@ router.get(
       "Content-Disposition",
       `attachment; filename="delivery-body-purge-history-${stamp}.csv"`,
     );
-    res.write("timestamp,cleared,duration_ms,success,error\n");
+    // Task #1334 — emit a UTF-8 BOM and CRLF line endings so the file
+    // opens cleanly in Excel on Windows (otherwise the whole CSV
+    // collapses onto a single row and any non-ASCII in the `error`
+    // column mojibakes).
+    res.write("\uFEFF");
+    res.write("timestamp,cleared,duration_ms,success,error\r\n");
     for await (const batch of streamDeliveryBodyPurgeHistory({
       ...(fromIso !== null ? { fromIso } : {}),
       ...(toIso !== null ? { toIso } : {}),
@@ -4110,7 +4115,7 @@ router.get(
             r.durationMs,
             r.success ? "true" : "false",
             csvEscapePurgeField(r.error),
-          ].join(",") + "\n",
+          ].join(",") + "\r\n",
         );
       }
     }
@@ -4141,7 +4146,11 @@ router.get(
       "Content-Disposition",
       `attachment; filename="shared-view-events-purge-history-${stamp}.csv"`,
     );
-    res.write("timestamp,cleared,duration_ms,status,error\n");
+    // Task #1334 — UTF-8 BOM + CRLF line endings so Excel on Windows
+    // parses rows and the `error` column correctly. Mirrors the
+    // delivery-body export above.
+    res.write("\uFEFF");
+    res.write("timestamp,cleared,duration_ms,status,error\r\n");
     for await (const batch of streamSharedViewEventsPurgeHistory({
       ...(fromIso !== null ? { fromIso } : {}),
       ...(toIso !== null ? { toIso } : {}),
@@ -4154,7 +4163,7 @@ router.get(
             r.durationMs,
             r.status,
             csvEscapePurgeField(r.error),
-          ].join(",") + "\n",
+          ].join(",") + "\r\n",
         );
       }
     }
