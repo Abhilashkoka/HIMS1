@@ -1942,6 +1942,10 @@ export function PurgerAlertHistoryPanel() {
   // Task #1292 — disables the Download CSV button while the request
   // is in flight so a double-click can't kick off two downloads.
   const [downloadingCsv, setDownloadingCsv] = useState(false);
+  // Task #1335 — quick "Preview" affordance opens the same filtered
+  // rows the CSV would contain in a modal table, so on-call leads can
+  // peek before downloading and opening Excel during a live incident.
+  const [previewOpen, setPreviewOpen] = useState(false);
   // Defer the network call until the admin opens the panel — most page
   // loads will leave it collapsed and we don't want to pay the query
   // cost just to render the chevron.
@@ -2087,11 +2091,27 @@ export function PurgerAlertHistoryPanel() {
                 same constraint. We fetch via authFetch and stream the
                 response body to a Blob, then trigger a programmatic
                 download. */}
+            {/* Task #1335 — quick peek at the same rows the CSV would
+                contain for the current filter, so on-call leads can
+                eyeball things mid-incident without round-tripping
+                through Excel. The Download CSV button below is
+                unchanged. */}
             <Button
               type="button"
               variant="outline"
               size="sm"
               className={`h-7${historyQuery.data ? "" : " ml-auto"}`}
+              onClick={() => setPreviewOpen(true)}
+              data-testid="btn-purger-alert-history-preview"
+            >
+              <Eye className="h-3.5 w-3.5 mr-1" />
+              Preview
+            </Button>
+            <Button
+              type="button"
+              variant="outline"
+              size="sm"
+              className="h-7"
               // Task #1298 — also block the download while the from/to
               // pickers are in an invalid state (e.g. "to < from") so
               // we don't ship a 400 to the toast for an obviously bad
@@ -2267,6 +2287,126 @@ export function PurgerAlertHistoryPanel() {
           )}
         </CardContent>
       ) : null}
+      {/* Task #1335 — Preview modal renders the same rows that the
+          CSV download would include for the current filter. We reuse
+          historyQuery's data rather than re-fetching so what the
+          admin sees matches what they'd export byte-for-byte. */}
+      <Dialog open={previewOpen} onOpenChange={setPreviewOpen}>
+        <DialogContent
+          className="max-w-4xl"
+          data-testid="dialog-purger-alert-history-preview"
+        >
+          <DialogHeader>
+            <DialogTitle>Preview purger alert history</DialogTitle>
+            <DialogDescription>
+              {(() => {
+                const filterLabel =
+                  filter === "all"
+                    ? "All purgers"
+                    : filter === "shared_view_events"
+                      ? "Shared-view events"
+                      : filter === "delivery_body"
+                        ? "Delivery body"
+                        : "Filter rescue";
+                return `Same ${events.length} row${events.length === 1 ? "" : "s"} the CSV download would contain for filter: ${filterLabel}.`;
+              })()}
+            </DialogDescription>
+          </DialogHeader>
+          <div className="max-h-[60vh] overflow-auto">
+            {historyQuery.isLoading ? (
+              <p
+                className="text-sm text-muted-foreground"
+                data-testid="text-purger-alert-history-preview-loading"
+              >
+                Loading purger alert history…
+              </p>
+            ) : historyQuery.isError ? (
+              <p
+                className="text-sm text-destructive"
+                data-testid="text-purger-alert-history-preview-error"
+              >
+                Failed to load purger alert history.
+              </p>
+            ) : events.length === 0 ? (
+              <p
+                className="text-sm text-muted-foreground"
+                data-testid="text-purger-alert-history-preview-empty"
+              >
+                No purger alerts to preview for this filter.
+              </p>
+            ) : (
+              <table
+                className="w-full text-xs"
+                data-testid="table-purger-alert-history-preview"
+              >
+                <thead className="sticky top-0 bg-background">
+                  <tr className="border-b text-left">
+                    <th className="px-2 py-1 font-medium">When</th>
+                    <th className="px-2 py-1 font-medium">Purger</th>
+                    <th className="px-2 py-1 font-medium">Event</th>
+                    <th className="px-2 py-1 font-medium">Severity</th>
+                    <th className="px-2 py-1 font-medium">Streak</th>
+                    <th className="px-2 py-1 font-medium">Hours</th>
+                    <th className="px-2 py-1 font-medium">Channels</th>
+                    <th className="px-2 py-1 font-medium">Latest error</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {events.map(ev => {
+                    const channels = [
+                      ev.emailSent ? "email" : null,
+                      ev.slackSent ? "slack" : null,
+                      ev.webhookSent ? "webhook" : null,
+                    ]
+                      .filter(Boolean)
+                      .join(", ");
+                    return (
+                      <tr
+                        key={ev.id}
+                        className="border-b last:border-b-0 align-top"
+                        data-testid={`row-purger-alert-history-preview-${ev.id}`}
+                      >
+                        <td className="px-2 py-1 whitespace-nowrap">
+                          {new Date(ev.occurredAt).toLocaleString()}
+                        </td>
+                        <td className="px-2 py-1">{ev.label}</td>
+                        <td className="px-2 py-1">
+                          {ev.eventType === "alerted"
+                            ? ev.escalated
+                              ? "Alerted (escalated)"
+                              : "Alerted"
+                            : "Recovered"}
+                        </td>
+                        <td className="px-2 py-1">{ev.severity ?? "—"}</td>
+                        <td className="px-2 py-1">{ev.streakCount}</td>
+                        <td className="px-2 py-1">
+                          {ev.failureHoursElapsed != null
+                            ? ev.failureHoursElapsed.toFixed(1)
+                            : "—"}
+                        </td>
+                        <td className="px-2 py-1">{channels || "—"}</td>
+                        <td className="px-2 py-1 max-w-[20rem] truncate" title={ev.latestError ?? ""}>
+                          {ev.latestError ?? "—"}
+                        </td>
+                      </tr>
+                    );
+                  })}
+                </tbody>
+              </table>
+            )}
+          </div>
+          <DialogFooter>
+            <Button
+              type="button"
+              variant="outline"
+              onClick={() => setPreviewOpen(false)}
+              data-testid="btn-purger-alert-history-preview-close"
+            >
+              Close
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
     </Card>
   );
 }
