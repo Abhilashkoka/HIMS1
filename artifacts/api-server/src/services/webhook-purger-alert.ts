@@ -1401,6 +1401,80 @@ export async function listWebhookDeliverySummaries(
   });
 }
 
+/**
+ * Trailing per-attempt log entry for a single webhook URL (Task #1302).
+ * Surfaced in the Purger Alerts panel "history" drawer so admins can
+ * eyeball the recent sequence of POSTs to a specific destination -
+ * useful for diagnosing intermittent failures (a Slack URL accepting
+ * some posts and rejecting others, etc.) where the per-URL summary
+ * grid only shows last-success / last-error and hides the pattern.
+ */
+export interface PurgerWebhookDeliveryAttempt {
+  id: number;
+  url: string;
+  purger: PurgerType;
+  /** "stall" | "consecutive_failures" | "recovery" | "test". */
+  kind: string;
+  success: boolean;
+  statusCode: number | null;
+  error: string | null;
+  sentAt: string;
+}
+
+interface DeliveryAttemptRowDb {
+  id: number | string;
+  url: string;
+  purger: string;
+  kind: string;
+  success: boolean;
+  status_code: number | null;
+  error: string | null;
+  sent_at: string | Date;
+}
+
+/**
+ * Return the trailing N delivery attempts (any kind / outcome) for a
+ * single webhook URL, ordered most-recent first. The cap is small by
+ * design - the drawer only needs the recent sequence, and the table
+ * is pruned periodically (`pruneOldWebhookDeliveries`) so a generous
+ * upper bound here would still bottom out at whatever retention the
+ * pruner enforces.
+ */
+export async function listWebhookDeliveriesForUrl(
+  url: string,
+  opts: { limit?: number } = {},
+): Promise<PurgerWebhookDeliveryAttempt[]> {
+  await ensureAlertDeliveryTable();
+  if (!url) return [];
+  const limit = Math.min(100, Math.max(1, Number(opts.limit) || 20));
+  const r = await db.execute(sql`
+    SELECT id, url, purger, kind, success, status_code, error, sent_at
+      FROM webhook_purger_alert_delivery
+     WHERE url = ${url}
+     ORDER BY sent_at DESC, id DESC
+     LIMIT ${limit}
+  `);
+  const rows = (r.rows as unknown as DeliveryAttemptRowDb[]) ?? [];
+  const toIso = (v: string | Date): string =>
+    v instanceof Date ? v.toISOString() : new Date(v).toISOString();
+  return rows.map((row) => {
+    const purger: PurgerType =
+      row.purger === "shared_view_events" || row.purger === "filter_rescue"
+        ? row.purger
+        : "delivery_body";
+    return {
+      id: Number(row.id),
+      url: row.url,
+      purger,
+      kind: row.kind,
+      success: !!row.success,
+      statusCode: row.status_code === null ? null : Number(row.status_code),
+      error: row.error,
+      sentAt: toIso(row.sent_at),
+    };
+  });
+}
+
 function buildAlertPayload(
   ev: PurgerEvaluationResult,
   link: string,

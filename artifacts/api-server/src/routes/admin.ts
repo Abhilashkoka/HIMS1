@@ -37,6 +37,7 @@ import {
   rotatePurgerAlertSigningSecret,
   listPurgerAlertState,
   runPurgerAlertTest,
+  listWebhookDeliveriesForUrl,
   listWebhookDeliverySummaries,
   listPurgerAlertHistory,
 } from "../services/webhook-purger-alert";
@@ -1340,6 +1341,34 @@ router.get(
         to,
       });
       res.json(page);
+    } catch (err) { dbError(res, err); }
+  },
+);
+
+// Task #1302 - per-URL trailing delivery history. Backs the "history"
+// drawer on the Purger Alerts panel: when admins click a row in the
+// per-URL grid we surface the last ~20 POST attempts (alert / recovery
+// / test) for that URL with timestamp, kind, HTTP status, and error
+// string. The summary grid only shows last-success / last-error per
+// URL, which hides intermittent patterns (e.g. a Slack URL that
+// accepts some posts and rejects others). The trailing log lets
+// admins eyeball that sequence without crawling server logs.
+router.get(
+  "/admin/webhook-purger-alert-deliveries",
+  ...adminOnly,
+  async (req, res) => {
+    try {
+      const url = String(req.query.url ?? "").trim();
+      if (!url) {
+        res.status(400).json({ error: "url query parameter is required" });
+        return;
+      }
+      const limit = Math.min(
+        100,
+        Math.max(1, Number(req.query.limit ?? 20) || 20),
+      );
+      const rows = await listWebhookDeliveriesForUrl(url, { limit });
+      res.json({ url, rows, limit });
     } catch (err) { dbError(res, err); }
   },
 );

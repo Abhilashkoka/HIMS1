@@ -1976,6 +1976,24 @@ interface WebhookDeliverySummary {
   lastAttemptAt: string | null;
 }
 
+/** Task #1302 - trailing per-attempt log row for a single webhook URL. */
+interface WebhookDeliveryAttempt {
+  id: number;
+  url: string;
+  purger: "delivery_body" | "shared_view_events" | "filter_rescue";
+  kind: string;
+  success: boolean;
+  statusCode: number | null;
+  error: string | null;
+  sentAt: string;
+}
+
+interface WebhookDeliveryHistoryResponse {
+  url: string;
+  rows: WebhookDeliveryAttempt[];
+  limit: number;
+}
+
 interface PurgerAlertSettingsResponse {
   alertEnabled: boolean;
   stallMinutes: number;
@@ -2345,6 +2363,24 @@ function PurgerAlertTab() {
   });
 
   const [secretRevealed, setSecretRevealed] = useState(false);
+  // Task #1302 - selected URL drives the per-URL trailing delivery
+  // history dialog. Null when the dialog is closed.
+  const [historyUrl, setHistoryUrl] = useState<string | null>(null);
+  const historyQuery = useQuery<WebhookDeliveryHistoryResponse>({
+    queryKey: ["admin-purger-alert-deliveries", historyUrl],
+    enabled: historyUrl != null,
+    queryFn: async () => {
+      const r = await authFetch(
+        API + "/admin/webhook-purger-alert-deliveries?url=" +
+          encodeURIComponent(historyUrl as string) + "&limit=20",
+      );
+      if (!r.ok) {
+        const body = await r.json().catch(() => ({}));
+        throw new Error(body?.error || ("Failed to load (HTTP " + r.status + ")."));
+      }
+      return r.json();
+    },
+  });
   const copySigningSecret = useCallback(async () => {
     const s = data?.signingSecret ?? "";
     if (!s) return;
@@ -2673,7 +2709,15 @@ function PurgerAlertTab() {
                               OK
                             </Badge>
                           )}
-                          <span className="truncate" title={d.url}>{d.url}</span>
+                          <button
+                            type="button"
+                            onClick={() => setHistoryUrl(d.url)}
+                            className="truncate text-left hover:underline focus:underline focus:outline-none"
+                            title={"View recent delivery history for " + d.url}
+                            data-testid={"button-purger-alert-webhook-history-" + d.url}
+                          >
+                            {d.url}
+                          </button>
                         </div>
                       </td>
                       <td className="px-3 py-2 text-xs whitespace-nowrap">
@@ -2911,6 +2955,116 @@ if not hmac.compare_digest(v1, expected):
           </div>
         )}
       </CardContent>
+
+      <Dialog
+        open={historyUrl != null}
+        onOpenChange={(o) => { if (!o) setHistoryUrl(null); }}
+      >
+        <DialogContent
+          className="max-w-2xl"
+          data-testid="dialog-purger-alert-webhook-history"
+        >
+          <DialogHeader>
+            <DialogTitle>Recent delivery history</DialogTitle>
+          </DialogHeader>
+          <div className="space-y-2">
+            <div
+              className="text-xs font-mono break-all text-muted-foreground"
+              data-testid="text-purger-alert-webhook-history-url"
+            >
+              {historyUrl}
+            </div>
+            {historyQuery.isLoading && (
+              <div
+                className="text-sm text-muted-foreground"
+                data-testid="text-purger-alert-webhook-history-loading"
+              >
+                Loading recent attempts...
+              </div>
+            )}
+            {historyQuery.error && (
+              <div
+                className="text-sm text-destructive"
+                data-testid="text-purger-alert-webhook-history-error"
+              >
+                {(historyQuery.error as Error).message}
+              </div>
+            )}
+            {historyQuery.data && historyQuery.data.rows.length === 0 && (
+              <div
+                className="text-sm text-muted-foreground"
+                data-testid="text-purger-alert-webhook-history-empty"
+              >
+                No POSTs recorded for this URL yet.
+              </div>
+            )}
+            {historyQuery.data && historyQuery.data.rows.length > 0 && (
+              <div className="rounded-md border max-h-[60vh] overflow-y-auto">
+                <table
+                  className="w-full text-sm"
+                  data-testid="table-purger-alert-webhook-history"
+                >
+                  <thead className="text-xs text-muted-foreground bg-muted/30">
+                    <tr className="border-b">
+                      <th className="px-3 py-2 text-left font-medium">When</th>
+                      <th className="px-3 py-2 text-left font-medium">Kind</th>
+                      <th className="px-3 py-2 text-left font-medium">Status</th>
+                      <th className="px-3 py-2 text-left font-medium">Detail</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {historyQuery.data.rows.map((row) => (
+                      <tr
+                        key={row.id}
+                        className="border-t first:border-t-0 align-top"
+                        data-testid={"row-purger-alert-webhook-history-" + row.id}
+                      >
+                        <td className="px-3 py-2 text-xs whitespace-nowrap">
+                          {fmtSince(row.sentAt)}
+                        </td>
+                        <td className="px-3 py-2 text-xs">
+                          <Badge variant="outline" className="text-[10px]">
+                            {row.kind}
+                          </Badge>
+                        </td>
+                        <td className="px-3 py-2 text-xs whitespace-nowrap">
+                          {row.success ? (
+                            <Badge
+                              variant="outline"
+                              className="text-emerald-700 border-emerald-300 text-[10px]"
+                            >
+                              OK{row.statusCode != null ? " " + row.statusCode : ""}
+                            </Badge>
+                          ) : (
+                            <Badge variant="destructive" className="text-[10px]">
+                              Fail{row.statusCode != null ? " " + row.statusCode : ""}
+                            </Badge>
+                          )}
+                        </td>
+                        <td className="px-3 py-2 text-xs break-words max-w-[280px]">
+                          {row.success ? (
+                            <span className="text-muted-foreground">-</span>
+                          ) : (
+                            <span
+                              className="text-muted-foreground"
+                              title={row.error ?? ""}
+                            >
+                              {row.error ?? "(no error message)"}
+                            </span>
+                          )}
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            )}
+            <p className="text-[11px] text-muted-foreground">
+              Showing the most recent {historyQuery.data?.limit ?? 20} attempts (alerts, recoveries, and tests).
+            </p>
+          </div>
+        </DialogContent>
+      </Dialog>
     </Card>
   );
 }
