@@ -92,7 +92,7 @@ export interface OverrideSlots {
   cooldownHours: number | null;
 }
 
-function resolveThresholds(
+export function resolveThresholds(
   org: OverrideSlots,
   sub: OverrideSlots,
 ): ResolvedThresholds {
