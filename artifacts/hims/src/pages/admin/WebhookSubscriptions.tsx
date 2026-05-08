@@ -12795,6 +12795,146 @@ export default function WebhookSubscriptions() {
     return `Daily at ${hh}:${mm} ${s.timezone}`;
   }, [purgerDigestSettingsQuery.data]);
 
+  // Task #1285 — derive an "overdue" flag for the "Last digest sent"
+  // line so admins don't have to read the timestamp to notice the
+  // digest hasn't gone out. The cadence today is daily (24h); we
+  // allow a ~2h grace before flagging so a digest that simply ran a
+  // little late doesn't trip the warning every morning. The expected
+  // next-send timestamp is computed from the configured
+  // hour/minute/timezone and surfaced via the chip's tooltip.
+  // No backend changes — purely a UI derivation from the data
+  // already fetched by `purgerDigestLogQuery` /
+  // `purgerDigestSettingsQuery`.
+  const purgerDigestOverdueInfo = useMemo(() => {
+    if (!lastPurgerDigestEntry) return null;
+    const settings = purgerDigestSettingsQuery.data;
+    // Daily cadence (the only frequency the backend supports today)
+    // plus a 2h grace so a slightly delayed run doesn't trigger.
+    const cadenceMs = 24 * 60 * 60 * 1000;
+    const graceMs = 2 * 60 * 60 * 1000;
+    const lastSentMs = new Date(lastPurgerDigestEntry.sentAt).getTime();
+    if (!Number.isFinite(lastSentMs)) return null;
+    const ageMs = Date.now() - lastSentMs;
+    if (ageMs <= cadenceMs + graceMs) return null;
+    // Next-expected ISO is best-effort: if we have settings, compute
+    // the next occurrence of HH:MM in the configured timezone after
+    // `lastSentMs`. Otherwise we just say "more than 26 hours ago".
+    let nextExpectedLabel: string | null = null;
+    if (settings) {
+      try {
+        const tz = settings.timezone || "UTC";
+        // Convert a wall-clock (Y-M-D H:M) in the configured IANA
+        // timezone to the corresponding UTC instant. We do this by
+        // first treating the components as if they were UTC (a
+        // "guess" instant), formatting that guess in the target
+        // timezone, and using the delta between the formatted result
+        // and the original components to back out the timezone
+        // offset that applies on that date. This handles DST and
+        // arbitrary offsets correctly without pulling in a
+        // tz-library.
+        const zonedToUtc = (
+          y: number,
+          mo: number,
+          d: number,
+          hh: number,
+          mm: number,
+        ): number => {
+          const guess = Date.UTC(y, mo - 1, d, hh, mm);
+          const fmt = new Intl.DateTimeFormat("en-US", {
+            timeZone: tz,
+            year: "numeric",
+            month: "2-digit",
+            day: "2-digit",
+            hour: "2-digit",
+            minute: "2-digit",
+            second: "2-digit",
+            hour12: false,
+          });
+          const p = fmt.formatToParts(new Date(guess));
+          const pick = (t: string) =>
+            Number(p.find(x => x.type === t)?.value ?? "0");
+          let zH = pick("hour");
+          if (zH === 24) zH = 0;
+          const asUtcOfZoned = Date.UTC(
+            pick("year"),
+            pick("month") - 1,
+            pick("day"),
+            zH,
+            pick("minute"),
+            pick("second"),
+          );
+          const offsetMs = asUtcOfZoned - guess;
+          return guess - offsetMs;
+        };
+        // Project the last-sent instant into the configured timezone
+        // so we know which calendar day the previous send happened
+        // on.
+        const dayFmt = new Intl.DateTimeFormat("en-CA", {
+          timeZone: tz,
+          year: "numeric",
+          month: "2-digit",
+          day: "2-digit",
+        });
+        const dayParts = dayFmt.formatToParts(new Date(lastSentMs));
+        const dayPick = (t: string) =>
+          Number(dayParts.find(x => x.type === t)?.value ?? "0");
+        const y = dayPick("year");
+        const mo = dayPick("month");
+        const d = dayPick("day");
+        // Candidate: same calendar day at the configured HH:MM in
+        // the configured timezone. If that instant is already <=
+        // lastSentMs (i.e. the configured time has passed for that
+        // day), advance to the next calendar day.
+        let nextUtc = zonedToUtc(
+          y,
+          mo,
+          d,
+          settings.hourOfDay,
+          settings.minuteOfHour,
+        );
+        if (nextUtc <= lastSentMs) {
+          // Add 24h then re-project to handle DST transitions: take
+          // the +24h instant's calendar day in the configured
+          // timezone, then pin HH:MM on that day.
+          const tomorrowParts = dayFmt.formatToParts(
+            new Date(nextUtc + 24 * 60 * 60 * 1000),
+          );
+          const tPick = (t: string) =>
+            Number(tomorrowParts.find(x => x.type === t)?.value ?? "0");
+          nextUtc = zonedToUtc(
+            tPick("year"),
+            tPick("month"),
+            tPick("day"),
+            settings.hourOfDay,
+            settings.minuteOfHour,
+          );
+        }
+        const expectedLabel = new Intl.DateTimeFormat(undefined, {
+          timeZone: tz,
+          year: "numeric",
+          month: "short",
+          day: "2-digit",
+          hour: "2-digit",
+          minute: "2-digit",
+          hour12: false,
+          timeZoneName: "short",
+        }).format(new Date(nextUtc));
+        nextExpectedLabel = expectedLabel;
+      } catch {
+        nextExpectedLabel = null;
+      }
+    }
+    const ageHours = Math.floor(ageMs / (60 * 60 * 1000));
+    const tooltip = nextExpectedLabel
+      ? `Last send was ${ageHours}h ago. Next send was expected ${nextExpectedLabel} (${purgerDigestScheduleLabel ?? "daily"}).`
+      : `Last send was ${ageHours}h ago — more than the daily cadence + 2h grace.`;
+    return { ageHours, nextExpectedLabel, tooltip };
+  }, [
+    lastPurgerDigestEntry,
+    purgerDigestSettingsQuery.data,
+    purgerDigestScheduleLabel,
+  ]);
+
   // Task #517 — render a small "vs previous 24h" delta beside each
   // metric on the activity card. `direction` decides which way reads
   // as a regression: for `worse-up` (failures, near-cap, avg duration)
@@ -13019,6 +13159,26 @@ export default function WebhookSubscriptions() {
                 >
                   ({purgerDigestStatusLabel(lastPurgerDigestEntry.status)})
                 </span>
+                {/*
+                  Task #1285 — amber "Digest overdue" chip when the
+                  most recent send is older than the daily cadence
+                  plus a 2h grace. Hover surfaces the next expected
+                  send time computed from the configured schedule so
+                  admins can tell at a glance both that something is
+                  late and when it should have run.
+                */}
+                {purgerDigestOverdueInfo ? (
+                  <span
+                    className="ml-2 inline-flex items-center gap-1 rounded-full border border-amber-300 bg-amber-50 px-2 py-0.5 text-[11px] font-medium text-amber-900 dark:border-amber-700/60 dark:bg-amber-950/40 dark:text-amber-100"
+                    data-testid="chip-purger-digest-overdue"
+                    role="status"
+                    aria-label={purgerDigestOverdueInfo.tooltip}
+                    title={purgerDigestOverdueInfo.tooltip}
+                  >
+                    <AlertTriangle className="h-3 w-3" aria-hidden="true" />
+                    Digest overdue
+                  </span>
+                ) : null}
               </p>
             ) : (
               <p
