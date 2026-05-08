@@ -2752,6 +2752,49 @@ function PurgeHistoryCsvExportButton(props: {
     staleTime: 10_000,
   });
 
+  // Task #1294 — keep the "≈ N ticks" preview honest when a fresh
+  // purger tick lands while the popover is sitting open. The count
+  // query has a 10s staleTime and only re-keys on date-range change,
+  // so without this hook a tick observed by the parent's
+  // /purge-history poller (refetchInterval 60s) wouldn't be reflected
+  // in the preview until the popover was reopened. We piggy-back on
+  // the existing trend-chart query: subscribing to the same key with
+  // `enabled: false` doesn't fire any extra request — it just lets
+  // this component see the cached `runs` and react when the newest
+  // tick's `ranAt` changes. We then invalidate every cached count
+  // entry for this endpoint (ignoring the date range in the key) so
+  // the popover refetches against the new state. Custom-range typing
+  // is still debounced because the count query key is driven by
+  // `debouncedRange`, untouched by this effect.
+  const qcInner = useQueryClient();
+  const trendQueryKey =
+    props.endpoint === "purge-history.csv"
+      ? (["public-api-webhook-purge-history"] as const)
+      : (["public-api-shared-view-events-purge-history"] as const);
+  const trendCacheQuery = useQuery<{
+    runs: Array<{ ranAt: string }>;
+  }>({
+    queryKey: [...trendQueryKey],
+    enabled: false,
+  });
+  const latestTickAt = trendCacheQuery.data?.runs?.[0]?.ranAt ?? null;
+  const lastSeenTickRef = useRef<string | null>(latestTickAt);
+  useEffect(() => {
+    if (!open) {
+      // Reset the baseline while closed so reopening the popover
+      // doesn't immediately invalidate against a tick the admin has
+      // never seen here.
+      lastSeenTickRef.current = latestTickAt;
+      return;
+    }
+    if (latestTickAt && latestTickAt !== lastSeenTickRef.current) {
+      lastSeenTickRef.current = latestTickAt;
+      qcInner.invalidateQueries({
+        queryKey: ["public-api-purge-history-count", countEndpoint],
+      });
+    }
+  }, [open, latestTickAt, qcInner, countEndpoint]);
+
   const submit = async () => {
     if (resolved.error) return;
     setBusy(true);
