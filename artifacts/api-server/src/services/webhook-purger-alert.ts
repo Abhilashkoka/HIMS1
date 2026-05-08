@@ -353,6 +353,28 @@ function ensureAlertDeliveryTable(): Promise<void> {
         CREATE INDEX IF NOT EXISTS idx_webhook_purger_alert_delivery_url_time
           ON webhook_purger_alert_delivery (url, sent_at DESC)
       `);
+      // Task #1332 — surface every signed delivery in the audit log so
+      // admins can prove "we sent it, signed correctly, on this date"
+      // when downstream teams dispute a webhook. We persist the exact
+      // `X-HIMS-Signature` header value (`t=<unix>,v1=<hex-hmac>`) we
+      // POSTed plus a short snippet of the response body. Both columns
+      // are added with `ADD COLUMN IF NOT EXISTS` so existing installs
+      // get them without a migration step.
+      await db.execute(sql`
+        ALTER TABLE webhook_purger_alert_delivery
+          ADD COLUMN IF NOT EXISTS signature TEXT
+      `);
+      await db.execute(sql`
+        ALTER TABLE webhook_purger_alert_delivery
+          ADD COLUMN IF NOT EXISTS response_snippet TEXT
+      `);
+      // Index by sent_at so the audit log can paginate efficiently
+      // across all URLs (the per-URL index above only helps the
+      // last-success/last-error summary query).
+      await db.execute(sql`
+        CREATE INDEX IF NOT EXISTS idx_webhook_purger_alert_delivery_sent_at
+          ON webhook_purger_alert_delivery (sent_at DESC)
+      `);
     })().catch((err) => {
       alertDeliveryTableReady = null;
       throw err;
@@ -1173,6 +1195,17 @@ export interface PurgerWebhookPostResult {
   statusCode: number | null;
   /** Short human-readable error string when `ok` is false. */
   error: string | null;
+  /** Task #1332 — the exact `X-HIMS-Signature` header value POSTed
+   *  (`t=<unix-seconds>,v1=<hex-hmac>`) when a signing secret was
+   *  configured. `null` when the legacy/test caller did not pass a
+   *  secret. Persisted into the audit log so admins can prove the
+   *  signature we actually sent for any historical delivery. */
+  signature: string | null;
+  /** Task #1332 — short snippet of the response body returned by the
+   *  receiver (capped at 500 bytes). Useful for "we sent it, they
+   *  acked it with this body" disputes. `null` when the response had
+   *  no readable body. */
+  responseSnippet: string | null;
 }
 
 /**
@@ -1211,10 +1244,12 @@ export async function postPurgerAlertWebhook(
     // Task #1288 — sign the actual bytes we POST (the formatted body)
     // so receivers verifying X-HIMS-Signature against the raw request
     // body succeed for Slack/Teams shapes too.
+    let signature: string | null = null;
     if (signingSecret) {
       const ts = Math.floor(Date.now() / 1000).toString();
       headers["X-HIMS-Timestamp"] = ts;
-      headers["X-HIMS-Signature"] = signPayload(signingSecret, body, ts);
+      signature = signPayload(signingSecret, body, ts);
+      headers["X-HIMS-Signature"] = signature;
     }
     const res = await fetch(url, {
       method: "POST",
@@ -1222,27 +1257,50 @@ export async function postPurgerAlertWebhook(
       body,
       signal: ctrl.signal,
     });
-    if (res.ok) {
-      return { ok: true, statusCode: res.status, error: null };
-    }
-    // Read a short snippet of the body so admins can see what the remote
-    // service is complaining about (Slack returns "no_active_hook",
-    // PagerDuty returns a JSON error object, etc.). Capped to keep the
-    // error column small.
+    // Always read a short snippet of the response body — even on 2xx
+    // some receivers (Slack acks "ok", PagerDuty echoes a dedup_key)
+    // include useful confirmation we want to preserve in the audit log.
     let bodySnippet = "";
     try {
       bodySnippet = (await res.text()).slice(0, 500);
     } catch {
       bodySnippet = "";
     }
+    if (res.ok) {
+      return {
+        ok: true,
+        statusCode: res.status,
+        error: null,
+        signature,
+        responseSnippet: bodySnippet || null,
+      };
+    }
+    // The body snippet read above is reused here for the error path —
+    // Slack returns "no_active_hook", PagerDuty returns a JSON error
+    // object, etc., and surfacing it lets admins self-diagnose.
     const errorMsg = bodySnippet
       ? `HTTP ${res.status}: ${bodySnippet}`
       : `HTTP ${res.status}`;
-    return { ok: false, statusCode: res.status, error: errorMsg };
+    return {
+      ok: false,
+      statusCode: res.status,
+      error: errorMsg,
+      signature,
+      responseSnippet: bodySnippet || null,
+    };
   } catch (e) {
     const reason =
       e instanceof Error ? e.message : typeof e === "string" ? e : "Network error";
-    return { ok: false, statusCode: null, error: reason };
+    return {
+      ok: false,
+      statusCode: null,
+      error: reason,
+      // Even though no HTTP response came back, the signature WAS
+      // computed and sent in the request headers — preserve it so the
+      // audit log still proves what we tried to send.
+      signature: null,
+      responseSnippet: null,
+    };
   } finally {
     clearTimeout(timer);
   }
@@ -1259,10 +1317,12 @@ async function recordWebhookDelivery(
     await ensureAlertDeliveryTable();
     await db.execute(sql`
       INSERT INTO webhook_purger_alert_delivery
-        (url, purger, kind, success, status_code, error, sent_at)
+        (url, purger, kind, success, status_code, error,
+         signature, response_snippet, sent_at)
       VALUES
         (${url}, ${purger}, ${kind}, ${result.ok},
          ${result.statusCode}, ${result.error},
+         ${result.signature}, ${result.responseSnippet},
          ${sentAt.toISOString()}::timestamptz)
     `);
   } catch {
@@ -1312,7 +1372,13 @@ async function sendToWebhooks(
           r.url,
           payload.purger,
           recordCtx.recordKind,
-          { ok: r.ok, statusCode: r.statusCode, error: r.error },
+          {
+          ok: r.ok,
+          statusCode: r.statusCode,
+          error: r.error,
+          signature: r.signature,
+          responseSnippet: r.responseSnippet,
+        },
           recordCtx.sentAt,
         ),
       ),
@@ -1413,84 +1479,207 @@ export async function listWebhookDeliverySummaries(
 }
 
 /**
- * Trailing per-attempt log entry for a single webhook URL (Task #1302).
- * Surfaced in the Purger Alerts panel "history" drawer so admins can
- * eyeball the recent sequence of POSTs to a specific destination -
- * useful for diagnosing intermittent failures (a Slack URL accepting
- * some posts and rejecting others, etc.) where the per-URL summary
- * grid only shows last-success / last-error and hides the pattern.
+ * Task #1332 — full per-delivery audit log row. Surfaced in the
+ * Administration → Webhook Purger Alerts panel so admins can prove
+ * "we sent this signature for this delivery on this date" when a
+ * downstream team disputes an alert. Also covers Task #1302's
+ * "history drawer" use case via the `url` filter on the paginated
+ * `listWebhookAlertDeliveries` call.
  */
-export interface PurgerWebhookDeliveryAttempt {
+export interface PurgerWebhookDeliveryAuditRow {
   id: number;
   url: string;
   purger: PurgerType;
-  /** "stall" | "consecutive_failures" | "recovery" | "test". */
-  kind: string;
+  kind: "stall" | "consecutive_failures" | "recovery" | "test";
   success: boolean;
   statusCode: number | null;
+  /** The exact `X-HIMS-Signature` header value POSTed
+   *  (`t=<unix>,v1=<hex-hmac>`), or null for legacy / network-error rows. */
+  signature: string | null;
+  /** Short snippet of the response body returned by the receiver. */
+  responseSnippet: string | null;
+  /** Short error string (HTTP status + body, or network error). */
   error: string | null;
   sentAt: string;
 }
 
-interface DeliveryAttemptRowDb {
+export interface PurgerWebhookDeliveryAuditPage {
+  rows: PurgerWebhookDeliveryAuditRow[];
+  hasMore: boolean;
+  limit: number;
+  offset: number;
+}
+
+interface DeliveryAuditRowDb {
   id: number | string;
   url: string;
   purger: string;
   kind: string;
   success: boolean;
   status_code: number | null;
+  signature: string | null;
+  response_snippet: string | null;
   error: string | null;
   sent_at: string | Date;
 }
 
 /**
- * Return the trailing N delivery attempts (any kind / outcome) for a
- * single webhook URL, ordered most-recent first. The cap is small by
- * design - the drawer only needs the recent sequence, and the table
- * is pruned periodically (`pruneOldWebhookDeliveries`) so a generous
- * upper bound here would still bottom out at whatever retention the
- * pruner enforces.
+ * Page through the per-delivery audit log, newest first. Optional
+ * filters narrow by URL, purger, success outcome, or sent-at window so
+ * admins can drill into a specific Slack channel or a single incident.
  */
-export async function listWebhookDeliveriesForUrl(
-  url: string,
-  opts: { limit?: number; success?: boolean } = {},
-): Promise<PurgerWebhookDeliveryAttempt[]> {
+export async function listWebhookAlertDeliveries(
+  opts: {
+    limit?: number;
+    offset?: number;
+    url?: string;
+    purger?: PurgerType;
+    success?: boolean;
+    from?: string | Date;
+    to?: string | Date;
+  } = {},
+): Promise<PurgerWebhookDeliveryAuditPage> {
   await ensureAlertDeliveryTable();
-  if (!url) return [];
-  const limit = Math.min(100, Math.max(1, Number(opts.limit) || 20));
-  // Task #1340 — when admins flip "Failures only" in the history dialog
-  // we narrow the SQL filter so the small cap (~20) is spent on failure
-  // rows rather than getting padded out by green ones.
-  const successFilter =
-    opts.success === undefined
-      ? sql``
-      : sql` AND success = ${opts.success}`;
+  const limit = Math.min(200, Math.max(1, Number(opts.limit) || 50));
+  const offset = Math.max(0, Number(opts.offset) || 0);
+  const conds: ReturnType<typeof sql>[] = [];
+  if (typeof opts.url === "string" && opts.url.trim()) {
+    conds.push(sql`url = ${opts.url.trim()}`);
+  }
+  if (
+    opts.purger === "delivery_body" ||
+    opts.purger === "shared_view_events" ||
+    opts.purger === "filter_rescue"
+  ) {
+    conds.push(sql`purger = ${opts.purger}`);
+  }
+  // Task #1340 — `success=true` / `success=false` narrows the SQL filter
+  // so admins can scope the audit log to "failures only" without padding
+  // the page with green rows.
+  if (typeof opts.success === "boolean") {
+    conds.push(sql`success = ${opts.success}`);
+  }
+  const toDate = (v: string | Date | undefined): Date | null => {
+    if (v === undefined) return null;
+    const d = v instanceof Date ? v : new Date(v);
+    return Number.isNaN(d.getTime()) ? null : d;
+  };
+  const fromD = toDate(opts.from);
+  const toD = toDate(opts.to);
+  if (fromD) conds.push(sql`sent_at >= ${fromD.toISOString()}::timestamptz`);
+  if (toD) conds.push(sql`sent_at <= ${toD.toISOString()}::timestamptz`);
+  const where =
+    conds.length === 0 ? sql`` : sql`WHERE ${sql.join(conds, sql` AND `)}`;
   const r = await db.execute(sql`
-    SELECT id, url, purger, kind, success, status_code, error, sent_at
+    SELECT id, url, purger, kind, success, status_code, signature,
+           response_snippet, error, sent_at
       FROM webhook_purger_alert_delivery
-     WHERE url = ${url}${successFilter}
+     ${where}
      ORDER BY sent_at DESC, id DESC
-     LIMIT ${limit}
+     LIMIT ${limit + 1}
+     OFFSET ${offset}
   `);
-  const rows = (r.rows as unknown as DeliveryAttemptRowDb[]) ?? [];
+  const raw = (r.rows as unknown as DeliveryAuditRowDb[]) ?? [];
+  const hasMore = raw.length > limit;
+  const slice = hasMore ? raw.slice(0, limit) : raw;
   const toIso = (v: string | Date): string =>
     v instanceof Date ? v.toISOString() : new Date(v).toISOString();
-  return rows.map((row) => {
+  const rows: PurgerWebhookDeliveryAuditRow[] = slice.map((row) => {
     const purger: PurgerType =
       row.purger === "shared_view_events" || row.purger === "filter_rescue"
         ? row.purger
         : "delivery_body";
+    const kind: PurgerWebhookDeliveryAuditRow["kind"] =
+      row.kind === "recovery" ||
+      row.kind === "consecutive_failures" ||
+      row.kind === "test"
+        ? row.kind
+        : "stall";
     return {
       id: Number(row.id),
       url: row.url,
       purger,
-      kind: row.kind,
+      kind,
       success: !!row.success,
       statusCode: row.status_code === null ? null : Number(row.status_code),
-      error: row.error,
+      signature: row.signature ?? null,
+      responseSnippet: row.response_snippet ?? null,
+      error: row.error ?? null,
       sentAt: toIso(row.sent_at),
     };
   });
+  return { rows, hasMore, limit, offset };
+}
+
+/**
+ * Task #1332 — periodic prune of the per-delivery audit log so the
+ * append-only table stays bounded over years of operation. Two knobs
+ * (env-overridable) bound the table:
+ *   - WEBHOOK_PURGER_ALERT_DELIVERY_RETENTION_DAYS (default 90)
+ *   - WEBHOOK_PURGER_ALERT_DELIVERY_MAX_ROWS       (default 10000)
+ *
+ * Best-effort — failures are logged and the next scheduler tick retries.
+ */
+export const DEFAULT_DELIVERY_RETENTION_DAYS = 90;
+export const DEFAULT_DELIVERY_MAX_ROWS = 10_000;
+
+function readDeliveryRetentionDays(): number {
+  return readPositiveInt(
+    "WEBHOOK_PURGER_ALERT_DELIVERY_RETENTION_DAYS",
+    DEFAULT_DELIVERY_RETENTION_DAYS,
+  );
+}
+
+function readDeliveryMaxRows(): number {
+  return readPositiveInt(
+    "WEBHOOK_PURGER_ALERT_DELIVERY_MAX_ROWS",
+    DEFAULT_DELIVERY_MAX_ROWS,
+  );
+}
+
+export interface PrunedDeliveriesStats {
+  expiredRemoved: number;
+  overflowRemoved: number;
+}
+
+export async function pruneOldWebhookDeliveries(
+  now: Date = new Date(),
+): Promise<PrunedDeliveriesStats> {
+  const stats: PrunedDeliveriesStats = {
+    expiredRemoved: 0,
+    overflowRemoved: 0,
+  };
+  try {
+    await ensureAlertDeliveryTable();
+    const days = readDeliveryRetentionDays();
+    const cutoff = new Date(now.getTime() - days * 24 * 60 * 60 * 1000);
+    const expired = await db.execute(sql`
+      DELETE FROM webhook_purger_alert_delivery
+       WHERE sent_at < ${cutoff.toISOString()}::timestamptz
+    `);
+    stats.expiredRemoved = Number(
+      (expired as unknown as { rowCount?: number | null }).rowCount ?? 0,
+    );
+
+    const maxRows = readDeliveryMaxRows();
+    const overflow = await db.execute(sql`
+      DELETE FROM webhook_purger_alert_delivery
+       WHERE id IN (
+         SELECT id FROM webhook_purger_alert_delivery
+          ORDER BY sent_at DESC, id DESC
+          OFFSET ${maxRows}
+       )
+    `);
+    stats.overflowRemoved = Number(
+      (overflow as unknown as { rowCount?: number | null }).rowCount ?? 0,
+    );
+  } catch (e) {
+    console.error(
+      "[Webhook Purger Alert] failed to prune delivery log:",
+      e,
+    );
+  }
+  return stats;
 }
 
 function buildAlertPayload(

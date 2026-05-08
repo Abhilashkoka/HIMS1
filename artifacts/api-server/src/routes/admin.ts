@@ -37,8 +37,8 @@ import {
   rotatePurgerAlertSigningSecret,
   listPurgerAlertState,
   runPurgerAlertTest,
-  listWebhookDeliveriesForUrl,
   listWebhookDeliverySummaries,
+  listWebhookAlertDeliveries,
   listPurgerAlertHistory,
 } from "../services/webhook-purger-alert";
 import {
@@ -1345,41 +1345,60 @@ router.get(
   },
 );
 
-// Task #1302 - per-URL trailing delivery history. Backs the "history"
-// drawer on the Purger Alerts panel: when admins click a row in the
-// per-URL grid we surface the last ~20 POST attempts (alert / recovery
-// / test) for that URL with timestamp, kind, HTTP status, and error
-// string. The summary grid only shows last-success / last-error per
-// URL, which hides intermittent patterns (e.g. a Slack URL that
-// accepts some posts and rejects others). The trailing log lets
-// admins eyeball that sequence without crawling server logs.
+// Task #1332 — paginated per-delivery audit log so admins can prove
+// "we sent this exact signature for this delivery on this date" when
+// a downstream team disputes an alert. Backed by
+// `webhook_purger_alert_delivery`, which is appended to from the
+// scheduler tick whenever an alert/recovery (or test) POSTs to a
+// configured webhook URL. Pruned by `pruneOldWebhookDeliveries`.
+//
+// Supersedes Task #1302's `?url=`-only history drawer endpoint —
+// the same payload is now reachable via the `url` filter on this
+// paginated route, so the UI drawer can keep working without a
+// separate server route.
 router.get(
   "/admin/webhook-purger-alert-deliveries",
   ...adminOnly,
   async (req, res) => {
     try {
-      const url = String(req.query.url ?? "").trim();
-      if (!url) {
-        res.status(400).json({ error: "url query parameter is required" });
-        return;
-      }
       const limit = Math.min(
-        100,
-        Math.max(1, Number(req.query.limit ?? 20) || 20),
+        200,
+        Math.max(1, Number(req.query.limit ?? 50) || 50),
       );
+      const offset = Math.max(0, Number(req.query.offset ?? 0) || 0);
+      const rawPurger = String(req.query.purger ?? "").trim();
+      const purger =
+        rawPurger === "delivery_body" ||
+        rawPurger === "shared_view_events" ||
+        rawPurger === "filter_rescue"
+          ? rawPurger
+          : undefined;
+      const rawUrl = req.query.url;
+      const url =
+        typeof rawUrl === "string" && rawUrl.trim() ? rawUrl.trim() : undefined;
       // Task #1340 — accept `success=true` / `success=false` so the
       // "Failures only" toggle in the history dialog narrows the SQL
-      // filter rather than dropping rows client-side (which would waste
-      // the trailing cap on green rows).
-      const rawSuccess = req.query.success;
-      let successFilter: boolean | undefined;
-      if (rawSuccess === "true") successFilter = true;
-      else if (rawSuccess === "false") successFilter = false;
-      const rows = await listWebhookDeliveriesForUrl(url, {
+      // filter rather than dropping rows client-side. Already supported
+      // by the paginated audit log added in Task #1332.
+      const rawSuccess = String(req.query.success ?? "").trim();
+      const success =
+        rawSuccess === "true" ? true : rawSuccess === "false" ? false : undefined;
+      const fromRaw = req.query.from;
+      const toRaw = req.query.to;
+      const from =
+        typeof fromRaw === "string" && fromRaw.trim() ? fromRaw.trim() : undefined;
+      const to =
+        typeof toRaw === "string" && toRaw.trim() ? toRaw.trim() : undefined;
+      const page = await listWebhookAlertDeliveries({
         limit,
-        success: successFilter,
+        offset,
+        purger,
+        url,
+        success,
+        from,
+        to,
       });
-      res.json({ url, rows, limit, success: successFilter ?? null });
+      res.json(page);
     } catch (err) { dbError(res, err); }
   },
 );

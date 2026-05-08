@@ -2270,6 +2270,288 @@ function PurgerAlertHistoryTable() {
   );
 }
 
+/**
+ * Task #1332 — full per-delivery audit log. Each row in the table
+ * corresponds to one signed POST to a configured webhook URL with the
+ * exact `X-HIMS-Signature` header value we sent, the HTTP status code,
+ * and a snippet of the response body. The "Copy signature" button
+ * lets admins paste the proof straight into a downstream incident
+ * ticket without going to the database.
+ */
+interface PurgerAlertDeliveryRow {
+  id: number;
+  url: string;
+  purger: "delivery_body" | "shared_view_events" | "filter_rescue";
+  kind: "stall" | "consecutive_failures" | "recovery" | "test";
+  success: boolean;
+  statusCode: number | null;
+  signature: string | null;
+  responseSnippet: string | null;
+  error: string | null;
+  sentAt: string;
+}
+
+interface PurgerAlertDeliveryPage {
+  rows: PurgerAlertDeliveryRow[];
+  hasMore: boolean;
+  limit: number;
+  offset: number;
+}
+
+function PurgerAlertDeliveriesTable() {
+  const { toast } = useToast();
+  const [purgerFilter, setPurgerFilter] = useState<string>("all");
+  const [successFilter, setSuccessFilter] = useState<string>("all");
+
+  const { data, isLoading, error } = useQuery<PurgerAlertDeliveryPage>({
+    queryKey: ["admin-purger-alert-deliveries", purgerFilter, successFilter],
+    queryFn: async () => {
+      const params = new URLSearchParams({ limit: "50" });
+      if (purgerFilter !== "all") params.set("purger", purgerFilter);
+      if (successFilter !== "all") params.set("success", successFilter);
+      const r = await authFetch(
+        `${API}/admin/webhook-purger-alert-deliveries?${params.toString()}`,
+      );
+      if (!r.ok) {
+        const body = await r.json().catch(() => ({}));
+        throw new Error(body?.error || `Failed to load (HTTP ${r.status}).`);
+      }
+      return r.json();
+    },
+    refetchInterval: 60_000,
+    retry: false,
+  });
+
+  const fmtTime = (iso: string) => {
+    const d = new Date(iso);
+    if (Number.isNaN(d.getTime())) return iso;
+    return d.toLocaleString();
+  };
+
+  const copySignature = useCallback(
+    async (signature: string | null) => {
+      if (!signature) return;
+      try {
+        await navigator.clipboard.writeText(signature);
+        toast({
+          title: "Signature copied",
+          description: "The X-HIMS-Signature header value is on your clipboard.",
+        });
+      } catch {
+        toast({
+          title: "Copy failed",
+          description: "Select the signature manually and copy it.",
+          variant: "destructive",
+        });
+      }
+    },
+    [toast],
+  );
+
+  const kindBadge = (kind: PurgerAlertDeliveryRow["kind"]) => {
+    if (kind === "recovery") {
+      return (
+        <Badge variant="outline" className="text-emerald-700 border-emerald-300">
+          Recovery
+        </Badge>
+      );
+    }
+    if (kind === "test") {
+      return <Badge variant="outline">Test</Badge>;
+    }
+    if (kind === "consecutive_failures") {
+      return <Badge variant="destructive">Consecutive failures</Badge>;
+    }
+    return <Badge variant="destructive">Stall</Badge>;
+  };
+
+  return (
+    <div
+      className="rounded-md border"
+      data-testid="card-purger-alert-deliveries"
+    >
+      <div className="border-b px-3 py-2 text-xs uppercase tracking-wide text-muted-foreground bg-muted/30">
+        Signed delivery audit log
+      </div>
+      <div
+        className="border-b px-3 py-2 flex flex-wrap items-end gap-2 bg-muted/10"
+        data-testid="filters-purger-alert-deliveries"
+      >
+        <div className="flex flex-col">
+          <label className="text-xs text-muted-foreground mb-1">Purger</label>
+          <Select value={purgerFilter} onValueChange={setPurgerFilter}>
+            <SelectTrigger
+              className="h-8 w-[200px]"
+              data-testid="select-purger-alert-deliveries-purger"
+            >
+              <SelectValue />
+            </SelectTrigger>
+            <SelectContent>
+              <SelectItem value="all">All purgers</SelectItem>
+              <SelectItem value="delivery_body">Delivery-body</SelectItem>
+              <SelectItem value="shared_view_events">Shared-view-events</SelectItem>
+              <SelectItem value="filter_rescue">Filter-rescue</SelectItem>
+            </SelectContent>
+          </Select>
+        </div>
+        <div className="flex flex-col">
+          <label className="text-xs text-muted-foreground mb-1">Outcome</label>
+          <Select value={successFilter} onValueChange={setSuccessFilter}>
+            <SelectTrigger
+              className="h-8 w-[160px]"
+              data-testid="select-purger-alert-deliveries-success"
+            >
+              <SelectValue />
+            </SelectTrigger>
+            <SelectContent>
+              <SelectItem value="all">All outcomes</SelectItem>
+              <SelectItem value="true">Successful only</SelectItem>
+              <SelectItem value="false">Failed only</SelectItem>
+            </SelectContent>
+          </Select>
+        </div>
+        <p className="text-xs text-muted-foreground ml-auto self-center">
+          Showing the most recent {data?.rows.length ?? 0} deliveries. Older
+          rows are pruned automatically.
+        </p>
+      </div>
+      {isLoading ? (
+        <div className="px-3 py-3 text-sm text-muted-foreground">Loading…</div>
+      ) : error ? (
+        <div
+          className="px-3 py-3 text-sm text-destructive"
+          data-testid="text-purger-alert-deliveries-error"
+        >
+          {error instanceof Error
+            ? error.message
+            : "Could not load delivery audit log."}
+        </div>
+      ) : !data || data.rows.length === 0 ? (
+        <div
+          className="px-3 py-3 text-sm text-muted-foreground"
+          data-testid="text-purger-alert-deliveries-empty"
+        >
+          No webhook deliveries have been recorded yet.
+        </div>
+      ) : (
+        <table
+          className="w-full text-sm"
+          data-testid="table-purger-alert-deliveries"
+        >
+          <thead className="text-xs text-muted-foreground">
+            <tr className="border-b">
+              <th className="px-3 py-2 text-left font-medium whitespace-nowrap">
+                Time
+              </th>
+              <th className="px-3 py-2 text-left font-medium">URL</th>
+              <th className="px-3 py-2 text-left font-medium">Kind</th>
+              <th className="px-3 py-2 text-left font-medium whitespace-nowrap">
+                Status
+              </th>
+              <th className="px-3 py-2 text-left font-medium">Signature</th>
+            </tr>
+          </thead>
+          <tbody>
+            {data.rows.map((row) => (
+              <tr
+                key={row.id}
+                className="border-t first:border-t-0 align-top"
+                data-testid={`row-purger-alert-delivery-${row.id}`}
+              >
+                <td className="px-3 py-2 text-xs whitespace-nowrap">
+                  {fmtTime(row.sentAt)}
+                  <div className="text-[10px] text-muted-foreground">
+                    {PURGER_HISTORY_LABEL[row.purger] ?? row.purger}
+                  </div>
+                </td>
+                <td className="px-3 py-2 font-mono text-[11px] break-all max-w-[260px]">
+                  <span title={row.url}>{row.url}</span>
+                </td>
+                <td className="px-3 py-2">{kindBadge(row.kind)}</td>
+                <td className="px-3 py-2 text-xs whitespace-nowrap">
+                  {row.success ? (
+                    <Badge
+                      variant="outline"
+                      className="text-emerald-700 border-emerald-300"
+                    >
+                      {row.statusCode != null
+                        ? `HTTP ${row.statusCode}`
+                        : "OK"}
+                    </Badge>
+                  ) : (
+                    <Badge variant="destructive">
+                      {row.statusCode != null
+                        ? `HTTP ${row.statusCode}`
+                        : "Network error"}
+                    </Badge>
+                  )}
+                  {row.error && (
+                    <div
+                      className="text-[10px] text-muted-foreground break-words max-w-[220px] mt-1"
+                      title={row.error}
+                    >
+                      {row.error.length > 100
+                        ? row.error.slice(0, 100) + "…"
+                        : row.error}
+                    </div>
+                  )}
+                  {row.responseSnippet && (
+                    <div
+                      className="text-[10px] text-muted-foreground break-words max-w-[220px] mt-1"
+                      title={row.responseSnippet}
+                      data-testid={`text-purger-alert-delivery-response-${row.id}`}
+                    >
+                      <span className="font-medium">Response:</span>{" "}
+                      {row.responseSnippet.length > 80
+                        ? row.responseSnippet.slice(0, 80) + "…"
+                        : row.responseSnippet}
+                    </div>
+                  )}
+                </td>
+                <td className="px-3 py-2 text-xs">
+                  {row.signature ? (
+                    <div className="flex items-start gap-1.5">
+                      <code
+                        className="font-mono text-[10px] break-all max-w-[260px]"
+                        title={row.signature}
+                        data-testid={`text-purger-alert-delivery-signature-${row.id}`}
+                      >
+                        {row.signature.length > 60
+                          ? row.signature.slice(0, 60) + "…"
+                          : row.signature}
+                      </code>
+                      <Button
+                        type="button"
+                        size="sm"
+                        variant="outline"
+                        className="h-6 px-2"
+                        onClick={() => copySignature(row.signature)}
+                        data-testid={`button-purger-alert-delivery-copy-signature-${row.id}`}
+                        aria-label="Copy signature"
+                      >
+                        <Copy className="h-3 w-3" />
+                      </Button>
+                    </div>
+                  ) : (
+                    <span className="text-muted-foreground">
+                      (unsigned)
+                    </span>
+                  )}
+                </td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      )}
+      {data?.hasMore && (
+        <div className="border-t px-3 py-2 text-xs text-muted-foreground">
+          Showing the most recent {data.rows.length} deliveries.
+        </div>
+      )}
+    </div>
+  );
+}
+
 function PurgerAlertTab() {
   const { data, isLoading, error } = useQuery<PurgerAlertSettingsResponse>({
     queryKey: ["admin-purger-alert-settings"],
@@ -2898,6 +3180,8 @@ if not hmac.compare_digest(v1, expected):
         </div>
 
         <PurgerAlertHistoryTable />
+
+        <PurgerAlertDeliveriesTable />
 
         <div className="flex flex-wrap gap-2 pt-2">
           <Button
