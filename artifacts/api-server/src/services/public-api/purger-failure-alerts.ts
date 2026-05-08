@@ -335,6 +335,60 @@ function rowToHistoryEntry(row: HistoryDbRow): PurgerAlertHistoryEntry | null {
 const HISTORY_DEFAULT_LIMIT = 200;
 const HISTORY_MAX_LIMIT = 1000;
 
+// Task #1336 — exported so the CSV export route can both pin its own
+// hard cap to the same value the JSON list uses AND surface a clear
+// "truncated to N rows" indicator to the admin who downloaded it.
+// The previous behaviour was to silently clip at HISTORY_MAX_LIMIT,
+// which let a noisy purger that had filled the retention window hide
+// older rows from a post-incident review without any signal.
+export const PURGER_ALERT_HISTORY_MAX_LIMIT = HISTORY_MAX_LIMIT;
+
+// Task #1336 — overflow-detecting variant of `listPurgerAlertHistory`.
+// Asks the database for one extra row beyond `limit` so the caller can
+// distinguish "we returned exactly `limit` rows because that's all
+// there were" from "we returned `limit` rows but more were clipped".
+// The CSV export route uses this to set a `X-Purger-Alert-History-*`
+// response header AND append a sentinel notice row, so the admin who
+// downloads the file is told their export was capped instead of
+// quietly drawing conclusions from a clipped window. The standard
+// `listPurgerAlertHistory` above keeps its existing contract for the
+// JSON list endpoint, where the panel already paginates implicitly.
+export async function listPurgerAlertHistoryWithOverflow(opts?: {
+  purgerKey?: PurgerKey;
+  limit?: number;
+  sinceDays?: number;
+  // Task #1298 — forward the same explicit window bounds the JSON
+  // route accepts, so the CSV export can scope to a tight incident
+  // window AND still surface the truncation signal when even the
+  // narrowed window overflows the cap.
+  fromIso?: string | null;
+  toIso?: string | null;
+}): Promise<{
+  events: PurgerAlertHistoryEntry[];
+  truncated: boolean;
+  limit: number;
+}> {
+  const rawLimit = opts?.limit ?? HISTORY_DEFAULT_LIMIT;
+  const limit = Math.min(
+    Math.max(1, Number.isFinite(rawLimit) ? Math.floor(rawLimit) : HISTORY_DEFAULT_LIMIT),
+    HISTORY_MAX_LIMIT,
+  );
+  // Reuse the bounded query path but ask for one extra row. If we get
+  // back `limit + 1` rows we know at least one row would have been
+  // clipped under the previous (silent) behaviour.
+  const probe = await listPurgerAlertHistory({
+    ...(opts?.purgerKey ? { purgerKey: opts.purgerKey } : {}),
+    ...(opts?.sinceDays !== undefined ? { sinceDays: opts.sinceDays } : {}),
+    ...(opts?.fromIso !== undefined ? { fromIso: opts.fromIso } : {}),
+    ...(opts?.toIso !== undefined ? { toIso: opts.toIso } : {}),
+    limit: limit + 1,
+  });
+  if (probe.length > limit) {
+    return { events: probe.slice(0, limit), truncated: true, limit };
+  }
+  return { events: probe, truncated: false, limit };
+}
+
 export async function listPurgerAlertHistory(opts?: {
   purgerKey?: PurgerKey;
   limit?: number;

@@ -7,6 +7,11 @@ vi.mock("@/lib/authFetch", () => ({
   authFetch: vi.fn(),
 }));
 
+const toastMock = vi.fn();
+vi.mock("@/hooks/use-toast", () => ({
+  useToast: () => ({ toast: toastMock, dismiss: vi.fn(), toasts: [] }),
+}));
+
 import { authFetch } from "@/lib/authFetch";
 import {
   PurgerAlertHistoryPanel,
@@ -85,6 +90,7 @@ const matchingHistoryCalls = () =>
 
 beforeEach(() => {
   authFetchMock.mockReset();
+  toastMock.mockReset();
 });
 
 afterEach(() => {
@@ -226,6 +232,7 @@ describe("PurgerAlertHistoryPanel", () => {
         return {
           ok: true,
           status: 200,
+          headers: new Headers({ "content-type": "text/csv; charset=utf-8" }),
           blob: async () => new Blob(["x"], { type: "text/csv" }),
           json: async () => ({}),
         } as unknown as Response;
@@ -340,6 +347,113 @@ describe("PurgerAlertHistoryPanel", () => {
     expect(bad.error).toBe("'to' must be on or after 'from'");
     expect(bad.fromIso).toBeNull();
     expect(bad.toIso).toBeNull();
+  });
+
+  // Task #1336 — when the CSV route signals it had to clip older rows,
+  // the panel must surface a destructive "CSV truncated" toast so the
+  // admin who downloaded the file isn't left drawing conclusions from a
+  // silently-shortened export. We mock the JSON list call AND the CSV
+  // call separately so the second response can carry the X-Purger-
+  // Alert-History-Truncated header and a Blob body.
+  it("warns the admin when the CSV download was clipped at the server cap", async () => {
+    // Stub the createObjectURL / revokeObjectURL pair the panel uses
+    // to materialise the Blob into a download link.
+    const createObjectURL = vi.fn(() => "blob:mock");
+    const revokeObjectURL = vi.fn();
+    Object.assign(URL, { createObjectURL, revokeObjectURL });
+
+    authFetchMock.mockImplementation(async (url: string) => {
+      if (url.includes(".csv")) {
+        return {
+          ok: true,
+          status: 200,
+          headers: new Headers({
+            "content-type": "text/csv; charset=utf-8",
+            "x-purger-alert-history-truncated": "true",
+            "x-purger-alert-history-limit": "1000",
+            "x-purger-alert-history-max": "1000",
+          }),
+          blob: async () => new Blob(["\uFEFFheader\n"], { type: "text/csv" }),
+        } as unknown as Response;
+      }
+      return jsonResponse({ events: [] });
+    });
+
+    const user = userEvent.setup();
+    renderPanel();
+    await user.click(screen.getByTestId("btn-purger-alert-history-toggle"));
+    await waitFor(() => {
+      expect(screen.getByTestId("text-purger-alert-history-empty")).toBeTruthy();
+    });
+
+    await user.click(
+      screen.getByTestId("btn-purger-alert-history-download-csv"),
+    );
+
+    await waitFor(() => {
+      expect(toastMock).toHaveBeenCalled();
+    });
+    const truncatedCall = toastMock.mock.calls.find(([arg]) =>
+      typeof arg === "object" && arg && "title" in arg && arg.title === "CSV truncated",
+    );
+    expect(truncatedCall).toBeTruthy();
+    const description = String(truncatedCall![0].description);
+    expect(description).toContain("1000");
+    expect(description.toLowerCase()).toContain("clipped");
+    expect(truncatedCall![0].variant).toBe("destructive");
+  });
+
+  // The matching negative: when the server reports no truncation, the
+  // panel must NOT surface a "CSV truncated" toast — otherwise admins
+  // would learn to ignore the warning the moment it loses signal.
+  it("does not warn when the CSV header reports the export was complete", async () => {
+    const createObjectURL = vi.fn(() => "blob:mock");
+    const revokeObjectURL = vi.fn();
+    Object.assign(URL, { createObjectURL, revokeObjectURL });
+
+    authFetchMock.mockImplementation(async (url: string) => {
+      if (url.includes(".csv")) {
+        return {
+          ok: true,
+          status: 200,
+          headers: new Headers({
+            "content-type": "text/csv; charset=utf-8",
+            "x-purger-alert-history-truncated": "false",
+            "x-purger-alert-history-limit": "200",
+            "x-purger-alert-history-max": "1000",
+          }),
+          blob: async () => new Blob(["\uFEFFheader\n"], { type: "text/csv" }),
+        } as unknown as Response;
+      }
+      return jsonResponse({ events: [] });
+    });
+
+    const user = userEvent.setup();
+    renderPanel();
+    await user.click(screen.getByTestId("btn-purger-alert-history-toggle"));
+    await waitFor(() => {
+      expect(screen.getByTestId("text-purger-alert-history-empty")).toBeTruthy();
+    });
+
+    await user.click(
+      screen.getByTestId("btn-purger-alert-history-download-csv"),
+    );
+
+    // Wait for the CSV request to land before asserting "no toast".
+    await waitFor(() => {
+      expect(
+        authFetchMock.mock.calls.some(([u]) =>
+          typeof u === "string" && u.includes(".csv"),
+        ),
+      ).toBe(true);
+    });
+    // Give the click handler a tick to settle (toast fires synchronously
+    // after the blob resolves) before asserting nothing was raised.
+    await Promise.resolve();
+    const truncatedCall = toastMock.mock.calls.find(([arg]) =>
+      typeof arg === "object" && arg && "title" in arg && arg.title === "CSV truncated",
+    );
+    expect(truncatedCall).toBeUndefined();
   });
 
   it("shows the error state when the request fails", async () => {

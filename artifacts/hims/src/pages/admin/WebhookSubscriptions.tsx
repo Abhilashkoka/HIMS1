@@ -2140,6 +2140,19 @@ export function PurgerAlertHistoryPanel() {
                     }
                     throw new Error(msg);
                   }
+                  // Task #1336 — read the truncation signal BEFORE
+                  // we drain the body to a Blob. The CSV route sets
+                  // X-Purger-Alert-History-Truncated=true when more
+                  // rows existed than the server cap could return,
+                  // so we surface a follow-up toast warning the
+                  // admin their export was clipped. Without this the
+                  // file would download silently and look complete.
+                  const truncated =
+                    r.headers.get("x-purger-alert-history-truncated") ===
+                    "true";
+                  const truncatedLimit = r.headers.get(
+                    "x-purger-alert-history-limit",
+                  );
                   const blob = await r.blob();
                   const url = URL.createObjectURL(blob);
                   const a = document.createElement("a");
@@ -2150,6 +2163,17 @@ export function PurgerAlertHistoryPanel() {
                   a.click();
                   a.remove();
                   URL.revokeObjectURL(url);
+                  if (truncated) {
+                    toast({
+                      title: "CSV truncated",
+                      description:
+                        `Only the most recent ${truncatedLimit ?? "N"}` +
+                        ` rows were exported — older history was clipped.` +
+                        ` Narrow the filter (purger or time range) to` +
+                        ` download the rest.`,
+                      variant: "destructive",
+                    });
+                  }
                 } catch (e) {
                   toast({
                     title: "Could not download CSV",

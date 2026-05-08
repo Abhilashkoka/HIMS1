@@ -367,4 +367,96 @@ describe("Task #1299 — GET /public-api/webhooks/purger-alert-history.csv", () 
     // table is exported".
     expect(r.text).not.toContain(`${TAG}-bad-key-leak`);
   });
+
+  // Task #1336 — when the underlying history table holds more rows
+  // than the route's hard cap can return, the CSV must announce the
+  // clip on TWO surfaces: the X-Purger-Alert-History-Truncated
+  // response header (so the panel can toast the admin) AND a sentinel
+  // "TRUNCATED" data row at the end of the body (so an on-call lead
+  // who opens the file directly in Excel without inspecting headers
+  // still sees the warning). The previous behaviour was to silently
+  // clip and emit a file that looked complete.
+  describe("truncation signal when more rows exist than the cap returns", () => {
+    it("flags truncation in headers and appends an in-band TRUNCATED row when limit overflows", async () => {
+      // Seed enough rows that ?limit=2 would overflow. Three is the
+      // minimum to prove "we asked for 2 and there were more".
+      for (let i = 0; i < 3; i++) {
+        await seedHistoryRow({
+          purger: "delivery_body",
+          eventType: "alerted",
+          severity: "warning",
+          streakCount: 3 + i,
+          failureHoursElapsed: 6 + i,
+          latestError: `${TAG}-overflow-${i}`,
+          emailRecipientCount: 1,
+          // Stagger the timestamps so DESC order is deterministic.
+          occurredMinAgo: 30 - i,
+        });
+      }
+
+      const r = await request()
+        .get(
+          "/api/public-api/webhooks/purger-alert-history.csv?purgerKey=delivery_body&limit=2",
+        )
+        .set("Authorization", `Bearer ${adminToken}`);
+      expect(r.status).toBe(200);
+
+      // Header surface: machine-readable signal for the panel toast.
+      expect(r.headers["x-purger-alert-history-truncated"]).toBe("true");
+      expect(r.headers["x-purger-alert-history-limit"]).toBe("2");
+      // The cap header should be a positive integer so the panel can
+      // word the toast as "showing N of up to MAX rows".
+      expect(Number(r.headers["x-purger-alert-history-max"])).toBeGreaterThan(
+        0,
+      );
+      // CORS expose list must mention all three so a browser fetch in
+      // production can actually read the headers we just set.
+      expect(r.headers["access-control-expose-headers"]).toContain(
+        "X-Purger-Alert-History-Truncated",
+      );
+
+      // In-band surface: the last data row is the TRUNCATED sentinel
+      // and carries the warning text in the latest_error column.
+      const body = r.text.slice(1); // strip BOM
+      const dataLines = body.split("\n").slice(1).filter(l => l.length > 0);
+      // 2 capped real rows + 1 sentinel = 3 lines.
+      expect(dataLines).toHaveLength(3);
+      const sentinel = dataLines[dataLines.length - 1];
+      const cols = sentinel.split(",");
+      expect(cols[1]).toBe("TRUNCATED");
+      expect(cols[0]).toBe(""); // empty timestamp — clearly not a real event
+      // The notice mentions the limit AND tells the admin how to
+      // recover (narrow the filter). Without these two phrases the
+      // sentinel would be cryptic when read in Excel.
+      expect(sentinel.toLowerCase()).toContain("truncated");
+      expect(sentinel.toLowerCase()).toContain("narrow");
+    });
+
+    it("does not flag truncation when the result fits inside the requested limit", async () => {
+      // One row, ?limit=10 — the cap is never reached, so neither the
+      // header nor the sentinel row should appear. This is the
+      // "happy path" guard against a regression that would otherwise
+      // make every export look clipped.
+      await seedHistoryRow({
+        purger: "delivery_body",
+        eventType: "alerted",
+        severity: "warning",
+        streakCount: 3,
+        failureHoursElapsed: 6,
+        latestError: `${TAG}-no-overflow`,
+        emailRecipientCount: 1,
+        occurredMinAgo: 5,
+      });
+
+      const r = await request()
+        .get(
+          "/api/public-api/webhooks/purger-alert-history.csv?purgerKey=delivery_body&limit=10",
+        )
+        .set("Authorization", `Bearer ${adminToken}`);
+      expect(r.status).toBe(200);
+      expect(r.headers["x-purger-alert-history-truncated"]).toBe("false");
+      // No sentinel row — the only data line is the real seeded row.
+      expect(r.text).not.toContain(",TRUNCATED,");
+    });
+  });
 });

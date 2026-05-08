@@ -120,6 +120,8 @@ import {
   upsertOrgAlertDestinations,
   sendPurgerAlertTest,
   listPurgerAlertHistory,
+  listPurgerAlertHistoryWithOverflow,
+  PURGER_ALERT_HISTORY_MAX_LIMIT,
 } from "../services/public-api/purger-failure-alerts";
 import {
   getDeliveryFailureAlertState,
@@ -3566,20 +3568,54 @@ router.get(
       res.status(400).json({ error: "invalid_date_range" });
       return;
     }
-    const events = await listPurgerAlertHistory({
-      ...(purgerKey ? { purgerKey } : {}),
-      ...(limit !== undefined && Number.isFinite(limit) ? { limit } : {}),
-      ...(sinceDays !== undefined && Number.isFinite(sinceDays)
-        ? { sinceDays }
-        : {}),
-      ...(fromIso !== null ? { fromIso } : {}),
-      ...(toIso !== null ? { toIso } : {}),
-    });
+    // Task #1336 — use the overflow-detecting helper so we can warn
+    // the admin when the export was clipped at HISTORY_MAX_LIMIT.
+    // Previously the route silently used the same 1000-row cap as the
+    // JSON list, so an admin downloading "all" during a noisy purger
+    // outage could draw conclusions from a truncated file with no
+    // signal whatsoever. We surface the cap on TWO channels: a pair
+    // of `X-Purger-Alert-History-*` response headers (machine-readable
+    // for the panel's toast) and an in-band sentinel CSV row at the
+    // end of the data (visible to anyone opening the file directly in
+    // Excel without inspecting the response headers). The from/to
+    // bounds from Task #1298 are forwarded so a tight incident window
+    // can still trigger truncation if the purger was that noisy.
+    const { events, truncated, limit: appliedLimit } =
+      await listPurgerAlertHistoryWithOverflow({
+        ...(purgerKey ? { purgerKey } : {}),
+        ...(limit !== undefined && Number.isFinite(limit) ? { limit } : {}),
+        ...(sinceDays !== undefined && Number.isFinite(sinceDays)
+          ? { sinceDays }
+          : {}),
+        ...(fromIso !== null ? { fromIso } : {}),
+        ...(toIso !== null ? { toIso } : {}),
+      });
     res.setHeader("Content-Type", "text/csv; charset=utf-8");
     const stamp = new Date().toISOString().slice(0, 10);
     res.setHeader(
       "Content-Disposition",
       `attachment; filename="purger-alert-history-${stamp}.csv"`,
+    );
+    // Task #1336 — machine-readable truncation signal so the panel's
+    // Download CSV handler can show a "older rows were clipped" toast
+    // even though the body itself is just opaque CSV bytes.
+    res.setHeader(
+      "X-Purger-Alert-History-Truncated",
+      truncated ? "true" : "false",
+    );
+    res.setHeader(
+      "X-Purger-Alert-History-Limit",
+      String(appliedLimit),
+    );
+    res.setHeader(
+      "X-Purger-Alert-History-Max",
+      String(PURGER_ALERT_HISTORY_MAX_LIMIT),
+    );
+    // Make the custom headers visible to the browser-side `fetch`
+    // caller — without this CORS strips them in the panel runtime.
+    res.setHeader(
+      "Access-Control-Expose-Headers",
+      "X-Purger-Alert-History-Truncated, X-Purger-Alert-History-Limit, X-Purger-Alert-History-Max",
     );
     // UTF-8 BOM mirrors the shared-view-events.csv route so Excel on
     // Windows opens the file with non-Latin error messages intact.
@@ -3617,6 +3653,38 @@ router.get(
           ev.webhookAttempted ? "true" : "false",
           ev.webhookSent ? "true" : "false",
           csvEscapePurgeField(ev.latestError),
+        ].join(",") + "\n",
+      );
+    }
+    if (truncated) {
+      // In-band sentinel row — preserves column order so the CSV is
+      // still well-formed, leaves the timestamp / numeric / boolean
+      // columns blank so it's obviously not a real alert event, and
+      // puts the human-readable warning in the `latest_error` column
+      // (the only free-form text field). An on-call lead sorting by
+      // timestamp will see this row float to the top with an empty
+      // date and the warning text immediately to its right.
+      res.write(
+        [
+          "",
+          "TRUNCATED",
+          "",
+          "",
+          "",
+          "",
+          "",
+          "",
+          "",
+          "",
+          "",
+          "",
+          "",
+          csvEscapePurgeField(
+            `Export truncated to the most recent ${appliedLimit} rows ` +
+              `(server cap is ${PURGER_ALERT_HISTORY_MAX_LIMIT}). ` +
+              `Older rows were clipped — narrow the filter (purgerKey ` +
+              `or sinceDays) to download the rest.`,
+          ),
         ].join(",") + "\n",
       );
     }
