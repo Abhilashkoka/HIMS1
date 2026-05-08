@@ -347,10 +347,12 @@ export default function PatientAppointmentsView() {
           // Same quota story as the confirm branch (Task #1216) —
           // the reschedule request never made it to disk so we
           // must not pretend it did. Don't clear the typed reason
-          // either: the patient may want to copy it elsewhere or
-          // re-tap on a different device.
+          // either: keep the reschedule card open with the text
+          // still in the textbox so the patient can copy it
+          // elsewhere or re-tap on a different device (Task
+          // #1284).
           setRejected((prev) => [...(prev ?? []), storageRejection]);
-          setAction({ kind: "idle" });
+          setAction({ kind: "rescheduling", apptId });
           return;
         }
         apply(makeOptimisticReschedule(apptId, reasonText, data));
