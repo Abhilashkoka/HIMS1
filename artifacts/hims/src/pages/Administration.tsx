@@ -2552,7 +2552,7 @@ function PurgerAlertDeliveriesTable() {
   );
 }
 
-function PurgerAlertTab() {
+export function PurgerAlertTab() {
   const { data, isLoading, error } = useQuery<PurgerAlertSettingsResponse>({
     queryKey: ["admin-purger-alert-settings"],
     queryFn: async () => {
