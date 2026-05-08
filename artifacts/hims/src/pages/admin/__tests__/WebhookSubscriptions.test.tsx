@@ -1091,6 +1091,28 @@ vi.mock("@/lib/authFetch", () => ({
         sharedViewEvents: empty,
       });
     }
+    // Task #1289 / #1309: org-admin only delivery-alert thresholds card
+    // reads `data.thresholds.envDefaults` + `data.thresholds.effective`
+    // unconditionally (the card is only gated on `data` being truthy).
+    // The catch-all returning `{}` would crash any test that flips
+    // `mockedRoles` to `org_admin`, so return a minimal-but-valid
+    // shape that satisfies the placeholder reads without exercising
+    // the threshold-editor code paths.
+    if (url.includes("/public-api/webhooks/delivery-alert-thresholds")) {
+      const t = { consecFailures: 5, failureHours: 24, cooldownHours: 6 };
+      return json({
+        thresholds: {
+          overrides: { consecFailures: null, failureHours: null, cooldownHours: null },
+          effective: t,
+          envDefaults: t,
+        },
+        limits: {
+          consecFailures: { min: 1, max: 100 },
+          failureHours: { min: 1, max: 168 },
+          cooldownHours: { min: 1, max: 168 },
+        },
+      });
+    }
     return json({});
   }),
 }));
@@ -14166,5 +14188,157 @@ describe("Task #1296: vs-previous-24h delta arrows on the purger activity card",
         "text-purger-digest-failures-delta-shared-view-events",
       ),
     ).toBeNull();
+  });
+});
+
+describe("Task #1309: baseline selector on the purger activity card", () => {
+  // Matches the parent describe block above — the file-wide afterEach
+  // is scoped inside the very first describe, so the baseline-selector
+  // suite needs its own cleanup hooks to keep the DOM, role override
+  // and per-test fixture from bleeding across cases.
+  beforeEach(() => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    vi.setSystemTime(NOW);
+  });
+  afterEach(() => {
+    cleanup();
+    vi.useRealTimers();
+    vi.clearAllMocks();
+    mockedRoles.length = 0;
+    purgerDigestActivityOverride = null;
+  });
+
+  // Radix Select uses pointer-capture APIs that JSDOM doesn't ship.
+  // Polyfill them so userEvent.click on the trigger doesn't throw an
+  // unhandled `target.hasPointerCapture is not a function` error.
+  // Inlined (vs `beforeAll`) because the suite-wide imports at the
+  // top of this file don't pull in `beforeAll`.
+  {
+    const proto = Element.prototype as unknown as Record<string, unknown>;
+    if (typeof proto.scrollIntoView !== "function") {
+      proto.scrollIntoView = () => undefined;
+    }
+    if (typeof proto.hasPointerCapture !== "function") {
+      proto.hasPointerCapture = () => false;
+    }
+    if (typeof proto.releasePointerCapture !== "function") {
+      proto.releasePointerCapture = () => undefined;
+    }
+    if (typeof proto.setPointerCapture !== "function") {
+      proto.setPointerCapture = () => undefined;
+    }
+  }
+
+  const blankActivity = {
+    ticks: 1,
+    cleared: 0,
+    avgDurationMs: 0,
+    failures: 0,
+    nearCap: 0,
+    lastRanAt: null,
+    batchCap: 1000,
+  };
+
+  // Task #1309 — the "vs yesterday / vs 7-day avg" selector added in
+  // Task #1297 was previously only verified by hand. Pin both sides of
+  // the contract: switching to "vs 7-day avg" must (1) re-issue the
+  // GET with `baseline=avg7d` so the server returns the per-day-scaled
+  // previous block and (2) reword the delta tooltip / aria-label to
+  // "7-day average" so screen-reader users hear the active baseline
+  // instead of the hard-coded "previous 24 hours" copy.
+  it("re-fetches with baseline=avg7d and switches the delta tooltip/aria-label to '7-day average' when the admin picks 'vs 7-day avg'", async () => {
+    mockedRoles.push("org_admin");
+    retentionStats = {
+      ...baseRetentionStats,
+      retentionDays: 30,
+      lastPurgeAt: new Date(NOW - 5 * 60_000).toISOString(),
+      lastPurgeCleared: 0,
+      purgeIntervalMs: 30 * 60_000,
+      purgedCount: 0,
+      totalDeliveries: 0,
+    };
+    // Override carries a `previous` block so the delta span renders
+    // (without it the tooltip / aria-label would never be in the DOM
+    // to assert against).
+    purgerDigestActivityOverride = {
+      windowFrom: new Date(NOW - 24 * 3600_000).toISOString(),
+      windowTo: new Date(NOW).toISOString(),
+      deliveryBody: { ...blankActivity, failures: 5 },
+      sharedViewEvents: { ...blankActivity },
+      previous: {
+        deliveryBody: { ...blankActivity, failures: 2 },
+        sharedViewEvents: { ...blankActivity },
+      },
+    };
+
+    vi.useRealTimers(); // userEvent + radix Select need real timers
+    const user = userEvent.setup();
+    const { authFetch } = await import("@/lib/authFetch");
+    const authFetchMock = authFetch as unknown as ReturnType<typeof vi.fn>;
+
+    renderPage();
+
+    // Wait for the card to render. The first fetch defaults to
+    // baseline=prev24h so the delta aria-label reads "previous 24
+    // hours" — pin both halves of the default branch before flipping.
+    const failuresDelta = await screen.findByTestId(
+      "text-purger-digest-failures-delta-delivery-body",
+    );
+    expect(failuresDelta.getAttribute("aria-label")).toContain(
+      "previous 24 hours",
+    );
+    expect(failuresDelta.getAttribute("title")).toContain("previous 24h");
+
+    const prev24hCalls = authFetchMock.mock.calls.filter(([url]) => {
+      return (
+        typeof url === "string" &&
+        url.includes("/admin/webhook-purger-digest-activity") &&
+        url.includes("baseline=prev24h")
+      );
+    });
+    expect(prev24hCalls.length).toBeGreaterThanOrEqual(1);
+
+    const callsBefore = authFetchMock.mock.calls.length;
+
+    // Flip the selector to "vs 7-day avg". Radix Select renders the
+    // options in a portal once the trigger is opened.
+    const trigger = screen.getByTestId("select-purger-digest-baseline");
+    await user.click(trigger);
+    const avg7dOption = await screen.findByTestId(
+      "option-purger-baseline-avg7d",
+    );
+    await user.click(avg7dOption);
+
+    // The next GET to the activity endpoint must carry the new
+    // baseline so the server returns the per-day-scaled previous
+    // block instead of the noisy previous-24h block.
+    await waitFor(() => {
+      const avg7dCall = authFetchMock.mock.calls
+        .slice(callsBefore)
+        .find(([url]) => {
+          return (
+            typeof url === "string" &&
+            url.includes("/admin/webhook-purger-digest-activity") &&
+            url.includes("baseline=avg7d")
+          );
+        });
+      expect(avg7dCall).toBeDefined();
+    });
+
+    // …and the rendered delta tooltip / aria-label must follow the
+    // selection so screen-reader users hear "7-day average" rather
+    // than the stale "previous 24 hours" copy.
+    await waitFor(() => {
+      const deltaAfter = screen.getByTestId(
+        "text-purger-digest-failures-delta-delivery-body",
+      );
+      expect(deltaAfter.getAttribute("aria-label")).toContain(
+        "7-day average",
+      );
+      expect(deltaAfter.getAttribute("aria-label")).not.toContain(
+        "previous 24 hours",
+      );
+      expect(deltaAfter.getAttribute("title")).toContain("7-day avg");
+    });
   });
 });
