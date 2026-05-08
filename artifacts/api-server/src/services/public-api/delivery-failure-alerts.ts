@@ -237,6 +237,14 @@ export interface DeliveryFailureAlertState {
   orgConsecFailures: number | null;
   orgFailureHours: number | null;
   orgCooldownHours: number | null;
+  // Platform (env) defaults the row would inherit if every override were
+  // cleared. Returned per-row (Task #1306) so the inline "effective
+  // threshold" chip can render its tooltip — listing all three values
+  // (sub override / org override / platform default) — without an extra
+  // round-trip to the org-thresholds endpoint.
+  envConsecFailures: number;
+  envFailureHours: number;
+  envCooldownHours: number;
   emailConfigured: boolean;
   slackConfigured: boolean;
   webhookConfigured: boolean;
@@ -278,6 +286,7 @@ function rowToState(
   subscriptionId: number,
   channels: { emailConfigured: boolean; slackConfigured: boolean; webhookConfigured: boolean },
   org: OverrideSlots,
+  env: ResolvedThresholds,
 ): DeliveryFailureAlertState {
   const sub = rowToOverrides(row);
   const resolved = resolveThresholds(org, sub);
@@ -298,6 +307,9 @@ function rowToState(
     orgConsecFailures: org.consecFailures,
     orgFailureHours: org.failureHours,
     orgCooldownHours: org.cooldownHours,
+    envConsecFailures: env.consecFailures,
+    envFailureHours: env.failureHours,
+    envCooldownHours: env.cooldownHours,
     ...channels,
   };
 }
@@ -320,7 +332,7 @@ export async function getDeliveryFailureAlertState(
     getOrgDeliveryAlertThresholds(orgId),
   ]);
   const row = (r as unknown as { rows: StateRow[] }).rows[0];
-  return rowToState(row, subscriptionId, channels, org.overrides);
+  return rowToState(row, subscriptionId, channels, org.overrides, org.envDefaults);
 }
 
 // Bulk variant for the WebhookSubscriptions page so it can hydrate
@@ -352,7 +364,7 @@ export async function listDeliveryFailureAlertStatesForOrg(
   const rows = (r as unknown as { rows: StateRow[] }).rows;
   const byId = new Map<number, StateRow>();
   for (const row of rows) byId.set(Number(row.subscription_id), row);
-  return ids.map(id => rowToState(byId.get(id), id, channels, org.overrides));
+  return ids.map(id => rowToState(byId.get(id), id, channels, org.overrides, org.envDefaults));
 }
 
 // ------------------------------------------------------------------

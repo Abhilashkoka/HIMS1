@@ -1293,6 +1293,13 @@ type DeliveryAlertStateDTO = {
   orgConsecFailures: number | null;
   orgFailureHours: number | null;
   orgCooldownHours: number | null;
+  // Task #1306 — platform (env) defaults for this row, surfaced so the
+  // inline effective-threshold chip can render its tooltip with all
+  // three sources (sub override / org override / platform default)
+  // without an extra fetch.
+  envConsecFailures: number;
+  envFailureHours: number;
+  envCooldownHours: number;
   emailConfigured: boolean;
   slackConfigured: boolean;
   webhookConfigured: boolean;
@@ -1405,6 +1412,50 @@ function DeliveryAlertSnoozeControl({
       : org != null
         ? "org default"
         : "platform default";
+  // Task #1306 — derive the source of the effective consec-failures
+  // threshold so the inline chip can colour itself accordingly. The
+  // resolution order on the server is sub override > org override >
+  // platform default.
+  const consecSource: "sub" | "org" | "platform" =
+    state?.consecFailuresOverride != null
+      ? "sub"
+      : state?.orgConsecFailures != null
+        ? "org"
+        : "platform";
+  const thresholdChip = state ? (
+    (() => {
+      const styles = {
+        sub: "border-blue-300 bg-blue-50 text-blue-900 dark:border-blue-700 dark:bg-blue-950 dark:text-blue-200",
+        org: "border-violet-300 bg-violet-50 text-violet-900 dark:border-violet-700 dark:bg-violet-950 dark:text-violet-200",
+        platform: "border-border bg-muted text-muted-foreground",
+      } as const;
+      const sourceLabel = {
+        sub: "this row's override",
+        org: "org default",
+        platform: "platform default",
+      }[consecSource];
+      const subVal = state.consecFailuresOverride;
+      const orgVal = state.orgConsecFailures;
+      const envVal = state.envConsecFailures;
+      const fmt = (n: number | null) => (n == null ? "—" : String(n));
+      const tooltip =
+        `Pages after ${state.consecFailuresThreshold} consecutive failures (${sourceLabel}).\n`
+        + `• This row: ${fmt(subVal)}\n`
+        + `• Org default: ${fmt(orgVal)}\n`
+        + `• Platform default: ${envVal}`;
+      return (
+        <span
+          className={`inline-flex items-center rounded-md border px-1.5 py-0.5 text-[11px] font-mono ${styles[consecSource]}`}
+          data-testid={`chip-delivery-alert-threshold-${subscriptionId}`}
+          data-source={consecSource}
+          data-effective={state.consecFailuresThreshold}
+          title={tooltip}
+        >
+          ≥{state.consecFailuresThreshold} fails
+        </span>
+      );
+    })()
+  ) : null;
   const snoozeUntilMs = state?.snoozedUntil
     ? new Date(state.snoozedUntil).getTime()
     : 0;
@@ -1422,6 +1473,7 @@ function DeliveryAlertSnoozeControl({
         className="inline-flex items-center gap-1"
         data-testid={`block-delivery-alert-snooze-${subscriptionId}`}
       >
+        {thresholdChip}
         <span
           className="inline-flex items-center gap-1 rounded-md border border-amber-300 bg-amber-50 px-1.5 py-0.5 text-[11px] text-amber-900 dark:border-amber-700 dark:bg-amber-950 dark:text-amber-200"
           data-testid={`text-delivery-alert-snoozed-${subscriptionId}`}
@@ -1445,6 +1497,11 @@ function DeliveryAlertSnoozeControl({
     );
   }
   return (
+    <span
+      className="inline-flex items-center gap-1"
+      data-testid={`block-delivery-alert-row-${subscriptionId}`}
+    >
+      {thresholdChip}
     <Popover>
       <PopoverTrigger asChild>
         <Button
@@ -1603,6 +1660,7 @@ function DeliveryAlertSnoozeControl({
         ) : null}
       </PopoverContent>
     </Popover>
+    </span>
   );
 }
 
