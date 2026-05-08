@@ -554,6 +554,74 @@ let purgerDigestActivityOverride:
     }
   | null = null;
 
+// Task #1313: per-test fixture for the org-admin only delivery alert
+// thresholds card (`GET /public-api/webhooks/delivery-alert-thresholds`,
+// added in Task #1289). The page reads
+// `data.thresholds.envDefaults.consecFailures` etc. when rendering, so
+// the catch-all `{}` reply crashes any test that flips `mockedRoles`
+// to `["org_admin"]`. The default below mirrors the
+// `DeliveryAlertThresholdsDTO` shape in WebhookSubscriptions.tsx with
+// every override left null (so the page reads the env-default branch
+// uniformly) and limits matching the backend bootstrap. Reset in the
+// existing afterEach blocks alongside the other catch-all fixtures.
+type DeliveryAlertThresholdsFixture = {
+  thresholds: {
+    orgId: number;
+    overrides: {
+      consecFailures: number | null;
+      failureHours: number | null;
+      cooldownHours: number | null;
+    };
+    effective: {
+      consecFailures: number;
+      failureHours: number;
+      cooldownHours: number;
+    };
+    envDefaults: {
+      consecFailures: number;
+      failureHours: number;
+      cooldownHours: number;
+    };
+    updatedAt: string | null;
+    updatedByUserId: number | null;
+  };
+  limits: {
+    consecFailures: { min: number; max: number };
+    failureHours: { min: number; max: number };
+    cooldownHours: { min: number; max: number };
+  };
+};
+const defaultDeliveryAlertThresholdsResponse =
+  (): DeliveryAlertThresholdsFixture => ({
+    thresholds: {
+      orgId: 1,
+      overrides: {
+        consecFailures: null,
+        failureHours: null,
+        cooldownHours: null,
+      },
+      effective: {
+        consecFailures: 3,
+        failureHours: 24,
+        cooldownHours: 6,
+      },
+      envDefaults: {
+        consecFailures: 3,
+        failureHours: 24,
+        cooldownHours: 6,
+      },
+      updatedAt: null,
+      updatedByUserId: null,
+    },
+    limits: {
+      consecFailures: { min: 1, max: 100 },
+      failureHours: { min: 1, max: 720 },
+      cooldownHours: { min: 1, max: 168 },
+    },
+  });
+let deliveryAlertThresholdsResponse: DeliveryAlertThresholdsFixture =
+  defaultDeliveryAlertThresholdsResponse();
+
 vi.mock("@/lib/authFetch", () => ({
   authFetch: vi.fn(async (url: string, init?: RequestInit) => {
     const json = (data: unknown, status = 200) =>
@@ -931,6 +999,17 @@ vi.mock("@/lib/authFetch", () => ({
       const shared = ensureMockSharedRows();
       return json({ rows: [...personal, ...shared] });
     }
+    // Task #1313: org-admin only delivery alert thresholds card
+    // (Task #1289). Matched BEFORE the generic webhooks listing
+    // regex so the URL doesn't fall through to subsListResponse.
+    // The PUT branch echoes the current fixture back so the
+    // mutation's onSuccess (which invalidates the GET) doesn't
+    // crash on a `{}` reply, and tests that want to assert what
+    // the page sent can spy on authFetch as usual.
+    if (url.includes("/public-api/webhooks/delivery-alert-thresholds")) {
+      if (method === "PUT") return json(deliveryAlertThresholdsResponse);
+      return json(deliveryAlertThresholdsResponse);
+    }
     if (/\/public-api\/webhooks(\?|$)/.test(url)) return json(subsListResponse);
     if (url.includes("/admin/branches")) return json([]);
     // Task #524: audit-history/filters is handled earlier (above) via
@@ -1140,6 +1219,10 @@ describe("WebhookSubscriptions retention staleness", () => {
     // test that simulated "rows hidden by filter" doesn't leak its
     // override into unrelated cases.
     subsListResponse = { rows: [] };
+    // Task #1313: reset the delivery alert thresholds fixture so an
+    // earlier test that pinned an overrides shape doesn't leak into
+    // the next org-admin render.
+    deliveryAlertThresholdsResponse = defaultDeliveryAlertThresholdsResponse();
     // Task #414: reset the deliveries-list fixture so the deliveries
     // banner test (or any other test that overrides it) doesn't leak
     // its `unfilteredTotal > 0` shape into unrelated cases.
@@ -11981,6 +12064,9 @@ describe("WebhookSubscriptions realtime offline indicator", () => {
       },
     };
     subsListResponse = { rows: [] };
+    // Task #1313: same reset as the other afterEach so the org-admin
+    // delivery alert thresholds fixture doesn't leak between tests.
+    deliveryAlertThresholdsResponse = defaultDeliveryAlertThresholdsResponse();
     deliveriesListResponse = {
       rows: [],
       total: 0,
