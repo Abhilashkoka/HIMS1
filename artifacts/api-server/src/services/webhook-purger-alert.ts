@@ -1,3 +1,4 @@
+import { randomBytes } from "crypto";
 import { db, pool } from "@workspace/db";
 import { sql } from "drizzle-orm";
 import { isEmailConfigured, sendMail } from "./email";
@@ -6,6 +7,7 @@ import {
   getDeliveryBodyPurgeHistory,
   isFilterRescuePurgerDisarmed,
   readFilterRescuePurgeIntervalMs,
+  signPayload,
 } from "./public-api/webhooks";
 import { getSharedViewEventsPurgeHistory } from "./public-api/saved-views";
 import {
@@ -417,6 +419,28 @@ function ensureAlertColumns(): Promise<void> {
         ALTER TABLE webhook_purger_digest_settings
           ADD COLUMN IF NOT EXISTS alert_webhook_urls TEXT[] NOT NULL DEFAULT '{}'
       `);
+      // Task #1288 — HMAC signing secret for outbound alert webhooks so
+      // receivers can verify the POST really came from this HIMS install.
+      // Mirrors the `whsec_` prefix used by the public webhook subscriber
+      // pipeline (`signPayload` from public-api/webhooks.ts) and is signed
+      // identically: `t=<unix-seconds>,v1=<sha256-hmac(t.body)>` is sent
+      // in `X-HIMS-Signature`, with the bare timestamp also exposed in
+      // `X-HIMS-Timestamp` for receivers that prefer to read the two
+      // pieces separately.
+      await db.execute(sql`
+        ALTER TABLE webhook_purger_digest_settings
+          ADD COLUMN IF NOT EXISTS alert_signing_secret TEXT NOT NULL
+            DEFAULT ''
+      `);
+      // Backfill a real secret onto the singleton row if it is still
+      // empty. Doing this once at bootstrap means existing installs get
+      // a usable secret without admins having to remember to click
+      // "rotate" before turning on a webhook URL.
+      await db.execute(sql`
+        UPDATE webhook_purger_digest_settings
+           SET alert_signing_secret = ${`whsec_${randomBytes(24).toString("base64url")}`}
+         WHERE id = 1 AND (alert_signing_secret IS NULL OR alert_signing_secret = '')
+      `);
     })().catch((err) => {
       alertColumnsReady = null;
       throw err;
@@ -463,6 +487,15 @@ export interface PurgerAlertSettings {
   consecutiveFailures: number;
   extraRecipients: string[];
   webhookUrls: string[];
+  /**
+   * Task #1288 — HMAC signing secret used to sign every outbound alert
+   * webhook POST. Surfaced to admins so they can paste it into the
+   * receiving service's verification config (Slack/PagerDuty/Opsgenie/MS
+   * Teams generally accept a "shared secret" knob, and generic JSON
+   * sinks need it to validate the `X-HIMS-Signature` header). Rotated
+   * via `rotatePurgerAlertSigningSecret`.
+   */
+  signingSecret: string;
 }
 
 interface AlertSettingsRow {
@@ -471,6 +504,7 @@ interface AlertSettingsRow {
   alert_consecutive_failures: number;
   alert_extra_recipients: string[] | null;
   alert_webhook_urls: string[] | null;
+  alert_signing_secret: string | null;
 }
 
 function normalizeRecipients(input: unknown): string[] {
@@ -520,11 +554,15 @@ export function normalizeWebhookUrls(input: unknown): string[] {
   return out;
 }
 
+function generateSigningSecret(): string {
+  return `whsec_${randomBytes(24).toString("base64url")}`;
+}
+
 export async function getPurgerAlertSettings(): Promise<PurgerAlertSettings> {
   await ensureAlertColumns();
   const r = await db.execute(sql`
     SELECT alert_enabled, alert_stall_minutes, alert_consecutive_failures,
-           alert_extra_recipients, alert_webhook_urls
+           alert_extra_recipients, alert_webhook_urls, alert_signing_secret
       FROM webhook_purger_digest_settings WHERE id = 1
   `);
   const row = r.rows[0] as unknown as AlertSettingsRow | undefined;
@@ -535,6 +573,7 @@ export async function getPurgerAlertSettings(): Promise<PurgerAlertSettings> {
       consecutiveFailures: DEFAULT_CONSECUTIVE_FAILURES,
       extraRecipients: [],
       webhookUrls: [],
+      signingSecret: "",
     };
   }
   // The webhook URL list was already validated on write, so we don't
@@ -547,6 +586,24 @@ export async function getPurgerAlertSettings(): Promise<PurgerAlertSettings> {
       ? row.alert_webhook_urls.filter((v): v is string => typeof v === "string")
       : [];
   }
+  // Should never be empty thanks to the bootstrap backfill, but if a row
+  // somehow predates that backfill we materialise a secret on the fly so
+  // the very first outbound POST after upgrade is signed.
+  let signingSecret = (row.alert_signing_secret ?? "").trim();
+  if (!signingSecret) {
+    signingSecret = generateSigningSecret();
+    try {
+      await db.execute(sql`
+        UPDATE webhook_purger_digest_settings
+           SET alert_signing_secret = ${signingSecret}, updated_at = NOW()
+         WHERE id = 1
+      `);
+    } catch {
+      // Best-effort — even if the persist fails, the in-memory secret
+      // we return is fine for the duration of this read; the next read
+      // will retry the backfill.
+    }
+  }
   return {
     alertEnabled: !!row.alert_enabled,
     stallMinutes: Math.max(1, Number(row.alert_stall_minutes) || DEFAULT_STALL_MINUTES),
@@ -556,7 +613,25 @@ export async function getPurgerAlertSettings(): Promise<PurgerAlertSettings> {
     ),
     extraRecipients: normalizeRecipients(row.alert_extra_recipients),
     webhookUrls,
+    signingSecret,
   };
+}
+
+/**
+ * Task #1288 — generate a fresh signing secret and persist it. Returns
+ * the new settings so callers can hand the new secret to the admin UI
+ * in the same response (admins paste it into the receiving service to
+ * complete the rotation without a separate fetch).
+ */
+export async function rotatePurgerAlertSigningSecret(): Promise<PurgerAlertSettings> {
+  await ensureAlertColumns();
+  const next = generateSigningSecret();
+  await db.execute(sql`
+    UPDATE webhook_purger_digest_settings
+       SET alert_signing_secret = ${next}, updated_at = NOW()
+     WHERE id = 1
+  `);
+  return getPurgerAlertSettings();
 }
 
 export interface PurgerAlertSettingsUpdate {
@@ -589,6 +664,7 @@ export async function updatePurgerAlertSettings(
       patch.webhookUrls !== undefined
         ? normalizeWebhookUrls(patch.webhookUrls)
         : cur.webhookUrls,
+    signingSecret: cur.signingSecret,
   };
 
   if (next.webhookUrls.length > 50) {
@@ -951,17 +1027,34 @@ export interface PurgerWebhookPostResult {
 export async function postPurgerAlertWebhook(
   url: string,
   payload: PurgerAlertWebhookPayload,
+  /**
+   * Task #1288 — HMAC signing secret. When provided we sign the request
+   * body the same way the public webhook subscriber pipeline does
+   * (`signPayload`) and emit the resulting `t=...,v1=...` value in
+   * `X-HIMS-Signature`, plus the bare unix-seconds timestamp in
+   * `X-HIMS-Timestamp` for receivers that prefer the two pieces split.
+   * The secret is OPTIONAL only because some legacy/test callers don't
+   * have one yet — production callers always pass it.
+   */
+  signingSecret?: string,
 ): Promise<PurgerWebhookPostResult> {
   const ctrl = new AbortController();
   const timer = setTimeout(() => ctrl.abort(), WEBHOOK_TIMEOUT_MS);
   try {
+    const body = JSON.stringify(payload);
+    const headers: Record<string, string> = {
+      "Content-Type": "application/json",
+      "User-Agent": "HIMS-PurgerAlerts/1.0",
+    };
+    if (signingSecret) {
+      const ts = Math.floor(Date.now() / 1000).toString();
+      headers["X-HIMS-Timestamp"] = ts;
+      headers["X-HIMS-Signature"] = signPayload(signingSecret, body, ts);
+    }
     const res = await fetch(url, {
       method: "POST",
-      headers: {
-        "Content-Type": "application/json",
-        "User-Agent": "HIMS-PurgerAlerts/1.0",
-      },
-      body: JSON.stringify(payload),
+      headers,
+      body,
       signal: ctrl.signal,
     });
     if (res.ok) {
@@ -1023,6 +1116,8 @@ async function sendToWebhooks(
   urls: string[],
   payload: PurgerAlertWebhookPayload,
   recordCtx?: SendToWebhooksRecordCtx,
+  /** Task #1288 — HMAC secret used to sign every per-URL POST. */
+  signingSecret?: string,
 ): Promise<{
   sent: number;
   failed: number;
@@ -1030,7 +1125,10 @@ async function sendToWebhooks(
 }> {
   if (urls.length === 0) return { sent: 0, failed: 0, results: [] };
   const results = await Promise.all(
-    urls.map(async (u) => ({ url: u, ...(await postPurgerAlertWebhook(u, payload)) })),
+    urls.map(async (u) => ({
+      url: u,
+      ...(await postPurgerAlertWebhook(u, payload, signingSecret)),
+    })),
   );
   let sent = 0;
   let failed = 0;
@@ -1510,6 +1608,7 @@ export async function tickPurgerAlerts(
       webhookUrls,
       buildAlertPayload(ev, link, now),
       { recordKind: ev.kind ?? "stall", sentAt: now },
+      settings.signingSecret,
     );
     alertWebhooksSent += wh.sent;
     if (emailFailed > 0 || wh.failed > 0) anyFailed = true;
@@ -1558,6 +1657,7 @@ export async function tickPurgerAlerts(
       webhookUrls,
       buildRecoveryPayload(ev.purgerType, link, now),
       { recordKind: "recovery", sentAt: now },
+      settings.signingSecret,
     );
     recoveryWebhooksSent += wh.sent;
     if (emailFailed > 0 || wh.failed > 0) anyFailed = true;
@@ -1679,10 +1779,12 @@ export async function runPurgerAlertTest(
     ...buildAlertPayload(fakeEval, link, now),
     test: true,
   };
-  const wh = await sendToWebhooks(webhookUrls, payload, {
-    recordKind: "test",
-    sentAt: now,
-  });
+  const wh = await sendToWebhooks(
+    webhookUrls,
+    payload,
+    { recordKind: "test", sentAt: now },
+    settings.signingSecret,
+  );
 
   const webhookResults: PurgerWebhookTestResult[] = wh.results.map((r) => ({
     url: r.url,

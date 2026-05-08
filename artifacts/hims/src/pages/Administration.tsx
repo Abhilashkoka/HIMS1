@@ -18,6 +18,7 @@ import {
   Building2, GitBranch, Users, Layers, Plus, Search, Pencil,
   Eye, EyeOff, KeyRound, ShieldCheck, MapPin, Phone,
   Check, X, ChevronRight, ChevronDown, Mail, Send, AlertTriangle, Trash2,
+  Copy, RefreshCw,
 } from "lucide-react";
 import { AdminSubNav } from "@/pages/admin/components/AdminSubNav";
 
@@ -1982,6 +1983,8 @@ interface PurgerAlertSettingsResponse {
   extraRecipients: string[];
   /** Task #512 — outbound webhook URLs alerts/recoveries POST to. */
   webhookUrls: string[];
+  /** Task #1288 — HMAC secret used to sign every outbound POST. */
+  signingSecret: string;
   smtpConfigured: boolean;
   state: PurgerAlertStateRow[];
   /** Task #1286 — last-success / last-error per configured webhook URL. */
@@ -2312,6 +2315,50 @@ function PurgerAlertTab() {
     },
     onError: (e: Error) => toast({ title: "Error", description: e.message, variant: "destructive" }),
   });
+
+  // Task #1288 — rotate the HMAC signing secret used to sign outbound
+  // alert webhook POSTs. Returns the new settings shape so the panel
+  // re-renders with the freshly-minted secret immediately.
+  const rotateSecret = useMutation({
+    mutationFn: async () => {
+      const r = await authFetch(
+        `${API}/admin/webhook-purger-alert-settings/rotate-secret`,
+        { method: "POST", headers: getAuthHeaders() },
+      );
+      if (!r.ok) {
+        throw new Error(
+          (await r.json().catch(() => ({}))).error ?? "Rotate failed",
+        );
+      }
+      return r.json();
+    },
+    onSuccess: () => {
+      qc.invalidateQueries({ queryKey: ["admin-purger-alert-settings"] });
+      toast({
+        title: "Signing secret rotated",
+        description:
+          "Update every receiving service with the new secret — older signatures will fail verification.",
+      });
+    },
+    onError: (e: Error) =>
+      toast({ title: "Error", description: e.message, variant: "destructive" }),
+  });
+
+  const [secretRevealed, setSecretRevealed] = useState(false);
+  const copySigningSecret = useCallback(async () => {
+    const s = data?.signingSecret ?? "";
+    if (!s) return;
+    try {
+      await navigator.clipboard.writeText(s);
+      toast({ title: "Copied", description: "Signing secret copied to clipboard." });
+    } catch {
+      toast({
+        title: "Copy failed",
+        description: "Select the field and copy manually.",
+        variant: "destructive",
+      });
+    }
+  }, [data?.signingSecret, toast]);
 
   const [lastTestResult, setLastTestResult] = useState<{
     status: string;
@@ -2676,6 +2723,125 @@ function PurgerAlertTab() {
             </table>
           </div>
         )}
+
+        <div
+          className="rounded-md border"
+          data-testid="card-purger-alert-signing-secret"
+        >
+          <div className="border-b px-3 py-2 text-xs uppercase tracking-wide text-muted-foreground bg-muted/30">
+            Webhook signing secret
+          </div>
+          <div className="p-3 space-y-3">
+            <p className="text-xs text-muted-foreground">
+              Every outbound POST is signed with this HMAC-SHA256 secret so
+              receivers can verify the request really came from this HIMS
+              install (not a leaked dashboard URL or a typo in someone else's
+              webhook config). Two headers are sent on every request:
+              <br />
+              <code className="font-mono">X-HIMS-Timestamp: &lt;unix-seconds&gt;</code>
+              <br />
+              <code className="font-mono">
+                X-HIMS-Signature: t=&lt;unix-seconds&gt;,v1=&lt;hex-hmac&gt;
+              </code>
+            </p>
+            <div className="flex items-center gap-2">
+              <Input
+                readOnly
+                type={secretRevealed ? "text" : "password"}
+                value={merged.signingSecret ?? ""}
+                className="font-mono text-xs"
+                data-testid="input-purger-alert-signing-secret"
+                onFocus={(e) => e.currentTarget.select()}
+              />
+              <Button
+                type="button"
+                variant="outline"
+                size="sm"
+                onClick={() => setSecretRevealed((v) => !v)}
+                data-testid="button-toggle-signing-secret"
+                aria-label={secretRevealed ? "Hide secret" : "Reveal secret"}
+              >
+                {secretRevealed ? (
+                  <EyeOff className="h-3.5 w-3.5" />
+                ) : (
+                  <Eye className="h-3.5 w-3.5" />
+                )}
+              </Button>
+              <Button
+                type="button"
+                variant="outline"
+                size="sm"
+                onClick={copySigningSecret}
+                disabled={!merged.signingSecret}
+                data-testid="button-copy-signing-secret"
+              >
+                <Copy className="h-3.5 w-3.5 mr-1.5" />
+                Copy
+              </Button>
+              <Button
+                type="button"
+                variant="outline"
+                size="sm"
+                onClick={() => {
+                  if (
+                    typeof window !== "undefined" &&
+                    !window.confirm(
+                      "Rotate the signing secret? Every receiving service will need to be updated with the new value or it will reject signed alerts.",
+                    )
+                  ) {
+                    return;
+                  }
+                  rotateSecret.mutate();
+                }}
+                disabled={rotateSecret.isPending}
+                data-testid="button-rotate-signing-secret"
+              >
+                <RefreshCw className="h-3.5 w-3.5 mr-1.5" />
+                {rotateSecret.isPending ? "Rotating…" : "Rotate"}
+              </Button>
+            </div>
+            <details
+              className="text-xs"
+              data-testid="details-signing-recipe"
+            >
+              <summary className="cursor-pointer text-muted-foreground hover:text-foreground">
+                How to verify on the receiving side
+              </summary>
+              <div className="mt-2 space-y-2 text-muted-foreground">
+                <p>
+                  Reject anything where <code className="font-mono">X-HIMS-Timestamp</code>{" "}
+                  is more than 5 minutes old (replay defence), then recompute
+                  the HMAC and compare with the <code className="font-mono">v1=</code>{" "}
+                  segment in <code className="font-mono">X-HIMS-Signature</code> using a
+                  constant-time comparison.
+                </p>
+                <pre className="bg-muted/40 rounded p-2 overflow-x-auto font-mono text-[11px] leading-snug">{`# Node.js
+const crypto = require("crypto");
+const ts = req.headers["x-hims-timestamp"];
+const sig = req.headers["x-hims-signature"]; // "t=...,v1=..."
+const v1 = sig.split(",").find(p => p.startsWith("v1=")).slice(3);
+const expected = crypto
+  .createHmac("sha256", SIGNING_SECRET)
+  .update(\`\${ts}.\${rawBody}\`)
+  .digest("hex");
+if (!crypto.timingSafeEqual(Buffer.from(v1, "hex"),
+                            Buffer.from(expected, "hex"))) {
+  return res.status(401).end();
+}`}</pre>
+                <pre className="bg-muted/40 rounded p-2 overflow-x-auto font-mono text-[11px] leading-snug">{`# Python
+import hmac, hashlib
+ts  = request.headers["X-HIMS-Timestamp"]
+sig = request.headers["X-HIMS-Signature"]      # "t=...,v1=..."
+v1  = dict(p.split("=", 1) for p in sig.split(","))["v1"]
+expected = hmac.new(SIGNING_SECRET.encode(),
+                    f"{ts}.{raw_body}".encode(),
+                    hashlib.sha256).hexdigest()
+if not hmac.compare_digest(v1, expected):
+    abort(401)`}</pre>
+              </div>
+            </details>
+          </div>
+        </div>
 
         <PurgerAlertHistoryTable />
 

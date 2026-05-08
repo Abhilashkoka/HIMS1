@@ -34,6 +34,7 @@ import {
 import {
   getPurgerAlertSettings,
   updatePurgerAlertSettings,
+  rotatePurgerAlertSigningSecret,
   listPurgerAlertState,
   runPurgerAlertTest,
   listWebhookDeliverySummaries,
@@ -1227,6 +1228,11 @@ router.get("/admin/webhook-purger-alert-settings", ...adminOnly, async (_req, re
         state: stallCountState,
       },
     });
+    // settings already includes `signingSecret` (Task #1288). It is
+    // intentionally surfaced in plaintext here — admins need to paste
+    // it into the receiving service's verification config to validate
+    // the `X-HIMS-Signature` header. The endpoint is already gated by
+    // adminOnly so only org/super admins can read it.
   } catch (err) { dbError(res, err); }
 });
 
@@ -1269,6 +1275,23 @@ const purgerAlertTestSchema = z.object({
     .enum(["delivery_body", "shared_view_events", "filter_rescue"])
     .optional(),
 }).strict();
+
+// Task #1288 — rotate the HMAC signing secret used to sign outbound
+// alert webhook POSTs. Returns the full settings (including the new
+// `signingSecret`) so the Administration UI can re-render without an
+// extra fetch. Rotation is one-shot — the previous secret is overwritten
+// and any in-flight verifications on the receiver side will need to be
+// updated to the new value.
+router.post(
+  "/admin/webhook-purger-alert-settings/rotate-secret",
+  ...adminOnly,
+  async (_req, res) => {
+    try {
+      const updated = await rotatePurgerAlertSigningSecret();
+      res.json(updated);
+    } catch (err) { dbError(res, err); }
+  },
+);
 
 router.post("/admin/webhook-purger-alert-settings/send-test", ...adminOnly, async (req, res) => {
   const parsed = purgerAlertTestSchema.safeParse(req.body ?? {});
