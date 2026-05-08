@@ -1,9 +1,11 @@
 import { describe, it, expect } from "vitest";
 import {
   evaluatePurgerAlerts,
+  formatPurgerAlertWebhookBody,
   renderPurgerAlertEmail,
   renderPurgerRecoveryEmail,
 } from "../services/webhook-purger-alert";
+import type { PurgerAlertWebhookPayload } from "../services/webhook-purger-alert";
 
 const NOW = new Date("2026-04-25T12:00:00Z");
 
@@ -178,5 +180,127 @@ describe("alert email rendering", () => {
     );
     expect(recovered.subject).toMatch(/recovered/i);
     expect(recovered.html).toContain("Filter-rescue events purger");
+  });
+});
+
+describe("formatPurgerAlertWebhookBody", () => {
+  const alertPayload: PurgerAlertWebhookPayload = {
+    purger: "delivery_body",
+    purgerLabel: "Delivery-body purger",
+    kind: "stall",
+    status: "alerting",
+    message: "Delivery-body purger has not ticked successfully in 3h.",
+    since: "2026-04-25T11:00:00.000Z",
+    dashboardUrl: "https://example.com/admin/webhooks",
+  };
+  const recoveryPayload: PurgerAlertWebhookPayload = {
+    purger: "shared_view_events",
+    purgerLabel: "Shared-view-events purger",
+    kind: "recovery",
+    status: "healthy",
+    message: "Shared-view-events purger has recovered.",
+    since: "2026-04-25T12:00:00.000Z",
+    dashboardUrl: "https://example.com/admin/webhooks",
+  };
+
+  it("emits a Slack-shaped payload for hooks.slack.com URLs", () => {
+    const out = formatPurgerAlertWebhookBody(
+      "https://hooks.slack.com/services/T000/B000/XYZ",
+      alertPayload,
+    );
+    expect(out.provider).toBe("slack");
+    const body = out.body as {
+      text: string;
+      attachments: Array<{
+        color: string;
+        blocks: Array<Record<string, unknown>>;
+      }>;
+    };
+    expect(body.text).toContain("Delivery-body purger");
+    expect(body.attachments).toHaveLength(1);
+    const attach = body.attachments[0];
+    // Severity colour: alerting → red.
+    expect(attach.color).toBe("#D7263D");
+    // Includes a "View dashboard" button pointing at the dashboard URL.
+    const actions = attach.blocks.find((b) => b.type === "actions") as
+      | { elements: Array<{ type: string; url: string; text: { text: string } }> }
+      | undefined;
+    expect(actions).toBeDefined();
+    const button = actions!.elements[0];
+    expect(button.type).toBe("button");
+    expect(button.url).toBe("https://example.com/admin/webhooks");
+    expect(button.text.text).toBe("View dashboard");
+  });
+
+  it("uses the healthy severity colour for Slack recovery payloads", () => {
+    const out = formatPurgerAlertWebhookBody(
+      "https://hooks.slack.com/services/T000/B000/XYZ",
+      recoveryPayload,
+    );
+    const body = out.body as { attachments: Array<{ color: string }> };
+    expect(body.attachments[0].color).toBe("#2FA84F");
+  });
+
+  it("emits a Teams MessageCard for *.webhook.office.com URLs", () => {
+    const out = formatPurgerAlertWebhookBody(
+      "https://contoso.webhook.office.com/webhookb2/abc/IncomingWebhook/xyz",
+      alertPayload,
+    );
+    expect(out.provider).toBe("teams");
+    const body = out.body as {
+      "@type": string;
+      "@context": string;
+      themeColor: string;
+      title: string;
+      text: string;
+      sections: Array<{ facts: Array<{ name: string; value: string }> }>;
+      potentialAction: Array<{
+        "@type": string;
+        name: string;
+        targets: Array<{ os: string; uri: string }>;
+      }>;
+    };
+    expect(body["@type"]).toBe("MessageCard");
+    expect(body["@context"]).toBe("https://schema.org/extensions");
+    // themeColor is hex without the leading "#" for Teams.
+    expect(body.themeColor).toBe("D7263D");
+    expect(body.title).toContain("Delivery-body purger");
+    expect(body.text).toBe(alertPayload.message);
+    const facts = body.sections[0].facts;
+    expect(facts.find((f) => f.name === "Status")?.value).toBe("alerting");
+    expect(facts.find((f) => f.name === "Kind")?.value).toBe("stall");
+    const action = body.potentialAction[0];
+    expect(action["@type"]).toBe("OpenUri");
+    expect(action.name).toBe("View dashboard");
+    expect(action.targets[0].uri).toBe("https://example.com/admin/webhooks");
+  });
+
+  it("uses the healthy themeColor for Teams recovery payloads", () => {
+    const out = formatPurgerAlertWebhookBody(
+      "https://contoso.webhook.office.com/webhookb2/abc/IncomingWebhook/xyz",
+      recoveryPayload,
+    );
+    const body = out.body as { themeColor: string };
+    expect(body.themeColor).toBe("2FA84F");
+  });
+
+  it("leaves generic webhook URLs with the original JSON shape unchanged", () => {
+    const out = formatPurgerAlertWebhookBody(
+      "https://example.com/hook",
+      alertPayload,
+    );
+    expect(out.provider).toBe("generic");
+    // Same object reference / identical shape — the existing contract
+    // for non-Slack/Teams sinks must not change.
+    expect(out.body).toBe(alertPayload);
+  });
+
+  it("treats slack.com hostnames without the /services/ path as generic", () => {
+    const out = formatPurgerAlertWebhookBody(
+      "https://hooks.slack.com/api/something-else",
+      alertPayload,
+    );
+    expect(out.provider).toBe("generic");
+    expect(out.body).toBe(alertPayload);
   });
 });

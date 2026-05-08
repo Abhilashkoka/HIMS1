@@ -1006,6 +1006,164 @@ export interface PurgerAlertWebhookPayload {
 
 const WEBHOOK_TIMEOUT_MS = 5_000;
 
+/**
+ * Task #1287 — pre-format alert payloads for well-known incoming-webhook
+ * destinations so admins do not need a middleman (Zapier / Make / Lambda)
+ * to render a readable message in their channel.
+ *
+ * Detection is hostname-based:
+ *   - `hooks.slack.com` (path `/services/...`) → Slack `text` + `blocks`
+ *     payload with severity-coloured attachment and a "View dashboard"
+ *     button.
+ *   - any `*.webhook.office.com` host → Microsoft Teams MessageCard
+ *     (`@type` / `@context` / `themeColor` / `sections` / `potentialAction`).
+ *   - everything else → the existing generic `PurgerAlertWebhookPayload`
+ *     JSON shape, byte-for-byte unchanged.
+ *
+ * Both formatted shapes are POSTed as `application/json`, which is what
+ * Slack and Teams incoming webhooks expect.
+ */
+export type FormattedWebhookProvider = "slack" | "teams" | "generic";
+
+export interface FormattedWebhookBody {
+  provider: FormattedWebhookProvider;
+  body: unknown;
+}
+
+const SEVERITY_COLOR_HEX = {
+  alerting: "#D7263D", // red
+  healthy: "#2FA84F", // green
+} as const;
+
+function detectWebhookProvider(url: string): FormattedWebhookProvider {
+  let parsed: URL;
+  try {
+    parsed = new URL(url);
+  } catch {
+    return "generic";
+  }
+  const host = parsed.hostname.toLowerCase();
+  if (host === "hooks.slack.com" && parsed.pathname.startsWith("/services/")) {
+    return "slack";
+  }
+  if (host === "webhook.office.com" || host.endsWith(".webhook.office.com")) {
+    return "teams";
+  }
+  return "generic";
+}
+
+function buildSlackBody(payload: PurgerAlertWebhookPayload): unknown {
+  const isAlert = payload.status === "alerting";
+  const color = isAlert ? SEVERITY_COLOR_HEX.alerting : SEVERITY_COLOR_HEX.healthy;
+  const headline = isAlert
+    ? `:rotating_light: ${payload.purgerLabel} alert`
+    : `:white_check_mark: ${payload.purgerLabel} recovered`;
+  const fallbackText = payload.test
+    ? `[TEST] ${headline} — ${payload.message}`
+    : `${headline} — ${payload.message}`;
+  const fields: Array<{ type: "mrkdwn"; text: string }> = [
+    { type: "mrkdwn", text: `*Purger*\n${payload.purgerLabel}` },
+    { type: "mrkdwn", text: `*Kind*\n${payload.kind}` },
+    { type: "mrkdwn", text: `*Status*\n${payload.status}` },
+    { type: "mrkdwn", text: `*Since*\n${payload.since}` },
+  ];
+  return {
+    text: fallbackText,
+    attachments: [
+      {
+        color,
+        blocks: [
+          {
+            type: "header",
+            text: { type: "plain_text", text: headline, emoji: true },
+          },
+          {
+            type: "section",
+            text: { type: "mrkdwn", text: payload.message },
+          },
+          { type: "section", fields },
+          {
+            type: "actions",
+            elements: [
+              {
+                type: "button",
+                text: { type: "plain_text", text: "View dashboard", emoji: true },
+                url: payload.dashboardUrl,
+                style: isAlert ? "danger" : "primary",
+              },
+            ],
+          },
+          ...(payload.test
+            ? [
+                {
+                  type: "context",
+                  elements: [
+                    { type: "mrkdwn", text: ":test_tube: Synthetic test alert" },
+                  ],
+                },
+              ]
+            : []),
+        ],
+      },
+    ],
+  };
+}
+
+function buildTeamsBody(payload: PurgerAlertWebhookPayload): unknown {
+  const isAlert = payload.status === "alerting";
+  const themeColor = (isAlert
+    ? SEVERITY_COLOR_HEX.alerting
+    : SEVERITY_COLOR_HEX.healthy
+  ).replace(/^#/, "");
+  const summary = isAlert
+    ? `${payload.purgerLabel} alert`
+    : `${payload.purgerLabel} recovered`;
+  const title = payload.test ? `[TEST] ${summary}` : summary;
+  return {
+    "@type": "MessageCard",
+    "@context": "https://schema.org/extensions",
+    summary,
+    themeColor,
+    title,
+    text: payload.message,
+    sections: [
+      {
+        activityTitle: payload.purgerLabel,
+        activitySubtitle: payload.kind,
+        facts: [
+          { name: "Purger", value: payload.purgerLabel },
+          { name: "Kind", value: payload.kind },
+          { name: "Status", value: payload.status },
+          { name: "Since", value: payload.since },
+          ...(payload.test ? [{ name: "Test", value: "true" }] : []),
+        ],
+        markdown: true,
+      },
+    ],
+    potentialAction: [
+      {
+        "@type": "OpenUri",
+        name: "View dashboard",
+        targets: [{ os: "default", uri: payload.dashboardUrl }],
+      },
+    ],
+  };
+}
+
+export function formatPurgerAlertWebhookBody(
+  url: string,
+  payload: PurgerAlertWebhookPayload,
+): FormattedWebhookBody {
+  const provider = detectWebhookProvider(url);
+  if (provider === "slack") {
+    return { provider, body: buildSlackBody(payload) };
+  }
+  if (provider === "teams") {
+    return { provider, body: buildTeamsBody(payload) };
+  }
+  return { provider, body: payload };
+}
+
 /** Outcome of a single webhook POST attempt — returned so the caller can
  *  both aggregate counts AND persist a per-URL delivery row (Task #1286). */
 export interface PurgerWebhookPostResult {
@@ -1041,11 +1199,18 @@ export async function postPurgerAlertWebhook(
   const ctrl = new AbortController();
   const timer = setTimeout(() => ctrl.abort(), WEBHOOK_TIMEOUT_MS);
   try {
-    const body = JSON.stringify(payload);
+    // Task #1287 — pre-format the payload for well-known providers
+    // (Slack/Teams) before signing/sending so receivers get a native
+    // card, while generic URLs still receive the original JSON shape.
+    const { body: formattedBody } = formatPurgerAlertWebhookBody(url, payload);
+    const body = JSON.stringify(formattedBody);
     const headers: Record<string, string> = {
       "Content-Type": "application/json",
       "User-Agent": "HIMS-PurgerAlerts/1.0",
     };
+    // Task #1288 — sign the actual bytes we POST (the formatted body)
+    // so receivers verifying X-HIMS-Signature against the raw request
+    // body succeed for Slack/Teams shapes too.
     if (signingSecret) {
       const ts = Math.floor(Date.now() / 1000).toString();
       headers["X-HIMS-Timestamp"] = ts;
